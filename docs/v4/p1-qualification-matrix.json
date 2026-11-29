@@ -1226,7 +1226,7 @@
   "production_effects_enabled": false,
   "RG0": "HELD",
   "RG1": "HELD",
-  "source_lock_sha256": "eef6213deb42468d782c1cd492a50f3537803665a1a26d1ff90857cedd8e676e",
+  "source_lock_sha256": "6a0f2a267becbf803b7ad7dfc12e8a826e2065dbf8d79c1e7f1aab070b4ec23e",
   "verifiers": {
     "R02": [
       "tests/e2e/test_v4_worker_upgrade.py",
@@ -2460,7 +2460,7 @@
     "record_scope": "Historical Slice 2 candidate snapshot; retain candidate-bound counts and docs CI details for traceability.",
     "latest_local_candidate_record": "latest_local_candidate"
   },
-  "source_lock_scope": "Source and build-context inventory for P1 fixture successor acceptance and live closure intake.",
+  "source_lock_scope": "Source and build-context inventory for the original-run fixture closure readback.",
   "task18_local_development_candidate": {
     "record_kind": "historical_local_development_candidate",
     "status": "HISTORICAL_PASS_LOCAL_DEVELOPMENT_QUALIFICATION; SUPERSEDED_AS_LATEST_BY_TASK35; EXTERNAL_ACCEPTANCE_NOT_RUN; PRODUCTION_GATES_HELD",
@@ -3368,7 +3368,7 @@
     "compose_worker_restart": "SKIPPED"
   },
   "current_p1_follow_up": {
-    "source_lock_sha256": "eef6213deb42468d782c1cd492a50f3537803665a1a26d1ff90857cedd8e676e",
+    "source_lock_sha256": "6a0f2a267becbf803b7ad7dfc12e8a826e2065dbf8d79c1e7f1aab070b4ec23e",
     "scope": "Local development checkout with injected targets and authorities",
     "artifact_build": "NOT RUN",
     "external_rows_not_run": 22,
@@ -3613,6 +3613,12 @@
     "claimed_publication_closure_intake": "PASS_FIXTURE_ONLY for signed proof intake during the original live Temporal run after worker restart. Guarded permit handoff and a qualified gateway remain open.",
     "recent_hosted_fixture_runs": [
       {
+        "head_commit": "72d3fd773cdc3a9561a2f156844ae64067adaae6",
+        "workflow_run_id": 45927580676,
+        "verify": "PASS",
+        "p0_regression": "CANCELLED"
+      },
+      {
         "head_commit": "469afae69b33f42355a20c1e09fa890e2ccba068",
         "workflow_run_id": 45901537896,
         "verify": "PASS",
@@ -3637,7 +3643,8 @@
         "p0_regression": "PASS"
       }
     ],
-    "fixture_successor_acceptance": "PASS_FIXTURE_ONLY for one exact same-key mock acceptance after matching the signed closure to the originating store."
+    "fixture_successor_acceptance": "PASS_FIXTURE_ONLY for one exact same-key mock acceptance after matching the signed closure to the originating store.",
+    "fixture_held_closure_readback": "Fixture-only exact original-run readback in Temporal using the canonical PostgreSQL hold deadline. Guarded permit issuance remains open."
   },
   "published_p1_follow_up_ci": {
     "head_commit": "59d863c05804f0c7a9d240f3d6ca5923ddb1a586",

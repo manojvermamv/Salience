@@ -749,3 +749,13 @@ This update records live original-run fixture proof intake and isolated successo
 | `README.md` | `279d9d9b9205733bf3036703a2237055d5e97e5a2b04ddf92a0f1c7422cfe4ef` |
 | `docs/v4/evidence-lock.json` | `eef6213deb42468d782c1cd492a50f3537803665a1a26d1ff90857cedd8e676e` |
 | `docs/v4/p1-qualification-matrix.json` | `35ead4909c355247711ba6439b1327527200b5471b48647e29c766fa4c6d1b13` |
+
+## P1 fixture closure readback evidence hashes — 2026-11-29
+
+The original fixture run checks a retained closure during its durable wait. [Verification scope](validation.md#protected-claimed-publication-closure-evidence)
+
+| Path | SHA-256 |
+| --- | --- |
+| `docs/v4/validation.md` | `2696b3a5ad8f5f162659a2d84ef77012b23e8e5266e8a57b0c77ad0b0cd1d6d3` |
+| `docs/v4/evidence-lock.json` | `6a0f2a267becbf803b7ad7dfc12e8a826e2065dbf8d79c1e7f1aab070b4ec23e` |
+| `docs/v4/p1-qualification-matrix.json` | `3c1ec0e385851c7cb2902595fecce3a2d8f19d7fbdac473957bde439f503baf4` |

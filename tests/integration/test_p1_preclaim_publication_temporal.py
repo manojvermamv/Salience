@@ -611,8 +611,8 @@ async def test_funded_publication_issues_the_first_permit_through_native_tempora
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "wait_outcome", [None, "timeout", "cancel", "lost-reply"],
-    ids=["default-hold", "original-run-wait", "cancel-signal", "lost-hold-reply"],
+    "wait_outcome", [None, "timeout", "unknown-closure", "cancel", "lost-reply"],
+    ids=["default-hold", "original-run-wait", "unknown-closure", "cancel-signal", "lost-hold-reply"],
 )
 async def test_mock_gateway_can_close_exact_predecessor_after_temporal_claim(
     temporal_publication_source, tmp_path, wait_outcome,
@@ -694,6 +694,9 @@ async def test_mock_gateway_can_close_exact_predecessor_after_temporal_claim(
             (original.operation_id, case["opening_permit_id"], 1,
              handle.id, handle.first_execution_run_id): timedelta(seconds=5),
         }
+    closure_check = wait_outcome in {"timeout", "unknown-closure"}
+    if closure_check:
+        state.fixture_claimed_closure_check_enabled = True
     class ClaimedHoldActivities(_PreboundPublicationActivities):
         attempts = []
 
@@ -759,10 +762,13 @@ async def test_mock_gateway_can_close_exact_predecessor_after_temporal_claim(
             restarted = await handle.describe()
             assert (restarted.run_id, restarted.status) == (handle.first_execution_run_id, WorkflowExecutionStatus.RUNNING)
             proof = await close_exact_predecessor()
-            if wait_outcome == "timeout":
+            if closure_check:
                 await retain_closure(proof)
             after_closure = await handle.describe()
             assert (after_closure.run_id, after_closure.status) == (restarted.run_id, WorkflowExecutionStatus.RUNNING)
+            if closure_check:
+                closure_id = proof.closure_id if wait_outcome == "timeout" else uuid4()
+                await handle.signal(GovernedPublicationWorkflow.check_fixture_claimed_closure, str(closure_id))
             if wait_outcome in {"cancel", "lost-reply"}:
                 await handle.signal(GovernedPublicationWorkflow.request_cancellation)
             result = await asyncio.wait_for(handle.result(), 15)
@@ -775,7 +781,14 @@ async def test_mock_gateway_can_close_exact_predecessor_after_temporal_claim(
         ] == [
             "salience.publication.request", "salience.publication.authorize",
             "salience.publication.delivery", "salience.publication.submit_or_reconcile",
-        ]
+        ] + (["salience.publication.authorize"] if closure_check else [])
+        if closure_check:
+            import json
+
+            completed = [event.activity_task_completed_event_attributes.result.payloads
+                         for event in history.events if event.HasField("activity_task_completed_event_attributes")]
+            observed = json.loads(completed[-1][0].data)
+            assert observed == {"fixture_claimed_closure_verified": wait_outcome == "timeout"}
         await Replayer(workflows=[GovernedPublicationWorkflow]).replay_workflow(history)
         assert provider.reconciled == [original.idempotency_key]
         if wait_outcome == "lost-reply":

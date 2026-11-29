@@ -133,6 +133,8 @@ Rollback ABI v8 requires the exact `0061` database and verifies the retained evi
 
 A PostgreSQL and Temporal regression restarts the worker while the original run waits, opens the claimed recovery case, and records the signed closure through the controller. Temporal reports the same run still active after proof intake. The run reaches its recorded hold disposition with the original claimed permit, reservation, and unresolved liability intact.
 
+An explicitly enrolled fixture run can receive one closure ID to check during that wait. Its read-only activity checks the retained receipt against the exact Temporal namespace, workflow and run, the original claim, and the durable hold deadline. The check uses the local owner-backed fixture connection. An unknown closure, conflicting publication evidence, or an expired hold fails closed. The check records its result in Temporal history and leaves permit issuance and claim to the future guarded transaction.
+
 ### Claimed publication recovery wait
 
 An isolated fixture worker configured for the exact operation, permit and Temporal run can keep that run open after an inconclusive lookup for a claimed publication. The worker persists the canonical liability hold and absolute wait deadline before returning the wait state. If the activity reply is lost, the retry reads that deadline and resumes the hold before any further provider read. The wait is bounded by the configured interval, the original execution deadline, and the approval deadline. A cancellation signal ends the wait with the liability held. The wait issues no successor permit and performs no provider mutation.

@@ -154,6 +154,7 @@ class PublicationWorkflowState:
     fixture_claimed_publication_waits: Mapping[tuple[UUID, UUID, int, str, str], timedelta] = field(
         default_factory=dict
     )
+    fixture_claimed_closure_check_enabled: bool = False
 
 
 @dataclass(frozen=True)
@@ -929,6 +930,8 @@ class PublicationActivities:
 
     @activity.defn(name="salience.publication.authorize")
     async def authorize(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if "fixture_claimed_closure_check" in payload:
+            return await self._check_fixture_claimed_closure(payload)
         if payload.get("preclaim_resume") is True:
             result = await self._authorize_preclaim_resume(payload)
             if not result["authorized"] and activity.info().attempt > 1:
@@ -1156,6 +1159,8 @@ class PublicationActivities:
                 "generation": permit.generation,
                 "deadline": min(permit_request.execution_deadline, binding.expires_at).isoformat(),
             }
+            if self._state.fixture_claimed_closure_check_enabled:
+                canonical["fixture_claimed_closure_check_available"] = True
         await self._checkpoint("publication.authorization.checked")
         return {
             **canonical,
@@ -1164,6 +1169,32 @@ class PublicationActivities:
             "production_operation_id": str(permit.operation_id),
             "production_permit_id": str(permit.permit_id),
         }
+
+    async def _check_fixture_claimed_closure(self, payload: dict[str, Any]) -> dict[str, bool]:
+        from salience.cycles._claimed_publication_handoff import read_held_claimed_publication_closure
+
+        dispatch = self._state.production_dispatch
+        if not self._state.fixture_claimed_closure_check_enabled or dispatch is None:
+            return {"fixture_claimed_closure_verified": False}
+        info = activity.info()
+        try:
+            operation_id = UUID(payload["production_operation_id"])
+            permit_id = UUID(payload["production_permit_id"])
+            closure_id = UUID(payload["fixture_claimed_closure_check"])
+            publication_request_id = UUID(payload["publication_request_id"])
+            deadline = datetime.fromisoformat(payload["fixture_claimed_publication_hold"]["deadline"])
+        except (KeyError, TypeError, ValueError):
+            return {"fixture_claimed_closure_verified": False}
+        scope = (operation_id, permit_id, 1, info.workflow_id, info.workflow_run_id)
+        if not info.workflow_namespace or scope not in self._state.fixture_claimed_publication_waits:
+            return {"fixture_claimed_closure_verified": False}
+        verified = await asyncio.to_thread(
+            read_held_claimed_publication_closure, dispatch.database_url,
+            publication_request_id=publication_request_id, operation_id=operation_id, permit_id=permit_id,
+            workflow_id=info.workflow_id, run_id=info.workflow_run_id, expected_deadline=deadline,
+            workflow_namespace=info.workflow_namespace, closure_id=closure_id,
+        )
+        return {"fixture_claimed_closure_verified": verified}
 
     async def _authorize_preclaim_resume(self, payload: dict[str, Any]) -> dict[str, Any]:
         original = {**payload, "authorized": False}
@@ -1773,10 +1804,20 @@ class PublicationActivities:
 class GovernedPublicationWorkflow:
     def __init__(self) -> None:
         self._cancellation_requested = False
+        self._fixture_closure_id: str | None = None
 
     @workflow.signal
     def request_cancellation(self) -> None:
         self._cancellation_requested = True
+
+    @workflow.signal
+    def check_fixture_claimed_closure(self, closure_id: str) -> None:
+        if self._fixture_closure_id is None and isinstance(closure_id, str):
+            try:
+                if str(UUID(closure_id)) == closure_id:
+                    self._fixture_closure_id = closure_id
+            except ValueError:
+                pass
 
     @workflow.run
     async def run(self, request: PublicationWorkflowRequest) -> PublicationWorkflowResult:
@@ -1821,12 +1862,7 @@ class GovernedPublicationWorkflow:
         hold = payload.get("fixture_claimed_publication_hold")
         if hold is not None:
             if workflow.patched("fixture-claimed-publication-wait-v1"):
-                remaining = datetime.fromisoformat(hold["deadline"]) - workflow.now()
-                if remaining > timedelta() and not self._cancellation_requested:
-                    try:
-                        await workflow.wait_condition(lambda: self._cancellation_requested, timeout=remaining)
-                    except asyncio.TimeoutError:
-                        pass
+                await self._wait_for_claimed_fixture_closure(payload)
             return PublicationWorkflowResult(**hold["result"])
         while payload["publication_state"] in {"accepted", "processing"}:
             if self._cancellation_requested:
@@ -1842,6 +1878,50 @@ class GovernedPublicationWorkflow:
         return await workflow.execute_activity(
             "salience.publication.complete", payload, start_to_close_timeout=timedelta(seconds=10)
         )
+
+    async def _wait_for_claimed_fixture_closure(self, payload: dict[str, Any]) -> None:
+        deadline = datetime.fromisoformat(payload["fixture_claimed_publication_hold"]["deadline"])
+        enabled = (
+            payload.get("fixture_claimed_closure_check_available") is True
+            and workflow.patched("fixture-claimed-publication-closure-check-v1")
+        )
+        remaining = deadline - workflow.now()
+        if remaining <= timedelta() or self._cancellation_requested:
+            return
+        try:
+            await workflow.wait_condition(
+                lambda: self._cancellation_requested or (enabled and self._fixture_closure_id is not None),
+                timeout=remaining,
+            )
+        except asyncio.TimeoutError:
+            return
+        remaining = deadline - workflow.now()
+        if not enabled or self._cancellation_requested or remaining <= timedelta():
+            return
+        check = workflow.start_activity(
+            "salience.publication.authorize",
+            {**payload, "fixture_claimed_closure_check": self._fixture_closure_id},
+            start_to_close_timeout=remaining, schedule_to_close_timeout=remaining,
+            retry_policy=RetryPolicy(maximum_attempts=1),
+            cancellation_type=workflow.ActivityCancellationType.TRY_CANCEL,
+        )
+        cancelled = asyncio.create_task(workflow.wait_condition(lambda: self._cancellation_requested))
+        try:
+            await workflow.wait([check, cancelled], return_when=asyncio.FIRST_COMPLETED)
+            if self._cancellation_requested:
+                check.cancel()
+            else:
+                await check
+        except ActivityError:
+            pass
+        finally:
+            cancelled.cancel()
+        remaining = deadline - workflow.now()
+        if remaining > timedelta() and not self._cancellation_requested:
+            try:
+                await workflow.wait_condition(lambda: self._cancellation_requested, timeout=remaining)
+            except asyncio.TimeoutError:
+                pass
 
     async def _wait_for_preclaim_resume(self, payload: dict[str, Any]) -> dict[str, Any]:
         started = workflow.now()

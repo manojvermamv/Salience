@@ -1,6 +1,6 @@
 {
-  "baseline_commit": "469afae69b33f42355a20c1e09fa890e2ccba068",
-  "scope": "Source and build-context inventory for P1 fixture successor acceptance and live closure intake.",
+  "baseline_commit": "72d3fd773cdc3a9561a2f156844ae64067adaae6",
+  "scope": "Source and build-context inventory for the original-run fixture closure readback.",
   "files": [
     {
       "path": ".dockerignore",
@@ -635,6 +635,10 @@
       "sha256": "dbe40e450cda71a75bda21b5d7c1a553a2f61578f55ff46b4d2d8637337a9206"
     },
     {
+      "path": "src/salience/cycles/_claimed_publication_handoff.py",
+      "sha256": "4b0597095c2d04ff4465378767731101d7e4e20a68f121db7c960757a51f6d46"
+    },
+    {
       "path": "src/salience/cycles/_production_recovery_alerts.py",
       "sha256": "b859e78277bbe812e3cb503842ca4ea72854c4380fab03e15022447cca5ff147"
     },
@@ -1104,7 +1108,7 @@
     },
     {
       "path": "src/salience/workflows/publication.py",
-      "sha256": "d37807bd4d02839220ef6fb21065a0ee890befe18aa4bccf64613aeab0d55e6c"
+      "sha256": "88a46a8e3c718159b2d61eb339b2388bb32b21650548b4b54bfdd8aa69432338"
     },
     {
       "path": "src/salience/workflows/schedules.py",
@@ -1407,8 +1411,12 @@
       "sha256": "cfa6d6d63098e3ad8786185c95e0521edbd64f6867650e9e225572c0373d50f0"
     },
     {
+      "path": "tests/integration/test_p1_held_claimed_publication_closure.py",
+      "sha256": "417590e840b1173598abeaebe2d16bbba6ee83071999e4bf4ff0e1ae5660b083"
+    },
+    {
       "path": "tests/integration/test_p1_preclaim_publication_temporal.py",
-      "sha256": "bde9db82b2ffdac63da62c055ab9304ebc0412678a6e2165214cd84bf2bacc6c"
+      "sha256": "7672d8142f29d1a1b523b8b3ac267e6588427f8e92ebf8317f7b6bec6c34b5c5"
     },
     {
       "path": "tests/integration/test_p1_preclaim_resume_db.py",
@@ -3338,5 +3346,10 @@
     "record_commit": "469afae69b33f42355a20c1e09fa890e2ccba068",
     "record_path": "docs/v4/evidence-lock.json",
     "sha256": "32d41cd4ffa032f27cd579c8ac743b8d86de8ac9b6986c79382be41de3d213cd"
+  },
+  "preceding_p1_held_closure_readback_lock": {
+    "record_commit": "72d3fd773cdc3a9561a2f156844ae64067adaae6",
+    "record_path": "docs/v4/evidence-lock.json",
+    "sha256": "eef6213deb42468d782c1cd492a50f3537803665a1a26d1ff90857cedd8e676e"
   }
 }
