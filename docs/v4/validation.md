@@ -135,6 +135,12 @@ A PostgreSQL and Temporal regression restarts the worker while the original run 
 
 An explicitly enrolled fixture run can receive one closure ID to check during that wait. Its read-only activity checks the retained receipt against the exact Temporal namespace, workflow and run, the original claim, and the durable hold deadline. The check uses the local owner-backed fixture connection. An unknown closure, conflicting publication evidence, or an expired hold fails closed. The check records its result in Temporal history and leaves permit issuance and claim to the future guarded transaction.
 
+### Guarded claimed publication successor stage
+
+Migration `0062` records a fixture stage decision for the exact retained closure, original Temporal namespace and run, live case revision, stop revisions, and durable hold deadline. The restricted writer rechecks the canonical graph and current authority under lock. An exact replay uses the original immutable receipt. The staged decision preserves the original dispatch pointer and funding liability. Guarded issuance, claim, and mock acceptance on the original run remain open.
+
+Rollback ABI v9 inventories the staged decisions alongside closure and recovery history. The v8 reader remains bound to `0061`. A later permit transaction needs a separate route fence and must bind the staged decision to issuance and claim.
+
 ### Claimed publication recovery wait
 
 An isolated fixture worker configured for the exact operation, permit and Temporal run can keep that run open after an inconclusive lookup for a claimed publication. The worker persists the canonical liability hold and absolute wait deadline before returning the wait state. If the activity reply is lost, the retry reads that deadline and resumes the hold before any further provider read. The wait is bounded by the configured interval, the original execution deadline, and the approval deadline. A cancellation signal ends the wait with the liability held. The wait issues no successor permit and performs no provider mutation.

@@ -10,6 +10,11 @@ from uuid import UUID
 import psycopg
 from psycopg.types.json import Jsonb
 
+from salience.cycles._claimed_publication_successor_stage import (
+    ProductionClaimedPublicationSuccessorStageCommand,
+    ProductionClaimedPublicationSuccessorStageReceipt,
+    stage_claimed_publication_successor,
+)
 from salience.cycles._production_recovery_case_commands import (
     ProductionRecoveryCaseCommand,
     ProductionRecoveryCaseReceipt,
@@ -83,6 +88,11 @@ class ProductionRecoveryCaseController:
         self, work_id: UUID, proof: FixturePublicationNoEffectReceipt,
     ) -> ProductionClaimedPublicationClosureReceipt:
         return record_claimed_publication_closure(self.repository, self.authority, self._closure_trust, work_id, proof)
+
+    def stage_claimed_publication_successor(
+        self, command: ProductionClaimedPublicationSuccessorStageCommand,
+    ) -> ProductionClaimedPublicationSuccessorStageReceipt:
+        return stage_claimed_publication_successor(self.repository, self.authority, self._closure_trust, command)
 
     def execute_case_command(
         self, command: ProductionRecoveryCaseCommand

@@ -28,7 +28,7 @@ _TABLE = "public.v4_claimed_publication_closures"
 
 @pytest.fixture(scope="module")
 def closure_database():
-    with opening._opening_database() as database:
+    with opening._opening_database(_REVISION) as database:
         yield database
 
 

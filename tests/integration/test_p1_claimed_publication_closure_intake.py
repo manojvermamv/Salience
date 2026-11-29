@@ -35,7 +35,7 @@ _EXECUTE_CLOSURE = (
 
 @pytest.fixture(scope="module")
 def closure_database():
-    with _opening_database() as database:
+    with _opening_database(rollback.ROLLBACK_MIGRATION_HEAD_V8) as database:
         yield database
 
 

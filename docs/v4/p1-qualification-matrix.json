@@ -1226,7 +1226,7 @@
   "production_effects_enabled": false,
   "RG0": "HELD",
   "RG1": "HELD",
-  "source_lock_sha256": "46e32a06387c3b97b9f3e5cacae5d57e8ce6bd15504cbad677b65cc360582ea0",
+  "source_lock_sha256": "e4e5c5f25204598e1081e8ef12736fe90da80ff367501778d7df347a839714cf",
   "verifiers": {
     "R02": [
       "tests/e2e/test_v4_worker_upgrade.py",
@@ -2460,7 +2460,7 @@
     "record_scope": "Historical Slice 2 candidate snapshot; retain candidate-bound counts and docs CI details for traceability.",
     "latest_local_candidate_record": "latest_local_candidate"
   },
-  "source_lock_scope": "Source and build-context inventory for the P1 closure audit and fixture successor acceptance readback.",
+  "source_lock_scope": "Source and build-context inventory for guarded claimed publication successor staging.",
   "task18_local_development_candidate": {
     "record_kind": "historical_local_development_candidate",
     "status": "HISTORICAL_PASS_LOCAL_DEVELOPMENT_QUALIFICATION; SUPERSEDED_AS_LATEST_BY_TASK35; EXTERNAL_ACCEPTANCE_NOT_RUN; PRODUCTION_GATES_HELD",
@@ -3368,14 +3368,14 @@
     "compose_worker_restart": "SKIPPED"
   },
   "current_p1_follow_up": {
-    "source_lock_sha256": "46e32a06387c3b97b9f3e5cacae5d57e8ce6bd15504cbad677b65cc360582ea0",
+    "source_lock_sha256": "e4e5c5f25204598e1081e8ef12736fe90da80ff367501778d7df347a839714cf",
     "scope": "Local development checkout with injected targets and authorities",
     "artifact_build": "NOT RUN",
     "external_rows_not_run": 22,
     "external_final_audit": "NOT RUN",
     "production_recovery_case_lifecycle": "Local production-shaped lifecycle, expired-unclaimed resume, funded authorization, committed receipt replay, and protected intake of signed fixture closure proof for the exact original claim. Rollback ABI v8 checks the retained proof lineage. The legacy successor fence remains active.",
     "handoff": "docs/v4/progress.md#current-state",
-    "migration_head": "0061_p1_claimed_closure_evidence",
+    "migration_head": "0062_p1_claimed_successor_stage",
     "external_artifact_qualification": "NOT RUN",
     "prior_fixture_image_rehearsal": {
       "application_commit": "f123336f65ef02417e6d63ee313768bc0a4d21ca",
@@ -3655,7 +3655,8 @@
       "scope": "Compose restart and installed recovery fixture tests",
       "compose_restart": "PASS_AFTER_TIMEOUT_RETRY",
       "compose_result_sha256": "005d13624ca12aa5e2d70f0a1a5e87e9344e81248fbd7a2dbdca8fae5abb7b5c"
-    }
+    },
+    "fixture_claimed_successor_stage": "Restricted fixture decision staging for the exact retained closure and original Temporal hold. Issuance, claim and send remain open."
   },
   "published_p1_follow_up_ci": {
     "head_commit": "59d863c05804f0c7a9d240f3d6ca5923ddb1a586",

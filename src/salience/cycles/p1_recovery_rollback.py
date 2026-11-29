@@ -37,6 +37,9 @@ ROLLBACK_MIGRATION_HEAD_V7 = "0060_p1_claimed_reissue_fence"
 ROLLBACK_VERIFIER_ABI_V8 = "salience.p1-recovery-rollback-verifier.v8"
 ROLLBACK_INVENTORY_SCHEMA_V8 = "salience.p1-recovery-rollback-inventory.v8"
 ROLLBACK_MIGRATION_HEAD_V8 = "0061_p1_claimed_closure_evidence"
+ROLLBACK_VERIFIER_ABI_V9 = "salience.p1-recovery-rollback-verifier.v9"
+ROLLBACK_INVENTORY_SCHEMA_V9 = "salience.p1-recovery-rollback-inventory.v9"
+ROLLBACK_MIGRATION_HEAD_V9 = "0062_p1_claimed_successor_stage"
 _CLAIMED_CLOSURE_SCHEMA = "salience.p1-claimed-publication-closure.v1"
 _CLAIMED_CLOSURES = "claimed_publication_closures"
 _CLAIMED_CLOSURE_UUID_KEYS = frozenset({
@@ -777,6 +780,80 @@ def read_p1_recovery_rollback_inventory_v8(
     )
 
 
+def validate_recovery_rollback_inventory_v9(
+    inventory: object, *, workspace_id: UUID,
+) -> tuple[RecoveryRollbackRouteClaimV2, ...]:
+    relation = "claimed_successor_stages"
+    if (
+        not isinstance(inventory, dict)
+        or inventory.get("schema_version") != ROLLBACK_INVENTORY_SCHEMA_V9
+        or inventory.get("migration_head") != ROLLBACK_MIGRATION_HEAD_V9
+    ):
+        raise RecoveryRollbackVerificationError("rollback v9 inventory envelope is incomplete")
+    stages, counts = inventory.get(relation), inventory.get("relation_counts")
+    if (
+        not isinstance(stages, list) or not isinstance(counts, dict)
+        or type(counts.get(relation)) is not int or counts[relation] != len(stages)
+    ):
+        raise RecoveryRollbackVerificationError("rollback claimed successor stage inventory is incomplete")
+    legacy = {key: value for key, value in inventory.items() if key != relation}
+    legacy["schema_version"] = ROLLBACK_INVENTORY_SCHEMA_V8
+    legacy["migration_head"] = ROLLBACK_MIGRATION_HEAD_V8
+    legacy["relation_counts"] = {key: value for key, value in counts.items() if key != relation}
+    routes = validate_recovery_rollback_inventory_v8(legacy, workspace_id=workspace_id)
+
+    receipts = {row["work_id"]: row for row in inventory["claimed_publication_closures"]}
+    permits = {row["permit_id"]: row for row in inventory["production_permits"]}
+    uuid_keys = {
+        "work_id", "workspace_id", "case_id", "operation_id", "permit_id", "claim_id",
+        "command_id", "closure_id", "decision_id", "route_decision_id",
+    }
+    revision_keys = {"case_revision", "workspace_stop_revision", "goal_stop_revision"}
+    seen_work, seen_commands = set(), set()
+    for stage in stages:
+        if not isinstance(stage, dict) or stage.keys() != uuid_keys | revision_keys | {
+            "schema_version", "workflow_namespace", "workflow_id", "run_id", "hold_deadline",
+            "expires_at", "recorded_at",
+        }:
+            raise RecoveryRollbackVerificationError("rollback claimed successor stage is incomplete")
+        for key in uuid_keys:
+            _uuid(stage[key], f"claimed successor stage {key}")
+        try:
+            times = [datetime.fromisoformat(stage[key]) for key in ("recorded_at", "expires_at", "hold_deadline")]
+            if any(value.utcoffset() is None for value in times) or not times[0] < times[1] <= times[2]:
+                raise ValueError("invalid stage time bounds")
+        except (TypeError, ValueError) as error:
+            raise RecoveryRollbackVerificationError("rollback claimed successor stage times are invalid") from error
+        receipt = receipts.get(stage["work_id"], {})
+        snapshot = permits.get(stage["permit_id"], {}).get("request_snapshot", {})
+        if (
+            stage["schema_version"] != "salience.p1-claimed-publication-successor-stage.v1"
+            or stage["work_id"] in seen_work or stage["command_id"] in seen_commands
+            or any(type(stage[key]) is not int or stage[key] < 1 for key in revision_keys)
+            or any(stage[key] != receipt.get(key) for key in (
+                "workspace_id", "case_id", "operation_id", "permit_id", "claim_id", "closure_id", "case_revision",
+            ))
+            or stage["workflow_namespace"] != receipt.get("namespace")
+            or not isinstance(snapshot, dict)
+            or stage["workflow_id"] != snapshot.get("workflow_id")
+            or stage["run_id"] != snapshot.get("workflow_run_id")
+        ):
+            raise RecoveryRollbackVerificationError("rollback claimed successor stage differs from its source")
+        seen_work.add(stage["work_id"])
+        seen_commands.add(stage["command_id"])
+    return routes
+
+
+def read_p1_recovery_rollback_inventory_v9(
+    database_url: str, *, workspace_id: UUID,
+) -> RecoveryRollbackInventoryV2:
+    return _read_workspace_inventory(
+        database_url, workspace_id, ROLLBACK_MIGRATION_HEAD_V9,
+        "SELECT public.v4_p1_recovery_rollback_inventory_v9(%s)",
+        validate_recovery_rollback_inventory_v9,
+    )
+
+
 def _read_workspace_inventory(
     database_url: str, workspace_id: UUID, migration: str, query: str, validate,
 ) -> RecoveryRollbackInventoryV2:
@@ -1052,6 +1129,16 @@ def verify_p1_recovery_rollback_v8(
     """Require protected closure lineage and exact route and Temporal readbacks."""
     return _verify_workspace_readbacks(
         read_p1_recovery_rollback_inventory_v8(database_url, workspace_id=workspace_id),
+        route_authority, temporal_readback,
+    )
+
+
+def verify_p1_recovery_rollback_v9(
+    database_url: str, *, workspace_id: UUID,
+    route_authority: RouteLeaseAuthority, temporal_readback: TemporalWorkerReadback,
+) -> RecoveryRollbackInventoryV2:
+    return _verify_workspace_readbacks(
+        read_p1_recovery_rollback_inventory_v9(database_url, workspace_id=workspace_id),
         route_authority, temporal_readback,
     )
 

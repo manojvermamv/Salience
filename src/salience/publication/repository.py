@@ -1608,13 +1608,20 @@ class PublicationRepository:
         span_id: str | None,
     ) -> PersistedPublicationStatusEvent:
         with self._connect() as connection, connection.cursor() as cursor:
+            # Take the attempt lock before the sequence lock, matching pre-submit cancellation.
+            # Stamp the event after both locks so a blocked append cannot predate a closure.
+            cursor.execute(
+                "SELECT id FROM publication_attempts WHERE id=%s FOR KEY SHARE",
+                (publication_attempt_id,),
+            )
             cursor.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (publication_attempt_id,))
             cursor.execute(
                 """
                 INSERT INTO publication_status_events (
                     publication_attempt_id, sequence_no, state, source, safe_payload_hash,
-                    trace_id, span_id
-                ) SELECT %s, COALESCE(MAX(sequence_no), 0) + 1, %s, %s, %s, %s, %s
+                    trace_id, span_id, created_at, updated_at
+                ) SELECT %s, COALESCE(MAX(sequence_no), 0) + 1, %s, %s, %s, %s, %s,
+                         statement_timestamp(), statement_timestamp()
                   FROM publication_status_events
                  WHERE publication_attempt_id = %s
                 ON CONFLICT (publication_attempt_id, source, safe_payload_hash) DO NOTHING
