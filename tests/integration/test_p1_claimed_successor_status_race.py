@@ -41,5 +41,5 @@ def test_stage_denies_status_written_after_the_publication_attempt_lock(
             "SELECT created_at FROM publication_status_events WHERE id=%s", (event.id,),
         ).fetchone()
         assert created_at > lock_held_at
-        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+        with pytest.raises(psycopg.errors.InsufficientPrivilege, match="current publication evidence"):
             _stage(connection, opened.work_id, command)

@@ -867,6 +867,8 @@ def _read_workspace_inventory(
                 "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"
             )
             connection.execute("SET LOCAL statement_timeout='10s'")
+            # The nested inventory functions can otherwise spend the readback budget compiling queries.
+            connection.execute("SET LOCAL jit=off")
             heads = connection.execute(
                 "SELECT version_num FROM public.alembic_version"
             ).fetchall()

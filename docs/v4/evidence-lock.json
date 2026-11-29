@@ -756,7 +756,7 @@
     },
     {
       "path": "src/salience/cycles/p1_recovery_rollback.py",
-      "sha256": "8dc2d747c4fa39a3a772977d515959f32f079e757cbe7899dd7f5dc75c9b302d"
+      "sha256": "a0b2c584b52a17ef01b42076059355d5fc95d8ae464b1caeda9074a73337f3c6"
     },
     {
       "path": "src/salience/cycles/p1_recovery_rollback_fixtures.py",
@@ -1428,7 +1428,7 @@
     },
     {
       "path": "tests/integration/test_p1_claimed_successor_status_race.py",
-      "sha256": "3e8d8711e710242f04b9130cfa931bd6038ff075f1e48f701f1eb4146c8c7156"
+      "sha256": "f2671ab9dee4413908f134ff8f13b796197b0cea4a44574f9a3ea0fd6082b751"
     },
     {
       "path": "tests/integration/test_p1_held_claimed_publication_closure.py",

@@ -139,7 +139,7 @@ An explicitly enrolled fixture run can receive one closure ID to check during th
 
 Migration `0062` records a fixture stage decision for the exact retained closure, original Temporal namespace and run, live case revision, stop revisions, and durable hold deadline. The restricted writer rechecks the canonical graph and current authority under lock. An exact replay uses the original immutable receipt. The staged decision preserves the original dispatch pointer and funding liability. Guarded issuance, claim, and mock acceptance on the original run remain open.
 
-Rollback ABI v9 inventories the staged decisions alongside closure and recovery history. The v8 reader remains bound to `0061`. A later permit transaction needs a separate route fence and must bind the staged decision to issuance and claim.
+Rollback ABI v9 inventories the staged decisions alongside closure and recovery history. The v8 reader remains bound to `0061`. The rollback reader disables PostgreSQL JIT for its read-only transaction to leave the ten-second read budget available for the nested inventory query. A later permit transaction needs a separate route fence and must bind the staged decision to issuance and claim.
 
 ### Claimed publication recovery wait
 
