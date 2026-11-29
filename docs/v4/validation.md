@@ -169,6 +169,12 @@ After the producer-signed package returns `READY_FOR_FINAL_AUDIT`, the independe
 
 ### Local image and Compose restart rehearsal
 
+#### Exact `0062` successor staging fixture at `6cd1753`
+
+The clean application checkout `6cd17530305897513b1fe2b8e42cfef620fabeed` built wheel SHA-256 `dba55ce13fa3dbf8997300aef411f105bf8eb8a3b89b721c4995535abd904040` and local image `sha256:ca4b464e3af6507cbe1d5e27537952b0b9466176df3fdd6751eb78dcaedd458a`. The OCI archive verified 15 blobs. PostgreSQL reported `0062_p1_claimed_successor_stage`. The authenticated fixture worker registered a Temporal poller, exited with code 137 after one mock acceptance, and reconciled it after restart into one canonical effect and two checkpoints. [Artifact and run digests](p1-qualification-matrix.json)
+
+The earlier `6235bc6` candidate passed Compose after the harness waited for a poller. Its populated installed v9 inventory read exceeded the verifier’s ten-second database budget. After disabling JIT for the read-only inventory transaction, the rebuilt image passed all 31 installed staging tests, including the populated v9 read, permission and lineage checks, and the status-write race. The fixture rehearsal covers staging and the existing crash recovery path. Issuance and send on a staged successor remain open.
+
 
 #### Exact `0061` fixture restart at `092b3f7`
 

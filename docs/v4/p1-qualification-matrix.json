@@ -3656,7 +3656,23 @@
       "compose_restart": "PASS_AFTER_TIMEOUT_RETRY",
       "compose_result_sha256": "005d13624ca12aa5e2d70f0a1a5e87e9344e81248fbd7a2dbdca8fae5abb7b5c"
     },
-    "fixture_claimed_successor_stage": "Restricted fixture decision staging for the exact retained closure and original Temporal hold. Issuance, claim and send remain open."
+    "fixture_claimed_successor_stage": "Restricted fixture decision staging for the exact retained closure and original Temporal hold. Issuance, claim and send remain open.",
+    "fixture_successor_stage_image_rehearsal": {
+      "application_commit": "6cd17530305897513b1fe2b8e42cfef620fabeed",
+      "application_tree": "2e748dd6b0f4cfa1456a58bd1322c77832ce5f87",
+      "image_id": "sha256:ca4b464e3af6507cbe1d5e27537952b0b9466176df3fdd6751eb78dcaedd458a",
+      "image_amd64_manifest_sha256": "sha256:c52e3fee736bd96fab6d0db7cde9dfa1256bc8db4d7090d4451c5fef6133e508",
+      "wheel_sha256": "dba55ce13fa3dbf8997300aef411f105bf8eb8a3b89b721c4995535abd904040",
+      "launch_lock_sha256": "a101a3739d89120a80cbdf7788db56124cdbe7332a6b3c45cb81a8f1d681bf95",
+      "scope": "Exact staging checkpoint fixture Compose restart; generation-one dummy effect",
+      "migration_head": "0062_p1_claimed_successor_stage",
+      "compose_restart": "PASS_WITH_POLLER_READINESS",
+      "compose_result_sha256": "7d5c6891e51d9f780732e23fb02f11a9a4e245733e0c4090c39c93181e9dac3e",
+      "archive_sha256": "763dffa338255c86583eed9d67b23b8d5eef7fa5895192a2a199913d58a5a061",
+      "verified_blobs": 15,
+      "installed_staging_tests_passed": 31,
+      "installed_staging_result_sha256": "02635a16f26384cbb293b14342a6e6252a1956040b181d119936b9154d49f71b"
+    }
   },
   "published_p1_follow_up_ci": {
     "head_commit": "59d863c05804f0c7a9d240f3d6ca5923ddb1a586",
