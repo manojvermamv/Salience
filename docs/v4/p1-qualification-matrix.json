@@ -1226,7 +1226,7 @@
   "production_effects_enabled": false,
   "RG0": "HELD",
   "RG1": "HELD",
-  "source_lock_sha256": "6a0f2a267becbf803b7ad7dfc12e8a826e2065dbf8d79c1e7f1aab070b4ec23e",
+  "source_lock_sha256": "46e32a06387c3b97b9f3e5cacae5d57e8ce6bd15504cbad677b65cc360582ea0",
   "verifiers": {
     "R02": [
       "tests/e2e/test_v4_worker_upgrade.py",
@@ -2460,7 +2460,7 @@
     "record_scope": "Historical Slice 2 candidate snapshot; retain candidate-bound counts and docs CI details for traceability.",
     "latest_local_candidate_record": "latest_local_candidate"
   },
-  "source_lock_scope": "Source and build-context inventory for the original-run fixture closure readback.",
+  "source_lock_scope": "Source and build-context inventory for the P1 closure audit and fixture successor acceptance readback.",
   "task18_local_development_candidate": {
     "record_kind": "historical_local_development_candidate",
     "status": "HISTORICAL_PASS_LOCAL_DEVELOPMENT_QUALIFICATION; SUPERSEDED_AS_LATEST_BY_TASK35; EXTERNAL_ACCEPTANCE_NOT_RUN; PRODUCTION_GATES_HELD",
@@ -3368,7 +3368,7 @@
     "compose_worker_restart": "SKIPPED"
   },
   "current_p1_follow_up": {
-    "source_lock_sha256": "6a0f2a267becbf803b7ad7dfc12e8a826e2065dbf8d79c1e7f1aab070b4ec23e",
+    "source_lock_sha256": "46e32a06387c3b97b9f3e5cacae5d57e8ce6bd15504cbad677b65cc360582ea0",
     "scope": "Local development checkout with injected targets and authorities",
     "artifact_build": "NOT RUN",
     "external_rows_not_run": 22,
@@ -3644,7 +3644,18 @@
       }
     ],
     "fixture_successor_acceptance": "PASS_FIXTURE_ONLY for one exact same-key mock acceptance after matching the signed closure to the originating store.",
-    "fixture_held_closure_readback": "Fixture-only exact original-run readback in Temporal using the canonical PostgreSQL hold deadline. Guarded permit issuance remains open."
+    "fixture_held_closure_readback": "Fixture-only exact original-run readback in Temporal using the canonical PostgreSQL hold deadline. Guarded permit issuance remains open.",
+    "additional_fixture_image_rehearsal": {
+      "application_commit": "092b3f7616f229d90128c685bd22811db6d29c5a",
+      "application_tree": "a58814f8eb0b66a88c117a7206d518597fa4d637",
+      "wheel_sha256": "96ab156738cbfcee4d6b4e6549b58a8fd1189bc0508fb94c9d717220a86e6283",
+      "image_id": "sha256:968a18217189335408d2121717b97ebe4eef8597044208ba2473792f9517ed98",
+      "image_amd64_manifest_sha256": "sha256:8d292aeca903545a014883c6628c88793e86fc1078161976d2988e7ef1513777",
+      "launch_lock_sha256": "86f5291573a514199202b80eb6e26de700cd9cf9b410210e6cb72c7624034508",
+      "scope": "Compose restart and installed recovery fixture tests",
+      "compose_restart": "PASS_AFTER_TIMEOUT_RETRY",
+      "compose_result_sha256": "005d13624ca12aa5e2d70f0a1a5e87e9344e81248fbd7a2dbdca8fae5abb7b5c"
+    }
   },
   "published_p1_follow_up_ci": {
     "head_commit": "59d863c05804f0c7a9d240f3d6ca5923ddb1a586",

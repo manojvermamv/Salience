@@ -759,3 +759,14 @@ The original fixture run checks a retained closure during its durable wait. [Ver
 | `docs/v4/validation.md` | `2696b3a5ad8f5f162659a2d84ef77012b23e8e5266e8a57b0c77ad0b0cd1d6d3` |
 | `docs/v4/evidence-lock.json` | `6a0f2a267becbf803b7ad7dfc12e8a826e2065dbf8d79c1e7f1aab070b4ec23e` |
 | `docs/v4/p1-qualification-matrix.json` | `3c1ec0e385851c7cb2902595fecce3a2d8f19d7fbdac473957bde439f503baf4` |
+
+## P1 closure audit and exact fixture restart — 2026-11-29
+
+[Ordered closure plan](../superpowers/plans/2026-11-29-p1-recovery-and-qualification-closure.md) · [Verification](validation.md#exact-0061-fixture-restart-at-092b3f7)
+
+| Path | SHA-256 |
+| --- | --- |
+| `docs/v4/validation.md` | `6db87f947001f145bd32ba4f85fb31a165ae8f35d356cb7727a94f6ce17b48cc` |
+| `docs/v4/evidence-lock.json` | `46e32a06387c3b97b9f3e5cacae5d57e8ce6bd15504cbad677b65cc360582ea0` |
+| `docs/v4/p1-qualification-matrix.json` | `43b1eb49ec3d19c9ff429a2d334fb7aafe61af94c69087afbd8cf8df94b47e37` |
+| `docs/v4/progress.md` | `63d500240e3b047ed292e2f6df72743fe87bc5d9a3d534926e635a24211011eb` |

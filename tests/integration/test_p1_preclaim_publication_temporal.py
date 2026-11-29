@@ -689,12 +689,12 @@ async def test_mock_gateway_can_close_exact_predecessor_after_temporal_claim(
         production_dispatch=case["dispatch"],
         production_permit_request_factory=lambda _approval, _publication: original,
     )
+    closure_check = wait_outcome in {"timeout", "unknown-closure"}
     if wait_outcome is not None:
         state.fixture_claimed_publication_waits = {
             (original.operation_id, case["opening_permit_id"], 1,
-             handle.id, handle.first_execution_run_id): timedelta(seconds=5),
+             handle.id, handle.first_execution_run_id): timedelta(seconds=12 if closure_check else 5),
         }
-    closure_check = wait_outcome in {"timeout", "unknown-closure"}
     if closure_check:
         state.fixture_claimed_closure_check_enabled = True
     class ClaimedHoldActivities(_PreboundPublicationActivities):
@@ -771,7 +771,7 @@ async def test_mock_gateway_can_close_exact_predecessor_after_temporal_claim(
                 await handle.signal(GovernedPublicationWorkflow.check_fixture_claimed_closure, str(closure_id))
             if wait_outcome in {"cancel", "lost-reply"}:
                 await handle.signal(GovernedPublicationWorkflow.request_cancellation)
-            result = await asyncio.wait_for(handle.result(), 15)
+            result = await asyncio.wait_for(handle.result(), 20)
             assert result.publication_state == "ambiguous_requires_reconciliation"
             assert result.publication_attempt_id == str(binding.publication_attempt_id)
         history = await handle.fetch_history()

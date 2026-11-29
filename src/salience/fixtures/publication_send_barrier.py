@@ -162,13 +162,14 @@ class FixturePublicationSendBarrier:
             database.execute("INSERT INTO fixture_identity VALUES (1, ?, ?)", barrier._identity)
         return barrier
 
-    def _connect(self) -> sqlite3.Connection:
-        return sqlite3.connect(f"{self._path.as_uri()}?mode=rw", uri=True, timeout=5)
+    def _connect(self, *, read_only: bool = False) -> sqlite3.Connection:
+        mode = "ro" if read_only else "rw"
+        return sqlite3.connect(f"{self._path.as_uri()}?mode={mode}", uri=True, timeout=5)
 
     @contextmanager
-    def _transaction(self):
-        with closing(self._connect()) as database, database:
-            database.execute("BEGIN IMMEDIATE")
+    def _transaction(self, *, read_only: bool = False):
+        with closing(self._connect(read_only=read_only)) as database, database:
+            database.execute("BEGIN" if read_only else "BEGIN IMMEDIATE")
             identity = database.execute(
                 "SELECT scope, signer FROM fixture_identity WHERE singleton = 1",
             ).fetchone()
@@ -234,6 +235,37 @@ class FixturePublicationSendBarrier:
         successor: FixturePublicationSuccessorSend,
     ) -> UUID:
         """Record one mock acceptance against this store's permanent predecessor closure."""
+        with self._transaction() as database:
+            operation_id, identity = self._verify_successor(database, predecessor, proof, successor)
+            database.execute("""
+                CREATE TABLE IF NOT EXISTS successor_acceptance (
+                    operation_id TEXT PRIMARY KEY NOT NULL, identity BLOB NOT NULL, acceptance_id TEXT NOT NULL
+                )
+            """)
+            recorded = self._read_successor(database, operation_id, identity)
+            if recorded is not None:
+                return recorded
+
+            acceptance_id = uuid4()
+            database.execute(
+                "INSERT INTO successor_acceptance VALUES (?, ?, ?)", (operation_id, identity, str(acceptance_id)),
+            )
+        return acceptance_id
+
+    def read_successor_acceptance(
+        self,
+        predecessor: FixturePublicationSend,
+        proof: FixturePublicationNoEffectReceipt,
+        successor: FixturePublicationSuccessorSend,
+    ) -> UUID | None:
+        """Read the exact mock receipt without accepting a send."""
+        with self._transaction(read_only=True) as database:
+            operation_id, identity = self._verify_successor(database, predecessor, proof, successor)
+            if database.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='successor_acceptance'").fetchone() is None:
+                return None
+            return self._read_successor(database, operation_id, identity)
+
+    def _verify_successor(self, database, predecessor, proof, successor) -> tuple[str, bytes]:
         if type(predecessor) is not FixturePublicationSend or type(successor) is not FixturePublicationSuccessorSend:
             raise PermissionError("the exact predecessor and generation two send are required")
         if (
@@ -247,33 +279,21 @@ class FixturePublicationSendBarrier:
         ):
             raise PermissionError("the successor must match the original request with a new permit and claim")
 
-        operation_id = str(predecessor.operation_id)
-        identity = _canonical(successor)
-        with self._transaction() as database:
-            verify_fixture_publication_no_effect(
-                proof, scope=self._scope, expected_send=predecessor, public_key=self._signer.public_key(),
-            )
-            predecessor_acceptance, closure_id = self._read_predecessor(database, predecessor)
-            if predecessor_acceptance is not None or closure_id != str(proof.closure_id):
-                raise PermissionError("the exact permanent closure must exist in this fixture store")
+        verify_fixture_publication_no_effect(
+            proof, scope=self._scope, expected_send=predecessor, public_key=self._signer.public_key(),
+        )
+        predecessor_acceptance, closure_id = self._read_predecessor(database, predecessor)
+        if predecessor_acceptance is not None or closure_id != str(proof.closure_id):
+            raise PermissionError("the exact permanent closure must exist in this fixture store")
+        return str(predecessor.operation_id), _canonical(successor)
 
-            # Existing fixture databases need only this additive table, created under the same lock.
-            database.execute("""
-                CREATE TABLE IF NOT EXISTS successor_acceptance (
-                    operation_id TEXT PRIMARY KEY NOT NULL, identity BLOB NOT NULL, acceptance_id TEXT NOT NULL
-                )
-            """)
-            row = database.execute(
-                "SELECT identity, acceptance_id FROM successor_acceptance WHERE operation_id = ?",
-                (operation_id,),
-            ).fetchone()
-            if row is not None:
-                if row[0] != identity:
-                    raise PermissionError("a different fixture successor already accepted this operation")
-                return UUID(row[1])
-
-            acceptance_id = uuid4()
-            database.execute(
-                "INSERT INTO successor_acceptance VALUES (?, ?, ?)", (operation_id, identity, str(acceptance_id)),
-            )
-        return acceptance_id
+    @staticmethod
+    def _read_successor(database, operation_id: str, identity: bytes) -> UUID | None:
+        row = database.execute(
+            "SELECT identity, acceptance_id FROM successor_acceptance WHERE operation_id = ?", (operation_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        if row[0] != identity:
+            raise PermissionError("a different fixture successor already accepted this operation")
+        return UUID(row[1])

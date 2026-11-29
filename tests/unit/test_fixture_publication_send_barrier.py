@@ -266,3 +266,21 @@ def test_fixture_successor_acceptance_serializes_on_original_operation(registere
         assert other.accept_successor(predecessor, proof, winner) == (accepted or competing)
         with pytest.raises(PermissionError):
             other.accept_successor(predecessor, proof, loser)
+
+
+def test_fixture_successor_readback_never_creates_acceptance(registered_predecessor):
+    gateway, predecessor, path, scope, signer = registered_predecessor
+    successor = _successor_of(predecessor)
+    proof = gateway.close_predecessor(predecessor)
+
+    assert gateway.read_successor_acceptance(predecessor, proof, successor) is None
+    with closing(sqlite3.connect(path)) as database:
+        assert database.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='successor_acceptance'"
+        ).fetchone() is None
+
+    receipt = gateway.accept_successor(predecessor, proof, successor)
+    restarted = FixturePublicationSendBarrier(path, scope=scope, signer=signer)
+    assert restarted.read_successor_acceptance(predecessor, proof, successor) == receipt
+    with pytest.raises(PermissionError):
+        restarted.read_successor_acceptance(predecessor, proof, replace(successor, claim_id=uuid4()))

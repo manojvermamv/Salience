@@ -2772,3 +2772,13 @@ def test_signed_multi_account_row_requires_distinct_target_execution_and_audit()
     recheck["child_rechecks"] = [{"target_id": "warehouse", "status": "PASS", "readback": readback}]
     result = _validate(package, trust=_sign_external_package(package))
     assert result.disposition == "FINAL_AUDIT_RECORDED", result.to_dict()["blockers"]
+
+    # The auditor cannot hold any role on a secondary target.
+    for role in ("owner", "operator", "independent_reviewer"):
+        conflicting = copy.deepcopy(package)
+        conflicting_child = _row_by_id(conflicting, "R53")["child_checks"][0]
+        conflicting_child[role]["person_id"] = audit["auditor"]["person_id"]
+        _prepare_target_bindings(conflicting)
+        result = _validate(conflicting, trust=_sign_external_package(conflicting))
+        assert result.disposition == "NO_GO", role
+        assert "FINAL_AUDITOR_NOT_INDEPENDENT" in _blocker_codes(result), role

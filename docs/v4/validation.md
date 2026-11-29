@@ -163,6 +163,11 @@ After the producer-signed package returns `READY_FOR_FINAL_AUDIT`, the independe
 
 ### Local image and Compose restart rehearsal
 
+
+#### Exact `0061` fixture restart at `092b3f7`
+
+The clean checkout built wheel SHA-256 `96ab156738cbfcee4d6b4e6549b58a8fd1189bc0508fb94c9d717220a86e6283` and local image `sha256:968a18217189335408d2121717b97ebe4eef8597044208ba2473792f9517ed98`. The first Compose attempt timed out while waiting for the worker crash. The retry observed exit 137, migration `0061` and reconciliation of one mock acceptance into one canonical effect and two checkpoints. The installed recovery suite passed 11 cases on its first run. The positive closure test missed its five-second fixture window. After extending the test window, both the positive and unknown-closure cases passed against the same installed image. The read-only successor acceptance lookup was added after this image was built.
+
 #### Exact `0061` claimed closure intake fixture candidate at `f123336`
 
 The tracked Dockerfile built the candidate from clean application commit `f123336f65ef02417e6d63ee313768bc0a4d21ca` and tree `21c30a084d030be5ce6b6f0ae32a4d5085bb7176`. The wheel SHA-256 was `5c3b30ffc553233c294d14da601aa19893b217ef320bf6fa59e800536507ec33`. The loaded image ID was `sha256:7edf208c4378def555ee71adb47c76c5b8c79c033e4c4ce5ff832e822a599a4b` and the linux/amd64 manifest digest was `sha256:b0730823270f2e165bd89dbb83d515639b34a5fb375e9a6641d7d74d35712365`. The OCI archive verified all 15 referenced blobs and installed `pip check` passed. [Exact artifact and evidence digests](p1-qualification-matrix.json)
