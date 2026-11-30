@@ -6,7 +6,7 @@ Salience is a self-hostable, provider-neutral content operating system built aro
 
 P1 is the active development phase. The checkout includes production-shaped policy, routing, schedule, recovery, and evidence validation components exercised in local fixtures. RG0 and full RG1 are **HELD**, P2 is **BLOCKED**, and all 22 external acceptance rows remain `NOT RUN`. [Current implementation and remaining work](docs/v4/progress.md#current-state)
 
-The checkout extends recovery and rollback through migration `0063`, which can issue an unclaimed fixture successor permit for the exact original claimed publication. The validation record identifies the exact wheel and OCI image for each completed fixture rehearsal and tracks hosted CI and named-target acceptance separately. [Validation and scope](docs/v4/validation.md)
+The checkout extends recovery and rollback through migration `0064`, which can record a dedicated claim for the exact fixture successor permit. The validation record identifies the exact wheel and OCI image for each completed fixture rehearsal and tracks hosted CI and named-target acceptance separately. [Validation and scope](docs/v4/validation.md)
 
 **Initial audit/design checkpoint (frozen scope):** COMPLETE_REVIEWED only for source `7c1ddcda280b510048ad61106c406171edd64f18` and environment `18b15955b9a3be547bd1998ac2c1fce759c99d647fc3eeaa0ea21858e7a81436`. Five increments were required; five designs COMPLETE_REVIEWED; implementation and target qualification NOT RUN; 22 final-entry rows remain non-PASS; RG0/RG1 HELD; Slice 7/P2 BLOCKED; production disabled; main unmerged.
 

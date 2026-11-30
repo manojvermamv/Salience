@@ -43,6 +43,9 @@ ROLLBACK_MIGRATION_HEAD_V9 = "0062_p1_claimed_successor_stage"
 ROLLBACK_VERIFIER_ABI_V10 = "salience.p1-recovery-rollback-verifier.v10"
 ROLLBACK_INVENTORY_SCHEMA_V10 = "salience.p1-recovery-rollback-inventory.v10"
 ROLLBACK_MIGRATION_HEAD_V10 = "0063_p1_claimed_successor_issue"
+ROLLBACK_VERIFIER_ABI_V11 = "salience.p1-recovery-rollback-verifier.v11"
+ROLLBACK_INVENTORY_SCHEMA_V11 = "salience.p1-recovery-rollback-inventory.v11"
+ROLLBACK_MIGRATION_HEAD_V11 = "0064_p1_claimed_successor_claim"
 _CLAIMED_CLOSURE_SCHEMA = "salience.p1-claimed-publication-closure.v1"
 _CLAIMED_CLOSURES = "claimed_publication_closures"
 _CLAIMED_CLOSURE_UUID_KEYS = frozenset({
@@ -860,6 +863,12 @@ def read_p1_recovery_rollback_inventory_v9(
 def validate_recovery_rollback_inventory_v10(
     inventory: object, *, workspace_id: UUID,
 ) -> tuple[RecoveryRollbackRouteClaimV2, ...]:
+    return _validate_successor_issue_inventory(inventory, workspace_id=workspace_id, claimed_permits={})
+
+
+def _validate_successor_issue_inventory(
+    inventory: object, *, workspace_id: UUID, claimed_permits: Mapping[str, str],
+) -> tuple[RecoveryRollbackRouteClaimV2, ...]:
     relation = "claimed_successor_issues"
     if (
         not isinstance(inventory, dict)
@@ -920,7 +929,7 @@ def validate_recovery_rollback_inventory_v10(
             or successor.get("generation") != 2 or successor.get("operation_id") != stage.get("operation_id")
             or successor.get("route_fence_decision_id") != issue["route_decision_id"]
             or pointer.get("generation") != 2 or pointer.get("current_permit_id") != issue["successor_permit_id"]
-            or pointer.get("current_claim_id") is not None
+            or pointer.get("current_claim_id") != claimed_permits.get(issue["successor_permit_id"])
         ):
             raise RecoveryRollbackVerificationError("rollback claimed successor issue differs from its source")
         seen_stages.add(issue["stage_command_id"])
@@ -935,6 +944,131 @@ def read_p1_recovery_rollback_inventory_v10(
         database_url, workspace_id, ROLLBACK_MIGRATION_HEAD_V10,
         "SELECT public.v4_p1_recovery_rollback_inventory_v10(%s)",
         validate_recovery_rollback_inventory_v10,
+    )
+
+
+def validate_recovery_rollback_inventory_v11(
+    inventory: object, *, workspace_id: UUID,
+) -> tuple[RecoveryRollbackRouteClaimV2, ...]:
+    relation = "claimed_successor_claims"
+    if (
+        not isinstance(inventory, dict)
+        or inventory.get("schema_version") != ROLLBACK_INVENTORY_SCHEMA_V11
+        or inventory.get("migration_head") != ROLLBACK_MIGRATION_HEAD_V11
+    ):
+        raise RecoveryRollbackVerificationError("rollback v11 inventory envelope is incomplete")
+    receipts, counts = inventory.get(relation), inventory.get("relation_counts")
+    if (
+        not isinstance(receipts, list) or not isinstance(counts, dict)
+        or type(counts.get(relation)) is not int or counts[relation] != len(receipts)
+    ):
+        raise RecoveryRollbackVerificationError("rollback successor claim inventory is incomplete")
+    legacy = {key: value for key, value in inventory.items() if key != relation}
+    legacy["schema_version"] = ROLLBACK_INVENTORY_SCHEMA_V10
+    legacy["migration_head"] = ROLLBACK_MIGRATION_HEAD_V10
+    legacy["relation_counts"] = {key: value for key, value in counts.items() if key != relation}
+
+    ids = {"command_id", "issue_command_id", "decision_id", "route_decision_id", "successor_claim_id", "run_attestation_id"}
+    lineage = {
+        "work_id", "workspace_id", "case_id", "operation_id", "permit_id", "claim_id", "successor_permit_id",
+        "generation", "case_revision", "workspace_stop_revision", "goal_stop_revision",
+        "workflow_namespace", "workflow_id", "run_id",
+    }
+    claimed_permits = {}
+    seen_commands = set()
+    seen_claims = set()
+    for receipt in receipts:
+        if not isinstance(receipt, dict) or receipt.keys() != ids | lineage | {
+            "schema_version", "recorded_at", "expires_at", "hold_deadline", "run_attested_at",
+        }:
+            raise RecoveryRollbackVerificationError("rollback successor claim receipt is incomplete")
+        for key in ids | {"work_id", "workspace_id", "case_id", "operation_id", "permit_id", "claim_id", "successor_permit_id"}:
+            _uuid(receipt[key], f"successor claim {key}")
+        permit = receipt["successor_permit_id"]
+        if (
+            permit in claimed_permits or receipt["command_id"] in seen_commands
+            or receipt["successor_claim_id"] in seen_claims
+            or receipt["schema_version"] != "salience.p1-claimed-publication-successor-claim.v1"
+        ):
+            raise RecoveryRollbackVerificationError("rollback successor claim receipt is invalid")
+        claimed_permits[permit] = receipt["successor_claim_id"]
+        seen_commands.add(receipt["command_id"])
+        seen_claims.add(receipt["successor_claim_id"])
+    routes = _validate_successor_issue_inventory(legacy, workspace_id=workspace_id, claimed_permits=claimed_permits)
+    issues = {issue["command_id"]: issue for issue in inventory["claimed_successor_issues"]}
+    claims = {claim["claim_id"]: claim for claim in inventory["production_claims"]}
+    work_items = {work["work_id"]: work for work in inventory["recovery_work"]}
+    schema = "salience.p1-claimed-publication-successor-claim.v1"
+    kind = "claimed_publication_successor_claim"
+    events = {
+        event["event_id"]: event for event in inventory["recovery_events"]
+        if event.get("event_kind") == kind
+        or isinstance(event.get("payload"), dict) and event["payload"].get("schema_version") == schema
+    }
+    if events.keys() != seen_commands:
+        raise RecoveryRollbackVerificationError("rollback successor claim event inventory is incomplete")
+    for receipt in receipts:
+        issue = issues.get(receipt["issue_command_id"], {})
+        claim = claims.get(receipt["successor_claim_id"], {})
+        work = work_items.get(receipt["work_id"], {})
+        event = events[receipt["command_id"]]
+        event_key = f"claimed-publication-successor-claim:{receipt['operation_id']}"
+        # The database hashes the flat receipt in PostgreSQL jsonb text order.
+        receipt_bytes = json.dumps({
+            key: receipt[key] for key in sorted(receipt, key=lambda key: (len(key), key))
+        }, ensure_ascii=False).encode()
+        expected_proof = {
+            key: receipt[key] for key in (
+                "operation_id", "work_id", "case_id", "command_id", "route_decision_id",
+                "workspace_stop_revision", "goal_stop_revision",
+            )
+        } | {
+            "schema_version": schema, "event_key": event_key, "source_id": receipt["case_id"],
+            "request_fingerprint": work.get("request_fingerprint"), "policy_decision_id": receipt["decision_id"],
+            "evidence_sha256": hashlib.sha256(receipt_bytes).hexdigest(),
+        }
+        authority_ids = {receipt[key] for key in ("command_id", "decision_id", "route_decision_id", "run_attestation_id")}
+        if (
+            any(receipt[key] != issue.get(key) for key in lineage)
+            or len(authority_ids) != 4
+            or any(issue.get(key) in authority_ids for key in ("command_id", "decision_id", "route_decision_id"))
+            or claim.get("permit_id") != receipt["successor_permit_id"]
+            or claim.get("operation_id") != receipt["operation_id"]
+            or claim.get("generation") != 2 or claim.get("route_fence_decision_id") != receipt["route_decision_id"]
+            or event.get("work_id") != receipt["work_id"] or event.get("event_kind") != kind
+            or event.get("event_key") != event_key or event.get("payload") != expected_proof
+            or event.get("actor_id") != work.get("owner_id") or event.get("policy_decision_id") != receipt["decision_id"]
+        ):
+            raise RecoveryRollbackVerificationError("rollback successor claim receipt differs from its source")
+        try:
+            recorded, expires, hold, issued, permit_expiry, claimed, issued_hold, attested, occurred, created = (
+                datetime.fromisoformat(value) for value in (
+                    receipt["recorded_at"], receipt["expires_at"], receipt["hold_deadline"],
+                    issue["recorded_at"], issue["permit_expires_at"], claim["claimed_at"], issue["hold_deadline"],
+                    receipt["run_attested_at"], event["occurred_at"], event["created_at"],
+                )
+            )
+            if (
+                any(value.utcoffset() is None for value in (
+                    recorded, expires, hold, issued, permit_expiry, claimed, issued_hold, attested, occurred, created,
+                ))
+                or not issued <= attested <= recorded == claimed == occurred == created < expires <= min(permit_expiry, hold)
+                or recorded - attested > timedelta(seconds=10)
+                or hold != issued_hold
+            ):
+                raise ValueError("invalid claim time bounds")
+        except (KeyError, ValueError, TypeError) as error:
+            raise RecoveryRollbackVerificationError("rollback successor claim times are invalid") from error
+    return routes
+
+
+def read_p1_recovery_rollback_inventory_v11(
+    database_url: str, *, workspace_id: UUID,
+) -> RecoveryRollbackInventoryV2:
+    return _read_workspace_inventory(
+        database_url, workspace_id, ROLLBACK_MIGRATION_HEAD_V11,
+        "SELECT public.v4_p1_recovery_rollback_inventory_v11(%s)",
+        validate_recovery_rollback_inventory_v11,
     )
 
 
@@ -1237,6 +1371,16 @@ def verify_p1_recovery_rollback_v10(
 ) -> RecoveryRollbackInventoryV2:
     return _verify_workspace_readbacks(
         read_p1_recovery_rollback_inventory_v10(database_url, workspace_id=workspace_id),
+        route_authority, temporal_readback,
+    )
+
+
+def verify_p1_recovery_rollback_v11(
+    database_url: str, *, workspace_id: UUID,
+    route_authority: RouteLeaseAuthority, temporal_readback: TemporalWorkerReadback,
+) -> RecoveryRollbackInventoryV2:
+    return _verify_workspace_readbacks(
+        read_p1_recovery_rollback_inventory_v11(database_url, workspace_id=workspace_id),
         route_authority, temporal_readback,
     )
 

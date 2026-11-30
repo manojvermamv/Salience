@@ -27,7 +27,7 @@ _EXECUTE_ISSUE = (
 
 @pytest.fixture(scope="module")
 def controller_database():
-    with _opening_database() as database:
+    with _opening_database("0063_p1_claimed_successor_issue") as database:
         yield database
 
 

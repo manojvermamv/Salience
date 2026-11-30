@@ -147,6 +147,12 @@ The fixture issuance command consumes the exact staged decision and requires fre
 
 Rollback v10 checks the issuance receipt, stage, predecessor, successor and dispatch pointer at the exact migration head. The v9 reader remains bound to `0062`. The read-only inventory keeps its ten-second statement timeout and follows the declared join order to limit query planning time.
 
+### Guarded claimed publication successor claim
+
+Migration `0064` binds a dedicated fixture claim to the retained issuance receipt, original Temporal execution, and fresh claim and route decisions. The claim row, dispatch pointer, and immutable receipt commit together. The generic claim path continues to deny these permits. An exact replay returns the recorded claim without creating another. The claim preserves the original effect and reservation for recovery. Gateway submission and settlement remain separate.
+
+Rollback v11 checks the claim receipt against issuance, the exact execution attestation, and the generation-two dispatch pointer. Historical rollback v10 still requires `0063`.
+
 ### Claimed publication recovery wait
 
 An isolated fixture worker configured for the exact operation, permit and Temporal run can keep that run open after an inconclusive lookup for a claimed publication. The worker persists the canonical liability hold and absolute wait deadline before returning the wait state. If the activity reply is lost, the retry reads that deadline and resumes the hold before any further provider read. The wait is bounded by the configured interval, the original execution deadline, and the approval deadline. A cancellation signal ends the wait with the liability held. The wait issues no successor permit and performs no provider mutation.

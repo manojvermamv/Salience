@@ -26,7 +26,7 @@ def _issue(connection, work_id, command):
 
 @pytest.fixture(scope="module")
 def stage_database():
-    with opening._opening_database() as database:
+    with opening._opening_database("0063_p1_claimed_successor_issue") as database:
         yield database
 
 

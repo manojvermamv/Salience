@@ -1226,7 +1226,7 @@
   "production_effects_enabled": false,
   "RG0": "HELD",
   "RG1": "HELD",
-  "source_lock_sha256": "79375a2a3f9e78182b23cb19fe9c6ce152ac6fd55acc03d57297e000019acc7b",
+  "source_lock_sha256": "099121e13f508438e894c287698f00acf00aac9dd1a6dc305d32d5db29586989",
   "verifiers": {
     "R02": [
       "tests/e2e/test_v4_worker_upgrade.py",
@@ -2460,7 +2460,7 @@
     "record_scope": "Historical Slice 2 candidate snapshot; retain candidate-bound counts and docs CI details for traceability.",
     "latest_local_candidate_record": "latest_local_candidate"
   },
-  "source_lock_scope": "Source and build-context inventory for guarded claimed publication successor issuance.",
+  "source_lock_scope": "Source and build-context inventory for the guarded fixture successor claim.",
   "task18_local_development_candidate": {
     "record_kind": "historical_local_development_candidate",
     "status": "HISTORICAL_PASS_LOCAL_DEVELOPMENT_QUALIFICATION; SUPERSEDED_AS_LATEST_BY_TASK35; EXTERNAL_ACCEPTANCE_NOT_RUN; PRODUCTION_GATES_HELD",
@@ -3368,14 +3368,14 @@
     "compose_worker_restart": "SKIPPED"
   },
   "current_p1_follow_up": {
-    "source_lock_sha256": "79375a2a3f9e78182b23cb19fe9c6ce152ac6fd55acc03d57297e000019acc7b",
+    "source_lock_sha256": "099121e13f508438e894c287698f00acf00aac9dd1a6dc305d32d5db29586989",
     "scope": "Local development checkout with injected targets and authorities",
     "artifact_build": "NOT RUN",
     "external_rows_not_run": 22,
     "external_final_audit": "NOT RUN",
     "production_recovery_case_lifecycle": "Local production-shaped lifecycle, expired-unclaimed resume, funded authorization, committed receipt replay, and protected intake of signed fixture closure proof for the exact original claim. Rollback ABI v8 checks the retained proof lineage. The legacy successor fence remains active.",
     "handoff": "docs/v4/progress.md#current-state",
-    "migration_head": "0063_p1_claimed_successor_issue",
+    "migration_head": "0064_p1_claimed_successor_claim",
     "external_artifact_qualification": "NOT RUN",
     "prior_fixture_image_rehearsal": {
       "application_commit": "f123336f65ef02417e6d63ee313768bc0a4d21ca",
@@ -3686,7 +3686,8 @@
       "installed_issue_tests_passed": 22,
       "compose_result_sha256": "3709621fade7a69bb66069d40f7a35e2ac966ef79383bf339283d1e854efa7c8",
       "installed_issue_result_sha256": "e877f2e1ddf0c4b7fd4a2d9a605ff9356e20db281ff74561f5d8a1d965011df2"
-    }
+    },
+    "fixture_claimed_successor_claim": "Dedicated fixture claim against the exact retained issuance receipt. Gateway dispatch and settlement are pending."
   },
   "published_p1_follow_up_ci": {
     "head_commit": "59d863c05804f0c7a9d240f3d6ca5923ddb1a586",

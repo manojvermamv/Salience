@@ -10,6 +10,12 @@ from uuid import UUID
 import psycopg
 from psycopg.types.json import Jsonb
 
+from salience.cycles._claimed_publication_successor_claim import (
+    ProductionClaimedPublicationSuccessorClaimCommand,
+    ProductionClaimedPublicationSuccessorClaimFixture,
+    ProductionClaimedPublicationSuccessorClaimReceipt,
+    claim_claimed_publication_successor,
+)
 from salience.cycles._claimed_publication_successor_issue import (
     ProductionClaimedPublicationSuccessorIssueCommand,
     ProductionClaimedPublicationSuccessorIssueFixture,
@@ -76,6 +82,7 @@ class ProductionRecoveryCaseController:
         commands: object,
         closure_trust: ProductionClaimedPublicationClosureTrust | None = None,
         successor_issue_fixture: ProductionClaimedPublicationSuccessorIssueFixture | None = None,
+        successor_claim_fixture: ProductionClaimedPublicationSuccessorClaimFixture | None = None,
     ) -> None:
         if not isinstance(repository, ProductionRecoveryWorkRepository):
             raise ValueError("production recovery work repository required")
@@ -88,6 +95,7 @@ class ProductionRecoveryCaseController:
         self.commands = commands
         self._closure_trust = closure_trust
         self._successor_issue_fixture = successor_issue_fixture
+        self._successor_claim_fixture = successor_claim_fixture
 
     def open_case(self, command: ProductionRecoveryCaseOpenCommand) -> ProductionRecoveryCaseOpenReceipt:
         return open_case(self.repository, self.authority, command)
@@ -107,6 +115,13 @@ class ProductionRecoveryCaseController:
     ) -> ProductionClaimedPublicationSuccessorIssueReceipt:
         return issue_claimed_publication_successor(
             self.repository, self.authority, self._closure_trust, self._successor_issue_fixture, command,
+        )
+
+    def claim_claimed_publication_successor(
+        self, command: ProductionClaimedPublicationSuccessorClaimCommand,
+    ) -> ProductionClaimedPublicationSuccessorClaimReceipt:
+        return claim_claimed_publication_successor(
+            self.repository, self.authority, self._closure_trust, self._successor_claim_fixture, command,
         )
 
     def execute_case_command(

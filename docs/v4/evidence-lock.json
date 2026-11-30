@@ -1,6 +1,6 @@
 {
-  "baseline_commit": "5433a88a6412bd4d1e9aa09f0b9bc6d492e3fd04",
-  "scope": "Source and build-context inventory for guarded claimed publication successor issuance.",
+  "baseline_commit": "0c7c5a071917a3857f9f8e194ad9aea9ae6defd4",
+  "scope": "Source and build-context inventory for the guarded fixture successor claim.",
   "files": [
     {
       "path": ".dockerignore",
@@ -287,6 +287,10 @@
       "sha256": "1fb541b71da3c6a114498b03092282768985ba209aafcdde5b53ff38f1b3653c"
     },
     {
+      "path": "migrations/versions/0064_p1_claimed_successor_claim.py",
+      "sha256": "22320f0f9651dd4fc7a23f108412f3b1fdde7ad4ed9978c263861eb9dd49610a"
+    },
+    {
       "path": "migrations/versions/__init__.py",
       "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     },
@@ -304,7 +308,7 @@
     },
     {
       "path": "scripts/launch-v4-publication-worker.py",
-      "sha256": "1dd6b98a38939ce283d4204830c887adf5832c9cc760968f0e0a51ba40fa3b5f"
+      "sha256": "d359ec1228d2e3800b6ecd03d7a21d63d34bad0520bec3f4261ff7544d0afc94"
     },
     {
       "path": "scripts/verify-browser-evidence.sh",
@@ -647,6 +651,10 @@
       "sha256": "4b0597095c2d04ff4465378767731101d7e4e20a68f121db7c960757a51f6d46"
     },
     {
+      "path": "src/salience/cycles/_claimed_publication_successor_claim.py",
+      "sha256": "7ccd4eb1ce1259e52aab6a204ef8cca5cfdc50e6f194f85be49870c0064436d2"
+    },
+    {
       "path": "src/salience/cycles/_claimed_publication_successor_issue.py",
       "sha256": "ea6e318e597d465d3bf83489068c5d17a2b55d37cec1e1ff7c56a2486fc6ab29"
     },
@@ -676,7 +684,7 @@
     },
     {
       "path": "src/salience/cycles/_production_recovery_control.py",
-      "sha256": "8d16f317f883c42914a6adda01aa6941670c6d7f279248139d570b0ddf17ff29"
+      "sha256": "7596a4f8445ea72d275a3a011cedc722febe12f572c8c19257478c39587b4fb1"
     },
     {
       "path": "src/salience/cycles/_production_recovery_coordinator.py",
@@ -764,7 +772,7 @@
     },
     {
       "path": "src/salience/cycles/p1_recovery_rollback.py",
-      "sha256": "ce1a0a3cc14232598223803f9c448ba590faa135b181c00b5e94af83b79fd07f"
+      "sha256": "5527f8675c05724a4e69d8faf4ce87efb6b5f6ecc97d4d556ab7618ac98ea97e"
     },
     {
       "path": "src/salience/cycles/p1_recovery_rollback_fixtures.py",
@@ -772,7 +780,7 @@
     },
     {
       "path": "src/salience/cycles/production_dispatch.py",
-      "sha256": "4263e227ca4a4f2f51d60fcf6667b18dabd8199155668baf19b9c7042a073c75"
+      "sha256": "3b1b443dfe22bdd44a87afeb88c575040c7379a4e5b80d086a6fcbe5bab99ea2"
     },
     {
       "path": "src/salience/cycles/production_intent_enrollment.py",
@@ -780,7 +788,7 @@
     },
     {
       "path": "src/salience/cycles/production_recovery.py",
-      "sha256": "66bbec037ac4e3cd2a3a00af1d3b3df9e309f5f1c7ac6954d6b7f108c1084106"
+      "sha256": "037258966c7ca55708cd5dea0ff059ba2333ad1f5e27c96c093d8406246aa970"
     },
     {
       "path": "src/salience/cycles/production_rollback_reader.py",
@@ -804,7 +812,7 @@
     },
     {
       "path": "src/salience/cycles/publication_recovery_compatibility.py",
-      "sha256": "17bf357aec40cdbf986fe3bc1115a166384499eb1c98ff02275f58e099917276"
+      "sha256": "5623b3eb1c2cf2efb747ded3a3c4f5d6345bdb4494513a26b1e0186b2acce571"
     },
     {
       "path": "src/salience/cycles/runtime.py",
@@ -1423,12 +1431,20 @@
       "sha256": "ab089a3c2beeed7dbc9b9ef2093b6f612ab15777eba41a2ba17faf6c51fb5b2d"
     },
     {
+      "path": "tests/integration/test_p1_claimed_publication_successor_claim.py",
+      "sha256": "7f2983c3c34c2cf487959361f2f0297c493be8e1e10882762d3042716e00e7ca"
+    },
+    {
+      "path": "tests/integration/test_p1_claimed_publication_successor_claim_controller.py",
+      "sha256": "0f5582e2c5abf7bab77e364caefe35b964a419ded93191f6c43142a4ea5811ca"
+    },
+    {
       "path": "tests/integration/test_p1_claimed_publication_successor_issue.py",
-      "sha256": "193482d946f61fc9b53370b851fcec3a7636cb145c898468f67468f9cce5397b"
+      "sha256": "60fadefe3ff677c61baa33a5c4d24a16898843acf3f30f21a1636690b1945728"
     },
     {
       "path": "tests/integration/test_p1_claimed_publication_successor_issue_controller.py",
-      "sha256": "fc47ba575070531d4b662e188dc4623cc4679fb947f529a8668664a535d97070"
+      "sha256": "8112d7ac50266566b0b8cce3a50753c56be08015cedc4ce0667d259f32877081"
     },
     {
       "path": "tests/integration/test_p1_claimed_publication_successor_stage.py",
@@ -1480,7 +1496,7 @@
     },
     {
       "path": "tests/integration/test_p1_production_routing.py",
-      "sha256": "33c94d61fe87432cb004adba368663625fd5b069b100c5e0265e9c208cdd75ec"
+      "sha256": "cbedb065ff81f2c888ff04d1592473cfca8f4d9705174918e90edd5443264d91"
     },
     {
       "path": "tests/integration/test_p1_production_schedule_fencing.py",
@@ -1588,7 +1604,7 @@
     },
     {
       "path": "tests/integration/test_v4_migrations.py",
-      "sha256": "8b8c98d98d07a742d5c98156fac8a5eb31f447723121a04869690938ee175b0f"
+      "sha256": "5e2330b30f9a57368a0199ab25e87a6fbb67e8817259af0df2d00eb0040134f3"
     },
     {
       "path": "tests/integration/test_v4_native_publication_schedules.py",
@@ -1616,7 +1632,7 @@
     },
     {
       "path": "tests/integration/test_v4_publication_recovery_floor.py",
-      "sha256": "49d9acb33474de94a40eb229e19b1fd7a35b1a1784095ad25b1764bf38a0e0e8"
+      "sha256": "ee297a47f28a1a900cf33b6398b8c6700d235bb2b5fa3537a7f9ba0e15667975"
     },
     {
       "path": "tests/integration/test_v4_publication_recovery_holds.py",
@@ -3402,5 +3418,10 @@
     "record_commit": "5433a88a6412bd4d1e9aa09f0b9bc6d492e3fd04",
     "record_path": "docs/v4/evidence-lock.json",
     "sha256": "ea45f382f1a492e93cd6f87a816e5c47406f80a2e4f8dd8515278cc809e69c85"
+  },
+  "preceding_p1_claimed_successor_claim_lock": {
+    "record_commit": "0c7c5a071917a3857f9f8e194ad9aea9ae6defd4",
+    "record_path": "docs/v4/evidence-lock.json",
+    "sha256": "79375a2a3f9e78182b23cb19fe9c6ce152ac6fd55acc03d57297e000019acc7b"
   }
 }

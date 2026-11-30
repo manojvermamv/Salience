@@ -1,5 +1,12 @@
 """Public facade for effects-disabled production recovery contracts."""
 
+from salience.cycles._claimed_publication_successor_claim import (
+    ProductionClaimedPublicationSuccessorClaimAuthorization,
+    ProductionClaimedPublicationSuccessorClaimCommand,
+    ProductionClaimedPublicationSuccessorClaimFixture,
+    ProductionClaimedPublicationSuccessorClaimReceipt,
+    ProductionClaimedPublicationSuccessorClaimRunAttestation,
+)
 from salience.cycles._claimed_publication_successor_issue import (
     ProductionClaimedPublicationSuccessorIssueAuthorization,
     ProductionClaimedPublicationSuccessorIssueCommand,
@@ -54,6 +61,9 @@ __all__ = [
     "ProductionAlertTarget", "ProductionCaseDeadlineCommand",
     "ProductionClaimedPublicationClosureAuthorization", "ProductionClaimedPublicationClosureCommand",
     "ProductionClaimedPublicationClosureReceipt", "ProductionClaimedPublicationClosureTrust",
+    "ProductionClaimedPublicationSuccessorClaimAuthorization", "ProductionClaimedPublicationSuccessorClaimCommand",
+    "ProductionClaimedPublicationSuccessorClaimFixture", "ProductionClaimedPublicationSuccessorClaimReceipt",
+    "ProductionClaimedPublicationSuccessorClaimRunAttestation",
     "ProductionClaimedPublicationSuccessorIssueAuthorization", "ProductionClaimedPublicationSuccessorIssueCommand",
     "ProductionClaimedPublicationSuccessorIssueFixture", "ProductionClaimedPublicationSuccessorIssueReceipt",
     "ProductionClaimedPublicationSuccessorStageAuthorization", "ProductionClaimedPublicationSuccessorStageCommand",

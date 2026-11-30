@@ -55,6 +55,7 @@ _REASON_CODES = frozenset(
         "budget_missing",
         "budget_unavailable",
         "claimed_publication_reissue_requires_finality",
+        "fixture_successor_requires_dedicated_command",
         "context_invalid",
         "current_operation_missing",
         "dispatch_already_claimed",
@@ -601,7 +602,7 @@ class ProductionEffectDispatch:
                 renewal_authorization = None
                 renewal_deadline = None
                 if predecessor_permit_id is None:
-                    self._deny_legacy_publication_reissue(connection, request)
+                    self._deny_guarded_publication_reissue(connection, request)
                     recovery_work_id = self._prelock_recovery_work(connection, request)
                 else:
                     arguments = (
@@ -932,7 +933,7 @@ class ProductionEffectDispatch:
                     "idempotency_key"
                 ]:
                     raise ProductionAuthorizationDenied("invalid_binding")
-                self._deny_legacy_publication_reissue(connection, request)
+                self._deny_guarded_publication_reissue(connection, request)
                 facts = self._load_authority(connection, request, require_unused_funding=request.generation == 1)
                 decision: RouteFenceDecision | None = None
                 try:
@@ -1175,7 +1176,7 @@ class ProductionEffectDispatch:
                     return None
                 request = self._request_from_snapshot(permit["request_snapshot"])
                 try:
-                    self._deny_legacy_publication_reissue(connection, request)
+                    self._deny_guarded_publication_reissue(connection, request)
                 except ProductionAuthorizationDenied:
                     return None
                 binding = request.publication_binding
@@ -1666,8 +1667,7 @@ class ProductionEffectDispatch:
                     )
                 facts: _AuthorityFacts | None = None
                 try:
-                    if action_kind in {"delivery", "submit", "cancel"}:
-                        self._deny_legacy_publication_reissue(connection, request)
+                    self._deny_guarded_publication_reissue(connection, request, action_kind=action_kind)
                     facts = self._load_authority(connection, request)
                     self._validate_permit_row(permit, request, facts)
                     now = self._database_time(connection)
@@ -2623,15 +2623,23 @@ class ProductionEffectDispatch:
         )
 
     @staticmethod
-    def _deny_legacy_publication_reissue(connection, request: ProductionPermitRequest) -> None:
+    def _deny_guarded_publication_reissue(
+        connection, request: ProductionPermitRequest, *, action_kind: str | None = None,
+    ) -> None:
         if request.generation < 2 or request.publication_binding is None:
             return
-        legacy_proof = connection.execute(
-            """SELECT 1 FROM public.v4_production_recovery_events
-               WHERE event_id=%s AND event_kind='same_operation_no_effect_reissue'""",
+        proof = connection.execute(
+            """SELECT event_kind FROM public.v4_production_recovery_events
+               WHERE event_id=%s AND event_kind IN (
+                   'same_operation_no_effect_reissue', 'claimed_publication_successor_issue'
+               )""",
             (request.recovery_command_id,),
         ).fetchone()
-        if legacy_proof is not None:
+        if proof is None:
+            return
+        if proof["event_kind"] == "claimed_publication_successor_issue":
+            raise ProductionAuthorizationDenied("fixture_successor_requires_dedicated_command")
+        if action_kind in {None, "delivery", "submit", "cancel"}:
             raise ProductionAuthorizationDenied("claimed_publication_reissue_requires_finality")
 
     @staticmethod
