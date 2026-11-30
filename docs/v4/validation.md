@@ -141,6 +141,12 @@ Migration `0062` records a fixture stage decision for the exact retained closure
 
 Rollback ABI v9 inventories the staged decisions alongside closure and recovery history. The v8 reader remains bound to `0061`. The rollback reader disables PostgreSQL JIT for its read-only transaction to leave the ten-second read budget available for the nested inventory query. A later permit transaction needs a separate route fence and must bind the staged decision to issuance and claim.
 
+### Guarded claimed publication successor issue
+
+The fixture issuance command consumes the exact staged decision and requires fresh issue and route authority. The transaction records an immutable issuance receipt, creates a second-generation permit for the original request and key, and advances the dispatch pointer together. The successor remains unclaimed. Migration `0063` denies direct claim of this permit and the legacy finality fence remains active. Original-run claim and gateway submission require a separate guarded continuation.
+
+Rollback v10 checks the issuance receipt, stage, predecessor, successor and dispatch pointer at the exact migration head. The v9 reader remains bound to `0062`. The read-only inventory keeps its ten-second statement timeout and follows the declared join order to limit query planning time.
+
 ### Claimed publication recovery wait
 
 An isolated fixture worker configured for the exact operation, permit and Temporal run can keep that run open after an inconclusive lookup for a claimed publication. The worker persists the canonical liability hold and absolute wait deadline before returning the wait state. If the activity reply is lost, the retry reads that deadline and resumes the hold before any further provider read. The wait is bounded by the configured interval, the original execution deadline, and the approval deadline. A cancellation signal ends the wait with the liability held. The wait issues no successor permit and performs no provider mutation.

@@ -40,6 +40,9 @@ ROLLBACK_MIGRATION_HEAD_V8 = "0061_p1_claimed_closure_evidence"
 ROLLBACK_VERIFIER_ABI_V9 = "salience.p1-recovery-rollback-verifier.v9"
 ROLLBACK_INVENTORY_SCHEMA_V9 = "salience.p1-recovery-rollback-inventory.v9"
 ROLLBACK_MIGRATION_HEAD_V9 = "0062_p1_claimed_successor_stage"
+ROLLBACK_VERIFIER_ABI_V10 = "salience.p1-recovery-rollback-verifier.v10"
+ROLLBACK_INVENTORY_SCHEMA_V10 = "salience.p1-recovery-rollback-inventory.v10"
+ROLLBACK_MIGRATION_HEAD_V10 = "0063_p1_claimed_successor_issue"
 _CLAIMED_CLOSURE_SCHEMA = "salience.p1-claimed-publication-closure.v1"
 _CLAIMED_CLOSURES = "claimed_publication_closures"
 _CLAIMED_CLOSURE_UUID_KEYS = frozenset({
@@ -854,6 +857,87 @@ def read_p1_recovery_rollback_inventory_v9(
     )
 
 
+def validate_recovery_rollback_inventory_v10(
+    inventory: object, *, workspace_id: UUID,
+) -> tuple[RecoveryRollbackRouteClaimV2, ...]:
+    relation = "claimed_successor_issues"
+    if (
+        not isinstance(inventory, dict)
+        or inventory.get("schema_version") != ROLLBACK_INVENTORY_SCHEMA_V10
+        or inventory.get("migration_head") != ROLLBACK_MIGRATION_HEAD_V10
+    ):
+        raise RecoveryRollbackVerificationError("rollback v10 inventory envelope is incomplete")
+    issues, counts = inventory.get(relation), inventory.get("relation_counts")
+    if (
+        not isinstance(issues, list) or not isinstance(counts, dict)
+        or type(counts.get(relation)) is not int or counts[relation] != len(issues)
+    ):
+        raise RecoveryRollbackVerificationError("rollback claimed successor issue inventory is incomplete")
+    legacy = {key: value for key, value in inventory.items() if key != relation}
+    legacy["schema_version"] = ROLLBACK_INVENTORY_SCHEMA_V9
+    legacy["migration_head"] = ROLLBACK_MIGRATION_HEAD_V9
+    legacy["relation_counts"] = {key: value for key, value in counts.items() if key != relation}
+    routes = validate_recovery_rollback_inventory_v9(legacy, workspace_id=workspace_id)
+
+    stages = {row["command_id"]: row for row in inventory["claimed_successor_stages"]}
+    permits = {row["permit_id"]: row for row in inventory["production_permits"]}
+    pointers = {row["operation_id"]: row for row in inventory["production_current_pointers"]}
+    lineage_keys = {
+        "work_id", "workspace_id", "case_id", "operation_id", "permit_id", "claim_id", "closure_id",
+        "case_revision", "workspace_stop_revision", "goal_stop_revision", "workflow_namespace",
+        "workflow_id", "run_id",
+    }
+    ids = {"command_id", "stage_command_id", "decision_id", "route_decision_id", "successor_permit_id"}
+    time_keys = ("recorded_at", "permit_expires_at", "expires_at", "hold_deadline")
+    seen_stages, seen_successors = set(), set()
+    for issue in issues:
+        if not isinstance(issue, dict) or issue.keys() != lineage_keys | ids | set(time_keys) | {
+            "schema_version", "generation",
+        }:
+            raise RecoveryRollbackVerificationError("rollback claimed successor issue is incomplete")
+        for key in ids:
+            _uuid(issue[key], f"claimed successor issue {key}")
+        stage = stages.get(issue["stage_command_id"], {})
+        successor = permits.get(issue["successor_permit_id"], {})
+        pointer = pointers.get(stage.get("operation_id"), {})
+        try:
+            recorded, permit_expiry, expiry, hold = [datetime.fromisoformat(issue[key]) for key in time_keys]
+            if (
+                any(value.utcoffset() is None for value in (recorded, permit_expiry, expiry, hold))
+                or not recorded < permit_expiry <= expiry
+                or hold != datetime.fromisoformat(stage["hold_deadline"])
+                or not permit_expiry <= min(hold, datetime.fromisoformat(stage["expires_at"]))
+                or datetime.fromisoformat(successor["expires_at"]) != permit_expiry
+            ):
+                raise ValueError("invalid issue time bounds")
+        except (KeyError, TypeError, ValueError) as error:
+            raise RecoveryRollbackVerificationError("rollback claimed successor issue times are invalid") from error
+        if (
+            issue["schema_version"] != "salience.p1-claimed-publication-successor-issue.v1"
+            or type(issue["generation"]) is not int or issue["generation"] != 2
+            or any(issue[key] != stage.get(key) for key in lineage_keys)
+            or issue["stage_command_id"] in seen_stages or issue["successor_permit_id"] in seen_successors
+            or successor.get("generation") != 2 or successor.get("operation_id") != stage.get("operation_id")
+            or successor.get("route_fence_decision_id") != issue["route_decision_id"]
+            or pointer.get("generation") != 2 or pointer.get("current_permit_id") != issue["successor_permit_id"]
+            or pointer.get("current_claim_id") is not None
+        ):
+            raise RecoveryRollbackVerificationError("rollback claimed successor issue differs from its source")
+        seen_stages.add(issue["stage_command_id"])
+        seen_successors.add(issue["successor_permit_id"])
+    return routes
+
+
+def read_p1_recovery_rollback_inventory_v10(
+    database_url: str, *, workspace_id: UUID,
+) -> RecoveryRollbackInventoryV2:
+    return _read_workspace_inventory(
+        database_url, workspace_id, ROLLBACK_MIGRATION_HEAD_V10,
+        "SELECT public.v4_p1_recovery_rollback_inventory_v10(%s)",
+        validate_recovery_rollback_inventory_v10,
+    )
+
+
 def _read_workspace_inventory(
     database_url: str, workspace_id: UUID, migration: str, query: str, validate,
 ) -> RecoveryRollbackInventoryV2:
@@ -869,6 +953,8 @@ def _read_workspace_inventory(
             connection.execute("SET LOCAL statement_timeout='10s'")
             # The nested inventory functions can otherwise spend the readback budget compiling queries.
             connection.execute("SET LOCAL jit=off")
+            connection.execute("SET LOCAL join_collapse_limit=1")
+            connection.execute("SET LOCAL from_collapse_limit=1")
             heads = connection.execute(
                 "SELECT version_num FROM public.alembic_version"
             ).fetchall()
@@ -1141,6 +1227,16 @@ def verify_p1_recovery_rollback_v9(
 ) -> RecoveryRollbackInventoryV2:
     return _verify_workspace_readbacks(
         read_p1_recovery_rollback_inventory_v9(database_url, workspace_id=workspace_id),
+        route_authority, temporal_readback,
+    )
+
+
+def verify_p1_recovery_rollback_v10(
+    database_url: str, *, workspace_id: UUID,
+    route_authority: RouteLeaseAuthority, temporal_readback: TemporalWorkerReadback,
+) -> RecoveryRollbackInventoryV2:
+    return _verify_workspace_readbacks(
+        read_p1_recovery_rollback_inventory_v10(database_url, workspace_id=workspace_id),
         route_authority, temporal_readback,
     )
 

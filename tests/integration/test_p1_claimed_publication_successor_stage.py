@@ -29,7 +29,7 @@ _INVENTORY = "public.v4_p1_recovery_rollback_inventory_v9"
 
 @pytest.fixture(scope="module")
 def stage_database():
-    with opening._opening_database() as database:
+    with opening._opening_database("0062_p1_claimed_successor_stage") as database:
         yield database
 
 

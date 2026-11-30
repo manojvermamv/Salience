@@ -783,3 +783,16 @@ The original fixture run checks a retained closure during its durable wait. [Ver
 | `docs/v4/IMPLEMENTATION-BLUEPRINT.md` | `1a94862ddf2bf2eac02096eddfa3dba837a4a2b1c9b03d111cda4d62be10b5ab` |
 | `docs/v4/evidence-lock.json` | `ea45f382f1a492e93cd6f87a816e5c47406f80a2e4f8dd8515278cc809e69c85` |
 | `docs/v4/p1-qualification-matrix.json` | `ae1a564e2f7f553c99619857f8b2be436c041b48e392ae5512e458db025ed484` |
+
+## P1 claimed successor issuance evidence hashes — 2026-11-29
+
+[Validation and scope](validation.md#guarded-claimed-publication-successor-issue)
+
+| Path | SHA-256 |
+| --- | --- |
+| `README.md` | `a2fe9e3eeeeca3b3bbec84816099d3f230ff7cfcc5e408f85b45be1ddce3860d` |
+| `docs/v4/validation.md` | `467d60ea5d2f16815a6328816e68394d2f9420abd9d2c5a5b42fc8761a547c82` |
+| `docs/v4/progress.md` | `f2a409069422356d404e91c86dd05d6d84734ff559a1694fa3a069de8c25af0f` |
+| `docs/v4/IMPLEMENTATION-BLUEPRINT.md` | `a49269b1ea8427e3ca2b27e829385f0b80a5a8f7d634cc8a7dff482d59bc0138` |
+| `docs/v4/evidence-lock.json` | `79375a2a3f9e78182b23cb19fe9c6ce152ac6fd55acc03d57297e000019acc7b` |
+| `docs/v4/p1-qualification-matrix.json` | `a21968e20b21c4eaffb9e514a6f60c774d157ece394f50be1060ef5c7c871b2e` |

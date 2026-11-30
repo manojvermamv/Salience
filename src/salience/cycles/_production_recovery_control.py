@@ -10,6 +10,12 @@ from uuid import UUID
 import psycopg
 from psycopg.types.json import Jsonb
 
+from salience.cycles._claimed_publication_successor_issue import (
+    ProductionClaimedPublicationSuccessorIssueCommand,
+    ProductionClaimedPublicationSuccessorIssueFixture,
+    ProductionClaimedPublicationSuccessorIssueReceipt,
+    issue_claimed_publication_successor,
+)
 from salience.cycles._claimed_publication_successor_stage import (
     ProductionClaimedPublicationSuccessorStageCommand,
     ProductionClaimedPublicationSuccessorStageReceipt,
@@ -69,6 +75,7 @@ class ProductionRecoveryCaseController:
         authority: ProductionRecoveryAuthority,
         commands: object,
         closure_trust: ProductionClaimedPublicationClosureTrust | None = None,
+        successor_issue_fixture: ProductionClaimedPublicationSuccessorIssueFixture | None = None,
     ) -> None:
         if not isinstance(repository, ProductionRecoveryWorkRepository):
             raise ValueError("production recovery work repository required")
@@ -80,6 +87,7 @@ class ProductionRecoveryCaseController:
         self.authority = authority
         self.commands = commands
         self._closure_trust = closure_trust
+        self._successor_issue_fixture = successor_issue_fixture
 
     def open_case(self, command: ProductionRecoveryCaseOpenCommand) -> ProductionRecoveryCaseOpenReceipt:
         return open_case(self.repository, self.authority, command)
@@ -93,6 +101,13 @@ class ProductionRecoveryCaseController:
         self, command: ProductionClaimedPublicationSuccessorStageCommand,
     ) -> ProductionClaimedPublicationSuccessorStageReceipt:
         return stage_claimed_publication_successor(self.repository, self.authority, self._closure_trust, command)
+
+    def issue_claimed_publication_successor(
+        self, command: ProductionClaimedPublicationSuccessorIssueCommand,
+    ) -> ProductionClaimedPublicationSuccessorIssueReceipt:
+        return issue_claimed_publication_successor(
+            self.repository, self.authority, self._closure_trust, self._successor_issue_fixture, command,
+        )
 
     def execute_case_command(
         self, command: ProductionRecoveryCaseCommand

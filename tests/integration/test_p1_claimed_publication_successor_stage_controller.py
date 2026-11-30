@@ -33,7 +33,7 @@ _DURATION = timedelta(minutes=2)
 
 @pytest.fixture(scope="module")
 def controller_database():
-    with _opening_database() as database:
+    with _opening_database("0062_p1_claimed_successor_stage") as database:
         yield database
 
 
