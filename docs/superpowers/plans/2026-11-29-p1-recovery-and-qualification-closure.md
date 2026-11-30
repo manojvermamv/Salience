@@ -9,6 +9,10 @@ The baseline for this plan is branch commit `092b3f7`. The [current handoff](../
 - A mock gateway verifies predecessor closure in its own SQLite store. It accepts an exact generation-two send once with the original key and denies delayed generation-one sends. A separately enrolled Temporal fixture checks the retained closure on the original run using the PostgreSQL hold deadline.
 - The signed acceptance checker enforces named checks per target and separates pre-audit readiness from final audit. The exact fixture image for `f123336` is recorded. The two subsequent changes need exact-image evidence, and hosted CI is tracked separately.
 
+## Current fixture checkpoint
+
+The `0064` fixture checkpoint adds the restricted claim on the original Temporal execution, exact replay, and rollback verifier v11. The exact local image rehearsal is recorded separately. The remaining local recovery path starts with a dedicated send authorization on that execution and ends with one recorded mock acceptance and one canonical settlement. After cancellation or expiry, the workflow may recover an already recorded acceptance by readback. The workflow holds unresolved liabilities for further recovery. [Fixture claim and evidence](../../v4/validation.md#guarded-claimed-publication-successor-claim)
+
 ## Work in order
 
 1. Retain signed regression coverage for final auditor independence from the owner, operator and reviewer on child targets. The validator already enforces these exclusions. Preserve the synthetic package disposition and the release ledgers.

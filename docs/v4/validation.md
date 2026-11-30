@@ -137,13 +137,13 @@ An explicitly enrolled fixture run can receive one closure ID to check during th
 
 ### Guarded claimed publication successor stage
 
-Migration `0062` records a fixture stage decision for the exact retained closure, original Temporal namespace and run, live case revision, stop revisions, and durable hold deadline. The restricted writer rechecks the canonical graph and current authority under lock. An exact replay uses the original immutable receipt. The staged decision preserves the original dispatch pointer and funding liability. Guarded issuance, claim, and mock acceptance on the original run remain open.
+Migration `0062` records a fixture stage decision for the exact retained closure, original Temporal namespace and run, live case revision, stop revisions, and durable hold deadline. The restricted writer rechecks the canonical graph and current authority under lock. An exact replay uses the original immutable receipt. The staged decision preserves the original dispatch pointer and funding liability. At this checkpoint, the successor still needed issuance and claim before mock acceptance on the original run.
 
 Rollback ABI v9 inventories the staged decisions alongside closure and recovery history. The v8 reader remains bound to `0061`. The rollback reader disables PostgreSQL JIT for its read-only transaction to leave the ten-second read budget available for the nested inventory query. A later permit transaction needs a separate route fence and must bind the staged decision to issuance and claim.
 
 ### Guarded claimed publication successor issue
 
-The fixture issuance command consumes the exact staged decision and requires fresh issue and route authority. The transaction records an immutable issuance receipt, creates a second-generation permit for the original request and key, and advances the dispatch pointer together. The successor remains unclaimed. Migration `0063` denies direct claim of this permit and the legacy finality fence remains active. Original-run claim and gateway submission require a separate guarded continuation.
+The fixture issuance command consumes the exact staged decision and requires fresh issue and route authority. The transaction records an immutable issuance receipt, creates a second-generation permit for the original request and key, and advances the dispatch pointer together. At the `0063` head, the successor stays unclaimed and both direct claim and legacy reissue are fenced. Migration `0064` adds the dedicated fixture claim.
 
 Rollback v10 checks the issuance receipt, stage, predecessor, successor and dispatch pointer at the exact migration head. The v9 reader remains bound to `0062`. The read-only inventory keeps its ten-second statement timeout and follows the declared join order to limit query planning time.
 
@@ -181,11 +181,17 @@ After the producer-signed package returns `READY_FOR_FINAL_AUDIT`, the independe
 
 ### Local image and Compose restart rehearsal
 
+#### Exact `0064` successor claim fixture at `3e0b0c2`
+
+The clean application checkout built wheel SHA-256 `33f133650d898709e91c74f484a07ac494e1795314df3b130a1cedf7d1599a52` and OCI image index `sha256:408c1bdfcef2fa546705e5f2e7ccc2b181591e7026d907413bc538d730d7f52f`. The linux/amd64 manifest was `sha256:89bd83adb9e8551cd5eb58c8d69791211dc592bde38305e428ab22d36ca57c1b`. The archive verified all 15 referenced blobs and installed `pip check` passed. PostgreSQL reported `0064_p1_claimed_successor_claim`. The authenticated fixture worker registered workflow and activity pollers. The same image and manifest were observed at exit 137 after one mock acceptance. On restart, the workflow reconciled the acceptance into one canonical effect and two checkpoints. [Exact artifact and run digests](p1-qualification-matrix.json)
+
+All 28 installed claim tests passed through the restricted writer and the fixture controller, including original Temporal run readback, concurrent exact replay, generic dispatch denial, retained v11 evidence, and destructive downgrade refusal. The Compose restart exercised the existing mock recovery flow. An earlier poller probe stopped when Temporal returned an empty poller list. The successful run waited for both poller types. Successor send and settlement on the original run remain open. The installed API and worker enforced the production holds with networking disabled. The checker ran in the image with the source-pinned evidence and schema mounted read-only and reports `VALID / NO_GO / UNCHANGED`, with all 22 external rows `NOT RUN`.
+
 #### Exact `0063` successor issuance fixture at `9bada94`
 
 The clean application checkout built wheel SHA-256 `88a3552d0b4387800788f053867e0c05d90d2f39ba3113433c73952268977026` and local image `sha256:7b5201c48533e85c4e835857df45de7c6fa21b5d6e1d8fff03188df6417bef4b`. PostgreSQL reported `0063_p1_claimed_successor_issue`. The authenticated fixture worker registered two pollers, exited with code 137 after one mock acceptance, and reconciled it after restart into one canonical effect and two checkpoints.
 
-All 22 installed issuance tests passed. They exercised restricted issuance and exact replay, retained lineage in populated v10 rollback, and denial of direct claim. The Compose restart exercised the existing mock recovery flow. Successor claim, send, and settlement on the original run remain open.
+All 22 installed issuance tests passed. They exercised restricted issuance and exact replay, retained lineage in populated v10 rollback, and denial of direct claim. The Compose restart exercised the existing mock recovery flow. At this checkpoint, the original run still needed successor claim, send, and settlement.
 
 #### Exact `0062` successor staging fixture at `6cd1753`
 

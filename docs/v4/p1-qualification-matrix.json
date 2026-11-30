@@ -3687,7 +3687,28 @@
       "compose_result_sha256": "3709621fade7a69bb66069d40f7a35e2ac966ef79383bf339283d1e854efa7c8",
       "installed_issue_result_sha256": "e877f2e1ddf0c4b7fd4a2d9a605ff9356e20db281ff74561f5d8a1d965011df2"
     },
-    "fixture_claimed_successor_claim": "Dedicated fixture claim against the exact retained issuance receipt. Gateway dispatch and settlement are pending."
+    "fixture_claimed_successor_claim": "Dedicated fixture claim against the exact retained issuance receipt. Gateway dispatch and settlement are pending.",
+    "fixture_successor_claim_image_rehearsal": {
+      "application_commit": "3e0b0c27852bde402936b65b4667e60503c3ddd9",
+      "application_tree": "1b214385f51677586b730339be51cab0556bbc18",
+      "wheel_sha256": "33f133650d898709e91c74f484a07ac494e1795314df3b130a1cedf7d1599a52",
+      "image_id": "sha256:408c1bdfcef2fa546705e5f2e7ccc2b181591e7026d907413bc538d730d7f52f",
+      "image_amd64_manifest_sha256": "sha256:89bd83adb9e8551cd5eb58c8d69791211dc592bde38305e428ab22d36ca57c1b",
+      "image_amd64_config_sha256": "sha256:6fa3aeb50f92ed24098df015ad8de7ba3f1e75a01ba2ef6ce2efc94376d34cbc",
+      "oci_blobs_verified": 15,
+      "launch_lock_sha256": "8c248cbf2a0a16bab7e2f1b191a9064b275550356986104e49a3b0c60b1c3dcd",
+      "migration_head": "0064_p1_claimed_successor_claim",
+      "compose_restart": "PASS_FIXTURE_ONLY",
+      "compose_result_sha256": "57ded496ac070b1c1debf52886a76ca033cdc1cb63a77d948d8062e119c8f921",
+      "installed_claim_tests_passed": 28,
+      "installed_claim_result_sha256": "f7af64cf3a56ef3f2d4fc46a2366a9990230c45fc48003187791eb8283a3bf01",
+      "installed_pip_check": "PASS",
+      "synthetic_acceptance_disposition": "VALID / NO_GO / UNCHANGED",
+      "external_rows_not_run": 22,
+      "installed_production_hold": "PASS_API_AND_WORKER",
+      "installed_acceptance_result_sha256": "630f3946893bee8ab75c6a173fcb9d7406d450ef7b88bd5812d7d12fd990f871",
+      "hosted_ci_run": "https://github.com/manojvermamv/Salience/actions/runs/46534513078"
+    }
   },
   "published_p1_follow_up_ci": {
     "head_commit": "59d863c05804f0c7a9d240f3d6ca5923ddb1a586",

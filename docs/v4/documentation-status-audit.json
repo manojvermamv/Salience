@@ -116,17 +116,17 @@
       "docs/v4/evidence-lock.json": "099121e13f508438e894c287698f00acf00aac9dd1a6dc305d32d5db29586989",
       "docs/v4/p0-release.json": "0a0f1969e0497cbec535fb3f854b51cef870a4746eb92f8a67a127566dc9ff75",
       "docs/v4/p1-production-policy-revocation-evidence.json": "e5a5a3d424157479cacaf00eae39614a5abe12ecdb04ac38af0c95692dbd982b",
-      "docs/v4/p1-qualification-matrix.json": "45a59a0aa8d7244dad2af532052104abace3cbb94d503d15c8bc0a07314f0828",
+      "docs/v4/p1-qualification-matrix.json": "9c0624ece8b04c4c00f7759ed660e69aa5b383b8b38b4f762d27ca148bc63425",
       "docs/v4/p1-remaining-production-development-evidence.json": "9712af1be052ae418a26d4c0ac600ce15a191d49b31517885926e3cc72d598ad",
       "docs/v4/p1-rg0-rg1-external-acceptance.schema.json": "16cbdd59abc82c587d0d05de44dec0d867893d0bc8207df20d7f1bbe85805154",
       "docs/v4/p1-rg0-rg1-initial-gap-audit.json": "33fe485384dcf60e36df8d48ace6394c80bce0d1bd9e6b9b39c7a905d65676b1",
       "docs/v4/p1-rg0-rg1-initial-gap-audit.md": "62aab5afb39f7c47e355a68ccf56e319a72955247515dfbdba8913fd797a5944",
-      "docs/v4/progress.md": "a79d035f0d72c32d98d5383062ab4a2a43d29d454c26e4af7f5d84b0ce20a48e",
+      "docs/v4/progress.md": "df66520cb23fa65ec416aea3f6f6396a12c8cef074623fd91dea4bd51d880516",
       "docs/v4/publication-recovery-hold-evidence.json": "3cce88e4d692f726be710c1f4db46b1428c9546561424a2ab0ad120363becc66",
       "docs/v4/publication-recovery-hold-successor-evidence.json": "6bb3ce696cffec2629838f5f30b8eea4acb837cbb81c1bcbc1b4de4f19e8764a",
       "docs/v4/repository-enforcement-evidence.json": "fc69f901036971bd64588cf3247d1701939e7525442f196daeab7f1919de11a2",
       "docs/v4/test_checks.py": "ba4d1c3a3a5a254c2ef4db77d1e7d7b8e21183213ed1fb1e89c9431546684580",
-      "docs/v4/validation.md": "5b9fefd9db5e354718df5dda01b8977cccaea8c583f37aae85f0c4438ce14637"
+      "docs/v4/validation.md": "3632d8283d22bddee2e1141f32c793ef2f46fa829bfa628a099a72e1a07ccc25"
     },
     "Task25 review history and final source-546ac4e fix-loop rereview preserved; current rereview PASS/CLEAN with 0 findings; durable review SHA-256 42de4ad70cc6192d03cd983359d30a8ca631fc52cf2dc6d8c8c2fd6ee0d08b8d; earlier 8c31e84 review remains historically scoped": 1
   },
@@ -3128,7 +3128,7 @@
     },
     {
       "path": "docs/superpowers/plans/2026-11-29-p1-recovery-and-qualification-closure.md",
-      "sha256": "662f5df9092a3255ebcf4a93c40bd1d80d5c707555764af0615c473cef94370a",
+      "sha256": "e963033a7b6bb51734eb73b20eb0c459390c746d04fb06158433b700835f5b7e",
       "disposition": "current effects-disabled P1 remaining-production planning artifacts; external qualification remains NOT RUN/HELD"
     },
     {
@@ -3428,7 +3428,7 @@
     },
     {
       "path": "docs/v4/p1-qualification-matrix.json",
-      "sha256": "45a59a0aa8d7244dad2af532052104abace3cbb94d503d15c8bc0a07314f0828",
+      "sha256": "9c0624ece8b04c4c00f7759ed660e69aa5b383b8b38b4f762d27ca148bc63425",
       "disposition": "P1 qualification matrix with published fixture CI and current follow-up scope"
     },
     {
@@ -3438,7 +3438,7 @@
     },
     {
       "path": "docs/v4/p1-rg0-rg1-audit-and-spec-review.md",
-      "sha256": "9dbc495f511cfbba4e12bf5335b377f178c52501bb979236f6fd335557a1fe71",
+      "sha256": "b46dd9519923f333dcdb6c951a26c3e535776b3cbc979b08807fc9d2b374f041",
       "disposition": "frozen review chain and successive handoff hashes; external gates HELD"
     },
     {
@@ -3468,7 +3468,7 @@
     },
     {
       "path": "docs/v4/progress.md",
-      "sha256": "a79d035f0d72c32d98d5383062ab4a2a43d29d454c26e4af7f5d84b0ce20a48e",
+      "sha256": "df66520cb23fa65ec416aea3f6f6396a12c8cef074623fd91dea4bd51d880516",
       "disposition": "current P1 development and release handoff; external gates HELD"
     },
     {
@@ -3538,7 +3538,7 @@
     },
     {
       "path": "docs/v4/validation.md",
-      "sha256": "5b9fefd9db5e354718df5dda01b8977cccaea8c583f37aae85f0c4438ce14637",
+      "sha256": "3632d8283d22bddee2e1141f32c793ef2f46fa829bfa628a099a72e1a07ccc25",
       "disposition": "current P1 verification; historical checks remain candidate-bound"
     },
     {
@@ -4080,17 +4080,17 @@
     "docs/v4/evidence-lock.json": "099121e13f508438e894c287698f00acf00aac9dd1a6dc305d32d5db29586989",
     "docs/v4/p0-release.json": "0a0f1969e0497cbec535fb3f854b51cef870a4746eb92f8a67a127566dc9ff75",
     "docs/v4/p1-production-policy-revocation-evidence.json": "e5a5a3d424157479cacaf00eae39614a5abe12ecdb04ac38af0c95692dbd982b",
-    "docs/v4/p1-qualification-matrix.json": "45a59a0aa8d7244dad2af532052104abace3cbb94d503d15c8bc0a07314f0828",
+    "docs/v4/p1-qualification-matrix.json": "9c0624ece8b04c4c00f7759ed660e69aa5b383b8b38b4f762d27ca148bc63425",
     "docs/v4/p1-remaining-production-development-evidence.json": "9712af1be052ae418a26d4c0ac600ce15a191d49b31517885926e3cc72d598ad",
     "docs/v4/p1-rg0-rg1-external-acceptance.schema.json": "16cbdd59abc82c587d0d05de44dec0d867893d0bc8207df20d7f1bbe85805154",
     "docs/v4/p1-rg0-rg1-initial-gap-audit.json": "33fe485384dcf60e36df8d48ace6394c80bce0d1bd9e6b9b39c7a905d65676b1",
     "docs/v4/p1-rg0-rg1-initial-gap-audit.md": "62aab5afb39f7c47e355a68ccf56e319a72955247515dfbdba8913fd797a5944",
-    "docs/v4/progress.md": "a79d035f0d72c32d98d5383062ab4a2a43d29d454c26e4af7f5d84b0ce20a48e",
+    "docs/v4/progress.md": "df66520cb23fa65ec416aea3f6f6396a12c8cef074623fd91dea4bd51d880516",
     "docs/v4/publication-recovery-hold-evidence.json": "3cce88e4d692f726be710c1f4db46b1428c9546561424a2ab0ad120363becc66",
     "docs/v4/publication-recovery-hold-successor-evidence.json": "6bb3ce696cffec2629838f5f30b8eea4acb837cbb81c1bcbc1b4de4f19e8764a",
     "docs/v4/repository-enforcement-evidence.json": "fc69f901036971bd64588cf3247d1701939e7525442f196daeab7f1919de11a2",
     "docs/v4/test_checks.py": "ba4d1c3a3a5a254c2ef4db77d1e7d7b8e21183213ed1fb1e89c9431546684580",
-    "docs/v4/validation.md": "5b9fefd9db5e354718df5dda01b8977cccaea8c583f37aae85f0c4438ce14637"
+    "docs/v4/validation.md": "3632d8283d22bddee2e1141f32c793ef2f46fa829bfa628a099a72e1a07ccc25"
   },
   "historical_documentation_refresh": {
     "plan_task": "docs/superpowers/plans/2026-10-27-p1-rg0-rg1-initial-gap-audit.md",
@@ -5592,7 +5592,28 @@
       "compose_result_sha256": "3709621fade7a69bb66069d40f7a35e2ac966ef79383bf339283d1e854efa7c8",
       "installed_issue_result_sha256": "e877f2e1ddf0c4b7fd4a2d9a605ff9356e20db281ff74561f5d8a1d965011df2"
     },
-    "fixture_claimed_successor_claim": "Dedicated fixture claim against the exact retained issuance receipt. Gateway dispatch and settlement are pending."
+    "fixture_claimed_successor_claim": "Dedicated fixture claim against the exact retained issuance receipt. Gateway dispatch and settlement are pending.",
+    "fixture_successor_claim_image_rehearsal": {
+      "application_commit": "3e0b0c27852bde402936b65b4667e60503c3ddd9",
+      "application_tree": "1b214385f51677586b730339be51cab0556bbc18",
+      "wheel_sha256": "33f133650d898709e91c74f484a07ac494e1795314df3b130a1cedf7d1599a52",
+      "image_id": "sha256:408c1bdfcef2fa546705e5f2e7ccc2b181591e7026d907413bc538d730d7f52f",
+      "image_amd64_manifest_sha256": "sha256:89bd83adb9e8551cd5eb58c8d69791211dc592bde38305e428ab22d36ca57c1b",
+      "image_amd64_config_sha256": "sha256:6fa3aeb50f92ed24098df015ad8de7ba3f1e75a01ba2ef6ce2efc94376d34cbc",
+      "oci_blobs_verified": 15,
+      "launch_lock_sha256": "8c248cbf2a0a16bab7e2f1b191a9064b275550356986104e49a3b0c60b1c3dcd",
+      "migration_head": "0064_p1_claimed_successor_claim",
+      "compose_restart": "PASS_FIXTURE_ONLY",
+      "compose_result_sha256": "57ded496ac070b1c1debf52886a76ca033cdc1cb63a77d948d8062e119c8f921",
+      "installed_claim_tests_passed": 28,
+      "installed_claim_result_sha256": "f7af64cf3a56ef3f2d4fc46a2366a9990230c45fc48003187791eb8283a3bf01",
+      "installed_pip_check": "PASS",
+      "synthetic_acceptance_disposition": "VALID / NO_GO / UNCHANGED",
+      "external_rows_not_run": 22,
+      "installed_production_hold": "PASS_API_AND_WORKER",
+      "installed_acceptance_result_sha256": "630f3946893bee8ab75c6a173fcb9d7406d450ef7b88bd5812d7d12fd990f871",
+      "hosted_ci_run": "https://github.com/manojvermamv/Salience/actions/runs/46534513078"
+    }
   },
   "published_fixture_ci": {
     "head_commit": "ea4cd3f030361683051659e37c8171fce7b80a19",
