@@ -3673,7 +3673,20 @@
       "installed_staging_tests_passed": 31,
       "installed_staging_result_sha256": "02635a16f26384cbb293b14342a6e6252a1956040b181d119936b9154d49f71b"
     },
-    "fixture_claimed_successor_issue": "Restricted fixture issuance for the exact staged original-run closure. Successor is unclaimed and the generic claim path rejects it."
+    "fixture_claimed_successor_issue": "Restricted fixture issuance for the exact staged original-run closure. Successor is unclaimed and the generic claim path rejects it.",
+    "fixture_successor_issue_image_rehearsal": {
+      "application_commit": "9bada9412b47a51a7994abd83508c1b6569cce67",
+      "application_tree": "2677f333e2a11d3189e825879913a0ec1ef1f8fd",
+      "wheel_sha256": "88a3552d0b4387800788f053867e0c05d90d2f39ba3113433c73952268977026",
+      "image_id": "sha256:7b5201c48533e85c4e835857df45de7c6fa21b5d6e1d8fff03188df6417bef4b",
+      "image_amd64_manifest_sha256": "sha256:f8a1d42ccd7e84c0815c1532126068aa96c78283beaa3c4593b58f07dfd7957a",
+      "launch_lock_sha256": "2eb7d36de438d6881ce3e173a7ecc595b00d3a8b61140977f527178cc5156b94",
+      "migration_head": "0063_p1_claimed_successor_issue",
+      "compose_restart": "PASS_FIXTURE_ONLY",
+      "installed_issue_tests_passed": 22,
+      "compose_result_sha256": "3709621fade7a69bb66069d40f7a35e2ac966ef79383bf339283d1e854efa7c8",
+      "installed_issue_result_sha256": "e877f2e1ddf0c4b7fd4a2d9a605ff9356e20db281ff74561f5d8a1d965011df2"
+    }
   },
   "published_p1_follow_up_ci": {
     "head_commit": "59d863c05804f0c7a9d240f3d6ca5923ddb1a586",

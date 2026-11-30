@@ -175,6 +175,12 @@ After the producer-signed package returns `READY_FOR_FINAL_AUDIT`, the independe
 
 ### Local image and Compose restart rehearsal
 
+#### Exact `0063` successor issuance fixture at `9bada94`
+
+The clean application checkout built wheel SHA-256 `88a3552d0b4387800788f053867e0c05d90d2f39ba3113433c73952268977026` and local image `sha256:7b5201c48533e85c4e835857df45de7c6fa21b5d6e1d8fff03188df6417bef4b`. PostgreSQL reported `0063_p1_claimed_successor_issue`. The authenticated fixture worker registered two pollers, exited with code 137 after one mock acceptance, and reconciled it after restart into one canonical effect and two checkpoints.
+
+All 22 installed issuance tests passed. They exercised restricted issuance and exact replay, retained lineage in populated v10 rollback, and denial of direct claim. The Compose restart exercised the existing mock recovery flow. Successor claim, send, and settlement on the original run remain open.
+
 #### Exact `0062` successor staging fixture at `6cd1753`
 
 The clean application checkout `6cd17530305897513b1fe2b8e42cfef620fabeed` built wheel SHA-256 `dba55ce13fa3dbf8997300aef411f105bf8eb8a3b89b721c4995535abd904040` and local image `sha256:ca4b464e3af6507cbe1d5e27537952b0b9466176df3fdd6751eb78dcaedd458a`. The OCI archive verified 15 blobs. PostgreSQL reported `0062_p1_claimed_successor_stage`. The authenticated fixture worker registered a Temporal poller, exited with code 137 after one mock acceptance, and reconciled it after restart into one canonical effect and two checkpoints. [Artifact and run digests](p1-qualification-matrix.json)

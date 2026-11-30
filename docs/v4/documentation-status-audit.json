@@ -116,7 +116,7 @@
       "docs/v4/evidence-lock.json": "79375a2a3f9e78182b23cb19fe9c6ce152ac6fd55acc03d57297e000019acc7b",
       "docs/v4/p0-release.json": "0a0f1969e0497cbec535fb3f854b51cef870a4746eb92f8a67a127566dc9ff75",
       "docs/v4/p1-production-policy-revocation-evidence.json": "e5a5a3d424157479cacaf00eae39614a5abe12ecdb04ac38af0c95692dbd982b",
-      "docs/v4/p1-qualification-matrix.json": "a21968e20b21c4eaffb9e514a6f60c774d157ece394f50be1060ef5c7c871b2e",
+      "docs/v4/p1-qualification-matrix.json": "aa43a27135d725d2e07064ea8e9951aec2c87c82664d66108b0aba38b3ff783c",
       "docs/v4/p1-remaining-production-development-evidence.json": "9712af1be052ae418a26d4c0ac600ce15a191d49b31517885926e3cc72d598ad",
       "docs/v4/p1-rg0-rg1-external-acceptance.schema.json": "16cbdd59abc82c587d0d05de44dec0d867893d0bc8207df20d7f1bbe85805154",
       "docs/v4/p1-rg0-rg1-initial-gap-audit.json": "33fe485384dcf60e36df8d48ace6394c80bce0d1bd9e6b9b39c7a905d65676b1",
@@ -126,7 +126,7 @@
       "docs/v4/publication-recovery-hold-successor-evidence.json": "6bb3ce696cffec2629838f5f30b8eea4acb837cbb81c1bcbc1b4de4f19e8764a",
       "docs/v4/repository-enforcement-evidence.json": "fc69f901036971bd64588cf3247d1701939e7525442f196daeab7f1919de11a2",
       "docs/v4/test_checks.py": "ba4d1c3a3a5a254c2ef4db77d1e7d7b8e21183213ed1fb1e89c9431546684580",
-      "docs/v4/validation.md": "467d60ea5d2f16815a6328816e68394d2f9420abd9d2c5a5b42fc8761a547c82"
+      "docs/v4/validation.md": "dd295988f2f05c0793e249d00dd513c288f75ed28ecb2dbfdf8b89382be3dcea"
     },
     "Task25 review history and final source-546ac4e fix-loop rereview preserved; current rereview PASS/CLEAN with 0 findings; durable review SHA-256 42de4ad70cc6192d03cd983359d30a8ca631fc52cf2dc6d8c8c2fd6ee0d08b8d; earlier 8c31e84 review remains historically scoped": 1
   },
@@ -3428,7 +3428,7 @@
     },
     {
       "path": "docs/v4/p1-qualification-matrix.json",
-      "sha256": "a21968e20b21c4eaffb9e514a6f60c774d157ece394f50be1060ef5c7c871b2e",
+      "sha256": "aa43a27135d725d2e07064ea8e9951aec2c87c82664d66108b0aba38b3ff783c",
       "disposition": "P1 qualification matrix with published fixture CI and current follow-up scope"
     },
     {
@@ -3438,7 +3438,7 @@
     },
     {
       "path": "docs/v4/p1-rg0-rg1-audit-and-spec-review.md",
-      "sha256": "13b1d84ae6e09027c91b7a5dc3736b727371f9c6e2c810766bd70bb8ffd837b9",
+      "sha256": "efc81b78bb8269c9a3878fa044ada8b1fb553e75d3d196dc53c1cef91eda4065",
       "disposition": "frozen review chain and successive handoff hashes; external gates HELD"
     },
     {
@@ -3538,7 +3538,7 @@
     },
     {
       "path": "docs/v4/validation.md",
-      "sha256": "467d60ea5d2f16815a6328816e68394d2f9420abd9d2c5a5b42fc8761a547c82",
+      "sha256": "dd295988f2f05c0793e249d00dd513c288f75ed28ecb2dbfdf8b89382be3dcea",
       "disposition": "current P1 verification; historical checks remain candidate-bound"
     },
     {
@@ -4080,7 +4080,7 @@
     "docs/v4/evidence-lock.json": "79375a2a3f9e78182b23cb19fe9c6ce152ac6fd55acc03d57297e000019acc7b",
     "docs/v4/p0-release.json": "0a0f1969e0497cbec535fb3f854b51cef870a4746eb92f8a67a127566dc9ff75",
     "docs/v4/p1-production-policy-revocation-evidence.json": "e5a5a3d424157479cacaf00eae39614a5abe12ecdb04ac38af0c95692dbd982b",
-    "docs/v4/p1-qualification-matrix.json": "a21968e20b21c4eaffb9e514a6f60c774d157ece394f50be1060ef5c7c871b2e",
+    "docs/v4/p1-qualification-matrix.json": "aa43a27135d725d2e07064ea8e9951aec2c87c82664d66108b0aba38b3ff783c",
     "docs/v4/p1-remaining-production-development-evidence.json": "9712af1be052ae418a26d4c0ac600ce15a191d49b31517885926e3cc72d598ad",
     "docs/v4/p1-rg0-rg1-external-acceptance.schema.json": "16cbdd59abc82c587d0d05de44dec0d867893d0bc8207df20d7f1bbe85805154",
     "docs/v4/p1-rg0-rg1-initial-gap-audit.json": "33fe485384dcf60e36df8d48ace6394c80bce0d1bd9e6b9b39c7a905d65676b1",
@@ -4090,7 +4090,7 @@
     "docs/v4/publication-recovery-hold-successor-evidence.json": "6bb3ce696cffec2629838f5f30b8eea4acb837cbb81c1bcbc1b4de4f19e8764a",
     "docs/v4/repository-enforcement-evidence.json": "fc69f901036971bd64588cf3247d1701939e7525442f196daeab7f1919de11a2",
     "docs/v4/test_checks.py": "ba4d1c3a3a5a254c2ef4db77d1e7d7b8e21183213ed1fb1e89c9431546684580",
-    "docs/v4/validation.md": "467d60ea5d2f16815a6328816e68394d2f9420abd9d2c5a5b42fc8761a547c82"
+    "docs/v4/validation.md": "dd295988f2f05c0793e249d00dd513c288f75ed28ecb2dbfdf8b89382be3dcea"
   },
   "historical_documentation_refresh": {
     "plan_task": "docs/superpowers/plans/2026-10-27-p1-rg0-rg1-initial-gap-audit.md",
@@ -5578,7 +5578,20 @@
       "installed_staging_tests_passed": 31,
       "installed_staging_result_sha256": "02635a16f26384cbb293b14342a6e6252a1956040b181d119936b9154d49f71b"
     },
-    "fixture_claimed_successor_issue": "Restricted fixture issuance for the exact staged original-run closure. Successor is unclaimed and the generic claim path rejects it."
+    "fixture_claimed_successor_issue": "Restricted fixture issuance for the exact staged original-run closure. Successor is unclaimed and the generic claim path rejects it.",
+    "fixture_successor_issue_image_rehearsal": {
+      "application_commit": "9bada9412b47a51a7994abd83508c1b6569cce67",
+      "application_tree": "2677f333e2a11d3189e825879913a0ec1ef1f8fd",
+      "wheel_sha256": "88a3552d0b4387800788f053867e0c05d90d2f39ba3113433c73952268977026",
+      "image_id": "sha256:7b5201c48533e85c4e835857df45de7c6fa21b5d6e1d8fff03188df6417bef4b",
+      "image_amd64_manifest_sha256": "sha256:f8a1d42ccd7e84c0815c1532126068aa96c78283beaa3c4593b58f07dfd7957a",
+      "launch_lock_sha256": "2eb7d36de438d6881ce3e173a7ecc595b00d3a8b61140977f527178cc5156b94",
+      "migration_head": "0063_p1_claimed_successor_issue",
+      "compose_restart": "PASS_FIXTURE_ONLY",
+      "installed_issue_tests_passed": 22,
+      "compose_result_sha256": "3709621fade7a69bb66069d40f7a35e2ac966ef79383bf339283d1e854efa7c8",
+      "installed_issue_result_sha256": "e877f2e1ddf0c4b7fd4a2d9a605ff9356e20db281ff74561f5d8a1d965011df2"
+    }
   },
   "published_fixture_ci": {
     "head_commit": "ea4cd3f030361683051659e37c8171fce7b80a19",
