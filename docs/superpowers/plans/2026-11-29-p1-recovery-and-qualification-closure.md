@@ -11,7 +11,7 @@ The baseline for this plan is branch commit `092b3f7`. The [current handoff](../
 
 ## Current fixture checkpoint
 
-The `0064` fixture checkpoint adds the restricted claim on the original Temporal execution, exact replay, and rollback verifier v11. The exact local image rehearsal is recorded separately. The remaining local recovery path starts with a dedicated send authorization on that execution and ends with one recorded mock acceptance and one canonical settlement. After cancellation or expiry, the workflow may recover an already recorded acceptance by readback. The workflow holds unresolved liabilities for further recovery. [Fixture claim and evidence](../../v4/validation.md#guarded-claimed-publication-successor-claim)
+The `0065` fixture checkpoint sends and settles an exact claimed successor on its original Temporal execution. The installed image and rollback v12 evidence are recorded in validation. The production deployment executor and trusted authorities still need a named scope. Named-target and independent acceptance remain pending. [Fixture send and evidence](../../v4/validation.md#guarded-claimed-publication-successor-send-and-settlement)
 
 ## Work in order
 

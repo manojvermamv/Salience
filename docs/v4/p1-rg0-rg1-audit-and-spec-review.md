@@ -817,8 +817,8 @@ The original fixture run checks a retained closure during its durable wait. [Ver
 | Path | SHA-256 |
 | --- | --- |
 | `README.md` | `908310004385b684e82b7d53e5d8cdec51799e45a3c31ce7a573e56335d62b85` |
-| `docs/v4/validation.md` | `de64081526588695ad57f9e5a0e6ad8b6a5e0fa1efdc7c29f24b786a4caa16e9` |
-| `docs/v4/progress.md` | `5cfafbd48ba1c9012c6a539296cd06fecb58b5e91b927c62eddd8c8d46414aa1` |
+| `docs/v4/validation.md` | `e92bb54da5ac90fe7f38b84ac7be9415beb5d15dbc7495784b0c9ec2adcc1982` |
+| `docs/v4/progress.md` | `99fbcdabd55f98ca22406ee5b7e4aa33db4311da616ceae8008d4193346d3b81` |
 | `docs/v4/IMPLEMENTATION-BLUEPRINT.md` | `6dc477df24ddaa1ffedaeca64d844df81f020a8cad11328f3b839220e382cfe5` |
 | `docs/v4/evidence-lock.json` | `b85ad03cf6fa3e03b470514dd5f118ba157d9bc2076431976f9a9197ac2b6e44` |
-| `docs/v4/p1-qualification-matrix.json` | `4812bf7a9b0760fddb407eba078bb4dfa5d5f128358f718f59f15eba11c69cac` |
+| `docs/v4/p1-qualification-matrix.json` | `650de2a30dc979d2ed961dfffd1b8a3afc4ade86d00430715b4ad72b919e459f` |

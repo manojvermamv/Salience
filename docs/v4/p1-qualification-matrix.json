@@ -3687,7 +3687,7 @@
       "compose_result_sha256": "3709621fade7a69bb66069d40f7a35e2ac966ef79383bf339283d1e854efa7c8",
       "installed_issue_result_sha256": "e877f2e1ddf0c4b7fd4a2d9a605ff9356e20db281ff74561f5d8a1d965011df2"
     },
-    "fixture_claimed_successor_claim": "Dedicated fixture claim against the exact retained issuance receipt. Gateway dispatch and settlement are pending.",
+    "fixture_claimed_successor_claim": "Migration 0064 retains the dedicated fixture claim against the exact issuance receipt. Migration 0065 adds dispatch and settlement.",
     "fixture_successor_claim_image_rehearsal": {
       "application_commit": "3e0b0c27852bde402936b65b4667e60503c3ddd9",
       "application_tree": "1b214385f51677586b730339be51cab0556bbc18",
@@ -3709,7 +3709,35 @@
       "installed_acceptance_result_sha256": "630f3946893bee8ab75c6a173fcb9d7406d450ef7b88bd5812d7d12fd990f871",
       "hosted_ci_run": "https://github.com/manojvermamv/Salience/actions/runs/46534513078"
     },
-    "fixture_claimed_successor_send": "Restricted dispatch on the original fixture run with independently authorized mock acceptance and atomic canonical settlement."
+    "fixture_claimed_successor_send": "Restricted dispatch on the original fixture run with independently authorized mock acceptance and atomic canonical settlement.",
+    "fixture_successor_send_image_rehearsal": {
+      "application_commit": "de646232ea2486f36376e1d0ee2868477d728781",
+      "application_tree": "512281cf606084478a6599cf75e05239d051b524",
+      "wheel_sha256": "acc281bac769be8668553ea1377161607dbdbe47e7619f6a4c057c5ea9ba483c",
+      "image_id": "sha256:4282f84e8c78b23b2ed2635733b6ff9be75475eaa22ff3a3a035a8fff0d66554",
+      "image_amd64_manifest_sha256": "sha256:1f95254213377361034853930ba1904e5fe3352107a5d0542684b856c5bf5210",
+      "image_amd64_config_sha256": "sha256:d2e0709a24ce7b44aec64eed15be274d87f761948f75e01c0e38bf303199dcd7",
+      "oci_blobs_verified": 15,
+      "launch_lock_sha256": "2a7e1ff8d50f98ab1bfa212595baa7a084f77ad4b04e3c8d98a3446d4fedf1d6",
+      "migration_head": "0065_p1_claimed_successor_send",
+      "compose_restart": "PASS_FIXTURE_ONLY",
+      "compose_result_sha256": "63d89212f804f89ab709dc23ff32942c9c3797c0e9bf98381091560dcdf8237a",
+      "installed_send_tests_passed": 34,
+      "installed_send_result_sha256": "11daf105490e6b24e6753b9df368a9893db34fca499e6c49fdf56a94fc2e0d0c",
+      "installed_pip_check": "PASS",
+      "synthetic_acceptance_disposition": "VALID / NO_GO / UNCHANGED",
+      "external_rows_not_run": 22,
+      "installed_production_hold": "PASS_API_AND_WORKER",
+      "installed_acceptance_result_sha256": "2abec3747273d455fad83b723363541635d805e7bd598df798350f4363ae8f66",
+      "hosted_ci_run": "https://github.com/manojvermamv/Salience/actions/runs/46704992501"
+    },
+    "named_target_provisioning_observation": {
+      "proposed_environment": "salience-p1-qual-use1",
+      "github_environments": 0,
+      "github_deployments": 0,
+      "qualification": "NOT RUN",
+      "independent_acceptance": "NOT RUN"
+    }
   },
   "published_p1_follow_up_ci": {
     "head_commit": "59d863c05804f0c7a9d240f3d6ca5923ddb1a586",
