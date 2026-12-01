@@ -1226,7 +1226,7 @@
   "production_effects_enabled": false,
   "RG0": "HELD",
   "RG1": "HELD",
-  "source_lock_sha256": "2fb557a52a8213f64d270c0f985445783f37db0cc49c27372d222b8d4e2f5564",
+  "source_lock_sha256": "f05f1626a95ee50398d62ea8c297d72544cecb399df4372f19876a9fcaafdb36",
   "verifiers": {
     "R02": [
       "tests/e2e/test_v4_worker_upgrade.py",
@@ -2460,7 +2460,7 @@
     "record_scope": "Historical Slice 2 candidate snapshot; retain candidate-bound counts and docs CI details for traceability.",
     "latest_local_candidate_record": "latest_local_candidate"
   },
-  "source_lock_scope": "Source and build-context inventory for effects-disabled routed deployment wiring.",
+  "source_lock_scope": "Source and build-context inventory for named-target qualification preparation.",
   "task18_local_development_candidate": {
     "record_kind": "historical_local_development_candidate",
     "status": "HISTORICAL_PASS_LOCAL_DEVELOPMENT_QUALIFICATION; SUPERSEDED_AS_LATEST_BY_TASK35; EXTERNAL_ACCEPTANCE_NOT_RUN; PRODUCTION_GATES_HELD",
@@ -3368,7 +3368,7 @@
     "compose_worker_restart": "SKIPPED"
   },
   "current_p1_follow_up": {
-    "source_lock_sha256": "2fb557a52a8213f64d270c0f985445783f37db0cc49c27372d222b8d4e2f5564",
+    "source_lock_sha256": "f05f1626a95ee50398d62ea8c297d72544cecb399df4372f19876a9fcaafdb36",
     "scope": "Local development checkout with injected targets and authorities",
     "artifact_build": "NOT RUN",
     "external_rows_not_run": 22,
@@ -3756,6 +3756,15 @@
       "drain_readback": "UNAVAILABLE",
       "adapter": "LOCAL_FIXTURE",
       "named_target_qualification": "NOT RUN"
+    },
+    "named_target_preparation": {
+      "environment": "salience-p1-qual-use1",
+      "provisioning": "NOT RUN",
+      "route_authority": "PostgreSQL scoped lease adapter tested with a disposable local database",
+      "temporal_adapter": "mTLS and namespace lookup tested against disposable local Temporal",
+      "qualification": "NOT RUN",
+      "independent_acceptance": "NOT RUN",
+      "external_rows_not_run": 22
     }
   },
   "published_p1_follow_up_ci": {

@@ -835,3 +835,16 @@ The original fixture run checks a retained closure during its durable wait. [Ver
 | `docs/v4/IMPLEMENTATION-BLUEPRINT.md` | `f84fb977d6f4175aafb8aa58e63793908414753cf8d7b1229b504edb25a0e7ff` |
 | `docs/v4/evidence-lock.json` | `2fb557a52a8213f64d270c0f985445783f37db0cc49c27372d222b8d4e2f5564` |
 | `docs/v4/p1-qualification-matrix.json` | `b46c621e8eb2e00abd17d8175d3d2c3e34d859a92a065de8ab294f02c4b15e39` |
+
+## P1 named-target qualification preparation evidence hashes
+
+[Validation](validation.md#proposed-named-p1-qualification-target)
+
+| Path | SHA-256 |
+| --- | --- |
+| `README.md` | `908310004385b684e82b7d53e5d8cdec51799e45a3c31ce7a573e56335d62b85` |
+| `docs/v4/validation.md` | `71a382824ba1607d5b87d3dbba82761acbf3bdc2707713454884c5e9f22a5943` |
+| `docs/v4/progress.md` | `eed7426fc3275c993bbfc6a3c13202f8ac5a422395e826f27408a6ca3e4f7ebc` |
+| `docs/v4/IMPLEMENTATION-BLUEPRINT.md` | `f84fb977d6f4175aafb8aa58e63793908414753cf8d7b1229b504edb25a0e7ff` |
+| `docs/v4/evidence-lock.json` | `f05f1626a95ee50398d62ea8c297d72544cecb399df4372f19876a9fcaafdb36` |
+| `docs/v4/p1-qualification-matrix.json` | `874749c8aa22e67dca82a3e746ac0abaaf7aa304631dcc89fdf9421519b397d0` |

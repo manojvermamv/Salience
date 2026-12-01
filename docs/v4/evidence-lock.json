@@ -1,6 +1,6 @@
 {
-  "baseline_commit": "b81508fba0d4cd4b97e0cd557d770d05865d504e",
-  "scope": "Source and build-context inventory for effects-disabled routed deployment wiring.",
+  "baseline_commit": "16ac1219a5efedcbc6c5528f5fd27a8deac6701d",
+  "scope": "Source and build-context inventory for named-target qualification preparation.",
   "files": [
     {
       "path": ".dockerignore",
@@ -29,6 +29,38 @@
     {
       "path": "deployment/v4/compose.routed-publication.yaml",
       "sha256": "459e0a7c60cc6c25cf2a25f0322ad6d7ca1bbe6d3ecf78097ad9474afb9d37c1"
+    },
+    {
+      "path": "deployment/v4/qualification-aws/README.md",
+      "sha256": "4274af447951ffda0c1e3ba1cbf4893057641861a3d07b29c2f0cc31fb50b82a"
+    },
+    {
+      "path": "deployment/v4/qualification-aws/iam.tf",
+      "sha256": "2f00c187bb1d327c34ef0a3bde418de4b7b0d62467913e09b69143dd70888723"
+    },
+    {
+      "path": "deployment/v4/qualification-aws/main.tf",
+      "sha256": "af1f64099a0884a06cfce11cf5721fef36e9f8bc966242f3523e54a8922e53f1"
+    },
+    {
+      "path": "deployment/v4/qualification-aws/outputs.tf",
+      "sha256": "4f7aaca195f4fd202f4549c43cdf1c2ea451e09ff06e7e461e4cdd30534c3525"
+    },
+    {
+      "path": "deployment/v4/qualification-aws/tests/qualification.tftest.hcl",
+      "sha256": "5c0c92c9e085b33f83e8dc997af2e06f067280d2e83b7bd71f0970a3351c7d1c"
+    },
+    {
+      "path": "deployment/v4/qualification-aws/variables.tf",
+      "sha256": "8bc1d4747df11521af40e592f757bc7b28598253b750256dce17cf9be7b832ab"
+    },
+    {
+      "path": "deployment/v4/qualification-aws/versions.tf",
+      "sha256": "c8dd6258a5ec43bdabc539f123f1c8e11d87c8704e7d9b9e2b3c5bfa4f8ea8a1"
+    },
+    {
+      "path": "deployment/v4/qualification-route-schema.sql",
+      "sha256": "680f45bb19f1158c2d886762c530def89d5ddac5fdd46baade80b0c486b1b23f"
     },
     {
       "path": "migrations/__init__.py",
@@ -308,7 +340,7 @@
     },
     {
       "path": "scripts/build_publication_worker_launch_lock.py",
-      "sha256": "2f65cb1425d255a0afd787311da5364c6da72ad5b7d7c6362a09cfdb5c66ff50"
+      "sha256": "48b2293ea3deb562a6830ef6d2bd5f81a8ef6a83d5941317f949c333940b40b4"
     },
     {
       "path": "scripts/check-p1-external-acceptance.py",
@@ -1155,6 +1187,14 @@
       "sha256": "7bfe5805fbcc844cda168af1858d81444e55e9aebc68677d7d76914c8bd123cd"
     },
     {
+      "path": "src/salience/workflows/qualification_route_authority.py",
+      "sha256": "32954c3cc475506dcfe223d2b0b12c0fe561cc0157b86a7890455ff61180f398"
+    },
+    {
+      "path": "src/salience/workflows/qualification_temporal.py",
+      "sha256": "981ef7ed52e999dff0d8f76702a4cb4cbabfa8095a1116377eb4dc61976b4366"
+    },
+    {
       "path": "src/salience/workflows/schedules.py",
       "sha256": "2a2fdbcc33ca6b72ca20710b5e436904125de87c84153114ea9547ffbb983f93"
     },
@@ -1559,6 +1599,10 @@
       "sha256": "c431ffeeb167d80ee65fe4166e352da846936c4fd3afc579adb0f0a2dce6825e"
     },
     {
+      "path": "tests/integration/test_qualification_route_authority.py",
+      "sha256": "08c042d1f7e0b993d442c0fc4884f4a58372584cbbcc9f5056c59724cb435ada"
+    },
+    {
       "path": "tests/integration/test_runtime_swap.py",
       "sha256": "516d8896641b641a98cf9a3c491edfa3365b9abd929680485cd90a28b322f8b2"
     },
@@ -1841,6 +1885,10 @@
     {
       "path": "tests/unit/test_publication_schedule.py",
       "sha256": "a99f59643bd6ec3e84b5bde1c37f9fde027ac28f2e210baa98bd4c9482f6bcc5"
+    },
+    {
+      "path": "tests/unit/test_qualification_temporal.py",
+      "sha256": "65f810c2008060796ef2181a9bcfb36955860baee21a222edad0fb842ba13dba"
     },
     {
       "path": "tests/unit/test_research_connectors.py",
@@ -3469,5 +3517,10 @@
     "record_commit": "b81508fba0d4cd4b97e0cd557d770d05865d504e",
     "record_path": "docs/v4/evidence-lock.json",
     "sha256": "b85ad03cf6fa3e03b470514dd5f118ba157d9bc2076431976f9a9197ac2b6e44"
+  },
+  "preceding_p1_target_preparation_lock": {
+    "record_commit": "16ac1219a5efedcbc6c5528f5fd27a8deac6701d",
+    "record_path": "docs/v4/evidence-lock.json",
+    "sha256": "2fb557a52a8213f64d270c0f985445783f37db0cc49c27372d222b8d4e2f5564"
   }
 }
