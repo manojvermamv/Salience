@@ -3738,7 +3738,25 @@
       "qualification": "NOT RUN",
       "independent_acceptance": "NOT RUN"
     },
-    "routed_deployment_wiring": "Effects-disabled launcher composition with independently pinned target adapters. Named-target adapters and external acceptance are not provisioned."
+    "routed_deployment_wiring": "Effects-disabled launcher composition with independently pinned target adapters. Named-target adapters and external acceptance are not provisioned.",
+    "routed_deployment_wiring_rehearsal": {
+      "application_commit": "b349c23acb8ea459ca0c54f179b918cbb54fd353",
+      "application_tree": "e8e336661485e6f4882a5f0a8020c011ce99b02e",
+      "wheel_sha256": "735b30bb11a821e382b4b48406fe64c6893fcb04ad1bec4e54ba1bd5806a7525",
+      "image_id": "sha256:cc1b361d00cc1451fc0c84c4e5c50ca072be882409487aef6376092a5f37e247",
+      "image_amd64_manifest_sha256": "sha256:906c7968977a4c6e941b647e055d021c28db227b7e5691b776f08633d829a533",
+      "launch_lock_sha256": "ac0edf5de11fb37292ccfc209e5c9eda45cf7a6ccc898953c4f4676c150b6ca9",
+      "result_sha256": "04b12a3b781df2f561db54b624765ed70a5f4fde26ed87c11b42343854dcc522",
+      "observed_poller_types": [
+        "workflow",
+        "activity"
+      ],
+      "denial_probe_canonical_writes": 0,
+      "drain_exit": 78,
+      "drain_readback": "UNAVAILABLE",
+      "adapter": "LOCAL_FIXTURE",
+      "named_target_qualification": "NOT RUN"
+    }
   },
   "published_p1_follow_up_ci": {
     "head_commit": "59d863c05804f0c7a9d240f3d6ca5923ddb1a586",
