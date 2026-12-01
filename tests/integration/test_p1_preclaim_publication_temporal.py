@@ -2,9 +2,10 @@
 
 import asyncio
 import os
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from threading import Event
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -23,6 +24,7 @@ from salience.workflows.publication import (
     GovernedPublicationWorkflow,
     PublicationActivities,
     PublicationWorkflowRequest,
+    PublicationWorkflowResult,
     PublicationWorkflowState,
     _fixture_lease,
 )
@@ -611,11 +613,15 @@ async def test_funded_publication_issues_the_first_permit_through_native_tempora
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "wait_outcome", [None, "timeout", "unknown-closure", "cancel", "lost-reply"],
-    ids=["default-hold", "original-run-wait", "unknown-closure", "cancel-signal", "lost-hold-reply"],
+    "wait_outcome", [None, "timeout", "unknown-closure", "cancel", "lost-reply", "successor-send",
+                     "successor-cancel-readback", "successor-expiry-readback", "successor-cancel-unresolved",
+                     "successor-cancel-before-dispatch", "successor-real-reply-loss"],
+    ids=["default-hold", "original-run-wait", "unknown-closure", "cancel-signal", "lost-hold-reply",
+         "successor-send", "successor-cancel-readback", "successor-expiry-readback", "successor-cancel-unresolved",
+         "successor-cancel-before-dispatch", "successor-real-reply-loss"],
 )
 async def test_mock_gateway_can_close_exact_predecessor_after_temporal_claim(
-    temporal_publication_source, tmp_path, wait_outcome,
+    temporal_publication_source, tmp_path, wait_outcome, monkeypatch,
 ):
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
@@ -690,13 +696,63 @@ async def test_mock_gateway_can_close_exact_predecessor_after_temporal_claim(
         production_permit_request_factory=lambda _approval, _publication: original,
     )
     closure_check = wait_outcome in {"timeout", "unknown-closure"}
+    real_successor = wait_outcome == "successor-real-reply-loss"
     if wait_outcome is not None:
         state.fixture_claimed_publication_waits = {
             (original.operation_id, case["opening_permit_id"], 1,
-             handle.id, handle.first_execution_run_id): timedelta(seconds=12 if closure_check else 5),
+             handle.id, handle.first_execution_run_id): timedelta(seconds=60 if real_successor else 12 if closure_check else 5),
         }
     if closure_check:
         state.fixture_claimed_closure_check_enabled = True
+    successor_command = uuid4()
+    successor_receipt = str(uuid4())
+    successor_calls = []
+    successor = wait_outcome is not None and wait_outcome.startswith("successor-")
+    cancelled_before_dispatch = wait_outcome == "successor-cancel-before-dispatch"
+    successor_unresolved = wait_outcome == "successor-cancel-unresolved" or cancelled_before_dispatch
+    if successor:
+        loop = asyncio.get_running_loop()
+        send_started = asyncio.Event()
+        send_interrupted = asyncio.Event()
+        release_send = Event()
+        state.fixture_claimed_successor_send_scopes = frozenset(state.fixture_claimed_publication_waits)
+        sender = None
+
+        def settle_successor(
+            command, namespace, workflow_id, run_id, send_allowed, *, expected_operation_id,
+            expected_predecessor_permit_id, cancel_requested=False, send_cancelled=None,
+        ):
+            assert (expected_operation_id, expected_predecessor_permit_id) == (original.operation_id, provider.send.permit_id)
+            successor_calls.append((command, namespace, workflow_id, run_id, send_allowed, cancel_requested))
+            if real_successor:
+                assert sender is not None
+                return sender(command, namespace, workflow_id, run_id, send_allowed,
+                              expected_operation_id=expected_operation_id,
+                              expected_predecessor_permit_id=expected_predecessor_permit_id,
+                              cancel_requested=cancel_requested, send_cancelled=send_cancelled)
+            if send_allowed and wait_outcome != "successor-send":
+                loop.call_soon_threadsafe(send_started.set)
+                for _ in range(300):
+                    if release_send.wait(0.05):
+                        break
+                    if send_cancelled is not None and send_cancelled():
+                        loop.call_soon_threadsafe(send_interrupted.set)
+                        break
+                raise RuntimeError("fixture lost the successor activity reply")
+            if successor_unresolved:
+                return None
+            return asdict(PublicationWorkflowResult(
+                publication_state="published",
+                job_id=str(binding.job_id),
+                trace_id="f" * 32,
+                publication_request_id=str(binding.publication_request_id),
+                publication_plan_id=str(binding.publication_plan_id),
+                publication_attempt_id=str(binding.publication_attempt_id),
+                remote_receipt_id=successor_receipt,
+                publication_id=str(uuid4()),
+            ))
+
+        state.fixture_claimed_successor_send = settle_successor
     class ClaimedHoldActivities(_PreboundPublicationActivities):
         attempts = []
 
@@ -730,6 +786,61 @@ async def test_mock_gateway_can_close_exact_predecessor_after_temporal_claim(
         )
         stored = await asyncio.to_thread(controller.record_claimed_publication_closure, opened.work_id, proof)
         assert stored.closure_id == proof.closure_id
+        return controller, opened
+
+    async def claim_successor(proof):
+        from salience.cycles._claimed_publication_successor_send import (
+            FixtureClaimedPublicationSuccessorSender, FixtureSuccessorSendAuthorization,
+        )
+
+        controller, opened = await retain_closure(proof)
+        deadline = await asyncio.to_thread(
+            case["dispatch"].fixture_publication_wait_deadline,
+            binding.publication_request_id, next(iter(state.fixture_claimed_publication_waits)),
+        )
+        assert deadline is not None
+        expiry = min(deadline, datetime.now(timezone.utc) + timedelta(seconds=30))
+        for step, decision in (
+            ("stage", recovery.ProductionClaimedPublicationSuccessorStageAuthorization),
+            ("issue", recovery.ProductionClaimedPublicationSuccessorIssueAuthorization),
+            ("claim", recovery.ProductionClaimedPublicationSuccessorClaimAuthorization),
+        ):
+            setattr(opening_authority, f"authorize_claimed_publication_successor_{step}",
+                    lambda command, decision=decision: decision(command, uuid4(), uuid4(), expiry))
+        trust = recovery.ProductionClaimedPublicationClosureTrust(scope, signer.public_key())
+        controller = recovery.ProductionRecoveryCaseController(
+            recovery.ProductionRecoveryWorkRepository(case["database"]), authority=opening_authority,
+            commands=None, closure_trust=trust,
+            successor_issue_fixture=recovery.ProductionClaimedPublicationSuccessorIssueFixture(lambda _: True),
+            successor_claim_fixture=recovery.ProductionClaimedPublicationSuccessorClaimFixture(
+                lambda command: recovery.ProductionClaimedPublicationSuccessorClaimRunAttestation(
+                    command, uuid4(), scope.namespace, handle.id, handle.first_execution_run_id,
+                    datetime.now(timezone.utc),
+                ),
+            ),
+        )
+        command = recovery.ProductionClaimedPublicationSuccessorStageCommand(
+            opened.work_id, uuid4(), proof.closure_id, scope.namespace, handle.id, handle.first_execution_run_id,
+            opened.resulting_revision, 1, 1, deadline,
+        )
+        stage = await asyncio.to_thread(controller.stage_claimed_publication_successor, command)
+        issue = await asyncio.to_thread(controller.issue_claimed_publication_successor,
+                                        recovery.ProductionClaimedPublicationSuccessorIssueCommand(uuid4(), stage))
+        claim_command = recovery.ProductionClaimedPublicationSuccessorClaimCommand(successor_command, issue)
+        claim = await asyncio.to_thread(controller.claim_claimed_publication_successor, claim_command)
+        original_accept = FixturePublicationSendBarrier.accept_successor
+        remote = []
+
+        def lose_reply(self, *args, **kwargs):
+            remote.append(original_accept(self, *args, **kwargs))
+            raise OSError("lost mock acceptance reply")
+
+        monkeypatch.setattr(FixturePublicationSendBarrier, "accept_successor", lose_reply)
+        sender = FixtureClaimedPublicationSuccessorSender(
+            case["database"], trust, gateway,
+            lambda command, prior: prior or FixtureSuccessorSendAuthorization(command, uuid4(), uuid4(), claim.expires_at),
+        )
+        return sender, remote, claim
 
     async def close_exact_predecessor():
         proof = await asyncio.to_thread(gateway.close_predecessor, provider.send)
@@ -758,12 +869,17 @@ async def test_mock_gateway_can_close_exact_predecessor_after_temporal_claim(
         async with Worker(client, **worker_options):
             assert await asyncio.wait_for(wait_for_recovery_timer(), 10) == handle.first_execution_run_id
             assert provider.prepared == provider.submitted == provider.reconciled == [original.idempotency_key]
+        if cancelled_before_dispatch:
+            await handle.signal(GovernedPublicationWorkflow.request_cancellation)
+            await handle.signal(GovernedPublicationWorkflow.send_fixture_claimed_successor, str(successor_command))
         async with Worker(client, **worker_options):
             restarted = await handle.describe()
             assert (restarted.run_id, restarted.status) == (handle.first_execution_run_id, WorkflowExecutionStatus.RUNNING)
             proof = await close_exact_predecessor()
             if closure_check:
                 await retain_closure(proof)
+            if real_successor:
+                sender, remote, claim = await claim_successor(proof)
             after_closure = await handle.describe()
             assert (after_closure.run_id, after_closure.status) == (restarted.run_id, WorkflowExecutionStatus.RUNNING)
             if closure_check:
@@ -771,8 +887,34 @@ async def test_mock_gateway_can_close_exact_predecessor_after_temporal_claim(
                 await handle.signal(GovernedPublicationWorkflow.check_fixture_claimed_closure, str(closure_id))
             if wait_outcome in {"cancel", "lost-reply"}:
                 await handle.signal(GovernedPublicationWorkflow.request_cancellation)
-            result = await asyncio.wait_for(handle.result(), 20)
-            assert result.publication_state == "ambiguous_requires_reconciliation"
+            if successor and not cancelled_before_dispatch:
+                await handle.signal(GovernedPublicationWorkflow.send_fixture_claimed_successor, str(successor_command))
+                if wait_outcome.startswith("successor-cancel-"):
+                    await asyncio.wait_for(send_started.wait(), 5)
+                    await handle.signal(GovernedPublicationWorkflow.request_cancellation)
+            try:
+                result = await asyncio.wait_for(handle.result(), 20)
+                if wait_outcome in {"successor-cancel-readback", "successor-cancel-unresolved"}:
+                    await asyncio.wait_for(send_interrupted.wait(), 5)
+            finally:
+                if successor:
+                    release_send.set()
+            if real_successor:
+                assert result.publication_state == "accepted"
+                assert result.publication_id is None and result.fixture_submit_count == 1
+                assert len(remote) == 1
+                assert successor_calls == [(successor_command, "default", handle.id, handle.first_execution_run_id, True, False)] * 2
+            elif successor and not successor_unresolved:
+                assert result.publication_state == "published"
+                assert result.remote_receipt_id == successor_receipt
+            else:
+                assert result.publication_state == "ambiguous_requires_reconciliation"
+            if successor and not real_successor:
+                call_scope = (successor_command, "default", handle.id, handle.first_execution_run_id)
+                assert successor_calls == ([] if cancelled_before_dispatch else [(*call_scope, True, False)]) + (
+                    [] if wait_outcome == "successor-send"
+                    else [(*call_scope, False, wait_outcome.startswith("successor-cancel-"))]
+                )
             assert result.publication_attempt_id == str(binding.publication_attempt_id)
         history = await handle.fetch_history()
         assert [
@@ -781,7 +923,9 @@ async def test_mock_gateway_can_close_exact_predecessor_after_temporal_claim(
         ] == [
             "salience.publication.request", "salience.publication.authorize",
             "salience.publication.delivery", "salience.publication.submit_or_reconcile",
-        ] + (["salience.publication.authorize"] if closure_check else [])
+        ] + ["salience.publication.authorize"] * (
+            len(successor_calls) if successor else int(closure_check)
+        )
         if closure_check:
             import json
 
@@ -812,11 +956,22 @@ async def test_mock_gateway_can_close_exact_predecessor_after_temporal_claim(
                JOIN budget_reservations reservation ON reservation.id=%s
                WHERE pointer.operation_id=%s""",
             (binding.external_effect_id, original.budget_reservation_id, original.operation_id),
-        ).fetchone() == (1, provider.send.permit_id, provider.send.claim_id, "submitting", "reserved")
+        ).fetchone() == (
+            (2, claim.command.issue.successor_permit_id, claim.successor_claim_id, "completed", "settled")
+            if real_successor else (1, provider.send.permit_id, provider.send.claim_id, "submitting", "reserved")
+        )
         assert connection.execute(
             "SELECT count(*) FROM remote_publication_receipts WHERE publication_attempt_id=%s",
             (binding.publication_attempt_id,),
-        ).fetchone() == (0,)
+        ).fetchone() == (int(real_successor),)
+        if real_successor:
+            assert connection.execute(
+                "SELECT remote_id FROM remote_publication_receipts WHERE id=%s", (result.remote_receipt_id,),
+            ).fetchone() == (str(remote[0]),)
+            assert connection.execute(
+                "SELECT count(*) FROM cost_ledger_entries WHERE budget_reservation_id=%s AND usage->>'kind'='settlement'",
+                (original.budget_reservation_id,),
+            ).fetchone() == (1,)
         assert connection.execute(
             """SELECT payload->>'permit_id',payload->>'claim_id',payload->>'reason_code'
                FROM v4_cycle_events WHERE cycle_id=%s AND kind='production_publication_liability_held'""",

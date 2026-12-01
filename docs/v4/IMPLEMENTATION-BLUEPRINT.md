@@ -1,6 +1,6 @@
 # Salience V4 production implementation blueprint
 
-The current P1 handoff covers local implementation through migration `0064`, including expired-unclaimed recovery, claimed case opening, committed receipt replay, protected intake of signed fixture closure evidence, and guarded fixture successor issuance and claim. The authenticated launcher can start a registration-only worker on an isolated Temporal queue. Production runtime wiring, target qualification and the final external audit are open. [Current P1 status](progress.md#current-state)
+The current P1 handoff covers local implementation through migration `0065`, including expired-unclaimed recovery, claimed case opening, committed receipt replay, protected intake of signed fixture closure evidence, and guarded fixture successor issuance, claim, send, and settlement. The authenticated launcher can start a registration-only worker on an isolated Temporal queue. Production runtime wiring, target qualification and the final external audit are open. [Current P1 status](progress.md#current-state)
 
 **Initial audit/design checkpoint:** COMPLETE_REVIEWED for frozen source `7c1ddcda280b510048ad61106c406171edd64f18` and environment `18b15955b9a3be547bd1998ac2c1fce759c99d647fc3eeaa0ea21858e7a81436`; five increments REQUIRED; five designs COMPLETE_REVIEWED; implementation and target qualification NOT RUN; 22 final-entry rows remain non-PASS; RG0/RG1 HELD; Slice 7/P2 BLOCKED; production disabled; main unmerged.
 

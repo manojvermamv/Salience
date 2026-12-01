@@ -1553,50 +1553,64 @@ class PublicationRepository:
         remote_url: str | None,
     ) -> PersistedRemotePublicationReceipt:
         with self._connect() as connection, connection.cursor() as cursor:
-            cursor.execute(
-                """
-                INSERT INTO remote_publication_receipts (
-                    publication_attempt_id, publisher_id, remote_id, state, remote_url,
-                    safe_metadata_hash
-                ) VALUES (%s, %s, %s, %s, %s, %s)
-                ON CONFLICT DO NOTHING
-                RETURNING id::text, publication_attempt_id::text, remote_id
-                """,
-                (
-                    publication_attempt_id,
-                    publisher_id,
-                    remote_id,
-                    state,
-                    remote_url,
-                    safe_metadata_hash,
-                ),
+            return self.record_remote_receipt_in_transaction(
+                cursor, publication_attempt_id, publisher_id, remote_id, state, safe_metadata_hash, remote_url,
             )
-            row = cursor.fetchone()
-            if row is not None:
-                return PersistedRemotePublicationReceipt(*row)
-            cursor.execute(
-                """
-                SELECT id::text, publication_attempt_id::text, publisher_id, remote_id,
-                       state, remote_url, safe_metadata_hash
-                FROM remote_publication_receipts
-                WHERE publication_attempt_id = %s OR (publisher_id = %s AND remote_id = %s)
-                """,
-                (publication_attempt_id, publisher_id, remote_id),
-            )
-            existing = cursor.fetchone()
-            if existing is None:
-                raise KeyError(publication_attempt_id)
-            identifier, found_attempt, found_publisher, found_remote, found_state, found_url, found_hash = existing
-            if (found_attempt, found_publisher, found_remote, found_state, found_url, found_hash) != (
+
+    @staticmethod
+    def record_remote_receipt_in_transaction(
+        cursor: psycopg.Cursor[Any],
+        publication_attempt_id: str,
+        publisher_id: str,
+        remote_id: str,
+        state: str,
+        safe_metadata_hash: str,
+        remote_url: str | None,
+    ) -> PersistedRemotePublicationReceipt:
+        cursor.execute(
+            """
+            INSERT INTO remote_publication_receipts (
+                publication_attempt_id, publisher_id, remote_id, state, remote_url,
+                safe_metadata_hash
+            ) VALUES (%s, %s, %s, %s, %s, %s)
+            ON CONFLICT DO NOTHING
+            RETURNING id::text, publication_attempt_id::text, remote_id
+            """,
+            (
                 publication_attempt_id,
                 publisher_id,
                 remote_id,
                 state,
                 remote_url,
                 safe_metadata_hash,
-            ):
-                raise ImmutablePublicationConflict("remote publication receipt differs from its immutable fact")
-            return PersistedRemotePublicationReceipt(identifier, found_attempt, found_remote)
+            ),
+        )
+        row = cursor.fetchone()
+        if row is not None:
+            return PersistedRemotePublicationReceipt(*row)
+        cursor.execute(
+            """
+            SELECT id::text, publication_attempt_id::text, publisher_id, remote_id,
+                   state, remote_url, safe_metadata_hash
+            FROM remote_publication_receipts
+            WHERE publication_attempt_id = %s OR (publisher_id = %s AND remote_id = %s)
+            """,
+            (publication_attempt_id, publisher_id, remote_id),
+        )
+        existing = cursor.fetchone()
+        if existing is None:
+            raise KeyError(publication_attempt_id)
+        identifier, found_attempt, found_publisher, found_remote, found_state, found_url, found_hash = existing
+        if (found_attempt, found_publisher, found_remote, found_state, found_url, found_hash) != (
+            publication_attempt_id,
+            publisher_id,
+            remote_id,
+            state,
+            remote_url,
+            safe_metadata_hash,
+        ):
+            raise ImmutablePublicationConflict("remote publication receipt differs from its immutable fact")
+        return PersistedRemotePublicationReceipt(identifier, found_attempt, found_remote)
 
     def _record_status_event(
         self,
@@ -1608,50 +1622,64 @@ class PublicationRepository:
         span_id: str | None,
     ) -> PersistedPublicationStatusEvent:
         with self._connect() as connection, connection.cursor() as cursor:
-            # Take the attempt lock before the sequence lock, matching pre-submit cancellation.
-            # Stamp the event after both locks so a blocked append cannot predate a closure.
-            cursor.execute(
-                "SELECT id FROM publication_attempts WHERE id=%s FOR KEY SHARE",
-                (publication_attempt_id,),
+            return self.record_status_event_in_transaction(
+                cursor, publication_attempt_id, state, source, safe_payload_hash, trace_id, span_id,
             )
-            cursor.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (publication_attempt_id,))
-            cursor.execute(
-                """
-                INSERT INTO publication_status_events (
-                    publication_attempt_id, sequence_no, state, source, safe_payload_hash,
-                    trace_id, span_id, created_at, updated_at
-                ) SELECT %s, COALESCE(MAX(sequence_no), 0) + 1, %s, %s, %s, %s, %s,
-                         statement_timestamp(), statement_timestamp()
-                  FROM publication_status_events
-                 WHERE publication_attempt_id = %s
-                ON CONFLICT (publication_attempt_id, source, safe_payload_hash) DO NOTHING
-                RETURNING id::text, publication_attempt_id::text, state
-                """,
-                (
-                    publication_attempt_id,
-                    state,
-                    source,
-                    safe_payload_hash,
-                    trace_id,
-                    span_id,
-                    publication_attempt_id,
-                ),
-            )
-            row = cursor.fetchone()
-            if row is not None:
-                return PersistedPublicationStatusEvent(*row)
-            cursor.execute(
-                """
-                SELECT id::text, publication_attempt_id::text, state
-                FROM publication_status_events
-                WHERE publication_attempt_id = %s AND source = %s AND safe_payload_hash = %s
-                """,
-                (publication_attempt_id, source, safe_payload_hash),
-            )
-            existing = cursor.fetchone()
-            if existing is None or existing[2] != state:
-                raise ImmutablePublicationConflict("publication status event differs from existing event")
-            return PersistedPublicationStatusEvent(*existing)
+
+    @staticmethod
+    def record_status_event_in_transaction(
+        cursor: psycopg.Cursor[Any],
+        publication_attempt_id: str,
+        state: str,
+        source: str,
+        safe_payload_hash: str,
+        trace_id: str | None,
+        span_id: str | None,
+    ) -> PersistedPublicationStatusEvent:
+        # Take the attempt lock before the sequence lock, matching pre-submit cancellation.
+        # Stamp the event after both locks so a blocked append cannot predate a closure.
+        cursor.execute(
+            "SELECT id FROM publication_attempts WHERE id=%s FOR KEY SHARE",
+            (publication_attempt_id,),
+        )
+        cursor.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (publication_attempt_id,))
+        cursor.execute(
+            """
+            INSERT INTO publication_status_events (
+                publication_attempt_id, sequence_no, state, source, safe_payload_hash,
+                trace_id, span_id, created_at, updated_at
+            ) SELECT %s, COALESCE(MAX(sequence_no), 0) + 1, %s, %s, %s, %s, %s,
+                     statement_timestamp(), statement_timestamp()
+              FROM publication_status_events
+             WHERE publication_attempt_id = %s
+            ON CONFLICT (publication_attempt_id, source, safe_payload_hash) DO NOTHING
+            RETURNING id::text, publication_attempt_id::text, state
+            """,
+            (
+                publication_attempt_id,
+                state,
+                source,
+                safe_payload_hash,
+                trace_id,
+                span_id,
+                publication_attempt_id,
+            ),
+        )
+        row = cursor.fetchone()
+        if row is not None:
+            return PersistedPublicationStatusEvent(*row)
+        cursor.execute(
+            """
+            SELECT id::text, publication_attempt_id::text, state
+            FROM publication_status_events
+            WHERE publication_attempt_id = %s AND source = %s AND safe_payload_hash = %s
+            """,
+            (publication_attempt_id, source, safe_payload_hash),
+        )
+        existing = cursor.fetchone()
+        if existing is None or existing[2] != state:
+            raise ImmutablePublicationConflict("publication status event differs from existing event")
+        return PersistedPublicationStatusEvent(*existing)
 
     def _record_verified_webhook(
         self,

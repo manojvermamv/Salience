@@ -149,9 +149,15 @@ Rollback v10 checks the issuance receipt, stage, predecessor, successor and disp
 
 ### Guarded claimed publication successor claim
 
-Migration `0064` binds a dedicated fixture claim to the retained issuance receipt, original Temporal execution, and fresh claim and route decisions. The claim row, dispatch pointer, and immutable receipt commit together. The generic claim path continues to deny these permits. An exact replay returns the recorded claim without creating another. The claim preserves the original effect and reservation for recovery. Gateway submission and settlement remain separate.
+Migration `0064` binds a dedicated fixture claim to the retained issuance receipt, original Temporal execution, and fresh claim and route decisions. The claim row, dispatch pointer, and immutable receipt commit together. The generic claim path continues to deny these permits. An exact replay returns the recorded claim without creating another. The claim preserves the original effect and reservation for recovery. Gateway submission and settlement use the dedicated `0065` path.
 
 Rollback v11 checks the claim receipt against issuance, the exact execution attestation, and the generation-two dispatch pointer. Historical rollback v10 still requires `0063`.
+
+### Guarded claimed publication successor send and settlement
+
+Migration `0065` adds restricted send decisions and cancellation receipts for the exact retained claim and original Temporal run. The worker needs explicit fixture enrollment and a separately authorized mock sink. Before accepting a new send, it checks current policy and route authority, the original hold, the remaining permit window, and the reserved funds. Cancellation fences new sends. Readback can recover an acceptance already recorded by the sink after cancellation or expiry.
+
+The canonical PostgreSQL transaction records the acceptance and completes the existing effect, reservation, and job. The outcome is `accepted` and does not record a published result. Rollback ABI v12 inventories the send and cancellation alongside claim lineage. ABI v11 remains bound to `0064`.
 
 ### Claimed publication recovery wait
 

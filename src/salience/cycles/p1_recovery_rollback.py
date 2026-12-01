@@ -46,6 +46,9 @@ ROLLBACK_MIGRATION_HEAD_V10 = "0063_p1_claimed_successor_issue"
 ROLLBACK_VERIFIER_ABI_V11 = "salience.p1-recovery-rollback-verifier.v11"
 ROLLBACK_INVENTORY_SCHEMA_V11 = "salience.p1-recovery-rollback-inventory.v11"
 ROLLBACK_MIGRATION_HEAD_V11 = "0064_p1_claimed_successor_claim"
+ROLLBACK_VERIFIER_ABI_V12 = "salience.p1-recovery-rollback-verifier.v12"
+ROLLBACK_INVENTORY_SCHEMA_V12 = "salience.p1-recovery-rollback-inventory.v12"
+ROLLBACK_MIGRATION_HEAD_V12 = "0065_p1_claimed_successor_send"
 _CLAIMED_CLOSURE_SCHEMA = "salience.p1-claimed-publication-closure.v1"
 _CLAIMED_CLOSURES = "claimed_publication_closures"
 _CLAIMED_CLOSURE_UUID_KEYS = frozenset({
@@ -1072,6 +1075,83 @@ def read_p1_recovery_rollback_inventory_v11(
     )
 
 
+def validate_recovery_rollback_inventory_v12(
+    inventory: object, *, workspace_id: UUID,
+) -> tuple[RecoveryRollbackRouteClaimV2, ...]:
+    sends = "claimed_successor_sends"
+    cancellations = "claimed_successor_send_cancellations"
+    if (
+        not isinstance(inventory, dict)
+        or inventory.get("schema_version") != ROLLBACK_INVENTORY_SCHEMA_V12
+        or inventory.get("migration_head") != ROLLBACK_MIGRATION_HEAD_V12
+    ):
+        raise RecoveryRollbackVerificationError("rollback v12 inventory envelope is incomplete")
+    counts = inventory.get("relation_counts")
+    for relation in (sends, cancellations):
+        if (
+            not isinstance(inventory.get(relation), list) or not isinstance(counts, dict)
+            or type(counts.get(relation)) is not int or counts[relation] != len(inventory[relation])
+        ):
+            raise RecoveryRollbackVerificationError("rollback fixture send inventory is incomplete")
+    previous = {key: value for key, value in inventory.items() if key not in {sends, cancellations}}
+    previous["schema_version"] = ROLLBACK_INVENTORY_SCHEMA_V11
+    previous["migration_head"] = ROLLBACK_MIGRATION_HEAD_V11
+    previous["relation_counts"] = {key: value for key, value in counts.items() if key not in {sends, cancellations}}
+    routes = validate_recovery_rollback_inventory_v11(previous, workspace_id=workspace_id)
+
+    claims = {receipt["command_id"]: receipt for receipt in previous["claimed_successor_claims"]}
+    common_keys = {"schema_version", "claim_command_id", "recorded_at"}
+    decision_keys = {"decision_id", "route_decision_id"}
+    recorded_sends = {}
+    seen_authority = set()
+    seen_cancellations = set()
+    for relation, schema, keys in (
+        (sends, "salience.p1-claimed-publication-successor-send.v1", common_keys | decision_keys | {"expires_at"}),
+        (cancellations, "salience.p1-claimed-publication-successor-send-cancellation.v1", common_keys),
+    ):
+        for receipt in inventory[relation]:
+            if not isinstance(receipt, dict) or receipt.keys() != keys or receipt["schema_version"] != schema:
+                raise RecoveryRollbackVerificationError("rollback fixture send receipt is incomplete")
+            claim_id = str(_uuid(receipt["claim_command_id"], "fixture send claim command ID"))
+            claim = claims.get(claim_id)
+            if claim is None:
+                raise RecoveryRollbackVerificationError("rollback fixture send lacks its exact claim")
+            try:
+                recorded = datetime.fromisoformat(receipt["recorded_at"])
+                if recorded.utcoffset() is None or recorded < datetime.fromisoformat(claim["recorded_at"]):
+                    raise ValueError("receipt predates claim")
+                if relation == cancellations:
+                    if claim_id in seen_cancellations or recorded < recorded_sends.get(claim_id, recorded):
+                        raise ValueError("invalid fixture cancellation order")
+                    seen_cancellations.add(claim_id)
+                    continue
+
+                expires = datetime.fromisoformat(receipt["expires_at"])
+                if expires.utcoffset() is None or not recorded < expires <= datetime.fromisoformat(claim["expires_at"]):
+                    raise ValueError("invalid fixture send expiry")
+            except (TypeError, ValueError) as error:
+                raise RecoveryRollbackVerificationError("rollback fixture send times are invalid") from error
+            auth = {str(_uuid(receipt[key], f"fixture send {key}")) for key in decision_keys}
+            if (
+                claim_id in recorded_sends or len(auth) != 2 or auth & seen_authority
+                or auth & {claim[key] for key in ("command_id", "decision_id", "route_decision_id", "run_attestation_id")}
+            ):
+                raise RecoveryRollbackVerificationError("rollback fixture send authority differs from its claim")
+            seen_authority.update(auth)
+            recorded_sends[claim_id] = recorded
+    return routes
+
+
+def read_p1_recovery_rollback_inventory_v12(
+    database_url: str, *, workspace_id: UUID,
+) -> RecoveryRollbackInventoryV2:
+    return _read_workspace_inventory(
+        database_url, workspace_id, ROLLBACK_MIGRATION_HEAD_V12,
+        "SELECT public.v4_p1_recovery_rollback_inventory_v12(%s)",
+        validate_recovery_rollback_inventory_v12,
+    )
+
+
 def _read_workspace_inventory(
     database_url: str, workspace_id: UUID, migration: str, query: str, validate,
 ) -> RecoveryRollbackInventoryV2:
@@ -1381,6 +1461,16 @@ def verify_p1_recovery_rollback_v11(
 ) -> RecoveryRollbackInventoryV2:
     return _verify_workspace_readbacks(
         read_p1_recovery_rollback_inventory_v11(database_url, workspace_id=workspace_id),
+        route_authority, temporal_readback,
+    )
+
+
+def verify_p1_recovery_rollback_v12(
+    database_url: str, *, workspace_id: UUID,
+    route_authority: RouteLeaseAuthority, temporal_readback: TemporalWorkerReadback,
+) -> RecoveryRollbackInventoryV2:
+    return _verify_workspace_readbacks(
+        read_p1_recovery_rollback_inventory_v12(database_url, workspace_id=workspace_id),
         route_authority, temporal_readback,
     )
 

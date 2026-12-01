@@ -257,68 +257,74 @@ class CostReservationRepository:
 
     def _settle(self, reservation_id: str, actual_micros: int) -> CostSettlementOutcome:
         with psycopg.connect(self._database_url) as connection, connection.cursor() as cursor:
-            reservation = self._reservation_for_update(cursor, reservation_id)
-            cursor.execute(
-                """
-                SELECT actual_amount, usage
-                FROM cost_ledger_entries
-                WHERE budget_reservation_id = %s AND usage ->> 'kind' = 'settlement'
-                FOR UPDATE
-                """,
-                (reservation_id,),
+            return self.settle_in_transaction(cursor, reservation_id, actual_micros)
+
+    @classmethod
+    def settle_in_transaction(
+        cls, cursor: psycopg.Cursor[Any], reservation_id: str, actual_micros: int,
+    ) -> CostSettlementOutcome:
+        reservation = cls._reservation_for_update(cursor, reservation_id)
+        cursor.execute(
+            """
+            SELECT actual_amount, usage
+            FROM cost_ledger_entries
+            WHERE budget_reservation_id = %s AND usage ->> 'kind' = 'settlement'
+            FOR UPDATE
+            """,
+            (reservation_id,),
+        )
+        settled = cursor.fetchone()
+        if settled is not None:
+            recorded_actual, usage = settled
+            if _to_micros(recorded_actual) != actual_micros:
+                raise IdempotencyConflict("reservation already settled with another actual cost")
+            return CostSettlementOutcome(
+                reservation_id,
+                CostSettlementStatus(usage["status"]),
+                actual_micros,
             )
-            settled = cursor.fetchone()
-            if settled is not None:
-                recorded_actual, usage = settled
-                if _to_micros(recorded_actual) != actual_micros:
-                    raise IdempotencyConflict("reservation already settled with another actual cost")
-                return CostSettlementOutcome(
-                    reservation_id,
-                    CostSettlementStatus(usage["status"]),
-                    actual_micros,
-                )
-            if reservation["status"] == CostSettlementStatus.RELEASED.value:
-                raise IdempotencyConflict("released reservation cannot be settled")
-            status = (
-                CostSettlementStatus.OVERAGE_PENDING_APPROVAL
-                if actual_micros > reservation["reserved_micros"]
-                else CostSettlementStatus.SETTLED
-            )
-            cursor.execute(
-                "UPDATE budget_reservations SET status = %s WHERE id = %s", (status.value, reservation_id)
-            )
-            cursor.execute(
-                "UPDATE creative_job_effects SET state = %s WHERE budget_reservation_id = %s",
-                (status.value, reservation_id),
-            )
-            cursor.execute(
-                """
-                UPDATE publication_plans
-                SET actual_cost_micros = %s, state = %s, updated_at = CURRENT_TIMESTAMP
-                WHERE budget_reservation_id = %s
-                """,
-                (actual_micros, status.value, reservation_id),
-            )
-            cursor.execute(
-                """
-                INSERT INTO cost_ledger_entries (
-                    budget_reservation_id, job_id, estimated_amount, actual_amount, usage, recorded_at
-                ) VALUES (%s, %s, %s, %s, %s::jsonb, CURRENT_TIMESTAMP)
-                """,
-                (
-                    reservation_id,
-                    reservation["job_id"],
-                    _to_amount(reservation["estimated_micros"]),
-                    _to_amount(actual_micros),
-                    _json({"kind": "settlement", "status": status.value, "actual_micros": actual_micros}),
-                ),
-            )
-            self._record_lineage(cursor, reservation["job_id"], "cost.settled", "denied" if status == CostSettlementStatus.OVERAGE_PENDING_APPROVAL else "allowed", {
-                "reservation_id": reservation_id,
-                "actual_micros": actual_micros,
-                "status": status.value,
-            })
-            return CostSettlementOutcome(reservation_id, status, actual_micros)
+        if reservation["status"] == CostSettlementStatus.RELEASED.value:
+            raise IdempotencyConflict("released reservation cannot be settled")
+        status = (
+            CostSettlementStatus.OVERAGE_PENDING_APPROVAL
+            if actual_micros > reservation["reserved_micros"]
+            else CostSettlementStatus.SETTLED
+        )
+        cursor.execute(
+            "UPDATE budget_reservations SET status = %s WHERE id = %s", (status.value, reservation_id)
+        )
+        cursor.execute(
+            "UPDATE creative_job_effects SET state = %s WHERE budget_reservation_id = %s",
+            (status.value, reservation_id),
+        )
+        cursor.execute(
+            """
+            UPDATE publication_plans
+            SET actual_cost_micros = %s, state = %s, updated_at = CURRENT_TIMESTAMP
+            WHERE budget_reservation_id = %s
+            """,
+            (actual_micros, status.value, reservation_id),
+        )
+        cursor.execute(
+            """
+            INSERT INTO cost_ledger_entries (
+                budget_reservation_id, job_id, estimated_amount, actual_amount, usage, recorded_at
+            ) VALUES (%s, %s, %s, %s, %s::jsonb, CURRENT_TIMESTAMP)
+            """,
+            (
+                reservation_id,
+                reservation["job_id"],
+                _to_amount(reservation["estimated_micros"]),
+                _to_amount(actual_micros),
+                _json({"kind": "settlement", "status": status.value, "actual_micros": actual_micros}),
+            ),
+        )
+        cls._record_lineage(cursor, reservation["job_id"], "cost.settled", "denied" if status == CostSettlementStatus.OVERAGE_PENDING_APPROVAL else "allowed", {
+            "reservation_id": reservation_id,
+            "actual_micros": actual_micros,
+            "status": status.value,
+        })
+        return CostSettlementOutcome(reservation_id, status, actual_micros)
 
     def _release_unused(self, reservation_id: str) -> CostSettlementOutcome:
         with psycopg.connect(self._database_url) as connection, connection.cursor() as cursor:

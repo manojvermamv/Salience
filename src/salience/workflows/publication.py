@@ -8,8 +8,9 @@ import json
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from collections.abc import Callable, Mapping
+from threading import Event
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Protocol
 from uuid import UUID
 
 from temporalio import activity, workflow
@@ -57,6 +58,16 @@ PRECLAIM_RESUME_POLL_INTERVAL = timedelta(seconds=2)
 PRECLAIM_RESUME_OUTCOME_UNKNOWN = "preclaim_resume_outcome_unknown"
 CLAIMED_FIXTURE_WAIT_MAXIMUM = timedelta(minutes=2)
 CLAIMED_FIXTURE_WAIT_REASON = "reconciliation_unresolved"
+CLAIMED_FIXTURE_SUCCESSOR_ACTIVITY_TIMEOUT = timedelta(seconds=10)
+CLAIMED_FIXTURE_SUCCESSOR_HEARTBEAT_TIMEOUT = timedelta(seconds=2)
+
+
+class _FixtureClaimedSuccessorSend(Protocol):
+    def __call__(
+        self, claim_command_id: UUID, workflow_namespace: str, workflow_id: str, run_id: str,
+        send_allowed: bool, *, expected_operation_id: UUID, expected_predecessor_permit_id: UUID,
+        cancel_requested: bool = False, send_cancelled: Callable[[], bool] | None = None,
+    ) -> dict[str, Any] | None: ...
 
 
 class _PreclaimPermitExpired(str):
@@ -155,6 +166,8 @@ class PublicationWorkflowState:
         default_factory=dict
     )
     fixture_claimed_closure_check_enabled: bool = False
+    fixture_claimed_successor_send_scopes: frozenset[tuple[UUID, UUID, int, str, str]] = frozenset()
+    fixture_claimed_successor_send: _FixtureClaimedSuccessorSend | None = None
 
 
 @dataclass(frozen=True)
@@ -932,6 +945,8 @@ class PublicationActivities:
     async def authorize(self, payload: dict[str, Any]) -> dict[str, Any]:
         if "fixture_claimed_closure_check" in payload:
             return await self._check_fixture_claimed_closure(payload)
+        if "fixture_claimed_successor_command" in payload:
+            return await self._continue_fixture_claimed_successor(payload)
         if payload.get("preclaim_resume") is True:
             result = await self._authorize_preclaim_resume(payload)
             if not result["authorized"] and activity.info().attempt > 1:
@@ -1161,6 +1176,11 @@ class PublicationActivities:
             }
             if self._state.fixture_claimed_closure_check_enabled:
                 canonical["fixture_claimed_closure_check_available"] = True
+            if (
+                key in self._state.fixture_claimed_successor_send_scopes
+                and self._state.fixture_claimed_successor_send is not None
+            ):
+                canonical["fixture_claimed_successor_send_available"] = True
         await self._checkpoint("publication.authorization.checked")
         return {
             **canonical,
@@ -1195,6 +1215,48 @@ class PublicationActivities:
             workflow_namespace=info.workflow_namespace, closure_id=closure_id,
         )
         return {"fixture_claimed_closure_verified": verified}
+
+    async def _continue_fixture_claimed_successor(self, payload: dict[str, Any]) -> dict[str, Any]:
+        settle = self._state.fixture_claimed_successor_send
+        info = activity.info()
+        if settle is None or not (info.workflow_namespace and info.workflow_id and info.workflow_run_id):
+            return {}
+        try:
+            command = UUID(payload["fixture_claimed_successor_command"])
+            operation_id = UUID(payload["production_operation_id"])
+            permit_id = UUID(payload["production_permit_id"])
+            generation = payload["fixture_claimed_publication_wait"]["generation"]
+            deadline = datetime.fromisoformat(payload["fixture_claimed_publication_hold"]["deadline"])
+        except (KeyError, TypeError, ValueError):
+            return {}
+        scope = (operation_id, permit_id, generation, info.workflow_id, info.workflow_run_id)
+        if (
+            generation != 1 or deadline.tzinfo is None
+            or scope not in self._state.fixture_claimed_publication_waits
+            or scope not in self._state.fixture_claimed_successor_send_scopes
+        ):
+            return {}
+        cancel_requested = payload.get("fixture_claimed_successor_cancel_requested") is True
+        send_allowed = payload.get("fixture_claimed_successor_send_allowed") is True and not cancel_requested
+        args = (command, info.workflow_namespace, info.workflow_id, info.workflow_run_id)
+        enrollment = {"expected_operation_id": operation_id, "expected_predecessor_permit_id": permit_id}
+        if send_allowed:
+            interrupted = Event()
+            pending = asyncio.create_task(asyncio.to_thread(
+                settle, *args, True, **enrollment, send_cancelled=interrupted.is_set,
+            ))
+            try:
+                while not pending.done():
+                    activity.heartbeat()
+                    await asyncio.wait((pending,), timeout=0.2)
+                result = pending.result()
+            finally:
+                interrupted.set()
+                if not pending.done():
+                    pending.cancel()
+        else:
+            result = await asyncio.to_thread(settle, *args, False, **enrollment, cancel_requested=cancel_requested)
+        return {"fixture_claimed_successor_result": result} if result is not None else {}
 
     async def _authorize_preclaim_resume(self, payload: dict[str, Any]) -> dict[str, Any]:
         original = {**payload, "authorized": False}
@@ -1805,6 +1867,7 @@ class GovernedPublicationWorkflow:
     def __init__(self) -> None:
         self._cancellation_requested = False
         self._fixture_closure_id: str | None = None
+        self._fixture_successor_commands: list[str] = []
 
     @workflow.signal
     def request_cancellation(self) -> None:
@@ -1818,6 +1881,16 @@ class GovernedPublicationWorkflow:
                     self._fixture_closure_id = closure_id
             except ValueError:
                 pass
+
+    @workflow.signal
+    def send_fixture_claimed_successor(self, claim_command_id: str) -> None:
+        if not isinstance(claim_command_id, str):
+            return
+        try:
+            if str(UUID(claim_command_id)) == claim_command_id and claim_command_id not in self._fixture_successor_commands:
+                self._fixture_successor_commands.append(claim_command_id)
+        except ValueError:
+            pass
 
     @workflow.run
     async def run(self, request: PublicationWorkflowRequest) -> PublicationWorkflowResult:
@@ -1862,7 +1935,15 @@ class GovernedPublicationWorkflow:
         hold = payload.get("fixture_claimed_publication_hold")
         if hold is not None:
             if workflow.patched("fixture-claimed-publication-wait-v1"):
-                await self._wait_for_claimed_fixture_closure(payload)
+                if (
+                    payload.get("fixture_claimed_successor_send_available") is True
+                    and workflow.patched("fixture-claimed-publication-successor-send-v1")
+                ):
+                    settled = await self._wait_for_claimed_fixture_successor(payload)
+                    if settled is not None:
+                        return PublicationWorkflowResult(**settled)
+                else:
+                    await self._wait_for_claimed_fixture_closure(payload)
             return PublicationWorkflowResult(**hold["result"])
         while payload["publication_state"] in {"accepted", "processing"}:
             if self._cancellation_requested:
@@ -1878,6 +1959,102 @@ class GovernedPublicationWorkflow:
         return await workflow.execute_activity(
             "salience.publication.complete", payload, start_to_close_timeout=timedelta(seconds=10)
         )
+
+    async def _wait_for_claimed_fixture_successor(self, payload: dict[str, Any]) -> dict[str, Any] | None:
+        deadline = datetime.fromisoformat(payload["fixture_claimed_publication_hold"]["deadline"])
+        closure = (
+            asyncio.create_task(self._wait_for_claimed_fixture_closure(payload))
+            if payload.get("fixture_claimed_closure_check_available") is True else None
+        )
+        attempted: dict[str, None] = {}
+        settled = None
+        try:
+            while not self._cancellation_requested and (remaining := deadline - workflow.now()) > timedelta():
+                try:
+                    await workflow.wait_condition(
+                        lambda: self._cancellation_requested or bool(self._fixture_successor_commands),
+                        timeout=remaining,
+                    )
+                except asyncio.TimeoutError:
+                    break
+                if self._cancellation_requested or workflow.now() >= deadline:
+                    break
+                command = self._fixture_successor_commands.pop(0)
+                attempted[command] = None
+                settled = await self._try_claimed_fixture_successor(payload, command, deadline)
+                if settled is not None and not self._cancellation_requested and workflow.now() < deadline:
+                    return settled
+                if settled is not None:
+                    break
+        except asyncio.CancelledError:
+            self._cancellation_requested = True
+        finally:
+            if closure is not None:
+                closure.cancel()
+
+        # A submit activity may have committed while its reply was lost. Give every
+        # attempted command a shared, bounded readback window with no send authority.
+        readback_deadline = workflow.now() + CLAIMED_FIXTURE_SUCCESSOR_ACTIVITY_TIMEOUT
+        readbacks = dict.fromkeys((*attempted, *self._fixture_successor_commands)) if self._cancellation_requested else attempted
+        for command in readbacks:
+            remaining = readback_deadline - workflow.now()
+            if remaining <= timedelta():
+                break
+            result = await self._read_claimed_fixture_successor(payload, command, remaining)
+            if result is not None:
+                return result
+        return settled
+
+    async def _try_claimed_fixture_successor(
+        self, payload: dict[str, Any], command: str, deadline: datetime,
+    ) -> dict[str, Any] | None:
+        cancelled = asyncio.create_task(workflow.wait_condition(lambda: self._cancellation_requested))
+        try:
+            for _ in range(MAX_PUBLICATION_ATTEMPTS):
+                remaining = deadline - workflow.now()
+                if self._cancellation_requested or remaining <= timedelta():
+                    break
+                send = workflow.start_activity(
+                    "salience.publication.authorize",
+                    {**payload, "fixture_claimed_successor_command": command,
+                     "fixture_claimed_successor_send_allowed": True},
+                    start_to_close_timeout=min(remaining, CLAIMED_FIXTURE_SUCCESSOR_ACTIVITY_TIMEOUT),
+                    schedule_to_close_timeout=remaining,
+                    heartbeat_timeout=CLAIMED_FIXTURE_SUCCESSOR_HEARTBEAT_TIMEOUT,
+                    retry_policy=RetryPolicy(maximum_attempts=1),
+                    cancellation_type=workflow.ActivityCancellationType.TRY_CANCEL,
+                )
+                try:
+                    await workflow.wait([send, cancelled], return_when=asyncio.FIRST_COMPLETED)
+                    if send.done():
+                        return (await send).get("fixture_claimed_successor_result")
+                    break
+                except ActivityError:
+                    # Retry through the workflow so cancellation can stop new attempts.
+                    continue
+                finally:
+                    if not send.done():
+                        send.cancel()
+        finally:
+            cancelled.cancel()
+        return None
+
+    async def _read_claimed_fixture_successor(
+        self, payload: dict[str, Any], command: str, remaining: timedelta,
+    ) -> dict[str, Any] | None:
+        try:
+            result = await workflow.execute_activity(
+                "salience.publication.authorize",
+                {**payload, "fixture_claimed_successor_command": command,
+                 "fixture_claimed_successor_cancel_requested": self._cancellation_requested},
+                start_to_close_timeout=remaining, schedule_to_close_timeout=remaining,
+                retry_policy=RetryPolicy(
+                    initial_interval=timedelta(milliseconds=100), maximum_attempts=MAX_PUBLICATION_ATTEMPTS,
+                ),
+            )
+        except ActivityError:
+            return None
+        return result.get("fixture_claimed_successor_result")
 
     async def _wait_for_claimed_fixture_closure(self, payload: dict[str, Any]) -> None:
         deadline = datetime.fromisoformat(payload["fixture_claimed_publication_hold"]["deadline"])
@@ -1916,6 +2093,8 @@ class GovernedPublicationWorkflow:
             pass
         finally:
             cancelled.cancel()
+            if not check.done():
+                check.cancel()
         remaining = deadline - workflow.now()
         if remaining > timedelta() and not self._cancellation_requested:
             try:

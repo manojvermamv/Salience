@@ -639,7 +639,8 @@ class CanonicalJobStore:
             if checkpoint_name == "after_external_effect":
                 self._update_terminal(cursor, run, "succeeded")
 
-    def _write_checkpoint(self, cursor, run: CanonicalRun, checkpoint_name: str) -> None:
+    @classmethod
+    def _write_checkpoint(cls, cursor, run: CanonicalRun, checkpoint_name: str) -> None:
         cursor.execute(
             """
             INSERT INTO job_checkpoints (
@@ -656,7 +657,7 @@ class CanonicalJobStore:
                 run.job_id,
             ),
         )
-        self._insert_audit(
+        cls._insert_audit(
             cursor, run.workspace_id, run.job_id, run.workflow_run_id, run.trace_context,
             "job.checkpointed", "allowed", {"checkpoint": checkpoint_name}
         )
@@ -679,52 +680,62 @@ class CanonicalJobStore:
         publication_effect_id: str | None,
     ) -> None:
         with self._connect() as connection, connection.cursor() as cursor:
-            if publication_effect_id is None:
-                self._write_effect_completion(cursor, run, idempotency_key, external_id, reconciled)
-                return
+            self.complete_effect_in_transaction(
+                cursor, run, idempotency_key, external_id, reconciled, publication_effect_id,
+            )
 
-            cursor.execute(
-                """
-                SELECT status, provider_reference FROM external_effects
-                WHERE id = %s AND workspace_id = %s AND job_id = %s AND idempotency_key = %s
-                FOR UPDATE
-                """,
-                (publication_effect_id, run.workspace_id, run.job_id, idempotency_key),
-            )
-            effect = cursor.fetchone()
-            if effect is None or effect[0] not in {"submitting", "unknown", "accepted", "completed"}:
-                raise PermissionError("original submitted publication effect required")
-            status, provider_reference = effect
-            if provider_reference is not None and provider_reference != external_id:
-                raise PermissionError("original publication receipt conflicts with the effect")
-            if status == "completed" and provider_reference is None:
-                raise PermissionError("completed publication effect lacks its original receipt")
-            # Match the publication repository's lock order. The dispatch query
-            # can acquire both rows at once, so retry if it already owns the job.
-            cursor.execute(
-                """
-                SELECT id FROM jobs WHERE id = %s AND workflow_run_id = %s
-                  AND state IN ('queued', 'running')
-                FOR NO KEY UPDATE NOWAIT
-                """,
-                (run.job_id, run.workflow_run_id),
-            )
-            if cursor.fetchone() is None:
-                raise PermissionError("original active publication workflow run required")
-            if status != "completed":
-                self._write_effect_completion(
-                    cursor, run, idempotency_key, external_id, reconciled,
-                    effect_id=publication_effect_id,
-                )
-            cursor.execute(
-                "SELECT 1 FROM job_checkpoints WHERE job_id = %s AND state = 'publication.accepted' LIMIT 1",
-                (run.job_id,),
-            )
-            if cursor.fetchone() is None:
-                self._write_checkpoint(cursor, run, "publication.accepted")
+    @classmethod
+    def complete_effect_in_transaction(
+        cls, cursor: psycopg.Cursor, run: CanonicalRun, idempotency_key: str,
+        external_id: str, reconciled: bool, publication_effect_id: str | None,
+    ) -> None:
+        if publication_effect_id is None:
+            cls._write_effect_completion(cursor, run, idempotency_key, external_id, reconciled)
+            return
 
+        cursor.execute(
+            """
+            SELECT status, provider_reference FROM external_effects
+            WHERE id = %s AND workspace_id = %s AND job_id = %s AND idempotency_key = %s
+            FOR UPDATE
+            """,
+            (publication_effect_id, run.workspace_id, run.job_id, idempotency_key),
+        )
+        effect = cursor.fetchone()
+        if effect is None or effect[0] not in {"submitting", "unknown", "accepted", "completed"}:
+            raise PermissionError("original submitted publication effect required")
+        status, provider_reference = effect
+        if provider_reference is not None and provider_reference != external_id:
+            raise PermissionError("original publication receipt conflicts with the effect")
+        if status == "completed" and provider_reference is None:
+            raise PermissionError("completed publication effect lacks its original receipt")
+        # Match the publication repository's lock order. The dispatch query
+        # can acquire both rows at once, so retry if it already owns the job.
+        cursor.execute(
+            """
+            SELECT id FROM jobs WHERE id = %s AND workflow_run_id = %s
+              AND state IN ('queued', 'running')
+            FOR NO KEY UPDATE NOWAIT
+            """,
+            (run.job_id, run.workflow_run_id),
+        )
+        if cursor.fetchone() is None:
+            raise PermissionError("original active publication workflow run required")
+        if status != "completed":
+            cls._write_effect_completion(
+                cursor, run, idempotency_key, external_id, reconciled,
+                effect_id=publication_effect_id,
+            )
+        cursor.execute(
+            "SELECT 1 FROM job_checkpoints WHERE job_id = %s AND state = 'publication.accepted' LIMIT 1",
+            (run.job_id,),
+        )
+        if cursor.fetchone() is None:
+            cls._write_checkpoint(cursor, run, "publication.accepted")
+
+    @classmethod
     def _write_effect_completion(
-        self, cursor, run: CanonicalRun, idempotency_key: str, external_id: str, reconciled: bool,
+        cls, cursor, run: CanonicalRun, idempotency_key: str, external_id: str, reconciled: bool,
         *, effect_id: str | None = None,
     ) -> None:
         cursor.execute(
@@ -746,7 +757,7 @@ class CanonicalJobStore:
                 effect_id,
             ),
         )
-        self._insert_audit(
+        cls._insert_audit(
             cursor, run.workspace_id, run.job_id, run.workflow_run_id, run.trace_context,
             "external_effect.reconciled" if reconciled else "external_effect.completed",
             "allowed", {"external_id": external_id, "reconciled": reconciled},
@@ -812,24 +823,30 @@ class CanonicalJobStore:
         self, run: CanonicalRun, status: str, output: dict[str, object]
     ) -> None:
         with self._connect() as connection, connection.cursor() as cursor:
-            cursor.execute(
-                """
-                UPDATE jobs
-                SET state = %s, output_payload = %s::jsonb, finished_at = CURRENT_TIMESTAMP
-                WHERE id = %s
-                """,
-                (status, json.dumps(output), run.job_id),
-            )
-            self._insert_audit(
-                cursor,
-                run.workspace_id,
-                run.job_id,
-                run.workflow_run_id,
-                run.trace_context,
-                f"intelligence_run.{status}",
-                "completed" if status == "succeeded" else "failed",
-                output,
-            )
+            self.complete_with_output_in_transaction(cursor, run, status, output)
+
+    @classmethod
+    def complete_with_output_in_transaction(
+        cls, cursor: psycopg.Cursor, run: CanonicalRun, status: str, output: dict[str, object],
+    ) -> None:
+        cursor.execute(
+            """
+            UPDATE jobs
+            SET state = %s, output_payload = %s::jsonb, finished_at = CURRENT_TIMESTAMP
+            WHERE id = %s
+            """,
+            (status, json.dumps(output), run.job_id),
+        )
+        cls._insert_audit(
+            cursor,
+            run.workspace_id,
+            run.job_id,
+            run.workflow_run_id,
+            run.trace_context,
+            f"intelligence_run.{status}",
+            "completed" if status == "succeeded" else "failed",
+            output,
+        )
 
     def _dead_letter(
         self,

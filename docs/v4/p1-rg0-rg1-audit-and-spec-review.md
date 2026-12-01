@@ -809,3 +809,16 @@ The original fixture run checks a retained closure during its durable wait. [Ver
 | `docs/v4/IMPLEMENTATION-BLUEPRINT.md` | `726da687c6e8990540e309846e378e59fe7b36a60d33ff72dfeea3917fe60047` |
 | `docs/v4/evidence-lock.json` | `099121e13f508438e894c287698f00acf00aac9dd1a6dc305d32d5db29586989` |
 | `docs/v4/p1-qualification-matrix.json` | `9c0624ece8b04c4c00f7759ed660e69aa5b383b8b38b4f762d27ca148bc63425` |
+
+## P1 guarded fixture successor send and settlement evidence hashes
+
+[Validation](validation.md#guarded-claimed-publication-successor-send-and-settlement)
+
+| Path | SHA-256 |
+| --- | --- |
+| `README.md` | `908310004385b684e82b7d53e5d8cdec51799e45a3c31ce7a573e56335d62b85` |
+| `docs/v4/validation.md` | `de64081526588695ad57f9e5a0e6ad8b6a5e0fa1efdc7c29f24b786a4caa16e9` |
+| `docs/v4/progress.md` | `5cfafbd48ba1c9012c6a539296cd06fecb58b5e91b927c62eddd8c8d46414aa1` |
+| `docs/v4/IMPLEMENTATION-BLUEPRINT.md` | `6dc477df24ddaa1ffedaeca64d844df81f020a8cad11328f3b839220e382cfe5` |
+| `docs/v4/evidence-lock.json` | `b85ad03cf6fa3e03b470514dd5f118ba157d9bc2076431976f9a9197ac2b6e44` |
+| `docs/v4/p1-qualification-matrix.json` | `4812bf7a9b0760fddb407eba078bb4dfa5d5f128358f718f59f15eba11c69cac` |

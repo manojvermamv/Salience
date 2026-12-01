@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 import json
 import os
 import re
@@ -233,6 +234,8 @@ class FixturePublicationSendBarrier:
         predecessor: FixturePublicationSend,
         proof: FixturePublicationNoEffectReceipt,
         successor: FixturePublicationSuccessorSend,
+        *,
+        before_accept: Callable[[], None] | None = None,
     ) -> UUID:
         """Record one mock acceptance against this store's permanent predecessor closure."""
         with self._transaction() as database:
@@ -246,6 +249,8 @@ class FixturePublicationSendBarrier:
             if recorded is not None:
                 return recorded
 
+            if before_accept is not None:
+                before_accept()
             acceptance_id = uuid4()
             database.execute(
                 "INSERT INTO successor_acceptance VALUES (?, ?, ?)", (operation_id, identity, str(acceptance_id)),

@@ -64,6 +64,24 @@ def test_claimed_send_closure_survives_reopening_and_rejects_the_predecessor(tmp
         FixturePublicationSendBarrier.create(path, scope=scope, signer=signer)
 
 
+def test_successor_acceptance_rechecks_authority_under_the_sink_lock(registered_predecessor):
+    gateway, predecessor, path, _, _ = registered_predecessor
+    proof = gateway.close_predecessor(predecessor)
+    successor = _successor_of(predecessor)
+
+    def expired():
+        with closing(sqlite3.connect(path, timeout=0)) as other:
+            with pytest.raises(sqlite3.OperationalError, match="locked"):
+                other.execute("BEGIN IMMEDIATE")
+        raise PermissionError("send decision expired")
+
+    with pytest.raises(PermissionError, match="decision expired"):
+        gateway.accept_successor(predecessor, proof, successor, before_accept=expired)
+    assert gateway.read_successor_acceptance(predecessor, proof, successor) is None
+    acceptance = gateway.accept_successor(predecessor, proof, successor, before_accept=lambda: None)
+    assert gateway.read_successor_acceptance(predecessor, proof, successor) == acceptance
+
+
 def test_fixture_finality_proof_is_bound_to_scope_claim_and_configured_signer(tmp_path):
     scope = FixturePublicationBarrierScope(uuid4(), "local-recovery", uuid4())
     send = FixturePublicationSend(uuid4(), "a" * 64, "mock", "private", "original-key", uuid4(), uuid4(), 1)

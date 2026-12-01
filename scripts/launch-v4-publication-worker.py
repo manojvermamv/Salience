@@ -45,6 +45,7 @@ _PRODUCTION_CLAIMED_CLOSURE_HEAD = "0061_p1_claimed_closure_evidence"
 _PRODUCTION_CLAIMED_STAGE_HEAD = "0062_p1_claimed_successor_stage"
 _PRODUCTION_CLAIMED_ISSUE_HEAD = "0063_p1_claimed_successor_issue"
 _PRODUCTION_SUCCESSOR_CLAIM_HEAD = "0064_p1_claimed_successor_claim"
+_PRODUCTION_SUCCESSOR_SEND_HEAD = "0065_p1_claimed_successor_send"
 _ROLLBACK_VERIFIER_ABIS = {
     _PRODUCTION_MIGRATION_HEAD: _ROLLBACK_VERIFIER_ABI_V2,
     _PRODUCTION_LIFECYCLE_HEAD: "salience.p1-recovery-rollback-verifier.v3",
@@ -56,6 +57,7 @@ _ROLLBACK_VERIFIER_ABIS = {
     _PRODUCTION_CLAIMED_STAGE_HEAD: "salience.p1-recovery-rollback-verifier.v9",
     _PRODUCTION_CLAIMED_ISSUE_HEAD: "salience.p1-recovery-rollback-verifier.v10",
     _PRODUCTION_SUCCESSOR_CLAIM_HEAD: "salience.p1-recovery-rollback-verifier.v11",
+    _PRODUCTION_SUCCESSOR_SEND_HEAD: "salience.p1-recovery-rollback-verifier.v12",
 }
 _PRODUCTION_LOCK_QUALIFICATION = "development-only"
 _REQUIRED_SOURCE_PATHS = {
@@ -115,6 +117,10 @@ _REQUIRED_PRODUCTION_V10_SOURCE_PATHS = _REQUIRED_PRODUCTION_V9_SOURCE_PATHS | {
     "migrations/versions/0063_p1_claimed_successor_issue.py",
     "src/salience/cycles/_claimed_publication_successor_issue.py",
 }
+_REQUIRED_PRODUCTION_V11_SOURCE_PATHS = _REQUIRED_PRODUCTION_V10_SOURCE_PATHS | {
+    "migrations/versions/0064_p1_claimed_successor_claim.py",
+    "src/salience/cycles/_claimed_publication_successor_claim.py",
+}
 _RECOVERY_SOURCE_PATHS_BY_HEAD = {
     _PRODUCTION_LIFECYCLE_HEAD: _REQUIRED_PRODUCTION_V3_SOURCE_PATHS,
     _PRODUCTION_OPENING_HEAD: _REQUIRED_PRODUCTION_V4_SOURCE_PATHS,
@@ -124,9 +130,16 @@ _RECOVERY_SOURCE_PATHS_BY_HEAD = {
     _PRODUCTION_CLAIMED_CLOSURE_HEAD: _REQUIRED_PRODUCTION_V8_SOURCE_PATHS,
     _PRODUCTION_CLAIMED_STAGE_HEAD: _REQUIRED_PRODUCTION_V9_SOURCE_PATHS,
     _PRODUCTION_CLAIMED_ISSUE_HEAD: _REQUIRED_PRODUCTION_V10_SOURCE_PATHS,
-    _PRODUCTION_SUCCESSOR_CLAIM_HEAD: _REQUIRED_PRODUCTION_V10_SOURCE_PATHS | {
-        "migrations/versions/0064_p1_claimed_successor_claim.py",
-        "src/salience/cycles/_claimed_publication_successor_claim.py",
+    _PRODUCTION_SUCCESSOR_CLAIM_HEAD: _REQUIRED_PRODUCTION_V11_SOURCE_PATHS,
+    _PRODUCTION_SUCCESSOR_SEND_HEAD: _REQUIRED_PRODUCTION_V11_SOURCE_PATHS | {
+        "migrations/versions/0065_p1_claimed_successor_send.py",
+        "src/salience/cycles/_claimed_publication_successor_send.py",
+        "src/salience/cycles/_claimed_publication_successor_settlement.py",
+        "src/salience/fixtures/publication_send_barrier.py",
+        "src/salience/governance/cost_repository.py",
+        "src/salience/publication/repository.py",
+        "src/salience/workflows/persistence.py",
+        "src/salience/workflows/publication.py",
     },
 }
 _REQUIRED_IMPORT_MODULES = {
