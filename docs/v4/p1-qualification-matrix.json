@@ -3765,6 +3765,26 @@
       "qualification": "NOT RUN",
       "independent_acceptance": "NOT RUN",
       "external_rows_not_run": 22
+    },
+    "named_target_adapter_rehearsal": {
+      "application_commit": "62c5401c6c448d9e511e3b68fe40d6997ebc304e",
+      "application_tree": "c9497456524592748c805eac03c87579d651be61",
+      "wheel_sha256": "3cf0e1bd9b4ce02f903c3508cdb3e869a0ca5dd46a475bfa3b7d6e556dfc2526",
+      "image_id": "sha256:826b7533467b84e9e757d5c07ea7dfd2ab76ec78304b6592209ec7a90a1d4c9b",
+      "image_amd64_manifest_sha256": "sha256:e58d7d0090e8dfa3d14511076d3033f9cb79719b932af914970404fc15adaa48",
+      "image_amd64_config_sha256": "sha256:66cab06262441013b5d2fc41187555cbcce1079473f8c705194e8b489638bfd6",
+      "oci_blobs_verified": 15,
+      "local_routed_launch_lock_sha256": "b16dd7cdfbe2ef09da0eee75d0e896c2571e7a59c36641db8ff64e0d2dcc59b3",
+      "local_routed_result_sha256": "65b9f026e5a55e3d13f4e02501f90a17b4e2ba38dd941a06b1a3d74d1c0b4456",
+      "installed_regressions": 16,
+      "terraform_mock_plan_regressions": 4,
+      "local_temporal_tls_result_sha256": "9537d617be54309485bb587e4352d22b2a2b16f94beadf6de145a1c8569d6f04",
+      "installed_test_result_sha256": "977255aba1de7c7bd62516ac89260ed61a047eb6b8a8e8fa652a5b90a3ae36ec",
+      "installed_pip_check": "PASS",
+      "synthetic_package_result_sha256": "2abec3747273d455fad83b723363541635d805e7bd598df798350f4363ae8f66",
+      "named_target_qualification": "NOT RUN",
+      "external_rows_not_run": 22,
+      "hosted_ci_run": "https://github.com/manojvermamv/Salience/actions/runs/46716913347"
     }
   },
   "published_p1_follow_up_ci": {
