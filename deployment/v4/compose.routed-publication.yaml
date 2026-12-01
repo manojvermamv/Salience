@@ -1,0 +1,40 @@
+services:
+  publication-worker:
+    image: ${P1_PUBLICATION_IMAGE:?Set the exact qualified candidate image reference}
+    read_only: true
+    environment:
+      SALIENCE_DEPLOYMENT_MODE: production
+      SALIENCE_EFFECTS_ENABLED: "false"
+      DATABASE_URL: ${DATABASE_URL:?Supply the scoped database connection}
+    entrypoint:
+      - /usr/local/bin/python
+      - -I
+      - -B
+      - -S
+      - /run/salience-control/launch-v4-publication-worker.py
+    command:
+      - --deployment-wiring
+      - --mode
+      - current
+      - --worker-kind
+      - deployable
+      - --route-id
+      - ${P1_ROUTE_ID:?Supply the authenticated route UUID}
+      - --slot-id
+      - ${P1_SLOT_ID:?Supply the authenticated slot UUID}
+      - --owner-id
+      - ${P1_OWNER_ID:?Supply the approved worker owner UUID}
+    volumes:
+      - type: bind
+        source: ${P1_CONTROL_BUNDLE_DIR:?Supply the candidate control bundle}
+        target: /run/salience-control
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${P1_DEPLOYMENT_TRUST_DIR:?Supply the independent deployment trust directory}
+        target: /run/salience-deployment
+        read_only: true
+        bind:
+          create_host_path: false
+    stop_grace_period: 60s

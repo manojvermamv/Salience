@@ -613,6 +613,8 @@ def build_publication_worker_launch_lock(
             }
         )
     imports = []
+    if route_bundle is not None and "salience/workflows/publication_deployment.py" in expected_package:
+        required_import_modules.add("salience.workflows.publication_deployment")
     for module in sorted(required_import_modules):
         wheel_relative = module.replace(".", "/") + ".py"
         content = expected_package.get(wheel_relative)

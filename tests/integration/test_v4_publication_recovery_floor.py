@@ -6,6 +6,7 @@ import base64
 import asyncio
 import csv
 from dataclasses import asdict, replace
+from datetime import datetime, timezone
 import hashlib
 import importlib.util
 import io
@@ -8611,8 +8612,9 @@ def _write_v2_route_lock(
 
 
 @pytest.mark.parametrize("cycle_database", ["0065_p1_claimed_successor_send"], indirect=True)
+@pytest.mark.parametrize("deployment_wiring", [False, True])
 def test_v2_launcher_carries_independent_trust_to_isolated_preflight(
-    tmp_path, monkeypatch, cycle_database,
+    tmp_path, monkeypatch, cycle_database, deployment_wiring,
 ):
     from psycopg import connect, sql
     from support.production_route_authority import FakeRouteLeaseAuthority
@@ -8739,8 +8741,31 @@ compatibility._interpreter_installation_prefix = lambda _path: Path({str(tmp_pat
         "current_route_executor": execute_current_route,
     }
 
-    with pytest.raises(launcher.LauncherError, match="trust digest is unprovisioned"):
-        launcher.main(argv, **injected)
+    if deployment_wiring:
+        from salience.workflows import publication_deployment
+
+        argv.append("--deployment-wiring")
+        monkeypatch.setenv("SALIENCE_DEPLOYMENT_MODE", "production")
+        monkeypatch.setenv("SALIENCE_EFFECTS_ENABLED", "false")
+        monkeypatch.setattr(sys, "modules", sys.modules.copy())
+        for name, filename in (
+            ("DEPLOYMENT_LOCK_DIGEST_PATH", "deployment-launch.sha256"),
+            ("DEPLOYMENT_ADAPTER_PATH", "deployment-adapter.py"),
+            ("DEPLOYMENT_ADAPTER_DIGEST_PATH", "deployment-adapter.sha256"),
+        ):
+            monkeypatch.setattr(launcher, name, tmp_path / filename)
+        with pytest.raises(launcher.LauncherError, match="deployment launch lock digest is unavailable"):
+            launcher.main(argv)
+        launcher.DEPLOYMENT_LOCK_DIGEST_PATH.write_text(digest + "\n")
+        adapter = b"def build_adapter():\n    return None\n"
+        launcher.DEPLOYMENT_ADAPTER_PATH.write_bytes(adapter)
+        launcher.DEPLOYMENT_ADAPTER_DIGEST_PATH.write_text(_sha256(adapter) + "\n")
+        monkeypatch.setattr(publication_deployment, "compose_current_route", lambda _: (authority, execute_current_route))
+        launch_options = {}
+    else:
+        with pytest.raises(launcher.LauncherError, match="trust digest is unprovisioned"):
+            launcher.main(argv, **injected)
+        launch_options = {"external_production_trust_digest": digest, **injected}
 
     original_lock = lock_path.read_bytes()
     alternate_lock = _lock_bytes(
@@ -8749,7 +8774,7 @@ compatibility._interpreter_installation_prefix = lambda _path: Path({str(tmp_pat
     lock_path.write_bytes(alternate_lock)
     digest_path.write_text(_sha256(alternate_lock) + "\n", encoding="ascii")
     with pytest.raises(launcher.LauncherError, match="externally qualified production trust digest"):
-        launcher.main(argv, external_production_trust_digest=digest, **injected)
+        launcher.main(argv, **launch_options)
 
     assert preflight_exits == []
     assert authority.read_slot(route.route_id, slot_id).state == "missing"
@@ -8757,8 +8782,12 @@ compatibility._interpreter_installation_prefix = lambda _path: Path({str(tmp_pat
 
     lock_path.write_bytes(original_lock)
     digest_path.write_text(digest + "\n", encoding="ascii")
-    with pytest.raises(PermissionError, match="Temporal worker readback is incomplete"):
-        launcher.main(argv, external_production_trust_digest=digest, **injected)
+    if deployment_wiring:
+        with pytest.raises(launcher.LauncherError, match="without verified drain evidence"):
+            launcher.main(argv, **launch_options)
+    else:
+        with pytest.raises(PermissionError, match="Temporal worker readback is incomplete"):
+            launcher.main(argv, **launch_options)
 
     assert preflight_exits == [0]
     assert len(handoffs) == 1
@@ -8953,3 +8982,80 @@ def test_v2_launch_lock_authenticates_route_allowlists_and_exact_head(tmp_path, 
             temporal_readback=object(),
         )
     assert calls == ["verified-database-route-temporal-readbacks"]
+
+
+@pytest.mark.parametrize("case", ["match", "bad-adapter", "bad-lock", "preflight-denied"])
+def test_explicit_deployment_wiring_authenticates_adapter_after_isolated_preflight(
+    tmp_path, monkeypatch, case,
+):
+    from support.production_route_authority import FakeRouteLeaseAuthority
+    from salience.workflows import publication_deployment
+    from salience.workflows.temporal_readback import WorkerDrainReceipt
+
+    lock, wheel, route = _write_v2_route_lock(
+        tmp_path, monkeypatch, migration_head="0065_p1_claimed_successor_send",
+    )
+    launcher = _launcher_module()
+    _, _, _, digest = _configure_launcher(launcher, tmp_path, lock, wheel, monkeypatch)
+    monkeypatch.setenv("DATABASE_URL", "postgresql://fixture.invalid/salience")
+    monkeypatch.setenv("SALIENCE_DEPLOYMENT_MODE", "production")
+    monkeypatch.setenv("SALIENCE_EFFECTS_ENABLED", "false")
+    for name, filename, content in (
+        ("DEPLOYMENT_LOCK_DIGEST_PATH", "lock.sha256", (digest if case != "bad-lock" else "a" * 64) + "\n"),
+        ("DEPLOYMENT_ADAPTER_PATH", "adapter.py", "raise AssertionError('adapter executed before authentication')\n"),
+        ("DEPLOYMENT_ADAPTER_DIGEST_PATH", "adapter.sha256", "a" * 64 + "\n"),
+    ):
+        path = tmp_path / filename
+        path.write_text(content)
+        monkeypatch.setattr(launcher, name, path)
+    source = """from __future__ import annotations
+from dataclasses import dataclass
+
+@dataclass
+class Adapter:
+    location: str = __file__
+
+def build_adapter():
+    return Adapter()
+"""
+    if case != "bad-adapter":
+        launcher.DEPLOYMENT_ADAPTER_PATH.write_text(source)
+        launcher.DEPLOYMENT_ADAPTER_DIGEST_PATH.write_text(_sha256(source.encode()) + "\n")
+
+    authority = FakeRouteLeaseAuthority()
+    observed = []
+
+    def preflight(*args, **kwargs):
+        assert not observed
+        observed.append("preflight")
+        return SimpleNamespace(returncode=int(case == "preflight-denied"), stderr="preflight denied")
+
+    def compose(adapter):
+        assert observed == ["preflight"]
+        assert adapter.location == str(launcher.DEPLOYMENT_ADAPTER_PATH)
+        observed.append("compose")
+
+        def execute(execution):
+            observed.append("execute")
+            now = datetime.now(timezone.utc)
+            return WorkerDrainReceipt(
+                "stopped", execution.route.route_id, execution.lease.slot_id, execution.lease.owner_id,
+                execution.lease.fencing_epoch, execution.lease.route_manifest_sha256,
+                execution.lease.artifact_lock_sha256, execution.route.route_tuple_sha256, now, now,
+            )
+
+        return authority, execute
+
+    monkeypatch.setattr(launcher.subprocess, "run", preflight)
+    monkeypatch.setattr(publication_deployment, "compose_current_route", compose)
+    monkeypatch.setattr(sys, "modules", sys.modules.copy())
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    args = ["--mode", "current", "--worker-kind", "deployable", "--deployment-wiring",
+            "--route-id", str(route.route_id), "--slot-id", str(route.slots[0]), "--owner-id", str(uuid4())]
+    if case == "match":
+        assert launcher.main(args) == 0
+        assert observed == ["preflight", "compose", "execute"]
+    else:
+        with pytest.raises(launcher.LauncherError):
+            launcher.main(args)
+        assert observed == ([] if case == "bad-lock" else ["preflight"])

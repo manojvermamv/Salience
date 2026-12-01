@@ -1226,7 +1226,7 @@
   "production_effects_enabled": false,
   "RG0": "HELD",
   "RG1": "HELD",
-  "source_lock_sha256": "b85ad03cf6fa3e03b470514dd5f118ba157d9bc2076431976f9a9197ac2b6e44",
+  "source_lock_sha256": "2fb557a52a8213f64d270c0f985445783f37db0cc49c27372d222b8d4e2f5564",
   "verifiers": {
     "R02": [
       "tests/e2e/test_v4_worker_upgrade.py",
@@ -2460,7 +2460,7 @@
     "record_scope": "Historical Slice 2 candidate snapshot; retain candidate-bound counts and docs CI details for traceability.",
     "latest_local_candidate_record": "latest_local_candidate"
   },
-  "source_lock_scope": "Source and build-context inventory for guarded fixture successor send and settlement.",
+  "source_lock_scope": "Source and build-context inventory for effects-disabled routed deployment wiring.",
   "task18_local_development_candidate": {
     "record_kind": "historical_local_development_candidate",
     "status": "HISTORICAL_PASS_LOCAL_DEVELOPMENT_QUALIFICATION; SUPERSEDED_AS_LATEST_BY_TASK35; EXTERNAL_ACCEPTANCE_NOT_RUN; PRODUCTION_GATES_HELD",
@@ -3368,7 +3368,7 @@
     "compose_worker_restart": "SKIPPED"
   },
   "current_p1_follow_up": {
-    "source_lock_sha256": "b85ad03cf6fa3e03b470514dd5f118ba157d9bc2076431976f9a9197ac2b6e44",
+    "source_lock_sha256": "2fb557a52a8213f64d270c0f985445783f37db0cc49c27372d222b8d4e2f5564",
     "scope": "Local development checkout with injected targets and authorities",
     "artifact_build": "NOT RUN",
     "external_rows_not_run": 22,
@@ -3737,7 +3737,8 @@
       "github_deployments": 0,
       "qualification": "NOT RUN",
       "independent_acceptance": "NOT RUN"
-    }
+    },
+    "routed_deployment_wiring": "Effects-disabled launcher composition with independently pinned target adapters. Named-target adapters and external acceptance are not provisioned."
   },
   "published_p1_follow_up_ci": {
     "head_commit": "59d863c05804f0c7a9d240f3d6ca5923ddb1a586",

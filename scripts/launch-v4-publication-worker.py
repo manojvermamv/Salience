@@ -16,7 +16,7 @@ import stat
 import subprocess
 import sys
 from datetime import datetime, timezone
-from types import MappingProxyType
+from types import MappingProxyType, ModuleType
 from typing import TYPE_CHECKING, Mapping, NamedTuple, Protocol
 from uuid import UUID
 
@@ -28,6 +28,11 @@ if TYPE_CHECKING:
 CONTROL_LAUNCHER_PATH = Path("/run/salience-control/launch-v4-publication-worker.py")
 CONTROL_LOCK_PATH = Path("/run/salience-control/publication-worker-launch-lock.json")
 CONTROL_LOCK_DIGEST_PATH = Path("/run/salience-control/publication-worker-launch-lock.sha256")
+DEPLOYMENT_LOCK_DIGEST_PATH = Path("/run/salience-deployment/production-launch-lock.sha256")
+DEPLOYMENT_ADAPTER_PATH = Path("/run/salience-deployment/publication-route-adapter.py")
+DEPLOYMENT_ADAPTER_DIGEST_PATH = Path("/run/salience-deployment/publication-route-adapter.sha256")
+_DEPLOYMENT_COMPOSITION_SOURCE = "src/salience/workflows/publication_deployment.py"
+_DEPLOYMENT_COMPOSITION_MODULE = "salience.workflows.publication_deployment"
 RETAINED_WHEEL_PATH = Path("/opt/salience-artifacts/salience.whl")
 RETAINED_WHEEL_ARTIFACT_PATH = "/opt/salience-artifacts/salience.whl"
 FIXED_INTERPRETER_PATH = "/usr/local/bin/python"
@@ -299,6 +304,37 @@ def _read_fixed_control_file(path: Path, description: str) -> bytes:
         return path.read_bytes()
     except OSError as error:
         raise LauncherError(f"fixed {description} is unavailable") from error
+
+
+def _read_deployment_digest(path: Path, description: str) -> str:
+    raw = _read_fixed_control_file(path, description)
+    if re.fullmatch(rb"[a-f0-9]{64}\n", raw) is None:
+        raise LauncherError(f"fixed {description} is malformed")
+    return raw[:-1].decode("ascii")
+
+
+def _compose_deployment(runtime_root: Path):
+    digest = _read_deployment_digest(DEPLOYMENT_ADAPTER_DIGEST_PATH, "deployment adapter digest")
+    source = _read_fixed_control_file(DEPLOYMENT_ADAPTER_PATH, "deployment route adapter")
+    if hashlib.sha256(source).hexdigest() != digest:
+        raise LauncherError("deployment route adapter differs from its independent digest")
+    sys.path.insert(0, str(runtime_root))
+    try:
+        from salience.workflows.publication_deployment import compose_current_route
+
+        adapter = ModuleType("salience_deployment_route_adapter")
+        adapter.__file__ = str(DEPLOYMENT_ADAPTER_PATH)
+        if adapter.__name__ in sys.modules:
+            raise LauncherError("deployment route adapter is already loaded")
+        sys.modules[adapter.__name__] = adapter
+        try:
+            exec(compile(source, adapter.__file__, "exec"), vars(adapter))
+            return compose_current_route(adapter.build_adapter())
+        except BaseException:
+            sys.modules.pop(adapter.__name__, None)
+            raise
+    except Exception:
+        raise LauncherError("deployment route adapter could not be composed") from None
 
 
 def _git_blob(data: bytes) -> str:
@@ -699,6 +735,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--route-id")
     parser.add_argument("--slot-id")
     parser.add_argument("--owner-id")
+    parser.add_argument("--deployment-wiring", action="store_true")
     return parser
 
 
@@ -841,6 +878,20 @@ def main(
     """Keep routed trust an explicit input from the launcher composition."""
     _require_isolated_startup()
     arguments = _parser().parse_args(argv)
+    if arguments.deployment_wiring:
+        if (
+            arguments.mode != "current" or arguments.worker_kind != "deployable"
+            or os.environ.get("SALIENCE_DEPLOYMENT_MODE") != "production"
+            or os.environ.get("SALIENCE_EFFECTS_ENABLED") != "false"
+            or any(value is not None for value in (
+                route_authority, temporal_readback, current_route_executor, rollback_verifier,
+                prior_code_process, deployable_executor, external_production_trust_digest,
+            ))
+        ):
+            raise LauncherError("deployment wiring requires current effects-disabled deployment and fixed trust inputs")
+        external_production_trust_digest = _read_deployment_digest(
+            DEPLOYMENT_LOCK_DIGEST_PATH, "deployment launch lock digest",
+        )
     rollback_values = (
         arguments.workspace_id,
         arguments.expired_hold_operation_id,
@@ -901,6 +952,8 @@ def main(
         raise LauncherError("independent launch-lock digest is malformed")
     lock, lock_digest = _verify_authenticated_lock(raw_lock, digest_text[:-1])
     is_routed = lock["schema_version"] == "salience.publication-worker-launch-lock.v2"
+    if arguments.deployment_wiring and not is_routed:
+        raise LauncherError("deployment wiring requires an authenticated routed launch lock")
     is_rollback_v2 = is_routed and arguments.mode == "rollback-restart"
     if is_routed and not is_rollback_v2:
         if external_production_trust_digest is None:
@@ -927,6 +980,11 @@ def main(
         raise
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
         raise LauncherError("publication worker launch pin is invalid") from error
+    if arguments.deployment_wiring and (
+        not any(item["path"] == _DEPLOYMENT_COMPOSITION_SOURCE for item in lock["pin"]["source_files"])
+        or not any(item["module"] == _DEPLOYMENT_COMPOSITION_MODULE for item in lock["pin"]["runtime_imports"])
+    ):
+        raise LauncherError("deployment composition is missing from the authenticated source and runtime pins")
     if not _HEX_64.fullmatch(lock.get("launcher_sha256", "")):
         raise LauncherError("publication worker launcher hash is malformed")
     if not is_routed and arguments.mode == "rollback-restart" and not all(rollback_values):
@@ -959,11 +1017,11 @@ def main(
             raise LauncherError("production route startup requires current deployable worker mode")
         if requested_route_id is None or requested_slot_id is None or requested_owner_id is None:
             raise LauncherError("production route startup requires route, slot, and owner UUIDs")
-        if route_authority is None:
+        if route_authority is None and not arguments.deployment_wiring:
             raise LauncherError(
                 "production route startup requires an injected route lease authority"
             )
-        if not callable(current_route_executor):
+        if not callable(current_route_executor) and not arguments.deployment_wiring:
             raise LauncherError("production route child handoff requires an injected executor")
     elif not is_routed and (any(route_values) or route_authority is not None or current_route_executor is not None):
         raise LauncherError("v1 fixture launch rejects production route inputs")
@@ -1015,6 +1073,8 @@ def main(
             raise LauncherError(detail[-4000:])
 
     if is_routed and not is_rollback_v2:
+        if arguments.deployment_wiring:
+            route_authority, current_route_executor = _compose_deployment(runtime_root)
         route, lease = _claim_authenticated_route(
             lock,
             lock_digest,
@@ -1036,7 +1096,12 @@ def main(
         from salience.workflows.temporal_readback import WorkerDrainReceipt
 
         launched_at = datetime.now(timezone.utc)
-        drain = current_route_executor(execution)
+        try:
+            drain = current_route_executor(execution)
+        except Exception:
+            if not arguments.deployment_wiring:
+                raise
+            raise LauncherError("deployment worker stopped without verified drain evidence") from None
         if (
             not isinstance(drain, WorkerDrainReceipt)
             or drain.status != "stopped"
