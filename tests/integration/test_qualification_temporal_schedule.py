@@ -312,7 +312,7 @@ def test_exact_resume_replay_after_later_action_is_read_only(schedules, namespac
     bound = replace(bound, first_v4_slot=first)
     target = build((bound, excluded))
     key = str(uuid4())
-    watermark = first - timedelta(hours=1)
+    watermark = first + timedelta(hours=2)
     target.resume_after(bound.remote_schedule_id, key, watermark)
 
     async def trigger(handle):
