@@ -45,3 +45,25 @@ terraform -chdir=deployment/v4/qualification-aws test
 ```
 
 The tests use a mocked AWS provider. Account permissions, endpoint connectivity, the approved adapter and the named-target qualification require live readbacks.
+
+## Enroll a qualification schedule action
+
+In the separate route lease database, the deployment owner installs `deployment/v4/qualification-route-schema.sql` once, then installs `deployment/v4/qualification-schedule-authority.sql` once. The latter adds the schedule grant and decision tables. Use a dedicated runtime login for each slot. In addition to its lease function privileges, give that login only the following schedule privilege. Replace `slot_login` with the enrolled login.
+
+```sql
+GRANT EXECUTE ON FUNCTION salience_route_qualification.authorize_schedule_action(
+    uuid, uuid, uuid, uuid, uuid, bigint, text, text, text, uuid, uuid, text
+) TO slot_login;
+```
+
+After verifying the claimed slot and approved action, insert one row into `salience_route_qualification.schedule_grants` as the deployment owner. Bind the signed deployment and environment UUIDs, route and slot UUIDs, current owner and fencing epoch, manifest, artifact-lock and route-tuple SHA-256 digests, operation and permit UUIDs, exact schedule action, and finite expiry. Set `enabled = true` and retain the returned `grant_id`. The grant survives lease renewal within the same epoch. Enroll a new grant after a slot transfer. To revoke an action, set `enabled = false` on the identified grant.
+
+For each successful authorization, reconcile the returned decision UUID in the lease database with an owner or independently provisioned evidence reader. The snapshot retains the matched grant scope at decision time, including its expiry, even if the owner subsequently revokes the grant.
+
+```sql
+SELECT decision_id, grant_id, login_role, checked_at, lease_expires_at, grant_snapshot
+FROM salience_route_qualification.schedule_decisions
+WHERE decision_id = :decision_id;
+```
+
+A decision records authorization at the database check. Collect the authenticated Temporal target readback separately for evidence of a schedule mutation.

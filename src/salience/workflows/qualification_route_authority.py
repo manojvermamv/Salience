@@ -1,4 +1,4 @@
-"""PostgreSQL lease authority for effects-disabled routed registration."""
+"""PostgreSQL route leases and schedule grants for effects-disabled qualification."""
 
 from __future__ import annotations
 
@@ -89,10 +89,25 @@ class QualificationRouteAuthority:
         return self._lease(row)
 
     def authorize_action(self, request: RouteFenceRequest) -> RouteFenceDecision:
+        try:
+            row = self._query(
+                "SELECT decision_id FROM salience_route_qualification.authorize_schedule_action("
+                "%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                (
+                    request.deployment_id, request.environment_id, request.route_id,
+                    request.slot_id, request.owner_id, request.fencing_epoch,
+                    request.route_manifest_sha256, request.artifact_lock_sha256,
+                    request.route_tuple_sha256, request.operation_id, request.permit_id,
+                    request.action_kind,
+                ),
+            )
+        except psycopg.Error:
+            row = None
+        decision_id = row["decision_id"] if row else None
         return RouteFenceDecision(
-            authorized=False,
-            decision_id=None,
-            reason_code="route_fence_denied",
+            authorized=decision_id is not None,
+            decision_id=decision_id,
+            reason_code=None if decision_id is not None else "route_fence_denied",
             request=request,
         )
 
