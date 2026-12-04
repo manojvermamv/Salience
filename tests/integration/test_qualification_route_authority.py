@@ -240,7 +240,8 @@ def test_expiry_and_worker_shutdown_keep_slot_held_until_operator_rearms(
         replacement.renew_slot(expired_lease)
 
 
-def test_registration_only_authority_always_denies_actions(lease_database, claim):
+@pytest.mark.parametrize("action_kind", ["provider_dispatch", "schedule_pause"])
+def test_registration_only_authority_always_denies_actions(lease_database, claim, action_kind):
     database, login, dsn, _ = lease_database
     _enroll(database, login, claim)
     authority = QualificationRouteAuthority(dsn)
@@ -256,7 +257,8 @@ def test_registration_only_authority_always_denies_actions(lease_database, claim
         artifact_lock_sha256=claim.artifact_lock_sha256,
         operation_id=uuid4(),
         permit_id=uuid4(),
-        action_kind="provider_dispatch",
+        route_tuple_sha256="c" * 64,
+        action_kind=action_kind,
     )
     decision = authority.authorize_action(request)
     assert decision.request == request
@@ -395,6 +397,20 @@ def test_revocation_and_expiry_hold_granted_actions(schedule_grant, lease_databa
         assert owner.execute(
             "SELECT count(*) FROM salience_route_qualification.schedule_decisions"
         ).fetchone() == (0,)
+
+
+@pytest.mark.parametrize("state", ["released", "terminated"])
+def test_closed_slot_denies_current_grant(schedule_grant, lease_database, state):
+    authority, _, request, _ = schedule_grant
+    database, _, _, _ = lease_database
+    assert authority.authorize_action(request).authorized
+    with psycopg.connect(database) as owner:
+        owner.execute(
+            "UPDATE salience_route_qualification.slots SET state=%s "
+            "WHERE route_id=%s AND slot_id=%s",
+            (state, request.route_id, request.slot_id),
+        )
+    _assert_denied(authority, request)
 
 
 def test_slot_transfer_requires_new_epoch_grant(schedule_grant, lease_database, claim):
