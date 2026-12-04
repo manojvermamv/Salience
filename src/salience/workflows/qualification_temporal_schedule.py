@@ -279,7 +279,10 @@ class QualificationTemporalScheduleTarget:
         except (TimeoutError, RPCError):
             pass  # An uncertain RPC is resolved only by exact independent readback.
         for _ in range(12):
-            actual, _, running, next_action = await self._snapshot(client, item)
+            try:
+                actual, _, running, next_action = await self._snapshot(client, item)
+            except (TimeoutError, RPCError) as error:
+                raise PermissionError("exact Temporal schedule command readback unavailable") from error
             if (
                 actual.schedule == request.schedule
                 and any(actual.conflict_token)

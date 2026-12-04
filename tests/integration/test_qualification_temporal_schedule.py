@@ -359,3 +359,31 @@ def test_recreated_schedule_requires_new_approved_incarnation(schedules, namespa
         with pytest.raises(PermissionError, match="incarnation"):
             operation()
     assert recreated.raw_description.schedule == at_handle(bound, lambda h: h.describe()).raw_description.schedule
+
+
+@pytest.mark.parametrize("status", (RPCStatusCode.DEADLINE_EXCEEDED, RPCStatusCode.UNAVAILABLE))
+def test_post_update_readback_transport_failure_holds(schedules, monkeypatch, status):
+    adapter, bound, excluded, _, build = schedules
+    connect = adapter.temporal_connect
+    error = RPCError("injected readback failure", status, b"")
+
+    async def lose_readback(address, *, namespace):
+        client = await connect(address, namespace=namespace)
+        service = client.workflow_service
+        update = service.update_schedule
+
+        async def unavailable(*args, **kwargs):
+            raise error
+
+        async def acknowledge_then_disconnect(request, **kwargs):
+            await update(request, **kwargs)
+            monkeypatch.setattr(service, "describe_schedule", unavailable)
+
+        monkeypatch.setattr(service, "update_schedule", acknowledge_then_disconnect)
+        return client
+
+    monkeypatch.setattr(adapter, "temporal_connect", lose_readback)
+    target = build((bound, excluded))
+    with pytest.raises(PermissionError, match="readback unavailable") as held:
+        target.pause(bound.remote_schedule_id, str(uuid4()))
+    assert held.value.__cause__ is error
