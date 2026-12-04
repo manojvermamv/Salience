@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
@@ -15,7 +15,9 @@ from temporalio.api.workflowservice.v1 import DescribeNamespaceRequest, Describe
 from temporalio.client import Client
 from temporalio.service import TLSConfig
 
-from salience.cycles.production_routing import ProductionRouteManifestV1, route_manifest_sha256
+from salience.cycles.production_routing import ProductionRouteManifestV1, RouteLease, route_manifest_sha256
+from salience.cycles.production_schedule_control import TemporalScheduleDescriptor
+from salience.workflows.qualification_temporal_schedule import QualificationTemporalScheduleTarget
 from salience.workflows.temporal_readback import WorkerReadback
 
 
@@ -77,6 +79,18 @@ class QualificationTemporalAdapter:
         self._tls = replace(tls)
         self._runtime_identity = runtime_identity
         self._observe_worker = observe_worker
+
+    def build_schedule_target(
+        self,
+        enrollment: tuple[TemporalScheduleDescriptor, ...],
+        *,
+        route_lease: RouteLease,
+        action_sha256: Mapping[str, str],
+    ) -> QualificationTemporalScheduleTarget:
+        """Pin complete server-normalized workflow actions and the authorized route lease."""
+        return QualificationTemporalScheduleTarget(
+            self._route, route_lease, enrollment, action_sha256, self.temporal_connect,
+        )
 
     async def temporal_connect(self, temporal_endpoint_id: str, *, namespace: str) -> Client:
         binding = self._route.route_tuple
