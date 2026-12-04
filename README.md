@@ -2,6 +2,12 @@
 
 Salience is a self-hostable, provider-neutral content operating system built around PostgreSQL, Temporal workflows, typed agents, governed artifacts, and replaceable adapters. The V4 blueprint describes the target architecture.
 
+## Run Salience on your own host
+
+The single-host runbook covers building the exact image and worker launch bundle, generating local credentials, and starting PostgreSQL, Temporal, and the fixture app with Docker Compose. [Single-host runbook](deployment/v4/single-host.md)
+
+The current development deployment serves the API documentation at [the EC2 sandbox](https://oadev.karm8boost.online/salience/docs). PostgreSQL, Temporal, and the mock provider run on its internal Docker network. [Self-hosted deployment and qualification](docs/v4/validation.md#self-hosted-deployment-and-p1-qualification)
+
 ## Current status and evidence
 
 P1 is the active development phase. The checkout includes production-shaped policy, routing, schedule, recovery, and evidence validation components exercised in local fixtures. RG0 and full RG1 are **HELD**, P2 is **BLOCKED**, and all 22 external acceptance rows remain `NOT RUN`. [Current implementation and remaining work](docs/v4/progress.md#current-state)

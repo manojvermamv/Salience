@@ -1694,12 +1694,14 @@ def require_production_rollback_compatibility(
 
 
 def require_publication_worker_compatibility_from_environment(
-    database_url: str,
+    database_url: str, *, required_rollback_head: str | None = None,
 ) -> PublicationWorkerPin | None:
     """Load fixed, launcher-injected gate configuration and verify this process."""
     mode = os.environ.get(PUBLICATION_WORKER_START_MODE_ENV)
     lock_path = os.environ.get(PUBLICATION_WORKER_LAUNCH_LOCK_ENV)
     observed = os.environ.get(PUBLICATION_WORKER_LAUNCH_LOCK_SHA256_ENV)
+    if required_rollback_head is not None and (mode != "rollback-restart-v2" or not lock_path or not observed):
+        raise PublicationWorkerCompatibilityError("production rollback requires a pinned v2 rollback launch lock")
     if not mode or not lock_path or not observed:
         return require_publication_worker_compatibility(
             database_url,
@@ -1724,6 +1726,8 @@ def require_publication_worker_compatibility_from_environment(
             raise PublicationWorkerCompatibilityError(
                 "v2 rollback restart requires the authenticated v2 launch lock"
             )
+        if required_rollback_head is not None and lock.production.migration_head != required_rollback_head:
+            raise PublicationWorkerCompatibilityError("v2 rollback launch lock does not match the required migration head")
         if expired or cancelled:
             raise PublicationWorkerCompatibilityError(
                 "v2 rollback restart rejects caller-supplied hold operation IDs"

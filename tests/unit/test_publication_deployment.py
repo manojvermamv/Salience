@@ -1,6 +1,13 @@
 import asyncio
+import json
+import os
 import signal
+import subprocess
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -147,3 +154,193 @@ def test_worker_startup_failure_propagates_and_restores_signals(monkeypatch, ada
         execute(object())
     assert signal.getsignal(signal.SIGTERM) is original_sigterm
     assert signal.getsignal(signal.SIGINT) is original_sigint
+
+
+@pytest.fixture
+def rollback_execution(tmp_path):
+    workspace_id = uuid4()
+    lock_sha = "a" * 64
+    return SimpleNamespace(
+        workspace_id=workspace_id,
+        launch_lock_sha256=lock_sha,
+        interpreter_path=sys.executable,
+        runtime_root=str(tmp_path),
+        command=(sys.executable, "-I", "-B", "-S", "-c", "raise SystemExit(17)"),
+        environment={
+            "SALIENCE_DEPLOYMENT_MODE": "production",
+            "SALIENCE_EFFECTS_ENABLED": "false",
+            "SALIENCE_PUBLICATION_WORKER_START_MODE": "rollback-restart-v2",
+            "SALIENCE_PUBLICATION_ROLLBACK_WORKSPACE_ID": str(workspace_id),
+            "SALIENCE_PUBLICATION_WORKER_LAUNCH_LOCK_SHA256": lock_sha,
+        },
+    )
+
+
+def _rollback_executor(execution, timeout_seconds=5):
+    from salience.workflows.publication_deployment import build_rollback_executor
+
+    return build_rollback_executor(
+        workspace_id=execution.workspace_id,
+        launch_lock_sha256=execution.launch_lock_sha256,
+        timeout_seconds=timeout_seconds,
+    )
+
+
+def test_rollback_executor_uses_exact_child_command_working_directory_and_environment(
+    rollback_execution, tmp_path, monkeypatch, capfd,
+):
+    monkeypatch.setenv("ROLLBACK_PARENT_ONLY", "parent value")
+    rollback_execution.command = (
+        *rollback_execution.command[:-1],
+        "import os; from pathlib import Path; "
+        "assert 'ROLLBACK_PARENT_ONLY' not in os.environ; "
+        "Path('child').write_text(os.environ['SALIENCE_EFFECTS_ENABLED']); "
+        "print('child stdout'); print('child stderr', file=__import__('sys').stderr)",
+    )
+    assert _rollback_executor(rollback_execution)(rollback_execution) == 0
+    assert (tmp_path / "child").read_text() == "false"
+    assert capfd.readouterr() == ("", "")
+
+
+def test_rollback_executor_returns_nonzero_status(rollback_execution):
+    assert _rollback_executor(rollback_execution)(rollback_execution) == 17
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "SALIENCE_DEPLOYMENT_MODE",
+        "SALIENCE_EFFECTS_ENABLED",
+        "SALIENCE_PUBLICATION_WORKER_START_MODE",
+        "SALIENCE_PUBLICATION_ROLLBACK_WORKSPACE_ID",
+        "SALIENCE_PUBLICATION_WORKER_LAUNCH_LOCK_SHA256",
+    ],
+)
+def test_rollback_executor_requires_explicit_pinned_environment(rollback_execution, key):
+    execute = _rollback_executor(rollback_execution)
+    del rollback_execution.environment[key]
+    with pytest.raises(PermissionError, match="rollback"):
+        execute(rollback_execution)
+
+
+@pytest.mark.parametrize(
+    ("field", "replacement"),
+    [("workspace_id", uuid4()), ("launch_lock_sha256", "b" * 64), ("interpreter_path", "/elsewhere")],
+)
+def test_rollback_executor_rejects_mismatched_handoff(rollback_execution, field, replacement):
+    execute = _rollback_executor(rollback_execution)
+    setattr(rollback_execution, field, replacement)
+    with pytest.raises(PermissionError, match="rollback"):
+        execute(rollback_execution)
+
+
+def test_rollback_executor_reaps_a_timed_out_child(rollback_execution, tmp_path):
+    rollback_execution.command = (
+        *rollback_execution.command[:-1],
+        "import os, time; from pathlib import Path; "
+        "Path('pid').write_text(str(os.getpid())); time.sleep(30)",
+    )
+    with pytest.raises(TimeoutError, match="rollback worker exceeded its execution deadline"):
+        _rollback_executor(rollback_execution, timeout_seconds=0.5)(rollback_execution)
+    with pytest.raises(ProcessLookupError):
+        os.kill(int((tmp_path / "pid").read_text()), 0)
+
+
+@pytest.mark.parametrize("timeout_seconds", [0, -1, True, float("nan"), float("inf")])
+def test_rollback_executor_rejects_invalid_deadline(rollback_execution, timeout_seconds):
+    with pytest.raises(ValueError, match="deadline"):
+        _rollback_executor(rollback_execution, timeout_seconds=timeout_seconds)
+
+
+def _read_started_pid(marker, process=None):
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        if marker.exists() and (pid := marker.read_text()):
+            return int(pid)
+        if process is not None and process.poll() is not None:
+            pytest.fail("test supervisor exited before worker startup")
+        time.sleep(0.01)
+    pytest.fail("test worker did not start")
+
+
+def test_rollback_executor_cleans_up_worker_on_supervisor_sigterm(rollback_execution, tmp_path):
+    rollback_execution.command = (
+        *rollback_execution.command[:-1],
+        "import os, time; from pathlib import Path; "
+        "Path('pid').write_text(str(os.getpid())); time.sleep(30)",
+    )
+    supervisor_code = """
+import json, signal, sys
+from types import SimpleNamespace
+from uuid import UUID
+from salience.workflows.publication_deployment import build_rollback_executor
+
+execution = SimpleNamespace(**json.loads(sys.argv[1]))
+execution.workspace_id = UUID(execution.workspace_id)
+execute = build_rollback_executor(
+    workspace_id=execution.workspace_id,
+    launch_lock_sha256=execution.launch_lock_sha256,
+    timeout_seconds=10,
+)
+old_handlers = (signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM))
+try:
+    execute(execution)
+except RuntimeError as error:
+    assert str(error) == 'rollback worker execution interrupted by shutdown signal'
+    assert old_handlers == (signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM))
+else:
+    raise AssertionError('supervisor termination must interrupt the executor')
+"""
+    with subprocess.Popen(
+        (sys.executable, "-c", supervisor_code, json.dumps(vars(rollback_execution), default=str)),
+        env={"PYTHONPATH": str(Path(__file__).resolve().parents[2] / "src")},
+    ) as supervisor:
+        worker_pid = None
+        try:
+            worker_pid = _read_started_pid(tmp_path / "pid", supervisor)
+            supervisor.terminate()
+            assert supervisor.wait(timeout=2) == 0
+            with pytest.raises(ProcessLookupError):
+                os.kill(worker_pid, 0)
+        finally:
+            if supervisor.poll() is None:
+                supervisor.kill()
+            if worker_pid is not None:
+                try:
+                    os.kill(worker_pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+
+
+def test_rollback_executor_cleans_up_descendants_when_worker_exits(rollback_execution, tmp_path):
+    rollback_execution.command = (
+        *rollback_execution.command[:-1],
+        "import subprocess, sys; from pathlib import Path; "
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)']); "
+        "Path('descendant').write_text(str(child.pid))",
+    )
+    assert _rollback_executor(rollback_execution)(rollback_execution) == 0
+    descendant = int((tmp_path / "descendant").read_text())
+    status = Path(f"/proc/{descendant}/status")
+    try:
+        deadline = time.monotonic() + 1
+        while time.monotonic() < deadline:
+            try:
+                if "State:\tZ" in status.read_text():
+                    return
+            except FileNotFoundError:
+                return
+            time.sleep(0.01)
+        pytest.fail("worker process left a running descendant after exit")
+    finally:
+        try:
+            os.kill(descendant, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
+def test_rollback_executor_rejects_background_thread(rollback_execution):
+    with ThreadPoolExecutor() as thread:
+        result = thread.submit(_rollback_executor(rollback_execution), rollback_execution)
+        with pytest.raises(RuntimeError, match="main thread"):
+            result.result()

@@ -1226,7 +1226,7 @@
   "production_effects_enabled": false,
   "RG0": "HELD",
   "RG1": "HELD",
-  "source_lock_sha256": "f05f1626a95ee50398d62ea8c297d72544cecb399df4372f19876a9fcaafdb36",
+  "source_lock_sha256": "8deb20f7c9e4433756fec9806333c7193061b5292f874babb1ea64ca7acc044f",
   "verifiers": {
     "R02": [
       "tests/e2e/test_v4_worker_upgrade.py",
@@ -3368,7 +3368,7 @@
     "compose_worker_restart": "SKIPPED"
   },
   "current_p1_follow_up": {
-    "source_lock_sha256": "f05f1626a95ee50398d62ea8c297d72544cecb399df4372f19876a9fcaafdb36",
+    "source_lock_sha256": "8deb20f7c9e4433756fec9806333c7193061b5292f874babb1ea64ca7acc044f",
     "scope": "Local development checkout with injected targets and authorities",
     "artifact_build": "NOT RUN",
     "external_rows_not_run": 22,
@@ -3601,12 +3601,6 @@
         "installed-claimed-reissue-fence-readback.json": "38873d7793383d9a0abf8163d2d7251a570e701d269d9f782a8bce44f86d9daf"
       }
     },
-    "proposed_named_qualification_target": {
-      "environment": "salience-p1-qual-use1",
-      "platform": "AWS ECS/Fargate",
-      "region": "us-east-1",
-      "disposition": "PROPOSED_UNPROVISIONED"
-    },
     "current_routed_launcher": "Independent trust reaches isolated exact-head preflight before the typed route/lease handoff. The installed rehearsal composes a registration-only Temporal worker without producers and holds incomplete drain readback. Named runtime composition and authority remain unprovisioned.",
     "fixture_send_finality": "PASS_FIXTURE_ONLY for exact mock acceptance versus permanent predecessor closure.",
     "claimed_recovery_wait": "PASS_FIXTURE_ONLY through the original Temporal run, including a lost hold reply and cancellation; no forward handoff.",
@@ -3785,6 +3779,23 @@
       "named_target_qualification": "NOT RUN",
       "external_rows_not_run": 22,
       "hosted_ci_run": "https://github.com/manojvermamv/Salience/actions/runs/46716913347"
+    },
+    "historical_aws_qualification_proposal": {
+      "environment": "salience-p1-qual-use1",
+      "platform": "AWS ECS/Fargate",
+      "region": "us-east-1",
+      "disposition": "PROPOSED_UNPROVISIONED"
+    },
+    "self_hosted_development": {
+      "target": "salience-dev",
+      "platform": "Existing EC2 sandbox running Docker Compose",
+      "url": "https://oadev.karm8boost.online/salience/docs",
+      "verified_on": "2026-12-03",
+      "application_commit": "62c5401c6c448d9e511e3b68fe40d6997ebc304e",
+      "migration_head": "0065_p1_claimed_successor_send",
+      "qualification": "NOT RUN",
+      "external_rows_not_run": 22,
+      "plan": "docs/superpowers/plans/2026-11-29-p1-recovery-and-qualification-closure.md"
     }
   },
   "published_p1_follow_up_ci": {

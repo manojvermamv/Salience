@@ -1,5 +1,7 @@
 # AWS P1 qualification infrastructure
 
+This optional module is for teams that choose infrastructure managed through AWS. Salience development and qualification can use self-hosted PostgreSQL and Temporal on one host.
+
 This Terraform module prepares the ECS portion of `salience-p1-qual-use1` in an isolated AWS account in `us-east-1`. It creates an immutable ECR repository, an ECS cluster, and a CloudWatch log group. The optional `worker` binding registers one Fargate task definition for one approved slot and emits a JSON request for the operator to review. The operator issues the ECS request separately during the signed qualification window. [Deployment wiring runbook](../../../docs/superpowers/plans/2026-12-01-p1-routed-deployment-wiring.md)
 
 ## Bootstrap the AWS resources

@@ -1472,7 +1472,7 @@ def test_launcher_v2_rejects_caller_supplied_hold_lists(tmp_path, monkeypatch):
     spec = spec_from_file_location("salience_launcher_v2_reject_hold_ids", source)
     launcher = module_from_spec(spec)
     spec.loader.exec_module(launcher)
-    _configure_v2_rollback_launcher_main(launcher, tmp_path, monkeypatch)
+    lock_digest = _configure_v2_rollback_launcher_main(launcher, tmp_path, monkeypatch)
     # The options remain available to the immutable v1 fixture launcher, while
     # v2 workspace scope rejects them before verifier or prior-code callbacks.
     option_strings = {
@@ -1511,6 +1511,7 @@ def test_launcher_v2_rejects_caller_supplied_hold_lists(tmp_path, monkeypatch):
             temporal_readback=object(),
             rollback_verifier=lambda _scope: verifier_calls.append(True),
             prior_code_process=lambda: process_calls.append(True),
+            external_production_trust_digest=lock_digest,
         )
     assert verifier_calls == []
     assert process_calls == []
@@ -1538,6 +1539,18 @@ def _configure_v2_rollback_launcher_main(
             "deployable": {"module": "salience.workflows.worker", "argv": []},
             "legacy-fixture": {"module": "salience.cycles.legacy_runtime", "argv": []},
         },
+        "pin": {
+            "schema_version": "salience.publication-worker-pin.v1",
+            "application_commit": "a" * 40,
+            "eligible_anchor": "b" * 40,
+            "artifact_path": "synthetic.whl",
+            "artifact_sha256": "c" * 64,
+            "distribution_record_path": "synthetic.dist-info/RECORD",
+            "distribution_record_sha256": "d" * 64,
+            "source_manifest_sha256": "e" * 64,
+            "source_files": [],
+            "runtime_imports": [],
+        },
         "production": {
             "schema_version": "salience.p1-production-worker-launch.v2",
             "migration_head": migration_head,
@@ -1562,6 +1575,253 @@ def _configure_v2_rollback_launcher_main(
     return digest
 
 
+_DEPLOYMENT_ROLLBACK_ADAPTER = """
+from pathlib import Path
+from types import SimpleNamespace
+
+events = Path("events.txt")
+
+def record(value):
+    with events.open("a") as stream:
+        stream.write(value + "\\n")
+
+record("module")
+
+def build_adapter():
+    raise AssertionError("current adapter invoked for rollback")
+
+def execute(handoff):
+    assert handoff.command[0:4] == ("synthetic-python", "-I", "-B", "-S")
+    assert handoff.command[-1] == "salience.workflows.worker"
+    assert handoff.environment["SALIENCE_PUBLICATION_WORKER_START_MODE"] == "rollback-restart-v2"
+    assert handoff.environment["SALIENCE_PUBLICATION_ROLLBACK_WORKSPACE_ID"] == str(handoff.workspace_id)
+    assert handoff.environment["SALIENCE_PUBLICATION_WORKER_LAUNCH_LOCK_SHA256"] == handoff.launch_lock_sha256
+    assert handoff.environment["SALIENCE_EFFECTS_ENABLED"] == "false"
+    assert "TEST_DATABASE_URL" not in handoff.environment
+    record("handoff")
+    return 0
+
+def build_rollback_adapter():
+    record("factory")
+    return SimpleNamespace(
+        route_authority=SimpleNamespace(
+            protocol_version="salience.p1-route-fence.v1",
+            read_slot=lambda: None,
+        ),
+        temporal_readback=SimpleNamespace(read_worker=lambda: None),
+        deployable_executor=execute,
+        effects_enabled=False,
+    )
+"""
+
+
+@pytest.fixture
+def deployment_rollback(tmp_path, monkeypatch):
+    import hashlib
+    from importlib.util import module_from_spec, spec_from_file_location
+
+    source = Path(__file__).resolve().parents[2] / "scripts/launch-v4-publication-worker.py"
+    spec = spec_from_file_location("salience_launcher_deployment_rollback", source)
+    launcher = module_from_spec(spec)
+    spec.loader.exec_module(launcher)
+    lock_digest = _configure_v2_rollback_launcher_main(launcher, tmp_path, monkeypatch)
+    monkeypatch.setenv("SALIENCE_DEPLOYMENT_MODE", "production")
+    monkeypatch.setenv("SALIENCE_EFFECTS_ENABLED", "false")
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    monkeypatch.setattr(launcher, "DEPLOYMENT_LOCK_DIGEST_PATH", tmp_path / "production.sha256")
+    monkeypatch.setattr(launcher, "DEPLOYMENT_ADAPTER_PATH", tmp_path / "adapter.py")
+    monkeypatch.setattr(launcher, "DEPLOYMENT_ADAPTER_DIGEST_PATH", tmp_path / "adapter.sha256")
+    launcher.DEPLOYMENT_LOCK_DIGEST_PATH.write_text(lock_digest + "\n")
+
+    def write_adapter(source_text):
+        source_bytes = source_text.encode()
+        launcher.DEPLOYMENT_ADAPTER_PATH.write_bytes(source_bytes)
+        launcher.DEPLOYMENT_ADAPTER_DIGEST_PATH.write_text(
+            hashlib.sha256(source_bytes).hexdigest() + "\n"
+        )
+
+    def events():
+        path = tmp_path / "events.txt"
+        return path.read_text().splitlines() if path.is_file() else []
+
+    def forbid_subprocess(*args, **kwargs):
+        pytest.fail("rollback launcher must hand off to the deployment-owned executor")
+
+    monkeypatch.setattr(launcher.subprocess, "run", forbid_subprocess)
+    workspace_id = UUID("00000000-0000-0000-0000-000000000908")
+    args = [
+        "--deployment-wiring", "--mode", "rollback-restart",
+        "--worker-kind", "deployable", "--workspace-id", str(workspace_id),
+    ]
+    write_adapter(_DEPLOYMENT_ROLLBACK_ADAPTER)
+    yield SimpleNamespace(
+        launcher=launcher, workspace_id=workspace_id, args=args, lock_digest=lock_digest,
+        write_adapter=write_adapter, events=events,
+    )
+    sys.modules.pop("salience_deployment_route_adapter", None)
+
+
+@pytest.mark.parametrize("compatible", [True, False], ids=["stable-readbacks", "pending-verification"])
+def test_deployment_rollback_fences_pinned_executor_with_verification(
+    deployment_rollback, monkeypatch, compatible,
+):
+    import builtins
+    from salience.cycles import publication_recovery_compatibility as compatibility
+
+    case = deployment_rollback
+    adapter_name = "salience_deployment_route_adapter"
+    original_import = builtins.__import__
+
+    def tracked_import(name, *args, **kwargs):
+        if name in {
+            "salience.workflows.publication_deployment", "salience.workflows.worker",
+            "salience.cycles.legacy_runtime", "salience.cycles.legacy_publication_runtime",
+        }:
+            pytest.fail(f"rollback launcher imported {name}")
+        return original_import(name, *args, **kwargs)
+
+    def verify(database_url, *, launch_lock, observed_launch_lock_sha256, workspace_id,
+               route_authority, temporal_readback):
+        assert database_url == "postgresql://primary/salience"
+        assert isinstance(launch_lock, compatibility.PublicationWorkerLaunchLockV2)
+        assert observed_launch_lock_sha256 == case.lock_digest
+        assert workspace_id == case.workspace_id
+        assert route_authority.protocol_version == production_routing.ROUTE_FENCE_AUTHORITY_VERSION
+        assert callable(route_authority.read_slot)
+        assert callable(temporal_readback.read_worker)
+        sys.modules[adapter_name].record("verify")
+        if not compatible:
+            raise compatibility.PublicationWorkerCompatibilityError("prior artifact verification pending")
+        return SimpleNamespace(
+            workspace_id=workspace_id,
+            migration_head="0051_p1_recovery_rollback_v2",
+            digest="d" * 64,
+            readback_digest="e" * 64,
+        )
+
+    monkeypatch.setattr(builtins, "__import__", tracked_import)
+    monkeypatch.setattr(compatibility, "require_production_rollback_compatibility", verify)
+    if compatible:
+        assert case.launcher.main(case.args) == 0
+        assert case.events() == ["module", "factory", "verify", "handoff", "verify"]
+    else:
+        with pytest.raises(
+            case.launcher.LauncherError, match="pre-process rollback v2 readback failed closed",
+        ) as failure:
+            case.launcher.main(case.args)
+        assert isinstance(failure.value.__cause__, compatibility.PublicationWorkerCompatibilityError)
+        assert str(failure.value.__cause__) == "prior artifact verification pending"
+        assert case.events() == ["module", "factory", "verify"]
+
+
+@pytest.mark.parametrize(("original", "replacement", "message"), [
+    ("def build_rollback_adapter", "def other_factory", "rollback adapter.*build_rollback_adapter"),
+    ("effects_enabled=False,", "", "explicitly disable effects"),
+    ("effects_enabled=False", "effects_enabled=True", "explicitly disable effects"),
+    ('protocol_version="salience.p1-route-fence.v1"', 'protocol_version="unrecognized"', "route authority"),
+    ("read_slot=lambda: None", "read_slot=None", "route authority"),
+    ("read_worker=lambda: None", "read_worker=None", "Temporal worker readback"),
+    ("deployable_executor=execute", "deployable_executor=None", "authenticated deployable executor"),
+])
+def test_deployment_rollback_rejects_invalid_adapter_before_verification(
+    deployment_rollback, monkeypatch, original, replacement, message,
+):
+    from salience.cycles import publication_recovery_compatibility as compatibility
+
+    case = deployment_rollback
+    case.write_adapter(_DEPLOYMENT_ROLLBACK_ADAPTER.replace(original, replacement))
+
+    def forbid_verification(*args, **kwargs):
+        pytest.fail("invalid rollback adapter reached verification")
+
+    monkeypatch.setattr(compatibility, "require_production_rollback_compatibility", forbid_verification)
+    with pytest.raises(case.launcher.LauncherError, match=message):
+        case.launcher.main(case.args)
+    assert "handoff" not in case.events()
+
+
+@pytest.mark.parametrize(("invalid", "message"), [
+    ("lock", "externally qualified production trust digest"),
+    ("runtime", "runtime pin rejected"),
+    ("scope", "caller route IDs are rejected"),
+    ("adapter", "differs from its independent digest"),
+])
+def test_deployment_rollback_checks_trust_and_scope_before_loading_adapter(
+    deployment_rollback, monkeypatch, invalid, message,
+):
+    case = deployment_rollback
+    args = case.args.copy()
+    if invalid == "lock":
+        case.launcher.DEPLOYMENT_LOCK_DIGEST_PATH.write_text("0" * 64 + "\n")
+    elif invalid == "runtime":
+        def reject_runtime(_lock):
+            raise case.launcher.LauncherError("runtime pin rejected")
+
+        monkeypatch.setattr(case.launcher, "_verify_pin", reject_runtime)
+    elif invalid == "scope":
+        args.extend(["--route-id", str(_ROUTE_ID), "--slot-id", str(_SLOT_A), "--owner-id", str(_OWNER_A)])
+    else:
+        case.launcher.DEPLOYMENT_ADAPTER_PATH.write_text("raise AssertionError('unsigned adapter ran')")
+
+    with pytest.raises(case.launcher.LauncherError, match=message):
+        case.launcher.main(args)
+    assert case.events() == []
+
+
+@pytest.mark.parametrize(
+    "trusted_digest,message",
+    [
+        (None, "external production trust digest is unprovisioned"),
+        ("0" * 64, "externally qualified production trust digest"),
+        ("malformed", "externally qualified production trust digest"),
+    ],
+    ids=["missing", "mismatched", "malformed"],
+)
+def test_rollback_v2_rejects_untrusted_lock_before_runtime_or_readback(
+    tmp_path, monkeypatch, trusted_digest, message
+):
+    from importlib.util import module_from_spec, spec_from_file_location
+
+    source = Path(__file__).resolve().parents[2] / "scripts/launch-v4-publication-worker.py"
+    spec = spec_from_file_location("salience_launcher_v2_rollback_trust", source)
+    launcher = module_from_spec(spec)
+    spec.loader.exec_module(launcher)
+    _configure_v2_rollback_launcher_main(launcher, tmp_path, monkeypatch)
+    calls = []
+
+    def verify_runtime(_lock):
+        calls.append("runtime")
+        return tmp_path
+
+    def verifier(scope):
+        calls.append("readback")
+        return SimpleNamespace(
+            workspace_id=scope,
+            migration_head="0051_p1_recovery_rollback_v2",
+            digest="d" * 64,
+            readback_digest="e" * 64,
+        )
+
+    monkeypatch.setattr(launcher, "_verify_pin", verify_runtime)
+    with pytest.raises(launcher.LauncherError, match=message):
+        launcher.main(
+            [
+                "--mode",
+                "rollback-restart",
+                "--worker-kind",
+                "deployable",
+                "--workspace-id",
+                "00000000-0000-0000-0000-000000000907",
+            ],
+            route_authority=object(),
+            temporal_readback=object(),
+            rollback_verifier=verifier,
+            deployable_executor=lambda _execution: calls.append("handoff"),
+            external_production_trust_digest=trusted_digest,
+        )
+    assert calls == []
+
+
 @pytest.mark.parametrize("migration_head,abi", [
     ("0051_p1_recovery_rollback_v2", "salience.p1-recovery-rollback-verifier.v2"),
     ("0053_p1_recovery_rollback_v3", "salience.p1-recovery-rollback-verifier.v3"),
@@ -1581,7 +1841,7 @@ def test_launcher_v2_runs_pre_and_post_readback_before_prior_code(tmp_path, monk
     spec = spec_from_file_location("salience_launcher_v2_pre_post", source)
     launcher = module_from_spec(spec)
     spec.loader.exec_module(launcher)
-    _configure_v2_rollback_launcher_main(
+    lock_digest = _configure_v2_rollback_launcher_main(
         launcher, tmp_path, monkeypatch, migration_head=migration_head, abi=abi,
     )
     monkeypatch.setenv("TEST_DATABASE_URL", "postgresql://unrelated/test-only")
@@ -1617,6 +1877,7 @@ def test_launcher_v2_runs_pre_and_post_readback_before_prior_code(tmp_path, monk
         temporal_readback=object(),
         rollback_verifier=verifier,
         deployable_executor=deployable_executor,
+        external_production_trust_digest=lock_digest,
     )
     assert result == 0
     assert calls == [
@@ -1667,6 +1928,32 @@ def test_launcher_v2_runs_pre_and_post_readback_before_prior_code(tmp_path, monk
             migration_head=migration_head,
         )
 
+    for bad_status in (None, True, object()):
+        observed = []
+
+        def stable_verifier(scope):
+            observed.append("verify")
+            return SimpleNamespace(
+                workspace_id=scope,
+                migration_head=migration_head,
+                digest=digest,
+                readback_digest="f" * 64,
+            )
+
+        def unknown_executor(_execution):
+            observed.append("handoff")
+            return bad_status
+
+        with pytest.raises(launcher.LauncherError, match="did not return an exit status"):
+            launcher._run_rollback_restart_v2(
+                workspace_id,
+                verifier=stable_verifier,
+                deployable_executor=unknown_executor,
+                execution=execution,
+                migration_head=migration_head,
+            )
+        assert observed == ["verify", "handoff", "verify"]
+
     changed_readbacks = iter(("a" * 64, "b" * 64))
 
     def changed_readback_verifier(scope):
@@ -1697,7 +1984,7 @@ def test_rollback_v2_hands_off_authenticated_deployable_only_after_verification(
     spec = spec_from_file_location("salience_launcher_v2_authenticated_handoff", source)
     launcher = module_from_spec(spec)
     spec.loader.exec_module(launcher)
-    _configure_v2_rollback_launcher_main(launcher, tmp_path, monkeypatch)
+    lock_digest = _configure_v2_rollback_launcher_main(launcher, tmp_path, monkeypatch)
     monkeypatch.setenv("TEST_DATABASE_URL", "postgresql://unrelated/test-only")
     workspace_id = UUID("00000000-0000-0000-0000-000000000905")
     calls = []
@@ -1735,6 +2022,8 @@ def test_rollback_v2_hands_off_authenticated_deployable_only_after_verification(
         assert handoff.environment["SALIENCE_PUBLICATION_ROLLBACK_WORKSPACE_ID"] == str(
             workspace_id
         )
+        assert handoff.launch_lock_sha256 == lock_digest
+        assert handoff.environment["SALIENCE_PUBLICATION_WORKER_LAUNCH_LOCK_SHA256"] == lock_digest
         assert "TEST_DATABASE_URL" not in handoff.environment
         __import__("salience.workflows.worker")
         return 0
@@ -1752,6 +2041,7 @@ def test_rollback_v2_hands_off_authenticated_deployable_only_after_verification(
         temporal_readback=object(),
         rollback_verifier=verifier,
         deployable_executor=deployable_executor,
+        external_production_trust_digest=lock_digest,
     )
 
     assert result == 0
@@ -1772,7 +2062,7 @@ def test_rollback_v2_fails_closed_without_authenticated_deployable_executor(
     spec = spec_from_file_location("salience_launcher_v2_missing_handoff", source)
     launcher = module_from_spec(spec)
     spec.loader.exec_module(launcher)
-    _configure_v2_rollback_launcher_main(launcher, tmp_path, monkeypatch)
+    lock_digest = _configure_v2_rollback_launcher_main(launcher, tmp_path, monkeypatch)
     calls = []
 
     with pytest.raises(launcher.LauncherError, match="authenticated deployable executor"):
@@ -1788,5 +2078,6 @@ def test_rollback_v2_fails_closed_without_authenticated_deployable_executor(
             route_authority=object(),
             temporal_readback=object(),
             rollback_verifier=lambda _scope: calls.append("verify"),
+            external_production_trust_digest=lock_digest,
         )
     assert calls == []

@@ -313,14 +313,15 @@ def _read_deployment_digest(path: Path, description: str) -> str:
     return raw[:-1].decode("ascii")
 
 
-def _compose_deployment(runtime_root: Path):
+def _compose_deployment(runtime_root: Path, *, rollback: bool = False):
     digest = _read_deployment_digest(DEPLOYMENT_ADAPTER_DIGEST_PATH, "deployment adapter digest")
     source = _read_fixed_control_file(DEPLOYMENT_ADAPTER_PATH, "deployment route adapter")
     if hashlib.sha256(source).hexdigest() != digest:
         raise LauncherError("deployment route adapter differs from its independent digest")
     sys.path.insert(0, str(runtime_root))
     try:
-        from salience.workflows.publication_deployment import compose_current_route
+        if not rollback:
+            from salience.workflows.publication_deployment import compose_current_route
 
         adapter = ModuleType("salience_deployment_route_adapter")
         adapter.__file__ = str(DEPLOYMENT_ADAPTER_PATH)
@@ -329,12 +330,38 @@ def _compose_deployment(runtime_root: Path):
         sys.modules[adapter.__name__] = adapter
         try:
             exec(compile(source, adapter.__file__, "exec"), vars(adapter))
+            if rollback:
+                return _compose_rollback_adapter(adapter)
             return compose_current_route(adapter.build_adapter())
         except BaseException:
             sys.modules.pop(adapter.__name__, None)
             raise
-    except Exception:
+    except Exception as error:
+        if rollback and isinstance(error, LauncherError):
+            raise
         raise LauncherError("deployment route adapter could not be composed") from None
+
+
+def _compose_rollback_adapter(module: ModuleType):
+    factory = getattr(module, "build_rollback_adapter", None)
+    if not callable(factory):
+        raise LauncherError("deployment rollback adapter requires build_rollback_adapter")
+    adapter = factory()
+    if getattr(adapter, "effects_enabled", None) is not False:
+        raise LauncherError("deployment rollback adapter must explicitly disable effects")
+    route_authority = getattr(adapter, "route_authority", None)
+    if (
+        getattr(route_authority, "protocol_version", None) != "salience.p1-route-fence.v1"
+        or not callable(getattr(route_authority, "read_slot", None))
+    ):
+        raise LauncherError("deployment rollback adapter requires a route authority with slot readback")
+    temporal_readback = getattr(adapter, "temporal_readback", None)
+    if not callable(getattr(temporal_readback, "read_worker", None)):
+        raise LauncherError("deployment rollback adapter requires Temporal worker readback")
+    deployable_executor = getattr(adapter, "deployable_executor", None)
+    if not callable(deployable_executor):
+        raise LauncherError("deployment rollback adapter requires an authenticated deployable executor")
+    return route_authority, temporal_readback, deployable_executor
 
 
 def _git_blob(data: bytes) -> str:
@@ -852,15 +879,11 @@ def _run_rollback_restart_v2(
     if process_error is not None:
         raise LauncherError("prior-code process failed after rollback v2 post-readback") from process_error
     if isinstance(process_result, subprocess.CompletedProcess):
-        if process_result.returncode != 0:
-            raise LauncherError(
-                f"prior-code process exited with status {process_result.returncode}"
-            )
-        return process_result.returncode
-    if isinstance(process_result, int):
-        if process_result != 0:
-            raise LauncherError(f"prior-code process exited with status {process_result}")
-        return process_result
+        process_result = process_result.returncode
+    if type(process_result) is not int:
+        raise LauncherError("prior-code executor did not return an exit status")
+    if process_result != 0:
+        raise LauncherError(f"prior-code process exited with status {process_result}")
     return 0
 
 
@@ -880,7 +903,7 @@ def main(
     arguments = _parser().parse_args(argv)
     if arguments.deployment_wiring:
         if (
-            arguments.mode != "current" or arguments.worker_kind != "deployable"
+            arguments.worker_kind != "deployable"
             or os.environ.get("SALIENCE_DEPLOYMENT_MODE") != "production"
             or os.environ.get("SALIENCE_EFFECTS_ENABLED") != "false"
             or any(value is not None for value in (
@@ -888,7 +911,7 @@ def main(
                 prior_code_process, deployable_executor, external_production_trust_digest,
             ))
         ):
-            raise LauncherError("deployment wiring requires current effects-disabled deployment and fixed trust inputs")
+            raise LauncherError("deployment wiring requires an effects-disabled deployable worker and fixed trust inputs")
         external_production_trust_digest = _read_deployment_digest(
             DEPLOYMENT_LOCK_DIGEST_PATH, "deployment launch lock digest",
         )
@@ -954,8 +977,7 @@ def main(
     is_routed = lock["schema_version"] == "salience.publication-worker-launch-lock.v2"
     if arguments.deployment_wiring and not is_routed:
         raise LauncherError("deployment wiring requires an authenticated routed launch lock")
-    is_rollback_v2 = is_routed and arguments.mode == "rollback-restart"
-    if is_routed and not is_rollback_v2:
+    if is_routed:
         if external_production_trust_digest is None:
             raise LauncherError(
                 "external production trust digest is unprovisioned; production route startup remains disabled"
@@ -968,6 +990,7 @@ def main(
             raise LauncherError(
                 "launch lock does not match the externally qualified production trust digest"
             )
+    is_rollback_v2 = is_routed and arguments.mode == "rollback-restart"
     if arguments.worker_kind == "legacy-fixture" and not is_rollback_v2:
         test_database_url = os.environ.get("TEST_DATABASE_URL")
         if not test_database_url or test_database_url != database_url:
@@ -980,7 +1003,7 @@ def main(
         raise
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
         raise LauncherError("publication worker launch pin is invalid") from error
-    if arguments.deployment_wiring and (
+    if arguments.deployment_wiring and not is_rollback_v2 and (
         not any(item["path"] == _DEPLOYMENT_COMPOSITION_SOURCE for item in lock["pin"]["source_files"])
         or not any(item["module"] == _DEPLOYMENT_COMPOSITION_MODULE for item in lock["pin"]["runtime_imports"])
     ):
@@ -1000,7 +1023,7 @@ def main(
         )
         if arguments.worker_kind != "deployable":
             raise LauncherError("v2 rollback restart requires the authenticated deployable worker")
-        if deployable_executor is None:
+        if deployable_executor is None and not arguments.deployment_wiring:
             raise LauncherError(
                 "v2 rollback restart requires an authenticated deployable executor"
             )
@@ -1008,7 +1031,7 @@ def main(
             raise LauncherError(
                 "v2 rollback restart rejects unauthenticated prior-code process callbacks"
             )
-        if route_authority is None or temporal_readback is None:
+        if (route_authority is None or temporal_readback is None) and not arguments.deployment_wiring:
             raise LauncherError("v2 rollback requires live route and Temporal readback authorities")
         if current_route_executor is not None:
             raise LauncherError("v2 rollback restart rejects a current route executor")
@@ -1030,7 +1053,7 @@ def main(
     child_mode = "rollback-restart-v2" if is_rollback_v2 else arguments.mode
     environment = _environment_for_child(
         child_mode,
-        arguments.workspace_id,
+        str(rollback_workspace_id) if is_rollback_v2 else arguments.workspace_id,
         str(expired_id) if expired_id else None,
         str(cancel_id) if cancel_id else None,
         lock_digest,
@@ -1121,6 +1144,10 @@ def main(
         return 0
 
     if is_rollback_v2:
+        if arguments.deployment_wiring:
+            route_authority, temporal_readback, deployable_executor = _compose_deployment(
+                runtime_root, rollback=True,
+            )
         if rollback_verifier is None:
             sys.path.insert(0, str(runtime_root))
             try:

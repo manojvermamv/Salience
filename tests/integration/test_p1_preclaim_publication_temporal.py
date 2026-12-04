@@ -2,9 +2,14 @@
 
 import asyncio
 import os
+import sqlite3
+import sys
+from contextlib import closing
 from dataclasses import asdict, replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from importlib.util import module_from_spec, spec_from_file_location
+from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
 from uuid import uuid4
@@ -16,6 +21,7 @@ from temporalio.client import Client, WorkflowExecutionStatus, WorkflowFailureEr
 from temporalio.exceptions import ActivityError, ApplicationError
 from temporalio.worker import Replayer, Worker
 
+from salience.cycles import p1_recovery_rollback as rollback
 from salience.cycles import production_recovery as recovery
 from salience.governance.cost_repository import CostReservationRepository
 from salience.publication.repository import PublicationRepository, _fingerprint
@@ -28,9 +34,100 @@ from salience.workflows.publication import (
     PublicationWorkflowState,
     _fixture_lease,
 )
+from salience.workflows.publication_deployment import build_rollback_executor
 from test_p1_preclaim_resume_dispatch import _operator_resume
 from test_p1_production_policy_revocation import accounting, cycles, policy
+from test_p1_production_recovery import _rollback_v2_readbacks, _task9_set_stop_scope
 from test_p1_production_recovery_case_opening import opening_database, seed_opening_source
+from test_v4_migrations import _migration
+
+
+def _rehearse_populated_rollback_handoff(database, inventory, route_authority, temporal_readback, tmp_path):
+    source = Path(__file__).resolve().parents[2] / "scripts/launch-v4-publication-worker.py"
+    spec = spec_from_file_location("salience_launcher_populated_rollback", source)
+    launcher = module_from_spec(spec)
+    spec.loader.exec_module(launcher)
+
+    # Exercise the isolated worker bootstrap with a bounded stand-in for the prior artifact.
+    worker_dir = tmp_path / "salience" / "workflows"
+    worker_dir.mkdir(parents=True)
+    marker = worker_dir / "rollback-executed"
+    (worker_dir / "worker.py").write_text(
+        "import os\n"
+        "from pathlib import Path\n"
+        "assert os.environ['SALIENCE_EFFECTS_ENABLED'] == 'false'\n"
+        "assert os.environ['SALIENCE_DEPLOYMENT_MODE'] == 'production'\n"
+        "assert os.environ['SALIENCE_PUBLICATION_WORKER_START_MODE'] == 'rollback-restart-v2'\n"
+        "assert 'TEST_DATABASE_URL' not in os.environ\n"
+        "marker = Path(__file__).with_name('rollback-executed')\n"
+        "if marker.exists():\n"
+        "    raise SystemExit(17)\n"
+        "marker.write_text(\n"
+        "    os.environ['SALIENCE_PUBLICATION_ROLLBACK_WORKSPACE_ID'] + '\\n'\n"
+        "    + os.environ['SALIENCE_PUBLICATION_WORKER_LAUNCH_LOCK_SHA256'], encoding='utf-8',\n"
+        ")\n",
+        encoding="utf-8",
+    )
+    workspace = inventory.workspace_id
+    lock_digest = inventory.route_claims[0].artifact_lock_sha256
+    execution = launcher.AuthenticatedDeployableExecution(
+        interpreter_path=sys.executable,
+        command=(sys.executable, "-I", "-B", "-S", "-c", launcher._WORKER_BOOTSTRAP,
+                 str(tmp_path), "salience.workflows.worker"),
+        environment={
+            "DATABASE_URL": database,
+            "SALIENCE_DEPLOYMENT_MODE": "production",
+            "SALIENCE_EFFECTS_ENABLED": "false",
+            "SALIENCE_PUBLICATION_WORKER_START_MODE": "rollback-restart-v2",
+            "SALIENCE_PUBLICATION_ROLLBACK_WORKSPACE_ID": str(workspace),
+            "SALIENCE_PUBLICATION_WORKER_LAUNCH_LOCK_SHA256": lock_digest,
+        },
+        runtime_root=str(tmp_path),
+        workspace_id=workspace,
+        launch_lock_sha256=lock_digest,
+    )
+    run_process = build_rollback_executor(workspace_id=workspace, launch_lock_sha256=lock_digest, timeout_seconds=10)
+    observations = []
+
+    def verify(scope):
+        observed = rollback.verify_p1_recovery_rollback_v12(
+            database, workspace_id=scope, route_authority=route_authority, temporal_readback=temporal_readback,
+        )
+        assert observed.digest == inventory.digest
+        assert len(observed.temporal_readbacks) == 1
+        observations.append(("verified", observed.readback_digest))
+        return observed
+
+    def execute(handoff):
+        status = run_process(handoff)
+        assert marker.read_text(encoding="utf-8") == f"{workspace}\n{lock_digest}"
+        observations.append(("process", status))
+        return status
+
+    route_authority.unavailable = True
+    with pytest.raises(launcher.LauncherError, match="pre-process rollback v2 readback failed closed"):
+        launcher._run_rollback_restart_v2(
+            workspace, verifier=verify, deployable_executor=execute, execution=execution,
+            migration_head=inventory.migration_head,
+        )
+    assert observations == []
+    assert not marker.exists()
+    route_authority.unavailable = False
+    assert launcher._run_rollback_restart_v2(
+        workspace, verifier=verify, deployable_executor=execute, execution=execution,
+        migration_head=inventory.migration_head,
+    ) == 0
+    initial, process, final = observations
+    assert initial[0] == "verified"
+    assert process == ("process", 0)
+    assert final == initial
+    observations.clear()
+    with pytest.raises(launcher.LauncherError, match="prior-code process exited with status 17"):
+        launcher._run_rollback_restart_v2(
+            workspace, verifier=verify, deployable_executor=execute, execution=execution,
+            migration_head=inventory.migration_head,
+        )
+    assert observations == [initial, ("process", 17), final]
 
 
 @pytest.fixture
@@ -964,16 +1061,87 @@ async def test_mock_gateway_can_close_exact_predecessor_after_temporal_claim(
             "SELECT count(*) FROM remote_publication_receipts WHERE publication_attempt_id=%s",
             (binding.publication_attempt_id,),
         ).fetchone() == (int(real_successor),)
-        if real_successor:
-            assert connection.execute(
-                "SELECT remote_id FROM remote_publication_receipts WHERE id=%s", (result.remote_receipt_id,),
-            ).fetchone() == (str(remote[0]),)
-            assert connection.execute(
-                "SELECT count(*) FROM cost_ledger_entries WHERE budget_reservation_id=%s AND usage->>'kind'='settlement'",
-                (original.budget_reservation_id,),
-            ).fetchone() == (1,)
         assert connection.execute(
             """SELECT payload->>'permit_id',payload->>'claim_id',payload->>'reason_code'
                FROM v4_cycle_events WHERE cycle_id=%s AND kind='production_publication_liability_held'""",
             (original.cycle_id,),
         ).fetchall() == [(str(provider.send.permit_id), str(provider.send.claim_id), "reconciliation_unresolved")]
+        if real_successor:
+            workspace, goal, owner = connection.execute(
+                "SELECT workspace_id,goal_id,owner_id FROM v4_production_recovery_work WHERE operation_id=%s",
+                (original.operation_id,),
+            ).fetchone()
+            for stop_scope in ("workspace", f"goal:{goal}"):
+                _task9_set_stop_scope(connection, workspace, stop_scope, 2, True, owner, f"rollback-stop-{stop_scope}")
+
+    if real_successor:
+        database = case["database"]
+
+        def read_effects():
+            with psycopg.connect(database) as connection:
+                receipts = connection.execute(
+                    "SELECT id,remote_id FROM remote_publication_receipts WHERE publication_attempt_id=%s",
+                    (binding.publication_attempt_id,),
+                ).fetchall()
+                settlements = connection.execute(
+                    """SELECT id FROM cost_ledger_entries
+                       WHERE budget_reservation_id=%s AND usage->>'kind'='settlement'""",
+                    (original.budget_reservation_id,),
+                ).fetchall()
+            with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as sink:
+                acceptances = sink.execute(
+                    "SELECT operation_id, acceptance_id FROM successor_acceptance ORDER BY operation_id"
+                ).fetchall()
+            return receipts, settlements, acceptances
+
+        effects = read_effects()
+        receipts, settlements, acceptances = effects
+        assert [(str(receipt_id), remote_id) for receipt_id, remote_id in receipts] == [
+            (result.remote_receipt_id, str(remote[0])),
+        ]
+        assert len(settlements) == 1
+        assert acceptances == [(str(original.operation_id), str(remote[0]))]
+
+        before = rollback.read_p1_recovery_rollback_inventory_v12(database, workspace_id=workspace)
+        assert before.migration_head == "0065_p1_claimed_successor_send"
+        assert len(before.route_claims) == 1
+        assert [send["claim_command_id"] for send in before.inventory["claimed_successor_sends"]] == [
+            str(successor_command),
+        ]
+        assert before.inventory["claimed_successor_send_cancellations"] == []
+        claim_receipt, = before.inventory["claimed_successor_claims"]
+        assert (claim_receipt["successor_permit_id"], claim_receipt["successor_claim_id"]) == (
+            str(claim.command.issue.successor_permit_id), str(claim.successor_claim_id),
+        )
+        assert (claim_receipt["workflow_namespace"], claim_receipt["workflow_id"], claim_receipt["run_id"]) == (
+            "default", handle.id, handle.first_execution_run_id,
+        )
+        completed = await handle.describe()
+        rollback_history = await handle.fetch_history()
+        assert (completed.id, completed.run_id, completed.status) == (
+            handle.id, handle.first_execution_run_id, WorkflowExecutionStatus.COMPLETED,
+        )
+        assert rollback_history.run_id == completed.run_id
+
+        route_authority, temporal_readback = _rollback_v2_readbacks(before.route_claims)
+        with pytest.raises(
+            rollback.RecoveryRollbackVerificationError,
+            match="^database does not have the exact 0064_p1_claimed_successor_claim migration head$",
+        ):
+            rollback.verify_p1_recovery_rollback_v11(
+                database, workspace_id=workspace, route_authority=route_authority, temporal_readback=temporal_readback,
+            )
+        downgrade = await asyncio.to_thread(_migration, database, "downgrade", rollback.ROLLBACK_MIGRATION_HEAD_V11)
+        assert downgrade.returncode != 0
+        assert (
+            "asyncpg.exceptions.RaiseError: claimed successor send evidence prevents destructive downgrade"
+            in downgrade.stderr.splitlines()
+        )
+
+        _rehearse_populated_rollback_handoff(database, before, route_authority, temporal_readback, tmp_path)
+        after = rollback.read_p1_recovery_rollback_inventory_v12(database, workspace_id=workspace)
+        assert after == before
+        assert read_effects() == effects
+        retained = await handle.describe()
+        assert (retained.id, retained.run_id, retained.status) == (completed.id, completed.run_id, completed.status)
+        assert await handle.fetch_history() == rollback_history

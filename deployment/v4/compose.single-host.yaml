@@ -1,0 +1,144 @@
+x-app-image: &app-image
+  build: !reset null
+  image: ${SELF_HOST_IMAGE:?Set the prebuilt Salience image}
+
+x-fixture-environment: &fixture-environment
+  SALIENCE_DEPLOYMENT_MODE: fixture
+  SALIENCE_EFFECTS_ENABLED: "false"
+
+x-app-environment: &app-environment
+  <<: *fixture-environment
+  CONTROL_PLANE_TOKEN: ${CONTROL_PLANE_TOKEN:?Set a generated control plane token}
+  DATABASE_URL: postgresql+asyncpg://salience:${SELF_HOST_POSTGRES_PASSWORD:?Set a generated hex Postgres password}@postgres:5432/salience
+
+services:
+  postgres:
+    environment:
+      POSTGRES_PASSWORD: ${SELF_HOST_POSTGRES_PASSWORD:?Set a generated hex Postgres password}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U salience -d salience"]
+    restart: unless-stopped
+
+  temporal:
+    environment:
+      POSTGRES_PWD: ${SELF_HOST_POSTGRES_PASSWORD:?Set a generated hex Postgres password}
+    healthcheck:
+      test: ["CMD", "temporal", "operator", "namespace", "describe", "--namespace", "default", "--address", "temporal:7233"]
+      interval: 5s
+      timeout: 3s
+      retries: 40
+    restart: unless-stopped
+
+  api:
+    <<: *app-image
+    command:
+      - uvicorn
+      - salience.api.app:create_configured_app
+      - --factory
+      - --host
+      - "0.0.0.0"
+      - --port
+      - "8000"
+      - --root-path
+      - ${SELF_HOST_ROOT_PATH:-}
+    environment: *app-environment
+    ports: !override
+      - "127.0.0.1:${SELF_HOST_API_PORT:-18081}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/live', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      temporal:
+        condition: service_healthy
+      worker:
+        condition: service_healthy
+    restart: unless-stopped
+
+  worker:
+    <<: *app-image
+    environment: *app-environment
+    volumes: !override
+      - type: bind
+        source: ${SELF_HOST_CONTROL_DIR:?Set an absolute path to the worker control bundle}
+        target: /run/salience-control
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - |
+          import os
+          import socket
+          import time
+          from pathlib import Path
+
+          def worker_start_ns():
+              argv = Path("/proc/1/cmdline").read_bytes().split(b"\0")
+              if b"salience.workflows.worker" not in argv:
+                  raise SystemExit("Waiting for the worker runtime")
+              # /proc stat field 22 counts ticks since boot. The process name may contain spaces.
+              stat_fields = Path("/proc/1/stat").read_text().rsplit(")", 1)[1].split()
+              started_since_boot = int(stat_fields[19]) * 1_000_000_000 // os.sysconf("SC_CLK_TCK")
+              boot_time = time.time_ns() - time.clock_gettime_ns(time.CLOCK_BOOTTIME)
+              return boot_time + started_since_boot
+
+          def poller_is_current(poller, identity, started_at):
+              accessed = poller.last_access_time
+              accessed_at = accessed.seconds * 1_000_000_000 + accessed.nanos
+              return poller.identity == identity and accessed_at >= started_at
+
+          async def check_pollers(started_at):
+              from temporalio.api.enums.v1 import TaskQueueType
+              from temporalio.api.taskqueue.v1 import TaskQueue
+              from temporalio.api.workflowservice.v1 import DescribeTaskQueueRequest
+              from temporalio.client import Client
+
+              async with asyncio.timeout(4):
+                  client = await Client.connect(os.environ["TEMPORAL_TARGET"])
+                  queue = TaskQueue(name=os.environ["WORKER_TASK_QUEUE"])
+                  results = await asyncio.gather(*(
+                      client.workflow_service.describe_task_queue(DescribeTaskQueueRequest(
+                          namespace=client.namespace, task_queue=queue, task_queue_type=task_type,
+                      ))
+                      for task_type in (
+                          TaskQueueType.TASK_QUEUE_TYPE_WORKFLOW,
+                          TaskQueueType.TASK_QUEUE_TYPE_ACTIVITY,
+                      )
+                  ))
+              identity = f"1@{socket.gethostname()}"
+              return all(any(poller_is_current(poller, identity, started_at) for poller in result.pollers)
+                         for result in results)
+
+          if __name__ == "__main__":
+              started_at = worker_start_ns()
+              import asyncio
+
+              if not asyncio.run(check_pollers(started_at)):
+                  raise SystemExit("Waiting for both local Temporal pollers")
+      interval: 10s
+      timeout: 6s
+      start_period: 60s
+      retries: 6
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      temporal:
+        condition: service_healthy
+    restart: unless-stopped
+
+  migrate:
+    <<: *app-image
+    environment: *app-environment
+    restart: "no"
+
+  mock-effect-provider:
+    <<: *app-image
+    environment: *fixture-environment
+    restart: unless-stopped

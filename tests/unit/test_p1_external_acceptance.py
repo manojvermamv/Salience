@@ -179,7 +179,7 @@ def _person(
         "scope": _authorization_scope(route_binding),
         "authorization_ref": _ref(f"authorization:{person_id}:{reference_suffix}"),
         "valid_from": "2026-10-01T00:00:00Z",
-        "valid_until": "2026-12-01T00:00:00Z",
+        "valid_until": FUTURE_TIME,
     }
 
 

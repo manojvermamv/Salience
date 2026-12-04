@@ -119,13 +119,24 @@ class _RehearsalInterceptor(Interceptor):
 
 
 async def run_worker() -> None:
-    if os.environ.get("SALIENCE_DEPLOYMENT_MODE", "fixture") != "fixture":
-        raise ValueError("P0 does not authorize effect workers; production workers are not qualified")
-    settings = Settings.from_environment()
     from salience.cycles.publication_recovery_compatibility import (
+        PUBLICATION_WORKER_START_MODE_ENV,
+        ROLLBACK_MIGRATION_HEAD_V12,
         require_publication_worker_compatibility_from_environment,
     )
 
+    deployment_mode = os.environ.get("SALIENCE_DEPLOYMENT_MODE", "fixture")
+    if deployment_mode == "production" and os.environ.get(PUBLICATION_WORKER_START_MODE_ENV) == "rollback-restart-v2":
+        database_url = os.environ.get("DATABASE_URL")
+        if os.environ.get("SALIENCE_EFFECTS_ENABLED") != "false" or not database_url:
+            raise ValueError("production rollback requires a database and explicitly disabled effects")
+        require_publication_worker_compatibility_from_environment(
+            database_url, required_rollback_head=ROLLBACK_MIGRATION_HEAD_V12,
+        )
+        return
+    if deployment_mode != "fixture":
+        raise ValueError("P0 does not authorize effect workers; production workers are not qualified")
+    settings = Settings.from_environment()
     require_publication_worker_compatibility_from_environment(settings.database_url)
     client = await Client.connect(settings.temporal_target)
     state = WorkflowScenarioState(

@@ -848,3 +848,16 @@ The original fixture run checks a retained closure during its durable wait. [Ver
 | `docs/v4/IMPLEMENTATION-BLUEPRINT.md` | `f84fb977d6f4175aafb8aa58e63793908414753cf8d7b1229b504edb25a0e7ff` |
 | `docs/v4/evidence-lock.json` | `f05f1626a95ee50398d62ea8c297d72544cecb399df4372f19876a9fcaafdb36` |
 | `docs/v4/p1-qualification-matrix.json` | `e9ffa9655a2b122aca3102f06adc6a5baafa4bc9557561f7d7367241ed96b23a` |
+
+## Self-hosted deployment handoff hashes
+
+[Current validation](validation.md#self-hosted-deployment-and-p1-qualification)
+
+| Path | SHA-256 |
+| --- | --- |
+| `README.md` | `04313bf35e19a3e50bb137620adc3ee40b852d20d1f8ed93b533e29f1c9a503e` |
+| `docs/v4/validation.md` | `cc8cdbe96b8a969369b99b6b4bd0fce55bc566667d2a0ef934e53654afb37efd` |
+| `docs/v4/progress.md` | `7fcb3cac2d9cdb1f2e432bb1444c44a9c3be1e4bc032455af5eb6c41d6b8f6be` |
+| `docs/v4/IMPLEMENTATION-BLUEPRINT.md` | `dbf9aade0a535e5579fea7953c1760992d2e6f3562609f6377cfdce711857ebe` |
+| `docs/v4/evidence-lock.json` | `8deb20f7c9e4433756fec9806333c7193061b5292f874babb1ea64ca7acc044f` |
+| `docs/v4/p1-qualification-matrix.json` | `b2e57578ffe3eff80e3a17555ee80a56542b79718b3d7890cab3c59a90d235b0` |
