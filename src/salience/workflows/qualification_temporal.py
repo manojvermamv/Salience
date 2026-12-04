@@ -86,10 +86,15 @@ class QualificationTemporalAdapter:
         *,
         route_lease: RouteLease,
         action_sha256: Mapping[str, str],
+        create_time_ns: Mapping[str, int],
     ) -> QualificationTemporalScheduleTarget:
-        """Pin complete server-normalized workflow actions and the authorized route lease."""
+        """Bind approved action digests and create-time nanoseconds to this lease.
+
+        The caller checks current action authority before each mutation and
+        rebuilds the target from a freshly verified lease after renewal.
+        """
         return QualificationTemporalScheduleTarget(
-            self._route, route_lease, enrollment, action_sha256, self.temporal_connect,
+            self._route, route_lease, enrollment, action_sha256, create_time_ns, self.temporal_connect,
         )
 
     async def temporal_connect(self, temporal_endpoint_id: str, *, namespace: str) -> Client:

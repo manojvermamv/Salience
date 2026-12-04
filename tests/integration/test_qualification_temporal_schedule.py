@@ -112,14 +112,19 @@ def schedules(namespace, monkeypatch):
             datetime.now(timezone.utc) + timedelta(hours=1), base.route_manifest_sha256, base.artifact_lock_sha256,
         )
         digests = {}
+        created_at = {}
         for item in created:
             desc = asyncio.run(at_handle(item, lambda handle: handle.describe()))
+            created_at[item.remote_schedule_id] = desc.raw_description.info.create_time.ToNanoseconds()
             action = desc.raw_description.schedule.action.start_workflow
             digests[item.remote_schedule_id] = hashlib.sha256(action.SerializeToString(deterministic=True)).hexdigest()
 
         def build(enrollment, **options):
             pins = {item.remote_schedule_id: digests[item.remote_schedule_id] for item in enrollment}
-            return adapter.build_schedule_target(enrollment, route_lease=lease, action_sha256=pins, **options)
+            timestamps = {item.remote_schedule_id: created_at[item.remote_schedule_id] for item in enrollment}
+            return adapter.build_schedule_target(
+                enrollment, route_lease=lease, action_sha256=pins, create_time_ns=timestamps, **options,
+            )
 
         yield adapter, base, excluded, lambda item, op: asyncio.run(at_handle(item, op)), build
     finally:
@@ -299,3 +304,58 @@ def test_bound_epoch_cadence_must_match_canonical_slot(schedules):
     off_cadence = replace(bound, first_v4_slot=bound.first_v4_slot + timedelta(seconds=3))
     with pytest.raises(PermissionError, match="cadence"):
         build((off_cadence, excluded)).describe(bound.remote_schedule_id)
+
+
+def test_exact_resume_replay_after_later_action_is_read_only(schedules, namespace):
+    _, bound, excluded, at_handle, build = schedules
+    first = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+    bound = replace(bound, first_v4_slot=first)
+    target = build((bound, excluded))
+    key = str(uuid4())
+    watermark = first - timedelta(hours=1)
+    target.resume_after(bound.remote_schedule_id, key, watermark)
+
+    async def trigger(handle):
+        await handle.trigger()
+        for _ in range(40):
+            raw = (await handle.describe()).raw_description
+            if raw.info.recent_actions:
+                return raw.info.recent_actions[-1].start_workflow_result
+            await asyncio.sleep(.1)
+        pytest.fail("later action did not start")
+    execution = at_handle(bound, trigger)
+    try:
+        assert target.describe(bound.remote_schedule_id).running_action_count == 1
+        before = at_handle(bound, lambda h: h.describe()).raw_description
+        target.resume_after(bound.remote_schedule_id, key, watermark)
+        after = at_handle(bound, lambda h: h.describe()).raw_description
+        assert after.conflict_token == before.conflict_token
+        assert after.schedule == before.schedule
+    finally:
+        async def terminate():
+            client = await Client.connect(os.environ["TEST_TEMPORAL_TARGET"], namespace=namespace)
+            await client.get_workflow_handle(execution.workflow_id, run_id=execution.run_id).terminate()
+        asyncio.run(terminate())
+
+
+def test_recreated_schedule_requires_new_approved_incarnation(schedules, namespace):
+    _, bound, excluded, at_handle, build = schedules
+    target = build((bound, excluded))
+    original = at_handle(bound, lambda h: h.describe())
+    at_handle(bound, lambda h: h.delete())
+
+    async def recreate():
+        client = await Client.connect(os.environ["TEST_TEMPORAL_TARGET"], namespace=namespace)
+        handle = await client.create_schedule(bound.remote_schedule_id, original.schedule)
+        return await handle.describe()
+    recreated = asyncio.run(recreate())
+    assert original.raw_description.info.create_time != recreated.raw_description.info.create_time
+    assert original.raw_description.schedule == recreated.raw_description.schedule
+    for operation in (
+        lambda: target.describe(bound.remote_schedule_id), lambda: target.history_page(bound.remote_schedule_id, None),
+        lambda: target.pause(bound.remote_schedule_id, str(uuid4())),
+        lambda: target.resume_after(bound.remote_schedule_id, str(uuid4()), bound.first_v4_slot),
+    ):
+        with pytest.raises(PermissionError, match="incarnation"):
+            operation()
+    assert recreated.raw_description.schedule == at_handle(bound, lambda h: h.describe()).raw_description.schedule

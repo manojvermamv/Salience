@@ -68,7 +68,8 @@ class QualificationTemporalScheduleTarget:
 
     def __init__(
         self, route: ProductionRouteManifestV1, route_lease: RouteLease,
-        enrollment: tuple[TemporalScheduleDescriptor, ...], action_sha256: Mapping[str, str], connect,
+        enrollment: tuple[TemporalScheduleDescriptor, ...], action_sha256: Mapping[str, str],
+        create_time_ns: Mapping[str, int], connect,
     ):
         if (not isinstance(route_lease, RouteLease) or route_lease.route_id != route.route_id
             or route_lease.slot_id not in route.slots or route_lease.route_manifest_sha256 != route_manifest_sha256(route)
@@ -76,6 +77,7 @@ class QualificationTemporalScheduleTarget:
             raise PermissionError("schedule lease differs from authenticated route")
         self._lease = route_lease
         self._action_sha256 = dict(action_sha256)
+        self._create_time_ns = dict(create_time_ns)
         self._binding = route.route_tuple
         self._connect = connect
         self._enrolled = {}
@@ -98,6 +100,10 @@ class QualificationTemporalScheduleTarget:
             for digest in self._action_sha256.values()
         ):
             raise PermissionError("exact complete schedule action pins required")
+        if self._enrolled.keys() != self._create_time_ns.keys() or any(
+            type(value) is not int or value <= 0 for value in self._create_time_ns.values()
+        ):
+            raise PermissionError("exact complete schedule incarnation pins required")
 
     def _item(self, remote_id, *, mutation=False):
         item = self._enrolled.get(remote_id)
@@ -114,6 +120,11 @@ class QualificationTemporalScheduleTarget:
         response = await client.workflow_service.describe_schedule(
             DescribeScheduleRequest(namespace=client.namespace, schedule_id=item.remote_schedule_id), timeout=_RPC_TIMEOUT,
         )
+        if (
+            not response.info.HasField("create_time")
+            or response.info.create_time.ToNanoseconds() != self._create_time_ns[item.remote_schedule_id]
+        ):
+            raise PermissionError("Temporal schedule incarnation differs from enrollment")
         schedule = response.schedule
         action = schedule.action.start_workflow
         digest = sha256(action.input.SerializeToString(deterministic=True)).hexdigest()
@@ -243,12 +254,12 @@ class QualificationTemporalScheduleTarget:
         every = timedelta(seconds=item.interval_seconds)
         previous = _watermark(schedule, every)
         note = _command_note("pause" if pause else "resume", key, previous if pause else watermark)
-        if not pause and (running or (history and history[-1].scheduled_slot >= item.first_v4_slot)):
-            raise PermissionError("drained paused predecessor required for resume")
         if schedule.state.notes == note and schedule.state.paused == pause:
             if not pause and (next_action is None or next_action <= watermark):
                 raise PermissionError("strict later resume slot required")
             return
+        if not pause and (running or (history and history[-1].scheduled_slot >= item.first_v4_slot)):
+            raise PermissionError("drained paused predecessor required for resume")
         if not pause and not schedule.state.paused:
             raise PermissionError("exact paused predecessor or matching prior command required")
         if not any(before.conflict_token):
