@@ -176,6 +176,56 @@ def test_public_fixture_commands_preserve_identity_and_outbox(public_fixture):
     assert client.get(f"/v1/v4/cycles/{cycle_id}", headers=headers).status_code == 403
 
 
+@pytest.mark.parametrize("field", ["trial_id", "assignment_id"])
+def test_public_admission_rejects_trial_input_without_dispatch(public_fixture, field):
+    client, headers, workspace, _, spec, database = public_fixture
+    created = client.post(
+        f"/v1/workspaces/{workspace}/v4/goals",
+        headers=headers | {"Idempotency-Key": "trial-denial-goal"},
+        json=spec.model_dump(mode="json"),
+    )
+    assert created.status_code == 201, created.text
+    goal_id = created.json()["goal_id"]
+    baseline = client.post(
+        f"/v1/v4/goals/{goal_id}/baseline",
+        headers=headers,
+        json={"expected_revision": 1, "expires_at": spec.horizon_end.isoformat(),
+              "reason": "Approved no-trial baseline"},
+    )
+    assert baseline.status_code == 200, baseline.text
+    requested = client.post(
+        f"/v1/v4/goals/{goal_id}/requests",
+        headers=headers,
+        json={"origin": "manual", "idempotency_key": "trial-denial-intent", "expected_revision": 1,
+              "slot_time": (spec.cadence.anchor + timedelta(seconds=600)).isoformat()},
+    )
+    assert requested.status_code == 200, requested.text
+    intent_id = requested.json()["intent_id"]
+    url = f"/v1/v4/intents/{intent_id}/admit"
+    for _ in range(2):
+        denied = client.post(url, headers=headers, json={field: str(uuid4())})
+        assert denied.status_code == 422, denied.text
+        assert any(error["loc"] == ["body", field] and error["type"] == "extra_forbidden"
+                   for error in denied.json()["detail"])
+    with psycopg.connect(database) as connection:
+        assert connection.execute(
+            """SELECT
+                (SELECT count(*) FROM v4_admissions WHERE intent_id=%s),
+                (SELECT count(*) FROM v4_cycles WHERE intent_id=%s),
+                (SELECT count(*) FROM v4_cycle_outbox WHERE intent_id=%s),
+                (SELECT count(*) FROM v4_dispatch_permits AS permit
+                 JOIN v4_permit_claims AS claim ON claim.id=permit.claim_id
+                 JOIN v4_cycles AS cycle ON cycle.id=claim.cycle_id WHERE cycle.intent_id=%s),
+                (SELECT count(*) FROM v4_production_effect_permits WHERE intent_id=%s)""",
+            (intent_id,) * 5,
+        ).fetchone() == (0, 0, 0, 0, 0)
+
+    admitted = client.post(url, headers=headers)
+    assert admitted.status_code == 200, admitted.text
+    assert admitted.json()["disposition"] == "admitted"
+    assert client.post(url, headers=headers, json={}).json() == admitted.json()
+
+
 def test_public_schedule_cutover_requires_separate_grant_and_preserves_exact_watermark(public_fixture):
     client, headers, workspace, subject, spec, database = public_fixture
     goal = client.post(

@@ -30,6 +30,16 @@ The local launcher subprocess fixture now derives its Python home and version fr
 
 GitHub Actions verified the published follow-up at `59d863c`. Both jobs passed and the hosted non-live suite reported 1,247 passed, 26 skipped, and 3 warnings. The Compose worker restart case was among the skips. [GitHub Actions run 45060118075](https://github.com/manojvermamv/Salience/actions/runs/45060118075)
 
+### R07 admission with trials disabled
+
+The effects-disabled V4 fixture admission endpoint accepts an omitted or empty command body. It rejects trial and assignment fields with HTTP 422 before invoking canonical admission. The regression uses an otherwise eligible intent, repeats the denial, verifies zero admission, cycle, outbox and dispatch-permit records for that intent, then verifies normal admission and exact replay.
+
+```bash
+python -m pytest -q tests/integration/test_v4_public_commands.py::test_public_admission_rejects_trial_input_without_dispatch
+```
+
+The procedure covers the no-trial fixture boundary. Eligibility decisions for enrolled trials are conditional on later trial enablement. Formal R07 remains `NOT RUN`.
+
 ### Signed external acceptance packages
 
 The retained synthetic package uses format `1.0` and returns `VALID / NO_GO / UNCHANGED`. The installed checker was also exercised in the exact `0059` image with networking disabled. Mount the canonical schema, P0 release ledger, and P1 qualification matrix from an independently identified evidence commit read-only under `/usr/local/lib/python3.13/docs/v4`. Mount the checker script and package separately and point `--schema` to the mounted canonical schema. This invocation returned exit 1 with all 22 rows `NOT RUN`. A permissive substitute schema still failed canonical validation on a package missing its lineage. External packages use format `1.1` and require a separate operator-provisioned trust file. The trust file is a JSON object containing `evidence_producers` and `final_auditors`. Each maps a trusted key ID to a standard-base64-encoded raw 32-byte Ed25519 public key. The final auditor key ID is the named auditor's person ID. Keep trust keys under independent operational control.
@@ -290,6 +300,14 @@ The disposable `0065` target held explicit action grants in PostgreSQL. Separate
 The recovery coordinator denied an off-scope request before opening the mock provider, looked up the exact original operation once, and replayed the result without changing publication liabilities. Revoking the grant during the read left the operation held. Alert delivery denied missing and off-scope grants, retried a temporary mock outage using the same key, retained one SQLite receipt, and accepted acknowledgment only with an exact grant. The grant reader could not update its own permissions.
 
 The checks ran through source-tree service entry points. Schedule lease and transport, recovery case-opening authority, and providers were fixtures. The existing live registration route was outside this run. Evidence is retained under `artifacts/v4/p1-target-owned-actions-22702cc`. All 22 formal rows remain `NOT RUN`, RG0 and full RG1 are held, P2 is blocked, and real effects are disabled.
+
+#### Qualification schedule adapters
+
+The PostgreSQL lease database can enroll exact schedule actions for a current slot and record the result under a database-issued decision UUID. The runtime login uses a restricted function. Revocation, expiry, and transfer fence the old grant. Lease-only installations continue to deny schedule actions. [Route authority implementation plan](../superpowers/plans/2026-12-04-p1-target-schedule-authority.md)
+
+The Temporal adapter uses the existing authenticated namespace connection to verify the enrolled schedule’s creation time and workflow action. A pinned Temporal 1.23 probe showed that a stale update can return success while the scheduler preserves the earlier update. Pause and resume require fresh readback. Rollback reconciliation checks the exact resume command UUID and watermark before advancing local state. History holds when Temporal’s cumulative action count exceeds the available complete record. [Temporal adapter implementation plan](../superpowers/plans/2026-12-04-p1-target-temporal-schedules.md)
+
+The effects-disabled composition now reserves the exact schedule command in PostgreSQL immediately before its Temporal mutation. An uncertain result keeps the durable receipt and a retry requires exact readback. The isolated PostgreSQL and Temporal suite passed 37 tests. The composition factory imported from an installed wheel. The approved deployment still needs to supply and verify its own route, lease, schedule, and credential bindings. Recovery case opening, approved alert delivery, and coordinated restore remain open. All 22 formal rows remain `NOT RUN`, RG0 and full RG1 are held, P2 is blocked, and real publication effects are disabled.
 
 #### Target registration boundary
 

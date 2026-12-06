@@ -1,5 +1,4 @@
 x-app-image: &app-image
-  build: !reset null
   image: ${SELF_HOST_IMAGE:?Set the prebuilt Salience image}
 
 x-fixture-environment: &fixture-environment
@@ -31,6 +30,7 @@ services:
 
   api:
     <<: *app-image
+    build: !reset null
     command:
       - uvicorn
       - salience.api.app:create_configured_app
@@ -60,6 +60,7 @@ services:
 
   worker:
     <<: *app-image
+    build: !reset null
     environment: *app-environment
     volumes: !override
       - type: bind
@@ -135,10 +136,12 @@ services:
 
   migrate:
     <<: *app-image
+    build: !reset null
     environment: *app-environment
     restart: "no"
 
   mock-effect-provider:
     <<: *app-image
+    build: !reset null
     environment: *fixture-environment
     restart: unless-stopped

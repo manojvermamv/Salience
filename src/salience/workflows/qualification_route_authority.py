@@ -1,4 +1,4 @@
-"""PostgreSQL lease authority for effects-disabled routed registration."""
+"""PostgreSQL route leases and schedule grants for effects-disabled qualification."""
 
 from __future__ import annotations
 
@@ -88,13 +88,48 @@ class QualificationRouteAuthority:
             raise PermissionError("qualification route lease is stale or unavailable")
         return self._lease(row)
 
+    @staticmethod
+    def _action_parameters(request: RouteFenceRequest) -> tuple[Any, ...]:
+        return (
+            request.deployment_id, request.environment_id, request.route_id,
+            request.slot_id, request.owner_id, request.fencing_epoch,
+            request.route_manifest_sha256, request.artifact_lock_sha256,
+            request.route_tuple_sha256, request.operation_id, request.permit_id,
+            request.action_kind,
+        )
+
     def authorize_action(self, request: RouteFenceRequest) -> RouteFenceDecision:
+        try:
+            row = self._query(
+                "SELECT decision_id FROM salience_route_qualification.authorize_schedule_action("
+                "%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                self._action_parameters(request),
+            )
+        except psycopg.Error:
+            row = None
+        decision_id = row["decision_id"] if row else None
         return RouteFenceDecision(
-            authorized=False,
-            decision_id=None,
-            reason_code="route_fence_denied",
+            authorized=decision_id is not None,
+            decision_id=decision_id,
+            reason_code=None if decision_id is not None else "route_fence_denied",
             request=request,
         )
+
+    def reserve_schedule_dispatch(
+        self, request: RouteFenceRequest, command_id: UUID, fingerprint: str
+    ) -> bool:
+        """Commit a fresh reservation, or return False for an exact prior receipt."""
+        try:
+            row = self._query(
+                "SELECT fresh FROM salience_route_qualification.reserve_schedule_dispatch("
+                "%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                (*self._action_parameters(request), command_id, fingerprint),
+            )
+        except psycopg.Error:
+            raise PermissionError("qualification schedule dispatch denied or unavailable") from None
+        if row is None or type(row["fresh"]) is not bool:
+            raise PermissionError("qualification schedule dispatch denied")
+        return row["fresh"]
 
     def release_slot(self, lease: RouteLease) -> RouteSlotReadback:
         raise PermissionError("qualification route release requires independent stop and drain proof")
