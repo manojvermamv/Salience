@@ -203,8 +203,10 @@ class CanonicalJobStore:
             self._complete_effect, run, idempotency_key, external_id, reconciled, publication_effect_id,
         )
 
-    async def terminal(self, run: CanonicalRun, status: str) -> None:
-        await asyncio.to_thread(self._terminal, run, status)
+    async def terminal(
+        self, run: CanonicalRun, status: str, *, output: dict[str, object] | None = None
+    ) -> None:
+        await asyncio.to_thread(self._terminal, run, status, output)
 
     async def complete_with_output(
         self, run: CanonicalRun, *, status: str, output: dict[str, object]
@@ -805,9 +807,11 @@ class CanonicalJobStore:
                 return None
             return CanonicalEffect(effect_id=row[0], status=row[1], external_id=row[2])
 
-    def _terminal(self, run: CanonicalRun, status: str) -> None:
+    def _terminal(
+        self, run: CanonicalRun, status: str, output: dict[str, object] | None = None
+    ) -> None:
         with self._connect() as connection, connection.cursor() as cursor:
-            self._update_terminal(cursor, run, status)
+            self._update_terminal(cursor, run, status, output)
             self._insert_audit(
                 cursor,
                 run.workspace_id,
@@ -882,10 +886,20 @@ class CanonicalJobStore:
             )
 
     @staticmethod
-    def _update_terminal(cursor: psycopg.Cursor, run: CanonicalRun, status: str) -> None:
+    def _update_terminal(
+        cursor: psycopg.Cursor,
+        run: CanonicalRun,
+        status: str,
+        output: dict[str, object] | None = None,
+    ) -> None:
         cursor.execute(
-            "UPDATE jobs SET state = %s, finished_at = CURRENT_TIMESTAMP WHERE id = %s",
-            (status, run.job_id),
+            """
+            UPDATE jobs
+            SET state = %s, finished_at = CURRENT_TIMESTAMP,
+                output_payload = COALESCE(%s::jsonb, output_payload)
+            WHERE id = %s
+            """,
+            (status, json.dumps(output) if output is not None else None, run.job_id),
         )
 
     def _counts(self, run: CanonicalRun) -> CanonicalCounts:

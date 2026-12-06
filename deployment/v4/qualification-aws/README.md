@@ -45,3 +45,32 @@ terraform -chdir=deployment/v4/qualification-aws test
 ```
 
 The tests use a mocked AWS provider. Account permissions, endpoint connectivity, the approved adapter and the named-target qualification require live readbacks.
+
+## Enroll a qualification schedule action
+
+In the separate route lease database, install `qualification-route-schema.sql`, `qualification-schedule-authority.sql`, and `qualification-schedule-dispatch.sql` in that order as the deployment owner. Install each once. Use a dedicated runtime login for each slot. In addition to its lease function privileges, grant the two schedule functions to the enrolled login.
+
+```sql
+GRANT EXECUTE ON FUNCTION salience_route_qualification.authorize_schedule_action(
+    uuid, uuid, uuid, uuid, uuid, bigint, text, text, text, uuid, uuid, text
+) TO slot_login;
+GRANT EXECUTE ON FUNCTION salience_route_qualification.reserve_schedule_dispatch(
+    uuid, uuid, uuid, uuid, uuid, bigint, text, text, text, uuid, uuid, text, uuid, text
+) TO slot_login;
+```
+
+After verifying the claimed slot and approved action, insert one row into `salience_route_qualification.schedule_grants` as the deployment owner. Bind the signed deployment and environment UUIDs, route and slot UUIDs, current owner and fencing epoch, manifest, artifact-lock and route-tuple SHA-256 digests, operation and permit UUIDs, exact schedule action, and finite expiry. Set `enabled = true` and retain the returned `grant_id`. The grant survives lease renewal within the same epoch. Enroll a new grant after a slot transfer. To revoke an action, set `enabled = false` on the identified grant.
+
+On the self-hosted route, complete the local stop and lease-transfer procedure with a lease-only successor login. That procedure verifies the three lease function privileges before rearming the slot. Add the approved schedule function privilege and exact action grants after the successor claims its new epoch. [Local lease transfer procedure](../../../docs/superpowers/plans/2026-12-03-p1-local-stop-and-transfer.md)
+
+For each successful authorization, reconcile the returned decision UUID in the lease database with an owner or independently provisioned evidence reader. The snapshot retains the matched grant scope at decision time, including its expiry, even if the owner subsequently revokes the grant.
+
+```sql
+SELECT decision_id, grant_id, login_role, checked_at, lease_expires_at, grant_snapshot
+FROM salience_route_qualification.schedule_decisions
+WHERE decision_id = :decision_id;
+```
+
+A decision records authorization at the database check. Collect the authenticated Temporal target readback separately for evidence of a schedule mutation.
+
+Use the installed `build_schedule_control` factory described in the [schedule implementation plan](../../../docs/superpowers/plans/2026-12-04-p1-target-temporal-schedules.md). The schedule adapter reserves a command immediately before attempting its Temporal mutation. The committed receipt links the command UUID and fingerprint to its authorization decision. If the outcome is unknown, retain the receipt and verify the exact command on the authenticated target. A repeat reservation cannot send the same command again.

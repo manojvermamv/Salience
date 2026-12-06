@@ -7,12 +7,17 @@ from datetime import timedelta
 from pathlib import Path
 from uuid import uuid4
 
+import httpx
 import psycopg
 import pytest
 from temporalio.client import Client
+from temporalio.worker import Replayer
 
+from salience.api.app import create_app
+from salience.api.dependencies import TemporalControlPlane
 from salience.governance.cost_repository import CostReservationRepository
 from salience.publication.delivery import PublicationDelivery
+from salience.publication.governance import PublicationAuthorization, PublicationAuthorizer
 from salience.publication.providers import FixturePublisherAdapter
 from salience.publication.repository import PublicationRepository
 from salience.workflows.persistence import CanonicalJobStore
@@ -29,16 +34,18 @@ from salience.workflows.publication import (
 sys.path.append(str(Path(__file__).parents[1] / "integration"))
 
 
-async def _budget(database_url: str, workspace_id: str, program_id: str) -> str:
+async def _budget(
+    database_url: str, workspace_id: str, program_id: str, *, limit_amount: int = 1
+) -> str:
     def insert() -> str:
         with psycopg.connect(database_url) as connection, connection.cursor() as cursor:
             cursor.execute(
                 """
                 INSERT INTO budgets (workspace_id, content_program_id, name, scope, limit_amount, status)
-                VALUES (%s, %s, %s, 'publication', 1.000000, 'active')
+                VALUES (%s, %s, %s, 'publication', %s, 'active')
                 RETURNING id::text
                 """,
-                (workspace_id, program_id, f"publication-budget-{uuid4()}"),
+                (workspace_id, program_id, f"publication-budget-{uuid4()}", limit_amount),
             )
             return cursor.fetchone()[0]
 
@@ -142,6 +149,116 @@ class _RevokingFixturePublisher(FixturePublisherAdapter):
         prepared = await super().prepare_delivery(request, delivery_url)
         await _set_connection_status(self._database_url, self._publisher_account_id, "revoked")
         return prepared
+
+
+class _PublisherDenialWithPrivateDetail(PublicationAuthorizer):
+    async def reauthorize(self, context) -> PublicationAuthorization:
+        decision = await super().reauthorize(context)
+        return PublicationAuthorization(
+            allowed=False, reasons=(*decision.reasons, "private_test_provider_diagnostic")
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "authorizer, workflow_reason",
+    [
+        pytest.param(PublicationAuthorizer(), "policy,rights", id="policy-and-rights"),
+        pytest.param(
+            _PublisherDenialWithPrivateDetail(),
+            "policy,rights,private_test_provider_diagnostic",
+            id="private-diagnostic",
+        ),
+    ],
+)
+async def test_publication_readback_shows_only_public_denial_reasons(
+    authorizer: PublicationAuthorizer, workflow_reason: str
+) -> None:
+    from test_creative_release_gate_migration import _approved_publication_approval, _approved_ready_package
+
+    database_url = os.environ["TEST_DATABASE_URL"]
+    temporal_target = os.environ["TEST_TEMPORAL_TARGET"]
+    temporal_client = await Client.connect(temporal_target)
+    task_queue = f"salience-publication-denied-{uuid4()}"
+    ready = await _approved_ready_package(publication_proofs=False)
+    repository = PublicationRepository(database_url)
+    account = await repository.create_account(
+        workspace_id=ready["workspace_id"],
+        platform="fixture",
+        account_key=f"denied-account-{uuid4()}",
+        account_type="creator",
+        external_account_reference=f"fixture:denied:{uuid4()}",
+    )
+    store = CanonicalJobStore(database_url)
+    provider = FixturePublisherAdapter(scenario="published")
+    state = PublicationWorkflowState(
+        store=store,
+        repository=repository,
+        provider=provider,
+        delivery=PublicationDelivery("publication-delivery-key"),
+        authorizer=authorizer,
+        cost_repository=CostReservationRepository(database_url),
+    )
+    request = {
+        "workspace_id": ready["workspace_id"],
+        "content_program_id": ready["program_id"],
+        "ready_package_id": ready["ready_package_id"],
+        "publisher_account_id": account.id,
+        "publication_approval_request_id": await _approved_publication_approval(ready, account.id),
+        "budget_id": await _budget(
+            database_url, ready["workspace_id"], ready["program_id"], limit_amount=0
+        ),
+        "idempotency_key": f"publication-denied-{uuid4()}",
+    }
+    app = create_app(
+        control_token="publication-fixture-token",
+        control_plane=TemporalControlPlane(
+            database_url=database_url,
+            temporal_target=temporal_target,
+            task_queue=task_queue,
+        ),
+    )
+    headers = {
+        "Authorization": "Bearer publication-fixture-token",
+        "X-Salience-Scopes": "control:read,control:write",
+    }
+    worker = build_publication_worker(temporal_client, task_queue=task_queue, state=state)
+    async with worker, httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+        headers=headers,
+    ) as api:
+        started = await api.post("/v1/publications/requests", json=request)
+        assert started.status_code == 202, started.text
+        job_id = started.json()["job_id"]
+        workflow_id = await store.workflow_run_id_for_job(job_id)
+        assert workflow_id
+        handle = temporal_client.get_workflow_handle_for(GovernedPublicationWorkflow.run, workflow_id)
+        result = await asyncio.wait_for(handle.result(), timeout=30)
+        assert result.denial_reason == workflow_reason
+        assert result.publication_state == "denied"
+        assert provider.submit_count == 0
+
+        inspected = await api.get(f"/v1/publications/runs/{job_id}")
+        assert inspected.status_code == 200, inspected.text
+        assert inspected.json()["state"] == "denied"
+        assert inspected.json()["output"] == {
+            "publication_state": "denied",
+            "fixture_submit_count": 0,
+            "denial_reason": "policy,rights",
+        }
+        audit = await api.get(f"/v1/jobs/{job_id}/audit")
+        assert audit.status_code == 200, audit.text
+        assert audit.json()[-1] == {
+            "action": "job.denied",
+            "outcome": "denied",
+            "details": {"status": "denied"},
+        }
+        duplicate = await api.post("/v1/publications/requests", json=request)
+        assert duplicate.status_code == 202, duplicate.text
+        assert duplicate.json() == inspected.json()
+
+    await Replayer(workflows=[GovernedPublicationWorkflow]).replay_workflow(await handle.fetch_history())
 
 
 @pytest.mark.asyncio

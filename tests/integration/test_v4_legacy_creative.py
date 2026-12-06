@@ -130,6 +130,38 @@ async def test_actual_creative_workflow_original_permit_zero_provider(creative,m
         assert bridge.inspect(submitted['job_id'])['state'] == 'succeeded'
 
 
+@pytest.mark.asyncio
+async def test_actual_creative_denial_keeps_original_permit_and_no_provider(creative):
+    from salience.cycles.legacy_runtime import build_legacy_worker
+
+    bridge, command, service, database, client, box, transport = creative
+    with psycopg.connect(database) as connection:
+        original_brief_id = connection.execute(
+            "SELECT provenance->>'source_brief_id' FROM content_brief_versions WHERE id=%s",
+            (command.brief_id,),
+        ).fetchone()[0]
+    command = type(command).model_validate(command.model_dump() | {"brief_id": original_brief_id})
+    submitted = bridge.submit_creative(command)
+    async with build_legacy_worker(client, task_queue=bridge.task_queue, outbox=box):
+        assert await box.dispatch_one(transport)
+        child = client.get_workflow_handle('salience-v4-legacy-operation:' + submitted['operation_id'])
+        await wait_started(child)
+        result = await asyncio.wait_for(child.result(), 15)
+        denial_reason = 'creative script rejected: missing_claim_links,missing_evidence_links'
+        assert result['state'] == 'denied' and result['denial_reason'] == denial_reason
+        assert result['job_id'] == submitted['job_id'] and result['provider_submit_count'] == 0
+        readback = bridge.inspect(submitted['job_id'])
+        assert readback['state'] == 'denied'
+        assert readback['output']['denial_reason'] == denial_reason
+        with psycopg.connect(database) as connection:
+            assert connection.execute(
+                'SELECT count(*) FROM external_effects WHERE job_id=%s', (submitted['job_id'],)
+            ).fetchone() == (0,)
+        service.close(submitted['cycle_id'], disposition='cancelled', reason='Unverified brief held')
+        assert await box.dispatch_one(transport)
+        await asyncio.wait_for(client.get_workflow_handle(transport.workflow_id(submitted['cycle_id'])).result(), 10)
+
+
 def test_signed_creative_sdk_cli_scope_and_old_controller_denial(creative,monkeypatch,capsys):
     import httpx,jwt
     from cryptography.hazmat.primitives.asymmetric import rsa

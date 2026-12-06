@@ -61,6 +61,29 @@ CLAIMED_FIXTURE_WAIT_REASON = "reconciliation_unresolved"
 CLAIMED_FIXTURE_SUCCESSOR_ACTIVITY_TIMEOUT = timedelta(seconds=10)
 CLAIMED_FIXTURE_SUCCESSOR_HEARTBEAT_TIMEOUT = timedelta(seconds=2)
 
+# Only operator-facing authorization categories belong in control-plane readback.
+_PUBLIC_DENIAL_REASONS = frozenset(
+    {
+        "account_status",
+        "budget",
+        "budget_exceeded",
+        "capability_profile_missing",
+        "capability_profile_version",
+        "connection_scope",
+        "connection_status",
+        "destination",
+        "disclosure",
+        "locale",
+        "policy",
+        "publishing_approval",
+        "rate_quota",
+        "ready_package_approval",
+        "rights",
+        "territory",
+        "visibility",
+    }
+)
+
 
 class _FixtureClaimedSuccessorSend(Protocol):
     def __call__(
@@ -1710,13 +1733,31 @@ class PublicationActivities:
         ):
             await self._state.cost_repository.release_unused(payload["budget_reservation_id"])
         await self._checkpoint("publication.denied")
-        await self._state.store.terminal(run, "denied")
-        return PublicationWorkflowResult(
+        result = PublicationWorkflowResult(
             publication_state="denied",
             job_id=str(run.job_id),
             trace_id=run.trace_context.trace_id,
             denial_reason=payload.get("denial_reason"),
         )
+        public_reasons = (
+            dict.fromkeys(
+                reason
+                for reason in result.denial_reason.split(",")
+                if reason in _PUBLIC_DENIAL_REASONS
+            )
+            if isinstance(result.denial_reason, str)
+            else {}
+        )
+        await self._state.store.terminal(
+            run,
+            "denied",
+            output={
+                "publication_state": result.publication_state,
+                "fixture_submit_count": result.fixture_submit_count,
+                "denial_reason": ",".join(public_reasons) or "publication_authorization_denied",
+            },
+        )
+        return result
 
     @activity.defn(name="salience.publication.cancel")
     async def cancel(self, payload: dict[str, Any] | None = None) -> PublicationWorkflowResult:

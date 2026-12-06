@@ -437,10 +437,12 @@ class _ProductionScheduleTargetAdapter:
                 )
                 raise PermissionError("legacy schedule action crossed the first V4 slot")
         if cutover and cutover["state"] in {"rollback_pending", "rolled_back"}:
-            watermark = cutover["rollback_after_slot"]
+            watermark = _aware(cutover["rollback_after_slot"], "rollback watermark")
+            resume_command_key = self._command_key(binding, "resume_after", watermark.isoformat())
             reconciled = (
                 not readback.paused
                 and (cutover["state"] == "rolled_back" or readback.running_action_count == 0)
+                and readback.resume_command_key == resume_command_key
                 and readback.resume_after is not None
                 and _aware(readback.resume_after, "resume watermark") == watermark
                 and readback.next_action is not None
@@ -458,6 +460,7 @@ class _ProductionScheduleTargetAdapter:
                     "schedule_resume_readback_unknown",
                     {
                         "state": cutover["state"],
+                        "resume_command_key": readback.resume_command_key,
                         "resume_after": _time_text(readback.resume_after, "resume watermark"),
                         "next_action": _time_text(readback.next_action, "next action"),
                     },
@@ -572,6 +575,7 @@ class _ProductionScheduleTargetAdapter:
                 raise PermissionError("unresolved remote schedule actions hold rollback")
             if (status == "active" or not before.paused) and not (
                 not before.paused
+                and before.resume_command_key == command_key
                 and before.resume_after is not None
                 and _aware(before.resume_after, "resume watermark") == after_slot
                 and before.next_action is not None
@@ -620,6 +624,7 @@ class _ProductionScheduleTargetAdapter:
         if (
             readback.paused
             or readback.running_action_count != 0
+            or readback.resume_command_key != command_key
             or readback.resume_after is None
             or _aware(readback.resume_after, "resume watermark") != after_slot
             or readback.next_action is None

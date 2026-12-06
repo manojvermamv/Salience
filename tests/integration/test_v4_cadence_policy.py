@@ -105,7 +105,7 @@ def test_revision_retry_and_cross_revision_slot_never_create_second_cycle(policy
         service.request_intent(goal, slot="bypass", due_at=command.slot_time, expires_at=spec.horizon_end)
 
 
-def test_pending_cap_and_overlap_are_enforced(policy):
+def test_pending_cap_is_enforced_before_admission(policy):
     service, _, spec, _ = policy
     spec = GoalSpecV2.model_validate(spec.model_dump() | {"cadence": spec.cadence.model_copy(update={"max_pending": 1})})
     goal = approved_goal(service, spec)
@@ -118,16 +118,60 @@ def test_pending_cap_and_overlap_are_enforced(policy):
     assert service.admit(second)["reason"] == "not_due"
 
 
-def test_bounded_overlap_admits_only_configured_concurrent_cycles(policy):
+@pytest.mark.parametrize(("overlap", "max_concurrent"), [("forbid", 1), ("bounded", 2)])
+def test_overlap_admits_only_configured_concurrent_cycles(policy, overlap, max_concurrent):
     service, _, spec, _ = policy
-    spec = GoalSpecV2.model_validate(spec.model_dump() | {"max_concurrent": 2, "cadence": spec.cadence.model_copy(update={"overlap": "bounded"})})
+    spec = GoalSpecV2.model_validate(spec.model_dump() | {
+        "max_concurrent": max_concurrent,
+        "cadence": spec.cadence.model_copy(update={"overlap": overlap}),
+    })
     goal = approved_goal(service, spec)
     commands = [request(spec, f"overlap-{index}").model_copy(update={"slot_time": request(spec).slot_time-timedelta(seconds=60*index)}) for index in range(3)]
     pending = [service.request_cycle(goal, command) for command in commands]
     with ThreadPoolExecutor(max_workers=3) as pool:
         results = list(pool.map(service.admit, pending))
-    assert sorted(result["disposition"] for result in results) == ["admitted", "admitted", "deferred"]
-    assert [result["reason"] for result in results if result["disposition"] == "deferred"] == ["capacity"]
+    admitted_cycles = {result["cycle_id"] for result in results if result["disposition"] == "admitted"}
+    deferred = [(result["reason"], result["cycle_id"]) for result in results if result["disposition"] == "deferred"]
+    assert len(admitted_cycles) == max_concurrent
+    assert None not in admitted_cycles
+    assert deferred == [("capacity", None)] * (3 - max_concurrent)
+
+
+def test_exhausted_cycle_quota_denies_and_replays_without_creating_work(policy):
+    service, _, spec, database = policy
+    spec = spec.model_copy(update={"max_cycles": 1})
+    goal = approved_goal(service, spec)
+    first_request = request(spec, "quota-first").model_copy(
+        update={"slot_time": spec.cadence.anchor + timedelta(seconds=540)},
+    )
+    first = service.request_cycle(goal, first_request)
+    admitted = service.admit(first)
+    assert admitted["disposition"] == "admitted"
+    closed = service.close(admitted["cycle_id"], disposition="abstain", reason="Fixture completed")
+    assert closed["state"] == "closed"
+
+    next_request = request(spec, "quota-next")
+    denied_intent = service.request_cycle(goal, next_request)
+    assert denied_intent != first
+    denied = service.admit(denied_intent)
+    assert (denied["disposition"], denied["reason"], denied["cycle_id"]) == ("denied", "cycle_quota", None)
+    assert service.request_cycle(goal, next_request) == denied_intent
+    assert service.admit(denied_intent) == denied
+
+    with psycopg.connect(database) as connection:
+        assert connection.execute(
+            """SELECT
+                (SELECT count(*) FROM v4_admissions WHERE intent_id=%s),
+                (SELECT count(*) FROM v4_cycles AS cycle
+                 JOIN v4_cycle_intents AS intent ON intent.id=cycle.intent_id WHERE intent.goal_id=%s),
+                (SELECT count(*) FROM v4_cycle_outbox WHERE intent_id=%s),
+                (SELECT count(*) FROM v4_dispatch_permits AS permit
+                 JOIN v4_permit_claims AS claim ON claim.id=permit.claim_id
+                 JOIN v4_cycles AS cycle ON cycle.id=claim.cycle_id
+                 JOIN v4_cycle_intents AS intent ON intent.id=cycle.intent_id WHERE intent.goal_id=%s),
+                (SELECT count(*) FROM v4_production_effect_permits WHERE intent_id=%s)""",
+            (denied_intent, goal, denied_intent, goal, denied_intent),
+        ).fetchone() == (1, 1, 0, 0, 0)
 
 
 def test_backfill_bounds_and_receipts_are_immutable(policy):

@@ -79,6 +79,8 @@ def _record(connection, receipt, evidence):
 
 def test_record_retains_one_receipt_without_changing_publication_liability(closure_source):
     case, opening_receipt, evidence = closure_source
+    expiry = datetime.fromisoformat(evidence["authority_expires_at"]).replace(microsecond=123450)
+    evidence = evidence | {"authority_expires_at": expiry.isoformat()}
     database = case["database"]
     before = opening._publication_liabilities(database, opening_receipt.operation_id)
     with psycopg.connect(database) as connection:
@@ -94,13 +96,16 @@ def test_record_retains_one_receipt_without_changing_publication_liability(closu
         assert receipt["schema_version"] == "salience.p1-claimed-publication-closure.v1"
         assert receipt["case_id"] == str(opening_receipt.case_id)
         assert receipt["work_id"] == str(opening_receipt.work_id)
-        persisted_fields = evidence.keys() - {"workspace_stop_revision", "goal_stop_revision"}
+        persisted_fields = evidence.keys() - {
+            "workspace_stop_revision", "goal_stop_revision", "authority_expires_at",
+        }
         assert {key: receipt[key] for key in persisted_fields} == {
             key: evidence[key] for key in persisted_fields
         }
-        assert datetime.fromisoformat(receipt["recorded_at"]) < datetime.fromisoformat(
-            evidence["authority_expires_at"],
-        )
+        persisted_expiry = datetime.fromisoformat(receipt["authority_expires_at"])
+        assert persisted_expiry.utcoffset() == expiry.utcoffset()
+        assert persisted_expiry == expiry
+        assert datetime.fromisoformat(receipt["recorded_at"]) < persisted_expiry
 
     with psycopg.connect(database) as connection:
         assert _record(connection, opening_receipt, evidence | _authorization()) == receipt
@@ -199,9 +204,14 @@ def test_writer_rechecks_authority_after_waiting_for_the_insert(closure_source):
 
     with ThreadPoolExecutor(max_workers=1) as pool, psycopg.connect(database) as blocker:
         blocker.execute(f"LOCK TABLE {_TABLE} IN SHARE MODE")
-        expiry = datetime.now(timezone.utc) + timedelta(seconds=2)
+        # Leave time for the writer to reach the INSERT while the host is busy.
+        # The test still holds the lock until after the exact authority expires.
+        expiry = datetime.now(timezone.utc) + timedelta(seconds=5)
         future = pool.submit(record)
-        assert _wait_for_pg_lock(database, app_name)
+        if not _wait_for_pg_lock(database, app_name, timeout=4):
+            if future.done():
+                future.result()
+            pytest.fail("closure writer did not reach the INSERT lock before authority expiry")
         sleep(max(0, (expiry - datetime.now(timezone.utc)).total_seconds()) + 0.02)
         blocker.commit()
         with pytest.raises(psycopg.errors.InsufficientPrivilege, match="authority expired during the write"):

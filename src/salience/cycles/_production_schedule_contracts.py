@@ -338,6 +338,7 @@ class TemporalScheduleReadback:
     last_slot: datetime | None
     resume_after: datetime | None
     running_action_count: int
+    resume_command_key: str | None = None
 
     def __post_init__(self) -> None:
         _text(self.remote_schedule_id, "remote schedule ID")
@@ -380,6 +381,14 @@ class TemporalScheduleReadback:
                 _aware(value, label)
         if type(self.running_action_count) is not int or self.running_action_count < 0:
             raise ValueError("non-negative running action count required")
+        if self.resume_command_key is not None:
+            if (
+                not isinstance(self.resume_command_key, str)
+                or self.resume_after is None
+                or self.paused
+                or str(UUID(self.resume_command_key)) != self.resume_command_key
+            ):
+                raise ValueError("exact unpaused resume command UUID required")
 
 
 @runtime_checkable

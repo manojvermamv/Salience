@@ -10,7 +10,8 @@ from google.protobuf.timestamp_pb2 import Timestamp
 
 from salience.cycles.production_routing import (
     PRODUCTION_ACTIVITY_ALLOWLIST, PRODUCTION_WORKFLOW_ALLOWLIST,
-    ProductionRouteManifestV1, RouteTupleV1, route_manifest_sha256, route_tuple_sha256,
+    ProductionRouteManifestV1, RouteLease, RouteSlotReadback, RouteTupleV1,
+    route_manifest_sha256, route_tuple_sha256,
 )
 from salience.workflows.temporal_readback import WorkerReadback
 
@@ -85,6 +86,53 @@ async def test_connector_reuses_exact_tls_and_checks_actual_namespace(boundary):
     state.returned_id = uuid4()
     with pytest.raises(PermissionError, match="namespace"):
         await adapter.temporal_connect(route.route_tuple.temporal_endpoint_id, namespace="qual")
+
+
+def test_schedule_composition_rechecks_lease_and_reuses_one_authority(boundary, monkeypatch):
+    from salience.workflows.qualification_route_authority import QualificationRouteAuthority
+    from salience.workflows.qualification_schedule_deployment import build_schedule_control
+
+    adapter, route, state, scope, _, _ = boundary
+    lease = RouteLease(
+        *scope, state.observation.owner_id, 1, datetime.now(timezone.utc) + timedelta(seconds=30),
+        route_manifest_sha256(route), route.artifact_lock_sha256,
+    )
+    renewed = replace(lease, expires_at=lease.expires_at + timedelta(seconds=30))
+    authority = QualificationRouteAuthority("fixture-lease-db")
+    current = renewed
+    monkeypatch.setattr(authority, "read_slot", lambda *ids: RouteSlotReadback(
+        *ids, True, "leased", current, current.fencing_epoch,
+    ))
+    captured = []
+    original = adapter.build_schedule_target
+
+    def build(*args, **kwargs):
+        captured.append(kwargs)
+        return original(*args, **kwargs)
+
+    class Alerts:
+        def emit_hold(self, *args):
+            raise AssertionError("composition should not dispatch alerts")
+
+    monkeypatch.setattr(adapter, "build_schedule_target", build)
+    args = dict(
+        workspace_id=uuid4(), route=route, expected_lease=lease, route_authority=authority,
+        temporal=adapter, enrollment=(), source_approval_ids={}, action_sha256={},
+        create_time_ns={}, alerts=Alerts(),
+    )
+    monkeypatch.delenv("SALIENCE_EFFECTS_ENABLED", raising=False)
+    with pytest.raises(PermissionError, match="disabled"):
+        build_schedule_control("fixture-app-db", **args)
+    monkeypatch.setenv("SALIENCE_EFFECTS_ENABLED", "false")
+    control = build_schedule_control("fixture-app-db", **args)
+    assert control.route_lease == renewed
+    assert control.route_authority is authority
+    assert captured[0]["route_authority"] is authority
+    assert captured[0]["route_lease"] == renewed
+    current = replace(renewed, fencing_epoch=2)
+    with pytest.raises(PermissionError, match="lease"):
+        build_schedule_control("fixture-app-db", **args)
+    assert len(captured) == 1
 
 
 @pytest.mark.asyncio

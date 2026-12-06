@@ -12,40 +12,15 @@ The current development deployment serves the API documentation at [the EC2 sand
 
 P1 is the active development phase. The checkout includes production-shaped policy, routing, schedule, recovery, and evidence validation components exercised in local fixtures. RG0 and full RG1 are **HELD**, P2 is **BLOCKED**, and all 22 external acceptance rows remain `NOT RUN`. [Current implementation and remaining work](docs/v4/progress.md#current-state)
 
-The checkout extends recovery and rollback through migration `0065`, which can send and settle an exact claimed fixture successor on the original Temporal run. The validation record identifies the exact wheel and OCI image for each completed fixture rehearsal and tracks hosted CI and named-target acceptance separately. [Validation and scope](docs/v4/validation.md)
+The effects-disabled fixture path covers governed intake, research and briefs, creative artifacts, distribution, and mock publication. PostgreSQL stores canonical records and Temporal runs workflows. The current branch adds a PostgreSQL-backed schedule authorization and dispatch reservation, a qualification Temporal schedule adapter, and durable denial readbacks for creative and publication jobs.
+
+The local non-live suite for candidate `a6492e0` finished with **1,726 passed, 26 skipped, and zero failures**. The skips require the historical Task 8 candidate or its metadata. Formal target execution, independent review, and hosted checks are tracked separately. Publication effects are disabled and the fixture publication budget is zero. [Validation](docs/v4/validation.md#december-6-qualification-rehearsal) · [Documentation index](docs/README.md)
+
+## Historical review checkpoint
 
 **Initial audit/design checkpoint (frozen scope):** COMPLETE_REVIEWED only for source `7c1ddcda280b510048ad61106c406171edd64f18` and environment `18b15955b9a3be547bd1998ac2c1fce759c99d647fc3eeaa0ea21858e7a81436`. Five increments were required; five designs COMPLETE_REVIEWED; implementation and target qualification NOT RUN; 22 final-entry rows remain non-PASS; RG0/RG1 HELD; Slice 7/P2 BLOCKED; production disabled; main unmerged.
 
-The **historical** 0043 application/artifact candidate is `182c4e43d3666a7c21c22d4d8fa3e8c994e6ce7f`; its final clean non-live run passed **796**, skipped **17**, and emitted **3 warnings**. Candidate-bound image, wheel, runtime, inventory and launch-lock pins are in the [successor evidence addendum](docs/v4/publication-recovery-hold-successor-evidence.json) and [Task 8 report](.superpowers/sdd/2026-10-13-p1-publication-recovery-floor-repair/task-8-report.md). Task 10 candidate `5cb5791` remains unsupported as the rollback floor; the earlier 614-test result remains bound to `7878208`.
-
 The reviewed feature checkpoint `6f5edc77edbfe189e46de4254c2fdb21c5652bce` is bound to its GPT-6.1/GPT-5.6 review and Actions run 38592066455. Actions run 38610329330 passed for docs head `67effe8c9c176c0bd1c17fdef20b841c0e14b6de`, and run 40443346020 passed for frozen audit source `7c1ddcda280b510048ad61106c406171edd64f18`. Documentation whole-change review is PASS_AFTER_FIX_ROUND_1 for manifest `cafa0bd46ede2cc8aef51058f46541068a07cd031774c8b5501270bc2385ee9a`. Formal PR approval, external target qualification, and the final P1/RG0/RG1 audit remain NOT RUN. [Portable review record](docs/v4/p1-rg0-rg1-audit-and-spec-review.md)
-
-The **frozen initial residual-gap audit** is complete only for source commit 7c1ddcda280b510048ad61106c406171edd64f18 and environment manifest digest 18b15955b9a3be547bd1998ac2c1fce759c99d647fc3eeaa0ea21858e7a81436. Exact-source Actions run 40443346020 passed both required jobs, verify and p0-regression. All five bounded increments were REQUIRED and their designs COMPLETE_REVIEWED at that snapshot; all 22 audit rows remain non-PASS for final entry because target environment, accountable owners, and external acceptance evidence are missing or stale. RG0 and full RG1 are HELD, P2 is BLOCKED, and the final exact-candidate/environment audit has not run. Production effects remain disabled, fixture publication budget is zero, formal PR approval is NOT RUN, and main remains unmerged.
-
-- [Production policy and cross-service revocation design](docs/superpowers/specs/2026-10-13-p1-production-policy-and-revocation-design.md) — COMPLETE_REVIEWED for the frozen initial audit; external target qualification remains NOT RUN.
-- [Production routing and worker fencing design](docs/superpowers/specs/2026-10-13-p1-production-routing-and-worker-fencing-design.md) — COMPLETE_REVIEWED for the frozen initial audit; external target qualification remains NOT RUN.
-- [Live Temporal schedule inventory and fencing design](docs/superpowers/specs/2026-10-13-p1-live-schedule-fencing-design.md) — COMPLETE_REVIEWED for the frozen initial audit; external target qualification remains NOT RUN.
-- [Production recovery, remote read reconciliation, and alerts design](docs/superpowers/specs/2026-10-13-p1-production-recovery-and-alerts-design.md) — COMPLETE_REVIEWED for the frozen initial audit; external target qualification remains NOT RUN.
-- [External RG0/RG1 acceptance design](docs/superpowers/specs/2026-10-13-rg0-rg1-external-acceptance-design.md) — COMPLETE_REVIEWED for the frozen initial audit; external target qualification remains NOT RUN.
-
-The corrected-publication rereview returned `NO_FINDINGS_WITHIN_REVIEWED_FIXTURE_CORRECTION_SCOPE` for application `a4b2368cdb463939d093020224a5b5667392aee6`, with documentation and observed HEAD `d0311725686d81b7b4747c2d6225986e5ea3a524`; its meta-review returned `ACCEPT`. That review covers only its A4 correction scope and does not review candidate `182c4e4` or qualify production routing/effects.
-
-**Historical publication qualification:** `a4b2368cdb463939d093020224a5b5667392aee6` passed **21 focused / 604 full non-live tests**, with **352 source hashes**, for the original legacy intelligence, selected-brief, no-send dummy, dry-creative, governed-publication stages and both original native schedule conversions. It used isolated fixtures, a zero publication budget and disabled effects. See the [historical application evidence](docs/v4/legacy-publication-evidence.json).
-
-**Historical published checkpoint and CI:** `a2e73c7242d67388e8cd3be4361283cd8e6c081a` was the published feature/documentation checkpoint. [CI run 37346137016](https://github.com/manojvermamv/Salience/actions/runs/37346137016) passed `verify` and `p0-regression` for that checkpoint; `p0-regression` reported **604 passed** and **three warnings**. This is not a CI result for `7878208`.
-
-The parallel-agent extension is a separate fixture qualification at `2653d2ecb3f0d5bb8ea6560de274137dd6032a96` (**45 focused / 540 full non-live PASS**, 325 source hashes); RG5 and production scaling/live models remain held. It is separate from the current P1 development candidate above. Production effects remain disabled, fixture publication budget is zero, RG0/full RG1 are **HELD**, P2 is **BLOCKED**, P3–P7 remain gated, and optional P6 is disabled. `main` remains unmerged and formal PR approval remains NOT RUN.
-
-| Area | Current evidence | Production status |
-| --- | --- | --- |
-| Recorded Task34/35 development checkpoint | Source `546ac4ed794afc123ea02586a37d4a4457590582`; artifact `fe6b3795ce4453beb6c6bbafcc20cd3be91b3b87`; 422 focused and 1,212 passed / 26 skipped / 3 warnings in the full non-live suite | Development-only local qualification; external acceptance NOT RUN; effects disabled; RG0 and full RG1 are **HELD** |
-| Historical frozen 0043 application candidate | `182c4e43d3666a7c21c22d4d8fa3e8c994e6ce7f`; 796 passed / 17 skipped / 3 warnings in the final clean non-live run | Candidate-scoped local fixture qualification; effects disabled; RG0 and full RG1 are **HELD** |
-| Reviewed and pushed feature head | `6f5edc77edbfe189e46de4254c2fdb21c5652bce`; GPT-6.1 0/0/1 Minor, GPT-5.6 meta-review accepted; Actions run 38592066455 passed both required jobs (787/26/3) | Formal PR approval **NOT RUN**; `main` is unmerged |
-| Published fixture CI | `59d863c05804f0c7a9d240f3d6ca5923ddb1a586` passed `verify` and `p0-regression` in [Actions run 45060118075](https://github.com/manojvermamv/Salience/actions/runs/45060118075) | 1,247 passed, 26 skipped, 3 warnings. The Compose worker restart test was skipped. |
-| Initial audit source head | 7c1ddcda280b510048ad61106c406171edd64f18; Actions run 40443346020 passed verify and p0-regression | Audit execution complete for the frozen source/environment; formal PR approval NOT RUN, main unmerged |
-| Main branch | `8e50d68efbf2bec2aabfb2fe3226e01635de2adb` | Unmerged; formal independent PR approval remains NOT RUN |
-
-Green status means implemented and qualified in local fixture scope; it does not mean production-ready. Production effects remain disabled, RG0/full RG1 remain held, and production is not fully integrated or released.
 
 ## V4 target architecture
 

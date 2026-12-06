@@ -9,6 +9,7 @@ import pytest
 from temporalio.client import Client
 
 from salience.agents.fixtures import fixture_agent_service
+from salience.api.dependencies import TemporalControlPlane
 from salience.creative.media import MediaEngine, StorageCapacityGuard
 from salience.creative.providers import FixtureCreativeProvider
 from salience.creative.repository import CreativeRepository
@@ -64,7 +65,7 @@ class TimeoutProbeProvider(FixtureCreativeProvider):
         return job.result
 
 
-async def _seed_brief(database_url: str) -> dict[str, str]:
+async def _seed_brief(database_url: str, *, with_claim_links: bool = True) -> dict[str, str]:
     store = CanonicalJobStore(database_url)
     workspace = await store.create_workspace(
         slug=f"creative-recovery-{uuid4().hex}", display_name="Creative recovery"
@@ -152,7 +153,7 @@ async def _seed_brief(database_url: str) -> dict[str, str]:
             1,
             opportunity_id,
             package_id,
-            [claim_id],
+            [claim_id] if with_claim_links else [],
             {"topic": "Garden evidence", "recommended_next_action": "phase_7_review"},
         ),
         trace_id="creative-brief",
@@ -265,6 +266,64 @@ async def test_restart_after_provider_acceptance_reconciles_without_resubmission
     assert lineage["source_ids"] == [seeded["source_id"]]
     assert lineage["asset_ids"] == [result.asset_id]
     assert lineage["agent_run_ids"]
+
+
+@pytest.mark.asyncio
+async def test_script_without_claim_links_denies_canonical_run_before_provider_submission() -> None:
+    database_url = os.environ["TEST_DATABASE_URL"]
+    temporal_client = await Client.connect(os.environ["TEST_TEMPORAL_TARGET"])
+    seeded = await _seed_brief(database_url, with_claim_links=False)
+    task_queue = f"salience-creative-script-denial-{uuid4()}"
+    workflow_id = f"creative-script-denial-{uuid4()}"
+    request = CreativeProductionRequest(
+        workspace_id=seeded["workspace_id"],
+        content_program_id=seeded["program_id"],
+        brief_id=seeded["brief_id"],
+        idempotency_key=workflow_id,
+    )
+    store = CanonicalJobStore(database_url)
+    run = await store.create_creative_run(
+        workflow_run_id=workflow_id,
+        task_queue=task_queue,
+        workspace_id=request.workspace_id,
+        content_program_id=request.content_program_id,
+        brief_id=request.brief_id,
+        idempotency_key=request.idempotency_key,
+        dry_run=request.dry_run,
+    )
+    provider = ReconciliationProbeProvider()
+    state = CreativeWorkflowState(
+        store=store,
+        intelligence_repository=IntelligenceRepository(database_url),
+        creative_repository=CreativeRepository(database_url),
+        agents=fixture_agent_service(),
+        provider=provider,
+    )
+    async with build_creative_worker(temporal_client, task_queue=task_queue, state=state):
+        handle = await temporal_client.start_workflow(
+            CreativeProductionWorkflow.run, request, id=workflow_id, task_queue=task_queue
+        )
+        result = await asyncio.wait_for(handle.result(), timeout=15)
+
+    assert result.state == "denied"
+    assert result.job_id == str(run.job_id)
+    assert result.trace_id == run.trace_context.trace_id
+    assert result.denial_reason == "creative script rejected: missing_claim_links,missing_evidence_links"
+    snapshot = await store.job_snapshot(result.job_id)
+    assert snapshot is not None and snapshot.state == "denied"
+    assert snapshot.output_payload["denial_reason"] == result.denial_reason
+    assert snapshot.audit_events[-1]["action"] == "job.denied"
+    assert snapshot.cost_entries == []
+    assert (await store.counts(run)).effect_count == 0
+    assert provider.submit_attempts == 0
+    control = TemporalControlPlane(
+        database_url=database_url,
+        temporal_target=os.environ["TEST_TEMPORAL_TARGET"],
+        task_queue=task_queue,
+    )
+    readback = await control.get_creative(result.job_id)
+    assert readback is not None and readback.state == "denied"
+    assert readback.output["denial_reason"] == result.denial_reason
 
 
 @pytest.mark.asyncio

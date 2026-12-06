@@ -617,6 +617,7 @@ class _MutationTarget:
                 self.readback,
                 paused=False,
                 resume_after=start_at,
+                resume_command_key=command_key,
                 next_action=start_at + timedelta(seconds=self.readback.interval_seconds),
             )
             raise TimeoutError("resume committed; acknowledgment lost")
@@ -625,6 +626,7 @@ class _MutationTarget:
                 self.readback,
                 paused=False,
                 resume_after=start_at,
+                resume_command_key=command_key,
                 next_action=start_at,
             )
             return
@@ -632,6 +634,7 @@ class _MutationTarget:
             self.readback,
             paused=False,
             resume_after=start_at,
+            resume_command_key=command_key,
             next_action=start_at + timedelta(seconds=self.readback.interval_seconds),
         )
 
@@ -1336,6 +1339,17 @@ def test_production_schedule_admission_writes_0047_and_admission_atomically():
             "route_fence_decision_id"
         ]
         assert first["admission"]["id"] == admission["id"]
+        assert (admission["disposition"], admission["reason"], admission["cycle_id"]) == (
+            "review_required", "baseline_approval_required", None,
+        )
+        with psycopg.connect(database) as connection:
+            assert connection.execute(
+                """SELECT
+                       (SELECT count(*) FROM v4_cycles WHERE intent_id=%s),
+                       (SELECT count(*) FROM v4_cycle_outbox WHERE intent_id=%s),
+                       (SELECT count(*) FROM v4_production_effect_permits WHERE intent_id=%s)""",
+                (key.intent_id,) * 3,
+            ).fetchone() == (0, 0, 0)
 
         replay = writer.enroll_and_admit(key)
         assert replay["enrollment"]["route_fence_decision_id"] == persisted[
@@ -1541,6 +1555,52 @@ def test_production_rollback_keeps_local_projection_paused_on_off_cadence_readba
             assert connection.execute(
                 "SELECT status FROM job_schedules WHERE id=%s", (binding.schedule_id,)
             ).fetchone() == ("paused",)
+
+
+def test_production_rollback_refuses_a_foreign_resume_command_with_the_same_watermark(monkeypatch):
+    with _production_cutover_fixture("task6_foreign_resume_") as (
+        database, control, binding, target, production, _prepared,
+    ):
+        production.activate(binding.goal_id, idempotency_key="activate")
+        original_resume = target.resume_after
+
+        def foreign_resume(remote_schedule_id, command_key, after_slot):
+            original_resume(remote_schedule_id, str(uuid4()), after_slot)
+            raise TimeoutError("the requested command was not observed")
+
+        monkeypatch.setattr(target, "resume_after", foreign_resume)
+        with pytest.raises(PermissionError, match="later exact rollback slot"):
+            production.rollback(binding.goal_id, idempotency_key="rollback")
+
+        assert production.inspect(binding.goal_id)["state"] == "rollback_pending"
+        original_call_count = len(target.resume_calls)
+        with pytest.raises(PermissionError, match="prior resume reconciliation"):
+            production.rollback(binding.goal_id, idempotency_key="rollback")
+        assert len(target.resume_calls) == original_call_count
+        assert control.alerts.events[-1][2] == "schedule_resume_precondition_unknown"
+        with psycopg.connect(database) as connection:
+            assert connection.execute(
+                "SELECT status FROM job_schedules WHERE id=%s", (binding.schedule_id,)
+            ).fetchone() == ("paused",)
+
+
+def test_production_rollback_verifies_the_resume_command_at_final_readback(monkeypatch):
+    with _production_cutover_fixture("task6_final_resume_") as (
+        _, control, binding, target, production, _prepared,
+    ):
+        production.activate(binding.goal_id, idempotency_key="activate")
+        original_resume = control.resume_after
+
+        def replace_command_after_projection(*args, **kwargs):
+            original_resume(*args, **kwargs)
+            target.readback = replace(target.readback, resume_command_key=str(uuid4()))
+
+        monkeypatch.setattr(control, "resume_after", replace_command_after_projection)
+        with pytest.raises(PermissionError, match="out-of-band schedule resume"):
+            production.rollback(binding.goal_id, idempotency_key="rollback")
+
+        assert production.inspect(binding.goal_id)["state"] == "rollback_pending"
+        assert control.alerts.events[-1][2] == "schedule_resume_readback_unknown"
 
 
 def test_production_rollback_refuses_paused_predecessor_with_overlapping_history():

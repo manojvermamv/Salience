@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
@@ -15,7 +15,10 @@ from temporalio.api.workflowservice.v1 import DescribeNamespaceRequest, Describe
 from temporalio.client import Client
 from temporalio.service import TLSConfig
 
-from salience.cycles.production_routing import ProductionRouteManifestV1, route_manifest_sha256
+from salience.cycles.production_routing import ProductionRouteManifestV1, RouteLease, route_manifest_sha256
+from salience.cycles.production_schedule_control import TemporalScheduleDescriptor
+from salience.workflows.qualification_route_authority import QualificationRouteAuthority
+from salience.workflows.qualification_temporal_schedule import QualificationTemporalScheduleTarget
 from salience.workflows.temporal_readback import WorkerReadback
 
 
@@ -77,6 +80,32 @@ class QualificationTemporalAdapter:
         self._tls = replace(tls)
         self._runtime_identity = runtime_identity
         self._observe_worker = observe_worker
+
+    @property
+    def route(self) -> ProductionRouteManifestV1:
+        return self._route
+
+    def build_schedule_target(
+        self,
+        enrollment: tuple[TemporalScheduleDescriptor, ...],
+        *,
+        route_lease: RouteLease,
+        action_sha256: Mapping[str, str],
+        create_time_ns: Mapping[str, int],
+        route_authority: QualificationRouteAuthority,
+        source_approval_ids: Mapping[str, UUID],
+    ) -> QualificationTemporalScheduleTarget:
+        """Bind approved action digests and create-time nanoseconds to this lease.
+
+        The target reserves each dispatch in the supplied PostgreSQL authority.
+        Rebuild it from a freshly verified lease after renewal.
+        """
+        if not isinstance(route_authority, QualificationRouteAuthority):
+            raise TypeError("qualification PostgreSQL route authority required for schedule dispatch")
+        return QualificationTemporalScheduleTarget(
+            self._route, route_lease, enrollment, action_sha256, create_time_ns, self.temporal_connect,
+            source_approval_ids=source_approval_ids, reserve_dispatch=route_authority.reserve_schedule_dispatch,
+        )
 
     async def temporal_connect(self, temporal_endpoint_id: str, *, namespace: str) -> Client:
         binding = self._route.route_tuple

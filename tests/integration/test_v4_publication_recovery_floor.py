@@ -846,15 +846,23 @@ def test_task8_candidate_prerequisite_fixture_returns_exact_image(task8_candidat
 
 
 def test_non_live_ci_preserves_full_suite_with_recorded_runtime_budget():
-    workflow = (ROOT / ".github/workflows/v4-documentation.yml").read_text(
-        encoding="utf-8"
+    import yaml
+
+    workflow = yaml.safe_load(
+        (ROOT / ".github/workflows/v4-documentation.yml").read_text(encoding="utf-8")
     )
-    regression_job = workflow.split("  p0-regression:", 1)[1]
-    assert re.search(r"(?m)^    timeout-minutes: 45$", regression_job)
-    assert (
+    regression_job = workflow["jobs"]["p0-regression"]
+    assert regression_job["timeout-minutes"] == 75
+
+    full_suite = (
         "python -m pytest -p no:cacheprovider tests/contracts tests/unit tests/integration "
         "tests/e2e tests/evals -m 'not live' -q -rs"
-    ) in regression_job
+    )
+    regression_step = next(
+        (step for step in regression_job["steps"] if step.get("run") == full_suite), None
+    )
+    assert regression_step is not None, "p0-regression must run the full non-live suite"
+    assert regression_step["env"]["SALIENCE_DEPLOYMENT_MODE"] == "fixture"
 
 
 @pytest.fixture

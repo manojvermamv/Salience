@@ -724,9 +724,16 @@ class GateChecks(unittest.TestCase):
             markdown_summary["non_update_paths_preserved"],
         )
 
-        for path, expected_sha256 in audit["summary"]["current_handoff_hashes"].items():
+        current_handoff = audit["summary"]["current_handoff_hashes"]
+        self.assertEqual(audit["current_handoff_hashes"].keys(), current_handoff.keys())
+        for path, expected_sha256 in current_handoff.items():
             current = hashlib.sha256((CHECK.ROOT / path).read_bytes()).hexdigest()
             self.assertEqual(expected_sha256, current, path)
+            self.assertEqual(audit["current_handoff_hashes"][path], current, path)
+        self.assertEqual(
+            audit["current_p1_follow_up"]["source_lock_sha256"],
+            current_handoff["docs/v4/evidence-lock.json"],
+        )
 
     def test_policy_revocation_evidence_is_fixture_scoped_and_gate_held(self):
         evidence_path = CHECK.ROOT / "docs/v4/p1-production-policy-revocation-evidence.json"

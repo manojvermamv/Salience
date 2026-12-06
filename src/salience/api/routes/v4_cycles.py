@@ -25,6 +25,12 @@ class BaselineCommand(BaseModel):
     reason: str = Field(min_length=1, max_length=2000)
 
 
+class AdmitIntentCommand(BaseModel):
+    """The intent ID identifies the complete command in the no-trial fixture."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
 class GoalRevisionCommand(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -251,7 +257,7 @@ async def inspect_intent(intent_id: UUID, request: Request):
 
 
 @router.post("/v4/intents/{intent_id}/admit")
-async def admit(intent_id: UUID, request: Request):
+async def admit(intent_id: UUID, request: Request, command: AdmitIntentCommand | None = None):
     result = await _invoke(_service(request).admit, intent_id)
     return {
         "intent_id": str(intent_id),

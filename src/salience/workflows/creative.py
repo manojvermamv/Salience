@@ -12,7 +12,7 @@ from uuid import NAMESPACE_URL, uuid5
 
 from temporalio import activity, workflow
 from temporalio.common import RetryPolicy
-from temporalio.exceptions import ApplicationError
+from temporalio.exceptions import ActivityError, ApplicationError
 from temporalio.worker import Worker
 
 from salience.agents.execution import AgentInvocation, AgentService
@@ -34,6 +34,7 @@ with workflow.unsafe.imports_passed_through():
 
 
 CREATIVE_WORKFLOW_TYPE = "CreativeProductionWorkflow"
+SCRIPT_VERIFICATION_DENIED = "CreativeScriptVerificationDenied"
 MAX_CREATIVE_ATTEMPTS = 3
 PROVIDER_POLL_INTERVAL_SECONDS = 0.05
 PROVIDER_POLLS_PER_TIMEOUT_SECOND = 1
@@ -185,7 +186,11 @@ class CreativeActivities:
     async def verify_script(self, payload: dict[str, Any]) -> dict[str, Any]:
         result = ScriptVerifier().evaluate(payload["script"], payload["brief"])
         if not result.allowed:
-            raise ValueError(f"creative script rejected: {','.join(result.blocker_codes)}")
+            raise ApplicationError(
+                f"creative script rejected: {','.join(result.blocker_codes)}",
+                type=SCRIPT_VERIFICATION_DENIED,
+                non_retryable=True,
+            )
         request = payload["request"]
         approved_script_id = await self._state.creative_repository.record_script(
             workspace_id=request["workspace_id"],
@@ -669,14 +674,15 @@ class CreativeActivities:
     @activity.defn(name="salience.creative.denied")
     async def denied(self, payload: dict[str, Any]) -> CreativeProductionResult:
         run = await self._run()
-        await self._checkpoint("creative.denied")
-        await self._state.store.terminal(run, "denied")
-        return CreativeProductionResult(
+        result = CreativeProductionResult(
             state="denied",
             job_id=str(run.job_id),
             trace_id=run.trace_context.trace_id,
             denial_reason=payload.get("denial_reason"),
         )
+        await self._checkpoint("creative.denied")
+        await self._state.store.terminal(run, "denied", output=_result_payload(result))
+        return result
 
     @activity.defn(name="salience.creative.cancel")
     async def cancel(self, payload: dict[str, Any] | None = None) -> CreativeProductionResult:
@@ -751,7 +757,20 @@ class CreativeProductionWorkflow:
         ):
             if self._cancellation_requested:
                 return await _execute_terminal("salience.creative.cancel", payload)
-            payload = await _execute_stage(activity_name, payload)
+            try:
+                payload = await _execute_stage(activity_name, payload)
+            except ActivityError as error:
+                reason = error.cause
+                # Histories recorded before typed verifier denials still fail as recorded.
+                if (
+                    activity_name != "salience.creative.verify_script"
+                    or not isinstance(reason, ApplicationError)
+                    or reason.type != SCRIPT_VERIFICATION_DENIED
+                ):
+                    raise
+                return await _execute_terminal(
+                    "salience.creative.denied", {**payload, "denial_reason": reason.message}
+                )
         if not payload["authorized"]:
             return await workflow.execute_activity(
                 "salience.creative.denied", payload, start_to_close_timeout=timedelta(seconds=10)
