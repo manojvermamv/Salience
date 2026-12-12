@@ -1,14 +1,14 @@
 # Local structured video rendering
 
-Use the Mac as an operator-managed render workstation. Keep the Salience API and its publication controls independent of the workstation and its choice of model or editor.
+Use the existing Ubuntu server for the Edge AI render. Keep the Salience API and its publication controls independent of the rendering platform and its choice of model or editor.
 
 ## Implementation and qualification
 
 - [x] Verify the immutable shot plan with the same checks used by the review verifier. Provide a local CLI that passes the exact plan to an explicitly selected executable, with a private staging directory and a bounded wait. Keep output separate from hosted creative job state.
 - [x] Inspect the candidate with the existing media engine and check MP4, video, audio and requested duration. Retain a plan and asset digest plus the outstanding semantic checks. Preserve existing files on failure and keep actual footage review separate.
 - [x] Run the executable handoff on Linux with synthetic test media, including failures for malformed plans and invalid media.
-- [ ] Run the same command on the Mac against an actual local motion-capable renderer. Record the Mac hardware, executable/model and version, model and media rights, exact input plan, and output MP4. Keep any generated narration or captions within the reviewed claim lineage.
-- [ ] Independently watch the exact file. Record timestamps for the ordered actions and check within-shot subject motion, continuity, speech and language, and rights. Use `content creative verify-review` to verify the review's association with the plan and file. Keep the Mac trial pending until these artifacts exist.
+- [ ] Run the same command on Ubuntu with an approved motion-capable renderer. Record the executable or model and version, model and media rights, exact input plan, and output MP4. Keep English speech and matching captions within the reviewed claim lineage and label a simulated demonstration as illustrative.
+- [ ] Independently watch the exact file. Record timestamps for the ordered actions and check within-shot subject motion, continuity, speech and language, and rights. Use `content creative verify-review` to verify the review's association with the plan and file. Keep the Ubuntu trial pending until these artifacts exist.
 
 The first real trial is the existing Edge AI video intent. Use its original four actions and 35-second duration without replacing them with a revised prompt or still-image storyboard. The fixture and hosted creative job keep their existing denial. The local command does not call a provider or publication endpoint.
 
@@ -32,7 +32,7 @@ content creative verify-review \
   --review /path/to/video-review.json
 ```
 
-## Apple Silicon renderer
+## Optional Apple Silicon example
 
 The optional [LTX MLX adapter](../../../examples/render-ltx-mlx.py) uses the locally installed [LTX MLX CLI](https://github.com/dgrauet/ltx-2-mlx). Use an entitlement-approved weights pack already stored on the workstation and pre-cache its text encoder if required by that pack. The adapter uses offline Hugging Face mode. It generates a moving clip with audio for each shot in order, trims to the planned duration, and assembles the MP4 with FFmpeg. A single reference image can guide motion generation for consistency. The generated video still needs independent review.
 
@@ -44,4 +44,4 @@ SALIENCE_LTX_WEIGHTS=/path/to/weights SALIENCE_LTX_DIALOGUE=/path/to/dialogue.js
     --renderer ./examples/render-ltx-mlx.py --output /path/to/candidate.mp4
 ```
 
-The Linux verification exercises the adapter's ordered arguments and the Salience renderer handoff. Model inference, timing, continuity and usable speech on the Mac remain pending.
+The Linux verification exercises the adapter's ordered arguments and the Salience renderer handoff. This example requires Apple Silicon and is outside the Ubuntu trial. On Ubuntu, FFmpeg and the storyboard renderer support media assembly and animated cards. The storyboard does not provide live-action-style subject motion or speech. The Edge AI render awaits an approved Linux motion renderer with its model or rights-cleared source footage and speech. The original plan and the playback requirements remain in force.
