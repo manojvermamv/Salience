@@ -99,6 +99,11 @@ def main(arguments: Sequence[str] | None = None) -> None:
     creative_inspect.add_argument("job_id")
     creative_lineage = creative_commands.add_parser("package-lineage")
     creative_lineage.add_argument("ready_package_id")
+    creative_render = creative_commands.add_parser("render-local")
+    creative_render.add_argument("--plan", type=Path, required=True)
+    creative_render.add_argument("--renderer", type=Path, required=True)
+    creative_render.add_argument("--output", type=Path, required=True)
+    creative_render.add_argument("--timeout-seconds", type=int, default=3600)
     creative_review = creative_commands.add_parser("verify-review")
     creative_review.add_argument("--plan", type=Path, required=True)
     creative_review.add_argument("--asset", type=Path, required=True)
@@ -566,6 +571,15 @@ def main(arguments: Sequence[str] | None = None) -> None:
                 "niche": parsed.niche,
             },
         )
+    elif parsed.command == "creative" and parsed.creative_command == "render-local":
+        from salience.creative.local_video import render_local_video
+
+        try:
+            result = render_local_video(
+                parsed.plan, parsed.renderer, parsed.output, timeout_seconds=parsed.timeout_seconds,
+            )
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
     elif parsed.command == "creative" and parsed.creative_command == "verify-review":
         from salience.creative.production_plan import VideoProductionPlan
         from salience.creative.production_review import verify_video_review

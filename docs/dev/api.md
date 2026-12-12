@@ -27,3 +27,5 @@ unset CONTROL_PLANE_TOKEN
 ```
 
 The installed Python client is available as `salience.sdk.SalienceClient`. Use the OpenAPI schema for the routes available in the running deployment and the [SDK source](../../src/salience/sdk/client.py) for client methods. [CLI command definitions](../../src/salience/cli.py)
+
+For structured video, the [local render workflow](../superpowers/plans/2026-12-12-local-structured-video.md#run-the-local-handoff) passes a saved shot plan to an operator-selected renderer and records a candidate for review.

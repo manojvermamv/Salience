@@ -7,7 +7,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from salience.creative.production_plan import ReviewRequirement, VideoProductionPlan, build_video_production_plan
+from salience.creative.production_plan import ReviewRequirement, VideoProductionPlan, validate_video_production_plan
 
 
 class ReviewCheck(BaseModel):
@@ -32,13 +32,7 @@ def plan_digest(plan: VideoProductionPlan) -> str:
 def verify_video_review(
     plan: VideoProductionPlan, asset: Path, review_payload: dict[str, object],
 ) -> dict[str, object]:
-    expected = build_video_production_plan(
-        brief_id=plan.brief_id, brief_version=plan.brief_version,
-        target_profile_key=plan.target_profile_key, target_profile_version=plan.target_profile_version,
-        intent=plan.video_intent,
-    )
-    if expected != plan:
-        raise ValueError("invalid production plan for the specified video intent")
+    validate_video_production_plan(plan)
     review = VideoReview.model_validate(review_payload)
     if review.plan_sha256 != plan_digest(plan):
         raise ValueError("review plan digest does not match")

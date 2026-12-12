@@ -64,3 +64,13 @@ def build_video_production_plan(
         target_profile_version=target_profile_version, video_intent=intent, shots=shots,
         review_requirements=tuple(checks),
     )
+
+
+def validate_video_production_plan(plan: VideoProductionPlan) -> None:
+    expected = build_video_production_plan(
+        brief_id=plan.brief_id, brief_version=plan.brief_version,
+        target_profile_key=plan.target_profile_key, target_profile_version=plan.target_profile_version,
+        intent=plan.video_intent,
+    )
+    if expected != plan:
+        raise ValueError("invalid production plan for the specified video intent")

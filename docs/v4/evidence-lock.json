@@ -644,7 +644,7 @@
     },
     {
       "path": "src/salience/cli.py",
-      "sha256": "00653aa52fbdd5ac9dabd7dfd4e0f0061c0a80417bcfdc359697e19b4bb4155c"
+      "sha256": "a9c10aacd67dbbd952fb165be9c060e393dd7a271d40e4e576ea85481dd9e8b3"
     },
     {
       "path": "src/salience/config.py",
@@ -699,16 +699,20 @@
       "sha256": "dcd38329c9f7b00f43bb17becc09014d32cc340c774f81debded5f437b453114"
     },
     {
+      "path": "src/salience/creative/local_video.py",
+      "sha256": "3a4ec4230e815790ef30cd26fb40d88ee05e0da4ce62a402dcca3deeb28e3300"
+    },
+    {
       "path": "src/salience/creative/media.py",
       "sha256": "0756c2f51cb28faa53259f3804083200373079061ff871cf4d812385a0c456b1"
     },
     {
       "path": "src/salience/creative/production_plan.py",
-      "sha256": "cba85383aa1cdd7fbac3c5014d398d5e6ca5c306a55e67ab9505b091ba8c09ea"
+      "sha256": "922a3c7679dcc4a877df7802b10b1b23c00981c96c2f32bde7af228efabff864"
     },
     {
       "path": "src/salience/creative/production_review.py",
-      "sha256": "ad56e9a382d3672a93c6b6fc3b360d60e1bf230023474f777e99a8448b0d72f5"
+      "sha256": "97ba9507cb6cba9b674a2d3c6882f4336efe3f43cb5aaf6854287f627bc935b0"
     },
     {
       "path": "src/salience/creative/providers.py",
@@ -1925,6 +1929,10 @@
     {
       "path": "tests/unit/test_local_storyboard_provider.py",
       "sha256": "792a6ab890cbadc6efb34f33cd83c349c9aea5943ea26d82cc7d3d176658f092"
+    },
+    {
+      "path": "tests/unit/test_local_video_render.py",
+      "sha256": "2ba9064fa3b3f559a6af2b34076b1c35e59fb75464d2c0aa29cabb2f96ea9af5"
     },
     {
       "path": "tests/unit/test_opportunity_ranking.py",

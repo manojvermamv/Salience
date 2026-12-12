@@ -1,0 +1,33 @@
+# Local structured video rendering
+
+Use the Mac as an operator-managed render workstation. Keep the Salience API and its publication controls independent of the workstation and its choice of model or editor.
+
+## Implementation and qualification
+
+- [x] Verify the immutable shot plan with the same checks used by the review verifier. Provide a local CLI that passes the exact plan to an explicitly selected executable, with a private staging directory and a bounded wait. Keep output separate from hosted creative job state.
+- [x] Inspect the candidate with the existing media engine and check MP4, video, audio and requested duration. Retain a plan and asset digest plus the outstanding semantic checks. Preserve existing files on failure and keep actual footage review separate.
+- [x] Run the executable handoff on Linux with synthetic test media, including failures for malformed plans and invalid media.
+- [ ] Run the same command on the Mac against an actual local motion-capable renderer. Record the Mac hardware, executable/model and version, model and media rights, exact input plan, and output MP4. Keep any generated narration or captions within the reviewed claim lineage.
+- [ ] Independently watch the exact file. Record timestamps for the ordered actions and check within-shot subject motion, continuity, speech and language, and rights. Use `content creative verify-review` to verify the review's association with the plan and file. Keep the Mac trial pending until these artifacts exist.
+
+The first real trial is the existing Edge AI video intent. Use its original four actions and 35-second duration without replacing them with a revised prompt or still-image storyboard. The fixture and hosted creative job keep their existing denial. The local command does not call a provider or publication endpoint.
+
+## Run the local handoff
+
+Use the production plan from the creative job output. On the render workstation, install the Salience package with Python 3.13 and make `ffprobe` available on `PATH`. Supply a trusted executable that accepts two positional arguments, the exact plan file and an output MP4 path, and returns only after it has finished writing the video. The executable can wrap an installed local model or editor. The renderer owns shot generation, voice or recorded audio, and editing. It receives the exact intent in the plan and must apply the approved claim and rights inputs.
+
+```bash
+content creative render-local \
+  --plan /path/to/production-plan.json \
+  --renderer /path/to/local-renderer \
+  --output /path/to/candidate.mp4 > render-receipt.json
+```
+
+Use a new output path and adjust `--timeout-seconds` for the actual hardware. This runs the selected executable with the operator's permissions. The receipt records media properties, the canonical plan and asset digests, and the outstanding review checks. `review_pending` means the file passed container, stream, and duration checks. Action coverage, natural motion, continuity, speech, claims, and rights require playback and evidence from the actual file.
+
+```bash
+content creative verify-review \
+  --plan /path/to/production-plan.json \
+  --asset /path/to/candidate.mp4 \
+  --review /path/to/video-review.json
+```
