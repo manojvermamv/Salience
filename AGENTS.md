@@ -1,7 +1,7 @@
 # Salience Project Instructions
 
 ## Project: Salience
-Branch: `arch` (tracking `origin/feat/archv4-p0-foundation`)
+Use a topic branch or isolated worktree and preserve local changes.
 
 ## Superpowers Plugin
 

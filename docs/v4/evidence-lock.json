@@ -8,7 +8,7 @@
     },
     {
       "path": ".env.example",
-      "sha256": "8f0e9ae50d532ba3fd02b195b77ca07954cf41dc3f3399aa789cd0fe00a7ec28"
+      "sha256": "70edc7b97dbfda26609fad49c3cc169dfe37ad8c5efb1391cbf51c5b8ca4e9aa"
     },
     {
       "path": "Dockerfile",
@@ -24,7 +24,7 @@
     },
     {
       "path": "compose.yaml",
-      "sha256": "bd4410ff8824a844b96b3b1acbc87af2230fc5a666a3a4a20dc4d18c31bbb6f5"
+      "sha256": "bb56af35fcf243a98d98a8d70162f42cf9dcb6384443638f0855ba08e82a0cef"
     },
     {
       "path": "deployment/v4/compose.routed-publication.yaml",
@@ -373,6 +373,14 @@
     {
       "path": "scripts/launch-v4-publication-worker.py",
       "sha256": "1e14076409114e615c340bb0cb6eda36c018e3b3629861753ccac7801660adf8"
+    },
+    {
+      "path": "scripts/self-host.sh",
+      "sha256": "dda0697f3fdb531bdb3ab13dd1a5e3d273e1236f0102854036417530223aa9cf"
+    },
+    {
+      "path": "scripts/smoke-single-host.sh",
+      "sha256": "e5d0756dd3c277dfc7ece021a5906292a2281978e00cb21117dbf9824f09a020"
     },
     {
       "path": "scripts/verify-browser-evidence.sh",
@@ -1992,7 +2000,7 @@
     },
     {
       "path": "tests/unit/test_single_host_compose.py",
-      "sha256": "ede790a16bc92f11eccfd99b04e0ddbce046bac7c83a2e4c757fabe5941266b8"
+      "sha256": "3ef26623734cc3d5e7db5e80f9f7a4302c42e597be4347b9b3a346e649c2f777"
     },
     {
       "path": "tests/unit/test_strategic_packages.py",

@@ -11,11 +11,11 @@ The baseline for this plan is branch commit `092b3f7`. The [current handoff](../
 
 ## Completed checkpoints
 
-The `0065` fixture checkpoint sends and settles an exact claimed successor on its original Temporal execution after a lost mock acceptance reply. Rollback v12, exact-image rehearsal, and tests for signed row evidence and auditor independence are recorded. The EC2 sandbox now runs the development API, worker, PostgreSQL and Temporal on one host. [Fixture send evidence](../../v4/validation.md#guarded-claimed-publication-successor-send-and-settlement) · [Sandbox deployment](../../v4/validation.md#self-hosted-deployment-and-p1-qualification)
+The `0065` fixture checkpoint sends and settles an exact claimed successor on its original Temporal execution after a lost mock acceptance reply. Rollback v12, exact-image rehearsal, and tests for signed row evidence and auditor independence are recorded. A separate single-host fixture run exercised the API, worker, PostgreSQL and Temporal. [Fixture send evidence](../../v4/validation.md#guarded-claimed-publication-successor-send-and-settlement) · [Self-hosted fixture evidence](../../v4/validation.md#self-hosted-deployment-and-p1-qualification)
 
 The checked-in single-host override passed clean-volume deployment, authentication, worker registration, and persistence across container recreation in a separate project. [Runbook](../../../deployment/v4/single-host.md) · [Rehearsal evidence](../../v4/validation.md#clean-checkout-single-host-development-rehearsal)
 
-The isolated registration-only route on the EC2 host is renewing its epoch-four lease after an observed exit and transfer. The wrong trust pin, unapproved boot owner, and duplicate launch were rejected during earlier rehearsals. The host observer verified the previous process exit and an empty Temporal namespace before the current owner claimed the slot. [Live restart evidence](../../v4/validation.md#approved-live-registration-restart)
+The isolated registration-only rehearsal verified epoch-four lease renewal after an observed exit and transfer. The wrong trust pin, unapproved boot owner, and duplicate launch were rejected during earlier rehearsals. The host observer verified the previous process exit and an empty Temporal namespace before the current owner claimed the slot. [Live restart evidence](../../v4/validation.md#approved-live-registration-restart)
 
 ## Remaining development in order
 
@@ -26,4 +26,4 @@ The isolated registration-only route on the EC2 host is renewing its epoch-four 
 
 ## Verification scope
 
-A named target can be the existing EC2 sandbox, another host, or localhost. Keep the development deployment smoke checks, isolated route rehearsal, exact artifact checks and signed acceptance results attributable to their actual scope. All 22 external rows start from `NOT RUN`.
+A named target can be self-hosted or hosted if it meets the isolation and access requirements. Keep the development deployment smoke checks, isolated route rehearsal, exact artifact checks and signed acceptance results attributable to their actual scope. All 22 external rows start from `NOT RUN`.

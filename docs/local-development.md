@@ -1,5 +1,7 @@
 # Local development
 
+Set up the Python environment and run fixture tests with the [developer setup guide](dev/local-development.md).
+
 
 
 **Historical scope:** This superseded guide preserves earlier design, evidence, or navigation; its checkpoint is not current project status. Use [V4 progress](v4/progress.md#current-state) and [the V4 blueprint](v4/IMPLEMENTATION-BLUEPRINT.md#current-execution) for the active handoff.

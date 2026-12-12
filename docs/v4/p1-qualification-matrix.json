@@ -1226,7 +1226,7 @@
   "production_effects_enabled": false,
   "RG0": "HELD",
   "RG1": "HELD",
-  "source_lock_sha256": "b2982430b4f2560bde6693a015d4e7dda8d5f865f0de2347501dc5d2544087ff",
+  "source_lock_sha256": "1064263f481caa52707c0c0a1dd95a75c55f4208029677d2c2a0c0a17ee43077",
   "verifiers": {
     "R02": [
       "tests/e2e/test_v4_worker_upgrade.py",
@@ -3368,7 +3368,7 @@
     "compose_worker_restart": "SKIPPED"
   },
   "current_p1_follow_up": {
-    "source_lock_sha256": "b2982430b4f2560bde6693a015d4e7dda8d5f865f0de2347501dc5d2544087ff",
+    "source_lock_sha256": "1064263f481caa52707c0c0a1dd95a75c55f4208029677d2c2a0c0a17ee43077",
     "scope": "Local development checkout with injected targets and authorities",
     "artifact_build": "NOT RUN",
     "external_rows_not_run": 22,
@@ -3787,9 +3787,8 @@
       "disposition": "PROPOSED_UNPROVISIONED"
     },
     "self_hosted_development": {
-      "target": "salience-dev",
-      "platform": "Existing EC2 sandbox running Docker Compose",
-      "url": "https://oadev.karm8boost.online/salience/docs",
+      "target": "historical-single-host-fixture",
+      "platform": "Isolated Docker Compose fixture",
       "verified_on": "2026-12-03",
       "application_commit": "62c5401c6c448d9e511e3b68fe40d6997ebc304e",
       "migration_head": "0065_p1_claimed_successor_send",

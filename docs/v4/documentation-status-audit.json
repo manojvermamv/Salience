@@ -2,15 +2,15 @@
   "audited_at": "2026-10-29T19:05:14Z",
   "base_commit": "7c1ddcda280b510048ad61106c406171edd64f18",
   "scope": "Frozen initial P1/RG0/RG1 audit and five-spec design review remain COMPLETE_REVIEWED only for source 7c1ddcda280b510048ad61106c406171edd64f18 and its recorded environment manifest. Current latest local development evidence is Task34/35 source 546ac4ed794afc123ea02586a37d4a4457590582 / tree 278e2bbf074fdf07b701f87f925c537dd916e118 and exact artifact fe6b3795ce4453beb6c6bbafcc20cd3be91b3b87 / tree 124037b25c754751e2447c7d8639800f9f35d238. Task34/35 evidence does not change the held production/external gates or assert exact-head hosted CI for this documentation commit.",
-  "tracked_markdown_files": 172,
-  "documentation_artifacts": 347,
+  "tracked_markdown_files": 184,
+  "documentation_artifacts": 359,
   "summary": {
     "preserved plugin instructions, references and examples; independent skill scope": 57,
     "preserved dated qualification report": 20,
     "preserved historical Slice 2 final local non-live verification report for candidate ec12763; superseded by Task35 for latest local evidence": 1,
     "current Task34/35 final local evidence; external acceptance remains unqualified": 1,
     "historical Task11 candidate report; superseded as latest local qualification by Task18; external acceptance remains unqualified": 1,
-    "current effects-disabled P1 remaining-production planning artifacts; external qualification remains NOT RUN/HELD": 27,
+    "current effects-disabled P1 remaining-production planning artifacts; external qualification remains NOT RUN/HELD": 39,
     "current Task34/35 candidate progress; external gates HELD": 1,
     "preserved dated preparation report": 3,
     "historical Task11 exact-source report; superseded as latest local evidence by Task35": 1,
@@ -101,8 +101,8 @@
       ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-34-build-report.md": "f2191f02a28df94d1cf9d08fc8f315f02e270f2ee63fbcf681ef96e4e05d85c4",
       ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-34-build-review.md": "6992a5f72cc184c939b2375b660a86ae4bf453275cf5c1ff1db5abc8a0637d43",
       ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-35-report.md": "4fbce11cd0daeefd3c6d2dc4be378b022e9123e66a28c59ece20992268013781",
-      "README.md": "3f4d1265e3b3fd5cf616dbdf5ff9a80717fa21750ff9e0062c899f98d32947b2",
-      "docs/README.md": "262b63df4822fd2d2bb5150e544211b68f900a1e1274768355cf2b1e2adb4c7a",
+      "README.md": "e93b4aabf030484882703bc32ef313c5f35b49e2fb24eb870e86a2e987d10ad7",
+      "docs/README.md": "ffc3642529a438a2fe6ff27c28dd844f573116eb79f064490ce24af2c6f2dbdb",
       "docs/superpowers/plans/2026-10-27-p1-production-policy-and-revocation.md": "c1564a7ec7d09f63b5aba105678c8b5929619fecc49e5b4bb3e415ed1340672e",
       "docs/superpowers/plans/2026-10-27-p1-rg0-rg1-initial-gap-audit.md": "5d1dd8a86718184d03324144643dfb009cb36243a5bd0c0f14c46844eb3c5cd4",
       "docs/superpowers/plans/2026-10-28-p1-recovery-rollback-v2.md": "e4548b283023d31bba22a0a73a8472d5cb0e9e4ef0dee77fc058605c58d54787",
@@ -112,21 +112,21 @@
       "docs/superpowers/specs/2026-10-13-p1-production-recovery-and-alerts-design.md": "4d7076fd968c28d78307678fa0b186d446dff6e3f3a88d5507646a828b2605cc",
       "docs/superpowers/specs/2026-10-13-p1-production-routing-and-worker-fencing-design.md": "76921a085e352f86ae77895c824917832a49847c306b76bc56ae2c7e44a23e90",
       "docs/superpowers/specs/2026-10-13-rg0-rg1-external-acceptance-design.md": "7334364e5417cbb29143877334a80ea90125e9ce61bff71f67de77a86f61069e",
-      "docs/v4/IMPLEMENTATION-BLUEPRINT.md": "dbf9aade0a535e5579fea7953c1760992d2e6f3562609f6377cfdce711857ebe",
-      "docs/v4/evidence-lock.json": "b2982430b4f2560bde6693a015d4e7dda8d5f865f0de2347501dc5d2544087ff",
+      "docs/v4/IMPLEMENTATION-BLUEPRINT.md": "bbdde93ec0448205fc032269d0b9505cb721c1cf06659ef8498309ac152ccd98",
+      "docs/v4/evidence-lock.json": "1064263f481caa52707c0c0a1dd95a75c55f4208029677d2c2a0c0a17ee43077",
       "docs/v4/p0-release.json": "0a0f1969e0497cbec535fb3f854b51cef870a4746eb92f8a67a127566dc9ff75",
       "docs/v4/p1-production-policy-revocation-evidence.json": "e5a5a3d424157479cacaf00eae39614a5abe12ecdb04ac38af0c95692dbd982b",
-      "docs/v4/p1-qualification-matrix.json": "bcdea4b5577a62a79db4f9138bcf80fc6d1b223c33caacd82196a85c6beac2b0",
+      "docs/v4/p1-qualification-matrix.json": "6aae5cfae157d0cd4fa87bef34a2fab0605e6307c7f30ed4b98a1c6642cb5e2f",
       "docs/v4/p1-remaining-production-development-evidence.json": "9712af1be052ae418a26d4c0ac600ce15a191d49b31517885926e3cc72d598ad",
       "docs/v4/p1-rg0-rg1-external-acceptance.schema.json": "16cbdd59abc82c587d0d05de44dec0d867893d0bc8207df20d7f1bbe85805154",
       "docs/v4/p1-rg0-rg1-initial-gap-audit.json": "33fe485384dcf60e36df8d48ace6394c80bce0d1bd9e6b9b39c7a905d65676b1",
       "docs/v4/p1-rg0-rg1-initial-gap-audit.md": "62aab5afb39f7c47e355a68ccf56e319a72955247515dfbdba8913fd797a5944",
-      "docs/v4/progress.md": "36fbd06485368106a409b4844f6207a531ca2f26754c968126f90f2bd02f4f58",
+      "docs/v4/progress.md": "ff2e0d161599f200aa9f9cefbd04071ea7dfc6c8cb6ad93c77c5d1db52a09654",
       "docs/v4/publication-recovery-hold-evidence.json": "3cce88e4d692f726be710c1f4db46b1428c9546561424a2ab0ad120363becc66",
       "docs/v4/publication-recovery-hold-successor-evidence.json": "6bb3ce696cffec2629838f5f30b8eea4acb837cbb81c1bcbc1b4de4f19e8764a",
       "docs/v4/repository-enforcement-evidence.json": "fc69f901036971bd64588cf3247d1701939e7525442f196daeab7f1919de11a2",
       "docs/v4/test_checks.py": "2b602a1c0447fda68367c4facbc677bc23bc30295014463df253f572fa358ab5",
-      "docs/v4/validation.md": "de2455ea5295e889acb9048ce4af1e9a0b83b32d3279c5da1b2e9f09ebf9930c"
+      "docs/v4/validation.md": "5f81433215457c66b33fdf9f52268621d57a3a656be3e9de482a3c6b23ef7f37"
     },
     "Task25 review history and final source-546ac4e fix-loop rereview preserved; current rereview PASS/CLEAN with 0 findings; durable review SHA-256 42de4ad70cc6192d03cd983359d30a8ca631fc52cf2dc6d8c8c2fd6ee0d08b8d; earlier 8c31e84 review remains historically scoped": 1
   },
@@ -165,7 +165,7 @@
     "independent_reviewers": 3,
     "reviewed_p1_rows": 17,
     "independent_review_scope": "Task25 fix round 2 at source 546ac4e clears the original mixed-host hostaddr list when selecting a Unix socket; its complete readback unit file passed 29 tests. An independent fix-loop rereview compared source 546ac4e with parent 951ee1a00fb31040765140679720bf02ec7e3d5a and returned Spec PASS, Quality PASS — CLEAN, with 0 Critical / 0 Important / 0 Minor findings; the complete review is durably bound in task-25-review.md. The earlier independent review remains scoped to source 8c31e84. Task34 build review is PASS/CLEAN for artifact fe6b379; Task35 exact-candidate local qualification passed 422 focused and 1,212 full non-live tests (26 skipped, 3 warnings). Historical whole-branch reviews and Actions runs retain their original scopes; no independent whole-change review, formal approval, or exact-head hosted CI is asserted for this documentation commit. All 22 external rows remain NOT RUN; identities are synthetic/unverified; provider acceptance and final external audit are NOT RUN; effects are disabled; budget is zero; RG0/full RG1 are HELD; P2 is BLOCKED; main is unmerged.",
-    "tracked_markdown_files": 172,
+    "tracked_markdown_files": 184,
     "active_project_markdown_files": 111,
     "active_integration_contracts": 1,
     "tracked_markdown_paths": [
@@ -249,6 +249,15 @@
       "docs/database.md",
       "docs/dependencies.md",
       "docs/deployment.md",
+      "docs/dev/README.md",
+      "docs/dev/api.md",
+      "docs/dev/architecture.md",
+      "docs/dev/configuration.md",
+      "docs/dev/example-deployment.md",
+      "docs/dev/local-development.md",
+      "docs/dev/self-hosting.md",
+      "docs/dev/testing.md",
+      "docs/dev/troubleshooting.md",
       "docs/governance.md",
       "docs/implementation-progress.md",
       "docs/limitations.md",
@@ -259,6 +268,9 @@
       "docs/model-gateway.md",
       "docs/phase-7-handoff.md",
       "docs/phase-9-handoff.md",
+      "docs/planning/README.md",
+      "docs/planning/overview/README.md",
+      "docs/planning/project/README.md",
       "docs/plugins.md",
       "docs/recovery.md",
       "docs/research.md",
@@ -538,7 +550,7 @@
     "current_full_non_live_application_commit": "546ac4ed794afc123ea02586a37d4a4457590582",
     "current_full_non_live_status": "Task35 exact-artifact full non-live suite: 1,212 passed, 26 skipped, 3 warnings; log SHA-256 10f3722e943361a0323311b5be06816f40faa0dde805736182ea6aef748b023c; started 2026-10-29T18:00:50Z, completed 2026-10-29T18:44:17Z.",
     "current_independent_review_scope": "Task25 fix round 2 at source 546ac4e clears the original mixed-host hostaddr list when selecting a Unix socket; its complete readback unit file passed 29 tests. An independent fix-loop rereview compared source 546ac4e with parent 951ee1a00fb31040765140679720bf02ec7e3d5a and returned Spec PASS, Quality PASS — CLEAN, with 0 Critical / 0 Important / 0 Minor findings; the complete review is durably bound in task-25-review.md. The earlier independent review remains scoped to source 8c31e84. Task34 build review is PASS/CLEAN for artifact fe6b379; Task35 exact-candidate local qualification passed 422 focused and 1,212 full non-live tests (26 skipped, 3 warnings). Historical whole-branch reviews and Actions runs retain their original scopes; no independent whole-change review, formal approval, or exact-head hosted CI is asserted for this documentation commit. All 22 external rows remain NOT RUN; identities are synthetic/unverified; provider acceptance and final external audit are NOT RUN; effects are disabled; budget is zero; RG0/full RG1 are HELD; P2 is BLOCKED; main is unmerged.",
-    "current_documentation_artifacts": 347,
+    "current_documentation_artifacts": 359,
     "mermaid_source_blocks_updated": 1,
     "current_task6_fixture_checkpoint": {
       "scope": "fixture",
@@ -2452,12 +2464,12 @@
     },
     {
       "path": "AGENTS.md",
-      "sha256": "524d3c31e4593b76899b2519c72677552101ae5e6babf7a636db36bc4dcb04d3",
+      "sha256": "cf233be06636f6e19c988ab41e2b16835a691a5d9e92b08e980cf783158297f3",
       "disposition": "active user-authored project instructions; preserved verbatim"
     },
     {
       "path": "README.md",
-      "sha256": "3f4d1265e3b3fd5cf616dbdf5ff9a80717fa21750ff9e0062c899f98d32947b2",
+      "sha256": "e93b4aabf030484882703bc32ef313c5f35b49e2fb24eb870e86a2e987d10ad7",
       "disposition": "current P1 navigation and published fixture CI; external gates HELD"
     },
     {
@@ -2502,7 +2514,7 @@
     },
     {
       "path": "docs/README.md",
-      "sha256": "262b63df4822fd2d2bb5150e544211b68f900a1e1274768355cf2b1e2adb4c7a",
+      "sha256": "ffc3642529a438a2fe6ff27c28dd844f573116eb79f064490ce24af2c6f2dbdb",
       "disposition": "current P1 documentation navigation; external gates HELD"
     },
     {
@@ -2542,12 +2554,12 @@
     },
     {
       "path": "docs/api.md",
-      "sha256": "0d55c63c67ee84b2edb1fb5dfdf76afe15aba2e71190aa3611e8c4ae560907c2",
+      "sha256": "a45ef62633b12b5a7e9d28c6615249623ef809cdd7168eabbaa6bfa4faeb5490",
       "disposition": "historical capture-time documentation/status scope; Task18 latest local candidate is source c23c4cca72021ce6621eaacd66f2bfc23f4cc129 / artifact be6f713b255f6b654b73ae4343db1db5c07e3840; external rows remain NOT RUN and gates HELD"
     },
     {
       "path": "docs/architecture.md",
-      "sha256": "a7dc8d8f5c27f023bdc1064a91f91daadc9828ad0addc5e27b37ac3f2cfd46b4",
+      "sha256": "8080cc6686227e7ff1d888b8271cbbd886a70a558cb195bab4d472000bbc58f3",
       "disposition": "historical capture-time documentation/status scope; Task18 latest local candidate is source c23c4cca72021ce6621eaacd66f2bfc23f4cc129 / artifact be6f713b255f6b654b73ae4343db1db5c07e3840; external rows remain NOT RUN and gates HELD"
     },
     {
@@ -2947,8 +2959,53 @@
     },
     {
       "path": "docs/deployment.md",
-      "sha256": "1c3e0686624df9b2b72a0d8f55b0247c8d8c44f1d8c8929ae4ed286cd681d69a",
+      "sha256": "cea0f073f0f45c2fd7cabdc88ec6e5be923e685187ad56c142536d95f5a0bffe",
       "disposition": "historical capture-time documentation/status scope; Task18 latest local candidate is source c23c4cca72021ce6621eaacd66f2bfc23f4cc129 / artifact be6f713b255f6b654b73ae4343db1db5c07e3840; external rows remain NOT RUN and gates HELD"
+    },
+    {
+      "path": "docs/dev/README.md",
+      "sha256": "fa42bdc9c9b502843469a0d1ce49d08c9819d9e0a9de0a44e1a0caf452255ea1",
+      "disposition": "current effects-disabled P1 remaining-production planning artifacts; external qualification remains NOT RUN/HELD"
+    },
+    {
+      "path": "docs/dev/api.md",
+      "sha256": "2c1e6064f497212951910ad090060876b498cff02f3fa63ec53be9ae8094dc88",
+      "disposition": "current effects-disabled P1 remaining-production planning artifacts; external qualification remains NOT RUN/HELD"
+    },
+    {
+      "path": "docs/dev/architecture.md",
+      "sha256": "3dd4fa98a56d11215e22456116fc9f17fea57d1ddf27ace6416b9e2386298fab",
+      "disposition": "current effects-disabled P1 remaining-production planning artifacts; external qualification remains NOT RUN/HELD"
+    },
+    {
+      "path": "docs/dev/configuration.md",
+      "sha256": "dfef40d7b693b8b3668038645c817cd6b0f11bed876f833560ad57521dcc47b9",
+      "disposition": "current effects-disabled P1 remaining-production planning artifacts; external qualification remains NOT RUN/HELD"
+    },
+    {
+      "path": "docs/dev/example-deployment.md",
+      "sha256": "b68dcd55772c5a1efdd7021918fbbf736f8b840f062781bd54d985dc30b032ca",
+      "disposition": "current effects-disabled P1 remaining-production planning artifacts; external qualification remains NOT RUN/HELD"
+    },
+    {
+      "path": "docs/dev/local-development.md",
+      "sha256": "0e3025568609e674901e19b15cf2410dc4f29158b8a89f2370960fc295588c95",
+      "disposition": "current effects-disabled P1 remaining-production planning artifacts; external qualification remains NOT RUN/HELD"
+    },
+    {
+      "path": "docs/dev/self-hosting.md",
+      "sha256": "f1974bdde965cb793d17f51f1da0180479ad8d6722cb0ac6bcdd4654f88a9664",
+      "disposition": "current effects-disabled P1 remaining-production planning artifacts; external qualification remains NOT RUN/HELD"
+    },
+    {
+      "path": "docs/dev/testing.md",
+      "sha256": "7a9253ef5d74463e1a9214e05419d828a6986a2364757cbccac8fcbf67cf214a",
+      "disposition": "current effects-disabled P1 remaining-production planning artifacts; external qualification remains NOT RUN/HELD"
+    },
+    {
+      "path": "docs/dev/troubleshooting.md",
+      "sha256": "2e08ddde8646d8cfce91b29799099bfd1be5523ccf11840d0df696f6d0ffa8f4",
+      "disposition": "current effects-disabled P1 remaining-production planning artifacts; external qualification remains NOT RUN/HELD"
     },
     {
       "path": "docs/governance.md",
@@ -2967,7 +3024,7 @@
     },
     {
       "path": "docs/local-development.md",
-      "sha256": "a7ab041edea247a91073c28e2781f42dd0e44cbcfd050bd3525f3d62c0646801",
+      "sha256": "40e66d0099d9c465d536868245ed0941bb774fc82a84e7e6b52e2d9d4f02be57",
       "disposition": "historical capture-time documentation/status scope; Task18 latest local candidate is source c23c4cca72021ce6621eaacd66f2bfc23f4cc129 / artifact be6f713b255f6b654b73ae4343db1db5c07e3840; external rows remain NOT RUN and gates HELD"
     },
     {
@@ -2999,6 +3056,21 @@
       "path": "docs/phase-9-handoff.md",
       "sha256": "339fac8570a67815ccfb768dd6d0a03b2001d1529b1e90cb4c26ed3a3fcdf9ad",
       "disposition": "historical capture-time documentation/status scope; Task18 latest local candidate is source c23c4cca72021ce6621eaacd66f2bfc23f4cc129 / artifact be6f713b255f6b654b73ae4343db1db5c07e3840; external rows remain NOT RUN and gates HELD"
+    },
+    {
+      "path": "docs/planning/README.md",
+      "sha256": "0f91735f873d09d71caf7ba8e6667e04a94eda290ead1b1bd119ba74f5a0cbeb",
+      "disposition": "current effects-disabled P1 remaining-production planning artifacts; external qualification remains NOT RUN/HELD"
+    },
+    {
+      "path": "docs/planning/overview/README.md",
+      "sha256": "393c8a99ea9eb15454672ebcd955bab749be2fbe0b9b593d97749604302e9a7d",
+      "disposition": "current effects-disabled P1 remaining-production planning artifacts; external qualification remains NOT RUN/HELD"
+    },
+    {
+      "path": "docs/planning/project/README.md",
+      "sha256": "9665eafe4cbb5bc8f713322bb1f4fb4cfe71661ce5a702337c8a5f672c7b0200",
+      "disposition": "current effects-disabled P1 remaining-production planning artifacts; external qualification remains NOT RUN/HELD"
     },
     {
       "path": "docs/plugins.md",
@@ -3152,12 +3224,12 @@
     },
     {
       "path": "docs/superpowers/plans/2026-11-29-p1-recovery-and-qualification-closure.md",
-      "sha256": "1482d5e2b73ca5e90fb40a149078f1683c88b0a96a0380d3b60ce18078c40093",
+      "sha256": "11d81100eb958a75cc8487346ace3eb24550cd268faa88ad6f60169e5bcbf35b",
       "disposition": "current effects-disabled P1 remaining-production planning artifacts; external qualification remains NOT RUN/HELD"
     },
     {
       "path": "docs/superpowers/plans/2026-12-01-p1-routed-deployment-wiring.md",
-      "sha256": "b93949c97a922e631a4681dce01a3c2ced8a9d499a8bebb06719fea0dae9ab81",
+      "sha256": "0953e9d1f733d4c3a80a09aaa4fd222b1461705784eda5d0b2e8c33c4b226e2f",
       "disposition": "current effects-disabled P1 remaining-production planning artifacts; external qualification remains NOT RUN/HELD"
     },
     {
@@ -3237,12 +3309,12 @@
     },
     {
       "path": "docs/superpowers/plans/2026-12-04-rg0-rg1-to-production.md",
-      "sha256": "41c56e214acfb526ebbf34ebbb4449658eeb1609aaa10b4472928cef8852915b",
+      "sha256": "ed7c3fa91a496cc3658e956f6fe071e0416be478370d605aca99db8c377d7f07",
       "disposition": "current effects-disabled P1 remaining-production planning artifacts; external qualification remains NOT RUN/HELD"
     },
     {
       "path": "docs/superpowers/plans/2026-12-05-rg0-rg1-end-to-end-rehearsal.md",
-      "sha256": "32b74c9fb46da1bf26aefab02be83c8d0a830d990a0195b4e7d9560d77022a7b",
+      "sha256": "25db4a87fd40402252251f1f559d698c7f32846bf0a361108eedd3430fb12657",
       "disposition": "current effects-disabled P1 remaining-production planning artifacts; external qualification remains NOT RUN/HELD"
     },
     {
@@ -3262,7 +3334,7 @@
     },
     {
       "path": "docs/superpowers/plans/2026-12-06-salience-program-qualification.md",
-      "sha256": "b14daf969d7033766d2a34f3953f5739f0cc19082401e28b54c06b38f749dc97",
+      "sha256": "33a10b3ddb572995282cbede4f09978ccbb62ade968b1076226442fd34d9e9cd",
       "disposition": "current effects-disabled P1 remaining-production planning artifacts; external qualification remains NOT RUN/HELD"
     },
     {
@@ -3357,7 +3429,7 @@
     },
     {
       "path": "docs/v4/IMPLEMENTATION-BLUEPRINT.md",
-      "sha256": "dbf9aade0a535e5579fea7953c1760992d2e6f3562609f6377cfdce711857ebe",
+      "sha256": "bbdde93ec0448205fc032269d0b9505cb721c1cf06659ef8498309ac152ccd98",
       "disposition": "historical capture-time documentation/status scope; Task18 latest local candidate is source c23c4cca72021ce6621eaacd66f2bfc23f4cc129 / artifact be6f713b255f6b654b73ae4343db1db5c07e3840; external rows remain NOT RUN and gates HELD"
     },
     {
@@ -3432,7 +3504,7 @@
     },
     {
       "path": "docs/v4/evidence-lock.json",
-      "sha256": "b2982430b4f2560bde6693a015d4e7dda8d5f865f0de2347501dc5d2544087ff",
+      "sha256": "1064263f481caa52707c0c0a1dd95a75c55f4208029677d2c2a0c0a17ee43077",
       "disposition": "current P1 development source inventory; historical lock preserved at ea4cd3f"
     },
     {
@@ -3572,7 +3644,7 @@
     },
     {
       "path": "docs/v4/p1-qualification-matrix.json",
-      "sha256": "bcdea4b5577a62a79db4f9138bcf80fc6d1b223c33caacd82196a85c6beac2b0",
+      "sha256": "6aae5cfae157d0cd4fa87bef34a2fab0605e6307c7f30ed4b98a1c6642cb5e2f",
       "disposition": "P1 qualification matrix with published fixture CI and current follow-up scope"
     },
     {
@@ -3582,7 +3654,7 @@
     },
     {
       "path": "docs/v4/p1-rg0-rg1-audit-and-spec-review.md",
-      "sha256": "f50b185814b2e7314b2f9b15e22182d7d36a37b5b78e4016e29f8e0e6633f7e8",
+      "sha256": "4d321d2d9afeb4f4d0e20907fee216ab9c43bae6df879e571f395d0386057923",
       "disposition": "frozen review chain and successive handoff hashes; external gates HELD"
     },
     {
@@ -3612,7 +3684,7 @@
     },
     {
       "path": "docs/v4/progress.md",
-      "sha256": "36fbd06485368106a409b4844f6207a531ca2f26754c968126f90f2bd02f4f58",
+      "sha256": "ff2e0d161599f200aa9f9cefbd04071ea7dfc6c8cb6ad93c77c5d1db52a09654",
       "disposition": "current P1 development and release handoff; external gates HELD"
     },
     {
@@ -3682,12 +3754,12 @@
     },
     {
       "path": "docs/v4/validation.md",
-      "sha256": "de2455ea5295e889acb9048ce4af1e9a0b83b32d3279c5da1b2e9f09ebf9930c",
+      "sha256": "5f81433215457c66b33fdf9f52268621d57a3a656be3e9de482a3c6b23ef7f37",
       "disposition": "current P1 verification; historical checks remain candidate-bound"
     },
     {
       "path": "docs/verification.md",
-      "sha256": "e8ec7ee216c3d496a2bf43d99d65d24e4c7a91cd097762553f471f0c4a68d600",
+      "sha256": "737048008d9a142c48598fb86f95955bd129e97f0c2d53dea34bcb782bafb066",
       "disposition": "historical capture-time documentation/status scope; Task18 latest local candidate is source c23c4cca72021ce6621eaacd66f2bfc23f4cc129 / artifact be6f713b255f6b654b73ae4343db1db5c07e3840; external rows remain NOT RUN and gates HELD"
     },
     {
@@ -3814,6 +3886,15 @@
     "docs/database.md",
     "docs/dependencies.md",
     "docs/deployment.md",
+    "docs/dev/README.md",
+    "docs/dev/api.md",
+    "docs/dev/architecture.md",
+    "docs/dev/configuration.md",
+    "docs/dev/example-deployment.md",
+    "docs/dev/local-development.md",
+    "docs/dev/self-hosting.md",
+    "docs/dev/testing.md",
+    "docs/dev/troubleshooting.md",
     "docs/governance.md",
     "docs/implementation-progress.md",
     "docs/limitations.md",
@@ -3824,6 +3905,9 @@
     "docs/model-gateway.md",
     "docs/phase-7-handoff.md",
     "docs/phase-9-handoff.md",
+    "docs/planning/README.md",
+    "docs/planning/overview/README.md",
+    "docs/planning/project/README.md",
     "docs/plugins.md",
     "docs/recovery.md",
     "docs/research.md",
@@ -4233,8 +4317,8 @@
     ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-34-build-report.md": "f2191f02a28df94d1cf9d08fc8f315f02e270f2ee63fbcf681ef96e4e05d85c4",
     ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-34-build-review.md": "6992a5f72cc184c939b2375b660a86ae4bf453275cf5c1ff1db5abc8a0637d43",
     ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-35-report.md": "4fbce11cd0daeefd3c6d2dc4be378b022e9123e66a28c59ece20992268013781",
-    "README.md": "3f4d1265e3b3fd5cf616dbdf5ff9a80717fa21750ff9e0062c899f98d32947b2",
-    "docs/README.md": "262b63df4822fd2d2bb5150e544211b68f900a1e1274768355cf2b1e2adb4c7a",
+    "README.md": "e93b4aabf030484882703bc32ef313c5f35b49e2fb24eb870e86a2e987d10ad7",
+    "docs/README.md": "ffc3642529a438a2fe6ff27c28dd844f573116eb79f064490ce24af2c6f2dbdb",
     "docs/superpowers/plans/2026-10-27-p1-production-policy-and-revocation.md": "c1564a7ec7d09f63b5aba105678c8b5929619fecc49e5b4bb3e415ed1340672e",
     "docs/superpowers/plans/2026-10-27-p1-rg0-rg1-initial-gap-audit.md": "5d1dd8a86718184d03324144643dfb009cb36243a5bd0c0f14c46844eb3c5cd4",
     "docs/superpowers/plans/2026-10-28-p1-recovery-rollback-v2.md": "e4548b283023d31bba22a0a73a8472d5cb0e9e4ef0dee77fc058605c58d54787",
@@ -4244,21 +4328,21 @@
     "docs/superpowers/specs/2026-10-13-p1-production-recovery-and-alerts-design.md": "4d7076fd968c28d78307678fa0b186d446dff6e3f3a88d5507646a828b2605cc",
     "docs/superpowers/specs/2026-10-13-p1-production-routing-and-worker-fencing-design.md": "76921a085e352f86ae77895c824917832a49847c306b76bc56ae2c7e44a23e90",
     "docs/superpowers/specs/2026-10-13-rg0-rg1-external-acceptance-design.md": "7334364e5417cbb29143877334a80ea90125e9ce61bff71f67de77a86f61069e",
-    "docs/v4/IMPLEMENTATION-BLUEPRINT.md": "dbf9aade0a535e5579fea7953c1760992d2e6f3562609f6377cfdce711857ebe",
-    "docs/v4/evidence-lock.json": "b2982430b4f2560bde6693a015d4e7dda8d5f865f0de2347501dc5d2544087ff",
+    "docs/v4/IMPLEMENTATION-BLUEPRINT.md": "bbdde93ec0448205fc032269d0b9505cb721c1cf06659ef8498309ac152ccd98",
+    "docs/v4/evidence-lock.json": "1064263f481caa52707c0c0a1dd95a75c55f4208029677d2c2a0c0a17ee43077",
     "docs/v4/p0-release.json": "0a0f1969e0497cbec535fb3f854b51cef870a4746eb92f8a67a127566dc9ff75",
     "docs/v4/p1-production-policy-revocation-evidence.json": "e5a5a3d424157479cacaf00eae39614a5abe12ecdb04ac38af0c95692dbd982b",
-    "docs/v4/p1-qualification-matrix.json": "bcdea4b5577a62a79db4f9138bcf80fc6d1b223c33caacd82196a85c6beac2b0",
+    "docs/v4/p1-qualification-matrix.json": "6aae5cfae157d0cd4fa87bef34a2fab0605e6307c7f30ed4b98a1c6642cb5e2f",
     "docs/v4/p1-remaining-production-development-evidence.json": "9712af1be052ae418a26d4c0ac600ce15a191d49b31517885926e3cc72d598ad",
     "docs/v4/p1-rg0-rg1-external-acceptance.schema.json": "16cbdd59abc82c587d0d05de44dec0d867893d0bc8207df20d7f1bbe85805154",
     "docs/v4/p1-rg0-rg1-initial-gap-audit.json": "33fe485384dcf60e36df8d48ace6394c80bce0d1bd9e6b9b39c7a905d65676b1",
     "docs/v4/p1-rg0-rg1-initial-gap-audit.md": "62aab5afb39f7c47e355a68ccf56e319a72955247515dfbdba8913fd797a5944",
-    "docs/v4/progress.md": "36fbd06485368106a409b4844f6207a531ca2f26754c968126f90f2bd02f4f58",
+    "docs/v4/progress.md": "ff2e0d161599f200aa9f9cefbd04071ea7dfc6c8cb6ad93c77c5d1db52a09654",
     "docs/v4/publication-recovery-hold-evidence.json": "3cce88e4d692f726be710c1f4db46b1428c9546561424a2ab0ad120363becc66",
     "docs/v4/publication-recovery-hold-successor-evidence.json": "6bb3ce696cffec2629838f5f30b8eea4acb837cbb81c1bcbc1b4de4f19e8764a",
     "docs/v4/repository-enforcement-evidence.json": "fc69f901036971bd64588cf3247d1701939e7525442f196daeab7f1919de11a2",
     "docs/v4/test_checks.py": "2b602a1c0447fda68367c4facbc677bc23bc30295014463df253f572fa358ab5",
-    "docs/v4/validation.md": "de2455ea5295e889acb9048ce4af1e9a0b83b32d3279c5da1b2e9f09ebf9930c"
+    "docs/v4/validation.md": "5f81433215457c66b33fdf9f52268621d57a3a656be3e9de482a3c6b23ef7f37"
   },
   "historical_documentation_refresh": {
     "plan_task": "docs/superpowers/plans/2026-10-27-p1-rg0-rg1-initial-gap-audit.md",
@@ -4326,8 +4410,8 @@
     "record_scope": "Historical initial-audit documentation refresh; its application candidate field does not identify current Slice 2 source."
   },
   "tracked_markdown_disposition_counts": {
-    "tracked_markdown_paths": 172,
-    "update_now_paths": 115,
+    "tracked_markdown_paths": 184,
+    "update_now_paths": 127,
     "non_update_paths_preserved": 57,
     "historical_immutable": 38,
     "generated_vendor": 12,
@@ -4338,7 +4422,7 @@
       "preserved historical Slice 2 final local non-live verification report for candidate ec12763; superseded by Task35 for latest local evidence": 1,
       "current Task34/35 final local evidence; external acceptance remains unqualified": 1,
       "historical Task11 candidate report; superseded as latest local qualification by Task18; external acceptance remains unqualified": 1,
-      "current effects-disabled P1 remaining-production planning artifacts; external qualification remains NOT RUN/HELD": 27,
+      "current effects-disabled P1 remaining-production planning artifacts; external qualification remains NOT RUN/HELD": 39,
       "current Task34/35 candidate progress; external gates HELD": 1,
       "preserved dated preparation report": 2,
       "historical Task11 exact-source report; superseded as latest local evidence by Task35": 1,
@@ -4442,7 +4526,7 @@
   "Slice7": "BLOCKED",
   "final_entry_audit_status": "NOT RUN",
   "main_merge": "UNMERGED",
-  "current_documentation_artifacts": 347,
+  "current_documentation_artifacts": 359,
   "current_task6_fixture_checkpoint": {
     "scope": "fixture",
     "record_kind": "historical_task6_slice2_fixture_checkpoint",
@@ -5441,7 +5525,7 @@
     "superseded_by": "Task35 exact local qualification of source 546ac4ed794afc123ea02586a37d4a4457590582 / artifact fe6b3795ce4453beb6c6bbafcc20cd3be91b3b87."
   },
   "current_p1_follow_up": {
-    "source_lock_sha256": "b2982430b4f2560bde6693a015d4e7dda8d5f865f0de2347501dc5d2544087ff",
+    "source_lock_sha256": "1064263f481caa52707c0c0a1dd95a75c55f4208029677d2c2a0c0a17ee43077",
     "scope": "Local development checkout with injected targets and authorities",
     "artifact_build": "NOT RUN",
     "external_rows_not_run": 22,
@@ -5860,9 +5944,8 @@
       "disposition": "PROPOSED_UNPROVISIONED"
     },
     "self_hosted_development": {
-      "target": "salience-dev",
-      "platform": "Existing EC2 sandbox running Docker Compose",
-      "url": "https://oadev.karm8boost.online/salience/docs",
+      "target": "historical-single-host-fixture",
+      "platform": "Isolated Docker Compose fixture",
       "verified_on": "2026-12-03",
       "application_commit": "62c5401c6c448d9e511e3b68fe40d6997ebc304e",
       "migration_head": "0065_p1_claimed_successor_send",

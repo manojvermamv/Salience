@@ -1,0 +1,27 @@
+# Fixture API and CLI
+
+On the Docker host, open `http://127.0.0.1:18081/docs` for interactive documentation or request `/openapi.json` for the schema. Use the port selected at initial setup. When connecting through a reverse proxy, include the configured prefix in the client URL. [Self-hosting](self-hosting.md) · [API assembly](../../src/salience/api/app.py)
+
+## Health and authentication
+
+- `GET /health/live` returns `{"status":"ok"}`. The single-host Compose overlay checks this route.
+- `GET /health/ready` returns `{"status":"ready"}` in this fixture. Consult [Compose startup checks](self-hosting.md#start-from-a-clean-checkout) for dependency health.
+- On `GET /v1/agents`, include `Authorization: Bearer <fixture-token>` and `X-Salience-Scopes: control:read`. Use the token in your private `deployment.env`. An absent or invalid token returns HTTP 401. A valid token without the required scope returns 403. [Health routes](../../src/salience/api/routes/health.py) · [Scope enforcement](../../src/salience/api/dependencies.py)
+
+## Run a dry-run job
+
+Send `POST /v1/jobs/dummy` with the bearer token, the `control:write` scope, and a body with `"dry_run": true` and a unique `"idempotency_key"`. The HTTP 202 response includes the job ID. Poll `GET /v1/jobs/{job_id}` with the `control:read` scope and look for `succeeded`. [Control routes](../../src/salience/api/routes/control.py) · [Runnable Bash examples](../../examples/README.md)
+
+With the project installed in your [Python environment](local-development.md), you can submit the job and inspect its trace, audit, provenance, and cost fields through the corresponding CLI commands. Replace the idempotency key and job ID with values for your run. Enter the fixture control token at the hidden prompt.
+
+```bash
+export SALIENCE_CONTROL_URL=http://127.0.0.1:18081
+read -r -s -p 'Fixture control token: ' CONTROL_PLANE_TOKEN
+printf '\n'
+export CONTROL_PLANE_TOKEN
+content jobs start-dummy --dry-run --idempotency-key YOUR_UNIQUE_KEY
+content jobs inspect YOUR_JOB_ID
+unset CONTROL_PLANE_TOKEN
+```
+
+The installed Python client is available as `salience.sdk.SalienceClient`. Use the OpenAPI schema for the routes available in the running deployment and the [SDK source](../../src/salience/sdk/client.py) for client methods. [CLI command definitions](../../src/salience/cli.py)

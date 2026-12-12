@@ -6,7 +6,7 @@ This plan tracks the path from a reproducible developer demonstration to indepen
 
 Keep two delivery tracks. The public code preview is a guided, effects-disabled demonstration. Formal RG0 and RG1 qualify the exact deployment and account scope for entry to P2. The guided preview has its own source review and hosted CI, and carries the documented limitations from the idea-to-mock-publish rehearsal.
 
-Use an isolated project on the existing EC2 host for development rehearsal and proposed qualification. Require the accountable target owner and independent reviewer to verify access, resource isolation and recovery. Move formal qualification to a separate approved host if independent observation or isolated restore cannot be achieved. Use the existing PostgreSQL lease authority and authenticated Temporal adapter. Preserve one canonical G0 admission path.
+Use an isolated self-hosted or hosted environment for rehearsal. Record the separately approved scope for formal qualification. Require the accountable target owner and independent reviewer to verify access, resource isolation and recovery. Move formal qualification to a separate approved host if independent observation or isolated restore cannot be achieved. Use the existing PostgreSQL lease authority and authenticated Temporal adapter. Preserve one canonical G0 admission path.
 
 Select YouTube as the required first P2 adapter scope after a recorded GO. Keep additional platforms, trial enrollment, experimental traffic and P6 optional until their owning phases have an approved use case and budget. For current R07, prepare a trials-disabled scope decision for the accountable owner and reviewer. The formal trial child check stays open until they record the applicable disposition.
 

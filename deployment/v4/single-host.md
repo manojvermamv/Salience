@@ -1,5 +1,7 @@
 # Single-host Salience development deployment
 
+For a fresh fixture deployment, start with the [self-hosting guide](../../docs/dev/self-hosting.md). The manual procedure below records the image and worker launch bundle steps.
+
 This procedure runs the fixture API, mock worker, PostgreSQL and Temporal on one Docker host. The API binds to loopback and the other services use the Compose network. Publication work uses fixture providers. Keep real provider credentials out of the project. The [routed worker runbook](../../docs/superpowers/plans/2026-12-01-p1-routed-deployment-wiring.md) covers the separately scoped qualification route.
 
 ## Build the image and launch bundle

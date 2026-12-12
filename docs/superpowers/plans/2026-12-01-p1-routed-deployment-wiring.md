@@ -1,6 +1,6 @@
 # P1 routed deployment wiring runbook
 
-The deployment launcher starts one registration-only publication worker on an authenticated, effects-disabled route. Use the existing EC2 sandbox, a separate host, or localhost. Select a stable target identity and an isolated database, Temporal namespace and queue for qualification. The target may use self-hosted Temporal and PostgreSQL. [P1 closure plan](2026-11-29-p1-recovery-and-qualification-closure.md) · [Current deployment](../../v4/validation.md#self-hosted-deployment-and-p1-qualification)
+The deployment launcher starts one registration-only publication worker on an authenticated, effects-disabled route. Choose an isolated self-hosted or hosted target. Select a stable target identity and an isolated database, Temporal namespace and queue for qualification. The target may use self-hosted Temporal and PostgreSQL. [P1 closure plan](2026-11-29-p1-recovery-and-qualification-closure.md) · [Current deployment](../../v4/validation.md#self-hosted-deployment-and-p1-qualification)
 
 ## Before launch
 
@@ -75,4 +75,4 @@ python scripts/check-p1-external-acceptance.py \
 
 When the checker returns `READY_FOR_FINAL_AUDIT`, the named independent auditor takes fresh readbacks for every target, checks the evidence against the current ledgers and deployed candidate, and signs a separate disposition bound to the original package digest. Attach the audit record and run the checker again. The checker reports `gate_state=UNCHANGED`. The accountable release decision is separate. [Final audit and invalidation](../specs/2026-10-13-rg0-rg1-external-acceptance-design.md#invalidation-and-final-audit-handoff)
 
-The EC2 sandbox development stack is live. Its public API smoke checks are recorded separately from the isolated qualification route. Named-target execution, all 22 external acceptance rows, and final independent audit are `NOT RUN`. RG0 and full RG1 are `HELD`, P2 is `BLOCKED`, and production effects are disabled. [Deployment and qualification status](../../v4/validation.md#self-hosted-deployment-and-p1-qualification)
+The development fixture API smoke checks and the isolated route rehearsal have separate evidence. Named-target execution, all 22 external acceptance rows, and final independent audit are `NOT RUN`. RG0 and full RG1 are `HELD`, P2 is `BLOCKED`, and production effects are disabled. [Deployment and qualification status](../../v4/validation.md#self-hosted-deployment-and-p1-qualification)

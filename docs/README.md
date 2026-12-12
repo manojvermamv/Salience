@@ -2,7 +2,7 @@
 
 **Initial audit/design checkpoint (frozen scope):** COMPLETE_REVIEWED for source `7c1ddcda280b510048ad61106c406171edd64f18` and environment `18b15955b9a3be547bd1998ac2c1fce759c99d647fc3eeaa0ea21858e7a81436`; five increments were required, five designs COMPLETE_REVIEWED, and implementation and target qualification NOT RUN. Its 22 final-entry rows remain non-PASS; RG0/RG1 HELD; Slice 7/P2 BLOCKED; production disabled; main unmerged.
 
-Use the [single-host runbook](../deployment/v4/single-host.md) to run the effects-disabled development stack. It covers the image and worker bundle, PostgreSQL and Temporal, configuration, and health checks.
+Use the [developer guide](dev/README.md) for the code, configuration, API, and tests. To run the effects-disabled development stack, follow the [self-hosting guide](dev/self-hosting.md) or the [Linux hosting example](dev/example-deployment.md).
 
 | To find | Read |
 | --- | --- |
