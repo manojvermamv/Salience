@@ -1936,7 +1936,7 @@
     },
     {
       "path": "tests/unit/test_mlx_video_example.py",
-      "sha256": "41290e1767be385069091acacec00495d26f3f39fbb949b3eb47b49091564a4f"
+      "sha256": "e2e532bac2e09a278936205c9dc1fdd7d54ee3dbf6eaed3399c22c39816cb93d"
     },
     {
       "path": "tests/unit/test_opportunity_ranking.py",
