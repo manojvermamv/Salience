@@ -17,6 +17,17 @@ class WriterAgentRuntime:
         hook_duration = max(1, duration // 4)
         cta_duration = max(1, duration // 4)
         body_duration = duration - hook_duration - cta_duration
+        topic = _topic(invocation.input)
+        claims = invocation.input.get("supported_claims")
+        if claims:
+            statements = list(dict.fromkeys(claim["text"].strip() for claim in claims if claim["text"].strip()))
+            hook = f"What should you know about {topic}?"
+            body = " ".join(statements)
+            cta = f"Save this {topic} guide for later."
+        else:
+            hook = "Start with the evidence-linked practical question."
+            body = "Explain the approved claim with its linked evidence."
+            cta = "Save the evidence-linked checklist for later."
         return {
             "contract_version": "ScriptVersion@v1",
             "brief_id": brief_id,
@@ -24,22 +35,24 @@ class WriterAgentRuntime:
             "status": "draft",
             "target_format": invocation.input["target_format"],
             "target_duration_seconds": duration,
-            "claim_ids": list(invocation.input["claim_ids"]),
-            "evidence_ids": list(invocation.input["evidence_ids"]),
+            "claim_ids": ([claim["id"] for claim in claims] if claims is not None
+                          else list(invocation.input["claim_ids"])),
+            "evidence_ids": (sorted({item for claim in claims for item in claim["evidence_ids"]})
+                             if claims is not None else list(invocation.input["evidence_ids"])),
             "sections": [
                 {
                     "kind": "hook",
-                    "text": "Start with the evidence-linked practical question.",
+                    "text": hook,
                     "duration_seconds": hook_duration,
                 },
                 {
                     "kind": "body",
-                    "text": "Explain the approved claim with its linked evidence.",
+                    "text": body,
                     "duration_seconds": body_duration,
                 },
                 {
                     "kind": "cta",
-                    "text": "Save the evidence-linked checklist for later.",
+                    "text": cta,
                     "duration_seconds": cta_duration,
                 },
             ],
@@ -50,12 +63,28 @@ class CreativeDirectorAgentRuntime:
     async def invoke(
         self, invocation: AgentInvocation, context: AgentExecutionContext
     ) -> dict[str, Any]:
+        shots = []
+        start = 0
+        topic = _topic(invocation.input)
+        for index, section in enumerate(invocation.input.get("sections", ()), start=1):
+            end = start + section["duration_seconds"]
+            visual, camera = {
+                "hook": ("Introduce the subject in its everyday setting", "Slow push-in from a medium shot"),
+                "body": ("Show a close-up demonstration of the evidence-linked detail", "Track across the detail"),
+                "cta": ("Return to the full subject and hold for the recap", "Pull back to a steady wide shot"),
+            }[section["kind"]]
+            shots.append({
+                "sequence_no": index, "narration_reference": f"script.section.{index}",
+                "narration": section["text"], "start_seconds": start, "end_seconds": end,
+                "visual_direction": f"{topic}. {visual}.", "camera_direction": camera,
+            })
+            start = end
         return {
             "contract_version": "CreativePlan@v1",
             "brief_id": invocation.input["brief_id"],
             "script_id": invocation.input["script_id"],
             "provider_id": None,
-            "shots": [
+            "shots": shots or [
                 {
                     "sequence_no": 1,
                     "narration_reference": "script.section.1",
@@ -71,6 +100,15 @@ class CreativeDirectorAgentRuntime:
                 }
             ],
         }
+
+
+def _topic(data: dict[str, Any]) -> str:
+    content = data.get("brief_content", {})
+    for key in ("topic", "niche", "title"):
+        value = content.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()[:160]
+    return "this topic"
 
 
 class ProductionAgentRuntime:

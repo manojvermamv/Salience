@@ -10,6 +10,7 @@ from datetime import timedelta
 from typing import Any
 from uuid import NAMESPACE_URL, uuid5
 
+from pydantic import ValidationError
 from temporalio import activity, workflow
 from temporalio.common import RetryPolicy
 from temporalio.exceptions import ActivityError, ApplicationError
@@ -20,12 +21,14 @@ from salience.creative.contracts import CreativeCapabilityRequest, CreativeVaria
 from salience.creative.capabilities import CreativeCapabilityRegistry
 from salience.creative.governance import RightsPolicy
 from salience.creative.media import MediaEngine
+from salience.creative.production_plan import build_video_production_plan
 from salience.creative.repository import CreativeRepository
 from salience.creative.scripts import ScriptVerifier
 from salience.creative.service import ApprovedProduction, CreativeService
 from salience.governance.cost_repository import CostReservationRepository
 from salience.governance.costs import BudgetExceeded, CostSettlementStatus
 from salience.intelligence.repository import IntelligenceRepository
+from salience.intelligence.video_intent import VideoIntent
 from salience.workflows.persistence import CanonicalJobStore, CanonicalRun
 
 with workflow.unsafe.imports_passed_through():
@@ -79,6 +82,7 @@ class CreativeProductionResult:
     provider_job_id: str | None = None
     provider_submit_count: int = 0
     denial_reason: str | None = None
+    production_plan: dict[str, Any] | None = None
 
 
 @dataclass
@@ -136,7 +140,22 @@ class CreativeActivities:
             program_id=request.content_program_id,
         )
         await self._checkpoint("creative.brief.loaded")
-        return {"request": _request_payload(request), "brief": brief}
+        payload = {"request": _request_payload(request), "brief": brief}
+        if "video_intent" in brief["content"]:
+            try:
+                intent = VideoIntent.model_validate(brief["content"]["video_intent"])
+            except ValidationError:
+                payload["denial_reason"] = "video_intent_invalid"
+                return payload
+            plan = build_video_production_plan(
+                brief_id=brief["brief_id"], brief_version=brief["version"],
+                target_profile_key=request.target_profile_key,
+                target_profile_version=request.target_profile_version, intent=intent,
+            )
+            payload["production_plan"] = plan.model_dump(mode="json")
+            # The current production path cannot verify rendered shots against structured intent.
+            payload["denial_reason"] = "video_intent_production_unavailable"
+        return payload
 
     @activity.defn(name="salience.creative.script")
     async def script(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -148,6 +167,8 @@ class CreativeActivities:
             "content_program_id": request["content_program_id"],
             "claim_ids": brief["claim_ids"],
             "evidence_ids": brief["evidence_ids"],
+            "brief_content": brief["content"],
+            "supported_claims": brief.get("supported_claims"),
             "target_format": "short_video",
             "target_duration_seconds": 30,
         }
@@ -219,7 +240,10 @@ class CreativeActivities:
     async def direction(self, payload: dict[str, Any]) -> dict[str, Any]:
         run = await self._run()
         request = payload["request"]
-        agent_input = {"brief_id": payload["brief"]["brief_id"], "script_id": payload["script_id"]}
+        agent_input = {
+            "brief_id": payload["brief"]["brief_id"], "script_id": payload["script_id"],
+            "brief_content": payload["brief"]["content"], "sections": payload["script"]["sections"],
+        }
         agent_run = await self._state.agents.invoke_by_id("creative_director_agent", agent_input)
         director_run_id = _stage_run_id(run, "creative_director")
         await self._state.intelligence_repository.record_agent_run(
@@ -679,6 +703,7 @@ class CreativeActivities:
             job_id=str(run.job_id),
             trace_id=run.trace_context.trace_id,
             denial_reason=payload.get("denial_reason"),
+            production_plan=payload.get("production_plan"),
         )
         await self._checkpoint("creative.denied")
         await self._state.store.terminal(run, "denied", output=_result_payload(result))
@@ -749,6 +774,8 @@ class CreativeProductionWorkflow:
     @workflow.run
     async def run(self, request: CreativeProductionRequest) -> CreativeProductionResult:
         payload = await _execute_stage("salience.creative.load_brief", request)
+        if payload.get("denial_reason"):
+            return await _execute_terminal("salience.creative.denied", payload)
         for activity_name in (
             "salience.creative.script",
             "salience.creative.verify_script",
@@ -888,7 +915,7 @@ def _approved_production(payload: dict[str, Any]) -> ApprovedProduction:
         selected_title_key="primary",
         caption="Evidence-linked fixture media.",
         aspect_ratio="9:16",
-        duration_seconds=30,
+        duration_seconds=payload["script"]["target_duration_seconds"],
         locale="en",
         claim_ids=payload["brief"]["claim_ids"],
         generated=True,
@@ -910,7 +937,10 @@ def _capability_request(payload: dict[str, Any]) -> CreativeCapabilityRequest:
         resolution="1080x1920",
         duration_seconds=30,
         max_variants=payload["production"]["requested_variants"],
-        provider_extension={"script_text": "Evidence-linked fixture script"},
+        provider_extension={
+            "script_text": "\n".join(section["text"] for section in payload["script"]["sections"]),
+            "shots": payload["direction"]["shots"],
+        },
     )
 
 
@@ -996,4 +1026,5 @@ def _result_payload(result: CreativeProductionResult) -> dict[str, object]:
         "provider_job_id": result.provider_job_id,
         "provider_submit_count": result.provider_submit_count,
         "denial_reason": result.denial_reason,
+        **({"production_plan": result.production_plan} if result.production_plan is not None else {}),
     }

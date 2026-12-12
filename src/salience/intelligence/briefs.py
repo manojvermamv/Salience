@@ -8,6 +8,9 @@ from typing import Iterable
 from salience.intelligence.contracts import ClaimInput, ContentBriefInput, OpportunityInput, PackageInput
 
 
+from salience.intelligence.video_intent import VideoIntent
+
+
 class ContentBriefAssembler:
     def create(
         self,
@@ -19,10 +22,13 @@ class ContentBriefAssembler:
         package: PackageInput,
         strategy_version_id: str | None,
         claims: Iterable[ClaimInput | tuple[str, ClaimInput]],
+        video_intent: VideoIntent | None = None,
+        research_plan: dict[str, object] | None = None,
     ) -> ContentBriefInput:
         verified_claim_ids: list[str] = []
         required_claims: list[str] = []
         prohibited_claims: list[str] = []
+        claim_review_queue: list[dict[str, object]] = []
         for item in claims:
             claim_id, claim = item if isinstance(item, tuple) else (item.fingerprint, item)
             if claim.verification_status == "verified":
@@ -30,6 +36,13 @@ class ContentBriefAssembler:
                 required_claims.append(claim.text)
             else:
                 prohibited_claims.append(claim.text)
+                if "source_excerpts" in claim.provenance:
+                    claim_review_queue.append({
+                        "claim_id": claim_id,
+                        "claim_text": claim.text,
+                        "status": claim.verification_status,
+                        "source_excerpts": claim.provenance["source_excerpts"],
+                    })
         brief_key = hashlib.sha256(
             f"{program_id}:{opportunity_id}:{package_id}".encode()
         ).hexdigest()[:32]
@@ -42,6 +55,8 @@ class ContentBriefAssembler:
             claim_ids=verified_claim_ids,
             content={
                 "contract_version": "ContentBrief@v1",
+                **({"video_intent": video_intent.model_dump(mode="json")} if video_intent else {}),
+                **({"research_plan": research_plan} if research_plan is not None else {}),
                 "topic": opportunity.topic,
                 "opportunity_explanation": opportunity.explanation,
                 "audience": package.content["target_audience"],
@@ -52,6 +67,7 @@ class ContentBriefAssembler:
                 "strategic_package": package.content,
                 "required_claims": required_claims,
                 "prohibited_claims": prohibited_claims,
+                **({"claim_review_queue": claim_review_queue} if video_intent else {}),
                 "source_references": opportunity.signal_ids,
                 "known_risks": opportunity.risks + list(package.content["risk_notes"]),
                 "open_research_questions": [

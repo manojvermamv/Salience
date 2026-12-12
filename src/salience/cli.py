@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+from pathlib import Path
 from typing import Sequence
 
 import httpx
@@ -95,6 +96,10 @@ def main(arguments: Sequence[str] | None = None) -> None:
     creative_inspect.add_argument("job_id")
     creative_lineage = creative_commands.add_parser("package-lineage")
     creative_lineage.add_argument("ready_package_id")
+    creative_review = creative_commands.add_parser("verify-review")
+    creative_review.add_argument("--plan", type=Path, required=True)
+    creative_review.add_argument("--asset", type=Path, required=True)
+    creative_review.add_argument("--review", type=Path, required=True)
     publication = subcommands.add_parser("publication")
     publication_commands = publication.add_subparsers(dest="publication_command", required=True)
     publication_start = publication_commands.add_parser("start")
@@ -534,6 +539,19 @@ def main(arguments: Sequence[str] | None = None) -> None:
                 "niche": parsed.niche,
             },
         )
+    elif parsed.command == "creative" and parsed.creative_command == "verify-review":
+        from salience.creative.production_plan import VideoProductionPlan
+        from salience.creative.production_review import verify_video_review
+
+        try:
+            plan = VideoProductionPlan.model_validate_json(parsed.plan.read_text())
+            result = verify_video_review(plan, parsed.asset, json.loads(parsed.review.read_text()))
+        except (OSError, ValueError, TypeError) as error:
+            parser.error(str(error))
+        print(json.dumps(result, indent=2))
+        if result["status"] != "complete":
+            raise SystemExit(1)
+        return
     elif parsed.command == "creative" and parsed.creative_command == "start":
         result = _request(
             method="POST",

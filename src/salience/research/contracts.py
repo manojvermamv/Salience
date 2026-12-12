@@ -1,6 +1,6 @@
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Protocol
+from typing import Any, Protocol, runtime_checkable
 
 
 class NetworkScopeDenied(PermissionError):
@@ -57,6 +57,20 @@ class ResearchFinding:
 
 class ResearchConnector(Protocol):
     async def research(self, niche: str) -> list[ResearchFinding]: ...
+
+
+@dataclass(frozen=True)
+class VideoResearchRequest:
+    topic: str
+    audience: str
+    language: str
+    region: str
+    questions: tuple[str, ...]
+
+
+@runtime_checkable
+class VideoResearchConnector(ResearchConnector, Protocol):
+    async def research_video(self, request: VideoResearchRequest) -> list[ResearchFinding]: ...
 
 
 class ResearchSourceConnector(Protocol):

@@ -15,6 +15,7 @@ class CanonicalRun:
     job_id: UUID
     workflow_run_id: str
     trace_context: TraceContext
+    task_queue: str | None = None
 
 
 @dataclass(frozen=True)
@@ -99,6 +100,8 @@ class CanonicalJobStore:
         niche: str,
         idempotency_key: str,
         dry_run: bool,
+        video_intent: dict[str, object] | None = None,
+        selected_opportunity_id: str | None = None,
     ) -> CanonicalRun:
         return await asyncio.to_thread(
             self._create_intelligence_run,
@@ -109,6 +112,8 @@ class CanonicalJobStore:
             niche,
             idempotency_key,
             dry_run,
+            video_intent,
+            selected_opportunity_id,
         )
 
     async def create_creative_run(
@@ -367,7 +372,14 @@ class CanonicalJobStore:
         niche: str,
         idempotency_key: str,
         dry_run: bool,
+        video_intent: dict[str, object] | None,
+        selected_opportunity_id: str | None,
     ) -> CanonicalRun:
+        input_payload = {"niche": niche, "contract_version": "IntelligenceRunRequest@v1"}
+        if video_intent is not None:
+            input_payload["video_intent"] = video_intent
+        if selected_opportunity_id is not None:
+            input_payload["selected_opportunity_id"] = selected_opportunity_id
         trace_context = TraceContext.new_root()
         with self._connect() as connection, connection.cursor() as cursor:
             cursor.execute(
@@ -398,7 +410,7 @@ class CanonicalJobStore:
                     workflow_run_id,
                     task_queue,
                     idempotency_key,
-                    json.dumps({"niche": niche, "contract_version": "IntelligenceRunRequest@v1"}),
+                    json.dumps(input_payload),
                     json.dumps({"maximum_attempts": 3, "initial_backoff_ms": 100}),
                     trace_context.trace_id,
                     trace_context.span_id,
@@ -409,18 +421,25 @@ class CanonicalJobStore:
             if inserted is None:
                 cursor.execute(
                     """
-                    SELECT id, workflow_run_id, trace_id, span_id
+                    SELECT id, workflow_run_id, trace_id, span_id, content_program_id, job_type, input_payload, task_queue
                     FROM jobs
                     WHERE workspace_id = %s AND idempotency_key = %s
                     """,
                     (workspace_id, idempotency_key),
                 )
-                job_id, existing_workflow_id, trace_id, span_id = cursor.fetchone()
+                job_id, existing_workflow_id, trace_id, span_id, existing_program, job_type, stored_input, existing_queue = cursor.fetchone()
+                if (
+                    existing_program != UUID(content_program_id)
+                    or job_type != "intelligence_research"
+                    or stored_input != input_payload
+                ):
+                    raise ValueError("idempotency key already binds a different intelligence request")
                 return CanonicalRun(
                     workspace_id=UUID(workspace_id),
                     content_program_id=UUID(content_program_id),
                     job_id=job_id,
                     workflow_run_id=existing_workflow_id,
+                    task_queue=existing_queue,
                     trace_context=TraceContext(trace_id=trace_id, span_id=span_id),
                 )
             job_id, trace_id, span_id = inserted
@@ -429,6 +448,7 @@ class CanonicalJobStore:
                 content_program_id=UUID(content_program_id),
                 job_id=job_id,
                 workflow_run_id=workflow_run_id,
+                task_queue=task_queue,
                 trace_context=TraceContext(trace_id=trace_id, span_id=span_id),
             )
             self._insert_audit(
@@ -500,18 +520,26 @@ class CanonicalJobStore:
             if inserted is None:
                 cursor.execute(
                     """
-                    SELECT id, workflow_run_id, trace_id, span_id
+                    SELECT id, workflow_run_id, trace_id, span_id, content_program_id, job_type, input_payload, dry_run, task_queue
                     FROM jobs
                     WHERE workspace_id = %s AND idempotency_key = %s
                     """,
                     (workspace_id, idempotency_key),
                 )
-                job_id, existing_workflow_id, trace_id, span_id = cursor.fetchone()
+                job_id, existing_workflow_id, trace_id, span_id, existing_program, job_type, stored_input, existing_dry_run, existing_queue = cursor.fetchone()
+                if (
+                    existing_program != UUID(content_program_id)
+                    or job_type != "creative_production"
+                    or stored_input.get("brief_id") != brief_id
+                    or existing_dry_run != dry_run
+                ):
+                    raise ValueError("idempotency key already binds a different creative request")
                 return CanonicalRun(
                     workspace_id=UUID(workspace_id),
                     content_program_id=UUID(content_program_id),
                     job_id=job_id,
                     workflow_run_id=existing_workflow_id,
+                    task_queue=existing_queue,
                     trace_context=TraceContext(trace_id=trace_id, span_id=span_id),
                 )
             job_id, trace_id, span_id = inserted
@@ -520,6 +548,7 @@ class CanonicalJobStore:
                 content_program_id=UUID(content_program_id),
                 job_id=job_id,
                 workflow_run_id=workflow_run_id,
+                task_queue=task_queue,
                 trace_context=TraceContext(trace_id=trace_id, span_id=span_id),
             )
             self._insert_audit(

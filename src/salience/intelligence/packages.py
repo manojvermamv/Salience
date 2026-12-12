@@ -11,6 +11,9 @@ from typing import Any
 from salience.intelligence.contracts import OpportunityInput, PackageEvaluationInput, PackageInput
 
 
+from salience.intelligence.video_intent import VideoIntent
+
+
 @dataclass(frozen=True)
 class PackageSelection:
     package_id: str
@@ -25,9 +28,14 @@ class StrategicPackageGenerator:
         opportunity: OpportunityInput,
         strategy: dict[str, Any],
         count: int,
+        *,
+        video_intent: VideoIntent | None = None,
+        observations: list[dict[str, Any]] | None = None,
     ) -> list[PackageInput]:
         if count < 3 or count > 5:
             raise ValueError("strategic package count must be between 3 and 5")
+        if video_intent is not None:
+            return self._video_candidates(opportunity.topic, video_intent, observations or [], count)
         audience = str(strategy.get("audience") or "people seeking practical guidance")
         topic = opportunity.topic
         directions = (
@@ -85,6 +93,59 @@ class StrategicPackageGenerator:
         if len(set(fingerprints)) != len(fingerprints):
             raise ValueError("materially duplicate strategic package candidates")
         return candidates
+
+    @classmethod
+    def _video_candidates(
+        cls, topic: str, intent: VideoIntent, observations: list[dict[str, Any]], count: int,
+    ) -> list[PackageInput]:
+        intent_payload = intent.model_dump(mode="json")
+        opening = " ".join(intent.required_actions) or intent.objective
+        result = []
+        seen = set()
+        for observation in observations:
+            if not observation.get("evidence_id"):
+                continue
+            title = observation.get("title") or topic
+            focus = " ".join(title.split())[:255]
+            key = focus.casefold()
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            candidate = cls._candidate(
+                {
+                    "angle": intent.objective,
+                    "hook": intent.objective,
+                    "promise": intent.objective,
+                    "format": intent.visual_style,
+                    "expected_duration_or_size": f"{intent.duration_seconds} seconds",
+                    "opening_visual_concept": opening,
+                    "novelty": intent.objective,
+                },
+                topic=topic,
+                audience=intent.audience,
+            )
+            evidence_ids = [observation["evidence_id"]]
+            content = {
+                **candidate.content,
+                "audience_problem_or_desire": intent.objective,
+                "video_intent": intent_payload,
+                "research_focus": focus,
+                "research_evidence_ids": evidence_ids,
+                "research_review_status": "unverified",
+            }
+            result.append(PackageInput(
+                diversity_fingerprint=hashlib.sha256(
+                    json.dumps(
+                        [candidate.diversity_fingerprint, intent_payload, focus, evidence_ids],
+                        sort_keys=True,
+                    ).encode()
+                ).hexdigest()[:32],
+                content=content,
+                provenance={"generator": "observation-video-packages-v1"},
+            ))
+            if len(result) == count:
+                break
+        return result
 
     @staticmethod
     def _candidate(

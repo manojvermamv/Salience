@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from dataclasses import asdict
 from typing import Any
 
 from salience.agents.execution import AgentExecutionContext, AgentInvocation, AgentRuntime
 from salience.browser.contracts import BrowserResearchRequest, BrowserResearchTool
-from salience.research.contracts import ResearchConnector
+from salience.intelligence.video_intent import VideoIntent, research_plan
+from salience.research.contracts import ResearchConnector, VideoResearchConnector
 
 
 class ResearchAgentRuntime:
@@ -18,11 +20,19 @@ class ResearchAgentRuntime:
         self, invocation: AgentInvocation, context: AgentExecutionContext
     ) -> dict[str, Any]:
         niche = invocation.input["niche"]
-        findings = await self._connector.research(niche)
+        raw_intent = invocation.input.get("video_intent")
+        plan = research_plan(niche, VideoIntent.model_validate(raw_intent)) if raw_intent is not None else None
+        if plan is not None and isinstance(self._connector, VideoResearchConnector):
+            findings = await self._connector.research_video(plan)
+            plan_status = "findings_unreviewed" if findings else "no_findings"
+        else:
+            findings = await self._connector.research(niche)
+            plan_status = "topic_only" if findings else "no_findings"
         return {
             "contract_version": "ResearchResult@v1",
             "niche": niche,
             "source": self._source_label,
+            **({"research_plan": {**asdict(plan), "status": plan_status}} if plan is not None else {}),
             "findings": [
                 {
                     "source_uri": finding.source_uri,
@@ -46,7 +56,9 @@ class StrategyAgentRuntime:
         self, invocation: AgentInvocation, context: AgentExecutionContext
     ) -> dict[str, Any]:
         niche = invocation.input["niche"]
-        return {
+        raw_intent = invocation.input.get("video_intent")
+        intent = VideoIntent.model_validate(raw_intent) if raw_intent is not None else None
+        result = {
             "contract_version": "StrategyProposal@v1",
             "niche": niche,
             "source": self._source_label,
@@ -60,6 +72,10 @@ class StrategyAgentRuntime:
             "assumptions": ["No external source is trusted without verification."],
             "uncertainties": ["Live source availability and audience response remain unknown."],
         }
+        if intent is not None:
+            result["audience"] = intent.audience
+            result["video_intent"] = intent.model_dump(mode="json")
+        return result
 
 
 class BrowserResearchAgentRuntime:

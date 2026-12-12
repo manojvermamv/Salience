@@ -474,6 +474,13 @@ class IntelligenceRepository:
             self._exact_content_brief, brief_id, workspace_id, program_id
         )
 
+    async def evidence_ids_for_signals(
+        self, *, workspace_id: str, program_id: str, signal_ids: list[str],
+    ) -> set[str]:
+        return await asyncio.to_thread(
+            self._evidence_ids_for_signals, workspace_id, program_id, signal_ids,
+        )
+
     async def lineage_for_brief(self, brief_id: str) -> dict[str, list[str] | str]:
         return await asyncio.to_thread(self._lineage_for_brief, brief_id)
 
@@ -678,16 +685,50 @@ class IntelligenceRepository:
                 )
             )
             cursor.execute(
-                """
-                SELECT DISTINCT research_evidence_id::text
-                FROM claim_evidence
-                WHERE claim_id = ANY(%s::uuid[])
-                ORDER BY research_evidence_id::text
-                """,
+                """SELECT DISTINCT research_evidence_id::text FROM claim_evidence
+                   WHERE claim_id = ANY(%s::uuid[]) ORDER BY research_evidence_id::text""",
                 (brief["claim_ids"],),
             )
             brief["evidence_ids"] = [evidence_row[0] for evidence_row in cursor.fetchall()]
+            cursor.execute(
+                """
+                SELECT c.id::text, c.claim_text, array_agg(DISTINCT e.id::text ORDER BY e.id::text)
+                FROM claims c JOIN claim_evidence link ON link.claim_id = c.id
+                JOIN research_evidence e ON e.id = link.research_evidence_id
+                WHERE c.id = ANY(%s::uuid[]) AND c.workspace_id = %s
+                  AND c.content_program_id = %s AND c.verification_status = 'verified'
+                  AND e.workspace_id = c.workspace_id AND e.content_program_id = c.content_program_id
+                  AND link.relation = 'supporting'
+                  AND (e.expires_at IS NULL OR e.expires_at > CURRENT_TIMESTAMP)
+                GROUP BY c.id, c.claim_text
+                ORDER BY c.id
+                """,
+                (brief["claim_ids"], workspace_id, program_id),
+            )
+            brief["supported_claims"] = [
+                {"id": claim_id, "text": text, "evidence_ids": evidence_ids}
+                for claim_id, text, evidence_ids in cursor.fetchall()
+            ]
             return brief
+
+    def _evidence_ids_for_signals(
+        self, workspace_id: str, program_id: str, signal_ids: list[str],
+    ) -> set[str]:
+        with self._connect() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT DISTINCT support.research_evidence_id::text
+                FROM signal_support AS support
+                JOIN signals AS signal ON signal.id = support.signal_id
+                JOIN research_evidence AS evidence ON evidence.id = support.research_evidence_id
+                WHERE signal.id = ANY(%s::uuid[])
+                    AND signal.workspace_id = %s AND signal.content_program_id = %s
+                    AND evidence.workspace_id = signal.workspace_id
+                    AND evidence.content_program_id = signal.content_program_id
+                """,
+                (signal_ids, workspace_id, program_id),
+            )
+            return {row[0] for row in cursor.fetchall()}
 
     def _lineage_for_brief(self, brief_id: str) -> dict[str, list[str] | str]:
         with self._connect() as connection, connection.cursor() as cursor:

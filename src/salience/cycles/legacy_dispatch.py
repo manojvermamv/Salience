@@ -9,12 +9,13 @@ from typing import Literal
 from uuid import UUID, uuid4
 
 from psycopg.types.json import Jsonb
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from salience.cycles.admission import CycleAdmission
 from salience.cycles.contracts import CycleRequest
 from salience.cycles.authority import current_authority
 from salience.observability.tracing import TraceContext
+from salience.intelligence.video_intent import VideoIntent
 from salience.cycles.native_schedules import schedule_row, schedule_metadata, require_native_binding
 
 
@@ -26,6 +27,13 @@ class LegacyIntelligenceCommand(BaseModel):
     niche: str = Field(min_length=1, max_length=256, pattern=r"\S")
     dry_run: Literal[True] = True
     contract_version: Literal["LegacyIntelligenceDispatch.local.v1"] = "LegacyIntelligenceDispatch.local.v1"
+    video_intent: VideoIntent | None = None
+
+    @model_validator(mode="after")
+    def require_bounded_research_topic(self) -> "LegacyIntelligenceCommand":
+        if self.video_intent is not None:
+            self.video_intent.validate_research_topic(self.niche)
+        return self
 
 
 class LegacyBriefCommand(LegacyIntelligenceCommand):
@@ -103,7 +111,10 @@ class LegacyDispatch(LegacyPublicationCommands, CycleAdmission):
         # A resumed tick already holds this lock; reverse ordering deadlocks
         # with an API command using the same actor-scoped key.
         self._goal(connection, command.goal_id)
-        digest = sha256(json.dumps(command.model_dump(mode="json"), sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        command_payload = command.model_dump(mode="json")
+        if isinstance(command, LegacyIntelligenceCommand) and command.video_intent is None:
+            command_payload.pop("video_intent")
+        digest = sha256(json.dumps(command_payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
         # Scope idempotency to the authenticated actor, not a global job key.
         lock_key = int.from_bytes(sha256(f"legacy:{self.workspace_id}:{self.subject_id}:{command.request.idempotency_key}".encode()).digest()[:8], "big", signed=True)
         connection.execute("SELECT pg_advisory_xact_lock(%s)", (lock_key,))
@@ -135,6 +146,8 @@ class LegacyDispatch(LegacyPublicationCommands, CycleAdmission):
         workload = {"mode": "success", "contract_version": "DummyWorkflowRequest@v1"} if stage == "dummy" else {}
         if isinstance(command, LegacyIntelligenceCommand):
             workload = {"niche": command.niche, "contract_version": "IntelligenceRunRequest@v1"}
+            if command.video_intent is not None:
+                workload["video_intent"] = command.video_intent.model_dump(mode="json")
         if isinstance(command, LegacyCreativeCommand):
             stage, job_type = "creative", "creative_production"
             workload = {"brief_id": str(command.brief_id), "target_profile_key": command.target_profile_key,

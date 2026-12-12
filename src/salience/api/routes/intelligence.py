@@ -27,6 +27,7 @@ async def start_run(
             niche=payload.niche,
             dry_run=payload.dry_run,
             idempotency_key=payload.idempotency_key,
+            **({"video_intent": payload.video_intent.model_dump(mode="json")} if payload.video_intent else {}),
         )
     except (KeyError, PermissionError, ValueError) as error:
         raise HTTPException(

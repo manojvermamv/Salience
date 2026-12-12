@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime
+import re
 from email.utils import parsedate_to_datetime
 from hashlib import sha256
+from string import Formatter
 from typing import Any
+from urllib.parse import quote, urlsplit
 from xml.etree import ElementTree
 
 import httpx
@@ -15,6 +19,7 @@ from salience.research.contracts import (
     ResearchFinding,
     SourceFetchError,
     SourceFetchRequest,
+    VideoResearchRequest,
 )
 from salience.research.http import bounded_get, rate_limit_metadata
 
@@ -54,21 +59,66 @@ class ConfiguredRssResearchConnector:
         timeout_seconds: int,
         max_response_bytes: int,
         client_factory: callable = httpx.AsyncClient,
+        search_urls: tuple[str, ...] = (),
     ) -> None:
-        if not feed_urls:
-            raise ValueError("at least one RSS/Atom feed URL is required")
+        if not feed_urls and not search_urls:
+            raise ValueError("at least one RSS/Atom feed or search URL is required")
+        for template in search_urls:
+            parts = urlsplit(template)
+            fields = {field for _, field, _, _ in Formatter().parse(parts.query) if field}
+            if (
+                parts.scheme != "https" or not parts.hostname or parts.username or parts.password
+                or "{" in parts.netloc or "{" in parts.path or parts.fragment
+                or "topic" not in fields or fields - {"topic", "language", "region"}
+                or any(spec or conversion for _, _, spec, conversion in Formatter().parse(parts.query))
+            ):
+                raise ValueError("search URL must use HTTPS and bounded topic or locale query placeholders")
         self._feed_urls = feed_urls
+        self._search_urls = search_urls
         self._allowed_domains = allowed_domains
         self._timeout_seconds = timeout_seconds
         self._max_response_bytes = max_response_bytes
         self._client_factory = client_factory
 
+    async def research_video(self, request: VideoResearchRequest) -> list[ResearchFinding]:
+        # Match topic terms against the source, before adding request metadata.
+        # This is lexical relevance over configured feeds, not a language verifier.
+        terms = set(re.findall(r"[^\W_]+", request.topic.casefold()))
+        urls = self._feed_urls + tuple(
+            url.format(
+                topic=quote(request.topic, safe=""),
+                language=quote(request.language, safe=""),
+                region=quote(request.region, safe=""),
+            )
+            for url in self._search_urls
+        )
+        try:
+            async with asyncio.timeout(60):
+                findings = await self._research(request.topic, urls, allow_empty=True)
+        except TimeoutError as error:
+            raise SourceFetchError("structured RSS search exceeded its total time budget") from error
+        return [
+            finding for finding in findings
+            if terms and terms <= set(re.findall(
+                r"[^\W_]+",
+                f"{finding.content.get('title') or ''} {finding.content.get('summary') or ''}".casefold(),
+            ))
+        ]
+
     async def research(self, niche: str) -> list[ResearchFinding]:
+        if not self._feed_urls:
+            raise SourceFetchError("standard research requires a configured fixed feed or a structured video request")
+        return await self._research(niche, self._feed_urls)
+
+    async def _research(
+        self, niche: str, urls: tuple[str, ...], *, allow_empty: bool = False,
+    ) -> list[ResearchFinding]:
         findings: list[ResearchFinding] = []
         failures: list[str] = []
+        succeeded = False
         async with self._client_factory() as client:
             connector = RssAtomConnector(client=client)
-            for index, url in enumerate(self._feed_urls):
+            for index, url in enumerate(urls):
                 source_id = f"configured-rss-{index + 1}"
                 try:
                     items = await connector.fetch(
@@ -84,8 +134,9 @@ class ConfiguredRssResearchConnector:
                 except SourceFetchError as error:
                     failures.append(str(error))
                     continue
+                succeeded = True
                 findings.extend(_research_finding(item, niche) for item in items)
-        if not findings:
+        if not findings and not (allow_empty and succeeded):
             detail = "; ".join(failures) or "configured feeds produced no items"
             raise SourceFetchError(detail)
         return findings

@@ -54,6 +54,7 @@ class Settings:
     creative_provider_timeout_seconds: int
     creative_temp_directory: Path
     creative_synthesia_secret_ref: SecretReference | None
+    research_rss_search_urls: tuple[str, ...] = ()
 
     @classmethod
     def from_environment(cls) -> "Settings":
@@ -82,6 +83,7 @@ class Settings:
             model_secret_ref=_optional_secret_reference(values, "MODEL_SECRET_REF"),
             research_allowed_domains=_domain_list(values),
             research_rss_feed_urls=_url_list(values, "RESEARCH_RSS_FEED_URLS"),
+            research_rss_search_urls=_url_list(values, "RESEARCH_RSS_SEARCH_URLS"),
             research_request_timeout_seconds=_positive_integer(
                 values, "RESEARCH_REQUEST_TIMEOUT_SECONDS", default=15
             ),

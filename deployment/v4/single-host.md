@@ -78,6 +78,8 @@ compose=(env -u CONTROL_PLANE_TOKEN -u SELF_HOST_IMAGE -u SELF_HOST_CONTROL_DIR
 "${compose[@]}" ps --all
 ```
 
+For source-driven research on the private fixture API, configure comma-separated HTTPS feed URLs in `RESEARCH_RSS_FEED_URLS` and their exact hostnames in `RESEARCH_ALLOWED_DOMAINS` before starting the worker. The optional `RESEARCH_REQUEST_TIMEOUT_SECONDS` and `RESEARCH_MAX_RESPONSE_BYTES` settings bound each fetch. Configured RSS finds items by topic within those feeds. Structured requests can also query operator-configured RSS search endpoints through `RESEARCH_RSS_SEARCH_URLS`. Use `{topic}` in the URL query and optionally `{language}` and `{region}`. Search endpoint hosts must appear in the same allowlist. When both URL lists are empty the worker uses offline fixtures. Niche-only requests use fixed feeds and require at least one when a search connector is configured. Treat returned excerpts as unverified until the relevant claims are reviewed.
+
 The API starts after migrations succeed, Temporal registers the default namespace, and the current worker polls both task types. A failed dependency keeps the API from starting. Use `"${compose[@]}" ps --all` and the failing service's logs to diagnose startup.
 
 Use an unused project name and loopback port for another deployment on the same host. Use [the local API docs](http://127.0.0.1:18081/docs) with the defaults. For access through a TLS reverse proxy, set `SELF_HOST_ROOT_PATH=/salience`, and strip that prefix when proxying to loopback. The following Nginx location goes inside the TLS virtual host.

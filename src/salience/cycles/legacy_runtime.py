@@ -151,7 +151,8 @@ def legacy_execution(binding):
     return IntelligenceLoopWorkflow.run, INTELLIGENCE_WORKFLOW_TYPE, IntelligenceLoopRequest(
         workspace_id=str(binding["workspace_id"]), content_program_id=str(binding["content_program_id"]),
         niche=binding["payload"]["niche"], idempotency_key="v4-legacy:"+str(binding["operation_id"]), dry_run=True,
-        selected_opportunity_id=binding["payload"].get("selected_opportunity_id")), IntelligenceLoopWorkflow.request_cancellation
+        selected_opportunity_id=binding["payload"].get("selected_opportunity_id"),
+        video_intent=binding["payload"].get("video_intent")), IntelligenceLoopWorkflow.request_cancellation
 
 
 class LegacyIntelligenceAdapter:
@@ -357,6 +358,9 @@ class GuardedCreativeActivities(CreativeActivities):
             raise PermissionError("original fixed no-send creative payload required")
         brief = await self._state.intelligence_repository.exact_content_brief(
             brief_id=expected.brief_id, workspace_id=expected.workspace_id, program_id=expected.content_program_id)
+        # Older histories already recorded the brief before the supported-claims projection existed.
+        if "supported_claims" not in payload["brief"]:
+            brief.pop("supported_claims", None)
         if payload["brief"] != brief or ("provider_state" in payload and payload["provider_state"] != "dry_run"):
             raise PermissionError("original scoped dry creative input required")
 

@@ -366,7 +366,8 @@ def test_legacy_migration_empty_rollback_and_populated_history_preservation(lega
 
 
 @pytest.mark.asyncio
-async def test_legacy_runtime_executes_actual_intelligence_once_and_ordered_close(legacy):
+@pytest.mark.parametrize("structured", [False, True])
+async def test_legacy_runtime_executes_actual_intelligence_once_and_ordered_close(legacy, structured):
     import asyncio
     from temporalio.client import Client
     from salience.cycles.outbox import CycleOutbox
@@ -374,6 +375,20 @@ async def test_legacy_runtime_executes_actual_intelligence_once_and_ordered_clos
     from salience.cycles.legacy_runtime import build_legacy_worker
 
     bridge, command, service, database = legacy
+    if structured:
+        from salience.intelligence.video_intent import VideoIntent
+
+        command = command.model_copy(update={"video_intent": VideoIntent(
+            objective="Show the on-camera action",
+            visual_style="live_action_style",
+            audience="beginners",
+            language="en",
+            region="GB",
+            duration_seconds=35,
+            required_actions=("Show water draining",),
+            requires_subject_motion=True,
+            allow_still_fallback=False,
+        )})
     result = bridge.submit(command)
     client = await Client.connect(os.environ["TEST_TEMPORAL_TARGET"])
     outbox = CycleOutbox(database,workspace_id=service.workspace_id,delivery_lane="legacy")
@@ -391,6 +406,11 @@ async def test_legacy_runtime_executes_actual_intelligence_once_and_ordered_clos
         output = await asyncio.wait_for(execution.result(),20)
         assert output["state"] == "completed" and output["job_id"] == result["job_id"]
         assert bridge.inspect(result["job_id"])["state"] == "succeeded"
+        if structured:
+            from salience.intelligence.repository import IntelligenceRepository
+
+            brief = await IntelligenceRepository(database).brief_details(output["content_brief_id"])
+            assert brief["content"]["video_intent"] == command.video_intent.model_dump(mode="json")
         # Canonical recovery changes control state, never starts another stage.
         service.recover(result["cycle_id"],state="retry_due")
         service.recover(result["cycle_id"],state="runnable")
