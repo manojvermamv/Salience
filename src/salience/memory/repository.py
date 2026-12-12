@@ -91,6 +91,12 @@ class MemoryRepository:
     ) -> MemoryRecord:
         with self._connect() as connection, connection.cursor() as cursor:
             cursor.execute(
+                "SELECT id FROM content_programs WHERE id = %s AND workspace_id = %s FOR SHARE",
+                (program_id, workspace_id),
+            )
+            if cursor.fetchone() is None:
+                raise ValueError("memory program does not belong to the workspace")
+            cursor.execute(
                 """
                 INSERT INTO memory_records (
                     workspace_id, content_program_id, scope, content, trust_level,
@@ -143,10 +149,17 @@ class MemoryRepository:
                 """
                 SELECT id::text, workspace_id::text, content_program_id::text, scope,
                     content, trust_level, confidence, source_uri, verification_status, writer_identity
-                FROM memory_records
+                FROM memory_records AS memory
                 WHERE content_program_id = %s
+                    AND EXISTS (
+                        SELECT 1 FROM content_programs AS program
+                        WHERE program.id = memory.content_program_id
+                            AND program.workspace_id = memory.workspace_id
+                    )
                     AND scope = ANY(%s)
                     AND (expires_at IS NULL OR expires_at > CURRENT_TIMESTAMP)
+                    AND (valid_until IS NULL OR valid_until > CURRENT_TIMESTAMP)
+                    AND superseded_by IS NULL
                 ORDER BY created_at
                 """,
                 (program_id, list(scopes)),

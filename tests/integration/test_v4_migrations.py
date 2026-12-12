@@ -551,9 +551,11 @@ def test_installed_image_migrates_disposable_database_to_0046(task5_worker_image
         assert migrated.returncode == 0, migrated.stdout + migrated.stderr
 
         with psycopg.connect(database) as connection:
-            assert connection.execute(
+            revision_rows = connection.execute(
                 "SELECT version_num FROM alembic_version"
-            ).fetchall() == [(_REVISION_0046,)]
+            ).fetchall()
+            assert revision_rows == [(_REVISION_0046,)]
+            final_revision = revision_rows[0][0]
             assert _alembic_version_num_type(connection) == ("character varying", 64)
             roles_after = [
                 row[0]
@@ -617,7 +619,7 @@ def test_installed_image_migrates_disposable_database_to_0046(task5_worker_image
                 "stdout": migrated.stdout,
                 "stderr": migrated.stderr,
                 "exit_code": migrated.returncode,
-                "final_revision": _REVISION_0043,
+                "final_revision": final_revision,
                 "database_url_environment_variable": "DATABASE_URL",
             },
             "disposable_postgres": {
@@ -656,6 +658,7 @@ def test_installed_image_migrates_disposable_database_to_0046(task5_worker_image
     )
     evidence["cleanup"] = cleanup_summary["actions"]
     assert cleanup_summary["failures"] == []
+    assert evidence["migration"]["final_revision"] == _REVISION_0046
     _atomic_write_task5_evidence(evidence)
 
 

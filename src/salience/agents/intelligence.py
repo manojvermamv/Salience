@@ -36,6 +36,8 @@ class ResearchAgentRuntime:
             "findings": [
                 {
                     "source_uri": finding.source_uri,
+                    "source_identity": finding.source_identity,
+                    "fetched_at": finding.fetched_at.isoformat(),
                     "content": finding.content,
                     "trust_level": finding.trust_level,
                     "verification_status": finding.verification_status,

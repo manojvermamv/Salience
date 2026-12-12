@@ -19,14 +19,15 @@ class PluginRegistry:
             raise CompatibilityError(
                 f"plugin {manifest.plugin_id} uses incompatible contract {manifest.contract_version}"
             )
+        self._version_key(manifest.version)
         versions = self._manifests.setdefault(manifest.plugin_id, {})
         existing = versions.get(manifest.version)
         if existing is not None and existing != manifest:
             raise CompatibilityError(
                 f"plugin {manifest.plugin_id}@{manifest.version} is already registered"
             )
-        versions[manifest.version] = manifest
-        return manifest
+        versions[manifest.version] = manifest.model_copy(deep=True)
+        return manifest.model_copy(deep=True)
 
     def resolve(
         self,
@@ -42,7 +43,7 @@ class PluginRegistry:
         manifest = versions[selected_version]
         if manifest.status == "disabled" and not include_disabled:
             raise PluginDisabled(f"plugin {plugin_id}@{selected_version} is disabled")
-        return manifest
+        return manifest.model_copy(deep=True)
 
     def validate(self, plugin_id: str, capability: str, version: str | None = None) -> PluginManifest:
         manifest = self.resolve(plugin_id, version)
@@ -54,11 +55,14 @@ class PluginRegistry:
         manifest = self.resolve(plugin_id, version, include_disabled=True)
         disabled = manifest.model_copy(update={"status": "disabled"})
         self._manifests[plugin_id][version] = disabled
-        return disabled
+        return disabled.model_copy(deep=True)
 
     def history(self, plugin_id: str) -> tuple[PluginManifest, ...]:
         versions = self._manifests.get(plugin_id, {})
-        return tuple(versions[version] for version in sorted(versions, key=self._version_key))
+        return tuple(
+            versions[version].model_copy(deep=True)
+            for version in sorted(versions, key=self._version_key)
+        )
 
     def manifests(self, *, include_disabled: bool = False) -> tuple[PluginManifest, ...]:
         manifests: list[PluginManifest] = []

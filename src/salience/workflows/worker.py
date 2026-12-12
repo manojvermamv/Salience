@@ -657,12 +657,19 @@ async def run_routed_worker(
                     break
             if run_task.done():
                 break
-            if current.expires_at <= now():
+            remaining = (current.expires_at - now()).total_seconds()
+            if remaining <= 0:
                 raise PermissionError("route lease expired before renewal")
-            renewed = route_authority.renew_slot(current)
-            if not isinstance(renewed, RouteLease):
-                raise PermissionError("route authority returned an invalid renewal")
-            _validate_routed_lease(route, renewed, route_authority, now=now())
+            # Reserve half of the trusted lease window for shutdown and readback.
+            # A timed-out authority call may finish later. The worker still drains
+            # under its last confirmed lease and cannot use the late response.
+            async with asyncio.timeout(remaining / 2):
+                renewed = await asyncio.to_thread(route_authority.renew_slot, current)
+                if not isinstance(renewed, RouteLease):
+                    raise PermissionError("route authority returned an invalid renewal")
+                await asyncio.to_thread(
+                    _validate_routed_lease, route, renewed, route_authority, now=now(),
+                )
             if (
                 renewed.route_id != current.route_id
                 or renewed.slot_id != current.slot_id

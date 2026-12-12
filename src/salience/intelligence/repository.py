@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from datetime import datetime
 from typing import Any
 from uuid import UUID
 
@@ -97,6 +98,8 @@ class IntelligenceRepository:
         content_hash: str,
         idempotency_key: str,
         trace_id: str,
+        source_identity: str | None = None,
+        fetched_at: datetime | None = None,
     ) -> str:
         return await self._thread(
             """
@@ -105,7 +108,7 @@ class IntelligenceRepository:
                 verification_status, provenance, research_source_id, research_fetch_id,
                 source_trust, content_hash, idempotency_key, source_identity
             ) VALUES (
-                %s, %s, %s, CURRENT_TIMESTAMP, %s::jsonb, 'untrusted_external',
+                %s, %s, %s, COALESCE(%s, CURRENT_TIMESTAMP), %s::jsonb, 'untrusted_external',
                 'unverified', %s::jsonb, %s, %s, 'untrusted_external', %s, %s, %s
             )
             ON CONFLICT (content_program_id, idempotency_key)
@@ -116,13 +119,14 @@ class IntelligenceRepository:
                 workspace_id,
                 program_id,
                 source_uri,
+                fetched_at,
                 _json(content),
                 _json({"trace_id": trace_id, "source_uri": source_uri}),
                 source_id,
                 fetch_id,
                 content_hash,
                 idempotency_key,
-                source_uri,
+                source_identity or source_uri,
             ),
         )
 

@@ -48,6 +48,11 @@ async def test_selected_brief_uses_original_permit_job_and_workflow(legacy):
         assert result["job_id"] == submitted["job_id"] and result["state"] == "completed"
         with psycopg.connect(database) as connection:
             assert str(connection.execute("SELECT topic_opportunity_id FROM content_brief_versions WHERE id=%s", (result["content_brief_id"],)).fetchone()[0]) == str(command.selected_opportunity_id)
+            queued = connection.execute(
+                "SELECT topic_opportunity_id FROM content_queue_entries WHERE id=%s",
+                (result["queue_entry_id"],),
+            ).fetchone()
+            assert queued == (command.selected_opportunity_id,)
             assert connection.execute("SELECT count(*) FROM v4_permit_claims WHERE cycle_id=%s", (submitted["cycle_id"],)).fetchone()[0] == 1
         service.close(submitted["cycle_id"], disposition="completed", reason="Selected brief verified")
         assert await box.dispatch_one(transport)

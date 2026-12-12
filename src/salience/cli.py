@@ -66,6 +66,7 @@ def main(arguments: Sequence[str] | None = None) -> None:
     intelligence_start.add_argument("--program-id", required=True)
     intelligence_start.add_argument("--niche", required=True)
     intelligence_start.add_argument("--idempotency-key", required=True)
+    intelligence_start.add_argument("--video-intent-json", type=Path)
     intelligence_start.add_argument("--dry-run", action=argparse.BooleanOptionalAction, default=True)
     intelligence_inspect = intelligence_commands.add_parser("inspect")
     intelligence_inspect.add_argument("job_id")
@@ -82,6 +83,8 @@ def main(arguments: Sequence[str] | None = None) -> None:
     intelligence_brief.add_argument("--dry-run", action=argparse.BooleanOptionalAction, default=True)
     intelligence_inspect_brief = intelligence_commands.add_parser("inspect-brief")
     intelligence_inspect_brief.add_argument("brief_id")
+    intelligence_resume_brief = intelligence_commands.add_parser("resume-brief")
+    intelligence_resume_brief.add_argument("job_id")
     creative = subcommands.add_parser("creative")
     creative_commands = creative.add_subparsers(dest="creative_command", required=True)
     creative_start = creative_commands.add_parser("start")
@@ -500,6 +503,15 @@ def main(arguments: Sequence[str] | None = None) -> None:
     elif parsed.command == "jobs":
         result = _request(method="GET", path=f"/v1/jobs/{parsed.job_id}/inspection")
     elif parsed.command == "intelligence" and parsed.intelligence_command == "start":
+        video_fields = {}
+        if parsed.video_intent_json is not None:
+            try:
+                intent = json.loads(parsed.video_intent_json.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as error:
+                parser.error(f"cannot read video intent JSON: {error}")
+            if not isinstance(intent, dict):
+                parser.error("video intent JSON must contain an object")
+            video_fields["video_intent"] = intent
         result = _request(
             method="POST",
             path="/v1/intelligence/runs",
@@ -510,6 +522,7 @@ def main(arguments: Sequence[str] | None = None) -> None:
                 "niche": parsed.niche,
                 "dry_run": parsed.dry_run,
                 "idempotency_key": parsed.idempotency_key,
+                **video_fields,
             },
         )
     elif parsed.command == "intelligence" and parsed.intelligence_command == "inspect":
@@ -525,6 +538,20 @@ def main(arguments: Sequence[str] | None = None) -> None:
                 "dry_run": parsed.dry_run,
             },
         )
+    elif parsed.command == "intelligence" and parsed.intelligence_command == "resume-brief":
+        run = _request(method="GET", path=f"/v1/intelligence/runs/{parsed.job_id}")
+        if run.get("state") != "succeeded":
+            parser.error(f"intelligence job must be succeeded (current state: {run.get('state')})")
+        output = run.get("output")
+        brief_id = output.get("content_brief_id") if isinstance(output, dict) else None
+        if not isinstance(brief_id, str) or not brief_id.strip():
+            parser.error("succeeded intelligence job has no output.content_brief_id")
+        brief_path = f"/v1/intelligence/briefs/{brief_id}"
+        result = {
+            "content_brief_id": brief_id,
+            "brief": _request(method="GET", path=brief_path),
+            "lineage": _request(method="GET", path=f"{brief_path}/lineage"),
+        }
     elif parsed.command == "intelligence" and parsed.intelligence_command == "inspect-brief":
         result = _request(method="GET", path=f"/v1/intelligence/briefs/{parsed.brief_id}")
     elif parsed.command == "intelligence":

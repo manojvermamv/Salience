@@ -81,3 +81,22 @@ def test_creative_registry_rejects_provider_metadata_without_lifecycle_selection
 
     with pytest.raises(ValueError, match="rate_state"):
         registry.register(incomplete)
+
+
+def test_registry_rejects_versions_it_cannot_order():
+    registry = PluginRegistry(supported_contract_version="1.0")
+    with pytest.raises(CompatibilityError, match="invalid plugin version"):
+        registry.register(manifest(version="not-a-version"))
+    assert registry.history("mock.external.effect") == ()
+
+
+def test_registry_keeps_private_copies_of_manifest_metadata():
+    registry = PluginRegistry(supported_contract_version="1.0")
+    supplied = manifest(provider_metadata={"settings": {"mode": "fixture"}})
+    registered = registry.register(supplied)
+    supplied.provider_metadata["settings"]["mode"] = "changed"
+    registered.provider_metadata["settings"]["mode"] = "changed"
+    resolved = registry.resolve(supplied.plugin_id)
+    assert resolved.provider_metadata["settings"]["mode"] == "fixture"
+    resolved.provider_metadata["settings"]["mode"] = "changed"
+    assert registry.history(supplied.plugin_id)[0].provider_metadata["settings"]["mode"] == "fixture"

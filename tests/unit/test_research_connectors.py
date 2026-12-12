@@ -1,11 +1,67 @@
 from datetime import UTC, datetime
+import gzip
 
 import httpx
 import pytest
 
-from salience.research.contracts import SourceFetchRequest
+from salience.research.contracts import SourceFetchError, SourceFetchRequest
 from salience.research.hacker_news import HackerNewsConnector
+from salience.research.http import bounded_get
 from salience.research.rss import ConfiguredRssResearchConnector, RssAtomConnector
+
+
+@pytest.mark.asyncio
+async def test_bounded_get_stops_reading_and_closes_an_oversize_stream() -> None:
+    chunks_read = []
+    closed = False
+
+    class FeedStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for chunk in (b"1234", b"5678", b"unneeded"):
+                chunks_read.append(chunk)
+                yield chunk
+
+        async def aclose(self):
+            nonlocal closed
+            closed = True
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(
+        lambda _: httpx.Response(200, stream=FeedStream()),
+    )) as client:
+        with pytest.raises(SourceFetchError, match="exceeded configured byte limit"):
+            await bounded_get(
+                client,
+                SourceFetchRequest("feed", "v1", "https://feeds.example/rss.xml",
+                                   frozenset({"feeds.example"}), 2, 5),
+                accepted_content_types=frozenset({"application/rss+xml"}),
+            )
+
+    assert chunks_read == [b"1234", b"5678"]
+    assert closed
+
+
+@pytest.mark.asyncio
+async def test_bounded_get_preserves_decoded_body_at_byte_limit() -> None:
+    body = b"<rss><channel/></rss>"
+    headers = {
+        "content-type": "application/rss+xml",
+        "content-encoding": "gzip",
+        "retry-after": "5",
+    }
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(
+        lambda _: httpx.Response(200, stream=httpx.ByteStream(gzip.compress(body)), headers=headers),
+    )) as client:
+        response = await bounded_get(
+            client,
+            SourceFetchRequest("feed", "v1", "https://feeds.example/rss.xml",
+                               frozenset({"feeds.example"}), 2, len(body)),
+            accepted_content_types=frozenset({"application/rss+xml"}),
+        )
+
+    assert response.content == body
+    assert response.headers["content-encoding"] == "gzip"
+    assert response.headers["retry-after"] == "5"
 
 
 @pytest.mark.asyncio

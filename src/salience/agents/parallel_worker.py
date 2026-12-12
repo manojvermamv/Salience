@@ -20,10 +20,11 @@ class ParallelTeamWorker:
 
     async def execute(self, task):
         try:
-            if not await asyncio.to_thread(self.store.active, task):
+            remaining = await asyncio.to_thread(self.store.remaining_active_seconds, task)
+            if remaining <= 0:
                 await asyncio.to_thread(self.store.finish, task, state='unknown', error='AuthorityChanged')
                 return
-            async with asyncio.timeout(task['timeout_seconds']):
+            async with asyncio.timeout(remaining):
                 result = await self.store.service.invoke_child(
                     AgentInvocation(task['agent_manifest']['agent_id'], task['input_payload'], mode='async'),
                     parent_context(task['parent_context']), run_id=task['id'],

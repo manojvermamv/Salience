@@ -195,20 +195,55 @@ class ParallelTeamStore:
             self.lock_workspace(c);self.reconcile(c)
             current=c.execute('SELECT * FROM parallel_agent_tasks WHERE id=%s AND workspace_id=%s FOR UPDATE',(task['id'],self.workspace_id)).fetchone()
             if not current or current['state']!='running' or current['claim_id']!=task['claim_id']:return False
+            if state == 'succeeded':
+                # current_authority holds the identity lock through this transaction,
+                # ordering completion with changes to the actor's scoped grants.
+                try:
+                    self._require_current_task_authority(c, task)
+                except (PermissionError, LookupError):
+                    self._terminal(c, current, 'unknown', 'AuthorityChanged')
+                    return False
+                if not self._remaining_claim_seconds(c, task):
+                    self._terminal(c, current, 'unknown', 'Interrupted')
+                    return False
             self._terminal(c,current,state,error,output)
             return True
 
-    def active(self,task):
+    def _require_current_task_authority(self, connection, task):
+        actor = task['actor_id']
+        context = task['parent_context']
+        if current_authority(connection, self.workspace_id, actor, 'agents:delegate') != context['authority']:
+            raise PermissionError('admitted authority changed')
+        for scope in sorted(set(context['tool_scopes'] + context['memory_scopes'] + context['delegated_authority'])):
+            current_authority(connection, self.workspace_id, actor, scope)
+        for pinned in (task['plan']['lead_manifest'], task['agent_manifest']):
+            if self.manifest(pinned['agent_id']).model_dump(mode='json') != pinned:
+                raise PermissionError('pinned agent version changed')
+            row = connection.execute(
+                'SELECT status FROM agent_versions WHERE agent_id=%s AND version=%s',
+                (pinned['agent_id'], pinned['version']),
+            ).fetchone()
+            if not row or row['status'] != 'enabled':
+                raise PermissionError('canonical agent version disabled')
+
+    def _remaining_claim_seconds(self, connection, task):
+        row = connection.execute(
+            """SELECT EXTRACT(epoch FROM (LEAST(t.lease_until, p.deadline) - clock_timestamp())) AS remaining
+               FROM parallel_agent_tasks t
+               JOIN parallel_agent_teams p ON p.id=t.team_run_id AND p.workspace_id=t.workspace_id
+               WHERE t.id=%s AND t.workspace_id=%s AND t.state='running' AND t.claim_id=%s
+                 AND NOT p.cancelled""",
+            (task['id'], self.workspace_id, task['claim_id']),
+        ).fetchone()
+        return max(0.0, float(row['remaining'])) if row else 0.0
+
+    def remaining_active_seconds(self, task):
         with self.connect() as c:
-            row=c.execute("SELECT state,claim_id FROM parallel_agent_tasks WHERE id=%s AND workspace_id=%s",(task['id'],self.workspace_id)).fetchone()
-            if not row or row['state']!='running' or row['claim_id']!=task['claim_id']:return False
             try:
-                authority=current_authority(c,self.workspace_id,task['actor_id'],'agents:delegate')
-                if authority!=task['parent_context']['authority']:return False
-                for scope in sorted(set(task['parent_context']['tool_scopes']+task['parent_context']['memory_scopes']+task['parent_context']['delegated_authority'])):current_authority(c,self.workspace_id,task['actor_id'],scope)
-                for pinned in (task['plan']['lead_manifest'],task['agent_manifest']):
-                    if self.manifest(pinned['agent_id']).model_dump(mode='json')!=pinned:return False
-                    row=c.execute('SELECT status FROM agent_versions WHERE agent_id=%s AND version=%s',(pinned['agent_id'],pinned['version'])).fetchone()
-                    if not row or row['status']!='enabled':return False
-                return True
-            except (PermissionError,LookupError):return False
+                self._require_current_task_authority(c, task)
+            except (PermissionError, LookupError):
+                return 0.0
+            return self._remaining_claim_seconds(c, task)
+
+    def active(self, task):
+        return self.remaining_active_seconds(task) > 0

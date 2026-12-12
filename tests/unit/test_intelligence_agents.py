@@ -66,3 +66,46 @@ async def test_browser_agent_forwards_canonical_run_lineage() -> None:
     assert browser_tool.request.tool_run_id == f"browser:{run_id}"
     assert browser_tool.request.trace_id == trace_context.trace_id
     assert output["trust_level"] == "untrusted_external"
+
+
+def test_external_finding_keeps_only_supplied_scoring_features():
+    from salience.workflows.intelligence import _source_from_finding
+
+    source = _source_from_finding({
+        "source_uri": "https://research.example/item",
+        "content": {"title": "Source title", "features": {"confidence": 0.5}},
+        "provenance": {"connector": "rss_atom"},
+    }, "Topic")
+    assert source.features == {"confidence": 0.5}
+
+
+@pytest.mark.asyncio
+async def test_normalize_links_shared_item_ids_to_their_own_source():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from salience.workflows.intelligence import IntelligenceActivities
+
+    repository = SimpleNamespace(
+        record_signal=AsyncMock(side_effect=["signal-a", "signal-b"]),
+        link_signal_support=AsyncMock(),
+    )
+    activities = IntelligenceActivities(SimpleNamespace(repository=repository))
+    activities._run = AsyncMock(return_value=SimpleNamespace(
+        workspace_id="workspace", content_program_id="program",
+        trace_context=SimpleNamespace(trace_id="trace"),
+    ))
+    activities._checkpoint = AsyncMock()
+    await activities.normalize({"observations": [
+        {
+            "source_id": suffix, "resource_identity": "same-guid",
+            "canonical_url": f"https://{suffix}.example/item", "raw_hash": suffix,
+            "content": {"title": suffix}, "title": suffix, "features": {},
+            "evidence_id": f"evidence-{suffix}", "fetch_id": f"fetch-{suffix}",
+        }
+        for suffix in ("a", "b")
+    ]})
+    links = repository.link_signal_support.await_args_list
+    assert {(call.kwargs["source_id"], call.kwargs["evidence_id"]) for call in links} == {
+        ("a", "evidence-a"), ("b", "evidence-b"),
+    }

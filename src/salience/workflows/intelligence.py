@@ -176,8 +176,9 @@ class IntelligenceActivities:
                 trace_id=run.trace_context.trace_id,
             )
             evidence_identity = source.resource_identity
-            if request.video_intent is not None:
+            if request.video_intent is not None or source.provenance.get("source_kind") != "fixture":
                 evidence_identity = _hash({
+                    "source_id": source_id,
                     "resource_identity": source.resource_identity,
                     "canonical_url": source.canonical_url,
                     "content_hash": raw_hash,
@@ -188,6 +189,8 @@ class IntelligenceActivities:
                 source_id=source_id,
                 fetch_id=fetch_id,
                 source_uri=source.canonical_url,
+                source_identity=source.resource_identity,
+                fetched_at=source.fetched_at,
                 content=source.content,
                 content_hash=raw_hash,
                 idempotency_key=f"{run.job_id}:evidence:{evidence_identity}",
@@ -226,10 +229,13 @@ class IntelligenceActivities:
     @activity.defn(name="salience.intelligence.normalize")
     async def normalize(self, payload: dict[str, Any]) -> dict[str, Any]:
         run = await self._run()
-        signals = [
-            normalize_fetched_source(_source_from_observation(observation))
-            for observation in payload["observations"]
-        ]
+        signals = []
+        observations_by_support = {}
+        for observation in payload["observations"]:
+            signal = normalize_fetched_source(_source_from_observation(observation))
+            signals.append(signal)
+            key = (signal.canonical_url, observation["source_id"], observation["resource_identity"])
+            observations_by_support.setdefault(key, []).append(observation)
         merged = SignalDeduplicator().merge(signals)
         persisted: list[dict[str, Any]] = []
         for signal in merged:
@@ -246,18 +252,15 @@ class IntelligenceActivities:
                 trace_id=run.trace_context.trace_id,
             )
             for support in signal.supports:
-                matching = next(
-                    observation
-                    for observation in payload["observations"]
-                    if observation["resource_identity"] == support.resource_identity
-                )
-                await self._state.repository.link_signal_support(
-                    signal_id=signal_id,
-                    evidence_id=matching["evidence_id"],
-                    fetch_id=matching["fetch_id"],
-                    source_id=matching["source_id"],
-                    trace_id=run.trace_context.trace_id,
-                )
+                key = (signal.canonical_url, support.source_id, support.resource_identity)
+                for matching in observations_by_support[key]:
+                    await self._state.repository.link_signal_support(
+                        signal_id=signal_id,
+                        evidence_id=matching["evidence_id"],
+                        fetch_id=matching["fetch_id"],
+                        source_id=matching["source_id"],
+                        trace_id=run.trace_context.trace_id,
+                    )
             persisted.append(
                 {
                     "id": signal_id,
@@ -366,7 +369,7 @@ class IntelligenceActivities:
             if "video_intent" in payload:
                 return {**payload, "denial_reason": "video_research_no_opportunities"}
             raise RuntimeError("research produced no ranked opportunity")
-        selected = payload["opportunities"][0]
+        selected = await self._selected_opportunity(run, payload)
         queue_id = await self._state.repository.record_queue_entry(
             workspace_id=str(run.workspace_id),
             program_id=str(run.content_program_id),
@@ -376,7 +379,7 @@ class IntelligenceActivities:
             trace_id=run.trace_context.trace_id,
         )
         await self._checkpoint("content_queue.updated")
-        return {**payload, "queue_entry_id": queue_id}
+        return {**payload, "queue_entry_id": queue_id, "selected_opportunity": selected}
 
     async def _video_observations(
         self, run: CanonicalRun, signal_ids: list[str], observations: list[dict[str, Any]],
@@ -386,9 +389,7 @@ class IntelligenceActivities:
         )
         return [observation for observation in observations if observation["evidence_id"] in evidence_ids]
 
-    @activity.defn(name="salience.intelligence.packages")
-    async def packages(self, payload: dict[str, Any]) -> dict[str, Any]:
-        run = await self._run()
+    async def _selected_opportunity(self, run: CanonicalRun, payload: dict[str, Any]) -> dict[str, Any]:
         selected = next(
             (
                 item
@@ -402,6 +403,14 @@ class IntelligenceActivities:
                 opportunity_id=payload["selected_opportunity_id"],
                 program_id=str(run.content_program_id),
             )
+        return selected
+
+    @activity.defn(name="salience.intelligence.packages")
+    async def packages(self, payload: dict[str, Any]) -> dict[str, Any]:
+        run = await self._run()
+        selected = payload.get("selected_opportunity")
+        if selected is None:
+            selected = await self._selected_opportunity(run, payload)
         opportunity = OpportunityInput(
             fingerprint=selected.get("fingerprint", _hash({"opportunity_id": selected["id"]})),
             topic=selected["topic"],
@@ -730,6 +739,16 @@ def _source_from_finding(finding: dict[str, Any], niche: str) -> FetchedSource:
     source_uri = str(finding["source_uri"])
     provenance = dict(finding.get("provenance", {}))
     raw_payload = json.dumps(content, sort_keys=True).encode()
+    features = {
+        name: value for name, value in dict(content.get("features", {})).items()
+        if isinstance(value, int | float) and not isinstance(value, bool)
+    }
+    if provenance.get("source_kind") == "fixture":
+        features = {
+            "freshness": 0.8, "velocity": 0.4, "niche_relevance": 0.8,
+            "audience_relevance": 0.7, "saturation": 0.2, "novelty": 0.4,
+            "confidence": 0.6, "risk": 0.1, **features,
+        }
     return FetchedSource(
         source_id=str(provenance.get("source_id", "fixture_research")),
         source_version=str(provenance.get("source_version", "1.0.0")),
@@ -738,26 +757,12 @@ def _source_from_finding(finding: dict[str, Any], niche: str) -> FetchedSource:
         canonical_url=source_uri,
         raw_identity=str(finding.get("source_identity") or source_uri),
         raw_hash=hashlib.sha256(raw_payload).hexdigest(),
-        fetched_at=datetime.now(UTC),
+        fetched_at=datetime.fromisoformat(finding["fetched_at"]) if finding.get("fetched_at") else datetime.now(UTC),
         published_at=None,
         title=str(content.get("title") or f"{niche} audience research"),
         content=content,
         raw_payload=raw_payload,
-        features={
-            "freshness": 0.8,
-            "velocity": 0.4,
-            "niche_relevance": 0.8,
-            "audience_relevance": 0.7,
-            "saturation": 0.2,
-            "novelty": 0.4,
-            "confidence": 0.6,
-            "risk": 0.1,
-            **{
-                name: value
-                for name, value in dict(content.get("features", {})).items()
-                if isinstance(value, int | float)
-            },
-        },
+        features=features,
         rate_limit={},
         trust_level="untrusted_external",
         provenance={

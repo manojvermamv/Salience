@@ -34,3 +34,14 @@ def test_duplicate_resource_observations_merge_and_keep_all_supports() -> None:
     assert {support.source_id for support in merged[0].supports} == {"rss", "hn"}
     assert merged[0].canonical_url == "https://example.test/garden-trends"
     assert merged[0].feature_availability["missing"]
+
+
+def test_source_identity_preserves_url_path_and_query_case():
+    from dataclasses import replace
+
+    original = source("rss", "guid")
+    signals = SignalDeduplicator().merge([
+        normalize_fetched_source(replace(original, canonical_url=url))
+        for url in ("https://example.test/Story?ref=A", "https://example.test/story?ref=a")
+    ])
+    assert len({signal.fingerprint for signal in signals}) == 2

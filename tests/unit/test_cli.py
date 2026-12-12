@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from salience import cli
 
 
@@ -180,3 +182,65 @@ def test_cli_uses_signed_fixture_cutover_contract(monkeypatch, capsys) -> None:
     ]
     assert all(entry[3]["Authorization"] == "Bearer signed-fixture" for entry in captured)
     capsys.readouterr()
+
+
+def test_intelligence_resume_brief_uses_completed_job_and_only_gets(monkeypatch, capsys):
+    calls = []
+    responses = {
+        "/v1/intelligence/runs/job": {
+            "state": "succeeded", "output": {"state": "completed", "content_brief_id": "brief"},
+        },
+        "/v1/intelligence/briefs/brief": {"brief_id": "brief"},
+        "/v1/intelligence/briefs/brief/lineage": {"claim_ids": []},
+    }
+
+    def request(*, method, path):
+        calls.append((method, path))
+        return responses[path]
+
+    monkeypatch.setattr(cli, "_request", request)
+    cli.main(["intelligence", "resume-brief", "job"])
+    assert calls == [("GET", path) for path in responses]
+    assert json.loads(capsys.readouterr().out) == {
+        "content_brief_id": "brief",
+        "brief": {"brief_id": "brief"},
+        "lineage": {"claim_ids": []},
+    }
+
+
+@pytest.mark.parametrize(("run", "message"), [
+    ({"state": "running", "output": {}}, "current state: running"),
+    ({"state": "succeeded", "output": {"brief_id": "wrong-key"}}, "output.content_brief_id"),
+])
+def test_intelligence_resume_brief_stops_without_a_canonical_id(monkeypatch, capsys, run, message):
+    calls = []
+
+    def request(*, method, path):
+        calls.append((method, path))
+        return run
+
+    monkeypatch.setattr(cli, "_request", request)
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["intelligence", "resume-brief", "job"])
+    assert exc.value.code == 2
+    assert message in capsys.readouterr().err
+    assert calls == [("GET", "/v1/intelligence/runs/job")]
+
+
+def test_cli_submits_video_intent_from_json_file(monkeypatch, tmp_path, capsys):
+    intent = {"required_actions": ["Show the first step", "Show the result"]}
+    path = tmp_path / "intent.json"
+    path.write_text(json.dumps(intent), encoding="utf-8")
+
+    def request(*, method, path, payload):
+        assert method == "POST" and path == "/v1/intelligence/runs"
+        assert payload["video_intent"] == intent
+        assert payload["dry_run"] is True
+        return {"job_id": "job"}
+
+    monkeypatch.setattr(cli, "_request", request)
+    cli.main([
+        "intelligence", "start", "--workspace-id", "workspace", "--program-id", "program",
+        "--niche", "Demonstration", "--idempotency-key", "test", "--video-intent-json", str(path),
+    ])
+    assert json.loads(capsys.readouterr().out)["job_id"] == "job"

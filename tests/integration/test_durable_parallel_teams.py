@@ -136,6 +136,55 @@ async def test_mixed_results_revocation_and_cancellation(setup_team):
     assert all(t['status']=='held' for t in store.inspect(actor,run['run_id'])['tasks'])
     with pytest.raises(PermissionError):store.submit(actor,plan,'after-revoke')
 
+
+@pytest.mark.asyncio
+async def test_expired_durable_claim_cannot_enter_runtime(setup_team):
+    _, _, actor, _, service, store, plan = setup_team
+    entered = []
+
+    class Runtime:
+        async def invoke(self, invocation, context):
+            entered.append(context.run_id)
+            return {"unexpected": True}
+
+    service._runtimes[plan.lead_agent_id] = Runtime()
+    run = store.submit(actor, plan.model_copy(update={"timeout_seconds": 1}), "expired-start")
+    task = store.claim()
+    assert task is not None
+    with store.connect() as connection:
+        connection.execute(
+            """SELECT pg_sleep(GREATEST(0, EXTRACT(epoch FROM (lease_until - clock_timestamp()))) + 0.02)
+               FROM parallel_agent_tasks WHERE id=%s""", (task["id"],),
+        )
+
+    await ParallelTeamWorker(store).execute(task)
+
+    assert entered == []
+    result = store.inspect(actor, run["run_id"])["tasks"][0]
+    assert result["status"] == "unknown"
+    assert result["output"] is None
+
+
+def test_revoked_scope_prevents_committing_running_task_success(setup_team):
+    _, workspace, actor, _, _, store, plan = setup_team
+    run = store.submit(actor, plan, "revoked-completion")
+    task = store.claim()
+    assert task is not None
+    assert store.active(task)
+    with store.connect() as connection:
+        connection.execute(
+            "UPDATE permission_grants SET effect='deny' WHERE workspace_id=%s AND scope='demo:read'",
+            (workspace,),
+        )
+
+    assert not store.finish(task, state="succeeded", output={"late": True})
+
+    result = store.inspect(actor, run["run_id"])["tasks"][0]
+    assert result["status"] == "unknown"
+    assert result["output"] is None
+    assert result["error_type"] == "AuthorityChanged"
+
+
 def test_started_team_with_completed_or_unknown_child_and_queued_siblings_is_running(setup_team):
     db,workspace,actor,registry,service,store,plan=setup_team
     run=store.submit(actor,plan.model_copy(update={'max_concurrency':1}),'progressed-status')

@@ -200,3 +200,21 @@ def test_sdk_preserves_fixture_cutover_keys_and_shared_http_contract(monkeypatch
         ("POST", "https://api.example/v1/v4/goals/goal-1/schedule-cutover/poll", {"expected_revision": 2, "idempotency_key": "poll"}),
         ("POST", "https://api.example/v1/v4/goals/goal-1/schedule-cutover/rollback", {"idempotency_key": "rollback"}),
     ]
+
+
+def test_sdk_submits_structured_video_intent(monkeypatch):
+    from salience.sdk.client import IntelligenceClient
+
+    intent = {"required_actions": ["Show the first step", "Show the result"]}
+    calls = []
+
+    def request(self, method, path, payload):
+        calls.append((method, path, payload))
+        return {"job_id": "job", "state": "running", "dry_run": True, "trace_id": "trace"}
+
+    monkeypatch.setattr(IntelligenceClient, "_request", request)
+    IntelligenceClient("https://api.example", "fixture").start(
+        workspace_id="workspace", content_program_id="program", niche="Demonstration",
+        idempotency_key="test", video_intent=intent,
+    )
+    assert calls[0][2]["video_intent"] == intent

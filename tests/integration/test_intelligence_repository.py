@@ -1,6 +1,8 @@
+from datetime import UTC, datetime
 import os
 from uuid import uuid4
 
+import psycopg
 import pytest
 
 from salience.intelligence.contracts import (
@@ -62,6 +64,7 @@ async def test_intelligence_repository_is_idempotent_and_preserves_brief_lineage
         fetch=fetch_input,
         trace_id="trace-fetch",
     )
+    fetched_at = datetime(2026, 9, 12, 3, tzinfo=UTC)
     evidence_id = await repository.record_evidence(
         workspace_id=workspace.workspace_id,
         program_id=program.content_program_id,
@@ -72,7 +75,14 @@ async def test_intelligence_repository_is_idempotent_and_preserves_brief_lineage
         content_hash="a" * 64,
         idempotency_key="evidence-42",
         trace_id="trace-evidence",
+        source_identity=fetch_input.resource_identity,
+        fetched_at=fetched_at,
     )
+    with psycopg.connect(os.environ["TEST_DATABASE_URL"]) as connection:
+        assert connection.execute(
+            "SELECT source_identity, fetched_at FROM research_evidence WHERE id = %s",
+            (evidence_id,),
+        ).fetchone() == (fetch_input.resource_identity, fetched_at)
     signal_id = await repository.record_signal(
         workspace_id=workspace.workspace_id,
         program_id=program.content_program_id,

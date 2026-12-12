@@ -93,7 +93,15 @@ class IntelligenceRunResponse(BaseModel):
     state: str
     dry_run: bool
     trace_id: str
-    output: dict[str, object] = Field(default_factory=dict)
+    output: dict[str, object] = Field(
+        default_factory=dict,
+        description=(
+            "May be empty while the job runs. For a completed job that created a brief, "
+            "read output.content_brief_id after the top-level state is succeeded. "
+            "The nested output.state can be completed."
+        ),
+        examples=[{}, {"state": "completed", "content_brief_id": "5fc23823-d276-4774-8b5d-a3cb3a60199d"}],
+    )
 
 
 class IntelligenceScheduleRequest(BaseModel):

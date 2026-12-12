@@ -131,6 +131,7 @@ class IntelligenceClient(_ControlClient):
         niche: str,
         idempotency_key: str,
         dry_run: bool = True,
+        video_intent: dict[str, Any] | None = None,
     ) -> IntelligenceRunView:
         return IntelligenceRunView.model_validate(
             self._request(
@@ -143,6 +144,7 @@ class IntelligenceClient(_ControlClient):
                     "niche": niche,
                     "dry_run": dry_run,
                     "idempotency_key": idempotency_key,
+                    **({"video_intent": video_intent} if video_intent is not None else {}),
                 },
             )
         )

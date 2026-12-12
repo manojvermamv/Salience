@@ -49,7 +49,7 @@ def normalize_fetched_source(source: FetchedSource) -> CanonicalSignal:
         if name in SIGNAL_FEATURES and isinstance(value, int | float)
     }
     return CanonicalSignal(
-        fingerprint=_fingerprint(canonical_url or topic),
+        fingerprint=_fingerprint(canonical_url, topic),
         topic=topic,
         canonical_url=canonical_url,
         features=features,
@@ -90,7 +90,7 @@ class SignalDeduplicator:
         )
         features["source_diversity"] = _clamp(len({support.source_id for support in unique_supports}) / 3)
         return CanonicalSignal(
-            fingerprint=_fingerprint(first.canonical_url or first.topic),
+            fingerprint=_fingerprint(first.canonical_url, first.topic),
             topic=first.topic,
             canonical_url=first.canonical_url,
             features=features,
@@ -110,8 +110,8 @@ def _canonical_url(value: str) -> str:
     return urlunsplit((parsed.scheme.lower(), netloc, path, parsed.query, ""))
 
 
-def _fingerprint(value: str) -> str:
-    normalized = re.sub(r"\s+", " ", value.lower()).strip()
+def _fingerprint(canonical_url: str, topic: str) -> str:
+    normalized = canonical_url or re.sub(r"\s+", " ", topic.lower()).strip()
     return hashlib.sha256(normalized.encode()).hexdigest()[:32]
 
 

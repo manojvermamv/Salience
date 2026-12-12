@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from importlib import import_module
 from pathlib import Path
 import sys
-from threading import Barrier
+from threading import Barrier, Event
 from types import SimpleNamespace
 from uuid import UUID
 
@@ -927,6 +927,60 @@ async def test_route_renewal_loss_drains_before_expiry_and_preserves_identity():
     assert current.state == "leased"
     assert current.lease == lease
     assert current.fencing_epoch == lease.fencing_epoch
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("slow_authority_call", ["renewal", "confirmation"])
+async def test_unresponsive_route_authority_leaves_time_for_shutdown(monkeypatch, slow_authority_call):
+    from salience.workflows import worker
+
+    now = lambda: datetime.now(timezone.utc)
+    authority = _fake_module().FakeRouteLeaseAuthority(clock=now, lease_ttl=timedelta(milliseconds=300))
+    route = _publication_route()
+    lease = _route_lease(authority, route)
+    renew_slot = authority.renew_slot
+    read_slot = authority.read_slot
+    renewal_started = Event()
+    unblock_call = Event()
+    worker_stopped = asyncio.Event()
+
+    def renew(current):
+        renewal_started.set()
+        if slow_authority_call == "renewal":
+            unblock_call.wait(timeout=0.45)
+        return renew_slot(current)
+
+    def read(route_id, slot_id):
+        if slow_authority_call == "confirmation" and renewal_started.is_set():
+            unblock_call.wait(timeout=0.45)
+        return read_slot(route_id, slot_id)
+
+    class RunningWorker:
+        async def run(self):
+            await worker_stopped.wait()
+
+        async def shutdown(self):
+            assert renewal_started.is_set()
+            assert now() < lease.expires_at
+            worker_stopped.set()
+
+    class Readback:
+        def read_worker(self, route_id, slot_id):
+            assert worker_stopped.is_set()
+            return _worker_readback(route, lease, observed_at=now())
+
+    monkeypatch.setattr(authority, "renew_slot", renew)
+    monkeypatch.setattr(authority, "read_slot", read)
+    try:
+        receipt = await worker.run_routed_worker(
+            RunningWorker(), route=route, lease=lease, route_authority=authority,
+            temporal_readback=Readback(), now=now,
+        )
+    finally:
+        unblock_call.set()
+
+    assert receipt.status == "lease_lost"
+    assert receipt.boundary_at <= receipt.readback_observed_at < lease.expires_at
 
 
 @pytest.mark.asyncio
