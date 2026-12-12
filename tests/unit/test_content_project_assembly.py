@@ -85,7 +85,7 @@ def test_assembly_rejects_incomplete_revision(tmp_path):
     assert not (project.root / "exports" / "1").exists()
 
 
-def test_assembly_publishes_35_second_master_and_reuses_normalized_shots(complete_project, tmp_path):
+def test_assembly_publishes_35_second_master_and_reuses_normalized_shots(complete_project, tmp_path, monkeypatch):
     from salience.creative.project_assembly import assemble_project
 
     project, plan, revision = complete_project
@@ -114,7 +114,12 @@ def test_assembly_publishes_35_second_master_and_reuses_normalized_shots(complet
     assert float(media["streams"][1]["duration"]) == pytest.approx(35, abs=0.02)
 
     new_revision = _put(project, "captions", _captions(tmp_path / "second.vtt", "Corrected fixture dialogue."))
+    def unexpected_mux(*args):
+        pytest.fail("caption-only edits should reuse the verified master without invoking FFmpeg")
+
+    monkeypatch.setattr("salience.creative.project_assembly._mux_speech", unexpected_mux)
     edited = assemble_project(project, new_revision)
+    assert edited["reused_master_revision"] == revision
     assert edited["asset_sha256"] == receipt["asset_sha256"]
     assert edited["captions_sha256"] != receipt["captions_sha256"]
     assert edited["reused_shots"] == [1, 2, 3, 4]

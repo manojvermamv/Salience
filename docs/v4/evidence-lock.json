@@ -716,7 +716,7 @@
     },
     {
       "path": "src/salience/creative/project_assembly.py",
-      "sha256": "03e83fe2d85531ffc0ff1c66bb91d639b108dbf7819d096e64e87dbf3308c915"
+      "sha256": "205ba98a465517279c801177f50f0561aabf09b66d0463ddc2e0200497fa54e5"
     },
     {
       "path": "src/salience/creative/project_cli.py",
@@ -1892,7 +1892,7 @@
     },
     {
       "path": "tests/unit/test_content_project_assembly.py",
-      "sha256": "62e04ff076095dd6e3a52155161e35899d711e91edd7f5b84cf5dd48e2f53e53"
+      "sha256": "759735c42c70d5112b368c41cc7394825eb944af2eecdb65d964163478d78a5f"
     },
     {
       "path": "tests/unit/test_content_project_cli.py",

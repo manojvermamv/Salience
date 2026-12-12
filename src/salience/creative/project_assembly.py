@@ -5,6 +5,7 @@ import hashlib
 import json
 import math
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import tempfile
@@ -56,35 +57,24 @@ def assemble_project(project: Project, revision: int) -> dict[str, object]:
         if output.exists() or output.is_symlink():
             return _read_export(output, identity)
 
-        cache = _private_directory(project.root / "shot-cache")
+        previous = _reusable_master(project, revision, manifest)
         media = MediaEngine(ffmpeg_path="ffmpeg", ffprobe_path="ffprobe", temporary_root=project.root)
-        try:
-            ffmpeg = media.require_available("compose")
-            ffprobe = media.require_available("inspect")
-        except MediaToolUnavailable as error:
-            raise ValueError(str(error)) from error
-
         with tempfile.TemporaryDirectory(prefix=".assembly-", dir=exports) as temporary:
             work = Path(temporary)
             staged = _private_directory(work / "export")
-            clips = []
-            reused_shots = []
-            for shot, source_digest, source in shots:
-                frames = _frame_at(shot.end_ms) - _frame_at(shot.start_ms)
-                key = f"{_SHOT_PROFILE}-{source_digest}-{frames}"
-                segment, reused = _normalized_shot(ffmpeg, ffprobe, source, cache / key, frames, shot.sequence)
-                clips.append(segment)
-                if reused:
-                    reused_shots.append(shot.sequence)
-
-            video = work / "video.mp4"
-            composition = media.compose(clips, video, timeout_seconds=_TIMEOUT_SECONDS)
-            if composition.status != "completed":
-                raise ValueError(f"could not join normalized shots: {composition.reason}")
-
             master = staged / "master.mp4"
-            _mux_speech(ffmpeg, media, video, speech, duration, master)
-            properties = _verify_master(ffmpeg, ffprobe, media, master, duration)
+            reused_master_revision = None
+            if previous is None:
+                properties, reused_shots = _build_master(project, media, shots, speech, duration, work, master)
+            else:
+                prior_master, prior_receipt = previous
+                # A separate copy preserves revision isolation if local files are later edited.
+                shutil.copyfile(prior_master, master)
+                if _digest(master) != prior_receipt["asset_sha256"]:
+                    raise ValueError("previous master changed during reuse")
+                properties = prior_receipt["media"]
+                reused_shots = [shot.sequence for shot, _, _ in shots]
+                reused_master_revision = prior_receipt["revision"]
             vtt = staged / "captions.vtt"
             vtt.write_text(media.render_caption_track(cues), encoding="utf-8")
             receipt = {
@@ -93,6 +83,7 @@ def assemble_project(project: Project, revision: int) -> dict[str, object]:
                 "captions_sha256": _digest(vtt),
                 "media": properties,
                 "reused_shots": reused_shots,
+                "reused_master_revision": reused_master_revision,
                 "required_review_checks": list(plan.review_requirements),
             }
             (staged / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
@@ -101,6 +92,49 @@ def assemble_project(project: Project, revision: int) -> dict[str, object]:
             staged.rename(output)
 
     return receipt
+
+
+def _reusable_master(project: Project, revision: int, manifest: dict) -> tuple[Path, dict] | None:
+    if revision == 1:
+        return None
+    prior_export = project.root / "exports" / str(revision - 1)
+    if not prior_export.is_dir():
+        return None
+    prior = project.load(revision - 1)
+    if prior["shots"] != manifest["shots"] or prior["speech"] != manifest["speech"]:
+        return None
+    receipt = _read_export(prior_export, {
+        "revision": revision - 1,
+        "revision_sha256": revision_digest(prior),
+        "original_plan_sha256": manifest["plan_sha256"],
+        "status": "review_pending",
+    })
+    return prior_export / "master.mp4", receipt
+
+
+def _build_master(project, media, shots, speech, duration, work, master):
+    cache = _private_directory(project.root / "shot-cache")
+    try:
+        ffmpeg = media.require_available("compose")
+        ffprobe = media.require_available("inspect")
+    except MediaToolUnavailable as error:
+        raise ValueError(str(error)) from error
+
+    clips = []
+    reused_shots = []
+    for shot, source_digest, source in shots:
+        frames = _frame_at(shot.end_ms) - _frame_at(shot.start_ms)
+        key = f"{_SHOT_PROFILE}-{source_digest}-{frames}"
+        segment, reused = _normalized_shot(ffmpeg, ffprobe, source, cache / key, frames, shot.sequence)
+        clips.append(segment)
+        if reused:
+            reused_shots.append(shot.sequence)
+    video = work / "video.mp4"
+    composition = media.compose(clips, video, timeout_seconds=_TIMEOUT_SECONDS)
+    if composition.status != "completed":
+        raise ValueError(f"could not join normalized shots: {composition.reason}")
+    _mux_speech(ffmpeg, media, video, speech, duration, master)
+    return _verify_master(ffmpeg, ffprobe, media, master, duration), reused_shots
 
 
 def _frame_at(milliseconds: int) -> int:

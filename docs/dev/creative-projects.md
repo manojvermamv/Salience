@@ -16,7 +16,7 @@ content creative project --directory "$project" assemble --revision "$revision"
 content creative project --directory "$project" serve --revision "$revision"
 ```
 
-Assembly writes `exports/<revision>/master.mp4`, `captions.vtt` and `receipt.json`. It creates a 1280×720, 30 FPS H.264/AAC review master, fully decodes it, and records hashes. Later revisions reuse compatible normalized shots. Use an editor on Windows or Linux when you need finer timeline control, then put replacements into a new revision. A 9:16 delivery crop is a separate edit. Preserve hands, cable and demonstration screen when reframing.
+Assembly writes `exports/<revision>/master.mp4`, `captions.vtt` and `receipt.json`. It creates a 1280×720, 30 FPS H.264/AAC review master, fully decodes it, and records hashes. Later revisions reuse compatible normalized shots. When the immediately previous revision has a verified master and its shots and speech are unchanged, Salience copies the exact MP4 and regenerates only the caption file and receipt. The new revision needs its own review. Use an editor on Windows or Linux when you need finer timeline control, then put replacements into a new revision. A 9:16 delivery crop is a separate edit. Preserve hands, cable and demonstration screen when reframing.
 
 Open the URL printed by `serve` through host loopback or an authorized private tunnel. The random URL is a short-lived access capability. Keep it private. The page uses native controls and WebVTT. It serves only the selected revision's verified media and captions. Windows, Linux, Android Chrome and real iOS Safari require separate playback evidence.
 
