@@ -2999,7 +2999,7 @@
     },
     {
       "path": "docs/dev/testing.md",
-      "sha256": "7a9253ef5d74463e1a9214e05419d828a6986a2364757cbccac8fcbf67cf214a",
+      "sha256": "33d1ab501a6530b4b10df0463fc32453519e87fbf290e6aaa51dc217ea1586b1",
       "disposition": "current effects-disabled P1 remaining-production planning artifacts; external qualification remains NOT RUN/HELD"
     },
     {
