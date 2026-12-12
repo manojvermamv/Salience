@@ -14,7 +14,10 @@ state_argument=${2%/}
 shift 2
 case "$action" in
   up) (( $# == 0 )) || fail "up takes only STATE_DIR" ;;
-  compose) (( $# > 0 )) || fail "compose requires a command" ;;
+  compose)
+    (( $# > 0 )) || fail "compose requires a command"
+    [[ $1 != -* ]] || fail "Pass a Compose command before its options"
+    ;;
   *) fail "Unknown action: $action" ;;
 esac
 
@@ -26,6 +29,16 @@ deployment_env="$state_dir/deployment.env"
 project_file="$state_dir/compose-project"
 base="compose.yaml"
 overlay="deployment/v4/compose.single-host.yaml"
+
+write_env_value() {
+  local value=$2
+  value=${value//\\/\\\\}
+  value=${value//\"/\\\"}
+  value=${value//\$/\$\$}
+  value=${value//$'\n'/\\n}
+  value=${value//$'\r'/\\r}
+  printf '%s="%s"\n' "$1" "$value"
+}
 
 initialize() (
   root=$(git -C "$(dirname -- "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)
@@ -99,6 +112,11 @@ initialize() (
     printf 'CONTROL_PLANE_TOKEN=%s\n' "$control_token"
     printf 'SELF_HOST_API_PORT=%s\n' "$port"
     printf 'SELF_HOST_ROOT_PATH=%s\n' "$root_path"
+    write_env_value RESEARCH_RSS_FEED_URLS "${RESEARCH_RSS_FEED_URLS:-}"
+    write_env_value RESEARCH_RSS_SEARCH_URLS "${RESEARCH_RSS_SEARCH_URLS:-}"
+    write_env_value RESEARCH_ALLOWED_DOMAINS "${RESEARCH_ALLOWED_DOMAINS:-}"
+    write_env_value RESEARCH_REQUEST_TIMEOUT_SECONDS "${RESEARCH_REQUEST_TIMEOUT_SECONDS:-15}"
+    write_env_value RESEARCH_MAX_RESPONSE_BYTES "${RESEARCH_MAX_RESPONSE_BYTES:-1000000}"
   } > "$build_dir/deployment.env"
   mv -- "$build_dir/deployment.env" "$deployment_env"
   printf 'Built source %s as image %s\n' "$commit" "$image_id"
@@ -119,6 +137,8 @@ project=$(cat "$project_file")
 compose() {
   env -u CONTROL_PLANE_TOKEN -u SELF_HOST_IMAGE -u SELF_HOST_POSTGRES_PASSWORD \
     -u SELF_HOST_API_PORT -u SELF_HOST_ROOT_PATH -u COMPOSE_PROFILES \
+    -u RESEARCH_RSS_FEED_URLS -u RESEARCH_RSS_SEARCH_URLS -u RESEARCH_ALLOWED_DOMAINS \
+    -u RESEARCH_REQUEST_TIMEOUT_SECONDS -u RESEARCH_MAX_RESPONSE_BYTES \
     SELF_HOST_CONTROL_DIR="$state_dir/control" \
     docker compose --project-name "$project" --env-file "$deployment_env" \
     -f "$state_dir/$base" -f "$state_dir/$overlay" --profile application "$@"
@@ -129,7 +149,10 @@ if [[ "$action" == compose ]]; then
 else
   compose config --quiet
   compose up -d --wait --wait-timeout 180
-  printf 'Salience is running on http://%s%s\n' "$(compose port api 8000)" \
-    "$(sed -n 's/^SELF_HOST_ROOT_PATH=//p' "$deployment_env")"
+  printf 'Salience is listening on http://%s\n' "$(compose port api 8000)"
+  root_path=$(sed -n 's/^SELF_HOST_ROOT_PATH=//p' "$deployment_env")
+  if [[ -n "$root_path" ]]; then
+    printf 'The reverse proxy should strip prefix %s when forwarding requests.\n' "$root_path"
+  fi
   printf 'Private deployment configuration is at %s\n' "$deployment_env"
 fi

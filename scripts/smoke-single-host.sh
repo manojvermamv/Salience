@@ -4,7 +4,7 @@ set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 wrapper="$root/scripts/self-host.sh"
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/salience-single-host-smoke.XXXXXXXX")
-state="$scratch/deployment"
+state="$scratch/deployment state"
 
 compose() {
   "$wrapper" compose "$state" "$@"
@@ -45,8 +45,26 @@ PY
 )
 export SELF_HOST_API_PORT="$port"
 export SELF_HOST_ROOT_PATH=/salience-fixture
-export RESEARCH_RSS_FEED_URLS= RESEARCH_RSS_SEARCH_URLS= RESEARCH_ALLOWED_DOMAINS=
-export RESEARCH_REQUEST_TIMEOUT_SECONDS=15 RESEARCH_MAX_RESPONSE_BYTES=1000000
+# Reserved names give the worker valid configuration without requesting external content.
+export RESEARCH_RSS_FEED_URLS="https://feed.example.invalid/atom?literal=\${SMOKE}&value='a\"b #c'\\"
+export RESEARCH_RSS_SEARCH_URLS='https://search.example.invalid/feed?q={topic}'
+export RESEARCH_ALLOWED_DOMAINS='feed.example.invalid,search.example.invalid'
+export RESEARCH_REQUEST_TIMEOUT_SECONDS=7 RESEARCH_MAX_RESPONSE_BYTES=800000
+
+read_research='
+import json
+import os
+
+print(json.dumps({key: value for key, value in os.environ.items()
+                  if key in {"RESEARCH_RSS_FEED_URLS", "RESEARCH_RSS_SEARCH_URLS",
+                             "RESEARCH_ALLOWED_DOMAINS", "RESEARCH_REQUEST_TIMEOUT_SECONDS",
+                             "RESEARCH_MAX_RESPONSE_BYTES"}}, sort_keys=True))
+'
+expected_research=$(python3.13 -c "$read_research")
+verify_research() {
+  [[ $(compose exec -T worker python -c "$read_research") == "$expected_research" ]]
+  printf 'Worker retained the saved RSS configuration\n'
+}
 
 verify_migrations() {
   local revision head
@@ -132,7 +150,12 @@ print(f"{action}: dry-run job {job_id} succeeded")
 PY
 }
 
+if "$wrapper" compose "$state" --project-name unrelated ps; then
+  printf 'Unexpectedly accepted a Compose project override\n' >&2
+  exit 1
+fi
 "$wrapper" up "$state"
+verify_research
 worker=$(compose ps -q worker)
 [[ -n "$worker" ]]
 revision=$(verify_migrations)
@@ -140,7 +163,10 @@ volume=$(postgres_volume)
 [[ "$volume" == "$(cat "$state/compose-project")_postgres-data" ]]
 verify_api start
 compose down
+export RESEARCH_RSS_FEED_URLS=http://ignored.invalid RESEARCH_RSS_SEARCH_URLS=
+export RESEARCH_ALLOWED_DOMAINS= RESEARCH_REQUEST_TIMEOUT_SECONDS=1 RESEARCH_MAX_RESPONSE_BYTES=1
 "$wrapper" up "$state"
+verify_research
 replacement=$(compose ps -q worker)
 [[ -n "$replacement" && "$replacement" != "$worker" ]]
 [[ $(verify_migrations) == "$revision" ]]
