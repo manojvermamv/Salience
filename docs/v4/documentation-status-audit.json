@@ -3654,7 +3654,7 @@
     },
     {
       "path": "docs/v4/p1-rg0-rg1-audit-and-spec-review.md",
-      "sha256": "4d321d2d9afeb4f4d0e20907fee216ab9c43bae6df879e571f395d0386057923",
+      "sha256": "30dedebb172881d8a9bb55711d9ee93a95438ff40c2cabaa39394fdf3543dd9c",
       "disposition": "frozen review chain and successive handoff hashes; external gates HELD"
     },
     {
