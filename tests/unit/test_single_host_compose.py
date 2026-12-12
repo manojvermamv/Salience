@@ -189,3 +189,16 @@ def test_single_host_config_requires_nonempty_inputs(compose_command, compose_en
     result = compose_config(compose_command, compose_environment)
     assert result.returncode != 0
     assert name in result.stderr
+
+
+def test_optional_garage_bind_requires_an_existing_config(compose_command, compose_environment):
+    command = compose_command[:]
+    command[command.index("config"):command.index("config")] = ["--profile", "storage"]
+    config = "/operator/path/to/garage.toml"
+    services = render_services(command, compose_environment | {"GARAGE_CONFIG_PATH": config})
+    mount = next(mount for mount in services["garage"]["volumes"]
+                 if mount["target"] == "/etc/garage.toml")
+    assert mount == {
+        "type": "bind", "source": config, "target": "/etc/garage.toml", "read_only": True,
+        "bind": {"create_host_path": False},
+    }

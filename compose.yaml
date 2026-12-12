@@ -32,7 +32,12 @@ services:
     profiles: ["storage"]
     command: ["/garage", "server"]
     volumes:
-      - ${GARAGE_CONFIG_PATH:-./infra/garage/garage.toml}:/etc/garage.toml:ro
+      - type: bind
+        source: ${GARAGE_CONFIG_PATH:-./infra/garage/garage.toml}
+        target: /etc/garage.toml
+        read_only: true
+        bind:
+          create_host_path: false
       - garage-meta:/var/lib/garage/meta
       - garage-data:/var/lib/garage/data
 
