@@ -31,3 +31,17 @@ content creative verify-review \
   --asset /path/to/candidate.mp4 \
   --review /path/to/video-review.json
 ```
+
+## Apple Silicon renderer
+
+The optional [LTX MLX adapter](../../../examples/render-ltx-mlx.py) uses the locally installed [LTX MLX CLI](https://github.com/dgrauet/ltx-2-mlx). Use an entitlement-approved weights pack already stored on the workstation and pre-cache its text encoder if required by that pack. The adapter uses offline Hugging Face mode. It generates a moving clip with audio for each shot in order, trims to the planned duration, and assembles the MP4 with FFmpeg. A single reference image can guide motion generation for consistency. The generated video still needs independent review.
+
+Set `SALIENCE_LTX_WEIGHTS` to an absolute model-pack directory. Set `SALIENCE_LTX_DIALOGUE` to the absolute path of a JSON object mapping shot numbers to reviewed dialogue strings for the speaking shots. Without dialogue the adapter asks for ambient audio and no speech. Set `SALIENCE_LTX_REFERENCE` to an absolute path to an approved character reference if the shot sequence needs it. Keep the source of the dialogue and the reference's rights evidence with the review.
+
+```bash
+SALIENCE_LTX_WEIGHTS=/path/to/weights SALIENCE_LTX_DIALOGUE=/path/to/dialogue.json \
+  content creative render-local --plan /path/to/production-plan.json \
+    --renderer ./examples/render-ltx-mlx.py --output /path/to/candidate.mp4
+```
+
+The Linux verification exercises the adapter's ordered arguments and the Salience renderer handoff. Model inference, timing, continuity and usable speech on the Mac remain pending.
