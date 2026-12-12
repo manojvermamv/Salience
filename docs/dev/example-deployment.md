@@ -81,6 +81,6 @@ Prefer an SSH tunnel or private VPN. Router forwarding expands what outside clie
 
 - Keep the fixture's publication effects disabled and use fixture data and credentials.
 - Confirm that only the API publishes a host port, bound to `127.0.0.1`. Use the tunnel or restricted TLS proxy for workstation traffic.
-- Keep `deployment.env`, its bearer token, and the state directory and backups private. Share operator access only with authorized users.
+- Keep `deployment.env`, its bearer token, and the state directory and backups private. The bearer token grants fixture read and write access. Restrict the proxy or tunnel to authorized operators. [Fixture API authentication](api.md#health-and-authentication)
 - After changing the access path, check health and OpenAPI, verify that the agent route rejects a request without credentials, then verify that the appropriate bearer token and scope succeed.
 - Preserve the state directory, exact image, and PostgreSQL volume together. [Fixture backup procedure](self-hosting.md#back-up-a-fixture-deployment)

@@ -8,6 +8,8 @@ On the Docker host, open `http://127.0.0.1:18081/docs` for interactive documenta
 - `GET /health/ready` returns `{"status":"ready"}` in this fixture. Consult [Compose startup checks](self-hosting.md#start-from-a-clean-checkout) for dependency health.
 - On `GET /v1/agents`, include `Authorization: Bearer <fixture-token>` and `X-Salience-Scopes: control:read`. Use the token in your private `deployment.env`. An absent or invalid token returns HTTP 401. A valid token without the required scope returns 403. [Health routes](../../src/salience/api/routes/health.py) · [Scope enforcement](../../src/salience/api/dependencies.py)
 
+A holder of the fixture token can supply either scope in the request header. Treat the token as granting fixture read and write access and share it only with authorized operators. [Scope enforcement](../../src/salience/api/dependencies.py)
+
 ## Run a dry-run job
 
 Send `POST /v1/jobs/dummy` with the bearer token, the `control:write` scope, and a body with `"dry_run": true` and a unique `"idempotency_key"`. The HTTP 202 response includes the job ID. Poll `GET /v1/jobs/{job_id}` with the `control:read` scope and look for `succeeded`. [Control routes](../../src/salience/api/routes/control.py) · [Runnable Bash examples](../../examples/README.md)

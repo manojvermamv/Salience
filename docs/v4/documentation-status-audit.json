@@ -2969,7 +2969,7 @@
     },
     {
       "path": "docs/dev/api.md",
-      "sha256": "2c1e6064f497212951910ad090060876b498cff02f3fa63ec53be9ae8094dc88",
+      "sha256": "acc97f042afb5c191ebe830ab4ed510ec50094e1e41f6d553fc0a76f4e6c57cf",
       "disposition": "current effects-disabled P1 remaining-production planning artifacts; external qualification remains NOT RUN/HELD"
     },
     {
@@ -2984,7 +2984,7 @@
     },
     {
       "path": "docs/dev/example-deployment.md",
-      "sha256": "b68dcd55772c5a1efdd7021918fbbf736f8b840f062781bd54d985dc30b032ca",
+      "sha256": "c7cb59184d2247848a50b9194e8805bb08727a3dae95627f24021e956127ca4d",
       "disposition": "current effects-disabled P1 remaining-production planning artifacts; external qualification remains NOT RUN/HELD"
     },
     {
