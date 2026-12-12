@@ -16,3 +16,5 @@ Salience's checked-in single-host stack runs an effects-disabled fixture with a 
 The [example deployment](example-deployment.md) walks through a Linux fixture host and optional access from a workstation. After starting the stack, try the [fixture API examples](../../examples/README.md) to submit a dry-run job or generate a content brief.
 
 The [documentation index](../README.md) links to the V4 blueprint, historical evidence, and formal qualification requirements.
+
+[Local creative projects](creative-projects.md) covers footage intake, assembly and private playback review.

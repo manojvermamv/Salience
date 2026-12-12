@@ -644,7 +644,7 @@
     },
     {
       "path": "src/salience/cli.py",
-      "sha256": "a9c10aacd67dbbd952fb165be9c060e393dd7a271d40e4e576ea85481dd9e8b3"
+      "sha256": "6d3c469bc9d23ac83e8313044ca17b163f694178db4aeff04c7ace98d9be291f"
     },
     {
       "path": "src/salience/config.py",
@@ -713,6 +713,30 @@
     {
       "path": "src/salience/creative/production_review.py",
       "sha256": "97ba9507cb6cba9b674a2d3c6882f4336efe3f43cb5aaf6854287f627bc935b0"
+    },
+    {
+      "path": "src/salience/creative/project_assembly.py",
+      "sha256": "03e83fe2d85531ffc0ff1c66bb91d639b108dbf7819d096e64e87dbf3308c915"
+    },
+    {
+      "path": "src/salience/creative/project_cli.py",
+      "sha256": "140a9bfdfd748cf7ab9647712e9a923deb1288e3de51483849e6661fd4cf81bb"
+    },
+    {
+      "path": "src/salience/creative/project_generation.py",
+      "sha256": "d7f664562637cc5527e6c848de6fd52f18ad1af8209276b9a17d583fd9861a02"
+    },
+    {
+      "path": "src/salience/creative/project_profiles.py",
+      "sha256": "6fadd1691b91f284fd976a73e84ddd68257488f73fd7521131ae00ae6a32f087"
+    },
+    {
+      "path": "src/salience/creative/project_review.py",
+      "sha256": "410028a27a521f2d11b8dbf5d777e153d7505c173ee1ecbb4e52707ccc380018"
+    },
+    {
+      "path": "src/salience/creative/project_store.py",
+      "sha256": "0b87af273ba74f04f74754acbb32547d2bce93195cd57e4c88fcdcb2896aaccd"
     },
     {
       "path": "src/salience/creative/providers.py",
@@ -1865,6 +1889,26 @@
     {
       "path": "tests/unit/test_cli.py",
       "sha256": "10413225290c35cc61652ff8338e0a872cc458fc8213fe27647405da45199d6f"
+    },
+    {
+      "path": "tests/unit/test_content_project_assembly.py",
+      "sha256": "62e04ff076095dd6e3a52155161e35899d711e91edd7f5b84cf5dd48e2f53e53"
+    },
+    {
+      "path": "tests/unit/test_content_project_cli.py",
+      "sha256": "f0d240a5df7f872fce8e59c08dfae96fed6dce4f604e7d0f5ba351f06e0cfc2d"
+    },
+    {
+      "path": "tests/unit/test_content_project_generation.py",
+      "sha256": "bae3202db9665f24cb37b24534525bc0353cf9da7971448e73bfa752f4155a01"
+    },
+    {
+      "path": "tests/unit/test_content_project_review.py",
+      "sha256": "db702ad8dd1ddcf3abc5853468358cce9444a265db675f37b5a89d62156cdd01"
+    },
+    {
+      "path": "tests/unit/test_content_project_store.py",
+      "sha256": "87f6556fc634b375d608f6f0079c615dd373fdf6a9451fd8567857e5da4b8ff1"
     },
     {
       "path": "tests/unit/test_costs.py",

@@ -1,4 +1,4 @@
-"""Small HTTP-only CLI for the public control-plane schema."""
+"""Salience control-plane and local creative project commands."""
 
 import argparse
 import json
@@ -104,6 +104,9 @@ def main(arguments: Sequence[str] | None = None) -> None:
     creative_render.add_argument("--renderer", type=Path, required=True)
     creative_render.add_argument("--output", type=Path, required=True)
     creative_render.add_argument("--timeout-seconds", type=int, default=3600)
+    from salience.creative.project_cli import add_project_parser
+
+    add_project_parser(creative_commands.add_parser("project"))
     creative_review = creative_commands.add_parser("verify-review")
     creative_review.add_argument("--plan", type=Path, required=True)
     creative_review.add_argument("--asset", type=Path, required=True)
@@ -571,6 +574,15 @@ def main(arguments: Sequence[str] | None = None) -> None:
                 "niche": parsed.niche,
             },
         )
+    elif parsed.command == "creative" and parsed.creative_command == "project":
+        from salience.creative.project_cli import run_project_command
+
+        try:
+            result = run_project_command(parsed)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        if result is None:
+            return
     elif parsed.command == "creative" and parsed.creative_command == "render-local":
         from salience.creative.local_video import render_local_video
 

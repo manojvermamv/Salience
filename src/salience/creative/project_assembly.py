@@ -1,0 +1,267 @@
+"""Assemble a verified local project revision with installed media tools."""
+
+import fcntl
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+from salience.creative.media import MediaEngine, MediaToolUnavailable
+from salience.creative.production_review import plan_digest
+from salience.creative.project_store import Project, read_caption_cues, revision_digest
+
+
+_WIDTH = 1280
+_HEIGHT = 720
+_FPS = 30
+_TIMEOUT_SECONDS = 900
+_SHOT_PROFILE = f"h264-{_WIDTH}x{_HEIGHT}-{_FPS}fps-v1"
+
+
+def assemble_project(project: Project, revision: int) -> dict[str, object]:
+    manifest = project.load(revision)
+    plan = project.plan()
+    missing = [shot.sequence for shot in plan.shots if str(shot.sequence) not in manifest["shots"]]
+    if missing:
+        raise ValueError(f"revision is missing shot slots {missing}")
+    if manifest["speech"] is None or manifest["captions"] is None:
+        raise ValueError("revision is missing speech or captions")
+
+    shots = []
+    for shot in plan.shots:
+        record = manifest["shots"][str(shot.sequence)]
+        shots.append((shot, record["sha256"], project.asset(record)))
+    speech = project.asset(manifest["speech"])
+    captions = project.asset(manifest["captions"])
+    duration = plan.video_intent.duration_seconds
+    cues = read_caption_cues(captions, duration_ms=duration * 1000)
+    identity = {
+        "revision": revision,
+        "revision_sha256": revision_digest(manifest),
+        "plan_sha256": plan_digest(plan),
+        "original_plan_sha256": manifest["plan_sha256"],
+        "status": "review_pending",
+    }
+
+    exports = _private_directory(project.root / "exports")
+    output = exports / str(revision)
+    lock_fd = os.open(
+        exports / ".assembly.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600,
+    )
+    with os.fdopen(lock_fd, "r+b") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if output.exists() or output.is_symlink():
+            return _read_export(output, identity)
+
+        cache = _private_directory(project.root / "shot-cache")
+        media = MediaEngine(ffmpeg_path="ffmpeg", ffprobe_path="ffprobe", temporary_root=project.root)
+        try:
+            ffmpeg = media.require_available("compose")
+            ffprobe = media.require_available("inspect")
+        except MediaToolUnavailable as error:
+            raise ValueError(str(error)) from error
+
+        with tempfile.TemporaryDirectory(prefix=".assembly-", dir=exports) as temporary:
+            work = Path(temporary)
+            staged = _private_directory(work / "export")
+            clips = []
+            reused_shots = []
+            for shot, source_digest, source in shots:
+                frames = _frame_at(shot.end_ms) - _frame_at(shot.start_ms)
+                key = f"{_SHOT_PROFILE}-{source_digest}-{frames}"
+                segment, reused = _normalized_shot(ffmpeg, ffprobe, source, cache / key, frames, shot.sequence)
+                clips.append(segment)
+                if reused:
+                    reused_shots.append(shot.sequence)
+
+            video = work / "video.mp4"
+            composition = media.compose(clips, video, timeout_seconds=_TIMEOUT_SECONDS)
+            if composition.status != "completed":
+                raise ValueError(f"could not join normalized shots: {composition.reason}")
+
+            master = staged / "master.mp4"
+            _mux_speech(ffmpeg, media, video, speech, duration, master)
+            properties = _verify_master(ffmpeg, ffprobe, media, master, duration)
+            vtt = staged / "captions.vtt"
+            vtt.write_text(media.render_caption_track(cues), encoding="utf-8")
+            receipt = {
+                **identity,
+                "asset_sha256": _digest(master),
+                "captions_sha256": _digest(vtt),
+                "media": properties,
+                "reused_shots": reused_shots,
+                "required_review_checks": list(plan.review_requirements),
+            }
+            (staged / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+            for artifact in staged.iterdir():
+                artifact.chmod(0o400)
+            staged.rename(output)
+
+    return receipt
+
+
+def _frame_at(milliseconds: int) -> int:
+    return (milliseconds * _FPS + 500) // 1000
+
+
+def _private_directory(path: Path) -> Path:
+    path.mkdir(mode=0o700, exist_ok=True)
+    if path.is_symlink() or not path.is_dir():
+        raise ValueError("assembly path must be a private project directory")
+    return path
+
+
+def _normalized_shot(
+    ffmpeg: str, ffprobe: str, source: Path, entry: Path, frames: int, sequence: int,
+) -> tuple[Path, bool]:
+    if entry.exists() or entry.is_symlink():
+        segment = entry / "shot.mp4"
+        checksum = entry / "sha256"
+        if (
+            entry.is_symlink() or segment.is_symlink() or checksum.is_symlink()
+            or not segment.is_file() or not checksum.is_file()
+            or checksum.read_text(encoding="ascii") != _digest(segment)
+        ):
+            raise ValueError(f"normalized shot {sequence} cache has a mismatched digest")
+        return segment, True
+
+    with tempfile.TemporaryDirectory(prefix=".shot-", dir=entry.parent) as temporary:
+        staged = _private_directory(Path(temporary) / "shot")
+        segment = staged / "shot.mp4"
+        _run_ffmpeg(ffmpeg, f"normalize shot {sequence}", [
+            "-protocol_whitelist", "file", "-err_detect", "explode", "-i", str(source),
+            "-map", "0:V:0", "-an",
+            "-map_metadata", "-1", "-map_chapters", "-1",
+            "-vf", (
+                f"setpts=PTS-STARTPTS,fps={_FPS},"
+                f"scale='trunc(min({_WIDTH},{_HEIGHT}*dar)/2)*2':"
+                f"'trunc(min({_HEIGHT},{_WIDTH}/dar)/2)*2':out_color_matrix=bt709:out_range=tv,"
+                f"pad={_WIDTH}:{_HEIGHT}:(ow-iw)/2:(oh-ih)/2,setsar=1"
+            ),
+            "-frames:v", str(frames), "-c:v", "libx264", "-preset", "veryfast", "-threads", "2",
+            "-pix_fmt", "yuv420p", "-colorspace", "bt709", "-color_primaries", "bt709",
+            "-color_trc", "bt709", "-color_range", "tv", str(segment),
+        ])
+        result = _run([
+            ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=nb_frames",
+            "-of", "csv=p=0", str(segment),
+        ], f"inspect normalized shot {sequence}")
+        if result.stdout.strip() != str(frames):
+            raise ValueError(f"shot {sequence} is too short for the planned duration")
+        checksum = staged / "sha256"
+        checksum.write_text(_digest(segment), encoding="ascii")
+        segment.chmod(0o400)
+        checksum.chmod(0o400)
+        staged.rename(entry)
+    return entry / "shot.mp4", False
+
+
+def _mux_speech(
+    ffmpeg: str, media: MediaEngine, video: Path, speech: Path, duration: int, master: Path,
+) -> None:
+    properties = _inspect(media, speech)
+    speech_duration = properties["duration_seconds"]
+    if not properties["audio_codec"] or not _valid_duration(speech_duration):
+        raise ValueError("speech must have a decodable audio stream with positive duration")
+    if speech_duration > duration + 1 / _FPS:
+        raise ValueError("speech is longer than the planned video")
+    _run_ffmpeg(ffmpeg, "mux speech", [
+        "-protocol_whitelist", "file", "-i", str(video),
+        "-protocol_whitelist", "file", "-err_detect", "explode", "-i", str(speech),
+        "-map", "0:v:0", "-map", "1:a:0", "-map_metadata", "-1", "-map_chapters", "-1",
+        "-c:v", "copy", "-c:a", "aac", "-ar", "48000", "-af", "asetpts=PTS-STARTPTS,apad",
+        "-t", str(duration), "-movflags", "+faststart", str(master),
+    ])
+
+
+def _verify_master(
+    ffmpeg: str, ffprobe: str, media: MediaEngine, master: Path, duration: int,
+) -> dict[str, object]:
+    properties = _inspect(media, master)
+    actual_duration = properties["duration_seconds"]
+    if (
+        "mp4" not in str(properties["container"]).split(",")
+        or properties["video_codec"] != "h264"
+        or properties["audio_codec"] != "aac"
+        or not _valid_duration(actual_duration)
+        or abs(actual_duration - duration) > 1 / _FPS
+    ):
+        raise ValueError("assembled master has invalid streams or duration")
+    result = _run([
+        ffprobe, "-v", "error", "-show_entries", "stream=duration,nb_frames",
+        "-of", "json", str(master),
+    ], "inspect assembled stream timing")
+    streams = json.loads(result.stdout)["streams"]
+    try:
+        video, audio = streams
+        if (
+            int(video["nb_frames"]) != duration * _FPS
+            or any(abs(float(stream["duration"]) - duration) > 1 / _FPS for stream in (video, audio))
+        ):
+            raise ValueError
+    except (KeyError, TypeError, ValueError) as error:
+        raise ValueError("assembled video and audio streams must span the planned duration") from error
+
+    _run_ffmpeg(ffmpeg, "fully decode assembled video and audio", [
+        "-protocol_whitelist", "file", "-err_detect", "explode", "-i", str(master),
+        "-map", "0:v:0", "-map", "0:a:0", "-f", "null", "-",
+    ])
+    return properties
+
+
+def _inspect(media: MediaEngine, path: Path) -> dict[str, object]:
+    try:
+        result = media.inspect(path)
+    except subprocess.TimeoutExpired as error:
+        raise ValueError(f"could not inspect {path.name}: timed out") from error
+    if result.status != "valid":
+        raise ValueError(f"could not inspect {path.name}: {result.reason}")
+    return dict(result.properties)
+
+
+def _valid_duration(value: object) -> bool:
+    return isinstance(value, float) and math.isfinite(value) and value > 0
+
+
+def _run_ffmpeg(ffmpeg: str, operation: str, arguments: list[str]) -> None:
+    _run([
+        ffmpeg, "-nostdin", "-v", "error", "-xerror", "-abort_on",
+        "empty_output+empty_output_stream", *arguments,
+    ], operation)
+
+
+def _run(command: list[str], operation: str) -> subprocess.CompletedProcess[str]:
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired as error:
+        raise ValueError(f"could not {operation}: timed out") from error
+    if result.returncode:
+        raise ValueError(f"could not {operation}: {result.stderr.strip()}")
+    return result
+
+
+def _digest(path: Path) -> str:
+    with path.open("rb") as file:
+        return hashlib.file_digest(file, "sha256").hexdigest()
+
+
+def _read_export(output: Path, identity: dict[str, object]) -> dict[str, object]:
+    if output.is_symlink() or not output.is_dir():
+        raise ValueError("existing assembly path is invalid")
+    master = output / "master.mp4"
+    vtt = output / "captions.vtt"
+    saved = output / "receipt.json"
+    if any(path.is_symlink() or not path.is_file() for path in (master, vtt, saved)):
+        raise ValueError("existing assembly is incomplete")
+    receipt = json.loads(saved.read_text(encoding="utf-8"))
+    if (
+        not isinstance(receipt, dict)
+        or any(receipt.get(key) != value for key, value in identity.items())
+        or receipt.get("asset_sha256") != _digest(master)
+        or receipt.get("captions_sha256") != _digest(vtt)
+    ):
+        raise ValueError("existing assembly has a mismatched receipt or digest")
+    return receipt
