@@ -44,3 +44,11 @@ Use canonical observations for structured package choices. Preserve their eviden
 3. Verify the handoff from research to claim proposal and production preparation in the isolated fixture stack. Qualify real search and render endpoints separately when their configuration and test resources are available.
 
 For local review verification, save the creative job's `production_plan` object as JSON and run `content creative verify-review --plan PLAN.json --asset VIDEO.mp4 --review REVIEW.json`. The review uses `VideoReview@v1`, SHA-256 values for the canonical plan JSON and exact media bytes, and one `pass` or `fail` entry with evidence per required check. The verifier checks identity and completeness. The evidence entries still require examination by the review authority.
+
+## Resume from an existing research job
+
+The initial request can return `state=running` with an empty `output`. Poll `GET /v1/intelligence/runs/{job_id}`. When the outer `state` is `succeeded`, read `output.content_brief_id`. The nested `output.state` can be `completed`. The brief response itself uses `brief_id`.
+
+Set `SALIENCE_CONTROL_URL` to the API base and use an already-authorized token with `SALIENCE_CONTROL_SCOPES=control:read`. Run `content intelligence resume-brief JOB_ID` to print the existing brief and lineage together. The command issues only GET requests. Compare the full `brief.content.video_intent` with the submitted intent, including ordered actions, and inspect the lineage and claim review queue before any creative request. A claim proposed for review does not authorize it for narration.
+
+For a new structured run, pass the intent object with `IntelligenceClient.start(video_intent=intent, ...)` or `content intelligence start --video-intent-json INTENT.json` alongside the normal workspace, program, niche and idempotency arguments. Keep `dry_run` set for preview testing.

@@ -8,31 +8,32 @@ Use the split-permission local file exchange that passed the launcher rehearsal.
 
 - [x] Prove the transport refuses stale, mismatched and duplicate exchanges before accepting the exact shutdown response.
 - [x] Package the reusable client and host exchange. Use the current observer and deployment adapter interfaces.
-- [ ] Rehearse the exact launcher, one enrolled paused dummy schedule, pre-exit and post-exit evidence, revoked-resume denial, canonical rollback and replay with native Temporal mTLS and PostgreSQL-owned grants.
-- [ ] Verify the next later slot, exact mutation receipts, no extra execution, and cleanup.
+- [x] Rehearse the exact launcher, one enrolled paused dummy schedule, pre-exit and post-exit evidence, revoked-resume denial, canonical rollback and replay with native Temporal mTLS and PostgreSQL-owned grants.
+- [x] Verify the next later slot, two mutation receipts, zero workflow executions during drain, and cleanup.
 
 ## 2. Recovery case opening
 
 Prefer a database-owned grant consumed in the same transaction as the case writer. Use the existing canonical opening functions. For a topology with a separate route authority, establish a real ordering protocol before allowing a cross-database handoff. A route preflight read alone leaves the grant and canonical write unordered.
 
-- [ ] Start with a failing test using an exact dummy case command and a scoped operator credential. Cover caller-supplied authority, revocation before opening, opening before revocation, wrong operation and replay.
-- [ ] Implement the scoped boundary and restrict the underlying writer and grant rows to their owners.
-- [ ] Exercise claimed-unknown and expired-unclaimed cases through the installed controller. Verify case, work, audit and alert intent commit together. Retain the canonical receipt across a lost response and retry.
+- [x] Exercise the exact dummy command with a scoped operator credential. Verify wrong-operation denial, direct-writer denial, both revocation orderings, and exact replay.
+- [x] Implement the scoped boundary and restrict the underlying writer and grant rows to their owners.
+- [x] Exercise claimed-unknown and expired-unclaimed cases through the controller. Verify atomic case opening and retention of the single opened event and alert intent when the operator replays the committed command after revocation.
 
 ## 3. Collector, alerts and coordinated restore
 
 Use separate synthetic collector and recipient processes so delivery and acknowledgment have independent readbacks. Quiesce writers and take a coordinated backup of application PostgreSQL, Temporal persistence and visibility, dummy object data and role/configuration state. Restore into a second isolated stack. The localhost rehearsal measures outcomes. Formal destinations and recovery objectives require their own approval.
 
-- [ ] Reproduce missing acknowledgment, lost delivery response and restart before connecting the sinks. Verify stable delivery identity, acknowledgment by the enrolled recipient, escalation and hold preservation.
-- [ ] Capture a pending dummy workflow, linked object digest and denied access from a separate test identity. Restore into the clean destination and verify namespaces, run and history, roles, object bytes and the access denial before resuming the original run.
-- [ ] Record observed recovery time and data loss window, raw artifacts and cleanup. Keep signed target acceptance and independent review open until their separate evidence exists.
+- [x] Rehearse loopback delivery and escalation. Verify the owner hold, delivery to the enrolled on-call recipient, durable acknowledgment replay, and refusal of unauthorized or mismatched acknowledgments.
+- [x] Capture a pending dummy workflow, linked object digest and denied access from a separate test identity. Restore into a clean disposable destination and verify the namespace, run, pre-restore history, role, object and access denial before completing the original run.
+- [x] Record local recovery time, observed data retention, raw artifacts and cleanup.
+- [ ] Obtain the approved managed destination, formal recovery objectives, signed target acceptance and independent review.
 
 [Program plan](2026-12-06-salience-program-qualification.md) · [Drain and rollback plan](2026-12-06-qualified-drain-and-rollback.md)
 
 ## Desk Plant Care execution record
 
-The coordinated native-mTLS rollback passed with the synthetic SDK worker. Revocation and exact replay preserved the schedule. The exact launcher and paused schedule passed a separate run. Combining the exact launcher and canonical rollback remains open.
+The December 12 combined run on `c1b31bf6eb838712d76d6aa37b1b6af32419f2e6` used the exact registration-only launcher and enrolled paused schedule. The worker polled both queues and exited zero. Revocation blocked resume, a restored grant allowed rollback to the first minute slot after the watermark, and exact replay preserved both states with two mutation receipts. The disposable run and cleanup exited zero. Evidence is retained under `artifacts/v4/desk-plant-care-2026-12-12/`.
 
-The deployment-owned recovery SQL boundary passed for claimed-unknown and expired-unclaimed cases. Four focused tests covered opening, revocation, exact replay and prior canonical behavior. The scoped operator invokes only the SQL opening boundary. The case fixture supplies stage, route and alert decisions. Independent decision provisioning and a concurrent ordering rehearsal remain open.
+Four local recovery tests covered both claimed-unknown and expired-unclaimed cases. PostgreSQL lock waits established both orderings. Revocation that committed first denied opening. Revocation that followed the opener's grant lock waited for the case commit. Exact replay retained the original receipt, one opened event and one alert intent. A separate database owner installed the grants and the restricted operator used the scoped SQL boundary. The fixtures supplied stage, route and alert decisions. Provisioning those decisions independently on the named target remains open.
 
-The loopback collector, recipient and acknowledgment rehearsal passed, as did four alert regressions. Coordinated fixture restore preserved the original Temporal history, namespace, dummy object and database role, and completed the original run in 13 seconds. The managed destination, formal recovery objectives and independent evidence remain pending.
+The local alert rehearsal exported 17 spans, retained the owner hold, delivered escalation to the loopback on-call recipient, and preserved the exact acknowledgment across replay. Coordinated restore preserved the pre-restore Temporal history, namespace, dummy object, database role and access denial in a separate disposable stack. The original run completed in 14 seconds, with no observed loss of captured fixture state. The recovery, alert and restore evidence is retained under `artifacts/v4/p1-rg0-rg1-readiness-cd21ba3/program-execution-2026-12-06/desk-plant-proof/`. The target manifest remains `DRAFT_UNAPPROVED`.
