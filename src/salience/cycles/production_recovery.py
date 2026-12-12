@@ -25,6 +25,7 @@ from salience.cycles._production_recovery_case_commands import (
     ProductionRecoveryCaseReceipt,
 )
 from salience.cycles._production_recovery_case_opening import (
+    DeploymentRecoveryCaseOpening,
     ProductionRecoveryCaseOpenAuthorization,
     ProductionRecoveryCaseOpenCommand,
     ProductionRecoveryCaseOpenReceipt,
@@ -74,6 +75,7 @@ __all__ = [
     "ProductionRecoveryAlerts", "ProductionRecoveryAuthority",
     "ProductionRecoveryCaseAuthorization", "ProductionRecoveryCaseCommand",
     "ProductionRecoveryCaseController", "ProductionRecoveryCaseReceipt",
+    "DeploymentRecoveryCaseOpening",
     "ProductionRecoveryCaseOpenAuthorization", "ProductionRecoveryCaseOpenCommand",
     "ProductionRecoveryCaseOpenReceipt",
     "ProductionRecoveryCoordinator",

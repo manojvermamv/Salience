@@ -859,7 +859,7 @@ The original fixture run checks a retained closure during its durable wait. [Ver
 | `docs/v4/validation.md` | `de2455ea5295e889acb9048ce4af1e9a0b83b32d3279c5da1b2e9f09ebf9930c` |
 | `docs/v4/progress.md` | `36fbd06485368106a409b4844f6207a531ca2f26754c968126f90f2bd02f4f58` |
 | `docs/v4/IMPLEMENTATION-BLUEPRINT.md` | `dbf9aade0a535e5579fea7953c1760992d2e6f3562609f6377cfdce711857ebe` |
-| `docs/v4/evidence-lock.json` | `dafba1e36cbabb2dc8a6106e3a4627e7a92ce0ca0b0c9c7f45886b5556377343` |
-| `docs/v4/p1-qualification-matrix.json` | `b2f2f118d148b399883f4659b61c6cfc9caf1282ec5a2042ea0b4f45ce4871cd` |
+| `docs/v4/evidence-lock.json` | `8e1027ac7377cbdf9484339b93ebef96c0113de806d9d08610a507593e6bda54` |
+| `docs/v4/p1-qualification-matrix.json` | `865eabd2ea97720e6f81c5d492b4f02380d6b5fd53c6bd91ba3b354f6038dbe0` |
 | `docs/v4/test_checks.py` | `2b602a1c0447fda68367c4facbc677bc23bc30295014463df253f572fa358ab5` |
 | `docs/README.md` | `262b63df4822fd2d2bb5150e544211b68f900a1e1274768355cf2b1e2adb4c7a` |

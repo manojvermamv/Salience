@@ -99,11 +99,17 @@ class ProductionRecoveryCaseOpenReceipt:
     state: str
 
 
-def open_case(
-    repository: ProductionRecoveryWorkRepository, authority: object, command: ProductionRecoveryCaseOpenCommand,
-) -> ProductionRecoveryCaseOpenReceipt:
-    if not isinstance(command, ProductionRecoveryCaseOpenCommand):
-        raise ValueError("typed production recovery case opening required")
+class DeploymentRecoveryCaseOpening:
+    """Select the deployment-owned SQL opener using an operator-scoped connection."""
+
+    def authorize_deadline_wake(self, *args, **kwargs):
+        raise PermissionError("the deployment opener has no deadline authority")
+
+    def authorize_no_effect_reissue(self, *args, **kwargs):
+        raise PermissionError("the deployment opener has no reissue authority")
+
+
+def _opening_request(command: ProductionRecoveryCaseOpenCommand) -> dict:
     request_fields = {
         "workspace_id": str(command.workspace_id),
         "actor_id": str(command.actor_id),
@@ -117,46 +123,63 @@ def open_case(
         "deadline": command.deadline.isoformat(),
         "idempotency_key": command.idempotency_key,
     }
-    statement = _OPEN
     if command.preclaim_permit_id is not None:
-        statement = _OPEN_PRECLAIM
         request_fields.update(
             opening_kind="expired_unclaimed_permit",
             permit_id=str(command.preclaim_permit_id),
         )
-    request = Jsonb(request_fields)
+    return request_fields
+
+
+def _authorization_binding(decision: ProductionRecoveryCaseOpenAuthorization) -> Jsonb:
+    alert = decision.alert_policy
+    return Jsonb({
+        "policy_decision_id": str(alert.policy_decision_id),
+        "policy_version_id": str(decision.policy_version_id),
+        "policy_document_hash": decision.policy_document_hash,
+        "stage_decision_id": str(decision.stage_decision_id),
+        "route_decision_id": str(decision.route_decision_id),
+        "route_id": str(decision.route_id),
+        "slot_id": str(decision.slot_id),
+        "fencing_epoch": decision.fencing_epoch,
+        "workspace_stop_revision": decision.workspace_stop_revision,
+        "goal_stop_revision": decision.goal_stop_revision,
+        "actor_revision": decision.actor_revision,
+        "expires_at": decision.expires_at.isoformat(),
+        "traceparent": TraceContext.new_root().to_carrier()["traceparent"],
+        "recipient_profile_revision": alert.recipient_profile_revision,
+        "retry_policy_revision": alert.retry_policy_revision,
+        "alert_policy_sha256": ProductionRecoveryWorkRepository._policy_evidence(alert),
+    })
+
+
+def open_case(
+    repository: ProductionRecoveryWorkRepository, authority: object, command: ProductionRecoveryCaseOpenCommand,
+) -> ProductionRecoveryCaseOpenReceipt:
+    if not isinstance(command, ProductionRecoveryCaseOpenCommand):
+        raise ValueError("typed production recovery case opening required")
+    request = Jsonb(_opening_request(command))
+    statement = _OPEN_PRECLAIM if command.preclaim_permit_id is not None else _OPEN
     with repository._connect() as connection:
         try:
-            with connection.transaction():
-                result = connection.execute(statement, (request, None)).fetchone()["result"]
-            if result is None:
-                authorize = getattr(authority, "authorize_case_opening", None)
-                if not callable(authorize):
-                    raise PermissionError("current production case opening authority required")
-                decision = authorize(command)
-                if not isinstance(decision, ProductionRecoveryCaseOpenAuthorization) or decision.command != command:
-                    raise PermissionError("production case opening authorization does not match the exact command")
-                alert = decision.alert_policy
-                binding = Jsonb({
-                    "policy_decision_id": str(alert.policy_decision_id),
-                    "policy_version_id": str(decision.policy_version_id),
-                    "policy_document_hash": decision.policy_document_hash,
-                    "stage_decision_id": str(decision.stage_decision_id),
-                    "route_decision_id": str(decision.route_decision_id),
-                    "route_id": str(decision.route_id),
-                    "slot_id": str(decision.slot_id),
-                    "fencing_epoch": decision.fencing_epoch,
-                    "workspace_stop_revision": decision.workspace_stop_revision,
-                    "goal_stop_revision": decision.goal_stop_revision,
-                    "actor_revision": decision.actor_revision,
-                    "expires_at": decision.expires_at.isoformat(),
-                    "traceparent": TraceContext.new_root().to_carrier()["traceparent"],
-                    "recipient_profile_revision": alert.recipient_profile_revision,
-                    "retry_policy_revision": alert.retry_policy_revision,
-                    "alert_policy_sha256": repository._policy_evidence(alert),
-                })
+            if isinstance(authority, DeploymentRecoveryCaseOpening):
                 with connection.transaction():
-                    result = connection.execute(statement, (request, binding)).fetchone()["result"]
+                    result = connection.execute(
+                        "SELECT salience_recovery_qualification.open_case(%s) AS result", (request,),
+                    ).fetchone()["result"]
+            else:
+                with connection.transaction():
+                    result = connection.execute(statement, (request, None)).fetchone()["result"]
+                if result is None:
+                    authorize = getattr(authority, "authorize_case_opening", None)
+                    if not callable(authorize):
+                        raise PermissionError("current production case opening authority required")
+                    decision = authorize(command)
+                    if not isinstance(decision, ProductionRecoveryCaseOpenAuthorization) or decision.command != command:
+                        raise PermissionError("production case opening authorization does not match the exact command")
+                    binding = _authorization_binding(decision)
+                    with connection.transaction():
+                        result = connection.execute(statement, (request, binding)).fetchone()["result"]
         except psycopg.errors.InsufficientPrivilege as error:
             raise PermissionError(error.diag.message_primary) from error
         except psycopg.errors.InvalidParameterValue as error:

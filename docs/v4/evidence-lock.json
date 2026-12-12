@@ -36,7 +36,7 @@
     },
     {
       "path": "deployment/v4/local_qualification_observer.py",
-      "sha256": "03d82dc9d3a4d603f3635a16753269241c54c8fd153efa32648bec9555fd15d3"
+      "sha256": "a565a0214999425908ce078693b7b329966b4b60106963ede99d6adb055123e4"
     },
     {
       "path": "deployment/v4/local_qualification_transfer.py",
@@ -69,6 +69,10 @@
     {
       "path": "deployment/v4/qualification-aws/versions.tf",
       "sha256": "c8dd6258a5ec43bdabc539f123f1c8e11d87c8704e7d9b9e2b3c5bfa4f8ea8a1"
+    },
+    {
+      "path": "deployment/v4/qualification-recovery-opening.sql",
+      "sha256": "34ebe99614c4b75e7f46ebcf5a953921e9992ea18effac87400b697fd3aa5d17"
     },
     {
       "path": "deployment/v4/qualification-route-schema.sql",
@@ -740,7 +744,7 @@
     },
     {
       "path": "src/salience/cycles/_production_recovery_case_opening.py",
-      "sha256": "6018a42cb58672b40e5ec51b64f622f1693d44d5996f47376e76354b0c26d288"
+      "sha256": "0e79d4e04a037949b17cbf2733f91705b092716ed63c977ef2e04c5d8bea4c00"
     },
     {
       "path": "src/salience/cycles/_production_recovery_closure.py",
@@ -856,7 +860,7 @@
     },
     {
       "path": "src/salience/cycles/production_recovery.py",
-      "sha256": "037258966c7ca55708cd5dea0ff059ba2333ad1f5e27c96c093d8406246aa970"
+      "sha256": "b50224de4f4b11356de42a335befb07f28db1855a53f234318b914a6df4c6b95"
     },
     {
       "path": "src/salience/cycles/production_rollback_reader.py",
@@ -1205,6 +1209,10 @@
     {
       "path": "src/salience/workflows/publication_deployment.py",
       "sha256": "27b2154db7ac2cb56b52f44b27082d94c9b3b26cd89c62097edc4c313fa9ab40"
+    },
+    {
+      "path": "src/salience/workflows/qualification_drain_exchange.py",
+      "sha256": "d161c08942f272d1a0d71213cd226ec7b88eb923654ee57e7d283f7033425898"
     },
     {
       "path": "src/salience/workflows/qualification_route_authority.py",
@@ -1592,7 +1600,7 @@
     },
     {
       "path": "tests/integration/test_p1_production_recovery_case_opening.py",
-      "sha256": "96b48df0a83653ab9c21887631acf3ba969702caa0c54c6045c835609405bc03"
+      "sha256": "795f07a9b35f18e785df262cc9c8dfe622e0b60cf26fb277cc8e219b447352a0"
     },
     {
       "path": "tests/integration/test_p1_production_routing.py",
@@ -1879,8 +1887,12 @@
       "sha256": "0606892f889706f3ba89f402b9ad883421f4c48055be103b322e3f61f4f959fc"
     },
     {
+      "path": "tests/unit/test_local_qualification_drain_exchange.py",
+      "sha256": "d73b6e4b38995566c91f6ad2e0d9617138638ce7113fb8c157c4f83959f78ccd"
+    },
+    {
       "path": "tests/unit/test_local_qualification_observer.py",
-      "sha256": "56ae6fff55bce42cf8a3375c82a95014495e19ba783b840743e0d3f36e3d8d29"
+      "sha256": "9ad98ae6cc84b5e72af534ab214676942cffeb07a76c0703755cf0e45324ec17"
     },
     {
       "path": "tests/unit/test_local_qualification_transfer.py",

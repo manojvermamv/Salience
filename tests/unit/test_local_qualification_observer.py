@@ -11,7 +11,9 @@ from temporalio.api.namespace.v1 import NamespaceInfo
 from temporalio.api.taskqueue.v1 import PollerInfo
 from temporalio.api.workflowservice.v1 import (
     DescribeNamespaceResponse,
+    DescribeScheduleResponse,
     DescribeTaskQueueResponse,
+    DescribeWorkflowExecutionResponse,
     ListSchedulesResponse,
 )
 from temporalio.service import TLSConfig
@@ -68,6 +70,15 @@ def scenario(observer, monkeypatch):
         final_inspection={},
         workflow_count=0,
         schedule_count=0,
+        schedules=[],
+        schedule_readback=DescribeScheduleResponse(),
+        scheduler=DescribeWorkflowExecutionResponse(workflow_execution_info={
+            "execution": {"workflow_id": "temporal-sys-scheduler:legacy-schedule",
+                          "run_id": "06666666-6666-4666-8666-666666666666"},
+            "type": {"name": "temporal-sys-scheduler-workflow"},
+            "task_queue": "temporal-sys-per-ns-tq",
+        }),
+        persistence_args=None,
         namespace_id=binding["namespace_id"],
         recovery=False,
         database="temporal",
@@ -96,7 +107,15 @@ def scenario(observer, monkeypatch):
 
         async def list_schedules(self, request, **kwargs):
             assert request.namespace == binding["namespace"]
-            return ListSchedulesResponse(schedules=[{}] * state.schedule_count)
+            return ListSchedulesResponse(schedules=state.schedules or [{}] * state.schedule_count)
+
+        async def describe_workflow_execution(self, request, **kwargs):
+            assert request.execution.workflow_id == "temporal-sys-scheduler:legacy-schedule"
+            return state.scheduler
+
+        async def describe_schedule(self, request, **kwargs):
+            assert (request.namespace, request.schedule_id) == (binding["namespace"], "legacy-schedule")
+            return state.schedule_readback
 
     async def connect_temporal(target, *, namespace, tls):
         assert target == "127.0.0.1:7233"
@@ -114,7 +133,8 @@ def scenario(observer, monkeypatch):
                 assert "current_database()" in query and "pg_catalog.pg_control_system()" in query
                 return SimpleNamespace(fetchone=verify_db)
             assert "count(namespace_id)" in query and "public.executions" in query
-            assert params == (UUID(binding["namespace_id"]).bytes,)
+            assert params[0] == UUID(binding["namespace_id"]).bytes
+            state.persistence_args = params
             return SimpleNamespace(fetchone=count_workflows)
 
     async def verify_db():
@@ -131,12 +151,12 @@ def scenario(observer, monkeypatch):
     monkeypatch.setattr(observer.Client, "connect", connect_temporal)
     monkeypatch.setattr(observer.psycopg.AsyncConnection, "connect", connect_db)
 
-    async def observe():
+    async def observe(**scope):
         return await observer.observe_stopped_worker(
             binding=binding, observation_dsn="secret-dsn", temporal_target="127.0.0.1:7233",
             tls=TLSConfig(domain="p1q-temporal", server_root_ca_cert=b"ca",
                           client_cert=b"cert", client_private_key=b"key"),
-            expected_database="temporal", expected_system_id="7811111111111111111",
+            expected_database="temporal", expected_system_id="7811111111111111111", **scope,
         )
 
     return state, binding, observe
@@ -173,6 +193,52 @@ async def test_accepts_confirmed_stop_with_only_historical_poller(scenario):
         "last_access_time": "2026-01-01T00:00:01.123456788Z",
     }]
     assert result["namespace_workflow_executions"] == result["namespace_schedules"] == 0
+
+
+@pytest.mark.asyncio
+async def test_observes_enrolled_paused_schedule_without_actions(scenario):
+    state, _, observe = scenario
+    state.schedules = [{"schedule_id": "legacy-schedule"}]
+    state.schedule_readback.schedule.state.paused = True
+    state.schedule_readback.info.create_time.FromJsonString("2026-01-01T00:00:00Z")
+    pins = {"legacy-schedule": state.schedule_readback.info.create_time.ToNanoseconds()}
+
+    result = await observe(expected_paused_schedules=pins)
+
+    assert result["namespace_schedules"] == 1
+    assert state.persistence_args[1:] == (
+        "temporal-sys-scheduler:legacy-schedule", UUID("06666666-6666-4666-8666-666666666666").bytes,
+    )
+    assert result["namespace_workflow_executions"] == 0
+    assert result["complete"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("drift", ["extra", "different_incarnation", "unpaused", "action", "buffered", "wrong_scheduler", "persisted_work"])
+async def test_rejects_unsafe_enrolled_schedule_drain(scenario, drift):
+    state, _, observe = scenario
+    description = state.schedule_readback
+    state.schedules = [{"schedule_id": "legacy-schedule"}]
+    description.schedule.state.paused = True
+    description.info.create_time.FromJsonString("2026-01-01T00:00:00Z")
+    pins = {"legacy-schedule": description.info.create_time.ToNanoseconds()}
+    if drift == "extra":
+        state.schedules.append({"schedule_id": "unexpected"})
+    elif drift == "different_incarnation":
+        description.info.create_time.seconds += 1
+    elif drift == "unpaused":
+        description.schedule.state.paused = False
+    elif drift == "action":
+        description.info.action_count = 1
+    elif drift == "buffered":
+        description.info.buffer_size = 1
+    elif drift == "wrong_scheduler":
+        state.scheduler.workflow_execution_info.type.name = "user-workflow"
+    else:
+        state.workflow_count = 1
+
+    with pytest.raises(PermissionError, match="schedule|persisted workflow"):
+        await observe(expected_paused_schedules=pins)
 
 
 @pytest.mark.asyncio
@@ -242,3 +308,38 @@ def test_capture_accepts_exact_running_worker(observer, scenario):
     state.container.update(status="running", running=True, pid=1234)
     binding.pop("stop_requested_at")
     observer.capture_running_worker(binding)
+
+
+@pytest.mark.asyncio
+async def test_drain_readback_requires_fresh_host_boundary_and_exact_process(observer, scenario):
+    from datetime import UTC, datetime, timedelta
+
+    state, binding, _ = scenario
+    now = datetime.now(UTC)
+    state.container.update(status="running", running=True, pid=1234)
+    for pollers in state.pollers.values():
+        for poller in pollers:
+            poller.last_access_time.FromDatetime(now - timedelta(seconds=2))
+    args = dict(
+        binding=binding,
+        observation_dsn="secret-dsn",
+        temporal_target="127.0.0.1:7233",
+        tls=TLSConfig(domain="p1q-temporal", server_root_ca_cert=b"ca",
+                      client_cert=b"cert", client_private_key=b"key"),
+        expected_database="temporal",
+        expected_system_id="7811111111111111111",
+        workflow_types=frozenset({"workflow"}),
+        activity_types=frozenset({"activity"}),
+    )
+    with pytest.raises(PermissionError, match="boundary"):
+        await observer.observe_draining_worker(**args, polling_stopped_at=now - timedelta(minutes=1))
+
+    result = await observer.observe_draining_worker(**args, polling_stopped_at=now - timedelta(seconds=1))
+    assert result.readback.complete and result.readback.poller_count == result.readback.active_task_count == 0
+    assert result.readback.owner_id == UUID(binding["owner_id"])
+    assert state.inspection_count == 2
+
+    state.inspection_count = 0
+    state.final_inspection = {"pid": 5678}
+    with pytest.raises(PermissionError, match="process changed"):
+        await observer.observe_draining_worker(**args, polling_stopped_at=now - timedelta(seconds=1))

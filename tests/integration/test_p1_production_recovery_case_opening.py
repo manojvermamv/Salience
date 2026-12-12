@@ -842,3 +842,91 @@ def test_opening_history_prevents_downgrade(opening_source):
     assert result.returncode != 0
     assert "preserve production case opening history" in result.stderr
     assert controller.open_case(command) == receipt
+
+
+@pytest.mark.parametrize("opening_source", ["submitting", "preclaim_expired"], indirect=True)
+def test_desk_plant_care_deployment_grant_orders_revoke_and_open(opening_source, request):
+    from pathlib import Path
+
+    from salience.cycles._production_recovery_case_opening import (
+        DeploymentRecoveryCaseOpening,
+        _authorization_binding,
+        _opening_request,
+    )
+
+    case, issuer, fields = opening_source
+    database = case["database"]
+    command = recovery.ProductionRecoveryCaseOpenCommand(
+        **(fields | {"idempotency_key": "desk-plant-care-case-open"}),
+        preclaim_permit_id=(case["opening_permit_id"]
+                           if request.node.callspec.params["opening_source"] == "preclaim_expired" else None),
+    )
+    decision = issuer.authorize_case_opening(command)
+    grant_sql = Path(__file__).resolve().parents[2] / "deployment/v4/qualification-recovery-opening.sql"
+    role = "desk_plant_" + uuid4().hex
+    with psycopg.connect(database) as connection:
+        connection.execute(sql.SQL("CREATE ROLE {} LOGIN PASSWORD 'synthetic-operator'").format(sql.Identifier(role)))
+    try:
+        scoped = make_conninfo(database, user=role, password="synthetic-operator", application_name=role)
+        with psycopg.connect(database) as connection:
+            connection.execute(grant_sql.read_text())
+            connection.execute(sql.SQL("GRANT USAGE ON SCHEMA salience_recovery_qualification TO {}").format(sql.Identifier(role)))
+            connection.execute(sql.SQL("GRANT EXECUTE ON FUNCTION salience_recovery_qualification.open_case(jsonb) TO {}").format(sql.Identifier(role)))
+            connection.execute(
+                "INSERT INTO salience_recovery_qualification.opening_grants (login, request, authority, enabled) VALUES (%s,%s,%s,false)",
+                (role, Jsonb(_opening_request(command)), _authorization_binding(decision)),
+            )
+        opener = _controller(scoped, DeploymentRecoveryCaseOpening())
+        revoke = "UPDATE salience_recovery_qualification.opening_grants SET enabled=false WHERE login=%s"
+        enable = "UPDATE salience_recovery_qualification.opening_grants SET enabled=true WHERE login=%s"
+        with psycopg.connect(database) as owner:
+            owner.execute(enable, (role,))
+        # Keep the revocation uncommitted until PostgreSQL shows the opener waiting.
+        with ThreadPoolExecutor(max_workers=1) as pool, psycopg.connect(database) as owner:
+            owner.execute(revoke, (role,))
+            pending = pool.submit(opener.open_case, command)
+            assert _wait_for_pg_lock(database, role)
+            owner.commit()
+            with pytest.raises(PermissionError, match="grant"):
+                pending.result(timeout=5)
+        assert _case_count(database, command.operation_id) == 0
+        with psycopg.connect(database) as owner:
+            owner.execute(enable, (role,))
+        with pytest.raises(PermissionError, match="grant"):
+            opener.open_case(replace(command, operation_id=uuid4()))
+
+        revoke_worker = role + "-revoke"
+        def revoke_grant():
+            with psycopg.connect(make_conninfo(database, application_name=revoke_worker)) as owner:
+                owner.execute(revoke, (role,))
+
+        # The function has written the case, but revocation must wait for that write to commit.
+        with ThreadPoolExecutor(max_workers=1) as pool, psycopg.connect(scoped) as operator:
+            result, = operator.execute(
+                "SELECT salience_recovery_qualification.open_case(%s)", (Jsonb(_opening_request(command)),),
+            ).fetchone()
+            pending = pool.submit(revoke_grant)
+            assert _wait_for_pg_lock(database, revoke_worker)
+            assert _case_count(database, command.operation_id) == 0
+            operator.commit()
+            pending.result(timeout=5)
+        first = opener.open_case(command)
+        assert str(first.command_id) == result["command_id"]
+        with psycopg.connect(database) as owner:
+            assert owner.execute(
+                "SELECT count(*) FROM v4_case_events WHERE case_id=%s AND action='opened'", (first.case_id,),
+            ).fetchone() == (1,)
+            assert owner.execute(
+                "SELECT count(*) FROM v4_production_recovery_events WHERE work_id=%s AND event_kind='alert_intent'",
+                (first.work_id,),
+            ).fetchone() == (1,)
+        assert opener.open_case(command) == first
+        assert _case_count(database, command.operation_id) == 1
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            with psycopg.connect(scoped) as connection:
+                connection.execute("SELECT public.v4_open_production_recovery_case_v1(%s,%s)",
+                                   (Jsonb(_opening_request(command)), _authorization_binding(decision)))
+    finally:
+        with psycopg.connect(database) as connection:
+            connection.execute("DROP SCHEMA IF EXISTS salience_recovery_qualification CASCADE")
+            connection.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(role)))
