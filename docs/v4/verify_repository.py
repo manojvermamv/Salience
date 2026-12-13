@@ -35,28 +35,37 @@ def enforcement_errors(protection):
     return errors
 
 
+def required_results(checks, commit):
+    """A retry supersedes its own suite's job, never another suite's failure."""
+    suites = {}
+    for item in checks:
+        if (item.get("name") not in REQUIRED or item.get("head_sha") != commit
+                or (item.get("app") or {}).get("id") != APP_ID):
+            continue
+        suite = (item.get("check_suite") or {}).get("id")
+        latest = suites.setdefault(suite, {})
+        name = item["name"]
+        if name not in latest or item["id"] > latest[name]["id"]:
+            latest[name] = item
+    for suite, jobs in (suites or {None: {}}).items():
+        for name in sorted(REQUIRED):
+            job = jobs.get(name, {})
+            if job.get("status") != "completed":
+                yield suite, name, "NOT RUN"
+            elif job.get("conclusion") != "success":
+                yield suite, name, "FAIL"
+
+
 def ci_errors(checks, commit):
-    errors = []
-    for name in sorted(REQUIRED):
-        matches = [item for item in checks if item.get("name") == name and item.get("app", {}).get("id") == APP_ID and item.get("head_sha") == commit]
-        if not matches or max(matches, key=lambda item: item["id"]).get("conclusion") != "success" or max(matches, key=lambda item: item["id"]).get("status") != "completed":
-            errors.append(f"current-commit CI not successful: {name}")
-    return errors
+    return [f"current-commit CI not successful: {name} (suite {suite}, {status})"
+            for suite, name, status in required_results(checks, commit)]
 
 
 def ci_status(checks, commit):
-    pending = False
-    for name in REQUIRED:
-        matches = [item for item in checks if item.get("name") == name and item.get("app", {}).get("id") == APP_ID and item.get("head_sha") == commit]
-        if not matches:
-            pending = True
-            continue
-        latest = max(matches, key=lambda item: item["id"])
-        if latest.get("status") != "completed":
-            pending = True
-        elif latest.get("conclusion") != "success":
-            return "FAIL"
-    return "NOT RUN" if pending else "PASS"
+    statuses = {status for _, _, status in required_results(checks, commit)}
+    if "FAIL" in statuses:
+        return "FAIL"
+    return "NOT RUN" if statuses else "PASS"
 
 
 def resolve_repository(repository):
@@ -140,6 +149,11 @@ def main():
     enforcement = enforcement_errors(responses["protection"])
     checks = responses["checks"].get("check_runs", [])
     ci = ci_errors(checks, commit)
+    status = ci_status(checks, commit)
+    if responses["checks"].get("total_count") != len(checks):
+        ci.append("incomplete check-run inventory")
+        if status == "PASS":
+            status = "NOT RUN"
     inspection = []
     for name in ["rulesets", "effective_rules"]:
         if not isinstance(responses[name], list):
@@ -150,7 +164,7 @@ def main():
         "target_branch": branch,
         "commit": commit,
         "enforcement_status": "FAIL" if enforcement or inspection else "PASS",
-        "ci_status": ci_status(checks, commit),
+        "ci_status": status,
         "merge_status": "HELD" if enforcement or inspection or ci else "CHECKS PASS; independent PR approval still required",
         "errors": enforcement + inspection + ci,
         "responses": responses,

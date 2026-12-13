@@ -42,7 +42,7 @@ class RepositoryRefs(unittest.TestCase):
         url = request.full_url
         self.urls.append(url)
         if "/check-runs?" in url:
-            data = {"check_runs": [{"name": name, "app": {"id": 15368}, "id": 1,
+            data = {"total_count": getattr(self, "total", 2), "check_runs": [{"name": name, "app": {"id": 15368}, "id": 1,
                                     "head_sha": self.sha, "status": "completed", "conclusion": "success"}
                                    for name in ["verify", "p0-regression"]]}
         elif url.endswith("/protection"):
@@ -58,6 +58,29 @@ class RepositoryRefs(unittest.TestCase):
             # Empty branch protection must still hold the merge.
             self.assertEqual(verifier.main(), 1)
         return json.loads(Path("report.json").read_text())
+
+    def test_incomplete_page_holds_an_otherwise_green_result(self):
+        self.total = 101
+        report = self.inspect("--repo", "org/repo")
+        self.assertEqual(report["ci_status"], "NOT RUN")
+        self.assertIn("incomplete check-run inventory", report["errors"])
+
+    def test_no_cross_suite_success_or_masked_failures(self):
+        def check(name, suite_id, run_id, conclusion="success"):
+            return {"name": name, "id": run_id, "head_sha": self.sha,
+                    "app": {"id": verifier.APP_ID}, "check_suite": {"id": suite_id},
+                    "status": "completed", "conclusion": conclusion}
+
+        first = [check("verify", 1, 1), check("p0-regression", 1, 2, "failure")]
+        second = [check("verify", 2, 3), check("p0-regression", 2, 4)]
+        mixed = [first[0], second[1]]
+        self.assertEqual(verifier.ci_status(mixed, self.sha), "NOT RUN")
+        self.assertTrue(verifier.ci_errors(mixed, self.sha))
+        self.assertEqual(verifier.ci_status(first + second, self.sha), "FAIL")
+        self.assertTrue(verifier.ci_errors(first + second, self.sha))
+        retried = first + second + [check("p0-regression", 1, 5), check("other", 3, 6)]
+        self.assertEqual(verifier.ci_status(retried, self.sha), "PASS")
+        self.assertFalse(verifier.ci_errors(retried, self.sha))
 
     def test_fork_default_branch_and_commit_bind_every_request(self):
         self.git("remote", "add", "origin", "git@github.com:fork/Project.git")

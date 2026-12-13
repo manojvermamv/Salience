@@ -8,3 +8,12 @@ Work locally in six ordered steps. Keep live configuration distinct from signed 
 4. **Evidence.** Add a deterministic local check and explicit refresh for current inventories, hashes and counts. Preserve historical tables, independent approvals and qualification results. Test drift and idempotence.
 5. **Documentation.** Link readers to the source for mutable status, settings and checks. Keep one authoritative statement of the frozen review. Check navigation and preserve archival evidence.
 6. **Regression.** Run drift and boundary checks in CI. Exercise focused tests, docs, reference checks, links, diagrams and whitespace locally. Keep remote CI and deployment qualification separate.
+
+## Follow-up verification
+
+1. Test separate GitHub check suites on the same commit. Require complete, successful evidence per observed suite with required jobs. Retain app and commit pins and hold incomplete API responses.
+2. Remove duplicate research limits from the host wrapper. Check the saved configuration against Compose defaults, process settings and operator overrides.
+3. Run the shared non-live command with disposable services from a clean checkout. Retain the installed-image migration receipt and record skips and failures separately.
+4. Exercise refresh on a changed checkout and protect the original inventory, especially non-derived fields and independent evidence.
+5. Explain reference ownership and verification limits in the developer guide.
+6. Re-run affected tests after corrections and confirm cleanup, documentation contracts, diagrams and local links. Keep unpushed commits distinct from hosted results.
