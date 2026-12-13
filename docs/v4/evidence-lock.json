@@ -384,7 +384,7 @@
     },
     {
       "path": "scripts/self-host.sh",
-      "sha256": "6b01b82a76d0c474e675e97b1fa35acaf3660c424764be821b5a28cf6ddfbd9f"
+      "sha256": "e3e380be1582adf50d264e4af49140fbb58482d3a95b56c724195acb44900382"
     },
     {
       "path": "scripts/smoke-single-host.sh",
@@ -676,7 +676,7 @@
     },
     {
       "path": "src/salience/config.py",
-      "sha256": "f945ed77dcf96f4cdeec4d6a38073f56ab8495d7f1516508702b3674c8291a60"
+      "sha256": "ee6666bbfa79e82c40161e35d1ca6658f360c3caa26f98d2c67a612cab9cfcba"
     },
     {
       "path": "src/salience/contracts/__init__.py",
@@ -1376,7 +1376,7 @@
     },
     {
       "path": "src/salience/workflows/worker.py",
-      "sha256": "141a82beabb9d789f85d6b2cec87cb08fea49d4fce46d55919e4f5db15cabf73"
+      "sha256": "5fa5c941284ad538baad0b4a9ccd88fe8d661ae4576f4d690c2faed8c231af15"
     },
     {
       "path": "tests/conftest.py",
@@ -2220,7 +2220,7 @@
     },
     {
       "path": "tests/unit/test_single_host_compose.py",
-      "sha256": "cf08ef44617de0a6bbfe4af135e5162786f69fef3c06e922d079292a2331cd82"
+      "sha256": "8a9a2459bd6804e8b2f1d3a897e329e281c6e63261b8e0d4da31ae039513dbf8"
     },
     {
       "path": "tests/unit/test_strategic_packages.py",

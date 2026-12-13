@@ -29,7 +29,7 @@ Compose waits for healthy PostgreSQL, completed migrations, the Temporal default
 
 ## Configure a new state directory
 
-Set these environment variables before the first `up`. The wrapper reuses the values saved in `deployment.env` on later runs. An empty override uses the saved Compose file’s default. The API listens on loopback.
+Set these environment variables before the first `up`. The wrapper reuses the values saved in `deployment.env` on later runs. An empty override uses the saved Compose file’s default. The API listens on loopback. When you omit a research limit, the saved [Compose configuration](../../compose.yaml) supplies it. Explicit limits survive restarts.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |

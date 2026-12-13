@@ -889,8 +889,8 @@ The original fixture run checks a retained closure during its durable wait. [Ver
 | `docs/v4/validation.md` | `9ff62c7b30e5cc0bfe568d464548888fc8185f846e154c99264cd7be017b286c` |
 | `docs/v4/progress.md` | `e03354ffe64d67321183f900d5b12f9200d269e4b189c690310998a23287f78b` |
 | `docs/v4/IMPLEMENTATION-BLUEPRINT.md` | `a18ddaf7ace5547e5c555a2c92154415d1f2790f4ce950ec1ecebfec3c92bfee` |
-| `docs/v4/evidence-lock.json` | `0f58fd9f780621d6a6dbb58816987a2b3627bd8c6ddda88c99e44bbf2f0b98ec` |
-| `docs/v4/p1-qualification-matrix.json` | `32d9780098ed68094ef4ac03531a3572c13a6cab5c45c2b04281025fe953992a` |
+| `docs/v4/evidence-lock.json` | `f42a67b9cc7dba276a470238edd978930b2998251c0c9f475e611bd8f89ee4b0` |
+| `docs/v4/p1-qualification-matrix.json` | `f6e2a6455d566b7df72f9d9445182a2eaf207dda536d7d52cfd0631f5753c3d6` |
 | `docs/v4/test_checks.py` | `57b4bf1ec21b8e9d81522dafeaee075a05662d129412da4934d9ac4eacae4f33` |
 | `docs/README.md` | `251893aed98d982c8c588dd03e9abad4689f09be475cf98db87ef1de8df8192f` |
 | `docs/superpowers/specs/2026-10-13-v4-multiplatform-autonomy-program-sequence.md` | `7229f3877fbe89703ed68ec693f33fd9adca1d80ad57ed64f077bad2aa5a1910` |

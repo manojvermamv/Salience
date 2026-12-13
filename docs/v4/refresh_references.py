@@ -16,28 +16,38 @@ MATRIX = "docs/v4/p1-qualification-matrix.json"
 REVIEW = "docs/v4/p1-rg0-rg1-audit-and-spec-review.md"
 AUDIT = "docs/v4/documentation-status-audit.json"
 MARKER = "## Local creative project handoff hashes"
+BUILD_INPUTS = frozenset({
+    ".dockerignore", ".env.example", "Dockerfile", "alembic.ini",
+    "compose.p0.yaml", "compose.yaml", "pyproject.toml",
+})
 SOURCE = ("src/", "scripts/", "tests/", "migrations/")
 DOCS = (".agents/", ".superpowers/sdd/", "docs/")
 SUFFIXES = {".md", ".json", ".html", ".snapshot", ".mermaid", ".b64", ".txt"}
 
 
-def validate_change(path):
+def is_mutable(path):
     if path in {LOCK, MATRIX, REVIEW, "README.md", "docs/README.md",
                 "docs/remaining-work.md", "docs/v4/progress.md", "docs/v4/validation.md",
                 "docs/v4/IMPLEMENTATION-BLUEPRINT.md", "docs/v4/test_checks.py"}:
-        return
-    if ".." in Path(path).parts or not path.startswith(
-        ("docs/dev/", "docs/planning/", "docs/superpowers/plans/")
-    ) or not path.endswith(".md") or path.startswith("docs/superpowers/plans/2026-10-27-"):
+        return True
+    return (
+        ".." not in Path(path).parts
+        and path.startswith(("docs/dev/", "docs/planning/", "docs/superpowers/plans/"))
+        and path.endswith(".md")
+        and not path.startswith("docs/superpowers/plans/2026-10-27-")
+    )
+
+
+def validate_change(path):
+    if not is_mutable(path):
         raise ValueError(f"Requires independent review of protected input: {path}")
 
 
-def source_paths(files, previous):
+def source_paths(files):
     # Preserve explicitly reviewed non-source inputs. Generated deployment locks
     # are independently pinned by the launcher and are never source files.
     deploy = "deployment/v4/"
-    fixed = {p for p in previous if not p.startswith(SOURCE + (deploy,))}
-    return fixed | {p for p in files if p.startswith(SOURCE) or (
+    return BUILD_INPUTS | {p for p in files if p.startswith(SOURCE) or (
         p.startswith(deploy) and p != deploy + "single-host.md"
         and not p.startswith(deploy + "publication-worker-launch-lock")
     )}
@@ -62,8 +72,14 @@ def verify_history(path, content):
             if path == MATRIX:
                 record.pop("source_lock_sha256")
             if path == AUDIT:
-                for key in ("files", "summary", "tracked_markdown_disposition_counts",
-                            "documentation_artifacts"):
+                # Compare protected rows to committed bytes even when a caller
+                # has also changed their hashes in the working inventory.
+                record["files"] = [row for row in record["files"] if not is_mutable(row["path"])]
+                totals = record["tracked_markdown_disposition_counts"]
+                record["tracked_markdown_disposition_counts"] = {
+                    k: totals[k] for k in ("historical_immutable", "generated_vendor", "already_current")
+                }
+                for key in ("summary", "documentation_artifacts"):
                     record.pop(key)
                 for obj in (record, record["verification"]):
                     for key in ("tracked_markdown_paths", "tracked_markdown_files",
@@ -141,7 +157,7 @@ def render():
     for record in (LOCK, MATRIX, REVIEW, AUDIT):
         verify_history(record, read(record))
     lock = json.loads(read(LOCK))
-    sources = source_paths(files, {row["path"] for row in lock["files"]})
+    sources = source_paths(files)
     lock["files"] = [{"path": f, "sha256": digest(f)} for f in sorted(sources)]
     save(LOCK, lock)
 

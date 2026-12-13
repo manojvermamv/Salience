@@ -45,8 +45,21 @@ class ReferenceTests(unittest.TestCase):
     def test_tracked_sources_include_new_deployment_inputs_and_exclude_removed_code(self):
         paths = {"src/current.py", "deployment/v4/new.sql", "deployment/v4/optional.yaml",
                  "deployment/v4/publication-worker-launch-lock.json", "scripts/check.sh"}
-        self.assertEqual(refs.source_paths(paths, {"src/removed.py"}),
+        self.assertEqual(refs.source_paths(paths) - refs.BUILD_INPUTS,
                          paths - {"deployment/v4/publication-worker-launch-lock.json"})
+
+    def test_build_inventory_cannot_remove_its_own_inputs(self):
+        paths = {"Dockerfile", "pyproject.toml", "compose.yaml", ".dockerignore",
+                 "compose.p0.yaml", ".env.example", "alembic.ini"}
+        self.assertTrue(paths <= refs.source_paths(paths))
+
+    def test_audit_cannot_reclassify_or_rehash_protected_documents(self):
+        for field in ("sha256", "disposition"):
+            audit = json.loads((refs.ROOT / refs.AUDIT).read_bytes())
+            row = next(r for r in audit["files"] if r["path"].startswith("docs/archive/"))
+            row[field] = "0" * 64
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                refs.verify_history(refs.AUDIT, json.dumps(audit).encode())
 
     def test_historical_hash_tables_stay_byte_exact(self):
         marker = refs.MARKER
