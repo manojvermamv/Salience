@@ -18,7 +18,11 @@ This index serves project managers tracking dependencies, deliverables, and rele
 - Allow a self-hosted or hosted qualification target that meets the same isolation, approval, recovery and independent-readback requirements. [Target criteria](../../v4/validation.md#proposed-named-p1-qualification-target)
 - Separate the video brief and shot plan from renderer qualification. The creative workflow records a denial before provider submission for structured video in the current fixture. [Creative workflow](../../../src/salience/workflows/creative.py) · [Video verification scope](../../superpowers/plans/2026-12-12-video-intent.md)
 
+- Keep project approval separate from publication. Signed owners use distinct program directories and permissions. Recheck access before handing over media. [Project delivery](../../dev/architecture.md#optional-hosted-project-jobs)
+
 ## Risks and dependencies
+
+- The inspected bundle ends at `0065`. Qualify a matching `0066` build and launch lock, restart it with its saved volume and verify the same job. Keep personal-media workers disabled pending isolation evidence. [Reconciliation](../../v4/validation.md#self-host-reconciliation)
 
 - Signed target approval, independent access, and row evidence remain outstanding. R07 needs same-target R05/R06 evidence and a recorded disposition of trial eligibility. [R07 procedure](../../superpowers/plans/2026-12-06-formal-r07-admission.md)
 - The local restart smoke checks persistence with its original volume. Formal backup and restore need a separate approved exercise with recovery time and data-loss objectives. [Fixture backup](../../dev/self-hosting.md#back-up-a-fixture-deployment)

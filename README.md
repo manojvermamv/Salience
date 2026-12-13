@@ -30,14 +30,18 @@ Open `http://127.0.0.1:18081/docs` on the host. Use the generated bearer token f
 
 ```mermaid
 flowchart LR
-    Client["CLI or API client"] --> API["Salience API"]
+    Client["Preview client"] --> API["Fixture API"]
     API --> Temporal["Temporal"]
-    Temporal --> Worker["Workflow worker"]
-    Worker --> Postgres["PostgreSQL"]
-    Postgres --> API
+    Temporal --> Worker["Salience worker"]
+    API <--> DB[("PostgreSQL")]
+    Worker --> DB
+    Owner["Program owner"] -.-> Projects["Optional project routes"]
+    Projects -.-> Temporal
+    Worker -.-> Media["Pinned media tools and FFmpeg"]
+    Media -.-> Review["Private artifacts and review"]
 ```
 
-The worker executes jobs through Temporal and records durable results. The development setup keeps internal services on the Compose network and uses offline research fixtures by default. [Architecture and configuration](docs/dev/architecture.md)
+The solid path runs in the default self-host fixture. Only the API container receives the preview bearer. Dashed lines show separately configured project execution in the same application. Operators edit projects locally, approve individual jobs and review the resulting files. [Architecture and configuration](docs/dev/architecture.md)
 
 <a id="what-you-can-rely-on-today"></a>
 
@@ -47,7 +51,9 @@ The worker executes jobs through Temporal and records durable results. The devel
 
 ## Current status and evidence
 
-The fixture supports dry-run jobs, research, source lineage, and structured video briefs. The creative workflow returns a shot plan with a typed denial before render submission. [Verification and limitations](docs/v4/validation.md) · [Structured video workflow](docs/superpowers/plans/2026-12-12-video-intent.md)
+The default preview supports dry-run jobs, research and source lineage. For structured video, `/v1/creative/runs` returns a shot plan and stops before rendering. The separate [editable project workflow](docs/dev/creative-projects.md) has exercised signed owners, provider routing, synthetic audio and video, FFmpeg assembly, Chromium playback and three local export profiles.
+
+Source migrations reach `0066`. The last inspected installed bundle remains at `0065`. Live generation, personal-media isolation, human review of the original Edge AI video, external devices and platform acceptance remain open. [Verification and limitations](docs/v4/validation.md) · [Structured video workflow](docs/superpowers/plans/2026-12-12-video-intent.md)
 
 All 22 formal acceptance rows are `NOT RUN`. RG0 and full RG1 are held, P2 is blocked, and production publication effects are disabled. [Current release state](docs/v4/progress.md#current-state) · [Project plan](docs/planning/project/README.md)
 
@@ -60,6 +66,8 @@ All 22 formal acceptance rows are `NOT RUN`. RG0 and full RG1 are held, P2 is bl
 <a id="verify-browser-evidence"></a>
 
 ## Historical and separate qualification records
+
+The [Phase 1–9 map](docs/salience-phase-1-9.architecture.html) preserves the earlier release workflow. A changed approval decision creates a new distribution and ready-package version. Its historical checks are `bash scripts/verify-phases-7-8.sh` and `bash scripts/verify-phase-9.sh`. The separate browser evidence check, `bash scripts/verify-browser-evidence.sh`, requires a provisioned Playwright environment. See [verification scope](docs/verification.md) before running these checks.
 
 Use the [developer guide](docs/dev/README.md) to build, test, and troubleshoot. See the [manager overview](docs/planning/overview/README.md) and [qualification program](docs/planning/project/README.md) for the release sequence. The [documentation index](docs/README.md) links to the V4 blueprint and preserved evidence.
 

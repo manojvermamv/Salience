@@ -101,7 +101,7 @@
       ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-34-build-report.md": "f2191f02a28df94d1cf9d08fc8f315f02e270f2ee63fbcf681ef96e4e05d85c4",
       ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-34-build-review.md": "6992a5f72cc184c939b2375b660a86ae4bf453275cf5c1ff1db5abc8a0637d43",
       ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-35-report.md": "4fbce11cd0daeefd3c6d2dc4be378b022e9123e66a28c59ece20992268013781",
-      "README.md": "e93b4aabf030484882703bc32ef313c5f35b49e2fb24eb870e86a2e987d10ad7",
+      "README.md": "c7e14bf2494c61027924dfe4dcb1bb1bedd32c8e1af1eea850b336a911a0ab01",
       "docs/README.md": "ffc3642529a438a2fe6ff27c28dd844f573116eb79f064490ce24af2c6f2dbdb",
       "docs/superpowers/plans/2026-10-27-p1-production-policy-and-revocation.md": "c1564a7ec7d09f63b5aba105678c8b5929619fecc49e5b4bb3e415ed1340672e",
       "docs/superpowers/plans/2026-10-27-p1-rg0-rg1-initial-gap-audit.md": "5d1dd8a86718184d03324144643dfb009cb36243a5bd0c0f14c46844eb3c5cd4",
@@ -112,7 +112,7 @@
       "docs/superpowers/specs/2026-10-13-p1-production-recovery-and-alerts-design.md": "4d7076fd968c28d78307678fa0b186d446dff6e3f3a88d5507646a828b2605cc",
       "docs/superpowers/specs/2026-10-13-p1-production-routing-and-worker-fencing-design.md": "76921a085e352f86ae77895c824917832a49847c306b76bc56ae2c7e44a23e90",
       "docs/superpowers/specs/2026-10-13-rg0-rg1-external-acceptance-design.md": "7334364e5417cbb29143877334a80ea90125e9ce61bff71f67de77a86f61069e",
-      "docs/v4/IMPLEMENTATION-BLUEPRINT.md": "bbdde93ec0448205fc032269d0b9505cb721c1cf06659ef8498309ac152ccd98",
+      "docs/v4/IMPLEMENTATION-BLUEPRINT.md": "6c7448e46e1e0e245a99c08359cb1c19cbfcba8a3af39b14e6278f9f4a7e07bd",
       "docs/v4/evidence-lock.json": "8ee93336db5846d865136c63fdf36791209a3bdbf2f65b89cfee8a9d6c2a991c",
       "docs/v4/p0-release.json": "0a0f1969e0497cbec535fb3f854b51cef870a4746eb92f8a67a127566dc9ff75",
       "docs/v4/p1-production-policy-revocation-evidence.json": "e5a5a3d424157479cacaf00eae39614a5abe12ecdb04ac38af0c95692dbd982b",
@@ -121,12 +121,12 @@
       "docs/v4/p1-rg0-rg1-external-acceptance.schema.json": "16cbdd59abc82c587d0d05de44dec0d867893d0bc8207df20d7f1bbe85805154",
       "docs/v4/p1-rg0-rg1-initial-gap-audit.json": "33fe485384dcf60e36df8d48ace6394c80bce0d1bd9e6b9b39c7a905d65676b1",
       "docs/v4/p1-rg0-rg1-initial-gap-audit.md": "62aab5afb39f7c47e355a68ccf56e319a72955247515dfbdba8913fd797a5944",
-      "docs/v4/progress.md": "ff2e0d161599f200aa9f9cefbd04071ea7dfc6c8cb6ad93c77c5d1db52a09654",
+      "docs/v4/progress.md": "41e5344d30d1f840d9769d596e2814a4c61c98f2bd10ae42d18a1ace65b5c86f",
       "docs/v4/publication-recovery-hold-evidence.json": "3cce88e4d692f726be710c1f4db46b1428c9546561424a2ab0ad120363becc66",
       "docs/v4/publication-recovery-hold-successor-evidence.json": "6bb3ce696cffec2629838f5f30b8eea4acb837cbb81c1bcbc1b4de4f19e8764a",
       "docs/v4/repository-enforcement-evidence.json": "fc69f901036971bd64588cf3247d1701939e7525442f196daeab7f1919de11a2",
       "docs/v4/test_checks.py": "2b602a1c0447fda68367c4facbc677bc23bc30295014463df253f572fa358ab5",
-      "docs/v4/validation.md": "5f81433215457c66b33fdf9f52268621d57a3a656be3e9de482a3c6b23ef7f37"
+      "docs/v4/validation.md": "723e5f9d26b126a9ff06127e2be10ec96787fdb3702169775a3ea7034ebff852"
     },
     "Task25 review history and final source-546ac4e fix-loop rereview preserved; current rereview PASS/CLEAN with 0 findings; durable review SHA-256 42de4ad70cc6192d03cd983359d30a8ca631fc52cf2dc6d8c8c2fd6ee0d08b8d; earlier 8c31e84 review remains historically scoped": 1
   },
@@ -2473,7 +2473,7 @@
     },
     {
       "path": "README.md",
-      "sha256": "e93b4aabf030484882703bc32ef313c5f35b49e2fb24eb870e86a2e987d10ad7",
+      "sha256": "c7e14bf2494c61027924dfe4dcb1bb1bedd32c8e1af1eea850b336a911a0ab01",
       "disposition": "current P1 navigation and published fixture CI; external gates HELD"
     },
     {
@@ -2973,12 +2973,12 @@
     },
     {
       "path": "docs/dev/api.md",
-      "sha256": "beb3da20dbeaaa1799f978ddb2fd679c0d94916b72de5aeb3a2c1de555d2d96e",
+      "sha256": "905914e84f29cf86e2d2b23d15cdba30d5b441f094cdd05f4a75369539f1cdc2",
       "disposition": "current effects-disabled P1 remaining-production planning artifacts; external qualification remains NOT RUN/HELD"
     },
     {
       "path": "docs/dev/architecture.md",
-      "sha256": "3dd4fa98a56d11215e22456116fc9f17fea57d1ddf27ace6416b9e2386298fab",
+      "sha256": "82446545a83b651fe3c89c4f3849f7c4e068745ae21a27c92650c9102c7919f8",
       "disposition": "current effects-disabled P1 remaining-production planning artifacts; external qualification remains NOT RUN/HELD"
     },
     {
@@ -3073,12 +3073,12 @@
     },
     {
       "path": "docs/planning/overview/README.md",
-      "sha256": "393c8a99ea9eb15454672ebcd955bab749be2fbe0b9b593d97749604302e9a7d",
+      "sha256": "af6c2e474d509d1e0b9e9a24259852ef1c978b58ce7525cdf10516562f491699",
       "disposition": "current effects-disabled P1 remaining-production planning artifacts; external qualification remains NOT RUN/HELD"
     },
     {
       "path": "docs/planning/project/README.md",
-      "sha256": "9665eafe4cbb5bc8f713322bb1f4fb4cfe71661ce5a702337c8a5f672c7b0200",
+      "sha256": "69bf11dde517094d563055ae0f98f159afdf04f067b02548621e9b5e7627d83c",
       "disposition": "current effects-disabled P1 remaining-production planning artifacts; external qualification remains NOT RUN/HELD"
     },
     {
@@ -3453,7 +3453,7 @@
     },
     {
       "path": "docs/v4/IMPLEMENTATION-BLUEPRINT.md",
-      "sha256": "bbdde93ec0448205fc032269d0b9505cb721c1cf06659ef8498309ac152ccd98",
+      "sha256": "6c7448e46e1e0e245a99c08359cb1c19cbfcba8a3af39b14e6278f9f4a7e07bd",
       "disposition": "historical capture-time documentation/status scope; Task18 latest local candidate is source c23c4cca72021ce6621eaacd66f2bfc23f4cc129 / artifact be6f713b255f6b654b73ae4343db1db5c07e3840; external rows remain NOT RUN and gates HELD"
     },
     {
@@ -3678,7 +3678,7 @@
     },
     {
       "path": "docs/v4/p1-rg0-rg1-audit-and-spec-review.md",
-      "sha256": "d31a6ce1b56cb770a0afc33e441170f32024a9707fa65c502f4a567ae44039d5",
+      "sha256": "f323cd7e64d8634d8b325c584051466dbf82503792458d0a37e1e78f9d07a097",
       "disposition": "frozen review chain and successive handoff hashes; external gates HELD"
     },
     {
@@ -3708,7 +3708,7 @@
     },
     {
       "path": "docs/v4/progress.md",
-      "sha256": "ff2e0d161599f200aa9f9cefbd04071ea7dfc6c8cb6ad93c77c5d1db52a09654",
+      "sha256": "41e5344d30d1f840d9769d596e2814a4c61c98f2bd10ae42d18a1ace65b5c86f",
       "disposition": "current P1 development and release handoff; external gates HELD"
     },
     {
@@ -3778,7 +3778,7 @@
     },
     {
       "path": "docs/v4/validation.md",
-      "sha256": "5f81433215457c66b33fdf9f52268621d57a3a656be3e9de482a3c6b23ef7f37",
+      "sha256": "723e5f9d26b126a9ff06127e2be10ec96787fdb3702169775a3ea7034ebff852",
       "disposition": "current P1 verification; historical checks remain candidate-bound"
     },
     {
@@ -4345,7 +4345,7 @@
     ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-34-build-report.md": "f2191f02a28df94d1cf9d08fc8f315f02e270f2ee63fbcf681ef96e4e05d85c4",
     ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-34-build-review.md": "6992a5f72cc184c939b2375b660a86ae4bf453275cf5c1ff1db5abc8a0637d43",
     ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-35-report.md": "4fbce11cd0daeefd3c6d2dc4be378b022e9123e66a28c59ece20992268013781",
-    "README.md": "e93b4aabf030484882703bc32ef313c5f35b49e2fb24eb870e86a2e987d10ad7",
+    "README.md": "c7e14bf2494c61027924dfe4dcb1bb1bedd32c8e1af1eea850b336a911a0ab01",
     "docs/README.md": "ffc3642529a438a2fe6ff27c28dd844f573116eb79f064490ce24af2c6f2dbdb",
     "docs/superpowers/plans/2026-10-27-p1-production-policy-and-revocation.md": "c1564a7ec7d09f63b5aba105678c8b5929619fecc49e5b4bb3e415ed1340672e",
     "docs/superpowers/plans/2026-10-27-p1-rg0-rg1-initial-gap-audit.md": "5d1dd8a86718184d03324144643dfb009cb36243a5bd0c0f14c46844eb3c5cd4",
@@ -4356,7 +4356,7 @@
     "docs/superpowers/specs/2026-10-13-p1-production-recovery-and-alerts-design.md": "4d7076fd968c28d78307678fa0b186d446dff6e3f3a88d5507646a828b2605cc",
     "docs/superpowers/specs/2026-10-13-p1-production-routing-and-worker-fencing-design.md": "76921a085e352f86ae77895c824917832a49847c306b76bc56ae2c7e44a23e90",
     "docs/superpowers/specs/2026-10-13-rg0-rg1-external-acceptance-design.md": "7334364e5417cbb29143877334a80ea90125e9ce61bff71f67de77a86f61069e",
-    "docs/v4/IMPLEMENTATION-BLUEPRINT.md": "bbdde93ec0448205fc032269d0b9505cb721c1cf06659ef8498309ac152ccd98",
+    "docs/v4/IMPLEMENTATION-BLUEPRINT.md": "6c7448e46e1e0e245a99c08359cb1c19cbfcba8a3af39b14e6278f9f4a7e07bd",
     "docs/v4/evidence-lock.json": "8ee93336db5846d865136c63fdf36791209a3bdbf2f65b89cfee8a9d6c2a991c",
     "docs/v4/p0-release.json": "0a0f1969e0497cbec535fb3f854b51cef870a4746eb92f8a67a127566dc9ff75",
     "docs/v4/p1-production-policy-revocation-evidence.json": "e5a5a3d424157479cacaf00eae39614a5abe12ecdb04ac38af0c95692dbd982b",
@@ -4365,12 +4365,12 @@
     "docs/v4/p1-rg0-rg1-external-acceptance.schema.json": "16cbdd59abc82c587d0d05de44dec0d867893d0bc8207df20d7f1bbe85805154",
     "docs/v4/p1-rg0-rg1-initial-gap-audit.json": "33fe485384dcf60e36df8d48ace6394c80bce0d1bd9e6b9b39c7a905d65676b1",
     "docs/v4/p1-rg0-rg1-initial-gap-audit.md": "62aab5afb39f7c47e355a68ccf56e319a72955247515dfbdba8913fd797a5944",
-    "docs/v4/progress.md": "ff2e0d161599f200aa9f9cefbd04071ea7dfc6c8cb6ad93c77c5d1db52a09654",
+    "docs/v4/progress.md": "41e5344d30d1f840d9769d596e2814a4c61c98f2bd10ae42d18a1ace65b5c86f",
     "docs/v4/publication-recovery-hold-evidence.json": "3cce88e4d692f726be710c1f4db46b1428c9546561424a2ab0ad120363becc66",
     "docs/v4/publication-recovery-hold-successor-evidence.json": "6bb3ce696cffec2629838f5f30b8eea4acb837cbb81c1bcbc1b4de4f19e8764a",
     "docs/v4/repository-enforcement-evidence.json": "fc69f901036971bd64588cf3247d1701939e7525442f196daeab7f1919de11a2",
     "docs/v4/test_checks.py": "2b602a1c0447fda68367c4facbc677bc23bc30295014463df253f572fa358ab5",
-    "docs/v4/validation.md": "5f81433215457c66b33fdf9f52268621d57a3a656be3e9de482a3c6b23ef7f37"
+    "docs/v4/validation.md": "723e5f9d26b126a9ff06127e2be10ec96787fdb3702169775a3ea7034ebff852"
   },
   "historical_documentation_refresh": {
     "plan_task": "docs/superpowers/plans/2026-10-27-p1-rg0-rg1-initial-gap-audit.md",

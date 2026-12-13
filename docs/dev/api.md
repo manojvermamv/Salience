@@ -10,6 +10,8 @@ On the Docker host, open `http://127.0.0.1:18081/docs` for interactive documenta
 
 A holder of the fixture token can supply either scope in the request header. Treat the token as granting fixture read and write access and share it only with authorized operators. [Scope enforcement](../../src/salience/api/dependencies.py)
 
+The preview token is supplied only to the API container on fresh self-host builds. Optional [project job routes](creative-projects.md#optional-temporal-delivery-for-one-fixture-program) require a separate owner token or [signed program access](creative-projects.md#signed-access-for-multiple-fixture-programs). Under `/v1/creative/programs/{program}/jobs/{job_id}`, use GET for status and POST to `/submit`, `/cancel` or `/resume`. A 202 confirms scheduling. Check for success before requesting `/media/master.mp4` or `/media/captions.vtt` from assembly, or `/media/narration.wav` from audio export.
+
 ## Run a dry-run job
 
 Send `POST /v1/jobs/dummy` with the bearer token, the `control:write` scope, and a body with `"dry_run": true` and a unique `"idempotency_key"`. The HTTP 202 response includes the job ID. Poll `GET /v1/jobs/{job_id}` with the `control:read` scope and look for `succeeded`. [Control routes](../../src/salience/api/routes/control.py) · [Runnable Bash examples](../../examples/README.md)

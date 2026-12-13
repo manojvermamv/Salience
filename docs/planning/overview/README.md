@@ -6,8 +6,8 @@ Salience researches content ideas, records where information came from, and prep
 
 | Area | Status |
 | --- | --- |
-| Run a fixture | A self-hosted Compose deployment can start on a local machine or server. The startup smoke verifies a dry-run job and recovery of its record after container recreation. |
-| Prepare a video | Structured requests can retain the brief and its lineage and produce a shot plan. The current structured path returns the shot plan with a denial before any render submission. |
+| Run a fixture | A self-hosted Compose deployment can start on a local machine or server. The source rehearsal recovered jobs after restart. A new installed build still needs the container recreation check. |
+| Prepare a video | Structured requests can retain the brief and its lineage and produce a shot plan. The preview stops at planning. A separate project rehearsal used synthetic clips and audio to verify editing, playback and local exports. Real footage, speech and independent review remain open. |
 | Formal qualification | All 22 rows are `NOT RUN`. RG0 and full RG1 are held. P2 is blocked and real publication is disabled. |
 
 See the [self-hosting guide](../../dev/self-hosting.md), [deployment example](../../dev/example-deployment.md), and [validation evidence](../../v4/validation.md).

@@ -2,6 +2,21 @@
 
 **Initial audit/design checkpoint:** COMPLETE_REVIEWED for frozen source `7c1ddcda280b510048ad61106c406171edd64f18` and environment `18b15955b9a3be547bd1998ac2c1fce759c99d647fc3eeaa0ea21858e7a81436`; five increments REQUIRED; five designs COMPLETE_REVIEWED; implementation and target qualification NOT RUN; 22 final-entry rows remain non-PASS; RG0/RG1 HELD; Slice 7/P2 BLOCKED; production disabled; main unmerged.
 
+## Self-host reconciliation
+
+The [integration plan](../superpowers/plans/2026-12-13-self-host-integration.md) records the inherited work. The December 13 disposable checks used synthetic inputs, disabled effects and no publication. Results overlap across groups.
+
+| Scope | Observed result |
+| --- | --- |
+| Database and recovery at `f8fe2b5` | 33 checks passed. Fresh migration and populated upgrade reached `0066`. Downgrade to `0065` succeeded with empty avatar tables and refused populated data. A synthetic launcher checked real Temporal pollers. |
+| Preview changes at `ed46969` | 123 focused tests passed. Two startup guards and isolated `0066` preflight passed separately. Only the API received the bearer. Both [examples](../../examples/README.md) ran against source services. Job, brief and lineage readback survived API and worker restart. |
+| Signed fixture | Two programs, eight completed jobs including one retry, and local YouTube Shorts, Instagram Reels and TikTok profiles. Ubuntu Chromium played the 17-second synthetic master, sought to four seconds and displayed the caption. MP4 and WebVTT hashes matched. |
+| Isolation | Twelve synthetic container checks passed. The probe cannot authorize a personal-media worker. |
+
+The inspected installed bundle still ended at `0065`. Rebuild and qualify the wheel, image and launch lock together before testing [container recreation and recovery](../dev/self-hosting.md#restart-and-preserve-data). The default image does not supply media tools. The disposable source restart did not test installed container recreation or backup restoration.
+
+Live model and worker qualification remains open. The original Edge AI run produced a plan and no provider submission. Its 35-second master still needs four ordered moving actions, consistent Maya, English speech and captions, rights evidence, illustrative labelling for simulation, human playback timestamps and an exact file digest. Windows, Android, iOS and platform ingestion remain unverified. These fixture results leave all formal release gates unchanged.
+
 ## December 6 qualification rehearsal
 
 The frozen local candidate `a6492e0544f4ac135996b1a43d27bd297258edda` completed the non-live contract, unit, integration, end-to-end, and evaluation suites against disposable PostgreSQL and Temporal. Pytest reported 1,726 passed, 26 skipped, and 3 warnings. The skipped cases require the historical Task 8 candidate or its metadata, including the Compose worker restart case. The disposable regression stack was removed.

@@ -69,6 +69,35 @@ sequenceDiagram
 
 The smoke script exercises this path and reads the same completed job after recreating the Compose services. The dry-run effect receipt comes from the worker's local effect service. [Dummy job route](../../src/salience/api/routes/control.py) · [Dummy workflow](../../src/salience/workflows/jobs.py) · [Effect service](../../src/salience/workflows/effects.py) · [Single-host smoke script](../../scripts/smoke-single-host.sh)
 
+## Optional hosted project jobs
+
+The same application can serve pre-enqueued project jobs. The operator chooses a dedicated owner bearer for one program or signed identities for multiple programs. The diagram shows the [signed configuration](creative-projects.md#signed-access-for-multiple-fixture-programs). The default wrapper mounts neither the registry nor the project directories.
+
+```mermaid
+flowchart TB
+    CLI["Local CLI · draft and edit"] --> Queue["Private project revisions and ProjectQueue"]
+    Owner["Signed owner"] --> API["hosted_router · inspect and approve"]
+    API <-->|"Ownership and grants"| DB[("PostgreSQL · 0066")]
+    API -->|"Check revision and attempt"| Queue
+    API -->|"Approved dry run"| WF["Temporal · ProjectJobWorkflow"]
+    WF --> Activity["ProjectActivities.execute"]
+    Activity --> Host["ProgramHosts · recheck owner"]
+    Host --> DB
+    Host --> Dispatch["ProjectHost.execute · dispatch_project_job"]
+    Dispatch -->|"Generation"| Tools["Pinned speech or video worker"]
+    Tools --> Assets["Private clips and tracks"]
+    Assets -->|"Operator imports rights-cleared inputs"| Assembly["FFmpeg assembly"]
+    Dispatch -->|"Assembly job"| Assembly
+    Assembly --> Files["Master, captions and receipt"]
+    Files -->|"Verify hashes and access"| API
+    Files --> Review["Local playback and revision review"]
+    Review -->|"Separate export jobs"| Profiles["Local destination checks"]
+```
+
+The [HTTP handler](../../src/salience/api/routes/hosted_project.py) binds approval to a specific command. Temporal carries the command and result metadata. Media stays in private storage. [ProjectJobWorkflow](../../src/salience/workflows/project.py) calls an activity that checks [current program access](../../src/salience/creative/project_host.py) and dispatches through the [project queue](../../src/salience/creative/project_queue.py). The registry separates project and exchange paths. Each worker needs the same registration and trusted tools.
+
+After a lost submit response, retry the identical request and inspect the job. Reconcile interrupted work before resuming. A missing generation pin requires a new job after provider configuration. No automatic switch occurs. The [review tool](../../src/salience/creative/project_review.py) binds the revision and exported bytes to the review. Local profile checks do not send files to platforms.
+
 ## Workflow and adapter boundaries
 
 - **Intelligence.** The worker uses offline fixture sources by default. Configured RSS feeds or RSS search endpoints supply optional source material over HTTPS. The connector checks the allowed hostnames and applies the configured timeout and response size limits. Intelligence and selected-opportunity brief runs have their own API entry points. [Worker setup](../../src/salience/workflows/worker.py) · [RSS connector](../../src/salience/research/rss.py) · [Intelligence routes](../../src/salience/api/routes/intelligence.py)
