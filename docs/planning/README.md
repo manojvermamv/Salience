@@ -8,7 +8,7 @@ Salience researches content ideas, records where information came from, and prep
 | --- | --- |
 | Run a fixture | A self-hosted Compose deployment can start on a local machine or server. The source rehearsal recovered jobs after restart. CI verified recreation on a disposable build. The installed target still needs qualification. |
 | Prepare a video | Structured requests can retain the brief and its lineage and produce a shot plan. The preview stops at planning. A separate project rehearsal used synthetic clips and audio to verify editing, playback and local exports. Real footage, speech and independent review remain open. |
-| Formal qualification | All 22 rows are `NOT RUN`. RG0 and full RG1 are held. P2 is blocked and real publication is disabled. |
+| Formal qualification | See the [current gates](../remaining-work.md#approvals-and-evidence). Publication requires separate approval. |
 
 See the [self-hosting guide](../dev/self-hosting.md), [deployment example](../dev/example-deployment.md), and [validation evidence](../v4/validation.md).
 
@@ -20,7 +20,7 @@ Use [remaining work](../remaining-work.md) for the current risks, blockers and n
 | --- | --- | --- |
 | 1 | Reproduce the fixture from a clean checkout | Verify the local launcher, health, dry-run readback, and persistence after recreation. |
 | 2 | Approve a qualification target | Record target identities and scope, row operators, evidence signers, an independent auditor, and the release authority. Verify approved monitoring, alert and restore objectives. |
-| 3 | Freeze one candidate and run all 22 formal rows | Pin source, image, wheel, launch configuration and migration. Run R05 and R06 before R07. |
+| 3 | Freeze one candidate and run every formal row | Pin source, image, wheel, launch configuration and migration. Run R05 and R06 before R07. |
 | 4 | Audit evidence and record a release decision | Independently recheck the signed exact-target package and record the RG0 and full RG1 outcome. |
 | 5 | Begin P2 after GO | Start Slice 8 readiness and retain YouTube as the first required P2 adapter scope. A real publication canary requires separate approval. |
 

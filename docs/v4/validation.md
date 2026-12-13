@@ -2,6 +2,10 @@
 
 **Initial audit/design checkpoint:** COMPLETE_REVIEWED for frozen source `7c1ddcda280b510048ad61106c406171edd64f18` and environment `18b15955b9a3be547bd1998ac2c1fce759c99d647fc3eeaa0ea21858e7a81436`; five increments REQUIRED; five designs COMPLETE_REVIEWED; implementation and target qualification NOT RUN; 22 final-entry rows remain non-PASS; RG0/RG1 HELD; Slice 7/P2 BLOCKED; production disabled; main unmerged.
 
+## Media tooling regression
+
+At `a205ad5`, both [push](https://github.com/manojvermamv/Salience/actions/runs/49131771543) and [PR](https://github.com/manojvermamv/Salience/actions/runs/49131776802) passed verify and failed regression with 18 failures each. The logs show missing FFmpeg. A local retry at `3215456` selected all 18 failing push test IDs from the log. All passed with FFmpeg and FFprobe on a disposable fixture migrated through the avatar inventory revision. The [shared runner](../../scripts/verify-non-live.sh) checks both tools. Hosted verification of the fix remains open.
+
 ## Self-host reconciliation
 
 Baseline `955400d` already contained self-host code `ea607b3` and the integrated guides and smoke checks at `0454fc0`. The December 13 disposable checks used synthetic inputs, disabled effects and no publication. Results overlap across groups.

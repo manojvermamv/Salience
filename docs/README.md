@@ -14,18 +14,6 @@ Start with [remaining work](remaining-work.md) for engineering tasks, external a
 
 ## Historical review checkpoints
 
-The October implementation plans and task briefs describe earlier checkouts. To inspect a retired path mentioned in a dated report, use `git show 23044174476be2b1a29e7e22aae4de1691d8f686:<path>`. For an earlier hash use the revision cited by the report. The [release sequence](planning/README.md) governs new runs.
+The [initial review](v4/p1-rg0-rg1-audit-and-spec-review.md) covers its frozen inputs only. A new candidate requires independent formal qualification. Real publication is disabled.
 
-<details><summary>Initial review and evidence boundaries</summary>
-
-**Initial audit/design checkpoint (frozen scope):** COMPLETE_REVIEWED for source `7c1ddcda280b510048ad61106c406171edd64f18` and environment `18b15955b9a3be547bd1998ac2c1fce759c99d647fc3eeaa0ea21858e7a81436`; five increments were required, five designs COMPLETE_REVIEWED, and implementation and target qualification NOT RUN. Its 22 final-entry rows remain non-PASS; RG0/RG1 HELD; Slice 7/P2 BLOCKED; production disabled; main unmerged.
-
-**Historical initial-audit checkpoint — 2026-10-27:** Production integration and target qualification were NOT RUN at that checkpoint.
-
-P0 and DG1 remain locally qualified. Separate evidence is required for production integration and target qualification.
-
-The [initial audit](v4/p1-rg0-rg1-initial-gap-audit.md) identifies the evidence required for production integration and target qualification.
-
-Documentation whole-change review is PASS_AFTER_FIX_ROUND_1 for reviewer-reported manifest `cafa0bd46ede2cc8aef51058f46541068a07cd031774c8b5501270bc2385ee9a`; that review does not transfer to later content or exact-candidate CI. The final exact-candidate/environment P1/RG0/RG1 audit remains NOT RUN / BLOCKED. [Review record](v4/p1-rg0-rg1-audit-and-spec-review.md)
-
-</details>
+To retrieve a retired document, find its deletion with `git log --diff-filter=D --format=%H -- <path>` and use `git show <deletion-commit>^:<path>`. For an exact historical digest use the revision cited in the report. Follow the [release sequence](planning/README.md) for new work.

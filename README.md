@@ -15,7 +15,7 @@ mkdir -p "$HOME/.local/share/salience"
 ./scripts/self-host.sh up "$HOME/.local/share/salience/fixture"
 ```
 
-Open [local API docs](http://127.0.0.1:18081/docs) and try the [examples](examples/README.md). Keep the generated bearer private.
+Open `/docs` at the [address printed by the launcher](docs/dev/self-hosting.md#verify-the-running-stack) and try the [examples](examples/README.md). Keep the generated bearer private.
 
 <a id="architecture-at-a-glance"></a><a id="a-canonical-operational-core"></a><a id="governance-before-effects"></a><a id="provider-neutral-extensions"></a>
 
@@ -40,13 +40,7 @@ Dashed paths require separate [project configuration](docs/dev/creative-projects
 
 ## Current status and evidence
 
-The default preview stops at a shot plan. Synthetic media passed [fixture checks](docs/v4/validation.md#self-host-reconciliation). All 22 formal rows remain NOT RUN. RG0 and full RG1 are held, P2 is blocked and publication is disabled.
-
-<details><summary>Frozen audit scope</summary>
-
-**Initial audit/design checkpoint (frozen scope).** The initial record is COMPLETE_REVIEWED, with five designs COMPLETE_REVIEWED and implementation and target qualification NOT RUN. At that scope, 22 final-entry rows remain non-PASS, RG0/RG1 HELD, Slice 7/P2 BLOCKED, production disabled, main unmerged. Documentation whole-change review is PASS_AFTER_FIX_ROUND_1 for manifest `cafa0bd46ede2cc8aef51058f46541068a07cd031774c8b5501270bc2385ee9a`. Formal PR approval, external target qualification, and the final P1/RG0/RG1 audit remain NOT RUN. [Scoped review record](docs/v4/p1-rg0-rg1-audit-and-spec-review.md)
-
-</details>
+The default preview stops at a shot plan. Synthetic media passed [fixture checks](docs/v4/validation.md#self-host-reconciliation). Real publication is disabled. See the [formal gates](docs/remaining-work.md#approvals-and-evidence) and [frozen review](docs/v4/p1-rg0-rg1-audit-and-spec-review.md).
 
 <a id="repository-guide"></a><a id="public-control-surface"></a><a id="verify-the-intelligence-loop"></a><a id="verify-browser-evidence"></a>
 

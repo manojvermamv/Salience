@@ -33,7 +33,7 @@ flowchart TB
     Worker -.->|"Optional research fetches"| Sources
 ```
 
-Compose publishes only the API on the host, at `127.0.0.1:18081` by default. The API starts after migrations finish, Temporal is ready, and the current worker is polling for both workflow and activity tasks. PostgreSQL stores application records and Temporal history on the named volume. The worker's launch bundle is mounted read-only from the launcher state directory. [Base Compose configuration](../../compose.yaml) · [Single-host overlay](../../deployment/v4/compose.single-host.yaml) · [Self-host launcher](../../scripts/self-host.sh)
+Compose publishes only the API on the host, on [the configured loopback port](self-hosting.md#configure-a-new-state-directory). The API starts after migrations finish, Temporal is ready, and the current worker is polling for both workflow and activity tasks. PostgreSQL stores application records and Temporal history on the named volume. The worker's launch bundle is mounted read-only from the launcher state directory. [Base Compose configuration](../../compose.yaml) · [Single-host overlay](../../deployment/v4/compose.single-host.yaml) · [Self-host launcher](../../scripts/self-host.sh)
 
 ## Dry-run job lifecycle
 
@@ -77,7 +77,7 @@ The same application can serve pre-enqueued project jobs. The operator chooses a
 flowchart TB
     CLI["Local CLI · draft and edit"] --> Queue["Private project revisions and ProjectQueue"]
     Owner["Signed owner"] --> API["hosted_router · inspect and approve"]
-    API <-->|"Ownership and grants"| DB[("PostgreSQL · 0066")]
+    API <-->|"Ownership and grants"| DB[("PostgreSQL")]
     API -->|"Check revision and attempt"| Queue
     API -->|"Approved dry run"| WF["Temporal · ProjectJobWorkflow"]
     WF --> Activity["ProjectActivities.execute"]

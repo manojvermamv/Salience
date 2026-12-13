@@ -10,7 +10,7 @@ Run the effects-disabled fixture API, worker, mock effect provider, PostgreSQL, 
 
 ## Start from a clean checkout
 
-Run from the repository root. This example uses the default port, `18081`.
+Run from the repository root. The [single-host overlay](../../deployment/v4/compose.single-host.yaml) supplies the default port.
 
 ```bash
 salience_state_dir="$HOME/.local/share/salience/fixture"
@@ -29,11 +29,12 @@ Compose waits for healthy PostgreSQL, completed migrations, the Temporal default
 
 ## Configure a new state directory
 
-Set these environment variables before the first `up`. The wrapper reuses the values saved in `deployment.env` on later runs. With the defaults, the API listens on `127.0.0.1:18081` with no URL prefix.
+Set these environment variables before the first `up`. The wrapper reuses the values saved in `deployment.env` on later runs. An empty override uses the saved Compose file’s default. The API listens on loopback.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `SELF_HOST_API_PORT` | `18081` | Host port on `127.0.0.1`. |
+| `WORKER_TASK_QUEUE` | [Compose default](../../compose.yaml) | Shared by the API and worker. Saved on first launch. |
 | `SELF_HOST_ROOT_PATH` | Empty | URL prefix, such as `/salience`, for a reverse proxy that strips the prefix on forwarding. |
 | `RESEARCH_RSS_FEED_URLS` | Empty | Comma-separated fixed HTTPS feed URLs. |
 | `RESEARCH_RSS_SEARCH_URLS` | Empty | Comma-separated HTTPS search feed templates for structured video research. Use `{topic}` in the query, with optional `{language}` and `{region}`. |
@@ -50,7 +51,7 @@ With both RSS URL lists empty, the worker uses offline research fixtures. Standa
 | `CONTROL_PLANE_TOKEN` | Generated bearer token for authorized fixture API callers. |
 | `DATABASE_URL` | PostgreSQL connection for the API, worker, and migrations. The Compose overlay builds this URL with the generated PostgreSQL password. |
 | `TEMPORAL_TARGET` | Internal Temporal address, `temporal:7233`. |
-| `WORKER_TASK_QUEUE` | Temporal task queue, `salience-phase-one`. |
+| `WORKER_TASK_QUEUE` | Queue used for dispatch and polling. See [initial settings](#configure-a-new-state-directory). |
 | `MOCK_EFFECT_PROVIDER_URL` | Internal mock effect provider address, `http://mock-effect-provider:8081`. |
 | `SALIENCE_DEPLOYMENT_MODE` and `SALIENCE_EFFECTS_ENABLED` | Set to `fixture` and `false` in the single-host overlay. |
 
@@ -74,7 +75,7 @@ The [image build](../../Dockerfile) does not provision FFmpeg, FFprobe or media 
 
 ## Verify the running stack
 
-Open `http://127.0.0.1:18081/docs` on the host, using your configured port if different. `GET /health/live` should return HTTP 200 with `{"status":"ok"}`, and `GET /openapi.json` should return the OpenAPI schema. For access from another machine, see the [hosting example](example-deployment.md).
+Append `/docs` to the address printed by the launcher. Recover the binding with `./scripts/self-host.sh compose "$salience_state_dir" port api 8000`. `GET /health/live` should return HTTP 200 with `{"status":"ok"}`, and `GET /openapi.json` should return the OpenAPI schema. For access from another machine, see the [hosting example](example-deployment.md).
 
 `GET /v1/agents` should return HTTP 401 without credentials, 403 with the bearer token alone, and 200 when the token is accompanied by `X-Salience-Scopes: control:read`. Use the `CONTROL_PLANE_TOKEN` from your private `deployment.env`.
 

@@ -1,6 +1,6 @@
 # Fixture API and CLI
 
-On the Docker host, open `http://127.0.0.1:18081/docs` for interactive documentation or request `/openapi.json` for the schema. Use the port selected at initial setup. When connecting through a reverse proxy, include the configured prefix in the client URL. [Self-hosting](self-hosting.md) · [API assembly](../../src/salience/api/app.py)
+On the Docker host, open `/docs` at the address printed by the launcher for interactive documentation or request `/openapi.json` for the schema. Use the port selected at initial setup. When connecting through a reverse proxy, include the configured prefix in the client URL. [Self-hosting](self-hosting.md) · [API assembly](../../src/salience/api/app.py)
 
 ## Health and authentication
 
@@ -19,7 +19,8 @@ Send `POST /v1/jobs/dummy` with the bearer token, the `control:write` scope, and
 With the project installed in your [Python environment](README.md#install-the-project), you can submit the job and inspect its trace, audit, provenance, and cost fields through the corresponding CLI commands. Replace the idempotency key and job ID with values for your run. Enter the fixture control token at the hidden prompt.
 
 ```bash
-export SALIENCE_CONTROL_URL=http://127.0.0.1:18081
+read -r -p 'Fixture base URL including any proxy prefix: ' SALIENCE_CONTROL_URL
+export SALIENCE_CONTROL_URL
 read -r -s -p 'Fixture control token: ' CONTROL_PLANE_TOKEN
 printf '\n'
 export CONTROL_PLANE_TOKEN

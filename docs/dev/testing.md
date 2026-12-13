@@ -24,8 +24,7 @@ salience_test_run() (
 )
 
 salience_test_run python -m pytest -q tests/unit/test_single_host_compose.py
-salience_test_run python -m pytest -p no:cacheprovider \
-  tests/contracts tests/unit tests/integration tests/e2e tests/evals -m 'not live' -q -rs
+bash scripts/verify-non-live.sh
 ```
 
 The focused Compose tests inspect rendered configuration. The pytest provisioner still starts its test services unless both test endpoints were provided. For a clean build, API check, and persistence check in its own disposable deployment, run `./scripts/smoke-single-host.sh` from a clean checkout. It removes the deployment and volume it creates when it exits. [Compose tests](../../tests/unit/test_single_host_compose.py) · [Single-host smoke script](../../scripts/smoke-single-host.sh)
@@ -42,11 +41,22 @@ salience_test_run python -m pytest tests/integration/test_browser_evidence.py -m
 
 Run `salience_test_run bash scripts/verify-browser-evidence.sh` to capture evidence from the provisioned browser environment. It writes evidence under `artifacts/browser-evidence/` by default. [CI workflow](../../.github/workflows/v4-documentation.yml)
 
+## Current references
+
+Use `git rev-parse --verify HEAD^{commit}` to freeze a checkout and `python -m alembic heads` for the source migration head. Compare against the running image and database separately. Read package metadata from [pyproject.toml](../../pyproject.toml). The API schema version has its own lifecycle.
+
+For authorized GitHub readback run `python3 docs/v4/verify_repository.py --output <private-report-path>`. The checker resolves the origin, default branch and HEAD. For a different reviewed target supply `--repository OWNER/REPO --target-branch BRANCH --commit REVISION`. The report records the selected identities. Separate approval is still required.
+
+Stage reviewed paths first. Run `python3 docs/v4/refresh_references.py` to detect drift, then use `--write` to refresh the working tree and inspect the diff before staging it. The tool reads working bytes for tracked paths. It derives the source lock, migration head, current handoff table and inventory in dependency order. Stop on protected evidence changes and request independent review. A refresh provides no qualification or gate approval.
+
 ## Documentation checks
 
 ```bash
 python3 docs/v4/test_agenttube_reference.py
 python3 docs/v4/verify_agenttube_reference.py
+python3 docs/v4/test_repository_refs.py
+python3 docs/v4/test_refresh_references.py
+python3 docs/v4/refresh_references.py
 python3 docs/v4/test_checks.py
 python3 docs/v4/check.py --self-test
 ```

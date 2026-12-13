@@ -557,9 +557,14 @@ class GateChecks(unittest.TestCase):
                 self.assertIn("implementation and target qualification NOT RUN", status_line)
                 self.assertIn("Production remains disabled", status_line)
 
+        # The public indexes link to the reviewed record. Preserve the original
+        # historical assertions on the evidence pages that own the checkpoint.
+        for relative, prefix in [("README.md", "docs/"), ("docs/README.md", "")]:
+            page = (CHECK.ROOT / relative).read_text()
+            for target in ("remaining-work.md", "v4/p1-rg0-rg1-audit-and-spec-review.md"):
+                self.assertIn(f"]({prefix}{target})", page)
+            self.assertNotRegex(page, r"(?i)\b[0-9a-f]{40,64}\b")
         navigation = [
-            CHECK.ROOT / "README.md",
-            CHECK.ROOT / "docs/README.md",
             CHECK.ROOT / "docs/v4/IMPLEMENTATION-BLUEPRINT.md",
             CHECK.ROOT / "docs/v4/progress.md",
             CHECK.ROOT / "docs/v4/validation.md",
@@ -580,7 +585,8 @@ class GateChecks(unittest.TestCase):
                 self.assertIn("main unmerged", content)
 
     def test_active_p1_handoffs_match_reviewed_manifest_and_final_audit_state(self):
-        manifest = "cafa0bd46ede2cc8aef51058f46541068a07cd031774c8b5501270bc2385ee9a"
+        review = json.loads(Path(__file__).with_name("p1-rg0-rg1-initial-gap-audit.json").read_text())["review"]
+        manifest = review["documentation_whole_change_candidate_manifest_sha256"]
         status = (
             f"Documentation whole-change review is PASS_AFTER_FIX_ROUND_1 for reviewer-reported manifest `{manifest}`; "
             "that review does not transfer to later content or exact-candidate CI. "
@@ -589,7 +595,7 @@ class GateChecks(unittest.TestCase):
         )
         review_status = status.rsplit("Implementation and target qualification remain NOT RUN.", 1)[0].rstrip()
         scoped_status_pages = {
-            "docs/README.md", "docs/v4/IMPLEMENTATION-BLUEPRINT.md",
+            "docs/v4/IMPLEMENTATION-BLUEPRINT.md",
             "docs/v4/progress.md", "docs/v4/validation.md",
         }
         pending_review_claim = "Post-review packaging changes have not received another whole-change rereview."
@@ -633,10 +639,9 @@ class GateChecks(unittest.TestCase):
         ]
         for path, content in handoffs.items():
             with self.subTest(handoff=path):
-                if path == "README.md":
-                    self.assertIn(f"Documentation whole-change review is PASS_AFTER_FIX_ROUND_1 for manifest `{manifest}`.", content)
-                    self.assertIn("external target qualification, and the final P1/RG0/RG1 audit remain NOT RUN.", content)
-                    self.assertIn("Initial audit/design checkpoint (frozen scope)", content)
+                if path in {"README.md", "docs/README.md"}:
+                    self.assertIn("publication is disabled", content)
+                    self.assertIn("formal", content.lower())
                 elif path in scoped_status_pages:
                     self.assertIn(review_status, content)
                 else:
@@ -908,9 +913,6 @@ class GateChecks(unittest.TestCase):
         self.assertIn("not acceptance evidence", documentation_checks["historical_pre_candidate_run"]["result"])
 
         scoped_checkpoint_lines = [
-            ("docs/README.md", "**Historical initial-audit checkpoint — 2026-10-27:**"),
-            ("docs/README.md", "P0 and DG1 remain locally qualified."),
-            ("docs/README.md", "The [initial audit]"),
             ("docs/v4/validation.md", "**Historical checkpoint — 2026-10-27."),
             ("docs/v4/validation.md", "See the [audit report]"),
             ("docs/v4/progress.md", "**Historical checkpoint — 2026-10-27:**"),
@@ -926,7 +928,7 @@ class GateChecks(unittest.TestCase):
         initial_audit_lines = [
             next(line for line in (CHECK.ROOT / path).read_text().splitlines()
                  if line.startswith("**Initial audit/design checkpoint"))
-            for path in ["docs/README.md", "docs/v4/validation.md", "docs/v4/progress.md"]
+            for path in ["docs/v4/validation.md", "docs/v4/progress.md"]
         ]
         self.assertTrue(all("implementation and target qualification NOT RUN" in line for line in initial_audit_lines))
 
