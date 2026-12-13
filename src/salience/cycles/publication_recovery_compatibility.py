@@ -44,8 +44,10 @@ from salience.cycles.p1_recovery_rollback import (
     ROLLBACK_MIGRATION_HEAD_V10,
     ROLLBACK_VERIFIER_ABI_V11,
     ROLLBACK_VERIFIER_ABI_V12,
+    ROLLBACK_VERIFIER_ABI_V13,
     ROLLBACK_MIGRATION_HEAD_V11,
     ROLLBACK_MIGRATION_HEAD_V12,
+    ROLLBACK_MIGRATION_HEAD_V13,
     RecoveryRollbackInventoryV2,
     RecoveryRollbackTemporalReadbackV2,
     verify_p1_recovery_rollback_v2,
@@ -59,6 +61,7 @@ from salience.cycles.p1_recovery_rollback import (
     verify_p1_recovery_rollback_v10,
     verify_p1_recovery_rollback_v11,
     verify_p1_recovery_rollback_v12,
+    verify_p1_recovery_rollback_v13,
 )
 
 if TYPE_CHECKING:
@@ -159,6 +162,16 @@ _REQUIRED_PRODUCTION_V11_SOURCE_PATHS = _REQUIRED_PRODUCTION_V10_SOURCE_PATHS | 
     "migrations/versions/0064_p1_claimed_successor_claim.py",
     "src/salience/cycles/_claimed_publication_successor_claim.py",
 }
+_REQUIRED_PRODUCTION_V12_SOURCE_PATHS = _REQUIRED_PRODUCTION_V11_SOURCE_PATHS | {
+    "migrations/versions/0065_p1_claimed_successor_send.py",
+    "src/salience/cycles/_claimed_publication_successor_send.py",
+    "src/salience/cycles/_claimed_publication_successor_settlement.py",
+    "src/salience/fixtures/publication_send_barrier.py",
+    "src/salience/governance/cost_repository.py",
+    "src/salience/publication/repository.py",
+    "src/salience/workflows/persistence.py",
+    "src/salience/workflows/publication.py",
+}
 _RECOVERY_SOURCE_PATHS_BY_HEAD = {
     ROLLBACK_MIGRATION_HEAD_V3: _REQUIRED_PRODUCTION_V3_SOURCE_PATHS,
     ROLLBACK_MIGRATION_HEAD_V4: _REQUIRED_PRODUCTION_V4_SOURCE_PATHS,
@@ -169,15 +182,9 @@ _RECOVERY_SOURCE_PATHS_BY_HEAD = {
     ROLLBACK_MIGRATION_HEAD_V9: _REQUIRED_PRODUCTION_V9_SOURCE_PATHS,
     ROLLBACK_MIGRATION_HEAD_V10: _REQUIRED_PRODUCTION_V10_SOURCE_PATHS,
     ROLLBACK_MIGRATION_HEAD_V11: _REQUIRED_PRODUCTION_V11_SOURCE_PATHS,
-    ROLLBACK_MIGRATION_HEAD_V12: _REQUIRED_PRODUCTION_V11_SOURCE_PATHS | {
-        "migrations/versions/0065_p1_claimed_successor_send.py",
-        "src/salience/cycles/_claimed_publication_successor_send.py",
-        "src/salience/cycles/_claimed_publication_successor_settlement.py",
-        "src/salience/fixtures/publication_send_barrier.py",
-        "src/salience/governance/cost_repository.py",
-        "src/salience/publication/repository.py",
-        "src/salience/workflows/persistence.py",
-        "src/salience/workflows/publication.py",
+    ROLLBACK_MIGRATION_HEAD_V12: _REQUIRED_PRODUCTION_V12_SOURCE_PATHS,
+    ROLLBACK_MIGRATION_HEAD_V13: _REQUIRED_PRODUCTION_V12_SOURCE_PATHS | {
+        "migrations/versions/0066_avatar_inventory.py",
     },
 }
 _REQUIRED_MIGRATION_SUPPORT_PATHS = frozenset(
@@ -322,6 +329,7 @@ PRODUCTION_ROLLBACK_ABIS = {
     ROLLBACK_MIGRATION_HEAD_V10: ROLLBACK_VERIFIER_ABI_V10,
     ROLLBACK_MIGRATION_HEAD_V11: ROLLBACK_VERIFIER_ABI_V11,
     ROLLBACK_MIGRATION_HEAD_V12: ROLLBACK_VERIFIER_ABI_V12,
+    ROLLBACK_MIGRATION_HEAD_V13: ROLLBACK_VERIFIER_ABI_V13,
 }
 PRODUCTION_LOCK_QUALIFICATION = "development-only"
 
@@ -1601,6 +1609,7 @@ def require_production_rollback_compatibility(
         ROLLBACK_VERIFIER_ABI_V10: verify_p1_recovery_rollback_v10,
         ROLLBACK_VERIFIER_ABI_V11: verify_p1_recovery_rollback_v11,
         ROLLBACK_VERIFIER_ABI_V12: verify_p1_recovery_rollback_v12,
+        ROLLBACK_VERIFIER_ABI_V13: verify_p1_recovery_rollback_v13,
     }[production.rollback_verifier_abi]
     result = verify(
         database_url,
@@ -1760,6 +1769,7 @@ def require_publication_worker_compatibility_from_environment(
                 read_p1_recovery_rollback_inventory_v10,
                 read_p1_recovery_rollback_inventory_v11,
                 read_p1_recovery_rollback_inventory_v12,
+                read_p1_recovery_rollback_inventory_v13,
             )
 
             read = {
@@ -1774,6 +1784,7 @@ def require_publication_worker_compatibility_from_environment(
                 ROLLBACK_VERIFIER_ABI_V10: read_p1_recovery_rollback_inventory_v10,
                 ROLLBACK_VERIFIER_ABI_V11: read_p1_recovery_rollback_inventory_v11,
                 ROLLBACK_VERIFIER_ABI_V12: read_p1_recovery_rollback_inventory_v12,
+                ROLLBACK_VERIFIER_ABI_V13: read_p1_recovery_rollback_inventory_v13,
             }[lock.production.rollback_verifier_abi]
             read(database_url, workspace_id=rollback_workspace_id)
         except Exception as error:

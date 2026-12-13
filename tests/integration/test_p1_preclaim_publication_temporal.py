@@ -90,7 +90,7 @@ def _rehearse_populated_rollback_handoff(database, inventory, route_authority, t
     observations = []
 
     def verify(scope):
-        observed = rollback.verify_p1_recovery_rollback_v12(
+        observed = rollback.verify_p1_recovery_rollback_v13(
             database, workspace_id=scope, route_authority=route_authority, temporal_readback=temporal_readback,
         )
         assert observed.digest == inventory.digest
@@ -1102,8 +1102,8 @@ async def test_mock_gateway_can_close_exact_predecessor_after_temporal_claim(
         assert len(settlements) == 1
         assert acceptances == [(str(original.operation_id), str(remote[0]))]
 
-        before = rollback.read_p1_recovery_rollback_inventory_v12(database, workspace_id=workspace)
-        assert before.migration_head == "0065_p1_claimed_successor_send"
+        before = rollback.read_p1_recovery_rollback_inventory_v13(database, workspace_id=workspace)
+        assert before.migration_head == "0066_avatar_inventory"
         assert len(before.route_claims) == 1
         assert [send["claim_command_id"] for send in before.inventory["claimed_successor_sends"]] == [
             str(successor_command),
@@ -1139,7 +1139,7 @@ async def test_mock_gateway_can_close_exact_predecessor_after_temporal_claim(
         )
 
         _rehearse_populated_rollback_handoff(database, before, route_authority, temporal_readback, tmp_path)
-        after = rollback.read_p1_recovery_rollback_inventory_v12(database, workspace_id=workspace)
+        after = rollback.read_p1_recovery_rollback_inventory_v13(database, workspace_id=workspace)
         assert after == before
         assert read_effects() == effects
         retained = await handle.describe()

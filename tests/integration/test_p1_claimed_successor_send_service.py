@@ -7,7 +7,8 @@ import psycopg
 import pytest
 
 from salience.cycles import production_recovery as recovery
-from salience.cycles.p1_recovery_rollback import read_p1_recovery_rollback_inventory_v12
+from salience.cycles import p1_recovery_rollback as rollback
+from test_v4_migrations import _migration
 from salience.fixtures.publication_send_barrier import FixturePublicationSendBarrier
 
 import test_p1_claimed_publication_successor_stage_controller as stage_tests
@@ -21,7 +22,7 @@ from test_p1_production_recovery_case_opening import _opening_database
 
 @pytest.fixture(scope="module")
 def controller_database():
-    with _opening_database() as database:
+    with _opening_database(rollback.ROLLBACK_MIGRATION_HEAD_V12) as database:
         yield database
 
 
@@ -121,5 +122,22 @@ def test_successor_acceptance_reply_loss_is_recovered_after_cancellation(
         ).fetchone()
         for scope in ("workspace", f"goal:{goal}"):
             _task9_set_stop_scope(connection, workspace, scope, 2, True, owner, f"send-settle-stop-{scope}")
-    inventory = read_p1_recovery_rollback_inventory_v12(controller_database, workspace_id=workspace)
-    assert len(inventory.route_claims) == 1
+    before = rollback.read_p1_recovery_rollback_inventory_v12(controller_database, workspace_id=workspace)
+    assert len(before.route_claims) == 1
+    with pytest.raises(rollback.RecoveryRollbackVerificationError, match="exact 0066"):
+        rollback.read_p1_recovery_rollback_inventory_v13(controller_database, workspace_id=workspace)
+    upgrade = _migration(controller_database, "upgrade", "head")
+    assert upgrade.returncode == 0, upgrade.stderr
+    with pytest.raises(rollback.RecoveryRollbackVerificationError, match="exact 0065"):
+        rollback.read_p1_recovery_rollback_inventory_v12(controller_database, workspace_id=workspace)
+    after = rollback.read_p1_recovery_rollback_inventory_v13(controller_database, workspace_id=workspace)
+    assert after.migration_head == "0066_avatar_inventory"
+    assert after.inventory == before.inventory | {
+        "schema_version": rollback.ROLLBACK_INVENTORY_SCHEMA_V13,
+        "migration_head": after.migration_head,
+    }
+    assert after.digest != before.digest
+    assert after.route_claims == before.route_claims
+    downgrade = _migration(controller_database, "downgrade", before.migration_head)
+    assert downgrade.returncode == 0, downgrade.stderr
+    assert rollback.read_p1_recovery_rollback_inventory_v12(controller_database, workspace_id=workspace) == before

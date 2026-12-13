@@ -1059,7 +1059,7 @@ def test_worker_floor_rejects_unknown_pre_floor_and_ambiguous_lineages_before_re
     "case,database_revision",
     (
         ("exact-0043", "0043_complete_publication_recovery_liabilities"),
-        ("qualified-descendant", "0066_qualified_descendant"),
+        ("qualified-descendant", "0067_qualified_descendant"),
     ),
     ids=("exact-0043", "qualified-descendant"),
 )
@@ -1070,10 +1070,10 @@ def test_worker_floor_accepts_0043_and_qualified_descendant(
     if case == "qualified-descendant":
         lock = _add_migration_source(
             lock,
-            "0066_qualified_descendant.py",
+            "0067_qualified_descendant.py",
             {
-                "revision": "0066_qualified_descendant",
-                "down_revision": "0065_p1_claimed_successor_send",
+                "revision": "0067_qualified_descendant",
+                "down_revision": "0066_avatar_inventory",
             },
         )
     register_worker, database_reads, registered = _compatibility_registration_probe(
@@ -1192,6 +1192,7 @@ def test_authenticated_migration_inventory_rejects_unexpected_state(
     (63, "0063_p1_claimed_successor_issue", "salience.p1-recovery-rollback-verifier.v10"),
     (64, "0064_p1_claimed_successor_claim", "salience.p1-recovery-rollback-verifier.v11"),
     (65, "0065_p1_claimed_successor_send", "salience.p1-recovery-rollback-verifier.v12"),
+    (66, "0066_avatar_inventory", "salience.p1-recovery-rollback-verifier.v13"),
 ])
 def test_launcher_v2_lock_builder_binds_exact_final_migration_head_and_verifier_abi(
     tmp_path, monkeypatch, head_number, expected_head, expected_abi,
@@ -1721,7 +1722,7 @@ def test_publication_worker_launch_lock_builder_accepts_valid_wheel_and_installe
     assert lock.pin.distribution_record_sha256 == _sha256(record_path.read_bytes())
 
 
-def test_publication_worker_launch_lock_builder_accepts_real_synthetic_0065_descendant(
+def test_publication_worker_launch_lock_builder_accepts_real_synthetic_0066_descendant(
     tmp_path, monkeypatch
 ):
     builder = _lock_builder_module()
@@ -1729,10 +1730,10 @@ def test_publication_worker_launch_lock_builder_accepts_real_synthetic_0065_desc
         tmp_path,
         extra_migrations=(
             (
-                "0066_qualified_builder_descendant.py",
+                "0067_qualified_builder_descendant.py",
                 {
-                    "revision": "0066_qualified_builder_descendant",
-                    "down_revision": "0065_p1_claimed_successor_send",
+                    "revision": "0067_qualified_builder_descendant",
+                    "down_revision": "0066_avatar_inventory",
                 },
             ),
         ),
@@ -1747,7 +1748,7 @@ def test_publication_worker_launch_lock_builder_accepts_real_synthetic_0065_desc
 
     assert lock.pin.application_commit == application_commit
     assert any(
-        item.path == "migrations/versions/0066_qualified_builder_descendant.py"
+        item.path == "migrations/versions/0067_qualified_builder_descendant.py"
         for item in lock.pin.source_files
     )
 
@@ -8619,10 +8620,10 @@ def _write_v2_route_lock(
     return v2_lock, wheel_path, route
 
 
-@pytest.mark.parametrize("cycle_database", ["0065_p1_claimed_successor_send"], indirect=True)
+@pytest.mark.parametrize("cycle_database", ["0065_p1_claimed_successor_send", "0066_avatar_inventory"], indirect=True)
 @pytest.mark.parametrize("deployment_wiring", [False, True])
 def test_v2_launcher_carries_independent_trust_to_isolated_preflight(
-    tmp_path, monkeypatch, cycle_database, deployment_wiring,
+    tmp_path, monkeypatch, cycle_database, deployment_wiring, request,
 ):
     from psycopg import connect, sql
     from support.production_route_authority import FakeRouteLeaseAuthority
@@ -8636,7 +8637,7 @@ def test_v2_launcher_carries_independent_trust_to_isolated_preflight(
     from salience.workflows.publication import GovernedPublicationWorkflow, PublicationWorkflowRequest
 
     lock, wheel_path, route = _write_v2_route_lock(
-        tmp_path, monkeypatch, migration_head="0065_p1_claimed_successor_send",
+        tmp_path, monkeypatch, migration_head=request.node.callspec.params["cycle_database"],
         temporal_endpoint_id=os.environ["TEST_TEMPORAL_TARGET"], namespace="default",
         task_queue=f"salience-empty-routed-worker-{uuid4()}",
     )
