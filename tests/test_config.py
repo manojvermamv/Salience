@@ -87,3 +87,15 @@ def test_settings_reject_non_positive_intelligence_limits(field: str, value: str
 
     with pytest.raises(ConfigurationError, match=field):
         Settings.from_mapping({"CONTROL_PLANE_TOKEN": "development-token", field: value})
+
+
+def test_worker_settings_do_not_require_or_retain_preview_credentials(monkeypatch):
+    from salience.config import ConfigurationError, Settings
+
+    monkeypatch.delenv("CONTROL_PLANE_TOKEN", raising=False)
+    with pytest.raises(ConfigurationError, match="CONTROL_PLANE_TOKEN"):
+        Settings.from_environment()
+    monkeypatch.setenv("WORKER_TASK_QUEUE", "isolated-fixture")
+    assert Settings.for_worker().worker_task_queue == "isolated-fixture"
+    monkeypatch.setenv("CONTROL_PLANE_TOKEN", "unused-fixture")
+    assert Settings.for_worker().control_plane_token is None

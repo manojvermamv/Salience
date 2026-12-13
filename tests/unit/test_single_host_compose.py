@@ -122,7 +122,10 @@ def test_single_host_initializes_postgres_before_starting_application(
         assert environment["DATABASE_URL"] == (
             f"postgresql+asyncpg://salience:{POSTGRES_PASSWORD}@postgres:5432/salience"
         )
-        assert environment["CONTROL_PLANE_TOKEN"] == CONTROL_TOKEN
+    assert services["api"]["environment"]["CONTROL_PLANE_TOKEN"] == CONTROL_TOKEN
+    for name, service in services.items():
+        if name != "api":
+            assert "CONTROL_PLANE_TOKEN" not in service.get("environment", {})
     for name in ("api", "worker"):
         dependency = services[name]["depends_on"]["migrate"]
         assert dependency["condition"] == "service_completed_successfully"
@@ -202,3 +205,41 @@ def test_optional_garage_bind_requires_an_existing_config(compose_command, compo
         "type": "bind", "source": config, "target": "/etc/garage.toml", "read_only": True,
         "bind": {"create_host_path": False},
     }
+
+
+def test_saved_wrapper_keeps_preview_separate_from_shell_credentials(
+    tmp_path, compose_command, compose_environment
+):
+    state = tmp_path / "saved fixture"
+    (state / "deployment/v4").mkdir(parents=True)
+    for name in ("compose.yaml", "deployment/v4/compose.single-host.yaml"):
+        shutil.copy(ROOT / name, state / name)
+    shutil.copytree(compose_environment["SELF_HOST_CONTROL_DIR"], state / "control")
+    project = "salience-local-0123456789abcdef"
+    (state / "compose-project").write_text(project)
+    (state / "deployment.env").write_text(
+        f"SELF_HOST_IMAGE={IMAGE}\nSELF_HOST_POSTGRES_PASSWORD={POSTGRES_PASSWORD}\n"
+        f"CONTROL_PLANE_TOKEN={CONTROL_TOKEN}\nSELF_HOST_API_PORT=28082\n"
+        "RESEARCH_ALLOWED_DOMAINS=feed.example.invalid\n"
+    )
+    shell = compose_environment | {
+        "CONTROL_PLANE_TOKEN": "other-fixture",
+        "SELF_HOST_API_PORT": "29999",
+        "SALIENCE_PROJECT_OWNER_TOKEN": "private-owner",
+        "SALIENCE_PROJECT_REGISTRY": "/unrelated/registry",
+        "RESEARCH_ALLOWED_DOMAINS": "other.example.invalid",
+        "COMPOSE_PROFILES": "storage",
+    }
+    command = ["scripts/self-host.sh", "compose", str(state)]
+    result = compose_config([*command, "config", "--format", "json"], shell)
+    assert result.returncode == 0, result.stderr
+    config = json.loads(result.stdout)
+    assert config["name"] == project
+    services = config["services"]
+    assert "garage" not in services
+    assert services["api"]["ports"][0]["published"] == "28082"
+    assert services["api"]["environment"]["CONTROL_PLANE_TOKEN"] == CONTROL_TOKEN
+    assert services["worker"]["environment"]["RESEARCH_ALLOWED_DOMAINS"] == "feed.example.invalid"
+    assert all(not key.startswith("SALIENCE_PROJECT_") for service in services.values()
+               for key in service.get("environment", {}))
+    assert compose_config([*command, "--project-name", "other", "config"], shell).returncode != 0

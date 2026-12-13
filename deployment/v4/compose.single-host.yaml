@@ -7,7 +7,6 @@ x-fixture-environment: &fixture-environment
 
 x-app-environment: &app-environment
   <<: *fixture-environment
-  CONTROL_PLANE_TOKEN: ${CONTROL_PLANE_TOKEN:?Set a generated control plane token}
   DATABASE_URL: postgresql+asyncpg://salience:${SELF_HOST_POSTGRES_PASSWORD:?Set a generated hex Postgres password}@postgres:5432/salience
 
 services:
@@ -41,7 +40,9 @@ services:
       - "8000"
       - --root-path
       - ${SELF_HOST_ROOT_PATH:-}
-    environment: *app-environment
+    environment:
+      <<: *app-environment
+      CONTROL_PLANE_TOKEN: ${CONTROL_PLANE_TOKEN:?Set a generated control plane token}
     ports: !override
       - "127.0.0.1:${SELF_HOST_API_PORT:-18081}:8000"
     healthcheck:

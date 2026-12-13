@@ -5826,11 +5826,7 @@ async def test_worker_entrypoints_fail_closed_before_temporal_connect_at_0042(
     monkeypatch.setenv("TEST_DATABASE_URL", active_0042_database)
     monkeypatch.setenv("SALIENCE_DEPLOYMENT_MODE", "fixture")
     monkeypatch.setattr(legacy_runtime, "require_fixture", lambda: None)
-    monkeypatch.setattr(
-        worker.Settings,
-        "from_environment",
-        staticmethod(lambda: SimpleNamespace(database_url=active_0042_database)),
-    )
+    monkeypatch.delenv("CONTROL_PLANE_TOKEN", raising=False)
     temporal_connects = []
 
     async def forbidden_connect(*args, **kwargs):
@@ -8531,16 +8527,9 @@ async def test_0043_fixture_startup_guard_remains_unchanged(monkeypatch):
         "require_publication_worker_compatibility_from_environment",
         lambda database_url: compatibility_checks.append(database_url),
     )
-    monkeypatch.setattr(
-        worker.Settings,
-        "from_environment",
-        staticmethod(
-            lambda: SimpleNamespace(
-                database_url="postgresql://fixture/salience",
-                temporal_target="temporal-fixture.invalid:7233",
-            )
-        ),
-    )
+    monkeypatch.delenv("CONTROL_PLANE_TOKEN", raising=False)
+    monkeypatch.setenv("DATABASE_URL", "postgresql://fixture/salience")
+    monkeypatch.setenv("TEMPORAL_TARGET", "temporal-fixture.invalid:7233")
 
     monkeypatch.setenv("SALIENCE_DEPLOYMENT_MODE", "production")
     with pytest.raises(ValueError, match="P0 does not authorize effect workers"):

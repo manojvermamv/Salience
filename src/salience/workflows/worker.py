@@ -136,7 +136,7 @@ async def run_worker() -> None:
         return
     if deployment_mode != "fixture":
         raise ValueError("P0 does not authorize effect workers; production workers are not qualified")
-    settings = Settings.from_environment()
+    settings = Settings.for_worker()
     require_publication_worker_compatibility_from_environment(settings.database_url)
     client = await Client.connect(settings.temporal_target)
     state = WorkflowScenarioState(

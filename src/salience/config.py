@@ -32,7 +32,7 @@ class Settings:
     object_store_endpoint: str
     worker_task_queue: str
     mock_effect_provider_url: str
-    control_plane_token: SecretReference
+    control_plane_token: SecretReference | None
     model_runtime_id: str | None
     model_base_url: str | None
     model_name: str | None
@@ -65,6 +65,14 @@ class Settings:
         token = values.get("CONTROL_PLANE_TOKEN", "").strip()
         if not token:
             raise ConfigurationError("CONTROL_PLANE_TOKEN must be non-empty")
+        return cls._settings(values, SecretReference("env://CONTROL_PLANE_TOKEN"))
+
+    @classmethod
+    def for_worker(cls) -> "Settings":
+        return cls._settings(os.environ, None)
+
+    @classmethod
+    def _settings(cls, values: Mapping[str, str], token_ref: SecretReference | None) -> "Settings":
         return cls(
             database_url=values.get(
                 "DATABASE_URL",
@@ -76,7 +84,7 @@ class Settings:
             mock_effect_provider_url=values.get(
                 "MOCK_EFFECT_PROVIDER_URL", "http://mock-effect-provider:8081"
             ),
-            control_plane_token=SecretReference("env://CONTROL_PLANE_TOKEN"),
+            control_plane_token=token_ref,
             model_runtime_id=_optional_value(values, "MODEL_RUNTIME_ID"),
             model_base_url=_optional_value(values, "MODEL_BASE_URL"),
             model_name=_optional_value(values, "MODEL_NAME"),

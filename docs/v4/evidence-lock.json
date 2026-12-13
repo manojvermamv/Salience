@@ -24,7 +24,7 @@
     },
     {
       "path": "compose.yaml",
-      "sha256": "bb56af35fcf243a98d98a8d70162f42cf9dcb6384443638f0855ba08e82a0cef"
+      "sha256": "9924d709e53218c57bfd03dfeb9977dcb2faab1cd1b34c4bb13ce65de159badc"
     },
     {
       "path": "deployment/v4/compose.routed-publication.yaml",
@@ -32,7 +32,7 @@
     },
     {
       "path": "deployment/v4/compose.single-host.yaml",
-      "sha256": "f7a69059cf799130b477b36bcc3996de351e40c1b8e831cdc603975920688cb8"
+      "sha256": "439589c3f6a6f7c3962b93b8f1b26f948adb662573ee29766690b6392db97a30"
     },
     {
       "path": "deployment/v4/local_qualification_observer.py",
@@ -672,7 +672,7 @@
     },
     {
       "path": "src/salience/config.py",
-      "sha256": "3b83217ba3301e711b347a86eaf7ab3dc3bceff119a764dd9101cd864fc12173"
+      "sha256": "de84d4e71bc1ddb7295138308c9d23fa9bb510f75c145c704fb9d0d833a2b5c9"
     },
     {
       "path": "src/salience/contracts/__init__.py",
@@ -1372,7 +1372,7 @@
     },
     {
       "path": "src/salience/workflows/worker.py",
-      "sha256": "96df4da448465ff0cfd7b645ccdf976aef321208e0423114999187bf15b509db"
+      "sha256": "48c951f43875a495dd81982b928b213e37b27cbc6d6b07648a1875ad02ad1109"
     },
     {
       "path": "tests/conftest.py",
@@ -1900,7 +1900,7 @@
     },
     {
       "path": "tests/integration/test_v4_publication_recovery_floor.py",
-      "sha256": "3037da99c537d6b0e61bed5de8e5f9e06020eb14615171d6bbea00552043b42e"
+      "sha256": "f688a6a80d8fccf4eff094c3cdf3d0d60846f3e091832c94221ab3224bfb60a4"
     },
     {
       "path": "tests/integration/test_v4_publication_recovery_holds.py",
@@ -1960,7 +1960,7 @@
     },
     {
       "path": "tests/test_config.py",
-      "sha256": "89eafc12683ee64758e5076f1f0f478b269816548bc0427a4adea9e5e1174055"
+      "sha256": "fe54d7235e8fe11ce301b016d06d504e897bdbc7eb5670908c6d716fea7d9f5a"
     },
     {
       "path": "tests/unit/test_agent_execution.py",
@@ -2208,7 +2208,7 @@
     },
     {
       "path": "tests/unit/test_single_host_compose.py",
-      "sha256": "3ef26623734cc3d5e7db5e80f9f7a4302c42e597be4347b9b3a346e649c2f777"
+      "sha256": "13909a63ecaed5018b45169479c91875f8e5d67b01fb76f0ca42ddbdea3549fe"
     },
     {
       "path": "tests/unit/test_strategic_packages.py",

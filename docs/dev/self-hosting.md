@@ -43,6 +43,14 @@ Set these environment variables before the first `up`. The wrapper reuses the va
 
 With both RSS URL lists empty, the worker uses offline research fixtures. Standard niche research requires a fixed feed when RSS is configured. Structured video research filters returned titles and summaries for the requested topic terms. [Worker research configuration](../../src/salience/workflows/worker.py) · [RSS connector](../../src/salience/research/rss.py)
 
+## Choose the control mode
+
+The wrapper starts the bearer-authenticated preview. Only the API container receives `CONTROL_PLANE_TOKEN` in a new build. The migration process and worker run without it. Keep generated state private and avoid sharing expanded Compose configuration. Existing state keeps its original Compose files, launch lock and image. Use a new state directory for a new build.
+
+For [signed access to several programs](creative-projects.md#signed-access-for-multiple-fixture-programs), configure a separate effects-disabled fixture with the identity issuer, public key, workspace and private program registry. Give the API and workers the same project paths, policies and private Temporal queue. The preview wrapper does not mount these directories or forward registry settings. The preview bearer cannot authorize signed program jobs.
+
+The [image build](../../Dockerfile) does not provision FFmpeg, FFprobe or media workers. Verify these separately on the execution host before attempting media jobs. Check the image migration head and worker lock together. A bundle ending at `0065` lacks the [program inventory migration](../../migrations/versions/0066_avatar_inventory.py). Keep personal execution disabled until the worker boundary is qualified.
+
 ## Verify the running stack
 
 Open `http://127.0.0.1:18081/docs` on the host, using your configured port if different. `GET /health/live` should return HTTP 200 with `{"status":"ok"}`, and `GET /openapi.json` should return the OpenAPI schema. For access from another machine, see the [hosting example](example-deployment.md).
