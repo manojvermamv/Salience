@@ -14,8 +14,18 @@ def add_project_parser(parser):
     init.add_argument("--plan", type=Path, required=True)
     draft = commands.add_parser("draft")
     draft.add_argument("--brief", type=Path, required=True)
-    draft.add_argument("--planner-executable", type=Path, required=True)
-    draft.add_argument("--planner-sha256", required=True)
+    planner = draft.add_mutually_exclusive_group(required=True)
+    planner.add_argument("--planner-executable", type=Path)
+    planner.add_argument("--config", type=Path)
+    draft.add_argument("--provider")
+    draft.add_argument("--planner-sha256")
+    commands.add_parser("provider-schema")
+    providers = commands.add_parser("providers")
+    providers.add_argument("--config", type=Path, required=True)
+    research = commands.add_parser("research")
+    research.add_argument("--brief", type=Path, required=True)
+    research.add_argument("--config", type=Path, required=True)
+    research.add_argument("--provider")
     draft.add_argument("--timeout-seconds", type=int, default=60)
     edit = commands.add_parser("edit-plan")
     edit.add_argument("--plan", type=Path, required=True)
@@ -47,8 +57,10 @@ def add_project_parser(parser):
     generate.add_argument("kind", choices=("shot", "speech"))
     generate.add_argument("--slot", type=int)
     generate.add_argument("--revision", type=int, required=True)
-    generate.add_argument("--registry", type=Path, required=True)
-    generate.add_argument("--provider", required=True)
+    source = generate.add_mutually_exclusive_group(required=True)
+    source.add_argument("--registry", type=Path)
+    source.add_argument("--config", type=Path)
+    generate.add_argument("--provider")
     generate.add_argument("--request", type=Path, required=True)
     generate.add_argument("--output", type=Path, required=True)
     for name in ("assemble", "review", "serve"):
@@ -76,13 +88,20 @@ def add_project_parser(parser):
     enqueue.add_argument("--kind", choices=("shot", "speech"))
     enqueue.add_argument("--slot", type=int)
     enqueue.add_argument("--profile", choices=("youtube-shorts", "instagram-reels", "tiktok"))
+    enqueue.add_argument("--config", type=Path)
+    enqueue.add_argument("--request", type=Path)
+    enqueue.add_argument("--provider")
+    cancel = commands.add_parser("cancel-job")
+    cancel.add_argument("job_id", type=UUID)
     status = commands.add_parser("job-status")
     status.add_argument("job_id", type=UUID)
     run = commands.add_parser("run-job")
     run.add_argument("job_id", type=UUID)
     run.add_argument("--retry", action="store_true")
     run.add_argument("--reconcile-interrupted", action="store_true")
-    run.add_argument("--registry", type=Path)
+    execution = run.add_mutually_exclusive_group()
+    execution.add_argument("--registry", type=Path)
+    execution.add_argument("--config", type=Path)
     run.add_argument("--provider")
     run.add_argument("--request", type=Path)
     run.add_argument("--output", type=Path)
@@ -90,6 +109,19 @@ def add_project_parser(parser):
 
 def run_project_command(args):
     operation = args.project_command
+    if operation == "provider-schema":
+        from salience.creative.project_providers import Policy
+
+        return Policy.model_json_schema()
+    if operation == "providers":
+        from salience.creative.project_providers import discover
+
+        return discover(args.config)
+    if operation == "research":
+        from salience.creative.project_planner import configured_research
+        from salience.creative.project_providers import resolve
+
+        return configured_research(args.brief, resolve(args.config, "research", args.provider))
     if operation in {"plan-schema", "validate-plan"}:
         from salience.creative.editable_plan import run_planning_command
 
@@ -113,11 +145,20 @@ def run_project_command(args):
     if operation == "draft":
         from salience.creative.project_planner import draft_project
 
+        if args.config:
+            from salience.creative.project_planner import configured_draft
+            from salience.creative.project_providers import resolve
+
+            if args.planner_sha256:
+                raise ValueError("use the configured model without an executable digest")
+            return configured_draft(project, args.brief, resolve(args.config, "planning", args.provider))
+        if args.provider or not args.planner_sha256:
+            raise ValueError("a local planner requires --planner-sha256 and no provider override")
         return draft_project(
             project, args.brief, executable=args.planner_executable,
             executable_sha256=args.planner_sha256, timeout_seconds=args.timeout_seconds,
         )
-    if operation in {"enqueue", "job-status", "run-job"}:
+    if operation in {"enqueue", "job-status", "run-job", "cancel-job"}:
         return _run_queue(project, args)
     if operation == "init":
         return project.init(args.plan)
@@ -154,6 +195,14 @@ def run_project_command(args):
     if operation == "generate":
         from salience.creative.project_generation import generate_candidate
 
+        if args.config:
+            from salience.creative.project_providers import media_route
+
+            route = media_route(args.config, args.kind, args.request, args.provider)
+            return generate_candidate(project, args.revision, None, route.provider, args.kind,
+                                      args.request, args.output, slot=args.slot, route=route)
+        if not args.provider or "planning" in project.load(args.revision):
+            raise ValueError("use --config for configured projects or select an explicit legacy provider")
         return generate_candidate(
             project, args.revision, args.registry, args.provider,
             args.kind, args.request, args.output, slot=args.slot,
@@ -185,6 +234,8 @@ def _run_queue(project, args):
     from salience.creative.project_queue import AssembleJob, ExportAudioJob, ExportJob, GenerateJob, ProjectQueue
 
     queue = ProjectQueue(project)
+    if args.project_command == "cancel-job":
+        return queue.cancel(args.job_id)
     if args.project_command == "job-status":
         return queue.status(args.job_id)
     if args.project_command == "enqueue":
@@ -198,9 +249,47 @@ def _run_queue(project, args):
             payload = AssembleJob() if args.action == "assemble" else ExportAudioJob()
         else:
             raise ValueError("generate requires --kind, and destination export requires --profile")
+        if args.config or args.provider or args.request:
+            from salience.creative.project_providers import media_route
+
+            if not args.config or args.action != "generate":
+                raise ValueError("configured enqueue requires generate, --config and --request")
+            from hashlib import sha256
+            from salience.creative.project_generation import _read_json_bytes
+            from salience.creative.project_queue import CapabilityUnavailable
+
+            if not args.request:
+                raise ValueError("configured enqueue requires --request")
+            try:
+                route = media_route(args.config, args.kind, args.request, args.provider)
+            except CapabilityUnavailable as error:
+                return queue.enqueue(args.job_id, args.revision, payload,
+                                     pending_request_sha256=sha256(_read_json_bytes(args.request)).hexdigest(),
+                                     unavailable=str(error))
+            return queue.enqueue(args.job_id, args.revision, payload, route_pin=route.pin)
         return queue.enqueue(args.job_id, args.revision, payload)
+
+    from salience.creative.project_providers import media_route
+    from salience.creative.project_queue import CapabilityUnavailable
+
+    record = queue.status(args.job_id)
+    if record["status"] in ("cancelled", "succeeded"):
+        return record
+    route = None
+    problem = None
+    if args.config:
+        if record["payload"]["action"] != "generate":
+            raise ValueError("provider configuration applies only to generation jobs")
+        try:
+            route = media_route(args.config, record["payload"]["kind"], args.request, args.provider)
+        except CapabilityUnavailable as error:
+            problem = str(error)
+        except ValueError:
+            problem = "check provider configuration and permissions"
     dispatch = partial(
         dispatch_project_job, project, registry=args.registry, provider=args.provider,
-        request=args.request, output=args.output,
+        request=args.request, output=args.output, route=route, problem=problem,
+        cancelled=partial(queue.cancelled, args.job_id),
     )
-    return queue.run(args.job_id, dispatch, retry=args.retry, reconcile=args.reconcile_interrupted)
+    return queue.run(args.job_id, dispatch, retry=args.retry, reconcile=args.reconcile_interrupted,
+                     route_pin=route.pin if route else None)

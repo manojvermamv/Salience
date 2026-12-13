@@ -210,6 +210,8 @@ def test_queue_status_distinguishes_a_running_job_from_an_interruption(project):
             assert entered.wait(5)
             assert queue.status(job_id)["status"] == "running"
             assert queue.enqueue(job_id, 1, AssembleJob())["status"] == "running"
+            with pytest.raises(ValueError, match="generation"):
+                queue.cancel(job_id)
             with pytest.raises(ValueError, match="already running"):
                 queue.run(job_id, lambda _: pytest.fail("overlapping dispatch"))
         finally:
@@ -226,3 +228,170 @@ def test_queue_rejects_a_symlinked_storage_directory(project, tmp_path):
     with pytest.raises(ValueError, match="private"):
         ProjectQueue(project).enqueue(uuid4(), 1, AssembleJob())
     assert list(outside.iterdir()) == []
+
+
+_ROUTE = {
+    "provider": "local", "model": "demo-v1", "capability": "footage",
+    "route_sha256": "a" * 64, "worker_sha256": "b" * 64, "request_sha256": "c" * 64,
+}
+
+
+def test_queue_binds_first_resolved_route_before_dispatch_and_defends_against_mutation(project):
+    from salience.creative.project_queue import GenerateJob, ProjectQueue
+
+    queue = ProjectQueue(project)
+    job_id = uuid4()
+    queue.enqueue(job_id, 1, GenerateJob("shot", 1))
+    # Existing records may predate route binding and cancellation.
+    path = project.root / "queue" / f"{job_id}.json"
+    data = json.loads(path.read_text())
+    data.pop("route_pin", None)
+    data.pop("cancel_requested", None)
+    path.chmod(0o600)
+    path.write_text(json.dumps(data))
+
+    seen = []
+
+    def fail(job):
+        seen.append(ProjectQueue(project).status(job_id)["route_pin"])
+        job["route_pin"]["model"] = "replaced"
+        raise TimeoutError
+
+    failed = queue.run(job_id, fail, route_pin=_ROUTE.copy())
+    assert failed["status"] == "failed"
+    assert seen == [_ROUTE]
+    assert failed["route_pin"] == _ROUTE
+    assert queue.enqueue(job_id, 1, GenerateJob("shot", 1)) == failed
+    assert queue.status(job_id) == failed
+    done = queue.run(job_id, lambda _: {}, route_pin=_ROUTE, retry=True)
+    assert done["status"] == "succeeded"
+    assert queue.run(job_id, lambda _: pytest.fail("replayed success"), retry=True) == done
+
+
+@pytest.mark.parametrize("changed", [None, {"request_sha256": "d" * 64}, {"worker_sha256": "d" * 64},
+                                     {"provider": "other"}, {"model": "other"}, {"route_sha256": "d" * 64},
+                                     {"capability": "lip_sync"}])
+def test_queue_never_dispatches_a_missing_or_changed_route(project, changed):
+    from salience.creative.project_queue import GenerateJob, ProjectQueue
+
+    queue = ProjectQueue(project)
+    job_id = uuid4()
+    payload = GenerateJob("shot", 1)
+    queued = queue.enqueue(job_id, 1, payload, route_pin=_ROUTE)
+    assert queue.enqueue(job_id, 1, payload, route_pin=_ROUTE) == queued
+    pin = _ROUTE | changed if changed else None
+    if pin:
+        with pytest.raises(ValueError, match="already"):
+            queue.enqueue(job_id, 1, payload, route_pin=pin)
+    for retry in (False, True):
+        held = queue.run(job_id, lambda _: pytest.fail("pin bypass"), retry=retry, route_pin=pin)
+        assert held["status"] == "unavailable"
+        assert held["route_pin"] == _ROUTE
+    assert queue.run(job_id, lambda _: {}, route_pin=_ROUTE, retry=True)["status"] == "succeeded"
+
+
+@pytest.mark.parametrize("invalid", [{"secret": "credential"}, {"model": ""}, {"provider": 1},
+                                     {"capability": "speech"}, {"request_sha256": "invalid"},
+                                     {"provider": "../foo"}, {"model": "leak\nhere"}])
+def test_queue_rejects_unsafe_or_incompatible_pins(project, invalid):
+    from salience.creative.project_queue import AssembleJob, GenerateJob, ProjectQueue
+
+    queue = ProjectQueue(project)
+    with pytest.raises(ValueError, match="route"):
+        queue.enqueue(uuid4(), 1, GenerateJob("shot", 1), route_pin=_ROUTE | invalid)
+    with pytest.raises(ValueError, match="route"):
+        queue.enqueue(uuid4(), 1, AssembleJob(), route_pin=_ROUTE)
+    assert not (project.root / "queue").exists()
+
+
+def test_queue_cancel_before_run_is_terminal_and_idempotent(project):
+    from salience.creative.project_queue import GenerateJob, ProjectQueue
+
+    queue = ProjectQueue(project)
+    job_id = uuid4()
+    queue.enqueue(job_id, 1, GenerateJob("speech"))
+    stopped = queue.cancel(job_id)
+    assert (stopped["status"], stopped["attempts"]) == ("cancelled", 0)
+    assert ProjectQueue(project).cancel(job_id) == stopped
+    assert queue.cancelled(job_id)
+    assert queue.run(job_id, lambda _: pytest.fail("cancelled job ran"), retry=True) == stopped
+
+
+@pytest.mark.parametrize("delivered", [False, True])
+def test_running_cancel_requires_acknowledgment_and_preserves_delivery(project, delivered):
+    from salience.creative.project_queue import GenerateJob, ProjectQueue
+
+    queue = ProjectQueue(project)
+    other = ProjectQueue(Project(project.root))
+    job_id = uuid4()
+    queue.enqueue(job_id, 1, GenerateJob("shot", 1))
+    entered, finish = Event(), Event()
+
+    def dispatch(_):
+        entered.set()
+        assert finish.wait(5)
+        if delivered:
+            return {"asset_sha256": "d" * 64}
+        if queue.cancelled(job_id):
+            raise InterruptedError
+        pytest.fail("worker missed cancellation")
+
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        started = worker.submit(queue.run, job_id, dispatch)
+        try:
+            assert entered.wait(5)
+            assert not other.cancelled(job_id)
+            pending = other.cancel(job_id)
+            assert pending["status"] == "running" and pending["cancel_requested"]
+            assert other.cancel(job_id) == pending
+        finally:
+            finish.set()
+        outcome = started.result(timeout=5)
+    assert outcome["status"] == ("succeeded" if delivered else "cancelled")
+    assert other.cancelled(job_id) is not delivered
+    assert other.cancel(job_id) == outcome
+    assert not outcome["cancel_requested"]
+    if delivered:
+        assert outcome["result"]["asset_sha256"] == "d" * 64
+
+
+@pytest.mark.parametrize("unavailable", [True, False])
+def test_cancel_prevents_retry_of_held_jobs(project, unavailable):
+    from salience.creative.project_queue import GenerateJob, ProjectQueue
+
+    queue = ProjectQueue(project)
+    job_id = uuid4()
+    queue.enqueue(job_id, 1, GenerateJob("speech"))
+
+    def fail(_):
+        from salience.creative.project_queue import CapabilityUnavailable
+
+        if unavailable:
+            raise CapabilityUnavailable
+        raise TimeoutError
+
+    held = queue.run(job_id, fail)
+    assert held["status"] == ("unavailable" if unavailable else "failed")
+    cancelled = queue.cancel(job_id)
+    assert cancelled["status"] == "cancelled"
+    assert queue.run(job_id, lambda _: pytest.fail("retried cancelled job"), retry=True) == cancelled
+
+
+def test_unacknowledged_cancellation_after_crash_still_requires_reconciliation(project):
+    from salience.creative.project_queue import GenerateJob, ProjectQueue
+
+    queue = ProjectQueue(project)
+    job_id = uuid4()
+    queue.enqueue(job_id, 1, GenerateJob("shot", 1), route_pin=_ROUTE)
+
+    def crash(_):
+        queue.cancel(job_id)
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        queue.run(job_id, crash, route_pin=_ROUTE)
+    recovered = queue.cancel(job_id)
+    assert recovered["status"] == "interrupted" and not recovered["cancel_requested"]
+    assert queue.run(job_id, crash, retry=True, route_pin=_ROUTE) == recovered
+    done = queue.run(job_id, lambda _: {}, retry=True, reconcile=True, route_pin=_ROUTE)
+    assert done["status"] == "succeeded"

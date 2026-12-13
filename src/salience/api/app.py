@@ -47,6 +47,7 @@ def create_app(
     legacy_control_router=None,
     legacy_creative_router=None,
     legacy_publication_router=None,
+    project_jobs=None,
 ) -> FastAPI:
     app = FastAPI(title="Salience control plane", version="0.1.0")
     app.state.control_token = control_token
@@ -56,6 +57,14 @@ def create_app(
     app.state.creative_repository = creative_repository
     app.state.publisher_adapters = dict(publisher_adapters or {})
     app.state.publication_repository = publication_repository
+    if project_jobs is not None:
+        if not control_token.strip() or legacy_creative_router is not None:
+            raise ValueError("private project jobs require a dedicated authenticated control app")
+        if project_jobs.read_token is not None and (
+            not project_jobs.read_token.strip() or control_token == project_jobs.read_token
+        ):
+            raise ValueError("project observer credentials must be distinct and non-empty")
+        app.include_router(project_jobs.router())
     app.include_router(health.router)
     app.include_router(legacy_control_router or control.router)
     app.include_router(agents.router)

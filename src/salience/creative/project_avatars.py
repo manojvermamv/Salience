@@ -161,7 +161,7 @@ def stage_avatar_media(settings, ref, role, receipt, path):
     path.chmod(0o400)
 
 
-def record_generation_candidate(project, revision, kind, slot, receipt):
+def record_generation_candidate(project, revision, kind, slot, receipt, *, deliver=None):
     from salience.creative.project_store import _check_private_directory, _write_bytes
 
     with project._lock():
@@ -170,13 +170,24 @@ def record_generation_candidate(project, revision, kind, slot, receipt):
         _check_private_directory(directory)
         name = f"{revision}-{kind}-{slot or 0}-{receipt['asset_sha256']}.json"
         evidence = {key: value for key, value in receipt.items() if key != "output"}
-        if (directory / name).exists():
+        existed = (directory / name).exists()
+        if existed:
             from salience.creative.project_store import _load_json
 
             if _load_json(directory / name) != evidence:
                 raise ValueError("conflicting generation evidence for identical candidate bytes")
         else:
             _write_bytes(directory / name, json.dumps(evidence, sort_keys=True).encode())
+        if deliver is not None:
+            try:
+                deliver()
+            except Exception:
+                if not existed:
+                    from salience.creative.project_store import _sync_directory
+
+                    (directory / name).unlink()
+                    _sync_directory(directory)
+                raise
 
 
 def select_avatars(project, expected_revision: int, command: object) -> dict:

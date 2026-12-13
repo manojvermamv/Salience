@@ -43,7 +43,7 @@ class Project:
     def __init__(self, root: Path) -> None:
         self.root = Path(os.path.abspath(root))
 
-    def init(self, plan_path: Path) -> dict:
+    def init(self, plan_path: Path, *, planning_receipt: dict | None = None) -> dict:
         plan_bytes = _read_bytes(plan_path, _MAX_PLAN_BYTES)
         _validate_plan(plan_bytes)
         self._check_root_path()
@@ -65,6 +65,8 @@ class Project:
                 "speech": None,
                 "captions": None,
             }
+            if planning_receipt is not None:
+                manifest["planning"] = planning_receipt
             _write_bytes(self.root / "plan.json", plan_bytes)
             self._commit(manifest)
         return manifest

@@ -6,13 +6,13 @@ from shutil import which
 
 def dispatch_project_job(project, job: dict, *, registry: Path | None = None,
                          provider: str | None = None, request: Path | None = None,
-                         output: Path | None = None) -> dict:
+                         output: Path | None = None, route=None, problem=None, cancelled=None) -> dict:
     from salience.creative.project_queue import CapabilityUnavailable
 
     revision = job["revision"]
     command = job["payload"]
     action = command["action"]
-    if not which("ffprobe") or (action != "generate" and not which("ffmpeg")):
+    if not which("ffprobe") or ((route is not None or action != "generate") and not which("ffmpeg")):
         raise CapabilityUnavailable("configure the local FFmpeg and FFprobe media tools, then retry")
     if action in {"generate", "assemble", "export-audio"}:
         from salience.creative.project_inputs import required_inputs
@@ -32,6 +32,20 @@ def dispatch_project_job(project, job: dict, *, registry: Path | None = None,
         )
 
         kind = command["kind"]
+        if problem:
+            raise CapabilityUnavailable(problem)
+        if route is not None:
+            if job.get("route_pin") != route.pin:
+                raise ValueError("generation route differs from job pin")
+            if output is None:
+                raise CapabilityUnavailable("supply a new output path")
+            unsupported = set(needed.values()).difference(route.config.worker.approved_input_kinds)
+            if unsupported:
+                raise CapabilityUnavailable("select a worker approved for inputs: " + ", ".join(sorted(unsupported)))
+            return generate_candidate(project, revision, None, route.provider, kind, request, output,
+                                      slot=command.get("slot"), route=route, cancelled=cancelled)
+        if "planning" in manifest:
+            raise CapabilityUnavailable("supply --config and a reviewed request for this configured project")
         if registry is None or not provider:
             raise CapabilityUnavailable(f"configure an approved {kind} registry and provider, then retry")
         preflight = preflight_generation(
@@ -51,6 +65,7 @@ def dispatch_project_job(project, job: dict, *, registry: Path | None = None,
             raise CapabilityUnavailable("supply an operator-reviewed request and new output path, then retry")
         return generate_candidate(
             project, revision, registry, provider, kind, request, output, slot=command.get("slot"),
+            cancelled=cancelled,
         )
     if action in {"assemble", "export-audio"}:
         from salience.creative.project_assembly import missing_composition
