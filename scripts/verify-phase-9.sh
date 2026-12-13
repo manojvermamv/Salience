@@ -170,7 +170,7 @@ else
 fi
 
 if TEST_DATABASE_URL="$test_database_url" TEST_TEMPORAL_TARGET="$test_temporal_target" \
-  "$python_bin" -m pytest -p no:cacheprovider tests/contracts tests/unit tests/integration tests/e2e tests/evals -m 'not live' -q; then
+  PYTHON_BIN="$python_bin" bash scripts/verify-non-live.sh; then
   pass "Full non-live regression suite"
 else
   fail "Full non-live regression suite"

@@ -30,6 +30,10 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           python-version: '3.13'
+      - name: Provide FFmpeg and FFprobe for media tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
       - name: Install pinned test dependencies and isolated browser
         run: |
           python -m pip install -e '.[dev,browser]'
@@ -38,4 +42,4 @@ jobs:
       - name: Verify non-live application contracts
         env:
           SALIENCE_DEPLOYMENT_MODE: fixture
-        run: python -m pytest -p no:cacheprovider tests/contracts tests/unit tests/integration tests/e2e tests/evals -m 'not live' -q -rs
+        run: bash scripts/verify-non-live.sh

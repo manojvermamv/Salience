@@ -854,10 +854,10 @@ def test_non_live_ci_preserves_full_suite_with_recorded_runtime_budget():
     regression_job = workflow["jobs"]["p0-regression"]
     assert regression_job["timeout-minutes"] == 75
 
-    full_suite = (
-        "python -m pytest -p no:cacheprovider tests/contracts tests/unit tests/integration "
-        "tests/e2e tests/evals -m 'not live' -q -rs"
-    )
+    full_suite = "bash scripts/verify-non-live.sh"
+    assert full_suite in (ROOT / "scripts/verify-phase-9.sh").read_text()
+    assert any("apt-get install" in step.get("run", "") and "ffmpeg" in step["run"]
+               for step in regression_job["steps"])
     regression_step = next(
         (step for step in regression_job["steps"] if step.get("run") == full_suite), None
     )
@@ -2261,9 +2261,8 @@ def test_docker_and_compose_worker_use_pinned_wheel_and_trusted_launcher():
     compose = yaml.safe_load((ROOT / "compose.yaml").read_text())
     assert "ARG SALIENCE_WHEEL_FILE" in dockerfile
     assert "/opt/salience-artifacts/salience.whl" in dockerfile
-    pip_wheel_alias = "/opt/salience-artifacts/salience-0.1.0-py3-none-any.whl"
-    assert f"ln -s /opt/salience-artifacts/salience.whl {pip_wheel_alias}" in dockerfile
-    assert f"python -m pip install --no-cache-dir --no-compile {pip_wheel_alias}" in dockerfile
+    assert "COPY ${SALIENCE_WHEEL_FILE} /opt/salience-artifacts/salience.whl" in dockerfile
+    assert "salience-0.1.0-py3-none-any.whl" not in dockerfile
     assert "pip install ." not in dockerfile
     command_line = next(line for line in dockerfile.splitlines() if line.startswith("CMD "))
     docker_command = json.loads(command_line.removeprefix("CMD "))
