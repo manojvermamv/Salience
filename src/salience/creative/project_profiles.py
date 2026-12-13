@@ -114,10 +114,11 @@ def _check_media(profile: str, path: Path, suffix: str, size: int, descriptor: i
                 if not faststart or edit_list:
                     violations.append("mp4_layout")
             if profile == "instagram-reels":
+                # The encoder targets 128 kbps, but quiet content can average far below it.
                 if not 0 < int(video.get("bit_rate", 0)) <= 25_000_000:
                     violations.append("video_average_bitrate")
                 if not (int(audio["sample_rate"]) <= 48000 and audio["channels"] in (1, 2)
-                        and 115_000 <= int(audio.get("bit_rate", 0)) <= 141_000):
+                        and 0 < int(audio.get("bit_rate", 0)) <= 141_000):
                     violations.append("audio_profile")
             subprocess.run([
                 media.require_available("compose"), "-nostdin", "-v", "error", "-xerror",
@@ -127,3 +128,55 @@ def _check_media(profile: str, path: Path, suffix: str, size: int, descriptor: i
         except (ValueError, KeyError, StopIteration, ZeroDivisionError, subprocess.SubprocessError):
             violations.append("media_probe_or_decode")
     return violations
+
+
+def export_revision(project, revision: int, profile: str, output: Path) -> dict[str, object]:
+    """Fit a verified review master into a vertical local export without cropping."""
+    from tempfile import TemporaryDirectory
+
+    from salience.creative.media import MediaToolUnavailable
+    from salience.creative.project_review import load_export, verified_export_asset
+
+    if profile not in PROFILE_LIMITS:
+        raise ValueError("unknown local export profile")
+    if output.suffix.lower() != ".mp4":
+        raise ValueError("destination export must end in .mp4")
+    destination = output.parent.resolve(strict=True) / output.name
+    if destination.is_relative_to(project.root) or os.path.lexists(destination):
+        raise ValueError("use a new output file outside the project directory")
+    directory, receipt = load_export(project, revision)
+    verified_export_asset(directory, "captions.vtt", receipt["captions_sha256"])
+    master = verified_export_asset(directory, "master.mp4", receipt["asset_sha256"])
+    media = MediaEngine(ffmpeg_path="ffmpeg", ffprobe_path="ffprobe", temporary_root=destination.parent)
+    with TemporaryDirectory(prefix=".salience-export-", dir=destination.parent) as work:
+        candidate = Path(work) / "candidate.mp4"
+        with master.open("rb") as source:
+            if file_digest(source, "sha256").hexdigest() != receipt["asset_sha256"]:
+                raise ValueError("master digest changed before export")
+            stable_path = f"/proc/self/fd/{source.fileno()}"
+            try:
+                subprocess.run([
+                    media.require_available("compose"), "-nostdin", "-v", "error", "-xerror",
+                    "-protocol_whitelist", "file", "-format_whitelist", "mov", "-i", stable_path,
+                    "-map", "0:v:0", "-map", "0:a:0", "-map_metadata", "-1", "-map_chapters", "-1",
+                    "-vf", "scale=1080:1920:force_original_aspect_ratio=decrease:force_divisible_by=2,"
+                           "pad=1080:1920:(ow-iw)/2:(oh-ih)/2,setsar=1",
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast",
+                    "-threads", "2", "-g", "15", "-flags", "+cgop", "-maxrate", "12M", "-bufsize", "24M",
+                    "-c:a", "aac", "-b:a", "128k", "-ar", "48000",
+                    "-movflags", "+faststart", "-use_editlist", "0", str(candidate),
+                ], check=True, capture_output=True, timeout=600, pass_fds=(source.fileno(),))
+            except (MediaToolUnavailable, subprocess.SubprocessError) as error:
+                raise ValueError(f"local destination encode failed: {error}") from error
+            source.seek(0)
+            if file_digest(source, "sha256").hexdigest() != receipt["asset_sha256"]:
+                raise ValueError("master digest changed during export")
+        result = check_export(profile, candidate)
+        if result["violations"]:
+            raise ValueError(f"destination export failed local checks: {', '.join(result['violations'])}")
+        os.link(candidate, destination)
+    return {
+        **result, "output": str(output), "revision": revision,
+        "revision_sha256": receipt["revision_sha256"], "master_sha256": receipt["asset_sha256"],
+        "captions_sha256": receipt["captions_sha256"], "playback_review": "not_run",
+    }

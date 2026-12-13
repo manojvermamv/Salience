@@ -24,3 +24,7 @@ Use Salience's `content creative project` CLI for both people and agents. Keep t
 - [ ] Run a real footage and speech generation backend after approving its executable, model, hardware, licence and any services. Manual intake and assembly can proceed when source media and their rights records arrive.
 - [ ] Complete the original Edge AI render and independent playback review. CLI intake verified the original byte digest and correctly refused assembly with slots 1–4 absent. No real output or review exists.
 - [ ] Verify exact real output on Windows, Linux, Android and iOS. The Ubuntu fixture result does not qualify those devices or platform ingestion. Publishing remains outside this plan.
+
+## Local destination derivative
+
+Add `project export PROFILE --revision REVISION --output FILE`. Reuse the verified assembly receipt, existing FFmpeg, and `check-export`. Fit the source frame into a 1080×1920 canvas without cropping the required actions, encode a profile candidate, and fully validate its bytes before writing a new file. Record the profile, source/master and caption hashes, and candidate hash. Keep captions as a sidecar and require playback inspection of the derivative. Test the CLI with synthetic source footage, a passing profile and refusal to overwrite.

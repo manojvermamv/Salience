@@ -32,7 +32,7 @@ def _digest(path: Path) -> str:
         return file_digest(handle, "sha256").hexdigest()
 
 
-def _export(project, revision: int):
+def load_export(project, revision: int):
     revision_record = project.load(revision)
     output = project.root / "exports" / str(revision)
     manifest = output / "receipt.json"
@@ -53,7 +53,7 @@ def _export(project, revision: int):
     return output, receipt
 
 
-def _verified_asset(output: Path, name: str, digest: str) -> Path:
+def verified_export_asset(output: Path, name: str, digest: str) -> Path:
     path = output / name
     if path.resolve() != path or not path.is_file() or _digest(path) != digest:
         raise ValueError(f"{name} does not match the export receipt")
@@ -63,7 +63,7 @@ def _verified_asset(output: Path, name: str, digest: str) -> Path:
 def record_review(project, revision: int, review_path: Path, *, reviewer: str) -> dict[str, object]:
     if not reviewer.strip() or len(reviewer) > 200:
         raise ValueError("an identified reviewer is required")
-    output, receipt = _export(project, revision)
+    output, receipt = load_export(project, revision)
     review = ProjectReview.model_validate_json(review_path.read_bytes())
     plan = project.plan()
     required = {shot.sequence: shot for shot in plan.shots if shot.required_actions}
@@ -80,8 +80,8 @@ def record_review(project, revision: int, review_path: Path, *, reviewer: str) -
         raise ValueError("review asset digest does not match the export")
     if review.captions_sha256 != receipt["captions_sha256"]:
         raise ValueError("review captions digest does not match the export")
-    _verified_asset(output, "captions.vtt", receipt["captions_sha256"])
-    asset = _verified_asset(output, "master.mp4", receipt["asset_sha256"])
+    verified_export_asset(output, "captions.vtt", receipt["captions_sha256"])
+    asset = verified_export_asset(output, "master.mp4", receipt["asset_sha256"])
     legacy_fields = review.model_dump(mode="json", exclude={
         "revision_sha256", "captions_sha256", "action_timestamps_ms", "claims_and_labels_evidence",
     })
@@ -99,7 +99,7 @@ def record_review(project, revision: int, review_path: Path, *, reviewer: str) -
         try:
             os.link(staged, destination)
         except FileExistsError:
-            _verified_asset(output, destination.name, digest)
+            verified_export_asset(output, destination.name, digest)
     finally:
         staged.unlink()
     return record
@@ -108,7 +108,7 @@ def record_review(project, revision: int, review_path: Path, *, reviewer: str) -
 def create_review_app(project, revision: int, access_token: str) -> FastAPI:
     if not re.fullmatch(r"[A-Za-z0-9_-]+", access_token):
         raise ValueError("invalid playback access token")
-    output, receipt = _export(project, revision)
+    output, receipt = load_export(project, revision)
     language = project.plan().video_intent.language
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -154,7 +154,7 @@ def create_review_app(project, revision: int, access_token: str) -> FastAPI:
             raise HTTPException(status_code=404)
         digest_key, media_type = assets[name]
         try:
-            asset = _verified_asset(output, name, receipt[digest_key])
+            asset = verified_export_asset(output, name, receipt[digest_key])
         except (ValueError, OSError) as error:
             raise HTTPException(status_code=409, detail=str(error)) from error
         return FileResponse(asset, media_type=media_type)

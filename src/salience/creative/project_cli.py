@@ -35,6 +35,10 @@ def add_project_parser(parser):
     check = commands.add_parser("check-export")
     check.add_argument("profile", choices=("youtube-shorts", "instagram-reels", "tiktok"))
     check.add_argument("file", type=Path)
+    export = commands.add_parser("export")
+    export.add_argument("profile", choices=("youtube-shorts", "instagram-reels", "tiktok"))
+    export.add_argument("--revision", type=int, required=True)
+    export.add_argument("--output", type=Path, required=True)
 
 
 def run_project_command(args):
@@ -71,6 +75,10 @@ def run_project_command(args):
             project, args.revision, args.registry, args.provider,
             args.kind, args.request, args.output, slot=args.slot,
         )
+    if operation == "export":
+        from salience.creative.project_profiles import export_revision
+
+        return export_revision(project, args.revision, args.profile, args.output)
     if operation == "assemble":
         from salience.creative.project_assembly import assemble_project
 

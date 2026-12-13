@@ -41,12 +41,19 @@ content creative project --directory "$project" generate shot --slot 1 \
   --request "$reviewed_request" --output "$candidate"
 ```
 
+Create a local derivative from a verified assembly receipt. The exporter fits the full frame into a 1080×1920 canvas, keeps captions as a sidecar, and checks the derivative before saving it. Use a new output path outside the project directory.
+
+```bash
+content creative project --directory "$project" export instagram-reels \
+  --revision "$revision" --output "$new_reel"
+```
+
 ```bash
 content creative project check-export youtube-shorts shorts.mp4
 content creative project check-export instagram-reels reels.mp4
 content creative project check-export tiktok tiktok.mp4
 ```
 
-The Ubuntu-only local presets check the submitted files separately. They do not create a crop, check an account, upload or publish. The review master is landscape. Export and inspect destination-specific files before running the checks. Reels bitrate is sampled from the stream average, so rate-control settings still need verification before delivery. Keep the actual platform acceptance status separate.
+The Ubuntu-only presets check each file separately. Account eligibility and platform ingestion require separate evidence. The review master is landscape. Export and inspect destination-specific files before running the checks. The Reels encoder targets 128 kbps AAC. The local check accepts lower measured averages for quiet content and leaves platform acceptance untested. The video bitrate check also uses the measured stream average. Keep the actual platform acceptance status separate.
 
 See the [implementation and qualification plan](../superpowers/plans/2026-12-12-automated-content-pipeline.md).

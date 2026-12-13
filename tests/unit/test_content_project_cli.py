@@ -108,6 +108,20 @@ def test_cli_revision_to_master_and_review(tmp_path, capsys):
     receipt = call("assemble", "--revision", "4")
     assert receipt["status"] == "review_pending"
     assert receipt["media"]["duration_seconds"] == pytest.approx(5, abs=0.04)
+    for profile in ("youtube-shorts", "instagram-reels", "tiktok"):
+        output = tmp_path / f"{profile}.mp4"
+        derivative = call("export", profile, "--revision", "4", "--output", str(output))
+        assert derivative["status"] == "local_profile_pass"
+        assert derivative["profile"] == profile
+        assert derivative["platform_acceptance"] == "not_run"
+        assert derivative["master_sha256"] == receipt["asset_sha256"]
+        assert derivative["captions_sha256"] == receipt["captions_sha256"]
+        assert derivative["asset_sha256"] != receipt["asset_sha256"]
+        assert output.is_file()
+        with pytest.raises(SystemExit):
+            call("export", profile, "--revision", "4", "--output", str(output))
+        capsys.readouterr()
+
     request = tmp_path / "review.json"
     request.write_text(json.dumps({
         "contract_version": "VideoReview@v1", "plan_sha256": receipt["plan_sha256"],
