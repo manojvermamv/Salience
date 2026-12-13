@@ -101,10 +101,10 @@
       "docs/superpowers/specs/2026-10-13-p1-production-routing-and-worker-fencing-design.md": "76921a085e352f86ae77895c824917832a49847c306b76bc56ae2c7e44a23e90",
       "docs/superpowers/specs/2026-10-13-rg0-rg1-external-acceptance-design.md": "7334364e5417cbb29143877334a80ea90125e9ce61bff71f67de77a86f61069e",
       "docs/v4/IMPLEMENTATION-BLUEPRINT.md": "a18ddaf7ace5547e5c555a2c92154415d1f2790f4ce950ec1ecebfec3c92bfee",
-      "docs/v4/evidence-lock.json": "5e510940198793f3cf65d5b471c3fdefddcc59090ae45651f072903de4aced99",
+      "docs/v4/evidence-lock.json": "0f58fd9f780621d6a6dbb58816987a2b3627bd8c6ddda88c99e44bbf2f0b98ec",
       "docs/v4/p0-release.json": "0a0f1969e0497cbec535fb3f854b51cef870a4746eb92f8a67a127566dc9ff75",
       "docs/v4/p1-production-policy-revocation-evidence.json": "e5a5a3d424157479cacaf00eae39614a5abe12ecdb04ac38af0c95692dbd982b",
-      "docs/v4/p1-qualification-matrix.json": "88889fb70dce9d2fe6095f0f2c8f07d08c67c84d11361a16b450bfe42480c964",
+      "docs/v4/p1-qualification-matrix.json": "32d9780098ed68094ef4ac03531a3572c13a6cab5c45c2b04281025fe953992a",
       "docs/v4/p1-remaining-production-development-evidence.json": "9712af1be052ae418a26d4c0ac600ce15a191d49b31517885926e3cc72d598ad",
       "docs/v4/p1-rg0-rg1-external-acceptance.schema.json": "16cbdd59abc82c587d0d05de44dec0d867893d0bc8207df20d7f1bbe85805154",
       "docs/v4/p1-rg0-rg1-initial-gap-audit.json": "33fe485384dcf60e36df8d48ace6394c80bce0d1bd9e6b9b39c7a905d65676b1",
@@ -2735,7 +2735,7 @@
     },
     {
       "path": "docs/dev/testing.md",
-      "sha256": "61291152dd590c4efd3392d2667b5bc16f6a80ace68d0ca1d253aa9e15a50e25",
+      "sha256": "ddf3a3fa6ae2c8169aa6d937536c93fe0bba206ca4804aeb0a30c70aaaf4402b",
       "disposition": "current effects-disabled P1 remaining-production planning artifacts; external qualification remains NOT RUN/HELD"
     },
     {
@@ -2970,7 +2970,7 @@
     },
     {
       "path": "docs/v4/evidence-lock.json",
-      "sha256": "5e510940198793f3cf65d5b471c3fdefddcc59090ae45651f072903de4aced99",
+      "sha256": "0f58fd9f780621d6a6dbb58816987a2b3627bd8c6ddda88c99e44bbf2f0b98ec",
       "disposition": "current P1 development source inventory; historical lock preserved at ea4cd3f"
     },
     {
@@ -3110,7 +3110,7 @@
     },
     {
       "path": "docs/v4/p1-qualification-matrix.json",
-      "sha256": "88889fb70dce9d2fe6095f0f2c8f07d08c67c84d11361a16b450bfe42480c964",
+      "sha256": "32d9780098ed68094ef4ac03531a3572c13a6cab5c45c2b04281025fe953992a",
       "disposition": "P1 qualification matrix with published fixture CI and current follow-up scope"
     },
     {
@@ -3120,7 +3120,7 @@
     },
     {
       "path": "docs/v4/p1-rg0-rg1-audit-and-spec-review.md",
-      "sha256": "316f41f47a771a7813ffd537efae2eb09d8e468db01c7c395411a57da5723b00",
+      "sha256": "e451b3a4a4feeb908658981051d5694da03d87bb24154968ccaca519c12b9147",
       "disposition": "frozen review chain and successive handoff hashes; external gates HELD"
     },
     {
@@ -3655,10 +3655,10 @@
     "docs/superpowers/specs/2026-10-13-p1-production-routing-and-worker-fencing-design.md": "76921a085e352f86ae77895c824917832a49847c306b76bc56ae2c7e44a23e90",
     "docs/superpowers/specs/2026-10-13-rg0-rg1-external-acceptance-design.md": "7334364e5417cbb29143877334a80ea90125e9ce61bff71f67de77a86f61069e",
     "docs/v4/IMPLEMENTATION-BLUEPRINT.md": "a18ddaf7ace5547e5c555a2c92154415d1f2790f4ce950ec1ecebfec3c92bfee",
-    "docs/v4/evidence-lock.json": "5e510940198793f3cf65d5b471c3fdefddcc59090ae45651f072903de4aced99",
+    "docs/v4/evidence-lock.json": "0f58fd9f780621d6a6dbb58816987a2b3627bd8c6ddda88c99e44bbf2f0b98ec",
     "docs/v4/p0-release.json": "0a0f1969e0497cbec535fb3f854b51cef870a4746eb92f8a67a127566dc9ff75",
     "docs/v4/p1-production-policy-revocation-evidence.json": "e5a5a3d424157479cacaf00eae39614a5abe12ecdb04ac38af0c95692dbd982b",
-    "docs/v4/p1-qualification-matrix.json": "88889fb70dce9d2fe6095f0f2c8f07d08c67c84d11361a16b450bfe42480c964",
+    "docs/v4/p1-qualification-matrix.json": "32d9780098ed68094ef4ac03531a3572c13a6cab5c45c2b04281025fe953992a",
     "docs/v4/p1-remaining-production-development-evidence.json": "9712af1be052ae418a26d4c0ac600ce15a191d49b31517885926e3cc72d598ad",
     "docs/v4/p1-rg0-rg1-external-acceptance.schema.json": "16cbdd59abc82c587d0d05de44dec0d867893d0bc8207df20d7f1bbe85805154",
     "docs/v4/p1-rg0-rg1-initial-gap-audit.json": "33fe485384dcf60e36df8d48ace6394c80bce0d1bd9e6b9b39c7a905d65676b1",
@@ -4845,7 +4845,7 @@
     "superseded_by": "Task35 exact local qualification of source 546ac4ed794afc123ea02586a37d4a4457590582 / artifact fe6b3795ce4453beb6c6bbafcc20cd3be91b3b87."
   },
   "current_p1_follow_up": {
-    "source_lock_sha256": "5e510940198793f3cf65d5b471c3fdefddcc59090ae45651f072903de4aced99",
+    "source_lock_sha256": "0f58fd9f780621d6a6dbb58816987a2b3627bd8c6ddda88c99e44bbf2f0b98ec",
     "scope": "Local development checkout with injected targets and authorities",
     "artifact_build": "NOT RUN",
     "external_rows_not_run": 22,

@@ -10,7 +10,9 @@ The pytest session starts PostgreSQL and Temporal through the base Compose file 
 
 ## Run a focused test or regression suite
 
-Define this Bash function from the repository root to manage services created by the pytest hook. It gives each invocation a unique Compose project and removes that disposable project's containers and volumes when the command exits. If both test endpoints are set, the function leaves those externally provisioned services alone.
+For the full suite, run `bash scripts/verify-non-live.sh`. It creates and cleans up a unique Compose project unless both disposable endpoints are supplied. A single endpoint is rejected.
+
+For focused tests, define this Bash function from the repository root to manage services created by the pytest hook. It gives each invocation a unique Compose project and removes that disposable project's containers and volumes when the command exits. If both test endpoints are set, the function leaves those externally provisioned services alone.
 
 ```bash
 salience_test_run() (
@@ -24,7 +26,6 @@ salience_test_run() (
 )
 
 salience_test_run python -m pytest -q tests/unit/test_single_host_compose.py
-bash scripts/verify-non-live.sh
 ```
 
 The focused Compose tests inspect rendered configuration. The pytest provisioner still starts its test services unless both test endpoints were provided. For a clean build, API check, and persistence check in its own disposable deployment, run `./scripts/smoke-single-host.sh` from a clean checkout. It removes the deployment and volume it creates when it exits. [Compose tests](../../tests/unit/test_single_host_compose.py) · [Single-host smoke script](../../scripts/smoke-single-host.sh)
@@ -55,6 +56,7 @@ Stage reviewed paths first. Run `python3 docs/v4/refresh_references.py` to detec
 python3 docs/v4/test_agenttube_reference.py
 python3 docs/v4/verify_agenttube_reference.py
 python3 docs/v4/test_repository_refs.py
+python3 docs/v4/test_reference_contracts.py
 python3 docs/v4/test_refresh_references.py
 python3 docs/v4/refresh_references.py
 python3 docs/v4/test_checks.py

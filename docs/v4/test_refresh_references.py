@@ -2,7 +2,6 @@
 
 import hashlib
 import json
-from pathlib import Path
 import unittest
 
 import refresh_references as refs
@@ -30,6 +29,24 @@ class ReferenceTests(unittest.TestCase):
         self.assertEqual(matrix["current_p1_follow_up"]["migration_head"],
                          audit["current_p1_follow_up"]["migration_head"])
         self.assertEqual(len(audit["files"]), audit["documentation_artifacts"])
+
+    def test_cannot_refresh_over_edits_to_approvals_or_historical_digests(self):
+        for path in (refs.REVIEW, refs.MATRIX, refs.LOCK, refs.AUDIT):
+            original = (refs.ROOT / path).read_bytes()
+            if path == refs.REVIEW:
+                altered = b"edited" + original
+            else:
+                record = json.loads(original)
+                record["review_status"] = "approved"
+                altered = json.dumps(record).encode()
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                refs.verify_history(path, altered)
+
+    def test_tracked_sources_include_new_deployment_inputs_and_exclude_removed_code(self):
+        paths = {"src/current.py", "deployment/v4/new.sql", "deployment/v4/optional.yaml",
+                 "deployment/v4/publication-worker-launch-lock.json", "scripts/check.sh"}
+        self.assertEqual(refs.source_paths(paths, {"src/removed.py"}),
+                         paths - {"deployment/v4/publication-worker-launch-lock.json"})
 
     def test_historical_hash_tables_stay_byte_exact(self):
         marker = refs.MARKER

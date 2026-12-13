@@ -18,7 +18,7 @@ def test_non_live_command_preflights_tools_and_excludes_live(tmp_path, missing):
         executable.chmod(0o700)
     result = subprocess.run(
         ["/bin/bash", str(RUNNER)], cwd=ROOT, text=True, capture_output=True,
-        env={"PATH": str(tmp_path), "SALIENCE_EFFECTS_ENABLED": "true", "SALIENCE_DEPLOYMENT_MODE": "production"},
+        env={"PATH": str(tmp_path), "TEST_DATABASE_URL": "test", "TEST_TEMPORAL_TARGET": "test", "SALIENCE_EFFECTS_ENABLED": "true", "SALIENCE_DEPLOYMENT_MODE": "production"},
     )
     if missing:
         assert result.returncode != 0
@@ -30,3 +30,22 @@ def test_non_live_command_preflights_tools_and_excludes_live(tmp_path, missing):
         assert "-m not live" in result.stdout
         assert result.stdout.strip().endswith("fixture false")
         assert "tests/unit" not in result.stdout
+
+
+def test_runner_owns_unique_project_and_cleans_even_on_failure(tmp_path):
+    for tool, body in {
+        "ffmpeg": "exit 0", "ffprobe": "exit 0",
+        "python": 'if [ "$1" = -c ]; then printf "%032d\\n" 1; else echo "$COMPOSE_PROJECT_NAME"; exit 7; fi',
+        "docker": 'echo "$*"',
+    }.items():
+        path = tmp_path / tool
+        path.write_text("#!/bin/sh\n" + body + "\n")
+        path.chmod(0o700)
+    result = subprocess.run(
+        ["/bin/bash", str(RUNNER)], text=True, capture_output=True,
+        env={"PATH": str(tmp_path), "COMPOSE_PROJECT_NAME": "shared"},
+    )
+    assert result.returncode == 7
+    project, cleanup = result.stdout.splitlines()
+    assert project.startswith("salience-tests-")
+    assert cleanup == f"compose --project-name {project} down --volumes"

@@ -5,6 +5,10 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/bin"
+for tool in ffmpeg ffprobe; do
+  printf '#!/bin/sh\nexit 0\n' > "$tmp/bin/$tool"
+  chmod +x "$tmp/bin/$tool"
+done
 
 cat >"$tmp/bin/docker" <<'STUB'
 #!/usr/bin/env bash

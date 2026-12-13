@@ -32,6 +32,50 @@ def validate_change(path):
         raise ValueError(f"Requires independent review of protected input: {path}")
 
 
+def source_paths(files, previous):
+    # Preserve explicitly reviewed non-source inputs. Generated deployment locks
+    # are independently pinned by the launcher and are never source files.
+    deploy = "deployment/v4/"
+    fixed = {p for p in previous if not p.startswith(SOURCE + (deploy,))}
+    return fixed | {p for p in files if p.startswith(SOURCE) or (
+        p.startswith(deploy) and p != deploy + "single-host.md"
+        and not p.startswith(deploy + "publication-worker-launch-lock")
+    )}
+
+
+def verify_history(path, content):
+    """Refuse to sign off on an edited historical record during local refresh."""
+    original = subprocess.check_output(["git", "show", "HEAD:" + path], cwd=ROOT)
+    if content == original:
+        return
+
+    def protected(data):
+        if path == REVIEW:
+            return handoff(data.decode(), lambda _: "0" * 64)
+        record = json.loads(data)
+        if path == LOCK:
+            record.pop("files")
+        else:
+            current = record["current_p1_follow_up"]
+            for key in ("source_lock_sha256", "migration_head"):
+                current.pop(key)
+            if path == MATRIX:
+                record.pop("source_lock_sha256")
+            if path == AUDIT:
+                for key in ("files", "summary", "tracked_markdown_disposition_counts",
+                            "documentation_artifacts"):
+                    record.pop(key)
+                for obj in (record, record["verification"]):
+                    for key in ("tracked_markdown_paths", "tracked_markdown_files",
+                                "current_documentation_artifacts", "active_project_markdown_files"):
+                        obj.pop(key)
+                record["current_handoff_hashes"] = sorted(record["current_handoff_hashes"])
+        return record
+
+    if protected(original) != protected(content):
+        raise ValueError(f"Protected fields differ from HEAD: {path}")
+
+
 def migration_head(files):
     # The documentation job has only Python. Read literal IDs without importing migration code.
     parents = {}
@@ -94,8 +138,10 @@ def render():
     def save(path, value):
         outputs[path] = (json.dumps(value, indent=2, ensure_ascii=False) + "\n").encode()
 
+    for record in (LOCK, MATRIX, REVIEW, AUDIT):
+        verify_history(record, read(record))
     lock = json.loads(read(LOCK))
-    sources = {row["path"] for row in lock["files"]} | {f for f in files if f.startswith(SOURCE)}
+    sources = source_paths(files, {row["path"] for row in lock["files"]})
     lock["files"] = [{"path": f, "sha256": digest(f)} for f in sorted(sources)]
     save(LOCK, lock)
 

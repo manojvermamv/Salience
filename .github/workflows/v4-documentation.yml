@@ -18,6 +18,10 @@ jobs:
         run: |
           python3 docs/v4/test_agenttube_reference.py
           python3 docs/v4/verify_agenttube_reference.py
+          python3 docs/v4/test_repository_refs.py
+          python3 docs/v4/test_reference_contracts.py
+          python3 docs/v4/test_refresh_references.py
+          python3 docs/v4/refresh_references.py
           python3 docs/v4/test_checks.py
           python3 docs/v4/check.py --self-test
 

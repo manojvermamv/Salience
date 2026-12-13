@@ -396,7 +396,7 @@
     },
     {
       "path": "scripts/verify-non-live.sh",
-      "sha256": "5d91f1a99838edd98baeb64ab1726f2c347f4c7ae54a6dccdd9e9f1e1715fb03"
+      "sha256": "9383db88c955e715ff817233899042639c4d086e471c2aaaf292092e02dcdc8e"
     },
     {
       "path": "scripts/verify-p1-recovery-rollback-v2.py",
@@ -1956,7 +1956,7 @@
     },
     {
       "path": "tests/scripts/test_verify_phase_9_cleanup.sh",
-      "sha256": "8ff29dedc8ce64074e4cb9a06b343c7a6bc12ce0f040116413872c0c955a0818"
+      "sha256": "ff09c679e146eec1c00fd2441d71a68f84578b3e02cb246b69322d86fadbd1cb"
     },
     {
       "path": "tests/support/production_route_authority.py",
@@ -2188,7 +2188,7 @@
     },
     {
       "path": "tests/unit/test_regression_entrypoint.py",
-      "sha256": "1fa8536f6f1511b32c15bb24ba9cbf5a0e80e96f231ae1f5d7caf7e736ba53e0"
+      "sha256": "c10a950d1b6aa836ec032c35a1caa16862ffa404395c34fcf750d24449cd9623"
     },
     {
       "path": "tests/unit/test_research_connectors.py",
