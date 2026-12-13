@@ -23,7 +23,10 @@ def test_loopback_review_app_ranges_captions_and_exact_review(tmp_path):
         brief_id="test", brief_version=1, target_profile_key="fixture", target_profile_version=1,
         intent=intent,
     )
-    project = SimpleNamespace(root=tmp_path, plan=lambda: plan, load=lambda revision: {"revision": revision, "plan_sha256": "1" * 64})
+    project = SimpleNamespace(
+        root=tmp_path, plan_for=lambda manifest: plan, editable_plan=lambda manifest: None,
+        load=lambda revision: {"revision": revision, "plan_sha256": "1" * 64},
+    )
     export = tmp_path / "exports/2"
     export.mkdir(parents=True)
     (export / "master.mp4").write_bytes(b"media bytes")

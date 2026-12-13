@@ -7,6 +7,8 @@ import os
 from uuid import UUID
 
 from fastapi import Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 import jwt
 from opentelemetry.sdk.resources import Resource
@@ -16,6 +18,7 @@ import psycopg
 from cryptography.hazmat.primitives.asymmetric.rsa import RSAPublicKey
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
+from salience.api.routes.avatar_console import CONSOLE_PATH
 from salience.observability.tracing import OpenTelemetryTraceEmitter, TraceContext
 
 
@@ -41,7 +44,7 @@ class IdentityBoundary:
             self.allowed_scopes = {'agents:delegate', 'agents:read'}
         else:
             self.allowed_scopes = set()
-        self.allowed_scopes |= {"control:read", "control:write"}
+        self.allowed_scopes |= {"control:read", "control:write", "avatars:read", "avatars:write"}
         if enable_v4_fixture_commands:
             self.allowed_scopes.update({"goals:write", "goals:approve", "cycles:write", "cycles:read", "cycles:stop", "cycles:review", "cycles:schedule"})
 
@@ -107,9 +110,11 @@ class IdentityBoundary:
             return all(await cursor.fetchone())
 
 
-def create_p0_app(*, database_url, workspace_id, issuer, audience, public_key, tracer=None, enable_v4_fixture_commands=False, enable_parallel_agent_teams=False, parallel_agent_service=None, enable_legacy_dispatch=False, legacy_fixture_queue=None, legacy_temporal_target=None):
+def create_p0_app(*, database_url, workspace_id, issuer, audience, public_key, tracer=None, enable_v4_fixture_commands=False, enable_parallel_agent_teams=False, parallel_agent_service=None, enable_legacy_dispatch=False, legacy_fixture_queue=None, legacy_temporal_target=None, avatar_object_store=None):
     from salience.api.app import create_app
     from salience.api.dependencies import TemporalControlPlane
+    from salience.api.routes import avatar_console, avatars
+    from salience.creative.avatar_inventory import AvatarInventory
 
     if (enable_v4_fixture_commands or enable_parallel_agent_teams or enable_legacy_dispatch) and (os.environ.get("SALIENCE_DEPLOYMENT_MODE") != "fixture" or os.environ.get("SALIENCE_EFFECTS_ENABLED", "false") != "false"):
         raise ValueError("V4 public commands require explicit no-effects fixture mode")
@@ -130,6 +135,10 @@ def create_p0_app(*, database_url, workspace_id, issuer, audience, public_key, t
         boundary.allowed_scopes.update({"legacy:dummy", "legacy:creative", "legacy:publication"})
     app = create_app(control_token="", control_plane=TemporalControlPlane(database_url=database_url.replace("postgresql://", "postgresql+asyncpg://"), temporal_target="disabled.invalid:7233", task_queue="p0-disabled"),legacy_intelligence_router=legacy_router,legacy_control_router=legacy_jobs_router,legacy_creative_router=legacy_creative_router,legacy_publication_router=legacy_publication_router)
     app.state.identity_boundary = boundary
+    app.state.avatar_inventory = AvatarInventory(boundary.database_url)
+    app.state.avatar_object_store = avatar_object_store
+    app.include_router(avatars.router)
+    app.include_router(avatar_console.router)
     app.state.enable_legacy_dispatch = enable_legacy_dispatch
     if enable_legacy_dispatch:
         app.state.legacy_fixture_queue = legacy_fixture_queue
@@ -164,6 +173,12 @@ def create_p0_app(*, database_url, workspace_id, issuer, audience, public_key, t
         app.router.lifespan_context = lifespan
     emitter = OpenTelemetryTraceEmitter(tracer)
 
+    @app.exception_handler(RequestValidationError)
+    async def redact_avatar_validation_error(request: Request, error: RequestValidationError):
+        if _is_avatar_api(request.url.path.strip("/").split("/")):
+            return JSONResponse({"detail": "invalid avatar request"}, status_code=422)
+        return await request_validation_exception_handler(request, error)
+
     @app.get("/v1/workspaces/{workspace_id}/identity")
     async def identity(workspace_id: UUID, request: Request):
         principal = request.state.principal
@@ -183,6 +198,8 @@ def create_p0_app(*, database_url, workspace_id, issuer, audience, public_key, t
                     elif request.url.path == "/health/ready" and request.method == "GET":
                         ready = await boundary.ready()
                         response = JSONResponse({"status": "ready" if ready else "not_ready", "effects_enabled": False}, status_code=200 if ready else 503)
+                    elif request.url.path == CONSOLE_PATH and request.method == "GET":
+                        response = await call_next(request)
                     else:
                         resource, scope = _request_scope(request)
                         authorization = request.headers.get("Authorization", "")
@@ -209,15 +226,32 @@ def create_p0_app(*, database_url, workspace_id, issuer, audience, public_key, t
                 response = JSONResponse({"detail": "conflicting control record"}, status_code=409)
             except (psycopg.Error, SQLAlchemyError, TimeoutError):
                 response = JSONResponse({"detail": "dependency unavailable"}, status_code=503)
+            if _is_avatar_api(request.url.path.strip("/").split("/")):
+                response.headers["Cache-Control"] = "no-store"
             response.headers["traceparent"] = context.to_carrier()["traceparent"]
             return response
 
     return app
 
 
+def _is_avatar_api(parts):
+    return len(parts) >= 4 and parts[:2] == ["v1", "programs"] and parts[3] == "avatars"
+
+
 def _request_scope(request):
     parts = request.url.path.strip("/").split("/")
     try:
+        if _is_avatar_api(parts):
+            UUID(parts[2])
+            if len(parts) >= 5:
+                UUID(parts[4])
+            if request.method == "GET" and len(parts) in {4, 5}:
+                return None, "avatars:read"
+            if request.method == "POST" and (len(parts) == 4 or (len(parts) == 6 and parts[5] in {"revisions", "revoke"})):
+                return None, "avatars:write"
+            if len(parts) == 9 and parts[5] == "revisions":
+                if (request.method, parts[8]) in {("POST", "authorize"), ("GET", "media")}:
+                    return None, "avatars:read"
         if getattr(request.app.state,"enable_legacy_dispatch",False) and parts[:3]==["v1","creative","runs"]:
             if len(parts)==3 and request.method=="POST":
                 return None,"legacy:creative"

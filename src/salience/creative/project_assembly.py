@@ -24,21 +24,40 @@ _SHOT_PROFILE = f"h264-{_WIDTH}x{_HEIGHT}-{_FPS}fps-v1"
 
 def assemble_project(project: Project, revision: int) -> dict[str, object]:
     manifest = project.load(revision)
-    plan = project.plan()
+    voice_slots = set()
+    if "avatar_selection" in manifest:
+        from salience.creative.project_avatars import authorize_project_avatars, voice_override_slots
+
+        authorize_project_avatars(project, manifest, purpose="reuse")
+        voice_slots = voice_override_slots(manifest)
+        if manifest["avatar_selection"]["selection"].get("format") == "audio":
+            raise ValueError("use the verified speech candidate for audio-only output")
+    plan = project.plan_for(manifest)
+    if not plan.shots:
+        raise ValueError("use export-audio for an audio-only project")
     missing = [shot.sequence for shot in plan.shots if str(shot.sequence) not in manifest["shots"]]
     if missing:
         raise ValueError(f"revision is missing shot slots {missing}")
-    if manifest["speech"] is None or manifest["captions"] is None:
+    editable = project.editable_plan(manifest)
+    if manifest["speech"] is None or (manifest["captions"] is None and editable is None):
         raise ValueError("revision is missing speech or captions")
+    if voice_slots != {int(slot) for slot in manifest.get("shot_speech", {})}:
+        raise ValueError("per-shot speech assets must match the explicit voice overrides")
 
     shots = []
     for shot in plan.shots:
         record = manifest["shots"][str(shot.sequence)]
         shots.append((shot, record["sha256"], project.asset(record)))
     speech = project.asset(manifest["speech"])
-    captions = project.asset(manifest["captions"])
     duration = plan.video_intent.duration_seconds
-    cues = read_caption_cues(captions, duration_ms=duration * 1000)
+    if manifest["captions"] is not None:
+        captions = project.asset(manifest["captions"])
+        cues = read_caption_cues(captions, duration_ms=duration * 1000)
+    else:
+        cues = [
+            {"start_seconds": cue.start_ms / 1000, "end_seconds": cue.end_ms / 1000, "text": cue.text}
+            for cue in editable.captions
+        ]
     identity = {
         "revision": revision,
         "revision_sha256": revision_digest(manifest),
@@ -65,6 +84,8 @@ def assemble_project(project: Project, revision: int) -> dict[str, object]:
             master = staged / "master.mp4"
             reused_master_revision = None
             if previous is None:
+                if voice_slots:
+                    speech = _mix_shot_speech(project, media, manifest, plan, voice_slots, speech, work)
                 properties, reused_shots = _build_master(project, media, shots, speech, duration, work, master)
             else:
                 prior_master, prior_receipt = previous
@@ -86,6 +107,9 @@ def assemble_project(project: Project, revision: int) -> dict[str, object]:
                 "reused_master_revision": reused_master_revision,
                 "required_review_checks": list(plan.review_requirements),
             }
+            if "avatar_selection" in manifest:
+                authorize_project_avatars(project, manifest, purpose="reuse")
+                receipt["avatar_selection"] = manifest["avatar_selection"]
             (staged / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
             for artifact in staged.iterdir():
                 artifact.chmod(0o400)
@@ -101,15 +125,69 @@ def _reusable_master(project: Project, revision: int, manifest: dict) -> tuple[P
     if not prior_export.is_dir():
         return None
     prior = project.load(revision - 1)
-    if prior["shots"] != manifest["shots"] or prior["speech"] != manifest["speech"]:
+    if any(prior.get(key) != manifest.get(key) for key in ("shots", "speech", "shot_speech")):
+        return None
+    if prior.get("avatar_selection") != manifest.get("avatar_selection"):
+        return None
+    if project.plan_for(prior).shots != project.plan_for(manifest).shots:
         return None
     receipt = _read_export(prior_export, {
         "revision": revision - 1,
         "revision_sha256": revision_digest(prior),
-        "original_plan_sha256": manifest["plan_sha256"],
+        "original_plan_sha256": prior["plan_sha256"],
         "status": "review_pending",
     })
     return prior_export / "master.mp4", receipt
+
+
+def _mix_shot_speech(project, media, manifest, plan, slots, speech, work):
+    ffmpeg = media.require_available("compose")
+    arguments = ["-protocol_whitelist", "file", "-i", str(speech)]
+    filters = []
+    parts = []
+    labels = []
+    base_duration = _inspect(media, speech)["duration_seconds"]
+    if not _valid_duration(base_duration) or base_duration > plan.video_intent.duration_seconds + 1 / _FPS:
+        raise ValueError("base speech exceeds the production duration")
+    cursor = 0
+    for index, shot in enumerate((item for item in plan.shots if item.sequence in slots), 1):
+        source = project.asset(manifest["shot_speech"][str(shot.sequence)])
+        start, end = shot.start_ms / 1000, shot.end_ms / 1000
+        source_duration = _inspect(media, source)["duration_seconds"]
+        if not _valid_duration(source_duration) or source_duration > end - start + 0.001:
+            raise ValueError(f"speech for shot {shot.sequence} exceeds its planned duration")
+        arguments.extend(["-protocol_whitelist", "file", "-i", str(source)])
+        if shot.start_ms > cursor:
+            parts.append((cursor, shot.start_ms))
+            labels.append(f"[part{len(parts)}]")
+        filters.append(
+            f"[{index}:a]aresample=48000,aformat=channel_layouts=mono,apad,"
+            f"atrim=end_sample={(shot.end_ms-shot.start_ms)*48}[shot{index}]",
+        )
+        labels.append(f"[shot{index}]")
+        cursor = shot.end_ms
+    end_ms = plan.video_intent.duration_seconds * 1000
+    if cursor < end_ms:
+        parts.append((cursor, end_ms))
+        labels.append(f"[part{len(parts)}]")
+    if parts:
+        base = "[0:a]aresample=48000,aformat=channel_layouts=mono,apad"
+        if len(parts) > 1:
+            base += f",asplit={len(parts)}" + "".join(f"[base{i}]" for i in range(1, len(parts)+1))
+        else:
+            base += "[base1]"
+        filters.insert(0, base)
+        filters[1:1] = [
+            f"[base{i}]atrim=start_sample={start*48}:end_sample={end*48},asetpts=PTS-STARTPTS[part{i}]"
+            for i, (start, end) in enumerate(parts, 1)
+        ]
+    filters.append(f"{''.join(labels)}concat=n={len(labels)}:v=0:a=1[mixed]")
+    output = work / "speech-with-overrides.wav"
+    _run_ffmpeg(ffmpeg, "mix per-shot speech", [
+        *arguments, "-filter_complex", ";".join(filters), "-map", "[mixed]",
+        "-t", str(plan.video_intent.duration_seconds), "-ar", "48000", str(output),
+    ])
+    return output
 
 
 def _build_master(project, media, shots, speech, duration, work, master):

@@ -4,11 +4,20 @@ from pathlib import Path
 
 
 def add_project_parser(parser):
+    from salience.creative.editable_plan import add_planning_parser
+
     parser.add_argument("--directory", type=Path, help="private local project directory")
     commands = parser.add_subparsers(dest="project_command", required=True)
+    add_planning_parser(commands)
     init = commands.add_parser("init")
     init.add_argument("--plan", type=Path, required=True)
+    edit = commands.add_parser("edit-plan")
+    edit.add_argument("--plan", type=Path, required=True)
+    edit.add_argument("--revision", type=int, required=True)
     commands.add_parser("show")
+    identity = commands.add_parser("select-avatars")
+    identity.add_argument("--revision", type=int, required=True)
+    identity.add_argument("--selection", type=Path, required=True)
     put = commands.add_parser("put")
     put.add_argument("kind", choices=("shot", "speech", "captions"))
     put.add_argument("source", type=Path)
@@ -16,6 +25,12 @@ def add_project_parser(parser):
     put.add_argument("--revision", type=int, required=True)
     put.add_argument("--rights", required=True)
     put.add_argument("--attested-by", required=True)
+    preflight = commands.add_parser("preflight-generation")
+    preflight.add_argument("--revision", type=int, required=True)
+    preflight.add_argument("--mode", choices=("ai", "manual"), default="ai")
+    preflight.add_argument("--registry", type=Path)
+    preflight.add_argument("--shot-provider")
+    preflight.add_argument("--speech-provider")
     generate = commands.add_parser("generate")
     generate.add_argument("kind", choices=("shot", "speech"))
     generate.add_argument("--slot", type=int)
@@ -39,10 +54,17 @@ def add_project_parser(parser):
     export.add_argument("profile", choices=("youtube-shorts", "instagram-reels", "tiktok"))
     export.add_argument("--revision", type=int, required=True)
     export.add_argument("--output", type=Path, required=True)
+    audio = commands.add_parser("export-audio")
+    audio.add_argument("--revision", type=int, required=True)
+    audio.add_argument("--output", type=Path, required=True)
 
 
 def run_project_command(args):
     operation = args.project_command
+    if operation in {"plan-schema", "validate-plan"}:
+        from salience.creative.editable_plan import run_planning_command
+
+        return run_planning_command(args)
     if operation == "check-export":
         from salience.creative.project_profiles import check_export
 
@@ -61,13 +83,33 @@ def run_project_command(args):
     project = Project(args.directory)
     if operation == "init":
         return project.init(args.plan)
+    if operation == "edit-plan":
+        return project.edit_plan(args.plan, args.revision)
     if operation == "show":
         return project.show()
+    if operation == "select-avatars":
+        import json
+        from salience.creative.project_avatars import select_avatars
+
+        return select_avatars(project, args.revision, json.loads(args.selection.read_bytes()))
     if operation == "put":
         return project.put(
             args.kind, args.source, expected_revision=args.revision, slot=args.slot,
             rights=args.rights, attested_by=args.attested_by,
         )
+    if operation == "preflight-generation":
+        from salience.creative.project_generation import preflight_generation
+
+        result = preflight_generation(
+            project, args.revision, mode=args.mode, registry=args.registry,
+            shot_provider=args.shot_provider, speech_provider=args.speech_provider,
+        )
+        if result["status"] == "configuration_blocked":
+            import json
+
+            print(json.dumps(result, sort_keys=True))
+            raise SystemExit(1)
+        return result
     if operation == "generate":
         from salience.creative.project_generation import generate_candidate
 
@@ -79,6 +121,10 @@ def run_project_command(args):
         from salience.creative.project_profiles import export_revision
 
         return export_revision(project, args.revision, args.profile, args.output)
+    if operation == "export-audio":
+        from salience.creative.project_avatars import export_audio
+
+        return export_audio(project, args.revision, args.output)
     if operation == "assemble":
         from salience.creative.project_assembly import assemble_project
 

@@ -51,7 +51,7 @@ class Project:
         with self._lock():
             if (self.root / "HEAD").exists() or (self.root / "HEAD").is_symlink():
                 raise ValueError("project is already initialized")
-            allowed = {".lock", "assets", "plan.json", "revisions"}
+            allowed = {".lock", "assets", "plan.json", "plans", "revisions"}
             if any(path.name not in allowed for path in self.root.iterdir()):
                 raise ValueError("project directory contains unrelated files")
             for name in ("assets", "revisions"):
@@ -93,14 +93,90 @@ class Project:
         for kind in ("speech", "captions"):
             if data[kind] is not None:
                 _check_record(data[kind], kind)
+        for slot, record in data.get("shot_speech", {}).items():
+            if re.fullmatch(r"[1-9][0-9]?", slot) is None:
+                raise ValueError("invalid speech slot in project revision")
+            _check_record(record, "speech")
         self._plan_bytes(data["plan_sha256"])
         return data
 
     def plan(self) -> VideoProductionPlan:
-        return _validate_plan(self._plan_bytes(self.show()["plan_sha256"]))
+        return self.plan_for(self.show())
+
+    def plan_for(self, manifest: dict) -> VideoProductionPlan:
+        return _validate_plan(self._plan_bytes(manifest["plan_sha256"]))
+
+    def editable_plan(self, manifest: dict):
+        data = self._plan_bytes(manifest["plan_sha256"])
+        if _editable_contract(data):
+            from salience.creative.editable_plan import parse_editable_plan
+
+            return parse_editable_plan(data)
+        return None
+
+    def edit_plan(self, source: Path, expected_revision: int) -> dict:
+        from salience.creative.editable_plan import parse_editable_plan
+
+        data = _read_bytes(source, _MAX_PLAN_BYTES)
+        edited = parse_editable_plan(data)
+        replacement = edited.as_video_plan()
+        digest = hashlib.sha256(data).hexdigest()
+        with self._lock():
+            manifest = self.show()
+            if manifest["revision"] != expected_revision:
+                raise ValueError("stale project revision")
+            old = self.editable_plan(manifest)
+            if old is None:
+                raise ValueError("the source plan is immutable; initialize a separate editable project")
+            if (edited.format != old.format or replacement.brief_id != old.brief_id
+                    or replacement.brief_version != old.brief_version
+                    or replacement.target_profile_key != old.target_profile_key
+                    or replacement.target_profile_version != old.target_profile_version):
+                raise ValueError("plan edits must retain the original brief and project format")
+            if digest == manifest["plan_sha256"]:
+                return manifest
+            if "avatar_selection" in manifest:
+                from salience.creative.project_avatars import authorize_project_avatars
+
+                authorize_project_avatars(self, manifest, purpose="reuse")
+                if len(old.shots) != len(edited.shots):
+                    raise ValueError("clear avatar selections before changing the shot count")
+            plans = self.root / "plans"
+            plans.mkdir(mode=0o700, exist_ok=True)
+            _check_private_directory(plans)
+            _write_bytes(plans / f"{digest}.json", data)
+            changed_slots = {
+                index for index, shot in enumerate(edited.shots, 1)
+                if index > len(old.shots) or old.shots[index-1] != shot
+            }
+            manifest["shots"] = {
+                slot: record for slot, record in manifest["shots"].items()
+                if int(slot) <= len(edited.shots) and int(slot) not in changed_slots
+            }
+            if "shot_speech" in manifest:
+                manifest["shot_speech"] = {
+                    slot: record for slot, record in manifest["shot_speech"].items()
+                    if int(slot) <= len(edited.shots) and int(slot) not in changed_slots
+                }
+            if (old.spoken_lines != edited.spoken_lines or old.audio_instructions != edited.audio_instructions
+                    or old.video_intent.language != edited.video_intent.language
+                    or old.video_intent.duration_seconds != edited.video_intent.duration_seconds):
+                manifest["speech"] = None
+                manifest.pop("shot_speech", None)
+            if old.captions != edited.captions or old.video_intent.duration_seconds != edited.video_intent.duration_seconds:
+                manifest["captions"] = None
+            manifest.update(plan_sha256=digest, revision=expected_revision+1)
+            self._commit(manifest)
+            return manifest
 
     def _plan_bytes(self, expected_hash: str) -> bytes:
-        plan_bytes = _read_bytes(self.root / "plan.json", _MAX_PLAN_BYTES)
+        try:
+            candidate = self._directory("plans") / f"{expected_hash}.json"
+        except FileNotFoundError:
+            candidate = self.root / "plan.json"
+        if not candidate.exists():
+            candidate = self.root / "plan.json"
+        plan_bytes = _read_bytes(candidate, _MAX_PLAN_BYTES)
         if hashlib.sha256(plan_bytes).hexdigest() != expected_hash:
             raise ValueError("project plan digest mismatch")
         return plan_bytes
@@ -127,23 +203,27 @@ class Project:
             manifest = self.show()
             if type(expected_revision) is not int or manifest["revision"] != expected_revision:
                 raise ValueError("stale project revision")
-            plan = self.plan()
-            if kind == "shot":
+            plan = self.plan_for(manifest)
+            if kind == "shot" or (kind == "speech" and slot is not None):
                 if type(slot) is not int or not any(shot.sequence == slot for shot in plan.shots):
                     raise ValueError("shot slot is not in the production plan")
+                if kind == "speech" and "avatar_selection" not in manifest:
+                    raise ValueError("speech slots require an explicit project avatar selection")
             elif slot is not None:
                 raise ValueError("only shot assets take a slot")
-            asset = self._ingest(kind, source, plan.video_intent.duration_seconds * 1000)
+            asset = self._ingest(kind, source, plan.video_intent.duration_seconds * 1000, manifest, slot)
             asset.update(rights=rights, attested_by=attested_by)
             if kind == "shot":
                 manifest["shots"][str(slot)] = asset
+            elif kind == "speech" and slot is not None:
+                manifest.setdefault("shot_speech", {})[str(slot)] = asset
             else:
                 manifest[kind] = asset
             manifest["revision"] += 1
             self._commit(manifest)
         return manifest
 
-    def _ingest(self, kind: str, source: Path, duration_ms: int) -> dict:
+    def _ingest(self, kind: str, source: Path, duration_ms: int, manifest: dict, slot: int | None) -> dict:
         limit = _MAX_CAPTION_BYTES if kind == "captions" else _MAX_MEDIA_BYTES
         assets = self._directory("assets")
         with tempfile.TemporaryDirectory(prefix=".intake-", dir=assets) as staging:
@@ -160,6 +240,12 @@ class Project:
                 output.flush()
                 os.fsync(output.fileno())
             record = {"kind": kind, "sha256": digest.hexdigest(), "byte_size": size}
+            if "avatar_selection" in manifest:
+                from salience.creative.project_avatars import require_avatar_candidate
+
+                provenance = require_avatar_candidate(self, manifest, kind, slot, record["sha256"])
+                if provenance:
+                    record.update(provenance)
             if kind == "captions":
                 read_caption_cues(candidate, duration_ms=duration_ms)
             else:
@@ -216,9 +302,18 @@ class Project:
 
 
 def _validate_plan(plan_bytes: bytes) -> VideoProductionPlan:
+    if _editable_contract(plan_bytes):
+        from salience.creative.editable_plan import parse_editable_plan
+
+        return parse_editable_plan(plan_bytes).as_video_plan()
     plan = VideoProductionPlan.model_validate_json(plan_bytes)
     validate_video_production_plan(plan)
     return plan
+
+
+def _editable_contract(data: bytes) -> bool:
+    document = json.loads(data)
+    return isinstance(document, dict) and document.get("contract_version") == "EditableProductionPlan@v1"
 
 
 def _check_record(record: object, kind: str) -> None:

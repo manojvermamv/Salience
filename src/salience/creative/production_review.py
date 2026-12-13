@@ -7,6 +7,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from salience.creative.editable_plan import EditableProductionPlan
 from salience.creative.production_plan import ReviewRequirement, VideoProductionPlan, validate_video_production_plan
 
 
@@ -30,9 +31,13 @@ def plan_digest(plan: VideoProductionPlan) -> str:
 
 
 def verify_video_review(
-    plan: VideoProductionPlan, asset: Path, review_payload: dict[str, object],
+    plan: VideoProductionPlan, asset: Path, review_payload: dict[str, object], *,
+    editable_plan: EditableProductionPlan | None = None,
 ) -> dict[str, object]:
-    validate_video_production_plan(plan)
+    if editable_plan is None:
+        validate_video_production_plan(plan)
+    elif editable_plan.as_video_plan() != plan:
+        raise ValueError("review plan differs from the editable plan projection")
     review = VideoReview.model_validate(review_payload)
     if review.plan_sha256 != plan_digest(plan):
         raise ValueError("review plan digest does not match")

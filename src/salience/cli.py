@@ -29,24 +29,33 @@ def _request(
     return response.json()
 
 
+def _v4_endpoint(path: str) -> tuple[str, dict[str, str]]:
+    base_url = os.environ.get("SALIENCE_CONTROL_URL", "http://127.0.0.1:8000")
+    token = os.environ["SALIENCE_CONTROL_JWT"]
+    return f"{base_url.rstrip('/')}{path}", {"Authorization": f"Bearer {token}"}
+
+
 def _v4_request(
     *, method: str, path: str, payload: dict[str, object] | None = None,
     idempotency_key: str | None = None,
 ) -> dict[str, object]:
-    base_url = os.environ.get("SALIENCE_CONTROL_URL", "http://127.0.0.1:8000")
-    token = os.environ["SALIENCE_CONTROL_JWT"]
-    headers = {"Authorization": f"Bearer {token}"}
+    url, headers = _v4_endpoint(path)
     if idempotency_key is not None:
         headers["Idempotency-Key"] = idempotency_key
     response = httpx.request(
         method,
-        f"{base_url.rstrip('/')}{path}",
+        url,
         headers=headers,
         json=payload,
         timeout=10,
     )
     response.raise_for_status()
     return response.json()
+
+
+def _v4_response(*, method: str, path: str, params: dict | None = None):
+    url, headers = _v4_endpoint(path)
+    return httpx.stream(method, url, headers=headers, params=params, timeout=10)
 
 
 def main(arguments: Sequence[str] | None = None) -> None:
@@ -104,8 +113,10 @@ def main(arguments: Sequence[str] | None = None) -> None:
     creative_render.add_argument("--renderer", type=Path, required=True)
     creative_render.add_argument("--output", type=Path, required=True)
     creative_render.add_argument("--timeout-seconds", type=int, default=3600)
+    from salience.creative.avatar_cli import add_avatar_parser
     from salience.creative.project_cli import add_project_parser
 
+    add_avatar_parser(creative_commands.add_parser("avatar"))
     add_project_parser(creative_commands.add_parser("project"))
     creative_review = creative_commands.add_parser("verify-review")
     creative_review.add_argument("--plan", type=Path, required=True)
@@ -574,6 +585,13 @@ def main(arguments: Sequence[str] | None = None) -> None:
                 "niche": parsed.niche,
             },
         )
+    elif parsed.command == "creative" and parsed.creative_command == "avatar":
+        from salience.creative.avatar_cli import run_avatar_command
+
+        try:
+            result = run_avatar_command(parsed)
+        except (OSError, ValueError, httpx.HTTPError) as error:
+            parser.error(str(error))
     elif parsed.command == "creative" and parsed.creative_command == "project":
         from salience.creative.project_cli import run_project_command
 

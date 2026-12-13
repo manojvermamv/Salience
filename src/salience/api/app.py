@@ -16,6 +16,24 @@ from salience.publication.contracts import PublisherAdapter
 from salience.publication.repository import PublicationRepository
 
 
+def _configured_avatar_store():
+    bucket = os.environ.get("SALIENCE_AVATAR_OBJECT_BUCKET")
+    endpoint = os.environ.get("OBJECT_STORE_ENDPOINT")
+    if not bucket:
+        return None
+    if not endpoint:
+        raise ValueError("avatar storage requires an explicit object store endpoint")
+
+    import boto3
+    from botocore.config import Config
+    from salience.storage.s3 import InMemoryArtifactRecorder, S3ObjectStore
+
+    client = boto3.client("s3", endpoint_url=endpoint, config=Config(
+        connect_timeout=2, read_timeout=3, retries={"total_max_attempts": 1},
+    ))
+    return S3ObjectStore(client=client, bucket=bucket, artifact_recorder=InMemoryArtifactRecorder())
+
+
 def create_app(
     *,
     control_token: str,
@@ -60,6 +78,7 @@ def create_configured_app() -> FastAPI:
             issuer=os.environ["SALIENCE_IDENTITY_ISSUER"],
             audience=os.environ["SALIENCE_IDENTITY_AUDIENCE"],
             public_key=Path(os.environ["SALIENCE_IDENTITY_PUBLIC_KEY_FILE"]).read_text(),
+            avatar_object_store=_configured_avatar_store(),
         )
     if mode != "fixture":
         raise ValueError("production deployment is not qualified; use isolated P0 or private fixture mode")
@@ -76,6 +95,7 @@ def create_configured_app() -> FastAPI:
             enable_legacy_dispatch=os.environ.get("V4_LEGACY_DISPATCH_ENABLED", "false") == "true",
             legacy_fixture_queue=os.environ.get("V4_LEGACY_FIXTURE_QUEUE"),
             legacy_temporal_target=os.environ["TEST_TEMPORAL_TARGET"] if os.environ.get("V4_LEGACY_TEMPORAL_SCHEDULES","false")=="true" else None,
+            avatar_object_store=_configured_avatar_store(),
         )
     settings = Settings.from_environment()
     return create_app(

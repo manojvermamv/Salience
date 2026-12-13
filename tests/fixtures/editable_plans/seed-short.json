@@ -1,0 +1,28 @@
+{
+  "contract_version": "EditableProductionPlan@v1",
+  "brief_id": "window-garden",
+  "brief_version": 1,
+  "target_profile_key": "short-video",
+  "target_profile_version": 1,
+  "format": "short",
+  "video_intent": {
+    "objective": "Show first-time growers how to plant a basil seed in a window pot.",
+    "visual_style": "demonstration",
+    "audience": "First-time balcony growers",
+    "language": "en-GB",
+    "region": "GB",
+    "duration_seconds": 17,
+    "required_actions": ["Press seed into soil", "Mist the soil gently"],
+    "requires_subject_motion": true,
+    "allow_still_fallback": false
+  },
+  "narrative": "Follow the seed from the open hand to damp soil next to the window.",
+  "shots": [
+    {"sequence": 1, "start_ms": 0, "end_ms": 2750, "required_actions": [], "visual_instructions": "Frame the window pot and seed packet from above."},
+    {"sequence": 2, "start_ms": 2750, "end_ms": 11000, "required_actions": ["Press seed into soil"], "visual_instructions": "Track the hand as it lowers the seed and presses it into loose soil."},
+    {"sequence": 3, "start_ms": 11000, "end_ms": 17000, "required_actions": ["Mist the soil gently"], "visual_instructions": "Show water droplets reaching the soil in side light."}
+  ],
+  "spoken_lines": [{"start_ms": 3200, "end_ms": 8100, "text": "Press one basil seed lightly into the soil."}],
+  "captions": [{"start_ms": 3200, "end_ms": 8100, "text": "Press one basil seed lightly into the soil."}],
+  "audio_instructions": "Leave a pause before the final shot so the spray is audible."
+}

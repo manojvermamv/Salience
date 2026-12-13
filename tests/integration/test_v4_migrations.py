@@ -364,7 +364,7 @@ def test_installed_alembic_config_resolves_inside_runtime_root(task5_worker_imag
         timeout=60,
     )
     assert resolved_heads.returncode == 0, resolved_heads.stdout + resolved_heads.stderr
-    assert resolved_heads.stdout.strip() == f"{_REVISION_0065} (head)"
+    assert resolved_heads.stdout.strip() == "0066_avatar_inventory (head)"
 
     compose = yaml.safe_load((_MIGRATION_ROOT / "compose.yaml").read_text(encoding="utf-8"))
     assert compose["services"]["migrate"]["command"] == [

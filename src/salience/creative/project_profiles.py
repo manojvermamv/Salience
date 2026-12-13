@@ -145,6 +145,11 @@ def export_revision(project, revision: int, profile: str, output: Path) -> dict[
     if destination.is_relative_to(project.root) or os.path.lexists(destination):
         raise ValueError("use a new output file outside the project directory")
     directory, receipt = load_export(project, revision)
+    manifest = project.load(revision)
+    if "avatar_selection" in manifest:
+        from salience.creative.project_avatars import authorize_project_avatars
+
+        authorize_project_avatars(project, manifest, purpose="deliver", channel=profile)
     verified_export_asset(directory, "captions.vtt", receipt["captions_sha256"])
     master = verified_export_asset(directory, "master.mp4", receipt["asset_sha256"])
     media = MediaEngine(ffmpeg_path="ffmpeg", ffprobe_path="ffprobe", temporary_root=destination.parent)
@@ -174,9 +179,12 @@ def export_revision(project, revision: int, profile: str, output: Path) -> dict[
         result = check_export(profile, candidate)
         if result["violations"]:
             raise ValueError(f"destination export failed local checks: {', '.join(result['violations'])}")
+        if "avatar_selection" in manifest:
+            authorize_project_avatars(project, manifest, purpose="deliver", channel=profile)
         os.link(candidate, destination)
     return {
         **result, "output": str(output), "revision": revision,
         "revision_sha256": receipt["revision_sha256"], "master_sha256": receipt["asset_sha256"],
         "captions_sha256": receipt["captions_sha256"], "playback_review": "not_run",
+        **({"avatar_selection": manifest["avatar_selection"]} if "avatar_selection" in manifest else {}),
     }

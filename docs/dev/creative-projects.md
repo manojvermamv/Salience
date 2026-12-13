@@ -1,11 +1,9 @@
 # Local creative projects
 
-Use the Salience CLI on Ubuntu to assemble rights-cleared moving footage with a separate speech track and timed captions. The same commands work from a shell or an agent. The project's private directory stores the original plan, assets by SHA-256, and numbered revisions. Use an absolute directory outside your source checkout with restrictive permissions.
+Use the Salience CLI on Ubuntu to prepare AI-generated moving footage and English speech, then assemble rights-cleared shots with a separately editable speech track and timed captions. The same commands work from a shell or an agent. The project's private directory stores the original plan, assets by SHA-256, and numbered revisions. Use an absolute directory outside your source checkout with restrictive permissions.
 
 ```bash
 content creative project --directory "$project" init --plan "$plan"
-content creative project --directory "$project" put shot "$clip" --slot 1 --revision 1 \
-  --rights "$rights_record" --attested-by "$operator"
 content creative project --directory "$project" show
 ```
 
@@ -29,11 +27,30 @@ content creative project --directory "$project" review --revision "$revision" \
   --review "$review_json" --reviewer "$reviewer"
 ```
 
-## Optional generation and export checks
+## Generation preflight
+
+```bash
+content creative project --directory "$project" preflight-generation \
+  --revision "$revision" --registry "$registry" \
+  --shot-provider "$shot_worker" --speech-provider "$speech_worker"
+```
+
+AI mode is the default. The preflight independently checks the configured shot and speech workers against the registry and hashes their executables without launching them. A `workers_pinned` receipt confirms configuration integrity. Generation remains `not_run`. Approve exact models, English voice rights, hardware and any service costs separately, and qualify motion, intelligibility and lip sync with actual playback. For footage of a presenter such as fictional Maya, use a consistent fictional reference and an approved synthetic voice. Program-scoped selection of a personal likeness or voice still requires implementation.
+
+For optional recorded or uploaded inputs, use `preflight-generation --revision "$revision" --mode manual` and submit the cleared media through `project put`. Make the switch explicitly when an AI configuration is blocked.
+
+```bash
+content creative project --directory "$project" put shot "$clip" --slot 1 --revision "$revision" \
+  --rights "$rights_record" --attested-by "$operator"
+```
 
 `project generate` is an operator-side command for a trusted, approved local executable. The CLI receives an operator-owned registry, reviewed request, current or retained revision, provider name and output path. Treat a local executable as software running with the operator's permissions. This local tool trusts the caller and the operator-owned registry. Giving an agent that same OS account and unrestricted shell access also gives it the ability to change the registry. Keep unattended agents under separate permissions and have an operator execute approved generation requests. Digest pinning and a minimal environment add integrity checks. Use only separately approved model, voice, assets and offline tool configurations. Operator acceptance is required before using `project put` on the resulting candidate.
 
 The registry has a `providers` object keyed by name. Each entry declares `executable` (absolute path), `sha256`, `kinds` (shot or speech), and `timeout_seconds` (1–3600). The reviewed request declares `plan_sha256` (original plan file hash from `show`), `revision`, `provider`, `kind`, `slot` (shot number or null for speech), `prompt`, and `approval` with `operator` and `reference`. Generation passes the exact request JSON and a private output path as two arguments to a staged copy of the executable. Worker wrappers should reference local tools and models with approved paths. Keep its JSON receipt with the candidate rights evidence.
+
+Fictional generation requests use a `generation_recipe` object with `contract_version: "FictionalGenerationRecipe@v1"`, `language` matching the plan, `model`, `approval_ref`, an `identity` with `kind: "fictional"` and a `handle`, and a `voice` with `kind: "synthetic"` and a `handle`. Put the exact approved recipe in the worker's `approved_recipes` list in the operator registry. These workers require a matching recipe before launch. Workers without a list retain the older untyped request format.
+
+An audio-conditioned shot can add `speech_sha256` to its request recipe for the speech in that revision. Keep this per-shot digest out of the registry. The worker can read the verified audio as `speech-input` in its private working directory. Receipts record the recipe digest. The operator must verify that worker configuration resolves the approved fictional identity and voice, and review the output before accepting it.
 
 ```bash
 content creative project --directory "$project" generate shot --slot 1 \
@@ -57,3 +74,59 @@ content creative project check-export tiktok tiktok.mp4
 The Ubuntu-only presets check each file separately. Account eligibility and platform ingestion require separate evidence. The review master is landscape. Export and inspect destination-specific files before running the checks. The Reels encoder targets 128 kbps AAC. The local check accepts lower measured averages for quiet content and leaves platform acceptance untested. The video bitrate check also uses the measured stream average. Keep the actual platform acceptance status separate.
 
 See the [implementation and qualification plan](../superpowers/plans/2026-12-12-automated-content-pipeline.md).
+
+## Draft and revise a brief-specific plan
+
+Use `content creative project plan-schema` with your planning agent or editor.
+Create a JSON document with the brief, outcome format, timeline, spoken lines,
+captions and worker-neutral instructions. Run `validate-plan --plan FILE` before
+initializing the project. The schema supports full video, short video, one shot
+and audio narration. Choose approved workers and permitted uses separately.
+
+An application can call `draft_editable_plan(brief, gateway=approved_gateway)`
+with an operator-approved model endpoint, data transfer and spend. The service
+pins the brief, profile, duration, language, format and intent. Wrap the gateway
+with `RecordedModelGateway` for invocation evidence. The CLI accepts the resulting
+JSON. Model invocation is covered by a mocked gateway, and the CLI validates
+supplied drafts without calling a live model.
+
+Submit a human-edited copy with `project edit-plan --revision N --plan FILE`.
+Salience retains the earlier plan and revision. A changed shot needs a new clip.
+Unchanged slots retain their source hashes. Changed dialogue or captions require
+updated tracks. Use `put`, `assemble`, `serve`, `review` and `export` on the intended
+revision. Use `export-audio --revision N --output FILE.wav` for audio narration.
+
+## Personal avatar inventory
+
+In the authenticated control plane, open `/creative/avatars` or use
+`content creative avatar`. An administrator binds an active authenticated identity
+to the program using `avatar_program_owners`. Grant `avatars:read` and
+`avatars:write` as appropriate. The owner creates a versioned avatar from existing
+protected program assets and workspace likeness and voice identity records. The
+application role uses `public.avatar_lock_program_owner(uuid,uuid,uuid)` without
+write access to the owner binding. See the migration and integration tests for
+the precise SQL privilege boundaries.
+
+The media read path uses a private object bucket named by
+`SALIENCE_AVATAR_OBJECT_BUCKET` and the explicitly configured
+`OBJECT_STORE_ENDPOINT`. Use a dedicated read-only service credential through the
+object client credential chain. Inventory responses expose opaque IDs and digests.
+Program media and credentials remain outside project JSON. An owner can inspect,
+revise, and revoke each role independently.
+
+Use `project select-avatars --revision N --selection FILE` with a `program_id`,
+`channel` (`video`, `short`, or `audio`), `territory`, optional
+`commercial_use`, and a `selection` object. Supply `selection.format`
+(`full`, `short`, `audio`), exact `artifact_id` and `revision` references for
+any opted-in `defaults.likeness` and `defaults.voice`, and optional
+`shot_overrides` with a `sequence`. Omit an override field to inherit. Set it to
+null to clear that role. Use `put speech --slot N` for a shot with a voice override.
+Platform derivatives also require the corresponding export profile in consent.
+
+Local personal generation requires an approved executable with the applicable
+`local_avatar_inputs`, an `avatar_attempt_id` UUID, and a usable private Linux
+network namespace. An interrupted ID stays reserved until the operator has
+reconciled the attempt. Salience checks rights before fetching inputs, before
+execution, and before releasing the output. Revocation blocks later protected
+reuse and delivery. It preserves earlier revision and review metadata. An
+operator must handle bytes already downloaded outside Salience.

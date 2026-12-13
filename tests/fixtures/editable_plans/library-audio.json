@@ -1,0 +1,32 @@
+{
+  "contract_version": "EditableProductionPlan@v1",
+  "brief_id": "audio-library-announcement",
+  "brief_version": 3,
+  "target_profile_key": "community-audio",
+  "target_profile_version": 2,
+  "format": "audio",
+  "video_intent": {
+    "objective": "Anunciar el nuevo horario de la biblioteca y cómo llegar.",
+    "visual_style": "none",
+    "audience": "Vecinos del barrio",
+    "language": "es-ES",
+    "region": "ES",
+    "duration_seconds": 28,
+    "required_actions": [],
+    "requires_subject_motion": false,
+    "allow_still_fallback": false
+  },
+  "narrative": "Anunciar el horario de los domingos, dar la dirección y cerrar con una invitación.",
+  "shots": [],
+  "spoken_lines": [
+    {"start_ms": 1000, "end_ms": 6500, "text": "La biblioteca abre los domingos de diez a dos."},
+    {"start_ms": 8500, "end_ms": 16000, "text": "Nos encontrarás al lado del mercado, en la plaza principal."},
+    {"start_ms": 18000, "end_ms": 22400, "text": "Ven a descubrir tu próxima lectura."}
+  ],
+  "captions": [
+    {"start_ms": 1000, "end_ms": 6500, "text": "La biblioteca abre los domingos de diez a dos."},
+    {"start_ms": 8500, "end_ms": 16000, "text": "Nos encontrarás al lado del mercado, en la plaza principal."},
+    {"start_ms": 18000, "end_ms": 22400, "text": "Ven a descubrir tu próxima lectura."}
+  ],
+  "audio_instructions": "Haz una pausa breve después de cada dato, con un ritmo tranquilo."
+}

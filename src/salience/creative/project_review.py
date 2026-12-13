@@ -32,8 +32,12 @@ def _digest(path: Path) -> str:
         return file_digest(handle, "sha256").hexdigest()
 
 
-def load_export(project, revision: int):
+def load_export(project, revision: int, *, purpose="reuse"):
     revision_record = project.load(revision)
+    if "avatar_selection" in revision_record:
+        from salience.creative.project_avatars import authorize_project_avatars
+
+        authorize_project_avatars(project, revision_record, purpose=purpose)
     output = project.root / "exports" / str(revision)
     manifest = output / "receipt.json"
     if manifest.resolve() != manifest or not manifest.is_file():
@@ -41,9 +45,10 @@ def load_export(project, revision: int):
     receipt = json.loads(manifest.read_text(encoding="utf-8"))
     if (
         not isinstance(receipt, dict) or receipt.get("revision") != revision
-        or receipt.get("plan_sha256") != plan_digest(project.plan())
+        or receipt.get("plan_sha256") != plan_digest(project.plan_for(revision_record))
         or receipt.get("original_plan_sha256") != revision_record["plan_sha256"]
         or receipt.get("revision_sha256") != revision_digest(revision_record)
+        or receipt.get("avatar_selection") != revision_record.get("avatar_selection")
         or not all(
             isinstance(receipt.get(key), str) and re.fullmatch(r"[a-f0-9]{64}", receipt[key])
             for key in ("asset_sha256", "captions_sha256")
@@ -65,7 +70,8 @@ def record_review(project, revision: int, review_path: Path, *, reviewer: str) -
         raise ValueError("an identified reviewer is required")
     output, receipt = load_export(project, revision)
     review = ProjectReview.model_validate_json(review_path.read_bytes())
-    plan = project.plan()
+    revision_record = project.load(revision)
+    plan = project.plan_for(revision_record)
     required = {shot.sequence: shot for shot in plan.shots if shot.required_actions}
     action_check = review.checks.get("action_coverage")
     timestamps = review.action_timestamps_ms
@@ -85,11 +91,15 @@ def record_review(project, revision: int, review_path: Path, *, reviewer: str) -
     legacy_fields = review.model_dump(mode="json", exclude={
         "revision_sha256", "captions_sha256", "action_timestamps_ms", "claims_and_labels_evidence",
     })
-    result = verify_video_review(plan, asset, legacy_fields)
+    result = verify_video_review(
+        plan, asset, legacy_fields, editable_plan=project.editable_plan(revision_record),
+    )
     record = {
         **result, "revision": revision, "reviewer": reviewer.strip(),
         "captions_sha256": review.captions_sha256, "review": review.model_dump(mode="json"),
     }
+    if "avatar_selection" in revision_record:
+        record["avatar_selection"] = revision_record["avatar_selection"]
     with NamedTemporaryFile(mode="w", dir=output, encoding="utf-8", delete=False) as handle:
         staged = Path(handle.name)
     try:
@@ -109,7 +119,7 @@ def create_review_app(project, revision: int, access_token: str) -> FastAPI:
     if not re.fullmatch(r"[A-Za-z0-9_-]+", access_token):
         raise ValueError("invalid playback access token")
     output, receipt = load_export(project, revision)
-    language = project.plan().video_intent.language
+    language = project.plan_for(project.load(revision)).video_intent.language
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
     @app.middleware("http")
@@ -154,6 +164,8 @@ def create_review_app(project, revision: int, access_token: str) -> FastAPI:
             raise HTTPException(status_code=404)
         digest_key, media_type = assets[name]
         try:
+            if "avatar_selection" in receipt:
+                load_export(project, revision, purpose="deliver")
             asset = verified_export_asset(output, name, receipt[digest_key])
         except (ValueError, OSError) as error:
             raise HTTPException(status_code=409, detail=str(error)) from error

@@ -5920,7 +5920,7 @@ def test_authenticated_migration_graph_resolves_inside_site_packages(tmp_path, m
     revisions, heads = compatibility._migration_graph(verified_source_files)
 
     assert "0046_production_policy_approval_id_immutability" in revisions
-    assert heads == {"0065_p1_claimed_successor_send"}
+    assert heads == {"0066_avatar_inventory"}
     assert (
         runtime_root
         / "migrations/versions/0046_production_policy_approval_id_immutability.py"
