@@ -121,7 +121,7 @@ class _RehearsalInterceptor(Interceptor):
 async def run_worker() -> None:
     from salience.cycles.publication_recovery_compatibility import (
         PUBLICATION_WORKER_START_MODE_ENV,
-        ROLLBACK_MIGRATION_HEAD_V12,
+        ROLLBACK_MIGRATION_HEAD_V13,
         require_publication_worker_compatibility_from_environment,
     )
 
@@ -131,7 +131,7 @@ async def run_worker() -> None:
         if os.environ.get("SALIENCE_EFFECTS_ENABLED") != "false" or not database_url:
             raise ValueError("production rollback requires a database and explicitly disabled effects")
         require_publication_worker_compatibility_from_environment(
-            database_url, required_rollback_head=ROLLBACK_MIGRATION_HEAD_V12,
+            database_url, required_rollback_head=ROLLBACK_MIGRATION_HEAD_V13,
         )
         return
     if deployment_mode != "fixture":
@@ -161,8 +161,11 @@ async def run_worker() -> None:
         repository=PublicationRepository(settings.database_url),
         cost_repository=CostReservationRepository(settings.database_url),
     )
+    from salience.creative.project_host import ProjectHost
+
     worker = build_deployable_worker(
         client,
+        project_host=ProjectHost.configured(),
         task_queue=settings.worker_task_queue,
         dummy_state=state,
         intelligence_state=intelligence_state,
@@ -180,6 +183,7 @@ def build_deployable_worker(
     intelligence_state: IntelligenceWorkflowState,
     creative_state: CreativeWorkflowState | None = None,
     publication_state: PublicationWorkflowState | None = None,
+    project_host=None,
 ) -> Worker:
     """Register every owned workflow on one task queue without split ownership."""
 
@@ -204,6 +208,11 @@ def build_deployable_worker(
         intelligence.claims,
         intelligence.brief,
     ]
+    if project_host is not None:
+        from salience.workflows.project import ProjectActivities, ProjectJobWorkflow
+
+        workflows.append(ProjectJobWorkflow)
+        activities.append(ProjectActivities(project_host).execute)
     if creative is not None:
         workflows.append(CreativeProductionWorkflow)
         activities.extend(

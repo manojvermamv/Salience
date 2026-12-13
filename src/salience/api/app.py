@@ -107,7 +107,7 @@ def create_configured_app() -> FastAPI:
             avatar_object_store=_configured_avatar_store(),
         )
     settings = Settings.from_environment()
-    return create_app(
+    app = create_app(
         control_token=os.environ["CONTROL_PLANE_TOKEN"],
         control_plane=TemporalControlPlane(
             database_url=settings.database_url,
@@ -117,3 +117,13 @@ def create_configured_app() -> FastAPI:
         creative_repository=CreativeRepository(settings.database_url),
         publication_repository=PublicationRepository(settings.database_url),
     )
+
+    if "SALIENCE_PROJECT_ROOT" in os.environ:
+        from salience.api.routes.hosted_project import hosted_router
+        from salience.creative.project_host import ProjectHost
+
+        owner = os.environ.get("SALIENCE_PROJECT_OWNER_TOKEN", "")
+        if owner.strip() == app.state.control_token.strip():
+            raise ValueError("project owner and preview control credentials must differ")
+        app.include_router(hosted_router(ProjectHost.configured(), settings, owner))
+    return app

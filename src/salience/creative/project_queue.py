@@ -73,6 +73,9 @@ _RECEIPT_STATUSES = ("candidate_pending", "review_pending", "local_profile_pass"
 _INTERRUPTED_REASON = "execution stopped before recording an outcome; reconcile its effects before retrying"
 
 
+CANCELLED_INTERRUPTION = "cancellation pending at interruption; reconcile outputs locally before creating another job"
+
+
 class CapabilityUnavailable(ValueError):
     """An approved capability is missing. The operator-facing reason must be safe to persist."""
 
@@ -165,6 +168,8 @@ class ProjectQueue:
         # Serialize with start and completion without waiting for the worker to exit.
         with _job_lock(path, state=True, blocking=True):
             record = self._status_locked(path, key)
+            if record["status"] == "interrupted":
+                return _write_job(path, record | {"reason": CANCELLED_INTERRUPTION})
             if record["status"] in ("queued", "failed", "unavailable"):
                 return _write_job(path, record | {"status": "cancelled"})
             if record["status"] == "running" and not record["cancel_requested"]:
@@ -184,12 +189,17 @@ class ProjectQueue:
         *,
         retry: bool = False,
         reconcile: bool = False,
+        expected_attempts: int | None = None,
         route_pin: dict[str, str] | None = None,
     ) -> dict:
         key, path, _ = self._get(job_id)
         with _job_lock(path):
             with _job_lock(path, state=True, blocking=True):
                 record = _recover_if_interrupted(path, _read_job(path, key))
+                if expected_attempts is not None and (
+                    record["attempts"] != expected_attempts or record["reason"] == CANCELLED_INTERRUPTION
+                ):
+                    return record
                 status = record["status"]
                 if status != "queued":
                     allowed_retry = status in ("failed", "unavailable") or (status == "interrupted" and reconcile)
@@ -342,7 +352,8 @@ def _write_job(path: Path, record: dict) -> dict:
 def _recover_if_interrupted(path: Path, record: dict) -> dict:
     # The caller owns the job lock. A running record here means its worker lost the lock.
     if record["status"] == "running":
-        return _write_job(path, record | {"status": "interrupted", "reason": _INTERRUPTED_REASON, "cancel_requested": False})
+        reason = CANCELLED_INTERRUPTION if record["cancel_requested"] else _INTERRUPTED_REASON
+        return _write_job(path, record | {"status": "interrupted", "reason": reason, "cancel_requested": False})
     return record
 
 
