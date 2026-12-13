@@ -1226,7 +1226,7 @@
   "production_effects_enabled": false,
   "RG0": "HELD",
   "RG1": "HELD",
-  "source_lock_sha256": "c1d062b6d4b538b93ae2b61889d667cfd68ef3be54b16b251816817768e7b1a7",
+  "source_lock_sha256": "ff8230911ef76efc09a12471e8ad05886e0ae38921d6f5c32198da933bc1fb2b",
   "verifiers": {
     "R02": [
       "tests/e2e/test_v4_worker_upgrade.py",
@@ -3368,7 +3368,7 @@
     "compose_worker_restart": "SKIPPED"
   },
   "current_p1_follow_up": {
-    "source_lock_sha256": "c1d062b6d4b538b93ae2b61889d667cfd68ef3be54b16b251816817768e7b1a7",
+    "source_lock_sha256": "ff8230911ef76efc09a12471e8ad05886e0ae38921d6f5c32198da933bc1fb2b",
     "scope": "Local development checkout with injected targets and authorities",
     "artifact_build": "NOT RUN",
     "external_rows_not_run": 22,

@@ -27,6 +27,96 @@ content creative project --directory "$project" review --revision "$revision" \
   --review "$review_json" --reviewer "$reviewer"
 ```
 
+## Configure providers by capability
+
+Use an operator-owned JSON policy for the local workflow. Keep it outside
+the project and make it writable only by the owner. Run these commands to
+inspect the schema and the effective selections. Discovery never calls a model.
+
+```bash
+content creative project provider-schema
+content creative project providers --config "$policy"
+content creative project research --config "$policy" --brief "$brief"
+content creative project --directory "$project" draft --config "$policy" --brief "$brief"
+```
+
+The [executable fixture example](../../tests/unit/test_content_project_configured.py)
+builds a complete policy with a local model endpoint and three synthetic media
+workers. Run it with `pytest tests/unit/test_content_project_configured.py` in
+the configured test environment. It generates test patterns and tones. The
+[model routing tests](../../tests/unit/test_content_project_model_routes.py)
+show an authorized model override.
+
+- Register named entries under `providers`. Each entry declares `adapter`,
+  `capabilities`, `model`, `enabled`, `approved` and `cost_micros`. Only explicitly
+  enabled, approved, zero-cost registrations can run. Use immutable model IDs.
+- Map each capability to a name in `defaults`. Put additional allowed names
+  in the corresponding list in `overrides`. Pass `--provider NAME` to select one.
+  No automatic fallback runs. Changing a pinned job requires a new job ID.
+- `openai-compatible` supports `planning` and `research`. Set `base_url` to
+  the HTTP IPv4 loopback endpoint with an explicit port and the path `/v1`.
+  Set `credential_env` to the name of a dedicated `SALIENCE_PROVIDER_` environment
+  variable. Keep its value outside configuration and briefs. Set
+  `timeout_seconds` and `max_input_bytes` to bound the call, including the schema.
+  The endpoint must return the exact selected model and JSON content.
+  Research summarizes the brief and identifies questions. It does no source
+  retrieval or claim verification. Drafting records hashes and invocation
+  metadata in the initial project revision.
+- `local-worker` supports `footage`, `speech` and `lip_sync`. Set
+  `max_duration_seconds` and put the existing executable registration in
+  `worker`. Include only approved fictional recipes for that model.
+  Set `kinds` to include `shot` for footage or lip sync and `speech` for WAV.
+  An exact `speech_sha256` in a shot recipe selects lip sync and stages that
+  revision's approved speech. If unavailable, the job waits for this capability.
+  The adapter checks decoded frame changes and duration. Humans must still
+  verify the action, speech, sync and rights.
+- An available entry has local configuration and credential presence or a
+  verified executable digest. The operator must independently verify service
+  cost, data handling and the underlying weights. A loopback server or trusted
+  worker can itself call external services. Only approve offline, zero-cost
+  implementations here. Configured workers reject personal identity inputs.
+
+Use `generate` with `--config` in place of the legacy registry, or pin a queued
+request with the following commands. Use the same provider selection on both
+commands. Keep the reviewed request byte-identical between submissions.
+
+```bash
+content creative project --directory "$project" enqueue generate --job-id "$job" \
+  --kind speech --revision "$revision" --config "$policy" --request "$request"
+content creative project --directory "$project" run-job "$job" \
+  --config "$policy" --request "$request" --output "$candidate_wav"
+```
+
+For footage use `--kind shot --slot N` and an MP4 output. Configured generation
+pins provider, model, registration hash, worker hash and request hash. You can
+enqueue without configuration and bind these on first resolved execution.
+If the selected provider is missing during configured enqueue, Salience saves
+an unavailable job and pins the request digest. Restore the approved provider,
+then use `run-job UUID --retry` with the original configuration arguments and
+request. The held job cannot switch to legacy execution. Use a new job for
+changed request bytes. Use `job-status` to inspect the result. Use `cancel-job UUID` for queued jobs,
+held jobs or running generation. Running workers must acknowledge cancellation.
+Completed deliveries remain successful. Keep the explicit acceptance and
+review steps below. Planning or editing does not require media workers.
+
+### Optional private API
+
+A trusted operator can inject `ProjectJobs(project, config, exchange, read_token=...)`
+from `salience.api.routes.project_jobs` into `create_app(project_jobs=..., control_token=...)`.
+Use one private project per app and a separate owner-only absolute exchange
+directory. Place the exact reviewed request at `<job-id>.json` there. Only
+generation jobs pinned by the operator are visible. The server writes candidates
+as `<job-id>.wav` or `<job-id>.mp4`. The caller cannot supply paths or choose a
+new worker. See the [API fixture](../../tests/unit/test_content_project_api.py).
+
+Use GET under `/v1/creative/project` for `/providers` and `/jobs/{job_id}`.
+POST to `/jobs/{job_id}/run`, `/run?retry=true` under the same job, or
+`/jobs/{job_id}/cancel`. Execution waits for the bounded worker. Keep the
+control bearer with the operator. That token can request both `control:read`
+and `control:write` via `X-Salience-Scopes`. Give observers only the distinct
+optional read bearer. This bridge is disabled by default and separate from
+hosted creative runs, JWT qualification and Temporal scheduling.
+
 ## Generation preflight
 
 ```bash
