@@ -139,3 +139,12 @@ The Ubuntu regression set covered 251 creative, planning and avatar cases plus t
 ## Local destination derivative
 
 Add `project export PROFILE --revision REVISION --output FILE`. Reuse the verified assembly receipt, existing FFmpeg, and `check-export`. Fit the source frame into a 1080×1920 canvas without cropping the required actions, encode a profile candidate, and fully validate its bytes before writing a new file. Record the profile, source/master and caption hashes, and candidate hash. Keep captions as a sidecar and require playback inspection of the derivative. Test the CLI with synthetic source footage, a passing profile and refusal to overwrite.
+
+## Hosted durable project jobs and deployment compatibility
+
+Baseline 9a05a02, 7752bbf and 07896b9. Keep the private synchronous bridge and preview contracts compatible. No new dependencies, live credentials, production changes or publication.
+
+- [ ] Extend the control plane with an opt-in, operator-bound single-project route. Authenticate reads and writes, require explicit dry-run approval for a pre-created job, bind project and job to a stable workflow ID and immutable route, and keep private paths and content out of Temporal. Reuse ProjectQueue, media_route and dispatch_project_job in an activity on the established worker queue. Test duplicates, cancellation, missing capability, explicit resume and worker interruption. Verify on a disposable Temporal service. Preserve candidate intake and exact hash review as separate human gates.
+- [ ] Trace 0066 through migrations, startup and launchers. Separate historical pins from current compatibility. Test fresh, upgrade and recovery on disposable PostgreSQL with no effects.
+- [ ] Probe namespace support with synthetic data only. Check filesystem, network and credential exposure. Deny personal execution unless the entire boundary is verified. Test refusal and preserve consent checks.
+- [ ] Recheck Chromium playback, seeking, captions and bytes on fixture output. Record separate open device, live generation, real content review and platform gates. Save test logs and hashes outside tracked inputs.
