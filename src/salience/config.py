@@ -80,7 +80,7 @@ class Settings:
             ),
             temporal_target=values.get("TEMPORAL_TARGET", "temporal:7233"),
             object_store_endpoint=values.get("OBJECT_STORE_ENDPOINT", "http://garage:3900"),
-            worker_task_queue=values.get("WORKER_TASK_QUEUE", "salience-phase-one"),
+            worker_task_queue=values.get("WORKER_TASK_QUEUE") or "salience-phase-one",
             mock_effect_provider_url=values.get(
                 "MOCK_EFFECT_PROVIDER_URL", "http://mock-effect-provider:8081"
             ),

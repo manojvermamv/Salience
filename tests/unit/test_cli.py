@@ -244,3 +244,26 @@ def test_cli_submits_video_intent_from_json_file(monkeypatch, tmp_path, capsys):
         "--niche", "Demonstration", "--idempotency-key", "test", "--video-intent-json", str(path),
     ])
     assert json.loads(capsys.readouterr().out)["job_id"] == "job"
+
+
+def test_control_requests_share_connection_settings_and_keep_separate_credentials(monkeypatch):
+    calls = []
+
+    def capture(method, url, **kwargs):
+        calls.append((url, kwargs["timeout"], kwargs["headers"]["Authorization"]))
+        return Response()
+
+    monkeypatch.setenv("SALIENCE_CONTROL_URL", "https://example.invalid/prefix/")
+    monkeypatch.setenv("CONTROL_PLANE_TOKEN", "legacy")
+    monkeypatch.setenv("SALIENCE_CONTROL_JWT", "jwt")
+    monkeypatch.setattr(cli, "CONTROL_TIMEOUT_SECONDS", 23)
+    monkeypatch.setattr(cli.httpx, "request", capture)
+    monkeypatch.setattr(cli.httpx, "stream", capture)
+    cli._request(method="GET", path="/v1/jobs")
+    cli._v4_request(method="GET", path="/v1/v4/goals")
+    cli._v4_response(method="GET", path="/v1/v4/events")
+    assert calls == [
+        ("https://example.invalid/prefix/v1/jobs", 23, "Bearer legacy"),
+        ("https://example.invalid/prefix/v1/v4/goals", 23, "Bearer jwt"),
+        ("https://example.invalid/prefix/v1/v4/events", 23, "Bearer jwt"),
+    ]

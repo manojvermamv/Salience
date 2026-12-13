@@ -829,6 +829,15 @@ def _compose(
     )
 
 
+def _compose_worker_queue(*, project_directory: Path, project_name: str) -> str:
+    rendered = _compose(
+        project_directory=project_directory,
+        project_name=project_name,
+        arguments=["config", "--format", "json", "worker"],
+    )
+    return json.loads(rendered.stdout)["services"]["worker"]["environment"]["WORKER_TASK_QUEUE"]
+
+
 def _service_ip(*, project_directory: Path, project_name: str, service: str) -> str:
     container_id = _compose(
         project_directory=project_directory,
@@ -894,6 +903,11 @@ async def run_compose_restart_scenario(
             arguments=["up", "-d", "worker"],
         )
 
+        task_queue = await asyncio.to_thread(
+            _compose_worker_queue,
+            project_directory=project_directory,
+            project_name=project_name,
+        )
         temporal_ip = await asyncio.to_thread(
             _service_ip,
             project_directory=project_directory,
@@ -920,7 +934,7 @@ async def run_compose_restart_scenario(
         idempotency_key = f"compose-effect-{uuid4()}"
         run = await store.create_run(
             workflow_run_id=workflow_id,
-            task_queue="salience-phase-one",
+            task_queue=task_queue,
             idempotency_key=idempotency_key,
         )
         handle = await client.start_workflow(
@@ -930,7 +944,7 @@ async def run_compose_restart_scenario(
                 crash_after_remote_acceptance=True,
             ),
             id=workflow_id,
-            task_queue="salience-phase-one",
+            task_queue=task_queue,
         )
         await _wait_for_worker_exit(
             project_directory=project_directory, project_name=project_name

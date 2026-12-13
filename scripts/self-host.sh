@@ -52,10 +52,12 @@ initialize() (
   done
   docker compose version >/dev/null
 
-  port=${SELF_HOST_API_PORT:-18081}
+  port=${SELF_HOST_API_PORT:-}
   root_path=${SELF_HOST_ROOT_PATH:-}
-  [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] && (( port <= 65535 )) ||
-    fail "SELF_HOST_API_PORT must be a port from 1 to 65535"
+  if [[ -n "$port" ]]; then
+    [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] && (( port <= 65535 )) ||
+      fail "SELF_HOST_API_PORT must be a port from 1 to 65535"
+  fi
   [[ -z "$root_path" || "$root_path" =~ ^(/[a-zA-Z0-9._~-]+)+$ ]] ||
     fail "SELF_HOST_ROOT_PATH must be empty or contain slash-separated URL path segments"
 
@@ -112,6 +114,7 @@ initialize() (
     printf 'CONTROL_PLANE_TOKEN=%s\n' "$control_token"
     printf 'SELF_HOST_API_PORT=%s\n' "$port"
     printf 'SELF_HOST_ROOT_PATH=%s\n' "$root_path"
+    write_env_value WORKER_TASK_QUEUE "${WORKER_TASK_QUEUE:-}"
     write_env_value RESEARCH_RSS_FEED_URLS "${RESEARCH_RSS_FEED_URLS:-}"
     write_env_value RESEARCH_RSS_SEARCH_URLS "${RESEARCH_RSS_SEARCH_URLS:-}"
     write_env_value RESEARCH_ALLOWED_DOMAINS "${RESEARCH_ALLOWED_DOMAINS:-}"
@@ -136,7 +139,7 @@ project=$(cat "$project_file")
 
 compose() {
   env -u CONTROL_PLANE_TOKEN -u SELF_HOST_IMAGE -u SELF_HOST_POSTGRES_PASSWORD \
-    -u SELF_HOST_API_PORT -u SELF_HOST_ROOT_PATH -u COMPOSE_PROFILES \
+    -u SELF_HOST_API_PORT -u SELF_HOST_ROOT_PATH -u WORKER_TASK_QUEUE -u COMPOSE_PROFILES \
     -u RESEARCH_RSS_FEED_URLS -u RESEARCH_RSS_SEARCH_URLS -u RESEARCH_ALLOWED_DOMAINS \
     -u RESEARCH_REQUEST_TIMEOUT_SECONDS -u RESEARCH_MAX_RESPONSE_BYTES \
     SELF_HOST_CONTROL_DIR="$state_dir/control" \

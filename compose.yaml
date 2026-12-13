@@ -1,5 +1,7 @@
 name: salience
 
+x-worker-task-queue: &worker-task-queue ${WORKER_TASK_QUEUE:-salience-phase-one}
+
 services:
   postgres:
     image: postgres@sha256:47f917f7409eacd22fc5dfb1dee634e1b55cf0c01d1a7eb701be2227a03e0641
@@ -53,7 +55,7 @@ services:
       DATABASE_URL: postgresql+asyncpg://salience:salience@postgres:5432/salience
       TEMPORAL_TARGET: temporal:7233
       OBJECT_STORE_ENDPOINT: http://garage:3900
-      WORKER_TASK_QUEUE: salience-phase-one
+      WORKER_TASK_QUEUE: *worker-task-queue
       MOCK_EFFECT_PROVIDER_URL: http://mock-effect-provider:8081
     depends_on:
       postgres:
@@ -77,7 +79,7 @@ services:
       DATABASE_URL: postgresql+asyncpg://salience:salience@postgres:5432/salience
       TEMPORAL_TARGET: temporal:7233
       OBJECT_STORE_ENDPOINT: http://garage:3900
-      WORKER_TASK_QUEUE: salience-phase-one
+      WORKER_TASK_QUEUE: *worker-task-queue
       MOCK_EFFECT_PROVIDER_URL: http://mock-effect-provider:8081
       RESEARCH_RSS_SEARCH_URLS: ${RESEARCH_RSS_SEARCH_URLS:-}
       RESEARCH_RSS_FEED_URLS: ${RESEARCH_RSS_FEED_URLS:-}
@@ -103,7 +105,7 @@ services:
       DATABASE_URL: postgresql+asyncpg://salience:salience@postgres:5432/salience
       TEMPORAL_TARGET: temporal:7233
       OBJECT_STORE_ENDPOINT: http://garage:3900
-      WORKER_TASK_QUEUE: salience-phase-one
+      WORKER_TASK_QUEUE: *worker-task-queue
       MOCK_EFFECT_PROVIDER_URL: http://mock-effect-provider:8081
     depends_on:
       postgres:

@@ -8,31 +8,36 @@ from typing import Sequence
 
 import httpx
 
+CONTROL_TIMEOUT_SECONDS = 10
+
+
+def _control_url(path: str) -> str:
+    base_url = os.environ.get("SALIENCE_CONTROL_URL", "http://127.0.0.1:8000")
+    return f"{base_url.rstrip('/')}{path}"
+
 
 def _request(
     *, method: str, path: str, payload: dict[str, object] | None = None
 ) -> dict[str, object]:
-    base_url = os.environ.get("SALIENCE_CONTROL_URL", "http://127.0.0.1:8000")
     token = os.environ["CONTROL_PLANE_TOKEN"]
     scopes = os.environ.get("SALIENCE_CONTROL_SCOPES", "control:read,control:write")
     response = httpx.request(
         method,
-        f"{base_url.rstrip('/')}{path}",
+        _control_url(path),
         headers={
             "Authorization": f"Bearer {token}",
             "X-Salience-Scopes": scopes,
         },
         json=payload,
-        timeout=10,
+        timeout=CONTROL_TIMEOUT_SECONDS,
     )
     response.raise_for_status()
     return response.json()
 
 
 def _v4_endpoint(path: str) -> tuple[str, dict[str, str]]:
-    base_url = os.environ.get("SALIENCE_CONTROL_URL", "http://127.0.0.1:8000")
     token = os.environ["SALIENCE_CONTROL_JWT"]
-    return f"{base_url.rstrip('/')}{path}", {"Authorization": f"Bearer {token}"}
+    return _control_url(path), {"Authorization": f"Bearer {token}"}
 
 
 def _v4_request(
@@ -47,7 +52,7 @@ def _v4_request(
         url,
         headers=headers,
         json=payload,
-        timeout=10,
+        timeout=CONTROL_TIMEOUT_SECONDS,
     )
     response.raise_for_status()
     return response.json()
@@ -55,7 +60,7 @@ def _v4_request(
 
 def _v4_response(*, method: str, path: str, params: dict | None = None):
     url, headers = _v4_endpoint(path)
-    return httpx.stream(method, url, headers=headers, params=params, timeout=10)
+    return httpx.stream(method, url, headers=headers, params=params, timeout=CONTROL_TIMEOUT_SECONDS)
 
 
 def main(arguments: Sequence[str] | None = None) -> None:

@@ -44,7 +44,7 @@ def compose_environment(tmp_path: Path) -> dict[str, str]:
         (control_dir / name).touch()
     return {
         name: value for name, value in os.environ.items()
-        if not name.startswith(("COMPOSE_", "SELF_HOST_"))
+        if not name.startswith(("COMPOSE_", "SELF_HOST_")) and name != "WORKER_TASK_QUEUE"
     } | {
         "SELF_HOST_IMAGE": IMAGE,
         "SELF_HOST_CONTROL_DIR": str(control_dir),
@@ -207,8 +207,9 @@ def test_optional_garage_bind_requires_an_existing_config(compose_command, compo
     }
 
 
+@pytest.mark.parametrize(("port", "published"), [("", "18081"), ("28082", "28082")])
 def test_saved_wrapper_keeps_preview_separate_from_shell_credentials(
-    tmp_path, compose_command, compose_environment
+    tmp_path, compose_command, compose_environment, port, published
 ):
     state = tmp_path / "saved fixture"
     (state / "deployment/v4").mkdir(parents=True)
@@ -219,12 +220,14 @@ def test_saved_wrapper_keeps_preview_separate_from_shell_credentials(
     (state / "compose-project").write_text(project)
     (state / "deployment.env").write_text(
         f"SELF_HOST_IMAGE={IMAGE}\nSELF_HOST_POSTGRES_PASSWORD={POSTGRES_PASSWORD}\n"
-        f"CONTROL_PLANE_TOKEN={CONTROL_TOKEN}\nSELF_HOST_API_PORT=28082\n"
+        f"CONTROL_PLANE_TOKEN={CONTROL_TOKEN}\nSELF_HOST_API_PORT={port}\n"
+        "WORKER_TASK_QUEUE=saved-queue\n"
         "RESEARCH_ALLOWED_DOMAINS=feed.example.invalid\n"
     )
     shell = compose_environment | {
         "CONTROL_PLANE_TOKEN": "other-fixture",
         "SELF_HOST_API_PORT": "29999",
+        "WORKER_TASK_QUEUE": "other-queue",
         "SALIENCE_PROJECT_OWNER_TOKEN": "private-owner",
         "SALIENCE_PROJECT_REGISTRY": "/unrelated/registry",
         "RESEARCH_ALLOWED_DOMAINS": "other.example.invalid",
@@ -237,9 +240,37 @@ def test_saved_wrapper_keeps_preview_separate_from_shell_credentials(
     assert config["name"] == project
     services = config["services"]
     assert "garage" not in services
-    assert services["api"]["ports"][0]["published"] == "28082"
+    assert services["api"]["ports"][0]["published"] == published
     assert services["api"]["environment"]["CONTROL_PLANE_TOKEN"] == CONTROL_TOKEN
+    assert services["worker"]["environment"]["WORKER_TASK_QUEUE"] == "saved-queue"
     assert services["worker"]["environment"]["RESEARCH_ALLOWED_DOMAINS"] == "feed.example.invalid"
     assert all(not key.startswith("SALIENCE_PROJECT_") for service in services.values()
                for key in service.get("environment", {}))
     assert compose_config([*command, "--project-name", "other", "config"], shell).returncode != 0
+
+
+@pytest.mark.parametrize("queue", [None, "", "recovery-test"])
+def test_settings_and_compose_share_queue_selection(compose_command, compose_environment, queue):
+    from salience.config import Settings
+
+    if queue is not None:
+        compose_environment["WORKER_TASK_QUEUE"] = queue
+    expected = queue or "salience-phase-one"
+    assert Settings.from_mapping(compose_environment).worker_task_queue == expected
+    services = render_services(compose_command, compose_environment)
+    for name in ("api", "worker", "migrate"):
+        assert services[name]["environment"]["WORKER_TASK_QUEUE"] == expected
+
+
+def test_restart_queue_uses_rendered_worker_override(tmp_path, compose_command, monkeypatch):
+    from salience.workflows import worker
+
+    monkeypatch.setenv("WORKER_TASK_QUEUE", "ambient")
+    monkeypatch.delenv("COMPOSE_FILE", raising=False)
+    shutil.copy(ROOT / "compose.yaml", tmp_path / "compose.yaml")
+    (tmp_path / "compose.override.yaml").write_text(
+        "services:\n  worker:\n    environment:\n      WORKER_TASK_QUEUE: override-queue\n"
+    )
+    assert worker._compose_worker_queue(
+        project_directory=tmp_path, project_name="restart-config-test"
+    ) == "override-queue"
