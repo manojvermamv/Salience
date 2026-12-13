@@ -10,4 +10,4 @@ The retained prior image from `d9a15f3` exited with status `1` when started with
 - [x] Exercise the executor in the populated `0065` rollback integration. Verify the same inventory, history, and mock receipts around the child and retain the exact test evidence.
 - [x] Record candidate prerequisites and package the executor from detached commit `dd7376c7f9427bd8e2bba3576b305e61bc411ebd`. Target qualification requires an approved prior artifact and external readbacks for a populated claim that matches the candidate lock.
 
-[Deployment ABI](2026-12-04-p1-rollback-executor-wiring.md) · [Recovery design](../specs/2026-10-13-p1-production-recovery-and-alerts-design.md)
+[Deployment ABI](2026-12-01-p1-routed-deployment-wiring.md) · [Recovery design](../specs/2026-10-13-p1-production-recovery-and-alerts-design.md)

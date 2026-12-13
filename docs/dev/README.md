@@ -17,4 +17,4 @@ The [example deployment](example-deployment.md) walks through a Linux fixture ho
 
 The [documentation index](../README.md) links to the V4 blueprint, historical evidence, and formal qualification requirements.
 
-[Local creative projects](creative-projects.md) covers footage intake, assembly and private playback review.
+[Creative projects](creative-projects.md) covers provider selection, editing, signed delivery and private playback. See [remaining work](../remaining-work.md) for qualification limits.

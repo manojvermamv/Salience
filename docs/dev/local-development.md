@@ -23,3 +23,7 @@ The editable install exposes changes in `src/salience/` to the local Python envi
 - Use the [fixture API and CLI](api.md) to exercise a running stack.
 
 The `browser` extra and Chromium are needed for the browser-marked tests. Follow the [browser test setup](testing.md#optional-browser-tests) when your change affects the browser adapter.
+
+## Optional fixture waits
+
+Use `V4_FIXTURE_AUTOWAITS=1` only with `SALIENCE_DEPLOYMENT_MODE=fixture`, disabled effects, a private queue and an explicit `V4_FIXTURE_WAIT_OPERATOR` holding current `cycles:case_operator` in that workspace. Enroll retained cases explicitly. Notifications use the PostgreSQL fixture sink. [Wait contract](../v4/IMPLEMENTATION-BLUEPRINT.md#p1-item-6-local-runtime-and-wait-contract)

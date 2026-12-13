@@ -17,6 +17,29 @@ REPO_SPEC.loader.exec_module(REPOSITORY)
 
 
 class GateChecks(unittest.TestCase):
+    def test_retired_page_needs_exact_index_entry_and_preserved_snapshot(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            archive = root / "docs/archive/2026-09-22"
+            archive.mkdir(parents=True)
+            snapshot = archive / "old.md.snapshot"
+            snapshot.write_text("# Decision\n")
+            record = {"path": "old.md", "location": str(snapshot.relative_to(root)),
+                      "sha256": hashlib.sha256(snapshot.read_bytes()).hexdigest()}
+            index = archive / "README.md"
+            index.write_text("| `old.md` | [snapshot](<other.snapshot>) | retired |\n")
+            self.assertTrue(CHECK.historical_navigation_errors([record], root))
+            index.write_text("| `old.md` | [snapshot](<old.md.snapshot>) | retired |\n")
+            self.assertEqual(CHECK.historical_navigation_errors([record], root), [])
+            snapshot.write_text("# Changed\n")
+            self.assertTrue(CHECK.hash_errors([record], root, "location"))
+            index.write_text("| `old.md` | [snapshot](<old.md.snapshot>) | retained |\n")
+            self.assertTrue(CHECK.historical_navigation_errors([record], root))
+            (root / "old.md").write_text("# Missing heading\n")
+            self.assertTrue(CHECK.historical_navigation_errors([record], root))
+
     def test_admission_uniqueness_is_per_eligibility_revision(self):
         self.assertIn("One immutable admission disposition per (intent_id, eligibility_revision), with at most one admitted cycle per intent.", BLUEPRINT)
 
@@ -670,7 +693,7 @@ class GateChecks(unittest.TestCase):
             ["git", "ls-files", "--others", "--exclude-standard", "-z"], cwd=CHECK.ROOT
         ).split(b"\0")
         repository_paths = {os.fsdecode(path) for path in tracked + untracked if path}
-        artifact_roots = (".agents/", ".superpowers/sdd/", "docs/", "docs-new-arch/", "prompts/")
+        artifact_roots = (".agents/", ".superpowers/sdd/", "docs/")
         artifact_suffixes = {".md", ".json", ".html", ".snapshot", ".mermaid", ".b64", ".txt"}
         expected_paths = {
             path
@@ -901,7 +924,8 @@ class GateChecks(unittest.TestCase):
                 self.assertIn("production integration and target qualification", line.casefold())
                 self.assertNotIn("implementation and target qualification", line.casefold())
         initial_audit_lines = [
-            (CHECK.ROOT / path).read_text().splitlines()[2]
+            next(line for line in (CHECK.ROOT / path).read_text().splitlines()
+                 if line.startswith("**Initial audit/design checkpoint"))
             for path in ["docs/README.md", "docs/v4/validation.md", "docs/v4/progress.md"]
         ]
         self.assertTrue(all("implementation and target qualification NOT RUN" in line for line in initial_audit_lines))

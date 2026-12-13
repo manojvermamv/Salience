@@ -1936,15 +1936,15 @@
     },
     {
       "path": "tests/scripts/test_browser_documentation.sh",
-      "sha256": "59b70fd4e9eb4f91a65f235e7147e28585450e7f841ae2c39109107a2d8703e9"
+      "sha256": "5c1c10244cd52ab2a8e57d42826ffdb44dcffd18304de031edc3913b89d5a7c2"
     },
     {
       "path": "tests/scripts/test_phase_7_8_documentation.sh",
-      "sha256": "292941f2a3c554a8fa565c3cff010d3f8a99776400a0b2695f3445c2e746a2a4"
+      "sha256": "8d5531883b788649a625db4d6e0562ff5be7f4f1f13e3010a182b8399d57053a"
     },
     {
       "path": "tests/scripts/test_phase_9_documentation.sh",
-      "sha256": "f0544fcb9706e15bb1253acdf388cd9fa1db5f2418f25c8326be93f2ea0264f4"
+      "sha256": "957ed1c44ca5a5ee0b0190d9aa2732bb0c2335da621f4f9a3cdc9cfe77f01d1c"
     },
     {
       "path": "tests/scripts/test_verify_browser_evidence.sh",

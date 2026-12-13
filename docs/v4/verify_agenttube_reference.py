@@ -37,11 +37,6 @@ EVIDENCE_CLASSES = {
     "release_approval",
 }
 REFERENCE_GITLINK = "youtube-automation-agent"
-SUBMODULE_CONFIG = {
-    "submodule.youtube-automation-agent.path": REFERENCE_GITLINK,
-    "submodule.youtube-automation-agent.url": UPSTREAM_URL,
-    "submodule.youtube-automation-agent.branch": BRANCH_HINT,
-}
 TEXT_SUFFIXES = {
     ".bash",
     ".cfg",
@@ -61,7 +56,7 @@ TEXT_SUFFIXES = {
     ".yml",
 }
 TEXT_FILENAMES = {"Dockerfile", "Containerfile", "Makefile", "Procfile"}
-SKIP_SCAN_DIRS = {".git", ".venv", "__pycache__", "node_modules", "youtube-automation-agent"}
+SKIP_SCAN_DIRS = {".git", ".venv", "__pycache__", "node_modules"}
 UPSTREAM_REFERENCE = re.compile(
     r"youtube[-_]automation[-_]agent|darkzogx/youtube-automation-agent|agenttube",
     re.IGNORECASE,
@@ -264,87 +259,17 @@ def _git(root: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-def validate_gitlink(root: Path, manifest: dict) -> list[str]:
-    """Check .gitmodules and the staged gitlink without initializing it."""
-    errors: list[str] = []
-    if not _is_mapping(manifest):
-        return ["gitlink validation requires an evidence manifest object"]
-    upstream = manifest.get("upstream")
-    expected_pin = upstream.get("pin") if _is_mapping(upstream) else None
-    if expected_pin != PIN:
-        errors.append(f"manifest pin for the gitlink must be {PIN}")
-
-    modules_file = root / ".gitmodules"
-    if not modules_file.is_file():
-        errors.append(".gitmodules is missing")
-    else:
-        config = subprocess.run(
-            ["git", "config", "--file", str(modules_file), "--get-regexp", r"^submodule\..*"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if config.returncode != 0:
-            errors.append(f"could not read .gitmodules entries: {config.stderr.strip() or config.returncode}")
-        else:
-            records: list[tuple[str, str]] = []
-            for line in config.stdout.splitlines():
-                key, separator, value = line.partition(" ")
-                if not separator:
-                    errors.append(f"invalid .gitmodules entry: {line!r}")
-                else:
-                    records.append((key.lower(), value))
-            if len(records) != len(SUBMODULE_CONFIG) or dict(records) != SUBMODULE_CONFIG:
-                errors.append(".gitmodules must contain only the approved path, HTTPS URL, and master branch hint")
-
+def retired_reference_errors(root: Path) -> list[str]:
+    """Preserve the historical evidence without a checkout or dependency."""
+    errors = []
     index = _git(root, "ls-files", "--stage", "--", REFERENCE_GITLINK)
-    if index.returncode != 0:
-        errors.append(f"could not read the Git index for {REFERENCE_GITLINK}: {index.stderr.strip() or index.returncode}")
-    else:
-        entries = [line for line in index.stdout.splitlines() if line]
-        if len(entries) != 1:
-            errors.append(f"Git index must contain one gitlink entry for {REFERENCE_GITLINK}; found {len(entries)}")
-        else:
-            metadata, separator, indexed_path = entries[0].partition("\t")
-            fields = metadata.split()
-            if not separator or len(fields) != 3:
-                errors.append(f"invalid Git index entry for {REFERENCE_GITLINK}: {entries[0]!r}")
-            else:
-                mode, object_id, stage = fields
-                if indexed_path != REFERENCE_GITLINK or mode != "160000" or object_id != PIN or stage != "0":
-                    errors.append(
-                        f"Git index must contain mode 160000, pin {PIN}, stage 0 at {REFERENCE_GITLINK}; found {entries[0]!r}"
-                    )
-
-    worktree = root / REFERENCE_GITLINK
-    git_metadata = worktree / ".git"
-    if git_metadata.exists():
-        result = _git(worktree, "rev-parse", "HEAD")
-        if result.returncode != 0:
-            errors.append(f"initialized submodule HEAD could not be read: {result.stderr.strip() or result.returncode}")
-        elif result.stdout.strip() != PIN:
-            errors.append(f"initialized submodule HEAD must match gitlink pin {PIN}; found {result.stdout.strip()!r}")
-
-        symbolic_ref = _git(worktree, "symbolic-ref", "--quiet", "HEAD")
-        if symbolic_ref.returncode == 0:
-            errors.append(
-                f"initialized submodule must be detached at gitlink pin; HEAD names {symbolic_ref.stdout.strip()!r}"
-            )
-        elif symbolic_ref.returncode != 1:
-            errors.append(
-                "initialized submodule detached HEAD check failed: "
-                f"{symbolic_ref.stderr.strip() or symbolic_ref.returncode}"
-            )
-
-        status = _git(worktree, "status", "--porcelain", "--untracked-files=all")
-        if status.returncode != 0:
-            errors.append(
-                f"initialized submodule status check failed: {status.stderr.strip() or status.returncode}"
-            )
-        elif status.stdout:
-            errors.append(
-                f"initialized submodule worktree must be clean; git status found changes: {status.stdout!r}"
-            )
+    if index.returncode or index.stdout:
+        errors.append(f"expected no tracked checkout at {REFERENCE_GITLINK}")
+    modules = root / ".gitmodules"
+    if modules.exists():
+        config = _git(root, "config", "--file", ".gitmodules", "--list")
+        if config.returncode or UPSTREAM_REFERENCE.search(config.stdout):
+            errors.append("invalid metadata or retired upstream in .gitmodules")
     return errors
 
 
@@ -426,7 +351,7 @@ def verify(root: Path = ROOT) -> list[str]:
             errors.append(f"could not read evidence manifest: {exc}")
             manifest = {}
     errors.extend(validate_manifest(manifest, root))
-    errors.extend(validate_gitlink(root, manifest))
+    errors.extend(retired_reference_errors(root))
     errors.extend(validate_reference_boundary(root))
     return errors
 

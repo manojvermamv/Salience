@@ -1,16 +1,8 @@
 # AgentTube reference and native adoption design
 
-**Status:** Base bounded reference-only slice implemented; immutable-worktree guard verified; native adoption remains gated
+**Historical decision, October 13, 2026.** The source checkout has been retired. Only the research evidence and design comparisons remain. Native work requires separate phase approval.
 
-**Date:** 2026-10-13
-
-**Decision scope:** Preserve a pinned, reference-only upstream checkout and adopt selected product workflows through Salience's existing V4 contracts. User approval on 2026-10-13 released the first bounded submodule/evidence slice, now present in this checkout; it did not authorize implementation of native P2–P7 behavior or external effects.
-
-## Purpose and success
-
-Use the YouTube Automation Agent repository (also called AgentTube in the research reports) as a durable, inspectable product reference for onboarding, resumable content production, review, analytics, and experiments. Salience remains the runtime and system of record. Native adoption must fit the V4 governance, durable execution, recovery, publication, and evidence model rather than coupling Salience to the upstream application's runtime or database.
-
-The base reference-only slice is implemented: the pinned checkout, durable source evidence, and repository-boundary checks are present. The immutable-worktree guard was completed in commit `72181d1bacb61c3bda01f8f7c4f5797a8adec68d`: the AgentTube contract suite passed 17/17, the reference verifier passed, documentation tests passed 15/15, and the consolidated documentation self-test passed. For an initialized checkout, the verifier requires `HEAD` to match the exact gitlink pin, `HEAD` to be detached, and `git status --porcelain --untracked-files=all` to report clean; it fails on tracked or untracked changes and status-check errors, and skips the worktree-status check when the submodule is uninitialized. See the [immutable reference guard plan](../plans/2026-10-13-agenttube-immutable-reference-guard.md). This evidence establishes repository-boundary enforcement only. Native adoption succeeds only when each selected workflow is mapped to authoritative V4 requirements and qualified by its phase-specific evidence. Salience does not install, import, start, or credential the upstream project, and no adoption step changes today's effect, release, or merge gates. The submodule, upstream test results, and generic adapter interfaces do not establish native feature readiness.
+The original checkout guard at `72181d1bacb61c3bda01f8f7c4f5797a8adec68d` passed 17 reference tests, 15 documentation tests and the consolidated self-test. Its detached-worktree requirement applied only while the gitlink existed. The [current verifier](../../v4/verify_agenttube_reference.py) checks the four report hashes, rejects reintroduction of the dependency and guards runtime and CI separation.
 
 ## Evidence boundary
 
@@ -18,7 +10,7 @@ The reviewed upstream is `darkzOGx/youtube-automation-agent` at commit `e26792ae
 
 There are two distinct upstream verification records. The architecture and operations audits are source reviews and do not claim behavioral test execution. The later synthesis records a disposable checkout at the same pinned commit where `npm ci`, lint, and the 47-case system suite passed; no setup, OAuth, live provider, paid generation, or real publishing call ran. This establishes repeatable non-live behavior for that checkout only, not security approval, production readiness, or suitability as a Salience dependency.
 
-The bounded reference-only slice is implemented in this checkout: `.gitmodules` and the root gitlink point to the pinned commit, and the initialized reference checkout, tracked research, evidence manifest, verifier, and focused guard suite are present. The comparative audit's 13 boundary-test result is earlier baseline evidence; current immutable-worktree acceptance is recorded above. These checks establish repository pinning and separation only. They do not mean Salience ran the AgentTube server or scheduler, and the recorded upstream package/lint/system results do not qualify a Salience runtime or production use.
+The earlier 13 boundary tests covered repository separation only.
 
 The Salience gap audit inspected repository HEAD `e7a24a38ef920da3af071a51a288b859db9aaef1`. The V4 progress and blueprint bind the 116 focused and 614 full non-live results to application candidate `7878208e7a353f93bb70279ad0dd7f0760f93ec4`; those results do not qualify the inspected HEAD. The remaining exact-head review/verification and open P1/RG0/RG1 work remain the immediate handoff. Current evidence supports local fixtures and design contracts, not production effects.
 
@@ -31,14 +23,7 @@ The binding current-state constraints are:
 
 ## Selected approach and alternatives
 
-Keep the completed root-level, pinned reference submodule only for comparison; the AgentTube application is not a wholesale port target. Consider an individual capability or implementation idea only when a recorded comparison with Salience's current equivalent shows it is useful and materially better for Salience. Any selected work is reimplemented natively against generic multi-platform contracts and existing V4 safety gates, preserving upstream provenance without adding its runtime to Salience's dependency or authority boundary. Retain PostgreSQL, Temporal, outbox/inbox, scoped grants, typed recovery, rights, budgets, and release gates as the native foundation.
-
-| Approach | Trade-off | Decision |
-| --- | --- | --- |
-| Import or package AgentTube as a runtime/service | Gives quick access to existing YouTube flows, but brings a single-process SQLite/cron design, broad local credential model, a YouTube-only contract, and independent security/recovery boundaries. | Rejected. It cannot own Salience workflows, data, credentials, or effects. |
-| Fork or copy selected upstream code | Allows local changes, but creates source divergence, license/dependency obligations, and an ongoing merge burden while still requiring translation to Salience contracts. | Rejected for this adoption. Reconsider only through a separate reviewed proposal with a concrete code-level need. |
-| Keep only written research, with no source reference | Avoids Git submodule mechanics, but loses an exact source snapshot and a simple reviewed-diff path for future comparisons. | Not selected. The pinned read-only reference is useful evidence when its boundary is enforced. |
-| Pinned reference submodule; implement selected behavior natively | Adds a small source-navigation/update obligation, while preserving provenance and a clean runtime boundary. | Selected. |
+Keep written research with upstream commit and licence provenance. This removes checkout maintenance while retaining the evidence used to evaluate individual capabilities. Do not import the application, credentials, scheduler or database schema.
 
 ### Comparison and adoption decisions
 
@@ -53,19 +38,9 @@ AgentTube is an immutable reference, not a wholesale port target. Before adoptin
 
 “Adapt concept” and “Reimplement natively” never authorize copying or modifying upstream source, runtime, or schema. Any selected work requires a provenance/licensing review and bounded acceptance tests for its approved scope; these decisions do not satisfy a phase gate or grant effect authority.
 
-## Submodule contract
+## Reference boundary
 
-The completed repository slice records `youtube-automation-agent/` at the Salience repository root with upstream URL `https://github.com/darkzOGx/youtube-automation-agent`, `branch = master` as an update hint only, and the superproject gitlink pinned at `e26792ae00dc1ec2434faf32632896609396dfad`. Builds and normal development never follow the branch head automatically. Future pin changes remain separate reviewed source changes.
-
-The initialized submodule worktree is an immutable reference: it must remain clean, detached at the exact commit recorded by the superproject gitlink, with `git -C youtube-automation-agent status --porcelain` empty. Do not apply local patches or commits, switch branches, rebase, generate files, install dependencies, or edit anything inside it. If the initialized worktree is dirty or its `HEAD` differs from the gitlink, stop reference comparison and adoption work, then restore or reinitialize it at the exact pinned upstream commit. Do not preserve local AgentTube changes as project work through a stash, commit, or patch.
-
-In this design, “port” means reimplementing selected observable behavior natively in Salience-owned source, contracts, and tests after the owning phase's design and acceptance are approved. It never means copying or modifying upstream source, runtime, or schema. AgentTube remains unchanged; the existing licensing and dependency review boundaries still apply.
-
-The path is reference material only. Salience source, packaging, container images, and deployment must not import from it, copy it into a runtime artifact, install its dependencies, start its server or scheduler, or pass it credentials. Normal Salience CI checks out and tests Salience without initializing the submodule or installing its package graph. If a future comparative benchmark is useful, run it as a separately pinned, disposable, non-live, manually or schedule-triggered job with no Salience or provider credentials; it cannot qualify a V4 gate.
-
-Do not adopt the upstream single-process runtime, SQLite or local-file persistence, cron or in-memory/process-local coordination, optional API authentication, credential model, database/schema, data, source code, or dependency graph. Native coordination and authority remain on the V4 PostgreSQL, Temporal, outbox/inbox, identity, and scoped-grant contracts. Any proposal to reuse upstream code or dependencies requires a separate concrete code-level proposal and license, dependency, security, and V4-boundary review before consideration; it does not inherit runtime or effect authority.
-
-An upstream update is a deliberate source change, not a routine dependency refresh. It requires a reviewed commit diff from the old pin to the proposed, unmodified upstream commit, refreshed architecture and operations research, updated capability and gap findings, license and dependency/security review, and a reviewed superproject change limited to `.gitmodules` metadata and the gitlink. The AgentTube worktree itself remains untouched. Never preserve local AgentTube changes through a stash, commit, or patch. Keep the branch hint separate from the pin. No upstream release, tag, or README claim changes Salience's eligibility or active routing.
+Do not initialize or vendor an upstream checkout. Review provenance, terms, dependencies and the commit diff before using newer research. Preserve prior evidence independently.
 
 ## Native target architecture
 
@@ -115,11 +90,12 @@ This adoption is additive to the current blueprint, not a replacement phase plan
 
 The [program sequence](2026-10-13-v4-multiplatform-autonomy-program-sequence.md) is the current ordered navigation for this work; this adoption design does not override it.
 
-This is an umbrella architecture decision, not one implementation unit. Do not create a single plan that spans P2–P7. The pinned reference submodule and its durable research/evidence record are already complete. Each future native vertical slice—readiness/manifests, scene graph and repair, each platform adapter, analytics/learning, experiments, and capability evolution—receives its own phase-owned design, acceptance tests, migration/rollback contract, and implementation plan when its existing V4 entry gate is reached.
+This is an umbrella architecture decision, not one implementation unit. Do not create a single plan that spans P2–P7. Each future native vertical slice—readiness/manifests, scene graph and repair, each platform adapter, analytics/learning, experiments, and capability evolution—receives its own phase-owned design, acceptance tests, migration/rollback contract, and implementation plan when its existing V4 entry gate is reached.
 
 | Order | Existing phase / gate | Native adoption work | Entry and exit boundary |
 | --- | --- | --- | --- |
-| 0 | Active P1 / RG1, plus RG0 | Resume exact-head Task 10 review and final local verification, then complete open P1 policy, production routing/revocation, schedule/fencing, recovery/alert, and external RG0/RG1 acceptance from the current matrix. | First work. Reuse completed P0/P1 increments and dated evidence; preserve zero effects and held release. No submodule or AgentTube workflow can close a P1 row. |
+
+| 0 | Active P1 / RG1, plus RG0 | Complete open P1 policy, production routing/revocation, schedule/fencing, recovery/alert, and external RG0/RG1 acceptance from the current matrix. | First work. Reuse completed P0/P1 increments and dated evidence; preserve zero effects and held release. No submodule or AgentTube workflow can close a P1 row. |
 | 1 | P2 / RG2 | Add the minimum versioned capability/readiness proposals; deliver the native content/scene graph and selective repair mapped to R04/R20/R24/R54; complete the YouTube upload/readback/reconciliation path, then qualify each additional platform independently. | Starts only after applicable RG1 prerequisites. P2's existing creative, storage, and publication acceptance remains binding; unsupported adapters stay disabled. The blueprint remains the requirement authority; no parallel graph contract is created here. |
 | 2 | P3 / RG3 | Add read-only analytics adapters, canonical metric/window and missingness semantics, outcome attribution, correction invalidation, and proposal-only learning. | Requires qualified publication evidence for live observation; fixture observations remain explicitly fixture-scoped. Learning does not alter production behavior. |
 | 3 | P4 / RG4 | Add frozen strategy experiments with assignment/exposure, mature evaluation, guardrails, control restoration, separately authorized promotion, and rollback. | Requires P3 evidence and P1 context. No extra content cycles or self-promotion. |
@@ -133,7 +109,8 @@ Phase ownership, migrations, requirements, and verification remain in [the V4 im
 
 The design is ready to move into separate implementation planning only when each relevant criterion is represented by phase-owned evidence:
 
-1. `.gitmodules` records the specified root path, upstream URL, and `master` update hint; the committed gitlink points exactly to `e26792ae00dc1ec2434faf32632896609396dfad`.
+1. Verify the frozen reports and manifest against the reviewed revision without an upstream checkout.
+
 2. Normal Salience CI, packaging, and deployment do not initialize, install, import, copy, start, or credential the submodule. Any benchmark is isolated, disposable, non-live, and pinned.
 3. An upstream pin change contains a reviewed old-to-new diff, refreshed architecture/operations/gap research, capability matrix, and license/dependency/security review.
 4. The active P1 Task 10 and remaining acceptance sequence continues from the current worktree state; completed P0/P1 slices are not replayed. Current effect and gate constraints remain unchanged throughout adoption work.
@@ -149,12 +126,13 @@ The design is ready to move into separate implementation planning only when each
 14. Stop/revocation, review, and recovery retain audit history and unresolved liabilities; rollback never silently retries or discards an external effect.
 15. Migrations and rollback follow the existing additive V4 phase contracts, preserve historical identifiers and evidence, and never fabricate missing authority, provider outcomes, or analytics.
 16. Every release claim cites exact source, configuration, dependency, account/scope, command, result, and artifact identity; fixture, upstream, private/sandbox, and production evidence remain visibly distinct.
-17. When initialized, the reference worktree is clean, detached at the exact superproject gitlink commit, and has empty `git -C youtube-automation-agent status --porcelain --untracked-files=all` output. The repository verifier fails for a dirty initialized reference and for an initialized `HEAD` that does not exactly match the gitlink. On either failure, work stops until the checkout is restored or reinitialized at the exact pin; no local changes are retained as project work.
+17. Reject reintroduction of the retired gitlink, configuration or vendored root path.
+
 18. Every considered capability or implementation idea has a recorded comparison with Salience's current equivalent and one disposition: keep Salience, adapt concept, reimplement natively, or reject. Adoption is limited to candidates shown useful and materially better; selected work fits generic multi-platform contracts and existing safety gates, has provenance/licensing review, and uses bounded acceptance tests after owning-phase approval. AgentTube as a whole is never a port target.
 
 ## Migration and rollback
 
-The reference submodule requires no Salience schema migration. A future pin update changes only the reviewed superproject `.gitmodules` metadata and gitlink to an unmodified upstream commit; reverting an update restores the prior reviewed pin. It does not change the AgentTube worktree, application runtime, or canonical records. Do not import AgentTube SQLite databases, credentials, media, or analytics as part of this adoption; any future data transfer requires a separate purpose, rights, schema mapping, and reconciliation design.
+Removing the reference changes no application schema or runtime state.
 
 Native features use the existing P2–P7 migration boundaries. Add versioned sidecar records and readers, preserve old contracts, backfill only facts supported by source evidence, and mark unknown legacy provenance or authority explicitly. Use feature-level enablement only after the owning phase gate passes. For rollback, stop new work and dispatch, retain workflow histories, media manifests, review decisions, assignments, receipts, cases, and unsettled liabilities; keep compatible workers for already-started histories; rebuild projections from canonical records; and reconcile external operations before resuming. Do not use destructive schema downgrade or reset as routine rollback. Follow each phase's migration and rollback contract in the blueprint.
 
@@ -169,7 +147,7 @@ This design is informed by the tracked research reports reviewed against upstrea
 | `docs/research/youtube-agent/salience-gap-audit.md` | `93c0822ca6ed4b965b699d8b28567ad51d537464783e3a482c9c621990fc331a` |
 | `docs/research/youtube-agent/orchestrator-synthesis.md` | `8055a07720d022fdd469266c9e90ae69264b5b129f0f6c7cebfe7e359dea7a14` |
 
-These tracked reports provide durable source provenance, while their hashes and the pinned gitlink remain reference evidence rather than release qualification. Before later native implementation, refresh the research only through the project's documentation/evidence process when the pin or evidence changes. Update this spec and the V4 blueprint together when a reviewed decision changes; keep historical progress and evidence immutable, and do not mark a phase complete from this design document. Upstream updates always require the reviewed diff and refreshed research described above.
+The [manifest](../../v4/agenttube-adoption-evidence.json) preserves the original research. No report grants release authority.
 
 ## Exclusions
 

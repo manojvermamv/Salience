@@ -1,6 +1,6 @@
 # Salience qualification program
 
-This index serves project managers tracking dependencies, deliverables, and release decisions. The matrix and release ledger record formal status. [Qualification matrix](../../v4/p1-qualification-matrix.json) · [Release ledger](../../v4/p0-release.json)
+Use the [remaining-work checklist](../../remaining-work.md) for open tasks. This page records sequencing and decisions. The matrix and release ledger record formal status. [Qualification matrix](../../v4/p1-qualification-matrix.json) · [Release ledger](../../v4/p0-release.json)
 
 | Order | Deliverable | Dependency or exit evidence |
 | --- | --- | --- |

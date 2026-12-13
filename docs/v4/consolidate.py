@@ -58,7 +58,7 @@ The browser verifier requires externally provisioned Playwright Chromium and rep
 - [Inventory and preservation record](docs/v4/inventory.json)
 - [Documentation transition checkpoint](docs/v4/progress.md)
 - [Historical archive and restoration instructions](docs/archive/2026-09-22/README.md)
-- [Original V4 design sources](docs-new-arch/README.md)
+- [Original V4 design sources](docs/design/README.md)
 - [Historical Phase 1–9 interactive architecture](docs/salience-phase-1-9.architecture.html)
 
 Historical diagrams describe prior implementation boundaries; the blueprint contains the complete V4 target overview and focused workflows.

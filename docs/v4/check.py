@@ -240,11 +240,30 @@ def hash_errors(records: list[dict], root: Path, location_key: str = "path") -> 
 
 def historical_navigation_errors(records: list[dict], root: Path) -> list[str]:
     errors = []
+    directory = root / "docs/archive/2026-09-22"
+    index = set((directory / "README.md").read_text().splitlines())
     for record in records:
         if record["path"] == record["location"]:
             continue
         archive = root / record["location"]
         if not archive.is_file():
+            continue
+        if record["path"].startswith("docs-new-arch/"):
+            # These are live design files, still byte-checked against the original inventory.
+            if archive != root / "docs/design" / Path(record["path"]).name:
+                errors.append(f"unexpected design location: {record['path']}")
+            continue
+        original = root / record["path"]
+        if not archive.is_relative_to(directory):
+            errors.append(f"unexpected archive location: {record['path']}")
+            continue
+        link = f"| `{record['path']}` | [snapshot](<{archive.relative_to(directory)}>) |"
+        if link + " retired |" in index:
+            if original.exists() or original == root / "README.md":
+                errors.append(f"invalid retirement: {record['path']}")
+            continue
+        if link + " retained |" not in index or not original.is_file():
+            errors.append(f"missing original or archive mapping: {record['path']}")
             continue
         raw = archive.read_bytes()
         if record.get("encoding") == "base64":
@@ -410,7 +429,7 @@ def verify(root: Path, draft: bool = False) -> tuple[list[str], dict]:
         local = [record for record in dispositions["files"] if record not in durable]
         errors += hash_errors([record for record in local if (root / record["location"]).exists()], root, "location")
         documents = [root / "README.md"]
-        for folder in ["docs", "docs-new-arch", "prompts", ".agents"]:
+        for folder in ["docs", ".agents"]:
             documents.extend((root / folder).rglob("*.md"))
     for path in documents:
         errors += link_errors(path, path.read_text(), root)

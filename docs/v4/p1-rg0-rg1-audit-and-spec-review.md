@@ -885,11 +885,12 @@ The original fixture run checks a retained closure during its durable wait. [Ver
 
 | Path | SHA-256 |
 | --- | --- |
-| `README.md` | `c7e14bf2494c61027924dfe4dcb1bb1bedd32c8e1af1eea850b336a911a0ab01` |
-| `docs/v4/validation.md` | `723e5f9d26b126a9ff06127e2be10ec96787fdb3702169775a3ea7034ebff852` |
-| `docs/v4/progress.md` | `41e5344d30d1f840d9769d596e2814a4c61c98f2bd10ae42d18a1ace65b5c86f` |
-| `docs/v4/IMPLEMENTATION-BLUEPRINT.md` | `6c7448e46e1e0e245a99c08359cb1c19cbfcba8a3af39b14e6278f9f4a7e07bd` |
-| `docs/v4/evidence-lock.json` | `8ee93336db5846d865136c63fdf36791209a3bdbf2f65b89cfee8a9d6c2a991c` |
-| `docs/v4/p1-qualification-matrix.json` | `d2a6cafd9a0c7f4923274781e73cfd9e3ffda5cecf1c871047e8e2bfc5092d4f` |
-| `docs/v4/test_checks.py` | `2b602a1c0447fda68367c4facbc677bc23bc30295014463df253f572fa358ab5` |
-| `docs/README.md` | `ffc3642529a438a2fe6ff27c28dd844f573116eb79f064490ce24af2c6f2dbdb` |
+| `README.md` | `4a24f5a1843ca2a198ab1e98945a741a4d54a5cb98d4574e95893c4fe96a9c65` |
+| `docs/v4/validation.md` | `c82df8b4ca6468e152e355ff8d370ae44e4b755d452b83dafab0f5ccd3dc8d53` |
+| `docs/v4/progress.md` | `ec4edd8c80452f488bebe3f402e9c00e461e2dd3131eaa1ff03317ac742926a1` |
+| `docs/v4/IMPLEMENTATION-BLUEPRINT.md` | `a18ddaf7ace5547e5c555a2c92154415d1f2790f4ce950ec1ecebfec3c92bfee` |
+| `docs/v4/evidence-lock.json` | `957b4d153eb29804e9b90c15b02ae42e56f44fabc00869c5e0feece6b570c095` |
+| `docs/v4/p1-qualification-matrix.json` | `e9e5162fda83982786732842e3e662bacba971acaa3c2281900c96235431dbd6` |
+| `docs/v4/test_checks.py` | `053ab2f1dac36b7e61f483a8e87829cac5a53d0ac59d8723c3f310563117f72a` |
+| `docs/README.md` | `908c40aa8fa3752b637e48df98a526d35358b2d5bc30ea300af878ce47d5edae` |
+| `docs/superpowers/specs/2026-10-13-v4-multiplatform-autonomy-program-sequence.md` | `7229f3877fbe89703ed68ec693f33fd9adca1d80ad57ed64f077bad2aa5a1910` |

@@ -1,7 +1,7 @@
 {
   "sources": [
     {
-      "path": "docs-new-arch/ArchV4-implementation-notes.md",
+      "path": "docs/design/ArchV4-implementation-notes.md",
       "sha256": "6378d46cc347b84a1e8983263ba860faab2c44c81e84c12c32b7d2724fc0f078",
       "begin": "<!-- V4 NOTES BEGIN -->",
       "end": "<!-- V4 NOTES END -->",
@@ -186,7 +186,7 @@
       ]
     },
     {
-      "path": "docs-new-arch/ArchV4.mermaid",
+      "path": "docs/design/ArchV4.mermaid",
       "sha256": "44a0cf58e7f18129f3c6cdd8e8c5f179f0211f830456b59f0e9b48a3b9185809",
       "begin": "<!-- V4 OVERVIEW BEGIN -->",
       "end": "<!-- V4 OVERVIEW END -->",

@@ -2,6 +2,8 @@
 
 Run the commands from the repository root in the [developer Python environment](local-development.md). The normal regression lane uses fixtures and excludes live tests. [CI workflow](../../.github/workflows/v4-documentation.yml)
 
+Media tests require both `ffmpeg` and `ffprobe` on PATH. Check `ffmpeg -version` and `ffprobe -version` before running the full suite. Missing binaries can cause tests to stop before checking provider limits or cancellation.
+
 ## Test services
 
 The pytest session starts PostgreSQL and Temporal through the base Compose file and migrates the test database before running tests. This setup runs for individual pytest files as well as the full suite. It connects to the containers' network addresses directly. Use Linux Docker networking, or provide both `TEST_DATABASE_URL` and `TEST_TEMPORAL_TARGET` for reachable disposable test services. The test hook skips service startup and migrations when both variables are set, so provision the schema beforehand. Some migration tests create and drop additional databases. [Pytest provisioning](../../tests/conftest.py)
@@ -50,3 +52,7 @@ python3 docs/v4/check.py --self-test
 ```
 
 The checker compares the implementation evidence against the recorded candidate, checks documentation links and archives, and runs negative controls in self-test mode. A change in hashed application inputs can require updating current evidence through the [qualification process](../v4/IMPLEMENTATION-BLUEPRINT.md#current-execution). [Documentation checker](../v4/check.py)
+
+## Historical checks
+
+Use isolated fixture services for `bash scripts/verify-phases-7-8.sh` and `bash scripts/verify-phase-9.sh`. The fixtures exercise explicit budget reservations and actual-cost settlement. Check the stored records for durable reservation/actual settlement and verified webhook deduplication. The [Phase 1–9 map](../salience-phase-1-9.architecture.html) records that scope. Browser input remains `untrusted_external`. External acceptance remains NOT RUN. See [current evidence](../v4/validation.md#self-host-reconciliation).
