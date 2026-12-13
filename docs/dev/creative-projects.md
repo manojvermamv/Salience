@@ -287,10 +287,28 @@ any opted-in `defaults.likeness` and `defaults.voice`, and optional
 null to clear that role. Use `put speech --slot N` for a shot with a voice override.
 Platform derivatives also require the corresponding export profile in consent.
 
-Local personal generation requires an approved executable with the applicable
-`local_avatar_inputs`, an `avatar_attempt_id` UUID, and a usable private Linux
-network namespace. An interrupted ID stays reserved until the operator has
-reconciled the attempt. Salience checks rights before fetching inputs, before
-execution, and before releasing the output. Revocation blocks later protected
-reuse and delivery. It preserves earlier revision and review metadata. An
-operator must handle bytes already downloaded outside Salience.
+### Personal worker isolation
+
+Personal generation is disabled. The configured route refuses personal inputs.
+The local registry path checks authorization and stops before fetching protected
+bytes, even if the network namespace probe succeeds. An executable digest,
+`local_avatar_inputs` and an `avatar_attempt_id` do not grant isolation.
+Ordinary fictional generation still requires trusted, operator-approved workers.
+
+- A private network namespace leaves the worker with the launching user's file
+  access. A clean environment and private working directory cannot prevent
+  reads of sibling files, local sockets or process data.
+- A disposable non-root container can restrict mounts, processes and networking.
+  Fixture checks covered a read-only root, no host project mounts, loopback only
+  and no Docker socket. This does not qualify a media worker. Giving the worker
+  access to the container daemon would defeat this boundary.
+- A dedicated disposable VM could isolate the kernel too. This option is
+  untested and requires a separate trusted launcher.
+
+Before enabling personal generation, qualify a pinned worker with only approved
+read-only inputs and a bounded output area. Verify host file, socket, credential
+and network denial, resource limits, cleanup of descendants after cancellation,
+and rejection of stale or revoked inputs on retry and release. Keep the existing
+role and revision checks. An interrupted attempt ID stays reserved. Revocation
+blocks later protected reuse and delivery while preserving historical metadata.
+Operators must handle copies already downloaded outside Salience.

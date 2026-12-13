@@ -310,6 +310,9 @@ def _check_avatar_isolation() -> None:
         )
     except (OSError, subprocess.SubprocessError) as error:
         raise ValueError("isolated local avatar worker networking is unavailable") from error
+    # A network namespace leaves host files, processes and local sockets reachable.
+    # No reviewed personal worker sandbox is available, even if unshare succeeds.
+    raise ValueError("personal worker isolation is unavailable beyond networking")
 
 
 def _route_duration(project: Project, manifest: dict, route: Route, reviewed: _Request) -> float:
@@ -447,8 +450,10 @@ def generate_candidate(
     if route is not None:
         duration = _route_duration(project, manifest, route, reviewed)
         provenance["route"] = route.pin
-        if reviewed.avatar_attempt_id is not None or any(item.get("avatar_inputs") for item in records.values()):
+        if reviewed.avatar_attempt_id is not None:
             raise ValueError("configured routes cannot use personal media")
+    if any(item.get("avatar_inputs") for item in records.values()):
+        raise ValueError("named worker inputs cannot use personal media")
     if recipe is not None:
         if recipe.language.casefold() != project.plan_for(manifest).video_intent.language.casefold():
             raise ValueError("generation recipe language differs from the plan")
@@ -468,8 +473,8 @@ def generate_candidate(
                     speech_record = manifest.get("shot_speech", {}).get(str(slot))
             if speech_record is None or speech_record["sha256"] != recipe.speech_sha256:
                 raise ValueError("generation recipe speech input differs from the project revision")
-            if route is not None and speech_record.get("avatar_inputs"):
-                raise ValueError("configured routes cannot use personal speech")
+            if speech_record.get("avatar_inputs"):
+                raise ValueError("worker recipes cannot use personal speech")
             provenance["speech_input_rights"] = speech_record["rights"]
         document = recipe.model_dump(exclude_none=True)
         provenance["generation_recipe"] = document

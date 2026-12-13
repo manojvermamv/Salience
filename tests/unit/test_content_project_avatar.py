@@ -302,3 +302,28 @@ esac
     assert client.get("/review/fixture/master.mp4").status_code == 409
     with pytest.raises(ValueError, match="revoked"):
         assemble_project(project, 7)
+
+
+def test_working_network_namespace_does_not_grant_personal_worker_access(generation, tmp_path, monkeypatch):
+    from salience.creative import project_avatars, project_generation
+
+    project, request = generation
+    monkeypatch.setattr(project_avatars, "authorize_avatar", lambda *args, **kwargs: {"content_hash": "a" * 64})
+    monkeypatch.setattr(project_generation.subprocess, "run", lambda *args, **kwargs: None)
+    monkeypatch.setattr(project_avatars, "stage_avatar_media", lambda *args: pytest.fail("media retrieved"))
+    project_avatars.select_avatars(project, 1, {
+        "program_id": str(uuid4()), "territory": "GB", "channel": "video",
+        "selection": {"defaults": {"likeness": {"artifact_id": str(uuid4()), "revision": 1}}},
+    })
+    registry, _ = _worker(tmp_path, "exit 1")
+    policy = json.loads(registry.read_bytes())
+    policy["providers"]["fixture"]["local_avatar_inputs"] = ["likeness"]
+    registry.write_text(json.dumps(policy))
+    request.update(revision=2, avatar_attempt_id=str(uuid4()))
+    approval = tmp_path / "request.json"
+    approval.write_text(json.dumps(request))
+    with pytest.raises(ValueError, match="personal worker isolation"):
+        project_generation.generate_candidate(
+            project, 2, registry, "fixture", "shot", approval, tmp_path / "candidate.mp4", slot=1,
+        )
+    assert not (project.root / "avatar-attempts").exists()

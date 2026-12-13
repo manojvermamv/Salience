@@ -134,7 +134,8 @@ def test_worker_cancellation_stops_running_process(tmp_path, generation, legacy)
     assert not kwargs["output"].exists()
 
 
-def test_lip_sync_denies_personal_speech_even_without_an_active_avatar(tmp_path, generation):
+@pytest.mark.parametrize("legacy", [True, False])
+def test_lip_sync_denies_personal_speech_even_without_an_active_avatar(tmp_path, generation, legacy):
     project, request = generation
     manifest = project.show()
     manifest.update(revision=2, speech={
@@ -144,6 +145,8 @@ def test_lip_sync_denies_personal_speech_even_without_an_active_avatar(tmp_path,
     project._commit(manifest)
     request.update(revision=2, generation_recipe={**_fictional_recipe(), "speech_sha256": "a" * 64})
     kwargs = _configured(tmp_path, generation, "exit 1", "lip_sync")
+    if legacy:
+        kwargs.update(route=None, registry=tmp_path / "registry.json")
     with pytest.raises(ValueError, match="personal speech"):
         generate_candidate(**kwargs)
 
