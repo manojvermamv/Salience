@@ -8,6 +8,16 @@ Use Salience's `content creative project` CLI for both people and agents. Keep t
 
 The persistent goal still contains the earlier wording. The supported goal API rejected replacement because the thread has an unfinished, usage-limited goal.
 
+## Unified provider implementation
+
+Use the existing local operator trust boundary. Keep OpenCode as a configuration reference. No dependency, deployment change or live call is required. Keep agent credentials outside project data. The configured path is opt-in and requires an operator-controlled policy file. Preserve standalone tools for unconfigured installations.
+
+1. Add a typed provider policy with planning, research, footage, speech and lip_sync routes. Expose safe discovery under `project providers`. Enforce provider capability, enabled state, explicit default or permitted override, zero estimated spend, input limits and immutable route fingerprints. Reject unknown fields, conflicting keys and implicit fallback. Verify disabled and missing routes independently.
+2. Route `project draft` and a separate research command through the existing ModelGateway and OpenAI-compatible transport with approved local endpoints, explicit model IDs, bounded calls, safe invocation evidence and structured validation. Test a real loopback fixture server, provider switching, invalid output and redaction.
+3. Reuse typed local workers through generate and run-job. Pin the worker, exact recipe model, capability and reviewed request. Require matching speech on lip-sync shots. Verify WAV and moving MP4 artifacts before delivery. Preserve existing rights checks and deny personal media in the new policy until isolation is qualified.
+4. Extend ProjectQueue with persistent route and request pins and cancellation. Keep interrupted jobs recoverable, reject provider drift and avoid replay of successes. Test timeout, cancellation and explicit retry with the same inputs.
+5. Run the configured route from brief to reviewed synthetic outputs, local derivatives and Ubuntu Chromium. Save invocation, review and hash evidence separately from live qualification. Keep provider approvals, live model identity, other devices, migration, personal isolation and Edge AI acceptance open.
+
 ## Software-first execution order
 
 1. Extend the editable plan with scene membership, motion direction, typed text overlays, transitions and named asset requirements. Validate references, timeline ranges and format. Keep authority outside the document. Add a brief-to-project CLI command using the existing model gateway contract with a staged, digest-pinned operator planner. Accept saved plans and edits with no render worker configuration.
