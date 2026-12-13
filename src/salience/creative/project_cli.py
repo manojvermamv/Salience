@@ -24,6 +24,12 @@ def add_project_parser(parser):
     identity = commands.add_parser("select-avatars")
     identity.add_argument("--revision", type=int, required=True)
     identity.add_argument("--selection", type=Path, required=True)
+    bind = commands.add_parser("bind-asset", help="bind a rights-cleared non-identity generation input")
+    bind.add_argument("name")
+    bind.add_argument("source", type=Path)
+    bind.add_argument("--revision", type=int, required=True)
+    bind.add_argument("--rights", required=True)
+    bind.add_argument("--attested-by", required=True)
     put = commands.add_parser("put")
     put.add_argument("kind", choices=("shot", "speech", "captions"))
     put.add_argument("source", type=Path)
@@ -124,6 +130,9 @@ def run_project_command(args):
         from salience.creative.project_avatars import select_avatars
 
         return select_avatars(project, args.revision, json.loads(args.selection.read_bytes()))
+    if operation == "bind-asset":
+        return project.bind_asset(args.name, args.source, expected_revision=args.revision,
+                                  rights=args.rights, attested_by=args.attested_by)
     if operation == "put":
         return project.put(
             args.kind, args.source, expected_revision=args.revision, slot=args.slot,

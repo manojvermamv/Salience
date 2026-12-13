@@ -14,6 +14,18 @@ def dispatch_project_job(project, job: dict, *, registry: Path | None = None,
     action = command["action"]
     if not which("ffprobe") or (action != "generate" and not which("ffmpeg")):
         raise CapabilityUnavailable("configure the local FFmpeg and FFprobe media tools, then retry")
+    if action in {"generate", "assemble", "export-audio"}:
+        from salience.creative.project_inputs import required_inputs
+
+        manifest = project.load(revision)
+        editable = project.editable_plan(manifest)
+        needed = (required_inputs(editable, command["kind"], command.get("slot"))
+                  if action == "generate" else
+                  {item.id: item.kind for item in editable.asset_requirements} if editable else {})
+        absent = sorted(needed.keys() - manifest.get("inputs", {}).keys())
+        if absent:
+            raise CapabilityUnavailable("use bind-asset for " + ", ".join(absent)
+                                        + " and queue the resulting revision")
     if action == "generate":
         from salience.creative.project_generation import (
             generate_candidate, preflight_generation,
@@ -32,6 +44,9 @@ def dispatch_project_job(project, job: dict, *, registry: Path | None = None,
             raise CapabilityUnavailable(
                 f"{kind} capability unavailable: verify the registry entry, asset kind and executable pin",
             )
+        unsupported = set(needed.values()).difference(lane.get("approved_input_kinds", []))
+        if unsupported:
+            raise CapabilityUnavailable("select a worker approved for inputs: " + ", ".join(sorted(unsupported)))
         if request is None or output is None:
             raise CapabilityUnavailable("supply an operator-reviewed request and new output path, then retry")
         return generate_candidate(
@@ -40,8 +55,7 @@ def dispatch_project_job(project, job: dict, *, registry: Path | None = None,
     if action in {"assemble", "export-audio"}:
         from salience.creative.project_assembly import missing_composition
 
-        manifest = project.load(revision)
-        missing = missing_composition(project.editable_plan(manifest))
+        missing = missing_composition(editable)
         if missing:
             raise CapabilityUnavailable("composition support required for: " + ", ".join(missing))
         if manifest["speech"] is None:

@@ -16,6 +16,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
+from salience.creative.project_inputs import required_inputs
 from salience.creative.project_store import Project, inspect_project_media
 
 
@@ -78,6 +79,7 @@ class _Request(BaseModel):
     approval: _Approval
     generation_recipe: _FictionalRecipe | None = None
     avatar_attempt_id: UUID | None = None
+    input_sha256: dict[NonBlank, Sha256] = Field(default_factory=dict)
 
 
 class _Provider(BaseModel):
@@ -88,6 +90,7 @@ class _Provider(BaseModel):
     kinds: Annotated[list[AssetKind], Field(min_length=1)]
     timeout_seconds: Annotated[int, Field(ge=1, le=3600)]
     approved_recipes: Annotated[list[_FictionalRecipeApproval], Field(min_length=1)] | None = None
+    approved_input_kinds: list[Literal["image", "video", "audio"]] = Field(default_factory=list)
     local_avatar_inputs: list[Literal["likeness", "voice"]] = Field(default_factory=list)
 
 
@@ -217,6 +220,8 @@ def preflight_generation(
                 workers[kind] = {
                     "status": "pinned", "provider": provider, "executable_sha256": worker.sha256,
                 }
+                if worker.approved_input_kinds:
+                    workers[kind]["approved_input_kinds"] = worker.approved_input_kinds
             except (OSError, ValueError) as error:
                 workers[kind] = {"status": "blocked", "provider": provider, "reason": str(error)}
     receipt["status"] = (
@@ -224,6 +229,25 @@ def preflight_generation(
         else "configuration_blocked"
     )
     return receipt
+
+
+def _stage_inputs(project: Project, staging: Path, records: dict[str, dict]) -> None:
+    """Expose only verified bytes and relative paths, without attestation details."""
+    directory = staging / "inputs"
+    directory.mkdir(mode=0o700)
+    index = {}
+    for number, (name, record) in enumerate(records.items(), 1):
+        path = directory / str(number)
+        _regular_copy(project.asset(record), path)
+        if _digest(path) != record["sha256"]:
+            raise ValueError("project input digest mismatch")
+        path.chmod(0o400)
+        index[name] = {
+            "kind": record["kind"], "sha256": record["sha256"], "path": str(path.relative_to(staging)),
+        }
+    mapping = staging / "inputs.json"
+    mapping.write_text(json.dumps(index), encoding="utf-8")
+    mapping.chmod(0o400)
 
 
 def _run_worker(
@@ -296,6 +320,17 @@ def generate_candidate(
     ):
         raise ValueError("reviewed generation request differs from the plan, revision, provider, kind or slot")
 
+    required = required_inputs(editable_plan, kind, slot)
+    bindings = manifest.get("inputs", {})
+    for name, input_kind in required.items():
+        if name not in bindings:
+            raise ValueError(f"missing approved input {name}")
+        if input_kind not in worker.approved_input_kinds:
+            raise ValueError(f"worker is not approved for {input_kind} input")
+    records = {name: bindings[name] for name in required}
+    if reviewed.input_sha256 != {name: record["sha256"] for name, record in records.items()}:
+        raise ValueError("reviewed input hashes differ from the required project inputs")
+
     recipe = reviewed.generation_recipe
     speech_record = None
     provenance: dict[str, object] = {}
@@ -360,6 +395,10 @@ def generate_candidate(
             staged_plan = staging / "editable-plan.json"
             staged_plan.write_bytes(project._plan_bytes(manifest["plan_sha256"]))
             staged_plan.chmod(0o400)
+        if records:
+            _stage_inputs(project, staging, records)
+            provenance["input_sha256"] = reviewed.input_sha256
+            provenance["input_rights"] = {name: record["rights"] for name, record in records.items()}
         if avatar_work is not None:
             def authorize(purpose):
                 return project_avatars.authorize_project_avatars(
@@ -414,7 +453,10 @@ def generate_candidate(
             }
             if avatar_work is not None:
                 authorize("deliver")
-                project_avatars.record_avatar_candidate(project, revision, kind, slot, receipt)
+            from salience.creative.project_avatars import record_generation_candidate
+
+            record_generation_candidate(project, revision, kind, slot, receipt)
+            if avatar_work is not None:
                 authorize("deliver")
             try:
                 os.link(publication, destination)

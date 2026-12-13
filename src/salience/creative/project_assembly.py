@@ -26,7 +26,7 @@ _SHOT_PROFILE = f"h264-{_WIDTH}x{_HEIGHT}-{_FPS}fps-v1"
 def missing_composition(plan) -> tuple[str, ...]:
     if plan is None:
         return ()
-    return tuple(feature for feature in plan.required_composition_features if feature != "text_overlays")
+    return tuple(feature for feature in plan.required_composition_features if feature not in ("text_overlays", "transitions", "asset_requirements"))
 
 
 def assemble_project(project: Project, revision: int) -> dict[str, object]:
@@ -46,6 +46,9 @@ def assemble_project(project: Project, revision: int) -> dict[str, object]:
     if missing:
         raise ValueError(f"revision is missing shot slots {missing}")
     editable = project.editable_plan(manifest)
+    from salience.creative.project_inputs import verify_inputs
+
+    verify_inputs(project, manifest)
     pending = missing_composition(editable)
     if pending:
         raise ValueError("composition support required for: " + ", ".join(pending))
@@ -99,6 +102,7 @@ def assemble_project(project: Project, revision: int) -> dict[str, object]:
                 overlays = editable.text_overlays if editable else ()
                 properties, reused_shots = _build_master(
                     project, media, shots, speech, duration, work, master, overlays,
+                    editable.transitions if editable else (),
                 )
             else:
                 prior_master, prior_receipt = previous
@@ -146,6 +150,8 @@ def _reusable_master(project: Project, revision: int, manifest: dict) -> tuple[P
         return None
     old, new = project.editable_plan(prior), project.editable_plan(manifest)
     if (old.text_overlays if old else ()) != (new.text_overlays if new else ()):
+        return None
+    if (old.transitions if old else ()) != (new.transitions if new else ()):
         return None
     receipt = _read_export(prior_export, {
         "revision": revision - 1,
@@ -206,7 +212,7 @@ def _mix_shot_speech(project, media, manifest, plan, slots, speech, work):
     return output
 
 
-def _build_master(project, media, shots, speech, duration, work, master, overlays=()):
+def _build_master(project, media, shots, speech, duration, work, master, overlays=(), transitions=()):
     cache = _private_directory(project.root / "shot-cache")
     try:
         ffmpeg = media.require_available("compose")
@@ -224,13 +230,68 @@ def _build_master(project, media, shots, speech, duration, work, master, overlay
         if reused:
             reused_shots.append(shot.sequence)
     video = work / "video.mp4"
-    composition = media.compose(clips, video, timeout_seconds=_TIMEOUT_SECONDS)
-    if composition.status != "completed":
-        raise ValueError(f"could not join normalized shots: {composition.reason}")
+    effects = {item.from_shot: item for item in transitions if item.kind != "cut"}
+    if effects:
+        _render_transitions(ffmpeg, clips, shots, effects, video)
+    else:
+        composition = media.compose(clips, video, timeout_seconds=_TIMEOUT_SECONDS)
+        if composition.status != "completed":
+            raise ValueError(f"could not join normalized shots: {composition.reason}")
     if overlays:
         video = _render_overlays(ffmpeg, video, overlays, work)
     _mux_speech(ffmpeg, media, video, speech, duration, master)
     return _verify_master(ffmpeg, ffprobe, media, master, duration), reused_shots
+
+
+def _render_transitions(ffmpeg, clips, shots, effects, video):
+    # Center each transition on the cut. Hold the edge frames across the cut
+    # so the overlap consumes no footage and never moves later shots or speech.
+    arguments = []
+    filters = []
+    groups = []
+    group_start = 0
+    previous_end = 0
+    for index, (clip, (shot, _, _)) in enumerate(zip(clips, shots, strict=True)):
+        arguments.extend(["-protocol_whitelist", "file", "-threads", "1", "-i", str(clip)])
+        start, end = _frame_at(shot.start_ms), _frame_at(shot.end_ms)
+        incoming = effects.get(shot.sequence - 1)
+        outgoing = effects.get(shot.sequence)
+        chain = ["setpts=PTS-STARTPTS"]
+        if incoming:
+            frames = _frame_at(incoming.duration_ms)
+            before = frames // 2
+            if incoming.kind == "crossfade":
+                chain.append(f"tpad=start_mode=clone:start={before}")
+            else:
+                chain.append(f"fade=in:s=0:n={frames-before}")
+        if outgoing:
+            width = _frame_at(outgoing.duration_ms)
+            left = width // 2
+            if width < 2 or end - left < previous_end:
+                raise ValueError("transition needs at least two frames and cannot overlap another transition")
+            previous_end = end + width - left
+            if outgoing.kind == "crossfade":
+                chain.append(f"tpad=stop_mode=clone:stop={width-left}")
+            else:
+                chain.insert(1, f"fade=out:s={end-start-left}:n={left}")
+        filters.append(f"[{index}:v]{','.join(chain)}[clip{index}]")
+        if incoming and incoming.kind == "crossfade":
+            offset = start - group_start - before
+            filters.append(
+                f"{groups[-1]}[clip{index}]xfade=transition=fade:duration={frames/_FPS:.6f}:"
+                f"offset={offset/_FPS:.6f}[mix{index}]",
+            )
+            groups[-1] = f"[mix{index}]"
+        else:
+            groups.append(f"[clip{index}]")
+            group_start = start
+
+    filters.append(f"{''.join(groups)}concat=n={len(groups)}:v=1:a=0[out]")
+    _run_ffmpeg(ffmpeg, "render transitions", [
+        *arguments, "-filter_complex_threads", "2", "-filter_complex", ";".join(filters),
+        "-map", "[out]", "-an", "-c:v", "libx264", "-preset", "veryfast", "-threads", "2",
+        "-pix_fmt", "yuv420p", str(video),
+    ])
 
 
 def _render_overlays(ffmpeg, source, overlays, work):

@@ -64,7 +64,7 @@ def _invoke(generation, tmp_path, registry, output, *, kind="shot", slot=1):
     project, request = generation
     request_path = tmp_path / "reviewed.json"
     request_path.write_text(json.dumps(request, indent=2), encoding="utf-8")
-    return generate_candidate(project, 1, registry, "fixture", kind, request_path, output, slot=slot)
+    return generate_candidate(project, project.show()["revision"], registry, "fixture", kind, request_path, output, slot=slot)
 
 
 def _preflight(project, *options):
@@ -409,6 +409,16 @@ def test_fictional_recipe_stages_exact_revision_speech_and_records_provenance(ge
     ).hexdigest()
     assert receipt["generation_recipe_sha256"] == expected_digest
     assert receipt["speech_input_rights"] == "voice-rights"
+    auth = dict(rights="fixture", attested_by="tester")
+    accepted = project.put("shot", tmp_path / "candidate.mp4", slot=1, expected_revision=2, **auth)
+    assert accepted["shots"]["1"]["speech_sha256"] == revision["speech"]["sha256"]
+    other = tmp_path / "other.wav"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=700",
+                    "-t", "1", str(other)], check=True)
+    replaced = project.put("speech", other, expected_revision=3, **auth)
+    assert not replaced["shots"] and project.load(3)["shots"]
+    with pytest.raises(ValueError, match="stale"):
+        project.put("shot", tmp_path / "candidate.mp4", slot=1, expected_revision=4, **auth)
 
 
 @pytest.mark.parametrize(("request_recipe", "approved_recipes"), [
@@ -429,3 +439,123 @@ def test_fictional_recipe_requires_matching_operator_approval(generation, tmp_pa
     with pytest.raises(ValueError, match="operator-approved recipe"):
         _invoke(generation, tmp_path, registry, tmp_path / "blocked.mp4")
     assert not marker.exists()
+
+
+@pytest.fixture
+def reference_project(generation, tmp_path):
+    from salience.creative.project_store import Project
+
+    doc = json.loads((Path(__file__).parents[1] / "fixtures/editable_plans/seed-short.json").read_bytes())
+    doc["asset_requirements"] = [
+        {"id": "pot", "kind": "image", "description": "Ceramic pot"},
+        {"id": "seed", "kind": "image", "description": "Basil seed"},
+    ]
+    doc["shots"][0]["asset_ids"] = ["pot"]
+    doc["shots"][1]["asset_ids"] = ["seed"]
+    source = tmp_path / "editable.json"
+    source.write_text(json.dumps(doc))
+    project = Project(tmp_path / "editable")
+    manifest = project.init(source)
+    recipe = {**_fictional_recipe(), "language": "en-GB"}
+    request = {**generation[1], "plan_sha256": manifest["plan_sha256"], "generation_recipe": recipe}
+    return project, request
+
+
+def _reference_worker(tmp_path, request, script, *, approved=True):
+    registry, _ = _worker(tmp_path, script, approved_recipes=[request["generation_recipe"]])
+    if approved:
+        config = json.loads(registry.read_bytes())
+        config["providers"]["fixture"]["approved_input_kinds"] = ["image"]
+        registry.write_text(json.dumps(config))
+    return registry
+
+
+def test_preflight_reports_explicitly_approved_input_kinds(reference_project, tmp_path):
+    from salience.creative.project_generation import preflight_generation
+
+    project, request = reference_project
+    registry = _reference_worker(tmp_path, request, "exit 3\n")
+    result = preflight_generation(project, 1, registry=registry, shot_provider="fixture")
+    assert result["workers"]["shot"]["approved_input_kinds"] == ["image"]
+
+
+def test_generation_requires_bound_asset_before_launch(reference_project, tmp_path):
+    _, request = reference_project
+    marker = tmp_path / "invoked"
+    registry = _reference_worker(tmp_path, request, f'touch {shlex.quote(str(marker))}\n', approved=False)
+    with pytest.raises(ValueError, match="missing.*input"):
+        _invoke(reference_project, tmp_path, registry, tmp_path / "blocked.mp4")
+    assert not marker.exists()
+
+
+@pytest.fixture
+def bound_project(reference_project, tmp_path):
+    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+        pytest.skip("media tools unavailable")
+    project, request = reference_project
+    for revision, (name, color) in enumerate([("pot", "red"), ("seed", "blue")], 1):
+        path = tmp_path / f"{color}.png"
+        subprocess.run([
+            "ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", f"color={color}:s=64x64",
+            "-threads", "1", "-frames:v", "1", str(path),
+        ], check=True)
+        project.bind_asset(name, path, expected_revision=revision, rights=f"{color}-rights", attested_by="tester")
+    request.update(revision=3, input_sha256={"pot": hashlib.sha256((tmp_path / "red.png").read_bytes()).hexdigest()})
+    return project, request
+
+
+def test_worker_receives_only_reviewed_shot_inputs_and_receipt_records_rights(bound_project, tmp_path):
+    project, request = bound_project
+    digest = request["input_sha256"]["pot"]
+    original = project.asset(project.load(3)["inputs"]["pot"])
+    report = tmp_path / "staged.json"
+    registry = _reference_worker(tmp_path, request,
+        'set -e\n'
+        'test "$(ls -A inputs)" = 1\n'
+        'test "$(stat -c %a inputs/1)" = 400\n'
+        f'test ! inputs/1 -ef {shlex.quote(str(original))}\n'
+        f'cmp inputs/1 {shlex.quote(str(tmp_path / "red.png"))}\n'
+        f'cp inputs.json {shlex.quote(str(report))}\n'
+        'exec ffmpeg -nostdin -v error -f lavfi -i testsrc2=size=80x64:rate=10 '
+        '-t 1 -c:v mpeg4 "$2"\n',
+    )
+    receipt = _invoke(bound_project, tmp_path, registry, tmp_path / "candidate.mp4")
+    assert json.loads(report.read_bytes()) == {"pot": {"kind": "image", "sha256": digest, "path": "inputs/1"}}
+    assert receipt["input_sha256"] == {"pot": digest}
+    assert receipt["input_rights"] == {"pot": "red-rights"}
+    auth = dict(rights="fixture", attested_by="tester")
+    with pytest.raises(ValueError, match="slot"):
+        project.put("shot", tmp_path / "candidate.mp4", slot=2, expected_revision=3, **auth)
+    with pytest.raises(ValueError, match="named"):
+        project.bind_asset("pot", tmp_path / "candidate.mp4", expected_revision=3, **auth)
+    project.bind_asset("pot", tmp_path / "blue.png", expected_revision=3, **auth)
+    with pytest.raises(ValueError, match="stale"):
+        project.put("shot", tmp_path / "candidate.mp4", slot=1, expected_revision=4, **auth)
+
+
+@pytest.mark.parametrize(("problem", "message"), [
+    ("omitted", "input.*differ"),
+    ("stale", "input.*differ"),
+    ("extra", "input.*differ"),
+    ("unsupported", "approved.*input"),
+    ("tampered", "digest"),
+])
+def test_generation_rejects_unreviewed_inputs_before_launch(bound_project, tmp_path, problem, message):
+    project, request = bound_project
+    marker = tmp_path / "invoked"
+    registry = _reference_worker(tmp_path, request, f'touch {shlex.quote(str(marker))}\n',
+                                 approved=problem != "unsupported")
+    if problem == "omitted":
+        del request["input_sha256"]
+    elif problem == "stale":
+        request["input_sha256"]["pot"] = "0" * 64
+    elif problem == "extra":
+        request["input_sha256"]["seed"] = project.load(3)["inputs"]["seed"]["sha256"]
+    elif problem == "tampered":
+        path = project.asset(project.load(3)["inputs"]["pot"])
+        path.chmod(0o600)
+        path.write_bytes(b"changed")
+    with pytest.raises(ValueError, match=message):
+        _invoke(bound_project, tmp_path, registry, tmp_path / "blocked.mp4")
+    assert not marker.exists()
+    assert not list(tmp_path.glob(".salience-generate-*"))

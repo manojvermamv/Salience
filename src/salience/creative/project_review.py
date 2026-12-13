@@ -11,11 +11,21 @@ from tempfile import NamedTemporaryFile
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
-from pydantic import Field, StringConstraints
-from typing import Annotated
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from typing import Annotated, Literal
 
+from salience.creative.project_audio import AUDIO_CHECKS, is_audio_revision, load_audio_export
 from salience.creative.project_store import revision_digest
-from salience.creative.production_review import VideoReview, plan_digest, verify_video_review
+from salience.creative.production_review import ReviewCheck, VideoReview, plan_digest, verify_video_review
+
+
+class AudioReview(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    contract_version: Literal["AudioReview@v1"]
+    plan_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    revision_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    asset_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    checks: dict[Literal["audio_and_language", "rights"], ReviewCheck]
 
 
 class ProjectReview(VideoReview):
@@ -68,9 +78,25 @@ def verified_export_asset(output: Path, name: str, digest: str) -> Path:
 def record_review(project, revision: int, review_path: Path, *, reviewer: str) -> dict[str, object]:
     if not reviewer.strip() or len(reviewer) > 200:
         raise ValueError("an identified reviewer is required")
+    revision_record = project.load(revision)
+    if is_audio_revision(project, revision_record):
+        master, receipt = load_audio_export(project, revision_record)
+        audio = AudioReview.model_validate_json(review_path.read_bytes())
+        for field in ("revision", "plan", "asset"):
+            key = f"{field}_sha256"
+            if getattr(audio, key) != receipt[key]:
+                raise ValueError(f"review {field} digest does not match the export")
+        missing = [name for name in AUDIO_CHECKS if name not in audio.checks]
+        failed = [name for name, check in audio.checks.items() if check.status == "fail"]
+        return _store_review(master.parent, {
+            **audio.model_dump(exclude={"checks", "contract_version"}),
+            "revision": revision, "reviewer": reviewer.strip(), "review": audio.model_dump(mode="json"),
+            "status": "failed" if failed else "incomplete" if missing else "complete",
+            "missing_checks": missing, "failed_checks": failed,
+            "avatar_selection": receipt["avatar_selection"],
+        })
     output, receipt = load_export(project, revision)
     review = ProjectReview.model_validate_json(review_path.read_bytes())
-    revision_record = project.load(revision)
     plan = project.plan_for(revision_record)
     required = {shot.sequence: shot for shot in plan.shots if shot.required_actions}
     action_check = review.checks.get("action_coverage")
@@ -100,6 +126,10 @@ def record_review(project, revision: int, review_path: Path, *, reviewer: str) -
     }
     if "avatar_selection" in revision_record:
         record["avatar_selection"] = revision_record["avatar_selection"]
+    return _store_review(output, record)
+
+
+def _store_review(output, record):
     with NamedTemporaryFile(mode="w", dir=output, encoding="utf-8", delete=False) as handle:
         staged = Path(handle.name)
     try:
@@ -119,8 +149,7 @@ def create_review_app(project, revision: int, access_token: str) -> FastAPI:
     if not re.fullmatch(r"[A-Za-z0-9_-]+", access_token):
         raise ValueError("invalid playback access token")
     manifest = project.load(revision)
-    editable = project.editable_plan(manifest)
-    audio_only = editable is not None and editable.format == "audio"
+    audio_only = is_audio_revision(project, manifest)
     if audio_only:
         if manifest["speech"] is None:
             raise ValueError("add speech before audio preview")
@@ -128,14 +157,18 @@ def create_review_app(project, revision: int, access_token: str) -> FastAPI:
         from salience.creative.project_avatars import authorize_project_avatars
         from salience.creative.project_store import inspect_project_media
 
-        authorize_project_avatars(project, manifest, purpose="reuse", speech=True)
-        track = project.asset(manifest["speech"])
-        container = str(inspect_project_media(track, kind="speech")["container"]).split(",")[0]
-        audio_type = {
-            "wav": "audio/wav", "mp3": "audio/mpeg", "ogg": "audio/ogg",
-            "flac": "audio/flac", "mov": "audio/mp4", "aac": "audio/aac",
-            "matroska": "audio/webm",
-        }.get(container, "application/octet-stream")
+        if os.path.lexists(project.root / "exports" / str(revision)):
+            _, receipt = load_audio_export(project, manifest)
+            audio_type = "audio/wav"
+        else:
+            authorize_project_avatars(project, manifest, purpose="reuse", speech=True)
+            track = project.asset(manifest["speech"])
+            container = str(inspect_project_media(track, kind="speech")["container"]).split(",")[0]
+            audio_type = {
+                "wav": "audio/wav", "mp3": "audio/mpeg", "ogg": "audio/ogg",
+                "flac": "audio/flac", "mov": "audio/mp4", "aac": "audio/aac",
+                "matroska": "audio/webm",
+            }.get(container, "application/octet-stream")
     else:
         output, receipt = load_export(project, revision)
     language = project.plan_for(manifest).video_intent.language
@@ -164,9 +197,13 @@ def create_review_app(project, revision: int, access_token: str) -> FastAPI:
     @app.get(prefix + "/", response_class=HTMLResponse)
     def player() -> str:
         if audio_only:
+            identity = (
+                f'Exported WAV · Revision {revision} · SHA-256 <code>{receipt["asset_sha256"]}</code>'
+                if receipt else f'Speech preview · Revision {revision} · Export a WAV before review'
+            )
             return (
                 '<!doctype html><meta charset="utf-8"><title>Salience audio review</title>'
-                '<main><h1>Salience audio review</h1><audio controls preload="metadata" '
+                f'<main><h1>Salience audio review</h1><p>{identity}</p><audio controls preload="metadata" '
                 'src="speech"></audio><p><a href="speech" download>Download speech</a></p></main>'
             )
         return (
@@ -187,8 +224,13 @@ def create_review_app(project, revision: int, access_token: str) -> FastAPI:
             from salience.creative.project_avatars import authorize_project_avatars
 
             try:
-                authorize_project_avatars(project, manifest, purpose="deliver", speech=True)
-                source = project.asset(manifest["speech"])
+                if receipt is not None:
+                    source, current = load_audio_export(project, project.load(revision), purpose="deliver")
+                    if current != receipt:
+                        raise ValueError("audio export changed during playback")
+                else:
+                    authorize_project_avatars(project, manifest, purpose="deliver", speech=True)
+                    source = project.asset(manifest["speech"])
             except (ValueError, OSError) as error:
                 raise HTTPException(status_code=409, detail="speech preview unavailable") from error
             return FileResponse(source, media_type=audio_type)

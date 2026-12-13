@@ -9,6 +9,7 @@ from uuid import UUID
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from salience.creative.project_audio import export_audio as export_audio
 from salience.creative.avatar_selection import AvatarOutputSelection, AvatarReference, resolve_avatar_selection
 
 
@@ -94,48 +95,6 @@ def voice_override_slots(manifest) -> set[int]:
     }
 
 
-def export_audio(project, revision: int, output):
-    from pathlib import Path
-    from tempfile import TemporaryDirectory
-    from salience.creative.project_assembly import _digest, _run_ffmpeg, missing_composition
-    from salience.creative.project_store import revision_digest
-
-    destination = output.parent.resolve(strict=True) / output.name
-    if destination.suffix.lower() != ".wav" or destination.is_relative_to(project.root):
-        raise ValueError("use a new WAV filename outside the project")
-    if os.path.lexists(destination):
-        raise ValueError("audio output already exists")
-    manifest = project.load(revision)
-    selection = manifest.get("avatar_selection", {})
-    editable = project.editable_plan(manifest)
-    format = editable.format if editable else selection.get("selection", {}).get("format")
-    if format != "audio" or not manifest["speech"]:
-        raise ValueError("audio export requires an audio-only revision with speech")
-    pending = missing_composition(editable)
-    if pending:
-        raise ValueError("composition support required for: " + ", ".join(pending))
-    authorize_project_avatars(project, manifest, purpose="deliver")
-    source = project.asset(manifest["speech"])
-    with TemporaryDirectory(prefix=".salience-audio-", dir=destination.parent) as work:
-        candidate = Path(work) / "narration.wav"
-        _run_ffmpeg("ffmpeg", "export audio narration", [
-            "-protocol_whitelist", "file", "-i", str(source), "-map", "0:a:0",
-            "-map_metadata", "-1", "-c:a", "pcm_s16le", str(candidate),
-        ])
-        _run_ffmpeg("ffmpeg", "decode audio narration", [
-            "-protocol_whitelist", "file", "-i", str(candidate), "-map", "0:a:0", "-f", "null", "-",
-        ])
-        digest = _digest(candidate)
-        authorize_project_avatars(project, manifest, purpose="deliver")
-        candidate.chmod(0o400)
-        os.link(candidate, destination)
-    return {
-        "output": str(output), "asset_sha256": digest, "revision": revision,
-        "revision_sha256": revision_digest(manifest), "avatar_selection": selection,
-        "plan_sha256": manifest["plan_sha256"], "playback_review": "not_run",
-    }
-
-
 def authorize_project_avatars(project, manifest, *, purpose: Literal["select", "generate", "reuse", "retry", "deliver"],
                               slot=None, speech=False, channel=None, attempt_id=None):
     command = manifest.get("avatar_selection")
@@ -202,7 +161,7 @@ def stage_avatar_media(settings, ref, role, receipt, path):
     path.chmod(0o400)
 
 
-def record_avatar_candidate(project, revision, kind, slot, receipt):
+def record_generation_candidate(project, revision, kind, slot, receipt):
     from salience.creative.project_store import _check_private_directory, _write_bytes
 
     with project._lock():
@@ -210,45 +169,14 @@ def record_avatar_candidate(project, revision, kind, slot, receipt):
         directory.mkdir(mode=0o700, exist_ok=True)
         _check_private_directory(directory)
         name = f"{revision}-{kind}-{slot or 0}-{receipt['asset_sha256']}.json"
-        if not (directory / name).exists():
-            evidence = {key: value for key, value in receipt.items() if key != "output"}
+        evidence = {key: value for key, value in receipt.items() if key != "output"}
+        if (directory / name).exists():
+            from salience.creative.project_store import _load_json
+
+            if _load_json(directory / name) != evidence:
+                raise ValueError("conflicting generation evidence for identical candidate bytes")
+        else:
             _write_bytes(directory / name, json.dumps(evidence, sort_keys=True).encode())
-
-
-def require_avatar_candidate(project, manifest, kind, slot, digest):
-    from salience.creative.project_store import _check_private_directory, _load_json
-
-    if kind == "captions" or "avatar_selection" not in manifest:
-        return
-    settings, selected = bindings(
-        project, manifest["avatar_selection"], manifest=manifest, slot=slot, speech=kind == "speech",
-    )
-    if not selected:
-        return
-    # Candidate generation and manual intake may be separated by other edits of
-    # this same selection. A changed selection always needs a new candidate.
-    current = manifest["revision"]
-    directory = project.root / "avatar-candidates"
-    try:
-        _check_private_directory(directory)
-    except (OSError, ValueError) as error:
-        raise ValueError("selected avatar media requires an approved generation candidate") from error
-    while current > 0:
-        path = directory / f"{current}-{kind}-{slot or 0}-{digest}.json"
-        if path.is_file():
-            receipt = _load_json(path)
-            if receipt["avatar_selection"] == manifest["avatar_selection"]:
-                authorize_project_avatars(project, manifest, purpose="reuse", slot=slot, speech=kind=="speech")
-                from salience.creative.project_store import revision_digest
-
-                return {
-                    "avatar_inputs": receipt["avatar_inputs"],
-                    "generation_receipt_sha256": revision_digest(receipt),
-                }
-        current -= 1
-        if current and project.load(current).get("avatar_selection") != manifest["avatar_selection"]:
-            break
-    raise ValueError("selected avatar media requires an approved generation candidate")
 
 
 def select_avatars(project, expected_revision: int, command: object) -> dict:

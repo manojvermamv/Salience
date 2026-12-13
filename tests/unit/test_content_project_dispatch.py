@@ -15,7 +15,7 @@ def test_required_composition_stays_editable_when_renderer_is_unavailable(tmp_pa
 
     raw = Path(__file__).parents[1] / "fixtures" / "editable_plans" / "seed-short.json"
     document = json.loads(raw.read_bytes())
-    document["transitions"] = [{"from_shot": 1, "to_shot": 2, "kind": "crossfade", "duration_ms": 100}]
+    document["asset_requirements"] = [{"id": "pot", "kind": "image", "description": "Pot reference"}]
     plan = tmp_path / "plan.json"
     plan.write_text(json.dumps(document))
     project = Project(tmp_path / "project")
@@ -24,9 +24,9 @@ def test_required_composition_stays_editable_when_renderer_is_unavailable(tmp_pa
     job = uuid4()
     queue.enqueue(job, 1, AssembleJob())
     blocked = queue.run(job, lambda record: dispatch_project_job(project, record))
-    assert blocked["status"] == "unavailable" and "transitions" in blocked["reason"]
+    assert blocked["status"] == "unavailable" and "bind-asset" in blocked["reason"] and "pot" in blocked["reason"]
     assert project.show()["revision"] == 1
-    document["transitions"] = []
+    document["asset_requirements"] = []
     plan.write_text(json.dumps(document))
     assert project.edit_plan(plan, 1)["revision"] == 2
     assert queue.status(job)["revision"] == 1
@@ -62,6 +62,7 @@ def test_queue_drives_reviewable_video_and_independent_audio(tmp_path, capsys):
             "kind": kind, "slot": slot, "prompt": "Deterministic software fixture",
             "approval": {"operator": "fixture operator", "reference": "fixture"},
             "generation_recipe": recipe,
+            "input_sha256": {"pot": plan["inputs"]["pot"]["sha256"]} if slot == 2 else {},
         }))
         config = tmp_path / "registry.json"
         config.write_text(json.dumps(registry))
@@ -77,7 +78,7 @@ def test_queue_drives_reviewable_video_and_independent_audio(tmp_path, capsys):
         ffmpeg = which("ffmpeg")
         media = (
             "-f lavfi -i testsrc2=size=96x64:rate=24 -t 9 -c:v libx264 -threads 1"
-            if kind == "shot" else "-f lavfi -i sine=frequency=440 -t 2 -c:a pcm_s16le"
+            if kind == "shot" else f"-f lavfi -i sine=frequency=440 -t {28 if language == 'es-ES' else 17} -c:a pcm_s16le"
         )
         executable.write_text(f'#!/bin/sh\nexec "{ffmpeg}" -nostdin -v error {media} "$2"\n')
         executable.chmod(0o700)
@@ -89,7 +90,7 @@ def test_queue_drives_reviewable_video_and_independent_audio(tmp_path, capsys):
         }
         return {"providers": {kind: {
             "executable": str(executable), "sha256": sha256(executable.read_bytes()).hexdigest(),
-            "kinds": [kind], "timeout_seconds": 30, "approved_recipes": [recipe],
+            "approved_input_kinds": ["image"], "kinds": [kind], "timeout_seconds": 30, "approved_recipes": [recipe],
         }}}
 
     def draft(project, document):
@@ -109,6 +110,12 @@ def test_queue_drives_reviewable_video_and_independent_audio(tmp_path, capsys):
 
     video = tmp_path / "video"
     source = json.loads((fixture / "seed-short.json").read_bytes())
+    source["asset_requirements"] = [{"id": "pot", "kind": "image", "description": "Pot fixture"}]
+    source["shots"][1]["asset_ids"] = ["pot"]
+    source["transitions"] = [
+        {"from_shot": 1, "to_shot": 2, "kind": "crossfade", "duration_ms": 400},
+        {"from_shot": 2, "to_shot": 3, "kind": "dip_to_black", "duration_ms": 400},
+    ]
     source["text_overlays"] = [{"kind": "label", "position": "top", "start_ms": 500,
                                "end_ms": 1800, "text": "Fixture label 50%: 'safe'"}]
     plan = tmp_path / "video-plan.json"
@@ -119,6 +126,14 @@ def test_queue_drives_reviewable_video_and_independent_audio(tmp_path, capsys):
     operator = ("--rights", "fixture rights only", "--attested-by", "fixture")
     revision = 1
     for slot in (1, 2, 3):
+        if slot == 2:
+            import subprocess
+
+            image = tmp_path / "pot.png"
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=red:s=64x64",
+                            "-threads", "1", "-frames:v", "1", str(image)], check=True)
+            revision = run(video, "bind-asset", "pot", str(image), "--revision",
+                           str(revision), *operator)["revision"]
         output = tmp_path / f"shot-{slot}.mp4"
         worker(video, setup_worker("shot", "en-GB"), "shot", "shot", revision, slot, output,
                job if slot == 1 else None)
@@ -175,3 +190,13 @@ def test_queue_drives_reviewable_video_and_independent_audio(tmp_path, capsys):
     playback = private_audio.get("/review/audio-token/speech", headers={"Range": "bytes=0-63"})
     assert playback.status_code == 206
     assert playback.headers["content-type"] == "audio/wav"
+
+    audio_receipt = json.loads((audio / "exports/2/receipt.json").read_bytes())
+    review.write_text(json.dumps({
+        "contract_version": "AudioReview@v1",
+        **{field: audio_receipt[field] for field in ("revision_sha256", "plan_sha256", "asset_sha256")},
+        "checks": {name: {"status": "pass", "evidence": "Synthetic contract exercise only"}
+                   for name in audio_receipt["required_review_checks"]},
+    }))
+    assert run(audio, "review", "--revision", "2", "--review", str(review),
+               "--reviewer", "fixture")["status"] == "complete"

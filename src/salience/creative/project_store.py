@@ -97,6 +97,13 @@ class Project:
             if re.fullmatch(r"[1-9][0-9]?", slot) is None:
                 raise ValueError("invalid speech slot in project revision")
             _check_record(record, "speech")
+        if "inputs" in data:
+            editable = self.editable_plan(data)
+            requirements = {item.id: item.kind for item in editable.asset_requirements} if editable else {}
+            if not isinstance(data["inputs"], dict) or data["inputs"].keys() - requirements.keys():
+                raise ValueError("unknown input in project revision")
+            for key, record in data["inputs"].items():
+                _check_record(record, requirements[key])
         self._plan_bytes(data["plan_sha256"])
         return data
 
@@ -157,6 +164,12 @@ class Project:
                 shot.sequence for shot in edited.shots
                 if any(old_assets.get(asset) != new_assets.get(asset) for asset in shot.asset_ids)
             )
+            from salience.creative.project_inputs import invalidate_inputs
+
+            changed = {key for key in old_assets if old_assets[key] != new_assets.get(key)}
+            for key in changed:
+                manifest.get("inputs", {}).pop(key, None)
+            invalidate_inputs(manifest, old, edited, changed)
             old_scenes = {scene.id: scene for scene in old.scenes}
             new_scenes = {scene.id: scene for scene in edited.scenes}
             changed_slots.update(
@@ -204,6 +217,35 @@ class Project:
             if hashlib.file_digest(source, "sha256").hexdigest() != digest:
                 raise ValueError("project asset digest mismatch")
         return path
+
+    def bind_asset(self, name: str, source: Path, *, expected_revision: int,
+                   rights: str, attested_by: str) -> dict:
+        from salience.creative.project_inputs import invalidate_inputs
+
+        rights = _attestation(rights, "rights reference")
+        attested_by = _attestation(attested_by, "operator identity")
+        with self._lock():
+            manifest = self.show()
+            if type(expected_revision) is not int or manifest["revision"] != expected_revision:
+                raise ValueError("stale project revision")
+            plan = self.editable_plan(manifest)
+            requirements = {item.id: item.kind for item in plan.asset_requirements} if plan else {}
+            if name not in requirements:
+                raise ValueError("unknown named input")
+            if "avatar_selection" in manifest:
+                from salience.creative.project_avatars import authorize_project_avatars
+
+                authorize_project_avatars(self, manifest, purpose="reuse")
+            record = self._ingest(requirements[name], source, 0, manifest, None)
+            record.update(rights=rights, attested_by=attested_by)
+            inputs = manifest.setdefault("inputs", {})
+            if inputs.get(name) == record:
+                return manifest
+            inputs[name] = record
+            invalidate_inputs(manifest, plan, plan, {name})
+            manifest["revision"] += 1
+            self._commit(manifest)
+            return manifest
 
     def put(
         self, kind: str, source: Path, *, expected_revision: int, slot: int | None = None,
@@ -254,16 +296,20 @@ class Project:
                 output.flush()
                 os.fsync(output.fileno())
             record = {"kind": kind, "sha256": digest.hexdigest(), "byte_size": size}
-            if "avatar_selection" in manifest:
-                from salience.creative.project_avatars import require_avatar_candidate
+            if kind != "captions":
+                from salience.creative.project_inputs import candidate_provenance
 
-                provenance = require_avatar_candidate(self, manifest, kind, slot, record["sha256"])
+                provenance = candidate_provenance(self, manifest, kind, slot, record["sha256"])
                 if provenance:
                     record.update(provenance)
             if kind == "captions":
                 read_caption_cues(candidate, duration_ms=duration_ms)
+            elif kind == "image":
+                from salience.creative.project_inputs import inspect_image
+
+                inspect_image(candidate)
             else:
-                inspect_project_media(candidate, kind=kind)
+                inspect_project_media(candidate, kind={"audio": "speech", "video": "shot"}.get(kind, kind))
             candidate.chmod(0o400)
             try:
                 os.link(candidate, assets / record["sha256"])
@@ -308,6 +354,9 @@ class Project:
         return data
 
     def _commit(self, manifest: dict) -> None:
+        from salience.creative.project_inputs import invalidate_speaking_shots
+
+        invalidate_speaking_shots(manifest)
         revision = manifest["revision"]
         payload = json.dumps(manifest, sort_keys=True, indent=2).encode() + b"\n"
         # A revision becomes visible only when the HEAD replacement succeeds.

@@ -3,6 +3,7 @@ import json
 import shutil
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import pytest
 
@@ -155,3 +156,79 @@ def test_assembly_rejects_media_that_ends_before_the_planned_shot(complete_proje
         assemble_project(project, revision)
 
     assert not (project.root / "exports" / str(revision)).exists()
+
+
+@pytest.fixture
+def transition_project(tmp_path):
+    from salience.creative.project_store import Project
+
+    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+        pytest.skip("media tools unavailable")
+    fixture = Path(__file__).parents[1] / "fixtures" / "editable_plans" / "seed-short.json"
+    document = json.loads(fixture.read_bytes())
+    document["video_intent"]["duration_seconds"] = 3
+    for index, shot in enumerate(document["shots"]):
+        shot.update(start_ms=index * 1000, end_ms=(index + 1) * 1000)
+    for key in ("spoken_lines", "captions"):
+        document[key][0].update(start_ms=1000, end_ms=2000)
+    plan = tmp_path / "plan.json"
+    plan.write_text(json.dumps(document))
+    project = Project(tmp_path / "project")
+    project.init(plan)
+    for slot, color in enumerate(("red", "blue", "white"), 1):
+        shot = tmp_path / f"{slot}.mp4"
+        _ffmpeg("-f", "lavfi", "-i", f"color={color}:size=96x54:rate=30", "-t", 1, shot)
+        _put(project, "shot", shot, slot=slot)
+    speech = tmp_path / "speech.wav"
+    _ffmpeg("-f", "lavfi", "-i", "sine=frequency=440", "-t", 3, speech)
+    revision = _put(project, "speech", speech)
+    return project, revision, plan, document
+
+
+def test_transitions_render_at_boundaries_without_shortening_tracks_or_reusing_stale_master(transition_project):
+    from salience.creative.project_assembly import assemble_project
+
+    project, revision, plan, document = transition_project
+    original = assemble_project(project, revision)
+    document["transitions"] = [
+        {"from_shot": 2, "to_shot": 3, "kind": "dip_to_black", "duration_ms": 400},
+        {"from_shot": 1, "to_shot": 2, "kind": "crossfade", "duration_ms": 400},
+    ]
+    plan.write_text(json.dumps(document))
+    edited = project.edit_plan(plan, revision)["revision"]
+    receipt = assemble_project(project, edited)
+    assert receipt["reused_master_revision"] is None
+    assert receipt["reused_shots"] == [1, 2, 3]
+    assert receipt["asset_sha256"] != original["asset_sha256"]
+    assert receipt["captions_sha256"] == original["captions_sha256"]
+    master = project.root / "exports" / str(edited) / "master.mp4"
+    pixels = subprocess.run([
+        "ffmpeg", "-v", "error", "-i", str(master), "-vf", "crop=2:2,scale=1:1", "-pix_fmt", "rgb24",
+        "-f", "rawvideo", "-",
+    ], check=True, capture_output=True, timeout=30).stdout
+    assert len(pixels) == 90 * 3
+    for frame, expected in (
+        (23, (255, 0, 0)), (27, (191, 0, 64)), (30, (128, 0, 128)), (37, (0, 0, 255)),
+        (57, (0, 0, 128)), (60, (0, 0, 0)), (63, (128, 128, 128)), (67, (255, 255, 255)),
+    ):
+        assert tuple(pixels[frame * 3:frame * 3 + 3]) == pytest.approx(expected, abs=12)
+    assert receipt["media"]["duration_seconds"] == pytest.approx(3, abs=0.02)
+
+    def decoded_audio(path):
+        return subprocess.run([
+            "ffmpeg", "-v", "error", "-i", str(path), "-map", "0:a", "-f", "s16le", "-",
+        ], check=True, capture_output=True, timeout=30).stdout
+
+    assert decoded_audio(master) == decoded_audio(project.root / "exports" / str(revision) / "master.mp4")
+
+
+def test_transition_too_short_for_a_blended_frame_fails_closed(transition_project):
+    from salience.creative.project_assembly import assemble_project
+
+    project, revision, plan, document = transition_project
+    document["transitions"] = [{"from_shot": 1, "to_shot": 2, "kind": "crossfade", "duration_ms": 30}]
+    plan.write_text(json.dumps(document))
+    edited = project.edit_plan(plan, revision)["revision"]
+    with pytest.raises(ValueError, match="transition.*frame"):
+        assemble_project(project, edited)
+    assert not (project.root / "exports" / str(edited)).exists()
