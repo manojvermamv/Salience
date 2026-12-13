@@ -155,3 +155,12 @@ Baseline 9a05a02, 7752bbf and 07896b9. Keep the private synchronous bridge and p
 - [x] Fresh and populated upgrade exercises confirmed 0066 compatibility with the retained publication inventory. V13 binds the new head, with historical V12 verification retained. A populated avatar downgrade refused safely. Installed release bundle qualification remains open.
 - [x] Reproduced namespace refusal and same-user filesystem exposure. Blocked personal generation before protected retrieval. A sandbox with verified filesystem, process, socket and network isolation is still required.
 - [x] Checked synthetic playback and captions in Ubuntu Chromium and three local profile derivatives. No platform acceptance, live generation, independent human review or other devices were qualified.
+
+## Authenticated program routing after parent integration
+
+Parent fast-forwarded from 9be019c to ea38df0. Preserve the single-owner route. Use one explicitly effects-disabled workspace per fixture deployment with a private operator registry of disjoint project and exchange directories. Keep the existing Temporal queue, JWT identity boundary and 0066 ownership function. No new schema or dependency.
+
+1. Test two signed actors, two programs and the same job ID against disposable PostgreSQL. Reject unknown or overlapping paths, forged scopes, owner mismatches, revoked and expired grants. Route through create_configured_app and ProjectJobWorkflow. Require current ownership again on delivery and bind the verified actor to each approval. Verify that no bearer enters history.
+2. Keep personal generation disabled. Report genuine personal selections as blocked at preflight even when executable digests match. Exercise isolation with disposable synthetic probes only. Never give an application worker the container daemon socket.
+3. Check the retained wheel and migration against the candidate. Require an independently provisioned matching installed bundle for release qualification. Preserve original deadlines and fix any launcher test double masking a timeout.
+4. Run targeted, regression and documentation checks. Keep fixture, deployment, live generation, human and platform evidence separate.
