@@ -20,7 +20,12 @@ Borrow Shotcraft's independently editable shot directions, segment metadata and 
 - [x] Implement editable composition fields and the pinned executable planner at `project draft`.
 - [x] Implement private revision-pinned generate, assemble, and export jobs. Keep blocked jobs inspectable and require explicit retry. Keep candidate approval as a human `put` operation.
 - [x] Support timed text overlays, hard cuts, native audio preview and existing video preview/review. Condition composition on available features so an effect cannot be silently dropped.
-- [ ] Implement renderer adapters for time-based transitions and approved asset bindings. Add a formal audio-only review receipt and a managed queue runner if required beyond the operator CLI.
+### Completion slices for the local workflow
+
+- [ ] In project_assembly, render crossfade and dip_to_black using installed FFmpeg. Preserve timeline length, speech and caption alignment and normalized shot caches. Check actual frames, duration, stale reuse and unsupported timings.
+- [ ] Add project bind-asset for operator-attested named source inputs. Validate kind and digest, scope by plan and revision, stage only relevant references for approved workers, invalidate affected candidates and block incomplete assembly. Treat requirements as generation inputs. Never infer a placement or personal identity from a filename.
+- [ ] Extend export-audio, serve and review with an immutable private WAV, exact revision and export hashes, authenticated playback and explicit human evidence. Test tampering, stale reviews and reuse rights.
+- [ ] Verify the combined CLI queue, retry, edits and browser path on synthetic media. Keep the operator-triggered queue local. A background service would need separate lifecycle and credential decisions. Reuse installed tools throughout.
 - [ ] Qualify approved live planner and render workers. Keep the original Edge AI qualification independent.
 
 ## Execution slices for the reusable avatar
