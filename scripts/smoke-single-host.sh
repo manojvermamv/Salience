@@ -67,10 +67,12 @@ verify_research() {
 }
 
 verify_migrations() {
-  local revision head
+  local revision head library
   revision=$(compose exec -T postgres psql -U salience -d salience -Atqc \
     'SELECT version_num FROM alembic_version')
-  head=$(compose exec -T api alembic -c /usr/local/lib/python3.13/site-packages/alembic.ini heads)
+  library=$(compose exec -T api python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')
+  [[ "$library" = /* ]]
+  head=$(compose exec -T api alembic -c "$library/alembic.ini" heads)
   [[ -n "$revision" && "$head" == "$revision (head)" ]]
   printf 'Database matches image migration head %s\n' "$revision" >&2
   printf '%s\n' "$revision"
