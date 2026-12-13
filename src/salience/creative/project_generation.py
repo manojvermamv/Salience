@@ -236,6 +236,13 @@ def preflight_generation(
         "workers_pinned" if all(worker["status"] == "pinned" for worker in workers.values())
         else "configuration_blocked"
     )
+    if "avatar_selection" in manifest:
+        from salience.creative.project_avatars import bindings
+
+        _, selected = bindings(project, manifest["avatar_selection"], manifest=manifest, include_defaults=True)
+        if selected:
+            receipt.update(status="isolation_blocked", personal_execution="blocked",
+                           reason="personal media requires a verified worker sandbox")
     return receipt
 
 
@@ -384,6 +391,7 @@ def generate_candidate(
     project: Project, revision: int, registry: Path | None, provider: str, kind: str,
     request: Path, output: Path, *, slot: int | None, route: Route | None = None,
     cancelled: Callable[[], bool] | None = None,
+    authorize_delivery: Callable[[], None] | None = None,
 ) -> dict[str, object]:
     if kind not in _OUTPUT_SUFFIXES or output.suffix.lower() not in _OUTPUT_SUFFIXES[kind]:
         raise ValueError("generation output extension must match the shot or speech kind")
@@ -551,6 +559,8 @@ def generate_candidate(
             staged_speech.chmod(0o400)
         if route is not None:
             route.authorize()
+        if authorize_delivery:
+            authorize_delivery()
         _run_worker(
             staged_worker, staged_request, candidate, timeout_seconds=worker.timeout_seconds,
             **({"cancelled": cancelled} if cancelled is not None else {}),
@@ -589,6 +599,8 @@ def generate_candidate(
                 if avatar_work is not None:
                     authorize("deliver")
                 _check_cancelled(cancelled)
+                if authorize_delivery:
+                    authorize_delivery()
                 try:
                     os.link(publication, destination)
                 except FileExistsError as error:

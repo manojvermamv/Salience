@@ -46,7 +46,7 @@ def load_audio_export(project, manifest, *, purpose="reuse"):
     return master, expected
 
 
-def export_audio(project, revision: int, output: Path):
+def export_audio(project, revision: int, output: Path, *, authorize_delivery=None):
     from salience.creative.project_avatars import authorize_project_avatars
     from salience.creative.project_inputs import verify_inputs
 
@@ -89,6 +89,8 @@ def export_audio(project, revision: int, output: Path):
                 candidate.chmod(0o400)
                 receipt.chmod(0o400)
                 authorize_project_avatars(project, manifest, purpose="deliver", speech=True)
+                if authorize_delivery:
+                    authorize_delivery()
                 staged.rename(directory)
     master, record = load_audio_export(project, manifest)
     with TemporaryDirectory(prefix=".salience-audio-", dir=destination.parent) as work:
@@ -98,5 +100,7 @@ def export_audio(project, revision: int, output: Path):
             raise ValueError("private WAV changed during delivery")
         authorize_project_avatars(project, manifest, purpose="deliver", speech=True)
         copy.chmod(0o400)
+        if authorize_delivery:
+            authorize_delivery()
         os.link(copy, destination)
     return {**record, "output": str(output)}

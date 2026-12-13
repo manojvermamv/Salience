@@ -130,7 +130,7 @@ def _check_media(profile: str, path: Path, suffix: str, size: int, descriptor: i
     return violations
 
 
-def export_revision(project, revision: int, profile: str, output: Path) -> dict[str, object]:
+def export_revision(project, revision: int, profile: str, output: Path, *, authorize_delivery=None) -> dict[str, object]:
     """Fit a verified review master into a vertical local export without cropping."""
     from tempfile import TemporaryDirectory
 
@@ -181,6 +181,8 @@ def export_revision(project, revision: int, profile: str, output: Path) -> dict[
             raise ValueError(f"destination export failed local checks: {', '.join(result['violations'])}")
         if "avatar_selection" in manifest:
             authorize_project_avatars(project, manifest, purpose="deliver", channel=profile)
+        if authorize_delivery:
+            authorize_delivery()
         os.link(candidate, destination)
     return {
         **result, "output": str(output), "revision": revision,

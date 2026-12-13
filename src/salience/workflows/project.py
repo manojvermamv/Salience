@@ -28,6 +28,8 @@ class ProjectActivities:
             stop.set()
             await asyncio.gather(task, return_exceptions=True)
             raise
+        except PermissionError:
+            raise ApplicationError("project authorization denied", type="ProjectDenied", non_retryable=True) from None
         except Exception:
             raise ApplicationError("project delivery unavailable", type="ProjectDeliveryError") from None
 

@@ -76,6 +76,9 @@ def create_app(
 
 def create_configured_app() -> FastAPI:
     mode = os.environ.get("SALIENCE_DEPLOYMENT_MODE", "fixture")
+    registry = "SALIENCE_PROJECT_REGISTRY" in os.environ
+    if registry and mode != "fixture":
+        raise ValueError("program registry requires fixture mode")
     if mode == "p0":
         from salience.api.p0 import create_p0_app
 
@@ -91,10 +94,10 @@ def create_configured_app() -> FastAPI:
         )
     if mode != "fixture":
         raise ValueError("production deployment is not qualified; use isolated P0 or private fixture mode")
-    if os.environ.get("SALIENCE_PARALLEL_AGENT_TEAMS_ENABLED", "false") == "true" or os.environ.get("V4_LEGACY_DISPATCH_ENABLED", "false") == "true":
+    if registry or os.environ.get("SALIENCE_PARALLEL_AGENT_TEAMS_ENABLED", "false") == "true" or os.environ.get("V4_LEGACY_DISPATCH_ENABLED", "false") == "true":
         from salience.api.p0 import create_p0_app
 
-        return create_p0_app(
+        app = create_p0_app(
             database_url=os.environ["DATABASE_URL"],
             workspace_id=UUID(os.environ["SALIENCE_WORKSPACE_ID"]),
             issuer=os.environ["SALIENCE_IDENTITY_ISSUER"],
@@ -106,6 +109,16 @@ def create_configured_app() -> FastAPI:
             legacy_temporal_target=os.environ["TEST_TEMPORAL_TARGET"] if os.environ.get("V4_LEGACY_TEMPORAL_SCHEDULES","false")=="true" else None,
             avatar_object_store=_configured_avatar_store(),
         )
+        if registry:
+            from salience.api.routes.hosted_project import hosted_router
+            from salience.creative.project_host import ProjectHost
+
+            app.include_router(hosted_router(
+                ProjectHost.configured(), temporal_target=os.environ["TEMPORAL_TARGET"],
+                task_queue=os.environ["WORKER_TASK_QUEUE"],
+            ))
+            app.state.project_registry = True
+        return app
     settings = Settings.from_environment()
     app = create_app(
         control_token=os.environ["CONTROL_PLANE_TOKEN"],
@@ -125,5 +138,8 @@ def create_configured_app() -> FastAPI:
         owner = os.environ.get("SALIENCE_PROJECT_OWNER_TOKEN", "")
         if owner.strip() == app.state.control_token.strip():
             raise ValueError("project owner and preview control credentials must differ")
-        app.include_router(hosted_router(ProjectHost.configured(), settings, owner))
+        app.include_router(hosted_router(
+            ProjectHost.configured(), temporal_target=settings.temporal_target,
+            task_queue=settings.worker_task_queue, owner_token=owner,
+        ))
     return app

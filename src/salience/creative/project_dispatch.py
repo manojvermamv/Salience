@@ -6,7 +6,7 @@ from shutil import which
 
 def dispatch_project_job(project, job: dict, *, registry: Path | None = None,
                          provider: str | None = None, request: Path | None = None,
-                         output: Path | None = None, route=None, problem=None, cancelled=None) -> dict:
+                         output: Path | None = None, route=None, problem=None, cancelled=None, authorize=None) -> dict:
     from salience.creative.project_queue import CapabilityUnavailable
 
     revision = job["revision"]
@@ -43,7 +43,7 @@ def dispatch_project_job(project, job: dict, *, registry: Path | None = None,
             if unsupported:
                 raise CapabilityUnavailable("select a worker approved for inputs: " + ", ".join(sorted(unsupported)))
             return generate_candidate(project, revision, None, route.provider, kind, request, output,
-                                      slot=command.get("slot"), route=route, cancelled=cancelled)
+                                      slot=command.get("slot"), route=route, cancelled=cancelled, authorize_delivery=authorize)
         if "planning" in manifest:
             raise CapabilityUnavailable("supply --config and a reviewed request for this configured project")
         if registry is None or not provider:
@@ -86,15 +86,15 @@ def dispatch_project_job(project, job: dict, *, registry: Path | None = None,
     if action == "assemble":
         from salience.creative.project_assembly import assemble_project
 
-        return assemble_project(project, revision)
+        return assemble_project(project, revision, authorize_delivery=authorize)
     if output is None:
         raise CapabilityUnavailable("provide a new export output path, then retry")
     if action == "export":
         from salience.creative.project_profiles import export_revision
 
-        return export_revision(project, revision, command["profile"], output)
+        return export_revision(project, revision, command["profile"], output, authorize_delivery=authorize)
     if action == "export-audio":
         from salience.creative.project_avatars import export_audio
 
-        return export_audio(project, revision, output)
+        return export_audio(project, revision, output, authorize_delivery=authorize)
     raise ValueError("unknown project queue action")

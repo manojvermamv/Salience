@@ -69,7 +69,13 @@ class IdentityBoundary:
                 permitted = required_scope in self.allowed_scopes and required_scope in scopes
                 if resource:
                     table, resource_id = resource
-                    if table == "workspaces":
+                    if table == "program_owner":
+                        cursor = await connection.execute(
+                            "SELECT expires_at FROM public.avatar_lock_program_owner(%s,%s,%s)",
+                            (self.workspace_id, resource_id, subject[0]),
+                        )
+                        permitted = permitted and await cursor.fetchone() is not None
+                    elif table == "workspaces":
                         permitted = permitted and resource_id == self.workspace_id
                     elif table in {"jobs", "content_brief_versions", "ready_packages", "topic_opportunities"}:
                         cursor = await connection.execute(psycopg.sql.SQL("SELECT workspace_id FROM {} WHERE id=%s").format(psycopg.sql.Identifier(table)), (resource_id,))
@@ -226,7 +232,8 @@ def create_p0_app(*, database_url, workspace_id, issuer, audience, public_key, t
                 response = JSONResponse({"detail": "conflicting control record"}, status_code=409)
             except (psycopg.Error, SQLAlchemyError, TimeoutError):
                 response = JSONResponse({"detail": "dependency unavailable"}, status_code=503)
-            if _is_avatar_api(request.url.path.strip("/").split("/")):
+            if (_is_avatar_api(request.url.path.strip("/").split("/"))
+                    or request.url.path.startswith("/v1/creative/programs/")):
                 response.headers["Cache-Control"] = "no-store"
             response.headers["traceparent"] = context.to_carrier()["traceparent"]
             return response
@@ -241,6 +248,14 @@ def _is_avatar_api(parts):
 def _request_scope(request):
     parts = request.url.path.strip("/").split("/")
     try:
+        if (getattr(request.app.state, "project_registry", False) and len(parts) in (6, 7, 8)
+                and parts[:3] == ["v1", "creative", "programs"] and parts[4] == "jobs"):
+            resource = ("program_owner", UUID(parts[3]))
+            UUID(parts[5])
+            if request.method == "GET" and (len(parts) == 6 or (len(parts) == 8 and parts[6] == "media")):
+                return resource, "control:read"
+            if request.method == "POST" and len(parts) == 7 and parts[6] in {"submit", "resume", "cancel"}:
+                return resource, "control:write"
         if _is_avatar_api(parts):
             UUID(parts[2])
             if len(parts) >= 5:

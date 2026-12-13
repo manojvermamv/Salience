@@ -1,4 +1,4 @@
-"""Opt-in single-program fixture control, independent of publication and legacy runs."""
+"""Opt-in program-scoped fixture control, independent of publication and legacy runs."""
 import asyncio
 from hmac import compare_digest
 from uuid import UUID
@@ -23,8 +23,8 @@ class Approval(BaseModel):
     reconcile: StrictBool = False
 
 
-def hosted_router(host, settings, owner_token):
-    if not owner_token.strip():
+def hosted_router(binding, *, temporal_target, task_queue, owner_token=None):
+    if owner_token is not None and not owner_token.strip():
         raise ValueError("a separate project owner token is required")
     router = APIRouter(prefix="/v1/creative/programs/{program}/jobs", tags=["project execution"])
 
@@ -32,6 +32,18 @@ def hosted_router(host, settings, owner_token):
     lock = asyncio.Lock()
 
     def owner(request: Request, program: UUID):
+        if owner_token is None:
+            principal = request.state.principal
+            host = binding.programs.get(program)
+            if host is None or principal.workspace_id != host.workspace:
+                raise HTTPException(404)
+            host = binding.for_actor(program, principal.workspace_id, principal.subject_id)
+            try:
+                host.authorize("control:read" if request.method == "GET" else "control:write")
+            except PermissionError:
+                raise HTTPException(403) from None
+            return host
+        host = binding
         if not compare_digest(request.headers.get("authorization", "").encode(), f"Bearer {owner_token}".encode()):
             raise HTTPException(403)
         scope = "control:read" if request.method == "GET" else "control:write"
@@ -40,7 +52,9 @@ def hosted_router(host, settings, owner_token):
         if program != host.program:
             raise HTTPException(404)
 
-    def inspect(job_id: UUID, _=Depends(owner)):
+        return host
+
+    def inspect(job_id: UUID, host=Depends(owner)):
         try:
             return host.inspect(job_id)
         except (ValueError, OSError):
@@ -51,32 +65,45 @@ def hosted_router(host, settings, owner_token):
         return job
 
     @router.get("/{job_id}/media/{name}")
-    def media(name: str, job=Depends(inspect)):
+    def media(name: str, job=Depends(inspect), host=Depends(owner)):
         from salience.creative.project_review import load_export, verified_export_asset
+        from salience.creative.project_audio import load_audio_export
 
+        action = job["payload"]["action"]
         assets = {"master.mp4": ("asset_sha256", "video/mp4"), "captions.vtt": ("captions_sha256", "text/vtt")}
-        if job["status"] != "succeeded" or job["payload"]["action"] != "assemble" or name not in assets:
+        if job["status"] != "succeeded":
             raise HTTPException(404)
         try:
-            output, receipt = load_export(host.project, job["revision"], purpose="deliver")
-            if any(receipt[key] != job["result"][key]
-                   for key in ("revision_sha256", "asset_sha256", "captions_sha256")):
+            if action == "export-audio" and name == "narration.wav":
+                path, receipt = load_audio_export(host.project, host.project.load(job["revision"]), purpose="deliver")
+                mime = "audio/wav"
+                fields = ("revision_sha256", "asset_sha256")
+            elif action == "assemble" and name in assets:
+                output, receipt = load_export(host.project, job["revision"], purpose="deliver")
+                field, mime = assets[name]
+                path = verified_export_asset(output, name, receipt[field])
+                fields = ("revision_sha256", "asset_sha256", "captions_sha256")
+            else:
+                raise HTTPException(404)
+            if any(receipt[key] != job["result"][key] for key in fields):
                 raise ValueError("receipt drift")
-            field, mime = assets[name]
-            path = verified_export_asset(output, name, receipt[field])
         except (OSError, ValueError, KeyError):
             raise HTTPException(409, "review artifact unavailable") from None
+        try:
+            host.authorize("control:read")
+        except PermissionError:
+            raise HTTPException(403) from None
         return FileResponse(path, media_type=mime, headers={"Cache-Control": "private, no-store",
                                                            "X-Content-Type-Options": "nosniff"})
 
     @router.post("/{job_id}/cancel")
-    def cancel(job=Depends(inspect)):
+    def cancel(job=Depends(inspect), host=Depends(owner)):
         try:
             return ProjectQueue(host.project).cancel(job["job_id"])
         except (ValueError, OSError):
             raise HTTPException(409, "operation cannot be cancelled") from None
 
-    async def start(job, body, resume):
+    async def start(host, job, body, resume):
         nonlocal connection
         if job["reason"] == CANCELLED_INTERRUPTION:
             raise HTTPException(409, CANCELLED_INTERRUPTION)
@@ -96,12 +123,12 @@ def hosted_router(host, settings, owner_token):
             ):
                 raise HTTPException(409, "check job status and reconcile interrupted work")
             workflow_id = host.approve(command)
-            async with asyncio.timeout(10):
+            async with asyncio.timeout(3 if owner_token is None else 10):
                 async with lock:
                     if connection is None:
-                        connection = await Client.connect(settings.temporal_target)
+                        connection = await Client.connect(temporal_target)
                 await connection.start_workflow(
-                    ProjectJobWorkflow.run, command, id=workflow_id, task_queue=settings.worker_task_queue,
+                    ProjectJobWorkflow.run, command, id=workflow_id, task_queue=task_queue,
                     id_reuse_policy=WorkflowIDReusePolicy.ALLOW_DUPLICATE_FAILED_ONLY,
                 )
         except WorkflowAlreadyStartedError:
@@ -113,11 +140,11 @@ def hosted_router(host, settings, owner_token):
         return {"job_id": job["job_id"], "workflow_id": workflow_id, "dry_run": True}
 
     @router.post("/{job_id}/submit", status_code=202)
-    async def submit(body: Approval, job=Depends(inspect)):
-        return await start(job, body, False)
+    async def submit(body: Approval, job=Depends(inspect), host=Depends(owner)):
+        return await start(host, job, body, False)
 
     @router.post("/{job_id}/resume", status_code=202)
-    async def resume(body: Approval, job=Depends(inspect)):
-        return await start(job, body, True)
+    async def resume(body: Approval, job=Depends(inspect), host=Depends(owner)):
+        return await start(host, job, body, True)
 
     return router

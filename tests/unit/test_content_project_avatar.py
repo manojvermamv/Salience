@@ -327,3 +327,23 @@ def test_working_network_namespace_does_not_grant_personal_worker_access(generat
             project, 2, registry, "fixture", "shot", approval, tmp_path / "candidate.mp4", slot=1,
         )
     assert not (project.root / "avatar-attempts").exists()
+
+
+def test_selected_voice_preflight_separates_worker_pin_from_isolation(generation, tmp_path, monkeypatch):
+    from salience.creative import project_avatars, project_generation
+
+    project, _ = generation
+    monkeypatch.setattr(project_avatars, "authorize_avatar", lambda *args, **kw: None)
+    monkeypatch.setattr(project_avatars, "stage_avatar_media", lambda *args: pytest.fail("retrieved media"))
+    registry, _ = _worker(tmp_path, "exit 1")
+    options = dict(registry=registry, shot_provider="fixture", speech_provider="fixture")
+    assert project_generation.preflight_generation(project, 1, **options)["status"] == "workers_pinned"
+    project_avatars.select_avatars(project, 1, {
+        "program_id": str(uuid4()), "territory": "GB", "channel": "video",
+        "selection": {"defaults": {"voice": {"artifact_id": str(uuid4()), "revision": 1}}},
+    })
+    report = project_generation.preflight_generation(project, 2, **options)
+    assert report["status"] == "isolation_blocked"
+    assert report["personal_execution"] == "blocked"
+    assert report["generation_qualification"] == "not_run"
+    assert report["workers"]["speech"]["status"] == "pinned"

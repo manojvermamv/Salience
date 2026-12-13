@@ -29,7 +29,7 @@ def missing_composition(plan) -> tuple[str, ...]:
     return tuple(feature for feature in plan.required_composition_features if feature not in ("text_overlays", "transitions", "asset_requirements"))
 
 
-def assemble_project(project: Project, revision: int) -> dict[str, object]:
+def assemble_project(project: Project, revision: int, *, authorize_delivery=None) -> dict[str, object]:
     manifest = project.load(revision)
     voice_slots = set()
     if "avatar_selection" in manifest:
@@ -130,6 +130,8 @@ def assemble_project(project: Project, revision: int) -> dict[str, object]:
             (staged / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
             for artifact in staged.iterdir():
                 artifact.chmod(0o400)
+            if authorize_delivery:
+                authorize_delivery()
             staged.rename(output)
 
     return receipt
