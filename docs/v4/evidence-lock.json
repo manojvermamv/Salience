@@ -12,7 +12,7 @@
     },
     {
       "path": "Dockerfile",
-      "sha256": "679a3b77a3ee508aa1cd2a3034b388d5bd4c62b6400d260f70a975b53ecde7a3"
+      "sha256": "3c0433d469f47953b3fd71b55b1da471cb8425a396de6ee6ca7172cc326fb35a"
     },
     {
       "path": "alembic.ini",
@@ -24,7 +24,7 @@
     },
     {
       "path": "compose.yaml",
-      "sha256": "9924d709e53218c57bfd03dfeb9977dcb2faab1cd1b34c4bb13ce65de159badc"
+      "sha256": "746285c018b4759e5709486753cc42add94850f28741a183e90292b8a6beca94"
     },
     {
       "path": "deployment/v4/compose.routed-publication.yaml",
@@ -384,15 +384,19 @@
     },
     {
       "path": "scripts/self-host.sh",
-      "sha256": "dda0697f3fdb531bdb3ab13dd1a5e3d273e1236f0102854036417530223aa9cf"
+      "sha256": "6b01b82a76d0c474e675e97b1fa35acaf3660c424764be821b5a28cf6ddfbd9f"
     },
     {
       "path": "scripts/smoke-single-host.sh",
-      "sha256": "e5d0756dd3c277dfc7ece021a5906292a2281978e00cb21117dbf9824f09a020"
+      "sha256": "dd213ae23772ac3273e8114ceb3e9b517e725977b0a860147e4a08b5af4b0873"
     },
     {
       "path": "scripts/verify-browser-evidence.sh",
       "sha256": "90fe5f0cffeb0e0a7cf4456095a99cfa2523da12f0345e0594a75762ba8c58b8"
+    },
+    {
+      "path": "scripts/verify-non-live.sh",
+      "sha256": "5d91f1a99838edd98baeb64ab1726f2c347f4c7ae54a6dccdd9e9f1e1715fb03"
     },
     {
       "path": "scripts/verify-p1-recovery-rollback-v2.py",
@@ -400,7 +404,7 @@
     },
     {
       "path": "scripts/verify-phase-9.sh",
-      "sha256": "5217a3ca7305a24afa5d481833a068b073174f1ecc01e491e495c51840fe2026"
+      "sha256": "6fec8b4cb33bf3b48437d7d8c2be6a031fe42abaf26d76e1500a48a6f5b0e56d"
     },
     {
       "path": "scripts/verify-phases-1-4.sh",
@@ -668,11 +672,11 @@
     },
     {
       "path": "src/salience/cli.py",
-      "sha256": "9c427da5c136a8f5caebcd6cdea39919598ae18a66189bbe6e45a49527a8349f"
+      "sha256": "40228aa39221ea6d95dff85ba7ef85c30958bcabb4554c9e98ceed8ffa2d95e1"
     },
     {
       "path": "src/salience/config.py",
-      "sha256": "de84d4e71bc1ddb7295138308c9d23fa9bb510f75c145c704fb9d0d833a2b5c9"
+      "sha256": "f945ed77dcf96f4cdeec4d6a38073f56ab8495d7f1516508702b3674c8291a60"
     },
     {
       "path": "src/salience/contracts/__init__.py",
@@ -1372,7 +1376,7 @@
     },
     {
       "path": "src/salience/workflows/worker.py",
-      "sha256": "48c951f43875a495dd81982b928b213e37b27cbc6d6b07648a1875ad02ad1109"
+      "sha256": "141a82beabb9d789f85d6b2cec87cb08fea49d4fce46d55919e4f5db15cabf73"
     },
     {
       "path": "tests/conftest.py",
@@ -1900,7 +1904,7 @@
     },
     {
       "path": "tests/integration/test_v4_publication_recovery_floor.py",
-      "sha256": "f688a6a80d8fccf4eff094c3cdf3d0d60846f3e091832c94221ab3224bfb60a4"
+      "sha256": "e3fbf36a375e7f77a4d2d6e1c7003516897de0db5316e1e3355739f639294546"
     },
     {
       "path": "tests/integration/test_v4_publication_recovery_holds.py",
@@ -1992,7 +1996,7 @@
     },
     {
       "path": "tests/unit/test_cli.py",
-      "sha256": "10413225290c35cc61652ff8338e0a872cc458fc8213fe27647405da45199d6f"
+      "sha256": "767e6962e82dbcbf18d2954a5540926bf5e32603ef0f5ff39f8ac9d8279e8fa3"
     },
     {
       "path": "tests/unit/test_content_project_api.py",
@@ -2183,12 +2187,20 @@
       "sha256": "76c7975c38ac64b60f1fac4eedc8c687554d365b9a6b9c1b966c4ccc7e89e160"
     },
     {
+      "path": "tests/unit/test_regression_entrypoint.py",
+      "sha256": "1fa8536f6f1511b32c15bb24ba9cbf5a0e80e96f231ae1f5d7caf7e736ba53e0"
+    },
+    {
       "path": "tests/unit/test_research_connectors.py",
       "sha256": "006af23a224926424a8902a57f640c9bddc4f5b38dc05d7b166f50284ac8d6bf"
     },
     {
       "path": "tests/unit/test_research_trust.py",
       "sha256": "0eb57cb096a0a75a240f143bdd6e44934990c7e90f00375a945acd9c5b58ca23"
+    },
+    {
+      "path": "tests/unit/test_runtime_references.py",
+      "sha256": "23f1899f3c681debaa81605f8b7885daab5e3947ae7a2fbdcec4708b61482446"
     },
     {
       "path": "tests/unit/test_schedules.py",
@@ -2208,7 +2220,7 @@
     },
     {
       "path": "tests/unit/test_single_host_compose.py",
-      "sha256": "13909a63ecaed5018b45169479c91875f8e5d67b01fb76f0ca42ddbdea3549fe"
+      "sha256": "cf08ef44617de0a6bbfe4af135e5162786f69fef3c06e922d079292a2331cd82"
     },
     {
       "path": "tests/unit/test_strategic_packages.py",
@@ -2233,6 +2245,10 @@
     {
       "path": "tests/unit/test_video_intent.py",
       "sha256": "fa81b589348830bc568ba1839d44cb7a6a834f8bf149335364d8b0f9615bb981"
+    },
+    {
+      "path": "tests/unit/test_wheel_identity.py",
+      "sha256": "1d1ecf16d312469af57981e157e6f9487eae7da858791b3b093e115d259b0329"
     }
   ],
   "review_scope": "Source content inventory. The recorded Task34 build and Task35 tests are scoped to their historical source and artifact commits.",

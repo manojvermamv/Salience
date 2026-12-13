@@ -1226,7 +1226,7 @@
   "production_effects_enabled": false,
   "RG0": "HELD",
   "RG1": "HELD",
-  "source_lock_sha256": "dd96a54f1fff55d11520ea2a3e122cc7aa912d6cc856a7558fae5189682792a4",
+  "source_lock_sha256": "5e510940198793f3cf65d5b471c3fdefddcc59090ae45651f072903de4aced99",
   "verifiers": {
     "R02": [
       "tests/e2e/test_v4_worker_upgrade.py",
@@ -3368,14 +3368,14 @@
     "compose_worker_restart": "SKIPPED"
   },
   "current_p1_follow_up": {
-    "source_lock_sha256": "dd96a54f1fff55d11520ea2a3e122cc7aa912d6cc856a7558fae5189682792a4",
+    "source_lock_sha256": "5e510940198793f3cf65d5b471c3fdefddcc59090ae45651f072903de4aced99",
     "scope": "Local development checkout with injected targets and authorities",
     "artifact_build": "NOT RUN",
     "external_rows_not_run": 22,
     "external_final_audit": "NOT RUN",
     "production_recovery_case_lifecycle": "Local production-shaped lifecycle, expired-unclaimed resume, funded authorization, committed receipt replay, and protected intake of signed fixture closure proof for the exact original claim. Rollback ABI v8 checks the retained proof lineage. The legacy successor fence remains active.",
     "handoff": "docs/v4/progress.md#current-state",
-    "migration_head": "0065_p1_claimed_successor_send",
+    "migration_head": "0066_avatar_inventory",
     "external_artifact_qualification": "NOT RUN",
     "prior_fixture_image_rehearsal": {
       "application_commit": "f123336f65ef02417e6d63ee313768bc0a4d21ca",
