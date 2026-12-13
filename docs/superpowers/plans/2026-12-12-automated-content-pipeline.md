@@ -164,3 +164,11 @@ Parent fast-forwarded from 9be019c to ea38df0. Preserve the single-owner route. 
 2. Keep personal generation disabled. Report genuine personal selections as blocked at preflight even when executable digests match. Exercise isolation with disposable synthetic probes only. Never give an application worker the container daemon socket.
 3. Check the retained wheel and migration against the candidate. Require an independently provisioned matching installed bundle for release qualification. Preserve original deadlines and fix any launcher test double masking a timeout.
 4. Run targeted, regression and documentation checks. Keep fixture, deployment, live generation, human and platform evidence separate.
+
+### Parent verification and remaining gates
+
+- [x] Verified the exact dirty parent tree matched 459fd94, then fast-forwarded through that commit to ea38df0. The merged regression group passed 400 tests. Fresh and populated disposable migration checks, restart and deny-only poller checks passed after serial reruns. Under concurrent FFmpeg load the claim authority expired and a preflight exceeded its deadline. Keep those deadlines and record this load sensitivity.
+- [x] JWT fixture mode now validates program ownership in the API and worker. Two signed actors using the same job UUID in different programs could only act on their own jobs. Revocation prevented worker pickup, mid-encode WAV handoff and later reads. The additional synthetic video rehearsal exercised eight jobs, a retry, byte-range playback and three local exports with a second actor denied. Browser playback used the private native review app.
+- [x] Worker pinning and personal execution availability are reported separately. The disposable isolation probe covered twelve synthetic checks including child-process cleanup. Personal execution stays disabled.
+- [ ] Authorize and verify an installed candidate built from the new parent. The three cached images examined lacked the hosted route and 0066. Repeat trust, migration, restricted-role authorization, load and recovery checks against that exact bundle.
+- [ ] Qualify an approved worker image and trusted isolation launcher before using any personal inputs. Live model, speech, motion and lip sync, real Edge AI playback and review, devices and platform acceptance remain separate gates.

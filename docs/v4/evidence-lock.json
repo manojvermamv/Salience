@@ -379,6 +379,10 @@
       "sha256": "65980e34de59ee9570e6e851c283f75be5c440af690686708918bfcafa4b1c70"
     },
     {
+      "path": "scripts/probe-personal-worker-isolation.py",
+      "sha256": "4555c62f9511094e4061efe7272a3b57d07ee57d295b75e8514275c3263d5847"
+    },
+    {
       "path": "scripts/self-host.sh",
       "sha256": "dda0697f3fdb531bdb3ab13dd1a5e3d273e1236f0102854036417530223aa9cf"
     },
@@ -548,7 +552,7 @@
     },
     {
       "path": "src/salience/api/app.py",
-      "sha256": "1add47817c65d9152e3af3b62baa45cd04d700439deaf4d3636e5c2db65c37c1"
+      "sha256": "e4cfbc291261580b9fee9ccb3eb947bcb550ec56e245d0bd176303b0d0e9c525"
     },
     {
       "path": "src/salience/api/dependencies.py",
@@ -556,7 +560,7 @@
     },
     {
       "path": "src/salience/api/p0.py",
-      "sha256": "6a90501013a7c8d2ef90090377094392711d50d3437b2ffc3300a32fc458d49c"
+      "sha256": "a6b26b33468aa44e21521ea89e39aa0569e49791be860e6703eb5bc51290149c"
     },
     {
       "path": "src/salience/api/routes/__init__.py",
@@ -588,7 +592,7 @@
     },
     {
       "path": "src/salience/api/routes/hosted_project.py",
-      "sha256": "4b8478bb7a3654940885d81cf615d98f12a309b4c44968b37930264d3b3d1c40"
+      "sha256": "770d711ba0a198322c8f0280fbef62eed584a6d8b363c97f947f4a8dc3f649fb"
     },
     {
       "path": "src/salience/api/routes/intelligence.py",
@@ -752,11 +756,11 @@
     },
     {
       "path": "src/salience/creative/project_assembly.py",
-      "sha256": "7a5c5db7f51708ce8ec5e765c0f31a28bd004f017e487004ca376a42bd45dd01"
+      "sha256": "7fdda68fbd367c8d251460c95053679b5877afacaf07064d134be1a03fe86c53"
     },
     {
       "path": "src/salience/creative/project_audio.py",
-      "sha256": "7cb55e1652d9801502438e05af52ab383ed40b4e3d7bad8697569834dfd4f352"
+      "sha256": "4b83e5e28e37d260186a740fb50f52d2b5b71efd6944db4b44ebc4bdc15cf985"
     },
     {
       "path": "src/salience/creative/project_avatars.py",
@@ -768,15 +772,15 @@
     },
     {
       "path": "src/salience/creative/project_dispatch.py",
-      "sha256": "980942b5d40db199fc0c9ca3f135fbeee1517faaf04fa7aef60aa0ceba83027b"
+      "sha256": "1b612874112d33ef88301f3d2f4c4386eca31b86f33641698fc6dd299e481454"
     },
     {
       "path": "src/salience/creative/project_generation.py",
-      "sha256": "95015fff572890701e1ff927a3e85691c6f587cd1c958356e641cf0fc1a6613b"
+      "sha256": "73cfe32811eb56f1b0c2f881b349b5d66555401c6633bfb73ea1829089ee95af"
     },
     {
       "path": "src/salience/creative/project_host.py",
-      "sha256": "f8997ca172708e773635cb5feb7094f447e6b8b44af4b838ef80c26cf0317dee"
+      "sha256": "b484d034cc11ff60cd7394ff19f9e54c347571550d260cae784f2b1f9bf0ac64"
     },
     {
       "path": "src/salience/creative/project_inputs.py",
@@ -788,7 +792,7 @@
     },
     {
       "path": "src/salience/creative/project_profiles.py",
-      "sha256": "2760612458c65f4999160824302608bcf7075d671104e30498bfdb467d22ebe3"
+      "sha256": "e8c2765268dd6e8360f00649c8284c101846060a90179fa417a61d2d1062d06f"
     },
     {
       "path": "src/salience/creative/project_providers.py",
@@ -1324,7 +1328,7 @@
     },
     {
       "path": "src/salience/workflows/project.py",
-      "sha256": "27f100805f8958731747398e6f7685c29f4ac647c5517185c32fb3d80e22190a"
+      "sha256": "23c81b178491736edb986a742196129f3daeacd4282b7e87ca640c553a69b466"
     },
     {
       "path": "src/salience/workflows/publication.py",
@@ -1763,6 +1767,10 @@
       "sha256": "8618823705301bc76306c6a1a7941beb0bff260b44b1e8c8d947adb7186eb4c7"
     },
     {
+      "path": "tests/integration/test_project_programs.py",
+      "sha256": "10c0458c9cb854b55751a94f240f9ba3a19e07fd8ba6a37e181c5a994352826f"
+    },
+    {
       "path": "tests/integration/test_publication_control_api.py",
       "sha256": "ee09c2bedcb70b79912873b3933f4aff6484cf5c2ae909370b866a017b5e6135"
     },
@@ -1892,7 +1900,7 @@
     },
     {
       "path": "tests/integration/test_v4_publication_recovery_floor.py",
-      "sha256": "19a5e0bf1976808874f7d7f233f4b4f6aec3e66b8da8d4e1f8844dfce39f7bc9"
+      "sha256": "3037da99c537d6b0e61bed5de8e5f9e06020eb14615171d6bbea00552043b42e"
     },
     {
       "path": "tests/integration/test_v4_publication_recovery_holds.py",
@@ -1996,7 +2004,7 @@
     },
     {
       "path": "tests/unit/test_content_project_avatar.py",
-      "sha256": "613d8807cdd47cbce420f7f3cc274e3e1cb5e9d05bec06e111cf706851952f2a"
+      "sha256": "02ca4a4cb8d930f99a676d446dcb1a20356ba7f2c3c1a1e8ce103ad1e2dd3ecf"
     },
     {
       "path": "tests/unit/test_content_project_cli.py",
@@ -2012,7 +2020,7 @@
     },
     {
       "path": "tests/unit/test_content_project_generation.py",
-      "sha256": "b6bcc12a450879af9d678cf23a9aa6e9fa2ab8dabdd1986e49f012b289caedf2"
+      "sha256": "bb51977dbeb5af4ce258ad55e331e49fe6b8541a860b35eb394952e73f2e331a"
     },
     {
       "path": "tests/unit/test_content_project_hosted.py",

@@ -327,3 +327,19 @@ Give only the API a dedicated `SALIENCE_PROJECT_OWNER_TOKEN` distinct from `CONT
 4. Inspect generated candidates in the exchange and attest rights with `put` before assembly. After assembly, authenticated GET requests to `/media/master.mp4` and `/media/captions.vtt` under the job path verify receipt hashes and support byte ranges. Use the native local review player and record review against the exact revision as described above. Local exports cannot publish.
 
 See the [delivery tests](../../tests/unit/test_content_project_hosted.py) and [full fixture](../../tests/unit/test_content_project_configured.py). Set `DISPOSABLE_PROJECT_TEMPORAL` only to a disposable server for the integration cases. Never use a production namespace for these checks.
+
+## Signed access for multiple fixture programs
+
+Use this option for several programs within one workspace. The configured API switches to the authenticated JWT control plane. The single-owner bearer configuration above stays available separately. Use the same effects-disabled fixture mode, database, private Temporal queue and trusted filesystem for the API and all queue workers.
+
+- Set `SALIENCE_WORKSPACE_ID`, `DATABASE_URL`, `TEMPORAL_TARGET` and `WORKER_TASK_QUEUE` explicitly. Configure the API's `SALIENCE_IDENTITY_ISSUER`, `SALIENCE_IDENTITY_AUDIENCE` and `SALIENCE_IDENTITY_PUBLIC_KEY_FILE` for RS256. Keep existing worker startup and launch-lock requirements.
+- Set `SALIENCE_PROJECT_REGISTRY` to an absolute path to an operator-owned JSON array. Each entry contains exactly `program` (UUID), `root` (initialized private project), `exchange` (private handoff directory) and `policy` (provider configuration file). Use absolute canonical paths. No root or exchange may overlap another. Keep the registry and policies outside those directories. Omit the single-project environment settings and owner token.
+- Provision the identity, active program ownership and unexpired `control:read` or `control:write` grants in PostgreSQL. Migration 0066 supplies the ownership records. Restricted database roles need access to the identity and grant records and permission to execute `p0_lock_identity` and `avatar_lock_program_owner`. The API also records access events. Do not let applicants grant themselves ownership.
+- Use the job endpoints above with a signed bearer. Header-supplied scopes cannot grant access. The approval binds workspace, program, subject, job, revision, attempt and route. Workers check current grants before execution and artifact handoff. Explicit authorization denial stops automatic delivery. Check status before resubmitting or resuming after restoring access.
+- For a successful audio export, GET `/media/narration.wav` under the job path. Media reads verify receipt hashes and current access. Revocation cannot recall bytes already received.
+
+The [two-program integration test](../../tests/integration/test_project_programs.py) exercises signed access, revocation, retries and WAV delivery. Each program uses a separately configured private project. Planning, editing and rights intake still use the local operator workflow. All executables must be trusted because this process shares the operator's filesystem privileges.
+
+### Isolation rehearsal
+
+A selected personal role makes generation preflight report `isolation_blocked` even when worker hashes match. On a disposable Linux Docker host with cgroup v2, run `python3 scripts/probe-personal-worker-isolation.py --image <full-local-image-id>` with a trusted cached Python image. The [probe](../../scripts/probe-personal-worker-isolation.py) checks synthetic input access, filesystem and process isolation, resource limits and child cleanup. It cannot qualify a real media worker or enable personal execution.
