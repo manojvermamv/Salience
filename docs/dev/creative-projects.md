@@ -14,7 +14,7 @@ content creative project --directory "$project" assemble --revision "$revision"
 content creative project --directory "$project" serve --revision "$revision"
 ```
 
-Assembly writes `exports/<revision>/master.mp4`, `captions.vtt` and `receipt.json`. It creates a 1280×720, 30 FPS H.264/AAC review master, fully decodes it, and records hashes. Later revisions reuse compatible normalized shots. When the immediately previous revision has a verified master and its shots and speech are unchanged, Salience copies the exact MP4 and regenerates only the caption file and receipt. The new revision needs its own review. Use an editor on Windows or Linux when you need finer timeline control, then put replacements into a new revision. A 9:16 delivery crop is a separate edit. Preserve hands, cable and demonstration screen when reframing.
+Assembly writes `exports/<revision>/master.mp4`, `captions.vtt` and `receipt.json`. It creates a 1280×720, 30 FPS H.264/AAC review master, fully decodes it, and records hashes. Later revisions reuse compatible normalized shots. When the immediately previous revision has a verified master and its shots, effects, selection and speech are unchanged, Salience copies the exact MP4 and regenerates only the caption file and receipt. The new revision needs its own review. Use an editor on Windows or Linux when you need finer timeline control, then put replacements into a new revision. A 9:16 delivery crop is a separate edit. Preserve hands, cable and demonstration screen when reframing.
 
 Open the URL printed by `serve` through host loopback or an authorized private tunnel. The random URL is a short-lived access capability. Keep it private. The page uses native controls and WebVTT. It serves only the selected revision's verified media and captions. Windows, Linux, Android Chrome and real iOS Safari require separate playback evidence.
 
@@ -35,7 +35,7 @@ content creative project --directory "$project" preflight-generation \
   --shot-provider "$shot_worker" --speech-provider "$speech_worker"
 ```
 
-AI mode is the default. The preflight independently checks the configured shot and speech workers against the registry and hashes their executables without launching them. A `workers_pinned` receipt confirms configuration integrity. Generation remains `not_run`. Approve exact models, English voice rights, hardware and any service costs separately, and qualify motion, intelligibility and lip sync with actual playback. For footage of a presenter such as fictional Maya, use a consistent fictional reference and an approved synthetic voice. Program-scoped selection of a personal likeness or voice still requires implementation.
+AI mode is the default. The preflight independently checks the configured shot and speech workers against the registry and hashes their executables without launching them. A `workers_pinned` receipt confirms configuration integrity. Generation remains `not_run`. Approve exact models, English voice rights, hardware and any service costs separately, and qualify motion, intelligibility and lip sync with actual playback. For footage of a presenter such as fictional Maya, use a consistent fictional reference and an approved synthetic voice. Use the [personal avatar inventory](#personal-avatar-inventory) for explicit program-scoped selections.
 
 For optional recorded or uploaded inputs, use `preflight-generation --revision "$revision" --mode manual` and submit the cleared media through `project put`. Make the switch explicitly when an AI configuration is blocked.
 
@@ -48,7 +48,7 @@ content creative project --directory "$project" put shot "$clip" --slot 1 --revi
 
 The registry has a `providers` object keyed by name. Each entry declares `executable` (absolute path), `sha256`, `kinds` (shot or speech), and `timeout_seconds` (1–3600). The reviewed request declares `plan_sha256` (original plan file hash from `show`), `revision`, `provider`, `kind`, `slot` (shot number or null for speech), `prompt`, and `approval` with `operator` and `reference`. Generation passes the exact request JSON and a private output path as two arguments to a staged copy of the executable. Worker wrappers should reference local tools and models with approved paths. Keep its JSON receipt with the candidate rights evidence.
 
-Fictional generation requests use a `generation_recipe` object with `contract_version: "FictionalGenerationRecipe@v1"`, `language` matching the plan, `model`, `approval_ref`, an `identity` with `kind: "fictional"` and a `handle`, and a `voice` with `kind: "synthetic"` and a `handle`. Put the exact approved recipe in the worker's `approved_recipes` list in the operator registry. These workers require a matching recipe before launch. Workers without a list retain the older untyped request format.
+Fictional generation requests use a `generation_recipe` object with `contract_version: "FictionalGenerationRecipe@v1"`, `language` matching the plan, `model`, `approval_ref`, an `identity` with `kind: "fictional"` and a `handle`, and a `voice` with `kind: "synthetic"` and a `handle`. Put the exact approved recipe in the worker's `approved_recipes` list in the operator registry. These workers require a matching recipe before launch. Only legacy plans can use the untyped request format with a worker that has no recipe list.
 
 An audio-conditioned shot can add `speech_sha256` to its request recipe for the speech in that revision. Keep this per-shot digest out of the registry. The worker can read the verified audio as `speech-input` in its private working directory. Receipts record the recipe digest. The operator must verify that worker configuration resolves the approved fictional identity and voice, and review the output before accepting it.
 
@@ -119,11 +119,56 @@ output. A blocked or failed job returns a JSON status and safe reason. Use
 run again under the same ID. New edits use new job IDs.
 
 Accept generated candidates through `project put` before queueing assembly.
-Assembly supports hard cuts and timed plain-text overlays. The operator
-environment needs FFmpeg drawtext and a suitable font for overlays. Timed
-transitions and unresolved external asset requirements stay visible in the
-editable plan and hold the render job. Use `project serve` for private native
-video or audio preview. Local platform checks and human review remain distinct.
+Assembly supports hard cuts, crossfades, dips to black and timed text. The
+operator environment needs FFmpeg drawtext and a suitable font for overlays.
+Effects center on the cut, rounded to 30 fps. Crossfades hold the edge frames
+during overlap to preserve shot timing. Allow at least two frames per effect
+and keep intervals separate. A changed effect rebuilds the master using
+compatible cached shots. Review the transition and any overlay in playback.
+
+## Bind generation inputs
+
+Only plans declaring named asset requirements need this step. Plan and edit
+without media. Bind each approved non-personal source before its worker runs.
+
+```bash
+content creative project --directory "$project" bind-asset "$input_id" "$file" \
+  --revision "$revision" --rights "$rights_record" --attested-by "$operator"
+```
+
+The plan declares an ID, kind and description. Use a single PNG or JPEG for
+`image`, a clip for `video`, or an audio track for `audio`. A shot's `asset_ids`
+route those inputs only to the listed shots. Unassigned visual requirements
+apply to all shots and unassigned audio goes to the speech worker. This supplies
+generation references. It does not automatically composite a logo or mix music.
+
+Approve each kind in the registry's `approved_input_kinds`. Use the hashes from
+`show` to set the reviewed request's `input_sha256` map for exactly the required
+IDs. The worker gets `inputs.json` keyed by ID with kind, SHA-256 and private
+relative path. Whole files include metadata and any embedded tracks. Clear
+those rights and strip sensitive metadata before binding. Personal references
+must use the separate inventory. Salience cannot recognize a person in an
+arbitrary external file.
+
+A changed binding clears dependent media. Replacing speech also clears clips
+generated against that speech digest. Accept pending candidates before changing
+the plan. Salience rejects known stale or misrouted candidates in the project.
+For conflicting receipts on identical bytes at the same revision and slot,
+inspect the first receipt before proceeding. Preserve the original evidence.
+
+## Review an audio export
+
+For an editable audio project, supply a complete mix matching the planned
+duration within one frame at 30 fps. Use `project export-audio` to create a
+private `exports/<revision>/narration.wav` and a separate delivery copy.
+Restart `serve` after export if the server was previewing the source track.
+Listen to the WAV and compare its displayed hash with the receipt.
+
+Use the same `review` command with `contract_version` set to `AudioReview@v1`.
+Copy `plan_sha256`, `revision_sha256` and `asset_sha256` from the audio receipt.
+Provide `audio_and_language` and `rights` under `checks`, each with `status`
+(`pass` or `fail`) and written `evidence`. Missing checks leave the review
+incomplete. Review records identify the local reviewer by declaration.
 
 ## Personal avatar inventory
 

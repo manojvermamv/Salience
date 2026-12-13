@@ -744,23 +744,31 @@
     },
     {
       "path": "src/salience/creative/project_assembly.py",
-      "sha256": "8a792b7eeb234a79e6c679a0f82b49f4222063bf2ba581923ba2e353b559b55a"
+      "sha256": "7a5c5db7f51708ce8ec5e765c0f31a28bd004f017e487004ca376a42bd45dd01"
+    },
+    {
+      "path": "src/salience/creative/project_audio.py",
+      "sha256": "7cb55e1652d9801502438e05af52ab383ed40b4e3d7bad8697569834dfd4f352"
     },
     {
       "path": "src/salience/creative/project_avatars.py",
-      "sha256": "f87dca433c55b1c81fb2a0476540fbcd7b82d47d3b6e06a822dc012b8385ddce"
+      "sha256": "244671713cc91b6ce34acbbe77140cf0522a3b90cdb60c006814d7390cdf43ad"
     },
     {
       "path": "src/salience/creative/project_cli.py",
-      "sha256": "130103e94a01cb785e4504240b313fcf31058804fab48bd0025a9a4b84ce773e"
+      "sha256": "53a6e26650f0811fed621b1525979059d68ac8a9a4786f8946d173cf5df0344a"
     },
     {
       "path": "src/salience/creative/project_dispatch.py",
-      "sha256": "6eb21fb48fc1a38b8bba91e8c13a1200b8443db9cf69d3e2422878778e82b288"
+      "sha256": "e36d8aed298faf4316913952e6c58e2cb659184f6183f8f9a67e82e476e40ad2"
     },
     {
       "path": "src/salience/creative/project_generation.py",
-      "sha256": "f82d0f2d83d43a812d10e5e2af7b245c4c90d00f9e07f2cf61f8ae5c626ae433"
+      "sha256": "b2fe33921da241cf7702fec6f9baa6993a64dc7a8651e1a5d6d948c3757993ff"
+    },
+    {
+      "path": "src/salience/creative/project_inputs.py",
+      "sha256": "140511b39d8711a7268b13e3a87a98cf79091cf1a01945b93ecdf65f32d0bdf5"
     },
     {
       "path": "src/salience/creative/project_planner.py",
@@ -776,11 +784,11 @@
     },
     {
       "path": "src/salience/creative/project_review.py",
-      "sha256": "5395c7d20ff70373e5912eeeb76fee024790c95538bdfb384545dc69db777569"
+      "sha256": "057740abaaf2f6780e7515e1d81f2cec75a9b949c1609f66efca1470621cbaf9"
     },
     {
       "path": "src/salience/creative/project_store.py",
-      "sha256": "82673050e64fb390db709f508a129e0f68435daeb6df406182b81fa61925c28d"
+      "sha256": "f44037b71bb20b56e425665be33dcd5256d229cf1661bfa2a595afdb85ef5b8b"
     },
     {
       "path": "src/salience/creative/providers.py",
@@ -1960,11 +1968,11 @@
     },
     {
       "path": "tests/unit/test_content_project_assembly.py",
-      "sha256": "759735c42c70d5112b368c41cc7394825eb944af2eecdb65d964163478d78a5f"
+      "sha256": "fdcde3bae3d45c5592f2f4de264a3dc20a879594fa82bc2f50adb5a4e78ef0d1"
     },
     {
       "path": "tests/unit/test_content_project_avatar.py",
-      "sha256": "506676f495d72e3fbc6804a379e2cd1d646b0864ee986417f3eb300b63c2ab21"
+      "sha256": "2725b1f6facd6f75524bf36c79fa0dad7cf151b7d0ecdf45bfebe46a658c5b3e"
     },
     {
       "path": "tests/unit/test_content_project_cli.py",
@@ -1972,11 +1980,15 @@
     },
     {
       "path": "tests/unit/test_content_project_dispatch.py",
-      "sha256": "d8f4a398c9445ab938444ee9fd0ef17cebfb09af1290bad544123a372c460786"
+      "sha256": "0f279b67784987d47835c8210a92a7d68076ceff97f37497d3c1702e57ccc6cd"
     },
     {
       "path": "tests/unit/test_content_project_generation.py",
-      "sha256": "b61663ce03ef4065e664e76a87cdee55ddb405ac1379c21808b3311e43e7e76b"
+      "sha256": "b6bcc12a450879af9d678cf23a9aa6e9fa2ab8dabdd1986e49f012b289caedf2"
+    },
+    {
+      "path": "tests/unit/test_content_project_inputs.py",
+      "sha256": "76e636805256a613e9d7d005d89e7f82f0884418c42601f3dfcd15b38016a7bd"
     },
     {
       "path": "tests/unit/test_content_project_planner.py",
@@ -1988,7 +2000,7 @@
     },
     {
       "path": "tests/unit/test_content_project_review.py",
-      "sha256": "860280ae098b5101284a114930c11640ef967f3babf39ffff91090ce0d2b3068"
+      "sha256": "f948217c4b3f7b196135e9f75d658e9b98bdce933d02427bca776eea34742d85"
     },
     {
       "path": "tests/unit/test_content_project_store.py",

@@ -22,10 +22,12 @@ Borrow Shotcraft's independently editable shot directions, segment metadata and 
 - [x] Support timed text overlays, hard cuts, native audio preview and existing video preview/review. Condition composition on available features so an effect cannot be silently dropped.
 ### Completion slices for the local workflow
 
-- [ ] In project_assembly, render crossfade and dip_to_black using installed FFmpeg. Preserve timeline length, speech and caption alignment and normalized shot caches. Check actual frames, duration, stale reuse and unsupported timings.
-- [ ] Add project bind-asset for operator-attested named source inputs. Validate kind and digest, scope by plan and revision, stage only relevant references for approved workers, invalidate affected candidates and block incomplete assembly. Treat requirements as generation inputs. Never infer a placement or personal identity from a filename.
-- [ ] Extend export-audio, serve and review with an immutable private WAV, exact revision and export hashes, authenticated playback and explicit human evidence. Test tampering, stale reviews and reuse rights.
-- [ ] Verify the combined CLI queue, retry, edits and browser path on synthetic media. Keep the operator-triggered queue local. A background service would need separate lifecycle and credential decisions. Reuse installed tools throughout.
+Review follow-up. Verify each locally generated candidate against the source revision before accepting it. Preserve the request digest, named inputs and speech dependencies. Reject stale reuse and multi-frame still inputs. Test reference changes, stale intake, replacement speech and historical reads. Verify decoded editable WAV duration against the planned timeline within one 30 fps frame. Reject shorter and longer inputs, including both cases in the regression suite.
+
+- [x] In project_assembly, render crossfade and dip_to_black using installed FFmpeg. Preserve timeline length, speech and caption alignment and normalized shot caches. Check actual frames, duration, stale reuse and unsupported timings.
+- [x] Add project bind-asset for operator-attested named source inputs. Validate kind and digest, scope by plan and revision, stage only relevant references for approved workers, invalidate affected candidates and block incomplete assembly. Treat requirements as generation inputs. Never infer a placement or personal identity from a filename.
+- [x] Extend export-audio, serve and review with an immutable private WAV, exact revision and export hashes, authenticated playback and explicit human evidence. Test tampering, stale reviews and reuse rights.
+- [x] Verify the combined CLI queue, retry, edits and browser path on synthetic media. Keep the operator-triggered queue local. A background service would need separate lifecycle and credential decisions. Reuse installed tools throughout.
 - [ ] Qualify approved live planner and render workers. Keep the original Edge AI qualification independent.
 
 ## Execution slices for the reusable avatar
@@ -92,6 +94,13 @@ Before a provider job is admitted, resolve only explicit selections and validate
 - Fixture media proves plumbing. The final Edge AI review requires actual 35-second moving footage with one fictional Maya, the four ordered actions, English speech and captions, illustrative labelling if simulated, cleared rights and claims, timestamps and hashes. Windows, Linux, Android and iOS playback are separate observations. Keep untested platforms and all publication gates explicit.
 - No installation, provisioning, spending, hosted rerender or publication. Use isolated temporary project directories and preserve existing work.
 
+## Local integration evidence
+
+The Ubuntu regression set covered 251 creative, planning and avatar cases plus two separate override scenarios. The CLI ran an English short and Spanish narration plan using synthetic patterns and tones. Chromium 151 played the 17-second MP4 and 28-second WAV muted, sought to four and one seconds respectively, loaded one video caption cue and returned exact receipt hashes. Synthetic review records exercise the contract only. No live generation, human content approval, device acceptance or publication was attempted.
+
+- MP4 SHA-256 `ee8125548d65c0a28209b6c17f6ca93fba07543ad9ce7447f4049fac4015afca`
+- WAV SHA-256 `180efa29db7ace32af2a2147eed88939e4dd30dee0c398ac19b6ce5ae9714cec`
+
 ## Verification checkpoint
 
 - [x] Added AI-default local configuration preflight. The original plan initialized at revision 1 with its exact SHA-256 and preflight exited 1 with `configuration_blocked` for both shot and speech workers. No worker ran. Fixture regressions exercised independent approvals, hash mismatch, a shot-only entry used for speech, a redacted invalid registry, and explicit manual intake.
@@ -100,7 +109,7 @@ Before a provider job is admitted, resolve only explicit selections and validate
 - [x] Implement authenticated program-owned avatar inventory, a same-origin owner console, CLI lifecycle, explicit revisioned selection, protected media reads and live reauthorization. Disposable PostgreSQL tests exercised actual JWT lifecycle, scoped rights and revocation. Empty downgrade passed and populated downgrade refused. No personal identity was selected for Edge AI.
 - [x] Bind a local generation attempt, staged role inputs, candidate and intake receipt to an exact selection. Verify duplicate attempt denial and discard output on postflight denial with fixture media and a simulated isolation seam.
 - [ ] Qualify personal execution on a controlled local worker with usable private network isolation and an independently reviewed operator registry. Ubuntu rejected unprivileged network-namespace creation. Run with fixture-only identity assets until authorized. Hosted provider dispatch and remote cancellation remain outside the verified path.
-- [ ] Qualify complete short and full video playback with personal-fixture overrides and audio-only human review. Current automated tests exercise selection, governance, local audio output and shared fixture video review independently.
+- [ ] Complete human listening and visual review on real output. Fixture tests exercised full and short projects with inherited likeness and a shot voice override, private HTTP ranges and post-revocation refusal. These tests simulate authorization and isolation.
 - [x] Exercised private intake, revision conflicts, generation candidate handoff, FFmpeg assembly, playback endpoints, review checks and three local profile checks with synthetic sources on Ubuntu.
 - [x] Exercised native playback, pause, a two-second seek, caption loading, byte ranges and download hash in Ubuntu Chromium.
 - [ ] Run real AI footage and English speech generation after approving the workers, models, voice rights, compute and any service budget. The Ubuntu proof host currently has no detected compute GPU and no approved, runnable video or TTS configuration for this plan. Recorded/uploaded intake is optional.
