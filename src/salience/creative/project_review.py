@@ -118,8 +118,27 @@ def record_review(project, revision: int, review_path: Path, *, reviewer: str) -
 def create_review_app(project, revision: int, access_token: str) -> FastAPI:
     if not re.fullmatch(r"[A-Za-z0-9_-]+", access_token):
         raise ValueError("invalid playback access token")
-    output, receipt = load_export(project, revision)
-    language = project.plan_for(project.load(revision)).video_intent.language
+    manifest = project.load(revision)
+    editable = project.editable_plan(manifest)
+    audio_only = editable is not None and editable.format == "audio"
+    if audio_only:
+        if manifest["speech"] is None:
+            raise ValueError("add speech before audio preview")
+        output, receipt = None, None
+        from salience.creative.project_avatars import authorize_project_avatars
+        from salience.creative.project_store import inspect_project_media
+
+        authorize_project_avatars(project, manifest, purpose="reuse", speech=True)
+        track = project.asset(manifest["speech"])
+        container = str(inspect_project_media(track, kind="speech")["container"]).split(",")[0]
+        audio_type = {
+            "wav": "audio/wav", "mp3": "audio/mpeg", "ogg": "audio/ogg",
+            "flac": "audio/flac", "mov": "audio/mp4", "aac": "audio/aac",
+            "matroska": "audio/webm",
+        }.get(container, "application/octet-stream")
+    else:
+        output, receipt = load_export(project, revision)
+    language = project.plan_for(manifest).video_intent.language
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
     @app.middleware("http")
@@ -144,6 +163,12 @@ def create_review_app(project, revision: int, access_token: str) -> FastAPI:
 
     @app.get(prefix + "/", response_class=HTMLResponse)
     def player() -> str:
+        if audio_only:
+            return (
+                '<!doctype html><meta charset="utf-8"><title>Salience audio review</title>'
+                '<main><h1>Salience audio review</h1><audio controls preload="metadata" '
+                'src="speech"></audio><p><a href="speech" download>Download speech</a></p></main>'
+            )
         return (
             '<!doctype html><meta charset="utf-8"><meta name="viewport" '
             'content="width=device-width, initial-scale=1"><title>Salience review</title>'
@@ -156,6 +181,17 @@ def create_review_app(project, revision: int, access_token: str) -> FastAPI:
 
     @app.get(prefix + "/{name}")
     def media(name: str):
+        if audio_only:
+            if name != "speech":
+                raise HTTPException(status_code=404)
+            from salience.creative.project_avatars import authorize_project_avatars
+
+            try:
+                authorize_project_avatars(project, manifest, purpose="deliver", speech=True)
+                source = project.asset(manifest["speech"])
+            except (ValueError, OSError) as error:
+                raise HTTPException(status_code=409, detail="speech preview unavailable") from error
+            return FileResponse(source, media_type=audio_type)
         assets = {
             "master.mp4": ("asset_sha256", "video/mp4"),
             "captions.vtt": ("captions_sha256", "text/vtt"),

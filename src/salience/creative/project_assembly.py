@@ -9,6 +9,7 @@ import shutil
 from pathlib import Path
 import subprocess
 import tempfile
+import textwrap
 
 from salience.creative.media import MediaEngine, MediaToolUnavailable
 from salience.creative.production_review import plan_digest
@@ -20,6 +21,12 @@ _HEIGHT = 720
 _FPS = 30
 _TIMEOUT_SECONDS = 900
 _SHOT_PROFILE = f"h264-{_WIDTH}x{_HEIGHT}-{_FPS}fps-v1"
+
+
+def missing_composition(plan) -> tuple[str, ...]:
+    if plan is None:
+        return ()
+    return tuple(feature for feature in plan.required_composition_features if feature != "text_overlays")
 
 
 def assemble_project(project: Project, revision: int) -> dict[str, object]:
@@ -39,6 +46,9 @@ def assemble_project(project: Project, revision: int) -> dict[str, object]:
     if missing:
         raise ValueError(f"revision is missing shot slots {missing}")
     editable = project.editable_plan(manifest)
+    pending = missing_composition(editable)
+    if pending:
+        raise ValueError("composition support required for: " + ", ".join(pending))
     if manifest["speech"] is None or (manifest["captions"] is None and editable is None):
         raise ValueError("revision is missing speech or captions")
     if voice_slots != {int(slot) for slot in manifest.get("shot_speech", {})}:
@@ -86,7 +96,10 @@ def assemble_project(project: Project, revision: int) -> dict[str, object]:
             if previous is None:
                 if voice_slots:
                     speech = _mix_shot_speech(project, media, manifest, plan, voice_slots, speech, work)
-                properties, reused_shots = _build_master(project, media, shots, speech, duration, work, master)
+                overlays = editable.text_overlays if editable else ()
+                properties, reused_shots = _build_master(
+                    project, media, shots, speech, duration, work, master, overlays,
+                )
             else:
                 prior_master, prior_receipt = previous
                 # A separate copy preserves revision isolation if local files are later edited.
@@ -130,6 +143,9 @@ def _reusable_master(project: Project, revision: int, manifest: dict) -> tuple[P
     if prior.get("avatar_selection") != manifest.get("avatar_selection"):
         return None
     if project.plan_for(prior).shots != project.plan_for(manifest).shots:
+        return None
+    old, new = project.editable_plan(prior), project.editable_plan(manifest)
+    if (old.text_overlays if old else ()) != (new.text_overlays if new else ()):
         return None
     receipt = _read_export(prior_export, {
         "revision": revision - 1,
@@ -190,7 +206,7 @@ def _mix_shot_speech(project, media, manifest, plan, slots, speech, work):
     return output
 
 
-def _build_master(project, media, shots, speech, duration, work, master):
+def _build_master(project, media, shots, speech, duration, work, master, overlays=()):
     cache = _private_directory(project.root / "shot-cache")
     try:
         ffmpeg = media.require_available("compose")
@@ -211,8 +227,46 @@ def _build_master(project, media, shots, speech, duration, work, master):
     composition = media.compose(clips, video, timeout_seconds=_TIMEOUT_SECONDS)
     if composition.status != "completed":
         raise ValueError(f"could not join normalized shots: {composition.reason}")
+    if overlays:
+        video = _render_overlays(ffmpeg, video, overlays, work)
     _mux_speech(ffmpeg, media, video, speech, duration, master)
     return _verify_master(ffmpeg, ffprobe, media, master, duration), reused_shots
+
+
+def _render_overlays(ffmpeg, source, overlays, work):
+    filters = []
+    lane_end = {}
+    position = {"top": "h/12", "center": "(h-th)/2", "bottom": "h-th-h/12"}
+    for index, item in enumerate(sorted(overlays, key=lambda overlay: overlay.start_ms)):
+        name = f"overlay-{index}.txt"
+        lines = [
+            wrapped
+            for line in item.text.splitlines()
+            for wrapped in textwrap.wrap(line, width=32)
+        ]
+        if len(lines) > 4:
+            raise ValueError("overlay text exceeds four lines; shorten it or split it into cues")
+        if math.ceil(item.start_ms * _FPS / 1000) >= math.ceil(item.end_ms * _FPS / 1000):
+            raise ValueError("overlay timing must contain a video frame")
+        if item.start_ms < lane_end.get(item.position, 0):
+            raise ValueError("overlapping overlays require different screen positions")
+        lane_end[item.position] = item.end_ms
+        (work / name).write_text("\n".join(lines), encoding="utf-8")
+        # Neither the text nor a user-provided path enters the filter syntax.
+        filters.append(
+            f"drawtext=textfile={name}:expansion=none:x=(w-tw)/2:y={position[item.position]}:"
+            f"fontsize=38:fontcolor=white:box=1:boxcolor=black@0.7:boxborderw=12:"
+            f"enable='gte(t,{item.start_ms/1000})*lt(t,{item.end_ms/1000})'",
+        )
+    output = work / "overlays.mp4"
+    result = subprocess.run([
+        ffmpeg, "-nostdin", "-v", "error", "-xerror", "-protocol_whitelist", "file",
+        "-i", source.name, "-map", "0:v:0", "-an", "-vf", ",".join(filters),
+        "-c:v", "libx264", "-preset", "veryfast", "-threads", "2", "-pix_fmt", "yuv420p", output.name,
+    ], cwd=work, capture_output=True, timeout=_TIMEOUT_SECONDS)
+    if result.returncode:
+        raise ValueError("could not render text overlays; check FFmpeg drawtext and font support")
+    return output
 
 
 def _frame_at(milliseconds: int) -> int:

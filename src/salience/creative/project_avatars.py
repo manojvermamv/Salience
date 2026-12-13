@@ -97,7 +97,7 @@ def voice_override_slots(manifest) -> set[int]:
 def export_audio(project, revision: int, output):
     from pathlib import Path
     from tempfile import TemporaryDirectory
-    from salience.creative.project_assembly import _digest, _run_ffmpeg
+    from salience.creative.project_assembly import _digest, _run_ffmpeg, missing_composition
     from salience.creative.project_store import revision_digest
 
     destination = output.parent.resolve(strict=True) / output.name
@@ -111,6 +111,9 @@ def export_audio(project, revision: int, output):
     format = editable.format if editable else selection.get("selection", {}).get("format")
     if format != "audio" or not manifest["speech"]:
         raise ValueError("audio export requires an audio-only revision with speech")
+    pending = missing_composition(editable)
+    if pending:
+        raise ValueError("composition support required for: " + ", ".join(pending))
     authorize_project_avatars(project, manifest, purpose="deliver")
     source = project.asset(manifest["speech"])
     with TemporaryDirectory(prefix=".salience-audio-", dir=destination.parent) as work:

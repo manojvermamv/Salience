@@ -96,6 +96,35 @@ Unchanged slots retain their source hashes. Changed dialogue or captions require
 updated tracks. Use `put`, `assemble`, `serve`, `review` and `export` on the intended
 revision. Use `export-audio --revision N --output FILE.wav` for audio narration.
 
+## Draft and run a local job
+
+Use `project draft --brief FILE --planner-executable ABSOLUTE_PATH
+--planner-sha256 DIGEST` to submit a private brief to an operator-approved
+planner. The executable takes two arguments, a staged JSON request and a path
+for the editable plan result. The brief pins identity-free intent and output
+format. The planner can propose scenes, motion, dialogue, captions, text
+overlays, transitions and named asset requirements. Its output cannot choose
+provider credentials, consent, or spending authority. A human can also prepare
+a plan with the published schema.
+
+Submit `project enqueue ACTION --job-id UUID --revision N`. For generation, add
+`--kind shot --slot N` or `--kind speech`. For a destination export, add
+`--profile PROFILE`. The queue records the exact project revision separately
+from operator configuration. Call `project run-job UUID` to execute a single
+job, and `project job-status UUID` for its state. Generation takes the existing
+registry, provider, reviewed request and output options. Export requires an
+output. A blocked or failed job returns a JSON status and safe reason. Use
+`--retry` after addressing it. An interrupted attempt also requires
+`--reconcile-interrupted` after checking for any effects. Successful jobs do not
+run again under the same ID. New edits use new job IDs.
+
+Accept generated candidates through `project put` before queueing assembly.
+Assembly supports hard cuts and timed plain-text overlays. The operator
+environment needs FFmpeg drawtext and a suitable font for overlays. Timed
+transitions and unresolved external asset requirements stay visible in the
+editable plan and hold the render job. Use `project serve` for private native
+video or audio preview. Local platform checks and human review remain distinct.
+
 ## Personal avatar inventory
 
 In the authenticated control plane, open `/creative/avatars` or use

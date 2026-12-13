@@ -4,6 +4,7 @@ from pathlib import Path
 
 
 def add_project_parser(parser):
+    from uuid import UUID
     from salience.creative.editable_plan import add_planning_parser
 
     parser.add_argument("--directory", type=Path, help="private local project directory")
@@ -11,6 +12,11 @@ def add_project_parser(parser):
     add_planning_parser(commands)
     init = commands.add_parser("init")
     init.add_argument("--plan", type=Path, required=True)
+    draft = commands.add_parser("draft")
+    draft.add_argument("--brief", type=Path, required=True)
+    draft.add_argument("--planner-executable", type=Path, required=True)
+    draft.add_argument("--planner-sha256", required=True)
+    draft.add_argument("--timeout-seconds", type=int, default=60)
     edit = commands.add_parser("edit-plan")
     edit.add_argument("--plan", type=Path, required=True)
     edit.add_argument("--revision", type=int, required=True)
@@ -57,6 +63,23 @@ def add_project_parser(parser):
     audio = commands.add_parser("export-audio")
     audio.add_argument("--revision", type=int, required=True)
     audio.add_argument("--output", type=Path, required=True)
+    enqueue = commands.add_parser("enqueue")
+    enqueue.add_argument("action", choices=("generate", "assemble", "export", "export-audio"))
+    enqueue.add_argument("--job-id", type=UUID, required=True)
+    enqueue.add_argument("--revision", type=int, required=True)
+    enqueue.add_argument("--kind", choices=("shot", "speech"))
+    enqueue.add_argument("--slot", type=int)
+    enqueue.add_argument("--profile", choices=("youtube-shorts", "instagram-reels", "tiktok"))
+    status = commands.add_parser("job-status")
+    status.add_argument("job_id", type=UUID)
+    run = commands.add_parser("run-job")
+    run.add_argument("job_id", type=UUID)
+    run.add_argument("--retry", action="store_true")
+    run.add_argument("--reconcile-interrupted", action="store_true")
+    run.add_argument("--registry", type=Path)
+    run.add_argument("--provider")
+    run.add_argument("--request", type=Path)
+    run.add_argument("--output", type=Path)
 
 
 def run_project_command(args):
@@ -81,6 +104,15 @@ def run_project_command(args):
     if args.directory is None:
         raise ValueError("--directory is required before the project command")
     project = Project(args.directory)
+    if operation == "draft":
+        from salience.creative.project_planner import draft_project
+
+        return draft_project(
+            project, args.brief, executable=args.planner_executable,
+            executable_sha256=args.planner_sha256, timeout_seconds=args.timeout_seconds,
+        )
+    if operation in {"enqueue", "job-status", "run-job"}:
+        return _run_queue(project, args)
     if operation == "init":
         return project.init(args.plan)
     if operation == "edit-plan":
@@ -136,3 +168,30 @@ def run_project_command(args):
         return record_review(project, args.revision, args.review, reviewer=args.reviewer)
     serve_review(project, args.revision, port=args.port)
     return None
+
+
+def _run_queue(project, args):
+    from functools import partial
+    from salience.creative.project_dispatch import dispatch_project_job
+    from salience.creative.project_queue import AssembleJob, ExportAudioJob, ExportJob, GenerateJob, ProjectQueue
+
+    queue = ProjectQueue(project)
+    if args.project_command == "job-status":
+        return queue.status(args.job_id)
+    if args.project_command == "enqueue":
+        if args.action == "generate" and args.kind and args.profile is None:
+            payload = GenerateJob(kind=args.kind, slot=args.slot)
+        elif args.action == "export" and args.profile and args.kind is None and args.slot is None:
+            payload = ExportJob(profile=args.profile)
+        elif args.action in {"assemble", "export-audio"} and all(
+            value is None for value in (args.kind, args.slot, args.profile)
+        ):
+            payload = AssembleJob() if args.action == "assemble" else ExportAudioJob()
+        else:
+            raise ValueError("generate requires --kind, and destination export requires --profile")
+        return queue.enqueue(args.job_id, args.revision, payload)
+    dispatch = partial(
+        dispatch_project_job, project, registry=args.registry, provider=args.provider,
+        request=args.request, output=args.output,
+    )
+    return queue.run(args.job_id, dispatch, retry=args.retry, reconcile=args.reconcile_interrupted)

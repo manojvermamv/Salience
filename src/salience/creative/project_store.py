@@ -149,6 +149,20 @@ class Project:
                 index for index, shot in enumerate(edited.shots, 1)
                 if index > len(old.shots) or old.shots[index-1] != shot
             }
+            if edited.video_intent != old.video_intent:
+                changed_slots.update(range(1, len(edited.shots) + 1))
+            old_assets = {item.id: item for item in old.asset_requirements}
+            new_assets = {item.id: item for item in edited.asset_requirements}
+            changed_slots.update(
+                shot.sequence for shot in edited.shots
+                if any(old_assets.get(asset) != new_assets.get(asset) for asset in shot.asset_ids)
+            )
+            old_scenes = {scene.id: scene for scene in old.scenes}
+            new_scenes = {scene.id: scene for scene in edited.scenes}
+            changed_slots.update(
+                shot.sequence for shot in edited.shots
+                if old_scenes.get(shot.scene_id) != new_scenes.get(shot.scene_id)
+            )
             manifest["shots"] = {
                 slot: record for slot, record in manifest["shots"].items()
                 if int(slot) <= len(edited.shots) and int(slot) not in changed_slots

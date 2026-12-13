@@ -8,6 +8,21 @@ Use Salience's `content creative project` CLI for both people and agents. Keep t
 
 The persistent goal still contains the earlier wording. The supported goal API rejected replacement because the thread has an unfinished, usage-limited goal.
 
+## Software-first execution order
+
+1. Extend the editable plan with scene membership, motion direction, typed text overlays, transitions and named asset requirements. Validate references, timeline ranges and format. Keep authority outside the document. Add a brief-to-project CLI command using the existing model gateway contract with a staged, digest-pinned operator planner. Accept saved plans and edits with no render worker configuration.
+2. Add a private project-local render/export queue with revision pins, explicit enqueue/run/status/retry operations and atomic job writes. Reuse Salience's generation, assembly, review and export entry points. A missing capability holds only its queued item. Gate execution on operator-approved inputs and report unsupported composition rather than silently dropping it. Keep duplicate submissions and interrupted work recoverable.
+3. Use deterministic fixture planners and workers to verify full motion/short and audio briefs. Exercise an edit, failed job and retry, local FFmpeg output, HTTP preview and exact-hash review. Record fixture status separately. Retain object storage and consent controls for explicitly selected personal assets.
+4. Qualify live LLM and media independently of software implementation. Real Edge AI stays held for approved workers, GPU and output review, with no fixed presenter or timeline in product code.
+
+Borrow Shotcraft's independently editable shot directions, segment metadata and track-oriented review. Its workbench uses Remotion and real captured media. Use its ideas and pinned documentation under the Apache-2.0 source context. Keep existing Salience FFmpeg and native review. No upstream code, Remotion runtime or media is imported.
+
+- [x] Implement editable composition fields and the pinned executable planner at `project draft`.
+- [x] Implement private revision-pinned generate, assemble, and export jobs. Keep blocked jobs inspectable and require explicit retry. Keep candidate approval as a human `put` operation.
+- [x] Support timed text overlays, hard cuts, native audio preview and existing video preview/review. Condition composition on available features so an effect cannot be silently dropped.
+- [ ] Implement renderer adapters for time-based transitions and approved asset bindings. Add a formal audio-only review receipt and a managed queue runner if required beyond the operator CLI.
+- [ ] Qualify approved live planner and render workers. Keep the original Edge AI qualification independent.
+
 ## Execution slices for the reusable avatar
 
 | Slice | Entry point and implementation | Acceptance evidence |
