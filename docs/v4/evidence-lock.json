@@ -376,7 +376,7 @@
     },
     {
       "path": "scripts/launch-v4-publication-worker.py",
-      "sha256": "1e14076409114e615c340bb0cb6eda36c018e3b3629861753ccac7801660adf8"
+      "sha256": "65980e34de59ee9570e6e851c283f75be5c440af690686708918bfcafa4b1c70"
     },
     {
       "path": "scripts/self-host.sh",
@@ -548,7 +548,7 @@
     },
     {
       "path": "src/salience/api/app.py",
-      "sha256": "1cca1968c942ba7c2701cac8741467eb8a30e84a85034a6c56e23669408cf8c7"
+      "sha256": "1add47817c65d9152e3af3b62baa45cd04d700439deaf4d3636e5c2db65c37c1"
     },
     {
       "path": "src/salience/api/dependencies.py",
@@ -585,6 +585,10 @@
     {
       "path": "src/salience/api/routes/health.py",
       "sha256": "ab889f3e2cea9a61ba72faa7d9e82e3c39339d3c301b9a62bb29d468ebfa19a9"
+    },
+    {
+      "path": "src/salience/api/routes/hosted_project.py",
+      "sha256": "4b8478bb7a3654940885d81cf615d98f12a309b4c44968b37930264d3b3d1c40"
     },
     {
       "path": "src/salience/api/routes/intelligence.py",
@@ -768,7 +772,11 @@
     },
     {
       "path": "src/salience/creative/project_generation.py",
-      "sha256": "326f76e5965aec1f63c49091eac84469d2ffcf02804c63c8c6ed30e389a06785"
+      "sha256": "95015fff572890701e1ff927a3e85691c6f587cd1c958356e641cf0fc1a6613b"
+    },
+    {
+      "path": "src/salience/creative/project_host.py",
+      "sha256": "f8997ca172708e773635cb5feb7094f447e6b8b44af4b838ef80c26cf0317dee"
     },
     {
       "path": "src/salience/creative/project_inputs.py",
@@ -788,7 +796,7 @@
     },
     {
       "path": "src/salience/creative/project_queue.py",
-      "sha256": "333fdf975e2ebbb503a8f0b9a2b4ef958d36f44e4d20ee0407b1bcce2984f835"
+      "sha256": "4d111737c55d407f60bf77105ebe98ccfa8f489a4569026e9f07b25d081f43af"
     },
     {
       "path": "src/salience/creative/project_review.py",
@@ -952,7 +960,7 @@
     },
     {
       "path": "src/salience/cycles/p1_recovery_rollback.py",
-      "sha256": "ef2f7fabbec5553a6730603aaea831701504859e219e878a1a598dba4ffb4c00"
+      "sha256": "91d74627f33f98935b705b5f78b9a4f854262ceac565f6affe156f9c58af2d56"
     },
     {
       "path": "src/salience/cycles/p1_recovery_rollback_fixtures.py",
@@ -992,7 +1000,7 @@
     },
     {
       "path": "src/salience/cycles/publication_recovery_compatibility.py",
-      "sha256": "fbd0d065c7d74a7244f6d9f688eeac7527cadb089edc64c702d993ee23c1b37c"
+      "sha256": "d3c0d317e1527b71cd121137b5c828388937d796d752a8541150577289905b25"
     },
     {
       "path": "src/salience/cycles/runtime.py",
@@ -1315,6 +1323,10 @@
       "sha256": "a04f840691dd1919cc372e6418636fc575cfe11c057e5bb86b4e302d80a776b9"
     },
     {
+      "path": "src/salience/workflows/project.py",
+      "sha256": "27f100805f8958731747398e6f7685c29f4ac647c5517185c32fb3d80e22190a"
+    },
+    {
       "path": "src/salience/workflows/publication.py",
       "sha256": "f030ad35fff718213914b2b57c37082be83f8fdfee83ddf5799f0f816ff3023f"
     },
@@ -1356,7 +1368,7 @@
     },
     {
       "path": "src/salience/workflows/worker.py",
-      "sha256": "c848bf4a03fd82c612e0a715f7e75469bc79163ae97af84b1a1886f2fa76ac26"
+      "sha256": "96df4da448465ff0cfd7b645ccdf976aef321208e0423114999187bf15b509db"
     },
     {
       "path": "tests/conftest.py",
@@ -1692,7 +1704,7 @@
     },
     {
       "path": "tests/integration/test_p1_claimed_successor_send_service.py",
-      "sha256": "f0e2bc5fa9462fab306e81533e28a04f3977ff0507489b6074a0f2ef1472e3f9"
+      "sha256": "eff28b76bdb0eee07b985d6aa3edc35d349bc40d0ce5d17bf814aa253e739645"
     },
     {
       "path": "tests/integration/test_p1_claimed_successor_status_race.py",
@@ -1704,7 +1716,7 @@
     },
     {
       "path": "tests/integration/test_p1_preclaim_publication_temporal.py",
-      "sha256": "5380fcbf7cb2b27b945c413e14318b181f0e4106afa4f2783ab3f7f9310040aa"
+      "sha256": "bc9ea95cf8d31fc4830de8c3b2799b8b3b34d6c6a09c42e6acc1e7437aad9630"
     },
     {
       "path": "tests/integration/test_p1_preclaim_resume_db.py",
@@ -1880,7 +1892,7 @@
     },
     {
       "path": "tests/integration/test_v4_publication_recovery_floor.py",
-      "sha256": "9fafdde073bce2f1f87f21593e55f6252d0800a1827bc9010ac306418a42f3d4"
+      "sha256": "19a5e0bf1976808874f7d7f233f4b4f6aec3e66b8da8d4e1f8844dfce39f7bc9"
     },
     {
       "path": "tests/integration/test_v4_publication_recovery_holds.py",
@@ -1984,7 +1996,7 @@
     },
     {
       "path": "tests/unit/test_content_project_avatar.py",
-      "sha256": "2725b1f6facd6f75524bf36c79fa0dad7cf151b7d0ecdf45bfebe46a658c5b3e"
+      "sha256": "613d8807cdd47cbce420f7f3cc274e3e1cb5e9d05bec06e111cf706851952f2a"
     },
     {
       "path": "tests/unit/test_content_project_cli.py",
@@ -1992,7 +2004,7 @@
     },
     {
       "path": "tests/unit/test_content_project_configured.py",
-      "sha256": "414b20b7c091ba4d9791713acd08e839d2627dede91b78ce3c631abdb97a4290"
+      "sha256": "f85f9691e75904fa9376e838b66fc441b3aa8addf78d9ee2bd9bda17e631eaeb"
     },
     {
       "path": "tests/unit/test_content_project_dispatch.py",
@@ -2001,6 +2013,10 @@
     {
       "path": "tests/unit/test_content_project_generation.py",
       "sha256": "b6bcc12a450879af9d678cf23a9aa6e9fa2ab8dabdd1986e49f012b289caedf2"
+    },
+    {
+      "path": "tests/unit/test_content_project_hosted.py",
+      "sha256": "5640f10d8be140b95de8e3c20859f08dd358dd15b4474c68471f4611e18dd78c"
     },
     {
       "path": "tests/unit/test_content_project_inputs.py",
@@ -2032,7 +2048,7 @@
     },
     {
       "path": "tests/unit/test_content_project_worker_routes.py",
-      "sha256": "36683ffb996721726ded6a98eede2a62a986c6ace1aba31e4591dd708b7b1e1a"
+      "sha256": "a1a9c5767f4f4ce2aae444e587cab7df1d429deb2b739efd22b3046df4505cdf"
     },
     {
       "path": "tests/unit/test_costs.py",
@@ -2200,7 +2216,7 @@
     },
     {
       "path": "tests/unit/test_v4_deployment_boundary.py",
-      "sha256": "7bd956b7ce02f3b400ab24be5485890f75f559c93051e55930df38f78300fc10"
+      "sha256": "5bb54524719955563bb3b06ab6a4201c3b5e4988d05bf18166711cba1cf23114"
     },
     {
       "path": "tests/unit/test_v4_secret_boundary.py",

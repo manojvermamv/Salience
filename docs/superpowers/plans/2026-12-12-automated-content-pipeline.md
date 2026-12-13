@@ -148,3 +148,10 @@ Baseline 9a05a02, 7752bbf and 07896b9. Keep the private synchronous bridge and p
 - [ ] Trace 0066 through migrations, startup and launchers. Separate historical pins from current compatibility. Test fresh, upgrade and recovery on disposable PostgreSQL with no effects.
 - [ ] Probe namespace support with synthetic data only. Check filesystem, network and credential exposure. Deny personal execution unless the entire boundary is verified. Test refusal and preserve consent checks.
 - [ ] Recheck Chromium playback, seeking, captions and bytes on fixture output. Record separate open device, live generation, real content review and platform gates. Save test logs and hashes outside tracked inputs.
+
+### Implementation checkpoint
+
+- [x] Configured preview API and deployable worker builder exercised against disposable Temporal. The separate program-owner route runs pre-enqueued approved jobs. Duplicate, missing capability, lost approval, cancellation, process loss and explicit recovery checks cover the local queue boundary. Planning, edits, rights intake and independent review remain separate operator actions.
+- [x] Fresh and populated upgrade exercises confirmed 0066 compatibility with the retained publication inventory. V13 binds the new head, with historical V12 verification retained. A populated avatar downgrade refused safely. Installed release bundle qualification remains open.
+- [x] Reproduced namespace refusal and same-user filesystem exposure. Blocked personal generation before protected retrieval. A sandbox with verified filesystem, process, socket and network isolation is still required.
+- [x] Checked synthetic playback and captions in Ubuntu Chromium and three local profile derivatives. No platform acceptance, live generation, independent human review or other devices were qualified.

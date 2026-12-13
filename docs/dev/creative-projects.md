@@ -312,3 +312,18 @@ and rejection of stale or revoked inputs on retry and release. Keep the existing
 role and revision checks. An interrupted attempt ID stays reserved. Revocation
 blocks later protected reuse and delivery while preserving historical metadata.
 Operators must handle copies already downloaded outside Salience.
+
+## Optional Temporal delivery for one fixture program
+
+Use the configured preview API and fixture worker together on one private filesystem. This is an additive route. Existing `/v1/creative/runs` requests still follow their original workflow. The new route does not turn a denied legacy run into a generation request. Keep the queue private and use a single operator. P0 JWT tenancy and production dispatch are outside this interface.
+
+Set `SALIENCE_DEPLOYMENT_MODE=fixture` and `SALIENCE_EFFECTS_ENABLED=false`. Configure the same `TEMPORAL_TARGET`, `WORKER_TASK_QUEUE`, `SALIENCE_PROJECT_WORKSPACE` and `SALIENCE_PROJECT_PROGRAM` UUID bindings on both sides. Set `SALIENCE_PROJECT_ROOT` to the existing private project, `SALIENCE_PROJECT_POLICY` to the provider configuration and `SALIENCE_PROJECT_EXCHANGE` to a private directory outside the project. Use canonical absolute paths on both sides. Every poller on the queue needs the same registration. First startup binds the root to the workspace and program in `.host-owner`. A different binding is refused.
+
+Give only the API a dedicated `SALIENCE_PROJECT_OWNER_TOKEN` distinct from `CONTROL_PLANE_TOKEN`. Use it as a bearer with `X-Salience-Scopes` set to `control:read` or `control:write` as appropriate. The owner has both privileges. This header indicates intent and cannot grant another caller access. Keep bearer values out of project files, logs and URLs.
+
+1. Draft and edit locally. Enqueue the chosen revision with the CLI. For generation, pin the approved zero-cost route and place the exact reviewed request in the exchange as `<job-id>.json`. If no provider could be pinned at enqueue, inspect or cancel the held job and enqueue a new one after operator review.
+2. GET `/v1/creative/programs/{program}/jobs/{job_id}`. Check the action, revision and route. POST to that path plus `/submit` with JSON fields `dry_run` and `approved` both true, `revision_sha256` from the record and `attempts` zero. A 202 acknowledges scheduling. Poll the job for the actual result. Repeat the identical request after uncertain delivery.
+3. POST `/cancel` to cancel queued work or request a running generation stop. A delivered receipt wins the race. Running assembly and export cannot be stopped this way. POST `/resume` with the same fields and the latest attempt count after a held or failed attempt. Inspect outputs before setting `reconcile` true for an interrupted operation. Interrupted cancellation requires local reconciliation. Never switch routes on retry.
+4. Inspect generated candidates in the exchange and attest rights with `put` before assembly. After assembly, authenticated GET requests to `/media/master.mp4` and `/media/captions.vtt` under the job path verify receipt hashes and support byte ranges. Use the native local review player and record review against the exact revision as described above. Local exports cannot publish.
+
+See the [delivery tests](../../tests/unit/test_content_project_hosted.py) and [full fixture](../../tests/unit/test_content_project_configured.py). Set `DISPOSABLE_PROJECT_TEMPORAL` only to a disposable server for the integration cases. Never use a production namespace for these checks.
