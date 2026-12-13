@@ -1,5 +1,14 @@
 # Local creative projects
 
+Use [editable projects](#prepare-a-local-project) for shot-by-shot changes or
+[structured video intent](#structured-video-intent) for a research brief and
+an immutable shot plan. A [standalone renderer](#run-the-local-handoff) can
+take the latter plan without changing hosted job state. See the
+[December 12–13 fixture results and source credits](../superpowers/plans/2026-12-12-automated-content-pipeline.md)
+and [remaining qualifications](../remaining-work.md).
+
+## Prepare a local project
+
 Use the Salience CLI on Ubuntu to prepare AI-generated moving footage and English speech, then assemble rights-cleared shots with a separately editable speech track and timed captions. The same commands work from a shell or an agent. The project's private directory stores the original plan, assets by SHA-256, and numbered revisions. Use an absolute directory outside your source checkout with restrictive permissions.
 
 ```bash
@@ -148,6 +157,8 @@ content creative project --directory "$project" generate shot --slot 1 \
   --request "$reviewed_request" --output "$candidate"
 ```
 
+## Export a video
+
 Create a local derivative from a verified assembly receipt. The exporter fits the full frame into a 1080×1920 canvas, keeps captions as a sidecar, and checks the derivative before saving it. Use a new output path outside the project directory.
 
 ```bash
@@ -162,8 +173,6 @@ content creative project check-export tiktok tiktok.mp4
 ```
 
 The Ubuntu-only presets check each file separately. Account eligibility and platform ingestion require separate evidence. The review master is landscape. Export and inspect destination-specific files before running the checks. The Reels encoder targets 128 kbps AAC. The local check accepts lower measured averages for quiet content and leaves platform acceptance untested. The video bitrate check also uses the measured stream average. Keep the actual platform acceptance status separate.
-
-See the [implementation and qualification plan](../superpowers/plans/2026-12-12-automated-content-pipeline.md).
 
 ## Draft and revise a brief-specific plan
 
@@ -312,6 +321,108 @@ and rejection of stale or revoked inputs on retry and release. Keep the existing
 role and revision checks. An interrupted attempt ID stays reserved. Revocation
 blocks later protected reuse and delivery while preserving historical metadata.
 Operators must handle copies already downloaded outside Salience.
+
+## Structured video intent
+
+On the effects-disabled fixture, keep the research topic in `niche` (1–160
+characters). Send a separate `video_intent` to `POST /v1/intelligence/runs`
+or `IntelligenceClient.start(video_intent=intent, ...)`. The authenticated
+legacy fixture accepts it alongside the governed goal and cycle request.
+Save this [example intent](../../src/salience/intelligence/video_intent.py)
+as `intent.json`.
+
+```json
+{
+  "contract_version": "VideoIntent@v1",
+  "objective": "Show an office worker checking soil before watering a desk plant",
+  "visual_style": "live_action_style",
+  "audience": "desk plant owners",
+  "language": "en",
+  "region": "GB",
+  "duration_seconds": 35,
+  "required_actions": ["Show Maya speaking and checking the soil", "Show water draining"],
+  "requires_subject_motion": true,
+  "allow_still_fallback": false
+}
+```
+
+Use the [fixture URL and token](api.md#run-a-dry-run-job). Starting a run
+requires write access. To resume an existing job, skip the first command.
+
+```bash
+content intelligence start --dry-run --workspace-id "$workspace" --program-id "$program" \
+  --niche "desk plant care" --idempotency-key "$key" --video-intent-json intent.json
+SALIENCE_CONTROL_SCOPES=control:read content intelligence inspect "$job"
+SALIENCE_CONTROL_SCOPES=control:read content intelligence resume-brief "$job"
+```
+
+Poll `GET /v1/intelligence/runs/{job_id}` with `inspect`. A running job can
+have empty output. Wait for outer `state=succeeded`, then read
+`output.content_brief_id` even if `output.state=completed`. The brief uses
+`brief_id`. The read-only `resume-brief` fetches the brief and lineage.
+Compare `brief.content.video_intent` with the submitted intent, including
+ordered actions, timing and motion requirements.
+
+Structured connectors receive the topic, audience, locale and questions.
+Topic-only connectors report that limitation. Offline fixtures cannot establish
+localized live retrieval. Empty results yield `video_research_no_findings`.
+Check the selected opportunity's observations, evidence IDs, source and fetch
+lineage against this run. Review proposed claims against exact excerpts before
+narration. A research title or queued proposal grants no claim approval.
+
+The [creative workflow](../../src/salience/workflows/creative.py) returns
+`production_plan` with `video_intent_production_unavailable` before writing a
+script, allocating budget or submitting to a provider. Save that object alone
+as `production-plan.json`. A storyboard cannot demonstrate subject motion.
+
+## Run the local handoff
+
+On the render host, use Salience with Python 3.13 and `ffprobe` on `PATH`.
+Choose a trusted executable that runs with the operator's permissions. It
+receives the exact staged plan and a private output MP4 path as two positional
+arguments. It must finish writing video and audio before exiting. Keep the
+renderer version, model, rights and dialogue approvals with the receipt.
+
+```bash
+content creative render-local --plan production-plan.json --renderer "$renderer" \
+  --output candidate.mp4 --timeout-seconds 3600 > render-receipt.json
+```
+
+Use a new output file. Adjust the positive timeout to the hardware.
+`review_pending` means [inspection](../../src/salience/creative/local_video.py)
+found MP4 video and audio within 0.25 seconds of the requested duration.
+Before running `verify-review`, have an independent reviewer watch and listen
+to the exact file. Record action timestamps, within-shot motion, continuity,
+dialogue, language, claims, labels and rights in the evidence.
+
+The [standalone review](../../src/salience/creative/production_review.py)
+accepts only `contract_version` (`VideoReview@v1`), `plan_sha256` (canonical
+JSON), `asset_sha256` (exact bytes) and `checks`. Use receipt hashes and give
+each `required_review_checks` entry a `status` of `pass` or `fail` and written
+`evidence`. Verification checks hashes and completeness. Human review determines
+whether the evidence supports each result. For an assembled project, use the
+[revision and captions review](#record-a-review).
+
+```bash
+content creative verify-review --plan production-plan.json --asset candidate.mp4 \
+  --review video-review.json
+```
+
+### Optional Apple Silicon example
+
+The [LTX MLX adapter](../../examples/render-ltx-mlx.py) requires Apple Silicon,
+the local [LTX MLX CLI](https://github.com/dgrauet/ltx-2-mlx), FFmpeg and an
+approved local weights pack with any required text encoder cached. It uses
+offline Hugging Face mode and assembles trimmed shots in plan order.
+Use absolute paths. The optional dialogue JSON maps shot numbers to approved
+lines. Unspecified shots request ambient sound only. Set `SALIENCE_LTX_REFERENCE`
+for an approved character image and retain its rights evidence.
+
+```bash
+SALIENCE_LTX_WEIGHTS=/path/to/weights SALIENCE_LTX_DIALOGUE=/path/to/dialogue.json \
+  content creative render-local --plan production-plan.json \
+    --renderer ./examples/render-ltx-mlx.py --output candidate.mp4
+```
 
 ## Optional Temporal delivery for one fixture program
 

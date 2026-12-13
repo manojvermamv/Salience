@@ -4,7 +4,7 @@ Start with [remaining work](remaining-work.md) for engineering tasks, external a
 
 | Task | Guide |
 | --- | --- |
-| Start, operate or recover the fixture | [Self-hosting](dev/self-hosting.md) · [Troubleshooting](dev/troubleshooting.md) |
+| Start, operate or recover the fixture | [Self-hosting](dev/self-hosting.md) · [Settings](dev/self-hosting.md#application-settings) · [Troubleshooting](dev/self-hosting.md#troubleshooting) |
 | Understand the system | [Architecture](dev/architecture.md) · [Design history](design/README.md) |
 | Change and verify code | [Development](dev/README.md) · [Tests](dev/testing.md) |
 | Configure providers, edit and review media | [Creative projects](dev/creative-projects.md) |
@@ -13,6 +13,8 @@ Start with [remaining work](remaining-work.md) for engineering tasks, external a
 | Recover superseded documents | [Snapshot index](archive/2026-09-22/README.md) |
 
 ## Historical review checkpoints
+
+The October implementation plans and task briefs describe earlier checkouts. To inspect a retired path mentioned in a dated report, use `git show 23044174476be2b1a29e7e22aae4de1691d8f686:<path>`. For an earlier hash use the revision cited by the report. The [release sequence](planning/README.md) governs new runs.
 
 <details><summary>Initial review and evidence boundaries</summary>
 

@@ -43,6 +43,27 @@ Set these environment variables before the first `up`. The wrapper reuses the va
 
 With both RSS URL lists empty, the worker uses offline research fixtures. Standard niche research requires a fixed feed when RSS is configured. Structured video research filters returned titles and summaries for the requested topic terms. [Worker research configuration](../../src/salience/workflows/worker.py) · [RSS connector](../../src/salience/research/rss.py)
 
+## Application settings
+
+| Setting | Role in the fixture stack |
+| --- | --- |
+| `CONTROL_PLANE_TOKEN` | Generated bearer token for authorized fixture API callers. |
+| `DATABASE_URL` | PostgreSQL connection for the API, worker, and migrations. The Compose overlay builds this URL with the generated PostgreSQL password. |
+| `TEMPORAL_TARGET` | Internal Temporal address, `temporal:7233`. |
+| `WORKER_TASK_QUEUE` | Temporal task queue, `salience-phase-one`. |
+| `MOCK_EFFECT_PROVIDER_URL` | Internal mock effect provider address, `http://mock-effect-provider:8081`. |
+| `SALIENCE_DEPLOYMENT_MODE` and `SALIENCE_EFFECTS_ENABLED` | Set to `fixture` and `false` in the single-host overlay. |
+
+The [base Compose file](../../compose.yaml) supplies internal defaults. Its [single-host overlay](../../deployment/v4/compose.single-host.yaml) uses the prebuilt image and private project configuration.
+
+The [.env.example template](../../.env.example) describes process settings for local fixtures and names optional adapter settings. The wrapper and Compose overlay determine which settings reach each service. The wrapper passes its [supported RSS settings](#configure-a-new-state-directory) to the worker. The optional Garage storage profile also requires an existing Garage configuration file at the configured path. [Settings parser](../../src/salience/config.py) · [Base Compose file](../../compose.yaml)
+
+## CLI settings
+
+Set `SALIENCE_CONTROL_URL` to the address of your running fixture, including its URL prefix if you use a reverse proxy. Set `CONTROL_PLANE_TOKEN` from the deployment's private environment. The fixture CLI defaults `SALIENCE_CONTROL_SCOPES` to `control:read,control:write`. [Fixture API and CLI](api.md) · [CLI request code](../../src/salience/cli.py)
+
+Test-managed services use different settings. See the [test service setup](testing.md#test-services).
+
 ## Choose the control mode
 
 The wrapper starts the bearer-authenticated preview. Only the API container receives `CONTROL_PLANE_TOKEN` in a new build. The migration process and worker run without it. Keep generated state private and avoid sharing expanded Compose configuration. Existing state keeps its original Compose files, launch lock and image. Use a new state directory for a new build.
@@ -75,3 +96,20 @@ Reusing a state directory also reuses its saved image. To try a different commit
 Keep the private state directory, the exact image recorded in `SELF_HOST_IMAGE`, and the full PostgreSQL data volume together. The name of the volume is the saved `compose-project` followed by `_postgres-data`. The volume contains both Salience and Temporal databases, while the state directory contains credentials and the launch bundle for the recorded image. [Base Compose volume and database settings](../../compose.yaml) · [Volume identity check](../../scripts/smoke-single-host.sh)
 
 For a cold backup, take the stack down without `--volumes`, then use your host's backup tooling to capture the PostgreSQL volume, the state directory, and the image. Protect the copy with the same access controls as the original. Check recovery on a separate host or disposable environment with the saved image, state and volume, then confirm the migration revision and read back a known dry-run job. The repository smoke verifies container recreation with the original volume. Backup and restore to a different host require a separate rehearsal. [Single-host smoke script](../../scripts/smoke-single-host.sh)
+
+## Troubleshooting
+
+Use the [startup commands](#start-from-a-clean-checkout) with the original state directory to check service status and logs.
+
+| Symptom | Check |
+| --- | --- |
+| First build is rejected | Confirm the checkout is clean, the state path is new and outside the checkout, and its parent exists. Check Python 3.13, Docker, Compose, OpenSSL, and tar. |
+| The wrapper reports incomplete deployment state | Preserve the original directory. Use a new state path for a fresh initialization. |
+| The saved image is unavailable | Check that the exact image ID recorded in `deployment.env` is still present or restore it from your [fixture backup](#back-up-a-fixture-deployment). The existing state uses that image and matching control bundle. |
+| The API is still waiting | Check PostgreSQL health, the migration exit status, Temporal default namespace health, and worker logs. The API waits for the current worker to poll both task types. |
+| The port is already in use | Check the running local services. Use an unused loopback port when initializing a separate fixture state directory. |
+| API responds with 401 or 403 | Verify the token for this state directory and the [route's scope header](api.md#health-and-authentication). |
+| Proxy serves docs but fails to load the schema | Verify that the proxy strips the configured prefix on forwarding and that the deployment saved the same prefix in `SELF_HOST_ROOT_PATH`. |
+| Pytest reports a PostgreSQL or Temporal connection error | Check that the host can reach the test-managed service addresses or supply both [disposable test endpoints](testing.md#test-services). |
+
+[Wrapper checks](../../scripts/self-host.sh) · [Startup dependencies in Compose](../../deployment/v4/compose.single-host.yaml) · [Prefix example](example-deployment.md#private-vpn-or-tls-reverse-proxy)

@@ -1,18 +1,14 @@
 # RG0 and RG1 end-to-end qualification plan
 
-> Use the existing qualification controls and retain results in the evidence register. The execution manager maintains the sequence below and runs each authorized step on the project owner's behalf.
+For open work see [remaining work](../../remaining-work.md). Use this procedure for an effects-disabled qualification run. The execution manager records prerequisites, owners, evidence and retries. Keep the operator, row approver, producer, independent reviewer, auditor and release authority identifiable. Record conflicts of interest and preserve independent read access.
+
+## Test setup
+
+Use a disposable Compose project in an isolated rehearsal environment, a wheel built from the current workspace, PostgreSQL at the candidate migration head, and a fresh Temporal namespace. Keep the lease credential separate from the canonical database credential. Use a synthetic workspace, goal, schedule, publication operation, mock provider, and local alert recipient. Use a zero publication budget. Preserve the existing development and qualification deployments. Before signing a candidate, repeat the applicable checks on the reviewed, frozen build and approved target.
 
 ## Manager's execution checklist
 
-The execution manager owns dependency tracking, test setup, implementation coordination, commands, evidence collection, reruns and handoffs. The manager drafts each approval request and tracks it with the role that can decide it. Named human operator, row approver, evidence signer, independent reviewer, final auditor and release authority are the identities verified by the formal procedure. Keep conflicts of interest visible and preserve independent read access. The project owner receives progress and any decision reserved to their authority.
-
-Work top to bottom. When an external decision holds a step, record the exact missing input, role and next action, then continue the independent preparatory checks. Status here tracks execution work. The formal ledger changes through the acceptance and audit steps.
-
-### Autonomous dry run
-
-Freeze an identifiable local source snapshot, build its wheel, and run the 22-row checklist against isolated effects-disabled services with a zero publication budget. Use simulated operator, reviewer and authority records for rehearsal mechanics and record which assertions require actual organizational or external evidence. Preserve raw outputs, skips, failures and unexercised checks alongside observed passing behavior. Rehearse evidence packaging and review with the checker, then record a readiness verdict and external dependencies. The formal acceptance package and signed release decision retain their existing requirements.
-
-The autonomous run recorded outcomes for all 22 rows and 121 checks on local candidate `4e2b9ef2aef12dd45e93c29af145ddcb330b4e21`. The signed rehearsal package is under `artifacts/v4/p1-rg0-rg1-readiness-cd21ba3/autonomous-rehearsal-4e2b9ef/`. It includes the wheel, procedure logs, a 23-second coordinated synthetic restore and the failure and retest for the installed validator data layout. Exact-head hosted CI and the R07 ineligible-trial denial were unexercised on that candidate. The later [R07 fixture follow-up](../../v4/validation.md#r07-admission-with-trials-disabled) covers trial input denial at the effects-disabled ingress. Formal target scope, production-facing readbacks and independent human approval remain open. Keep both release gates held.
+For a local rehearsal, pin the source and wheel and label simulated roles. Retain skipped and failed checks alongside successful ones. Continue independent checks around a missing approval, but hold dependent steps. Only signed formal evidence can change the ledger.
 
 | Step | Manager action and test | Completion evidence |
 | --- | --- | --- |
@@ -33,7 +29,7 @@ The autonomous run recorded outcomes for all 22 rows and 121 checks on local can
 | 15. P2 readiness | Open Slice 8 after the recorded GO. Prepare and test provider/account capability proposals, permission scope, quotas, budget, expiry and remediation with effects disabled. | Reviewed Slice 8 evidence and its own gate decision. Continue later applicable slices in program order, each with its own spec, evidence and approval. |
 | 16. Publication canary | After applicable later gates pass, prepare provider, account, goal, duration, workload budget and stop limits. Obtain separate signed rollout approval, then execute and watch one bounded canary under the approved scope. | Live end-to-end evidence, alert/stop and rollback proof, reconciliation and reviewed decision to stop or expand. Expansion requires its own approval. |
 
-### Formal row execution
+## Formal row execution
 
 Use one run manifest and the existing checklist of 22 rows and 121 checks per primary target. Expand account/resource child checks where the row requires them. Within each row, verify prerequisites, read exact pre-state and record the signed procedure and principal before executing. Capture the positive result and expected denials with raw redacted output, timestamps, command and trace IDs, and an external receipt or readback. Have the independent reviewer confirm scope, freshness, rollback or verified transition, and final liabilities before recording the row disposition. Retain immutable paths and digests. A missing prerequisite, stale observation, unknown mutation or failed rollback holds dependent work. A changed common manifest requires a new run. Row-specific drift requires a rerun of the affected row and its dependents.
 
@@ -46,34 +42,13 @@ python scripts/check-p1-external-acceptance.py \
   --trust-file "$SAL_ACCEPTANCE_TRUST"
 ```
 
-### Current execution record
+### Execution record
 
 Working records are under `artifacts/v4/p1-rg0-rg1-readiness-cd21ba3/managed-execution/`. The manager records the current step, accountable role, exact blocker, last evidence and next action there. The existing draft target manifest and row checklist remain the sources for per-target scope and per-check procedures.
 
-## Test setup
-
-Use a disposable Compose project in an isolated rehearsal environment, a wheel built from the current workspace, PostgreSQL at the candidate migration head, and a fresh Temporal namespace. Keep the lease credential separate from the canonical database credential. Use a synthetic workspace, goal, schedule, publication operation, mock provider, and local alert recipient. Use a zero publication budget. Preserve the existing development and qualification deployments. Before signing a candidate, repeat the applicable checks on the reviewed, frozen build and approved target.
-
-## Execution order
-
-| Step | Synthetic scenario and setup | Pass evidence | Accountable role |
-| --- | --- | --- | --- |
-| 1. Schedule and route | Enroll a bounded schedule and exact lease, reject a revoked grant, then exercise pause, due admission, replay and later-slot rollback. Simulate unknown Temporal acknowledgment. | Independent Temporal and PostgreSQL readbacks show denial without mutation, one durable dispatch reservation, the same command on replay, no duplicate send, and the exact cursor and later slot. | Platform and schedule owners |
-| 2. Recovery opening | Seed a claimed unknown publication and an expired unclaimed permit. Retry opening, then change or revoke the grant. Keep provider egress mocked. | One case receipt per exact command, original operation and workflow identity preserved, stale or unauthorized requests rejected, and no effect emitted. | Recovery owner |
-| 3. Alert delivery | Trigger the same hold twice, lose the first response, restart the sender, and acknowledge with scoped identity. Exercise a missed acknowledgment. | One distinct delivery per intended tier, the same idempotency key across retry, valid acknowledgment, escalation receipt, and the recovery hold preserved. | Alert and on-call owners |
-| 4. Restore | Quiesce writers and restore application data, workflow state and scoped object artifacts into a separate deployment. Resume the original synthetic run. | Matching namespace, workspace, workflow and run, preserved history and artifact hashes, restored access controls, and measurements against approved recovery objectives. | Storage and platform owners |
-| 5. Candidate preparation | Record named roles, independent trust, target scope, freshness windows and rollback approvals. Freeze an exact reviewed build after CI and PR approval. | Signed manifest binds route, environment, policy, grants, image, wheel, launcher, configuration, schema and checker. | Deployment owner and evidence producer |
-| 6. Formal rows and audit | Run the checklist waves below with repeatable negative controls and independent target readbacks. | Immutable positive and negative evidence, five P0 proofs, pre-audit checker result, signed independent disposition, and recorded release decision. | Row owners, independent auditor and release authority |
-| 7. P2 and publication | Begin Slice 8 after a recorded GO. Keep real effects disabled through readiness testing. Seek separate approval for a later bounded canary. | Approved account, limits, budget and expiry, tested stop and restore, named operator and reviewed canary evidence. | P2 owner and release authority |
-
 ## Row waves
 
-1. R01, R22, R69, R16F, R23F
-2. R02, R03, R05
-3. R06, R15, R53
-4. R07, R17, R32
-5. R08, R10, R18, R33, R35
-6. R09, R13, R34
+Use steps 08–13 above in order. The platform and schedule owners handle route checks, the recovery owner verifies case opening, the on-call team acknowledges alerts, and storage and platform owners verify restore. A row owner must retain signed dispositions for every applicable child check.
 
 Use the [acceptance design](../specs/2026-10-13-rg0-rg1-external-acceptance-design.md) for each row’s evidence and dependency rules. The local checklist under `artifacts/v4/p1-rg0-rg1-readiness-cd21ba3/` maps the required checks to entry points, evidence sources and roles. Record omissions and failed readbacks before moving dependent checks forward. Preserve the existing formal ledger until signed evidence is available.
 
@@ -81,7 +56,7 @@ Use the [acceptance design](../specs/2026-10-13-rg0-rg1-external-acceptance-desi
 
 Start with the installed-wheel schedule tests. Next run the existing recovery and alert regressions in separate pytest invocations against the disposable services. Those recovery and alert fixtures exercise canonical persistence and failure paths. The deployment still needs an owner-controlled case-opening authority and an approved alert destination. For restore, the existing synthetic PostgreSQL and Temporal rehearsal is the local baseline. A named storage owner, approved managed object storage, retention scope and measurable restore objectives are required for formal execution.
 
-Record the exact command, artifact digests, test results, readback scope and cleanup for each rehearsal. Stop and preserve evidence if a phase fails. Proceed with independent local checks when a signed external prerequisite is pending. Use the [release plan](2026-12-04-rg0-rg1-to-production.md) for release sequencing.
+Record the exact command, artifact digests, test results, readback scope and cleanup for each rehearsal. Stop and preserve evidence if a phase fails. Proceed with independent local checks when a signed external prerequisite is pending. Use the [release plan](../../planning/README.md#release-sequence) for release sequencing.
 
 ## Inputs to collect before formal execution
 
@@ -96,6 +71,10 @@ Record the exact command, artifact digests, test results, readback scope and cle
 Record missing inputs against their owning role and continue the authorized synthetic rehearsals. Use the existing readiness checklist as the per-check evidence register.
 
 ## Local rehearsal results
+
+The autonomous run recorded outcomes for all 22 rows and 121 checks on local candidate `4e2b9ef2aef12dd45e93c29af145ddcb330b4e21`. The signed rehearsal package is under `artifacts/v4/p1-rg0-rg1-readiness-cd21ba3/autonomous-rehearsal-4e2b9ef/`. It includes the wheel, procedure logs, a 23-second coordinated synthetic restore and the failure and retest for the installed validator data layout. Exact-head hosted CI and the R07 ineligible-trial denial were unexercised on that candidate. The later [R07 fixture follow-up](../../v4/validation.md#r07-admission-with-trials-disabled) covers trial input denial at the effects-disabled ingress. Formal target scope, production-facing readbacks and independent human approval remain open. Keep both release gates held.
+
+See the [later combined launcher, recovery and restore results](../../v4/validation.md#desk-plant-care-fixture-evidence) for the separate Desk Plant Care rehearsal.
 
 The installed wheel passed 90 schedule and route checks on disposable PostgreSQL and Temporal. A separate mTLS smoke check verified the listener and rejected a mismatched namespace UUID. Recovery opening passed 11 fixture checks and alert delivery passed five. Five storage fixture checks verified conditional writes, isolation and integrity behavior. The first focused run exposed an inherited environment variable in a missing-flag test. The test now isolates that variable and passed in the schedule run.
 

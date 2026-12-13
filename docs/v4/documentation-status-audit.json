@@ -2,24 +2,21 @@
   "audited_at": "2026-10-29T19:05:14Z",
   "base_commit": "7c1ddcda280b510048ad61106c406171edd64f18",
   "scope": "Frozen initial P1/RG0/RG1 audit and five-spec design review remain COMPLETE_REVIEWED only for source 7c1ddcda280b510048ad61106c406171edd64f18 and its recorded environment manifest. Current latest local development evidence is Task34/35 source 546ac4ed794afc123ea02586a37d4a4457590582 / tree 278e2bbf074fdf07b701f87f925c537dd916e118 and exact artifact fe6b3795ce4453beb6c6bbafcc20cd3be91b3b87 / tree 124037b25c754751e2447c7d8639800f9f35d238. Task34/35 evidence does not change the held production/external gates or assert exact-head hosted CI for this documentation commit.",
-  "tracked_markdown_files": 115,
-  "documentation_artifacts": 290,
+  "tracked_markdown_files": 89,
+  "documentation_artifacts": 264,
   "summary": {
     "preserved plugin instructions, references and examples; independent skill scope": 57,
     "preserved dated qualification report": 20,
     "preserved historical Slice 2 final local non-live verification report for candidate ec12763; superseded by Task35 for latest local evidence": 1,
     "current Task34/35 final local evidence; external acceptance remains unqualified": 1,
     "historical Task11 candidate report; superseded as latest local qualification by Task18; external acceptance remains unqualified": 1,
-    "current effects-disabled P1 remaining-production planning artifacts; external qualification remains NOT RUN/HELD": 32,
+    "current effects-disabled P1 remaining-production planning artifacts; external qualification remains NOT RUN/HELD": 15,
     "current Task34/35 candidate progress; external gates HELD": 1,
-    "preserved dated preparation report": 3,
+    "preserved dated preparation report": 1,
     "historical Task11 exact-source report; superseded as latest local evidence by Task35": 1,
-    "historical Task12 implementation brief; later local candidate qualified by Task35": 1,
     "historical Task12 implementation report; later local candidate qualified by Task35": 1,
-    "historical Task13 exact-candidate evidence brief; superseded as latest by Task35": 1,
     "historical Task13 exact-candidate report; superseded as latest by Task35": 1,
     "historical Task14 source correction report; later exact candidate superseded by Task35": 1,
-    "preserved historical Task15 brief; later candidate snapshots superseded by Task35 current evidence": 1,
     "historical Task18 exact-candidate qualification and Task19 refresh; superseded as latest by Task35": 1,
     "historical Task22 development build report; superseded by Task26 final corrected artifact": 1,
     "historical Task23 exact-candidate qualification; superseded by Task35 authoritative qualification": 1,
@@ -38,15 +35,12 @@
     "active user-authored project instructions; preserved verbatim": 1,
     "current P1 navigation and published fixture CI; external gates HELD": 1,
     "preserved original design source or historical diagram": 7,
-    "historical capture-time documentation/status scope; Task18 latest local candidate is source c23c4cca72021ce6621eaacd66f2bfc23f4cc129 / artifact be6f713b255f6b654b73ae4343db1db5c07e3840; external rows remain NOT RUN and gates HELD": 15,
+    "historical capture-time documentation/status scope; Task18 latest local candidate is source c23c4cca72021ce6621eaacd66f2bfc23f4cc129 / artifact be6f713b255f6b654b73ae4343db1db5c07e3840; external rows remain NOT RUN and gates HELD": 14,
     "current P1 documentation navigation; external gates HELD": 1,
     "preserved immutable historical snapshot; bytes retained verbatim": 1,
     "preserved immutable historical snapshot": 62,
     "preserved YouTube-agent reference research": 5,
     "preserved historical architecture visual": 8,
-    "preserved dated preparation plan": 1,
-    "already current approved Task 6 implementation plan": 1,
-    "current P1 recovery rollback v2 development plan; external qualification remains NOT RUN/HELD": 1,
     "preserved dated design specification": 3,
     "preserved dated initial P1/RG0/RG1 subaudit report": 3,
     "preserved unscanned P1 policy-routing subaudit payload": 1,
@@ -80,12 +74,9 @@
       ".superpowers/sdd/2026-10-28-p1-remaining-production-development/planning-report.md": "5ead73f3b32307f59fd4887c353c17616c2024f4d55cb6e3e55a1483e58359a6",
       ".superpowers/sdd/2026-10-28-p1-remaining-production-development/progress.md": "2a1a9251350588f5fbd8ba74dbfc368c12f527af7f14e88395ff58e7e72ffbad",
       ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-11-report.md": "65a04c815c0a3a243d3c4d099dca058d79d5f3ca909cba30e607aaa8a6fc4bd7",
-      ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-12-brief.md": "2b2a68c85f4da49341ca208447c537f011be2fbc164290721cc4176401983a4e",
       ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-12-report.md": "47bae8175c878d98f500e833481747006f0523bfc948e02af57ade546b65aa28",
-      ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-13-brief.md": "3eb7c64461d399c8d51854ef6bcd29d68bdd649c9a0342a061d7ed18b23f8bd0",
       ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-13-report.md": "e428a660c9d543834fd98a988ed7d0eea80ce5addefb00af931ab46026848ec3",
       ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-14-report.md": "48cc7f44429a719c6efb7b6e6d7fe0013662608f67a14f32789436c14d8437aa",
-      ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-15-brief.md": "0dcc031842b3198898b1163689e47873ed9932698c8f4e2812c3b5f56768754d",
       ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-15-report.md": "74d105938bcfdfd94af814d985a3c759c84e54c4e1e6566a91a134696ca90863",
       ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-22-report.md": "3f8aebe87557d1d90c1d188ad82e7efd9d616964d53e2e11a197fa3a64e88745",
       ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-23-report.md": "78079f921b52425a101cbb0cdb4ecaad8e65072eecf7bd91c4da4ff616b8af23",
@@ -101,32 +92,29 @@
       ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-34-build-report.md": "f2191f02a28df94d1cf9d08fc8f315f02e270f2ee63fbcf681ef96e4e05d85c4",
       ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-34-build-review.md": "6992a5f72cc184c939b2375b660a86ae4bf453275cf5c1ff1db5abc8a0637d43",
       ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-35-report.md": "4fbce11cd0daeefd3c6d2dc4be378b022e9123e66a28c59ece20992268013781",
-      "README.md": "4a24f5a1843ca2a198ab1e98945a741a4d54a5cb98d4574e95893c4fe96a9c65",
-      "docs/README.md": "908c40aa8fa3752b637e48df98a526d35358b2d5bc30ea300af878ce47d5edae",
-      "docs/superpowers/plans/2026-10-27-p1-production-policy-and-revocation.md": "c1564a7ec7d09f63b5aba105678c8b5929619fecc49e5b4bb3e415ed1340672e",
+      "README.md": "cadef52492562edf90086b769a7012f8c86f9aa9275cac3972278b20935dcd27",
+      "docs/README.md": "3e0c04d12bdab8626c84469b0b13baf2f0824c1a0fe247af7a6b4e7bd400b933",
       "docs/superpowers/plans/2026-10-27-p1-rg0-rg1-initial-gap-audit.md": "5d1dd8a86718184d03324144643dfb009cb36243a5bd0c0f14c46844eb3c5cd4",
-      "docs/superpowers/plans/2026-10-28-p1-recovery-rollback-v2.md": "e4548b283023d31bba22a0a73a8472d5cb0e9e4ef0dee77fc058605c58d54787",
-      "docs/superpowers/plans/2026-10-28-p1-remaining-production-development.md": "98142a4720b483e4cc04254e7482cdbbec3240e1bc992c230d921c7aaaea6a04",
       "docs/superpowers/specs/2026-10-13-p1-live-schedule-fencing-design.md": "de5e961bbd1ea756a98e5694b5f079982c5d7958c4b71a86a2de680189717e99",
       "docs/superpowers/specs/2026-10-13-p1-production-policy-and-revocation-design.md": "6be8f5ec6c48491a45a734510cc20af98e2cd7554fdc0409e77c6d9667d42fe2",
       "docs/superpowers/specs/2026-10-13-p1-production-recovery-and-alerts-design.md": "4d7076fd968c28d78307678fa0b186d446dff6e3f3a88d5507646a828b2605cc",
       "docs/superpowers/specs/2026-10-13-p1-production-routing-and-worker-fencing-design.md": "76921a085e352f86ae77895c824917832a49847c306b76bc56ae2c7e44a23e90",
       "docs/superpowers/specs/2026-10-13-rg0-rg1-external-acceptance-design.md": "7334364e5417cbb29143877334a80ea90125e9ce61bff71f67de77a86f61069e",
       "docs/v4/IMPLEMENTATION-BLUEPRINT.md": "a18ddaf7ace5547e5c555a2c92154415d1f2790f4ce950ec1ecebfec3c92bfee",
-      "docs/v4/evidence-lock.json": "957b4d153eb29804e9b90c15b02ae42e56f44fabc00869c5e0feece6b570c095",
+      "docs/v4/evidence-lock.json": "dd96a54f1fff55d11520ea2a3e122cc7aa912d6cc856a7558fae5189682792a4",
       "docs/v4/p0-release.json": "0a0f1969e0497cbec535fb3f854b51cef870a4746eb92f8a67a127566dc9ff75",
       "docs/v4/p1-production-policy-revocation-evidence.json": "e5a5a3d424157479cacaf00eae39614a5abe12ecdb04ac38af0c95692dbd982b",
-      "docs/v4/p1-qualification-matrix.json": "e9e5162fda83982786732842e3e662bacba971acaa3c2281900c96235431dbd6",
+      "docs/v4/p1-qualification-matrix.json": "82ad8187acda10e359c784aba33820a8d3a5ace561e200cc7c1e8952397020c5",
       "docs/v4/p1-remaining-production-development-evidence.json": "9712af1be052ae418a26d4c0ac600ce15a191d49b31517885926e3cc72d598ad",
       "docs/v4/p1-rg0-rg1-external-acceptance.schema.json": "16cbdd59abc82c587d0d05de44dec0d867893d0bc8207df20d7f1bbe85805154",
       "docs/v4/p1-rg0-rg1-initial-gap-audit.json": "33fe485384dcf60e36df8d48ace6394c80bce0d1bd9e6b9b39c7a905d65676b1",
       "docs/v4/p1-rg0-rg1-initial-gap-audit.md": "62aab5afb39f7c47e355a68ccf56e319a72955247515dfbdba8913fd797a5944",
-      "docs/v4/progress.md": "ec4edd8c80452f488bebe3f402e9c00e461e2dd3131eaa1ff03317ac742926a1",
+      "docs/v4/progress.md": "e03354ffe64d67321183f900d5b12f9200d269e4b189c690310998a23287f78b",
       "docs/v4/publication-recovery-hold-evidence.json": "3cce88e4d692f726be710c1f4db46b1428c9546561424a2ab0ad120363becc66",
       "docs/v4/publication-recovery-hold-successor-evidence.json": "6bb3ce696cffec2629838f5f30b8eea4acb837cbb81c1bcbc1b4de4f19e8764a",
       "docs/v4/repository-enforcement-evidence.json": "fc69f901036971bd64588cf3247d1701939e7525442f196daeab7f1919de11a2",
       "docs/v4/test_checks.py": "053ab2f1dac36b7e61f483a8e87829cac5a53d0ac59d8723c3f310563117f72a",
-      "docs/v4/validation.md": "c82df8b4ca6468e152e355ff8d370ae44e4b755d452b83dafab0f5ccd3dc8d53"
+      "docs/v4/validation.md": "f1030057360fb332248cd283fd5de90e25462a86f55949dbe89936c527e1958f"
     },
     "Task25 review history and final source-546ac4e fix-loop rereview preserved; current rereview PASS/CLEAN with 0 findings; durable review SHA-256 42de4ad70cc6192d03cd983359d30a8ca631fc52cf2dc6d8c8c2fd6ee0d08b8d; earlier 8c31e84 review remains historically scoped": 1
   },
@@ -165,8 +153,8 @@
     "independent_reviewers": 3,
     "reviewed_p1_rows": 17,
     "independent_review_scope": "Task25 fix round 2 at source 546ac4e clears the original mixed-host hostaddr list when selecting a Unix socket; its complete readback unit file passed 29 tests. An independent fix-loop rereview compared source 546ac4e with parent 951ee1a00fb31040765140679720bf02ec7e3d5a and returned Spec PASS, Quality PASS — CLEAN, with 0 Critical / 0 Important / 0 Minor findings; the complete review is durably bound in task-25-review.md. The earlier independent review remains scoped to source 8c31e84. Task34 build review is PASS/CLEAN for artifact fe6b379; Task35 exact-candidate local qualification passed 422 focused and 1,212 full non-live tests (26 skipped, 3 warnings). Historical whole-branch reviews and Actions runs retain their original scopes; no independent whole-change review, formal approval, or exact-head hosted CI is asserted for this documentation commit. All 22 external rows remain NOT RUN; identities are synthetic/unverified; provider acceptance and final external audit are NOT RUN; effects are disabled; budget is zero; RG0/full RG1 are HELD; P2 is BLOCKED; main is unmerged.",
-    "tracked_markdown_files": 115,
-    "active_project_markdown_files": 111,
+    "tracked_markdown_files": 89,
+    "active_project_markdown_files": 39,
     "active_integration_contracts": 1,
     "tracked_markdown_paths": [
       ".agents/skills/archify/SKILL.md",
@@ -190,16 +178,11 @@
       ".superpowers/sdd/2026-10-28-p1-remaining-production-development/final-review-fix-report.md",
       ".superpowers/sdd/2026-10-28-p1-remaining-production-development/planning-report.md",
       ".superpowers/sdd/2026-10-28-p1-remaining-production-development/progress.md",
-      ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-10-brief.md",
       ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-10-report.md",
-      ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-11-preflight.md",
       ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-11-report.md",
-      ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-12-brief.md",
       ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-12-report.md",
-      ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-13-brief.md",
       ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-13-report.md",
       ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-14-report.md",
-      ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-15-brief.md",
       ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-15-report.md",
       ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-22-report.md",
       ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-23-report.md",
@@ -226,44 +209,23 @@
       "docs/dev/README.md",
       "docs/dev/api.md",
       "docs/dev/architecture.md",
-      "docs/dev/configuration.md",
       "docs/dev/creative-projects.md",
       "docs/dev/example-deployment.md",
-      "docs/dev/local-development.md",
       "docs/dev/self-hosting.md",
       "docs/dev/testing.md",
-      "docs/dev/troubleshooting.md",
       "docs/phase-7-handoff.md",
       "docs/planning/README.md",
-      "docs/planning/overview/README.md",
-      "docs/planning/project/README.md",
       "docs/remaining-work.md",
       "docs/research/youtube-agent/architecture-audit.md",
       "docs/research/youtube-agent/ops-quality-audit.md",
       "docs/research/youtube-agent/orchestrator-synthesis.md",
       "docs/research/youtube-agent/salience-gap-audit.md",
-      "docs/superpowers/plans/2026-10-06-p1-publication-recovery-hold.md",
-      "docs/superpowers/plans/2026-10-13-p1-publication-recovery-floor-repair.md",
-      "docs/superpowers/plans/2026-10-27-p1-production-policy-and-revocation.md",
       "docs/superpowers/plans/2026-10-27-p1-rg0-rg1-initial-gap-audit.md",
-      "docs/superpowers/plans/2026-10-28-p1-recovery-rollback-v2.md",
-      "docs/superpowers/plans/2026-10-28-p1-remaining-production-development.md",
       "docs/superpowers/plans/2026-11-29-p1-recovery-and-qualification-closure.md",
       "docs/superpowers/plans/2026-12-01-p1-routed-deployment-wiring.md",
-      "docs/superpowers/plans/2026-12-03-p1-local-stop-and-transfer.md",
-      "docs/superpowers/plans/2026-12-04-p1-bounded-rollback-execution.md",
-      "docs/superpowers/plans/2026-12-04-p1-target-rollback-preflight.md",
-      "docs/superpowers/plans/2026-12-04-p1-target-schedule-authority.md",
-      "docs/superpowers/plans/2026-12-04-p1-target-temporal-schedules.md",
-      "docs/superpowers/plans/2026-12-04-rg0-rg1-to-production.md",
       "docs/superpowers/plans/2026-12-05-rg0-rg1-end-to-end-rehearsal.md",
-      "docs/superpowers/plans/2026-12-06-dummy-qualification-engineering.md",
       "docs/superpowers/plans/2026-12-06-formal-r07-admission.md",
-      "docs/superpowers/plans/2026-12-06-qualified-drain-and-rollback.md",
-      "docs/superpowers/plans/2026-12-06-salience-program-qualification.md",
       "docs/superpowers/plans/2026-12-12-automated-content-pipeline.md",
-      "docs/superpowers/plans/2026-12-12-local-structured-video.md",
-      "docs/superpowers/plans/2026-12-12-video-intent.md",
       "docs/superpowers/specs/2026-10-06-p1-publication-recovery-hold-design.md",
       "docs/superpowers/specs/2026-10-13-agenttube-reference-and-native-adoption-design.md",
       "docs/superpowers/specs/2026-10-13-p1-live-schedule-fencing-design.md",
@@ -481,7 +443,7 @@
     "current_full_non_live_application_commit": "546ac4ed794afc123ea02586a37d4a4457590582",
     "current_full_non_live_status": "Task35 exact-artifact full non-live suite: 1,212 passed, 26 skipped, 3 warnings; log SHA-256 10f3722e943361a0323311b5be06816f40faa0dde805736182ea6aef748b023c; started 2026-10-29T18:00:50Z, completed 2026-10-29T18:44:17Z.",
     "current_independent_review_scope": "Task25 fix round 2 at source 546ac4e clears the original mixed-host hostaddr list when selecting a Unix socket; its complete readback unit file passed 29 tests. An independent fix-loop rereview compared source 546ac4e with parent 951ee1a00fb31040765140679720bf02ec7e3d5a and returned Spec PASS, Quality PASS — CLEAN, with 0 Critical / 0 Important / 0 Minor findings; the complete review is durably bound in task-25-review.md. The earlier independent review remains scoped to source 8c31e84. Task34 build review is PASS/CLEAN for artifact fe6b379; Task35 exact-candidate local qualification passed 422 focused and 1,212 full non-live tests (26 skipped, 3 warnings). Historical whole-branch reviews and Actions runs retain their original scopes; no independent whole-change review, formal approval, or exact-head hosted CI is asserted for this documentation commit. All 22 external rows remain NOT RUN; identities are synthetic/unverified; provider acceptance and final external audit are NOT RUN; effects are disabled; budget is zero; RG0/full RG1 are HELD; P2 is BLOCKED; main is unmerged.",
-    "current_documentation_artifacts": 290,
+    "current_documentation_artifacts": 264,
     "mermaid_source_blocks_updated": 1,
     "current_task6_fixture_checkpoint": {
       "scope": "fixture",
@@ -1930,7 +1892,8 @@
           "all_expected_exits": true
         }
       ]
-    }
+    },
+    "active_project_markdown_scope": "Tracked audit paths excluding historical immutable and generated vendor files. Includes already-current pages."
   },
   "files": [
     {
@@ -2264,19 +2227,9 @@
       "disposition": "current Task34/35 candidate progress; external gates HELD"
     },
     {
-      "path": ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-10-brief.md",
-      "sha256": "7c0e31718cb7ea165905fafb666b45fb1ec00c1f4c039b083def745e8a82cefb",
-      "disposition": "preserved dated preparation report"
-    },
-    {
       "path": ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-10-report.md",
       "sha256": "3101292c7d9f92cabc5e43a22f7e3fb2fa67fd6b9cec9cdc9ab6553e3dc0e9cf",
       "disposition": "preserved dated qualification report"
-    },
-    {
-      "path": ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-11-preflight.md",
-      "sha256": "c41014955ab2a6a9d045f1ed2e0409900ee8d7b38ad1ff15fb088ca37e209acb",
-      "disposition": "preserved dated preparation report"
     },
     {
       "path": ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-11-report.md",
@@ -2284,19 +2237,9 @@
       "disposition": "historical Task11 exact-source report; superseded as latest local evidence by Task35"
     },
     {
-      "path": ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-12-brief.md",
-      "sha256": "2b2a68c85f4da49341ca208447c537f011be2fbc164290721cc4176401983a4e",
-      "disposition": "historical Task12 implementation brief; later local candidate qualified by Task35"
-    },
-    {
       "path": ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-12-report.md",
       "sha256": "47bae8175c878d98f500e833481747006f0523bfc948e02af57ade546b65aa28",
       "disposition": "historical Task12 implementation report; later local candidate qualified by Task35"
-    },
-    {
-      "path": ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-13-brief.md",
-      "sha256": "3eb7c64461d399c8d51854ef6bcd29d68bdd649c9a0342a061d7ed18b23f8bd0",
-      "disposition": "historical Task13 exact-candidate evidence brief; superseded as latest by Task35"
     },
     {
       "path": ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-13-report.md",
@@ -2307,11 +2250,6 @@
       "path": ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-14-report.md",
       "sha256": "48cc7f44429a719c6efb7b6e6d7fe0013662608f67a14f32789436c14d8437aa",
       "disposition": "historical Task14 source correction report; later exact candidate superseded by Task35"
-    },
-    {
-      "path": ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-15-brief.md",
-      "sha256": "0dcc031842b3198898b1163689e47873ed9932698c8f4e2812c3b5f56768754d",
-      "disposition": "preserved historical Task15 brief; later candidate snapshots superseded by Task35 current evidence"
     },
     {
       "path": ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-15-report.md",
@@ -2400,12 +2338,12 @@
     },
     {
       "path": "README.md",
-      "sha256": "4a24f5a1843ca2a198ab1e98945a741a4d54a5cb98d4574e95893c4fe96a9c65",
+      "sha256": "cadef52492562edf90086b769a7012f8c86f9aa9275cac3972278b20935dcd27",
       "disposition": "current P1 navigation and published fixture CI; external gates HELD"
     },
     {
       "path": "docs/README.md",
-      "sha256": "908c40aa8fa3752b637e48df98a526d35358b2d5bc30ea300af878ce47d5edae",
+      "sha256": "3e0c04d12bdab8626c84469b0b13baf2f0824c1a0fe247af7a6b4e7bd400b933",
       "disposition": "current P1 documentation navigation; external gates HELD"
     },
     {
@@ -2765,12 +2703,12 @@
     },
     {
       "path": "docs/dev/README.md",
-      "sha256": "f61ce84b70f6988fa5fe9d9c3fee0c75a46fa488f898d554cb52acbaba662555",
+      "sha256": "d7b17a5d2e093360a98733e960dba20261b1159336b504e84ddead5622b00051",
       "disposition": "current effects-disabled P1 remaining-production planning artifacts; external qualification remains NOT RUN/HELD"
     },
     {
       "path": "docs/dev/api.md",
-      "sha256": "6ce7eaed6857debbc2aff2269ea6e4c7ada0f2ba0d538317f9756ea06c2352a1",
+      "sha256": "281a09f2ac60b6bad5cfce9c720540ccba0bbb2797eed33f71bf7a12183555cb",
       "disposition": "current effects-disabled P1 remaining-production planning artifacts; external qualification remains NOT RUN/HELD"
     },
     {
@@ -2779,13 +2717,8 @@
       "disposition": "current effects-disabled P1 remaining-production planning artifacts; external qualification remains NOT RUN/HELD"
     },
     {
-      "path": "docs/dev/configuration.md",
-      "sha256": "dfef40d7b693b8b3668038645c817cd6b0f11bed876f833560ad57521dcc47b9",
-      "disposition": "current effects-disabled P1 remaining-production planning artifacts; external qualification remains NOT RUN/HELD"
-    },
-    {
       "path": "docs/dev/creative-projects.md",
-      "sha256": "5f469913c8dc1759595fb28e129bd1c49006aa33cdf8ad3dbdcd34e3550eff1c",
+      "sha256": "494dcf341356a3a196a7193f09fd9986d3fa5b2a4d20b04df4730f5b5be55edd",
       "disposition": "current effects-disabled P1 remaining-production planning artifacts; external qualification remains NOT RUN/HELD"
     },
     {
@@ -2794,23 +2727,13 @@
       "disposition": "current effects-disabled P1 remaining-production planning artifacts; external qualification remains NOT RUN/HELD"
     },
     {
-      "path": "docs/dev/local-development.md",
-      "sha256": "c2ea0397e1ecfc52d161e07f26f485347c62f97f0b6caba1f2bdacf015344192",
-      "disposition": "current effects-disabled P1 remaining-production planning artifacts; external qualification remains NOT RUN/HELD"
-    },
-    {
       "path": "docs/dev/self-hosting.md",
-      "sha256": "e84f068907dba6564cfbbc13a1ab8827c8932d99a8fdefe13ca6c5c370faade4",
+      "sha256": "d3958db32780c9f71cd925cee3aba8ab11251f64ef1cc5fea682dd918733b4b4",
       "disposition": "current effects-disabled P1 remaining-production planning artifacts; external qualification remains NOT RUN/HELD"
     },
     {
       "path": "docs/dev/testing.md",
-      "sha256": "80cfc86dae69d0c279a1c1305003186188ecf737ccafa9a14a5133940e46c604",
-      "disposition": "current effects-disabled P1 remaining-production planning artifacts; external qualification remains NOT RUN/HELD"
-    },
-    {
-      "path": "docs/dev/troubleshooting.md",
-      "sha256": "2e08ddde8646d8cfce91b29799099bfd1be5523ccf11840d0df696f6d0ffa8f4",
+      "sha256": "5147da7382b6ad2f0f2970d909fef31659c7726767dd332db72603df63668052",
       "disposition": "current effects-disabled P1 remaining-production planning artifacts; external qualification remains NOT RUN/HELD"
     },
     {
@@ -2820,17 +2743,7 @@
     },
     {
       "path": "docs/planning/README.md",
-      "sha256": "171f9d82f1982796dec437c770f40465c75f17f1231e1328c877750289cf6739",
-      "disposition": "current effects-disabled P1 remaining-production planning artifacts; external qualification remains NOT RUN/HELD"
-    },
-    {
-      "path": "docs/planning/overview/README.md",
-      "sha256": "8daf58a353cb6dadd053cadccaf2ab6ffbd02d2a9ccd103de4f8b3ef64436167",
-      "disposition": "current effects-disabled P1 remaining-production planning artifacts; external qualification remains NOT RUN/HELD"
-    },
-    {
-      "path": "docs/planning/project/README.md",
-      "sha256": "17e6823d4450ca7fbc7abeb7e72c61b1497cccef29fe015b3a4fa974a4257fd5",
+      "sha256": "a65751b532b7e77326c31de3fd2f6c249e529904100dbec07c62a251421fa28f",
       "disposition": "current effects-disabled P1 remaining-production planning artifacts; external qualification remains NOT RUN/HELD"
     },
     {
@@ -2899,34 +2812,9 @@
       "disposition": "preserved historical architecture visual"
     },
     {
-      "path": "docs/superpowers/plans/2026-10-06-p1-publication-recovery-hold.md",
-      "sha256": "48684cfbb088ed4c2015a3b7e76e68bdce6cc3ce85184334a33619c7a59bb001",
-      "disposition": "historical capture-time documentation/status scope; Task18 latest local candidate is source c23c4cca72021ce6621eaacd66f2bfc23f4cc129 / artifact be6f713b255f6b654b73ae4343db1db5c07e3840; external rows remain NOT RUN and gates HELD"
-    },
-    {
-      "path": "docs/superpowers/plans/2026-10-13-p1-publication-recovery-floor-repair.md",
-      "sha256": "fbb80a6214ae41ae04fbbf153e2fe6dcce20922a4301de42e53a46377479f276",
-      "disposition": "preserved dated preparation plan"
-    },
-    {
-      "path": "docs/superpowers/plans/2026-10-27-p1-production-policy-and-revocation.md",
-      "sha256": "c1564a7ec7d09f63b5aba105678c8b5929619fecc49e5b4bb3e415ed1340672e",
-      "disposition": "already current approved Task 6 implementation plan"
-    },
-    {
       "path": "docs/superpowers/plans/2026-10-27-p1-rg0-rg1-initial-gap-audit.md",
       "sha256": "5d1dd8a86718184d03324144643dfb009cb36243a5bd0c0f14c46844eb3c5cd4",
       "disposition": "historical capture-time documentation/status scope; Task18 latest local candidate is source c23c4cca72021ce6621eaacd66f2bfc23f4cc129 / artifact be6f713b255f6b654b73ae4343db1db5c07e3840; external rows remain NOT RUN and gates HELD"
-    },
-    {
-      "path": "docs/superpowers/plans/2026-10-28-p1-recovery-rollback-v2.md",
-      "sha256": "e4548b283023d31bba22a0a73a8472d5cb0e9e4ef0dee77fc058605c58d54787",
-      "disposition": "current P1 recovery rollback v2 development plan; external qualification remains NOT RUN/HELD"
-    },
-    {
-      "path": "docs/superpowers/plans/2026-10-28-p1-remaining-production-development.md",
-      "sha256": "98142a4720b483e4cc04254e7482cdbbec3240e1bc992c230d921c7aaaea6a04",
-      "disposition": "current effects-disabled P1 remaining-production planning artifacts; external qualification remains NOT RUN/HELD"
     },
     {
       "path": "docs/superpowers/plans/2026-11-29-p1-recovery-and-qualification-closure.md",
@@ -2935,47 +2823,12 @@
     },
     {
       "path": "docs/superpowers/plans/2026-12-01-p1-routed-deployment-wiring.md",
-      "sha256": "0e0db56d15b65e548a3346bc0c5f75598421b919546b05b8217063b8f06977b1",
-      "disposition": "current effects-disabled P1 remaining-production planning artifacts; external qualification remains NOT RUN/HELD"
-    },
-    {
-      "path": "docs/superpowers/plans/2026-12-03-p1-local-stop-and-transfer.md",
-      "sha256": "54c513395638ca64aeeb185167ff7baaff8a85fc66ad83f7a1accf1a614c021c",
-      "disposition": "current effects-disabled P1 remaining-production planning artifacts; external qualification remains NOT RUN/HELD"
-    },
-    {
-      "path": "docs/superpowers/plans/2026-12-04-p1-bounded-rollback-execution.md",
-      "sha256": "1be929a9337e9dec0f95fa5bf56c63c6adff61880be027d7af4a1d4bee1d5cb0",
-      "disposition": "current effects-disabled P1 remaining-production planning artifacts; external qualification remains NOT RUN/HELD"
-    },
-    {
-      "path": "docs/superpowers/plans/2026-12-04-p1-target-rollback-preflight.md",
-      "sha256": "6aa597c40f9bbcbe9731fc8bd31eef7204bfb69ee2a6e39c6f48339861123cd3",
-      "disposition": "current effects-disabled P1 remaining-production planning artifacts; external qualification remains NOT RUN/HELD"
-    },
-    {
-      "path": "docs/superpowers/plans/2026-12-04-p1-target-schedule-authority.md",
-      "sha256": "2616cc85a5f99b23ff0b3c94fa4b8be3562e91758042d44e1751eff0be95d994",
-      "disposition": "current effects-disabled P1 remaining-production planning artifacts; external qualification remains NOT RUN/HELD"
-    },
-    {
-      "path": "docs/superpowers/plans/2026-12-04-p1-target-temporal-schedules.md",
-      "sha256": "474b01c175b91eaad76d0ca4d2bc2fa94380bb733b6ce3418700790c549f387d",
-      "disposition": "current effects-disabled P1 remaining-production planning artifacts; external qualification remains NOT RUN/HELD"
-    },
-    {
-      "path": "docs/superpowers/plans/2026-12-04-rg0-rg1-to-production.md",
-      "sha256": "ed7c3fa91a496cc3658e956f6fe071e0416be478370d605aca99db8c377d7f07",
+      "sha256": "6d01dae2d759f6a4652ee822641a3ba90d8fdd024bea4f69db3c837234828629",
       "disposition": "current effects-disabled P1 remaining-production planning artifacts; external qualification remains NOT RUN/HELD"
     },
     {
       "path": "docs/superpowers/plans/2026-12-05-rg0-rg1-end-to-end-rehearsal.md",
-      "sha256": "25db4a87fd40402252251f1f559d698c7f32846bf0a361108eedd3430fb12657",
-      "disposition": "current effects-disabled P1 remaining-production planning artifacts; external qualification remains NOT RUN/HELD"
-    },
-    {
-      "path": "docs/superpowers/plans/2026-12-06-dummy-qualification-engineering.md",
-      "sha256": "8d550a100b95abff53c02dd4a2ba59856cd64d386019c1888481286535d5523c",
+      "sha256": "0133d96451a629cb1ae167c06ab74443419dd76dee9881e1a91626762518091e",
       "disposition": "current effects-disabled P1 remaining-production planning artifacts; external qualification remains NOT RUN/HELD"
     },
     {
@@ -2984,28 +2837,8 @@
       "disposition": "current effects-disabled P1 remaining-production planning artifacts; external qualification remains NOT RUN/HELD"
     },
     {
-      "path": "docs/superpowers/plans/2026-12-06-qualified-drain-and-rollback.md",
-      "sha256": "1b07b472c5c6422f2943dccf4c872f032fb0bc76ed47740dd2bcb367c6abf341",
-      "disposition": "current effects-disabled P1 remaining-production planning artifacts; external qualification remains NOT RUN/HELD"
-    },
-    {
-      "path": "docs/superpowers/plans/2026-12-06-salience-program-qualification.md",
-      "sha256": "33a10b3ddb572995282cbede4f09978ccbb62ade968b1076226442fd34d9e9cd",
-      "disposition": "current effects-disabled P1 remaining-production planning artifacts; external qualification remains NOT RUN/HELD"
-    },
-    {
       "path": "docs/superpowers/plans/2026-12-12-automated-content-pipeline.md",
-      "sha256": "64440cad1610e9d6760c5f23e9cd9710d83931ac8f2d3a7e82d3c16cc6f72b8d",
-      "disposition": "current effects-disabled P1 remaining-production planning artifacts; external qualification remains NOT RUN/HELD"
-    },
-    {
-      "path": "docs/superpowers/plans/2026-12-12-local-structured-video.md",
-      "sha256": "351d3d3ebbe22099300904c8effb8de91607feee3745a8f2be769a5e0ec41464",
-      "disposition": "current effects-disabled P1 remaining-production planning artifacts; external qualification remains NOT RUN/HELD"
-    },
-    {
-      "path": "docs/superpowers/plans/2026-12-12-video-intent.md",
-      "sha256": "fcbd086aa31ace9c28bae6f3a513bd9f2cab354a7cb9144ac4a84ca5f8166ce9",
+      "sha256": "eaf23b049c04d62d89b2722acd4adeaf54380da5459b0bc88536643413999225",
       "disposition": "current effects-disabled P1 remaining-production planning artifacts; external qualification remains NOT RUN/HELD"
     },
     {
@@ -3130,7 +2963,7 @@
     },
     {
       "path": "docs/v4/evidence-lock.json",
-      "sha256": "957b4d153eb29804e9b90c15b02ae42e56f44fabc00869c5e0feece6b570c095",
+      "sha256": "dd96a54f1fff55d11520ea2a3e122cc7aa912d6cc856a7558fae5189682792a4",
       "disposition": "current P1 development source inventory; historical lock preserved at ea4cd3f"
     },
     {
@@ -3270,7 +3103,7 @@
     },
     {
       "path": "docs/v4/p1-qualification-matrix.json",
-      "sha256": "e9e5162fda83982786732842e3e662bacba971acaa3c2281900c96235431dbd6",
+      "sha256": "82ad8187acda10e359c784aba33820a8d3a5ace561e200cc7c1e8952397020c5",
       "disposition": "P1 qualification matrix with published fixture CI and current follow-up scope"
     },
     {
@@ -3280,7 +3113,7 @@
     },
     {
       "path": "docs/v4/p1-rg0-rg1-audit-and-spec-review.md",
-      "sha256": "f7e90b439f834c9486ebf82e3bbbf67e605007ca84ffbc49a31960fa2e059d4f",
+      "sha256": "e70a8d154281e9a81e3fd4a9d374b7867ca6d7a1bb5669b2c3132081e0d5d248",
       "disposition": "frozen review chain and successive handoff hashes; external gates HELD"
     },
     {
@@ -3310,7 +3143,7 @@
     },
     {
       "path": "docs/v4/progress.md",
-      "sha256": "ec4edd8c80452f488bebe3f402e9c00e461e2dd3131eaa1ff03317ac742926a1",
+      "sha256": "e03354ffe64d67321183f900d5b12f9200d269e4b189c690310998a23287f78b",
       "disposition": "current P1 development and release handoff; external gates HELD"
     },
     {
@@ -3380,7 +3213,7 @@
     },
     {
       "path": "docs/v4/validation.md",
-      "sha256": "c82df8b4ca6468e152e355ff8d370ae44e4b755d452b83dafab0f5ccd3dc8d53",
+      "sha256": "f1030057360fb332248cd283fd5de90e25462a86f55949dbe89936c527e1958f",
       "disposition": "current P1 verification; historical checks remain candidate-bound"
     }
   ],
@@ -3413,16 +3246,11 @@
     ".superpowers/sdd/2026-10-28-p1-remaining-production-development/final-review-fix-report.md",
     ".superpowers/sdd/2026-10-28-p1-remaining-production-development/planning-report.md",
     ".superpowers/sdd/2026-10-28-p1-remaining-production-development/progress.md",
-    ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-10-brief.md",
     ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-10-report.md",
-    ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-11-preflight.md",
     ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-11-report.md",
-    ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-12-brief.md",
     ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-12-report.md",
-    ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-13-brief.md",
     ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-13-report.md",
     ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-14-report.md",
-    ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-15-brief.md",
     ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-15-report.md",
     ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-22-report.md",
     ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-23-report.md",
@@ -3449,44 +3277,23 @@
     "docs/dev/README.md",
     "docs/dev/api.md",
     "docs/dev/architecture.md",
-    "docs/dev/configuration.md",
     "docs/dev/creative-projects.md",
     "docs/dev/example-deployment.md",
-    "docs/dev/local-development.md",
     "docs/dev/self-hosting.md",
     "docs/dev/testing.md",
-    "docs/dev/troubleshooting.md",
     "docs/phase-7-handoff.md",
     "docs/planning/README.md",
-    "docs/planning/overview/README.md",
-    "docs/planning/project/README.md",
     "docs/remaining-work.md",
     "docs/research/youtube-agent/architecture-audit.md",
     "docs/research/youtube-agent/ops-quality-audit.md",
     "docs/research/youtube-agent/orchestrator-synthesis.md",
     "docs/research/youtube-agent/salience-gap-audit.md",
-    "docs/superpowers/plans/2026-10-06-p1-publication-recovery-hold.md",
-    "docs/superpowers/plans/2026-10-13-p1-publication-recovery-floor-repair.md",
-    "docs/superpowers/plans/2026-10-27-p1-production-policy-and-revocation.md",
     "docs/superpowers/plans/2026-10-27-p1-rg0-rg1-initial-gap-audit.md",
-    "docs/superpowers/plans/2026-10-28-p1-recovery-rollback-v2.md",
-    "docs/superpowers/plans/2026-10-28-p1-remaining-production-development.md",
     "docs/superpowers/plans/2026-11-29-p1-recovery-and-qualification-closure.md",
     "docs/superpowers/plans/2026-12-01-p1-routed-deployment-wiring.md",
-    "docs/superpowers/plans/2026-12-03-p1-local-stop-and-transfer.md",
-    "docs/superpowers/plans/2026-12-04-p1-bounded-rollback-execution.md",
-    "docs/superpowers/plans/2026-12-04-p1-target-rollback-preflight.md",
-    "docs/superpowers/plans/2026-12-04-p1-target-schedule-authority.md",
-    "docs/superpowers/plans/2026-12-04-p1-target-temporal-schedules.md",
-    "docs/superpowers/plans/2026-12-04-rg0-rg1-to-production.md",
     "docs/superpowers/plans/2026-12-05-rg0-rg1-end-to-end-rehearsal.md",
-    "docs/superpowers/plans/2026-12-06-dummy-qualification-engineering.md",
     "docs/superpowers/plans/2026-12-06-formal-r07-admission.md",
-    "docs/superpowers/plans/2026-12-06-qualified-drain-and-rollback.md",
-    "docs/superpowers/plans/2026-12-06-salience-program-qualification.md",
     "docs/superpowers/plans/2026-12-12-automated-content-pipeline.md",
-    "docs/superpowers/plans/2026-12-12-local-structured-video.md",
-    "docs/superpowers/plans/2026-12-12-video-intent.md",
     "docs/superpowers/specs/2026-10-06-p1-publication-recovery-hold-design.md",
     "docs/superpowers/specs/2026-10-13-agenttube-reference-and-native-adoption-design.md",
     "docs/superpowers/specs/2026-10-13-p1-live-schedule-fencing-design.md",
@@ -3813,12 +3620,9 @@
     ".superpowers/sdd/2026-10-28-p1-remaining-production-development/planning-report.md": "5ead73f3b32307f59fd4887c353c17616c2024f4d55cb6e3e55a1483e58359a6",
     ".superpowers/sdd/2026-10-28-p1-remaining-production-development/progress.md": "2a1a9251350588f5fbd8ba74dbfc368c12f527af7f14e88395ff58e7e72ffbad",
     ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-11-report.md": "65a04c815c0a3a243d3c4d099dca058d79d5f3ca909cba30e607aaa8a6fc4bd7",
-    ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-12-brief.md": "2b2a68c85f4da49341ca208447c537f011be2fbc164290721cc4176401983a4e",
     ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-12-report.md": "47bae8175c878d98f500e833481747006f0523bfc948e02af57ade546b65aa28",
-    ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-13-brief.md": "3eb7c64461d399c8d51854ef6bcd29d68bdd649c9a0342a061d7ed18b23f8bd0",
     ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-13-report.md": "e428a660c9d543834fd98a988ed7d0eea80ce5addefb00af931ab46026848ec3",
     ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-14-report.md": "48cc7f44429a719c6efb7b6e6d7fe0013662608f67a14f32789436c14d8437aa",
-    ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-15-brief.md": "0dcc031842b3198898b1163689e47873ed9932698c8f4e2812c3b5f56768754d",
     ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-15-report.md": "74d105938bcfdfd94af814d985a3c759c84e54c4e1e6566a91a134696ca90863",
     ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-22-report.md": "3f8aebe87557d1d90c1d188ad82e7efd9d616964d53e2e11a197fa3a64e88745",
     ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-23-report.md": "78079f921b52425a101cbb0cdb4ecaad8e65072eecf7bd91c4da4ff616b8af23",
@@ -3834,32 +3638,29 @@
     ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-34-build-report.md": "f2191f02a28df94d1cf9d08fc8f315f02e270f2ee63fbcf681ef96e4e05d85c4",
     ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-34-build-review.md": "6992a5f72cc184c939b2375b660a86ae4bf453275cf5c1ff1db5abc8a0637d43",
     ".superpowers/sdd/2026-10-28-p1-remaining-production-development/task-35-report.md": "4fbce11cd0daeefd3c6d2dc4be378b022e9123e66a28c59ece20992268013781",
-    "README.md": "4a24f5a1843ca2a198ab1e98945a741a4d54a5cb98d4574e95893c4fe96a9c65",
-    "docs/README.md": "908c40aa8fa3752b637e48df98a526d35358b2d5bc30ea300af878ce47d5edae",
-    "docs/superpowers/plans/2026-10-27-p1-production-policy-and-revocation.md": "c1564a7ec7d09f63b5aba105678c8b5929619fecc49e5b4bb3e415ed1340672e",
+    "README.md": "cadef52492562edf90086b769a7012f8c86f9aa9275cac3972278b20935dcd27",
+    "docs/README.md": "3e0c04d12bdab8626c84469b0b13baf2f0824c1a0fe247af7a6b4e7bd400b933",
     "docs/superpowers/plans/2026-10-27-p1-rg0-rg1-initial-gap-audit.md": "5d1dd8a86718184d03324144643dfb009cb36243a5bd0c0f14c46844eb3c5cd4",
-    "docs/superpowers/plans/2026-10-28-p1-recovery-rollback-v2.md": "e4548b283023d31bba22a0a73a8472d5cb0e9e4ef0dee77fc058605c58d54787",
-    "docs/superpowers/plans/2026-10-28-p1-remaining-production-development.md": "98142a4720b483e4cc04254e7482cdbbec3240e1bc992c230d921c7aaaea6a04",
     "docs/superpowers/specs/2026-10-13-p1-live-schedule-fencing-design.md": "de5e961bbd1ea756a98e5694b5f079982c5d7958c4b71a86a2de680189717e99",
     "docs/superpowers/specs/2026-10-13-p1-production-policy-and-revocation-design.md": "6be8f5ec6c48491a45a734510cc20af98e2cd7554fdc0409e77c6d9667d42fe2",
     "docs/superpowers/specs/2026-10-13-p1-production-recovery-and-alerts-design.md": "4d7076fd968c28d78307678fa0b186d446dff6e3f3a88d5507646a828b2605cc",
     "docs/superpowers/specs/2026-10-13-p1-production-routing-and-worker-fencing-design.md": "76921a085e352f86ae77895c824917832a49847c306b76bc56ae2c7e44a23e90",
     "docs/superpowers/specs/2026-10-13-rg0-rg1-external-acceptance-design.md": "7334364e5417cbb29143877334a80ea90125e9ce61bff71f67de77a86f61069e",
     "docs/v4/IMPLEMENTATION-BLUEPRINT.md": "a18ddaf7ace5547e5c555a2c92154415d1f2790f4ce950ec1ecebfec3c92bfee",
-    "docs/v4/evidence-lock.json": "957b4d153eb29804e9b90c15b02ae42e56f44fabc00869c5e0feece6b570c095",
+    "docs/v4/evidence-lock.json": "dd96a54f1fff55d11520ea2a3e122cc7aa912d6cc856a7558fae5189682792a4",
     "docs/v4/p0-release.json": "0a0f1969e0497cbec535fb3f854b51cef870a4746eb92f8a67a127566dc9ff75",
     "docs/v4/p1-production-policy-revocation-evidence.json": "e5a5a3d424157479cacaf00eae39614a5abe12ecdb04ac38af0c95692dbd982b",
-    "docs/v4/p1-qualification-matrix.json": "e9e5162fda83982786732842e3e662bacba971acaa3c2281900c96235431dbd6",
+    "docs/v4/p1-qualification-matrix.json": "82ad8187acda10e359c784aba33820a8d3a5ace561e200cc7c1e8952397020c5",
     "docs/v4/p1-remaining-production-development-evidence.json": "9712af1be052ae418a26d4c0ac600ce15a191d49b31517885926e3cc72d598ad",
     "docs/v4/p1-rg0-rg1-external-acceptance.schema.json": "16cbdd59abc82c587d0d05de44dec0d867893d0bc8207df20d7f1bbe85805154",
     "docs/v4/p1-rg0-rg1-initial-gap-audit.json": "33fe485384dcf60e36df8d48ace6394c80bce0d1bd9e6b9b39c7a905d65676b1",
     "docs/v4/p1-rg0-rg1-initial-gap-audit.md": "62aab5afb39f7c47e355a68ccf56e319a72955247515dfbdba8913fd797a5944",
-    "docs/v4/progress.md": "ec4edd8c80452f488bebe3f402e9c00e461e2dd3131eaa1ff03317ac742926a1",
+    "docs/v4/progress.md": "e03354ffe64d67321183f900d5b12f9200d269e4b189c690310998a23287f78b",
     "docs/v4/publication-recovery-hold-evidence.json": "3cce88e4d692f726be710c1f4db46b1428c9546561424a2ab0ad120363becc66",
     "docs/v4/publication-recovery-hold-successor-evidence.json": "6bb3ce696cffec2629838f5f30b8eea4acb837cbb81c1bcbc1b4de4f19e8764a",
     "docs/v4/repository-enforcement-evidence.json": "fc69f901036971bd64588cf3247d1701939e7525442f196daeab7f1919de11a2",
     "docs/v4/test_checks.py": "053ab2f1dac36b7e61f483a8e87829cac5a53d0ac59d8723c3f310563117f72a",
-    "docs/v4/validation.md": "c82df8b4ca6468e152e355ff8d370ae44e4b755d452b83dafab0f5ccd3dc8d53"
+    "docs/v4/validation.md": "f1030057360fb332248cd283fd5de90e25462a86f55949dbe89936c527e1958f"
   },
   "historical_documentation_refresh": {
     "plan_task": "docs/superpowers/plans/2026-10-27-p1-rg0-rg1-initial-gap-audit.md",
@@ -3927,8 +3728,8 @@
     "record_scope": "Historical initial-audit documentation refresh; its application candidate field does not identify current Slice 2 source."
   },
   "tracked_markdown_disposition_counts": {
-    "tracked_markdown_paths": 115,
-    "update_now_paths": 58,
+    "tracked_markdown_paths": 89,
+    "update_now_paths": 32,
     "non_update_paths_preserved": 57,
     "historical_immutable": 38,
     "generated_vendor": 12,
@@ -3939,16 +3740,12 @@
       "preserved historical Slice 2 final local non-live verification report for candidate ec12763; superseded by Task35 for latest local evidence": 1,
       "current Task34/35 final local evidence; external acceptance remains unqualified": 1,
       "historical Task11 candidate report; superseded as latest local qualification by Task18; external acceptance remains unqualified": 1,
-      "current effects-disabled P1 remaining-production planning artifacts; external qualification remains NOT RUN/HELD": 32,
+      "current effects-disabled P1 remaining-production planning artifacts; external qualification remains NOT RUN/HELD": 15,
       "current Task34/35 candidate progress; external gates HELD": 1,
-      "preserved dated preparation report": 2,
       "historical Task11 exact-source report; superseded as latest local evidence by Task35": 1,
-      "historical Task12 implementation brief; later local candidate qualified by Task35": 1,
       "historical Task12 implementation report; later local candidate qualified by Task35": 1,
-      "historical Task13 exact-candidate evidence brief; superseded as latest by Task35": 1,
       "historical Task13 exact-candidate report; superseded as latest by Task35": 1,
       "historical Task14 source correction report; later exact candidate superseded by Task35": 1,
-      "preserved historical Task15 brief; later candidate snapshots superseded by Task35 current evidence": 1,
       "historical Task18 exact-candidate qualification and Task19 refresh; superseded as latest by Task35": 1,
       "historical Task22 development build report; superseded by Task26 final corrected artifact": 1,
       "historical Task23 exact-candidate qualification; superseded by Task35 authoritative qualification": 1,
@@ -3970,11 +3767,8 @@
       "current P1 documentation navigation; external gates HELD": 1,
       "preserved immutable historical snapshot; bytes retained verbatim": 1,
       "preserved original design source or historical diagram": 2,
-      "historical capture-time documentation/status scope; Task18 latest local candidate is source c23c4cca72021ce6621eaacd66f2bfc23f4cc129 / artifact be6f713b255f6b654b73ae4343db1db5c07e3840; external rows remain NOT RUN and gates HELD": 14,
+      "historical capture-time documentation/status scope; Task18 latest local candidate is source c23c4cca72021ce6621eaacd66f2bfc23f4cc129 / artifact be6f713b255f6b654b73ae4343db1db5c07e3840; external rows remain NOT RUN and gates HELD": 13,
       "preserved YouTube-agent reference research": 4,
-      "preserved dated preparation plan": 1,
-      "already current approved Task 6 implementation plan": 1,
-      "current P1 recovery rollback v2 development plan; external qualification remains NOT RUN/HELD": 1,
       "preserved dated design specification": 3,
       "preserved dated initial P1/RG0/RG1 subaudit report": 3,
       "preserved dated independent item7 qualification report": 1,
@@ -4043,7 +3837,7 @@
   "Slice7": "BLOCKED",
   "final_entry_audit_status": "NOT RUN",
   "main_merge": "UNMERGED",
-  "current_documentation_artifacts": 290,
+  "current_documentation_artifacts": 264,
   "current_task6_fixture_checkpoint": {
     "scope": "fixture",
     "record_kind": "historical_task6_slice2_fixture_checkpoint",
@@ -4124,7 +3918,7 @@
     "current_markdown_paths": 112,
     "candidate_documentation_ci": "REQUIRED_AFTER_PUSH"
   },
-  "active_project_markdown_files": 111,
+  "active_project_markdown_files": 39,
   "current_application_artifact_status": "Task34 development-only artifact from source 546ac4ed794afc123ea02586a37d4a4457590582 / tree 278e2bbf074fdf07b701f87f925c537dd916e118: artifact fe6b3795ce4453beb6c6bbafcc20cd3be91b3b87 / tree 124037b25c754751e2447c7d8639800f9f35d238, sole parent is source; only generated v2 development lock JSON and companion changed. The 250-entry source manifest is bc73519f454a95ada057dae27b6a71ac1c0ad1b73db419175666b23e65c410d4; two source exports match at 20fd5248161ef33bc6d5e4dbeb4f359a25fde1142bf86736c9cda75fb90af565 (23,521,280 bytes). Two wheels are 459,449 bytes / SHA-256 49d5c34e7d6770d963e6dc065a6b058fe6e08e8880bf8ea0ebbffd34e072d12f. Typed linux/amd64 OCI manifest f1c69d4a45caa33310162335eaf084057017e667b46fc925f93a6ea3b9f9b4af (2,951 bytes); config b93060c5466a0a90b4c3b2e0fcff8dc77c087748dc43100cdc6e23949a039f7a (9,777 bytes); all 14 layer hashes and sizes are retained in task-34-build-report.md. Selected payload blobs match across builds, while created annotations and OCI archive hashes differ, so root-layout/archive reproducibility is not claimed. The offline cached Task15 base and temporary Dockerfile do not establish source-Dockerfile fidelity. Route bundle 2bfbcd68ae8f76cc612cfb58f2000c49ef5167a0537200c42e6256a4903885d9; tuple 4e49460c7a89ea69a2268fc4d680906be56635a9983f20d1ababb1da4f75714f; authenticated route manifest 40198749291c758d22815def2281a7c5b6860ae8bb43f732d6f42e3765cf2a78; v2 lock d5b8e5b7ce0a97ce92bc2259fc2961ad23bc38808262159ca9e1c136c8cc6317; companion 6a91e79eb67b6fa779deafff1c48f1e1d5b2f6bad7ab280469a75fe3f08d01c0; runtime inventory 349782ff04770a3543668323fd5bcd88783e5b2b34fb90ce6a7cf1f3f2867c06; RECORD fdc6905faa6d807e3aeda7420fb03341b125f5fa9cc1a6030681716e34ce1183; interpreter 73b68fc2dac176af16098180a2c98a03ee9f1f1b02db25d42d44d782e79e2330. Production trust remains absent.",
   "current_independent_review_scope": "Task25 fix round 2 at source 546ac4e clears the original mixed-host hostaddr list when selecting a Unix socket; its complete readback unit file passed 29 tests. An independent fix-loop rereview compared source 546ac4e with parent 951ee1a00fb31040765140679720bf02ec7e3d5a and returned Spec PASS, Quality PASS — CLEAN, with 0 Critical / 0 Important / 0 Minor findings; the complete review is durably bound in task-25-review.md. The earlier independent review remains scoped to source 8c31e84. Task34 build review is PASS/CLEAN for artifact fe6b379; Task35 exact-candidate local qualification passed 422 focused and 1,212 full non-live tests (26 skipped, 3 warnings). Historical whole-branch reviews and Actions runs retain their original scopes; no independent whole-change review, formal approval, or exact-head hosted CI is asserted for this documentation commit. All 22 external rows remain NOT RUN; identities are synthetic/unverified; provider acceptance and final external audit are NOT RUN; effects are disabled; budget is zero; RG0/full RG1 are HELD; P2 is BLOCKED; main is unmerged.",
   "historical_0043_candidate_artifact_pins": {
@@ -5042,7 +4836,7 @@
     "superseded_by": "Task35 exact local qualification of source 546ac4ed794afc123ea02586a37d4a4457590582 / artifact fe6b3795ce4453beb6c6bbafcc20cd3be91b3b87."
   },
   "current_p1_follow_up": {
-    "source_lock_sha256": "957b4d153eb29804e9b90c15b02ae42e56f44fabc00869c5e0feece6b570c095",
+    "source_lock_sha256": "dd96a54f1fff55d11520ea2a3e122cc7aa912d6cc856a7558fae5189682792a4",
     "scope": "Local development checkout with injected targets and authorities",
     "artifact_build": "NOT RUN",
     "external_rows_not_run": 22,
@@ -5502,5 +5296,6 @@
       "warnings": 3
     },
     "compose_worker_restart": "SKIPPED"
-  }
+  },
+  "active_project_markdown_scope": "Tracked audit paths excluding historical immutable and generated vendor files. Includes already-current pages."
 }

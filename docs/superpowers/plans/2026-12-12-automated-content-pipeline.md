@@ -1,174 +1,97 @@
-# Automated content pipeline implementation plan
+# Creative pipeline evidence · December 12–13, 2026
 
-Use Salience's `content creative project` CLI for both people and agents. Keep the creative workflow, publisher and hosted control plane intact. Start on Ubuntu with file-backed project revisions locked by a local operator, existing plan contracts, and installed FFmpeg. A private loopback browser review uses the same CLI-owned revisions and receipts. Preserve the original Edge AI plan and its exact digest.
+These historical checks used synthetic media and disposable services. See
+[operator procedures](../../dev/creative-projects.md) and the
+[active qualification checklist](../../remaining-work.md).
 
-## AI-first objective and implementation order
+## Local media and playback
 
-> Make Salience AI-first by default in its existing Ubuntu monolith: generate rights-cleared moving footage and English speech through approved provider-neutral integrations, with optional recorded or uploaded assets and editable shots, speech and captions. Default to a consistent fictional identity and approved synthetic voice. Require explicit selection from a program-scoped, revisioned, consent-controlled inventory for personal likeness or voice, with revocation, protected access, audit and provenance. Preserve FFmpeg assembly, full decode and hashing, human playback and review bound to artifacts, and separate local platform export validation. Keep the goal open until the original 35-second Edge AI MP4 is reviewed for four ordered moving actions, consistent Maya, the cable-unplug shot, intelligible English speech, captions, lip sync, rights, illustrative labelling if simulated, timestamps and SHA-256. No installation, provisioning, spend, personal media upload or publication without approval.
-
-The persistent goal still contains the earlier wording. The supported goal API rejected replacement because the thread has an unfinished, usage-limited goal.
-
-## Unified provider implementation
-
-Use the existing local operator trust boundary. Keep OpenCode as a configuration reference. No dependency, deployment change or live call is required. Keep agent credentials outside project data. The configured path is opt-in and requires an operator-controlled policy file. Preserve standalone tools for unconfigured installations.
-
-1. Add a typed provider policy with planning, research, footage, speech and lip_sync routes. Expose safe discovery under `project providers`. Enforce provider capability, enabled state, explicit default or permitted override, zero estimated spend, input limits and immutable route fingerprints. Reject unknown fields, conflicting keys and implicit fallback. Verify disabled and missing routes independently.
-2. Route `project draft` and a separate research command through the existing ModelGateway and OpenAI-compatible transport with approved local endpoints, explicit model IDs, bounded calls, safe invocation evidence and structured validation. Test a real loopback fixture server, provider switching, invalid output and redaction.
-3. Reuse typed local workers through generate and run-job. Pin the worker, exact recipe model, capability and reviewed request. Require matching speech on lip-sync shots. Verify WAV and moving MP4 artifacts before delivery. Preserve existing rights checks and deny personal media in the new policy until isolation is qualified.
-4. Extend ProjectQueue with persistent route and request pins and cancellation. Keep interrupted jobs recoverable, reject provider drift and avoid replay of successes. Test timeout, cancellation and explicit retry with the same inputs.
-5. Add an opt-in single-project router to the private control app. Accept authenticated read, run, retry and cancel by UUID only for operator-pinned generation jobs. Keep paths, reviewed requests and worker policy on the server. Leave P0 and hosted Temporal dispatch unchanged. Test missing credentials, incorrect scope, unpinned jobs, cancellation and replay.
-6. Run the configured route from brief to reviewed synthetic outputs, local derivatives and Ubuntu Chromium. Save invocation, review and hash evidence separately from live qualification. Keep provider approvals, live model identity, other devices, migration, personal isolation and Edge AI acceptance open.
-
-### Configured workflow checkpoint
-
-The fixture rehearsal used an authenticated loopback endpoint for brief analysis and drafting. A human-style edit changed the establishing shot before generation. Four local worker jobs returned one PCM WAV and three MP4 candidates. The second shot received the exact revision speech. A disabled worker held the speech job until an explicit retry. A separate private API exercise rejected a changed request, then delivered the original WAV once. Tests cover pending requests without a worker, permission checks, interrupted jobs, process cancellation, stale evidence cleanup and unavailable decoder tools.
-
-The verified 17-second synthetic master SHA-256 is `79055c27a392a79215637a16106aea59cd6e40161efc4df2c413a3cb0ba53a8c`. Ubuntu Chromium played muted, sought to four seconds, loaded the caption track and returned the same content hash. FFmpeg produced three locally checked derivatives for YouTube Shorts, Instagram Reels and TikTok. All platform acceptance results remain `not_run`. The browser and review contract exercise provides no evidence about live model quality, speech intelligibility, lip sync or human approval.
-
-A configured model must return its selected model ID. The service and operator remain responsible for verifying the actual weight revision and zero-cost operation. The worker fingerprint covers its approved executable and recipe configuration. External weights and child binaries require separate qualification. No provider SDK, new runtime dependency or hosted deployment was added.
-
-## Software-first execution order
-
-1. Extend the editable plan with scene membership, motion direction, typed text overlays, transitions and named asset requirements. Validate references, timeline ranges and format. Keep authority outside the document. Add a brief-to-project CLI command using the existing model gateway contract with a staged, digest-pinned operator planner. Accept saved plans and edits with no render worker configuration.
-2. Add a private project-local render/export queue with revision pins, explicit enqueue/run/status/retry operations and atomic job writes. Reuse Salience's generation, assembly, review and export entry points. A missing capability holds only its queued item. Gate execution on operator-approved inputs and report unsupported composition rather than silently dropping it. Keep duplicate submissions and interrupted work recoverable.
-3. Use deterministic fixture planners and workers to verify full motion/short and audio briefs. Exercise an edit, failed job and retry, local FFmpeg output, HTTP preview and exact-hash review. Record fixture status separately. Retain object storage and consent controls for explicitly selected personal assets.
-4. Qualify live LLM and media independently of software implementation. Real Edge AI stays held for approved workers, GPU and output review, with no fixed presenter or timeline in product code.
-
-Borrow Shotcraft's independently editable shot directions, segment metadata and track-oriented review. Its workbench uses Remotion and real captured media. Use its ideas and pinned documentation under the Apache-2.0 source context. Keep existing Salience FFmpeg and native review. No upstream code, Remotion runtime or media is imported.
-
-- [x] Implement editable composition fields and the pinned executable planner at `project draft`.
-- [x] Implement private revision-pinned generate, assemble, and export jobs. Keep blocked jobs inspectable and require explicit retry. Keep candidate approval as a human `put` operation.
-- [x] Support timed text overlays, hard cuts, native audio preview and existing video preview/review. Condition composition on available features so an effect cannot be silently dropped.
-### Completion slices for the local workflow
-
-Review follow-up. Verify each locally generated candidate against the source revision before accepting it. Preserve the request digest, named inputs and speech dependencies. Reject stale reuse and multi-frame still inputs. Test reference changes, stale intake, replacement speech and historical reads. Verify decoded editable WAV duration against the planned timeline within one 30 fps frame. Reject shorter and longer inputs, including both cases in the regression suite.
-
-- [x] In project_assembly, render crossfade and dip_to_black using installed FFmpeg. Preserve timeline length, speech and caption alignment and normalized shot caches. Check actual frames, duration, stale reuse and unsupported timings.
-- [x] Add project bind-asset for operator-attested named source inputs. Validate kind and digest, scope by plan and revision, stage only relevant references for approved workers, invalidate affected candidates and block incomplete assembly. Treat requirements as generation inputs. Never infer a placement or personal identity from a filename.
-- [x] Extend export-audio, serve and review with an immutable private WAV, exact revision and export hashes, authenticated playback and explicit human evidence. Test tampering, stale reviews and reuse rights.
-- [x] Verify the combined CLI queue, retry, edits and browser path on synthetic media. Keep the operator-triggered queue local. A background service would need separate lifecycle and credential decisions. Reuse installed tools throughout.
-- [ ] Qualify approved live planner and render workers. Keep the original Edge AI qualification independent.
-
-## Execution slices for the reusable avatar
-
-| Slice | Entry point and implementation | Acceptance evidence |
+| Rehearsal | Observed result | SHA-256 |
 | --- | --- | --- |
-| A. Durable inventory | Add an additive Alembic revision over 0065 and a module under `salience.creative`. Persist program ownership from an explicit, trusted database binding to an existing authenticated subject. Never infer ownership from a workspace grant or the first caller. Store opaque artifact IDs and immutable numbered revisions, with a scoped asset and existing likeness/voice identity for each present role. Preserve audit and revision history. | Owner create, list, inspect, compare-and-swap revise and independently revoke roles. Deny cross-program attempts, inactive ownership and foreign assets/identities. Test rollback on empty schema and preserve populated evidence. |
-| B. Authenticated controls | Mount a program-scoped REST router on the existing JWT control plane. Add permission-checked CLI commands and a small same-origin browser console using the same API. Protected media retrieval never serializes storage keys or secrets. Use the existing object store when explicitly wired, verify bytes and deny revoked access. | Check HTTP auth, cross-program and unauthenticated denial, lifecycle through routes, no-store media, redacted response, matching SHA, and no asset or provider access on denial. |
-| C. Explicit selection | Pin separate likeness/voice refs per project revision and in provenance. A shot override can select another revision or clear inherited likeness/voice. Full video and short use the same video slots, with their own consent channel. Audio-only accepts voice only. Missing selection stays fictional. Validate purpose, program, role, current rights and exact version against inventory. Never use latest implicitly. | Test persona defaults, opt-in, independent overrides, role mismatch, version drift and revocation. |
-| D. Generation and historical artifacts | Use the approved worker boundary. Check rights before starting, before accepting a candidate, and when retrying or delivering/reusing protected outputs. Refuse automatic resubmit after ambiguous interruption. Preserve provenance metadata, while denying new server retrieval and reuse after revocation. Already downloaded files cannot be recalled. Keep hosted provider upload disabled unless explicitly authorized. | Simulate interruption, duplicate submission and revocation in flight. Zero provider calls on preflight denial, no retained candidate exposed after postflight denial. |
-| E. Output proof | Reuse `assemble`, caption-only MP4 reuse, `serve` and `review`, and destination exports for YouTube Shorts, Reels and TikTok. Exercise fixture output, then qualify real worker, film sequence and playback separately. | Save fixtures, source and output hashes, review receipts, local profile results and unresolved platform/device status. |
+| English planting short | 17-second MP4, muted Chromium 151 playback, four-second seek, one caption cue | `ee8125548d65c0a28209b6c17f6ca93fba07543ad9ce7447f4049fac4015afca` |
+| Spanish library narration | 28-second WAV, muted Chromium 151 playback, one-second seek | `180efa29db7ace32af2a2147eed88939e4dd30dee0c398ac19b6ce5ae9714cec` |
+| Configured workflow | Separate 17-second MP4, muted Ubuntu Chromium playback, four-second seek and captions | `79055c27a392a79215637a16106aea59cd6e40161efc4df2c413a3cb0ba53a8c` |
 
-Program-owner onboarding is an explicit administrative binding. The first version uses authenticated owner access for management and selection. Agent calls use the same subject permission checks. Delegated program use requires a separately defined narrower grant and defaults to denied. Avoid any second identity system.
+Browser bytes matched the receipts. Ubuntu regression covered 251 creative,
+planning and avatar cases plus two override scenarios. A shot edit retained
+the other clip and prior revision. An additional playback check covered pause,
+a two-second seek, captions, ranges and download hash. Linux tests exercised
+the two-argument renderer, malformed plans, invalid media and ordered Apple
+adapter arguments. They did not run an Apple model.
 
-## Brief-driven planning and targeted edits
+The authenticated loopback fixture analyzed a brief and drafted a plan. After
+an establishing-shot edit, four local jobs returned a PCM WAV and three MP4s.
+Shot two received the exact revision speech. A disabled worker held speech
+until explicit retry. The private API rejected changed request bytes and
+delivered the original WAV once. Fixture checks covered recipe mismatches,
+unavailable decoders, interruption, cancellation and stale evidence. Executable
+and recipe pins leave external weights and child binaries unverified.
 
-- [x] Trace the structured-plan producer. Keep the original Edge AI input and legacy hosted denial. The editable path accepts full, short, shot and audio plans with independent intent and timing.
-- [x] Expose `project plan-schema` and `project validate-plan` alongside the injected model gateway drafting service. The contract validates narrative, timed shots, spoken lines and captions. Provider, budget, identity, rights and approval authority stay outside the model output.
-- [x] Add `project edit-plan` with expected revisions. Preserve unaffected clips and past revisions, invalidate changed slots, and review only the exact plan and output hashes. Captions may come from the editable timeline or an independent VTT override.
-- [x] Exercise a 17-second English planting short and a 28-second Spanish library audio plan, then edit one shot through the CLI and retain the unaffected clip and prior revision. The model gateway test uses an HTTP mock.
-- [ ] Qualify the configured loopback gateway with a real operator-approved model, endpoint/data-use policy and verified budget. Run representative real planning and generation separately.
+FFmpeg produced locally checked YouTube Shorts, Instagram Reels and TikTok
+derivatives. Platform acceptance remained `not_run`. Synthetic reviews exercised
+the contract only. No live generation, human approval, other device acceptance
+or publication was established.
 
-1. Add `project preflight-generation` before any worker invocation with explicit choices for the moving-shot and English speech workers. AI generation is the initial route. Existing `project put` remains the explicit recorded/uploaded path. Share registry and staged executable verification with `project generate`. Preflight is read-only, invokes no worker, and reports each capability independently. Treat approval of software, model/voice rights, compute and spend as operator responsibilities. Save the exact plan/revision and worker digest results. Verify missing or mismatched workers, separate capabilities, non-execution and an explicit manual-media route using focused CLI tests.
-2. Bind approved generation to fictional identity and voice with an immutable recipe. Retain native AV only when a qualified adapter supplies editable dialogue and passes sync review. For the independent route, generate speech first, retain it and its captions, and use its digest when qualifying an audio-conditioned talking shot. Give general motion shots the same approved fictional identity reference. Keep the current worker interface and candidate workflow. Verify against a known adapter or labelled contract fixture, and retain model, recipe, input/output hashes, rights and reviewed English dialogue. Do not infer support for English speech or lip sync from an MP4 or an executable digest.
-3. Extend persisted identity and consent controls for personal selection. Existing workspace identities and creative rights checks stay authoritative for permitted channel, territory, commercial use, expiry and revocation. Add a module for program-scoped entries/revisions and explicit per-video references to likeness and voice. Resolve provider-neutral references server-side under authenticated workspace/program access. Keep raw assets private, record authorization and lineage, and recheck live revocation at submit, retrieval and reuse. Reject cross-program or stale references and caller-supplied provider handles. Verify separate likeness and voice consent, independent selection, default fictional identity even in a populated inventory, revocation, protected access, and no provider call on denial. Persist revisions and audit facts. Avoid representing the local single-operator store as hosted program authorization.
-4. Continue `project assemble`, `project serve`, `project review` and `project export` with FFmpeg/FFprobe and native playback. Use approved Ubuntu-accessible compute to qualify the cable-unplug shot and a spoken Maya shot first. Then render all four. Keep the same Maya, 35 seconds, matching English captions and speech, truthful claims, illustrative labelling when simulated and reviewed rights. Save the exact master, captions, independent playback review with action timecodes and SHA-256, device results and three separate local profile receipts.
+## Original Edge AI trial
 
-No new runtime dependency is needed for the preflight. Evaluate independent CPU TTS and a Linux GPU video worker before adopting a joint AV model. For each adoption pin recently maintained defaults, exact workflow, weights and voice, confirm code/model/asset terms and hardware or API cost, verify retrieval, then qualify real output. Recording remains an optional input route.
+The [hosted run](../../v4/validation.md#self-host-reconciliation) stopped at a
+plan. Local revision 1 preserved its original byte digest. Preflight exited 1
+with `configuration_blocked` for both workers. The Ubuntu proof host had no
+detected compute GPU or approved runnable video or speech configuration.
+No worker ran, no personal identity was selected and assembly refused missing
+slots 1–4. There was no real master or independent review.
+
+The original 35-second trial requires one consistent fictional Maya, four
+ordered moving actions, continuous detection as the cable is unplugged,
+intelligible English speech, lip sync, matching captions, cleared claims and
+rights, illustrative labelling if simulated, playback timestamps and SHA-256.
+Qualify the unplug and speaking shots first. Keep the original intent intact.
+
+## December 13 routing, isolation and deployment
+
+- The disposable Temporal rehearsal (baselines `9a05a02`, `7752bbf`, `07896b9`)
+  exercised the preview API and worker builder, duplicates, missing capability,
+  lost approval, cancellation, process loss and explicit recovery.
+- The parent tree matched `459fd94` before integration from `9be019c` through
+  that commit to `ea38df0`. The merged regression group passed 400 tests.
+  Fresh and populated disposable PostgreSQL migrations, restart and deny-only
+  poller checks passed on serial reruns. Concurrent FFmpeg load expired claim
+  authority and exceeded a preflight deadline. Retain the original deadlines.
+- Historical launcher and rollback evidence used 0065. V13 bound 0066 and
+  retained V12 verification. Empty downgrade passed and populated avatar
+  downgrade refused. The three inspected cached images lacked the hosted route
+  and 0066. These exercises did not qualify an installed release bundle.
+- Two signed actors sharing a job UUID across programs could act only in their
+  own program. Revocation prevented pickup, mid-encode WAV delivery and later
+  reads. A separate eight-job video rehearsal covered a retry, private native
+  playback, byte ranges, three exports and denial for the second actor.
+- Disposable JWT tests exercised inventory lifecycle, scoped rights and
+  revocation. Simulated isolation covered inherited likeness, shot voice
+  overrides, duplicate attempts, postflight discard and revoked access.
+  Ubuntu refused unprivileged network namespaces and a same-user probe exposed
+  sibling files. Twelve synthetic isolation checks included child cleanup.
+  Personal execution remains disabled before protected retrieval. Remote
+  provider cancellation and recall of downloaded copies were never established.
 
 ## Source audit
 
 | Boundary | Inspected implementation and fit |
 | --- | --- |
-| Salience rights and identity | `LikenessIdentity` and `VoiceIdentity` in `db/models.py` have workspace keys and separate consent links. Job and asset rights links can refer to both identities. `creative/repository.py::asset_rights_context` and `CreativeGovernanceService._authorize_persisted_rights` use persisted likeness and voice status, consent and restrictions. These are rights controls on existing records. The audited code exposes no program-scoped inventory with revisioned selection and protected asset retrieval. |
+| Salience rights and identity | `LikenessIdentity` and `VoiceIdentity` in `db/models.py` have workspace keys and separate consent links. Job and asset rights links can refer to both identities. `creative/repository.py::asset_rights_context` and `CreativeGovernanceService._authorize_persisted_rights` use persisted likeness and voice status, consent and restrictions. These are rights controls on existing records. This initial audit preceded the 0066 program inventory and protected retrieval tests above. |
 | Salience hosted provider | `SynthesiaCreativeProvider.submit` maps reviewed script text and optional voice/avatar handles to POST `/v2/videos`. It needs a configured secret. Status requests poll the returned video ID; the signed download is fetched without the API secret. The adapter returns video bytes and does not expose an editable dialogue stem. Mocked HTTP tests cover these mappings and secret isolation. The original Edge AI request never reached this adapter and the audit found no registration of this adapter in the runtime. A vendor avatar speaking a script is also insufficient evidence for the required hands, object manipulation and cable-unplug sequence. |
 | Shotcraft | [Agent skill and shot recipes](https://github.com/Vincentwei1021/video-shotcraft/blob/904cc60a5948149c203b9368ac9e162433e880f4/SKILL.md) and [Remotion commands](https://github.com/Vincentwei1021/video-shotcraft/blob/904cc60a5948149c203b9368ac9e162433e880f4/template/package.json). Reuse the editable shot and overlay design. Composition and supplied voiceover provide no verified motion-model or TTS provider path. Apache-2.0 repository code, with separate Remotion and asset terms. |
 | OpenPost and TryPost | [Mediabunny export](https://github.com/getopenpost/openpost/blob/a7d3559307db5c6672e328a4ad912d1228e2f745/apps/web/src/lib/video-editor/media/render-export.ts) feeds mixed recorded/generated input audio to `AudioSampleSource` during export. [TryPost video](https://github.com/trypostit/trypost/blob/6a4ea32b9d5df8a1c8f45e597f5bc0e7be808a09/resources/js/components/app/posts/previews/VideoPreview.vue) plays supplied media with browser-native video. Both are AGPL-3.0 design references for later editing/review needs. |
 | Postiz and AgentTube | [Postiz Temporal workflow](https://github.com/gitroomhq/postiz-app/blob/9e77f126677cbd5cb103d6a006382fcc11a373f2/apps/orchestrator/src/workflows/generate.video.workflow.ts) calls the video activity and media service separately from upload normalization. Its [Seedance provider](https://github.com/gitroomhq/postiz-app/blob/9e77f126677cbd5cb103d6a006382fcc11a373f2/libraries/nestjs-libraries/src/videos/seedance/seedance.ts) requires `EVOLINK_API_KEY`, requests joint audio through `generate_audio: true` and polls for a result URL. AGPL-3.0 code and separate vendor terms. [AgentTube generation service](https://github.com/darkzOGx/youtube-automation-agent/blob/33900b02ee17389d39e830b4906d90ca61c54fd8/utils/media-generation-service.js) reads provider configuration, selects through its registry, sets `generateAudio=false` in its default settings, defaults to slideshow and invokes the selected provider's download method after remote completion. [AgentTube provider code](https://github.com/darkzOGx/youtube-automation-agent/blob/33900b02ee17389d39e830b4906d90ca61c54fd8/utils/video-providers.js) exposes native-audio capability and provider-specific authorization, polling and download paths. MIT code, with separate vendor API access and billing. Neither establishes English speech, editable dialogue or lip sync for Salience. |
-| Candidate independent AI route | [Piper CLI](https://github.com/OHF-Voice/piper1-gpl/blob/f75591b90419460f8ae6414389ebe313b6cfbe73/docs/CLI.md) can write editable WAV on CPU. Code is GPL-3.0-or-later and the exact English voice needs its own approval. [ComfyUI server](https://github.com/Comfy-Org/ComfyUI/blob/6e6edc6617abd25c22ee730eee65404aa7dd7236/server.py) has prompt submission, history and file retrieval routes. Its [5B motion workflow](https://github.com/Comfy-Org/workflow_templates/blob/9c8a4c6118b70478780197f17be9685503c6d5c5/templates/video_wan2_2_5B_ti2v.json) uses no audio. The [14B sound-driven graph](https://github.com/Comfy-Org/workflow_templates/blob/9c8a4c6118b70478780197f17be9685503c6d5c5/templates/video_wan2_2_14B_s2v.json) takes input audio and a reference and saves video. Test it as a speaking-shot candidate using the approved WAV, with output sync and continuity subject to playback. ComfyUI is GPL-3.0 and the graph bundle is MIT-tagged. Check exact weights, additional assets, available VRAM, disk and sustained duration separately. |
+| Candidate independent AI route | [Piper CLI](https://github.com/OHF-Voice/piper1-gpl/blob/f75591b90419460f8ae6414389ebe313b6cfbe73/docs/CLI.md) can write editable WAV on CPU. Code is GPL-3.0-or-later and the exact English voice needs its own approval. [ComfyUI server](https://github.com/Comfy-Org/ComfyUI/blob/6e6edc6617abd25c22ee730eee65404aa7dd7236/server.py) has prompt submission, history and file retrieval routes. Its [5B motion workflow](https://github.com/Comfy-Org/workflow_templates/blob/9c8a4c6118b70478780197f17be9685503c6d5c5/templates/video_wan2_2_5B_ti2v.json) uses no audio. The [14B sound-driven graph](https://github.com/Comfy-Org/workflow_templates/blob/9c8a4c6118b70478780197f17be9685503c6d5c5/templates/video_wan2_2_14B_s2v.json) takes input audio and a reference and saves video. Sync and continuity with an approved WAV require playback. ComfyUI is GPL-3.0 and the graph bundle is MIT-tagged. Check exact weights, additional assets, available VRAM, disk and sustained duration separately. |
 | Candidate joint AV route | [LTX workflow compatibility](https://docs.ltx.io/open-source-model/reference/workflow-asset-compatibility/) documents synchronized generation and audio-conditioned paths. A pinned, recently active model/worker combination, weight terms and hardware for this project have yet to be cleared. Retain this as a reference until it can produce intelligible English, separable speech and a passing lip-sync review. |
 
 The source audit verifies interfaces and documented capabilities. It did not run a generation provider or establish output quality.
 
 The pinned 14B sound-driven graph's unique referenced model files total approximately 23.5 GiB before installation, cache or outputs. The repackaged model cards mark Apache-2.0. Review exact component terms and GPU requirements before adoption. [Pinned 2.2 bundle](https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/tree/5df3a4a3ed0628002308022198249dbbbd045d09) · [Pinned text encoder bundle](https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged/tree/d6258323e18f14c60d37899da97ca555f3118259)
 
-## Personal inventory implementation boundaries
-
-Reuse workspace ownership, the likeness and voice foreign keys, `RightsPolicy.authorize`, existing asset storage and audit infrastructure. The ownership check in `cycles/authority.py::require_program` applies to fixture programs. Implement the inventory's authorization against active programs and authenticated subject grants without broadening fixture authority. Add a program-owned inventory with immutable revision snapshots and separate nullable likeness and voice references. Give each role its own selection in the per-video request. The default path resolves a fictional specification without querying personal inventory. Keep inventory writes under authorized program management. Grant read and selection access explicitly. Scope lookups by authenticated workspace, program, opaque handle and revision together. A foreign or missing reference returns the same denial. Validate parent-child scope inside the same database transaction. Use protected streaming or expiring access to media, and keep provider account handles behind the adapter.
-
-Before a provider job is admitted, resolve only explicit selections and validate current identity status, consent, permitted use and asset rights for each role. Persist the selected revisions, actor, job ID, scope and decision in the existing rights and audit trail. Recheck revocation and expiry when authorizing later retrieval or reuse. Revocation must block subsequent access and selection and preserve the audit record. An already accepted remote job may need provider-side cancellation or deletion that cannot be assumed. Test the submission race and the bounded lifetime of protected access on an isolated database and mocked adapters before any provider is enabled.
-
-| Slice | Entry point and changes | Acceptance and saved evidence |
-| --- | --- | --- |
-| 1. Intake | `project init`, `project put`, `project show`. Add a private local store for immutable plan bytes, content-addressed media, shot slots, and revisioned speech and cues. Reuse VideoProductionPlan and FFprobe. Rights are operator attestations with a reference and identity. Validate media, protected paths and expected revisions. | CLI round trip plus negative tests for rights, incorrect media, invalid slot, stale edits and digest changes. Save revision references and file hashes. |
-| 2. AI generation | Preflight separate moving-shot and speech capabilities. `project generate` uses bounded, operator-approved workers and reviewed requests. Accepted generated assets enter the shared ingest path. | Test absent approval, mismatched executable digest, timeout or failure, and synthetic handoff. Verify actual moving footage, English speech and lip sync with the selected models separately. |
-| 3. Assembly | `project assemble` consumes a revision. Normalize and cache each shot with installed FFmpeg. Join the clips, mux the speech track, write VTT with MediaEngine, decode video and audio, then hash both outputs. | Test normal and incomplete revisions, stale or corrupt assets, 35-second timing and reuse after caption edits. Save the receipts and subprocess outcomes. |
-| 4. Playback and review | `project serve` provides private loopback native video and captions with byte ranges. Human edits enter through `project put` or an external editor. `project review` uses the existing review verifier and binds captions too. | Test HTML, byte ranges, unsafe paths, review hash binding, and stale/corrupt outputs. Record browser playback separately from independent content review. |
-| 5. Destination exports | `project check-export` checks an existing local file against separately versioned YouTube Shorts, Reels and TikTok project presets. No platform requests. | Verify dimensions, video and audio format, cadence, duration and size as applicable. Include negative cases and per-file hash/check receipts. |
-
-## Reuse and constraints
-
-- Ship no new Python or system dependency. Use installed FFmpeg and FFprobe as subprocesses, whose Ubuntu build enables GPL components. Use the existing FastAPI/Starlette stack for byte ranges and browser-native HTML video with WebVTT. Keep test Playwright optional.
-- Borrow Shotcraft's editable shot lanes as a design reference. Its Apache-2.0 terms do not cover Remotion, bundled tracks or assets. Keep its Remotion 4.0.484 renderer out of this pipeline. No AGPL application code is copied. Use Kdenlive only as an optional external human editor. Piper and ComfyUI remain optional approved workers with separately reviewed model, voice and asset rights. Recheck current default-branch activity and licences before any dependency adoption.
-- Fixture media proves plumbing. The final Edge AI review requires actual 35-second moving footage with one fictional Maya, the four ordered actions, English speech and captions, illustrative labelling if simulated, cleared rights and claims, timestamps and hashes. Windows, Linux, Android and iOS playback are separate observations. Keep untested platforms and all publication gates explicit.
-- No installation, provisioning, spending, hosted rerender or publication. Use isolated temporary project directories and preserve existing work.
-
-## Local integration evidence
-
-The Ubuntu regression set covered 251 creative, planning and avatar cases plus two separate override scenarios. The CLI ran an English short and Spanish narration plan using synthetic patterns and tones. Chromium 151 played the 17-second MP4 and 28-second WAV muted, sought to four and one seconds respectively, loaded one video caption cue and returned exact receipt hashes. Synthetic review records exercise the contract only. No live generation, human content approval, device acceptance or publication was attempted.
-
-- MP4 SHA-256 `ee8125548d65c0a28209b6c17f6ca93fba07543ad9ce7447f4049fac4015afca`
-- WAV SHA-256 `180efa29db7ace32af2a2147eed88939e4dd30dee0c398ac19b6ce5ae9714cec`
-
-## Verification checkpoint
-
-- [x] Added AI-default local configuration preflight. The original plan initialized at revision 1 with its exact SHA-256 and preflight exited 1 with `configuration_blocked` for both shot and speech workers. No worker ran. Fixture regressions exercised independent approvals, hash mismatch, a shot-only entry used for speech, a redacted invalid registry, and explicit manual intake.
-- [x] Added the backwards-compatible `FictionalGenerationRecipe@v1` request and hashed provenance receipt. Typed requests require an exact operator-approved registry recipe. A shot can stage the exact digest-verified speech asset of its revision for an audio-conditioned worker. Fixture tests cover acceptance, incompatible language or identity, mismatched speech and no invocation on rejection. Legacy workers without a recipe allowlist accept the older untyped input. Continuity across shots still requires review.
-- [ ] Qualify the selected worker's mappings for the fictional identity, approved English voice and exact model. Verify identity consistency across shots, lip sync and output quality. The current trusted operator supplies and reviews generation requests.
-- [x] Implement authenticated program-owned avatar inventory, a same-origin owner console, CLI lifecycle, explicit revisioned selection, protected media reads and live reauthorization. Disposable PostgreSQL tests exercised actual JWT lifecycle, scoped rights and revocation. Empty downgrade passed and populated downgrade refused. No personal identity was selected for Edge AI.
-- [x] Bind a local generation attempt, staged role inputs, candidate and intake receipt to an exact selection. Verify duplicate attempt denial and discard output on postflight denial with fixture media and a simulated isolation seam.
-- [ ] Qualify personal execution on a controlled local worker with usable private network isolation and an independently reviewed operator registry. Ubuntu rejected unprivileged network-namespace creation. Run with fixture-only identity assets until authorized. Hosted provider dispatch and remote cancellation remain outside the verified path.
-- [ ] Complete human listening and visual review on real output. Fixture tests exercised full and short projects with inherited likeness and a shot voice override, private HTTP ranges and post-revocation refusal. These tests simulate authorization and isolation.
-- [x] Exercised private intake, revision conflicts, generation candidate handoff, FFmpeg assembly, playback endpoints, review checks and three local profile checks with synthetic sources on Ubuntu.
-- [x] Exercised native playback, pause, a two-second seek, caption loading, byte ranges and download hash in Ubuntu Chromium.
-- [ ] Run real AI footage and English speech generation after approving the workers, models, voice rights, compute and any service budget. The Ubuntu proof host currently has no detected compute GPU and no approved, runnable video or TTS configuration for this plan. Recorded/uploaded intake is optional.
-- [ ] Complete the original Edge AI render and independent playback review. CLI intake verified the original byte digest and correctly refused assembly with slots 1–4 absent. No real output or review exists.
-- [ ] Verify exact real output on Windows, Linux, Android and iOS. The Ubuntu fixture result does not qualify those devices or platform ingestion. Publishing remains outside this plan.
-- [ ] Qualify 0066 on a new deployment candidate before integrating with the publication worker. The existing authenticated publication launcher and rollback evidence remain pinned to 0065. Do not upgrade that deployment from this worktree.
-
-## Local destination derivative
-
-Add `project export PROFILE --revision REVISION --output FILE`. Reuse the verified assembly receipt, existing FFmpeg, and `check-export`. Fit the source frame into a 1080×1920 canvas without cropping the required actions, encode a profile candidate, and fully validate its bytes before writing a new file. Record the profile, source/master and caption hashes, and candidate hash. Keep captions as a sidecar and require playback inspection of the derivative. Test the CLI with synthetic source footage, a passing profile and refusal to overwrite.
-
-## Hosted durable project jobs and deployment compatibility
-
-Baseline 9a05a02, 7752bbf and 07896b9. Keep the private synchronous bridge and preview contracts compatible. No new dependencies, live credentials, production changes or publication.
-
-- [ ] Extend the control plane with an opt-in, operator-bound single-project route. Authenticate reads and writes, require explicit dry-run approval for a pre-created job, bind project and job to a stable workflow ID and immutable route, and keep private paths and content out of Temporal. Reuse ProjectQueue, media_route and dispatch_project_job in an activity on the established worker queue. Test duplicates, cancellation, missing capability, explicit resume and worker interruption. Verify on a disposable Temporal service. Preserve candidate intake and exact hash review as separate human gates.
-- [ ] Trace 0066 through migrations, startup and launchers. Separate historical pins from current compatibility. Test fresh, upgrade and recovery on disposable PostgreSQL with no effects.
-- [ ] Probe namespace support with synthetic data only. Check filesystem, network and credential exposure. Deny personal execution unless the entire boundary is verified. Test refusal and preserve consent checks.
-- [ ] Recheck Chromium playback, seeking, captions and bytes on fixture output. Record separate open device, live generation, real content review and platform gates. Save test logs and hashes outside tracked inputs.
-
-### Implementation checkpoint
-
-- [x] Configured preview API and deployable worker builder exercised against disposable Temporal. The separate program-owner route runs pre-enqueued approved jobs. Duplicate, missing capability, lost approval, cancellation, process loss and explicit recovery checks cover the local queue boundary. Planning, edits, rights intake and independent review remain separate operator actions.
-- [x] Fresh and populated upgrade exercises confirmed 0066 compatibility with the retained publication inventory. V13 binds the new head, with historical V12 verification retained. A populated avatar downgrade refused safely. Installed release bundle qualification remains open.
-- [x] Reproduced namespace refusal and same-user filesystem exposure. Blocked personal generation before protected retrieval. A sandbox with verified filesystem, process, socket and network isolation is still required.
-- [x] Checked synthetic playback and captions in Ubuntu Chromium and three local profile derivatives. No platform acceptance, live generation, independent human review or other devices were qualified.
-
-## Authenticated program routing after parent integration
-
-Parent fast-forwarded from 9be019c to ea38df0. Preserve the single-owner route. Use one explicitly effects-disabled workspace per fixture deployment with a private operator registry of disjoint project and exchange directories. Keep the existing Temporal queue, JWT identity boundary and 0066 ownership function. No new schema or dependency.
-
-1. Test two signed actors, two programs and the same job ID against disposable PostgreSQL. Reject unknown or overlapping paths, forged scopes, owner mismatches, revoked and expired grants. Route through create_configured_app and ProjectJobWorkflow. Require current ownership again on delivery and bind the verified actor to each approval. Verify that no bearer enters history.
-2. Keep personal generation disabled. Report genuine personal selections as blocked at preflight even when executable digests match. Exercise isolation with disposable synthetic probes only. Never give an application worker the container daemon socket.
-3. Check the retained wheel and migration against the candidate. Require an independently provisioned matching installed bundle for release qualification. Preserve original deadlines and fix any launcher test double masking a timeout.
-4. Run targeted, regression and documentation checks. Keep fixture, deployment, live generation, human and platform evidence separate.
-
-### Parent verification and remaining gates
-
-- [x] Verified the exact dirty parent tree matched 459fd94, then fast-forwarded through that commit to ea38df0. The merged regression group passed 400 tests. Fresh and populated disposable migration checks, restart and deny-only poller checks passed after serial reruns. Under concurrent FFmpeg load the claim authority expired and a preflight exceeded its deadline. Keep those deadlines and record this load sensitivity.
-- [x] JWT fixture mode now validates program ownership in the API and worker. Two signed actors using the same job UUID in different programs could only act on their own jobs. Revocation prevented worker pickup, mid-encode WAV handoff and later reads. The additional synthetic video rehearsal exercised eight jobs, a retry, byte-range playback and three local exports with a second actor denied. Browser playback used the private native review app.
-- [x] Worker pinning and personal execution availability are reported separately. The disposable isolation probe covered twelve synthetic checks including child-process cleanup. Personal execution stays disabled.
-- [ ] Authorize and verify an installed candidate built from the new parent. The three cached images examined lacked the hosted route and 0066. Repeat trust, migration, restricted-role authorization, load and recovery checks against that exact bundle.
-- [ ] Qualify an approved worker image and trusted isolation launcher before using any personal inputs. Live model, speech, motion and lip sync, real Edge AI playback and review, devices and platform acceptance remain separate gates.
+OpenCode informed configuration and Shotcraft informed editable shot directions
+and overlays. No upstream media, Remotion 4.0.484 runtime or AGPL application
+code was imported. The Ubuntu FFmpeg build enabled GPL components. Browser
+review used native playback with optional Playwright tests. Kdenlive remained
+an optional external editor. Recheck terms, maintenance, cost, model and asset
+rights before adopting any candidate.

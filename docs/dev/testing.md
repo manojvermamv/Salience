@@ -1,6 +1,6 @@
 # Testing Salience
 
-Run the commands from the repository root in the [developer Python environment](local-development.md). The normal regression lane uses fixtures and excludes live tests. [CI workflow](../../.github/workflows/v4-documentation.yml)
+Run the commands from the repository root in the [developer Python environment](README.md#install-the-project). The normal regression lane uses fixtures and excludes live tests. [CI workflow](../../.github/workflows/v4-documentation.yml)
 
 Media tests require both `ffmpeg` and `ffprobe` on PATH. Check `ffmpeg -version` and `ffprobe -version` before running the full suite. Missing binaries can cause tests to stop before checking provider limits or cancellation.
 

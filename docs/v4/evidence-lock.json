@@ -44,7 +44,7 @@
     },
     {
       "path": "deployment/v4/qualification-aws/README.md",
-      "sha256": "f96ef9c1a171fece69bae21d2259be1bbee2db88eaaa9985dc54bb0242cb05c8"
+      "sha256": "0d1f09a90b6ea80500326ca68c49694ab1c4d38f27a52e41bcf339478a6ffd76"
     },
     {
       "path": "deployment/v4/qualification-aws/iam.tf",

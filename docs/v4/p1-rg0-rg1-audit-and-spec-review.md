@@ -885,12 +885,12 @@ The original fixture run checks a retained closure during its durable wait. [Ver
 
 | Path | SHA-256 |
 | --- | --- |
-| `README.md` | `4a24f5a1843ca2a198ab1e98945a741a4d54a5cb98d4574e95893c4fe96a9c65` |
-| `docs/v4/validation.md` | `c82df8b4ca6468e152e355ff8d370ae44e4b755d452b83dafab0f5ccd3dc8d53` |
-| `docs/v4/progress.md` | `ec4edd8c80452f488bebe3f402e9c00e461e2dd3131eaa1ff03317ac742926a1` |
+| `README.md` | `cadef52492562edf90086b769a7012f8c86f9aa9275cac3972278b20935dcd27` |
+| `docs/v4/validation.md` | `f1030057360fb332248cd283fd5de90e25462a86f55949dbe89936c527e1958f` |
+| `docs/v4/progress.md` | `e03354ffe64d67321183f900d5b12f9200d269e4b189c690310998a23287f78b` |
 | `docs/v4/IMPLEMENTATION-BLUEPRINT.md` | `a18ddaf7ace5547e5c555a2c92154415d1f2790f4ce950ec1ecebfec3c92bfee` |
-| `docs/v4/evidence-lock.json` | `957b4d153eb29804e9b90c15b02ae42e56f44fabc00869c5e0feece6b570c095` |
-| `docs/v4/p1-qualification-matrix.json` | `e9e5162fda83982786732842e3e662bacba971acaa3c2281900c96235431dbd6` |
+| `docs/v4/evidence-lock.json` | `dd96a54f1fff55d11520ea2a3e122cc7aa912d6cc856a7558fae5189682792a4` |
+| `docs/v4/p1-qualification-matrix.json` | `82ad8187acda10e359c784aba33820a8d3a5ace561e200cc7c1e8952397020c5` |
 | `docs/v4/test_checks.py` | `053ab2f1dac36b7e61f483a8e87829cac5a53d0ac59d8723c3f310563117f72a` |
-| `docs/README.md` | `908c40aa8fa3752b637e48df98a526d35358b2d5bc30ea300af878ce47d5edae` |
+| `docs/README.md` | `3e0c04d12bdab8626c84469b0b13baf2f0824c1a0fe247af7a6b4e7bd400b933` |
 | `docs/superpowers/specs/2026-10-13-v4-multiplatform-autonomy-program-sequence.md` | `7229f3877fbe89703ed68ec693f33fd9adca1d80ad57ed64f077bad2aa5a1910` |
