@@ -20,7 +20,7 @@ import httpx
 from temporalio.client import Client
 from temporalio.exceptions import ApplicationError
 
-from salience.config import Settings
+from salience.config import Settings, resolve_worker_queue
 from salience.fixtures.mock_effect_provider import HttpMockEffectProvider
 from salience.workflows.jobs import (
     TASK_QUEUE_PREFIX,
@@ -835,7 +835,7 @@ def _compose_worker_queue(*, project_directory: Path, project_name: str) -> str:
         project_name=project_name,
         arguments=["config", "--format", "json", "worker"],
     )
-    return json.loads(rendered.stdout)["services"]["worker"]["environment"]["WORKER_TASK_QUEUE"]
+    return resolve_worker_queue(json.loads(rendered.stdout)["services"]["worker"]["environment"])
 
 
 def _service_ip(*, project_directory: Path, project_name: str, service: str) -> str:

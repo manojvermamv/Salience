@@ -8,6 +8,10 @@ from pathlib import Path
 from typing import Mapping
 
 
+def resolve_worker_queue(values: Mapping[str, str]) -> str:
+    return values.get("WORKER_TASK_QUEUE") or "salience-phase-one"
+
+
 class ConfigurationError(ValueError):
     """Raised when a required process setting is missing or invalid."""
 
@@ -80,7 +84,7 @@ class Settings:
             ),
             temporal_target=values.get("TEMPORAL_TARGET", "temporal:7233"),
             object_store_endpoint=values.get("OBJECT_STORE_ENDPOINT", "http://garage:3900"),
-            worker_task_queue=values.get("WORKER_TASK_QUEUE") or "salience-phase-one",
+            worker_task_queue=resolve_worker_queue(values),
             mock_effect_provider_url=values.get(
                 "MOCK_EFFECT_PROVIDER_URL", "http://mock-effect-provider:8081"
             ),

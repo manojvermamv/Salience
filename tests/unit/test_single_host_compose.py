@@ -262,15 +262,35 @@ def test_settings_and_compose_share_queue_selection(compose_command, compose_env
         assert services[name]["environment"]["WORKER_TASK_QUEUE"] == expected
 
 
-def test_restart_queue_uses_rendered_worker_override(tmp_path, compose_command, monkeypatch):
+@pytest.mark.parametrize("override", ["override-queue", ""])
+def test_restart_queue_uses_rendered_worker_override(tmp_path, compose_command, monkeypatch, override):
     from salience.workflows import worker
 
     monkeypatch.setenv("WORKER_TASK_QUEUE", "ambient")
     monkeypatch.delenv("COMPOSE_FILE", raising=False)
     shutil.copy(ROOT / "compose.yaml", tmp_path / "compose.yaml")
     (tmp_path / "compose.override.yaml").write_text(
-        "services:\n  worker:\n    environment:\n      WORKER_TASK_QUEUE: override-queue\n"
+        f"services:\n  worker:\n    environment:\n      WORKER_TASK_QUEUE: {json.dumps(override)}\n"
     )
     assert worker._compose_worker_queue(
         project_directory=tmp_path, project_name="restart-config-test"
-    ) == "override-queue"
+    ) == (override or worker.Settings.from_mapping({"CONTROL_PLANE_TOKEN": CONTROL_TOKEN}).worker_task_queue)
+
+
+def test_research_limits_come_from_saved_compose_defaults(compose_command, compose_environment):
+    from salience.config import Settings
+
+    example = dict(line.split("=", 1) for line in (ROOT / ".env.example").read_text().splitlines()
+                   if line and not line.startswith("#"))
+    keys = ("RESEARCH_REQUEST_TIMEOUT_SECONDS", "RESEARCH_MAX_RESPONSE_BYTES")
+    for key in keys:
+        compose_environment.pop(key, None)
+    settings = Settings.from_mapping(compose_environment)
+    wrapper = (ROOT / "scripts/self-host.sh").read_text()
+    for overrides in ({}, dict.fromkeys(keys, ""), dict(zip(keys, ("8", "150000")))):
+        worker = render_services(compose_command, compose_environment | overrides)["worker"]
+        for key in keys:
+            default = str(getattr(settings, key.lower()))
+            assert example[key] == default
+            assert worker["environment"][key] == (overrides.get(key) or default)
+            assert f"{key}:-{default}" not in wrapper
