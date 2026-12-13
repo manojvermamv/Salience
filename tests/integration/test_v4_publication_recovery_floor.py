@@ -8665,7 +8665,7 @@ compatibility._interpreter_installation_prefix = lambda _path: Path({str(tmp_pat
         preflight_exits.append(result.returncode)
         return result
 
-    monkeypatch.setattr(launcher, "subprocess", SimpleNamespace(run=run_preflight))
+    monkeypatch.setattr(launcher, "subprocess", SimpleNamespace(run=run_preflight, TimeoutExpired=subprocess.TimeoutExpired))
     monkeypatch.setattr(sys, "path", sys.path.copy())
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("DATABASE_URL", cycle_database)

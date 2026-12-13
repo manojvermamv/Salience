@@ -278,7 +278,7 @@ def test_provider_exit_cleans_up_background_children(generation, tmp_path, statu
             try:
                 if proc.read_text().rsplit(") ", 1)[1].startswith("Z "):
                     return
-            except FileNotFoundError:
+            except (FileNotFoundError, ProcessLookupError):  # Reaped before open or during read.
                 return
             time.sleep(0.01)
         pytest.fail("the provider left a child running")
