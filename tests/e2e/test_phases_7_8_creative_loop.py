@@ -29,7 +29,9 @@ from salience.workflows.creative import CreativeWorkflowState, build_creative_wo
 from salience.workflows.persistence import CanonicalJobStore
 
 
-async def _seed_content_brief(database_url: str) -> dict[str, str]:
+async def _seed_content_brief(
+    database_url: str, *, video_intent: dict | None = None
+) -> dict[str, str]:
     store = CanonicalJobStore(database_url)
     workspace = await store.create_workspace(
         slug=f"creative-loop-{uuid4().hex}", display_name="Creative loop"
@@ -124,6 +126,9 @@ async def _seed_content_brief(database_url: str) -> dict[str, str]:
         relation="supporting",
         trace_id="creative-loop-claim-link",
     )
+    brief_content = {"topic": "Garden evidence", "recommended_next_action": "phase_7_review"}
+    if video_intent is not None:
+        brief_content["video_intent"] = video_intent
     brief_id = await intelligence.record_content_brief(
         workspace_id=workspace.workspace_id,
         program_id=program.content_program_id,
@@ -133,7 +138,7 @@ async def _seed_content_brief(database_url: str) -> dict[str, str]:
             opportunity_id,
             package_id,
             [claim_id],
-            {"topic": "Garden evidence", "recommended_next_action": "phase_7_review"},
+            brief_content,
         ),
         trace_id="creative-loop-brief",
     )
@@ -143,6 +148,89 @@ async def _seed_content_brief(database_url: str) -> dict[str, str]:
         "brief_id": brief_id,
         "source_id": source_id,
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dry_run", [False, True])
+async def test_structured_video_intent_denies_unqualified_production(tmp_path, dry_run) -> None:
+    database_url = os.environ["TEST_DATABASE_URL"]
+    target = os.environ["TEST_TEMPORAL_TARGET"]
+    seeded = await _seed_content_brief(
+        database_url,
+        video_intent={
+            "contract_version": "VideoIntent@v1",
+            "objective": "Show Maya caring for a drooping pothos",
+            "visual_style": "live_action_style",
+            "audience": "Office workers with desk plants",
+            "language": "en-US",
+            "region": "US",
+            "duration_seconds": 30,
+            "required_actions": ["Maya touches the soil", "Maya pours water"],
+            "requires_subject_motion": True,
+            "allow_still_fallback": False,
+        },
+    )
+    task_queue = f"creative-intent-{uuid4()}"
+    provider = FixtureCreativeProvider()
+    control = TemporalControlPlane(
+        database_url=database_url,
+        temporal_target=target,
+        task_queue=task_queue,
+        creative_effects_enabled=True,
+    )
+    budget_id = await _create_creative_budget(
+        database_url,
+        workspace_id=seeded["workspace_id"],
+        program_id=seeded["program_id"],
+    )
+    async with build_creative_worker(
+        await Client.connect(target),
+        task_queue=task_queue,
+        state=CreativeWorkflowState(
+            store=CanonicalJobStore(database_url),
+            intelligence_repository=IntelligenceRepository(database_url),
+            creative_repository=CreativeRepository(database_url),
+            agents=fixture_agent_service(),
+            provider=provider,
+            media=_validated_fixture_media(tmp_path),
+            cost_repository=CostReservationRepository(database_url),
+        ),
+    ):
+        started = await control.start_creative(
+            workspace_id=seeded["workspace_id"],
+            content_program_id=seeded["program_id"],
+            brief_id=seeded["brief_id"],
+            idempotency_key=f"creative-intent-{uuid4()}",
+            target_profile_key="fixture-short-video",
+            target_profile_version=1,
+            dry_run=dry_run,
+            budget_id=None if dry_run else budget_id,
+        )
+        completed = await _wait_for_completion(control, started.job_id)
+
+    assert completed.state == "denied"
+    assert completed.output["denial_reason"] == "video_intent_production_unavailable"
+    assert completed.output["ready_package_id"] is None
+    plan = completed.output["production_plan"]
+    assert plan["contract_version"] == "VideoProductionPlan@v1"
+    assert plan["brief_id"] == seeded["brief_id"]
+    assert plan["video_intent"]["visual_style"] == "live_action_style"
+    assert plan["render_status"] == plan["review_status"] == "not_run"
+    assert plan["shots"] == [
+        {"sequence": 1, "start_ms": 0, "end_ms": 15000, "required_actions": ["Maya touches the soil"]},
+        {"sequence": 2, "start_ms": 15000, "end_ms": 30000, "required_actions": ["Maya pours water"]},
+    ]
+    assert set(plan["review_requirements"]) >= {
+        "action_coverage", "subject_motion", "no_still_fallback", "continuity",
+        "audio_and_language", "rights",
+    }
+    assert provider.submit_count == 0
+    assert _creative_agent_ids(database_url, completed.job_id) == set()
+    with psycopg.connect(database_url) as connection:
+        reservations = connection.execute(
+            "SELECT count(*) FROM budget_reservations WHERE budget_id = %s", (budget_id,)
+        ).fetchone()
+    assert reservations == (0,)
 
 
 @pytest.mark.asyncio
@@ -158,7 +246,16 @@ async def test_control_plane_runs_fixture_brief_to_ready_package_with_reverse_li
         program_id=seeded["program_id"],
     )
     task_queue = f"salience-creative-control-{uuid4()}"
-    provider = FixtureCreativeProvider()
+    class RecordingProvider(FixtureCreativeProvider):
+        def __init__(self):
+            super().__init__()
+            self.requests = []
+
+        async def submit(self, request):
+            self.requests.append(request)
+            return await super().submit(request)
+
+    provider = RecordingProvider()
     state = CreativeWorkflowState(
         store=CanonicalJobStore(database_url),
         intelligence_repository=IntelligenceRepository(database_url),
@@ -198,6 +295,16 @@ async def test_control_plane_runs_fixture_brief_to_ready_package_with_reverse_li
     assert completed.state == "succeeded"
     assert isinstance(ready_package_id, str) and ready_package_id
     assert provider.submit_count == 2
+    for request in provider.requests:
+        extension = request.provider_extension
+        assert "Gardeners need reliable care guidance." in extension["script_text"]
+        shots = extension["shots"]
+        assert len(shots) >= 3
+        assert shots[0]["start_seconds"] == 0
+        assert shots[-1]["end_seconds"] == request.duration_seconds
+        assert all(a["end_seconds"] == b["start_seconds"] for a, b in zip(shots, shots[1:]))
+        assert all("Garden evidence" in shot["visual_direction"] for shot in shots)
+        assert all(shot["camera_direction"] for shot in shots)
     lineage = await control.get_ready_package_lineage(ready_package_id)
     assert lineage is not None
     assert lineage["source_ids"] == [seeded["source_id"]]

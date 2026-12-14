@@ -8,6 +8,8 @@ from uuid import uuid4
 
 from fastapi import HTTPException, Request, status
 from temporalio.client import Client
+from temporalio.common import WorkflowIDReusePolicy
+from temporalio.exceptions import WorkflowAlreadyStartedError
 
 from salience.workflows.jobs import DummyWorkflowRequest, DurableDummyWorkflow
 from salience.workflows.intelligence import (
@@ -131,6 +133,7 @@ class ControlPlane(Protocol):
         niche: str,
         dry_run: bool,
         idempotency_key: str,
+        video_intent: dict[str, object] | None = None,
     ) -> ControlIntelligenceRun: ...
 
     async def get_intelligence(self, job_id: str) -> ControlIntelligenceRun | None: ...
@@ -265,6 +268,7 @@ class InMemoryControlPlane:
         dry_run: bool,
         idempotency_key: str,
         selected_opportunity_id: str | None = None,
+        video_intent: dict[str, object] | None = None,
     ) -> ControlIntelligenceRun:
         if not any(
             program.content_program_id == content_program_id and program.workspace_id == workspace_id
@@ -291,6 +295,7 @@ class InMemoryControlPlane:
                 "niche": niche,
                 "idempotency_key": idempotency_key,
                 "selected_opportunity_id": selected_opportunity_id,
+                **({"video_intent": video_intent} if video_intent is not None else {}),
             },
         )
         self._intelligence_runs[run.job_id] = run
@@ -626,12 +631,10 @@ class TemporalControlPlane:
         dry_run: bool,
         idempotency_key: str,
         selected_opportunity_id: str | None = None,
+        video_intent: dict[str, object] | None = None,
     ) -> ControlIntelligenceRun:
         if not dry_run:
             raise PermissionError("non-dry-run intelligence requires an explicit policy adapter")
-        existing = await self._store.job_by_idempotency_key(idempotency_key)
-        if existing is not None:
-            return _intelligence_from_job(existing)
         workflow_id = f"control-intelligence-{uuid4()}"
         run = await self._store.create_intelligence_run(
             workflow_run_id=workflow_id,
@@ -641,21 +644,31 @@ class TemporalControlPlane:
             niche=niche,
             idempotency_key=idempotency_key,
             dry_run=True,
+            video_intent=video_intent,
+            selected_opportunity_id=selected_opportunity_id,
         )
         client = await Client.connect(self._temporal_target)
-        await client.start_workflow(
-            INTELLIGENCE_WORKFLOW_TYPE,
-            IntelligenceLoopRequest(
-                workspace_id=workspace_id,
-                content_program_id=content_program_id,
-                niche=niche,
-                idempotency_key=idempotency_key,
-                dry_run=True,
-                selected_opportunity_id=selected_opportunity_id,
-            ),
-            id=workflow_id,
-            task_queue=self._task_queue,
-        )
+        try:
+            await client.start_workflow(
+                INTELLIGENCE_WORKFLOW_TYPE,
+                IntelligenceLoopRequest(
+                    workspace_id=workspace_id,
+                    content_program_id=content_program_id,
+                    niche=niche,
+                    idempotency_key=idempotency_key,
+                    dry_run=True,
+                    selected_opportunity_id=selected_opportunity_id,
+                    video_intent=video_intent,
+                ),
+                id=run.workflow_run_id,
+                id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE,
+                task_queue=run.task_queue or self._task_queue,
+            )
+        except WorkflowAlreadyStartedError:
+            existing = await self._store.job_snapshot(str(run.job_id))
+            if existing is None:
+                raise
+            return _intelligence_from_job(existing)
         return ControlIntelligenceRun(
             job_id=str(run.job_id),
             state="running",
@@ -702,9 +715,6 @@ class TemporalControlPlane:
             )
         if not dry_run and budget_id is None:
             raise ValueError("non-dry creative runs require a budget identity")
-        existing = await self._store.job_by_idempotency_key(idempotency_key)
-        if existing is not None:
-            return _creative_from_job(existing)
         workflow_id = f"control-creative-{uuid4()}"
         run = await self._store.create_creative_run(
             workflow_run_id=workflow_id,
@@ -715,6 +725,11 @@ class TemporalControlPlane:
             idempotency_key=idempotency_key,
             dry_run=dry_run,
         )
+        if run.workflow_run_id != workflow_id:
+            existing = await self._store.job_snapshot(str(run.job_id))
+            if existing is None:
+                raise RuntimeError("existing creative job is unavailable")
+            return _creative_from_job(existing)
         client = await Client.connect(self._temporal_target)
         await client.start_workflow(
             CREATIVE_WORKFLOW_TYPE,
@@ -1077,6 +1092,11 @@ def _content_brief_from_details(details: dict[str, object]) -> ControlContentBri
 
 def require_scope(required_scope: str):
     async def dependency(request: Request) -> RequestContext:
+        if hasattr(request.app.state, "identity_boundary"):
+            principal = getattr(request.state, "principal", None)
+            if principal is None or required_scope not in principal.scopes:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
+            return RequestContext(scopes=principal.scopes)
         authorization = request.headers.get("Authorization", "")
         expected = request.app.state.control_token
         if authorization != f"Bearer {expected}":

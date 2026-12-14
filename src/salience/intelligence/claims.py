@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import hashlib
+import json
+from typing import Any
 
 from salience.intelligence.contracts import ClaimInput
 
@@ -57,3 +60,36 @@ class ClaimVerifier:
             ),
             links=tuple((item.evidence_id, item.relation) for item in evidence),
         )
+
+
+def propose_excerpt_claims(
+    observations: list[dict[str, Any]], evidence_ids: set[str],
+) -> list[ClaimVerification]:
+    """Draft candidates from exact bounded excerpts of the selected evidence."""
+    excerpts_by_text: dict[str, list[dict[str, str]]] = {}
+    for observation in observations:
+        evidence_id = observation["evidence_id"]
+        if evidence_id not in evidence_ids:
+            continue
+        excerpt = observation["content"].get("summary")
+        if not isinstance(excerpt, str) or len(excerpt) > 600:
+            continue
+        text = " ".join(excerpt.split())
+        if not text:
+            continue
+        source = {"evidence_id": evidence_id, "field": "summary", "text": excerpt}
+        excerpts = excerpts_by_text.setdefault(text, [])
+        if source not in excerpts:
+            excerpts.append(source)
+
+    proposals = []
+    for text, excerpts in excerpts_by_text.items():
+        source_ids = sorted({excerpt["evidence_id"] for excerpt in excerpts})
+        fingerprint = hashlib.sha256(
+            json.dumps(["excerpt-claim-v1", text, source_ids]).encode()
+        ).hexdigest()
+        proposals.append(ClaimVerifier().link(
+            ClaimInput(fingerprint=fingerprint, text=text, provenance={"source_excerpts": excerpts}),
+            [ClaimEvidence(source_id, "supporting", "unverified", "untrusted_external") for source_id in source_ids],
+        ))
+    return proposals

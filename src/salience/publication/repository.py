@@ -5,8 +5,11 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
+from uuid import UUID
 
 import psycopg
 
@@ -14,8 +17,279 @@ from salience.publication.contracts import (
     PublicationRequest,
     PublisherCapabilityProfile,
     PublisherWebhookEvent,
+    RemotePublicationReceipt,
+)
+from salience.governance.production_policy import (
+    ProductionApprovalBinding,
+    ProductionPolicyVersion,
+    parse_approval_row,
+    parse_policy_row,
 )
 
+
+CURRENT_PUBLICATION_AUTHORIZATION_SQL = """
+                SELECT request.id::text, request.workspace_id::text,
+                       request.content_program_id::text, request.ready_package_id::text,
+                       request.publisher_account_id::text, request.platform,
+                       request.destination, request.locale, request.territory,
+                       request.visibility, request.capability_profile_version,
+                       request.request_key, request.publication_approval_request_id::text,
+                       request.approval_reference, request.publisher_id, ready.approval_state,
+                       CASE
+                           WHEN publication_approval.status = 'approved'
+                            AND publication_approval.workspace_id = request.workspace_id
+                            AND publication_approval.effect_type = 'publication'
+                            AND publication_approval.request_context @> jsonb_build_object(
+                                'ready_package_id', request.ready_package_id::text,
+                                'publisher_account_id', request.publisher_account_id::text,
+                                'platform', request.platform,
+                                'destination', request.destination,
+                                'locale', request.locale,
+                                'territory', request.territory,
+                                'visibility', request.visibility,
+                                'capability_profile_version', request.capability_profile_version
+                           ) THEN 'approved'
+                           WHEN publication_approval.status = 'approved'
+                            AND publication_approval.workspace_id = request.workspace_id
+                            AND publication_approval.request_context->>'schema_version' =
+                                'salience.p1-effect-approval.v1'
+                            AND publication_approval.request_context->>'publication_request_id' =
+                                request.id::text
+                            AND publication_approval.request_context->>'program_id' =
+                                request.content_program_id::text
+                            AND publication_approval.request_context->>'account_id' =
+                                request.publisher_account_id::text
+                            AND publication_approval.request_context->>'provider_id' =
+                                request.publisher_id
+                            AND publication_approval.effect_type = 'write'
+                            AND publication_approval.policy_version_id =
+                                ANY(ARRAY(SELECT jsonb_array_elements_text(request.policy_references)::uuid))
+                            AND production_policy.workspace_id = request.workspace_id
+                            AND production_policy.status = 'active'
+                            AND production_policy.document @> jsonb_build_object(
+                                'publication_scope', jsonb_build_object(
+                                    'platform', request.platform,
+                                    'destination', request.destination,
+                                    'locale', request.locale,
+                                    'territory', request.territory,
+                                    'visibility', request.visibility
+                                )
+                            ) THEN 'approved'
+                           WHEN publication_approval.status = 'approved' THEN 'invalid_scope'
+                           ELSE publication_approval.status
+                       END,
+                       disclosure.status, account.workspace_id::text, account.account_type,
+                       account.status, connection.publisher_account_id::text,
+                       CASE
+                           WHEN connection.revoked_at IS NOT NULL THEN 'revoked'
+                           WHEN connection.expires_at IS NOT NULL
+                            AND connection.expires_at <= CURRENT_TIMESTAMP THEN 'expired'
+                           ELSE connection.status
+                       END,
+                       connection.granted_scopes, profile.capability_facts,
+                       jsonb_array_length(request.policy_references) > 0
+                       AND NOT EXISTS (
+                           SELECT 1
+                           FROM jsonb_array_elements_text(request.policy_references) AS reference(id)
+                           LEFT JOIN policy_versions policy ON policy.id::text = reference.id
+                           WHERE policy.id IS NULL
+                              OR policy.workspace_id IS DISTINCT FROM request.workspace_id
+                              OR policy.status <> 'active'
+                              OR NOT (policy.document @> jsonb_build_object(
+                                  'publication_scope', jsonb_build_object(
+                                      'platform', request.platform,
+                                      'destination', request.destination,
+                                      'locale', request.locale,
+                                      'territory', request.territory,
+                                      'visibility', request.visibility
+                                  )
+                              ))
+                       ),
+                       EXISTS (
+                           SELECT 1
+                           FROM distribution_package_assets package_asset
+                           WHERE package_asset.distribution_package_id = ready.distribution_package_id
+                       )
+                       AND NOT EXISTS (
+                           SELECT 1
+                           FROM distribution_package_assets package_asset
+                           WHERE package_asset.distribution_package_id = ready.distribution_package_id
+                             AND NOT EXISTS (
+                                 SELECT 1
+                                 FROM asset_rights_links rights
+                                 WHERE rights.asset_id = package_asset.asset_id
+                             )
+                       )
+                       AND NOT EXISTS (
+                           SELECT 1
+                           FROM distribution_package_assets package_asset
+                           JOIN asset_rights_links rights
+                             ON rights.asset_id = package_asset.asset_id
+                           LEFT JOIN consent_records direct_consent
+                             ON direct_consent.id = rights.consent_record_id
+                           LEFT JOIN likeness_identities likeness
+                             ON likeness.id = rights.likeness_identity_id
+                           LEFT JOIN consent_records likeness_consent
+                             ON likeness_consent.id = likeness.consent_record_id
+                           LEFT JOIN voice_identities voice
+                             ON voice.id = rights.voice_identity_id
+                           LEFT JOIN consent_records voice_consent
+                             ON voice_consent.id = voice.consent_record_id
+                           LEFT JOIN asset_licenses license
+                             ON license.id = rights.asset_license_id
+                           LEFT JOIN usage_restrictions restriction
+                             ON restriction.id = rights.usage_restriction_id
+                           WHERE package_asset.distribution_package_id = ready.distribution_package_id
+                             AND (
+                                 (direct_consent.id IS NOT NULL AND (
+                                     direct_consent.status <> 'active'
+                                     OR direct_consent.revoked_at IS NOT NULL
+                                     OR direct_consent.commercial_use IS NOT TRUE
+                                     OR NOT (direct_consent.permitted_channels @> jsonb_build_array(request.platform))
+                                     OR NOT (direct_consent.territories @> jsonb_build_array(request.territory))
+                                     OR (direct_consent.expires_at IS NOT NULL
+                                         AND direct_consent.expires_at <= CURRENT_TIMESTAMP)
+                                 ))
+                                 OR (likeness.id IS NOT NULL AND (
+                                     likeness.status <> 'active'
+                                     OR likeness_consent.status <> 'active'
+                                     OR likeness_consent.revoked_at IS NOT NULL
+                                     OR likeness_consent.commercial_use IS NOT TRUE
+                                     OR NOT (likeness_consent.permitted_channels @> jsonb_build_array(request.platform))
+                                     OR NOT (likeness_consent.territories @> jsonb_build_array(request.territory))
+                                     OR (likeness_consent.expires_at IS NOT NULL
+                                         AND likeness_consent.expires_at <= CURRENT_TIMESTAMP)
+                                 ))
+                                 OR (voice.id IS NOT NULL AND (
+                                     voice.status <> 'active'
+                                     OR voice_consent.status <> 'active'
+                                     OR voice_consent.revoked_at IS NOT NULL
+                                     OR voice_consent.commercial_use IS NOT TRUE
+                                     OR NOT (voice_consent.permitted_channels @> jsonb_build_array(request.platform))
+                                     OR NOT (voice_consent.territories @> jsonb_build_array(request.territory))
+                                     OR (voice_consent.expires_at IS NOT NULL
+                                         AND voice_consent.expires_at <= CURRENT_TIMESTAMP)
+                                 ))
+                                 OR (license.id IS NOT NULL AND (
+                                     license.status <> 'active'
+                                     OR license.commercial_use IS NOT TRUE
+                                     OR NOT (license.terms @> jsonb_build_object(
+                                         'permitted_channels', jsonb_build_array(request.platform),
+                                         'territories', jsonb_build_array(request.territory)
+                                     ))
+                                     OR (license.expires_at IS NOT NULL
+                                         AND license.expires_at <= CURRENT_TIMESTAMP)
+                                 ))
+                                 OR (restriction.id IS NOT NULL AND restriction.status = 'active')
+                                 OR (
+                                     direct_consent.id IS NULL
+                                     AND likeness.id IS NULL
+                                     AND voice.id IS NULL
+                                     AND license.id IS NULL
+                                     AND restriction.id IS NULL
+                                 )
+                                 )
+                       )
+                       , publication_approval.request_context,
+                       publication_approval.decided_by,
+                       publication_approval.decided_at,
+                       production_policy.id::text,
+                       production_policy.workspace_id::text,
+                       production_policy.status,
+                       production_policy.document,
+                       production_policy.document_hash,
+                       production_policy.effective_at,
+                       database_clock.database_time,
+                       request.policy_references @> jsonb_build_array(
+                           publication_approval.policy_version_id::text
+                       ),
+                       publication_approval.status,
+                       publication_approval.job_id::text,
+                       publication_budget.status,
+                       publication_approval.effect_type,
+                       publication_approval.workspace_id::text,
+                       publication_target.plan_id::text,
+                       publication_target.plan_state,
+                       publication_target.external_effect_id::text,
+                       publication_target.external_effect_state,
+                       publication_target.attempt_id::text,
+                       publication_target.attempt_state,
+                       publication_target.receipt_id::text,
+                       publication_target.remote_id,
+                       publication_target.receipt_state,
+                       publication_target.publication_id::text,
+                       publication_job.id::text,
+                       publication_job.state,
+                       publication_target.budget_reservation_id::text,
+                       publication_target.publication_state
+                FROM publication_requests request
+                JOIN ready_to_publish_packages ready ON ready.id = request.ready_package_id
+                JOIN synthetic_media_disclosures disclosure ON disclosure.id = ready.disclosure_id
+                JOIN publisher_accounts account ON account.id = request.publisher_account_id
+                LEFT JOIN approval_requests publication_approval
+                  ON publication_approval.id = request.publication_approval_request_id
+                LEFT JOIN LATERAL (
+                    SELECT publisher_account_id, status, granted_scopes, expires_at, revoked_at
+                    FROM publisher_connections
+                    WHERE publisher_account_id = account.id
+                    ORDER BY version DESC
+                    LIMIT 1
+                ) connection ON TRUE
+                LEFT JOIN LATERAL (
+                    SELECT capability_facts
+                    FROM publisher_capability_profiles
+                    WHERE id = request.publisher_capability_profile_id
+                      AND workspace_id = request.workspace_id
+                      AND publisher_account_id = request.publisher_account_id
+                      AND publisher_id = request.publisher_id
+                      AND platform = request.platform
+                      AND profile_version = request.capability_profile_version
+                      AND audit_state = 'verified'
+                      AND (expires_at IS NULL OR expires_at > CURRENT_TIMESTAMP)
+                    ORDER BY observed_at DESC
+                    LIMIT 1
+                ) profile ON TRUE
+                LEFT JOIN policy_versions production_policy
+                  ON production_policy.id = publication_approval.policy_version_id
+                LEFT JOIN LATERAL (
+                    SELECT reservation.status
+                    FROM publication_plans plan
+                    LEFT JOIN budget_reservations reservation
+                      ON reservation.id = plan.budget_reservation_id
+                    WHERE plan.publication_request_id = request.id
+                    ORDER BY plan.version DESC
+                    LIMIT 1
+                ) publication_budget ON TRUE
+                LEFT JOIN LATERAL (
+                    SELECT plan.id AS plan_id, plan.state AS plan_state,
+                           plan.external_effect_id, plan.budget_reservation_id,
+                           effect.status AS external_effect_state,
+                           attempt.id AS attempt_id, attempt.state AS attempt_state,
+                           receipt.id AS receipt_id, receipt.remote_id,
+                           receipt.state AS receipt_state, publication.id AS publication_id,
+                           publication.state AS publication_state
+                    FROM publication_plans plan
+                    LEFT JOIN external_effects effect ON effect.id = plan.external_effect_id
+                    LEFT JOIN LATERAL (
+                        SELECT attempt.id, attempt.state
+                        FROM publication_attempts attempt
+                        WHERE attempt.publication_plan_id = plan.id
+                        ORDER BY attempt.attempt_number DESC
+                        LIMIT 1
+                    ) attempt ON TRUE
+                    LEFT JOIN remote_publication_receipts receipt
+                      ON receipt.publication_attempt_id = attempt.id
+                    LEFT JOIN publications publication
+                      ON publication.remote_publication_receipt_id = receipt.id
+                    WHERE plan.publication_request_id = request.id
+                    ORDER BY plan.version DESC
+                    LIMIT 1
+                ) publication_target ON TRUE
+                LEFT JOIN jobs publication_job
+                  ON publication_job.id = publication_approval.job_id
+                CROSS JOIN LATERAL (SELECT clock_timestamp() AS database_time) database_clock
+                WHERE request.id = %s
+                """
 
 @dataclass(frozen=True)
 class PersistedPublisherAccount:
@@ -60,6 +334,92 @@ class CurrentPublicationAuthorization:
     profile: PublisherCapabilityProfile | None
     policy_allowed: bool
     rights_allowed: bool
+    policy_id: str | None = None
+    policy_document_hash: str | None = None
+    policy_status: str | None = None
+    policy_expires_at: datetime | None = None
+    production_policy: ProductionPolicyVersion | None = None
+    approval_binding: ProductionApprovalBinding | None = None
+    database_time: datetime | None = None
+    budget_status: str | None = None
+    publication_plan_id: str | None = None
+    publication_plan_state: str | None = None
+    external_effect_id: str | None = None
+    external_effect_state: str | None = None
+    publication_attempt_id: str | None = None
+    publication_attempt_state: str | None = None
+    remote_receipt_id: str | None = None
+    remote_id: str | None = None
+    remote_receipt_state: str | None = None
+    publication_id: str | None = None
+    job_id: str | None = None
+    job_state: str | None = None
+    budget_reservation_id: str | None = None
+    publication_state: str | None = None
+
+
+def _expected_production_approval(
+    *,
+    request: PublicationRequest,
+    policy: ProductionPolicyVersion,
+    approval_id: UUID,
+    approval_workspace_id: UUID,
+    approval_effect_type: str,
+    approval_job_id: UUID | None,
+    request_context: Mapping[str, object],
+) -> ProductionApprovalBinding:
+    def context_uuid(name: str) -> UUID:
+        return UUID(str(request_context[name]))
+
+    def context_datetime(name: str) -> datetime:
+        value = request_context[name]
+        if not isinstance(value, str):
+            raise ValueError(f"tagged approval {name} must be a string")
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if parsed.tzinfo is None or parsed.utcoffset() is None:
+            raise ValueError(f"tagged approval {name} must be timezone-aware")
+        return parsed
+
+    scopes = request_context["required_scopes"]
+    if not isinstance(scopes, list) or any(not isinstance(scope, str) for scope in scopes):
+        raise ValueError("tagged approval scopes are malformed")
+    if request.publisher_id is None:
+        raise ValueError("tagged publication approval has no canonical publisher")
+    return ProductionApprovalBinding(
+        approval_request_id=approval_id,
+        workspace_id=approval_workspace_id,
+        program_id=UUID(request.content_program_id),
+        goal_id=context_uuid("goal_id"),
+        goal_revision=request_context["goal_revision"],
+        intent_id=context_uuid("intent_id"),
+        cycle_id=context_uuid("cycle_id"),
+        context_id=context_uuid("context_id"),
+        operation_id=context_uuid("operation_id"),
+        subject_id=context_uuid("subject_id"),
+        policy_version_id=policy.id,
+        policy_document_hash=policy.document_hash,
+        effect_type=approval_effect_type,
+        purpose=request_context["purpose"],
+        artifact_sha256=request_context["artifact_sha256"],
+        account_id=UUID(request.publisher_account_id),
+        provider_id=request.publisher_id,
+        required_scopes=tuple(scopes),
+        budget_id=context_uuid("budget_id"),
+        budget_reservation_id=context_uuid("budget_reservation_id"),
+        expires_at=context_datetime("expires_at"),
+        publication_request_id=UUID(request.id),
+        job_id=approval_job_id,
+        workflow_id=request_context["workflow_id"],
+        workflow_run_id=request_context["workflow_run_id"],
+        publication_plan_id=context_uuid("publication_plan_id"),
+        publication_attempt_id=context_uuid("publication_attempt_id"),
+        external_effect_id=context_uuid("external_effect_id")
+        if "external_effect_id" in request_context
+        else None,
+        remote_receipt_id=context_uuid("remote_receipt_id")
+        if "remote_receipt_id" in request_context
+        else None,
+    )
 
 
 @dataclass(frozen=True)
@@ -178,6 +538,14 @@ class PublicationRepository:
     async def load_request(self, publication_request_id: str) -> PublicationRequest:
         return await asyncio.to_thread(self._load_request, publication_request_id)
 
+    async def load_prebound_production_request(
+        self, approval_request_id: str, *, job_id: str, workflow_id: str, workflow_run_id: str,
+    ) -> PublicationRequest | None:
+        """Resolve the producer's exact original request for this Temporal run."""
+        return await asyncio.to_thread(
+            self._load_prebound_production_request, approval_request_id, job_id, workflow_id, workflow_run_id,
+        )
+
     async def load_scheduled_execution(self, publication_schedule_id: str) -> PersistedPublicationExecution:
         return await asyncio.to_thread(self._load_scheduled_execution, publication_schedule_id)
 
@@ -261,6 +629,11 @@ class PublicationRepository:
             safe_metadata_hash,
             remote_url,
         )
+
+    async def load_remote_receipt(
+        self, *, receipt_id: str, publication_attempt_id: str,
+    ) -> RemotePublicationReceipt:
+        return await asyncio.to_thread(self._load_remote_receipt, receipt_id, publication_attempt_id)
 
     async def attach_reservation(
         self, *, publication_plan_id: str, budget_reservation_id: str
@@ -586,6 +959,30 @@ class PublicationRepository:
             raise KeyError(publication_request_id)
         return _publication_request_from_row(row)
 
+    def _load_prebound_production_request(
+        self, approval_request_id: str, job_id: str, workflow_id: str, workflow_run_id: str,
+    ) -> PublicationRequest | None:
+        with self._connect() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                """SELECT request.id::text
+                   FROM approval_requests approval
+                   LEFT JOIN publication_requests request ON request.publication_approval_request_id=approval.id
+                     AND request.id::text=approval.request_context->>'publication_request_id'
+                     AND request.workspace_id=approval.workspace_id
+                     AND approval.job_id=%s AND approval.request_context->>'job_id'=%s
+                     AND approval.request_context->>'workflow_id'=%s
+                     AND approval.request_context->>'workflow_run_id'=%s
+                   WHERE approval.id=%s
+                     AND approval.request_context->>'schema_version'='salience.p1-effect-approval.v1'""",
+                (job_id, job_id, workflow_id, workflow_run_id, approval_request_id),
+            )
+            row = cursor.fetchone()
+        if row is None:
+            return None
+        if row[0] is None:
+            raise PermissionError("production publication approval does not bind the exact request and workflow run")
+        return self._load_request(row[0])
+
     def _load_scheduled_execution(self, publication_schedule_id: str) -> PersistedPublicationExecution:
         with self._connect() as connection, connection.cursor() as cursor:
             cursor.execute(
@@ -624,179 +1021,178 @@ class PublicationRepository:
         self, publication_request_id: str
     ) -> CurrentPublicationAuthorization:
         with self._connect() as connection, connection.cursor() as cursor:
+            with connection.transaction():
+                self._lock_current_authorization_targets(cursor, publication_request_id)
+                cursor.execute(CURRENT_PUBLICATION_AUTHORIZATION_SQL, (publication_request_id,))
+                row = cursor.fetchone()
+        return self._authorization_from_row(row, publication_request_id)
+
+    @staticmethod
+    def _lock_current_authorization_targets(cursor, publication_request_id: str) -> None:
+        """Serialize the canonical publication target projection against target changes."""
+        cursor.execute(
+            "SELECT id FROM publication_requests WHERE id=%s FOR UPDATE",
+            (publication_request_id,),
+        )
+        if cursor.fetchone() is None:
+            return
+        cursor.execute(
+            """SELECT id, external_effect_id FROM publication_plans
+               WHERE publication_request_id=%s ORDER BY version DESC LIMIT 1 FOR UPDATE""",
+            (publication_request_id,),
+        )
+        plan = cursor.fetchone()
+        if plan is None:
+            return
+        plan_id, external_effect_id = plan
+        cursor.execute(
+            """SELECT id FROM publication_attempts WHERE publication_plan_id=%s
+               ORDER BY attempt_number DESC LIMIT 1 FOR UPDATE""",
+            (plan_id,),
+        )
+        attempt = cursor.fetchone()
+        attempt_id = attempt[0] if attempt is not None else None
+        if external_effect_id is not None:
             cursor.execute(
-                """
-                SELECT request.id::text, request.workspace_id::text,
-                       request.content_program_id::text, request.ready_package_id::text,
-                       request.publisher_account_id::text, request.platform,
-                       request.destination, request.locale, request.territory,
-                       request.visibility, request.capability_profile_version,
-                       request.request_key, request.publication_approval_request_id::text,
-                       request.approval_reference, request.publisher_id, ready.approval_state,
-                       CASE
-                           WHEN publication_approval.status = 'approved'
-                            AND publication_approval.workspace_id = request.workspace_id
-                            AND publication_approval.effect_type = 'publication'
-                            AND publication_approval.request_context @> jsonb_build_object(
-                                'ready_package_id', request.ready_package_id::text,
-                                'publisher_account_id', request.publisher_account_id::text,
-                                'platform', request.platform,
-                                'destination', request.destination,
-                                'locale', request.locale,
-                                'territory', request.territory,
-                                'visibility', request.visibility,
-                                'capability_profile_version', request.capability_profile_version
-                            ) THEN 'approved'
-                           WHEN publication_approval.status = 'approved' THEN 'invalid_scope'
-                           ELSE publication_approval.status
-                       END,
-                       disclosure.status, account.workspace_id::text, account.account_type,
-                       account.status, connection.publisher_account_id::text,
-                       CASE
-                           WHEN connection.revoked_at IS NOT NULL THEN 'revoked'
-                           WHEN connection.expires_at IS NOT NULL
-                            AND connection.expires_at <= CURRENT_TIMESTAMP THEN 'expired'
-                           ELSE connection.status
-                       END,
-                       connection.granted_scopes, profile.capability_facts,
-                       jsonb_array_length(request.policy_references) > 0
-                       AND NOT EXISTS (
-                           SELECT 1
-                           FROM jsonb_array_elements_text(request.policy_references) AS reference(id)
-                           LEFT JOIN policy_versions policy ON policy.id::text = reference.id
-                           WHERE policy.id IS NULL
-                              OR policy.workspace_id IS DISTINCT FROM request.workspace_id
-                              OR policy.status <> 'active'
-                              OR NOT (policy.document @> jsonb_build_object(
-                                  'publication_scope', jsonb_build_object(
-                                      'platform', request.platform,
-                                      'destination', request.destination,
-                                      'locale', request.locale,
-                                      'territory', request.territory,
-                                      'visibility', request.visibility
-                                  )
-                              ))
-                       ),
-                       EXISTS (
-                           SELECT 1
-                           FROM distribution_package_assets package_asset
-                           WHERE package_asset.distribution_package_id = ready.distribution_package_id
-                       )
-                       AND NOT EXISTS (
-                           SELECT 1
-                           FROM distribution_package_assets package_asset
-                           WHERE package_asset.distribution_package_id = ready.distribution_package_id
-                             AND NOT EXISTS (
-                                 SELECT 1
-                                 FROM asset_rights_links rights
-                                 WHERE rights.asset_id = package_asset.asset_id
-                             )
-                       )
-                       AND NOT EXISTS (
-                           SELECT 1
-                           FROM distribution_package_assets package_asset
-                           JOIN asset_rights_links rights
-                             ON rights.asset_id = package_asset.asset_id
-                           LEFT JOIN consent_records direct_consent
-                             ON direct_consent.id = rights.consent_record_id
-                           LEFT JOIN likeness_identities likeness
-                             ON likeness.id = rights.likeness_identity_id
-                           LEFT JOIN consent_records likeness_consent
-                             ON likeness_consent.id = likeness.consent_record_id
-                           LEFT JOIN voice_identities voice
-                             ON voice.id = rights.voice_identity_id
-                           LEFT JOIN consent_records voice_consent
-                             ON voice_consent.id = voice.consent_record_id
-                           LEFT JOIN asset_licenses license
-                             ON license.id = rights.asset_license_id
-                           LEFT JOIN usage_restrictions restriction
-                             ON restriction.id = rights.usage_restriction_id
-                           WHERE package_asset.distribution_package_id = ready.distribution_package_id
-                             AND (
-                                 (direct_consent.id IS NOT NULL AND (
-                                     direct_consent.status <> 'active'
-                                     OR direct_consent.revoked_at IS NOT NULL
-                                     OR direct_consent.commercial_use IS NOT TRUE
-                                     OR NOT (direct_consent.permitted_channels @> jsonb_build_array(request.platform))
-                                     OR NOT (direct_consent.territories @> jsonb_build_array(request.territory))
-                                     OR (direct_consent.expires_at IS NOT NULL
-                                         AND direct_consent.expires_at <= CURRENT_TIMESTAMP)
-                                 ))
-                                 OR (likeness.id IS NOT NULL AND (
-                                     likeness.status <> 'active'
-                                     OR likeness_consent.status <> 'active'
-                                     OR likeness_consent.revoked_at IS NOT NULL
-                                     OR likeness_consent.commercial_use IS NOT TRUE
-                                     OR NOT (likeness_consent.permitted_channels @> jsonb_build_array(request.platform))
-                                     OR NOT (likeness_consent.territories @> jsonb_build_array(request.territory))
-                                     OR (likeness_consent.expires_at IS NOT NULL
-                                         AND likeness_consent.expires_at <= CURRENT_TIMESTAMP)
-                                 ))
-                                 OR (voice.id IS NOT NULL AND (
-                                     voice.status <> 'active'
-                                     OR voice_consent.status <> 'active'
-                                     OR voice_consent.revoked_at IS NOT NULL
-                                     OR voice_consent.commercial_use IS NOT TRUE
-                                     OR NOT (voice_consent.permitted_channels @> jsonb_build_array(request.platform))
-                                     OR NOT (voice_consent.territories @> jsonb_build_array(request.territory))
-                                     OR (voice_consent.expires_at IS NOT NULL
-                                         AND voice_consent.expires_at <= CURRENT_TIMESTAMP)
-                                 ))
-                                 OR (license.id IS NOT NULL AND (
-                                     license.status <> 'active'
-                                     OR license.commercial_use IS NOT TRUE
-                                     OR NOT (license.terms @> jsonb_build_object(
-                                         'permitted_channels', jsonb_build_array(request.platform),
-                                         'territories', jsonb_build_array(request.territory)
-                                     ))
-                                     OR (license.expires_at IS NOT NULL
-                                         AND license.expires_at <= CURRENT_TIMESTAMP)
-                                 ))
-                                 OR (restriction.id IS NOT NULL AND restriction.status = 'active')
-                                 OR (
-                                     direct_consent.id IS NULL
-                                     AND likeness.id IS NULL
-                                     AND voice.id IS NULL
-                                     AND license.id IS NULL
-                                     AND restriction.id IS NULL
-                                 )
-                             )
-                       )
-                FROM publication_requests request
-                JOIN ready_to_publish_packages ready ON ready.id = request.ready_package_id
-                JOIN synthetic_media_disclosures disclosure ON disclosure.id = ready.disclosure_id
-                JOIN publisher_accounts account ON account.id = request.publisher_account_id
-                LEFT JOIN approval_requests publication_approval
-                  ON publication_approval.id = request.publication_approval_request_id
-                LEFT JOIN LATERAL (
-                    SELECT publisher_account_id, status, granted_scopes, expires_at, revoked_at
-                    FROM publisher_connections
-                    WHERE publisher_account_id = account.id
-                    ORDER BY version DESC
-                    LIMIT 1
-                ) connection ON TRUE
-                LEFT JOIN LATERAL (
-                    SELECT capability_facts
-                    FROM publisher_capability_profiles
-                    WHERE id = request.publisher_capability_profile_id
-                      AND workspace_id = request.workspace_id
-                      AND publisher_account_id = request.publisher_account_id
-                      AND publisher_id = request.publisher_id
-                      AND platform = request.platform
-                      AND profile_version = request.capability_profile_version
-                      AND audit_state = 'verified'
-                      AND (expires_at IS NULL OR expires_at > CURRENT_TIMESTAMP)
-                    ORDER BY observed_at DESC
-                    LIMIT 1
-                ) profile ON TRUE
-                WHERE request.id = %s
-                """,
-                (publication_request_id,),
+                "SELECT id FROM external_effects WHERE id=%s FOR UPDATE",
+                (external_effect_id,),
             )
+            cursor.fetchone()
+        if attempt_id is not None:
+            cursor.execute(
+                "SELECT id FROM remote_publication_receipts WHERE publication_attempt_id=%s FOR UPDATE",
+                (attempt_id,),
+            )
+            receipt = cursor.fetchone()
+            if receipt is not None:
+                cursor.execute(
+                    "SELECT id FROM publications WHERE remote_publication_receipt_id=%s FOR UPDATE",
+                    (receipt[0],),
+                )
+                cursor.fetchone()
+        cursor.execute(
+            """SELECT job.id FROM jobs job JOIN approval_requests approval ON approval.job_id=job.id
+               JOIN publication_requests request
+                 ON request.publication_approval_request_id=approval.id
+               WHERE request.id=%s FOR UPDATE OF job""",
+            (publication_request_id,),
+        )
+        cursor.fetchone()
+
+    def proposed_authorization(self, connection, payload: dict[str, Any]) -> CurrentPublicationAuthorization:
+        """Read current native facts for an unpersisted proposal; reserve nothing.
+
+        The existing native query is the sole source for connection/profile,
+        disclosure, current policy and rights validation. The proposed row is
+        scoped to the real native ready package/profile before projection.
+        Its zero UUID is a proposal marker, never a persisted request identity.
+        """
+        from psycopg.rows import tuple_row
+        from psycopg.types.json import Jsonb
+        marker = "00000000-0000-0000-0000-000000000000"
+        proposal = payload | {"id": marker, "request_key": payload["idempotency_key"],
+            "publisher_id": "fixture-publisher", "approval_reference": "publication-approval:"+payload["publication_approval_request_id"]}
+        prefix = """WITH proposal AS (SELECT %s::jsonb AS payload),
+          publication_requests AS (
+            SELECT (jsonb_populate_record(NULL::public.publication_requests,
+                proposal.payload || jsonb_build_object(
+                    'publisher_capability_profile_id', profile.id::text,
+                    'policy_references', ready.policy_versions,
+                    'rights_references', '[]'::jsonb))).*
+            FROM proposal JOIN ready_to_publish_packages ready
+              ON ready.id::text=proposal.payload->>'ready_package_id'
+             AND ready.workspace_id::text=proposal.payload->>'workspace_id'
+             AND ready.content_program_id::text=proposal.payload->>'content_program_id'
+            JOIN publisher_capability_profiles profile
+              ON profile.publisher_account_id::text=proposal.payload->>'publisher_account_id'
+             AND profile.workspace_id=ready.workspace_id
+             AND profile.publisher_id='fixture-publisher' AND profile.publisher_version='1'
+             AND profile.platform='fixture' AND profile.profile_version=1
+             AND profile.audit_state='verified'
+             AND (profile.expires_at IS NULL OR profile.expires_at>clock_timestamp())
+          ) """
+        with connection.cursor(row_factory=tuple_row) as cursor:
+            cursor.execute(prefix + CURRENT_PUBLICATION_AUTHORIZATION_SQL, (Jsonb(proposal), marker))
             row = cursor.fetchone()
+        return self._authorization_from_row(row, marker)
+
+    @staticmethod
+    def _authorization_from_row(row, publication_request_id):
         if row is None:
             raise KeyError(publication_request_id)
         profile = PublisherCapabilityProfile.model_validate(row[24]) if row[24] is not None else None
+        production_tagged = (
+            len(row) > 27
+            and isinstance(row[27], Mapping)
+            and row[27].get("schema_version") == "salience.p1-effect-approval.v1"
+        )
+        production_policy = None
+        approval_binding = None
+        database_time = row[36] if len(row) > 36 else None
+        if production_tagged:
+            if (
+                not isinstance(database_time, datetime)
+                or database_time.tzinfo is None
+                or database_time.utcoffset() is None
+                or row[37] is not True
+                or row[38] != "approved"
+                or row[41] != "write"
+            ):
+                raise PermissionError("current tagged publication approval is invalid")
+            policy_row = {
+                "id": row[30],
+                "workspace_id": row[31],
+                "status": row[32],
+                "document": row[33],
+                "document_hash": row[34],
+                "effective_at": row[35],
+            }
+            try:
+                request = _publication_request_from_row(row[:15])
+                production_policy = parse_policy_row(
+                    policy_row,
+                    workspace_id=UUID(row[1]),
+                    database_time=database_time,
+                )
+                expected = _expected_production_approval(
+                    request=request,
+                    policy=production_policy,
+                    approval_id=UUID(row[12]),
+                    approval_workspace_id=UUID(row[42]),
+                    approval_effect_type=row[41],
+                    approval_job_id=UUID(row[39]) if row[39] is not None else None,
+                    request_context=row[27],
+                )
+                approval_binding = parse_approval_row(
+                    {
+                        "id": row[12],
+                        "workspace_id": row[42],
+                        "policy_version_id": row[30],
+                        "effect_type": row[41],
+                        "status": row[38],
+                        "request_context": row[27],
+                        "job_id": row[39],
+                        "decided_by": row[28],
+                        "decided_at": row[29],
+                    },
+                    expected=expected,
+                    database_time=database_time,
+                )
+            except (KeyError, TypeError, ValueError, PermissionError) as error:
+                raise PermissionError("current tagged publication approval is invalid") from error
+            if approval_binding.publication_request_id != UUID(row[0]):
+                raise PermissionError("tagged publication request mismatch")
+            if approval_binding.policy_document_hash != production_policy.document_hash:
+                raise PermissionError("tagged publication policy hash mismatch")
+        policy_document = row[33] if len(row) > 33 else None
+        policy_expires_at = None
+        if isinstance(policy_document, Mapping):
+            raw_expiry = policy_document.get("expires_at")
+            if isinstance(raw_expiry, str):
+                try:
+                    policy_expires_at = datetime.fromisoformat(raw_expiry.replace("Z", "+00:00"))
+                except ValueError:
+                    policy_expires_at = None
         return CurrentPublicationAuthorization(
             request=_publication_request_from_row(row[:15]),
             ready_package_approval_state=row[15],
@@ -811,6 +1207,28 @@ class PublicationRepository:
             profile=profile,
             policy_allowed=row[25],
             rights_allowed=row[26],
+            policy_id=row[30] if len(row) > 30 else None,
+            policy_document_hash=row[34] if len(row) > 34 else None,
+            policy_status=row[32] if len(row) > 32 else None,
+            policy_expires_at=policy_expires_at,
+            production_policy=production_policy,
+            approval_binding=approval_binding,
+            database_time=database_time,
+            budget_status=row[40] if len(row) > 40 else None,
+            publication_plan_id=row[43] if len(row) > 43 else None,
+            publication_plan_state=row[44] if len(row) > 44 else None,
+            external_effect_id=row[45] if len(row) > 45 else None,
+            external_effect_state=row[46] if len(row) > 46 else None,
+            publication_attempt_id=row[47] if len(row) > 47 else None,
+            publication_attempt_state=row[48] if len(row) > 48 else None,
+            remote_receipt_id=row[49] if len(row) > 49 else None,
+            remote_id=row[50] if len(row) > 50 else None,
+            remote_receipt_state=row[51] if len(row) > 51 else None,
+            publication_id=row[52] if len(row) > 52 else None,
+            job_id=row[53] if len(row) > 53 else None,
+            job_state=row[54] if len(row) > 54 else None,
+            budget_reservation_id=row[55] if len(row) > 55 else None,
+            publication_state=row[56] if len(row) > 56 else None,
         )
 
     @staticmethod
@@ -1104,6 +1522,27 @@ class PublicationRepository:
                 identifier, found_request, found_plan, found_job_schedule, found_version
             )
 
+    def _load_remote_receipt(
+        self, receipt_id: str, publication_attempt_id: str,
+    ) -> RemotePublicationReceipt:
+        with self._connect() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT id::text, publication_attempt_id::text, publisher_id, remote_id,
+                       state, safe_metadata_hash, remote_url
+                FROM remote_publication_receipts
+                WHERE id = %s AND publication_attempt_id = %s
+                """,
+                (receipt_id, publication_attempt_id),
+            )
+            row = cursor.fetchone()
+            if row is None:
+                raise KeyError(receipt_id)
+            return RemotePublicationReceipt(
+                id=row[0], publication_attempt_id=row[1], publisher_id=row[2], remote_id=row[3],
+                state=row[4], safe_metadata_hash=row[5], remote_url=row[6],
+            )
+
     def _record_remote_receipt(
         self,
         publication_attempt_id: str,
@@ -1114,50 +1553,64 @@ class PublicationRepository:
         remote_url: str | None,
     ) -> PersistedRemotePublicationReceipt:
         with self._connect() as connection, connection.cursor() as cursor:
-            cursor.execute(
-                """
-                INSERT INTO remote_publication_receipts (
-                    publication_attempt_id, publisher_id, remote_id, state, remote_url,
-                    safe_metadata_hash
-                ) VALUES (%s, %s, %s, %s, %s, %s)
-                ON CONFLICT DO NOTHING
-                RETURNING id::text, publication_attempt_id::text, remote_id
-                """,
-                (
-                    publication_attempt_id,
-                    publisher_id,
-                    remote_id,
-                    state,
-                    remote_url,
-                    safe_metadata_hash,
-                ),
+            return self.record_remote_receipt_in_transaction(
+                cursor, publication_attempt_id, publisher_id, remote_id, state, safe_metadata_hash, remote_url,
             )
-            row = cursor.fetchone()
-            if row is not None:
-                return PersistedRemotePublicationReceipt(*row)
-            cursor.execute(
-                """
-                SELECT id::text, publication_attempt_id::text, publisher_id, remote_id,
-                       state, remote_url, safe_metadata_hash
-                FROM remote_publication_receipts
-                WHERE publication_attempt_id = %s OR (publisher_id = %s AND remote_id = %s)
-                """,
-                (publication_attempt_id, publisher_id, remote_id),
-            )
-            existing = cursor.fetchone()
-            if existing is None:
-                raise KeyError(publication_attempt_id)
-            identifier, found_attempt, found_publisher, found_remote, found_state, found_url, found_hash = existing
-            if (found_attempt, found_publisher, found_remote, found_state, found_url, found_hash) != (
+
+    @staticmethod
+    def record_remote_receipt_in_transaction(
+        cursor: psycopg.Cursor[Any],
+        publication_attempt_id: str,
+        publisher_id: str,
+        remote_id: str,
+        state: str,
+        safe_metadata_hash: str,
+        remote_url: str | None,
+    ) -> PersistedRemotePublicationReceipt:
+        cursor.execute(
+            """
+            INSERT INTO remote_publication_receipts (
+                publication_attempt_id, publisher_id, remote_id, state, remote_url,
+                safe_metadata_hash
+            ) VALUES (%s, %s, %s, %s, %s, %s)
+            ON CONFLICT DO NOTHING
+            RETURNING id::text, publication_attempt_id::text, remote_id
+            """,
+            (
                 publication_attempt_id,
                 publisher_id,
                 remote_id,
                 state,
                 remote_url,
                 safe_metadata_hash,
-            ):
-                raise ImmutablePublicationConflict("remote publication receipt differs from its immutable fact")
-            return PersistedRemotePublicationReceipt(identifier, found_attempt, found_remote)
+            ),
+        )
+        row = cursor.fetchone()
+        if row is not None:
+            return PersistedRemotePublicationReceipt(*row)
+        cursor.execute(
+            """
+            SELECT id::text, publication_attempt_id::text, publisher_id, remote_id,
+                   state, remote_url, safe_metadata_hash
+            FROM remote_publication_receipts
+            WHERE publication_attempt_id = %s OR (publisher_id = %s AND remote_id = %s)
+            """,
+            (publication_attempt_id, publisher_id, remote_id),
+        )
+        existing = cursor.fetchone()
+        if existing is None:
+            raise KeyError(publication_attempt_id)
+        identifier, found_attempt, found_publisher, found_remote, found_state, found_url, found_hash = existing
+        if (found_attempt, found_publisher, found_remote, found_state, found_url, found_hash) != (
+            publication_attempt_id,
+            publisher_id,
+            remote_id,
+            state,
+            remote_url,
+            safe_metadata_hash,
+        ):
+            raise ImmutablePublicationConflict("remote publication receipt differs from its immutable fact")
+        return PersistedRemotePublicationReceipt(identifier, found_attempt, found_remote)
 
     def _record_status_event(
         self,
@@ -1169,43 +1622,64 @@ class PublicationRepository:
         span_id: str | None,
     ) -> PersistedPublicationStatusEvent:
         with self._connect() as connection, connection.cursor() as cursor:
-            cursor.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (publication_attempt_id,))
-            cursor.execute(
-                """
-                INSERT INTO publication_status_events (
-                    publication_attempt_id, sequence_no, state, source, safe_payload_hash,
-                    trace_id, span_id
-                ) SELECT %s, COALESCE(MAX(sequence_no), 0) + 1, %s, %s, %s, %s, %s
-                  FROM publication_status_events
-                 WHERE publication_attempt_id = %s
-                ON CONFLICT (publication_attempt_id, source, safe_payload_hash) DO NOTHING
-                RETURNING id::text, publication_attempt_id::text, state
-                """,
-                (
-                    publication_attempt_id,
-                    state,
-                    source,
-                    safe_payload_hash,
-                    trace_id,
-                    span_id,
-                    publication_attempt_id,
-                ),
+            return self.record_status_event_in_transaction(
+                cursor, publication_attempt_id, state, source, safe_payload_hash, trace_id, span_id,
             )
-            row = cursor.fetchone()
-            if row is not None:
-                return PersistedPublicationStatusEvent(*row)
-            cursor.execute(
-                """
-                SELECT id::text, publication_attempt_id::text, state
-                FROM publication_status_events
-                WHERE publication_attempt_id = %s AND source = %s AND safe_payload_hash = %s
-                """,
-                (publication_attempt_id, source, safe_payload_hash),
-            )
-            existing = cursor.fetchone()
-            if existing is None or existing[2] != state:
-                raise ImmutablePublicationConflict("publication status event differs from existing event")
-            return PersistedPublicationStatusEvent(*existing)
+
+    @staticmethod
+    def record_status_event_in_transaction(
+        cursor: psycopg.Cursor[Any],
+        publication_attempt_id: str,
+        state: str,
+        source: str,
+        safe_payload_hash: str,
+        trace_id: str | None,
+        span_id: str | None,
+    ) -> PersistedPublicationStatusEvent:
+        # Take the attempt lock before the sequence lock, matching pre-submit cancellation.
+        # Stamp the event after both locks so a blocked append cannot predate a closure.
+        cursor.execute(
+            "SELECT id FROM publication_attempts WHERE id=%s FOR KEY SHARE",
+            (publication_attempt_id,),
+        )
+        cursor.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (publication_attempt_id,))
+        cursor.execute(
+            """
+            INSERT INTO publication_status_events (
+                publication_attempt_id, sequence_no, state, source, safe_payload_hash,
+                trace_id, span_id, created_at, updated_at
+            ) SELECT %s, COALESCE(MAX(sequence_no), 0) + 1, %s, %s, %s, %s, %s,
+                     statement_timestamp(), statement_timestamp()
+              FROM publication_status_events
+             WHERE publication_attempt_id = %s
+            ON CONFLICT (publication_attempt_id, source, safe_payload_hash) DO NOTHING
+            RETURNING id::text, publication_attempt_id::text, state
+            """,
+            (
+                publication_attempt_id,
+                state,
+                source,
+                safe_payload_hash,
+                trace_id,
+                span_id,
+                publication_attempt_id,
+            ),
+        )
+        row = cursor.fetchone()
+        if row is not None:
+            return PersistedPublicationStatusEvent(*row)
+        cursor.execute(
+            """
+            SELECT id::text, publication_attempt_id::text, state
+            FROM publication_status_events
+            WHERE publication_attempt_id = %s AND source = %s AND safe_payload_hash = %s
+            """,
+            (publication_attempt_id, source, safe_payload_hash),
+        )
+        existing = cursor.fetchone()
+        if existing is None or existing[2] != state:
+            raise ImmutablePublicationConflict("publication status event differs from existing event")
+        return PersistedPublicationStatusEvent(*existing)
 
     def _record_verified_webhook(
         self,

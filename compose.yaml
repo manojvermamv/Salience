@@ -1,5 +1,7 @@
 name: salience
 
+x-worker-task-queue: &worker-task-queue ${WORKER_TASK_QUEUE:-salience-phase-one}
+
 services:
   postgres:
     image: postgres@sha256:47f917f7409eacd22fc5dfb1dee634e1b55cf0c01d1a7eb701be2227a03e0641
@@ -32,12 +34,20 @@ services:
     profiles: ["storage"]
     command: ["/garage", "server"]
     volumes:
-      - ${GARAGE_CONFIG_PATH:-./infra/garage/garage.toml}:/etc/garage.toml:ro
+      - type: bind
+        source: ${GARAGE_CONFIG_PATH:-./infra/garage/garage.toml}
+        target: /etc/garage.toml
+        read_only: true
+        bind:
+          create_host_path: false
       - garage-meta:/var/lib/garage/meta
       - garage-data:/var/lib/garage/data
 
   api:
-    build: .
+    build:
+      context: .
+      args:
+        SALIENCE_WHEEL_FILE: ${SALIENCE_WHEEL_FILE:-artifacts/salience.whl}
     profiles: ["application"]
     command: ["uvicorn", "salience.api.app:create_configured_app", "--factory", "--host", "0.0.0.0", "--port", "8000"]
     environment:
@@ -45,7 +55,7 @@ services:
       DATABASE_URL: postgresql+asyncpg://salience:salience@postgres:5432/salience
       TEMPORAL_TARGET: temporal:7233
       OBJECT_STORE_ENDPOINT: http://garage:3900
-      WORKER_TASK_QUEUE: salience-phase-one
+      WORKER_TASK_QUEUE: *worker-task-queue
       MOCK_EFFECT_PROVIDER_URL: http://mock-effect-provider:8081
     depends_on:
       postgres:
@@ -54,16 +64,28 @@ services:
         condition: service_started
 
   worker:
-    build: .
+    build:
+      context: .
+      args:
+        SALIENCE_WHEEL_FILE: ${SALIENCE_WHEEL_FILE:-artifacts/salience.whl}
     profiles: ["application"]
-    command: ["python", "-m", "salience.workflows.worker"]
+    command: ["/usr/local/bin/python", "-I", "-B", "-S", "/run/salience-control/launch-v4-publication-worker.py", "--mode", "current", "--worker-kind", "deployable"]
+    read_only: true
+    volumes:
+      - ${PUBLICATION_WORKER_LAUNCHER_PATH:-./artifacts/v4-next-p1/agents/p1-publication-recovery-0043/control-bundle/launch-v4-publication-worker.py}:/run/salience-control/launch-v4-publication-worker.py:ro
+      - ${PUBLICATION_WORKER_LOCK_PATH:-./artifacts/v4-next-p1/agents/p1-publication-recovery-0043/control-bundle/publication-worker-launch-lock.json}:/run/salience-control/publication-worker-launch-lock.json:ro
+      - ${PUBLICATION_WORKER_LOCK_DIGEST_PATH:-./artifacts/v4-next-p1/agents/p1-publication-recovery-0043/control-bundle/publication-worker-launch-lock.sha256}:/run/salience-control/publication-worker-launch-lock.sha256:ro
     environment:
-      CONTROL_PLANE_TOKEN: ${CONTROL_PLANE_TOKEN:-development-control-token}
       DATABASE_URL: postgresql+asyncpg://salience:salience@postgres:5432/salience
       TEMPORAL_TARGET: temporal:7233
       OBJECT_STORE_ENDPOINT: http://garage:3900
-      WORKER_TASK_QUEUE: salience-phase-one
+      WORKER_TASK_QUEUE: *worker-task-queue
       MOCK_EFFECT_PROVIDER_URL: http://mock-effect-provider:8081
+      RESEARCH_RSS_SEARCH_URLS: ${RESEARCH_RSS_SEARCH_URLS:-}
+      RESEARCH_RSS_FEED_URLS: ${RESEARCH_RSS_FEED_URLS:-}
+      RESEARCH_ALLOWED_DOMAINS: ${RESEARCH_ALLOWED_DOMAINS:-}
+      RESEARCH_REQUEST_TIMEOUT_SECONDS: ${RESEARCH_REQUEST_TIMEOUT_SECONDS:-15}
+      RESEARCH_MAX_RESPONSE_BYTES: ${RESEARCH_MAX_RESPONSE_BYTES:-1000000}
     depends_on:
       postgres:
         condition: service_healthy
@@ -73,22 +95,27 @@ services:
         condition: service_healthy
 
   migrate:
-    build: .
+    build:
+      context: .
+      args:
+        SALIENCE_WHEEL_FILE: ${SALIENCE_WHEEL_FILE:-artifacts/salience.whl}
     profiles: ["application"]
-    command: ["alembic", "upgrade", "head"]
+    command: ["alembic", "-c", "/usr/local/lib/python3.13/site-packages/alembic.ini", "upgrade", "head"]
     environment:
-      CONTROL_PLANE_TOKEN: ${CONTROL_PLANE_TOKEN:-development-control-token}
       DATABASE_URL: postgresql+asyncpg://salience:salience@postgres:5432/salience
       TEMPORAL_TARGET: temporal:7233
       OBJECT_STORE_ENDPOINT: http://garage:3900
-      WORKER_TASK_QUEUE: salience-phase-one
+      WORKER_TASK_QUEUE: *worker-task-queue
       MOCK_EFFECT_PROVIDER_URL: http://mock-effect-provider:8081
     depends_on:
       postgres:
         condition: service_healthy
 
   mock-effect-provider:
-    build: .
+    build:
+      context: .
+      args:
+        SALIENCE_WHEEL_FILE: ${SALIENCE_WHEEL_FILE:-artifacts/salience.whl}
     profiles: ["application"]
     command:
       ["uvicorn", "salience.fixtures.mock_effect_provider:app", "--host", "0.0.0.0", "--port", "8081"]

@@ -1,0 +1,432 @@
+{
+  "schema_version": 1,
+  "recorded_at": "2026-10-27T02:58:29Z",
+  "status": "PASS_LOCAL_SUCCESSOR_QUALIFICATION; BRANCH_REVIEW_META_REVIEW_AND_6F5EDC7_EXACT_HEAD_CI_PASS; 62B5A5E_DOCUMENTATION_HEAD_CI_PASS_RUN_40553244096; NEXT_STATUS_ONLY_COMMIT_CI_REQUIRED_PENDING; PRODUCTION_RELEASE_HELD",
+  "application": {
+    "candidate_commit": "182c4e43d3666a7c21c22d4d8fa3e8c994e6ce7f",
+    "branch": "work/v4-p1-publication-recovery",
+    "effects_enabled": false,
+    "deployment_mode": "fixture",
+    "fixture_publication_budget": 0,
+    "exact_candidate_pin_record": "candidate_artifact_pins"
+  },
+  "successor_candidate_2026_10_14": {
+    "status": "LOCAL_QUALIFICATION_COMPLETE; REVIEW_META_REVIEW_AND_6F5EDC7_CI_PASS; LATER_DOCUMENTATION_HEAD_CI_REQUIRED; PRODUCTION_RELEASE_HELD",
+    "recorded_at": "2026-10-14T17:39:39Z",
+    "application_commit": "182c4e43d3666a7c21c22d4d8fa3e8c994e6ce7f",
+    "observed_head_at_final_candidate_audit": "4850e8d6ceb3a150b8d0cd23ff02a3c61e6f799a",
+    "candidate_artifact_pins": {
+      "status": "SUCCESSOR_EXACT_CANDIDATE_ARTIFACT_BUILD_AND_LOCAL_QUALIFICATION_RECORDED",
+      "application_commit": "182c4e43d3666a7c21c22d4d8fa3e8c994e6ce7f",
+      "artifact_build_result": "PASS",
+      "image_ref": "salience-p1-floor-182c4e4-worker:latest",
+      "image_id": "sha256:c880a41e4a20f1322ad579b0b8d3f8b5ae14fcdf13635458d33cdc8c747e09a0",
+      "wheel_sha256": "425b7122f6431459a15bc4fe7bbdd169692b152356a0f36c6895e3fd452e3d04",
+      "record_sha256": "f3fbd4bd43c25786969016b1d0c806c9591b5aea07dcd4753b87a3980dc1b74b",
+      "record_entry_count": 172,
+      "launch_lock_sha256": "1c8ac4ff92e589e27dc0af2c6dd0bc69c4295435df5a318174a2c77f3b1f2c9c",
+      "source_path_count": 211,
+      "source_path_set_sha256": "14bddb59e1d7ad1f3d4fceb6b20e7ae0748848a93e89dc470a7af7b325dc88fe",
+      "source_manifest_sha256": "58f27973abc9b3d34fa9f2eea1738c914659ff84f5151f64fdc493acca1c3005",
+      "interpreter_sha256": "73b68fc2dac176af16098180a2c98a03ee9f1f1b02db25d42d44d782e79e2330",
+      "runtime_root": "/usr/local/lib/python3.13/site-packages",
+      "runtime_manifest_sha256": "3d58423ee9119db38c9a670c726c83692bef126d402e69f2a9ad98e05377b644",
+      "runtime_file_count": 9151,
+      "pyc_files": [],
+      "qualification_report": ".superpowers/sdd/2026-10-13-p1-publication-recovery-floor-repair/task-8-report.md",
+      "qualification_results": "Exact-image matrix: 12 passed; I1 replay-focused gate: 9 passed; Task 8 actual-retry producer: 1 passed; Compose restart recovery: 1 passed; final clean non-live suite: 796 passed, 17 skipped, 3 warnings. These results remain bound to application 182c4e4. Whole-branch review/meta-review and required hosted CI passed for pushed head 6f5edc7; this later documentation-only refresh requires its own post-push exact-head CI. Production remains HELD."
+    },
+    "qualification": {
+      "i1_replay_focused": {
+        "passed": 9,
+        "seconds": 129.46,
+        "exit_code": 0
+      },
+      "exact_image_prerequisite_and_overlay_matrix": {
+        "passed": 12,
+        "seconds": 47.26,
+        "exit_code": 0,
+        "coverage": [
+          "wholly absent and partial candidate state before DB setup",
+          "exact candidate loader",
+          "hostile PYTHONPATH/PYTHONHOME/cwd",
+          "valid malicious pyc with positive execution control",
+          "real empty-0042",
+          "physical extra/missing/changed/down_revision migration inventory overlays"
+        ]
+      },
+      "task8_actual_pending_activity_retry_producer": {
+        "passed": 1,
+        "seconds": 194.14,
+        "exit_code": 0,
+        "reasons": [
+          {
+            "reason": "expired_permit_receipt",
+            "activity": "salience.publication.submit_or_reconcile",
+            "attempt": 2,
+            "worker_container_id": "7474278e13c37fc53f1640bbaab444595d479e823dacba3260c0f1a4faa82ac6",
+            "recorder_run_id": "243c8119-bdda-4241-a708-601c49448755",
+            "worker_id": "cdd47a20-93f1-470d-896b-f884a189065e",
+            "history_event_boundary": 27,
+            "recorded_adapter_operations": 0
+          },
+          {
+            "reason": "published_during_cancel",
+            "activity": "salience.publication.cancel",
+            "attempt": 2,
+            "worker_container_id": "ca838159ff2d9855442136242ab07c820635d52935b5d810d83d95fa6228de00",
+            "recorder_run_id": "e66bea22-9a8f-48b9-8d00-82f2e731c4c4",
+            "worker_id": "8c88c87b-8d2f-4163-953e-adbc36102723",
+            "history_event_boundary": 44,
+            "recorded_adapter_operations": 0
+          }
+        ],
+        "readback_sha256": "722723b7d6d18d9e37ec84d0945a7486ea9d3fd2e06018ce1dac482bcc29edc4"
+      },
+      "compose_restart_recovery": {
+        "passed": 1,
+        "seconds": 88.19,
+        "exit_code": 0,
+        "log_sha256": "e7eae0123edd77c395199598edc7ae289526bd4f5890f169b971a75bfff3b8ad"
+      },
+      "full_non_live": {
+        "command": "SALIENCE_DEPLOYMENT_MODE=fixture .venv/bin/python -m pytest -p no:cacheprovider tests/contracts tests/unit tests/integration tests/e2e tests/evals -m 'not live' -q -rs",
+        "application_commit": "182c4e43d3666a7c21c22d4d8fa3e8c994e6ce7f",
+        "passed": 796,
+        "skipped": 17,
+        "failed": 0,
+        "warnings": 3,
+        "seconds": 1576.95,
+        "exit_code": 0,
+        "log_path": "/tmp/p1-publication-recovery-successor-182c4e4/attempt-6/full-run-final/run.log",
+        "log_sha256": "9948122a8b2749f33ac20a5c26b60dfd072519bbd24c07a584d0896fc45fd27d"
+      },
+      "failed_diagnostic_run": {
+        "result": "The exact-image fail-closed gate correctly rejected a stale global wheel in the test harness; harness fix pinned exact candidate wheel/lock before the successful rerun.",
+        "passed": 795,
+        "skipped": 17,
+        "failed": 1,
+        "log_sha256": "0a2352d6a1e05244208d7ae97199002cd87f08771932d90a97f4430fb0b4869e"
+      },
+      "candidate_invalidation_audit": {
+        "status": "PASS",
+        "all_source_rows_match": 211,
+        "path_set_sha256": "14bddb59e1d7ad1f3d4fceb6b20e7ae0748848a93e89dc470a7af7b325dc88fe",
+        "source_manifest_sha256": "58f27973abc9b3d34fa9f2eea1738c914659ff84f5151f64fdc493acca1c3005",
+        "runtime_entries": 9151,
+        "pyc_entries": 0,
+        "log_sha256": "6cf617f53485317d5f9c618849e2ce25537558036ae6a6813971005d88bf246a"
+      },
+      "post_run_cleanup": {
+        "status": "PASS",
+        "removed_only_inactive_test_images_and_seven_private_build_cache_records": true,
+        "candidate_image_preserved": true,
+        "active_service_containers_and_volumes_unchanged": true,
+        "tmp_free_mib": 891,
+        "root_free_gib": 9.2,
+        "available_ram_gib": 2.3
+      }
+    },
+    "release_boundaries": {
+      "production_effects_enabled": false,
+      "fixture_publication_budget": 0,
+      "RG0": "HELD",
+      "RG1": "HELD",
+      "P2-P7": "GATED",
+      "P6": "DISABLED",
+      "main": "UNMERGED",
+      "fresh_independent_review": "PASS: GPT-6.1 whole-branch review at 6f5edc7; 0 Critical / 0 Important / 1 nonblocking Minor.",
+      "GPT-5.6_meta_review": "ACCEPT: GPT-5.6 accepted the review assessment and approved pushing unchanged head 6f5edc7.",
+      "exact_head_CI": "PASS for pushed branch head 6f5edc7; Actions run 38592066455; verify and p0-regression both succeeded (hosted 787 passed / 26 expected skips / 3 warnings). The later docs-only refresh needs its own post-push exact-head CI.",
+      "current_documentation_head_CI": "REQUIRED_AFTER_PUSH"
+    }
+  },
+  "release_boundaries": {
+    "production_effects_enabled": false,
+    "fixture_publication_budget": 0,
+    "RG0": "HELD",
+    "RG1": "HELD",
+    "P2-P7": "GATED",
+    "P6": "DISABLED",
+    "main": "UNMERGED",
+    "fresh_independent_review": "PASS: GPT-6.1 whole-branch review at 6f5edc7; 0 Critical / 0 Important / 1 nonblocking Minor.",
+    "GPT-5.6_meta_review": "ACCEPT: GPT-5.6 accepted the review assessment and approved pushing unchanged head 6f5edc7.",
+    "exact_head_CI": "PASS for reviewed/pushed feature head 6f5edc7 in Actions run 38592066455 (verify and p0-regression succeeded; hosted 787/26/3). Exact pushed documentation/evidence head 62b5a5e passed both required jobs in Actions run 40553244096; hosted migration-0046 suite was 908/26/3 in 1082.53s. These docs-only results do not transfer application qualification. The next status-only record commit requires exact-head CI after push.",
+    "current_documentation_head_CI": "PASS for exact pushed documentation/evidence head 62b5a5e (run 40553244096; verify and p0-regression success); the next status-only record commit requires its own exact-head CI after push.",
+    "current_candidate_post_push_exact_head_CI": "REQUIRED_AFTER_PUSH for the next status-only record commit; no run exists until it is pushed."
+  },
+  "evidence_report": ".superpowers/sdd/2026-10-13-p1-publication-recovery-floor-repair/task-8-report.md",
+  "documentation_verification": {
+    "status": "PASS",
+    "documentation_tests": {
+      "command": ".venv/bin/python docs/v4/test_checks.py",
+      "passed": 15,
+      "exit_code": 0
+    },
+    "documentation_checker": {
+      "normal": {
+        "command": ".venv/bin/python docs/v4/check.py",
+        "status": "PASS",
+        "requirements": 75,
+        "source_files": 2,
+        "evidence_files": 366,
+        "inventory_files": 360,
+        "markdown_files_checked": 97,
+        "html_files_checked": 4,
+        "exit_code": 0
+      },
+      "self_test": {
+        "command": ".venv/bin/python docs/v4/check.py --self-test",
+        "status": "PASS",
+        "negative_controls": 6,
+        "exit_code": 0
+      }
+    },
+    "documentation_shell_contracts": {
+      "passed": 4,
+      "failed": 0,
+      "exit_code": 0,
+      "scripts": [
+        "tests/scripts/test_browser_documentation.sh",
+        "tests/scripts/test_phase_7_8_documentation.sh",
+        "tests/scripts/test_phase_9_documentation.sh",
+        "tests/scripts/test_verify_browser_evidence.sh"
+      ]
+    },
+    "agenttube_reference_boundary": {
+      "status": "PASS_DIRECT_TASK_WORKTREE",
+      "test_command": ".venv/bin/python docs/v4/test_agenttube_reference.py",
+      "tests_passed": 17,
+      "verifier_command": ".venv/bin/python docs/v4/verify_agenttube_reference.py",
+      "verifier_status": "PASS",
+      "gitlink_commit": "e26792ae00dc1ec2434faf32632896609396dfad",
+      "gitlink_worktree_clean": true,
+      "contents_modified": false
+    },
+    "mermaid": {
+      "status": "PASS",
+      "diagrams_rendered": 6,
+      "version": "12.0.0",
+      "results_sha256": "6a04203cacd481c7c9e2000bd83834a2ac1ad0cb0ab4d4db433ba6aa557502ba",
+      "output": "/tmp/task2-blueprint-diagrams",
+      "execution_environment": "Repository .venv Playwright with local Mermaid 12.0.0 and existing Playwright Chromium headless shell."
+    },
+    "readme_mermaid": {
+      "status": "PASS",
+      "diagrams_rendered": 2,
+      "version": "12.0.0",
+      "results_sha256": "c8952f2e8a19d33f83f6e0bf5e065aba4910cc427b5a8c658415ed8c4d766807",
+      "output": "/tmp/task2-extra-diagrams",
+      "visual_inspection": "PASS; both diagrams rendered and inspected."
+    },
+    "json_parse": {
+      "status": "PASS",
+      "changed_tracked_json_files": 6,
+      "paths": [
+        "docs/v4/evidence-lock.json",
+        "docs/v4/documentation-status-audit.json",
+        "docs/v4/p0-release.json",
+        "docs/v4/p1-qualification-matrix.json",
+        "docs/v4/publication-recovery-hold-successor-evidence.json",
+        "docs/v4/repository-enforcement-evidence.json"
+      ]
+    },
+    "pip_check": "Prior application verification PASS; not rerun because this task changes only documentation and evidence metadata.",
+    "compileall": "Prior application verification PASS; not rerun because this task changes only documentation and evidence metadata.",
+    "git_diff_check": "PASS",
+    "audit_counts": {
+      "tracked_markdown_files": 100,
+      "active_project_markdown_files": 71,
+      "non_update_markdown_paths_preserved": 29,
+      "documentation_artifacts": 259,
+      "checker_inventory_files": 366,
+      "active_evidence_lock_files": 366
+    },
+    "audit_and_lock_consistency": {
+      "status": "PASS",
+      "intentional_self_hash_null_preserved": true,
+      "historical_p0_evidence_hash_preserved": true,
+      "historical_lock_counts_preserved": [
+        365,
+        360
+      ],
+      "R18_executed_verifier_cases": 76,
+      "R32_executed_verifier_cases": 81,
+      "R18_R32_production_release_status": "HELD",
+      "update_now_markdown_paths": 71,
+      "non_update_markdown_paths_preserved": 29,
+      "all_non_self_inventory_hashes_recomputed": true,
+      "log": "Final validation is recorded in .superpowers/sdd/2026-10-13-p1-publication-recovery-floor-repair/final-fix-report.md; Task 2 recomputation and focused check outputs are recorded in .superpowers/sdd/2026-10-27-resume-housekeeping/task-2-report.md.",
+      "active_evidence_lock_sha256": "472d603c1110a0ebe8082f598b7d02a892e6591a9f6b400c48979321551af674",
+      "active_evidence_lock_files": 366,
+      "tracked_markdown_files": 100,
+      "documentation_artifacts": 259,
+      "non_self_hashes_recomputed": 258,
+      "self_hash_is_null": true,
+      "current_handoff_hashes_refreshed": true,
+      "active_evidence_lock_file_count": 366
+    },
+    "sequence_diagram": {
+      "status": "PASS",
+      "diagrams_rendered": 1,
+      "version": "12.0.0",
+      "results_sha256": "72a959686d5c2d69316dee0481e6e73c6b2b0be0980b9e60e66db97b95f003e9",
+      "output": "/tmp/task2-extra-diagrams",
+      "visual_inspection": "PASS; approved sequence labels render clearly."
+    }
+  },
+  "branch_checkpoint_2026_10_14": {
+    "branch": "feat/archv4-p0-foundation",
+    "head_commit": "6f5edc77edbfe189e46de4254c2fdb21c5652bce",
+    "push_status": "PUSHED; origin ref readback matches this exact SHA",
+    "review": {
+      "provider": "GPT-6.1",
+      "scope": "59 commits / 38 changed files through the exact branch head",
+      "verdict": "PASS_WITH_MINOR_FINDING",
+      "critical_findings": 0,
+      "important_findings": 0,
+      "minor_findings": 1,
+      "minor_finding": "Permissive missing-revision diagnostic assertion; explicitly nonblocking.",
+      "report": ".superpowers/sdd/2026-10-13-p1-publication-recovery-floor-repair/successor-gpt61-final-review.md"
+    },
+    "meta_review": {
+      "provider": "GPT-5.6",
+      "verdict": "ACCEPT",
+      "scope": "Accepted the GPT-6.1 assessment and approved pushing the unchanged 6f5edc7 head.",
+      "report": ".superpowers/sdd/2026-10-13-p1-publication-recovery-floor-repair/successor-gpt56-final-meta-review.md"
+    },
+    "ci": {
+      "workflow_run_id": 38592066455,
+      "url": "https://github.com/manojvermamv/Salience/actions/runs/38592066455",
+      "event": "push",
+      "head_commit": "6f5edc77edbfe189e46de4254c2fdb21c5652bce",
+      "status": "completed",
+      "conclusion": "success",
+      "jobs": {
+        "verify": {
+          "check_run_id": 115949220876,
+          "conclusion": "success"
+        },
+        "p0-regression": {
+          "check_run_id": 115949220849,
+          "conclusion": "success"
+        }
+      },
+      "hosted_suite_summary": {
+        "passed": 787,
+        "expected_skips": 26,
+        "warnings": 3
+      }
+    }
+  },
+  "current_documentation_refresh": {
+    "plan_task": ".superpowers/sdd/2026-10-27-resume-housekeeping/task-2-brief.md",
+    "starting_commit": "7c3f3822c81faba37b4b07a09e0f5a950f9f1256",
+    "working_branch": "arch",
+    "scope": "Historical pre-62b5 documentation refresh snapshot; superseded for current exact-head CI status by current_documentation_ci_reconciliation.",
+    "application_candidate_commit": "182c4e43d3666a7c21c22d4d8fa3e8c994e6ce7f",
+    "latest_pushed_documentation_head_ci": "67effe8c9c176c0bd1c17fdef20b841c0e14b6de / Actions run 38610329330 / verify and p0-regression success",
+    "current_candidate_includes": [
+      "bbd617fba5db7a7c8ad02baa5f721cce0f167f99",
+      "7c3f3822c81faba37b4b07a09e0f5a950f9f1256"
+    ],
+    "post_push_exact_head_ci": "REQUIRED/PENDING; no result is claimed for the unpublished current candidate.",
+    "superseded_by_current_exact_head_ci": "62b5a5e / run 40553244096; next status-only commit CI is REQUIRED_AFTER_PUSH."
+  },
+  "latest_pushed_documentation_head_ci": {
+    "head_commit": "62b5a5e6afc8bd6477bbd14a951166edc97ea683",
+    "short_head": "62b5a5e",
+    "workflow_run_id": 40553244096,
+    "workflow_run_url": "https://github.com/manojvermamv/Salience/actions/runs/40553244096",
+    "event": "push",
+    "workflow": "V4 documentation contract",
+    "created_at": "2026-10-27T17:43:21Z",
+    "updated_at": "2026-10-27T18:02:44Z",
+    "status": "completed",
+    "conclusion": "success",
+    "required_jobs": {
+      "verify": {
+        "job_id": 122362339840,
+        "conclusion": "success",
+        "started_at": "2026-10-27T17:43:24Z",
+        "completed_at": "2026-10-27T17:43:32Z"
+      },
+      "p0-regression": {
+        "job_id": 122362339085,
+        "conclusion": "success",
+        "started_at": "2026-10-27T17:43:23Z",
+        "completed_at": "2026-10-27T18:02:43Z"
+      }
+    },
+    "hosted_suite_summary": {
+      "migration_head": "0046_production_policy_approval_id_immutability",
+      "passed": 908,
+      "skipped": 26,
+      "warnings": 3,
+      "elapsed_seconds": 1082.53
+    },
+    "scope": "Exact pushed documentation/evidence head; no application candidate or production qualification transfer."
+  },
+  "current_candidate_post_push_exact_head_ci": "REQUIRED_AFTER_PUSH; the next status-only evidence commit has no exact-head run until pushed.",
+  "current_unpublished_candidate": {
+    "based_on_pushed_documentation_head": "62b5a5e6afc8bd6477bbd14a951166edc97ea683",
+    "status": "STATUS_ONLY_RECONCILIATION_NOT_YET_PUSHED",
+    "post_push_exact_head_ci": "REQUIRED_AFTER_PUSH",
+    "scope": "This status-only record commit cannot contain its own future workflow run ID; record that run after pushing the exact final head."
+  },
+  "diagnostic_assertion_correction": {
+    "status": "CLOSED_IN_TEST_ASSERTIONS; HISTORICAL_REVIEW_RETAINED",
+    "original_gpt_6_1_finding": "Permissive missing-revision diagnostic assertion; explicitly nonblocking.",
+    "commit": "7c3f3822c81faba37b4b07a09e0f5a950f9f1256",
+    "subject": "test: pin exact missing migration diagnostics",
+    "scope": "Tests only; no production code or frozen application candidate changed.",
+    "assertions": [
+      {
+        "trigger": "Physically missing 0043 migration file",
+        "required_diagnostic": "publication worker launch denied: publication worker launch pin is invalid"
+      },
+      {
+        "trigger": "Authenticated source manifest omits 0043",
+        "required_diagnostic": "publication worker source manifest is incomplete"
+      }
+    ],
+    "verification": "The missing-revision focused assertion passed; the container-backed inventory test skipped because the Task 8 exact candidate state was absent. Both exact diagnostics were independently exercised with temporary fixtures.",
+    "qualification_effect": "Does not alter the frozen 182c4e4 application result or transfer any hosted CI result."
+  },
+  "current_documentation_ci_reconciliation": {
+    "head_commit": "62b5a5e6afc8bd6477bbd14a951166edc97ea683",
+    "short_head": "62b5a5e",
+    "workflow_run_id": 40553244096,
+    "workflow_run_url": "https://github.com/manojvermamv/Salience/actions/runs/40553244096",
+    "event": "push",
+    "workflow": "V4 documentation contract",
+    "created_at": "2026-10-27T17:43:21Z",
+    "updated_at": "2026-10-27T18:02:44Z",
+    "status": "completed",
+    "conclusion": "success",
+    "required_jobs": {
+      "verify": {
+        "job_id": 122362339840,
+        "conclusion": "success",
+        "started_at": "2026-10-27T17:43:24Z",
+        "completed_at": "2026-10-27T17:43:32Z"
+      },
+      "p0-regression": {
+        "job_id": 122362339085,
+        "conclusion": "success",
+        "started_at": "2026-10-27T17:43:23Z",
+        "completed_at": "2026-10-27T18:02:43Z"
+      }
+    },
+    "hosted_suite_summary": {
+      "migration_head": "0046_production_policy_approval_id_immutability",
+      "passed": 908,
+      "skipped": 26,
+      "warnings": 3,
+      "elapsed_seconds": 1082.53
+    },
+    "scope": "Later documentation/evidence CI only; frozen 0043 application qualification remains historical and unchanged.",
+    "application_candidate_commit": "182c4e43d3666a7c21c22d4d8fa3e8c994e6ce7f",
+    "next_status_only_commit_ci": "REQUIRED_AFTER_PUSH"
+  }
+}

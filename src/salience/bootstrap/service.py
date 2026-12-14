@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from datetime import datetime
 from re import sub
 from uuid import uuid4
 
@@ -10,7 +11,6 @@ from salience.governance.trust import TrustContext
 from salience.memory.contracts import MemoryRecordInput
 from salience.memory.repository import MemoryRepository
 from salience.research.contracts import ResearchConnector
-from salience.research.fixtures import FixtureResearchConnector
 from salience.workflows.persistence import CanonicalJobStore
 
 
@@ -36,8 +36,10 @@ class ContentProgramService:
         self._store = CanonicalJobStore(database_url)
         self._memory = MemoryRepository(database_url)
         self._bootstrap = BootstrapRepository(database_url)
-        self._research = research_connector or FixtureResearchConnector()
-        self._agents = fixture_agent_service()
+        self._agents = fixture_agent_service(
+            research_connector=research_connector,
+            research_source_label="configured" if research_connector is not None else "fixture",
+        )
 
     async def create_from_niche(self, *, niche: str) -> BootstrapResult:
         normalized_niche = niche.strip()
@@ -57,7 +59,7 @@ class ContentProgramService:
         research_run = await self._agents.invoke(
             AgentInvocation(agent_id="research_agent", input={"niche": normalized_niche})
         )
-        findings = await self._research.research(normalized_niche)
+        findings = research_run.output["findings"]
         evidence: list[dict[str, object]] = []
         evidence_ids: list[str] = []
         for finding in findings:
@@ -65,22 +67,22 @@ class ContentProgramService:
                 workspace_id=workspace.workspace_id,
                 program_id=program.content_program_id,
                 evidence=ResearchEvidenceInput(
-                    source_uri=finding.source_uri,
-                    fetched_at=finding.fetched_at,
-                    content=finding.content,
-                    trust_level=finding.trust_level,
-                    verification_status=finding.verification_status,
+                    source_uri=finding["source_uri"],
+                    fetched_at=datetime.fromisoformat(finding["fetched_at"]),
+                    content=finding["content"],
+                    trust_level=finding["trust_level"],
+                    verification_status=finding["verification_status"],
                 ),
             )
             evidence_ids.append(evidence_id)
-            evidence.append({"id": evidence_id, "source_uri": finding.source_uri, **finding.content})
+            evidence.append({**finding["content"], "id": evidence_id, "source_uri": finding["source_uri"]})
             await self._memory.record(
                 workspace_id=workspace.workspace_id,
                 program_id=program.content_program_id,
                 record=MemoryRecordInput(
                     scope="evidence",
-                    content={"evidence_id": evidence_id, **finding.content},
-                    trust_level=finding.trust_level,
+                    content={**finding["content"], "evidence_id": evidence_id},
+                    trust_level=finding["trust_level"],
                     evidence_ids=[evidence_id],
                 ),
                 context=TrustContext.internal_memory_writer(
@@ -90,7 +92,7 @@ class ContentProgramService:
         strategy_run = await self._agents.invoke(
             AgentInvocation(agent_id="strategy_agent", input={"niche": normalized_niche})
         )
-        assumptions = ["Fixture evidence is provisional and requires production verification."]
+        assumptions = ["Research findings require review before production use."]
         strategy = dict(strategy_run.output)
         persisted_strategy = await self._bootstrap.record_strategy(
             workspace_id=workspace.workspace_id,

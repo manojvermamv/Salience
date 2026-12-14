@@ -4,7 +4,7 @@ set -euo pipefail
 root_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 cd "$root_dir"
 
-for document in README.md docs/deployment.md docs/verification.md; do
+for document in docs/dev/testing.md; do
   if ! grep -F 'bash scripts/verify-browser-evidence.sh' "$document" >/dev/null; then
     printf 'missing browser verifier command in %s\n' "$document" >&2
     exit 1
@@ -14,19 +14,19 @@ for document in README.md docs/deployment.md docs/verification.md; do
     exit 1
   fi
 done
-for document in docs/research.md docs/verification.md; do
+for document in docs/dev/testing.md; do
   if ! grep -F 'artifacts/browser-evidence/' "$document" >/dev/null; then
     printf 'missing browser evidence path in %s\n' "$document" >&2
     exit 1
   fi
 done
-for document in docs/research.md docs/limitations.md; do
+for document in docs/dev/api.md docs/dev/testing.md; do
   if ! grep -F 'untrusted_external' "$document" >/dev/null; then
     printf 'missing untrusted evidence policy in %s\n' "$document" >&2
     exit 1
   fi
 done
-if grep -F 'no browser binary/live-browser smoke was installed' docs/limitations.md >/dev/null; then
-  printf 'obsolete browser limitation remains in docs/limitations.md\n' >&2
+if grep -F 'no browser binary/live-browser smoke was installed' docs/dev/architecture.md >/dev/null; then
+  printf 'obsolete browser limitation remains in docs/dev/architecture.md\n' >&2
   exit 1
 fi

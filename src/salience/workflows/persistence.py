@@ -15,6 +15,7 @@ class CanonicalRun:
     job_id: UUID
     workflow_run_id: str
     trace_context: TraceContext
+    task_queue: str | None = None
 
 
 @dataclass(frozen=True)
@@ -99,6 +100,8 @@ class CanonicalJobStore:
         niche: str,
         idempotency_key: str,
         dry_run: bool,
+        video_intent: dict[str, object] | None = None,
+        selected_opportunity_id: str | None = None,
     ) -> CanonicalRun:
         return await asyncio.to_thread(
             self._create_intelligence_run,
@@ -109,6 +112,8 @@ class CanonicalJobStore:
             niche,
             idempotency_key,
             dry_run,
+            video_intent,
+            selected_opportunity_id,
         )
 
     async def create_creative_run(
@@ -196,14 +201,17 @@ class CanonicalJobStore:
         return await asyncio.to_thread(self._effect, run, idempotency_key)
 
     async def complete_effect(
-        self, run: CanonicalRun, *, idempotency_key: str, external_id: str, reconciled: bool
+        self, run: CanonicalRun, *, idempotency_key: str, external_id: str, reconciled: bool,
+        publication_effect_id: str | None = None,
     ) -> None:
         await asyncio.to_thread(
-            self._complete_effect, run, idempotency_key, external_id, reconciled
+            self._complete_effect, run, idempotency_key, external_id, reconciled, publication_effect_id,
         )
 
-    async def terminal(self, run: CanonicalRun, status: str) -> None:
-        await asyncio.to_thread(self._terminal, run, status)
+    async def terminal(
+        self, run: CanonicalRun, status: str, *, output: dict[str, object] | None = None
+    ) -> None:
+        await asyncio.to_thread(self._terminal, run, status, output)
 
     async def complete_with_output(
         self, run: CanonicalRun, *, status: str, output: dict[str, object]
@@ -364,7 +372,14 @@ class CanonicalJobStore:
         niche: str,
         idempotency_key: str,
         dry_run: bool,
+        video_intent: dict[str, object] | None,
+        selected_opportunity_id: str | None,
     ) -> CanonicalRun:
+        input_payload = {"niche": niche, "contract_version": "IntelligenceRunRequest@v1"}
+        if video_intent is not None:
+            input_payload["video_intent"] = video_intent
+        if selected_opportunity_id is not None:
+            input_payload["selected_opportunity_id"] = selected_opportunity_id
         trace_context = TraceContext.new_root()
         with self._connect() as connection, connection.cursor() as cursor:
             cursor.execute(
@@ -395,7 +410,7 @@ class CanonicalJobStore:
                     workflow_run_id,
                     task_queue,
                     idempotency_key,
-                    json.dumps({"niche": niche, "contract_version": "IntelligenceRunRequest@v1"}),
+                    json.dumps(input_payload),
                     json.dumps({"maximum_attempts": 3, "initial_backoff_ms": 100}),
                     trace_context.trace_id,
                     trace_context.span_id,
@@ -406,18 +421,25 @@ class CanonicalJobStore:
             if inserted is None:
                 cursor.execute(
                     """
-                    SELECT id, workflow_run_id, trace_id, span_id
+                    SELECT id, workflow_run_id, trace_id, span_id, content_program_id, job_type, input_payload, task_queue
                     FROM jobs
                     WHERE workspace_id = %s AND idempotency_key = %s
                     """,
                     (workspace_id, idempotency_key),
                 )
-                job_id, existing_workflow_id, trace_id, span_id = cursor.fetchone()
+                job_id, existing_workflow_id, trace_id, span_id, existing_program, job_type, stored_input, existing_queue = cursor.fetchone()
+                if (
+                    existing_program != UUID(content_program_id)
+                    or job_type != "intelligence_research"
+                    or stored_input != input_payload
+                ):
+                    raise ValueError("idempotency key already binds a different intelligence request")
                 return CanonicalRun(
                     workspace_id=UUID(workspace_id),
                     content_program_id=UUID(content_program_id),
                     job_id=job_id,
                     workflow_run_id=existing_workflow_id,
+                    task_queue=existing_queue,
                     trace_context=TraceContext(trace_id=trace_id, span_id=span_id),
                 )
             job_id, trace_id, span_id = inserted
@@ -426,6 +448,7 @@ class CanonicalJobStore:
                 content_program_id=UUID(content_program_id),
                 job_id=job_id,
                 workflow_run_id=workflow_run_id,
+                task_queue=task_queue,
                 trace_context=TraceContext(trace_id=trace_id, span_id=span_id),
             )
             self._insert_audit(
@@ -497,18 +520,26 @@ class CanonicalJobStore:
             if inserted is None:
                 cursor.execute(
                     """
-                    SELECT id, workflow_run_id, trace_id, span_id
+                    SELECT id, workflow_run_id, trace_id, span_id, content_program_id, job_type, input_payload, dry_run, task_queue
                     FROM jobs
                     WHERE workspace_id = %s AND idempotency_key = %s
                     """,
                     (workspace_id, idempotency_key),
                 )
-                job_id, existing_workflow_id, trace_id, span_id = cursor.fetchone()
+                job_id, existing_workflow_id, trace_id, span_id, existing_program, job_type, stored_input, existing_dry_run, existing_queue = cursor.fetchone()
+                if (
+                    existing_program != UUID(content_program_id)
+                    or job_type != "creative_production"
+                    or stored_input.get("brief_id") != brief_id
+                    or existing_dry_run != dry_run
+                ):
+                    raise ValueError("idempotency key already binds a different creative request")
                 return CanonicalRun(
                     workspace_id=UUID(workspace_id),
                     content_program_id=UUID(content_program_id),
                     job_id=job_id,
                     workflow_run_id=existing_workflow_id,
+                    task_queue=existing_queue,
                     trace_context=TraceContext(trace_id=trace_id, span_id=span_id),
                 )
             job_id, trace_id, span_id = inserted
@@ -517,6 +548,7 @@ class CanonicalJobStore:
                 content_program_id=UUID(content_program_id),
                 job_id=job_id,
                 workflow_run_id=workflow_run_id,
+                task_queue=task_queue,
                 trace_context=TraceContext(trace_id=trace_id, span_id=span_id),
             )
             self._insert_audit(
@@ -634,32 +666,32 @@ class CanonicalJobStore:
 
     def _checkpoint(self, run: CanonicalRun, checkpoint_name: str) -> None:
         with self._connect() as connection, connection.cursor() as cursor:
-            cursor.execute(
-                "SELECT COALESCE(MAX(sequence_no), 0) + 1 FROM job_checkpoints WHERE job_id = %s",
-                (run.job_id,),
-            )
-            sequence_no = cursor.fetchone()[0]
-            cursor.execute(
-                """
-                INSERT INTO job_checkpoints (
-                    job_id, sequence_no, state, checkpoint_payload, trace_id, span_id
-                ) VALUES (%s, %s, %s, %s::jsonb, %s, %s)
-                """,
-                (
-                    run.job_id,
-                    sequence_no,
-                    checkpoint_name,
-                    json.dumps({"checkpoint": checkpoint_name}),
-                    run.trace_context.trace_id,
-                    run.trace_context.span_id,
-                ),
-            )
-            self._insert_audit(
-                cursor, run.workspace_id, run.job_id, run.workflow_run_id, run.trace_context,
-                "job.checkpointed", "allowed", {"checkpoint": checkpoint_name}
-            )
+            self._write_checkpoint(cursor, run, checkpoint_name)
             if checkpoint_name == "after_external_effect":
                 self._update_terminal(cursor, run, "succeeded")
+
+    @classmethod
+    def _write_checkpoint(cls, cursor, run: CanonicalRun, checkpoint_name: str) -> None:
+        cursor.execute(
+            """
+            INSERT INTO job_checkpoints (
+                job_id, sequence_no, state, checkpoint_payload, trace_id, span_id
+            ) SELECT %s, COALESCE(MAX(sequence_no), 0) + 1, %s, %s::jsonb, %s, %s
+              FROM job_checkpoints WHERE job_id = %s
+            """,
+            (
+                run.job_id,
+                checkpoint_name,
+                json.dumps({"checkpoint": checkpoint_name}),
+                run.trace_context.trace_id,
+                run.trace_context.span_id,
+                run.job_id,
+            ),
+        )
+        cls._insert_audit(
+            cursor, run.workspace_id, run.job_id, run.workflow_run_id, run.trace_context,
+            "job.checkpointed", "allowed", {"checkpoint": checkpoint_name}
+        )
 
     def _plan_effect(self, run: CanonicalRun, idempotency_key: str) -> None:
         with self._connect() as connection, connection.cursor() as cursor:
@@ -675,43 +707,105 @@ class CanonicalJobStore:
             )
 
     def _complete_effect(
-        self, run: CanonicalRun, idempotency_key: str, external_id: str, reconciled: bool
+        self, run: CanonicalRun, idempotency_key: str, external_id: str, reconciled: bool,
+        publication_effect_id: str | None,
     ) -> None:
         with self._connect() as connection, connection.cursor() as cursor:
-            cursor.execute(
-                """
-                UPDATE external_effects
-                SET status = 'completed', provider_name = 'mock', provider_reference = %s,
-                    reconciliation_state = %s::jsonb, effect_result = %s::jsonb,
-                    completed_at = CURRENT_TIMESTAMP
-                WHERE workspace_id = %s AND idempotency_key = %s
-                """,
-                (
-                    external_id,
-                    json.dumps({"reconciled": reconciled}),
-                    json.dumps({"external_id": external_id}),
-                    run.workspace_id,
-                    idempotency_key,
-                ),
+            self.complete_effect_in_transaction(
+                cursor, run, idempotency_key, external_id, reconciled, publication_effect_id,
             )
-            self._insert_audit(
-                cursor, run.workspace_id, run.job_id, run.workflow_run_id, run.trace_context,
-                "external_effect.reconciled" if reconciled else "external_effect.completed",
-                "allowed", {"external_id": external_id, "reconciled": reconciled},
+
+    @classmethod
+    def complete_effect_in_transaction(
+        cls, cursor: psycopg.Cursor, run: CanonicalRun, idempotency_key: str,
+        external_id: str, reconciled: bool, publication_effect_id: str | None,
+    ) -> None:
+        if publication_effect_id is None:
+            cls._write_effect_completion(cursor, run, idempotency_key, external_id, reconciled)
+            return
+
+        cursor.execute(
+            """
+            SELECT status, provider_reference FROM external_effects
+            WHERE id = %s AND workspace_id = %s AND job_id = %s AND idempotency_key = %s
+            FOR UPDATE
+            """,
+            (publication_effect_id, run.workspace_id, run.job_id, idempotency_key),
+        )
+        effect = cursor.fetchone()
+        if effect is None or effect[0] not in {"submitting", "unknown", "accepted", "completed"}:
+            raise PermissionError("original submitted publication effect required")
+        status, provider_reference = effect
+        if provider_reference is not None and provider_reference != external_id:
+            raise PermissionError("original publication receipt conflicts with the effect")
+        if status == "completed" and provider_reference is None:
+            raise PermissionError("completed publication effect lacks its original receipt")
+        # Match the publication repository's lock order. The dispatch query
+        # can acquire both rows at once, so retry if it already owns the job.
+        cursor.execute(
+            """
+            SELECT id FROM jobs WHERE id = %s AND workflow_run_id = %s
+              AND state IN ('queued', 'running')
+            FOR NO KEY UPDATE NOWAIT
+            """,
+            (run.job_id, run.workflow_run_id),
+        )
+        if cursor.fetchone() is None:
+            raise PermissionError("original active publication workflow run required")
+        if status != "completed":
+            cls._write_effect_completion(
+                cursor, run, idempotency_key, external_id, reconciled,
+                effect_id=publication_effect_id,
             )
-            cursor.execute(
-                """
-                INSERT INTO provenance_records (
-                    workspace_id, job_id, origin_type, source_uri, source_hash,
-                    verification_status, c2pa_manifest, lineage, trace_id, span_id
-                ) VALUES (%s, %s, 'mock_provider', %s, %s, 'verified', '{}'::jsonb, %s::jsonb, %s, %s)
-                """,
-                (
-                    run.workspace_id, run.job_id, f"mock://external-effects/{external_id}",
-                    external_id, json.dumps({"idempotency_key": idempotency_key}),
-                    run.trace_context.trace_id, run.trace_context.span_id,
-                ),
-            )
+        cursor.execute(
+            "SELECT 1 FROM job_checkpoints WHERE job_id = %s AND state = 'publication.accepted' LIMIT 1",
+            (run.job_id,),
+        )
+        if cursor.fetchone() is None:
+            cls._write_checkpoint(cursor, run, "publication.accepted")
+
+    @classmethod
+    def _write_effect_completion(
+        cls, cursor, run: CanonicalRun, idempotency_key: str, external_id: str, reconciled: bool,
+        *, effect_id: str | None = None,
+    ) -> None:
+        cursor.execute(
+            """
+            UPDATE external_effects
+            SET status = 'completed', provider_name = 'mock', provider_reference = %s,
+                reconciliation_state = %s::jsonb, effect_result = %s::jsonb,
+                completed_at = CURRENT_TIMESTAMP
+            WHERE workspace_id = %s AND idempotency_key = %s
+              AND (%s::uuid IS NULL OR id = %s)
+            """,
+            (
+                external_id,
+                json.dumps({"reconciled": reconciled}),
+                json.dumps({"external_id": external_id}),
+                run.workspace_id,
+                idempotency_key,
+                effect_id,
+                effect_id,
+            ),
+        )
+        cls._insert_audit(
+            cursor, run.workspace_id, run.job_id, run.workflow_run_id, run.trace_context,
+            "external_effect.reconciled" if reconciled else "external_effect.completed",
+            "allowed", {"external_id": external_id, "reconciled": reconciled},
+        )
+        cursor.execute(
+            """
+            INSERT INTO provenance_records (
+                workspace_id, job_id, origin_type, source_uri, source_hash,
+                verification_status, c2pa_manifest, lineage, trace_id, span_id
+            ) VALUES (%s, %s, 'mock_provider', %s, %s, 'verified', '{}'::jsonb, %s::jsonb, %s, %s)
+            """,
+            (
+                run.workspace_id, run.job_id, f"mock://external-effects/{external_id}",
+                external_id, json.dumps({"idempotency_key": idempotency_key}),
+                run.trace_context.trace_id, run.trace_context.span_id,
+            ),
+        )
 
     def _begin_effect_submission(self, run: CanonicalRun, idempotency_key: str) -> bool:
         with self._connect() as connection, connection.cursor() as cursor:
@@ -742,9 +836,11 @@ class CanonicalJobStore:
                 return None
             return CanonicalEffect(effect_id=row[0], status=row[1], external_id=row[2])
 
-    def _terminal(self, run: CanonicalRun, status: str) -> None:
+    def _terminal(
+        self, run: CanonicalRun, status: str, output: dict[str, object] | None = None
+    ) -> None:
         with self._connect() as connection, connection.cursor() as cursor:
-            self._update_terminal(cursor, run, status)
+            self._update_terminal(cursor, run, status, output)
             self._insert_audit(
                 cursor,
                 run.workspace_id,
@@ -760,24 +856,30 @@ class CanonicalJobStore:
         self, run: CanonicalRun, status: str, output: dict[str, object]
     ) -> None:
         with self._connect() as connection, connection.cursor() as cursor:
-            cursor.execute(
-                """
-                UPDATE jobs
-                SET state = %s, output_payload = %s::jsonb, finished_at = CURRENT_TIMESTAMP
-                WHERE id = %s
-                """,
-                (status, json.dumps(output), run.job_id),
-            )
-            self._insert_audit(
-                cursor,
-                run.workspace_id,
-                run.job_id,
-                run.workflow_run_id,
-                run.trace_context,
-                f"intelligence_run.{status}",
-                "completed" if status == "succeeded" else "failed",
-                output,
-            )
+            self.complete_with_output_in_transaction(cursor, run, status, output)
+
+    @classmethod
+    def complete_with_output_in_transaction(
+        cls, cursor: psycopg.Cursor, run: CanonicalRun, status: str, output: dict[str, object],
+    ) -> None:
+        cursor.execute(
+            """
+            UPDATE jobs
+            SET state = %s, output_payload = %s::jsonb, finished_at = CURRENT_TIMESTAMP
+            WHERE id = %s
+            """,
+            (status, json.dumps(output), run.job_id),
+        )
+        cls._insert_audit(
+            cursor,
+            run.workspace_id,
+            run.job_id,
+            run.workflow_run_id,
+            run.trace_context,
+            f"intelligence_run.{status}",
+            "completed" if status == "succeeded" else "failed",
+            output,
+        )
 
     def _dead_letter(
         self,
@@ -813,10 +915,20 @@ class CanonicalJobStore:
             )
 
     @staticmethod
-    def _update_terminal(cursor: psycopg.Cursor, run: CanonicalRun, status: str) -> None:
+    def _update_terminal(
+        cursor: psycopg.Cursor,
+        run: CanonicalRun,
+        status: str,
+        output: dict[str, object] | None = None,
+    ) -> None:
         cursor.execute(
-            "UPDATE jobs SET state = %s, finished_at = CURRENT_TIMESTAMP WHERE id = %s",
-            (status, run.job_id),
+            """
+            UPDATE jobs
+            SET state = %s, finished_at = CURRENT_TIMESTAMP,
+                output_payload = COALESCE(%s::jsonb, output_payload)
+            WHERE id = %s
+            """,
+            (status, json.dumps(output) if output is not None else None, run.job_id),
         )
 
     def _counts(self, run: CanonicalRun) -> CanonicalCounts:

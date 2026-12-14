@@ -21,12 +21,13 @@ from temporalio.worker import Worker
 
 from salience.agents.execution import AgentInvocation, AgentService
 from salience.intelligence.contracts import FetchInput, OpportunityInput, SignalInput, SourceInput
-from salience.intelligence.claims import ClaimEvidence, ClaimVerifier
+from salience.intelligence.claims import ClaimEvidence, ClaimVerification, ClaimVerifier, propose_excerpt_claims
 from salience.intelligence.briefs import ContentBriefAssembler
 from salience.intelligence.contracts import ClaimInput, PackageEvaluationInput, PackageInput
 from salience.intelligence.packages import PackageEvaluator, StrategicPackageGenerator
 from salience.intelligence.repository import IntelligenceRepository
 from salience.intelligence.scoring import OpportunityRanker
+from salience.intelligence.video_intent import VideoIntent
 from salience.intelligence.signals import CanonicalSignal, SignalDeduplicator, SignalSupport, normalize_fetched_source
 from salience.research.contracts import FetchedSource
 from salience.workflows.persistence import CanonicalJobStore, CanonicalRun
@@ -45,6 +46,7 @@ class IntelligenceLoopRequest:
     dry_run: bool = True
     selected_opportunity_id: str | None = None
     contract_version: str = "IntelligenceRunRequest@v1"
+    video_intent: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
         if self.contract_version != "IntelligenceRunRequest@v1":
@@ -68,6 +70,7 @@ class IntelligenceLoopResult:
     queue_entry_id: str | None = None
     selected_package_id: str | None = None
     content_brief_id: str | None = None
+    denial_reason: str | None = None
 
 
 @dataclass
@@ -98,9 +101,12 @@ class IntelligenceActivities:
         lead_run = await self._state.agents.invoke(
             AgentInvocation(agent_id="lead_content_agent", input={"niche": request.niche})
         )
+        research_input: dict[str, Any] = {"niche": request.niche}
+        if request.video_intent is not None:
+            research_input["video_intent"] = request.video_intent
         research_run = await self._state.agents.invoke_from_parent(
             "lead_content_agent",
-            AgentInvocation(agent_id="research_agent", input={"niche": request.niche}),
+            AgentInvocation(agent_id="research_agent", input=research_input),
         )
         lead_id = _stage_run_id(run, "lead")
         research_id = _stage_run_id(run, "research")
@@ -121,7 +127,7 @@ class IntelligenceActivities:
             program_id=request.content_program_id,
             job_id=str(run.job_id),
             manifest=self._state.agents.describe_agent("research_agent"),
-            input_payload={"niche": request.niche},
+            input_payload=research_input,
             output_payload=research_run.output,
             trace_id=run.trace_context.trace_id,
             span_id=run.trace_context.span_id,
@@ -169,15 +175,25 @@ class IntelligenceActivities:
                 ),
                 trace_id=run.trace_context.trace_id,
             )
+            evidence_identity = source.resource_identity
+            if request.video_intent is not None or source.provenance.get("source_kind") != "fixture":
+                evidence_identity = _hash({
+                    "source_id": source_id,
+                    "resource_identity": source.resource_identity,
+                    "canonical_url": source.canonical_url,
+                    "content_hash": raw_hash,
+                })
             evidence_id = await self._state.repository.record_evidence(
                 workspace_id=request.workspace_id,
                 program_id=request.content_program_id,
                 source_id=source_id,
                 fetch_id=fetch_id,
                 source_uri=source.canonical_url,
+                source_identity=source.resource_identity,
+                fetched_at=source.fetched_at,
                 content=source.content,
                 content_hash=raw_hash,
-                idempotency_key=f"{run.job_id}:evidence:{source.resource_identity}",
+                idempotency_key=f"{run.job_id}:evidence:{evidence_identity}",
                 trace_id=run.trace_context.trace_id,
             )
             observations.append(
@@ -198,21 +214,28 @@ class IntelligenceActivities:
             self._state.crashed = True
             self._state.crash_reached.set()
             await asyncio.Event().wait()
-        return {
+        result = {
             "niche": request.niche,
             "selected_opportunity_id": request.selected_opportunity_id,
             "lead_agent_run_id": lead_id,
             "research_agent_run_id": research_id,
             "observations": observations,
         }
+        if request.video_intent is not None:
+            result["video_intent"] = request.video_intent
+            result["research_plan"] = research_run.output.get("research_plan")
+        return result
 
     @activity.defn(name="salience.intelligence.normalize")
     async def normalize(self, payload: dict[str, Any]) -> dict[str, Any]:
         run = await self._run()
-        signals = [
-            normalize_fetched_source(_source_from_observation(observation))
-            for observation in payload["observations"]
-        ]
+        signals = []
+        observations_by_support = {}
+        for observation in payload["observations"]:
+            signal = normalize_fetched_source(_source_from_observation(observation))
+            signals.append(signal)
+            key = (signal.canonical_url, observation["source_id"], observation["resource_identity"])
+            observations_by_support.setdefault(key, []).append(observation)
         merged = SignalDeduplicator().merge(signals)
         persisted: list[dict[str, Any]] = []
         for signal in merged:
@@ -229,18 +252,15 @@ class IntelligenceActivities:
                 trace_id=run.trace_context.trace_id,
             )
             for support in signal.supports:
-                matching = next(
-                    observation
-                    for observation in payload["observations"]
-                    if observation["resource_identity"] == support.resource_identity
-                )
-                await self._state.repository.link_signal_support(
-                    signal_id=signal_id,
-                    evidence_id=matching["evidence_id"],
-                    fetch_id=matching["fetch_id"],
-                    source_id=matching["source_id"],
-                    trace_id=run.trace_context.trace_id,
-                )
+                key = (signal.canonical_url, support.source_id, support.resource_identity)
+                for matching in observations_by_support[key]:
+                    await self._state.repository.link_signal_support(
+                        signal_id=signal_id,
+                        evidence_id=matching["evidence_id"],
+                        fetch_id=matching["fetch_id"],
+                        source_id=matching["source_id"],
+                        trace_id=run.trace_context.trace_id,
+                    )
             persisted.append(
                 {
                     "id": signal_id,
@@ -291,17 +311,22 @@ class IntelligenceActivities:
                 trace_id=run.trace_context.trace_id,
             )
             persisted.append({"id": opportunity_id, "topic": opportunity.topic, "score": opportunity.score})
+            if "video_intent" in payload:
+                persisted[-1]["signal_ids"] = [signal_ids[fingerprint] for fingerprint in opportunity.signal_ids]
         await self._checkpoint("opportunities.ranked")
         return {**payload, "opportunities": persisted}
 
     @activity.defn(name="salience.intelligence.strategy")
     async def strategy(self, payload: dict[str, Any]) -> dict[str, Any]:
         run = await self._run()
+        strategy_input = {"niche": payload["niche"]}
+        if "video_intent" in payload:
+            strategy_input["video_intent"] = payload["video_intent"]
         strategy_run = await self._state.agents.invoke_from_parent(
             "lead_content_agent",
             AgentInvocation(
                 agent_id="strategy_agent",
-                input={"niche": payload["niche"]},
+                input=strategy_input,
             ),
         )
         strategy_id = _stage_run_id(run, "strategy")
@@ -311,7 +336,7 @@ class IntelligenceActivities:
             program_id=str(run.content_program_id),
             job_id=str(run.job_id),
             manifest=self._state.agents.describe_agent("strategy_agent"),
-            input_payload={"niche": payload["niche"]},
+            input_payload=strategy_input,
             output_payload=strategy_run.output,
             trace_id=run.trace_context.trace_id,
             span_id=run.trace_context.span_id,
@@ -341,8 +366,10 @@ class IntelligenceActivities:
     async def queue(self, payload: dict[str, Any]) -> dict[str, Any]:
         run = await self._run()
         if not payload["opportunities"]:
+            if "video_intent" in payload:
+                return {**payload, "denial_reason": "video_research_no_opportunities"}
             raise RuntimeError("research produced no ranked opportunity")
-        selected = payload["opportunities"][0]
+        selected = await self._selected_opportunity(run, payload)
         queue_id = await self._state.repository.record_queue_entry(
             workspace_id=str(run.workspace_id),
             program_id=str(run.content_program_id),
@@ -352,11 +379,17 @@ class IntelligenceActivities:
             trace_id=run.trace_context.trace_id,
         )
         await self._checkpoint("content_queue.updated")
-        return {**payload, "queue_entry_id": queue_id}
+        return {**payload, "queue_entry_id": queue_id, "selected_opportunity": selected}
 
-    @activity.defn(name="salience.intelligence.packages")
-    async def packages(self, payload: dict[str, Any]) -> dict[str, Any]:
-        run = await self._run()
+    async def _video_observations(
+        self, run: CanonicalRun, signal_ids: list[str], observations: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        evidence_ids = await self._state.repository.evidence_ids_for_signals(
+            workspace_id=str(run.workspace_id), program_id=str(run.content_program_id), signal_ids=signal_ids,
+        )
+        return [observation for observation in observations if observation["evidence_id"] in evidence_ids]
+
+    async def _selected_opportunity(self, run: CanonicalRun, payload: dict[str, Any]) -> dict[str, Any]:
         selected = next(
             (
                 item
@@ -370,6 +403,14 @@ class IntelligenceActivities:
                 opportunity_id=payload["selected_opportunity_id"],
                 program_id=str(run.content_program_id),
             )
+        return selected
+
+    @activity.defn(name="salience.intelligence.packages")
+    async def packages(self, payload: dict[str, Any]) -> dict[str, Any]:
+        run = await self._run()
+        selected = payload.get("selected_opportunity")
+        if selected is None:
+            selected = await self._selected_opportunity(run, payload)
         opportunity = OpportunityInput(
             fingerprint=selected.get("fingerprint", _hash({"opportunity_id": selected["id"]})),
             topic=selected["topic"],
@@ -378,10 +419,24 @@ class IntelligenceActivities:
             explanation="Selected from the deterministic source-grounded opportunity ranking.",
             risks=["untrusted_external_support"],
         )
+        intent = _video_intent(payload)
+        observations = payload["observations"]
+        if intent is not None:
+            # Older activity results did not include signal IDs in the ranked output.
+            if "signal_ids" not in selected:
+                details = await self._state.repository.opportunity_details(
+                    opportunity_id=selected["id"], program_id=str(run.content_program_id),
+                )
+                selected["signal_ids"] = details["signal_ids"]
+            observations = await self._video_observations(run, selected["signal_ids"], observations)
+            if not observations:
+                return {**payload, "denial_reason": "video_research_no_supporting_observations"}
         candidates = StrategicPackageGenerator().generate(
             opportunity,
             {"positioning": "evidence-grounded guidance"},
             count=3,
+            video_intent=intent,
+            observations=observations,
         )
         evaluator = PackageEvaluator()
         evidence = [{"verification_status": "unverified"} for _ in payload["observations"]]
@@ -446,6 +501,13 @@ class IntelligenceActivities:
     @activity.defn(name="salience.intelligence.claims")
     async def claims(self, payload: dict[str, Any]) -> dict[str, Any]:
         run = await self._run()
+        if "video_intent" in payload:
+            package = payload["selected_package"]["content"]
+            evidence_ids = set(package.get("research_evidence_ids", []))
+            proposals = propose_excerpt_claims(payload["observations"], evidence_ids)
+            claims = [await self._persist_claim(run, proposal) for proposal in proposals]
+            await self._checkpoint("claims.review_required")
+            return {**payload, "claims": claims}
         claim = ClaimVerifier().link(
             ClaimInput(
                 fingerprint=_hash({"topic": payload["selected_opportunity"]["topic"], "kind": "research"}),
@@ -464,6 +526,11 @@ class IntelligenceActivities:
                 for observation in payload["observations"]
             ],
         )
+        record = await self._persist_claim(run, claim)
+        await self._checkpoint("claims.linked")
+        return {**payload, "claims": [record]}
+
+    async def _persist_claim(self, run: CanonicalRun, claim: ClaimVerification) -> dict[str, Any]:
         claim_id = await self._state.repository.record_claim(
             workspace_id=str(run.workspace_id),
             program_id=str(run.content_program_id),
@@ -477,18 +544,13 @@ class IntelligenceActivities:
                 relation=relation,
                 trace_id=run.trace_context.trace_id,
             )
-        await self._checkpoint("claims.linked")
         return {
-            **payload,
-            "claims": [
-                {
-                    "id": claim_id,
-                    "fingerprint": claim.claim.fingerprint,
-                    "text": claim.claim.text,
-                    "verification_status": claim.claim.verification_status,
-                    "confidence": claim.claim.confidence,
-                }
-            ],
+            "id": claim_id,
+            "fingerprint": claim.claim.fingerprint,
+            "text": claim.claim.text,
+            "verification_status": claim.claim.verification_status,
+            "confidence": claim.claim.confidence,
+            **({"provenance": claim.claim.provenance} if "source_excerpts" in claim.claim.provenance else {}),
         }
 
     @activity.defn(name="salience.intelligence.brief")
@@ -512,6 +574,7 @@ class IntelligenceActivities:
                     text=item["text"],
                     verification_status=item["verification_status"],
                     confidence=item["confidence"],
+                    provenance=item.get("provenance", {}),
                 ),
             )
             for item in payload["claims"]
@@ -528,6 +591,8 @@ class IntelligenceActivities:
             ),
             strategy_version_id=payload["strategy_version_id"],
             claims=claims,
+            video_intent=_video_intent(payload),
+            research_plan=payload.get("research_plan"),
         )
         brief_id = await self._state.repository.record_content_brief(
             workspace_id=str(run.workspace_id),
@@ -541,21 +606,23 @@ class IntelligenceActivities:
     @activity.defn(name="salience.intelligence.complete")
     async def complete(self, payload: dict[str, Any]) -> IntelligenceLoopResult:
         run = await self._run()
+        denial_reason = payload.get("denial_reason")
         result = IntelligenceLoopResult(
-            state="completed",
+            state="denied" if denial_reason else "completed",
+            denial_reason=denial_reason,
             job_id=str(run.job_id),
             trace_id=run.trace_context.trace_id,
             lead_agent_run_id=payload["lead_agent_run_id"],
             research_agent_run_id=payload["research_agent_run_id"],
-            strategy_agent_run_id=payload["strategy_agent_run_id"],
-            strategy_version_id=payload["strategy_version_id"],
-            opportunity_ids=tuple(item["id"] for item in payload["opportunities"]),
-            queue_entry_id=payload["queue_entry_id"],
+            strategy_agent_run_id=payload.get("strategy_agent_run_id"),
+            strategy_version_id=payload.get("strategy_version_id"),
+            opportunity_ids=tuple(item["id"] for item in payload.get("opportunities", ())),
+            queue_entry_id=payload.get("queue_entry_id"),
             selected_package_id=payload.get("selected_package_id"),
             content_brief_id=payload.get("content_brief_id"),
         )
         await self._state.store.complete_with_output(
-            run, status="succeeded", output=_result_payload(result)
+            run, status="denied" if denial_reason else "succeeded", output=_result_payload(result)
         )
         return result
 
@@ -597,9 +664,21 @@ class IntelligenceLoopWorkflow:
                     start_to_close_timeout=timedelta(seconds=5),
                 )
             if activity_name == "salience.intelligence.fetch":
-                payload = await _execute_stage(activity_name, argument)
+                fetch_timeout = 10
+                if request.video_intent is not None and workflow.patched("structured-rss-fetch-time-budget-v1"):
+                    fetch_timeout = 90
+                payload = await _execute_stage(activity_name, argument, timeout_seconds=fetch_timeout)
+                if (
+                    request.video_intent is not None
+                    and not payload["observations"]
+                    and not self._cancellation_requested
+                ):
+                    payload["denial_reason"] = "video_research_no_findings"
+                    break
             else:
                 payload = await _execute_stage(activity_name, payload)
+                if activity_name in {"salience.intelligence.queue", "salience.intelligence.packages"} and payload.get("denial_reason"):
+                    break
         if self._cancellation_requested:
             return await workflow.execute_activity(
                 "salience.intelligence.cancel",
@@ -612,11 +691,13 @@ class IntelligenceLoopWorkflow:
         )
 
 
-async def _execute_stage(name: str, argument: Any) -> dict[str, Any]:
+async def _execute_stage(
+    name: str, argument: Any, *, timeout_seconds: int = 10,
+) -> dict[str, Any]:
     return await workflow.execute_activity(
         name,
         argument,
-        start_to_close_timeout=timedelta(seconds=10),
+        start_to_close_timeout=timedelta(seconds=timeout_seconds),
         retry_policy=RetryPolicy(
             initial_interval=timedelta(milliseconds=100),
             maximum_interval=timedelta(seconds=1),
@@ -648,11 +729,26 @@ def build_intelligence_worker(
     )
 
 
+def _video_intent(payload: dict[str, Any]) -> VideoIntent | None:
+    intent = payload.get("video_intent")
+    return VideoIntent.model_validate(intent) if intent is not None else None
+
+
 def _source_from_finding(finding: dict[str, Any], niche: str) -> FetchedSource:
     content = dict(finding["content"])
     source_uri = str(finding["source_uri"])
     provenance = dict(finding.get("provenance", {}))
     raw_payload = json.dumps(content, sort_keys=True).encode()
+    features = {
+        name: value for name, value in dict(content.get("features", {})).items()
+        if isinstance(value, int | float) and not isinstance(value, bool)
+    }
+    if provenance.get("source_kind") == "fixture":
+        features = {
+            "freshness": 0.8, "velocity": 0.4, "niche_relevance": 0.8,
+            "audience_relevance": 0.7, "saturation": 0.2, "novelty": 0.4,
+            "confidence": 0.6, "risk": 0.1, **features,
+        }
     return FetchedSource(
         source_id=str(provenance.get("source_id", "fixture_research")),
         source_version=str(provenance.get("source_version", "1.0.0")),
@@ -661,26 +757,12 @@ def _source_from_finding(finding: dict[str, Any], niche: str) -> FetchedSource:
         canonical_url=source_uri,
         raw_identity=str(finding.get("source_identity") or source_uri),
         raw_hash=hashlib.sha256(raw_payload).hexdigest(),
-        fetched_at=datetime.now(UTC),
+        fetched_at=datetime.fromisoformat(finding["fetched_at"]) if finding.get("fetched_at") else datetime.now(UTC),
         published_at=None,
         title=str(content.get("title") or f"{niche} audience research"),
         content=content,
         raw_payload=raw_payload,
-        features={
-            "freshness": 0.8,
-            "velocity": 0.4,
-            "niche_relevance": 0.8,
-            "audience_relevance": 0.7,
-            "saturation": 0.2,
-            "novelty": 0.4,
-            "confidence": 0.6,
-            "risk": 0.1,
-            **{
-                name: value
-                for name, value in dict(content.get("features", {})).items()
-                if isinstance(value, int | float)
-            },
-        },
+        features=features,
         rate_limit={},
         trust_level="untrusted_external",
         provenance={
@@ -724,6 +806,7 @@ def _hash(value: dict[str, Any]) -> str:
 def _result_payload(result: IntelligenceLoopResult) -> dict[str, object]:
     return {
         "state": result.state,
+        **({"denial_reason": result.denial_reason} if result.denial_reason else {}),
         "lead_agent_run_id": result.lead_agent_run_id,
         "research_agent_run_id": result.research_agent_run_id,
         "strategy_agent_run_id": result.strategy_agent_run_id,

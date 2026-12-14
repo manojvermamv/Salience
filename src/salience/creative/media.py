@@ -5,10 +5,12 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from hashlib import sha256
+from math import isfinite
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+from time import monotonic
 from typing import Any, Callable, Mapping, Sequence
 
 from salience.contracts.storage import ObjectStore
@@ -157,13 +159,25 @@ class MediaEngine:
             ffprobe = self.require_available("inspect")
         except MediaToolUnavailable:
             return MediaInspection("not_run", "ffprobe_unavailable", {})
+        payload, reason = self._probe(ffprobe, asset_path, timeout_seconds=timeout_seconds)
+        if payload is None:
+            return MediaInspection("invalid", reason, {})
+        return MediaInspection("valid", None, _inspection_properties(payload))
+
+    def _probe(
+        self, ffprobe: str, asset_path: Path, *, timeout_seconds: float,
+    ) -> tuple[dict[str, Any] | None, str | None]:
         result = self._command_runner(
             [
                 ffprobe,
                 "-v",
                 "error",
+                "-protocol_whitelist",
+                "file",
                 "-show_format",
                 "-show_streams",
+                "-show_data_hash",
+                "sha256",
                 "-of",
                 "json",
                 str(asset_path),
@@ -174,14 +188,14 @@ class MediaEngine:
             timeout=timeout_seconds,
         )
         if result.returncode != 0:
-            return MediaInspection("invalid", "ffprobe_failed", {})
+            return None, "ffprobe_failed"
         try:
             payload = json.loads(result.stdout)
         except json.JSONDecodeError:
-            return MediaInspection("invalid", "ffprobe_invalid_json", {})
+            return None, "ffprobe_invalid_json"
         if not isinstance(payload, dict):
-            return MediaInspection("invalid", "ffprobe_invalid_payload", {})
-        return MediaInspection("valid", None, _inspection_properties(payload))
+            return None, "ffprobe_invalid_payload"
+        return payload, None
 
     def inspect_bytes(
         self, data: bytes, *, timeout_seconds: int = 30
@@ -212,22 +226,58 @@ class MediaEngine:
             return MediaOperationReceipt("invalid", "input_outside_temporary_root", output_path)
         if not _within(root, resolved_output):
             return MediaOperationReceipt("invalid", "output_outside_temporary_root", output_path)
-        command = [ffmpeg, "-y"]
-        for input_path in resolved_inputs:
-            command.extend(("-i", str(input_path)))
-        command.extend(("-c", "copy", str(resolved_output)))
-        result = self._command_runner(
-            command,
-            capture_output=True,
-            check=False,
-            text=True,
-            timeout=timeout_seconds,
-        )
-        return MediaOperationReceipt(
-            "completed" if result.returncode == 0 else "failed",
-            None if result.returncode == 0 else "ffmpeg_failed",
-            output_path,
-        )
+        if resolved_output in resolved_inputs:
+            return MediaOperationReceipt("invalid", "output_matches_input", output_path)
+        try:
+            ffprobe = self.require_available("inspect")
+        except MediaToolUnavailable:
+            return MediaOperationReceipt("not_run", "ffprobe_unavailable", output_path)
+
+        deadline = monotonic() + timeout_seconds
+        expected_streams = None
+        try:
+            for input_path in resolved_inputs:
+                if not input_path.is_file():
+                    return MediaOperationReceipt("invalid", "invalid_input_media", output_path)
+                payload, _ = self._probe(ffprobe, input_path, timeout_seconds=deadline - monotonic())
+                streams = _concat_stream_signature(payload) if payload is not None else None
+                if streams is None:
+                    return MediaOperationReceipt("invalid", "invalid_input_media", output_path)
+                if expected_streams is not None and streams != expected_streams:
+                    return MediaOperationReceipt("invalid", "incompatible_input_streams", output_path)
+                expected_streams = streams
+
+            with tempfile.TemporaryDirectory(prefix="compose-", dir=resolved_output.parent) as work_dir:
+                work_path = Path(work_dir)
+                playlist = work_path / "clips.ffconcat"
+                entries = ["ffconcat version 1.0\n"]
+                # Generate safe playlist names independently of the original filenames.
+                for number, input_path in enumerate(resolved_inputs, start=1):
+                    clip_name = f"clip-{number}.media"
+                    (work_path / clip_name).symlink_to(input_path)
+                    entries.append(f"file {clip_name}\n")
+                playlist.write_text("".join(entries), encoding="utf-8")
+                staged_output = work_path / f"output{resolved_output.suffix}"
+                result = self._command_runner(
+                    [
+                        ffmpeg, "-nostdin", "-v", "error", "-xerror",
+                        "-abort_on", "empty_output+empty_output_stream",
+                        "-f", "concat", "-safe", "1", "-protocol_whitelist", "file",
+                        "-i", str(playlist), "-map", "0", "-c", "copy", str(staged_output),
+                    ],
+                    capture_output=True,
+                    check=False,
+                    text=True,
+                    timeout=deadline - monotonic(),
+                )
+                if result.returncode != 0:
+                    return MediaOperationReceipt("failed", "ffmpeg_failed", output_path)
+                staged_output.replace(resolved_output)
+        except subprocess.TimeoutExpired:
+            return MediaOperationReceipt("failed", "composition_timed_out", output_path)
+        except OSError:
+            return MediaOperationReceipt("failed", "composition_io_failed", output_path)
+        return MediaOperationReceipt("completed", None, output_path)
 
     def render_caption_track(self, cues: Sequence[Mapping[str, object]]) -> str:
         rendered = ["WEBVTT", ""]
@@ -293,6 +343,22 @@ def _suffix_for(media_type: str) -> str:
         "image/png": "png",
         "audio/mpeg": "mp3",
     }.get(media_type, "bin")
+
+
+def _concat_stream_signature(payload: Mapping[str, Any]) -> tuple[tuple[object, ...], ...] | None:
+    format_data = payload.get("format")
+    duration = _float_or_none(format_data.get("duration")) if isinstance(format_data, Mapping) else None
+    streams = payload.get("streams")
+    if duration is None or not isfinite(duration) or duration <= 0 or not isinstance(streams, list) or not streams:
+        return None
+    if any(not isinstance(stream, Mapping) or not stream.get("codec_name") for stream in streams):
+        return None
+    fields = (
+        "codec_type", "codec_name", "profile", "level", "time_base", "extradata_hash",
+        "width", "height", "pix_fmt", "sample_aspect_ratio", "field_order", "r_frame_rate",
+        "sample_fmt", "sample_rate", "channels", "channel_layout", "bits_per_sample",
+    )
+    return tuple(tuple(stream.get(field) for field in fields) for stream in streams)
 
 
 def _inspection_properties(payload: Mapping[str, Any]) -> dict[str, object]:

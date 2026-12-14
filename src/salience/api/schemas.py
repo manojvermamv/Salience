@@ -3,6 +3,9 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
+from salience.intelligence.video_intent import VideoIntent
+
+
 class DummyJobRequest(BaseModel):
     dry_run: bool = True
     idempotency_key: str = Field(min_length=1, max_length=255)
@@ -74,8 +77,15 @@ class IntelligenceRunRequest(BaseModel):
     workspace_id: str = Field(min_length=1)
     content_program_id: str = Field(min_length=1)
     niche: str = Field(min_length=1, max_length=500)
+    video_intent: VideoIntent | None = None
     dry_run: bool = True
     idempotency_key: str = Field(min_length=1, max_length=255)
+
+    @model_validator(mode="after")
+    def require_bounded_research_topic(self) -> "IntelligenceRunRequest":
+        if self.video_intent is not None:
+            self.video_intent.validate_research_topic(self.niche)
+        return self
 
 
 class IntelligenceRunResponse(BaseModel):
@@ -83,7 +93,15 @@ class IntelligenceRunResponse(BaseModel):
     state: str
     dry_run: bool
     trace_id: str
-    output: dict[str, object] = Field(default_factory=dict)
+    output: dict[str, object] = Field(
+        default_factory=dict,
+        description=(
+            "May be empty while the job runs. For a completed job that created a brief, "
+            "read output.content_brief_id after the top-level state is succeeded. "
+            "The nested output.state can be completed."
+        ),
+        examples=[{}, {"state": "completed", "content_brief_id": "5fc23823-d276-4774-8b5d-a3cb3a60199d"}],
+    )
 
 
 class IntelligenceScheduleRequest(BaseModel):

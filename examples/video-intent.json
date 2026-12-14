@@ -1,0 +1,15 @@
+{
+  "contract_version": "VideoIntent@v1",
+  "objective": "Explain how a beginner can choose and fill one container for growing herbs on a small balcony.",
+  "visual_style": "hands_on_demonstration",
+  "audience": "First-time urban gardeners with limited outdoor space",
+  "language": "en",
+  "region": "US",
+  "duration_seconds": 60,
+  "required_actions": [
+    "Show the drainage holes in a suitable plant container.",
+    "Demonstrate filling the container with potting mix and placing an herb seedling."
+  ],
+  "requires_subject_motion": true,
+  "allow_still_fallback": false
+}

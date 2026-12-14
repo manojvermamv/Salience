@@ -1,11 +1,67 @@
 from datetime import UTC, datetime
+import gzip
 
 import httpx
 import pytest
 
-from salience.research.contracts import SourceFetchRequest
+from salience.research.contracts import SourceFetchError, SourceFetchRequest
 from salience.research.hacker_news import HackerNewsConnector
+from salience.research.http import bounded_get
 from salience.research.rss import ConfiguredRssResearchConnector, RssAtomConnector
+
+
+@pytest.mark.asyncio
+async def test_bounded_get_stops_reading_and_closes_an_oversize_stream() -> None:
+    chunks_read = []
+    closed = False
+
+    class FeedStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for chunk in (b"1234", b"5678", b"unneeded"):
+                chunks_read.append(chunk)
+                yield chunk
+
+        async def aclose(self):
+            nonlocal closed
+            closed = True
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(
+        lambda _: httpx.Response(200, stream=FeedStream()),
+    )) as client:
+        with pytest.raises(SourceFetchError, match="exceeded configured byte limit"):
+            await bounded_get(
+                client,
+                SourceFetchRequest("feed", "v1", "https://feeds.example/rss.xml",
+                                   frozenset({"feeds.example"}), 2, 5),
+                accepted_content_types=frozenset({"application/rss+xml"}),
+            )
+
+    assert chunks_read == [b"1234", b"5678"]
+    assert closed
+
+
+@pytest.mark.asyncio
+async def test_bounded_get_preserves_decoded_body_at_byte_limit() -> None:
+    body = b"<rss><channel/></rss>"
+    headers = {
+        "content-type": "application/rss+xml",
+        "content-encoding": "gzip",
+        "retry-after": "5",
+    }
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(
+        lambda _: httpx.Response(200, stream=httpx.ByteStream(gzip.compress(body)), headers=headers),
+    )) as client:
+        response = await bounded_get(
+            client,
+            SourceFetchRequest("feed", "v1", "https://feeds.example/rss.xml",
+                               frozenset({"feeds.example"}), 2, len(body)),
+            accepted_content_types=frozenset({"application/rss+xml"}),
+        )
+
+    assert response.content == body
+    assert response.headers["content-encoding"] == "gzip"
+    assert response.headers["retry-after"] == "5"
 
 
 @pytest.mark.asyncio
@@ -103,3 +159,80 @@ async def test_configured_rss_research_uses_the_native_research_result_contract(
 
     assert findings[0].trust_level == "untrusted_external"
     assert findings[0].provenance["connector"] == "rss_atom"
+
+
+@pytest.mark.asyncio
+async def test_structured_rss_research_selects_relevant_items_from_configured_feed():
+    from salience.research.contracts import VideoResearchRequest
+
+    feed = b"""<rss><channel>
+      <item><title>Seasonal office plants</title><guid>unrelated</guid>
+      <link>https://feeds.example/1</link></item>
+      <item><title>Repairing a bicycle chain</title><guid>relevant</guid>
+      <link>https://feeds.example/2</link></item>
+    </channel></rss>"""
+    connector = ConfiguredRssResearchConnector(
+        feed_urls=("https://feeds.example/rss.xml",),
+        allowed_domains=frozenset({"feeds.example"}),
+        timeout_seconds=2,
+        max_response_bytes=10_000,
+        client_factory=lambda: httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda request: httpx.Response(
+                200, content=feed, headers={"content-type": "application/rss+xml"},
+            )),
+        ),
+    )
+    findings = await connector.research_video(VideoResearchRequest(
+        topic="Bicycle chain", audience="beginners", language="en", region="GB",
+        questions=("Which chain maintenance steps can be verified?",),
+    ))
+    assert [finding.source_identity for finding in findings] == ["relevant"]
+    assert findings[0].verification_status == "unverified"
+
+
+@pytest.mark.asyncio
+async def test_structured_rss_search_uses_encoded_topic_and_locale():
+    from salience.research.contracts import VideoResearchRequest
+
+    seen = []
+
+    def serve(request):
+        seen.append(request.url)
+        return httpx.Response(200, content=b"""<rss><channel>
+          <item><title>Bicycle chain repair</title><guid>chain</guid>
+          <link>https://search.example/item</link></item>
+        </channel></rss>""", headers={"content-type": "application/rss+xml"})
+
+    connector = ConfiguredRssResearchConnector(
+        feed_urls=(),
+        search_urls=("https://search.example/rss?q={topic}&lang={language}&region={region}",),
+        allowed_domains=frozenset({"search.example"}),
+        timeout_seconds=2,
+        max_response_bytes=10_000,
+        client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(serve)),
+    )
+    findings = await connector.research_video(VideoResearchRequest(
+        topic="bicycle & chain", audience="beginners", language="pt-BR", region="BR",
+        questions=("Which maintenance steps are supported?",),
+    ))
+    assert dict(seen[0].params) == {"q": "bicycle & chain", "lang": "pt-BR", "region": "BR"}
+    assert [finding.source_identity for finding in findings] == ["chain"]
+
+
+@pytest.mark.asyncio
+async def test_structured_search_accepts_valid_empty_feed():
+    from salience.research.contracts import VideoResearchRequest
+
+    connector = ConfiguredRssResearchConnector(
+        feed_urls=(), search_urls=("https://search.example/rss?q={topic}",),
+        allowed_domains=frozenset({"search.example"}), timeout_seconds=2,
+        max_response_bytes=10_000,
+        client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(
+            lambda _: httpx.Response(
+                200, content=b"<rss><channel/></rss>", headers={"content-type": "application/rss+xml"},
+            ),
+        )),
+    )
+    assert await connector.research_video(VideoResearchRequest(
+        topic="Bicycle chain", audience="beginners", language="en", region="GB", questions=(),
+    )) == []

@@ -1,0 +1,522 @@
+{
+  "recorded_at": "2026-10-05T15:27:11.824698+00:00",
+  "status": "PASS_IMPLEMENTED_LOCAL_LEGACY_PUBLICATION_AND_NATIVE_SCHEDULE_FIXTURE_SCOPE_AFTER_ACCEPTED_REVIEW_CORRECTIONS",
+  "base_commit": "20be7815d5e5c95fea2161c908ce8ac5cae88ce6",
+  "qualified_application_commit": "a4b2368cdb463939d093020224a5b5667392aee6",
+  "scope": "Effects-disabled original governed-publication intake/outbox and paired native schedule conversion in isolated fixture mode. The job keeps dry_run=false only to honor the original GovernedPublicationWorkflow contract; the exact internal fixture publisher, zero publication budget and disabled effects prevent live send. Original identities/account binding/native approval-policy-rights checks remain pinned. Post-close cancellation that reads published now holds under LegacyPublicationRecoveryHeld without a canonical published or cancelled projection, event, settlement/release, output, or terminal job transition; normal published completion requires current stage authorization. Actual paired native schedule lifecycle remains separately source-bound. No live provider, production account/schedule routing, production recovery/alerts, P2 artifact, full RG1, or production-wide revocation is qualified.",
+  "commands": [
+    {
+      "suite": "focused",
+      "command_record": "artifacts/v4-legacy-publication/agents/publication_qualification/candidate-attempts/20261005T145455Z-final-focused-direct-cancel-regression/command-record.json",
+      "command_record_sha256": "72b7db51492c9e6c5099191a0fbc1a36dbedac599f27e47bbe026a4b9607d14f",
+      "command": [
+        "/home/admin/Salience/.venv/bin/python",
+        "-m",
+        "pytest",
+        "-p",
+        "no:cacheprovider",
+        "--tb=short",
+        "--junitxml=/tmp/salience-v4-publication-20261005/artifacts/v4-legacy-publication/agents/publication_qualification/candidate-attempts/20261005T145455Z-final-focused-direct-cancel-regression/junit.xml",
+        "-m",
+        "not live",
+        "-q",
+        "-rs",
+        "tests/integration/test_v4_legacy_publication.py",
+        "tests/integration/test_v4_native_publication_schedules.py",
+        "tests/integration/test_v4_runtime_waits.py::test_wait_binding_and_receipts_cannot_be_rewritten_or_destructively_downgraded",
+        "tests/integration/test_v4_runtime_waits.py::test_populated_owner_binding_cannot_be_rolled_back"
+      ],
+      "runner_invocation_argv": [
+        "/home/admin/Salience/.venv/bin/python",
+        "/tmp/salience-v4-publication-20261005/artifacts/v4-legacy-publication/agents/publication_qualification/run-publication-candidate.py",
+        "--tag",
+        "final-focused-direct-cancel-regression",
+        "--source-freeze",
+        "artifacts/v4-legacy-publication/agents/publication_qualification/source-freeze-direct-cancel-review.json",
+        "--pytest-arg=-m",
+        "--pytest-arg=not live",
+        "--pytest-arg=-q",
+        "--pytest-arg=-rs",
+        "--tests",
+        "tests/integration/test_v4_legacy_publication.py",
+        "tests/integration/test_v4_native_publication_schedules.py",
+        "tests/integration/test_v4_runtime_waits.py::test_wait_binding_and_receipts_cannot_be_rewritten_or_destructively_downgraded",
+        "tests/integration/test_v4_runtime_waits.py::test_populated_owner_binding_cannot_be_rolled_back"
+      ],
+      "tests": 21,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "seconds": 193.462,
+      "exit_code": 0,
+      "pytest_exit_code": 0,
+      "runner_exit_code": 0,
+      "runner_recovery": {
+        "reconstructed": false
+      },
+      "runner_harness_path": "artifacts/v4-legacy-publication/agents/publication_qualification/run-publication-candidate.py",
+      "runner_harness_sha256": "d979db69575b0461ce158990d8072933e94195b4703c3490d7501d52eae37589",
+      "run_source_freeze": "artifacts/v4-legacy-publication/agents/publication_qualification/source-freeze-direct-cancel-review.json",
+      "run_source_freeze_sha256": "2a7895d100016ded605ab71d6901e6a3cc264b8871a28d89b324a13d96ec1fb2",
+      "source_freeze_schema_normalization": {
+        "original_run_manifest_path": "artifacts/v4-legacy-publication/agents/publication_qualification/source-freeze-direct-cancel-review.json",
+        "original_run_manifest_sha256": "2a7895d100016ded605ab71d6901e6a3cc264b8871a28d89b324a13d96ec1fb2",
+        "original_files_representation": "path-to-SHA mapping",
+        "normalized_in_memory_only": true,
+        "normalized_pool_entries": 352,
+        "harness_origin": {
+          "mode": "inherited from referenced previous freeze",
+          "previous_freeze_path": "artifacts/v4-legacy-publication/agents/publication_qualification/source-freeze-final-v2.json",
+          "previous_freeze_sha256": "aa0a5a4087d607335973a7b57dbe627569ebe51d94c65785297f020d899206fa",
+          "expected_harness_path": "artifacts/v4-legacy-publication/agents/publication_qualification/run-publication-candidate.py",
+          "expected_harness_sha256": "d979db69575b0461ce158990d8072933e94195b4703c3490d7501d52eae37589"
+        }
+      },
+      "source_manifest": "artifacts/v4-legacy-publication/agents/publication_qualification/candidate-attempts/20261005T145455Z-final-focused-direct-cancel-regression/source-manifest-after.json",
+      "source_manifest_sha256": "58770492f647441bd718330a67d8980ed158426062a700aacd6efeded7c45578",
+      "junit": "artifacts/v4-legacy-publication/agents/publication_qualification/candidate-attempts/20261005T145455Z-final-focused-direct-cancel-regression/junit.xml",
+      "junit_sha256": "66aa753c57c01881b29c7f910fbd73d704c005263af4a521a0149ec644a137ef",
+      "log": "artifacts/v4-legacy-publication/agents/publication_qualification/candidate-attempts/20261005T145455Z-final-focused-direct-cancel-regression/pytest.log",
+      "log_sha256": "263be64795498e4db9776a6647b7edc239f69d33b0398bd12d928d4f9c2d4f0c",
+      "environment_source_record": "artifacts/v4-legacy-publication/agents/publication_qualification/candidate-attempts/20261005T145455Z-final-focused-direct-cancel-regression/environment-source.json",
+      "environment_source_record_sha256": "472db8a3ae8875a64c545c113708742ac4e8ac2d6839942f8cce24a991fc3de2",
+      "environment_source_record_contents": {
+        "database_identifier": "salience_pubq_94a6c4b8ac504cefae",
+        "temporal_endpoint": "172.20.0.3:7233",
+        "deployment_mode": "fixture",
+        "effects_enabled": "false",
+        "startup_pythonpath": "/tmp/salience-v4-publication-20261005/src:/tmp/salience-v4-publication-20261005/tests/integration"
+      },
+      "captured_environment_configuration": "artifacts/v4-legacy-publication/qualification-environment.json",
+      "captured_environment_configuration_sha256": "2d8a6cb9aea2271e225124430a93ab09ee4d3a9025c90f48bd4f5b4779a0233a",
+      "run_provenance": "artifacts/v4-legacy-publication/agents/publication_qualification/candidate-attempts/20261005T145455Z-final-focused-direct-cancel-regression/provenance.json",
+      "run_provenance_sha256": "f72e12ceae785b15c449ecd0d9b4f9f9cbf1afc0abd1f9bc15ac2a84a02e13a2"
+    },
+    {
+      "suite": "full",
+      "command_record": "artifacts/v4-legacy-publication/agents/publication_qualification/candidate-attempts/20261005T150256Z-final-full-direct-cancel-regression/command-record.json",
+      "command_record_sha256": "52dc19b6e735981c7b08334f2562dd5a13cc3044359ddd98231e5143effca580",
+      "command": [
+        "/home/admin/Salience/.venv/bin/python",
+        "-m",
+        "pytest",
+        "-p",
+        "no:cacheprovider",
+        "--tb=short",
+        "--junitxml=/tmp/salience-v4-publication-20261005/artifacts/v4-legacy-publication/agents/publication_qualification/candidate-attempts/20261005T150256Z-final-full-direct-cancel-regression/junit.xml",
+        "-m",
+        "not live",
+        "-q",
+        "-rs",
+        "tests/contracts",
+        "tests/unit",
+        "tests/integration",
+        "tests/e2e",
+        "tests/evals"
+      ],
+      "runner_invocation_argv": [
+        "/home/admin/Salience/.venv/bin/python",
+        "/tmp/salience-v4-publication-20261005/artifacts/v4-legacy-publication/agents/publication_qualification/run-publication-candidate-long.py",
+        "--tag",
+        "final-full-direct-cancel-regression",
+        "--source-freeze",
+        "artifacts/v4-legacy-publication/agents/publication_qualification/source-freeze-review-final.json",
+        "--pytest-arg=-m",
+        "--pytest-arg=not live",
+        "--pytest-arg=-q",
+        "--pytest-arg=-rs",
+        "--tests",
+        "tests/contracts",
+        "tests/unit",
+        "tests/integration",
+        "tests/e2e",
+        "tests/evals"
+      ],
+      "tests": 604,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "seconds": 816.261,
+      "exit_code": 0,
+      "pytest_exit_code": 0,
+      "runner_exit_code": 0,
+      "runner_recovery": {
+        "reconstructed": false
+      },
+      "runner_harness_path": "artifacts/v4-legacy-publication/agents/publication_qualification/run-publication-candidate-long.py",
+      "runner_harness_sha256": "a27654bec9bbc82ef051c90c9cd0a17b50ffd1d044a42cfb27ca44114eb7e243",
+      "run_source_freeze": "artifacts/v4-legacy-publication/agents/publication_qualification/source-freeze-review-final.json",
+      "run_source_freeze_sha256": "5b83e1af244aa110e6fdc9615f0ef25ebed92657479f01c0b1160e9af24526bc",
+      "source_freeze_schema_normalization": {
+        "original_run_manifest_path": "artifacts/v4-legacy-publication/agents/publication_qualification/source-freeze-review-final.json",
+        "original_run_manifest_sha256": "5b83e1af244aa110e6fdc9615f0ef25ebed92657479f01c0b1160e9af24526bc",
+        "original_files_representation": "path/SHA array",
+        "normalized_in_memory_only": true,
+        "normalized_pool_entries": 352,
+        "harness_origin": {
+          "mode": "directly recorded in freeze",
+          "previous_freeze_path": null,
+          "previous_freeze_sha256": null,
+          "expected_harness_path": "artifacts/v4-legacy-publication/agents/publication_qualification/run-publication-candidate-long.py",
+          "expected_harness_sha256": "a27654bec9bbc82ef051c90c9cd0a17b50ffd1d044a42cfb27ca44114eb7e243"
+        }
+      },
+      "source_manifest": "artifacts/v4-legacy-publication/agents/publication_qualification/candidate-attempts/20261005T150256Z-final-full-direct-cancel-regression/source-manifest-after.json",
+      "source_manifest_sha256": "ab27884062b1419152d376e41964fcd70514270a71dd4838279e6703763479a9",
+      "junit": "artifacts/v4-legacy-publication/agents/publication_qualification/candidate-attempts/20261005T150256Z-final-full-direct-cancel-regression/junit.xml",
+      "junit_sha256": "1ce29aadad1dc9d27346017f2180cbe2f428f87cff36cc3698e51bc53baa1c65",
+      "log": "artifacts/v4-legacy-publication/agents/publication_qualification/candidate-attempts/20261005T150256Z-final-full-direct-cancel-regression/pytest.log",
+      "log_sha256": "071928ff037130255b920a7ecfd50765e16b06c5f78c28f5f497811cf9499d51",
+      "environment_source_record": "artifacts/v4-legacy-publication/agents/publication_qualification/candidate-attempts/20261005T150256Z-final-full-direct-cancel-regression/environment-source.json",
+      "environment_source_record_sha256": "04a5d5938cc46c4e54177758fe12abdd05b4c676ef772532e1ec8611d8742033",
+      "environment_source_record_contents": {
+        "database_identifier": "salience_pubq_0187d4603c114cae87",
+        "temporal_endpoint": "172.20.0.3:7233",
+        "deployment_mode": "fixture",
+        "effects_enabled": "false",
+        "startup_pythonpath": "/tmp/salience-v4-publication-20261005/src:/tmp/salience-v4-publication-20261005/tests/integration"
+      },
+      "captured_environment_configuration": "artifacts/v4-legacy-publication/qualification-environment.json",
+      "captured_environment_configuration_sha256": "2d8a6cb9aea2271e225124430a93ab09ee4d3a9025c90f48bd4f5b4779a0233a",
+      "run_provenance": "artifacts/v4-legacy-publication/agents/publication_qualification/candidate-attempts/20261005T150256Z-final-full-direct-cancel-regression/provenance.json",
+      "run_provenance_sha256": "96add50688cc07585ddcf5e16b3ab8e82888fbb22ee320554d919089edf5bff2"
+    }
+  ],
+  "test_result_interpretation": "Current counts come from the fresh final JUnit reports and observed pytest/runner exits; the 3986 pre-review 20/603 candidate is retained separately as superseded, not merged into current counts.",
+  "retained_superseded_focused_candidate": {
+    "status": "SUPERSEDED_HISTORICAL_CANDIDATE_NOT_FINAL_SOURCE_POOL",
+    "counted_in_final_focused_or_full_totals": false,
+    "pytest_exit_code": 0,
+    "runner_exit_code": 1,
+    "tests": 178,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "runner_recovery": {
+      "reconstructed": true,
+      "exception": "NameError: name sha256 is not defined while writing source_pool_sha256_before/after after pytest result 0 was saved.",
+      "traceback": {
+        "path": "artifacts/v4-legacy-publication/agents/publication_qualification/candidate-attempts/20261005T124637Z-final-focused-publication-cutover-v2/runner-failure.txt",
+        "sha256": "690b09d9724424f89b986a20f9f62dac1184a63e5dd7b6f416c1578ac87a0c12"
+      },
+      "artifacts_used": [
+        {
+          "path": "artifacts/v4-legacy-publication/agents/publication_qualification/candidate-attempts/20261005T124637Z-final-focused-publication-cutover-v2/junit.xml",
+          "sha256": "d51fb8c88157adbf00a4553156ac83c65d4402963a049026adf542b9bded1408"
+        },
+        {
+          "path": "artifacts/v4-legacy-publication/agents/publication_qualification/candidate-attempts/20261005T124637Z-final-focused-publication-cutover-v2/pytest.log",
+          "sha256": "18e90651f879370e4712a7588291067c5edafb202c3deba517756d7469274e20"
+        },
+        {
+          "path": "artifacts/v4-legacy-publication/agents/publication_qualification/candidate-attempts/20261005T124637Z-final-focused-publication-cutover-v2/provenance.json",
+          "sha256": "5501fe5c57a2303266dbe4ac944dd5212d2fc6f42423c3a51b114d01018696d6"
+        },
+        {
+          "path": "artifacts/v4-legacy-publication/agents/publication_qualification/candidate-attempts/20261005T124637Z-final-focused-publication-cutover-v2/source-manifest-after.json",
+          "sha256": "925b8b6c841baeb2c4956c0f6216fa4d84ca3e6451e178a6fb3d5f0d16fc1fd2"
+        },
+        {
+          "path": "artifacts/v4-legacy-publication/agents/publication_qualification/candidate-attempts/20261005T124637Z-final-focused-publication-cutover-v2/source-manifest-before.json",
+          "sha256": "bb8ff2ffd4a5eaafadba622ce4f4db5efffce8d939b152e188df27aa3cc94446"
+        },
+        {
+          "path": "artifacts/v4-legacy-publication/agents/publication_qualification/candidate-attempts/20261005T124637Z-final-focused-publication-cutover-v2/environment-source.json",
+          "sha256": "b3287a0268174365ffe82a0b7776627412487333ff534594ffa59c83f7441a01"
+        },
+        {
+          "path": "artifacts/v4-legacy-publication/agents/publication_qualification/candidate-attempts/20261005T124637Z-final-focused-publication-cutover-v2/runner-failure.txt",
+          "sha256": "690b09d9724424f89b986a20f9f62dac1184a63e5dd7b6f416c1578ac87a0c12"
+        }
+      ],
+      "timing_origin": {
+        "pytest_subprocess_elapsed_seconds": 397.393,
+        "pytest_reported_testsuite_seconds": 395.17,
+        "import_check_subprocess_elapsed_seconds": 0.515,
+        "migration_subprocess_elapsed_seconds": 1.262,
+        "overall_elapsed_seconds": null,
+        "reason_overall_elapsed_not_recorded": "Actual harness errored after subprocess completion but before command-record serialization; only per-command monotonic timings and pytest-reported suite time are preserved."
+      }
+    },
+    "command_record": "artifacts/v4-legacy-publication/agents/publication_qualification/candidate-attempts/20261005T124637Z-final-focused-publication-cutover-v2/command-record.json",
+    "command_record_sha256": "57b44a83902959a9f8fef64b404a39c3ac231357b74cc360e7e7151288970f4c",
+    "junit": "artifacts/v4-legacy-publication/agents/publication_qualification/candidate-attempts/20261005T124637Z-final-focused-publication-cutover-v2/junit.xml",
+    "junit_sha256": "d51fb8c88157adbf00a4553156ac83c65d4402963a049026adf542b9bded1408",
+    "pytest_log": "artifacts/v4-legacy-publication/agents/publication_qualification/candidate-attempts/20261005T124637Z-final-focused-publication-cutover-v2/pytest.log",
+    "pytest_log_sha256": "18e90651f879370e4712a7588291067c5edafb202c3deba517756d7469274e20",
+    "source_manifest": "artifacts/v4-legacy-publication/agents/publication_qualification/candidate-attempts/20261005T124637Z-final-focused-publication-cutover-v2/source-manifest-after.json",
+    "source_manifest_sha256": "925b8b6c841baeb2c4956c0f6216fa4d84ca3e6451e178a6fb3d5f0d16fc1fd2",
+    "source_freeze": "artifacts/v4-legacy-publication/agents/publication_qualification/source-freeze-v2-preliminary.json",
+    "source_freeze_sha256": "ddc7a10c9a91ec63610f9ca0b0d297811e58b69192c2fcbcf5a54f84077ded6d",
+    "historical_pool_file_count": 352,
+    "historical_pool_sha256": "312ab45d25873d054ecfa0110c8a95085b6196de29b919c2342898c42cb71183",
+    "runner_harness_sha256": "65e2618c5fedaf7e3da1c90a67b73c2656b397792032fbb6f992712550417b69"
+  },
+  "locked_source_files": 352,
+  "source_freeze": "artifacts/v4-legacy-publication/agents/publication_qualification/source-freeze-review-final.json",
+  "source_freeze_sha256": "5b83e1af244aa110e6fdc9615f0ef25ebed92657479f01c0b1160e9af24526bc",
+  "application_evidence_lock_sha256": "a972dfadd0f72bdf86c52969a55c94c2fa17ff29a07b4cf8c8d21ff9dc55b08c",
+  "local_temporal_scope": "actual SDK schedule control and disposable isolated Temporal target; not production schedule inventory/routing",
+  "production_effects_enabled": false,
+  "RG0": "HELD",
+  "RG1": "HELD",
+  "P2-P7": "GATED",
+  "P6": "DISABLED",
+  "main_merge": "NOT AUTHORIZED",
+  "formal_pr_approval": "NOT RUN",
+  "independent_review": "Corrected-publication rereview completed with verdict NO_FINDINGS_WITHIN_REVIEWED_FIXTURE_CORRECTION_SCOPE for application a4b2368cdb463939d093020224a5b5667392aee6 and documentation/observed HEAD d0311725686d81b7b4747c2d6225986e5ea3a524; meta-review ACCEPT with zero issues. This review covers only that earlier fixture-correction slice and does not review current application 7878208 or authorize production.",
+  "remaining_goal": [
+    "deployment-specific supported routing, live schedule inventory, fencing, drain, rollback and operator recovery",
+    "general versioned policy/registry eligibility and production account/provider qualification",
+    "typed production recovery workers and external durable alerts/on-call delivery",
+    "retained RG0/RG1 production prerequisites and final published-head CI/protection readback"
+  ],
+  "preserved_boundaries": {
+    "original_goal_cycle_context_operation_and_schedule_ids": true,
+    "publication_budget_exactly_zero": true,
+    "internal_fixture_adapter_only": true,
+    "production_effects_enabled": false,
+    "canonical_resume_ingress_creates_no_job_directly": true,
+    "expired_permit_receipt_recovery_requires_separate_current_scope_and_typed_hold": true,
+    "production_wide_cross_service_revocation_qualified": false
+  },
+  "superseded_pre_review_qualification": {
+    "status": "SUPERSEDED_AFTER_ACCEPTED_INDEPENDENT_REVIEW_FINDINGS; NOT CURRENT QUALIFICATION",
+    "application_commit": "3986a1de43d1ca8e9ca84e7c69dedbe698b3d312",
+    "documentation_commit": "9bf888cfd983ce502b46f9a0683c219fe24f002a",
+    "focused_tests": 20,
+    "full_tests": 603,
+    "failures": 0,
+    "errors": 0,
+    "skips": 0,
+    "source_files": 352,
+    "source_freeze": "artifacts/v4-legacy-publication/agents/publication_qualification/source-freeze-final-v2.json",
+    "source_freeze_sha256": "aa0a5a4087d607335973a7b57dbe627569ebe51d94c65785297f020d899206fa",
+    "evidence_report": "docs/v4/legacy-publication-evidence.json",
+    "evidence_report_sha256": "3e6384209f059306326254df53c6580cf3f5a5efd431d66e307d062957d21a30",
+    "commands": [
+      {
+        "suite": "focused",
+        "tests": 20,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "pytest_exit_code": 0,
+        "runner_exit_code": 0,
+        "command_record": "artifacts/v4-legacy-publication/agents/publication_qualification/candidate-attempts/20261005T132139Z-final-focused-guard-reason-regression/command-record.json",
+        "command_record_sha256": "4371a6c62b6415c9f3496116354ede5f8c9ac410ede00183607470356afe82ef",
+        "junit": "artifacts/v4-legacy-publication/agents/publication_qualification/candidate-attempts/20261005T132139Z-final-focused-guard-reason-regression/junit.xml",
+        "junit_sha256": "fe902a5785d94144ef671fdf2e211d654a522920004386f1de06b10cd3dbff63",
+        "log": "artifacts/v4-legacy-publication/agents/publication_qualification/candidate-attempts/20261005T132139Z-final-focused-guard-reason-regression/pytest.log",
+        "log_sha256": "f782a106798272b82e4748c3881c09e4d5ed8cdb2bcfbdbdc23a1338c30fe646",
+        "run_source_freeze": "artifacts/v4-legacy-publication/agents/publication_qualification/source-freeze-final-v2.json",
+        "run_source_freeze_sha256": "aa0a5a4087d607335973a7b57dbe627569ebe51d94c65785297f020d899206fa",
+        "source_manifest": "artifacts/v4-legacy-publication/agents/publication_qualification/candidate-attempts/20261005T132139Z-final-focused-guard-reason-regression/source-manifest-after.json",
+        "source_manifest_sha256": "ce99f7cf960725f6f79b9b5b2470ace3ea3e680ad852c9564b88c4e81edd3f59",
+        "environment_source_record": "artifacts/v4-legacy-publication/agents/publication_qualification/candidate-attempts/20261005T132139Z-final-focused-guard-reason-regression/environment-source.json",
+        "environment_source_record_sha256": "64217dbb1f8a5ee08c6571aa3364223268e7b013e65a85b34b159ac126a18c4f",
+        "runner_harness_sha256": "d979db69575b0461ce158990d8072933e94195b4703c3490d7501d52eae37589"
+      },
+      {
+        "suite": "full",
+        "tests": 603,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "pytest_exit_code": 0,
+        "runner_exit_code": 0,
+        "command_record": "artifacts/v4-legacy-publication/agents/publication_qualification/candidate-attempts/20261005T132549Z-final-full-non-live-publication-cutover-v2/command-record.json",
+        "command_record_sha256": "e51ae478f14bff478d81e584f55f64c78117b84dbc9604cf7e973bc0f84a5e81",
+        "junit": "artifacts/v4-legacy-publication/agents/publication_qualification/candidate-attempts/20261005T132549Z-final-full-non-live-publication-cutover-v2/junit.xml",
+        "junit_sha256": "1ee42a743548fcc56f72192953ee611e29ea4af88e00741a762a1b1426d9f9cc",
+        "log": "artifacts/v4-legacy-publication/agents/publication_qualification/candidate-attempts/20261005T132549Z-final-full-non-live-publication-cutover-v2/pytest.log",
+        "log_sha256": "9aa57904b8c95e1dc3c2629e7abd17e2e39e93c26738dbb31d6ff4320002c3c6",
+        "run_source_freeze": "artifacts/v4-legacy-publication/agents/publication_qualification/source-freeze-final-v2.json",
+        "run_source_freeze_sha256": "aa0a5a4087d607335973a7b57dbe627569ebe51d94c65785297f020d899206fa",
+        "source_manifest": "artifacts/v4-legacy-publication/agents/publication_qualification/candidate-attempts/20261005T132549Z-final-full-non-live-publication-cutover-v2/source-manifest-after.json",
+        "source_manifest_sha256": "b619a9db64e77ccb4642c4f6f05b52d39ca50e1cf5b71ea7a679e8a8b64daf86",
+        "environment_source_record": "artifacts/v4-legacy-publication/agents/publication_qualification/candidate-attempts/20261005T132549Z-final-full-non-live-publication-cutover-v2/environment-source.json",
+        "environment_source_record_sha256": "05ab0d8c8a04f19614f6f88a87cbfce61439aa23a1846bffaf7acd17485fc2cb",
+        "runner_harness_sha256": "d979db69575b0461ce158990d8072933e94195b4703c3490d7501d52eae37589"
+      }
+    ],
+    "superseded_reason": "The exact 3986 head was reviewed; GPT-6.1 found P1 and P3 and GPT-5.6 accepted both. This successful 20/603 run remains historical and is not the post-correction qualification."
+  },
+  "review_correction_provenance": {
+    "initial_independent_review": {
+      "result": "artifacts/v4-legacy-publication/agents/publication_independent_review/read-only-review-result.json",
+      "result_sha256": "3eb8d5315edd9798bb59ade8b62b2b4c6d2c19c3c5d96513e62ad93301efbf2b",
+      "findings_report": "artifacts/v4-legacy-publication/agents/publication_independent_review/findings.md",
+      "findings_report_sha256": "d154e13a1ab393ca83e771891fef48f2345ebe3a0532e7d3fd575ba15d195c68",
+      "review_report_sha256": "d154e13a1ab393ca83e771891fef48f2345ebe3a0532e7d3fd575ba15d195c68",
+      "verdict": "CHANGES_REQUIRED",
+      "scope": "READ_ONLY static independent review",
+      "reproduced_at_initial_review": false,
+      "findings": [
+        {
+          "priority": "P1",
+          "kind": "published cancellation success projection after closure",
+          "file": "src/salience/cycles/legacy_publication_runtime.py",
+          "line": 326,
+          "reproduced": false
+        },
+        {
+          "priority": "P3",
+          "kind": "active publication invocation documentation contradiction",
+          "file": "docs/v4/legacy-dispatch-contract.md",
+          "line": 15
+        }
+      ]
+    },
+    "initial_meta_review": {
+      "result": "artifacts/v4-legacy-publication/agents/publication_meta_review/result.json",
+      "result_sha256": "db3977128e60d2b0d6cd77c6a8a64c827aff319586f70f5f9bb947fb62cfdbda",
+      "report": "artifacts/v4-legacy-publication/agents/publication_meta_review/meta-review.md",
+      "report_sha256": "ad848de07de66ce5efa0cde78c1859e1b237ccfdb59f1d2dcb8a33532cdf47cd",
+      "meta_report_sha256": "ad848de07de66ce5efa0cde78c1859e1b237ccfdb59f1d2dcb8a33532cdf47cd",
+      "verdict": "ACCEPT_BOTH_REVIEW_FINDINGS"
+    },
+    "user_authorization": {
+      "path": "artifacts/v4-legacy-publication/review-fixes-user-authorization.json",
+      "sha256": "c07a6670ab5d83f42d448630045be323b01b02cb1c1b8e06d633bdcb6b3f931b",
+      "record": {
+        "recorded_at": "2026-10-05T14:53:06.054617+00:00",
+        "source": "Current conversation user continuation immediately following the assistant approval request for accepted P1 and P3 findings",
+        "user_message_verbatim": "While keep going, check any worktree is seperately leaved, if leave than it should be merged in current branch.\n\nOne more major thing, just don't patches the code as per needed over older code (This way codebase getting more complex over time), if needed the architecture file redesign that go step by step in every items/phases.\nUse superpowers plugins",
+        "preceding_approval_request": "Approve GPT-6-Luna-Max to implement both fixes and rerun qualification?",
+        "authorization_kind": "User instruction to continue the existing reviewed two-fix work; contextual authorization, not a separately stated yes/approve-both quote",
+        "authorized_findings": [
+          "P1 published cancellation must preserve original receipt/liability under nonretryable LegacyPublicationRecoveryHeld with no terminal business writes",
+          "P3 default profile denies publication; explicitly enabled fixture profile admits signed canonical publication"
+        ],
+        "authorized_related_work": [
+          "Architecture assessment and simplification",
+          "Deterministic regression and fresh qualification",
+          "Evidence/documentation reconciliation",
+          "Worktree consolidation",
+          "Superpowers use (installed by subsequent explicit plugin-management add request)"
+        ],
+        "approved_scope": "Initial accepted P1/P3 corrections and existing active goal continuation",
+        "new_review_driven_edits": "Require actual GPT6.1 read-only findings thenGPT5.6 meta-review and userapproval, per prior instruction",
+        "constraints": [
+          "production disabled",
+          "RG0/RG1 held",
+          "P2-P7 gated",
+          "P6 disabled",
+          "main unmerged",
+          "preserve item7 and parallel extension"
+        ],
+        "review_head": "9bf888cfd983ce502b46f9a0683c219fe24f002a"
+      },
+      "scope": [
+        "P1 post-close published-cancellation projection",
+        "P3 default-versus-opt-in signed publication intake wording"
+      ]
+    },
+    "direct_p1_red": {
+      "run_dir": "artifacts/v4-legacy-publication/agents/publication_qualification/candidate-attempts/20261005T143842Z-direct-published-cancel-red",
+      "junit": "artifacts/v4-legacy-publication/agents/publication_qualification/candidate-attempts/20261005T143842Z-direct-published-cancel-red/junit.xml",
+      "junit_sha256": "751a2631e8d30bfac84ac92e53eb538dc232aaef9abfea756b2996dcde59a1c4",
+      "pytest_log": "artifacts/v4-legacy-publication/agents/publication_qualification/candidate-attempts/20261005T143842Z-direct-published-cancel-red/pytest.log",
+      "pytest_log_sha256": "98d4712585b0e9584450c781d6e16571428944de41dc769627734d752d2052f6",
+      "command_record": "artifacts/v4-legacy-publication/agents/publication_qualification/candidate-attempts/20261005T143842Z-direct-published-cancel-red/command-record.json",
+      "command_record_sha256": "fff053d87399c63f7b0821f71a72a9116e985464ee4fc2fab009516bc84c7613",
+      "test_name": "test_post_close_cancel_reads_published_then_holds_original_liability",
+      "tests": 1,
+      "expected_failures": 1,
+      "errors": 0,
+      "skipped": 0,
+      "observed": "real pinned cancel activity read back published after close and exercised the pre-fix success projection"
+    },
+    "corrected_qualification": {
+      "focused_tests": 21,
+      "full_non_live_tests": 604,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "application_commit": "a4b2368cdb463939d093020224a5b5667392aee6",
+      "source_files": 352,
+      "direct_cancel_test": "test_post_close_cancel_reads_published_then_holds_original_liability",
+      "p3_signed_api_test": "test_signed_publication_routes_sdk_cli_and_safe_default_denial",
+      "exact_head_rereview": "COMPLETE for application a4b2368cdb463939d093020224a5b5667392aee6 with documentation/observed HEAD d0311725686d81b7b4747c2d6225986e5ea3a524; verdict NO_FINDINGS_WITHIN_REVIEWED_FIXTURE_CORRECTION_SCOPE; this does not review application 7878208.",
+      "exact_head_rereview_artifacts": {
+        "independent_review_findings": {
+          "path": "artifacts/v4-next-p1/agents/task-09-doc-reconciliation/corrected-publication-rereview/findings.md",
+          "sha256": "483b57e8ae1aee0993dea01d8e9c5b50f5add3bed0f9bb04887ecc2e013117d5",
+          "status": "PRESENT"
+        },
+        "independent_review_result": {
+          "path": "artifacts/v4-next-p1/agents/task-09-doc-reconciliation/corrected-publication-rereview/read-only-review-result.json",
+          "sha256": "3ed1e9052513a850a878a802f0d5137f69275c34d9b25e16f73d5baccbe6d992",
+          "status": "PRESENT"
+        },
+        "meta_review_report": {
+          "path": "artifacts/v4-next-p1/agents/task-09-doc-reconciliation/corrected-publication-rereview/meta-review.md",
+          "sha256": "507d7c5422f43f28cb953ffa34d472ad7933def6da6b2dce1a30119624c4b96e",
+          "status": "PRESENT"
+        },
+        "meta_review_result": {
+          "path": "artifacts/v4-next-p1/agents/task-09-doc-reconciliation/corrected-publication-rereview/meta-review-result.json",
+          "sha256": "169129ec9673cd98c0545b17152d3246921b8bee34b45e9a257c60295b0dee3e",
+          "status": "PRESENT"
+        }
+      },
+      "qualification_scope": "HISTORICAL_A4_FIXTURE_QUALIFICATION"
+    },
+    "corrected_publication_rereview_scope": {
+      "reviewed_application_commit": "a4b2368cdb463939d093020224a5b5667392aee6",
+      "documentation_context_head": "d0311725686d81b7b4747c2d6225986e5ea3a524",
+      "observed_head": "d0311725686d81b7b4747c2d6225986e5ea3a524",
+      "verdict": "NO_FINDINGS_WITHIN_REVIEWED_FIXTURE_CORRECTION_SCOPE",
+      "findings": 0,
+      "meta_review_verdict": "ACCEPT",
+      "meta_review_issues": 0,
+      "current_application_reviewed": false,
+      "targeted_five_case_rerun": {
+        "tests": 5,
+        "passed": 5,
+        "seconds": 19.97,
+        "reported_by": "root orchestrator",
+        "executed_by_meta_reviewer": false,
+        "standalone_junit_or_log_found": false
+      },
+      "artifacts": {
+        "independent_review_findings": {
+          "path": "artifacts/v4-next-p1/agents/task-09-doc-reconciliation/corrected-publication-rereview/findings.md",
+          "sha256": "483b57e8ae1aee0993dea01d8e9c5b50f5add3bed0f9bb04887ecc2e013117d5",
+          "status": "PRESENT"
+        },
+        "independent_review_result": {
+          "path": "artifacts/v4-next-p1/agents/task-09-doc-reconciliation/corrected-publication-rereview/read-only-review-result.json",
+          "sha256": "3ed1e9052513a850a878a802f0d5137f69275c34d9b25e16f73d5baccbe6d992",
+          "status": "PRESENT"
+        },
+        "meta_review_report": {
+          "path": "artifacts/v4-next-p1/agents/task-09-doc-reconciliation/corrected-publication-rereview/meta-review.md",
+          "sha256": "507d7c5422f43f28cb953ffa34d472ad7933def6da6b2dce1a30119624c4b96e",
+          "status": "PRESENT"
+        },
+        "meta_review_result": {
+          "path": "artifacts/v4-next-p1/agents/task-09-doc-reconciliation/corrected-publication-rereview/meta-review-result.json",
+          "sha256": "169129ec9673cd98c0545b17152d3246921b8bee34b45e9a257c60295b0dee3e",
+          "status": "PRESENT"
+        }
+      }
+    }
+  },
+  "current_publication_recovery_hold_increment": {
+    "status": "PASS_LOCAL_FIXTURE_SCOPE; this is distinct from the historical A4 qualification above.",
+    "application_commit": "7878208e7a353f93bb70279ad0dd7f0760f93ec4",
+    "evidence": "docs/v4/publication-recovery-hold-evidence.json",
+    "evidence_sha256": "8570f08fa127f7ed62c26e476b3dd0e3b4679d59d7bdef65aa26b051a8c3a4b0",
+    "focused_tests": 116,
+    "full_non_live_tests": 614,
+    "source_files": 356,
+    "source_lock_sha256": "d1d9f95af6f67192eb70c57bde2e066763ef1dadca6c5f58809e2833bc7ed638",
+    "review_scope_note": "The corrected-publication rereview remains scoped to A4/d031172 and did not review this increment.",
+    "production_effects_enabled": false,
+    "RG0": "HELD",
+    "RG1": "HELD",
+    "P2-P7": "OPEN_OR_HELD"
+  }
+}

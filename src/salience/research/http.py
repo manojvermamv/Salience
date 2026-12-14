@@ -46,24 +46,39 @@ async def bounded_get(
     accepted_content_types: frozenset[str],
 ) -> httpx.Response:
     assert_network_scope(request.url, request.allowed_domains)
-    response = await client.get(
+    async with client.stream(
+        "GET",
         request.url,
         follow_redirects=False,
         timeout=request.timeout_seconds,
-    )
-    if response.is_redirect:
-        location = response.headers.get("location")
-        if location:
-            assert_network_scope(urljoin(request.url, location), request.allowed_domains)
-        raise SourceFetchError("redirected source fetches require an explicit configured URL")
-    if response.is_error:
-        raise SourceFetchError(f"source request failed with HTTP {response.status_code}")
-    content_type = response.headers.get("content-type", "").split(";", 1)[0].lower()
-    if content_type and content_type not in accepted_content_types:
-        raise SourceFetchError(f"unexpected source content type: {content_type}")
-    if len(response.content) > request.max_response_bytes:
-        raise SourceFetchError("source response exceeded configured byte limit")
-    return response
+    ) as response:
+        if response.is_redirect:
+            location = response.headers.get("location")
+            if location:
+                assert_network_scope(urljoin(request.url, location), request.allowed_domains)
+            raise SourceFetchError("redirected source fetches require an explicit configured URL")
+        if response.is_error:
+            raise SourceFetchError(f"source request failed with HTTP {response.status_code}")
+        content_type = response.headers.get("content-type", "").split(";", 1)[0].lower()
+        if content_type and content_type not in accepted_content_types:
+            raise SourceFetchError(f"unexpected source content type: {content_type}")
+
+        body = bytearray()
+        async for chunk in response.aiter_bytes():
+            if len(body) + len(chunk) > request.max_response_bytes:
+                raise SourceFetchError("source response exceeded configured byte limit")
+            body.extend(chunk)
+
+        # Restore transport headers after constructing the already decoded body.
+        buffered = httpx.Response(
+            response.status_code,
+            content=bytes(body),
+            request=response.request,
+            extensions=response.extensions,
+            default_encoding=response.default_encoding,
+        )
+        buffered.headers = response.headers
+        return buffered
 
 
 def rate_limit_metadata(response: httpx.Response) -> dict[str, str]:

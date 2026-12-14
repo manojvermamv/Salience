@@ -8,6 +8,10 @@ from pathlib import Path
 from typing import Mapping
 
 
+def resolve_worker_queue(values: Mapping[str, str]) -> str:
+    return values.get("WORKER_TASK_QUEUE") or "salience-phase-one"
+
+
 class ConfigurationError(ValueError):
     """Raised when a required process setting is missing or invalid."""
 
@@ -32,7 +36,7 @@ class Settings:
     object_store_endpoint: str
     worker_task_queue: str
     mock_effect_provider_url: str
-    control_plane_token: SecretReference
+    control_plane_token: SecretReference | None
     model_runtime_id: str | None
     model_base_url: str | None
     model_name: str | None
@@ -54,6 +58,7 @@ class Settings:
     creative_provider_timeout_seconds: int
     creative_temp_directory: Path
     creative_synthesia_secret_ref: SecretReference | None
+    research_rss_search_urls: tuple[str, ...] = ()
 
     @classmethod
     def from_environment(cls) -> "Settings":
@@ -64,6 +69,14 @@ class Settings:
         token = values.get("CONTROL_PLANE_TOKEN", "").strip()
         if not token:
             raise ConfigurationError("CONTROL_PLANE_TOKEN must be non-empty")
+        return cls._settings(values, SecretReference("env://CONTROL_PLANE_TOKEN"))
+
+    @classmethod
+    def for_worker(cls) -> "Settings":
+        return cls._settings(os.environ, None)
+
+    @classmethod
+    def _settings(cls, values: Mapping[str, str], token_ref: SecretReference | None) -> "Settings":
         return cls(
             database_url=values.get(
                 "DATABASE_URL",
@@ -71,17 +84,18 @@ class Settings:
             ),
             temporal_target=values.get("TEMPORAL_TARGET", "temporal:7233"),
             object_store_endpoint=values.get("OBJECT_STORE_ENDPOINT", "http://garage:3900"),
-            worker_task_queue=values.get("WORKER_TASK_QUEUE", "salience-phase-one"),
+            worker_task_queue=resolve_worker_queue(values),
             mock_effect_provider_url=values.get(
                 "MOCK_EFFECT_PROVIDER_URL", "http://mock-effect-provider:8081"
             ),
-            control_plane_token=SecretReference("env://CONTROL_PLANE_TOKEN"),
+            control_plane_token=token_ref,
             model_runtime_id=_optional_value(values, "MODEL_RUNTIME_ID"),
             model_base_url=_optional_value(values, "MODEL_BASE_URL"),
             model_name=_optional_value(values, "MODEL_NAME"),
             model_secret_ref=_optional_secret_reference(values, "MODEL_SECRET_REF"),
             research_allowed_domains=_domain_list(values),
             research_rss_feed_urls=_url_list(values, "RESEARCH_RSS_FEED_URLS"),
+            research_rss_search_urls=_url_list(values, "RESEARCH_RSS_SEARCH_URLS"),
             research_request_timeout_seconds=_positive_integer(
                 values, "RESEARCH_REQUEST_TIMEOUT_SECONDS", default=15
             ),

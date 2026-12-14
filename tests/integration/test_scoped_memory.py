@@ -1,3 +1,4 @@
+from datetime import UTC, datetime, timedelta
 import os
 from uuid import uuid4
 
@@ -44,3 +45,24 @@ async def test_memory_retrieval_never_returns_another_programs_records() -> None
     assert await repository.retrieve(
         program_id=second_program.content_program_id, scopes={"semantic"}
     ) == []
+
+
+    context = TrustContext.internal_memory_writer("test://memory", scopes=frozenset({"semantic"}))
+    with pytest.raises(ValueError, match="workspace"):
+        await repository.record(
+            workspace_id=first_workspace.workspace_id,
+            program_id=second_program.content_program_id,
+            record=MemoryRecordInput(scope="semantic", content={"audience": "Wrong workspace"}),
+            context=context,
+        )
+    await repository.record(
+        workspace_id=first_workspace.workspace_id,
+        program_id=first_program.content_program_id,
+        record=MemoryRecordInput(
+            scope="semantic", content={"audience": "Old"},
+            valid_until=datetime.now(UTC) - timedelta(days=1),
+        ),
+        context=context,
+    )
+    retrieved = await repository.retrieve(program_id=first_program.content_program_id, scopes={"semantic"})
+    assert [row.content for row in retrieved] == [{"audience": "A"}]

@@ -1,0 +1,445 @@
+{
+  "inspected_at": "2026-10-05T03:14:43.864463+00:00",
+  "commit": "4bbffb61338d27a9da59ec07154e67794007e8cb",
+  "enforcement_status": "PASS",
+  "ci_status": "PASS",
+  "merge_status": "CHECKS PASS; independent PR approval still required",
+  "errors": [],
+  "responses": {
+    "protection": {
+      "url": "https://api.github.com/repos/manojvermamv/Salience/branches/main/protection",
+      "required_status_checks": {
+        "url": "https://api.github.com/repos/manojvermamv/Salience/branches/main/protection/required_status_checks",
+        "strict": true,
+        "contexts": [
+          "verify",
+          "p0-regression"
+        ],
+        "contexts_url": "https://api.github.com/repos/manojvermamv/Salience/branches/main/protection/required_status_checks/contexts",
+        "checks": [
+          {
+            "context": "verify",
+            "app_id": 15368
+          },
+          {
+            "context": "p0-regression",
+            "app_id": 15368
+          }
+        ]
+      },
+      "required_pull_request_reviews": {
+        "url": "https://api.github.com/repos/manojvermamv/Salience/branches/main/protection/required_pull_request_reviews",
+        "dismiss_stale_reviews": true,
+        "require_code_owner_reviews": false,
+        "require_last_push_approval": true,
+        "required_approving_review_count": 1
+      },
+      "required_signatures": {
+        "url": "https://api.github.com/repos/manojvermamv/Salience/branches/main/protection/required_signatures",
+        "enabled": false
+      },
+      "enforce_admins": {
+        "url": "https://api.github.com/repos/manojvermamv/Salience/branches/main/protection/enforce_admins",
+        "enabled": true
+      },
+      "required_linear_history": {
+        "enabled": false
+      },
+      "allow_force_pushes": {
+        "enabled": false
+      },
+      "allow_deletions": {
+        "enabled": false
+      },
+      "block_creations": {
+        "enabled": false
+      },
+      "required_conversation_resolution": {
+        "enabled": true
+      },
+      "lock_branch": {
+        "enabled": false
+      },
+      "allow_fork_syncing": {
+        "enabled": false
+      }
+    },
+    "rulesets": [],
+    "effective_rules": [],
+    "checks": {
+      "total_count": 2,
+      "check_runs": [
+        {
+          "id": 111343492605,
+          "name": "p0-regression",
+          "node_id": "CR_kwDOUX1alM8AAAAZ7Jbd_Q",
+          "head_sha": "4bbffb61338d27a9da59ec07154e67794007e8cb",
+          "external_id": "be9a3d45-f683-5dc2-8cc9-ed8e7b180a1f",
+          "url": "https://api.github.com/repos/manojvermamv/Salience/check-runs/111343492605",
+          "html_url": "https://github.com/manojvermamv/Salience/actions/runs/37170906091/job/111343492605",
+          "details_url": "https://github.com/manojvermamv/Salience/actions/runs/37170906091/job/111343492605",
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-10-04T02:23:33Z",
+          "completed_at": "2026-10-04T02:32:28Z",
+          "output": {
+            "title": null,
+            "summary": null,
+            "text": null,
+            "annotations_count": 2,
+            "annotations_url": "https://api.github.com/repos/manojvermamv/Salience/check-runs/111343492605/annotations"
+          },
+          "check_suite": {
+            "id": 100684194939
+          },
+          "app": {
+            "id": 15368,
+            "client_id": "Iv1.05c79e9ad1f6bdfa",
+            "slug": "github-actions",
+            "node_id": "MDM6QXBwMTUzNjg=",
+            "owner": {
+              "login": "github",
+              "id": 9919,
+              "node_id": "MDEyOk9yZ2FuaXphdGlvbjk5MTk=",
+              "avatar_url": "https://avatars.githubusercontent.com/u/9919?v=4",
+              "gravatar_id": "",
+              "url": "https://api.github.com/users/github",
+              "html_url": "https://github.com/github",
+              "followers_url": "https://api.github.com/users/github/followers",
+              "following_url": "https://api.github.com/users/github/following{/other_user}",
+              "gists_url": "https://api.github.com/users/github/gists{/gist_id}",
+              "starred_url": "https://api.github.com/users/github/starred{/owner}{/repo}",
+              "subscriptions_url": "https://api.github.com/users/github/subscriptions",
+              "organizations_url": "https://api.github.com/users/github/orgs",
+              "repos_url": "https://api.github.com/users/github/repos",
+              "events_url": "https://api.github.com/users/github/events{/privacy}",
+              "received_events_url": "https://api.github.com/users/github/received_events",
+              "type": "Organization",
+              "user_view_type": "public",
+              "site_admin": false
+            },
+            "name": "GitHub Actions",
+            "description": "Automate your workflow from idea to production",
+            "external_url": "https://help.github.com/en/actions",
+            "html_url": "https://github.com/apps/github-actions",
+            "created_at": "2018-07-30T09:30:17Z",
+            "updated_at": "2026-06-18T16:17:48Z",
+            "permissions": {
+              "actions": "write",
+              "administration": "read",
+              "artifact_metadata": "write",
+              "attestations": "write",
+              "checks": "write",
+              "code_quality": "write",
+              "contents": "write",
+              "copilot_requests": "write",
+              "deployments": "write",
+              "discussions": "write",
+              "drives": "write",
+              "issues": "write",
+              "merge_queues": "write",
+              "metadata": "read",
+              "models": "read",
+              "packages": "write",
+              "pages": "write",
+              "pull_requests": "write",
+              "repository_hooks": "write",
+              "repository_projects": "write",
+              "security_events": "write",
+              "statuses": "write",
+              "vulnerability_alerts": "read"
+            },
+            "events": [
+              "branch_protection_rule",
+              "check_run",
+              "check_suite",
+              "create",
+              "delete",
+              "deployment",
+              "deployment_status",
+              "discussion",
+              "discussion_comment",
+              "fork",
+              "gollum",
+              "issues",
+              "issue_comment",
+              "label",
+              "merge_group",
+              "milestone",
+              "page_build",
+              "public",
+              "pull_request",
+              "pull_request_review",
+              "pull_request_review_comment",
+              "push",
+              "registry_package",
+              "release",
+              "repository",
+              "repository_dispatch",
+              "status",
+              "watch",
+              "workflow_dispatch",
+              "workflow_run"
+            ]
+          },
+          "pull_requests": []
+        },
+        {
+          "id": 111343492428,
+          "name": "verify",
+          "node_id": "CR_kwDOUX1alM8AAAAZ7JbdTA",
+          "head_sha": "4bbffb61338d27a9da59ec07154e67794007e8cb",
+          "external_id": "7c4fa284-d7a0-57e4-8abc-1f35ac8c5afb",
+          "url": "https://api.github.com/repos/manojvermamv/Salience/check-runs/111343492428",
+          "html_url": "https://github.com/manojvermamv/Salience/actions/runs/37170906091/job/111343492428",
+          "details_url": "https://github.com/manojvermamv/Salience/actions/runs/37170906091/job/111343492428",
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-10-04T02:23:33Z",
+          "completed_at": "2026-10-04T02:23:38Z",
+          "output": {
+            "title": null,
+            "summary": null,
+            "text": null,
+            "annotations_count": 2,
+            "annotations_url": "https://api.github.com/repos/manojvermamv/Salience/check-runs/111343492428/annotations"
+          },
+          "check_suite": {
+            "id": 100684194939
+          },
+          "app": {
+            "id": 15368,
+            "client_id": "Iv1.05c79e9ad1f6bdfa",
+            "slug": "github-actions",
+            "node_id": "MDM6QXBwMTUzNjg=",
+            "owner": {
+              "login": "github",
+              "id": 9919,
+              "node_id": "MDEyOk9yZ2FuaXphdGlvbjk5MTk=",
+              "avatar_url": "https://avatars.githubusercontent.com/u/9919?v=4",
+              "gravatar_id": "",
+              "url": "https://api.github.com/users/github",
+              "html_url": "https://github.com/github",
+              "followers_url": "https://api.github.com/users/github/followers",
+              "following_url": "https://api.github.com/users/github/following{/other_user}",
+              "gists_url": "https://api.github.com/users/github/gists{/gist_id}",
+              "starred_url": "https://api.github.com/users/github/starred{/owner}{/repo}",
+              "subscriptions_url": "https://api.github.com/users/github/subscriptions",
+              "organizations_url": "https://api.github.com/users/github/orgs",
+              "repos_url": "https://api.github.com/users/github/repos",
+              "events_url": "https://api.github.com/users/github/events{/privacy}",
+              "received_events_url": "https://api.github.com/users/github/received_events",
+              "type": "Organization",
+              "user_view_type": "public",
+              "site_admin": false
+            },
+            "name": "GitHub Actions",
+            "description": "Automate your workflow from idea to production",
+            "external_url": "https://help.github.com/en/actions",
+            "html_url": "https://github.com/apps/github-actions",
+            "created_at": "2018-07-30T09:30:17Z",
+            "updated_at": "2026-06-18T16:17:48Z",
+            "permissions": {
+              "actions": "write",
+              "administration": "read",
+              "artifact_metadata": "write",
+              "attestations": "write",
+              "checks": "write",
+              "code_quality": "write",
+              "contents": "write",
+              "copilot_requests": "write",
+              "deployments": "write",
+              "discussions": "write",
+              "drives": "write",
+              "issues": "write",
+              "merge_queues": "write",
+              "metadata": "read",
+              "models": "read",
+              "packages": "write",
+              "pages": "write",
+              "pull_requests": "write",
+              "repository_hooks": "write",
+              "repository_projects": "write",
+              "security_events": "write",
+              "statuses": "write",
+              "vulnerability_alerts": "read"
+            },
+            "events": [
+              "branch_protection_rule",
+              "check_run",
+              "check_suite",
+              "create",
+              "delete",
+              "deployment",
+              "deployment_status",
+              "discussion",
+              "discussion_comment",
+              "fork",
+              "gollum",
+              "issues",
+              "issue_comment",
+              "label",
+              "merge_group",
+              "milestone",
+              "page_build",
+              "public",
+              "pull_request",
+              "pull_request_review",
+              "pull_request_review_comment",
+              "push",
+              "registry_package",
+              "release",
+              "repository",
+              "repository_dispatch",
+              "status",
+              "watch",
+              "workflow_dispatch",
+              "workflow_run"
+            ]
+          },
+          "pull_requests": []
+        }
+      ]
+    }
+  },
+  "current_feature_head_readback": {
+    "inspected_at": "2026-10-14T17:29:23Z",
+    "branch": "feat/archv4-p0-foundation",
+    "head_commit": "6f5edc77edbfe189e46de4254c2fdb21c5652bce",
+    "application_candidate_commit": "182c4e43d3666a7c21c22d4d8fa3e8c994e6ce7f",
+    "remote_ref": {
+      "name": "refs/heads/feat/archv4-p0-foundation",
+      "observed_sha": "6f5edc77edbfe189e46de4254c2fdb21c5652bce",
+      "status": "MATCH",
+      "source": "git ls-remote origin refs/heads/feat/archv4-p0-foundation"
+    },
+    "push": {
+      "status": "PUSHED",
+      "event": "push",
+      "run_id": 38592066455
+    },
+    "review": {
+      "provider": "GPT-6.1",
+      "scope": "59 commits / 38 changed files through the exact branch head",
+      "verdict": "PASS_WITH_MINOR_FINDING",
+      "critical_findings": 0,
+      "important_findings": 0,
+      "minor_findings": 1,
+      "minor_finding": "Permissive missing-revision diagnostic assertion; explicitly nonblocking.",
+      "report": ".superpowers/sdd/2026-10-13-p1-publication-recovery-floor-repair/successor-gpt61-final-review.md"
+    },
+    "meta_review": {
+      "provider": "GPT-5.6",
+      "verdict": "ACCEPT",
+      "scope": "Accepted the GPT-6.1 assessment and approved pushing the unchanged 6f5edc7 head.",
+      "report": ".superpowers/sdd/2026-10-13-p1-publication-recovery-floor-repair/successor-gpt56-final-meta-review.md"
+    },
+    "ci": {
+      "workflow_run_id": 38592066455,
+      "url": "https://github.com/manojvermamv/Salience/actions/runs/38592066455",
+      "event": "push",
+      "head_commit": "6f5edc77edbfe189e46de4254c2fdb21c5652bce",
+      "status": "completed",
+      "conclusion": "success",
+      "jobs": {
+        "verify": {
+          "check_run_id": 115949220876,
+          "conclusion": "success"
+        },
+        "p0-regression": {
+          "check_run_id": 115949220849,
+          "conclusion": "success"
+        }
+      },
+      "hosted_suite_summary": {
+        "passed": 787,
+        "expected_skips": 26,
+        "warnings": 3
+      }
+    },
+    "current_documentation_refresh": {
+      "starting_commit": "7c3f3822c81faba37b4b07a09e0f5a950f9f1256",
+      "scope": "Historical 2026-10-14 repository readback snapshot; exact documentation CI is superseded by the root current_documentation_ci_reconciliation record.",
+      "latest_pushed_documentation_head": "67effe8c9c176c0bd1c17fdef20b841c0e14b6de",
+      "latest_pushed_documentation_ci_run": 38610329330,
+      "current_unpublished_candidate_post_push_exact_head_ci": "REQUIRED/PENDING",
+      "superseded_by_current_exact_head_ci": "62b5a5e / run 40553244096; next status-only commit CI is REQUIRED_AFTER_PUSH."
+    },
+    "formal_pr_approval": "NOT RUN",
+    "main_merge": "UNMERGED"
+  },
+  "latest_pushed_documentation_head_ci": {
+    "head_commit": "62b5a5e6afc8bd6477bbd14a951166edc97ea683",
+    "short_head": "62b5a5e",
+    "workflow_run_id": 40553244096,
+    "workflow_run_url": "https://github.com/manojvermamv/Salience/actions/runs/40553244096",
+    "event": "push",
+    "workflow": "V4 documentation contract",
+    "created_at": "2026-10-27T17:43:21Z",
+    "updated_at": "2026-10-27T18:02:44Z",
+    "status": "completed",
+    "conclusion": "success",
+    "required_jobs": {
+      "verify": {
+        "job_id": 122362339840,
+        "conclusion": "success",
+        "started_at": "2026-10-27T17:43:24Z",
+        "completed_at": "2026-10-27T17:43:32Z"
+      },
+      "p0-regression": {
+        "job_id": 122362339085,
+        "conclusion": "success",
+        "started_at": "2026-10-27T17:43:23Z",
+        "completed_at": "2026-10-27T18:02:43Z"
+      }
+    },
+    "hosted_suite_summary": {
+      "migration_head": "0046_production_policy_approval_id_immutability",
+      "passed": 908,
+      "skipped": 26,
+      "warnings": 3,
+      "elapsed_seconds": 1082.53
+    },
+    "scope": "Exact pushed documentation/evidence head; no application candidate or production qualification transfer."
+  },
+  "current_unpublished_candidate_post_push_exact_head_ci": "REQUIRED_AFTER_PUSH; the next status-only evidence commit has no exact-head run until pushed.",
+  "current_documentation_ci_reconciliation": {
+    "prior_exact_pushed_docs_head": "62b5a5e6afc8bd6477bbd14a951166edc97ea683",
+    "prior_exact_head_ci_run": 40553244096,
+    "exact_head_ci": {
+      "head_commit": "62b5a5e6afc8bd6477bbd14a951166edc97ea683",
+      "short_head": "62b5a5e",
+      "workflow_run_id": 40553244096,
+      "workflow_run_url": "https://github.com/manojvermamv/Salience/actions/runs/40553244096",
+      "event": "push",
+      "workflow": "V4 documentation contract",
+      "created_at": "2026-10-27T17:43:21Z",
+      "updated_at": "2026-10-27T18:02:44Z",
+      "status": "completed",
+      "conclusion": "success",
+      "required_jobs": {
+        "verify": {
+          "job_id": 122362339840,
+          "conclusion": "success",
+          "started_at": "2026-10-27T17:43:24Z",
+          "completed_at": "2026-10-27T17:43:32Z"
+        },
+        "p0-regression": {
+          "job_id": 122362339085,
+          "conclusion": "success",
+          "started_at": "2026-10-27T17:43:23Z",
+          "completed_at": "2026-10-27T18:02:43Z"
+        }
+      },
+      "hosted_suite_summary": {
+        "migration_head": "0046_production_policy_approval_id_immutability",
+        "passed": 908,
+        "skipped": 26,
+        "warnings": 3,
+        "elapsed_seconds": 1082.53
+      },
+      "scope": "Exact pushed documentation/evidence head; no application candidate or production qualification transfer."
+    },
+    "current_candidate_post_push_exact_head_ci": "REQUIRED_AFTER_PUSH for the next status-only evidence commit; no run exists until pushed."
+  }
+}

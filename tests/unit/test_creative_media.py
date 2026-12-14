@@ -1,7 +1,69 @@
+import shutil
+import subprocess
+
 import pytest
 
 from salience.creative.media import C2paTool, MediaEngine, StorageCapacityGuard
 from salience.storage.memory import MemoryObjectStore
+
+
+@pytest.fixture
+def ffmpeg_media_engine(tmp_path):
+    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+        pytest.skip("ffmpeg and ffprobe are required for real media composition")
+    return MediaEngine(ffmpeg_path="ffmpeg", ffprobe_path="ffprobe", temporary_root=tmp_path)
+
+
+def _make_clip(path, *, color, size="64x64"):
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"color={color}:s={size}:d=1:r=1",
+         "-c:v", "mpeg4", str(path)],
+        check=True,
+        capture_output=True,
+        timeout=15,
+    )
+
+
+def test_compose_concatenates_clips_in_order(tmp_path, ffmpeg_media_engine):
+    first = tmp_path / "first red.mp4"
+    second = tmp_path / "second's blue.mp4"
+    output = tmp_path / "joined.mp4"
+    _make_clip(first, color="red")
+    _make_clip(second, color="blue")
+
+    result = ffmpeg_media_engine.compose([first, second], output)
+
+    assert result.status == "completed"
+    assert ffmpeg_media_engine.inspect(output).properties["duration_seconds"] == pytest.approx(2.0)
+    frames = subprocess.run(
+        ["ffmpeg", "-v", "error", "-i", str(output), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+        check=True,
+        capture_output=True,
+        timeout=15,
+    ).stdout
+    frame_size = 64 * 64 * 3
+    assert len(frames) == 2 * frame_size
+    assert frames[0] > 200 and frames[2] < 50
+    assert frames[frame_size] < 50 and frames[frame_size + 2] > 200
+
+
+@pytest.mark.parametrize("invalid_clip", [False, True])
+def test_compose_rejects_an_incompatible_or_invalid_clip(tmp_path, ffmpeg_media_engine, invalid_clip):
+    first = tmp_path / "first.mp4"
+    second = tmp_path / "second.mp4"
+    output = tmp_path / "joined.mp4"
+    _make_clip(first, color="red")
+    if invalid_clip:
+        second.write_bytes(b"not media")
+    else:
+        _make_clip(second, color="blue", size="80x64")
+    output.write_bytes(b"previous output")
+
+    result = ffmpeg_media_engine.compose([first, second], output)
+
+    assert result.status == "invalid"
+    assert result.reason == ("invalid_input_media" if invalid_clip else "incompatible_input_streams")
+    assert output.read_bytes() == b"previous output"
 
 
 @pytest.mark.asyncio
