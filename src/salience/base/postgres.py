@@ -3,7 +3,7 @@
 import asyncio
 from collections.abc import Callable, Sequence
 from datetime import datetime
-from typing import Any, Literal, TypeVar
+from typing import Any, Literal, TypeVar, cast
 from uuid import UUID
 
 import psycopg
@@ -112,7 +112,8 @@ def _approval(row: dict[str, Any]) -> Approval:
         gate=base["gate"],
         status=row["status"],
         approver_kind=base["approver_kind"],
-        subject=context,
+        # What is left is the subject create_approval stored for this gate.
+        subject=cast(Subject, context),
         subject_sha256=base["subject_sha256"],
         summary=base["summary"],
         expires_at=datetime.fromisoformat(base["expires_at"]),

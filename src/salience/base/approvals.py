@@ -2,11 +2,11 @@ import logging
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any, Literal, Protocol
+from typing import Literal, Protocol
 
 from salience.base import policy
 from salience.base.contracts import Actor, Approval, Gate, Goal, GoalSpec, subject_digest
-from salience.base.payloads import Subject
+from salience.base.payloads import Subject, subject_claims
 from salience.base.store import BaseStore, Conflict, EvidencePort, utcnow
 
 logger = logging.getLogger("salience.base.approvals")
@@ -31,11 +31,11 @@ class FixtureAIReviewer:
         return AIVerdict("approve", "Fixture reviewer: no real model is connected.")
 
 
-Rule = Callable[[GoalSpec, dict[str, Any]], str | None]
+Rule = Callable[[GoalSpec, Subject], str | None]
 
 
 def evidence_rule(spec: GoalSpec, subject: Subject) -> str | None:
-    claims = subject.get("claims") or []
+    claims = subject_claims(subject)
     if not claims or any(c.get("supporting", 0) < 1 or c.get("contradicting", 0) != 0 for c in claims):
         return "A claim has no supporting source, or a source contradicts it."
     return None
@@ -47,7 +47,7 @@ def spend_rule(spec: GoalSpec, subject: Subject) -> str | None:
     No cost estimate exists before the workflow picks a provider, so the rule does not guess one;
     the cycle budget in the ledger is the real guard.
     """
-    if subject.get("dry_run") is False:
+    if "dry_run" in subject and subject["dry_run"] is False:
         limit = subject.get("cycle_limit_micros")
         if not subject.get("cycle_budget_id") or not isinstance(limit, int) or limit <= 0:
             return "This cycle has no spending allowance."
@@ -78,7 +78,7 @@ async def apply_claim_decision(
     if approval.gate != "evidence":
         return
     workspace_id, program_id = spec.workspace_id, spec.content_program_id
-    kept = [c["claim_id"] for c in approval.subject.get("claims", []) if c["claim_id"] not in rejected_ids]
+    kept = [c["claim_id"] for c in subject_claims(approval.subject) if c["claim_id"] not in rejected_ids]
     if rejected_ids:
         await evidence.reject_claims(workspace_id, program_id, sorted(rejected_ids))
     if approval.status == "approved":
@@ -192,7 +192,7 @@ class ApprovalService:
         if rejected:
             if approval.gate != "evidence":
                 raise ValueError("Only an evidence request can reject single claims.")
-            subject_ids = {c["claim_id"] for c in approval.subject.get("claims", [])}
+            subject_ids = {c["claim_id"] for c in subject_claims(approval.subject)}
             if any(claim_id not in subject_ids for claim_id in rejected):
                 raise ValueError("A rejected claim is not part of this request.")
             if action == "approve" and subject_ids <= set(rejected):

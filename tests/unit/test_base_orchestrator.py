@@ -1416,6 +1416,29 @@ async def test_create_gate_subject_carries_cycle_ceiling() -> None:
 
 
 @pytest.mark.asyncio
+async def test_evidence_and_publish_subjects_keep_their_stored_shape() -> None:
+    env = await build("approval", publish=PUBLISH, max_cycle_spend_micros=1_000_000, creative_budget_id=BUDGET)
+    cycle, evidence = await _waiting_evidence(env)
+    (claim_id,) = env.evidence._claims
+    assert evidence.subject == {"claims": [{"claim_id": claim_id, "text": "claim 0", "supporting": 1, "contradicting": 0}]}
+    for gate in ("evidence", "create"):
+        await approve_pending(env, cycle.cycle_id, gate)
+        cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    assert (cycle.state, cycle.stage) == ("waiting", "publish_gate")
+    publish = await env.store.get_approval(cycle.pending_approval_id)
+    assert publish.subject == {
+        "ready_package_id": cycle.data["ready_package_id"],
+        "publisher_account_id": ACCT,
+        "platform": "fixture",
+        "destination": "fixture://account",
+        "locale": "en",
+        "territory": "global",
+        "visibility": "private",
+        "capability_profile_version": 1,
+    }
+
+
+@pytest.mark.asyncio
 async def test_dry_run_create_subject_is_unchanged() -> None:
     env = await build("approval", publish=PUBLISH, creative_budget_id=BUDGET)
     cycle = await _waiting_create(env)

@@ -1,5 +1,6 @@
 import hashlib
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal, Self
@@ -137,5 +138,5 @@ class Approval:
     reason: str | None = None
 
 
-def subject_digest(subject: Subject) -> str:
+def subject_digest(subject: Mapping[str, object]) -> str:
     return hashlib.sha256(json.dumps(subject, sort_keys=True, separators=(",", ":")).encode()).hexdigest()

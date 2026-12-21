@@ -31,7 +31,19 @@ from salience.base.contracts import (
     Stage,
     subject_digest,
 )
-from salience.base.payloads import ClaimView, CycleData, Detail, Subject, VerifiedClaim
+from salience.base.payloads import (
+    ClaimView,
+    CreateSubject,
+    CycleData,
+    Detail,
+    EvidenceSubject,
+    HaltableStage,
+    JobKey,
+    PublishSubject,
+    Subject,
+    VerifiedClaim,
+    subject_claims,
+)
 from salience.base.store import BaseStore, Conflict, EvidencePort, NewEvent, utcnow
 
 logger = logging.getLogger("salience.base.orchestrator")
@@ -55,7 +67,7 @@ ZERO_SPEND_SENTENCE = (
 )
 
 _GATES: dict[Stage, Gate] = {"evidence_gate": "evidence", "create_gate": "create", "publish_gate": "publish"}
-JOB_KEYS: dict[Stage, str] = {
+JOB_KEYS: dict[Stage, JobKey] = {
     "research": "research_job_id",
     "brief": "brief_job_id",
     "creative": "creative_job_id",
@@ -79,9 +91,12 @@ WAITING_SENTENCES: dict[Gate, str] = {
 }
 _IN_FLIGHT = ("running", "queued")
 RUN_TERMINAL = frozenset({"succeeded", "denied", "failed", "cancelled"})
-HaltableStage = Literal["creative", "publication"]
 _HALTABLE: tuple[HaltableStage, ...] = ("creative", "publication")
-HALT_KEYS = ("halt_requested_at", "halted_stage", "halt_failed")
+HALT_KEYS: tuple[Literal["halt_requested_at", "halted_stage", "halt_failed"], ...] = (
+    "halt_requested_at",
+    "halted_stage",
+    "halt_failed",
+)
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE)
 
 Step = tuple[Cycle, list[NewEvent]]
@@ -582,7 +597,7 @@ class Orchestrator:
             lambda key: self._control.start_publication(
                 workspace_id=spec.workspace_id,
                 content_program_id=spec.content_program_id,
-                ready_package_id=data["ready_package_id"],
+                ready_package_id=_ready_package(data),
                 publisher_account_id=target.publisher_account_id,
                 publication_approval_request_id=data["publish_approval_id"],
                 budget_id=target.budget_id,
@@ -623,19 +638,19 @@ class Orchestrator:
                 automated = _automated(verified, counts)
                 if not claims and not automated:
                     return self._continue_to_brief(cycle, data, verified)
-                subject: Subject = {"claims": claims + automated}
+                subject: Subject = EvidenceSubject(claims=claims + automated)
                 summary = _person_evidence_summary(len(claims), len(automated))
             elif claims:
-                subject = {"claims": claims}
+                subject = EvidenceSubject(claims=claims)
                 summary = f"Check the {len(claims)} claims research found before a brief is written."
             else:
                 return self._continue_to_brief(cycle, data, verified)
         elif gate == "create":
-            subject = {
-                "brief_id": data["brief_id"],
-                "dry_run": spec.max_cycle_spend_micros == 0,
-                "max_cycle_spend_micros": spec.max_cycle_spend_micros,
-            }
+            create = CreateSubject(
+                brief_id=data["brief_id"],
+                dry_run=spec.max_cycle_spend_micros == 0,
+                max_cycle_spend_micros=spec.max_cycle_spend_micros,
+            )
             if spec.max_cycle_spend_micros > 0:
                 # Open the cycle's budget first so whoever approves sees the exact ceiling it will run under.
                 try:
@@ -647,23 +662,24 @@ class Orchestrator:
                 except GoalBudgetUsedUp:
                     return self._held(cycle, data, GOAL_BUDGET_USED_UP)
                 data["cycle_budget_id"] = budget.budget_id
-                subject["cycle_budget_id"] = budget.budget_id
-                subject["cycle_limit_micros"] = budget.limit_micros
+                create["cycle_budget_id"] = budget.budget_id
+                create["cycle_limit_micros"] = budget.limit_micros
+            subject = create
             summary = "Allow the video to be made from the brief."
         else:
             target = spec.publish
             if target is None:
                 return self._held(cycle, data, "No publishing account is set on this goal.")
-            subject = {
-                "ready_package_id": data["ready_package_id"],
-                "publisher_account_id": target.publisher_account_id,
-                "platform": target.platform,
-                "destination": target.destination,
-                "locale": target.locale,
-                "territory": target.territory,
-                "visibility": target.visibility,
-                "capability_profile_version": target.capability_profile_version,
-            }
+            subject = PublishSubject(
+                ready_package_id=_ready_package(data),
+                publisher_account_id=target.publisher_account_id,
+                platform=target.platform,
+                destination=target.destination,
+                locale=target.locale,
+                territory=target.territory,
+                visibility=target.visibility,
+                capability_profile_version=target.capability_profile_version,
+            )
             summary = "Allow the finished video to be published."
         approval = await self._reusable_approval(cycle, data, gate, subject_digest(subject), approver)
         if approval is None:
@@ -753,9 +769,9 @@ class Orchestrator:
         rejected_ids = set(await self._store.rejected_claim_ids(approval.approval_id)) if by_person else set()
         # A person's decision was already applied when it was made; applying it again is harmless.
         await apply_claim_decision(self._evidence, spec, approval, rejected_ids)
-        subject_claims: list[ClaimView] = approval.subject.get("claims", [])
-        kept = [c for c in subject_claims if c["claim_id"] not in rejected_ids]
-        turned_down = [c for c in subject_claims if c["claim_id"] in rejected_ids]
+        listed = subject_claims(approval.subject)
+        kept = [c for c in listed if c["claim_id"] not in rejected_ids]
+        turned_down = [c for c in listed if c["claim_id"] in rejected_ids]
         if approval.status == "approved":
             summary = f"The {words} was approved."
             if gate == "evidence":
@@ -830,6 +846,14 @@ class Orchestrator:
         updated = replace(cycle, data=data, state=state or cycle.state, stage=stage or cycle.stage)
         event_detail = {"stage": updated.stage, "state": updated.state, **(detail or {})}
         return updated, [NewEvent(kind, summary, event_detail, notify=notify)]
+
+
+def _ready_package(data: CycleData) -> str:
+    """The package the creative step made. A cycle reaches the publish gate only with one."""
+    package = data.get("ready_package_id")
+    if not package:
+        raise RuntimeError("this cycle reached publishing without a ready package")
+    return package
 
 
 def _checked_by_person(reviewed_by: str | None) -> bool:
