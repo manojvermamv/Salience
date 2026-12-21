@@ -1,0 +1,172 @@
+import logging
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Literal, Protocol
+
+from salience.base import policy
+from salience.base.contracts import Actor, Approval, Gate, Goal, GoalSpec, subject_digest
+from salience.base.store import BaseStore, Conflict, utcnow
+
+logger = logging.getLogger("salience.base.approvals")
+
+
+@dataclass(frozen=True)
+class AIVerdict:
+    verdict: Literal["approve", "reject", "escalate"]
+    reason: str
+
+
+class AIReviewer(Protocol):
+    reviewer_id: str
+
+    async def review(self, gate: Gate, subject: dict, summary: str) -> AIVerdict: ...
+
+
+class FixtureAIReviewer:
+    reviewer_id = "fixture-approver"
+
+    async def review(self, gate: Gate, subject: dict, summary: str) -> AIVerdict:
+        return AIVerdict("approve", "Fixture reviewer: no real model is connected.")
+
+
+Rule = Callable[[GoalSpec, dict], str | None]
+
+
+def evidence_rule(spec: GoalSpec, subject: dict) -> str | None:
+    claims = subject.get("claims") or []
+    if not claims or any(c.get("supporting", 0) < 1 or c.get("contradicting", 0) != 0 for c in claims):
+        return "A claim has no supporting source, or a source contradicts it."
+    return None
+
+
+def spend_rule(spec: GoalSpec, subject: dict) -> str | None:
+    if subject.get("dry_run") is False and spec.creative_budget_id is None:
+        return "A real creative run needs a budget."
+    return None
+
+
+def publish_rule(spec: GoalSpec, subject: dict) -> str | None:
+    return policy.publish_block_reason(spec)
+
+
+DEFAULT_RULES: dict[Gate, tuple[Rule, ...]] = {
+    "evidence": (evidence_rule,),
+    "create": (spend_rule,),
+    "publish": (publish_rule,),
+}
+
+
+class ApprovalService:
+    def __init__(
+        self,
+        store: BaseStore,
+        *,
+        ai: AIReviewer,
+        rules: Mapping[Gate, Sequence[Rule]] = DEFAULT_RULES,
+        clock: Callable[[], datetime] = utcnow,
+    ) -> None:
+        self._store = store
+        self._ai = ai
+        self._rules = rules
+        self._clock = clock
+
+    async def open(self, goal: Goal, cycle_id: str, gate: Gate, subject: dict, summary: str) -> Approval:
+        spec = goal.spec
+        kind = policy.approver_for(spec.mode, gate, spec.overrides)
+        if kind is None:
+            raise ValueError(f"mode {spec.mode} has no {gate} gate")
+        approval = await self._store.create_approval(
+            workspace_id=spec.workspace_id,
+            cycle_id=cycle_id,
+            gate=gate,
+            approver_kind=kind,
+            subject=subject,
+            summary=summary,
+            expires_at=self._clock() + timedelta(seconds=spec.approval_ttl_seconds),
+        )
+        for rule in self._rules.get(gate, ()):
+            sentence = rule(spec, subject)
+            if sentence:
+                return await self._store.resolve_approval(
+                    approval.approval_id,
+                    status="rejected",
+                    decided_by=f"rule:{rule.__name__}",
+                    reason=sentence,
+                )
+        if kind == "person":
+            return approval
+        try:
+            verdict = await self._ai.review(gate, subject, summary)
+        except Exception:
+            logger.exception("AI reviewer failed; escalating to a person")
+            return await self._store.escalate_approval(approval.approval_id)
+        by = f"ai:{self._ai.reviewer_id}"
+        if verdict.verdict == "approve":
+            return await self._store.resolve_approval(
+                approval.approval_id, status="approved", decided_by=by, reason=verdict.reason
+            )
+        if verdict.verdict == "reject":
+            return await self._store.resolve_approval(
+                approval.approval_id, status="rejected", decided_by=by, reason=verdict.reason
+            )
+        return await self._store.escalate_approval(approval.approval_id)
+
+    async def decide(
+        self,
+        approval_id: str,
+        *,
+        actor: Actor,
+        action: Literal["approve", "reject"],
+        reason: str,
+        subject_sha256: str,
+    ) -> Approval:
+        if not actor.is_person:
+            raise PermissionError("Only a person can answer an approval request.")
+        if not reason or not reason.strip():
+            raise ValueError("A reason is required.")
+        if action not in ("approve", "reject"):
+            raise ValueError("Action must be approve or reject.")
+        approval = await self._store.get_approval(approval_id)
+        if approval.status != "pending":
+            raise Conflict(f"This request is already {approval.status}.")
+        if approval.expires_at <= self._clock():
+            await self._store.resolve_approval(
+                approval_id, status="expired", decided_by="clock", reason="The request expired before an answer."
+            )
+            raise Conflict("This request has expired.")
+        if subject_sha256 != approval.subject_sha256 or approval.subject_sha256 != subject_digest(approval.subject):
+            raise Conflict("The request changed since it was read.")
+        return await self._store.resolve_approval(
+            approval_id,
+            status="approved" if action == "approve" else "rejected",
+            decided_by=actor.label,
+            reason=reason.strip(),
+        )
+
+    async def expire_due(self) -> list[Approval]:
+        expired: list[Approval] = []
+        for approval in await self._store.list_due_approvals(self._clock()):
+            try:
+                expired.append(
+                    await self._store.resolve_approval(
+                        approval.approval_id,
+                        status="expired",
+                        decided_by="clock",
+                        reason="The request expired before an answer.",
+                    )
+                )
+            except Conflict:
+                continue
+        return expired
+
+    async def cancel(self, approval_id: str, reason: str) -> Approval:
+        approval = await self._store.get_approval(approval_id)
+        if approval.status != "pending":
+            return approval
+        try:
+            return await self._store.resolve_approval(
+                approval_id, status="cancelled", decided_by="system", reason=reason
+            )
+        except Conflict:
+            return await self._store.get_approval(approval_id)

@@ -1,0 +1,328 @@
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
+from typing import Protocol
+from uuid import uuid4
+
+from salience.base.contracts import (
+    Approval,
+    ApprovalStatus,
+    ApproverKind,
+    Cycle,
+    Event,
+    Gate,
+    Goal,
+    GoalSpec,
+    Mode,
+    subject_digest,
+)
+
+
+def utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+class Conflict(Exception):
+    pass
+
+
+class NotFound(KeyError):
+    pass
+
+
+@dataclass(frozen=True)
+class NewEvent:
+    kind: str
+    summary: str
+    detail: dict = field(default_factory=dict)
+    notify: bool = False
+
+
+@dataclass(frozen=True)
+class Notification:
+    notification_id: str
+    workspace_id: str
+    cycle_id: str | None
+    kind: str
+    summary: str
+    detail: dict
+    created_at: datetime
+    delivered_at: datetime | None
+    attempts: int
+
+
+class BaseStore(Protocol):
+    async def create_goal(self, spec: GoalSpec) -> Goal: ...
+    async def get_goal(self, goal_id: str) -> Goal: ...
+    async def set_mode(self, goal_id: str, mode: Mode, overrides: dict) -> Goal: ...
+    async def stop_goal(self, goal_id: str) -> Goal: ...
+    async def create_cycle(self, goal_id: str, events: Sequence[NewEvent]) -> Cycle: ...
+    async def get_cycle(self, cycle_id: str) -> Cycle: ...
+    async def save_cycle(self, cycle: Cycle, events: Sequence[NewEvent]) -> Cycle: ...
+    async def list_active_cycles(self) -> list[Cycle]: ...
+    async def list_cycles(self, goal_id: str) -> list[Cycle]: ...
+    async def list_events(self, cycle_id: str) -> list[Event]: ...
+    async def create_approval(
+        self,
+        *,
+        workspace_id: str,
+        cycle_id: str,
+        gate: Gate,
+        approver_kind: ApproverKind,
+        subject: dict,
+        summary: str,
+        expires_at: datetime,
+    ) -> Approval: ...
+    async def get_approval(self, approval_id: str) -> Approval: ...
+    async def list_approvals(self, status: ApprovalStatus | None = None) -> list[Approval]: ...
+    async def resolve_approval(
+        self, approval_id: str, *, status: ApprovalStatus, decided_by: str, reason: str
+    ) -> Approval: ...
+    async def escalate_approval(self, approval_id: str) -> Approval: ...
+    async def list_due_approvals(self, now: datetime) -> list[Approval]: ...
+    async def add_member(self, name: str, token_sha256: str) -> str: ...
+    async def find_member(self, token_sha256: str) -> str | None: ...
+    async def list_notifications(self, undelivered_only: bool = False) -> list[Notification]: ...
+    async def mark_notification(self, notification_id: str, *, delivered: bool) -> None: ...
+
+
+class EvidencePort(Protocol):
+    async def pending_claims(self, workspace_id: str, content_program_id: str) -> list[dict]: ...
+    async def verify_claims(
+        self, workspace_id: str, content_program_id: str, claim_ids: Sequence[str], reviewed_by: str
+    ) -> int: ...
+
+
+class InMemoryBaseStore:
+    def __init__(self, clock: Callable[[], datetime] = utcnow) -> None:
+        self._clock = clock
+        self._goals: dict[str, Goal] = {}
+        self._cycles: dict[str, Cycle] = {}
+        self._events: dict[str, list[Event]] = {}
+        self._approvals: dict[str, Approval] = {}
+        self._members: dict[str, str] = {}
+        self._notifications: dict[str, Notification] = {}
+        self._notification_order: list[str] = []
+
+    async def create_goal(self, spec: GoalSpec) -> Goal:
+        goal = Goal(goal_id=str(uuid4()), spec=spec, stopped=False, revision=1)
+        self._goals[goal.goal_id] = goal
+        return goal
+
+    async def get_goal(self, goal_id: str) -> Goal:
+        try:
+            return self._goals[goal_id]
+        except KeyError:
+            raise NotFound(goal_id) from None
+
+    async def set_mode(self, goal_id: str, mode: Mode, overrides: dict) -> Goal:
+        goal = await self.get_goal(goal_id)
+        spec = goal.spec.model_copy(update={"mode": mode, "overrides": overrides})
+        # Re-validate so invalid overrides cannot slip in through the update.
+        spec = GoalSpec.model_validate(spec.model_dump())
+        updated = replace(goal, spec=spec, revision=goal.revision + 1)
+        self._goals[goal_id] = updated
+        return updated
+
+    async def stop_goal(self, goal_id: str) -> Goal:
+        goal = await self.get_goal(goal_id)
+        if goal.stopped:
+            return goal
+        updated = replace(goal, stopped=True, revision=goal.revision + 1)
+        self._goals[goal_id] = updated
+        return updated
+
+    def _append_events(self, cycle: Cycle, events: Sequence[NewEvent]) -> None:
+        goal = self._goals[cycle.goal_id]
+        log = self._events.setdefault(cycle.cycle_id, [])
+        now = self._clock()
+        for new in events:
+            log.append(
+                Event(
+                    cycle_id=cycle.cycle_id,
+                    seq=len(log) + 1,
+                    at=now,
+                    kind=new.kind,
+                    summary=new.summary,
+                    detail=dict(new.detail),
+                )
+            )
+            if new.notify:
+                notification = Notification(
+                    notification_id=str(uuid4()),
+                    workspace_id=goal.spec.workspace_id,
+                    cycle_id=cycle.cycle_id,
+                    kind=new.kind,
+                    summary=new.summary,
+                    detail=dict(new.detail),
+                    created_at=now,
+                    delivered_at=None,
+                    attempts=0,
+                )
+                self._notifications[notification.notification_id] = notification
+                self._notification_order.append(notification.notification_id)
+
+    async def create_cycle(self, goal_id: str, events: Sequence[NewEvent]) -> Cycle:
+        await self.get_goal(goal_id)
+        cycle = Cycle(
+            cycle_id=str(uuid4()),
+            goal_id=goal_id,
+            state="running",
+            stage="research",
+            data={"attempts": {}},
+            revision=1,
+        )
+        self._cycles[cycle.cycle_id] = cycle
+        self._append_events(cycle, events)
+        return cycle
+
+    async def get_cycle(self, cycle_id: str) -> Cycle:
+        try:
+            return self._cycles[cycle_id]
+        except KeyError:
+            raise NotFound(cycle_id) from None
+
+    async def save_cycle(self, cycle: Cycle, events: Sequence[NewEvent]) -> Cycle:
+        stored = await self.get_cycle(cycle.cycle_id)
+        if stored.revision != cycle.revision:
+            raise Conflict(f"cycle {cycle.cycle_id} changed since it was read")
+        saved = replace(cycle, revision=cycle.revision + 1)
+        self._cycles[cycle.cycle_id] = saved
+        self._append_events(saved, events)
+        return saved
+
+    async def list_active_cycles(self) -> list[Cycle]:
+        return [c for c in self._cycles.values() if c.state in ("running", "waiting")]
+
+    async def list_cycles(self, goal_id: str) -> list[Cycle]:
+        return [c for c in self._cycles.values() if c.goal_id == goal_id]
+
+    async def list_events(self, cycle_id: str) -> list[Event]:
+        return list(self._events.get(cycle_id, []))
+
+    async def create_approval(
+        self,
+        *,
+        workspace_id: str,
+        cycle_id: str,
+        gate: Gate,
+        approver_kind: ApproverKind,
+        subject: dict,
+        summary: str,
+        expires_at: datetime,
+    ) -> Approval:
+        approval = Approval(
+            approval_id=str(uuid4()),
+            workspace_id=workspace_id,
+            cycle_id=cycle_id,
+            gate=gate,
+            status="pending",
+            approver_kind=approver_kind,
+            subject=subject,
+            subject_sha256=subject_digest(subject),
+            summary=summary,
+            expires_at=expires_at,
+        )
+        self._approvals[approval.approval_id] = approval
+        return approval
+
+    async def get_approval(self, approval_id: str) -> Approval:
+        try:
+            return self._approvals[approval_id]
+        except KeyError:
+            raise NotFound(approval_id) from None
+
+    async def list_approvals(self, status: ApprovalStatus | None = None) -> list[Approval]:
+        return [a for a in self._approvals.values() if status is None or a.status == status]
+
+    async def resolve_approval(
+        self, approval_id: str, *, status: ApprovalStatus, decided_by: str, reason: str
+    ) -> Approval:
+        approval = await self.get_approval(approval_id)
+        if approval.status != "pending":
+            raise Conflict(f"approval {approval_id} is already {approval.status}")
+        resolved = replace(
+            approval, status=status, decided_by=decided_by, decided_at=self._clock(), reason=reason
+        )
+        self._approvals[approval_id] = resolved
+        return resolved
+
+    async def escalate_approval(self, approval_id: str) -> Approval:
+        approval = await self.get_approval(approval_id)
+        if approval.status != "pending":
+            raise Conflict(f"approval {approval_id} is already {approval.status}")
+        escalated = replace(approval, approver_kind="person")
+        self._approvals[approval_id] = escalated
+        return escalated
+
+    async def list_due_approvals(self, now: datetime) -> list[Approval]:
+        return [a for a in self._approvals.values() if a.status == "pending" and a.expires_at <= now]
+
+    async def add_member(self, name: str, token_sha256: str) -> str:
+        if name in self._members.values():
+            raise Conflict(f"member {name} already exists")
+        self._members[token_sha256] = name
+        return name
+
+    async def find_member(self, token_sha256: str) -> str | None:
+        return self._members.get(token_sha256)
+
+    async def list_notifications(self, undelivered_only: bool = False) -> list[Notification]:
+        items = [self._notifications[i] for i in self._notification_order]
+        return [n for n in items if not undelivered_only or n.delivered_at is None]
+
+    async def mark_notification(self, notification_id: str, *, delivered: bool) -> None:
+        try:
+            current = self._notifications[notification_id]
+        except KeyError:
+            raise NotFound(notification_id) from None
+        self._notifications[notification_id] = replace(
+            current,
+            attempts=current.attempts + 1,
+            delivered_at=self._clock() if delivered else current.delivered_at,
+        )
+
+
+class InMemoryEvidence:
+    def __init__(self) -> None:
+        self._claims: dict[str, dict] = {}
+        self.verified: set[str] = set()
+
+    def add(
+        self, workspace_id: str, program_id: str, text: str, supporting: int = 1, contradicting: int = 0
+    ) -> str:
+        claim_id = str(uuid4())
+        self._claims[claim_id] = {
+            "workspace_id": workspace_id,
+            "program_id": program_id,
+            "claim_id": claim_id,
+            "text": text,
+            "supporting": supporting,
+            "contradicting": contradicting,
+        }
+        return claim_id
+
+    async def pending_claims(self, workspace_id: str, content_program_id: str) -> list[dict]:
+        return [
+            {k: c[k] for k in ("claim_id", "text", "supporting", "contradicting")}
+            for c in self._claims.values()
+            if c["workspace_id"] == workspace_id
+            and c["program_id"] == content_program_id
+            and c["claim_id"] not in self.verified
+        ]
+
+    async def verify_claims(
+        self, workspace_id: str, content_program_id: str, claim_ids: Sequence[str], reviewed_by: str
+    ) -> int:
+        count = 0
+        for claim_id in claim_ids:
+            claim = self._claims.get(claim_id)
+            if (
+                claim
+                and claim["workspace_id"] == workspace_id
+                and claim["program_id"] == content_program_id
+                and claim_id not in self.verified
+            ):
+                self.verified.add(claim_id)
+                count += 1
+        return count

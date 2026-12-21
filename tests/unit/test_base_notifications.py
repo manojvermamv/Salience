@@ -1,0 +1,98 @@
+import json
+
+import httpx
+import pytest
+
+from salience.base.contracts import GoalSpec
+from salience.base.notifications import MAX_ATTEMPTS, WebhookNotifier, deliver_pending
+from salience.base.store import InMemoryBaseStore, NewEvent
+
+
+class Failing:
+    async def send(self, notification) -> None:
+        raise RuntimeError("down")
+
+
+class Ok:
+    def __init__(self) -> None:
+        self.sent = []
+
+    async def send(self, notification) -> None:
+        self.sent.append(notification)
+
+
+async def make_store():
+    store = InMemoryBaseStore()
+    goal = await store.create_goal(GoalSpec(workspace_id="w", content_program_id="p", niche="n"))
+    cycle = await store.create_cycle(goal.goal_id, [])
+    return store, cycle
+
+
+@pytest.mark.asyncio
+async def test_notify_event_enqueues_one_notification() -> None:
+    store, cycle = await make_store()
+    await store.save_cycle(
+        cycle, [NewEvent("a", "Quiet."), NewEvent("b", "Loud.", {"k": 1}, notify=True)]
+    )
+    items = await store.list_notifications()
+    assert len(items) == 1
+    assert (items[0].kind, items[0].summary, items[0].detail) == ("b", "Loud.", {"k": 1})
+    assert len(await store.list_events(cycle.cycle_id)) == 2
+
+
+@pytest.mark.asyncio
+async def test_failing_notifier_retries_then_stops() -> None:
+    store, cycle = await make_store()
+    await store.save_cycle(cycle, [NewEvent("b", "Loud.", notify=True)])
+    assert await deliver_pending(store, [Failing()]) == 0
+    (n,) = await store.list_notifications(undelivered_only=True)
+    assert n.attempts == 1
+    for _ in range(MAX_ATTEMPTS + 2):
+        await deliver_pending(store, [Failing()])
+    (n,) = await store.list_notifications(undelivered_only=True)
+    assert n.attempts == MAX_ATTEMPTS
+
+
+@pytest.mark.asyncio
+async def test_delivery_needs_every_notifier() -> None:
+    store, cycle = await make_store()
+    await store.save_cycle(cycle, [NewEvent("b", "Loud.", notify=True)])
+    ok = Ok()
+    assert await deliver_pending(store, [ok, Failing()]) == 0
+    assert len(await store.list_notifications(undelivered_only=True)) == 1
+    assert await deliver_pending(store, [ok]) == 1
+    assert await store.list_notifications(undelivered_only=True) == []
+
+
+def test_webhook_rejects_plain_http() -> None:
+    with pytest.raises(ValueError):
+        WebhookNotifier("http://example.com/x")
+    WebhookNotifier("http://127.0.0.1:9/x")
+    WebhookNotifier("https://example.com/x")
+
+
+@pytest.mark.asyncio
+async def test_webhook_posts_json_and_raises_on_error() -> None:
+    store, cycle = await make_store()
+    await store.save_cycle(cycle, [NewEvent("b", "Loud.", {"k": 1}, notify=True)])
+    (n,) = await store.list_notifications()
+    seen = []
+    status = {"code": 200}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content))
+        return httpx.Response(status["code"])
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        hook = WebhookNotifier("https://example.com/x", client=client)
+        await hook.send(n)
+        status["code"] = 500
+        with pytest.raises(httpx.HTTPStatusError):
+            await hook.send(n)
+    assert seen[0] == {
+        "id": n.notification_id,
+        "kind": "b",
+        "summary": "Loud.",
+        "cycle_id": cycle.cycle_id,
+        "detail": {"k": 1},
+    }

@@ -1,0 +1,140 @@
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from salience.base.approvals import AIVerdict, ApprovalService, FixtureAIReviewer
+from salience.base.contracts import Actor, GoalSpec
+from salience.base.store import Conflict, InMemoryBaseStore
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = datetime(2026, 12, 21, tzinfo=UTC)
+
+    def __call__(self) -> datetime:
+        return self.now
+
+
+class SpyAI:
+    reviewer_id = "spy"
+
+    def __init__(self, verdict: str = "approve", fail: bool = False) -> None:
+        self.calls = 0
+        self.verdict = verdict
+        self.fail = fail
+
+    async def review(self, gate, subject, summary):
+        self.calls += 1
+        if self.fail:
+            raise RuntimeError("model down")
+        return AIVerdict(self.verdict, "spy says so")
+
+
+GOOD = {"claims": [{"claim_id": "c1", "text": "t", "supporting": 1, "contradicting": 0}]}
+BAD = {"claims": [{"claim_id": "c1", "text": "t", "supporting": 1, "contradicting": 1}]}
+
+
+async def setup(mode="autonomous", ai=None, **spec_kwargs):
+    clock = Clock()
+    store = InMemoryBaseStore(clock=clock)
+    spec = GoalSpec(workspace_id="w", content_program_id="p", niche="n", mode=mode, **spec_kwargs)
+    goal = await store.create_goal(spec)
+    cycle = await store.create_cycle(goal.goal_id, [])
+    ai = ai or FixtureAIReviewer()
+    return clock, store, goal, cycle, ai, ApprovalService(store, ai=ai, clock=clock)
+
+
+@pytest.mark.asyncio
+async def test_autonomous_supported_claim_is_approved_by_ai() -> None:
+    _, _, goal, cycle, _, svc = await setup()
+    a = await svc.open(goal, cycle.cycle_id, "evidence", GOOD, "Check claims")
+    assert a.status == "approved"
+    assert a.decided_by == "ai:fixture-approver"
+
+
+@pytest.mark.asyncio
+async def test_contradicted_claim_rejected_by_rule_without_calling_ai() -> None:
+    spy = SpyAI()
+    _, _, goal, cycle, _, svc = await setup(ai=spy)
+    a = await svc.open(goal, cycle.cycle_id, "evidence", BAD, "Check claims")
+    assert a.status == "rejected"
+    assert a.decided_by == "rule:evidence_rule"
+    assert spy.calls == 0
+
+
+@pytest.mark.asyncio
+async def test_empty_claims_rejected() -> None:
+    _, _, goal, cycle, _, svc = await setup()
+    a = await svc.open(goal, cycle.cycle_id, "evidence", {"claims": []}, "Check claims")
+    assert a.status == "rejected"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("spy", [SpyAI("escalate"), SpyAI(fail=True)])
+async def test_ai_escalation_or_failure_goes_to_person(spy) -> None:
+    _, _, goal, cycle, _, svc = await setup(ai=spy)
+    a = await svc.open(goal, cycle.cycle_id, "evidence", GOOD, "Check claims")
+    assert a.status == "pending"
+    assert a.approver_kind == "person"
+
+
+@pytest.mark.asyncio
+async def test_approval_mode_waits_for_person_but_rules_still_reject() -> None:
+    _, _, goal, cycle, _, svc = await setup(mode="approval")
+    a = await svc.open(goal, cycle.cycle_id, "evidence", GOOD, "Check claims")
+    assert (a.status, a.approver_kind) == ("pending", "person")
+    b = await svc.open(goal, cycle.cycle_id, "evidence", BAD, "Check claims")
+    assert (b.status, b.decided_by) == ("rejected", "rule:evidence_rule")
+
+
+@pytest.mark.asyncio
+async def test_research_only_has_no_gates() -> None:
+    _, _, goal, cycle, _, svc = await setup(mode="research_only")
+    with pytest.raises(ValueError):
+        await svc.open(goal, cycle.cycle_id, "evidence", GOOD, "x")
+
+
+@pytest.mark.asyncio
+async def test_decide_flow() -> None:
+    _, store, goal, cycle, _, svc = await setup(mode="approval")
+    a = await svc.open(goal, cycle.cycle_id, "evidence", GOOD, "Check claims")
+    with pytest.raises(Conflict):
+        await svc.decide(a.approval_id, actor=Actor("owner"), action="approve", reason="ok", subject_sha256="bad")
+    assert (await store.get_approval(a.approval_id)).status == "pending"
+    with pytest.raises(PermissionError):
+        await svc.decide(a.approval_id, actor=Actor("ai", "x"), action="approve", reason="ok", subject_sha256=a.subject_sha256)
+    with pytest.raises(ValueError):
+        await svc.decide(a.approval_id, actor=Actor("owner"), action="approve", reason="  ", subject_sha256=a.subject_sha256)
+    done = await svc.decide(a.approval_id, actor=Actor("owner"), action="approve", reason="ok", subject_sha256=a.subject_sha256)
+    assert (done.status, done.decided_by) == ("approved", "owner")
+    with pytest.raises(Conflict):
+        await svc.decide(a.approval_id, actor=Actor("owner"), action="reject", reason="no", subject_sha256=a.subject_sha256)
+    assert (await store.get_approval(a.approval_id)).status == "approved"
+
+
+@pytest.mark.asyncio
+async def test_expiry_never_approves() -> None:
+    clock, store, goal, cycle, _, svc = await setup(mode="approval")
+    a = await svc.open(goal, cycle.cycle_id, "evidence", GOOD, "Check claims")
+    clock.now += timedelta(seconds=goal.spec.approval_ttl_seconds + 1)
+    with pytest.raises(Conflict):
+        await svc.decide(a.approval_id, actor=Actor("owner"), action="approve", reason="ok", subject_sha256=a.subject_sha256)
+    assert (await store.get_approval(a.approval_id)).status == "expired"
+
+
+@pytest.mark.asyncio
+async def test_expire_due_returns_request_once() -> None:
+    clock, _, goal, cycle, _, svc = await setup(mode="approval")
+    a = await svc.open(goal, cycle.cycle_id, "evidence", GOOD, "Check claims")
+    assert await svc.expire_due() == []
+    clock.now += timedelta(seconds=goal.spec.approval_ttl_seconds + 1)
+    assert [x.approval_id for x in await svc.expire_due()] == [a.approval_id]
+    assert await svc.expire_due() == []
+
+
+@pytest.mark.asyncio
+async def test_cancel_is_noop_when_not_pending() -> None:
+    _, _, goal, cycle, _, svc = await setup(mode="approval")
+    a = await svc.open(goal, cycle.cycle_id, "evidence", GOOD, "Check claims")
+    assert (await svc.cancel(a.approval_id, "stopped")).status == "cancelled"
+    assert (await svc.cancel(a.approval_id, "again")).status == "cancelled"
