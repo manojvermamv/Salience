@@ -535,3 +535,41 @@ def test_run_request_fields_match_goal_spec() -> None:
     from salience.base.contracts import GoalSpec, RunRequest
 
     assert set(RunRequest.model_fields) == set(GoalSpec.model_fields) - {"max_cycles"}
+
+
+VIDEO = {
+    "contract_version": "VideoIntent@v1", "objective": "Show a craft technique", "visual_style": "documentary",
+    "audience": "beginners", "language": "en", "region": "IE", "duration_seconds": 60,
+    "required_actions": ["Show the artisan working"], "requires_subject_motion": True, "allow_still_fallback": False,
+}
+TOPIC_SENTENCE = "structured video requests require a research topic of 1–160 characters"
+
+
+@pytest.mark.parametrize(("path", "created"), [("/v1/base/goals", 201), ("/v1/base/runs", 202)])
+def test_video_goal_needs_a_short_research_topic(client: TestClient, path: str, created: int) -> None:
+    long = "n" * 161
+    refused = client.post(path, headers=OWNER, json=spec(niche=long, video_intent=VIDEO))
+    assert refused.status_code == 422, refused.text
+    assert refused.json()["detail"] == TOPIC_SENTENCE
+    blank = client.post(path, headers=OWNER, json=spec(niche="   ", video_intent=VIDEO))
+    assert blank.status_code == 422 and blank.json()["detail"] == TOPIC_SENTENCE
+    assert client.post(path, headers=OWNER, json=spec(niche=long)).status_code == created
+    assert client.post(path, headers=OWNER, json=spec(niche="n" * 160, video_intent=VIDEO)).status_code == created
+    assert client.get(f"/v1/base/goals?workspace_id={WS}", headers=OWNER).json()[0]["spec"]["niche"] == "n" * 160
+
+
+@pytest.mark.parametrize("path", ["/v1/base/goals", "/v1/base/runs"])
+def test_invalid_video_intent_or_unknown_field_is_refused(client: TestClient, path: str) -> None:
+    bad = {**VIDEO, "allow_still_fallback": True}
+    assert client.post(path, headers=OWNER, json=spec(video_intent=bad)).status_code == 422
+    assert client.post(path, headers=OWNER, json=spec(video_intent={"objective": "x"})).status_code == 422
+    assert client.post(path, headers=OWNER, json=spec(bogus=1)).status_code == 422
+    assert client.get(f"/v1/base/goals?workspace_id={WS}", headers=OWNER).json() == []
+
+
+def test_a_stored_goal_with_a_long_topic_still_loads() -> None:
+    # The topic limit applies when a goal is created, never when a stored goal is read (panic paths read them).
+    from salience.base.contracts import GoalSpec
+
+    stored = GoalSpec.model_validate(spec(niche="n" * 300, video_intent=VIDEO))
+    assert len(stored.niche) == 300 and stored.video_intent is not None

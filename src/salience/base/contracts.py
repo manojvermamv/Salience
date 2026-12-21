@@ -87,6 +87,15 @@ class GoalSpec(GoalFields):
     max_cycles: int | None = Field(default=None, ge=1)
 
 
+def check_new_goal(spec: GoalSpec) -> None:
+    """Checks a goal must pass when it is created; a stored goal is never re-checked, so reading one cannot fail.
+
+    A video intent researches the niche as its topic, which must be 1-160 characters.
+    """
+    if spec.video_intent is not None:
+        spec.video_intent.validate_research_topic(spec.niche)
+
+
 class RunRequest(GoalFields):
     """The body of a one-off run; the run itself fixes the cycle limit at one."""
 
