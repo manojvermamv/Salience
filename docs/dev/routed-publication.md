@@ -8,7 +8,7 @@ Current pins:
 
 | Item | Value |
 | --- | --- |
-| Migration head | `0067_base_contract` |
+| Migration head | `0067_base_contract`. Base-only migrations after it (`0068_base_safety`, listed in [base_only_migrations.py](../../src/salience/db/base_only_migrations.py)) keep this head and v14 |
 | Rollback verifier | `salience.p1-recovery-rollback-verifier.v14` ([p1_recovery_rollback.py](../../src/salience/cycles/p1_recovery_rollback.py)) |
 | Route authority protocol | `salience.p1-route-fence.v1` ([production_routing.py](../../src/salience/cycles/production_routing.py)) |
 | Launcher | [launch-v4-publication-worker.py](../../scripts/launch-v4-publication-worker.py) |
@@ -22,7 +22,7 @@ Choose an isolated target (self-hosted or hosted) with its own PostgreSQL databa
 
 - Operator and independent reader; host or runtime identity; environment, workspace and deployment IDs; UTC window.
 - Image digest, container or service identity, network boundary, PostgreSQL primary and migration head, Temporal endpoint, namespace UUID and queue, scoped client identity, the read-only control and trust mounts, mock sink and evidence store.
-- From a clean candidate: commit, wheel, image manifest digest, installed runtime and the independently approved v2 launch-lock SHA-256. Build the lock with `--route-bundle` to bind the target route. The installed and database migration head must equal the lock's head (`0067_base_contract` here).
+- From a clean candidate: commit, wheel, image manifest digest, installed runtime and the independently approved v2 launch-lock SHA-256. Build the lock with `--route-bundle` to bind the target route. The installed and database migration head must equal the lock's head (`0067_base_contract` here) or reach it only through base-only migrations; the lock still records `0067_base_contract`.
 - Route and slot UUIDs from the authenticated bundle, route tuple and manifest digests, build ID, workflow and activity allowlists. `compatibility_mode` must be `exact-head` and `producer_bindings` empty. Assign an approved owner UUID to the worker instance.
 
 Read back the slot and queue first: the slot must be claimable from the current fenced authority, and the queue must have no producer, backlog or unexpected pollers. Decide how you will observe the worker's active tasks and process exit without relying on Temporal poller history. Keep effects disabled, publication budget at zero, and provider credentials and public egress out of the worker.

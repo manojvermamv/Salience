@@ -66,6 +66,7 @@ from salience.cycles.p1_recovery_rollback import (
     verify_p1_recovery_rollback_v13,
     verify_p1_recovery_rollback_v14,
 )
+from salience.db.base_only_migrations import frozen_head_for
 
 if TYPE_CHECKING:
     from salience.cycles.production_routing import RouteLeaseAuthority
@@ -848,7 +849,7 @@ def _validate_production_candidate(
         )
     routes = _production_routes_from_lock(launch_lock, observed_launch_lock_sha256)
     revisions, heads = _migration_graph(verified_source_files)
-    if heads != {launch_lock.production.migration_head}:
+    if {_frozen_head(head, revisions) for head in heads} != {launch_lock.production.migration_head}:
         raise PublicationWorkerCompatibilityError(
             "authenticated production migration graph does not have the exact pinned head"
         )
@@ -1415,6 +1416,13 @@ def _migration_graph(
     return revisions, heads
 
 
+def _frozen_head(head: str, revisions: Mapping[str, tuple[str, ...]]) -> str | None:
+    """Read a head reached from 0067 through base-only revisions as the frozen v14 head."""
+    return frozen_head_for(
+        head, {revision: parents[0] if parents else None for revision, parents in revisions.items()}
+    )
+
+
 def _is_ancestor(ancestor: str, revision: str, revisions: Mapping[str, tuple[str, ...]]) -> bool:
     pending = [revision]
     visited = set()
@@ -1549,12 +1557,12 @@ def require_production_worker_compatibility(
     )
     revisions, heads = _migration_graph(verified_source_files)
     expected_head = launch_lock.production.migration_head
-    if heads != {expected_head}:
+    if {_frozen_head(head, revisions) for head in heads} != {expected_head}:
         raise PublicationWorkerCompatibilityError(
             "authenticated production migration graph does not have the exact pinned head"
         )
     revision = _database_revision(database_url)
-    if revision != expected_head:
+    if _frozen_head(revision, revisions) != expected_head:
         raise PublicationWorkerCompatibilityError(
             "database migration revision does not match the exact production head"
         )
@@ -1589,13 +1597,13 @@ def require_production_rollback_compatibility(
     verified_source_files = static_validation.verified_source_files
     revisions, heads = _migration_graph(verified_source_files)
     if (
-        heads != {launch_lock.production.migration_head}
+        {_frozen_head(head, revisions) for head in heads} != {launch_lock.production.migration_head}
         or revisions.get(launch_lock.production.migration_head) is None
     ):
         raise PublicationWorkerCompatibilityError(
             "authenticated production migration graph does not have the exact pinned head"
         )
-    if _database_revision(database_url) != launch_lock.production.migration_head:
+    if _frozen_head(_database_revision(database_url), revisions) != launch_lock.production.migration_head:
         raise PublicationWorkerCompatibilityError(
             "production rollback database does not have the exact pinned migration head"
         )
@@ -1760,8 +1768,8 @@ def require_publication_worker_compatibility_from_environment(
             raise PublicationWorkerCompatibilityError(
                 "v2 rollback restart requires one canonical workspace UUID"
             )
-        _validate_lock_and_pin(lock, observed)
-        if _database_revision(database_url) != lock.production.migration_head:
+        revisions, _heads = _migration_graph(_validate_lock_and_pin(lock, observed))
+        if _frozen_head(_database_revision(database_url), revisions) != lock.production.migration_head:
             raise PublicationWorkerCompatibilityError(
                 "v2 rollback database does not have the exact pinned migration head"
             )

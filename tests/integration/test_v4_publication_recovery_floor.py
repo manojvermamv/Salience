@@ -1058,9 +1058,10 @@ def test_worker_floor_rejects_unknown_pre_floor_and_ambiguous_lineages_before_re
     "case,database_revision",
     (
         ("exact-0043", "0043_complete_publication_recovery_liabilities"),
-        ("qualified-descendant", "0068_qualified_descendant"),
+        ("base-only-head", "0068_base_safety"),
+        ("qualified-descendant", "0069_qualified_descendant"),
     ),
-    ids=("exact-0043", "qualified-descendant"),
+    ids=("exact-0043", "base-only-head", "qualified-descendant"),
 )
 def test_worker_floor_accepts_0043_and_qualified_descendant(
     case, database_revision, tmp_path, monkeypatch
@@ -1069,10 +1070,10 @@ def test_worker_floor_accepts_0043_and_qualified_descendant(
     if case == "qualified-descendant":
         lock = _add_migration_source(
             lock,
-            "0068_qualified_descendant.py",
+            "0069_qualified_descendant.py",
             {
-                "revision": "0068_qualified_descendant",
-                "down_revision": "0067_base_contract",
+                "revision": "0069_qualified_descendant",
+                "down_revision": "0068_base_safety",
             },
         )
     register_worker, database_reads, registered = _compatibility_registration_probe(
@@ -1193,19 +1194,13 @@ def test_authenticated_migration_inventory_rejects_unexpected_state(
     (65, "0065_p1_claimed_successor_send", "salience.p1-recovery-rollback-verifier.v12"),
     (66, "0066_avatar_inventory", "salience.p1-recovery-rollback-verifier.v13"),
     (67, "0067_base_contract", "salience.p1-recovery-rollback-verifier.v14"),
+    # Base-only migrations keep the v14 head and verifier.
+    (68, "0067_base_contract", "salience.p1-recovery-rollback-verifier.v14"),
 ])
 def test_launcher_v2_lock_builder_binds_exact_final_migration_head_and_verifier_abi(
     tmp_path, monkeypatch, head_number, expected_head, expected_abi,
 ):
     from salience.cycles import publication_recovery_compatibility as compatibility
-    from salience.cycles.production_routing import (
-        PRODUCTION_ACTIVITY_ALLOWLIST,
-        PRODUCTION_WORKFLOW_ALLOWLIST,
-        ProductionRouteManifestV1,
-        RouteTupleV1,
-        canonical_route_manifest_bytes,
-        route_tuple_sha256,
-    )
 
     assert compatibility.PRODUCTION_MIGRATION_HEAD == "0051_p1_recovery_rollback_v2"
     assert (
@@ -1222,6 +1217,75 @@ def test_launcher_v2_lock_builder_binds_exact_final_migration_head_and_verifier_
         builder, "TARGET_RUNTIME_ROOT", "/usr/local/lib/python3.13/site-packages"
     )
     monkeypatch.setattr(builder, "TARGET_INTERPRETER_PATH", "/usr/local/bin/python")
+    lock_path, digest_path, control_dir = _builder_output_paths(tmp_path)
+    lock = builder.build_publication_worker_launch_lock(
+        application_commit=application_commit,
+        wheel=wheel_path,
+        runtime_root=runtime_root,
+        lock_path=lock_path,
+        independent_digest_path=digest_path,
+        control_dir=control_dir,
+        interpreter_source=Path(sys.executable).resolve(strict=True),
+        route_bundle=_development_route_bundle(wheel_path),
+    )
+
+    payload = lock.production
+    assert isinstance(payload, compatibility.ProductionWorkerLockPayloadV2)
+    assert payload.schema_version == "salience.p1-production-worker-launch.v2"
+    assert payload.migration_head == expected_head
+    assert payload.rollback_verifier_abi == expected_abi
+    assert payload.qualification == "development-only"
+    assert not hasattr(payload, "external_trust_digest")
+    lock_bytes = lock_path.read_bytes()
+    assert digest_path.read_text(encoding="ascii") == _sha256(lock_bytes) + "\n"
+    assert lock.pin.application_commit == application_commit
+
+
+def test_launcher_v2_lock_builder_refuses_non_base_migration_after_base_only_head(
+    tmp_path, monkeypatch,
+):
+    builder = _lock_builder_module()
+    repository_root, application_commit, wheel_path, runtime_root = _synthetic_builder_inputs(
+        tmp_path,
+        extra_migrations=(
+            (
+                "0069_publication_change.py",
+                {"revision": "0069_publication_change", "down_revision": "0068_base_safety"},
+            ),
+        ),
+    )
+    monkeypatch.setattr(builder, "REPOSITORY_ROOT", repository_root)
+    monkeypatch.setattr(
+        builder, "TARGET_RUNTIME_ROOT", "/usr/local/lib/python3.13/site-packages"
+    )
+    monkeypatch.setattr(builder, "TARGET_INTERPRETER_PATH", "/usr/local/bin/python")
+    lock_path, digest_path, control_dir = _builder_output_paths(tmp_path)
+
+    with pytest.raises(ValueError, match="exact supported migration head"):
+        builder.build_publication_worker_launch_lock(
+            application_commit=application_commit,
+            wheel=wheel_path,
+            runtime_root=runtime_root,
+            lock_path=lock_path,
+            independent_digest_path=digest_path,
+            control_dir=control_dir,
+            interpreter_source=Path(sys.executable).resolve(strict=True),
+            route_bundle=_development_route_bundle(wheel_path),
+        )
+
+    assert not lock_path.exists()
+
+
+def _development_route_bundle(wheel_path):
+    from salience.cycles.production_routing import (
+        PRODUCTION_ACTIVITY_ALLOWLIST,
+        PRODUCTION_WORKFLOW_ALLOWLIST,
+        ProductionRouteManifestV1,
+        RouteTupleV1,
+        canonical_route_manifest_bytes,
+        route_tuple_sha256,
+    )
+
     route_tuple = RouteTupleV1(
         deployment_id=UUID("00000000-0000-0000-0000-000000000951"),
         environment_id=UUID("00000000-0000-0000-0000-000000000952"),
@@ -1244,32 +1308,10 @@ def test_launcher_v2_lock_builder_binds_exact_final_migration_head_and_verifier_
         image_sha256="e" * 64,
         artifact_lock_sha256="f" * 64,
     )
-    route_bundle = {
+    return {
         "schema_version": "salience.p1-production-route-bundle.v1",
         "routes": [json.loads(canonical_route_manifest_bytes(route))],
     }
-    lock_path, digest_path, control_dir = _builder_output_paths(tmp_path)
-    lock = builder.build_publication_worker_launch_lock(
-        application_commit=application_commit,
-        wheel=wheel_path,
-        runtime_root=runtime_root,
-        lock_path=lock_path,
-        independent_digest_path=digest_path,
-        control_dir=control_dir,
-        interpreter_source=Path(sys.executable).resolve(strict=True),
-        route_bundle=route_bundle,
-    )
-
-    payload = lock.production
-    assert isinstance(payload, compatibility.ProductionWorkerLockPayloadV2)
-    assert payload.schema_version == "salience.p1-production-worker-launch.v2"
-    assert payload.migration_head == expected_head
-    assert payload.rollback_verifier_abi == expected_abi
-    assert payload.qualification == "development-only"
-    assert not hasattr(payload, "external_trust_digest")
-    lock_bytes = lock_path.read_bytes()
-    assert digest_path.read_text(encoding="ascii") == _sha256(lock_bytes) + "\n"
-    assert lock.pin.application_commit == application_commit
 
 
 def test_authenticated_migration_inventory_accepts_exact_0043_inventory(tmp_path, monkeypatch):
@@ -1730,10 +1772,10 @@ def test_publication_worker_launch_lock_builder_accepts_real_synthetic_head_desc
         tmp_path,
         extra_migrations=(
             (
-                "0068_qualified_builder_descendant.py",
+                "0069_qualified_builder_descendant.py",
                 {
-                    "revision": "0068_qualified_builder_descendant",
-                    "down_revision": "0067_base_contract",
+                    "revision": "0069_qualified_builder_descendant",
+                    "down_revision": "0068_base_safety",
                 },
             ),
         ),
@@ -1748,7 +1790,7 @@ def test_publication_worker_launch_lock_builder_accepts_real_synthetic_head_desc
 
     assert lock.pin.application_commit == application_commit
     assert any(
-        item.path == "migrations/versions/0068_qualified_builder_descendant.py"
+        item.path == "migrations/versions/0069_qualified_builder_descendant.py"
         for item in lock.pin.source_files
     )
 
@@ -5916,7 +5958,9 @@ def test_authenticated_migration_graph_resolves_inside_site_packages(tmp_path, m
     revisions, heads = compatibility._migration_graph(verified_source_files)
 
     assert "0046_production_policy_approval_id_immutability" in revisions
-    assert heads == {"0067_base_contract"}
+    assert heads == {"0068_base_safety"}
+    # The base-only head is read as the frozen v14 head.
+    assert compatibility._frozen_head("0068_base_safety", revisions) == "0067_base_contract"
     assert (
         runtime_root
         / "migrations/versions/0046_production_policy_approval_id_immutability.py"
@@ -8546,7 +8590,7 @@ async def test_0043_fixture_startup_guard_remains_unchanged(monkeypatch):
 def _write_v2_route_lock(
     tmp_path, monkeypatch, *, migration_head="0051_p1_recovery_rollback_v2",
     temporal_endpoint_id="temporal-test-endpoint", namespace="salience-production-test",
-    task_queue="salience-publication-test",
+    task_queue="salience-publication-test", migration_ceiling=None,
 ):
     from salience.cycles import publication_recovery_compatibility as compatibility
     from salience.cycles.production_routing import (
@@ -8559,7 +8603,8 @@ def _write_v2_route_lock(
     )
 
     v1_lock, wheel_path, _, _ = _write_test_lock(
-        tmp_path, monkeypatch, migration_ceiling=int(migration_head[:4]),
+        tmp_path, monkeypatch,
+        migration_ceiling=int(migration_head[:4]) if migration_ceiling is None else migration_ceiling,
     )
     route_tuple = RouteTupleV1(
         deployment_id=UUID("00000000-0000-0000-0000-000000000301"),
@@ -8608,7 +8653,11 @@ def _write_v2_route_lock(
     return v2_lock, wheel_path, route
 
 
-@pytest.mark.parametrize("cycle_database", ["0065_p1_claimed_successor_send", "0066_avatar_inventory", "0067_base_contract"], indirect=True)
+@pytest.mark.parametrize(
+    "cycle_database",
+    ["0065_p1_claimed_successor_send", "0066_avatar_inventory", "0067_base_contract", "0068_base_safety"],
+    indirect=True,
+)
 @pytest.mark.parametrize("deployment_wiring", [False, True])
 def test_v2_launcher_carries_independent_trust_to_isolated_preflight(
     tmp_path, monkeypatch, cycle_database, deployment_wiring, request,
@@ -8624,8 +8673,11 @@ def test_v2_launcher_carries_independent_trust_to_isolated_preflight(
     from salience.workflows import worker
     from salience.workflows.publication import GovernedPublicationWorkflow, PublicationWorkflowRequest
 
+    database_head = request.node.callspec.params["cycle_database"]
+    # A database at a base-only head runs under the frozen v14 lock head.
+    lock_head = {"0068_base_safety": "0067_base_contract"}.get(database_head, database_head)
     lock, wheel_path, route = _write_v2_route_lock(
-        tmp_path, monkeypatch, migration_head=request.node.callspec.params["cycle_database"],
+        tmp_path, monkeypatch, migration_head=lock_head, migration_ceiling=int(database_head[:4]),
         temporal_endpoint_id=os.environ["TEST_TEMPORAL_TARGET"], namespace="default",
         task_queue=f"salience-empty-routed-worker-{uuid4()}",
     )
@@ -8979,6 +9031,99 @@ def test_v2_launch_lock_authenticates_route_allowlists_and_exact_head(tmp_path, 
             temporal_readback=object(),
         )
     assert calls == ["verified-database-route-temporal-readbacks"]
+
+
+def _v14_lock_over_base_only_head(tmp_path, monkeypatch):
+    """A v2 lock that records the frozen v14 head over a tree that ends at 0068_base_safety."""
+    from salience.cycles import publication_recovery_compatibility as compatibility
+
+    lock, _, route = _write_v2_route_lock(
+        tmp_path, monkeypatch, migration_head="0067_base_contract", migration_ceiling=68,
+    )
+    assert any(item.path == "migrations/versions/0068_base_safety.py" for item in lock.pin.source_files)
+    assert lock.production.rollback_verifier_abi == compatibility.ROLLBACK_VERIFIER_ABI_V14
+    return lock, route
+
+
+@pytest.mark.parametrize("database_head", ["0067_base_contract", "0068_base_safety"])
+def test_v2_lock_accepts_base_only_database_head_as_v14(tmp_path, monkeypatch, database_head):
+    from salience.cycles import publication_recovery_compatibility as compatibility
+
+    lock, route = _v14_lock_over_base_only_head(tmp_path, monkeypatch)
+    digest = _sha256(compatibility._canonical_lock_bytes(lock))
+    monkeypatch.setattr(compatibility, "_database_revision", lambda _url: database_head)
+
+    selected = compatibility.require_production_worker_compatibility(
+        "postgresql://primary/salience",
+        launch_lock=lock,
+        observed_launch_lock_sha256=digest,
+        expected_launch_lock_sha256=digest,
+        route_id=route.route_id,
+    )
+    assert selected.route_id == route.route_id
+
+    verified = []
+
+    def verify_v14(database_url, **_kwargs):
+        verified.append(database_url)
+        raise PublicationWorkerCompatibilityError("v14 verifier reached")
+
+    monkeypatch.setattr(compatibility, "verify_p1_recovery_rollback_v14", verify_v14)
+    with pytest.raises(PublicationWorkerCompatibilityError, match="v14 verifier reached"):
+        compatibility.require_production_rollback_compatibility(
+            "postgresql://primary/salience",
+            launch_lock=lock,
+            observed_launch_lock_sha256=digest,
+            workspace_id=uuid4(),
+            route_authority=object(),
+            temporal_readback=object(),
+        )
+    assert verified == ["postgresql://primary/salience"]
+
+
+@pytest.mark.parametrize("case", ["pinned-non-base-migration", "database-past-the-artifact"])
+def test_v2_lock_refuses_non_base_migration_after_base_only_head(tmp_path, monkeypatch, case):
+    from salience.cycles import publication_recovery_compatibility as compatibility
+
+    lock, route = _v14_lock_over_base_only_head(tmp_path, monkeypatch)
+    if case == "pinned-non-base-migration":
+        lock = _add_migration_source(
+            lock,
+            "0069_publication_change.py",
+            {"revision": "0069_publication_change", "down_revision": "0068_base_safety"},
+        )
+    digest = _sha256(compatibility._canonical_lock_bytes(lock))
+    database_reads = []
+    monkeypatch.setattr(
+        compatibility,
+        "_database_revision",
+        lambda url: database_reads.append(url) or "0069_publication_change",
+    )
+    monkeypatch.setattr(
+        compatibility,
+        "verify_p1_recovery_rollback_v14",
+        lambda *_args, **_kwargs: pytest.fail("a non-base head reached the v14 verifier"),
+    )
+
+    with pytest.raises(PublicationWorkerCompatibilityError, match="exact"):
+        compatibility.require_production_worker_compatibility(
+            "postgresql://primary/salience",
+            launch_lock=lock,
+            observed_launch_lock_sha256=digest,
+            expected_launch_lock_sha256=digest,
+            route_id=route.route_id,
+        )
+    with pytest.raises(PublicationWorkerCompatibilityError, match="exact"):
+        compatibility.require_production_rollback_compatibility(
+            "postgresql://primary/salience",
+            launch_lock=lock,
+            observed_launch_lock_sha256=digest,
+            workspace_id=uuid4(),
+            route_authority=object(),
+            temporal_readback=object(),
+        )
+    expected_reads = [] if case == "pinned-non-base-migration" else ["postgresql://primary/salience"] * 2
+    assert database_reads == expected_reads
 
 
 @pytest.mark.parametrize("case", ["match", "bad-adapter", "bad-lock", "preflight-denied"])

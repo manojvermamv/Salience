@@ -581,6 +581,8 @@ def build_publication_worker_launch_lock(
             parse_route_bundle,
         )
 
+        # The lock records the frozen v14 head for a tree that ends in base-only migrations.
+        migration_head = _compatibility._frozen_head(migration_head, revisions)
         rollback_abi = _compatibility.PRODUCTION_ROLLBACK_ABIS.get(migration_head)
         if rollback_abi is None:
             raise ValueError("production launch lock requires an exact supported migration head")

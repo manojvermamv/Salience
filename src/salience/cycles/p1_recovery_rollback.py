@@ -11,6 +11,8 @@ from uuid import UUID
 
 import psycopg
 
+from salience.db.base_only_migrations import BASE_ONLY_PARENTS, frozen_head_for
+
 if TYPE_CHECKING:
     from salience.cycles.production_routing import RouteLeaseAuthority
     from salience.workflows.temporal_readback import TemporalWorkerReadback
@@ -1204,7 +1206,12 @@ def _read_workspace_inventory(
             heads = connection.execute(
                 "SELECT version_num FROM public.alembic_version"
             ).fetchall()
-            if heads != [(migration,)]:
+            # A head reached from 0067 through base-only migrations is read as 0067 (v14).
+            if (
+                len(heads) != 1
+                or not isinstance(heads[0][0], str)
+                or frozen_head_for(heads[0][0], BASE_ONLY_PARENTS) != migration
+            ):
                 raise RecoveryRollbackVerificationError(
                     f"database does not have the exact {migration} migration head"
                 )
