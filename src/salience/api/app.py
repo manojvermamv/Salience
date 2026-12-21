@@ -1,4 +1,6 @@
+import asyncio
 import os
+from contextlib import asynccontextmanager
 from pathlib import Path
 from uuid import UUID
 from collections.abc import Mapping
@@ -9,7 +11,7 @@ from salience.api.dependencies import ControlPlane, InMemoryControlPlane, Tempor
 from salience.api.routes import agents, base, control, creative, health, intelligence, publication
 from salience.agents.execution import AgentService
 from salience.agents.fixtures import fixture_agent_service
-from salience.base.runtime import BaseRuntime, in_memory_runtime
+from salience.base.runtime import BaseRuntime, in_memory_runtime, postgres_runtime, run_forever
 from salience.config import Settings
 from salience.creative.providers import CreativeProvider
 from salience.creative.repository import CreativeRepository
@@ -78,6 +80,26 @@ def create_app(
     return app
 
 
+def _run_base_in_background(app: FastAPI) -> None:
+    app.state.base_runner_task = None
+    if os.environ.get("BASE_RUNNER_ENABLED", "true") == "false":
+        return
+    inner = app.router.lifespan_context
+
+    @asynccontextmanager
+    async def lifespan(application: FastAPI):
+        async with inner(application) as state:
+            task = asyncio.create_task(run_forever(application.state.base))
+            application.state.base_runner_task = task
+            try:
+                yield state
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+    app.router.lifespan_context = lifespan
+
+
 def create_configured_app() -> FastAPI:
     mode = os.environ.get("SALIENCE_DEPLOYMENT_MODE", "fixture")
     registry = "SALIENCE_PROJECT_REGISTRY" in os.environ
@@ -124,16 +146,23 @@ def create_configured_app() -> FastAPI:
             app.state.project_registry = True
         return app
     settings = Settings.from_environment()
+    control_plane = TemporalControlPlane(
+        database_url=settings.database_url,
+        temporal_target=settings.temporal_target,
+        task_queue=settings.worker_task_queue,
+    )
     app = create_app(
         control_token=os.environ["CONTROL_PLANE_TOKEN"],
-        control_plane=TemporalControlPlane(
-            database_url=settings.database_url,
-            temporal_target=settings.temporal_target,
-            task_queue=settings.worker_task_queue,
-        ),
+        control_plane=control_plane,
         creative_repository=CreativeRepository(settings.database_url),
         publication_repository=PublicationRepository(settings.database_url),
+        base_runtime=postgres_runtime(
+            control_plane,
+            settings.database_url,
+            webhook_url=os.environ.get("BASE_NOTIFY_WEBHOOK_URL") or None,
+        ),
     )
+    _run_base_in_background(app)
 
     if "SALIENCE_PROJECT_ROOT" in os.environ:
         from salience.api.routes.hosted_project import hosted_router

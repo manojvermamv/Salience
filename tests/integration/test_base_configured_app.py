@@ -1,0 +1,84 @@
+import asyncio
+import os
+from uuid import uuid4
+
+import psycopg
+import pytest
+from fastapi.testclient import TestClient
+
+from salience.api.app import create_configured_app
+from salience.base.contracts import Actor, GoalSpec, PublishTarget
+from salience.base.postgres import PostgresBaseStore
+from salience.base.runtime import postgres_runtime
+from salience.base.store import InMemoryEvidence
+from salience.workflows.persistence import CanonicalJobStore
+from support.base_fakes import FakePipeline
+
+DATABASE_URL = os.environ.get("TEST_DATABASE_URL", "")
+OWNER = {"Authorization": "Bearer owner-token"}
+
+
+@pytest.mark.asyncio
+async def test_postgres_runtime_runs_an_autonomous_cycle_to_a_terminal_state() -> None:
+    jobs = CanonicalJobStore(DATABASE_URL)
+    workspace = await jobs.create_workspace(slug=f"base-rt-{uuid4().hex}", display_name="Runtime")
+    program = await jobs.create_content_program(
+        workspace_id=workspace.workspace_id, slug="loop", name="Loop", niche="n"
+    )
+    wid, pid = workspace.workspace_id, program.content_program_id
+    evidence = InMemoryEvidence()
+    evidence.add(wid, pid, "claim", supporting=1)
+    pipeline = FakePipeline(evidence)
+    pipeline.register(wid, pid, "n")
+    runtime = postgres_runtime(pipeline, DATABASE_URL.replace("postgresql://", "postgresql+asyncpg://"))
+    assert isinstance(runtime.store, PostgresBaseStore)
+    goal = await runtime.store.create_goal(
+        GoalSpec(
+            workspace_id=wid,
+            content_program_id=pid,
+            niche="n",
+            mode="autonomous",
+            publish=PublishTarget(publisher_account_id="acct", budget_id="b"),
+            max_cycle_spend_micros=1,
+            creative_budget_id="b",
+        )
+    )
+    # The orchestrator reads claims through its own evidence port; the fake pipeline shares ours.
+    runtime.orchestrator._evidence = evidence
+    cycle = await runtime.orchestrator.start_cycle(goal.goal_id, Actor("owner"))
+    cycle = await runtime.orchestrator.run_until_blocked(cycle.cycle_id)
+    assert cycle.state == "completed"
+    with psycopg.connect(DATABASE_URL) as connection:
+        row = connection.execute("SELECT state FROM base_cycles WHERE id = %s", (cycle.cycle_id,)).fetchone()
+    assert row == ("completed",)
+
+
+def configure(monkeypatch, runner: str) -> None:
+    monkeypatch.setenv("CONTROL_PLANE_TOKEN", "owner-token")
+    monkeypatch.setenv("DATABASE_URL", DATABASE_URL.replace("postgresql://", "postgresql+asyncpg://"))
+    monkeypatch.setenv("TEMPORAL_TARGET", "127.0.0.1:7233")
+    monkeypatch.setenv("SALIENCE_DEPLOYMENT_MODE", "fixture")
+    monkeypatch.setenv("BASE_RUNNER_ENABLED", runner)
+    for name in ("SALIENCE_PROJECT_REGISTRY", "SALIENCE_PROJECT_ROOT", "BASE_NOTIFY_WEBHOOK_URL"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("SALIENCE_PARALLEL_AGENT_TEAMS_ENABLED", "false")
+    monkeypatch.setenv("V4_LEGACY_DISPATCH_ENABLED", "false")
+
+
+def test_configured_app_uses_postgres_store(monkeypatch) -> None:
+    configure(monkeypatch, "false")
+    app = create_configured_app()
+    assert isinstance(app.state.base.store, PostgresBaseStore)
+    with TestClient(app) as client:
+        assert getattr(app.state, "base_runner_task", None) is None
+        assert client.get("/v1/base/approvals", headers=OWNER).status_code == 200
+
+
+def test_runner_task_starts_once_and_is_cancelled_on_shutdown(monkeypatch) -> None:
+    configure(monkeypatch, "true")
+    app = create_configured_app()
+    assert getattr(app.state, "base_runner_task", None) is None
+    with TestClient(app):
+        task = app.state.base_runner_task
+        assert isinstance(task, asyncio.Task) and not task.done()
+    assert task.cancelled()
