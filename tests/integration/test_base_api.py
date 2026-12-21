@@ -447,3 +447,71 @@ def test_unknown_workspace_is_not_found_on_both_routes(client: TestClient) -> No
     assert client.get(f"/v1/base/cycles/{cycle['cycle_id']}", headers=OWNER).json()["state"] == "waiting"
     # Other unknown ids keep the generic message.
     assert client.get(f"/v1/base/goals/{PROG}", headers=OWNER).json()["detail"] == "Not found."
+
+
+def test_one_off_run_creates_single_use_goal(client: TestClient) -> None:
+    response = client.post("/v1/base/runs", headers=OWNER, json=spec(mode="approval", publish=PUBLISH))
+    assert response.status_code == 202, response.text
+    body = response.json()
+    assert body["goal"]["spec"]["max_cycles"] == 1
+    assert body["cycle"]["goal_id"] == body["goal"]["goal_id"]
+    again = client.post(f"/v1/base/goals/{body['goal']['goal_id']}/cycles", headers=OWNER)
+    assert again.status_code == 422
+    assert again.json()["detail"] == "This goal has used all its cycles."
+
+
+def test_run_body_rejects_max_cycles(client: TestClient) -> None:
+    response = client.post("/v1/base/runs", headers=OWNER, json=spec(max_cycles=3))
+    assert response.status_code == 422
+    assert "max_cycles" in response.text
+    assert client.post("/v1/base/runs", headers=OWNER, json=spec(bogus=1)).status_code == 422
+    assert client.post("/v1/base/runs", headers=OWNER, json=[1]).status_code == 422
+    assert client.post("/v1/base/runs", headers=bearer("nope"), json=spec()).status_code == 401
+
+
+def test_research_only_run_exposes_research_outputs(client: TestClient) -> None:
+    response = client.post("/v1/base/runs", headers=OWNER, json=spec(mode="research_only"))
+    assert response.status_code == 202, response.text
+    cycle = response.json()["cycle"]
+    assert cycle["state"] == "ended_at_ceiling"
+    assert {"research_job_id", "opportunity_id"} <= set(cycle["outputs"])
+    assert all(isinstance(v, str) for v in cycle["outputs"].values())
+
+
+def test_cycle_view_carries_outputs_and_detail(client: TestClient) -> None:
+    cycle, approval_id = waiting_approval(client)
+    assert decide(client, approval_id).status_code == 200
+    view = client.get(f"/v1/base/cycles/{cycle['cycle_id']}", headers=OWNER).json()
+    assert "brief_id" in view["outputs"]
+    assert all("detail" in entry for entry in view["timeline"])
+    assert any(e["detail"].get("decided_by") for e in view["timeline"])
+
+
+def test_list_goals_newest_first_and_unknown_workspace_empty(client: TestClient) -> None:
+    first, second = make_goal(client), make_goal(client)
+    listed = client.get(f"/v1/base/goals?workspace_id={WS}", headers=OWNER)
+    assert [g["goal_id"] for g in listed.json()] == [second, first]
+    other = "00000000-0000-4000-8000-0000000000ff"
+    assert client.get(f"/v1/base/goals?workspace_id={other}", headers=OWNER).json() == []
+    assert client.get("/v1/base/goals?workspace_id=abc", headers=OWNER).status_code == 422
+    assert client.get("/v1/base/goals", headers=OWNER).status_code == 422
+
+
+def test_list_goal_cycles(client: TestClient) -> None:
+    goal_id = make_goal(client, mode="approval", publish=PUBLISH)
+    first = start_cycle(client, goal_id)
+    second = start_cycle(client, goal_id)
+    listed = client.get(f"/v1/base/goals/{goal_id}/cycles", headers=OWNER).json()
+    assert [c["cycle_id"] for c in listed] == [second["cycle_id"], first["cycle_id"]]
+    assert all("timeline" not in c and "outputs" in c for c in listed)
+    unknown = "00000000-0000-4000-8000-0000000000ff"
+    assert client.get(f"/v1/base/goals/{unknown}/cycles", headers=OWNER).status_code == 404
+    assert client.get("/v1/base/goals/abc/cycles", headers=OWNER).status_code == 404
+
+
+def test_list_routes_allow_reviewer(client: TestClient) -> None:
+    goal_id = make_goal(client)
+    token = client.post("/v1/base/reviewers", headers=OWNER, json={"name": "robin"}).json()["token"]
+    assert client.get(f"/v1/base/goals?workspace_id={WS}", headers=bearer(token)).status_code == 200
+    assert client.get(f"/v1/base/goals/{goal_id}/cycles", headers=bearer(token)).status_code == 200
+    assert client.post("/v1/base/runs", headers=bearer(token), json=spec()).status_code == 403

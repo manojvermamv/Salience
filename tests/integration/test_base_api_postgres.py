@@ -119,3 +119,23 @@ async def test_workspace_without_goals_is_refused_on_postgres(client: TestClient
         assert response.status_code == 404
         assert response.json()["detail"] == "This workspace has no goals. Check the workspace id."
         assert client.get(f"/v1/base/status?workspace_id={wrong}", headers=OWNER).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_one_off_run_on_postgres(client: TestClient) -> None:
+    jobs = CanonicalJobStore(DATABASE_URL)
+    workspace = await jobs.create_workspace(slug=f"base-run-{uuid4().hex}", display_name="Run")
+    program = await jobs.create_content_program(
+        workspace_id=workspace.workspace_id, slug="loop", name="Loop", niche="n"
+    )
+    body = {"workspace_id": workspace.workspace_id, "content_program_id": program.content_program_id, "niche": "n"}
+    response = client.post("/v1/base/runs", headers=OWNER, json={**body, "mode": "approval"})
+    assert response.status_code == 202, response.text
+    goal_id = response.json()["goal"]["goal_id"]
+    assert response.json()["goal"]["spec"]["max_cycles"] == 1
+    again = client.post(f"/v1/base/goals/{goal_id}/cycles", headers=OWNER)
+    assert again.status_code == 422 and again.json()["detail"] == "This goal has used all its cycles."
+    goals = client.get(f"/v1/base/goals?workspace_id={workspace.workspace_id}", headers=OWNER).json()
+    assert [g["goal_id"] for g in goals] == [goal_id]
+    cycles = client.get(f"/v1/base/goals/{goal_id}/cycles", headers=OWNER).json()
+    assert len(cycles) == 1 and "timeline" not in cycles[0] and "outputs" in cycles[0]

@@ -2,7 +2,7 @@ import functools
 import hashlib
 import logging
 import secrets
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import asdict
 from datetime import datetime
 from typing import Annotated, Any, Literal, ParamSpec, TypeVar
@@ -125,16 +125,32 @@ def _goal_view(goal: Goal) -> dict[str, Any]:
     return {"goal_id": goal.goal_id, "spec": goal.spec.model_dump(mode="json"), "stopped": goal.stopped}
 
 
-async def _cycle_view(runtime: BaseRuntime, cycle: Cycle) -> dict[str, Any]:
-    events = await runtime.store.list_events(cycle.cycle_id)
+_OUTPUT_KEYS = (
+    "research_job_id",
+    "opportunity_id",
+    "brief_id",
+    "creative_job_id",
+    "ready_package_id",
+    "publication_job_id",
+)
+
+
+def _cycle_summary(cycle: Cycle) -> dict[str, Any]:
+    data: Mapping[str, Any] = cycle.data
     return {
         "cycle_id": cycle.cycle_id,
         "goal_id": cycle.goal_id,
         "state": cycle.state,
         "stage": cycle.stage,
         "pending_approval_id": cycle.pending_approval_id,
-        "timeline": [{"at": e.at.isoformat(), "kind": e.kind, "summary": e.summary} for e in events],
+        "outputs": {key: data[key] for key in _OUTPUT_KEYS if isinstance(data.get(key), str)},
     }
+
+
+async def _cycle_view(runtime: BaseRuntime, cycle: Cycle) -> dict[str, Any]:
+    events = await runtime.store.list_events(cycle.cycle_id)
+    timeline = [{"at": e.at.isoformat(), "kind": e.kind, "summary": e.summary, "detail": e.detail} for e in events]
+    return {**_cycle_summary(cycle), "timeline": timeline}
 
 
 def _approval_view(approval: Approval) -> dict[str, Any]:
@@ -157,6 +173,35 @@ def _approval_view(approval: Approval) -> dict[str, Any]:
 @_errors
 async def create_goal(spec: GoalSpec, request: Request, _: Actor = Depends(owner_only)) -> dict[str, Any]:
     return _goal_view(await _runtime(request).store.create_goal(spec))
+
+
+@router.post("/runs", status_code=status.HTTP_202_ACCEPTED)
+@_errors
+async def start_run(body: dict[str, Any], request: Request, who: Actor = Depends(owner_only)) -> dict[str, Any]:
+    """A one-off run: a goal limited to one cycle, started and advanced at once. The body is a goal without max_cycles."""
+    if "max_cycles" in body:
+        raise ValueError("max_cycles is set by a run.")
+    runtime = _runtime(request)
+    goal = await runtime.store.create_goal(GoalSpec.model_validate({**body, "max_cycles": 1}))
+    cycle = await runtime.orchestrator.start_cycle(goal.goal_id, who)
+    cycle = await _advance_saved(runtime, cycle.cycle_id) or await runtime.store.get_cycle(cycle.cycle_id)
+    return {"goal": _goal_view(goal), "cycle": await _cycle_view(runtime, cycle)}
+
+
+@router.get("/goals")
+@_errors
+async def list_goals(workspace_id: UUID, request: Request, _: Actor = Depends(actor)) -> list[dict[str, Any]]:
+    goals = await _runtime(request).store.list_goals(str(workspace_id))
+    return [_goal_view(goal) for goal in reversed(goals)]
+
+
+@router.get("/goals/{goal_id}/cycles")
+@_errors
+async def list_goal_cycles(goal_id: str, request: Request, _: Actor = Depends(actor)) -> list[dict[str, Any]]:
+    goal_id = _id(goal_id)
+    store = _runtime(request).store
+    await store.get_goal(goal_id)
+    return [_cycle_summary(cycle) for cycle in reversed(await store.list_cycles(goal_id))]
 
 
 @router.get("/goals/{goal_id}")
