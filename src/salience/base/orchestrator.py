@@ -7,9 +7,9 @@ import re
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 
-from salience.api.dependencies import ControlPlane
+from salience.api.dependencies import ControlCreativeRun, ControlPlane, ControlPublicationRun
 from salience.base import policy
 from salience.base.approvals import ApprovalService
 from salience.base.contracts import (
@@ -222,10 +222,10 @@ class Orchestrator:
             cycle = await self._store.get_cycle(cycle_id)
             if cycle.state in TERMINAL_STATES:
                 return cycle
-            await self._halt_in_flight(cycle, "The owner ended this cycle.")
-            updated = replace(cycle, state="stopped", pending_approval_id=None)
+            data, asked = await self._halt_in_flight(cycle, "The owner ended this cycle.")
+            updated = replace(cycle, state="stopped", pending_approval_id=None, data=data)
             return await self._store.save_cycle(
-                updated, [NewEvent("stopped", "The owner ended this cycle.", notify=True)]
+                updated, [NewEvent("stopped", "The owner ended this cycle.", notify=True), *asked]
             )
 
     async def stop_goal(self, goal_id: str, actor: Actor) -> Goal:
@@ -239,15 +239,16 @@ class Orchestrator:
             return None
         goal = await self._store.get_goal(cycle.goal_id)
         if goal.stopped:
-            await self._halt_in_flight(cycle, "The goal was stopped.")
-            return self._to(
+            halted, asked = await self._halt_in_flight(cycle, "The goal was stopped.")
+            step = self._to(
                 replace(cycle, pending_approval_id=None),
-                copy.deepcopy(cycle.data),
+                halted,
                 state="stopped",
                 kind="stopped",
                 summary="The goal was stopped, so this cycle stopped.",
                 notify=True,
             )
+            return step[0], [*step[1], *asked]
         data = copy.deepcopy(cycle.data)
         data.setdefault("attempts", {})
         if cycle.state == "waiting":
@@ -273,21 +274,45 @@ class Orchestrator:
                 cycle, data, _sentence(f"The {word} step could not start", failed.message), {"reason": failed.message}
             )
 
-    async def _halt_in_flight(self, cycle: Cycle, reason: str) -> None:
+    async def _halt_in_flight(self, cycle: Cycle, reason: str) -> tuple[CycleData, list[NewEvent]]:
+        """Cancel what is still running for this cycle.
+
+        Returns the cycle data to save (with `halt_requested_at` and `halted_stage` when a
+        cancellation was requested) and the "asked to stop" events. The runs may take a moment to
+        stop, so the events only say they were asked.
+        """
         if cycle.pending_approval_id:
             await self._approvals.cancel(cycle.pending_approval_id, reason)
-        await self._cancel_publication(cycle.data.get("publication_job_id"))
+        data = copy.deepcopy(cycle.data)
+        events: list[NewEvent] = []
+        for stage in ("creative", "publication"):
+            if await self._cancel_run(stage, data.get(_JOB_KEYS[stage])):
+                data["halt_requested_at"] = self._clock().isoformat()
+                data["halted_stage"] = stage
+                events.append(
+                    NewEvent("stop_requested", f"The {_STEP_WORDS[stage]} step was asked to stop.", {"stage": stage})
+                )
+        return data, events
 
-    async def _cancel_publication(self, job_id: str | None) -> None:
+    async def _cancel_run(self, stage: Literal["creative", "publication"], job_id: str | None) -> bool:
+        """Ask a creative or publication run to stop. True only when a cancellation was requested."""
         if not job_id:
-            return
-        run = await self._control.get_publication(job_id)
+            return False
+        run: ControlCreativeRun | ControlPublicationRun | None
+        if stage == "creative":
+            run = await self._control.get_creative(job_id)
+        else:
+            run = await self._control.get_publication(job_id)
         if run is None or run.state in _RUN_TERMINAL:
-            return
+            return False
         try:
-            await self._control.cancel_publication(job_id)
+            if stage == "creative":
+                await self._control.cancel_creative(job_id)
+            else:
+                await self._control.cancel_publication(job_id)
         except (KeyError, ValueError):
-            pass
+            return False
+        return True
 
     @staticmethod
     def _beyond_mode(cycle: Cycle, goal: Goal, data: CycleData) -> bool:
@@ -342,8 +367,10 @@ class Orchestrator:
             if started:
                 return self._to(cycle, data, kind="stage_started", summary=f"The {word} step started.")
             if self._past_deadline(data):
-                if cycle.stage == "publication":
-                    await self._cancel_publication(data.get("publication_job_id"))
+                if cycle.stage == "creative" or cycle.stage == "publication":
+                    if await self._cancel_run(cycle.stage, data.get(_JOB_KEYS[cycle.stage])):
+                        data["halt_requested_at"] = self._clock().isoformat()
+                        data["halted_stage"] = cycle.stage
                 return self._held(cycle, data, f"The {word} step has not finished after 15 minutes.")
             return None
         if run is None:

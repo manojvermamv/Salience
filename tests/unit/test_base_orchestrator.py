@@ -795,6 +795,8 @@ async def test_resume_refuses_while_the_earlier_run_is_still_going_and_reuses_it
     cycle = await _held_past_deadline(env, "creative")
     assert (cycle.state, cycle.stage) == ("held", "creative")
     job_id = cycle.data["creative_job_id"]
+    # The deadline asked the run to stop; pretend it has not stopped yet.
+    env.pipeline._creative_runs[job_id] = replace(env.pipeline._creative_runs[job_id], state="running")
     with pytest.raises(ValueError, match="The earlier run of this step has not stopped yet."):
         await env.orch.resume(cycle.cycle_id, OWNER)
     unchanged = await env.store.get_cycle(cycle.cycle_id)
@@ -933,3 +935,82 @@ async def test_pending_auto_leftover_is_cancelled_when_a_person_request_opens() 
     assert cycle.state == "waiting" and cycle.pending_approval_id != leftover.approval_id
     gone = await env.store.get_approval(leftover.approval_id)
     assert (gone.status, gone.reason) == ("cancelled", "superseded by a person request")
+
+
+ASKED_CREATIVE = "The creative step was asked to stop."
+
+
+async def _creative_in_flight(env: Env) -> Cycle:
+    env.pipeline.stall = {"creative"}
+    cycle = await env.orch.start_cycle(env.goal_id, OWNER)
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    assert (cycle.state, cycle.stage) == ("running", "creative")
+    return cycle
+
+
+@pytest.mark.asyncio
+async def test_end_cycle_cancels_running_creative() -> None:
+    env = await build("autonomous", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id=BUDGET)
+    cycle = await _creative_in_flight(env)
+    job_id = cycle.data["creative_job_id"]
+    cycle = await env.orch.end(cycle.cycle_id, OWNER)
+    assert ("cancel_creative", job_id) in env.pipeline.calls
+    assert env.pipeline._creative_runs[job_id].state == "cancelled"
+    assert cycle.state == "stopped"
+    assert cycle.data["halted_stage"] == "creative"
+    assert "halt_requested_at" in cycle.data
+    summaries = [e.summary for e in await env.store.list_events(cycle.cycle_id)]
+    assert ASKED_CREATIVE in summaries
+    await env.assert_clean_summaries(cycle.cycle_id)
+
+
+@pytest.mark.asyncio
+async def test_stop_goal_cancels_running_creative() -> None:
+    env = await build("autonomous", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id=BUDGET)
+    cycle = await _creative_in_flight(env)
+    job_id = cycle.data["creative_job_id"]
+    await env.orch.stop_goal(env.goal_id, OWNER)
+    cycle = await env.orch.advance(cycle.cycle_id)
+    assert cycle.state == "stopped"
+    assert ("cancel_creative", job_id) in env.pipeline.calls
+    assert env.pipeline._creative_runs[job_id].state == "cancelled"
+    assert cycle.data["halted_stage"] == "creative"
+    assert ASKED_CREATIVE in [e.summary for e in await env.store.list_events(cycle.cycle_id)]
+
+
+@pytest.mark.asyncio
+async def test_end_held_cycle_cancels_running_creative() -> None:
+    env = await build("autonomous", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id=BUDGET)
+    cycle = await _held_past_deadline(env, "creative")
+    assert cycle.state == "held"
+    job_id = cycle.data["creative_job_id"]
+    env.pipeline._creative_runs[job_id] = replace(env.pipeline._creative_runs[job_id], state="running")
+    before = env.methods().count("cancel_creative")
+    cycle = await env.orch.end(cycle.cycle_id, OWNER)
+    assert cycle.state == "stopped"
+    assert env.methods().count("cancel_creative") == before + 1
+    assert env.pipeline._creative_runs[job_id].state == "cancelled"
+
+
+@pytest.mark.asyncio
+async def test_creative_deadline_requests_cancellation() -> None:
+    env = await build("autonomous", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id=BUDGET)
+    cycle = await _held_past_deadline(env, "creative")
+    assert (cycle.state, cycle.stage) == ("held", "creative")
+    job_id = cycle.data["creative_job_id"]
+    assert ("cancel_creative", job_id) in env.pipeline.calls
+    assert env.pipeline._creative_runs[job_id].state == "cancelled"
+    assert cycle.data["halted_stage"] == "creative"
+
+
+@pytest.mark.asyncio
+async def test_halt_ignores_finished_creative() -> None:
+    env = await build("autonomous", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id=BUDGET)
+    cycle = await _creative_in_flight(env)
+    job_id = cycle.data["creative_job_id"]
+    env.pipeline._creative_runs[job_id] = replace(env.pipeline._creative_runs[job_id], state="succeeded")
+    cycle = await env.orch.end(cycle.cycle_id, OWNER)
+    assert cycle.state == "stopped"
+    assert "cancel_creative" not in env.methods()
+    assert env.pipeline._creative_runs[job_id].state == "succeeded"
+    assert "halted_stage" not in cycle.data

@@ -19,6 +19,7 @@ from salience.workflows.intelligence import (
 from salience.workflows.creative import (
     CREATIVE_WORKFLOW_TYPE,
     CreativeProductionRequest,
+    CreativeProductionWorkflow,
 )
 from salience.workflows.publication import (
     PUBLICATION_WORKFLOW_TYPE,
@@ -176,6 +177,8 @@ class ControlPlane(Protocol):
     ) -> ControlCreativeRun: ...
 
     async def get_creative(self, job_id: str) -> ControlCreativeRun | None: ...
+
+    async def cancel_creative(self, job_id: str) -> ControlCreativeRun | None: ...
 
     async def start_publication(
         self,
@@ -397,6 +400,16 @@ class InMemoryControlPlane:
 
     async def get_creative(self, job_id: str) -> ControlCreativeRun | None:
         return self._creative_runs.get(job_id)
+
+    async def cancel_creative(self, job_id: str) -> ControlCreativeRun | None:
+        run = self._creative_runs.get(job_id)
+        if run is None:
+            return None
+        if run.state in {"succeeded", "denied", "failed", "cancelled"}:
+            return run
+        cancelled = replace(run, state="cancelled")
+        self._creative_runs[job_id] = cancelled
+        return cancelled
 
     async def start_publication(
         self,
@@ -860,6 +873,20 @@ class TemporalControlPlane:
     async def get_creative(self, job_id: str) -> ControlCreativeRun | None:
         snapshot = await self._store.job_snapshot(job_id)
         return _creative_from_job(snapshot) if snapshot is not None else None
+
+    async def cancel_creative(self, job_id: str) -> ControlCreativeRun | None:
+        creative = await self.get_creative(job_id)
+        if creative is None:
+            return None
+        if creative.state in {"succeeded", "denied", "failed", "cancelled"}:
+            return creative
+        workflow_run_id = await self._store.workflow_run_id_for_job(job_id)
+        if workflow_run_id is None:
+            return creative
+        client = await Client.connect(self._temporal_target)
+        handle = client.get_workflow_handle(workflow_run_id)
+        await handle.signal(CreativeProductionWorkflow.request_cancellation)
+        return await self.get_creative(job_id)
 
     async def get_publication(self, job_id: str) -> ControlPublicationRun | None:
         snapshot = await self._store.job_snapshot(job_id)

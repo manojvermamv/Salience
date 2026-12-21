@@ -130,6 +130,10 @@ class FakePipeline(InMemoryControlPlane):
         self._creative_runs[run.job_id] = run
         return run
 
+    async def cancel_creative(self, job_id: str) -> ControlCreativeRun | None:
+        self.calls.append(("cancel_creative", job_id))
+        return await super().cancel_creative(job_id)
+
     async def start_publication(self, **kwargs) -> ControlPublicationRun:
         key = kwargs["idempotency_key"]
         self._record("start_publication", key)
