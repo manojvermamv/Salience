@@ -84,8 +84,19 @@ class BaseStore(Protocol):
         self, status: ApprovalStatus | None = None, *, cycle_id: str | None = None
     ) -> list[Approval]: ...
     async def resolve_approval(
-        self, approval_id: str, *, status: ApprovalStatus, decided_by: str, reason: str
-    ) -> Approval: ...
+        self,
+        approval_id: str,
+        *,
+        status: ApprovalStatus,
+        decided_by: str,
+        reason: str,
+        rejected_claim_ids: Sequence[str] = (),
+    ) -> Approval:
+        """Resolve a pending approval; claim rejections are recorded atomically with the status change."""
+        ...
+    async def rejected_claim_ids(self, approval_id: str) -> list[str]:
+        """Claim ids a person rejected while resolving this approval, sorted."""
+        ...
     async def escalate_approval(self, approval_id: str) -> Approval: ...
     async def list_due_approvals(self, now: datetime) -> list[Approval]: ...
     async def add_member(self, name: str, token_sha256: str) -> str: ...
@@ -102,6 +113,18 @@ class EvidencePort(Protocol):
     async def verified_claims(self, workspace_id: str, content_program_id: str) -> list[VerifiedClaim]:
         """Verified claims as {"claim_id", "text", "reviewed_by": str | None}."""
         ...
+    async def reject_claims(self, workspace_id: str, content_program_id: str, claim_ids: Sequence[str]) -> int:
+        """Mark claims of the program rejected (final); returns how many changed."""
+        ...
+    async def unverify_claims(self, workspace_id: str, content_program_id: str, claim_ids: Sequence[str]) -> int:
+        """Return verified claims to unverified; never touches rejected or contradicted ones."""
+        ...
+    async def claim_counts(
+        self, workspace_id: str, content_program_id: str, claim_ids: Sequence[str]
+    ) -> dict[str, tuple[int, int]]:
+        """Real (supporting, contradicting) evidence counts per claim id."""
+        ...
+    async def any_rejected(self, workspace_id: str, content_program_id: str) -> bool: ...
 
 
 class InMemoryBaseStore:
@@ -114,6 +137,7 @@ class InMemoryBaseStore:
         self._members: dict[str, str] = {}
         self._notifications: dict[str, Notification] = {}
         self._notification_order: list[str] = []
+        self._claim_rejections: dict[str, set[str]] = {}
 
     async def create_goal(self, spec: GoalSpec) -> Goal:
         goal = Goal(goal_id=str(uuid4()), spec=spec, stopped=False, revision=1)
@@ -253,7 +277,13 @@ class InMemoryBaseStore:
         ]
 
     async def resolve_approval(
-        self, approval_id: str, *, status: ApprovalStatus, decided_by: str, reason: str
+        self,
+        approval_id: str,
+        *,
+        status: ApprovalStatus,
+        decided_by: str,
+        reason: str,
+        rejected_claim_ids: Sequence[str] = (),
     ) -> Approval:
         approval = await self.get_approval(approval_id)
         if approval.status != "pending":
@@ -262,7 +292,12 @@ class InMemoryBaseStore:
             approval, status=status, decided_by=decided_by, decided_at=self._clock(), reason=reason
         )
         self._approvals[approval_id] = resolved
+        if rejected_claim_ids:
+            self._claim_rejections[approval_id] = set(rejected_claim_ids)
         return _copy_approval(resolved)
+
+    async def rejected_claim_ids(self, approval_id: str) -> list[str]:
+        return sorted(self._claim_rejections.get(approval_id, ()))
 
     async def escalate_approval(self, approval_id: str) -> Approval:
         approval = await self.get_approval(approval_id)
@@ -305,6 +340,7 @@ class InMemoryEvidence:
         self._claims: dict[str, dict[str, Any]] = {}
         self.verified: set[str] = set()
         self.reviewed_by: dict[str, str] = {}
+        self.rejected: set[str] = set()
 
     def add(
         self, workspace_id: str, program_id: str, text: str, supporting: int = 1, contradicting: int = 0
@@ -332,6 +368,7 @@ class InMemoryEvidence:
             if c["workspace_id"] == workspace_id
             and c["program_id"] == content_program_id
             and c["claim_id"] not in self.verified
+            and c["claim_id"] not in self.rejected
         ]
 
     async def verify_claims(
@@ -340,7 +377,12 @@ class InMemoryEvidence:
         count = 0
         for claim_id in claim_ids:
             claim = self._claims.get(claim_id)
-            if claim and claim["workspace_id"] == workspace_id and claim["program_id"] == content_program_id:
+            if (
+                claim
+                and claim["workspace_id"] == workspace_id
+                and claim["program_id"] == content_program_id
+                and claim_id not in self.rejected
+            ):
                 # Re-verifying an already verified claim records the newer reviewer.
                 self.verified.add(claim_id)
                 self.reviewed_by[claim_id] = reviewed_by
@@ -354,4 +396,40 @@ class InMemoryEvidence:
             if c["workspace_id"] == workspace_id
             and c["program_id"] == content_program_id
             and c["claim_id"] in self.verified
+            and c["claim_id"] not in self.rejected
         ]
+
+    def _owned(self, workspace_id: str, content_program_id: str, claim_id: str) -> bool:
+        claim = self._claims.get(claim_id)
+        return bool(claim and claim["workspace_id"] == workspace_id and claim["program_id"] == content_program_id)
+
+    async def reject_claims(self, workspace_id: str, content_program_id: str, claim_ids: Sequence[str]) -> int:
+        changed = {
+            i for i in claim_ids if self._owned(workspace_id, content_program_id, i) and i not in self.rejected
+        }
+        self.rejected |= changed
+        self.verified -= changed
+        return len(changed)
+
+    async def unverify_claims(self, workspace_id: str, content_program_id: str, claim_ids: Sequence[str]) -> int:
+        changed = {
+            i
+            for i in claim_ids
+            if self._owned(workspace_id, content_program_id, i) and i in self.verified and i not in self.rejected
+        }
+        self.verified -= changed
+        for claim_id in changed:
+            self.reviewed_by.pop(claim_id, None)
+        return len(changed)
+
+    async def claim_counts(
+        self, workspace_id: str, content_program_id: str, claim_ids: Sequence[str]
+    ) -> dict[str, tuple[int, int]]:
+        return {
+            i: (self._claims[i]["supporting"], self._claims[i]["contradicting"])
+            for i in claim_ids
+            if self._owned(workspace_id, content_program_id, i)
+        }
+
+    async def any_rejected(self, workspace_id: str, content_program_id: str) -> bool:
+        return any(self._owned(workspace_id, content_program_id, i) for i in self.rejected)

@@ -4,6 +4,7 @@ import asyncio
 from collections.abc import Callable, Sequence
 from datetime import datetime
 from typing import Any, Literal, TypeVar
+from uuid import UUID
 
 import psycopg
 from psycopg.rows import dict_row
@@ -55,6 +56,13 @@ def _lookup(connection: Conn, record_id: str, statement: str, values: Any) -> Cu
         return connection.execute(statement, values)
     except psycopg.errors.DataError:
         raise NotFound(record_id) from None
+
+
+def _uuid_or_none(value: str) -> str | None:
+    try:
+        return str(UUID(value))
+    except ValueError:
+        return None
 
 
 class _Postgres:
@@ -407,7 +415,13 @@ class PostgresBaseStore(_Postgres):
         return await self._run(work)
 
     async def resolve_approval(
-        self, approval_id: str, *, status: ApprovalStatus, decided_by: str, reason: str
+        self,
+        approval_id: str,
+        *,
+        status: ApprovalStatus,
+        decided_by: str,
+        reason: str,
+        rejected_claim_ids: Sequence[str] = (),
     ) -> Approval:
         def work(connection: Conn) -> Approval:
             row = _lookup(
@@ -431,7 +445,30 @@ class PostgresBaseStore(_Postgres):
             if row is None:
                 current = self._load_approval(connection, approval_id)
                 raise Conflict(f"approval {approval_id} is already {current.status}")
+            # Same connection and transaction as the status change: both commit or neither does.
+            for claim_id in sorted(set(rejected_claim_ids)):
+                connection.execute(
+                    """
+                    INSERT INTO base_claim_decisions (approval_id, claim_id, decision, decided_by, reason)
+                    VALUES (%s, %s, 'rejected', %s, %s)
+                    """,
+                    (approval_id, claim_id, decided_by, reason),
+                )
             return _approval(row)
+
+        return await self._run(work)
+
+    async def rejected_claim_ids(self, approval_id: str) -> list[str]:
+        def work(connection: Conn) -> list[str]:
+            try:
+                rows = connection.execute(
+                    "SELECT claim_id::text AS claim_id FROM base_claim_decisions "
+                    "WHERE approval_id = %s AND decision = 'rejected'",
+                    (approval_id,),
+                ).fetchall()
+            except psycopg.errors.DataError:
+                return []
+            return sorted(r["claim_id"] for r in rows)
 
         return await self._run(work)
 
@@ -600,5 +637,78 @@ class PostgresEvidence(_Postgres):
                 VerifiedClaim(claim_id=r["claim_id"], text=r["text"], reviewed_by=r["reviewed_by"])
                 for r in rows
             ]
+
+        return await self._run(work)
+
+    async def _set_status(
+        self,
+        workspace_id: str,
+        content_program_id: str,
+        claim_ids: Sequence[str],
+        *,
+        new: str,
+        only_from: str | None,
+    ) -> int:
+        ids = [i for i in (_uuid_or_none(i) for i in claim_ids) if i is not None]
+        if not ids:
+            return 0
+        guard = "verification_status = %(only)s" if only_from else "verification_status <> %(new)s"
+
+        def work(connection: Conn) -> int:
+            try:
+                cursor = connection.execute(
+                    f"""
+                    UPDATE claims SET verification_status = %(new)s, updated_at = CURRENT_TIMESTAMP
+                    WHERE workspace_id = %(ws)s AND content_program_id = %(prog)s
+                      AND id = ANY(%(ids)s::uuid[]) AND {guard}
+                    """,
+                    {"new": new, "only": only_from, "ws": workspace_id, "prog": content_program_id, "ids": ids},
+                )
+            except psycopg.errors.DataError:
+                return 0
+            return cursor.rowcount
+
+        return await self._run(work)
+
+    async def reject_claims(self, workspace_id: str, content_program_id: str, claim_ids: Sequence[str]) -> int:
+        return await self._set_status(workspace_id, content_program_id, claim_ids, new="rejected", only_from=None)
+
+    async def unverify_claims(self, workspace_id: str, content_program_id: str, claim_ids: Sequence[str]) -> int:
+        return await self._set_status(
+            workspace_id, content_program_id, claim_ids, new="unverified", only_from="verified"
+        )
+
+    async def claim_counts(
+        self, workspace_id: str, content_program_id: str, claim_ids: Sequence[str]
+    ) -> dict[str, tuple[int, int]]:
+        ids = [i for i in (_uuid_or_none(i) for i in claim_ids) if i is not None]
+        if not ids:
+            return {}
+
+        def work(connection: Conn) -> dict[str, tuple[int, int]]:
+            rows = connection.execute(
+                """
+                SELECT c.id::text AS claim_id,
+                       count(e.id) FILTER (WHERE e.relation = 'supporting') AS supporting,
+                       count(e.id) FILTER (WHERE e.relation = 'contradicting') AS contradicting
+                FROM claims c
+                LEFT JOIN claim_evidence e ON e.claim_id = c.id
+                WHERE c.workspace_id = %s AND c.content_program_id = %s AND c.id = ANY(%s::uuid[])
+                GROUP BY c.id
+                """,
+                (workspace_id, content_program_id, ids),
+            ).fetchall()
+            return {r["claim_id"]: (r["supporting"], r["contradicting"]) for r in rows}
+
+        return await self._run(work)
+
+    async def any_rejected(self, workspace_id: str, content_program_id: str) -> bool:
+        def work(connection: Conn) -> bool:
+            row = connection.execute(
+                "SELECT EXISTS (SELECT 1 FROM claims WHERE workspace_id = %s AND content_program_id = %s "
+                "AND verification_status = 'rejected') AS found",
+                (workspace_id, content_program_id),
+            ).fetchone()
+            return bool(row and row["found"])
 
         return await self._run(work)

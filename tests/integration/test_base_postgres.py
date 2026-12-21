@@ -405,3 +405,158 @@ async def test_list_approvals_filters_by_cycle(seeded) -> None:
         theirs.approval_id
     ]
     assert await store.list_approvals("approved", cycle_id=cycle.cycle_id) == []
+
+
+async def make_claims(seeded, *texts, link=True):
+    workspace_id, program_id = seeded
+    repository = IntelligenceRepository(DATABASE_URL)
+    source_id = await repository.record_source(
+        workspace_id=workspace_id,
+        program_id=program_id,
+        source=SourceInput(
+            source_key="rss", version="v1", connector="rss_atom", trust_level="untrusted_external",
+            configuration={"url": "https://feeds.example/x.xml"},
+        ),
+        trace_id="t1",
+    )
+    fetch_id = await repository.record_fetch(
+        workspace_id=workspace_id,
+        program_id=program_id,
+        fetch=FetchInput(
+            source_id=source_id, resource_identity="guid-1", window_key="w", request_fingerprint="fp",
+            canonical_url="https://feeds.example/x/1", raw_hash="a" * 64,
+        ),
+        trace_id="t2",
+    )
+    evidence_id = await repository.record_evidence(
+        workspace_id=workspace_id, program_id=program_id, source_id=source_id, fetch_id=fetch_id,
+        source_uri="https://feeds.example/x/1", content={"title": "t"}, content_hash="a" * 64,
+        idempotency_key="ev-1", trace_id="t3", source_identity="guid-1",
+        fetched_at=datetime(2026, 12, 1, tzinfo=UTC),
+    )
+    ids = []
+    for index, text in enumerate(texts):
+        claim_id = await repository.record_claim(
+            workspace_id=workspace_id, program_id=program_id,
+            claim=ClaimInput(fingerprint=f"c-{index}", text=text), trace_id="t4",
+        )
+        if link:
+            await repository.link_claim_evidence(
+                claim_id=claim_id, evidence_id=evidence_id, relation="supporting", trace_id="t5"
+            )
+        ids.append(claim_id)
+    return repository, ids
+
+
+async def pending_approval(seeded):
+    store = PostgresBaseStore(DATABASE_URL)
+    goal = await store.create_goal(spec_for(seeded))
+    cycle = await store.create_cycle(goal.goal_id, [])
+    return store, await make_approval(store, seeded, cycle.cycle_id)
+
+
+@pytest.mark.asyncio
+async def test_resolve_with_rejected_claims_records_them(seeded) -> None:
+    store, approval = await pending_approval(seeded)
+    first, second = str(uuid4()), str(uuid4())
+    resolved = await store.resolve_approval(
+        approval.approval_id, status="approved", decided_by="owner", reason="ok",
+        rejected_claim_ids=[second, first, second],
+    )
+    assert resolved.status == "approved"
+    assert await store.rejected_claim_ids(approval.approval_id) == sorted([first, second])
+    rows = sql(
+        "SELECT decision, decided_by, reason FROM base_claim_decisions WHERE approval_id = %s",
+        (approval.approval_id,),
+    )
+    assert sorted(rows) == [("rejected", "owner", "ok")] * 2
+    # A conflicting second resolution writes nothing.
+    with pytest.raises(Conflict):
+        await store.resolve_approval(
+            approval.approval_id, status="rejected", decided_by="owner", reason="no",
+            rejected_claim_ids=[str(uuid4())],
+        )
+    assert await store.rejected_claim_ids(approval.approval_id) == sorted([first, second])
+
+
+@pytest.mark.asyncio
+async def test_rejected_claim_ids_empty_when_none(seeded) -> None:
+    store, approval = await pending_approval(seeded)
+    await store.resolve_approval(approval.approval_id, status="approved", decided_by="owner", reason="ok")
+    assert await store.rejected_claim_ids(approval.approval_id) == []
+    assert await store.rejected_claim_ids(str(uuid4())) == []
+    assert await store.rejected_claim_ids("not-a-uuid") == []
+
+
+@pytest.mark.asyncio
+async def test_reject_claims_is_idempotent_and_hides_from_pending(seeded) -> None:
+    workspace_id, program_id = seeded
+    repository, (keep, drop) = await make_claims(seeded, "keep", "drop")
+    evidence = PostgresEvidence(DATABASE_URL)
+    assert not await evidence.any_rejected(workspace_id, program_id)
+    assert await evidence.reject_claims(workspace_id, program_id, []) == 0
+    assert await evidence.reject_claims(workspace_id, program_id, [drop, "not-a-uuid", str(uuid4())]) == 1
+    assert await evidence.reject_claims(workspace_id, program_id, [drop]) == 0
+    assert await evidence.reject_claims(workspace_id, str(uuid4()), [keep]) == 0
+    assert await evidence.reject_claims(str(uuid4()), program_id, [keep]) == 0
+    assert await evidence.any_rejected(workspace_id, program_id)
+    assert not await evidence.any_rejected(workspace_id, str(uuid4()))
+    assert [c["claim_id"] for c in await evidence.pending_claims(workspace_id, program_id)] == [keep]
+    assert (await repository.claim_status(drop))[0] == "rejected"
+
+
+@pytest.mark.asyncio
+async def test_verify_never_overrides_rejected(seeded) -> None:
+    workspace_id, program_id = seeded
+    _, (keep, drop) = await make_claims(seeded, "keep", "drop")
+    evidence = PostgresEvidence(DATABASE_URL)
+    await evidence.reject_claims(workspace_id, program_id, [drop])
+    assert await evidence.verify_claims(workspace_id, program_id, [keep, drop], "owner") == 1
+    assert [c["claim_id"] for c in await evidence.verified_claims(workspace_id, program_id)] == [keep]
+    assert await evidence.reject_claims(workspace_id, program_id, [keep]) == 1
+    assert await evidence.verified_claims(workspace_id, program_id) == []
+
+
+@pytest.mark.asyncio
+async def test_unverify_returns_verified_to_pending_only(seeded) -> None:
+    workspace_id, program_id = seeded
+    repository, (a, b, c) = await make_claims(seeded, "a", "b", "c")
+    evidence = PostgresEvidence(DATABASE_URL)
+    await evidence.verify_claims(workspace_id, program_id, [a, b], "owner")
+    await evidence.reject_claims(workspace_id, program_id, [b])
+    assert await evidence.unverify_claims(workspace_id, program_id, []) == 0
+    assert await evidence.unverify_claims(workspace_id, program_id, [a, b, c, "not-a-uuid"]) == 1
+    assert await evidence.unverify_claims(workspace_id, str(uuid4()), [a]) == 0
+    assert sorted(x["claim_id"] for x in await evidence.pending_claims(workspace_id, program_id)) == sorted([a, c])
+    assert (await repository.claim_status(b))[0] == "rejected"
+
+
+@pytest.mark.asyncio
+async def test_claim_counts_match_pending_counts(seeded) -> None:
+    workspace_id, program_id = seeded
+    _, (a, b) = await make_claims(seeded, "a", "b")
+    evidence = PostgresEvidence(DATABASE_URL)
+    pending = {
+        x["claim_id"]: (x["supporting"], x["contradicting"])
+        for x in await evidence.pending_claims(workspace_id, program_id)
+    }
+    assert pending == {a: (1, 0), b: (1, 0)}
+    assert await evidence.claim_counts(workspace_id, program_id, [a, b]) == pending
+    await evidence.reject_claims(workspace_id, program_id, [b])
+    assert await evidence.claim_counts(workspace_id, program_id, [b, "not-a-uuid"]) == {b: (1, 0)}
+    assert await evidence.claim_counts(workspace_id, program_id, []) == {}
+    assert await evidence.claim_counts(workspace_id, str(uuid4()), [a]) == {}
+
+
+@pytest.mark.asyncio
+async def test_claim_decisions_are_append_only(seeded) -> None:
+    store, approval = await pending_approval(seeded)
+    await store.resolve_approval(
+        approval.approval_id, status="approved", decided_by="owner", reason="ok",
+        rejected_claim_ids=[str(uuid4())],
+    )
+    with pytest.raises(psycopg.Error):
+        sql("UPDATE base_claim_decisions SET reason = 'x' WHERE approval_id = %s", (approval.approval_id,))
+    with pytest.raises(psycopg.Error):
+        sql("DELETE FROM base_claim_decisions WHERE approval_id = %s", (approval.approval_id,))
+    assert len(await store.rejected_claim_ids(approval.approval_id)) == 1
