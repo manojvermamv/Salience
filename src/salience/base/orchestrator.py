@@ -12,6 +12,7 @@ from typing import Any, Literal
 from salience.api.dependencies import ControlCreativeRun, ControlPlane, ControlPublicationRun
 from salience.base import policy
 from salience.base.approvals import ApprovalService
+from salience.base.budgets import BudgetPort, GoalBudgetUsedUp
 from salience.base.contracts import (
     STAGES,
     TERMINAL_STATES,
@@ -36,6 +37,8 @@ MODE_GONE_SENTENCE = "This goal's mode no longer includes this step."
 EVERY_CLAIM_TURNED_DOWN = "Every claim for this program was turned down."
 NOTHING_MARKED_SENTENCE = "Nothing was marked; the same claims will be asked again."
 PARKED_SENTENCE = "This cycle hit an internal error and was parked."
+GOAL_BUDGET_USED_UP = "The goal's budget is used up."
+NO_ALLOWANCE_REASON = "this cycle has no spending allowance"
 
 ZERO_SPEND_SENTENCE = (
     "The script passed its checks. Nothing was produced because this goal's spending limit is zero."
@@ -91,6 +94,7 @@ class Orchestrator:
         control: ControlPlane,
         approvals: ApprovalService,
         evidence: EvidencePort,
+        budgets: BudgetPort,
         clock: Callable[[], datetime] = utcnow,
     ) -> None:
         self._store = store
@@ -98,6 +102,7 @@ class Orchestrator:
         self._control = control
         self._approvals = approvals
         self._evidence = evidence
+        self._budgets = budgets
         self._locks: dict[str, asyncio.Lock] = {}
         self._failures: dict[str, int] = {}
 
@@ -143,6 +148,11 @@ class Orchestrator:
             await self._approvals.expire_due()
         except Exception:
             logger.exception("Expiring approval requests failed; advancing cycles anyway")
+        try:
+            # Finished cycles' budgets refuse further reservations, and their unspent limit returns to the goal.
+            await self._budgets.close_finished()
+        except Exception:
+            logger.exception("Closing finished cycle budgets failed; advancing cycles anyway")
         touched = 0
         for cycle in await self._store.list_active_cycles():
             try:
@@ -437,6 +447,11 @@ class Orchestrator:
 
     async def _creative(self, cycle: Cycle, goal: Goal, data: CycleData) -> Step | None:
         spec = goal.spec
+        dry_run = spec.max_cycle_spend_micros == 0
+        # A spending run reserves only against its cycle budget; the goal's budget is used for dry runs alone.
+        budget_id = spec.creative_budget_id if dry_run else data.get("cycle_budget_id")
+        if budget_id is None and not dry_run and not data.get(_JOB_KEYS["creative"]):
+            raise _StartFailed(NO_ALLOWANCE_REASON)
         run, started = await self._job(
             cycle,
             data,
@@ -447,20 +462,22 @@ class Orchestrator:
                 idempotency_key=key,
                 target_profile_key=spec.target_profile_key,
                 target_profile_version=spec.target_profile_version,
-                dry_run=spec.max_cycle_spend_micros == 0,
-                budget_id=spec.creative_budget_id,
+                dry_run=dry_run,
+                budget_id=budget_id,
             ),
             self._control.get_creative,
         )
         if run is None or run.state != "succeeded":
             return await self._pending_or_failed(cycle, data, run, started)
+        spent, spend_detail = await self._spend_line(cycle, data)
         data["ready_package_id"] = run.output.get("ready_package_id")
         if not data["ready_package_id"]:
-            if spec.max_cycle_spend_micros == 0:
+            if dry_run:
                 return self._to(
                     cycle, data, state="completed", kind="completed", summary=ZERO_SPEND_SENTENCE, notify=True
                 )
-            return self._held(cycle, data, "The creative step finished without producing a package.")
+            no_package = "The creative step finished without producing a package."
+            return self._held(cycle, data, no_package + spent, spend_detail)
         if policy.last_stage(spec.mode) != "publication":
             # The mode's ceiling is before publishing (draft, or a mode changed to research_only mid-cycle).
             return self._to(
@@ -468,13 +485,46 @@ class Orchestrator:
                 data,
                 state="ended_at_ceiling",
                 kind="ended_at_ceiling",
-                summary="The video was made, and this goal's mode stops before publishing.",
+                summary="The video was made, and this goal's mode stops before publishing." + spent,
                 notify=True,
+                detail=spend_detail,
             )
         blocked = policy.publish_block_reason(spec)
         if blocked:
-            return self._to(cycle, data, state="completed", kind="completed", summary=blocked, notify=True)
-        return self._to(cycle, data, stage="publish_gate", kind="stage_finished", summary="The video is ready.")
+            return self._to(
+                cycle,
+                data,
+                state="completed",
+                kind="completed",
+                summary=blocked + spent,
+                notify=True,
+                detail=spend_detail,
+            )
+        return self._to(
+            cycle,
+            data,
+            stage="publish_gate",
+            kind="stage_finished",
+            summary="The video is ready." + spent,
+            detail=spend_detail,
+        )
+
+    async def _spend_line(self, cycle: Cycle, data: CycleData) -> tuple[str, Detail | None]:
+        """The "Spent $X of $Y." line from the ledger for a cycle with its own budget; empty when there is none.
+
+        The line only informs, so a failed read leaves it out rather than holding the cycle.
+        """
+        if not data.get("cycle_budget_id"):
+            return "", None
+        try:
+            spend = await self._budgets.cycle_spend(cycle.cycle_id)
+        except Exception:
+            logger.exception("Reading the spend of cycle %s failed; leaving it out of the timeline", cycle.cycle_id)
+            return "", None
+        if spend is None:
+            return "", None
+        line = f" Spent ${spend.committed_micros / 1e6:.2f} of ${spend.limit_micros / 1e6:.2f}."
+        return line, {"spent_micros": spend.committed_micros, "limit_micros": spend.limit_micros}
 
     async def _publication(self, cycle: Cycle, goal: Goal, data: CycleData) -> Step | None:
         spec = goal.spec
@@ -541,6 +591,15 @@ class Orchestrator:
                 "dry_run": spec.max_cycle_spend_micros == 0,
                 "max_cycle_spend_micros": spec.max_cycle_spend_micros,
             }
+            if spec.max_cycle_spend_micros > 0:
+                # Open the cycle's budget first so whoever approves sees the exact ceiling it will run under.
+                try:
+                    budget = await self._budgets.open_cycle_budget(goal=goal, cycle_id=cycle.cycle_id)
+                except GoalBudgetUsedUp:
+                    return self._held(cycle, data, GOAL_BUDGET_USED_UP)
+                data["cycle_budget_id"] = budget.budget_id
+                subject["cycle_budget_id"] = budget.budget_id
+                subject["cycle_limit_micros"] = budget.limit_micros
             summary = "Allow the video to be made from the brief."
         else:
             target = spec.publish

@@ -42,8 +42,15 @@ def evidence_rule(spec: GoalSpec, subject: Subject) -> str | None:
 
 
 def spend_rule(spec: GoalSpec, subject: Subject) -> str | None:
-    if subject.get("dry_run") is False and spec.creative_budget_id is None:
-        return "A real creative run needs a budget."
+    """A real creative run needs its own cycle budget with a positive limit.
+
+    No cost estimate exists before the workflow picks a provider, so the rule does not guess one;
+    the cycle budget in the ledger is the real guard.
+    """
+    if subject.get("dry_run") is False:
+        limit = subject.get("cycle_limit_micros")
+        if not subject.get("cycle_budget_id") or not isinstance(limit, int) or limit <= 0:
+            return "This cycle has no spending allowance."
     return None
 
 

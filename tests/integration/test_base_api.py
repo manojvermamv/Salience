@@ -23,7 +23,7 @@ def client() -> TestClient:
     evidence.add(WS, PROG, "a supported claim", supporting=1)
     pipeline = FakePipeline(evidence)
     pipeline.register(WS, PROG, "n")
-    runtime = in_memory_runtime(pipeline, evidence=evidence)
+    runtime = in_memory_runtime(pipeline, evidence=evidence, goal_budgets={BUDGET: 10_000_000})
     return TestClient(create_app(control_token="t", base_runtime=runtime))
 
 

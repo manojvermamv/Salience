@@ -32,6 +32,12 @@ async def test_postgres_runtime_runs_an_autonomous_cycle_to_a_terminal_state() -
     pipeline.register(wid, pid, "n")
     runtime = postgres_runtime(pipeline, DATABASE_URL.replace("postgresql://", "postgresql+asyncpg://"))
     assert isinstance(runtime.store, PostgresBaseStore)
+    with psycopg.connect(DATABASE_URL) as connection:
+        (creative_budget_id,) = connection.execute(
+            "INSERT INTO budgets (workspace_id, content_program_id, name, scope, limit_amount) "
+            "VALUES (%s, %s, %s, 'creative', 1) RETURNING id::text",
+            (wid, pid, f"goal-{uuid4()}"),
+        ).fetchone()
     goal = await runtime.store.create_goal(
         GoalSpec(
             workspace_id=wid,
@@ -40,7 +46,7 @@ async def test_postgres_runtime_runs_an_autonomous_cycle_to_a_terminal_state() -
             mode="autonomous",
             publish=PublishTarget(publisher_account_id=str(uuid4()), budget_id=str(uuid4())),
             max_cycle_spend_micros=1,
-            creative_budget_id=str(uuid4()),
+            creative_budget_id=creative_budget_id,
         )
     )
     # The orchestrator reads claims through its own evidence port; the fake pipeline shares ours.

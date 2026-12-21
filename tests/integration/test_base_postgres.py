@@ -10,6 +10,7 @@ from salience.base.approvals import ApprovalService, FixtureAIReviewer
 from salience.base.contracts import Actor, GoalSpec, PublishTarget, subject_digest
 from salience.base.orchestrator import Orchestrator
 from salience.base.postgres import PostgresBaseStore, PostgresEvidence
+from salience.base.postgres_budgets import PostgresBudgets
 from salience.base.store import Conflict, InMemoryEvidence, NewEvent, NotFound
 from salience.intelligence.contracts import ClaimInput, FetchInput, SourceInput
 from salience.intelligence.repository import IntelligenceRepository
@@ -335,7 +336,18 @@ async def test_approval_mode_walks_to_completed_on_postgres(seeded) -> None:
     pipeline = FakePipeline(memory_evidence)
     pipeline.register(workspace_id, program_id, "n")
     approvals = ApprovalService(store, ai=FixtureAIReviewer())
-    orch = Orchestrator(store=store, control=pipeline, approvals=approvals, evidence=memory_evidence)
+    orch = Orchestrator(
+        store=store,
+        control=pipeline,
+        approvals=approvals,
+        evidence=memory_evidence,
+        budgets=PostgresBudgets(DATABASE_URL),
+    )
+    ((creative_budget_id,),) = sql(
+        "INSERT INTO budgets (workspace_id, content_program_id, name, scope, limit_amount) "
+        "VALUES (%s, %s, %s, 'creative', 1) RETURNING id::text",
+        (workspace_id, program_id, f"goal-{uuid4()}"),
+    )
     spec = GoalSpec(
         workspace_id=workspace_id,
         content_program_id=program_id,
@@ -343,7 +355,7 @@ async def test_approval_mode_walks_to_completed_on_postgres(seeded) -> None:
         mode="approval",
         publish=PublishTarget(publisher_account_id=str(uuid4()), budget_id=str(uuid4())),
         max_cycle_spend_micros=1,
-        creative_budget_id=str(uuid4()),
+        creative_budget_id=creative_budget_id,
     )
     goal = await store.create_goal(spec)
     owner = Actor("owner")

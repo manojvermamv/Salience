@@ -2,15 +2,17 @@
 
 import asyncio
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
 from salience.api.dependencies import ControlPlane
 from salience.base.approvals import ApprovalService, FixtureAIReviewer
+from salience.base.budgets import InMemoryBudgets
 from salience.base.notifications import LogNotifier, Notifier, WebhookNotifier, deliver_pending
 from salience.base.orchestrator import Orchestrator
 from salience.base.postgres import PostgresBaseStore, PostgresEvidence
+from salience.base.postgres_budgets import PostgresBudgets
 from salience.base.store import BaseStore, EvidencePort, InMemoryBaseStore, InMemoryEvidence, utcnow
 
 logger = logging.getLogger("salience.base.runtime")
@@ -28,12 +30,17 @@ def in_memory_runtime(
     control: ControlPlane,
     *,
     evidence: EvidencePort | None = None,
+    goal_budgets: Mapping[str, int] | None = None,
     clock: Callable[[], datetime] = utcnow,
 ) -> BaseRuntime:
+    """`goal_budgets` maps a goal budget id to its limit in micros; without it no cycle can spend."""
     store = InMemoryBaseStore(clock=clock)
     evidence = evidence if evidence is not None else InMemoryEvidence()
     approvals = ApprovalService(store, ai=FixtureAIReviewer(), clock=clock)
-    orchestrator = Orchestrator(store=store, control=control, approvals=approvals, evidence=evidence, clock=clock)
+    budgets = InMemoryBudgets(goal_budgets or {}, store=store, clock=clock)
+    orchestrator = Orchestrator(
+        store=store, control=control, approvals=approvals, evidence=evidence, budgets=budgets, clock=clock
+    )
     return BaseRuntime(store=store, orchestrator=orchestrator, approvals=approvals, notifiers=[LogNotifier()])
 
 
@@ -43,7 +50,11 @@ def postgres_runtime(
     store = PostgresBaseStore(database_url)
     approvals = ApprovalService(store, ai=FixtureAIReviewer())
     orchestrator = Orchestrator(
-        store=store, control=control, approvals=approvals, evidence=PostgresEvidence(database_url)
+        store=store,
+        control=control,
+        approvals=approvals,
+        evidence=PostgresEvidence(database_url),
+        budgets=PostgresBudgets(database_url),
     )
     notifiers: list[Notifier] = [LogNotifier()]
     if webhook_url:

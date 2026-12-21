@@ -6,7 +6,8 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from salience.base.approvals import AIVerdict, ApprovalService, FixtureAIReviewer
+from salience.base.approvals import AIVerdict, ApprovalService, FixtureAIReviewer, spend_rule
+from salience.base.budgets import InMemoryBudgets
 from salience.base.contracts import Actor, Cycle, GoalSpec, PublishTarget
 from salience.base.orchestrator import Orchestrator
 from salience.base.store import Conflict, InMemoryBaseStore, InMemoryEvidence
@@ -40,6 +41,7 @@ class Env:
     approvals: ApprovalService
     orch: Orchestrator
     goal_id: str
+    budgets: InMemoryBudgets
 
     def methods(self) -> list[str]:
         return [method for method, _ in self.pipeline.calls]
@@ -86,7 +88,14 @@ class YieldingStore(InMemoryBaseStore):
 PUBLISH = PublishTarget(publisher_account_id=ACCT, budget_id=PUB_BUDGET)
 
 
-async def build(mode: str, *, claims: int = 1, store_cls: type = InMemoryBaseStore, **spec_kwargs) -> Env:
+async def build(
+    mode: str,
+    *,
+    claims: int = 1,
+    store_cls: type = InMemoryBaseStore,
+    goal_limit: int = 100_000_000,
+    **spec_kwargs,
+) -> Env:
     clock = Clock()
     store = store_cls(clock=clock)
     evidence = InMemoryEvidence()
@@ -95,10 +104,13 @@ async def build(mode: str, *, claims: int = 1, store_cls: type = InMemoryBaseSto
     pipeline = FakePipeline(evidence)
     pipeline.register(WS, PROG, "n")
     approvals = ApprovalService(store, ai=FixtureAIReviewer(), clock=clock)
-    orch = Orchestrator(store=store, control=pipeline, approvals=approvals, evidence=evidence, clock=clock)
+    budgets = InMemoryBudgets({BUDGET: goal_limit}, store=store, clock=clock)
+    orch = Orchestrator(
+        store=store, control=pipeline, approvals=approvals, evidence=evidence, budgets=budgets, clock=clock
+    )
     spec = GoalSpec(workspace_id=WS, content_program_id=PROG, niche="n", mode=mode, **spec_kwargs)
     goal = await store.create_goal(spec)
-    return Env(clock, store, evidence, pipeline, approvals, orch, goal.goal_id)
+    return Env(clock, store, evidence, pipeline, approvals, orch, goal.goal_id, budgets)
 
 
 async def approve_pending(env: Env, cycle_id: str, gate: str) -> None:
@@ -212,7 +224,9 @@ async def test_creative_without_package_holds_when_spend_allowed() -> None:
     cycle = await env.orch.start_cycle(env.goal_id, OWNER)
     cycle = await env.orch.run_until_blocked(cycle.cycle_id)
     assert (cycle.state, cycle.stage) == ("held", "creative")
-    assert await env.last_summary(cycle.cycle_id) == "The creative step finished without producing a package."
+    assert await env.last_summary(cycle.cycle_id) == (
+        "The creative step finished without producing a package. Spent $0.00 of $0.00."
+    )
 
 
 @pytest.mark.asyncio
@@ -222,7 +236,7 @@ async def test_sandbox_mode_refuses_real_account() -> None:
     cycle = await env.orch.start_cycle(env.goal_id, OWNER)
     cycle = await env.orch.run_until_blocked(cycle.cycle_id)
     assert cycle.state == "completed"
-    assert await env.last_summary(cycle.cycle_id) == SANDBOX
+    assert await env.last_summary(cycle.cycle_id) == f"{SANDBOX} Spent $0.00 of $0.00."
     assert "start_publication" not in env.methods()
     await env.assert_clean_summaries(cycle.cycle_id)
 
@@ -1176,3 +1190,180 @@ async def test_recheck_carries_real_counts() -> None:
     _, approval = await _waiting_evidence(env)
     (view,) = approval.subject["claims"]
     assert (view["supporting"], view["contradicting"]) == (3, 0)
+
+
+USED_UP = "The goal's budget is used up."
+NO_ALLOWANCE = "This cycle has no spending allowance."
+
+
+async def _waiting_create(env: Env) -> Cycle:
+    cycle = await env.orch.start_cycle(env.goal_id, OWNER)
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    await approve_pending(env, cycle.cycle_id, "evidence")
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    assert (cycle.state, cycle.stage) == ("waiting", "create_gate")
+    return cycle
+
+
+async def _run_cycle(env: Env) -> Cycle:
+    cycle = await env.orch.start_cycle(env.goal_id, OWNER)
+    return await env.orch.run_until_blocked(cycle.cycle_id)
+
+
+@pytest.mark.asyncio
+async def test_create_gate_subject_carries_cycle_ceiling() -> None:
+    env = await build(
+        "approval", publish=PUBLISH, max_cycle_spend_micros=1_000_000, creative_budget_id=BUDGET, goal_limit=5_000_000
+    )
+    cycle = await _waiting_create(env)
+    approval = await env.store.get_approval(cycle.pending_approval_id)
+    budget_id = cycle.data["cycle_budget_id"]
+    assert budget_id != BUDGET
+    assert approval.subject == {
+        "brief_id": cycle.data["brief_id"],
+        "dry_run": False,
+        "max_cycle_spend_micros": 1_000_000,
+        "cycle_budget_id": budget_id,
+        "cycle_limit_micros": 1_000_000,
+    }
+    assert approval.status == "pending"
+    await env.assert_clean_summaries(cycle.cycle_id)
+
+
+@pytest.mark.asyncio
+async def test_dry_run_create_subject_is_unchanged() -> None:
+    env = await build("approval", publish=PUBLISH, creative_budget_id=BUDGET)
+    cycle = await _waiting_create(env)
+    approval = await env.store.get_approval(cycle.pending_approval_id)
+    assert approval.subject == {"brief_id": cycle.data["brief_id"], "dry_run": True, "max_cycle_spend_micros": 0}
+    assert "cycle_budget_id" not in cycle.data
+    assert await env.budgets.cycle_spend(cycle.cycle_id) is None
+
+
+@pytest.mark.asyncio
+async def test_used_up_goal_budget_holds_cycle() -> None:
+    env = await build("draft", max_cycle_spend_micros=1_000_000, creative_budget_id=BUDGET, goal_limit=1_000_000)
+    first = await _run_cycle(env)
+    assert first.state == "ended_at_ceiling"
+    second = await _run_cycle(env)
+    assert (second.state, second.stage) == ("held", "create_gate")
+    assert await env.last_summary(second.cycle_id) == USED_UP
+    assert second.data["held_reason"] == USED_UP
+    assert "cycle_budget_id" not in second.data
+    assert [a for a in await env.store.list_approvals(cycle_id=second.cycle_id) if a.gate == "create"] == []
+    assert env.methods().count("start_creative") == 1
+    await env.assert_clean_summaries(second.cycle_id)
+
+
+@pytest.mark.asyncio
+async def test_tick_closes_finished_budgets_so_a_held_cycle_can_resume() -> None:
+    env = await build("draft", max_cycle_spend_micros=1_000_000, creative_budget_id=BUDGET, goal_limit=1_000_000)
+    first = await _run_cycle(env)
+    second = await _run_cycle(env)
+    assert second.state == "held"
+    await env.orch.tick()
+    assert await env.budgets.close_finished() == 0
+    second = await env.orch.resume(second.cycle_id, OWNER)
+    second = await env.orch.run_until_blocked(second.cycle_id)
+    assert second.state == "ended_at_ceiling"
+    assert second.data["cycle_budget_id"] != first.data["cycle_budget_id"]
+    await env.assert_clean_summaries(second.cycle_id)
+
+
+@pytest.mark.asyncio
+async def test_tick_advances_cycles_when_closing_budgets_fails() -> None:
+    env = await build("autonomous", publish=PUBLISH)
+    cycle = await env.orch.start_cycle(env.goal_id, OWNER)
+
+    async def broken() -> int:
+        raise RuntimeError("database down")
+
+    env.budgets.close_finished = broken
+    assert await env.orch.tick() == 1
+    assert (await env.store.get_cycle(cycle.cycle_id)).state == "completed"
+
+
+@pytest.mark.asyncio
+async def test_creative_starts_with_cycle_budget() -> None:
+    env = await build("draft", max_cycle_spend_micros=1_000_000, creative_budget_id=BUDGET)
+    cycle = await _run_cycle(env)
+    assert cycle.state == "ended_at_ceiling"
+    run = env.pipeline._creative_runs[cycle.data["creative_job_id"]]
+    assert run.output["budget_id"] == cycle.data["cycle_budget_id"]
+    assert run.output["budget_id"] != BUDGET
+    assert run.dry_run is False
+
+
+@pytest.mark.asyncio
+async def test_dry_run_creative_keeps_the_goal_budget() -> None:
+    env = await build("draft", creative_budget_id=BUDGET)
+    cycle = await _run_cycle(env)
+    assert cycle.state == "completed"
+    run = env.pipeline._creative_runs[cycle.data["creative_job_id"]]
+    assert (run.output["budget_id"], run.dry_run) == (BUDGET, True)
+    assert "cycle_budget_id" not in cycle.data
+
+
+@pytest.mark.asyncio
+async def test_spending_creative_without_cycle_budget_does_not_start() -> None:
+    env = await build("draft", max_cycle_spend_micros=1_000_000, creative_budget_id=BUDGET)
+    cycle = await env.orch.start_cycle(env.goal_id, OWNER)
+    # A cycle that passed the create gate without a cycle budget (from before cycle budgets existed).
+    cycle = await env.store.save_cycle(
+        replace(cycle, stage="creative", data={"attempts": {}, "brief_id": "brief-1"}), []
+    )
+    cycle = await env.orch.advance(cycle.cycle_id)
+    assert (cycle.state, cycle.stage) == ("held", "creative")
+    assert "start_creative" not in env.methods()
+    assert await env.last_summary(cycle.cycle_id) == (
+        "The creative step could not start: this cycle has no spending allowance."
+    )
+
+
+@pytest.mark.asyncio
+async def test_spend_rule_refuses_missing_allowance() -> None:
+    spec = GoalSpec(
+        workspace_id=WS, content_program_id=PROG, niche="n", max_cycle_spend_micros=1_000_000, creative_budget_id=BUDGET
+    )
+    subject = {"brief_id": "b", "dry_run": False, "max_cycle_spend_micros": 1_000_000}
+    assert spend_rule(spec, subject) == NO_ALLOWANCE
+    assert spend_rule(spec, {**subject, "cycle_limit_micros": 5}) == NO_ALLOWANCE
+    assert spend_rule(spec, {**subject, "cycle_budget_id": BUDGET, "cycle_limit_micros": 0}) == NO_ALLOWANCE
+    assert spend_rule(spec, {**subject, "cycle_budget_id": BUDGET, "cycle_limit_micros": 5}) is None
+    dry = GoalSpec(workspace_id=WS, content_program_id=PROG, niche="n")
+    assert spend_rule(dry, {"brief_id": "b", "dry_run": True, "max_cycle_spend_micros": 0}) is None
+    env = await build("autonomous", max_cycle_spend_micros=1_000_000, creative_budget_id=BUDGET)
+    goal = await env.store.get_goal(env.goal_id)
+    cycle = await env.store.create_cycle(env.goal_id, [])
+    approval = await env.approvals.open(goal, cycle.cycle_id, "create", subject, "Allow the video to be made.")
+    assert (approval.status, approval.decided_by, approval.reason) == ("rejected", "rule:spend_rule", NO_ALLOWANCE)
+
+
+@pytest.mark.asyncio
+async def test_spend_line_after_creative() -> None:
+    env = await build("draft", max_cycle_spend_micros=1_000_000, creative_budget_id=BUDGET)
+    env.pipeline.stall = {"creative"}
+    cycle = await _run_cycle(env)
+    assert (cycle.state, cycle.stage) == ("running", "creative")
+    env.budgets.record_spend(cycle.cycle_id, 420_000)
+    job_id = cycle.data["creative_job_id"]
+    env.pipeline._creative_runs[job_id] = replace(env.pipeline._creative_runs[job_id], state="succeeded")
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    assert cycle.state == "ended_at_ceiling"
+    last = (await env.store.list_events(cycle.cycle_id))[-1]
+    assert last.summary == (
+        "The video was made, and this goal's mode stops before publishing. Spent $0.42 of $1.00."
+    )
+    assert (last.detail["spent_micros"], last.detail["limit_micros"]) == (420_000, 1_000_000)
+    await env.assert_clean_summaries(cycle.cycle_id)
+
+
+@pytest.mark.asyncio
+async def test_spend_line_when_the_video_is_ready_to_publish() -> None:
+    env = await build("approval", publish=PUBLISH, max_cycle_spend_micros=2_000_000, creative_budget_id=BUDGET)
+    cycle = await _waiting_create(env)
+    await approve_pending(env, cycle.cycle_id, "create")
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    assert (cycle.state, cycle.stage) == ("waiting", "publish_gate")
+    ready = next(e for e in await env.store.list_events(cycle.cycle_id) if e.summary.startswith("The video is ready."))
+    assert ready.summary == "The video is ready. Spent $0.00 of $2.00."

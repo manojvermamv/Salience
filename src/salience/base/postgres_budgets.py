@@ -1,0 +1,156 @@
+"""PostgreSQL budget port: cycle budgets are rows in the existing `budgets` ledger table.
+
+Spend is read with the ledger's own definition of committed money
+(`CostReservationRepository._committed_micros`), so the base and the reservation path never disagree.
+"""
+
+from datetime import datetime
+
+from psycopg.rows import tuple_row
+
+from salience.base.budgets import (
+    CycleBudget,
+    DrawnBudget,
+    GoalBudgetUsedUp,
+    Spend,
+    remaining_micros,
+    require_spending,
+)
+from salience.base.contracts import TERMINAL_STATES, Goal
+from salience.base.postgres import Conn, _Postgres, _required, _uuid_or_none
+from salience.governance.cost_repository import CostReservationRepository, _to_amount, _to_micros
+
+CYCLE_BUDGET_SCOPE = "base_cycle"
+
+
+def _committed(connection: Conn, budget_id: str) -> int:
+    """Reserved plus settled micros on one budget, exactly as the reservation path counts them."""
+    with connection.cursor(row_factory=tuple_row) as cursor:
+        return CostReservationRepository._committed_micros(cursor, budget_id)
+
+
+class PostgresBudgets(_Postgres):
+    async def open_cycle_budget(self, *, goal: Goal, cycle_id: str) -> CycleBudget:
+        goal_budget_id, ceiling = require_spending(goal)
+        spec = goal.spec
+
+        def work(connection: Conn) -> CycleBudget:
+            # Locking the goal's budget row serialises every cycle budget drawn from it, across
+            # processes, so two cycles can never both take the same remainder.
+            parent = connection.execute(
+                """
+                SELECT limit_amount, status, currency, workspace_id::text AS workspace_id,
+                       content_program_id::text AS content_program_id
+                FROM budgets WHERE id = %s FOR UPDATE
+                """,
+                (goal_budget_id,),
+            ).fetchone()
+            existing = connection.execute(
+                "SELECT budget_id::text AS budget_id, limit_micros FROM base_cycle_budgets WHERE cycle_id = %s",
+                (cycle_id,),
+            ).fetchone()
+            if existing is not None:
+                return CycleBudget(cycle_id, existing["budget_id"], existing["limit_micros"])
+            if (
+                parent is None
+                or parent["status"] != "active"
+                or parent["workspace_id"] != spec.workspace_id
+                or parent["content_program_id"] not in (None, spec.content_program_id)
+            ):
+                raise GoalBudgetUsedUp("the goal's budget is missing, not active, or belongs elsewhere")
+            # Every cycle budget drawn from this goal budget, whichever goal opened it.
+            drawn_rows = connection.execute(
+                """
+                SELECT cb.budget_id::text AS budget_id, cb.limit_micros, b.status
+                FROM base_cycle_budgets cb
+                JOIN budgets b ON b.id = cb.budget_id
+                JOIN base_goals g ON g.id = cb.goal_id
+                WHERE g.spec->>'creative_budget_id' = %s
+                """,
+                (goal_budget_id,),
+            ).fetchall()
+            remaining = remaining_micros(
+                _to_micros(parent["limit_amount"]),
+                _committed(connection, goal_budget_id),
+                [
+                    DrawnBudget(r["status"] == "active", r["limit_micros"], _committed(connection, r["budget_id"]))
+                    for r in drawn_rows
+                ],
+            )
+            if remaining <= 0:
+                raise GoalBudgetUsedUp("the goal's budget is used up")
+            limit = min(ceiling, remaining)
+            budget_id: str = _required(
+                connection.execute(
+                    """
+                    INSERT INTO budgets (workspace_id, content_program_id, name, scope, currency, limit_amount, status)
+                    VALUES (%s, %s, %s, %s, %s, %s, 'active')
+                    RETURNING id::text AS id
+                    """,
+                    (
+                        spec.workspace_id,
+                        spec.content_program_id,
+                        f"base-cycle:{cycle_id}",
+                        CYCLE_BUDGET_SCOPE,
+                        parent["currency"],
+                        _to_amount(limit),
+                    ),
+                ).fetchone()
+            )["id"]
+            connection.execute(
+                "INSERT INTO base_cycle_budgets (cycle_id, goal_id, budget_id, limit_micros) VALUES (%s, %s, %s, %s)",
+                (cycle_id, goal.goal_id, budget_id, limit),
+            )
+            return CycleBudget(cycle_id, budget_id, limit)
+
+        return await self._run(work)
+
+    async def cycle_spend(self, cycle_id: str) -> Spend | None:
+        cycle = _uuid_or_none(cycle_id)
+        if cycle is None:
+            return None
+
+        def work(connection: Conn) -> Spend | None:
+            row = connection.execute(
+                "SELECT budget_id::text AS budget_id, limit_micros FROM base_cycle_budgets WHERE cycle_id = %s",
+                (cycle,),
+            ).fetchone()
+            if row is None:
+                return None
+            return Spend(row["limit_micros"], _committed(connection, row["budget_id"]))
+
+        return await self._run(work)
+
+    async def close_finished(self) -> int:
+        def work(connection: Conn) -> int:
+            cursor = connection.execute(
+                """
+                UPDATE budgets SET status = 'closed', updated_at = now()
+                FROM base_cycle_budgets cb
+                JOIN base_cycles c ON c.id = cb.cycle_id
+                WHERE budgets.id = cb.budget_id AND budgets.status = 'active' AND c.state = ANY(%s)
+                """,
+                (sorted(TERMINAL_STATES),),
+            )
+            return cursor.rowcount
+
+        return await self._run(work)
+
+    async def workspace_spend(self, workspace_id: str, since: datetime) -> int:
+        workspace = _uuid_or_none(workspace_id)
+        if workspace is None:
+            return 0
+
+        def work(connection: Conn) -> int:
+            rows = connection.execute(
+                """
+                SELECT cb.budget_id::text AS budget_id
+                FROM base_cycle_budgets cb
+                JOIN budgets b ON b.id = cb.budget_id
+                WHERE b.workspace_id = %s AND cb.created_at >= %s
+                """,
+                (workspace, since),
+            ).fetchall()
+            return sum(_committed(connection, r["budget_id"]) for r in rows)
+
+        return await self._run(work)
