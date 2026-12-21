@@ -31,6 +31,7 @@ class DecisionRequest(BaseModel):
     action: Literal["approve", "reject"]
     reason: str
     subject_sha256: str
+    rejected_claim_ids: list[str] = []
 
 
 class ReviewerRequest(BaseModel):
@@ -236,6 +237,7 @@ async def decide(approval_id: str, body: DecisionRequest, request: Request, who:
         action=body.action,
         reason=body.reason,
         subject_sha256=body.subject_sha256,
+        rejected_claim_ids=body.rejected_claim_ids,
     )
     await _advance_saved(runtime, approval.cycle_id)
     return _approval_view(approval)

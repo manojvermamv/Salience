@@ -1014,3 +1014,121 @@ async def test_halt_ignores_finished_creative() -> None:
     assert "cancel_creative" not in env.methods()
     assert env.pipeline._creative_runs[job_id].state == "succeeded"
     assert "halted_stage" not in cycle.data
+
+
+async def _waiting_evidence(env: Env, cycle_id: str | None = None):
+    cycle = await env.orch.start_cycle(env.goal_id, OWNER)
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    assert (cycle.state, cycle.stage) == ("waiting", "evidence_gate")
+    return cycle, await env.store.get_approval(cycle.pending_approval_id)
+
+
+async def _decide(env: Env, approval, action: str, ids=()):
+    await env.approvals.decide(
+        approval.approval_id, actor=OWNER, action=action, reason="because",
+        subject_sha256=approval.subject_sha256, rejected_claim_ids=list(ids),
+    )
+
+
+@pytest.mark.asyncio
+async def test_approve_with_some_claims_rejected_marks_only_those() -> None:
+    env = await build("approval", claims=3)
+    cycle, approval = await _waiting_evidence(env)
+    bad, *good = [c["claim_id"] for c in approval.subject["claims"]]
+    await _decide(env, approval, "approve", [bad])
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    assert (cycle.state, cycle.stage) == ("waiting", "create_gate")
+    assert env.evidence.rejected == {bad}
+    assert env.evidence.verified == set(good)
+    events = await env.store.list_events(cycle.cycle_id)
+    approved = next(e for e in events if e.kind == "approval_approved")
+    assert approved.summary == "The evidence check was approved; 2 claims kept, 1 turned down."
+    assert len(approved.detail["turned_down"]) == 1
+    await env.assert_clean_summaries(cycle.cycle_id)
+
+
+@pytest.mark.asyncio
+async def test_reject_with_ids_unverifies_the_rest() -> None:
+    env = await build("autonomous", claims=2)
+    first = await env.orch.start_cycle(env.goal_id, OWNER)
+    await env.orch.run_until_blocked(first.cycle_id)
+    ai_verified = set(env.evidence.verified)
+    assert len(ai_verified) == 2
+    await env.store.set_mode(env.goal_id, "approval", {})
+    cycle, approval = await _waiting_evidence(env)
+    bad, keep = [c["claim_id"] for c in approval.subject["claims"]]
+    await _decide(env, approval, "reject", [bad])
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    assert cycle.state == "rejected"
+    assert env.evidence.rejected == {bad}
+    assert env.evidence.verified == set()
+    assert [c["claim_id"] for c in await env.evidence.pending_claims(WS, PROG)] == [keep]
+    events = await env.store.list_events(cycle.cycle_id)
+    rejected = next(e for e in events if e.kind == "rejected")
+    assert len(rejected.detail["kept"]) == 1 and len(rejected.detail["turned_down"]) == 1
+    await env.assert_clean_summaries(cycle.cycle_id)
+
+
+@pytest.mark.asyncio
+async def test_reject_without_ids_marks_nothing() -> None:
+    env = await build("approval", claims=2)
+    cycle, approval = await _waiting_evidence(env)
+    await _decide(env, approval, "reject")
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    assert cycle.state == "rejected"
+    assert env.evidence.rejected == set()
+    assert await env.last_summary(cycle.cycle_id) == "Nothing was marked; the same claims will be asked again."
+    await env.assert_clean_summaries(cycle.cycle_id)
+
+
+@pytest.mark.asyncio
+async def test_rejected_claim_not_asked_next_cycle() -> None:
+    env = await build("approval", claims=2)
+    cycle, approval = await _waiting_evidence(env)
+    bad, keep = [c["claim_id"] for c in approval.subject["claims"]]
+    await _decide(env, approval, "reject", [bad])
+    await env.orch.run_until_blocked(cycle.cycle_id)
+    second, approval2 = await _waiting_evidence(env)
+    assert [c["claim_id"] for c in approval2.subject["claims"]] == [keep]
+
+
+@pytest.mark.asyncio
+async def test_autonomous_goal_never_approves_a_person_rejected_claim() -> None:
+    env = await build("approval", claims=2)
+    cycle, approval = await _waiting_evidence(env)
+    bad, keep = [c["claim_id"] for c in approval.subject["claims"]]
+    await _decide(env, approval, "reject", [bad])
+    await env.orch.run_until_blocked(cycle.cycle_id)
+    await env.store.set_mode(env.goal_id, "autonomous", {})
+    second = await env.orch.start_cycle(env.goal_id, OWNER)
+    await env.orch.run_until_blocked(second.cycle_id)
+    assert bad not in env.evidence.verified
+    assert env.evidence.verified == {keep}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["approval", "autonomous"])
+async def test_all_claims_rejected_holds_cycle(mode) -> None:
+    env = await build("approval", claims=1)
+    cycle, approval = await _waiting_evidence(env)
+    (only,) = [c["claim_id"] for c in approval.subject["claims"]]
+    await _decide(env, approval, "reject", [only])
+    await env.orch.run_until_blocked(cycle.cycle_id)
+    await env.store.set_mode(env.goal_id, mode, {})
+    second = await env.orch.start_cycle(env.goal_id, OWNER)
+    second = await env.orch.run_until_blocked(second.cycle_id)
+    assert second.state == "held"
+    assert await env.last_summary(second.cycle_id) == "Every claim for this program was turned down."
+
+
+@pytest.mark.asyncio
+async def test_recheck_carries_real_counts() -> None:
+    env = await build("autonomous", claims=0)
+    claim = env.evidence.add(WS, PROG, "strong claim", supporting=3, contradicting=0)
+    first = await env.orch.start_cycle(env.goal_id, OWNER)
+    await env.orch.run_until_blocked(first.cycle_id)
+    assert claim in env.evidence.verified
+    await env.store.set_mode(env.goal_id, "approval", {})
+    _, approval = await _waiting_evidence(env)
+    (view,) = approval.subject["claims"]
+    assert (view["supporting"], view["contradicting"]) == (3, 0)

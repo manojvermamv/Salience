@@ -125,6 +125,7 @@ class ApprovalService:
         action: Literal["approve", "reject"],
         reason: str,
         subject_sha256: str,
+        rejected_claim_ids: Sequence[str] = (),
     ) -> Approval:
         if not actor.is_person:
             raise PermissionError("Only a person can answer an approval request.")
@@ -142,11 +143,21 @@ class ApprovalService:
             raise Conflict("This request has expired.")
         if subject_sha256 != approval.subject_sha256 or approval.subject_sha256 != subject_digest(approval.subject):
             raise Conflict("The request changed since it was read.")
+        rejected = list(dict.fromkeys(rejected_claim_ids))
+        if rejected:
+            if approval.gate != "evidence":
+                raise ValueError("Only an evidence request can reject single claims.")
+            subject_ids = {c["claim_id"] for c in approval.subject.get("claims", [])}
+            if any(claim_id not in subject_ids for claim_id in rejected):
+                raise ValueError("A rejected claim is not part of this request.")
+            if action == "approve" and subject_ids <= set(rejected):
+                raise ValueError("Approve at least one claim, or reject the request.")
         return await self._store.resolve_approval(
             approval_id,
             status="approved" if action == "approve" else "rejected",
             decided_by=actor.label,
             reason=reason.strip(),
+            rejected_claim_ids=rejected,
         )
 
     async def expire_due(self) -> list[Approval]:

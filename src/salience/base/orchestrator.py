@@ -33,6 +33,8 @@ MAX_RESUMES = 3
 MAX_TICK_FAILURES = 3
 STAGE_DEADLINE_SECONDS = 900
 MODE_GONE_SENTENCE = "This goal's mode no longer includes this step."
+EVERY_CLAIM_TURNED_DOWN = "Every claim for this program was turned down."
+NOTHING_MARKED_SENTENCE = "Nothing was marked; the same claims will be asked again."
 PARKED_SENTENCE = "This cycle hit an internal error and was parked."
 
 ZERO_SPEND_SENTENCE = (
@@ -513,9 +515,17 @@ class Orchestrator:
             return self._mode_gone(cycle, data)
         if gate == "evidence":
             claims = await self._evidence.pending_claims(spec.workspace_id, spec.content_program_id)
+            verified = await self._evidence.verified_claims(spec.workspace_id, spec.content_program_id)
+            if not claims and not verified and await self._evidence.any_rejected(
+                spec.workspace_id, spec.content_program_id
+            ):
+                return self._held(cycle, data, EVERY_CLAIM_TURNED_DOWN)
             if approver == "person":
-                verified = await self._evidence.verified_claims(spec.workspace_id, spec.content_program_id)
-                automated = _automated(verified)
+                unchecked = [c for c in verified if not _checked_by_person(c["reviewed_by"])]
+                counts = await self._evidence.claim_counts(
+                    spec.workspace_id, spec.content_program_id, [c["claim_id"] for c in unchecked]
+                )
+                automated = _automated(verified, counts)
                 if not claims and not automated:
                     return self._continue_to_brief(cycle, data, verified)
                 subject: Subject = {"claims": claims + automated}
@@ -524,7 +534,6 @@ class Orchestrator:
                 subject = {"claims": claims}
                 summary = f"Check the {len(claims)} claims research found before a brief is written."
             else:
-                verified = await self._evidence.verified_claims(spec.workspace_id, spec.content_program_id)
                 return self._continue_to_brief(cycle, data, verified)
         elif gate == "create":
             subject = {
@@ -610,18 +619,31 @@ class Orchestrator:
         spec = goal.spec
         gate = approval.gate
         words = _GATE_WORDS[gate]
-        detail = {"gate": gate, "approval_id": approval.approval_id, "decided_by": approval.decided_by}
+        detail: Detail = {"gate": gate, "approval_id": approval.approval_id, "decided_by": approval.decided_by}
         if approval.status == "pending":
             return None
         data.setdefault("used_approval_ids", []).append(approval.approval_id)
+        by_person = gate == "evidence" and _checked_by_person(approval.decided_by)
+        rejected_ids = set(await self._store.rejected_claim_ids(approval.approval_id)) if by_person else set()
+        subject_claims: list[ClaimView] = approval.subject.get("claims", [])
+        kept = [c for c in subject_claims if c["claim_id"] not in rejected_ids]
+        turned_down = [c for c in subject_claims if c["claim_id"] in rejected_ids]
         if approval.status == "approved":
+            summary = f"The {words} was approved."
             if gate == "evidence":
+                await self._evidence.reject_claims(
+                    spec.workspace_id, spec.content_program_id, sorted(rejected_ids)
+                )
                 await self._evidence.verify_claims(
                     spec.workspace_id,
                     spec.content_program_id,
-                    [c["claim_id"] for c in approval.subject.get("claims", [])],
+                    [c["claim_id"] for c in kept],
                     approval.decided_by or "",
                 )
+                if turned_down:
+                    summary = f"The {words} was approved; {len(kept)} claims kept, {len(turned_down)} turned down."
+                    detail = {**detail, "kept": [_short(c["text"]) for c in kept],
+                              "turned_down": [_short(c["text"]) for c in turned_down]}
             elif gate == "publish":
                 data["publish_approval_id"] = approval.approval_id
             next_stage = STAGES[STAGES.index(cycle.stage) + 1]
@@ -631,19 +653,32 @@ class Orchestrator:
                 state="running",
                 stage=next_stage,
                 kind="approval_approved",
-                summary=f"The {words} was approved.",
+                summary=summary,
                 detail=detail,
             )
         if approval.status == "rejected":
-            return self._to(
+            rejected_detail: Detail = {**detail, "reason": approval.reason}
+            if rejected_ids:
+                await self._evidence.reject_claims(
+                    spec.workspace_id, spec.content_program_id, sorted(rejected_ids)
+                )
+                await self._evidence.unverify_claims(
+                    spec.workspace_id, spec.content_program_id, [c["claim_id"] for c in kept]
+                )
+                rejected_detail["kept"] = [_short(c["text"]) for c in kept]
+                rejected_detail["turned_down"] = [_short(c["text"]) for c in turned_down]
+            step = self._to(
                 cycle,
                 data,
                 state="rejected",
                 kind="rejected",
                 summary=_sentence(f"The {words} was turned down", approval.reason),
                 notify=True,
-                detail={**detail, "reason": approval.reason},
+                detail=rejected_detail,
             )
+            if by_person and not rejected_ids:
+                step[1].append(NewEvent("rejected", NOTHING_MARKED_SENTENCE, {"stage": cycle.stage, "state": "rejected"}))
+            return step
         if approval.status == "expired":
             return self._held(cycle, data, f"The request for the {words} expired before anyone answered.", detail)
         return self._to(
@@ -688,14 +723,18 @@ def _checked_by_person(reviewed_by: str | None) -> bool:
     return reviewed_by is not None and (reviewed_by.startswith("owner") or reviewed_by.startswith("reviewer:"))
 
 
-def _automated(verified: list[VerifiedClaim]) -> list[ClaimView]:
-    """Verified claims that no person checked, shaped as evidence-request claims."""
+def _short(text: str, limit: int = 80) -> str:
+    return text if len(text) <= limit else text[:limit] + "…"
+
+
+def _automated(verified: list[VerifiedClaim], counts: dict[str, tuple[int, int]]) -> list[ClaimView]:
+    """Verified claims that no person checked, shaped as evidence-request claims with real counts."""
     return [
         ClaimView(
             claim_id=c["claim_id"],
             text=c["text"],
-            supporting=1,
-            contradicting=0,
+            supporting=counts.get(c["claim_id"], (0, 0))[0],
+            contradicting=counts.get(c["claim_id"], (0, 0))[1],
             previously_reviewed_by=c["reviewed_by"],
         )
         for c in verified

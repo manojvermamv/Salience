@@ -257,3 +257,28 @@ def test_app_without_control_token_has_no_base_routes() -> None:
     assert not [path for path in app.openapi()["paths"] if path.startswith("/v1/base")]
     assert app.state.base is None
     assert TestClient(app).get("/v1/base/approvals", headers={"Authorization": "Bearer x"}).status_code == 404
+
+
+def _decision(client: TestClient, approval_id: str, **extra):
+    approval = client.get(f"/v1/base/approvals/{approval_id}", headers=OWNER).json()
+    return client.post(
+        f"/v1/base/approvals/{approval_id}/decision",
+        headers=OWNER,
+        json={"action": "reject", "reason": "no", "subject_sha256": approval["subject_sha256"], **extra},
+    ), approval
+
+
+def test_decision_route_accepts_rejected_claim_ids(client: TestClient) -> None:
+    cycle, approval_id = waiting_approval(client)
+    approval = client.get(f"/v1/base/approvals/{approval_id}", headers=OWNER).json()
+    claim_id = approval["subject"]["claims"][0]["claim_id"]
+    response, _ = _decision(client, approval_id, rejected_claim_ids=[claim_id])
+    assert response.status_code == 200, response.text
+    assert client.get(f"/v1/base/cycles/{cycle['cycle_id']}", headers=OWNER).json()["state"] == "rejected"
+
+
+def test_decision_route_422_on_unknown_claim(client: TestClient) -> None:
+    _, approval_id = waiting_approval(client)
+    response, _ = _decision(client, approval_id, rejected_claim_ids=["not-a-claim"])
+    assert response.status_code == 422
+    assert client.get(f"/v1/base/approvals/{approval_id}", headers=OWNER).json()["status"] == "pending"

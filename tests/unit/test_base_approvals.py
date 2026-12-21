@@ -157,3 +157,51 @@ async def test_raising_rule_fails_closed() -> None:
     a = await svc.open(goal, cycle.cycle_id, "evidence", GOOD, "x")
     assert (a.status, a.decided_by, a.reason) == ("rejected", "rule:broken_rule", "A safety rule could not be checked.")
     assert spy.calls == 0
+
+
+TWO = {
+    "claims": [
+        {"claim_id": "c1", "text": "t", "supporting": 1, "contradicting": 0},
+        {"claim_id": "c2", "text": "u", "supporting": 1, "contradicting": 0},
+    ]
+}
+
+
+@pytest.mark.asyncio
+async def test_unknown_rejected_claim_id_is_refused() -> None:
+    _, store, goal, cycle, _, svc = await setup(mode="approval")
+    a = await svc.open(goal, cycle.cycle_id, "evidence", TWO, "Check claims")
+    with pytest.raises(ValueError, match="not part of this request"):
+        await svc.decide(
+            a.approval_id, actor=Actor("owner"), action="reject", reason="no",
+            subject_sha256=a.subject_sha256, rejected_claim_ids=["zzz"],
+        )
+    assert (await store.get_approval(a.approval_id)).status == "pending"
+
+
+@pytest.mark.asyncio
+async def test_approve_with_every_claim_rejected_is_refused() -> None:
+    _, store, goal, cycle, _, svc = await setup(mode="approval")
+    a = await svc.open(goal, cycle.cycle_id, "evidence", TWO, "Check claims")
+    with pytest.raises(ValueError, match="Approve at least one claim"):
+        await svc.decide(
+            a.approval_id, actor=Actor("owner"), action="approve", reason="ok",
+            subject_sha256=a.subject_sha256, rejected_claim_ids=["c1", "c2", "c1"],
+        )
+    done = await svc.decide(
+        a.approval_id, actor=Actor("owner"), action="approve", reason="ok",
+        subject_sha256=a.subject_sha256, rejected_claim_ids=["c1", "c1"],
+    )
+    assert done.status == "approved"
+    assert await store.rejected_claim_ids(a.approval_id) == ["c1"]
+
+
+@pytest.mark.asyncio
+async def test_rejected_ids_on_create_gate_are_refused() -> None:
+    _, _, goal, cycle, _, svc = await setup(mode="approval")
+    a = await svc.open(goal, cycle.cycle_id, "create", {"brief_id": "b", "dry_run": True}, "Allow")
+    with pytest.raises(ValueError, match="Only an evidence request"):
+        await svc.decide(
+            a.approval_id, actor=Actor("owner"), action="reject", reason="no",
+            subject_sha256=a.subject_sha256, rejected_claim_ids=["c1"],
+        )
