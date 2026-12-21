@@ -10,6 +10,7 @@ from fastapi import HTTPException, Request, status
 from temporalio.client import Client
 from temporalio.common import WorkflowIDReusePolicy
 from temporalio.exceptions import WorkflowAlreadyStartedError
+from temporalio.service import RPCError, RPCStatusCode
 
 from salience.workflows.jobs import DummyWorkflowRequest, DurableDummyWorkflow
 from salience.workflows.intelligence import (
@@ -178,7 +179,9 @@ class ControlPlane(Protocol):
 
     async def get_creative(self, job_id: str) -> ControlCreativeRun | None: ...
 
-    async def cancel_creative(self, job_id: str) -> ControlCreativeRun | None: ...
+    async def cancel_creative(self, job_id: str) -> ControlCreativeRun | None:
+        """Ask the creative run to stop. None when nothing was sent (no such run, or nothing to signal)."""
+        ...
 
     async def start_publication(
         self,
@@ -875,6 +878,11 @@ class TemporalControlPlane:
         return _creative_from_job(snapshot) if snapshot is not None else None
 
     async def cancel_creative(self, job_id: str) -> ControlCreativeRun | None:
+        """Ask a running creative workflow to stop; None when nothing was sent.
+
+        Nothing is sent for an unknown job, a job row with no workflow, or a workflow Temporal does
+        not know (it never started). A finished run is returned as it is. Other errors raise.
+        """
         creative = await self.get_creative(job_id)
         if creative is None:
             return None
@@ -882,11 +890,16 @@ class TemporalControlPlane:
             return creative
         workflow_run_id = await self._store.workflow_run_id_for_job(job_id)
         if workflow_run_id is None:
-            return creative
+            return None
         client = await Client.connect(self._temporal_target)
         handle = client.get_workflow_handle(workflow_run_id)
-        await handle.signal(CreativeProductionWorkflow.request_cancellation)
-        return await self.get_creative(job_id)
+        try:
+            await handle.signal(CreativeProductionWorkflow.request_cancellation)
+        except RPCError as error:
+            if error.status == RPCStatusCode.NOT_FOUND:
+                return None
+            raise
+        return await self.get_creative(job_id) or creative
 
     async def get_publication(self, job_id: str) -> ControlPublicationRun | None:
         snapshot = await self._store.job_snapshot(job_id)

@@ -250,7 +250,8 @@ class PanicService:
             return None
         minutes = max(1, int(age.total_seconds() // 60))
         unit = "minute" if minutes == 1 else "minutes"
-        return f"{_DOING[stage].rstrip('.')}; asked to stop {minutes} {unit} ago."
+        asked = "asking it to stop failed" if cycle.data.get("halt_failed") else "asked to stop"
+        return f"{_DOING[stage].rstrip('.')}; {asked} {minutes} {unit} ago."
 
     async def _still_running(self, stage: Stage, job_id: str | None) -> bool:
         if not job_id:

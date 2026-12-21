@@ -78,6 +78,8 @@ WAITING_SENTENCES: dict[Gate, str] = {
 }
 _IN_FLIGHT = ("running", "queued")
 RUN_TERMINAL = frozenset({"succeeded", "denied", "failed", "cancelled"})
+HaltableStage = Literal["creative", "publication"]
+_HALTABLE: tuple[HaltableStage, ...] = ("creative", "publication")
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE)
 
 Step = tuple[Cycle, list[NewEvent]]
@@ -310,34 +312,59 @@ class Orchestrator:
             await self._approvals.cancel(cycle.pending_approval_id, reason)
         data = copy.deepcopy(cycle.data)
         events: list[NewEvent] = []
-        for stage in ("creative", "publication"):
-            if await self._cancel_run(stage, data.get(JOB_KEYS[stage])):
-                data["halt_requested_at"] = self._clock().isoformat()
-                data["halted_stage"] = stage
-                events.append(
-                    NewEvent("stop_requested", f"The {_STEP_WORDS[stage]} step was asked to stop.", {"stage": stage})
-                )
+        for stage in _HALTABLE:
+            events.extend(await self._ask_to_stop(stage, data))
         return data, events
 
-    async def _cancel_run(self, stage: Literal["creative", "publication"], job_id: str | None) -> bool:
-        """Ask a creative or publication run to stop. True only when a cancellation was requested."""
+    async def _ask_to_stop(self, stage: HaltableStage, data: CycleData) -> list[NewEvent]:
+        """Ask the stage's run to stop and record that in `data`; returns the timeline line, if any.
+
+        The run may take a while to stop, so the line only says it was asked. When asking failed the
+        halt is still recorded (with `halt_failed`), so the status keeps listing the run until a read
+        shows it ended.
+        """
+        outcome = await self._cancel_run(stage, data.get(JOB_KEYS[stage]))
+        if outcome is None:
+            return []
+        data["halt_requested_at"] = self._clock().isoformat()
+        data["halted_stage"] = stage
+        word = _STEP_WORDS[stage]
+        if outcome == "failed":
+            data["halt_failed"] = True
+            summary = f"The {word} step could not be asked to stop; it may still be running."
+            return [NewEvent("stop_failed", summary, {"stage": stage})]
+        data.pop("halt_failed", None)
+        return [NewEvent("stop_requested", f"The {word} step was asked to stop.", {"stage": stage})]
+
+    async def _cancel_run(self, stage: HaltableStage, job_id: str | None) -> Literal["asked", "failed"] | None:
+        """Ask a creative or publication run to stop. Never raises: a stop must always stop the cycle.
+
+        None when there was nothing to ask (no run, a finished run, or the control plane sent
+        nothing), "asked" when the request went out, "failed" when sending it failed.
+        """
         if not job_id:
-            return False
+            return None
         run: ControlCreativeRun | ControlPublicationRun | None
-        if stage == "creative":
-            run = await self._control.get_creative(job_id)
-        else:
-            run = await self._control.get_publication(job_id)
-        if run is None or run.state in RUN_TERMINAL:
-            return False
         try:
             if stage == "creative":
-                await self._control.cancel_creative(job_id)
+                run = await self._control.get_creative(job_id)
             else:
-                await self._control.cancel_publication(job_id)
-        except (KeyError, ValueError):
-            return False
-        return True
+                run = await self._control.get_publication(job_id)
+        except Exception:
+            # Unsure whether it still runs, so it is asked to stop anyway.
+            logger.exception("Reading the %s run %s failed; asking it to stop anyway", stage, job_id)
+        else:
+            if run is None or run.state in RUN_TERMINAL:
+                return None
+        try:
+            if stage == "creative":
+                sent: ControlCreativeRun | ControlPublicationRun | None = await self._control.cancel_creative(job_id)
+            else:
+                sent = await self._control.cancel_publication(job_id)
+        except Exception:
+            logger.exception("Asking the %s run %s to stop failed; the cycle stops anyway", stage, job_id)
+            return "failed"
+        return "asked" if sent is not None else None
 
     @staticmethod
     def _beyond_mode(cycle: Cycle, goal: Goal, data: CycleData) -> bool:
@@ -393,9 +420,7 @@ class Orchestrator:
                 return self._to(cycle, data, kind="stage_started", summary=f"The {word} step started.")
             if self._past_deadline(data):
                 if cycle.stage == "creative" or cycle.stage == "publication":
-                    if await self._cancel_run(cycle.stage, data.get(JOB_KEYS[cycle.stage])):
-                        data["halt_requested_at"] = self._clock().isoformat()
-                        data["halted_stage"] = cycle.stage
+                    await self._ask_to_stop(cycle.stage, data)
                 return self._held(cycle, data, f"The {word} step has not finished after 15 minutes.")
             return None
         if run is None:

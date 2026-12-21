@@ -1,10 +1,12 @@
 import asyncio
+import logging
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from temporalio.service import RPCError, RPCStatusCode
 
 from salience.base.approvals import AIVerdict, ApprovalService, FixtureAIReviewer, spend_rule
 from salience.base.budgets import InMemoryBudgets
@@ -559,6 +561,10 @@ async def test_cancel_error_is_swallowed() -> None:
     env.pipeline.cancel_publication = broken
     cycle = await env.orch.end(cycle.cycle_id, OWNER)
     assert cycle.state == "stopped"
+    assert (cycle.data["halted_stage"], cycle.data["halt_failed"]) == ("publication", True)
+    summaries = [e.summary for e in await env.store.list_events(cycle.cycle_id)]
+    assert "The publishing step could not be asked to stop; it may still be running." in summaries
+    assert "The publishing step was asked to stop." not in summaries
 
 
 @pytest.mark.asyncio
@@ -1059,6 +1065,89 @@ async def test_creative_deadline_requests_cancellation() -> None:
     assert ("cancel_creative", job_id) in env.pipeline.calls
     assert env.pipeline._creative_runs[job_id].state == "cancelled"
     assert cycle.data["halted_stage"] == "creative"
+
+
+CREATIVE_NOT_ASKED = "The creative step could not be asked to stop; it may still be running."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error",
+    [
+        RPCError("workflow execution is unavailable", RPCStatusCode.UNAVAILABLE, b""),
+        RuntimeError("connection reset"),
+        KeyError("job-1"),
+        ValueError("cannot cancel"),
+    ],
+    ids=["rpc", "runtime", "key", "value"],
+)
+async def test_end_stops_the_cycle_even_when_asking_creative_to_stop_fails(error, caplog) -> None:
+    env = await build("autonomous", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id=BUDGET)
+    cycle = await _creative_in_flight(env)
+
+    async def broken(job_id):
+        raise error
+
+    env.pipeline.cancel_creative = broken
+    with caplog.at_level(logging.ERROR, logger="salience.base.orchestrator"):
+        cycle = await env.orch.end(cycle.cycle_id, OWNER)
+    assert cycle.state == "stopped"
+    assert (cycle.data["halted_stage"], cycle.data["halt_failed"]) == ("creative", True)
+    assert cycle.data["halt_requested_at"] == env.clock.now.isoformat()
+    summaries = [e.summary for e in await env.store.list_events(cycle.cycle_id)]
+    assert CREATIVE_NOT_ASKED in summaries
+    assert ASKED_CREATIVE not in summaries
+    assert any("creative" in r.getMessage() for r in caplog.records)
+    await env.assert_clean_summaries(cycle.cycle_id)
+
+
+@pytest.mark.asyncio
+async def test_stopped_goal_stops_the_cycle_even_when_asking_creative_to_stop_fails() -> None:
+    env = await build("autonomous", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id=BUDGET)
+    cycle = await _creative_in_flight(env)
+
+    async def broken(job_id):
+        raise RPCError("deadline exceeded", RPCStatusCode.DEADLINE_EXCEEDED, b"")
+
+    env.pipeline.cancel_creative = broken
+    await env.orch.stop_goal(env.goal_id, OWNER)
+    cycle = await env.orch.advance(cycle.cycle_id)
+    assert cycle.state == "stopped"
+    assert CREATIVE_NOT_ASKED in [e.summary for e in await env.store.list_events(cycle.cycle_id)]
+
+
+@pytest.mark.asyncio
+async def test_unreadable_creative_run_is_still_asked_to_stop() -> None:
+    env = await build("autonomous", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id=BUDGET)
+    cycle = await _creative_in_flight(env)
+    job_id = cycle.data["creative_job_id"]
+
+    async def unreadable(job):
+        raise RuntimeError("database down")
+
+    env.pipeline.get_creative = unreadable
+    cycle = await env.orch.end(cycle.cycle_id, OWNER)
+    assert cycle.state == "stopped"
+    assert ("cancel_creative", job_id) in env.pipeline.calls
+    assert ASKED_CREATIVE in [e.summary for e in await env.store.list_events(cycle.cycle_id)]
+    assert "halt_failed" not in cycle.data
+
+
+@pytest.mark.asyncio
+async def test_nothing_sent_to_stop_is_not_reported_as_asked() -> None:
+    env = await build("autonomous", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id=BUDGET)
+    cycle = await _creative_in_flight(env)
+
+    async def nothing_to_signal(job_id):
+        # Like a job row whose workflow never started: there was nothing to ask.
+        return None
+
+    env.pipeline.cancel_creative = nothing_to_signal
+    cycle = await env.orch.end(cycle.cycle_id, OWNER)
+    assert cycle.state == "stopped"
+    summaries = [e.summary for e in await env.store.list_events(cycle.cycle_id)]
+    assert ASKED_CREATIVE not in summaries and CREATIVE_NOT_ASKED not in summaries
+    assert "halted_stage" not in cycle.data
 
 
 @pytest.mark.asyncio

@@ -4,6 +4,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from temporalio.service import RPCError, RPCStatusCode
 
 from salience.base.approvals import ApprovalService, FixtureAIReviewer
 from salience.base.budgets import InMemoryBudgets
@@ -300,6 +301,34 @@ async def test_status_reports_cancelling_creative_until_terminal() -> None:
     status = await env.panic.status(WS)
     assert status.working == []
     assert status.all_quiet is True
+
+
+@pytest.mark.asyncio
+async def test_stop_all_still_stops_when_asking_creative_to_stop_fails() -> None:
+    env = build()
+    goal_id = await goal(env, "gardens", **SPENDING)
+    running = await making_the_video(env, goal_id)
+    job_id = running.data["creative_job_id"]
+
+    async def unreachable(job):
+        raise RPCError("workflow service unavailable", RPCStatusCode.UNAVAILABLE, b"")
+
+    env.pipeline.cancel_creative = unreachable
+
+    result = await env.panic.stop_all(WS, OWNER, "panic")
+
+    assert result == StopAllResult(goals_stopped=1, cycles_stopped=1, failures=[])
+    assert (await env.store.get_cycle(running.cycle_id)).state == "stopped"
+    timeline = [e.summary for e in await env.store.list_events(running.cycle_id)]
+    assert "The creative step could not be asked to stop; it may still be running." in timeline
+    assert_plain(timeline)
+    # Never quiet while the run may still be going: it stays listed until a read shows it ended.
+    env.clock.now += timedelta(minutes=2)
+    status = await env.panic.status(WS)
+    assert [w.sentence for w in status.working] == ["Making the video; asking it to stop failed 2 minutes ago."]
+    assert status.all_quiet is False
+    env.pipeline._creative_runs[job_id] = replace(env.pipeline._creative_runs[job_id], state="succeeded")
+    assert (await env.panic.status(WS)).all_quiet is True
 
 
 @pytest.mark.asyncio
