@@ -15,6 +15,7 @@ def test_base_package_is_strictly_typed() -> None:
             "mypy",
             "src/salience/base",
             "src/salience/api/routes/base.py",
+            "src/salience/sdk/base.py",
         ],
         cwd=REPO_ROOT,
         capture_output=True,

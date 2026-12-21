@@ -5,6 +5,8 @@ from urllib.parse import urlencode
 import httpx
 from pydantic import BaseModel, Field
 
+from salience.sdk.base import BaseClient
+
 
 class AgentView(BaseModel):
     agent_id: str
@@ -590,6 +592,7 @@ class LegacyPublicationClient(CyclesClient):
 
 class SalienceClient:
     def __init__(self, base_url: str, token: str) -> None:
+        self.base = BaseClient(base_url, token)
         self.agents = AgentsClient(base_url, token)
         self.intelligence = IntelligenceClient(base_url, token)
         self.creative = CreativeClient(base_url, token)

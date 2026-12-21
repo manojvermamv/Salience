@@ -55,7 +55,7 @@ mypy_path = "src"
 follow_imports = "silent"
 
 [[tool.mypy.overrides]]
-module = ["salience.base.*", "salience.api.routes.base"]
+module = ["salience.base.*", "salience.api.routes.base", "salience.sdk.base"]
 strict = true
 
 [tool.setuptools.packages.find]
