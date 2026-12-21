@@ -9,7 +9,7 @@ from salience.base.approvals import ApprovalService, FixtureAIReviewer
 from salience.base.budgets import InMemoryBudgets
 from salience.base.contracts import Actor, Cycle, GoalSpec, PublishTarget
 from salience.base.orchestrator import Orchestrator
-from salience.base.panic import PanicService, StopAllResult, WorkingCycle, WorkspaceStatus
+from salience.base.panic import PanicService, StopAllResult, UnknownWorkspace, WorkingCycle, WorkspaceStatus
 from salience.base.store import InMemoryBaseStore, InMemoryEvidence
 from support.base_fakes import FakePipeline
 
@@ -26,6 +26,7 @@ PUBLISH = PublishTarget(
 )
 SPENDING = {"publish": PUBLISH, "max_cycle_spend_micros": 1_000_000, "creative_budget_id": BUDGET}
 STOPPED_ALL = "Everything in this workspace was stopped by owner: the bill looked wrong."
+NO_GOALS = "This workspace has no goals. Check the workspace id."
 
 
 class Clock:
@@ -343,9 +344,6 @@ async def test_spent_today_counts_only_since_midnight_utc() -> None:
 @pytest.mark.asyncio
 async def test_status_all_quiet() -> None:
     env = build()
-    assert await env.panic.status(WS) == WorkspaceStatus(
-        counts={}, working=[], spent_today_micros=0, waiting_on_person=0, all_quiet=True
-    )
     finished = await run(env, await goal(env, "finished", mode="research_only"))
     assert finished.state == "ended_at_ceiling"
 
@@ -376,3 +374,51 @@ async def test_reactivated_goal_accepts_new_cycles() -> None:
     assert cycle.state == "waiting"
     assert [g.goal_id for g in await env.store.list_goals(WS)] == [goal_id]
     assert await env.store.list_goals(OTHER_WS) == []
+
+
+@pytest.mark.asyncio
+async def test_workspace_without_goals_is_refused_not_reported_quiet() -> None:
+    env = build()
+    goal_id = await goal(env, "gardens", mode="approval", publish=PUBLISH)
+    cycle = await waiting_for_person(env, goal_id)
+    # A goal or program id pasted instead of the workspace id must not read as "all quiet".
+    for wrong in (OTHER_WS, PROG, goal_id):
+        with pytest.raises(UnknownWorkspace) as raised:
+            await env.panic.status(wrong)
+        assert raised.value.message == NO_GOALS
+        with pytest.raises(UnknownWorkspace):
+            await env.panic.stop_all(wrong, OWNER, "panic")
+    assert not (await env.store.get_goal(goal_id)).stopped
+    assert (await env.store.get_cycle(cycle.cycle_id)).state == "waiting"
+    assert [n for n in await env.store.list_notifications() if n.kind == "stopped_all"] == []
+
+
+@pytest.mark.asyncio
+async def test_stop_all_stops_every_goal_before_ending_cycles() -> None:
+    env = build()
+    first = await goal(env, "first", **SPENDING)
+    second = await goal(env, "second", mode="approval", publish=PUBLISH)
+    waiting = await waiting_for_person(env, second)
+    env.pipeline.stall = {"creative"}
+    release = asyncio.Event()
+    env.pipeline.hold_starts = {"start_creative": release}
+    cycle = await env.orch.start_cycle(first, OWNER)
+    runner = asyncio.create_task(env.orch.run_until_blocked(cycle.cycle_id))
+    # The first goal's cycle lock is held by a paused creative start.
+    await asyncio.wait_for(env.pipeline.holding.wait(), timeout=5)
+
+    stopper = asyncio.create_task(env.panic.stop_all(WS, OWNER, "panic"))
+    for _ in range(100):
+        if (await env.store.get_goal(second)).stopped:
+            break
+        await asyncio.sleep(0)
+
+    # The second goal is stopped while the first goal's cycle is still waiting to be ended.
+    assert (await env.store.get_goal(second)).stopped
+    assert (await env.store.get_goal(first)).stopped
+    assert (await env.store.get_cycle(cycle.cycle_id)).state == "running"
+    release.set()
+    result, _ = await asyncio.wait_for(asyncio.gather(stopper, runner), timeout=5)
+    assert result == StopAllResult(goals_stopped=2, cycles_stopped=2, failures=[])
+    assert (await env.store.get_cycle(cycle.cycle_id)).state == "stopped"
+    assert (await env.store.get_cycle(waiting.cycle_id)).state == "stopped"

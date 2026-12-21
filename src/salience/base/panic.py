@@ -14,10 +14,11 @@ from salience.api.dependencies import ControlCreativeRun, ControlPlane, ControlP
 from salience.base.budgets import BudgetPort
 from salience.base.contracts import Actor, Approval, Cycle, CycleState, Goal, Stage
 from salience.base.orchestrator import JOB_KEYS, RUN_TERMINAL, WAITING_SENTENCES, Orchestrator, plain_sentence
-from salience.base.store import BaseStore, utcnow
+from salience.base.store import BaseStore, NotFound, utcnow
 
 logger = logging.getLogger("salience.base.panic")
 
+NO_GOALS_SENTENCE = "This workspace has no goals. Check the workspace id."
 STOPPED_ALL_KIND = "stopped_all"
 # A stop request older than this no longer shows in the status, even if its run never reported an end.
 STOP_REQUEST_WINDOW = timedelta(hours=24)
@@ -36,6 +37,17 @@ _DOING: dict[Stage, str] = {
     "publish_gate": "Asking for the go-ahead to publish.",
     "publication": "Publishing.",
 }
+
+
+class UnknownWorkspace(NotFound):
+    """No goal of the base belongs to this workspace id. Its `message` is safe to show to a person.
+
+    A mistyped id (a program or goal id pasted instead) must never read as "all quiet".
+    """
+
+    def __init__(self) -> None:
+        super().__init__(NO_GOALS_SENTENCE)
+        self.message = NO_GOALS_SENTENCE
 
 
 @dataclass(frozen=True)
@@ -88,24 +100,42 @@ class PanicService:
         self._clock = clock
 
     async def stop_all(self, workspace_id: str, actor: Actor, reason: str) -> StopAllResult:
-        """Stop every goal in the workspace and end every unfinished cycle; a second call changes nothing.
+        """Stop every goal in the workspace, then end every unfinished cycle; a second call changes nothing.
 
-        Each goal is handled on its own, so one failure never leaves the rest running.
+        Every goal is stopped before any cycle is ended: ending waits for a cycle's in-flight step, and
+        meanwhile no other goal may keep starting work. Each goal is handled on its own, so one failure
+        never leaves the rest running. Raises UnknownWorkspace when the workspace has no goals.
         """
         if actor.kind != "owner":
             raise PermissionError("Only the owner can do this.")
         reason = reason.strip()
         if not reason:
             raise ValueError("Say why everything is being stopped.")
+        goals = await self._goals(workspace_id)
         line = plain_sentence("The owner stopped everything in this workspace", reason)
-        goals_stopped = cycles_stopped = 0
-        failures: list[str] = []
-        for goal in await self._store.list_goals(workspace_id):
-            stopped, ended, error = await self._stop_goal(goal, actor, line)
-            goals_stopped += stopped
+        errors: dict[str, Exception] = {}
+        goals_stopped = 0
+        for goal in goals:
+            if goal.stopped:
+                continue
+            try:
+                await self._orchestrator.stop_goal(goal.goal_id, actor)
+            except Exception as error:
+                logger.exception("Stopping goal %s failed", goal.goal_id)
+                errors[goal.goal_id] = error
+                continue
+            goals_stopped += 1
+        cycles_stopped = 0
+        for goal in goals:
+            ended, end_error = await self._end_cycles(goal, actor, line)
             cycles_stopped += ended
-            if error is not None:
-                failures.append(plain_sentence("One goal could not be stopped", _error_text(error)))
+            if end_error is not None:
+                errors.setdefault(goal.goal_id, end_error)
+        failures = [
+            plain_sentence("One goal could not be stopped", _error_text(errors[g.goal_id]))
+            for g in goals
+            if g.goal_id in errors
+        ]
         try:
             # Closed now rather than on the next tick, so a stopped cycle's budget refuses reservations at once.
             await self._budgets.close_finished()
@@ -121,25 +151,23 @@ class PanicService:
                 failures.append(NOTIFICATION_NOT_SAVED)
         return StopAllResult(goals_stopped=goals_stopped, cycles_stopped=cycles_stopped, failures=failures)
 
-    async def _stop_goal(self, goal: Goal, actor: Actor, line: str) -> tuple[int, int, Exception | None]:
-        """Stop one goal, then end its unfinished cycles even if that failed.
+    async def _goals(self, workspace_id: str) -> list[Goal]:
+        goals = await self._store.list_goals(workspace_id)
+        if not goals:
+            raise UnknownWorkspace()
+        return goals
 
-        Returns (1 if the goal changed, cycles moved to stopped, the first error or None).
+    async def _end_cycles(self, goal: Goal, actor: Actor, line: str) -> tuple[int, Exception | None]:
+        """End the goal's unfinished cycles, even if stopping the goal failed.
+
+        Returns (cycles moved to stopped, the first error or None).
         """
         first_error: Exception | None = None
-        stopped = 0
-        if not goal.stopped:
-            try:
-                await self._orchestrator.stop_goal(goal.goal_id, actor)
-                stopped = 1
-            except Exception as error:
-                logger.exception("Stopping goal %s failed", goal.goal_id)
-                first_error = error
         try:
             cycles = await self._store.list_cycles(goal.goal_id)
         except Exception as error:
             logger.exception("Listing the cycles of goal %s failed", goal.goal_id)
-            return stopped, 0, first_error or error
+            return 0, error
         ended = 0
         for cycle in cycles:
             if cycle.state not in _UNFINISHED:
@@ -152,16 +180,20 @@ class PanicService:
                 continue
             if after.state == "stopped":
                 ended += 1
-        return stopped, ended, first_error
+        return ended, first_error
 
     async def status(self, workspace_id: str) -> WorkspaceStatus:
-        """Counts by cycle state, what is still doing work (in plain words), spend today, and who is waited on."""
+        """Counts by cycle state, what is still doing work (in plain words), spend today, and who is waited on.
+
+        Raises UnknownWorkspace when the workspace has no goals, so a wrong id never reads as quiet.
+        """
+        goals = await self._goals(workspace_id)
         now = self._clock()
         pending = {a.approval_id: a for a in await self._store.list_approvals("pending")}
         counts: dict[str, int] = {}
         working: list[WorkingCycle] = []
         cycle_ids: set[str] = set()
-        for goal in await self._store.list_goals(workspace_id):
+        for goal in goals:
             for cycle in await self._store.list_cycles(goal.goal_id):
                 cycle_ids.add(cycle.cycle_id)
                 counts[cycle.state] = counts.get(cycle.state, 0) + 1

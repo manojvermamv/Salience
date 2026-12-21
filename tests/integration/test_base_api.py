@@ -386,3 +386,21 @@ def test_start_route_reactivates_a_stopped_goal(client: TestClient) -> None:
     # Restarting the goal does not bring back the cycle the stop ended.
     assert client.get(f"/v1/base/cycles/{cycle['cycle_id']}", headers=OWNER).json()["state"] == "stopped"
     assert client.post("/v1/base/goals/nope/start", headers=OWNER).status_code == 404
+
+
+NO_GOALS = "This workspace has no goals. Check the workspace id."
+
+
+def test_unknown_workspace_is_not_found_on_both_routes(client: TestClient) -> None:
+    cycle, _ = waiting_approval(client)
+    # The program id or goal id pasted by mistake: refused, never reported as quiet.
+    for wrong in (PROG, cycle["goal_id"]):
+        stopped = client.post("/v1/base/stop-all", headers=OWNER, json={"workspace_id": wrong, "reason": "panic"})
+        assert stopped.status_code == 404, stopped.text
+        assert stopped.json()["detail"] == NO_GOALS
+        status = client.get(f"/v1/base/status?workspace_id={wrong}", headers=OWNER)
+        assert status.status_code == 404, status.text
+        assert status.json()["detail"] == NO_GOALS
+    assert client.get(f"/v1/base/cycles/{cycle['cycle_id']}", headers=OWNER).json()["state"] == "waiting"
+    # Other unknown ids keep the generic message.
+    assert client.get(f"/v1/base/goals/{PROG}", headers=OWNER).json()["detail"] == "Not found."

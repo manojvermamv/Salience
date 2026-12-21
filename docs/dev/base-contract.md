@@ -69,12 +69,12 @@ The cycle is parked as `held` with the reason, and the owner is notified. The ow
 
 `POST /v1/base/stop-all` with `{"workspace_id": ..., "reason": ...}` (owner only; a blank reason or a malformed workspace id is a 422) is the one action for "something is running or spending and I want it to stop". In one pass it:
 
-1. stops every goal in the workspace, so new cycles are refused;
-2. ends every `running`, `waiting` or `held` cycle as `stopped`, cancelling open requests and asking creative and publication runs to stop;
+1. stops every goal in the workspace first, so new cycles are refused and no goal keeps advancing while another goal's cycle is being ended;
+2. then ends every `running`, `waiting` or `held` cycle as `stopped`, cancelling open requests and asking creative and publication runs to stop;
 3. closes those cycles' budgets at once;
 4. sends one notification: "Everything in this workspace was stopped by owner: <reason>."
 
-Each goal is handled on its own, so one failure does not leave the rest running; failures are listed as plain sentences. A second call changes nothing and reports zeros. Each ended cycle's timeline says "The owner stopped everything in this workspace: <reason>."
+Each goal is handled on its own, so one failure does not leave the rest running; failures are listed as plain sentences. A second call changes nothing and reports zeros. A workspace id with no goals (for example a program or goal id pasted by mistake) is refused with 404 "This workspace has no goals. Check the workspace id." by both this route and `/status`, so a wrong id never reads as all quiet. Each ended cycle's timeline says "The owner stopped everything in this workspace: <reason>."
 
 The response is `{"stopped": {"goals_stopped", "cycles_stopped", "failures"}, "status": ...}`. The `status` part is what `GET /v1/base/status?workspace_id=...` (owner or reviewer) returns:
 
@@ -117,7 +117,7 @@ All routes are under `/v1/base` and take `Authorization: Bearer <token>`.
 | `POST /reviewers` | owner | invite a reviewer |
 | `GET /notifications` | owner | what was sent |
 
-Ids are UUIDs: a malformed or unknown id is a 404. A goal is refused with 422 if its workspace, program or budget id is not a UUID, or its workspace or content program does not exist (or the program belongs to another workspace). The routes exist only when the app has a control token. A saved decision or new cycle is reported as saved even if moving the cycle forward then fails; the runner retries.
+Path ids are UUIDs: a malformed or unknown one is a 404. The `workspace_id` of `/stop-all` and `/status` must be a UUID (422 otherwise), and a workspace with no goals is a 404. A goal is refused with 422 if its workspace, program or budget id is not a UUID, or its workspace or content program does not exist (or the program belongs to another workspace). The routes exist only when the app has a control token. A saved decision or new cycle is reported as saved even if moving the cycle forward then fails; the runner retries.
 
 Set `BASE_NOTIFY_WEBHOOK_URL` (https, or http on loopback) to post notifications to a webhook as well as log them. Set `BASE_RUNNER_ENABLED=false` to stop the background runner that moves cycles forward.
 

@@ -8,6 +8,8 @@ from fastapi.testclient import TestClient
 from salience.workflows.persistence import CanonicalJobStore
 
 from salience.api.app import create_app
+from salience.base.contracts import Actor
+from salience.base.panic import UnknownWorkspace
 from salience.base.runtime import postgres_runtime
 from salience.base.store import InMemoryEvidence
 from support.base_fakes import FakePipeline
@@ -101,3 +103,19 @@ async def test_stop_all_status_and_restart_on_postgres(client: TestClient) -> No
     assert restarted.status_code == 200 and restarted.json()["stopped"] is False
     assert client.post(f"/v1/base/goals/{goal_id}/cycles", headers=OWNER).status_code == 202
     assert client.post(f"/v1/base/goals/{uuid4()}/start", headers=OWNER).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_workspace_without_goals_is_refused_on_postgres(client: TestClient) -> None:
+    jobs = CanonicalJobStore(DATABASE_URL)
+    empty = await jobs.create_workspace(slug=f"base-empty-{uuid4().hex}", display_name="Empty")
+    panic = client.app.state.base.panic
+    for wrong in (empty.workspace_id, str(uuid4())):
+        with pytest.raises(UnknownWorkspace):
+            await panic.status(wrong)
+        with pytest.raises(UnknownWorkspace):
+            await panic.stop_all(wrong, Actor("owner"), "panic")
+        response = client.post("/v1/base/stop-all", headers=OWNER, json={"workspace_id": wrong, "reason": "panic"})
+        assert response.status_code == 404
+        assert response.json()["detail"] == "This workspace has no goals. Check the workspace id."
+        assert client.get(f"/v1/base/status?workspace_id={wrong}", headers=OWNER).status_code == 404

@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict, StringConstraints
 
 from salience.base.contracts import Actor, Approval, ApprovalStatus, Cycle, Gate, Goal, GoalSpec, Mode
+from salience.base.panic import UnknownWorkspace
 from salience.base.runtime import BaseRuntime
 from salience.base.store import Conflict, NotFound
 
@@ -57,6 +58,8 @@ def _errors(handler: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable[R]]:
     async def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
         try:
             return await handler(*args, **kwargs)
+        except UnknownWorkspace as error:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, error.message) from error
         except NotFound as error:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Not found.") from error
         except Conflict as error:
