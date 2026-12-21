@@ -1,0 +1,474 @@
+"""Step machine that carries one content cycle from research to publication."""
+
+import copy
+from collections.abc import Awaitable, Callable
+from dataclasses import replace
+from typing import Any
+
+from salience.api.dependencies import ControlPlane
+from salience.base import policy
+from salience.base.approvals import ApprovalService
+from salience.base.contracts import (
+    STAGES,
+    TERMINAL_STATES,
+    Actor,
+    Approval,
+    Cycle,
+    CycleState,
+    Gate,
+    Goal,
+    Stage,
+)
+from salience.base.store import BaseStore, Conflict, EvidencePort, NewEvent
+
+MAX_RESUMES = 3
+
+ZERO_SPEND_SENTENCE = (
+    "The script passed its checks. Nothing was produced because this goal's spending limit is zero."
+)
+
+_GATES: dict[Stage, Gate] = {"evidence_gate": "evidence", "create_gate": "create", "publish_gate": "publish"}
+_JOB_KEYS: dict[Stage, str] = {
+    "research": "research_job_id",
+    "brief": "brief_job_id",
+    "creative": "creative_job_id",
+    "publication": "publication_job_id",
+}
+_STEP_WORDS: dict[Stage, str] = {
+    "research": "research",
+    "brief": "brief",
+    "creative": "creative",
+    "publication": "publishing",
+}
+_GATE_WORDS: dict[Gate, str] = {
+    "evidence": "evidence check",
+    "create": "go-ahead to create",
+    "publish": "go-ahead to publish",
+}
+_WAITING_SENTENCES: dict[Gate, str] = {
+    "evidence": "Waiting for a person to check the research claims.",
+    "create": "Waiting for a person to allow the video to be made.",
+    "publish": "Waiting for a person to allow publishing.",
+}
+_IN_FLIGHT = ("running", "queued")
+
+Step = tuple[Cycle, list[NewEvent]]
+
+
+def _sentence(prefix: str, reason: Any) -> str:
+    text = str(reason or "").strip().rstrip(".").strip()
+    return f"{prefix}: {text}." if text else f"{prefix}."
+
+
+class _StartFailed(Exception):
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.message = message
+
+
+class Orchestrator:
+    def __init__(
+        self, *, store: BaseStore, control: ControlPlane, approvals: ApprovalService, evidence: EvidencePort
+    ) -> None:
+        self._store = store
+        self._control = control
+        self._approvals = approvals
+        self._evidence = evidence
+
+    # Public API
+
+    async def start_cycle(self, goal_id: str, actor: Actor) -> Cycle:
+        _require_owner(actor)
+        goal = await self._store.get_goal(goal_id)
+        if goal.stopped:
+            raise ValueError("goal is stopped")
+        return await self._store.create_cycle(goal_id, [NewEvent("cycle_started", "A new cycle started.")])
+
+    async def advance(self, cycle_id: str) -> Cycle:
+        cycle = await self._store.get_cycle(cycle_id)
+        step = await self._step(cycle)
+        if step is None:
+            return cycle
+        updated, events = step
+        try:
+            return await self._store.save_cycle(updated, events)
+        except Conflict:
+            return await self._store.get_cycle(cycle_id)
+
+    async def run_until_blocked(self, cycle_id: str, max_steps: int = 40) -> Cycle:
+        cycle = await self._store.get_cycle(cycle_id)
+        for _ in range(max_steps):
+            after = await self.advance(cycle_id)
+            changed = after.revision != cycle.revision
+            cycle = after
+            if not changed or cycle.state != "running":
+                break
+        return cycle
+
+    async def tick(self) -> int:
+        await self._approvals.expire_due()
+        touched = 0
+        for cycle in await self._store.list_active_cycles():
+            after = await self.run_until_blocked(cycle.cycle_id)
+            touched += after.revision != cycle.revision
+        return touched
+
+    async def resume(self, cycle_id: str, actor: Actor) -> Cycle:
+        _require_owner(actor)
+        cycle = await self._store.get_cycle(cycle_id)
+        if cycle.state != "held":
+            raise ValueError("only a held cycle can be resumed")
+        data = copy.deepcopy(cycle.data)
+        attempts = data.setdefault("attempts", {})
+        used = attempts.get(cycle.stage, 0)
+        if used >= MAX_RESUMES:
+            raise ValueError("this step has been resumed too many times")
+        attempts[cycle.stage] = used + 1
+        job_key = _JOB_KEYS.get(cycle.stage)
+        if job_key:
+            data.pop(job_key, None)
+        data.pop("held_reason", None)
+        updated = replace(cycle, state="running", data=data, pending_approval_id=None)
+        saved = await self._store.save_cycle(
+            updated, [NewEvent("resumed", "The owner resumed this cycle.", {"stage": cycle.stage})]
+        )
+        if cycle.stage in _GATES:
+            return await self.advance(cycle_id)
+        return saved
+
+    async def end(self, cycle_id: str, actor: Actor) -> Cycle:
+        _require_owner(actor)
+        cycle = await self._store.get_cycle(cycle_id)
+        if cycle.state in TERMINAL_STATES:
+            return cycle
+        await self._halt_in_flight(cycle, "The owner ended this cycle.")
+        updated = replace(cycle, state="stopped", pending_approval_id=None)
+        return await self._store.save_cycle(
+            updated, [NewEvent("stopped", "The owner ended this cycle.", notify=True)]
+        )
+
+    async def stop_goal(self, goal_id: str, actor: Actor) -> Goal:
+        _require_owner(actor)
+        return await self._store.stop_goal(goal_id)
+
+    # Step machine
+
+    async def _step(self, cycle: Cycle) -> Step | None:
+        if cycle.state in TERMINAL_STATES or cycle.state == "held":
+            return None
+        goal = await self._store.get_goal(cycle.goal_id)
+        if goal.stopped:
+            await self._halt_in_flight(cycle, "The goal was stopped.")
+            return self._to(
+                replace(cycle, pending_approval_id=None),
+                copy.deepcopy(cycle.data),
+                state="stopped",
+                kind="stopped",
+                summary="The goal was stopped, so this cycle stopped.",
+                notify=True,
+            )
+        data = copy.deepcopy(cycle.data)
+        data.setdefault("attempts", {})
+        if cycle.state == "waiting":
+            approval = await self._store.get_approval(cycle.pending_approval_id)
+            return await self._on_decision(cycle, goal, data, approval)
+        if cycle.stage in _GATES:
+            return await self._open_gate(cycle, goal, data)
+        try:
+            if cycle.stage == "research":
+                return await self._research(cycle, goal, data)
+            if cycle.stage == "brief":
+                return await self._brief(cycle, goal, data)
+            if cycle.stage == "creative":
+                return await self._creative(cycle, goal, data)
+            return await self._publication(cycle, goal, data)
+        except _StartFailed as failed:
+            word = _STEP_WORDS[cycle.stage]
+            return self._held(cycle, data, _sentence(f"The {word} step could not start", failed.message))
+
+    async def _halt_in_flight(self, cycle: Cycle, reason: str) -> None:
+        if cycle.pending_approval_id:
+            await self._approvals.cancel(cycle.pending_approval_id, reason)
+        job_id = cycle.data.get("publication_job_id")
+        if job_id:
+            await self._control.cancel_publication(job_id)
+
+    def _key(self, cycle: Cycle, data: dict) -> str:
+        attempt = data["attempts"].get(cycle.stage, 0)
+        return f"base:{cycle.cycle_id}:{cycle.stage}:{attempt}"
+
+    async def _job(
+        self,
+        cycle: Cycle,
+        data: dict,
+        start: Callable[[str], Awaitable[Any]],
+        get: Callable[[str], Awaitable[Any]],
+    ) -> tuple[Any, bool]:
+        job_key = _JOB_KEYS[cycle.stage]
+        job_id = data.get(job_key)
+        if job_id:
+            return await get(job_id), False
+        try:
+            run = await start(self._key(cycle, data))
+        except KeyError as exc:
+            # A KeyError's message is the missing key, usually an id; summaries never carry ids.
+            raise _StartFailed("a record it needs was not found") from exc
+        except (PermissionError, ValueError) as exc:
+            raise _StartFailed(str(exc)) from exc
+        data[job_key] = run.job_id
+        return run, True
+
+    def _pending_or_failed(self, cycle: Cycle, data: dict, run: Any, started: bool) -> Step | None:
+        """Handle a run that has not succeeded. Returns None when nothing changed."""
+        word = _STEP_WORDS[cycle.stage]
+        if run is not None and run.state in _IN_FLIGHT:
+            if not started:
+                return None
+            return self._to(cycle, data, kind="stage_started", summary=f"The {word} step started.")
+        if run is None:
+            return self._held(cycle, data, f"The {word} step could not be found.")
+        reason = run.output.get("denial_reason")
+        prefix = f"The {word} step was refused" if run.state == "denied" else f"The {word} step did not finish"
+        return self._held(cycle, data, _sentence(prefix, reason))
+
+    async def _research(self, cycle: Cycle, goal: Goal, data: dict) -> Step | None:
+        spec = goal.spec
+        run, started = await self._job(
+            cycle,
+            data,
+            lambda key: self._control.start_intelligence(
+                workspace_id=spec.workspace_id,
+                content_program_id=spec.content_program_id,
+                niche=spec.niche,
+                dry_run=True,
+                idempotency_key=key,
+            ),
+            self._control.get_intelligence,
+        )
+        if run is None or run.state != "succeeded":
+            return self._pending_or_failed(cycle, data, run, started)
+        opportunities = run.output.get("opportunity_ids") or []
+        if not opportunities:
+            return self._held(cycle, data, "Research found nothing worth making.")
+        data["opportunity_id"] = opportunities[0]
+        data["first_brief_id"] = run.output.get("content_brief_id")
+        if policy.last_stage(spec.mode) == "research":
+            return self._to(
+                cycle,
+                data,
+                state="ended_at_ceiling",
+                kind="ended_at_ceiling",
+                summary="Research finished, and this goal's mode stops after research.",
+                notify=True,
+            )
+        return self._to(cycle, data, stage="evidence_gate", kind="stage_finished", summary="Research finished.")
+
+    async def _brief(self, cycle: Cycle, goal: Goal, data: dict) -> Step | None:
+        spec = goal.spec
+        run, started = await self._job(
+            cycle,
+            data,
+            lambda key: self._control.start_content_brief(
+                opportunity_id=data["opportunity_id"],
+                content_program_id=spec.content_program_id,
+                idempotency_key=key,
+                dry_run=True,
+            ),
+            self._control.get_intelligence,
+        )
+        if run is None or run.state != "succeeded":
+            return self._pending_or_failed(cycle, data, run, started)
+        brief_id = run.output.get("content_brief_id")
+        brief = await self._control.get_content_brief(brief_id) if brief_id else None
+        if brief is None or not brief.claim_ids:
+            return self._held(cycle, data, "The brief has no verified claims, so nothing can be written.")
+        data["brief_id"] = brief_id
+        return self._to(cycle, data, stage="create_gate", kind="stage_finished", summary="The brief is written.")
+
+    async def _creative(self, cycle: Cycle, goal: Goal, data: dict) -> Step | None:
+        spec = goal.spec
+        run, started = await self._job(
+            cycle,
+            data,
+            lambda key: self._control.start_creative(
+                workspace_id=spec.workspace_id,
+                content_program_id=spec.content_program_id,
+                brief_id=data["brief_id"],
+                idempotency_key=key,
+                target_profile_key=spec.target_profile_key,
+                target_profile_version=spec.target_profile_version,
+                dry_run=spec.max_cycle_spend_micros == 0,
+                budget_id=spec.creative_budget_id,
+            ),
+            self._control.get_creative,
+        )
+        if run is None or run.state != "succeeded":
+            return self._pending_or_failed(cycle, data, run, started)
+        data["ready_package_id"] = run.output.get("ready_package_id")
+        if policy.last_stage(spec.mode) == "creative":
+            return self._to(
+                cycle,
+                data,
+                state="ended_at_ceiling",
+                kind="ended_at_ceiling",
+                summary="The video was made, and this goal's mode stops before publishing.",
+                notify=True,
+            )
+        if not data["ready_package_id"]:
+            return self._to(cycle, data, state="completed", kind="completed", summary=ZERO_SPEND_SENTENCE, notify=True)
+        blocked = policy.publish_block_reason(spec)
+        if blocked:
+            return self._to(cycle, data, state="completed", kind="completed", summary=blocked, notify=True)
+        return self._to(cycle, data, stage="publish_gate", kind="stage_finished", summary="The video is ready.")
+
+    async def _publication(self, cycle: Cycle, goal: Goal, data: dict) -> Step | None:
+        spec = goal.spec
+        target = spec.publish
+        if target is None:
+            return self._held(cycle, data, "No publishing account is set on this goal.")
+        run, started = await self._job(
+            cycle,
+            data,
+            lambda key: self._control.start_publication(
+                workspace_id=spec.workspace_id,
+                content_program_id=spec.content_program_id,
+                ready_package_id=data["ready_package_id"],
+                publisher_account_id=target.publisher_account_id,
+                publication_approval_request_id=data["publish_approval_id"],
+                budget_id=target.budget_id,
+                idempotency_key=key,
+                platform=target.platform,
+                destination=target.destination,
+                locale=target.locale,
+                territory=target.territory,
+                visibility=target.visibility,
+                capability_profile_version=target.capability_profile_version,
+            ),
+            self._control.get_publication,
+        )
+        if run is None or run.state != "succeeded":
+            return self._pending_or_failed(cycle, data, run, started)
+        return self._to(cycle, data, state="completed", kind="completed", summary="Published.", notify=True)
+
+    # Gates
+
+    async def _open_gate(self, cycle: Cycle, goal: Goal, data: dict) -> Step | None:
+        spec = goal.spec
+        gate = _GATES[cycle.stage]
+        if gate == "evidence":
+            claims = await self._evidence.pending_claims(spec.workspace_id, spec.content_program_id)
+            if not claims:
+                return self._held(cycle, data, "Research produced no claims that could be checked.")
+            subject: dict = {"claims": claims}
+            summary = f"Check the {len(claims)} claims research found before a brief is written."
+        elif gate == "create":
+            subject = {
+                "brief_id": data["brief_id"],
+                "dry_run": spec.max_cycle_spend_micros == 0,
+                "max_cycle_spend_micros": spec.max_cycle_spend_micros,
+            }
+            summary = "Allow the video to be made from the brief."
+        else:
+            target = spec.publish
+            if target is None:
+                return self._held(cycle, data, "No publishing account is set on this goal.")
+            subject = {
+                "ready_package_id": data["ready_package_id"],
+                "publisher_account_id": target.publisher_account_id,
+                "platform": target.platform,
+                "destination": target.destination,
+                "locale": target.locale,
+                "territory": target.territory,
+                "visibility": target.visibility,
+                "capability_profile_version": target.capability_profile_version,
+            }
+            summary = "Allow the finished video to be published."
+        approval = await self._approvals.open(goal, cycle.cycle_id, gate, subject, summary)
+        cycle = replace(cycle, pending_approval_id=approval.approval_id)
+        if approval.status == "pending":
+            return self._to(
+                cycle,
+                data,
+                state="waiting",
+                kind="approval_requested",
+                summary=_WAITING_SENTENCES[gate],
+                notify=True,
+                detail={"gate": gate, "approval_id": approval.approval_id},
+            )
+        return await self._on_decision(cycle, goal, data, approval)
+
+    async def _on_decision(self, cycle: Cycle, goal: Goal, data: dict, approval: Approval) -> Step | None:
+        spec = goal.spec
+        gate = approval.gate
+        words = _GATE_WORDS[gate]
+        detail = {"gate": gate, "approval_id": approval.approval_id, "decided_by": approval.decided_by}
+        if approval.status == "pending":
+            return None
+        if approval.status == "approved":
+            if gate == "evidence":
+                await self._evidence.verify_claims(
+                    spec.workspace_id,
+                    spec.content_program_id,
+                    [c["claim_id"] for c in approval.subject.get("claims", [])],
+                    approval.decided_by or "",
+                )
+            elif gate == "publish":
+                data["publish_approval_id"] = approval.approval_id
+            next_stage = STAGES[STAGES.index(cycle.stage) + 1]
+            return self._to(
+                replace(cycle, pending_approval_id=None),
+                data,
+                state="running",
+                stage=next_stage,
+                kind="approval_approved",
+                summary=f"The {words} was approved.",
+                detail=detail,
+            )
+        if approval.status == "rejected":
+            return self._to(
+                cycle,
+                data,
+                state="rejected",
+                kind="rejected",
+                summary=_sentence(f"The {words} was turned down", approval.reason),
+                notify=True,
+                detail=detail,
+            )
+        if approval.status == "expired":
+            return self._held(cycle, data, f"The request for the {words} expired before anyone answered.", detail)
+        return self._to(
+            cycle,
+            data,
+            state="stopped",
+            kind="stopped",
+            summary=f"The request for the {words} was cancelled, so this cycle stopped.",
+            notify=True,
+            detail=detail,
+        )
+
+    # Transitions
+
+    def _held(self, cycle: Cycle, data: dict, reason: str, detail: dict | None = None) -> Step:
+        data["held_reason"] = reason
+        return self._to(cycle, data, state="held", kind="held", summary=reason, notify=True, detail=detail)
+
+    def _to(
+        self,
+        cycle: Cycle,
+        data: dict,
+        *,
+        kind: str,
+        summary: str,
+        state: CycleState | None = None,
+        stage: Stage | None = None,
+        notify: bool = False,
+        detail: dict | None = None,
+    ) -> Step:
+        updated = replace(cycle, data=data, state=state or cycle.state, stage=stage or cycle.stage)
+        event_detail = {"stage": updated.stage, "state": updated.state, **(detail or {})}
+        return updated, [NewEvent(kind, summary, event_detail, notify=notify)]
+
+
+def _require_owner(actor: Actor) -> None:
+    if actor.kind != "owner":
+        raise PermissionError("Only the owner can do this.")

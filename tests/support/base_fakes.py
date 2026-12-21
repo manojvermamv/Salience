@@ -1,0 +1,144 @@
+from dataclasses import replace
+from uuid import uuid4
+
+from salience.api.dependencies import (
+    ControlContentBrief,
+    ControlContentProgram,
+    ControlCreativeRun,
+    ControlIntelligenceRun,
+    ControlPublicationRun,
+    ControlWorkspace,
+    InMemoryControlPlane,
+)
+from salience.base.store import InMemoryEvidence
+
+
+class FakePipeline(InMemoryControlPlane):
+    """In-memory control plane whose runs carry what the base orchestrator reads."""
+
+    def __init__(self, evidence: InMemoryEvidence) -> None:
+        super().__init__()
+        self.evidence = evidence
+        self.creative_state: str = "succeeded"
+        self.creative_denial: str | None = None
+        self.stall: set[str] = set()
+        self.start_errors: dict[str, Exception] = {}
+        self.calls: list[tuple[str, str]] = []
+
+    def register(self, workspace_id: str, content_program_id: str, niche: str = "fixture niche") -> None:
+        self._workspaces[workspace_id] = ControlWorkspace(
+            workspace_id=workspace_id, slug=workspace_id, display_name=workspace_id
+        )
+        self._content_programs[(workspace_id, content_program_id)] = ControlContentProgram(
+            content_program_id=content_program_id,
+            workspace_id=workspace_id,
+            slug=content_program_id,
+            name=content_program_id,
+            niche=niche,
+        )
+
+    def _record(self, method: str, idempotency_key: str) -> None:
+        self.calls.append((method, idempotency_key))
+        error = self.start_errors.get(method)
+        if error is not None:
+            raise error
+
+    def _state(self, stage: str, done: str = "succeeded") -> str:
+        return "running" if stage in self.stall else done
+
+    async def _intelligence(self, stage: str, **kwargs) -> ControlIntelligenceRun:
+        key = kwargs["idempotency_key"]
+        existing = next(
+            (r for r in self._intelligence_runs.values() if r.output.get("idempotency_key") == key), None
+        )
+        if existing is not None:
+            return existing
+        run = await InMemoryControlPlane.start_intelligence(self, **kwargs)
+        brief_id = str(uuid4())
+        self._briefs[brief_id] = ControlContentBrief(
+            brief_id=brief_id,
+            content_program_id=kwargs["content_program_id"],
+            opportunity_id="opp-1",
+            package_id=f"package-{brief_id}",
+            content={"niche": kwargs["niche"]},
+            claim_ids=sorted(self.evidence.verified),
+        )
+        run = replace(
+            run,
+            state=self._state(stage),
+            output={**run.output, "opportunity_ids": ["opp-1"], "content_brief_id": brief_id},
+        )
+        self._intelligence_runs[run.job_id] = run
+        return run
+
+    async def start_intelligence(
+        self,
+        *,
+        workspace_id: str,
+        content_program_id: str,
+        niche: str,
+        dry_run: bool,
+        idempotency_key: str,
+        selected_opportunity_id: str | None = None,
+        video_intent: dict[str, object] | None = None,
+    ) -> ControlIntelligenceRun:
+        self._record("start_intelligence", idempotency_key)
+        return await self._intelligence(
+            "research",
+            workspace_id=workspace_id,
+            content_program_id=content_program_id,
+            niche=niche,
+            dry_run=dry_run,
+            idempotency_key=idempotency_key,
+            selected_opportunity_id=selected_opportunity_id,
+            video_intent=video_intent,
+        )
+
+    async def start_content_brief(
+        self, *, opportunity_id: str, content_program_id: str, idempotency_key: str, dry_run: bool
+    ) -> ControlIntelligenceRun:
+        self._record("start_content_brief", idempotency_key)
+        program = next(
+            (p for p in self._content_programs.values() if p.content_program_id == content_program_id), None
+        )
+        if program is None:
+            raise KeyError(content_program_id)
+        return await self._intelligence(
+            "brief",
+            workspace_id=program.workspace_id,
+            content_program_id=content_program_id,
+            niche=program.niche,
+            dry_run=dry_run,
+            idempotency_key=idempotency_key,
+            selected_opportunity_id=opportunity_id,
+        )
+
+    async def start_creative(self, **kwargs) -> ControlCreativeRun:
+        key = kwargs["idempotency_key"]
+        self._record("start_creative", key)
+        existing = next((r for r in self._creative_runs.values() if r.output.get("idempotency_key") == key), None)
+        if existing is not None:
+            return existing
+        run = await super().start_creative(**kwargs)
+        output = {
+            **run.output,
+            "ready_package_id": None if kwargs["dry_run"] else f"ready-{uuid4()}",
+        }
+        if self.creative_denial is not None:
+            output["denial_reason"] = self.creative_denial
+        run = replace(run, state=self._state("creative", self.creative_state), output=output)
+        self._creative_runs[run.job_id] = run
+        return run
+
+    async def start_publication(self, **kwargs) -> ControlPublicationRun:
+        key = kwargs["idempotency_key"]
+        self._record("start_publication", key)
+        existing = next(
+            (r for r in self._publication_runs.values() if r.output.get("idempotency_key") == key), None
+        )
+        if existing is not None:
+            return existing
+        run = await super().start_publication(**kwargs)
+        run = replace(run, state=self._state("publication"))
+        self._publication_runs[run.job_id] = run
+        return run
