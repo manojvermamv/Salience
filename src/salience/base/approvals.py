@@ -86,7 +86,11 @@ class ApprovalService:
             expires_at=self._clock() + timedelta(seconds=spec.approval_ttl_seconds),
         )
         for rule in self._rules.get(gate, ()):
-            sentence = rule(spec, subject)
+            try:
+                sentence = rule(spec, subject)
+            except Exception:
+                logger.exception("Rule %s failed; rejecting", rule.__name__)
+                sentence = "A safety rule could not be checked."
             if sentence:
                 return await self._store.resolve_approval(
                     approval.approval_id,

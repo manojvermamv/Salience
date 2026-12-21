@@ -1,3 +1,4 @@
+from copy import deepcopy
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -16,6 +17,10 @@ from salience.base.contracts import (
     Mode,
     subject_digest,
 )
+
+
+def _copy_approval(approval: Approval) -> Approval:
+    return replace(approval, subject=deepcopy(approval.subject))
 
 
 def utcnow() -> datetime:
@@ -218,22 +223,22 @@ class InMemoryBaseStore:
             gate=gate,
             status="pending",
             approver_kind=approver_kind,
-            subject=subject,
+            subject=deepcopy(subject),
             subject_sha256=subject_digest(subject),
             summary=summary,
             expires_at=expires_at,
         )
         self._approvals[approval.approval_id] = approval
-        return approval
+        return _copy_approval(approval)
 
     async def get_approval(self, approval_id: str) -> Approval:
         try:
-            return self._approvals[approval_id]
+            return _copy_approval(self._approvals[approval_id])
         except KeyError:
             raise NotFound(approval_id) from None
 
     async def list_approvals(self, status: ApprovalStatus | None = None) -> list[Approval]:
-        return [a for a in self._approvals.values() if status is None or a.status == status]
+        return [_copy_approval(a) for a in self._approvals.values() if status is None or a.status == status]
 
     async def resolve_approval(
         self, approval_id: str, *, status: ApprovalStatus, decided_by: str, reason: str
@@ -256,7 +261,7 @@ class InMemoryBaseStore:
         return escalated
 
     async def list_due_approvals(self, now: datetime) -> list[Approval]:
-        return [a for a in self._approvals.values() if a.status == "pending" and a.expires_at <= now]
+        return [_copy_approval(a) for a in self._approvals.values() if a.status == "pending" and a.expires_at <= now]
 
     async def add_member(self, name: str, token_sha256: str) -> str:
         if name in self._members.values():

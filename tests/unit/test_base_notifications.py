@@ -96,3 +96,18 @@ async def test_webhook_posts_json_and_raises_on_error() -> None:
         "cycle_id": cycle.cycle_id,
         "detail": {"k": 1},
     }
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["http://localhost.evil.com/x", "http://127.0.0.1.evil.com/x", "http://localhost@evil.com/x",
+     "https://user:pw@example.com/x", "ftp://example.com/x", "https:///x", "http://[::2]/x"],
+)
+def test_webhook_rejects_lookalike_urls(url) -> None:
+    with pytest.raises(ValueError):
+        WebhookNotifier(url)
+
+
+@pytest.mark.parametrize("url", ["http://127.0.0.1:9000/hook", "https://example.com/hook", "http://localhost/x", "http://[::1]:80/x"])
+def test_webhook_accepts_good_urls(url) -> None:
+    WebhookNotifier(url)

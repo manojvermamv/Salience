@@ -1,6 +1,7 @@
 import logging
 from collections.abc import Sequence
 from typing import Protocol
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -19,14 +20,26 @@ class LogNotifier:
         _log.info("%s: %s", notification.kind, notification.summary)
 
 
+def _check_url(url: str) -> None:
+    message = "Webhook URL must use https (or http on localhost)."
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+        parts.port  # noqa: B018 - raises ValueError on a malformed port
+    except ValueError:
+        raise ValueError(message) from None
+    if not host or parts.username is not None or parts.password is not None:
+        raise ValueError(message)
+    if parts.scheme == "https":
+        return
+    if parts.scheme == "http" and host in ("127.0.0.1", "localhost", "::1"):
+        return
+    raise ValueError(message)
+
+
 class WebhookNotifier:
     def __init__(self, url: str, *, client: httpx.AsyncClient | None = None) -> None:
-        if not (
-            url.startswith("https://")
-            or url.startswith("http://127.0.0.1")
-            or url.startswith("http://localhost")
-        ):
-            raise ValueError("Webhook URL must use https (or http on localhost).")
+        _check_url(url)
         self._url = url
         self._client = client
 

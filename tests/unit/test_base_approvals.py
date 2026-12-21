@@ -138,3 +138,19 @@ async def test_cancel_is_noop_when_not_pending() -> None:
     a = await svc.open(goal, cycle.cycle_id, "evidence", GOOD, "Check claims")
     assert (await svc.cancel(a.approval_id, "stopped")).status == "cancelled"
     assert (await svc.cancel(a.approval_id, "again")).status == "cancelled"
+
+
+@pytest.mark.asyncio
+async def test_raising_rule_fails_closed() -> None:
+    def broken_rule(spec, subject):
+        raise RuntimeError("boom")
+
+    clock = Clock()
+    store = InMemoryBaseStore(clock=clock)
+    goal = await store.create_goal(GoalSpec(workspace_id="w", content_program_id="p", niche="n", mode="autonomous"))
+    cycle = await store.create_cycle(goal.goal_id, [])
+    spy = SpyAI()
+    svc = ApprovalService(store, ai=spy, rules={"evidence": (broken_rule,)}, clock=clock)
+    a = await svc.open(goal, cycle.cycle_id, "evidence", GOOD, "x")
+    assert (a.status, a.decided_by, a.reason) == ("rejected", "rule:broken_rule", "A safety rule could not be checked.")
+    assert spy.calls == 0
