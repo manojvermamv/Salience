@@ -5,6 +5,8 @@ its SQL, so this walk is the only guard. It never imports or runs a migration:
 it parses each source with ast, accepts only a fixed shape (alembic's op import,
 literal metadata, and upgrade/downgrade bodies made of op.execute("<literal SQL>")
 calls), then reads every target out of that literal SQL with regular expressions.
+A foreign key may point only at a base table or at workspaces, content_programs,
+budgets or approval_requests.
 """
 
 from __future__ import annotations
@@ -74,12 +76,20 @@ _RUNTIME_SQL = _patterns(
     r"\bformat\s*\(",
     r"\bSET\s+(?:LOCAL\s+|SESSION\s+)?(?:search_path|ROLE|SESSION\s+AUTHORIZATION)\b",
 )
+# A foreign key from a base table holds rows of the table it points at, so it may point only at
+# base tables or at these non-base tables the base already depends on.
+_REFERENCES = _patterns(r"\bREFERENCES\s+(?:ONLY\s+)?{name}")
+_REFERABLE = frozenset({"workspaces", "content_programs", "budgets", "approval_requests"})
 _BASE_TABLE = re.compile(r"^base_")
 _BASE_INDEX = re.compile(r"^(?:[a-z]+_)?base_")
 
 
+def _bare(name: str) -> str:
+    return name.strip('"').lower().removeprefix("public.")
+
+
 def _is_base(name: str, rule: re.Pattern[str]) -> bool:
-    return rule.match(name.strip('"').lower().removeprefix("public.")) is not None
+    return rule.match(_bare(name)) is not None
 
 
 def _sql_problems(sql: str) -> list[str]:
@@ -102,6 +112,12 @@ def _sql_problems(sql: str) -> list[str]:
             words = item.split()
             if words and not _is_base(words[0], rule):
                 problems.append(f"touches {words[0]}")
+    problems.extend(
+        f"refers to {match.group(1)}"
+        for pattern in _REFERENCES
+        for match in pattern.finditer(sql)
+        if not (_is_base(match.group(1), _BASE_TABLE) or _bare(match.group(1)) in _REFERABLE)
+    )
     problems.extend(
         f"builds SQL at run time ({match.group(0)})"
         for pattern in _RUNTIME_SQL
@@ -263,6 +279,20 @@ def test_fence_accepts_a_plain_base_only_probe() -> None:
     _require_base_only(_with_probe(probe), BASE_ONLY_MIGRATIONS | {"0069_probe"})
 
 
+def test_fence_accepts_references_to_base_and_listed_tables_only() -> None:
+    probe = _probe_migration(
+        'op.execute("CREATE TABLE base_probe (id UUID PRIMARY KEY, '
+        "workspace_id UUID REFERENCES workspaces(id), program_id UUID REFERENCES content_programs(id), "
+        "budget_id UUID REFERENCES budgets(id), approval_id UUID REFERENCES approval_requests(id), "
+        'cycle_id UUID REFERENCES base_cycles(id))")'
+    )
+
+    _require_base_only(_with_probe(probe), BASE_ONLY_MIGRATIONS | {"0069_probe"})
+    assert _sql_problems("CREATE TABLE base_x (a UUID REFERENCES publication_attempts(id))") == [
+        "refers to publication_attempts"
+    ]
+
+
 @pytest.mark.parametrize(
     "upgrade,imports",
     [
@@ -288,6 +318,12 @@ def test_fence_accepts_a_plain_base_only_probe() -> None:
         ('op.execute("CREATE TABLE base_probe (id int)")', "from importlib import import_module\nfrom alembic import op"),
         ('op.execute("CREATE TABLE base_probe (id int)")', "import alembic\nfrom alembic import op"),
         ('op.execute("CREATE TABLE base_probe (id int)")', "from alembic import op as run"),
+        ('op.execute("CREATE TABLE base_probe (attempt_id UUID REFERENCES publication_attempts(id))")', None),
+        (
+            'op.execute("ALTER TABLE base_cycles ADD CONSTRAINT fk_job FOREIGN KEY (job_id) '
+            'REFERENCES public.\\"jobs\\" (id)")',
+            None,
+        ),
     ],
     ids=[
         "f-string",
@@ -308,6 +344,8 @@ def test_fence_accepts_a_plain_base_only_probe() -> None:
         "other-import",
         "plain-import",
         "aliased-op",
+        "foreign-key-to-publication",
+        "foreign-key-constraint-to-jobs",
     ],
 )
 def test_fence_refuses_sql_it_cannot_prove_base_only(upgrade: str, imports: str | None) -> None:
