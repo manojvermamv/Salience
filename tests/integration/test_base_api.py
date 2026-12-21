@@ -515,3 +515,23 @@ def test_list_routes_allow_reviewer(client: TestClient) -> None:
     assert client.get(f"/v1/base/goals?workspace_id={WS}", headers=bearer(token)).status_code == 200
     assert client.get(f"/v1/base/goals/{goal_id}/cycles", headers=bearer(token)).status_code == 200
     assert client.post("/v1/base/runs", headers=bearer(token), json=spec()).status_code == 403
+
+
+def test_run_openapi_schema_lists_goal_fields(client: TestClient) -> None:
+    schema = client.get("/openapi.json").json()
+    ref = schema["paths"]["/v1/base/runs"]["post"]["requestBody"]["content"]["application/json"]["schema"]["$ref"]
+    properties = schema["components"]["schemas"][ref.split("/")[-1]]["properties"]
+    assert {"niche", "mode", "video_intent"} <= set(properties)
+    assert "max_cycles" not in properties
+
+
+def test_run_max_cycles_sentence_reaches_the_client(client: TestClient) -> None:
+    response = client.post("/v1/base/runs", headers=OWNER, json=spec(max_cycles=3))
+    assert response.status_code == 422
+    assert "max_cycles is set by a run." in response.text
+
+
+def test_run_request_fields_match_goal_spec() -> None:
+    from salience.base.contracts import GoalSpec, RunRequest
+
+    assert set(RunRequest.model_fields) == set(GoalSpec.model_fields) - {"max_cycles"}

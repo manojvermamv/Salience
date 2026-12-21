@@ -55,7 +55,10 @@ class PublishTarget(BaseModel):
     _ids_are_uuids = field_validator("publisher_account_id", "budget_id")(_uuid_string)
 
 
-class GoalSpec(BaseModel):
+class GoalFields(BaseModel):
+    """The fields a goal and a one-off run share; a run is a goal without max_cycles."""
+
+
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     workspace_id: str
@@ -69,7 +72,6 @@ class GoalSpec(BaseModel):
     target_profile_key: str = "fixture-short"
     target_profile_version: int = 1
     publish: PublishTarget | None = None
-    max_cycles: int | None = Field(default=None, ge=1)
     video_intent: VideoIntent | None = None
 
     _ids_are_uuids = field_validator("workspace_id", "content_program_id", "creative_budget_id")(_uuid_string)
@@ -79,6 +81,24 @@ class GoalSpec(BaseModel):
         if self.max_cycle_spend_micros > 0 and not self.creative_budget_id:
             raise ValueError("a creative budget is required when spending is allowed")
         return self
+
+
+class GoalSpec(GoalFields):
+    max_cycles: int | None = Field(default=None, ge=1)
+
+
+class RunRequest(GoalFields):
+    """The body of a one-off run; the run itself fixes the cycle limit at one."""
+
+    @model_validator(mode="before")
+    @classmethod
+    def no_cycle_limit(cls, data: object) -> object:
+        if isinstance(data, Mapping) and "max_cycles" in data:
+            raise ValueError("max_cycles is set by a run.")
+        return data
+
+    def to_spec(self) -> GoalSpec:
+        return GoalSpec.model_validate({**self.model_dump(), "max_cycles": 1})
 
 
 @dataclass(frozen=True)

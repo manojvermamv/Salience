@@ -11,7 +11,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict, StringConstraints
 
-from salience.base.contracts import Actor, Approval, ApprovalStatus, Cycle, Gate, Goal, GoalSpec, Mode
+from salience.base.contracts import Actor, Approval, ApprovalStatus, Cycle, Gate, Goal, GoalSpec, Mode, RunRequest
 from salience.base.orchestrator import GOAL_STOPPED_SENTENCE
 from salience.base.panic import UnknownWorkspace
 from salience.base.runtime import BaseRuntime
@@ -177,12 +177,10 @@ async def create_goal(spec: GoalSpec, request: Request, _: Actor = Depends(owner
 
 @router.post("/runs", status_code=status.HTTP_202_ACCEPTED)
 @_errors
-async def start_run(body: dict[str, Any], request: Request, who: Actor = Depends(owner_only)) -> dict[str, Any]:
+async def start_run(body: RunRequest, request: Request, who: Actor = Depends(owner_only)) -> dict[str, Any]:
     """A one-off run: a goal limited to one cycle, started and advanced at once. The body is a goal without max_cycles."""
-    if "max_cycles" in body:
-        raise ValueError("max_cycles is set by a run.")
     runtime = _runtime(request)
-    goal = await runtime.store.create_goal(GoalSpec.model_validate({**body, "max_cycles": 1}))
+    goal = await runtime.store.create_goal(body.to_spec())
     cycle = await runtime.orchestrator.start_cycle(goal.goal_id, who)
     cycle = await _advance_saved(runtime, cycle.cycle_id) or await runtime.store.get_cycle(cycle.cycle_id)
     return {"goal": _goal_view(goal), "cycle": await _cycle_view(runtime, cycle)}
