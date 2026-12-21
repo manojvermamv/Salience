@@ -239,6 +239,8 @@ class Orchestrator:
                 return self._held(cycle, data, "This cycle lost track of its approval request.")
             approval = await self._store.get_approval(cycle.pending_approval_id)
             return await self._on_decision(cycle, goal, data, approval)
+        if self._beyond_mode(cycle, goal, data):
+            return self._mode_gone(cycle, data)
         if cycle.stage in _GATES:
             return await self._open_gate(cycle, goal, data)
         try:
@@ -268,6 +270,19 @@ class Orchestrator:
             await self._control.cancel_publication(job_id)
         except (KeyError, ValueError):
             pass
+
+    @staticmethod
+    def _beyond_mode(cycle: Cycle, goal: Goal, data: dict) -> bool:
+        """True when this cycle is about to open a gate or start a stage its goal's mode no longer reaches.
+
+        A gate counts as the stage it guards. A stage job already started is left to finish.
+        """
+        index = STAGES.index(cycle.stage)
+        if cycle.stage in _GATES:
+            index += 1
+        elif data.get(_JOB_KEYS[cycle.stage]):
+            return False
+        return index > STAGES.index(policy.last_stage(goal.spec.mode))
 
     def _key(self, cycle: Cycle, data: dict) -> str:
         attempt = data["attempts"].get(cycle.stage, 0)

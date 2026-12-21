@@ -72,9 +72,9 @@ def test_brief_key_ignores_claim_order():
         ("verified", "unverified", "verified"),
         ("unverified", "verified", "verified"),
         ("verified", "verified", "verified"),
-        ("contradicted", "verified", "verified"),
+        ("contradicted", "verified", "contradicted"),
         ("unverified", "unverified", "unverified"),
-        ("contradicted", "unverified", "unverified"),
+        ("contradicted", "unverified", "contradicted"),
     ],
 )
 def test_merge_claim_status(stored, computed, merged):

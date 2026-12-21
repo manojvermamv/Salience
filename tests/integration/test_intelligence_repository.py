@@ -245,3 +245,11 @@ async def test_claim_status_of_a_missing_claim_is_a_key_error() -> None:
     with pytest.raises(KeyError) as raised:
         await repository.claim_status(missing)
     assert raised.value.args == (missing,)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("computed,confidence", [("verified", 0.8), ("unverified", 0.5)])
+async def test_stored_contradiction_sticks(computed, confidence) -> None:
+    repository, claim_id = await _claim_in_new_program("merge-sticks", "contradicted", 0.0)
+    assert await reconcile_claim_status(repository, claim_id, computed, confidence) == ("contradicted", 0.0)
+    assert await repository.claim_status(claim_id) == ("contradicted", 0.0)

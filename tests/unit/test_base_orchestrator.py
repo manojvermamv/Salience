@@ -651,13 +651,15 @@ async def test_mode_changed_to_research_only_while_waiting_at_create_gate() -> N
     await env.store.set_mode(env.goal_id, "research_only", {})
     await approve_pending(env, cycle.cycle_id, "create")
     cycle = await env.orch.run_until_blocked(cycle.cycle_id)
-    assert cycle.state == "ended_at_ceiling"
+    assert (cycle.state, cycle.stage) == ("ended_at_ceiling", "creative")
+    assert await env.last_summary(cycle.cycle_id) == MODE_GONE
+    assert "start_creative" not in env.methods()
     assert "start_publication" not in env.methods()
     await env.assert_clean_summaries(cycle.cycle_id)
 
 
 @pytest.mark.asyncio
-async def test_mode_changed_to_research_only_before_a_gate_opens_ends_the_cycle() -> None:
+async def test_mode_changed_to_research_only_at_the_evidence_gate_stops_before_the_brief() -> None:
     env = await build("approval", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id=BUDGET)
     cycle = await env.orch.start_cycle(env.goal_id, OWNER)
     cycle = await env.orch.run_until_blocked(cycle.cycle_id)
@@ -665,10 +667,11 @@ async def test_mode_changed_to_research_only_before_a_gate_opens_ends_the_cycle(
     await env.store.set_mode(env.goal_id, "research_only", {})
     await approve_pending(env, cycle.cycle_id, "evidence")
     cycle = await env.orch.run_until_blocked(cycle.cycle_id)
-    assert (cycle.state, cycle.stage) == ("ended_at_ceiling", "create_gate")
+    assert (cycle.state, cycle.stage) == ("ended_at_ceiling", "brief")
     assert await env.last_summary(cycle.cycle_id) == MODE_GONE
     assert (await env.store.list_notifications())[-1].summary == MODE_GONE
     assert [a.gate for a in await env.store.list_approvals()] == ["evidence"]
+    assert "start_content_brief" not in env.methods()
     assert "start_creative" not in env.methods()
     await env.assert_clean_summaries(cycle.cycle_id)
 
@@ -773,3 +776,35 @@ async def test_stage_that_never_finishes_is_held_after_the_deadline() -> None:
     assert len(keys) == 2 and len(set(keys)) == 2
     assert cycle.data["stage_started_at"] == env.clock.now.isoformat()
     await env.assert_clean_summaries(cycle.cycle_id)
+
+
+@pytest.mark.asyncio
+async def test_mode_changed_to_draft_while_waiting_at_publish_gate_never_publishes() -> None:
+    env = await build("approval", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id=BUDGET)
+    cycle = await env.orch.start_cycle(env.goal_id, OWNER)
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    for gate in ("evidence", "create"):
+        await approve_pending(env, cycle.cycle_id, gate)
+        cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    assert (cycle.state, cycle.stage) == ("waiting", "publish_gate")
+    await env.store.set_mode(env.goal_id, "draft", {})
+    await approve_pending(env, cycle.cycle_id, "publish")
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    assert (cycle.state, cycle.stage) == ("ended_at_ceiling", "publication")
+    assert await env.last_summary(cycle.cycle_id) == MODE_GONE
+    assert "start_publication" not in env.methods()
+
+
+@pytest.mark.asyncio
+async def test_mode_tightened_while_a_stage_is_running_lets_that_stage_finish() -> None:
+    env = await build("autonomous", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id=BUDGET)
+    env.pipeline.stall = {"research"}
+    cycle = await env.orch.start_cycle(env.goal_id, OWNER)
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    assert (cycle.state, cycle.stage) == ("running", "research")
+    await env.store.set_mode(env.goal_id, "research_only", {})
+    job_id = cycle.data["research_job_id"]
+    env.pipeline._intelligence_runs[job_id] = replace(env.pipeline._intelligence_runs[job_id], state="succeeded")
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    assert cycle.state == "ended_at_ceiling"
+    assert await env.last_summary(cycle.cycle_id) == "Research finished, and this goal's mode stops after research."

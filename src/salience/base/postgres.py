@@ -147,6 +147,14 @@ def _append_events(
 class PostgresBaseStore(_Postgres):
     async def create_goal(self, spec: GoalSpec) -> Goal:
         def work(connection: psycopg.Connection) -> Goal:
+            program = _lookup(
+                connection,
+                spec.content_program_id,
+                "SELECT 1 FROM content_programs WHERE id = %s AND workspace_id = %s",
+                (spec.content_program_id, spec.workspace_id),
+            ).fetchone()
+            if program is None:
+                raise ValueError("workspace or program does not exist")
             try:
                 row = connection.execute(
                     """

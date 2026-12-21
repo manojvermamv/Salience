@@ -45,7 +45,7 @@ The cycle is parked as `held` with the reason, and the owner is notified. The ow
 
 - A stage that is still running 15 minutes after it started is held with "The <step> step has not finished after 15 minutes." Resuming starts it again under a new attempt.
 - If moving a cycle forward fails with an internal error three times in a row, the background runner parks it as `held` ("This cycle hit an internal error and was parked.", with the error in the event detail). One failing cycle never stops the runner from moving the others.
-- If the goal's mode is changed so that it no longer includes the next gate, the cycle ends at the ceiling with "This goal's mode no longer includes this step."
+- If the goal's mode is changed so that it no longer reaches the next stage or gate, the cycle ends at the ceiling with "This goal's mode no longer includes this step." before opening that gate or starting that stage. A stage already running is left to finish.
 
 ## People
 

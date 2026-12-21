@@ -733,8 +733,8 @@ def build_intelligence_worker(
 
 
 def merge_claim_status(stored: str, computed: str) -> str:
-    """A fresh contradiction wins; otherwise a verification from either side holds; otherwise unverified."""
-    if computed == "contradicted":
+    """A contradiction from either side wins; otherwise a verification from either side holds."""
+    if "contradicted" in (stored, computed):
         return "contradicted"
     if "verified" in (stored, computed):
         return "verified"
