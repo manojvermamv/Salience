@@ -260,3 +260,18 @@ async def test_update_to_verified_never_overwrites_a_contradiction() -> None:
     repository, claim_id = await _claim_in_new_program("merge-guard", "contradicted", 0.0)
     await repository.update_claim_status(claim_id, "verified", 0.8)
     assert await repository.claim_status(claim_id) == ("contradicted", 0.0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status,confidence", [("verified", 0.8), ("contradicted", 0.0), ("unverified", 0.5)])
+async def test_update_never_overwrites_a_rejection(status, confidence) -> None:
+    repository, claim_id = await _claim_in_new_program("reject-guard", "rejected", 0.4)
+    await repository.update_claim_status(claim_id, status, confidence)
+    assert await repository.claim_status(claim_id) == ("rejected", 0.4)
+
+
+@pytest.mark.asyncio
+async def test_rejected_claim_survives_recomputed_verification_in_postgres() -> None:
+    repository, claim_id = await _claim_in_new_program("reject-sticks", "rejected", 0.4)
+    assert await reconcile_claim_status(repository, claim_id, "verified", 0.9) == ("rejected", 0.4)
+    assert await repository.claim_status(claim_id) == ("rejected", 0.4)

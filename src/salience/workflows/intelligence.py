@@ -733,7 +733,10 @@ def build_intelligence_worker(
 
 
 def merge_claim_status(stored: str, computed: str) -> str:
-    """A contradiction from either side wins; otherwise a verification from either side holds."""
+    """A person's rejection is final; then a contradiction from either side wins; otherwise a
+    verification from either side holds."""
+    if "rejected" in (stored, computed):
+        return "rejected"
     if "contradicted" in (stored, computed):
         return "contradicted"
     if "verified" in (stored, computed):
@@ -747,6 +750,9 @@ async def reconcile_claim_status(
     """Merge a freshly computed claim status into the stored row (see merge_claim_status)."""
     stored, confidence = await repository.claim_status(claim_id)
     merged = merge_claim_status(stored, computed)
+    if merged == "rejected":
+        # Only a person's decision stores a rejection. Recomputation never writes over one.
+        return "rejected", confidence
     if merged == "contradicted":
         if (stored, confidence) != ("contradicted", 0.0):
             await repository.update_claim_status(claim_id, "contradicted", 0.0)

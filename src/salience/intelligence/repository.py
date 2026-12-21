@@ -323,7 +323,8 @@ class IntelligenceRepository:
         await self._thread_no_result(
             """
             UPDATE claims SET verification_status = %s, confidence = %s, updated_at = CURRENT_TIMESTAMP
-            WHERE id = %s AND NOT (%s = 'verified' AND verification_status = 'contradicted')
+            WHERE id = %s AND verification_status <> 'rejected'
+              AND NOT (%s = 'verified' AND verification_status = 'contradicted')
             """,
             (status, confidence, claim_id, status),
         )
