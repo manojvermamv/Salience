@@ -206,6 +206,21 @@ class PostgresBaseStore(_Postgres):
     async def get_goal(self, goal_id: str) -> Goal:
         return await self._run(lambda c: _goal(self._load_goal(c, goal_id)))
 
+    async def list_goals(self, workspace_id: str) -> list[Goal]:
+        workspace = _uuid_or_none(workspace_id)
+        if workspace is None:
+            return []
+
+        def work(connection: Conn) -> list[Goal]:
+            rows = connection.execute(
+                "SELECT id::text AS id, spec, stopped, revision FROM base_goals "
+                "WHERE workspace_id = %s ORDER BY created_at, id",
+                (workspace,),
+            ).fetchall()
+            return [_goal(r) for r in rows]
+
+        return await self._run(work)
+
     async def set_mode(self, goal_id: str, mode: Mode, overrides: dict[Gate, Literal["person"]]) -> Goal:
         def work(connection: Conn) -> Goal:
             current = _goal(self._load_goal(connection, goal_id, lock=True))
@@ -224,16 +239,22 @@ class PostgresBaseStore(_Postgres):
         return await self._run(work)
 
     async def stop_goal(self, goal_id: str) -> Goal:
+        return await self._set_stopped(goal_id, True)
+
+    async def reactivate_goal(self, goal_id: str) -> Goal:
+        return await self._set_stopped(goal_id, False)
+
+    async def _set_stopped(self, goal_id: str, stopped: bool) -> Goal:
         def work(connection: Conn) -> Goal:
             current = _goal(self._load_goal(connection, goal_id, lock=True))
-            if current.stopped:
+            if current.stopped == stopped:
                 return current
             row = connection.execute(
                 """
-                UPDATE base_goals SET stopped = true, revision = revision + 1 WHERE id = %s
+                UPDATE base_goals SET stopped = %s, revision = revision + 1 WHERE id = %s
                 RETURNING id::text AS id, spec, stopped, revision
                 """,
-                (goal_id,),
+                (stopped, goal_id),
             ).fetchone()
             return _goal(_required(row))
 
@@ -534,6 +555,15 @@ class PostgresBaseStore(_Postgres):
             return row["name"] if row else None
 
         return await self._run(work)
+
+    async def add_notification(self, workspace_id: str, kind: str, summary: str) -> None:
+        def work(connection: Conn) -> None:
+            connection.execute(
+                "INSERT INTO base_notifications (workspace_id, cycle_id, kind, summary) VALUES (%s, NULL, %s, %s)",
+                (workspace_id, kind, summary),
+            )
+
+        await self._run(work)
 
     async def list_notifications(self, undelivered_only: bool = False) -> list[Notification]:
         def work(connection: Conn) -> list[Notification]:

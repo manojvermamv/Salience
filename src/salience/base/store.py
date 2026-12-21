@@ -60,8 +60,14 @@ class Notification:
 class BaseStore(Protocol):
     async def create_goal(self, spec: GoalSpec) -> Goal: ...
     async def get_goal(self, goal_id: str) -> Goal: ...
+    async def list_goals(self, workspace_id: str) -> list[Goal]:
+        """The workspace's goals, oldest first; an unknown or malformed workspace id has none."""
+        ...
     async def set_mode(self, goal_id: str, mode: Mode, overrides: dict[Gate, Literal["person"]]) -> Goal: ...
     async def stop_goal(self, goal_id: str) -> Goal: ...
+    async def reactivate_goal(self, goal_id: str) -> Goal:
+        """Let a stopped goal start cycles again; a goal that is not stopped is returned unchanged."""
+        ...
     async def create_cycle(self, goal_id: str, events: Sequence[NewEvent]) -> Cycle: ...
     async def get_cycle(self, cycle_id: str) -> Cycle: ...
     async def save_cycle(self, cycle: Cycle, events: Sequence[NewEvent]) -> Cycle: ...
@@ -101,6 +107,9 @@ class BaseStore(Protocol):
     async def list_due_approvals(self, now: datetime) -> list[Approval]: ...
     async def add_member(self, name: str, token_sha256: str) -> str: ...
     async def find_member(self, token_sha256: str) -> str | None: ...
+    async def add_notification(self, workspace_id: str, kind: str, summary: str) -> None:
+        """Queue a notification about the whole workspace rather than one cycle."""
+        ...
     async def list_notifications(self, undelivered_only: bool = False) -> list[Notification]: ...
     async def mark_notification(self, notification_id: str, *, delivered: bool) -> None: ...
 
@@ -159,13 +168,37 @@ class InMemoryBaseStore:
         self._goals[goal_id] = updated
         return updated
 
+    async def list_goals(self, workspace_id: str) -> list[Goal]:
+        return [g for g in self._goals.values() if g.spec.workspace_id == workspace_id]
+
     async def stop_goal(self, goal_id: str) -> Goal:
+        return await self._set_stopped(goal_id, True)
+
+    async def reactivate_goal(self, goal_id: str) -> Goal:
+        return await self._set_stopped(goal_id, False)
+
+    async def _set_stopped(self, goal_id: str, stopped: bool) -> Goal:
         goal = await self.get_goal(goal_id)
-        if goal.stopped:
+        if goal.stopped == stopped:
             return goal
-        updated = replace(goal, stopped=True, revision=goal.revision + 1)
+        updated = replace(goal, stopped=stopped, revision=goal.revision + 1)
         self._goals[goal_id] = updated
         return updated
+
+    def _notify(self, workspace_id: str, cycle_id: str | None, kind: str, summary: str, detail: Detail) -> None:
+        notification = Notification(
+            notification_id=str(uuid4()),
+            workspace_id=workspace_id,
+            cycle_id=cycle_id,
+            kind=kind,
+            summary=summary,
+            detail=dict(detail),
+            created_at=self._clock(),
+            delivered_at=None,
+            attempts=0,
+        )
+        self._notifications[notification.notification_id] = notification
+        self._notification_order.append(notification.notification_id)
 
     def _append_events(self, cycle: Cycle, events: Sequence[NewEvent]) -> None:
         goal = self._goals[cycle.goal_id]
@@ -183,19 +216,7 @@ class InMemoryBaseStore:
                 )
             )
             if new.notify:
-                notification = Notification(
-                    notification_id=str(uuid4()),
-                    workspace_id=goal.spec.workspace_id,
-                    cycle_id=cycle.cycle_id,
-                    kind=new.kind,
-                    summary=new.summary,
-                    detail=dict(new.detail),
-                    created_at=now,
-                    delivered_at=None,
-                    attempts=0,
-                )
-                self._notifications[notification.notification_id] = notification
-                self._notification_order.append(notification.notification_id)
+                self._notify(goal.spec.workspace_id, cycle.cycle_id, new.kind, new.summary, new.detail)
 
     async def create_cycle(self, goal_id: str, events: Sequence[NewEvent]) -> Cycle:
         await self.get_goal(goal_id)
@@ -318,6 +339,9 @@ class InMemoryBaseStore:
 
     async def find_member(self, token_sha256: str) -> str | None:
         return self._members.get(token_sha256)
+
+    async def add_notification(self, workspace_id: str, kind: str, summary: str) -> None:
+        self._notify(workspace_id, None, kind, summary, {})
 
     async def list_notifications(self, undelivered_only: bool = False) -> list[Notification]:
         items = [self._notifications[i] for i in self._notification_order]

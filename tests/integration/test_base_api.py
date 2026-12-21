@@ -282,3 +282,107 @@ def test_decision_route_422_on_unknown_claim(client: TestClient) -> None:
     response, _ = _decision(client, approval_id, rejected_claim_ids=["not-a-claim"])
     assert response.status_code == 422
     assert client.get(f"/v1/base/approvals/{approval_id}", headers=OWNER).json()["status"] == "pending"
+
+
+STOP_ALL = {"workspace_id": WS, "reason": "the bill looked wrong"}
+
+
+def reviewer_headers(client: TestClient) -> dict:
+    created = client.post("/v1/base/reviewers", headers=OWNER, json={"name": "robin"})
+    assert created.status_code == 201, created.text
+    return bearer(created.json()["token"])
+
+
+def test_stop_all_route_owner_only(client: TestClient) -> None:
+    cycle, approval_id = waiting_approval(client)
+    reviewer = reviewer_headers(client)
+    assert client.post("/v1/base/stop-all", headers=reviewer, json=STOP_ALL).status_code == 403
+    assert client.post("/v1/base/stop-all", json=STOP_ALL).status_code == 401
+    assert client.get(f"/v1/base/cycles/{cycle['cycle_id']}", headers=OWNER).json()["state"] == "waiting"
+
+    response = client.post("/v1/base/stop-all", headers=OWNER, json=STOP_ALL)
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["stopped"] == {"goals_stopped": 1, "cycles_stopped": 1, "failures": []}
+    assert body["status"] == {
+        "counts": {"stopped": 1},
+        "working": [],
+        "spent_today_micros": 0,
+        "waiting_on_person": 0,
+        "all_quiet": True,
+    }
+    assert client.get(f"/v1/base/cycles/{cycle['cycle_id']}", headers=OWNER).json()["state"] == "stopped"
+    assert client.get(f"/v1/base/approvals/{approval_id}", headers=OWNER).json()["status"] == "cancelled"
+    assert client.get(f"/v1/base/goals/{cycle['goal_id']}", headers=OWNER).json()["stopped"] is True
+    assert client.post(f"/v1/base/goals/{cycle['goal_id']}/cycles", headers=OWNER).status_code == 422
+    notes = [n for n in client.get("/v1/base/notifications", headers=OWNER).json() if n["kind"] == "stopped_all"]
+    assert [(n["cycle_id"], n["summary"]) for n in notes] == [
+        (None, "Everything in this workspace was stopped by owner: the bill looked wrong.")
+    ]
+    again = client.post("/v1/base/stop-all", headers=OWNER, json=STOP_ALL).json()
+    assert again["stopped"] == {"goals_stopped": 0, "cycles_stopped": 0, "failures": []}
+
+
+def test_status_route_for_reviewer(client: TestClient) -> None:
+    cycle, _ = waiting_approval(client)
+    reviewer = reviewer_headers(client)
+
+    response = client.get(f"/v1/base/status?workspace_id={WS}", headers=reviewer)
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {
+        "counts": {"waiting": 1},
+        "working": [
+            {
+                "cycle_id": cycle["cycle_id"],
+                "goal_niche": "n",
+                "stage": "evidence_gate",
+                "state": "waiting",
+                "sentence": "Waiting for a person to check the research claims.",
+                "spent_micros": None,
+            }
+        ],
+        "spent_today_micros": 0,
+        "waiting_on_person": 1,
+        "all_quiet": False,
+    }
+    assert client.get(f"/v1/base/status?workspace_id={WS}").status_code == 401
+    assert client.get("/v1/base/status?workspace_id=abc", headers=OWNER).status_code == 422
+    assert client.get("/v1/base/status", headers=OWNER).status_code == 422
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"workspace_id": WS},
+        {"workspace_id": WS, "reason": ""},
+        {"workspace_id": WS, "reason": "   "},
+        {"workspace_id": "abc", "reason": "panic"},
+        {"reason": "panic"},
+        {"workspace_id": WS, "reason": "panic", "everything": True},
+    ],
+)
+def test_stop_all_requires_reason(client: TestClient, body: dict) -> None:
+    cycle, _ = waiting_approval(client)
+    response = client.post("/v1/base/stop-all", headers=OWNER, json=body)
+    assert response.status_code == 422, response.text
+    assert client.get(f"/v1/base/cycles/{cycle['cycle_id']}", headers=OWNER).json()["state"] == "waiting"
+    assert client.get(f"/v1/base/goals/{cycle['goal_id']}", headers=OWNER).json()["stopped"] is False
+
+
+def test_start_route_reactivates_a_stopped_goal(client: TestClient) -> None:
+    cycle, _ = waiting_approval(client)
+    goal_id = cycle["goal_id"]
+    assert client.post("/v1/base/stop-all", headers=OWNER, json=STOP_ALL).status_code == 200
+    assert client.post(f"/v1/base/goals/{goal_id}/cycles", headers=OWNER).status_code == 422
+    assert client.post(f"/v1/base/goals/{goal_id}/start", headers=reviewer_headers(client)).status_code == 403
+
+    response = client.post(f"/v1/base/goals/{goal_id}/start", headers=OWNER)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["stopped"] is False
+    assert start_cycle(client, goal_id)["state"] == "waiting"
+    # Restarting the goal does not bring back the cycle the stop ended.
+    assert client.get(f"/v1/base/cycles/{cycle['cycle_id']}", headers=OWNER).json()["state"] == "stopped"
+    assert client.post("/v1/base/goals/nope/start", headers=OWNER).status_code == 404

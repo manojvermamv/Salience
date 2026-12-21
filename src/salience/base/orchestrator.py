@@ -37,6 +37,7 @@ MODE_GONE_SENTENCE = "This goal's mode no longer includes this step."
 EVERY_CLAIM_TURNED_DOWN = "Every claim for this program was turned down."
 NOTHING_MARKED_SENTENCE = "Nothing was marked; the same claims will be asked again."
 PARKED_SENTENCE = "This cycle hit an internal error and was parked."
+ENDED_SENTENCE = "The owner ended this cycle."
 GOAL_BUDGET_USED_UP = "The goal's budget is used up."
 GOAL_BUDGET_UNAVAILABLE = "This goal's budget is missing or closed."
 NO_ALLOWANCE_REASON = "this cycle has no spending allowance"
@@ -46,7 +47,7 @@ ZERO_SPEND_SENTENCE = (
 )
 
 _GATES: dict[Stage, Gate] = {"evidence_gate": "evidence", "create_gate": "create", "publish_gate": "publish"}
-_JOB_KEYS: dict[Stage, str] = {
+JOB_KEYS: dict[Stage, str] = {
     "research": "research_job_id",
     "brief": "brief_job_id",
     "creative": "creative_job_id",
@@ -63,19 +64,19 @@ _GATE_WORDS: dict[Gate, str] = {
     "create": "go-ahead to create",
     "publish": "go-ahead to publish",
 }
-_WAITING_SENTENCES: dict[Gate, str] = {
+WAITING_SENTENCES: dict[Gate, str] = {
     "evidence": "Waiting for a person to check the research claims.",
     "create": "Waiting for a person to allow the video to be made.",
     "publish": "Waiting for a person to allow publishing.",
 }
 _IN_FLIGHT = ("running", "queued")
-_RUN_TERMINAL = frozenset({"succeeded", "denied", "failed", "cancelled"})
+RUN_TERMINAL = frozenset({"succeeded", "denied", "failed", "cancelled"})
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE)
 
 Step = tuple[Cycle, list[NewEvent]]
 
 
-def _sentence(prefix: str, reason: Any) -> str:
+def plain_sentence(prefix: str, reason: Any) -> str:
     """Build a summary from outside text; ids in that text are replaced so summaries never carry them."""
     text = _UUID.sub("a record", str(reason or "")).strip().rstrip(".").strip()
     return f"{prefix}: {text}." if text else f"{prefix}."
@@ -195,9 +196,9 @@ class Orchestrator:
                 raise ValueError("only a held cycle can be resumed")
             data = copy.deepcopy(cycle.data)
             attempts = data.setdefault("attempts", {})
-            job_key = _JOB_KEYS.get(cycle.stage)
+            job_key = JOB_KEYS.get(cycle.stage)
             earlier = await self._earlier_run(cycle.stage, data.get(job_key)) if job_key else None
-            if earlier is not None and earlier.state not in _RUN_TERMINAL:
+            if earlier is not None and earlier.state not in RUN_TERMINAL:
                 raise ValueError("The earlier run of this step has not stopped yet.")
             if earlier is None or earlier.state != "succeeded":
                 # Retry under the next attempt. A run that succeeded meanwhile is kept for the next advance.
@@ -229,17 +230,22 @@ class Orchestrator:
         }
         return await getters[stage](job_id)
 
-    async def end(self, cycle_id: str, actor: Actor) -> Cycle:
+    async def end(
+        self, cycle_id: str, actor: Actor, *, summary: str = ENDED_SENTENCE, notify: bool = True
+    ) -> Cycle:
+        """Stop a cycle that has not finished, cancelling its open request and any creative or publication run.
+
+        `summary` is the timeline line and the reason recorded on a cancelled request. A caller that
+        ends many cycles at once passes `notify=False` and sends one notification itself.
+        """
         _require_owner(actor)
         async with self._lock(cycle_id):
             cycle = await self._store.get_cycle(cycle_id)
             if cycle.state in TERMINAL_STATES:
                 return cycle
-            data, asked = await self._halt_in_flight(cycle, "The owner ended this cycle.")
+            data, asked = await self._halt_in_flight(cycle, summary)
             updated = replace(cycle, state="stopped", pending_approval_id=None, data=data)
-            return await self._store.save_cycle(
-                updated, [NewEvent("stopped", "The owner ended this cycle.", notify=True), *asked]
-            )
+            return await self._store.save_cycle(updated, [NewEvent("stopped", summary, notify=notify), *asked])
 
     async def stop_goal(self, goal_id: str, actor: Actor) -> Goal:
         _require_owner(actor)
@@ -283,9 +289,8 @@ class Orchestrator:
             return await self._publication(cycle, goal, data)
         except _StartFailed as failed:
             word = _STEP_WORDS[cycle.stage]
-            return self._held(
-                cycle, data, _sentence(f"The {word} step could not start", failed.message), {"reason": failed.message}
-            )
+            summary = plain_sentence(f"The {word} step could not start", failed.message)
+            return self._held(cycle, data, summary, {"reason": failed.message})
 
     async def _halt_in_flight(self, cycle: Cycle, reason: str) -> tuple[CycleData, list[NewEvent]]:
         """Cancel what is still running for this cycle.
@@ -299,7 +304,7 @@ class Orchestrator:
         data = copy.deepcopy(cycle.data)
         events: list[NewEvent] = []
         for stage in ("creative", "publication"):
-            if await self._cancel_run(stage, data.get(_JOB_KEYS[stage])):
+            if await self._cancel_run(stage, data.get(JOB_KEYS[stage])):
                 data["halt_requested_at"] = self._clock().isoformat()
                 data["halted_stage"] = stage
                 events.append(
@@ -316,7 +321,7 @@ class Orchestrator:
             run = await self._control.get_creative(job_id)
         else:
             run = await self._control.get_publication(job_id)
-        if run is None or run.state in _RUN_TERMINAL:
+        if run is None or run.state in RUN_TERMINAL:
             return False
         try:
             if stage == "creative":
@@ -336,7 +341,7 @@ class Orchestrator:
         index = STAGES.index(cycle.stage)
         if cycle.stage in _GATES:
             index += 1
-        elif data.get(_JOB_KEYS[cycle.stage]):
+        elif data.get(JOB_KEYS[cycle.stage]):
             return False
         return index > STAGES.index(policy.last_stage(goal.spec.mode))
 
@@ -351,7 +356,7 @@ class Orchestrator:
         start: Callable[[str], Awaitable[Any]],
         get: Callable[[str], Awaitable[Any]],
     ) -> tuple[Any, bool]:
-        job_key = _JOB_KEYS[cycle.stage]
+        job_key = JOB_KEYS[cycle.stage]
         job_id = data.get(job_key)
         if job_id:
             return await get(job_id), False
@@ -381,7 +386,7 @@ class Orchestrator:
                 return self._to(cycle, data, kind="stage_started", summary=f"The {word} step started.")
             if self._past_deadline(data):
                 if cycle.stage == "creative" or cycle.stage == "publication":
-                    if await self._cancel_run(cycle.stage, data.get(_JOB_KEYS[cycle.stage])):
+                    if await self._cancel_run(cycle.stage, data.get(JOB_KEYS[cycle.stage])):
                         data["halt_requested_at"] = self._clock().isoformat()
                         data["halted_stage"] = cycle.stage
                 return self._held(cycle, data, f"The {word} step has not finished after 15 minutes.")
@@ -390,7 +395,7 @@ class Orchestrator:
             return self._held(cycle, data, f"The {word} step could not be found.")
         reason = run.output.get("denial_reason")
         prefix = f"The {word} step was refused" if run.state == "denied" else f"The {word} step did not finish"
-        return self._held(cycle, data, _sentence(prefix, reason), {"reason": reason})
+        return self._held(cycle, data, plain_sentence(prefix, reason), {"reason": reason})
 
     async def _research(self, cycle: Cycle, goal: Goal, data: CycleData) -> Step | None:
         spec = goal.spec
@@ -451,7 +456,7 @@ class Orchestrator:
         dry_run = spec.max_cycle_spend_micros == 0
         # A spending run reserves only against its cycle budget; the goal's budget is used for dry runs alone.
         budget_id = spec.creative_budget_id if dry_run else data.get("cycle_budget_id")
-        if budget_id is None and not dry_run and not data.get(_JOB_KEYS["creative"]):
+        if budget_id is None and not dry_run and not data.get(JOB_KEYS["creative"]):
             raise _StartFailed(NO_ALLOWANCE_REASON)
         run, started = await self._job(
             cycle,
@@ -632,7 +637,7 @@ class Orchestrator:
                 data,
                 state="waiting",
                 kind="approval_requested",
-                summary=_WAITING_SENTENCES[gate] if needs_person else "Waiting for the automated reviewer.",
+                summary=WAITING_SENTENCES[gate] if needs_person else "Waiting for the automated reviewer.",
                 notify=True,
                 detail={"gate": gate, "approval_id": approval.approval_id},
             )
@@ -751,7 +756,7 @@ class Orchestrator:
                 data,
                 state="rejected",
                 kind="rejected",
-                summary=_sentence(f"The {words} was turned down", approval.reason),
+                summary=plain_sentence(f"The {words} was turned down", approval.reason),
                 notify=True,
                 detail=rejected_detail,
             )

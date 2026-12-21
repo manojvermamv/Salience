@@ -1,6 +1,7 @@
 import os
 from uuid import uuid4
 
+import psycopg
 import pytest
 from fastapi.testclient import TestClient
 
@@ -57,3 +58,46 @@ async def test_goal_for_a_program_outside_the_workspace_is_rejected(client: Test
         assert "workspace or program does not exist" in response.text
     ok = client.post("/v1/base/goals", headers=OWNER, json={**body, "content_program_id": mine.content_program_id})
     assert ok.status_code == 201, ok.text
+
+
+def _notifications(workspace_id: str) -> list[tuple]:
+    with psycopg.connect(DATABASE_URL) as connection:
+        return connection.execute(
+            "SELECT cycle_id, kind, summary FROM base_notifications WHERE workspace_id = %s AND kind = 'stopped_all'",
+            (workspace_id,),
+        ).fetchall()
+
+
+@pytest.mark.asyncio
+async def test_stop_all_status_and_restart_on_postgres(client: TestClient) -> None:
+    jobs = CanonicalJobStore(DATABASE_URL)
+    workspace = await jobs.create_workspace(slug=f"base-panic-{uuid4().hex}", display_name="Panic")
+    program = await jobs.create_content_program(
+        workspace_id=workspace.workspace_id, slug="loop", name="Loop", niche="n"
+    )
+    wid = workspace.workspace_id
+    body = {"workspace_id": wid, "content_program_id": program.content_program_id, "niche": "gardens"}
+    goal = client.post("/v1/base/goals", headers=OWNER, json={**body, "mode": "approval"})
+    assert goal.status_code == 201, goal.text
+    goal_id = goal.json()["goal_id"]
+    cycle = client.post(f"/v1/base/goals/{goal_id}/cycles", headers=OWNER).json()
+    assert cycle["state"] == "held"
+    status = client.get(f"/v1/base/status?workspace_id={wid}", headers=OWNER).json()
+    assert status["counts"] == {"held": 1} and status["all_quiet"] is False
+    assert [w["goal_niche"] for w in status["working"]] == ["gardens"]
+
+    response = client.post("/v1/base/stop-all", headers=OWNER, json={"workspace_id": wid, "reason": "panic"})
+
+    assert response.status_code == 200, response.text
+    assert response.json()["stopped"] == {"goals_stopped": 1, "cycles_stopped": 1, "failures": []}
+    assert response.json()["status"]["all_quiet"] is True
+    assert _notifications(wid) == [(None, "stopped_all", "Everything in this workspace was stopped by owner: panic.")]
+    again = client.post("/v1/base/stop-all", headers=OWNER, json={"workspace_id": wid, "reason": "panic"})
+    assert again.json()["stopped"] == {"goals_stopped": 0, "cycles_stopped": 0, "failures": []}
+    assert len(_notifications(wid)) == 1
+    assert client.post(f"/v1/base/goals/{goal_id}/cycles", headers=OWNER).status_code == 422
+
+    restarted = client.post(f"/v1/base/goals/{goal_id}/start", headers=OWNER)
+    assert restarted.status_code == 200 and restarted.json()["stopped"] is False
+    assert client.post(f"/v1/base/goals/{goal_id}/cycles", headers=OWNER).status_code == 202
+    assert client.post(f"/v1/base/goals/{uuid4()}/start", headers=OWNER).status_code == 404

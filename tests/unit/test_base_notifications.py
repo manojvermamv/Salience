@@ -130,7 +130,9 @@ async def test_runner_delivers_even_when_the_tick_fails() -> None:
             raise RuntimeError("tick broke")
 
     ok = Ok()
-    runtime = BaseRuntime(store=store, orchestrator=BrokenOrchestrator(), approvals=None, notifiers=[ok])
+    runtime = BaseRuntime(
+        store=store, orchestrator=BrokenOrchestrator(), approvals=None, notifiers=[ok], budgets=None, panic=None
+    )
     task = asyncio.create_task(run_forever(runtime, interval_seconds=0))
     for _ in range(50):
         await asyncio.sleep(0)

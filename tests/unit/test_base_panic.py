@@ -1,0 +1,378 @@
+import asyncio
+import re
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from salience.base.approvals import ApprovalService, FixtureAIReviewer
+from salience.base.budgets import InMemoryBudgets
+from salience.base.contracts import Actor, Cycle, GoalSpec, PublishTarget
+from salience.base.orchestrator import Orchestrator
+from salience.base.panic import PanicService, StopAllResult, WorkingCycle, WorkspaceStatus
+from salience.base.store import InMemoryBaseStore, InMemoryEvidence
+from support.base_fakes import FakePipeline
+
+OWNER = Actor("owner")
+UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE)
+WS = "00000000-0000-4000-8000-000000000001"
+PROG = "00000000-0000-4000-8000-000000000002"
+BUDGET = "00000000-0000-4000-8000-000000000003"
+OTHER_WS = "00000000-0000-4000-8000-000000000011"
+OTHER_PROG = "00000000-0000-4000-8000-000000000012"
+PUBLISH = PublishTarget(
+    publisher_account_id="00000000-0000-4000-8000-000000000004",
+    budget_id="00000000-0000-4000-8000-000000000005",
+)
+SPENDING = {"publish": PUBLISH, "max_cycle_spend_micros": 1_000_000, "creative_budget_id": BUDGET}
+STOPPED_ALL = "Everything in this workspace was stopped by owner: the bill looked wrong."
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = datetime(2026, 12, 21, 12, tzinfo=UTC)
+
+    def __call__(self) -> datetime:
+        return self.now
+
+
+@dataclass
+class Env:
+    clock: Clock
+    store: InMemoryBaseStore
+    pipeline: FakePipeline
+    budgets: InMemoryBudgets
+    orch: Orchestrator
+    panic: PanicService
+
+    def starts(self) -> list[str]:
+        return [method for method, _ in self.pipeline.calls if method.startswith("start_")]
+
+
+def build(store_cls: type = InMemoryBaseStore) -> Env:
+    clock = Clock()
+    store = store_cls(clock=clock)
+    evidence = InMemoryEvidence()
+    pipeline = FakePipeline(evidence)
+    for workspace, program in ((WS, PROG), (OTHER_WS, OTHER_PROG)):
+        evidence.add(workspace, program, "a supported claim", supporting=1)
+        pipeline.register(workspace, program, "n")
+    approvals = ApprovalService(store, ai=FixtureAIReviewer(), clock=clock)
+    budgets = InMemoryBudgets({BUDGET: 100_000_000}, store=store, clock=clock)
+    orch = Orchestrator(
+        store=store, control=pipeline, approvals=approvals, evidence=evidence, budgets=budgets, clock=clock
+    )
+    panic = PanicService(store=store, orchestrator=orch, control=pipeline, budgets=budgets, clock=clock)
+    return Env(clock, store, pipeline, budgets, orch, panic)
+
+
+async def goal(env: Env, niche: str, *, workspace: str = WS, program: str = PROG, **kwargs) -> str:
+    kwargs.setdefault("mode", "autonomous")
+    spec = GoalSpec(workspace_id=workspace, content_program_id=program, niche=niche, **kwargs)
+    return (await env.store.create_goal(spec)).goal_id
+
+
+async def run(env: Env, goal_id: str) -> Cycle:
+    cycle = await env.orch.start_cycle(goal_id, OWNER)
+    return await env.orch.run_until_blocked(cycle.cycle_id)
+
+
+async def making_the_video(env: Env, goal_id: str) -> Cycle:
+    env.pipeline.stall.add("creative")
+    cycle = await run(env, goal_id)
+    assert (cycle.state, cycle.stage) == ("running", "creative")
+    return cycle
+
+
+async def waiting_for_person(env: Env, goal_id: str) -> Cycle:
+    cycle = await run(env, goal_id)
+    assert (cycle.state, cycle.stage) == ("waiting", "evidence_gate")
+    return cycle
+
+
+async def held_at_research(env: Env, goal_id: str) -> Cycle:
+    env.pipeline.start_errors = {"start_intelligence": ValueError("the program is paused")}
+    cycle = await run(env, goal_id)
+    env.pipeline.start_errors = {}
+    assert (cycle.state, cycle.stage) == ("held", "research")
+    return cycle
+
+
+def assert_plain(sentences: list[str]) -> None:
+    for sentence in sentences:
+        assert sentence.endswith("."), sentence
+        assert not UUID.search(sentence), sentence
+
+
+@pytest.mark.asyncio
+async def test_stop_all_stops_every_goal_and_cycle() -> None:
+    env = build()
+    making = await goal(env, "gardens", **SPENDING)
+    asking = await goal(env, "kitchens", mode="approval", publish=PUBLISH)
+    elsewhere = await goal(env, "elsewhere", workspace=OTHER_WS, program=OTHER_PROG, mode="approval", publish=PUBLISH)
+    running = await making_the_video(env, making)
+    waiting = await waiting_for_person(env, asking)
+    held = await held_at_research(env, asking)
+    other = await waiting_for_person(env, elsewhere)
+    notes_before = len(await env.store.list_notifications())
+
+    result = await env.panic.stop_all(WS, OWNER, "the bill looked wrong")
+
+    assert result == StopAllResult(goals_stopped=2, cycles_stopped=3, failures=[])
+    assert (await env.store.get_goal(making)).stopped and (await env.store.get_goal(asking)).stopped
+    assert not (await env.store.get_goal(elsewhere)).stopped
+    for cycle in (running, waiting, held):
+        assert (await env.store.get_cycle(cycle.cycle_id)).state == "stopped"
+    assert (await env.store.get_cycle(other.cycle_id)).state == "waiting"
+    job_id = running.data["creative_job_id"]
+    assert env.pipeline._creative_runs[job_id].state == "cancelled"
+    assert (await env.store.get_approval(waiting.pending_approval_id)).status == "cancelled"
+    assert (await env.store.get_approval(other.pending_approval_id)).status == "pending"
+    # The stopped cycle's budget is closed at once, not on the next tick.
+    assert env.budgets._cycles[running.cycle_id].open is False
+    # One notification for the whole stop, not one per cycle.
+    new_notes = (await env.store.list_notifications())[notes_before:]
+    assert [(n.workspace_id, n.cycle_id, n.kind, n.summary) for n in new_notes] == [
+        (WS, None, "stopped_all", STOPPED_ALL)
+    ]
+    timeline = [e.summary for e in await env.store.list_events(running.cycle_id)]
+    assert "The owner stopped everything in this workspace: the bill looked wrong." in timeline
+    assert "The creative step was asked to stop." in timeline
+    assert_plain(timeline)
+    with pytest.raises(ValueError):
+        await env.orch.start_cycle(making, OWNER)
+
+
+@pytest.mark.asyncio
+async def test_stop_all_needs_the_owner_and_a_reason() -> None:
+    env = build()
+    goal_id = await goal(env, "gardens", mode="approval", publish=PUBLISH)
+    cycle = await waiting_for_person(env, goal_id)
+    with pytest.raises(PermissionError):
+        await env.panic.stop_all(WS, Actor("reviewer", "robin"), "panic")
+    with pytest.raises(ValueError):
+        await env.panic.stop_all(WS, OWNER, "   ")
+    assert not (await env.store.get_goal(goal_id)).stopped
+    assert (await env.store.get_cycle(cycle.cycle_id)).state == "waiting"
+
+
+@pytest.mark.asyncio
+async def test_stop_all_is_idempotent() -> None:
+    env = build()
+    goal_id = await goal(env, "gardens", mode="approval", publish=PUBLISH)
+    await waiting_for_person(env, goal_id)
+    first = await env.panic.stop_all(WS, OWNER, "the bill looked wrong")
+    assert first == StopAllResult(goals_stopped=1, cycles_stopped=1, failures=[])
+    notes = len(await env.store.list_notifications())
+
+    again = await env.panic.stop_all(WS, OWNER, "still worried")
+
+    assert again == StopAllResult(goals_stopped=0, cycles_stopped=0, failures=[])
+    assert len(await env.store.list_notifications()) == notes
+
+
+class FailingStore(InMemoryBaseStore):
+    """Fails to stop one goal, with that goal's id in the error."""
+
+    fail_goal: str | None = None
+
+    async def stop_goal(self, goal_id):
+        if goal_id == self.fail_goal:
+            raise RuntimeError(f"the database lost goal {goal_id}")
+        return await super().stop_goal(goal_id)
+
+
+@pytest.mark.asyncio
+async def test_stop_all_continues_past_one_failure() -> None:
+    env = build(FailingStore)
+    broken = await goal(env, "broken", mode="approval", publish=PUBLISH)
+    fine = await goal(env, "fine", mode="approval", publish=PUBLISH)
+    env.store.fail_goal = broken
+    broken_cycle = await waiting_for_person(env, broken)
+    fine_cycle = await waiting_for_person(env, fine)
+
+    result = await env.panic.stop_all(WS, OWNER, "panic")
+
+    assert result.failures == ["One goal could not be stopped: the database lost goal a record."]
+    assert_plain(result.failures)
+    assert result.goals_stopped == 1
+    assert (await env.store.get_goal(fine)).stopped
+    assert (await env.store.get_cycle(fine_cycle.cycle_id)).state == "stopped"
+    # The goal that failed still has its cycles ended, so nothing of it keeps running.
+    assert not (await env.store.get_goal(broken)).stopped
+    assert (await env.store.get_cycle(broken_cycle.cycle_id)).state == "stopped"
+    assert result.cycles_stopped == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("held_start", ["start_intelligence", "start_creative"])
+async def test_stop_all_during_runner_step_starts_nothing(held_start: str) -> None:
+    env = build()
+    goal_id = await goal(env, "gardens", **SPENDING)
+    env.pipeline.stall = {"creative"}
+    release = asyncio.Event()
+    env.pipeline.hold_starts = {held_start: release}
+    cycle = await env.orch.start_cycle(goal_id, OWNER)
+    runner = asyncio.create_task(env.orch.run_until_blocked(cycle.cycle_id))
+    # The runner is now inside a start call, holding the cycle lock, with later steps queued behind it.
+    await asyncio.wait_for(env.pipeline.holding.wait(), timeout=5)
+    starts_before_stop = env.starts()
+    assert starts_before_stop[-1] == held_start
+
+    stopper = asyncio.create_task(env.panic.stop_all(WS, OWNER, "panic"))
+    for _ in range(100):
+        if (await env.store.get_goal(goal_id)).stopped:
+            break
+        await asyncio.sleep(0)
+    assert (await env.store.get_goal(goal_id)).stopped
+    release.set()
+    result, _ = await asyncio.wait_for(asyncio.gather(stopper, runner), timeout=5)
+    await env.orch.tick()
+
+    assert env.starts() == starts_before_stop
+    assert result == StopAllResult(goals_stopped=1, cycles_stopped=1, failures=[])
+    stopped = await env.store.get_cycle(cycle.cycle_id)
+    assert stopped.state == "stopped"
+    if held_start == "start_creative":
+        # The creative run that started just before the stop was asked to stop.
+        assert env.pipeline._creative_runs[stopped.data["creative_job_id"]].state == "cancelled"
+
+
+@pytest.mark.asyncio
+async def test_status_reports_cancelling_creative_until_terminal() -> None:
+    env = build()
+    env.pipeline.slow_cancel = True
+    goal_id = await goal(env, "gardens", **SPENDING)
+    running = await making_the_video(env, goal_id)
+    env.budgets.record_spend(running.cycle_id, 420_000)
+    await env.panic.stop_all(WS, OWNER, "the bill looked wrong")
+    job_id = running.data["creative_job_id"]
+    assert ("cancel_creative", job_id) in env.pipeline.calls
+    assert env.pipeline._creative_runs[job_id].state == "running"
+
+    env.clock.now += timedelta(seconds=30)
+    status = await env.panic.status(WS)
+    assert status.working == [
+        WorkingCycle(
+            cycle_id=running.cycle_id,
+            goal_niche="gardens",
+            stage="creative",
+            state="stopped",
+            sentence="Making the video; asked to stop 1 minute ago.",
+            spent_micros=420_000,
+        )
+    ]
+    assert status.all_quiet is False
+    assert status.counts == {"stopped": 1}
+    assert status.spent_today_micros == 420_000
+
+    env.clock.now += timedelta(seconds=110)
+    status = await env.panic.status(WS)
+    assert [w.sentence for w in status.working] == ["Making the video; asked to stop 2 minutes ago."]
+
+    env.pipeline._creative_runs[job_id] = replace(env.pipeline._creative_runs[job_id], state="cancelled")
+    status = await env.panic.status(WS)
+    assert status.working == []
+    assert status.all_quiet is True
+
+
+@pytest.mark.asyncio
+async def test_status_forgets_stop_requests_older_than_a_day() -> None:
+    env = build()
+    env.pipeline.slow_cancel = True
+    goal_id = await goal(env, "gardens", **SPENDING)
+    await making_the_video(env, goal_id)
+    await env.panic.stop_all(WS, OWNER, "panic")
+    env.clock.now += timedelta(hours=23, minutes=59)
+    assert [w.sentence for w in (await env.panic.status(WS)).working] == [
+        "Making the video; asked to stop 1439 minutes ago."
+    ]
+    env.clock.now += timedelta(minutes=2)
+    assert (await env.panic.status(WS)).working == []
+
+
+@pytest.mark.asyncio
+async def test_status_names_what_each_cycle_is_doing() -> None:
+    env = build()
+    making = await making_the_video(env, await goal(env, "making", **SPENDING))
+    env.budgets.record_spend(making.cycle_id, 250_000)
+    asking = await waiting_for_person(env, await goal(env, "asking", mode="approval", publish=PUBLISH))
+    env.pipeline.stall = {"research"}
+    researching = await run(env, await goal(env, "researching"))
+    env.pipeline.stall = set()
+    held = await held_at_research(env, await goal(env, "held"))
+    finished = await run(env, await goal(env, "finished", mode="research_only"))
+    assert finished.state == "ended_at_ceiling"
+    await waiting_for_person(env, await goal(env, "elsewhere", workspace=OTHER_WS, program=OTHER_PROG, mode="approval"))
+
+    status = await env.panic.status(WS)
+
+    assert status.working == [
+        WorkingCycle(making.cycle_id, "making", "creative", "running", "Making the video.", 250_000),
+        WorkingCycle(
+            asking.cycle_id, "asking", "evidence_gate", "waiting", "Waiting for a person to check the research claims.", None
+        ),
+        WorkingCycle(researching.cycle_id, "researching", "research", "running", "Researching.", None),
+        WorkingCycle(
+            held.cycle_id, "held", "research", "held", "Held: The research step could not start: the program is paused.", None
+        ),
+    ]
+    assert status.counts == {"running": 2, "waiting": 1, "held": 1, "ended_at_ceiling": 1}
+    assert status.waiting_on_person == 1
+    assert status.spent_today_micros == 250_000
+    assert status.all_quiet is False
+    assert_plain([w.sentence for w in status.working])
+
+
+@pytest.mark.asyncio
+async def test_spent_today_counts_only_since_midnight_utc() -> None:
+    env = build()
+    env.clock.now = datetime(2026, 12, 21, 23, 30, tzinfo=UTC)
+    yesterday = await making_the_video(env, await goal(env, "yesterday", **SPENDING))
+    env.budgets.record_spend(yesterday.cycle_id, 100_000)
+    env.clock.now = datetime(2026, 12, 22, 0, 10, tzinfo=UTC)
+    today = await making_the_video(env, await goal(env, "today", **SPENDING))
+    env.budgets.record_spend(today.cycle_id, 200_000)
+
+    status = await env.panic.status(WS)
+
+    assert status.spent_today_micros == 200_000
+    assert {w.goal_niche: w.spent_micros for w in status.working} == {"yesterday": 100_000, "today": 200_000}
+
+
+@pytest.mark.asyncio
+async def test_status_all_quiet() -> None:
+    env = build()
+    assert await env.panic.status(WS) == WorkspaceStatus(
+        counts={}, working=[], spent_today_micros=0, waiting_on_person=0, all_quiet=True
+    )
+    finished = await run(env, await goal(env, "finished", mode="research_only"))
+    assert finished.state == "ended_at_ceiling"
+
+    status = await env.panic.status(WS)
+
+    assert status == WorkspaceStatus(
+        counts={"ended_at_ceiling": 1}, working=[], spent_today_micros=0, waiting_on_person=0, all_quiet=True
+    )
+
+
+@pytest.mark.asyncio
+async def test_reactivated_goal_accepts_new_cycles() -> None:
+    env = build()
+    goal_id = await goal(env, "gardens", mode="approval", publish=PUBLISH)
+    await waiting_for_person(env, goal_id)
+    await env.panic.stop_all(WS, OWNER, "pause everything")
+    with pytest.raises(ValueError, match="stopped"):
+        await env.orch.start_cycle(goal_id, OWNER)
+    starts = env.starts()
+    await env.orch.tick()
+    assert env.starts() == starts
+
+    restarted = await env.store.reactivate_goal(goal_id)
+
+    assert restarted.stopped is False
+    assert (await env.store.reactivate_goal(goal_id)).revision == restarted.revision
+    cycle = await waiting_for_person(env, goal_id)
+    assert cycle.state == "waiting"
+    assert [g.goal_id for g in await env.store.list_goals(WS)] == [goal_id]
+    assert await env.store.list_goals(OTHER_WS) == []

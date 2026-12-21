@@ -28,14 +28,33 @@ A goal can force a person onto any single gate with `overrides`, for example `{"
 
 Evidence belongs to the claim, not the cycle. When a later cycle on the same program finds no unchecked claims, a goal whose evidence gate is answered by a person still asks a person to re-check any verified claim that only an automated reviewer (or the research step) approved. Such claims are also added to any evidence request a person answers, next to the new claims, and a request an automated reviewer decided is never reused for a person gate. Otherwise the cycle goes on to the brief, and the timeline names who checked the claims, for example "The research claims were already checked by owner."
 
+### Turning down single claims
+
+A person answering an evidence request may add `rejected_claim_ids`. Each id must be a claim in that request, and only evidence requests take them; otherwise the decision is refused with 422.
+
+- `approve` with ids: those claims are turned down, the rest approved. Turning every claim down this way is refused ("Approve at least one claim, or reject the request.").
+- `reject` with ids: those claims are turned down; the others go back to unchecked and are asked again next cycle. The cycle ends `rejected`.
+- `reject` without ids: the cycle ends `rejected` and nothing is marked ("Nothing was marked; the same claims will be asked again.").
+
+A turned-down claim is final. Nobody is asked about it again, and no rule, AI reviewer or later research run can verify it. Only a person's rejection marks claims. The timeline names the claims kept and turned down by their text. When every claim of the program has been turned down, the cycle is held with "Every claim for this program was turned down."
+
 ## What no mode can switch off
 
-- Stopping a goal cancels open requests and starts no further stage.
+- Stopping a goal or ending a cycle cancels open requests, starts no further stage, and asks a running creative or publication run to stop. A run checks for that between its own stages, so a provider call already under way finishes its current stage first; unused reservations are then released. The timeline says "The creative step was asked to stop." and never claims the run stopped. `GET /status` lists it until it has.
 - Creative work never starts from a brief without a verified claim.
-- A spending limit of zero means dry runs only. A real run needs a budget.
+- A spending limit of zero means dry runs only. A real run needs a budget, and spends only from its cycle's own budget (see below).
 - A request to a person expires (default 24 hours). Expiry parks the cycle; it never approves.
 - A decision is tied to the exact thing that was shown. If it changed, the decision is refused.
 - Every step writes one plain-language line to the cycle's timeline.
+
+## Spending: one budget per cycle
+
+A goal with `max_cycle_spend_micros` above zero needs a `creative_budget_id`; that budget is the goal's total allowance. When a cycle reaches the create gate, the base opens a budget for that cycle alone, with the per-cycle ceiling or what the goal's budget has left as its limit, whichever is smaller. The creative run reserves only against it, so the ledger enforces the ceiling, retries and variants included. The create request shows that budget (`cycle_budget_id`, `cycle_limit_micros`), so whoever approves sees the exact ceiling. Two cycles cannot both take the last of a goal's budget.
+
+- Nothing left: the cycle is held with "The goal's budget is used up." A missing or closed goal budget holds it with "This goal's budget is missing or closed."
+- When a cycle finishes, in any final state, its budget closes and its unspent limit returns to the goal.
+- After the creative step the timeline records the ledger's spend, for example "Spent $0.42 of $1.00."
+- A provider that settles above its reservation goes to the ledger's existing overage approval path. While runs stay fixture-only this is a known limit.
 
 ## When a stage is refused or fails
 
@@ -44,11 +63,37 @@ The cycle is parked as `held` with the reason, and the owner is notified. The ow
 - A stage still running 15 minutes after it started is held with "The <step> step has not finished after 15 minutes." (a publication that overruns is cancelled first). A step whose earlier run is still going cannot be resumed; if it never stops, end the cycle and start a new one. If the earlier run has succeeded by then, resuming uses its result; otherwise it starts the step again under a new attempt.
 - If moving a cycle forward fails with an internal error three times in a row, the background runner parks it as `held` ("This cycle hit an internal error and was parked.", error in the event detail). One failing cycle never stops the runner moving the others.
 - If the goal's mode is changed so it no longer reaches the next stage or gate, the cycle ends at the ceiling with "This goal's mode no longer includes this step." before that gate or stage. A stage already running is left to finish.
+- A request the rules and AI reviewer had not answered when the process stopped is reviewed again by them on the next step, rather than left waiting. A person is asked only if the reviewer errors or is unsure, as usual.
+
+## Panic: stop everything, and see what is still going
+
+`POST /v1/base/stop-all` with `{"workspace_id": ..., "reason": ...}` (owner only; a blank reason or a malformed workspace id is a 422) is the one action for "something is running or spending and I want it to stop". In one pass it:
+
+1. stops every goal in the workspace, so new cycles are refused;
+2. ends every `running`, `waiting` or `held` cycle as `stopped`, cancelling open requests and asking creative and publication runs to stop;
+3. closes those cycles' budgets at once;
+4. sends one notification: "Everything in this workspace was stopped by owner: <reason>."
+
+Each goal is handled on its own, so one failure does not leave the rest running; failures are listed as plain sentences. A second call changes nothing and reports zeros. Each ended cycle's timeline says "The owner stopped everything in this workspace: <reason>."
+
+The response is `{"stopped": {"goals_stopped", "cycles_stopped", "failures"}, "status": ...}`. The `status` part is what `GET /v1/base/status?workspace_id=...` (owner or reviewer) returns:
+
+| Field | Meaning |
+| --- | --- |
+| `counts` | cycles by state, for example `{"stopped": 2, "completed": 5}` |
+| `working` | each cycle still doing work: `goal_niche`, `stage`, `state`, `spent_micros` (from its own budget, or null) and a `sentence` such as "Making the video.", "Waiting for a person to check the research claims.", "Held: <reason>." or "Making the video; asked to stop 2 minutes ago." |
+| `spent_today_micros` | spend committed by the workspace's cycle budgets opened since midnight UTC |
+| `waiting_on_person` | requests waiting for a person |
+| `all_quiet` | true when `working` is empty |
+
+A stopped cycle stays in `working` until its run reports an end, for up to a day after the stop was asked. A run whose state cannot be read counts as still running.
+
+Nothing restarts on its own. `POST /v1/base/goals/{id}/start` (owner) lets a stopped goal start cycles again; the cycles the stop ended stay stopped.
 
 ## People
 
 - **Owner:** holds `CONTROL_PLANE_TOKEN`. Can do everything.
-- **Reviewer:** invited by the owner with `POST /v1/base/reviewers`. The token is shown once and stored only as a hash. A reviewer can read cycles and decide requests, nothing else.
+- **Reviewer:** invited by the owner with `POST /v1/base/reviewers`. The token is shown once and stored only as a hash. A reviewer can read cycles and the workspace status, and decide requests, nothing else.
 
 ## API
 
@@ -60,12 +105,15 @@ All routes are under `/v1/base` and take `Authorization: Bearer <token>`.
 | `GET /goals/{id}` | any | read it |
 | `POST /goals/{id}/mode` | owner | change mode or overrides |
 | `POST /goals/{id}/stop` | owner | stop the goal and its cycles |
+| `POST /goals/{id}/start` | owner | let a stopped goal start cycles again |
 | `POST /goals/{id}/cycles` | owner | start a cycle |
 | `GET /cycles/{id}` | any | state and timeline |
 | `POST /cycles/{id}/resume`, `/end` | owner | act on a parked cycle |
+| `POST /stop-all` | owner | stop everything in a workspace |
+| `GET /status?workspace_id=` | any | what is still running or spending |
 | `GET /approvals?status=pending` | any | requests waiting for someone |
 | `GET /approvals/{id}` | any | one request, with the `subject_sha256` a decision must echo |
-| `POST /approvals/{id}/decision` | any person | `{"action": "approve" or "reject", "reason", "subject_sha256"}` |
+| `POST /approvals/{id}/decision` | any person | `{"action": "approve" or "reject", "reason", "subject_sha256"}`, plus `rejected_claim_ids` on an evidence request |
 | `POST /reviewers` | owner | invite a reviewer |
 | `GET /notifications` | owner | what was sent |
 

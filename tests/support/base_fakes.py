@@ -1,3 +1,4 @@
+import asyncio
 from dataclasses import replace
 from uuid import uuid4
 
@@ -24,6 +25,11 @@ class FakePipeline(InMemoryControlPlane):
         self.stall: set[str] = set()
         self.start_errors: dict[str, Exception] = {}
         self.calls: list[tuple[str, str]] = []
+        # A start call of a method named here is recorded, then waits for the event (holding the cycle lock).
+        self.hold_starts: dict[str, asyncio.Event] = {}
+        self.holding = asyncio.Event()
+        # Like a Temporal workflow, a cancelled creative run keeps running until its current stage ends.
+        self.slow_cancel = False
 
     def register(self, workspace_id: str, content_program_id: str, niche: str = "fixture niche") -> None:
         self._workspaces[workspace_id] = ControlWorkspace(
@@ -37,11 +43,15 @@ class FakePipeline(InMemoryControlPlane):
             niche=niche,
         )
 
-    def _record(self, method: str, idempotency_key: str) -> None:
+    async def _record(self, method: str, idempotency_key: str) -> None:
         self.calls.append((method, idempotency_key))
         error = self.start_errors.get(method)
         if error is not None:
             raise error
+        release = self.hold_starts.get(method)
+        if release is not None:
+            self.holding.set()
+            await release.wait()
 
     def _state(self, stage: str, done: str = "succeeded") -> str:
         return "running" if stage in self.stall else done
@@ -82,7 +92,7 @@ class FakePipeline(InMemoryControlPlane):
         selected_opportunity_id: str | None = None,
         video_intent: dict[str, object] | None = None,
     ) -> ControlIntelligenceRun:
-        self._record("start_intelligence", idempotency_key)
+        await self._record("start_intelligence", idempotency_key)
         return await self._intelligence(
             "research",
             workspace_id=workspace_id,
@@ -97,7 +107,7 @@ class FakePipeline(InMemoryControlPlane):
     async def start_content_brief(
         self, *, opportunity_id: str, content_program_id: str, idempotency_key: str, dry_run: bool
     ) -> ControlIntelligenceRun:
-        self._record("start_content_brief", idempotency_key)
+        await self._record("start_content_brief", idempotency_key)
         program = next(
             (p for p in self._content_programs.values() if p.content_program_id == content_program_id), None
         )
@@ -115,7 +125,7 @@ class FakePipeline(InMemoryControlPlane):
 
     async def start_creative(self, **kwargs) -> ControlCreativeRun:
         key = kwargs["idempotency_key"]
-        self._record("start_creative", key)
+        await self._record("start_creative", key)
         existing = next((r for r in self._creative_runs.values() if r.output.get("idempotency_key") == key), None)
         if existing is not None:
             return existing
@@ -132,11 +142,13 @@ class FakePipeline(InMemoryControlPlane):
 
     async def cancel_creative(self, job_id: str) -> ControlCreativeRun | None:
         self.calls.append(("cancel_creative", job_id))
+        if self.slow_cancel:
+            return self._creative_runs.get(job_id)
         return await super().cancel_creative(job_id)
 
     async def start_publication(self, **kwargs) -> ControlPublicationRun:
         key = kwargs["idempotency_key"]
-        self._record("start_publication", key)
+        await self._record("start_publication", key)
         existing = next(
             (r for r in self._publication_runs.values() if r.output.get("idempotency_key") == key), None
         )

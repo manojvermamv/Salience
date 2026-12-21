@@ -3,12 +3,13 @@ import hashlib
 import logging
 import secrets
 from collections.abc import Awaitable, Callable
+from dataclasses import asdict
 from datetime import datetime
-from typing import Any, Literal, ParamSpec, TypeVar
+from typing import Annotated, Any, Literal, ParamSpec, TypeVar
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, StringConstraints
 
 from salience.base.contracts import Actor, Approval, ApprovalStatus, Cycle, Gate, Goal, GoalSpec, Mode
 from salience.base.runtime import BaseRuntime
@@ -38,6 +39,13 @@ class ReviewerRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: str
+
+
+class StopAllRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    workspace_id: UUID
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
 
 P = ParamSpec("P")
@@ -175,6 +183,29 @@ async def stop_goal(goal_id: str, request: Request, who: Actor = Depends(owner_o
         if cycle.state in ("running", "waiting"):
             await _advance_saved(runtime, cycle.cycle_id)
     return _goal_view(goal)
+
+
+@router.post("/goals/{goal_id}/start")
+@_errors
+async def start_goal(goal_id: str, request: Request, _: Actor = Depends(owner_only)) -> dict[str, Any]:
+    """Let a stopped goal start cycles again. Its stopped cycles stay stopped; nothing restarts on its own."""
+    goal_id = _id(goal_id)
+    return _goal_view(await _runtime(request).store.reactivate_goal(goal_id))
+
+
+@router.post("/stop-all")
+@_errors
+async def stop_all(body: StopAllRequest, request: Request, who: Actor = Depends(owner_only)) -> dict[str, Any]:
+    panic = _runtime(request).panic
+    workspace_id = str(body.workspace_id)
+    stopped = await panic.stop_all(workspace_id, who, body.reason)
+    return {"stopped": asdict(stopped), "status": asdict(await panic.status(workspace_id))}
+
+
+@router.get("/status")
+@_errors
+async def workspace_status(workspace_id: UUID, request: Request, _: Actor = Depends(actor)) -> dict[str, Any]:
+    return asdict(await _runtime(request).panic.status(str(workspace_id)))
 
 
 @router.post("/goals/{goal_id}/cycles", status_code=status.HTTP_202_ACCEPTED)

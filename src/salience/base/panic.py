@@ -1,0 +1,245 @@
+"""Panic control: stop everything in a workspace at once, and say in plain words what is still going on.
+
+Real-world panic is "something is running or spending and I don't know what, or how to stop it".
+`stop_all` is the one owner action for that; `status` is the one plain answer, read the same way by
+the owner and by reviewers.
+"""
+
+import logging
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+
+from salience.api.dependencies import ControlCreativeRun, ControlPlane, ControlPublicationRun
+from salience.base.budgets import BudgetPort
+from salience.base.contracts import Actor, Approval, Cycle, CycleState, Goal, Stage
+from salience.base.orchestrator import JOB_KEYS, RUN_TERMINAL, WAITING_SENTENCES, Orchestrator, plain_sentence
+from salience.base.store import BaseStore, utcnow
+
+logger = logging.getLogger("salience.base.panic")
+
+STOPPED_ALL_KIND = "stopped_all"
+# A stop request older than this no longer shows in the status, even if its run never reported an end.
+STOP_REQUEST_WINDOW = timedelta(hours=24)
+BUDGETS_NOT_CLOSED = "The stopped cycles' budgets could not be closed yet; the runner will close them."
+NOTIFICATION_NOT_SAVED = "The notification about this stop could not be saved."
+AUTOMATED_WAIT = "Waiting for the automated reviewer."
+ANSWER_IN = "An answer came in; this cycle moves on at its next step."
+
+_UNFINISHED: frozenset[CycleState] = frozenset({"running", "waiting", "held"})
+_DOING: dict[Stage, str] = {
+    "research": "Researching.",
+    "evidence_gate": "Asking for the research claims to be checked.",
+    "brief": "Writing the brief.",
+    "create_gate": "Asking for the go-ahead to make the video.",
+    "creative": "Making the video.",
+    "publish_gate": "Asking for the go-ahead to publish.",
+    "publication": "Publishing.",
+}
+
+
+@dataclass(frozen=True)
+class StopAllResult:
+    goals_stopped: int
+    cycles_stopped: int
+    failures: list[str]  # plain sentences, never ids
+
+
+@dataclass(frozen=True)
+class WorkingCycle:
+    cycle_id: str
+    goal_niche: str
+    stage: Stage
+    state: CycleState
+    sentence: str
+    spent_micros: int | None
+
+
+@dataclass(frozen=True)
+class WorkspaceStatus:
+    counts: dict[str, int]
+    working: list[WorkingCycle]
+    spent_today_micros: int
+    waiting_on_person: int
+    all_quiet: bool
+
+
+def _error_text(error: Exception) -> str:
+    if isinstance(error, KeyError):
+        # A KeyError's message is the missing key, usually an id.
+        return "a record it needs was not found"
+    return str(error) or type(error).__name__
+
+
+class PanicService:
+    def __init__(
+        self,
+        *,
+        store: BaseStore,
+        orchestrator: Orchestrator,
+        control: ControlPlane,
+        budgets: BudgetPort,
+        clock: Callable[[], datetime] = utcnow,
+    ) -> None:
+        self._store = store
+        self._orchestrator = orchestrator
+        self._control = control
+        self._budgets = budgets
+        self._clock = clock
+
+    async def stop_all(self, workspace_id: str, actor: Actor, reason: str) -> StopAllResult:
+        """Stop every goal in the workspace and end every unfinished cycle; a second call changes nothing.
+
+        Each goal is handled on its own, so one failure never leaves the rest running.
+        """
+        if actor.kind != "owner":
+            raise PermissionError("Only the owner can do this.")
+        reason = reason.strip()
+        if not reason:
+            raise ValueError("Say why everything is being stopped.")
+        line = plain_sentence("The owner stopped everything in this workspace", reason)
+        goals_stopped = cycles_stopped = 0
+        failures: list[str] = []
+        for goal in await self._store.list_goals(workspace_id):
+            stopped, ended, error = await self._stop_goal(goal, actor, line)
+            goals_stopped += stopped
+            cycles_stopped += ended
+            if error is not None:
+                failures.append(plain_sentence("One goal could not be stopped", _error_text(error)))
+        try:
+            # Closed now rather than on the next tick, so a stopped cycle's budget refuses reservations at once.
+            await self._budgets.close_finished()
+        except Exception:
+            logger.exception("Closing the stopped cycles' budgets in workspace %s failed", workspace_id)
+            failures.append(BUDGETS_NOT_CLOSED)
+        if goals_stopped or cycles_stopped:
+            summary = plain_sentence(f"Everything in this workspace was stopped by {actor.label}", reason)
+            try:
+                await self._store.add_notification(workspace_id, STOPPED_ALL_KIND, summary)
+            except Exception:
+                logger.exception("Saving the stop-all notification for workspace %s failed", workspace_id)
+                failures.append(NOTIFICATION_NOT_SAVED)
+        return StopAllResult(goals_stopped=goals_stopped, cycles_stopped=cycles_stopped, failures=failures)
+
+    async def _stop_goal(self, goal: Goal, actor: Actor, line: str) -> tuple[int, int, Exception | None]:
+        """Stop one goal, then end its unfinished cycles even if that failed.
+
+        Returns (1 if the goal changed, cycles moved to stopped, the first error or None).
+        """
+        first_error: Exception | None = None
+        stopped = 0
+        if not goal.stopped:
+            try:
+                await self._orchestrator.stop_goal(goal.goal_id, actor)
+                stopped = 1
+            except Exception as error:
+                logger.exception("Stopping goal %s failed", goal.goal_id)
+                first_error = error
+        try:
+            cycles = await self._store.list_cycles(goal.goal_id)
+        except Exception as error:
+            logger.exception("Listing the cycles of goal %s failed", goal.goal_id)
+            return stopped, 0, first_error or error
+        ended = 0
+        for cycle in cycles:
+            if cycle.state not in _UNFINISHED:
+                continue
+            try:
+                after = await self._orchestrator.end(cycle.cycle_id, actor, summary=line, notify=False)
+            except Exception as error:
+                logger.exception("Ending cycle %s failed", cycle.cycle_id)
+                first_error = first_error or error
+                continue
+            if after.state == "stopped":
+                ended += 1
+        return stopped, ended, first_error
+
+    async def status(self, workspace_id: str) -> WorkspaceStatus:
+        """Counts by cycle state, what is still doing work (in plain words), spend today, and who is waited on."""
+        now = self._clock()
+        pending = {a.approval_id: a for a in await self._store.list_approvals("pending")}
+        counts: dict[str, int] = {}
+        working: list[WorkingCycle] = []
+        cycle_ids: set[str] = set()
+        for goal in await self._store.list_goals(workspace_id):
+            for cycle in await self._store.list_cycles(goal.goal_id):
+                cycle_ids.add(cycle.cycle_id)
+                counts[cycle.state] = counts.get(cycle.state, 0) + 1
+                sentence = await self._doing(cycle, pending, now)
+                if sentence is None:
+                    continue
+                working.append(
+                    WorkingCycle(
+                        cycle_id=cycle.cycle_id,
+                        goal_niche=goal.spec.niche,
+                        stage=cycle.stage,
+                        state=cycle.state,
+                        sentence=sentence,
+                        spent_micros=await self._spent(cycle.cycle_id),
+                    )
+                )
+        waiting_on_person = sum(
+            1 for a in pending.values() if a.approver_kind == "person" and a.cycle_id in cycle_ids
+        )
+        start_of_today = now.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+        return WorkspaceStatus(
+            counts=counts,
+            working=working,
+            spent_today_micros=await self._budgets.workspace_spend(workspace_id, since=start_of_today),
+            waiting_on_person=waiting_on_person,
+            all_quiet=not working,
+        )
+
+    async def _doing(self, cycle: Cycle, pending: dict[str, Approval], now: datetime) -> str | None:
+        """What the cycle is doing, as one sentence; None when it is finished and nothing of it still runs."""
+        if cycle.state == "running":
+            return _DOING[cycle.stage]
+        if cycle.state == "waiting":
+            approval = pending.get(cycle.pending_approval_id or "")
+            if approval is None:
+                return ANSWER_IN
+            return WAITING_SENTENCES[approval.gate] if approval.approver_kind == "person" else AUTOMATED_WAIT
+        if cycle.state == "held":
+            return plain_sentence("Held", cycle.data.get("held_reason"))
+        if cycle.state == "stopped":
+            return await self._still_stopping(cycle, now)
+        return None
+
+    async def _still_stopping(self, cycle: Cycle, now: datetime) -> str | None:
+        """For a stopped cycle whose run was asked to stop in the last day and has not ended yet."""
+        asked_at = cycle.data.get("halt_requested_at")
+        stage = cycle.data.get("halted_stage")
+        if not asked_at or stage not in ("creative", "publication"):
+            return None
+        age = now - datetime.fromisoformat(asked_at)
+        if age > STOP_REQUEST_WINDOW:
+            return None
+        if not await self._still_running(stage, cycle.data.get(JOB_KEYS[stage])):
+            return None
+        minutes = max(1, int(age.total_seconds() // 60))
+        unit = "minute" if minutes == 1 else "minutes"
+        return f"{_DOING[stage].rstrip('.')}; asked to stop {minutes} {unit} ago."
+
+    async def _still_running(self, stage: Stage, job_id: str | None) -> bool:
+        if not job_id:
+            return False
+        run: ControlCreativeRun | ControlPublicationRun | None
+        try:
+            if stage == "creative":
+                run = await self._control.get_creative(job_id)
+            else:
+                run = await self._control.get_publication(job_id)
+        except Exception:
+            # Never report quiet while unsure: a run whose state cannot be read counts as still running.
+            logger.exception("Reading the %s run %s failed", stage, job_id)
+            return True
+        return run is not None and run.state not in RUN_TERMINAL
+
+    async def _spent(self, cycle_id: str) -> int | None:
+        """What the cycle's own budget has committed, or None when it has none (or the read failed)."""
+        try:
+            spend = await self._budgets.cycle_spend(cycle_id)
+        except Exception:
+            logger.exception("Reading the spend of cycle %s failed", cycle_id)
+            return None
+        return spend.committed_micros if spend is not None else None

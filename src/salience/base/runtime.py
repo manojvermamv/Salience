@@ -8,9 +8,10 @@ from datetime import datetime
 
 from salience.api.dependencies import ControlPlane
 from salience.base.approvals import ApprovalService, FixtureAIReviewer
-from salience.base.budgets import InMemoryBudgets
+from salience.base.budgets import BudgetPort, InMemoryBudgets
 from salience.base.notifications import LogNotifier, Notifier, WebhookNotifier, deliver_pending
 from salience.base.orchestrator import Orchestrator
+from salience.base.panic import PanicService
 from salience.base.postgres import PostgresBaseStore, PostgresEvidence
 from salience.base.postgres_budgets import PostgresBudgets
 from salience.base.store import BaseStore, EvidencePort, InMemoryBaseStore, InMemoryEvidence, utcnow
@@ -24,6 +25,8 @@ class BaseRuntime:
     orchestrator: Orchestrator
     approvals: ApprovalService
     notifiers: Sequence[Notifier]
+    budgets: BudgetPort
+    panic: PanicService
 
 
 def in_memory_runtime(
@@ -41,7 +44,14 @@ def in_memory_runtime(
     orchestrator = Orchestrator(
         store=store, control=control, approvals=approvals, evidence=evidence, budgets=budgets, clock=clock
     )
-    return BaseRuntime(store=store, orchestrator=orchestrator, approvals=approvals, notifiers=[LogNotifier()])
+    return BaseRuntime(
+        store=store,
+        orchestrator=orchestrator,
+        approvals=approvals,
+        notifiers=[LogNotifier()],
+        budgets=budgets,
+        panic=PanicService(store=store, orchestrator=orchestrator, control=control, budgets=budgets, clock=clock),
+    )
 
 
 def postgres_runtime(
@@ -49,17 +59,25 @@ def postgres_runtime(
 ) -> BaseRuntime:
     store = PostgresBaseStore(database_url)
     approvals = ApprovalService(store, ai=FixtureAIReviewer())
+    budgets = PostgresBudgets(database_url)
     orchestrator = Orchestrator(
         store=store,
         control=control,
         approvals=approvals,
         evidence=PostgresEvidence(database_url),
-        budgets=PostgresBudgets(database_url),
+        budgets=budgets,
     )
     notifiers: list[Notifier] = [LogNotifier()]
     if webhook_url:
         notifiers.append(WebhookNotifier(webhook_url))
-    return BaseRuntime(store=store, orchestrator=orchestrator, approvals=approvals, notifiers=notifiers)
+    return BaseRuntime(
+        store=store,
+        orchestrator=orchestrator,
+        approvals=approvals,
+        notifiers=notifiers,
+        budgets=budgets,
+        panic=PanicService(store=store, orchestrator=orchestrator, control=control, budgets=budgets),
+    )
 
 
 async def run_forever(runtime: BaseRuntime, interval_seconds: float = 2.0) -> None:
