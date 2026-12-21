@@ -8,4 +8,5 @@
 - [Testing](dev/testing.md): running tests and the full suite.
 - [Self-hosting](dev/self-hosting.md): the Docker single-host fixture.
 - [Example deployment](dev/example-deployment.md): the fixture on a Linux host.
-- [Creative projects](dev/creative-projects.md): editable shot plans, providers and review.
+- [Creative projects](dev/creative-projects.md): editable shot plans, providers, review and hosted delivery.
+- [Routed publication runbook](dev/routed-publication.md): launch, stop, transfer and roll back a qualification worker.
