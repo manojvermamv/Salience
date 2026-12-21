@@ -1,49 +1,44 @@
-<a id="salience"></a>
+# Salience
 
-# Salience V4
+Salience researches content ideas, writes a brief and a creative plan, and prepares a publication package, one stage at a time through Temporal workflows. It runs in fixture mode only: external effects and real publication are disabled.
 
-Research ideas, edit a shot plan and review media in an effects-disabled fixture. Start with [setup and operations](docs/dev/self-hosting.md) or [remaining work](docs/remaining-work.md).
+## Run it
 
-<a id="run-a-safe-demo"></a><a id="prerequisites"></a>
-
-## Run Salience on your own host
-
-From a clean checkout with [prerequisites](docs/dev/self-hosting.md#before-you-start), choose an unused state directory.
+With Docker, build and start the stack from a clean checkout (see [self-hosting](docs/dev/self-hosting.md)):
 
 ```bash
-mkdir -p "$HOME/.local/share/salience"
 ./scripts/self-host.sh up "$HOME/.local/share/salience/fixture"
 ```
 
-Open `/docs` at the [address printed by the launcher](docs/dev/self-hosting.md#verify-the-running-stack) and try the [examples](examples/README.md). Keep the generated bearer private.
+Without Docker, on a Mac with Homebrew `postgresql@17` and `temporal` (see the [base contract](docs/dev/base-contract.md)):
 
-<a id="architecture-at-a-glance"></a><a id="a-canonical-operational-core"></a><a id="governance-before-effects"></a><a id="provider-neutral-extensions"></a>
+```bash
+scripts/dev-local-stack.sh up
+```
 
-## How it works
+Then try the [examples](examples/README.md) or open `/docs` on the API for the OpenAPI page.
+
+## How it fits together
 
 ```mermaid
 flowchart LR
-    Client["Preview client"] --> API["Fixture API"]
-    API --> Temporal["Temporal"]
-    Temporal --> Worker["Salience worker"]
+    Client --> API["FastAPI control API"]
+    API --> Temporal
+    Temporal <--> Worker
     API <--> DB[("PostgreSQL")]
     Worker --> DB
-    Owner["Program owner"] -.-> Projects["Optional project routes"]
-    Projects -.-> Temporal
-    Worker -.-> Media["Pinned media tools and FFmpeg"]
-    Media -.-> Review["Private artifacts and review"]
 ```
 
-Dashed paths require separate [project configuration](docs/dev/creative-projects.md). [Architecture](docs/dev/architecture.md) · [Development](docs/dev/README.md) · [Documentation](docs/README.md)
+## Current limits
 
-<a id="design-principle"></a><a id="what-you-can-rely-on-today"></a><a id="an-evidence-linked-intelligence-loop"></a><a id="governed-creative-production-and-distribution"></a><a id="what-is-deliberately-not-here"></a>
+- No user interface; everything goes through the HTTP API and the `content` CLI.
+- The AI reviewer is a fixture stand-in that always approves. There are no schedules.
+- A default run ends at a dry-run creative step; real creative runs and publication are disabled.
+- Formal qualification on a target environment has not been run.
 
-## Current status and evidence
+## Docs
 
-The default preview stops at a shot plan. Synthetic media passed [fixture checks](docs/v4/validation.md#self-host-reconciliation). Real publication is disabled. See the [formal gates](docs/remaining-work.md#approvals-and-evidence) and [frozen review](docs/v4/p1-rg0-rg1-audit-and-spec-review.md).
-
-<a id="repository-guide"></a><a id="public-control-surface"></a><a id="verify-the-intelligence-loop"></a><a id="verify-browser-evidence"></a>
-
-## Historical and separate qualification records
-
-[Release sequence](docs/planning/README.md) · [Testing](docs/dev/testing.md) · [Release evidence](docs/v4/progress.md#current-state) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Changes](CHANGELOG.md)
+- [Documentation index](docs/README.md)
+- [Developer guide](docs/dev/README.md) and [architecture](docs/dev/architecture.md)
+- [Base contract](docs/dev/base-contract.md)
+- [Remaining work](docs/remaining-work.md)

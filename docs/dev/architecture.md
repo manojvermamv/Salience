@@ -1,115 +1,55 @@
-# Development architecture
+# Architecture
 
-Salience runs a private FastAPI control plane, a Temporal server and worker, and PostgreSQL on one Docker host. The single-host launcher selects fixture mode with external effects disabled. [Self-hosting guide](self-hosting.md) · [Example Linux deployment](example-deployment.md)
+Salience is a FastAPI control plane, a Temporal server and worker, and PostgreSQL. Fixture mode only: external effects and real publication are disabled.
 
-## Single-host services
-
-The shaded area shows the services and storage in the Salience Compose project.
+## Services
 
 ```mermaid
 flowchart TB
-    Client["Operator or API client"]
-    Sources["Operator-configured HTTPS RSS sources"]
-
-    subgraph Stack["Compose"]
-        API["FastAPI control plane"]
-        Temporal["Temporal server"]
-        Worker["Salience worker"]
-        Migrate["Alembic migration job"]
-        Mock["HTTP mock effect provider"]
-        Database[("PostgreSQL")]
-        Volume[("Named PostgreSQL volume")]
-    end
-
-    Client -->|"HTTP on host loopback"| API
-    API -->|"Start workflows and manage schedules"| Temporal
-    API -->|"Create jobs and read results"| Database
-    Temporal <-->|"Workflow and activity tasks"| Worker
-    Worker -->|"Persist job state and outputs"| Database
-    Temporal -->|"Persist workflow history"| Database
-    Migrate -->|"Upgrade application schema"| Database
-    Database -->|"Store database files"| Volume
-    Worker -.->|"Configured mock adapter"| Mock
-    Worker -.->|"Optional research fetches"| Sources
+    Client["API client"] --> API["FastAPI control API"]
+    API -->|"start workflows"| Temporal["Temporal"]
+    API <-->|"jobs, base state"| DB[("PostgreSQL")]
+    Temporal <-->|"workflow and activity tasks"| Worker["Salience worker"]
+    Worker -->|"job state, outputs"| DB
+    Temporal -->|"workflow history"| DB
+    Worker -.->|"configured effects"| Mock["Mock effect provider"]
+    Worker -.->|"optional HTTPS RSS fetches"| Sources["RSS sources"]
 ```
 
-Compose publishes only the API on the host, on [the configured loopback port](self-hosting.md#configure-a-new-state-directory). The API starts after migrations finish, Temporal is ready, and the current worker is polling for both workflow and activity tasks. PostgreSQL stores application records and Temporal history on the named volume. The worker's launch bundle is mounted read-only from the launcher state directory. [Base Compose configuration](../../compose.yaml) · [Single-host overlay](../../deployment/v4/compose.single-host.yaml) · [Self-host launcher](../../scripts/self-host.sh)
+The Docker stack ([compose.yaml](../../compose.yaml) plus [the single-host overlay](../../deployment/v4/compose.single-host.yaml)) publishes only the API, on loopback. The [local stack](base-contract.md#run-it-on-a-mac-without-docker) runs the same services as host processes.
 
-## Dry-run job lifecycle
+## A request
 
-The plain fixture app checks the bearer token and required scope on protected routes. Submit a dummy job with `dry_run: true`, an idempotency key, and the `control:write` scope. The control plane uses PostgreSQL for the canonical job record and submits work directly to Temporal. The worker processes the workflow and activities on the configured task queue. Read the saved job state with the `control:read` scope. [App factory](../../src/salience/api/app.py) · [Control-plane adapter](../../src/salience/api/dependencies.py) · [Worker registration](../../src/salience/workflows/worker.py)
+`create_configured_app` ([app.py](../../src/salience/api/app.py)) builds the app with a `TemporalControlPlane` ([dependencies.py](../../src/salience/api/dependencies.py)). A route checks the bearer token and scope, then the control plane writes a job record in PostgreSQL (keyed by idempotency key) and starts a Temporal workflow. The route returns 202 with a job ID. The worker ([worker.py](../../src/salience/workflows/worker.py)) runs the workflow and saves state to PostgreSQL. Clients read the job back through the API.
+
+## The four stages
+
+Each stage is a Temporal workflow started through the control plane:
+
+1. Research (intelligence): `IntelligenceLoopWorkflow` ([intelligence.py](../../src/salience/workflows/intelligence.py)) collects signals, scores opportunities and proposes claims. Sources are offline fixtures unless RSS feeds are configured.
+2. Brief: a selected opportunity becomes a content brief through the intelligence routes.
+3. Creative: `CreativeProductionWorkflow` ([creative.py](../../src/salience/workflows/creative.py)) records a script and direction. The fixture API refuses non-dry-run creative runs, so a default run ends at a dry-run step.
+4. Publication: `GovernedPublicationWorkflow` ([publication.py](../../src/salience/workflows/publication.py)) takes an existing ready package, account, approval and budget. The fixture worker supplies an in-process fixture publisher.
+
+## The base orchestrator
+
+The base ([base/](../../src/salience/base/)) sits above the stages. A goal has an operating mode and an owner. The `Orchestrator` starts each stage through the same control-plane calls the HTTP routes use, polls its state, opens approval gates between stages, and writes a timeline line for each step. A background runner (`run_forever`, started in the app lifespan unless `BASE_RUNNER_ENABLED=false`) moves cycles forward. Rules and routes are in the [base contract](base-contract.md).
 
 ```mermaid
-%%{init: {"sequence": {"actorMargin": 28, "width": 108, "wrap": true, "mirrorActors": false}}}%%
-sequenceDiagram
-    participant Client as API client
-    participant API as Control API
-    participant DB as PostgreSQL
-    participant Temporal
-    participant Worker as Salience worker
-
-    Client->>API: POST /v1/jobs/dummy
-    API->>DB: Look up idempotency key
-    alt New job
-        API->>DB: Create job record
-        API->>Temporal: Start dummy workflow
-        API-->>Client: 202 with job ID
-        Worker->>Temporal: Poll for tasks
-        Temporal-->>Worker: Deliver tasks
-        Note over Worker: Generate local receipt
-        Worker->>DB: Save checkpoints and result
-        Worker-->>Temporal: Return results
-    else Existing job
-        API-->>Client: 202 with job ID
-    end
-    Client->>API: GET /v1/jobs/{job_id}
-    API->>DB: Read job state
-    API-->>Client: Return job state
+flowchart LR
+    Goal["Goal and mode"] --> R["Research"]
+    R --> G1{"evidence gate"}
+    G1 --> B["Brief"]
+    B --> G2{"create gate"}
+    G2 --> C["Creative"]
+    C --> G3{"publish gate"}
+    G3 --> P["Publication"]
 ```
 
-The smoke script exercises this path and reads the same completed job after recreating the Compose services. The dry-run effect receipt comes from the worker's local effect service. [Dummy job route](../../src/salience/api/routes/control.py) · [Dummy workflow](../../src/salience/workflows/jobs.py) · [Effect service](../../src/salience/workflows/effects.py) · [Single-host smoke script](../../scripts/smoke-single-host.sh)
+The mode sets how far a cycle goes and who answers each gate (a person or the automated policy).
 
-## Optional hosted project jobs
+## Where state lives
 
-The same application can serve pre-enqueued project jobs. The operator chooses a dedicated owner bearer for one program or signed identities for multiple programs. The diagram shows the [signed configuration](creative-projects.md#signed-access-for-multiple-fixture-programs). The default wrapper mounts neither the registry nor the project directories.
-
-```mermaid
-flowchart TB
-    CLI["Local CLI · draft and edit"] --> Queue["Private project revisions and ProjectQueue"]
-    Owner["Signed owner"] --> API["hosted_router · inspect and approve"]
-    API <-->|"Ownership and grants"| DB[("PostgreSQL")]
-    API -->|"Check revision and attempt"| Queue
-    API -->|"Approved dry run"| WF["Temporal · ProjectJobWorkflow"]
-    WF --> Activity["ProjectActivities.execute"]
-    Activity --> Host["ProgramHosts · recheck owner"]
-    Host --> DB
-    Host --> Dispatch["ProjectHost.execute · dispatch_project_job"]
-    Dispatch -->|"Generation"| Tools["Pinned speech or video worker"]
-    Tools --> Assets["Private clips and tracks"]
-    Assets -->|"Operator imports rights-cleared inputs"| Assembly["FFmpeg assembly"]
-    Dispatch -->|"Assembly job"| Assembly
-    Assembly --> Files["Master, captions and receipt"]
-    Files -->|"Verify hashes and access"| API
-    Files --> Review["Local playback and revision review"]
-    Review -->|"Separate export jobs"| Profiles["Local destination checks"]
-```
-
-The [HTTP handler](../../src/salience/api/routes/hosted_project.py) binds approval to a specific command. Temporal carries the command and result metadata. Media stays in private storage. [ProjectJobWorkflow](../../src/salience/workflows/project.py) calls an activity that checks [current program access](../../src/salience/creative/project_host.py) and dispatches through the [project queue](../../src/salience/creative/project_queue.py). The registry separates project and exchange paths. Each worker needs the same registration and trusted tools.
-
-After a lost submit response, retry the identical request and inspect the job. Reconcile interrupted work before resuming. A missing generation pin requires a new job after provider configuration. No automatic switch occurs. The [review tool](../../src/salience/creative/project_review.py) binds the revision and exported bytes to the review. Local profile checks do not send files to platforms.
-
-## Workflow and adapter boundaries
-
-- **Intelligence.** The worker uses offline fixture sources by default. Configured RSS feeds or RSS search endpoints supply optional source material over HTTPS. The connector checks the allowed hostnames and applies the configured timeout and response size limits. Intelligence and selected-opportunity brief runs have their own API entry points. [Worker setup](../../src/salience/workflows/worker.py) · [RSS connector](../../src/salience/research/rss.py) · [Intelligence routes](../../src/salience/api/routes/intelligence.py)
-- **Creative and publication.** Niche-only dry-run creative work records the script and direction and skips provider submission. A brief with valid structured video intent yields a production plan with shots, then ends with `video_intent_production_unavailable` before rendering. Governed publication uses a separate request that refers to an existing ready package, account, approval and budget. The single-host worker supplies an in-process fixture publisher. [Creative workflow](../../src/salience/workflows/creative.py) · [Publication workflow](../../src/salience/workflows/publication.py) · [Control-plane adapter](../../src/salience/api/dependencies.py)
-- **Other configurations.** The base Compose file places Garage in the optional `storage` profile. Isolated P0, the opt-in signed V4 fixture routes, and routed publication qualification have separate configuration and entry points. [Base Compose configuration](../../compose.yaml) · [App factory](../../src/salience/api/app.py) · [P0 configuration](../../compose.p0.yaml) · [Routed publication configuration](../../deployment/v4/compose.routed-publication.yaml)
-
-The earlier diagrams remain available in the [architecture design archive](../design/README.md), the [V4 implementation blueprint](../v4/IMPLEMENTATION-BLUEPRINT.md#v4-overview), and the [historical Phase 1–9 interactive map](../salience-phase-1-9.architecture.html).
-
-## Governance and recovery
-
-The [legacy publication contract](../v4/legacy-dispatch-contract.md#governed-publication-stage) separates `CreativeService` from `YouTubePublisherAdapter`. The fixture has no live social publishing. The official YouTube Data API private-session design does not publish a video. Live providers are disabled by default.
-
-The earlier handoff made `ReadyToPublishPackage@v1` the only valid Phase-9 publishing input. A changed approval creates a new distribution and ready-package version. A package alone grants no authority. Check current rights, profile, disclosure, policy, approval, zero budget, account and G3 permit. Require `legacy:publication` and `legacy:publication:account:<UUID>`. Only `legacy:publication:reconcile:account:<UUID>` grants separate receipt readback. An expired permit cannot be renewed. A missing receipt does not authorize resubmission. Preserve conflicting close and publication evidence for typed recovery.
-
-Migration `0009_governed_publication` and later hardening introduced triggers that reject direct mutation of approved decisions. [Item 7](../v4/item7-evidence.json) covers identity and hold protections. Migrations 0040 and 0041 preserve account, receipt and paired schedule identities. Never downgrade populated data to weaker protections. Keep compatible workers for patched histories, retain sidecars and disable opt-in drivers during rollback. Continue-As-New preserves queued messages, original deadlines and message limits. [Runtime and wait contract](../v4/IMPLEMENTATION-BLUEPRINT.md#p1-item-6-local-runtime-and-wait-contract)
+- PostgreSQL: jobs, intelligence, creative and publication records, audit and cost records, and base goals, cycles, approvals and notifications. Schema changes are Alembic migrations in `migrations/`. Temporal also keeps its workflow history here in the Docker stack.
+- Temporal: workflow execution state. The worker polls the task queue named by `WORKER_TASK_QUEUE`.
+- Object storage (optional S3-compatible, Garage in the `storage` compose profile) and private project directories hold media for [creative projects](creative-projects.md).
