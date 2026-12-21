@@ -250,7 +250,7 @@ class InMemoryBaseStore:
             approval, status=status, decided_by=decided_by, decided_at=self._clock(), reason=reason
         )
         self._approvals[approval_id] = resolved
-        return resolved
+        return _copy_approval(resolved)
 
     async def escalate_approval(self, approval_id: str) -> Approval:
         approval = await self.get_approval(approval_id)
@@ -258,7 +258,7 @@ class InMemoryBaseStore:
             raise Conflict(f"approval {approval_id} is already {approval.status}")
         escalated = replace(approval, approver_kind="person")
         self._approvals[approval_id] = escalated
-        return escalated
+        return _copy_approval(escalated)
 
     async def list_due_approvals(self, now: datetime) -> list[Approval]:
         return [_copy_approval(a) for a in self._approvals.values() if a.status == "pending" and a.expires_at <= now]
