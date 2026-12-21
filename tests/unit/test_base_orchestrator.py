@@ -12,7 +12,8 @@ from salience.base.approvals import AIVerdict, ApprovalService, FixtureAIReviewe
 from salience.base.budgets import InMemoryBudgets
 from salience.base.contracts import Actor, Cycle, GoalSpec, PublishTarget
 from salience.base.orchestrator import Orchestrator
-from salience.base.store import Conflict, InMemoryBaseStore, InMemoryEvidence
+from salience.base.store import Conflict, CycleLimitReached, InMemoryBaseStore, InMemoryEvidence
+from salience.intelligence.video_intent import VideoIntent
 from support.base_fakes import FakePipeline
 
 OWNER = Actor("owner")
@@ -1675,3 +1676,35 @@ async def test_spend_line_when_the_video_is_ready_to_publish() -> None:
     assert (cycle.state, cycle.stage) == ("waiting", "publish_gate")
     ready = next(e for e in await env.store.list_events(cycle.cycle_id) if e.summary.startswith("The video is ready."))
     assert ready.summary == "The video is ready. Spent $0.00 of $2.00."
+
+
+INTENT = VideoIntent(
+    objective="Show a craft technique", visual_style="documentary", audience="beginners",
+    language="en", region="IE", duration_seconds=60, required_actions=("Show the artisan working",),
+    requires_subject_motion=True, allow_still_fallback=False,
+)
+
+
+@pytest.mark.asyncio
+async def test_max_cycles_refuses_extra_cycle() -> None:
+    env = await build("research_only", max_cycles=1)
+    await env.orch.start_cycle(env.goal_id, OWNER)
+    with pytest.raises(CycleLimitReached, match="^This goal has used all its cycles\\.$"):
+        await env.orch.start_cycle(env.goal_id, OWNER)
+    assert len(await env.store.list_cycles(env.goal_id)) == 1
+
+
+@pytest.mark.asyncio
+async def test_research_passes_video_intent() -> None:
+    env = await build("research_only", video_intent=INTENT)
+    cycle = await env.orch.start_cycle(env.goal_id, OWNER)
+    await env.orch.run_until_blocked(cycle.cycle_id)
+    assert env.pipeline.video_intents == [INTENT.model_dump(mode="json")]
+
+
+@pytest.mark.asyncio
+async def test_research_without_video_intent_passes_none() -> None:
+    env = await build("research_only")
+    cycle = await env.orch.start_cycle(env.goal_id, OWNER)
+    await env.orch.run_until_blocked(cycle.cycle_id)
+    assert env.pipeline.video_intents == [None]

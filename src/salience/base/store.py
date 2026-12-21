@@ -36,6 +36,11 @@ class NotFound(KeyError):
     pass
 
 
+class CycleLimitReached(ValueError):
+    def __init__(self) -> None:
+        super().__init__("This goal has used all its cycles.")
+
+
 @dataclass(frozen=True)
 class NewEvent:
     kind: str
@@ -219,7 +224,10 @@ class InMemoryBaseStore:
                 self._notify(goal.spec.workspace_id, cycle.cycle_id, new.kind, new.summary, new.detail)
 
     async def create_cycle(self, goal_id: str, events: Sequence[NewEvent]) -> Cycle:
-        await self.get_goal(goal_id)
+        goal = await self.get_goal(goal_id)
+        limit = goal.spec.max_cycles
+        if limit is not None and sum(c.goal_id == goal_id for c in self._cycles.values()) >= limit:
+            raise CycleLimitReached()
         cycle = Cycle(
             cycle_id=str(uuid4()),
             goal_id=goal_id,

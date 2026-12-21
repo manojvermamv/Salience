@@ -9,6 +9,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from salience.base.payloads import CycleData, Detail, Subject
+from salience.intelligence.video_intent import VideoIntent
 
 Mode = Literal["research_only", "draft", "approval", "sandbox_publish", "autonomous"]
 Gate = Literal["evidence", "create", "publish"]
@@ -68,6 +69,8 @@ class GoalSpec(BaseModel):
     target_profile_key: str = "fixture-short"
     target_profile_version: int = 1
     publish: PublishTarget | None = None
+    max_cycles: int | None = Field(default=None, ge=1)
+    video_intent: VideoIntent | None = None
 
     _ids_are_uuids = field_validator("workspace_id", "content_program_id", "creative_budget_id")(_uuid_string)
 

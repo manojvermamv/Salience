@@ -462,6 +462,7 @@ class Orchestrator:
                 niche=spec.niche,
                 dry_run=True,
                 idempotency_key=key,
+                video_intent=spec.video_intent.model_dump(mode="json") if spec.video_intent else None,
             ),
             self._control.get_intelligence,
         )

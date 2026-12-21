@@ -23,7 +23,7 @@ from salience.base.contracts import (
     subject_digest,
 )
 from salience.base.payloads import ClaimView, Subject, VerifiedClaim
-from salience.base.store import Conflict, NewEvent, Notification, NotFound
+from salience.base.store import Conflict, CycleLimitReached, NewEvent, Notification, NotFound
 
 T = TypeVar("T")
 Row = dict[str, Any]
@@ -263,7 +263,14 @@ class PostgresBaseStore(_Postgres):
 
     async def create_cycle(self, goal_id: str, events: Sequence[NewEvent]) -> Cycle:
         def work(connection: Conn) -> Cycle:
-            goal = _goal(self._load_goal(connection, goal_id))
+            goal = _goal(self._load_goal(connection, goal_id, lock=True))
+            limit = goal.spec.max_cycles
+            if limit is not None:
+                counted = connection.execute(
+                    "SELECT count(*) AS n FROM base_cycles WHERE goal_id = %s", (goal_id,)
+                ).fetchone()
+                if _required(counted)["n"] >= limit:
+                    raise CycleLimitReached()
             row = connection.execute(
                 f"""
                 INSERT INTO base_cycles (workspace_id, goal_id, state, stage, data)

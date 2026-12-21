@@ -164,3 +164,20 @@ async def test_claim_counts_match_pending_counts() -> None:
     assert await evidence.claim_counts(WS, PROG, [a, "unknown"]) == {a: (2, 1)}
     pending = {c["claim_id"]: (c["supporting"], c["contradicting"]) for c in await evidence.pending_claims(WS, PROG)}
     assert await evidence.claim_counts(WS, PROG, [a, b]) == pending
+
+
+@pytest.mark.asyncio
+async def test_video_intent_round_trips() -> None:
+    from salience.intelligence.video_intent import VideoIntent
+
+    intent = VideoIntent(
+        objective="Show a craft technique", visual_style="documentary", audience="beginners",
+        language="en", region="IE", duration_seconds=60, required_actions=("Show the artisan working",),
+        requires_subject_motion=True, allow_still_fallback=False,
+    )
+    store = InMemoryBaseStore()
+    goal = await store.create_goal(
+        GoalSpec(workspace_id=WS, content_program_id=PROG, niche="n", max_cycles=2, video_intent=intent)
+    )
+    loaded = await store.get_goal(goal.goal_id)
+    assert loaded.spec.video_intent == intent and loaded.spec.max_cycles == 2

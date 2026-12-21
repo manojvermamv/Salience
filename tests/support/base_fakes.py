@@ -25,6 +25,7 @@ class FakePipeline(InMemoryControlPlane):
         self.stall: set[str] = set()
         self.start_errors: dict[str, Exception] = {}
         self.calls: list[tuple[str, str]] = []
+        self.video_intents: list[dict[str, object] | None] = []
         # A start call of a method named here is recorded, then waits for the event (holding the cycle lock).
         self.hold_starts: dict[str, asyncio.Event] = {}
         self.holding = asyncio.Event()
@@ -93,6 +94,7 @@ class FakePipeline(InMemoryControlPlane):
         video_intent: dict[str, object] | None = None,
     ) -> ControlIntelligenceRun:
         await self._record("start_intelligence", idempotency_key)
+        self.video_intents.append(video_intent)
         return await self._intelligence(
             "research",
             workspace_id=workspace_id,

@@ -1,8 +1,10 @@
+import asyncio
 import os
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import psycopg
+from psycopg.types.json import Jsonb
 import pytest
 import pytest_asyncio
 
@@ -12,7 +14,7 @@ from salience.base.orchestrator import Orchestrator
 from salience.base.postgres import PostgresBaseStore, PostgresEvidence
 from salience.base.postgres_budgets import PostgresBudgets
 from salience.base.runtime import postgres_runtime
-from salience.base.store import Conflict, InMemoryEvidence, NewEvent, NotFound
+from salience.base.store import Conflict, CycleLimitReached, InMemoryEvidence, NewEvent, NotFound
 from salience.intelligence.contracts import ClaimInput, FetchInput, SourceInput
 from salience.intelligence.repository import IntelligenceRepository
 from salience.workflows.persistence import CanonicalJobStore
@@ -600,3 +602,43 @@ async def test_claim_decisions_are_append_only(seeded) -> None:
     with pytest.raises(psycopg.Error):
         sql("DELETE FROM base_claim_decisions WHERE approval_id = %s", (approval.approval_id,))
     assert len(await store.rejected_claim_ids(approval.approval_id)) == 1
+
+
+@pytest.mark.asyncio
+async def test_concurrent_starts_respect_max_cycles(seeded) -> None:
+    store = PostgresBaseStore(DATABASE_URL)
+    goal = await store.create_goal(spec_for(seeded, max_cycles=1))
+    results = await asyncio.gather(
+        store.create_cycle(goal.goal_id, []), store.create_cycle(goal.goal_id, []), return_exceptions=True
+    )
+    assert sum(isinstance(r, CycleLimitReached) for r in results) == 1
+    assert len(await store.list_cycles(goal.goal_id)) == 1
+    with pytest.raises(CycleLimitReached, match="This goal has used all its cycles."):
+        await store.create_cycle(goal.goal_id, [])
+
+
+@pytest.mark.asyncio
+async def test_goal_without_new_fields_loads(seeded) -> None:
+    store = PostgresBaseStore(DATABASE_URL)
+    goal = await store.create_goal(spec_for(seeded))
+    old = goal.spec.model_dump(mode="json")
+    del old["max_cycles"], old["video_intent"]
+    sql("UPDATE base_goals SET spec = %s WHERE id = %s", (Jsonb(old), goal.goal_id))
+    loaded = await store.get_goal(goal.goal_id)
+    assert loaded.spec.max_cycles is None and loaded.spec.video_intent is None
+    assert (await store.create_cycle(goal.goal_id, [])).goal_id == goal.goal_id
+
+
+@pytest.mark.asyncio
+async def test_video_intent_round_trips(seeded) -> None:
+    from salience.intelligence.video_intent import VideoIntent
+
+    intent = VideoIntent(
+        objective="Show a craft technique", visual_style="documentary", audience="beginners",
+        language="en", region="IE", duration_seconds=60, required_actions=("Show the artisan working",),
+        requires_subject_motion=True, allow_still_fallback=False,
+    )
+    store = PostgresBaseStore(DATABASE_URL)
+    goal = await store.create_goal(spec_for(seeded, max_cycles=3, video_intent=intent))
+    loaded = await store.get_goal(goal.goal_id)
+    assert loaded.spec.video_intent == intent and loaded.spec.max_cycles == 3
