@@ -1,0 +1,221 @@
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from salience import cli
+from salience.base_cli import add_base_parser, run_base_command
+from salience.sdk import base as sdk
+from salience.sdk.base import BaseApiError
+
+
+def _goal(goal_id: str = "g1", stopped: bool = False) -> sdk.GoalView:
+    return sdk.GoalView(goal_id=goal_id, spec={"niche": "tea"}, stopped=stopped)
+
+
+def _cycle(cycle_id: str = "c1") -> sdk.CycleView:
+    return sdk.CycleView(cycle_id=cycle_id, goal_id="g1", state="running", stage="research")
+
+
+def _approval(digest: str = "d1") -> sdk.ApprovalView:
+    return sdk.ApprovalView(
+        approval_id="a1", cycle_id="c1", gate="create", status="pending", approver_kind="person",
+        summary="s", subject_sha256=digest,
+    )
+
+
+class FakeClient:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
+        self.digest = "d1"
+        self.error: BaseApiError | None = None
+
+    def _record(self, name: str, *args: Any, **kwargs: Any) -> None:
+        self.calls.append((name, args, kwargs))
+
+    def create_goal(self, spec): self._record("create_goal", spec); return _goal()
+    def list_goals(self, workspace_id): self._record("list_goals", workspace_id); return [_goal()]
+    def get_goal(self, goal_id): self._record("get_goal", goal_id); return _goal(goal_id)
+    def goal_cycles(self, goal_id): self._record("goal_cycles", goal_id); return [_cycle()]
+    def set_mode(self, goal_id, mode, overrides=None): self._record("set_mode", goal_id, mode); return _goal(goal_id)
+    def stop_goal(self, goal_id): self._record("stop_goal", goal_id); return _goal(goal_id, True)
+    def start_goal(self, goal_id): self._record("start_goal", goal_id); return _goal(goal_id)
+    def start_cycle(self, goal_id): self._record("start_cycle", goal_id); return _cycle()
+    def get_cycle(self, cycle_id): self._record("get_cycle", cycle_id); return _cycle(cycle_id)
+    def resume_cycle(self, cycle_id): self._record("resume_cycle", cycle_id); return _cycle(cycle_id)
+    def end_cycle(self, cycle_id): self._record("end_cycle", cycle_id); return _cycle(cycle_id)
+    def run(self, spec): self._record("run", spec); return sdk.RunView(goal=_goal(), cycle=_cycle())
+    def list_approvals(self, status=None): self._record("list_approvals", status); return [_approval()]
+    def get_approval(self, approval_id): self._record("get_approval", approval_id); return _approval(self.digest)
+
+    def decide(self, approval_id, *, action, reason, subject_sha256, rejected_claim_ids=()):
+        self._record(
+            "decide", approval_id, action=action, reason=reason, subject_sha256=subject_sha256,
+            rejected_claim_ids=list(rejected_claim_ids),
+        )
+        if self.error:
+            raise self.error
+        return _approval()
+
+    def stop_all(self, workspace_id, reason):
+        self._record("stop_all", workspace_id, reason)
+        return sdk.StopAllView(stopped=sdk.StopAllResult(goals_stopped=1, cycles_stopped=2), status=sdk.StatusView())
+
+    def status(self, workspace_id): self._record("status", workspace_id); return sdk.StatusView(all_quiet=True)
+    def notifications(self): self._record("notifications"); return []
+    def add_reviewer(self, name): self._record("add_reviewer", name); return sdk.ReviewerView(name=name, token="t")
+
+
+def _run(argv: list[str], client: FakeClient) -> Any:
+    parser = argparse.ArgumentParser(prog="base")
+    add_base_parser(parser)
+    return run_base_command(parser.parse_args(argv), client)  # type: ignore[arg-type]
+
+
+GOAL_FLAGS = ["--workspace-id", "w1", "--program-id", "p1", "--niche", "tea"]
+
+
+def test_goal_create_builds_spec_and_omits_unset() -> None:
+    client = FakeClient()
+    out = _run(["goal", "create", *GOAL_FLAGS, "--mode", "approval", "--max-cycles", "3"], client)
+    assert client.calls == [(
+        "create_goal",
+        ({"workspace_id": "w1", "content_program_id": "p1", "niche": "tea", "mode": "approval", "max_cycles": 3},),
+        {},
+    )]
+    assert out["goal_id"] == "g1"
+    json.dumps(out)
+
+
+def test_goal_commands() -> None:
+    client = FakeClient()
+    assert _run(["goals", "--workspace-id", "w1"], client)[0]["goal_id"] == "g1"
+    _run(["goal", "show", "g1"], client)
+    assert _run(["goal", "cycles", "g1"], client)[0]["cycle_id"] == "c1"
+    _run(["goal", "mode", "g1", "approval"], client)
+    assert _run(["goal", "stop", "g1"], client)["stopped"] is True
+    _run(["goal", "start", "g1"], client)
+    assert [c[0] for c in client.calls] == [
+        "list_goals", "get_goal", "goal_cycles", "set_mode", "stop_goal", "start_goal",
+    ]
+    assert client.calls[3][1] == ("g1", "approval")
+
+
+def test_cycle_commands() -> None:
+    client = FakeClient()
+    for sub in ("start", "show", "resume", "end"):
+        assert _run(["cycle", sub, "g1" if sub == "start" else "c1"], client)["state"] == "running"
+    assert [c[0] for c in client.calls] == ["start_cycle", "get_cycle", "resume_cycle", "end_cycle"]
+
+
+def test_run_builds_spec_without_max_cycles() -> None:
+    client = FakeClient()
+    out = _run(["run", *GOAL_FLAGS, "--max-cycle-spend-micros", "500", "--creative-budget-id", "b1"], client)
+    assert client.calls[0][1][0] == {
+        "workspace_id": "w1", "content_program_id": "p1", "niche": "tea",
+        "max_cycle_spend_micros": 500, "creative_budget_id": "b1",
+    }
+    assert out["goal"]["goal_id"] == "g1"
+
+
+def test_run_reads_video_intent_file(tmp_path: Path) -> None:
+    client = FakeClient()
+    bad = tmp_path / "bad.json"
+    bad.write_text("{not json")
+    with pytest.raises(SystemExit) as exc:
+        _run(["run", *GOAL_FLAGS, "--video-intent-json", str(bad)], client)
+    assert exc.value.code == 2
+    invalid = tmp_path / "invalid.json"
+    invalid.write_text('{"nonsense": 1}')
+    with pytest.raises(SystemExit):
+        _run(["run", *GOAL_FLAGS, "--video-intent-json", str(invalid)], client)
+    with pytest.raises(SystemExit):
+        _run(["run", *GOAL_FLAGS, "--video-intent-json", str(tmp_path / "missing.json")], client)
+    assert client.calls == []
+
+
+def test_approval_listing_and_show() -> None:
+    client = FakeClient()
+    assert _run(["approvals", "--status", "pending"], client)[0]["approval_id"] == "a1"
+    assert _run(["approval", "show", "a1"], client)["subject_sha256"] == "d1"
+    assert client.calls[0] == ("list_approvals", ("pending",), {})
+
+
+def test_decide_reads_digest_then_decides() -> None:
+    client = FakeClient()
+    client.digest = "fresh"
+    _run(["approval", "decide", "a1", "--reject", "--reason", "bad", "--reject-claim", "x", "--reject-claim", "y"], client)
+    assert [c[0] for c in client.calls] == ["get_approval", "decide"]
+    assert client.calls[1][2] == {
+        "action": "reject", "reason": "bad", "subject_sha256": "fresh", "rejected_claim_ids": ["x", "y"],
+    }
+    client.calls.clear()
+    _run(["approval", "decide", "a1", "--approve", "--reason", "ok"], client)
+    assert client.calls[1][2]["action"] == "approve"
+
+
+def test_decide_requires_one_of_approve_reject() -> None:
+    with pytest.raises(SystemExit):
+        _run(["approval", "decide", "a1", "--reason", "x"], FakeClient())
+    with pytest.raises(SystemExit):
+        _run(["approval", "decide", "a1", "--approve", "--reject", "--reason", "x"], FakeClient())
+
+
+def test_stop_all_status_notifications_reviewer() -> None:
+    client = FakeClient()
+    assert _run(["stop-all", "--workspace-id", "w1", "--reason", "panic"], client)["stopped"]["goals_stopped"] == 1
+    assert _run(["status", "--workspace-id", "w1"], client)["all_quiet"] is True
+    assert _run(["notifications"], client) == []
+    assert _run(["reviewer", "add", "Sam"], client)["name"] == "Sam"
+    assert client.calls[0][1] == ("w1", "panic")
+
+
+def test_decide_conflict_is_a_plain_error(monkeypatch, capsys) -> None:
+    fake = FakeClient()
+    fake.error = BaseApiError(409, "The request changed since it was read.")
+    monkeypatch.setenv("CONTROL_PLANE_TOKEN", "tok")
+    monkeypatch.setattr("salience.base_cli.BaseClient", lambda url, token: fake)
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["base", "approval", "decide", "a1", "--approve", "--reason", "ok"])
+    assert exc.value.code == 2
+    err = capsys.readouterr().err
+    assert "409: The request changed since it was read." in err
+    assert "Traceback" not in err
+
+
+def test_unreachable_api_error_has_no_status_prefix(monkeypatch, capsys) -> None:
+    fake = FakeClient()
+    fake.error = BaseApiError(0, "Could not reach the Salience API at http://x.")
+    monkeypatch.setenv("CONTROL_PLANE_TOKEN", "tok")
+    monkeypatch.setattr("salience.base_cli.BaseClient", lambda url, token: fake)
+    with pytest.raises(SystemExit):
+        cli.main(["base", "approval", "decide", "a1", "--approve", "--reason", "ok"])
+    err = capsys.readouterr().err
+    assert "0:" not in err and "Could not reach the Salience API" in err
+
+
+def test_missing_token_is_a_plain_error(monkeypatch, capsys) -> None:
+    monkeypatch.delenv("CONTROL_PLANE_TOKEN", raising=False)
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["base", "status", "--workspace-id", "w1"])
+    assert exc.value.code == 2
+    assert "Set CONTROL_PLANE_TOKEN to the owner or reviewer token." in capsys.readouterr().err
+
+
+def test_main_prints_json_and_uses_env_url(monkeypatch, capsys) -> None:
+    seen: dict[str, str] = {}
+
+    def make(url: str, token: str) -> FakeClient:
+        seen.update(url=url, token=token)
+        return FakeClient()
+
+    monkeypatch.setenv("CONTROL_PLANE_TOKEN", "tok")
+    monkeypatch.setenv("SALIENCE_CONTROL_URL", "http://example:9")
+    monkeypatch.setattr("salience.base_cli.BaseClient", make)
+    cli.main(["base", "status", "--workspace-id", "w1"])
+    assert json.loads(capsys.readouterr().out)["all_quiet"] is True
+    assert seen == {"url": "http://example:9", "token": "tok"}
