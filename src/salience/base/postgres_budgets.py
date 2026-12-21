@@ -11,6 +11,7 @@ from psycopg.rows import tuple_row
 from salience.base.budgets import (
     CycleBudget,
     DrawnBudget,
+    GoalBudgetUnavailable,
     GoalBudgetUsedUp,
     Spend,
     remaining_micros,
@@ -57,7 +58,7 @@ class PostgresBudgets(_Postgres):
                 or parent["workspace_id"] != spec.workspace_id
                 or parent["content_program_id"] not in (None, spec.content_program_id)
             ):
-                raise GoalBudgetUsedUp("the goal's budget is missing, not active, or belongs elsewhere")
+                raise GoalBudgetUnavailable("the goal's budget is missing, not active, or belongs elsewhere")
             # Every cycle budget drawn from this goal budget, whichever goal opened it.
             drawn_rows = connection.execute(
                 """

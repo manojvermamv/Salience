@@ -1193,6 +1193,8 @@ async def test_recheck_carries_real_counts() -> None:
 
 
 USED_UP = "The goal's budget is used up."
+BUDGET_UNAVAILABLE = "This goal's budget is missing or closed."
+UNKNOWN_BUDGET = "00000000-0000-4000-8000-000000000006"
 NO_ALLOWANCE = "This cycle has no spending allowance."
 
 
@@ -1240,11 +1242,24 @@ async def test_dry_run_create_subject_is_unchanged() -> None:
     assert await env.budgets.cycle_spend(cycle.cycle_id) is None
 
 
+async def _creative_running(env: Env) -> Cycle:
+    """A cycle whose creative run is still going, so its budget stays open."""
+    env.pipeline.stall = {"creative"}
+    cycle = await _run_cycle(env)
+    assert (cycle.state, cycle.stage) == ("running", "creative")
+    return cycle
+
+
+async def _finish_creative(env: Env, cycle: Cycle) -> Cycle:
+    job_id = cycle.data["creative_job_id"]
+    env.pipeline._creative_runs[job_id] = replace(env.pipeline._creative_runs[job_id], state="succeeded")
+    return await env.orch.run_until_blocked(cycle.cycle_id)
+
+
 @pytest.mark.asyncio
 async def test_used_up_goal_budget_holds_cycle() -> None:
     env = await build("draft", max_cycle_spend_micros=1_000_000, creative_budget_id=BUDGET, goal_limit=1_000_000)
-    first = await _run_cycle(env)
-    assert first.state == "ended_at_ceiling"
+    await _creative_running(env)
     second = await _run_cycle(env)
     assert (second.state, second.stage) == ("held", "create_gate")
     assert await env.last_summary(second.cycle_id) == USED_UP
@@ -1256,18 +1271,73 @@ async def test_used_up_goal_budget_holds_cycle() -> None:
 
 
 @pytest.mark.asyncio
-async def test_tick_closes_finished_budgets_so_a_held_cycle_can_resume() -> None:
+async def test_just_finished_sibling_does_not_hold_the_next_cycle() -> None:
     env = await build("draft", max_cycle_spend_micros=1_000_000, creative_budget_id=BUDGET, goal_limit=1_000_000)
     first = await _run_cycle(env)
+    assert first.state == "ended_at_ceiling"
+    # No tick ran, so the first cycle's budget is still open when the second reaches the create gate.
+    second = await _run_cycle(env)
+    assert second.state == "ended_at_ceiling"
+    assert second.data["cycle_budget_id"] != first.data["cycle_budget_id"]
+    assert USED_UP not in [e.summary for e in await env.store.list_events(second.cycle_id)]
+    assert env.methods().count("start_creative") == 2
+
+
+@pytest.mark.asyncio
+async def test_finished_sibling_that_spent_the_whole_budget_still_holds() -> None:
+    env = await build("draft", max_cycle_spend_micros=1_000_000, creative_budget_id=BUDGET, goal_limit=1_000_000)
+    first = await _creative_running(env)
+    env.budgets.record_spend(first.cycle_id, 1_000_000)
+    first = await _finish_creative(env, first)
+    assert first.state == "ended_at_ceiling"
+    second = await _run_cycle(env)
+    assert (second.state, second.stage) == ("held", "create_gate")
+    assert await env.last_summary(second.cycle_id) == USED_UP
+
+
+@pytest.mark.asyncio
+async def test_held_cycle_resumes_once_the_budget_frees_up() -> None:
+    env = await build("draft", max_cycle_spend_micros=1_000_000, creative_budget_id=BUDGET, goal_limit=1_000_000)
+    first = await _creative_running(env)
     second = await _run_cycle(env)
     assert second.state == "held"
-    await env.orch.tick()
-    assert await env.budgets.close_finished() == 0
+    env.pipeline.stall = set()
+    first = await _finish_creative(env, first)
+    assert first.state == "ended_at_ceiling"
     second = await env.orch.resume(second.cycle_id, OWNER)
     second = await env.orch.run_until_blocked(second.cycle_id)
     assert second.state == "ended_at_ceiling"
     assert second.data["cycle_budget_id"] != first.data["cycle_budget_id"]
     await env.assert_clean_summaries(second.cycle_id)
+
+
+@pytest.mark.asyncio
+async def test_tick_closes_finished_cycle_budgets() -> None:
+    env = await build("draft", max_cycle_spend_micros=1_000_000, creative_budget_id=BUDGET)
+    first = await _run_cycle(env)
+    assert first.state == "ended_at_ceiling"
+    closed: list[int] = []
+    original = env.budgets.close_finished
+
+    async def spy() -> int:
+        closed.append(await original())
+        return closed[-1]
+
+    env.budgets.close_finished = spy
+    await env.orch.tick()
+    assert closed == [1]
+
+
+@pytest.mark.asyncio
+async def test_missing_goal_budget_holds_with_its_own_sentence() -> None:
+    env = await build("draft", max_cycle_spend_micros=1_000_000, creative_budget_id=UNKNOWN_BUDGET)
+    cycle = await _run_cycle(env)
+    assert (cycle.state, cycle.stage) == ("held", "create_gate")
+    assert await env.last_summary(cycle.cycle_id) == BUDGET_UNAVAILABLE
+    assert cycle.data["held_reason"] == BUDGET_UNAVAILABLE
+    assert [a for a in await env.store.list_approvals(cycle_id=cycle.cycle_id) if a.gate == "create"] == []
+    assert "start_creative" not in env.methods()
+    await env.assert_clean_summaries(cycle.cycle_id)
 
 
 @pytest.mark.asyncio

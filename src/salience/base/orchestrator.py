@@ -12,7 +12,7 @@ from typing import Any, Literal
 from salience.api.dependencies import ControlCreativeRun, ControlPlane, ControlPublicationRun
 from salience.base import policy
 from salience.base.approvals import ApprovalService
-from salience.base.budgets import BudgetPort, GoalBudgetUsedUp
+from salience.base.budgets import BudgetPort, CycleBudget, GoalBudgetUnavailable, GoalBudgetUsedUp
 from salience.base.contracts import (
     STAGES,
     TERMINAL_STATES,
@@ -38,6 +38,7 @@ EVERY_CLAIM_TURNED_DOWN = "Every claim for this program was turned down."
 NOTHING_MARKED_SENTENCE = "Nothing was marked; the same claims will be asked again."
 PARKED_SENTENCE = "This cycle hit an internal error and was parked."
 GOAL_BUDGET_USED_UP = "The goal's budget is used up."
+GOAL_BUDGET_UNAVAILABLE = "This goal's budget is missing or closed."
 NO_ALLOWANCE_REASON = "this cycle has no spending allowance"
 
 ZERO_SPEND_SENTENCE = (
@@ -594,7 +595,9 @@ class Orchestrator:
             if spec.max_cycle_spend_micros > 0:
                 # Open the cycle's budget first so whoever approves sees the exact ceiling it will run under.
                 try:
-                    budget = await self._budgets.open_cycle_budget(goal=goal, cycle_id=cycle.cycle_id)
+                    budget = await self._open_cycle_budget(goal, cycle.cycle_id)
+                except GoalBudgetUnavailable:
+                    return self._held(cycle, data, GOAL_BUDGET_UNAVAILABLE)
                 except GoalBudgetUsedUp:
                     return self._held(cycle, data, GOAL_BUDGET_USED_UP)
                 data["cycle_budget_id"] = budget.budget_id
@@ -634,6 +637,20 @@ class Orchestrator:
                 detail={"gate": gate, "approval_id": approval.approval_id},
             )
         return await self._on_decision(cycle, goal, data, approval)
+
+    async def _open_cycle_budget(self, goal: Goal, cycle_id: str) -> CycleBudget:
+        """Open the cycle's budget; when the goal's budget looks used up, close finished cycles' budgets and retry once.
+
+        Budgets otherwise close only on the next tick, so a sibling cycle that just finished would
+        still hold its whole limit. A missing or closed goal budget is not retried: closing cannot fix it.
+        """
+        try:
+            return await self._budgets.open_cycle_budget(goal=goal, cycle_id=cycle_id)
+        except GoalBudgetUnavailable:
+            raise
+        except GoalBudgetUsedUp:
+            await self._budgets.close_finished()
+            return await self._budgets.open_cycle_budget(goal=goal, cycle_id=cycle_id)
 
     def _continue_to_brief(self, cycle: Cycle, data: CycleData, verified: list[VerifiedClaim]) -> Step:
         """No claim needs a check here. The brief stage still holds when the brief carries no verified claim."""

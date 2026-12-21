@@ -3,7 +3,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from salience.base.budgets import GoalBudgetUsedUp, InMemoryBudgets, Spend
+from salience.base.budgets import GoalBudgetUnavailable, GoalBudgetUsedUp, InMemoryBudgets, Spend
 from salience.base.contracts import Goal, GoalSpec
 from salience.base.store import InMemoryBaseStore
 
@@ -91,12 +91,21 @@ async def test_used_up_goal_budget_raises() -> None:
     first = await store.create_cycle(goal.goal_id, [])
     await budgets.open_cycle_budget(goal=goal, cycle_id=first.cycle_id)
     second = await store.create_cycle(goal.goal_id, [])
-    with pytest.raises(GoalBudgetUsedUp):
+    with pytest.raises(GoalBudgetUsedUp) as raised:
         await budgets.open_cycle_budget(goal=goal, cycle_id=second.cycle_id)
+    assert not isinstance(raised.value, GoalBudgetUnavailable)
     assert await budgets.cycle_spend(second.cycle_id) is None
-    # A goal budget the port does not know has nothing to draw on.
-    with pytest.raises(GoalBudgetUsedUp):
-        await InMemoryBudgets({}, store=store).open_cycle_budget(goal=goal, cycle_id=second.cycle_id)
+
+
+@pytest.mark.asyncio
+async def test_unknown_goal_budget_is_unavailable() -> None:
+    store = InMemoryBaseStore()
+    goal = await spending_goal(store, 1_000_000)
+    cycle = await store.create_cycle(goal.goal_id, [])
+    with pytest.raises(GoalBudgetUnavailable):
+        await InMemoryBudgets({}, store=store).open_cycle_budget(goal=goal, cycle_id=cycle.cycle_id)
+    # Callers that only know "used up" still catch it.
+    assert issubclass(GoalBudgetUnavailable, GoalBudgetUsedUp)
 
 
 @pytest.mark.asyncio

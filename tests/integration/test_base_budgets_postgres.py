@@ -9,13 +9,17 @@ import psycopg
 import pytest
 import pytest_asyncio
 
-from salience.base.budgets import CycleBudget, GoalBudgetUsedUp, Spend
-from salience.base.contracts import Goal, GoalSpec
+from salience.base.approvals import ApprovalService, FixtureAIReviewer
+from salience.base.budgets import CycleBudget, GoalBudgetUnavailable, GoalBudgetUsedUp, Spend
+from salience.base.contracts import Actor, Goal, GoalSpec
+from salience.base.orchestrator import Orchestrator
 from salience.base.postgres import PostgresBaseStore
 from salience.base.postgres_budgets import PostgresBudgets
+from salience.base.store import InMemoryEvidence
 from salience.governance.cost_repository import CostReservationRepository
 from salience.governance.costs import BudgetExceeded
 from salience.workflows.persistence import CanonicalJobStore
+from support.base_fakes import FakePipeline
 
 DATABASE_URL = os.environ.get("TEST_DATABASE_URL", "")
 
@@ -111,8 +115,9 @@ async def test_postgres_cycle_budget_limits_and_idempotency(seeded) -> None:
     second = await budgets.open_cycle_budget(goal=goal, cycle_id=cycles[1].cycle_id)
     third = await budgets.open_cycle_budget(goal=goal, cycle_id=cycles[2].cycle_id)
     assert (second.limit_micros, third.limit_micros) == (1_000_000, 500_000)
-    with pytest.raises(GoalBudgetUsedUp):
+    with pytest.raises(GoalBudgetUsedUp) as raised:
         await budgets.open_cycle_budget(goal=goal, cycle_id=cycles[3].cycle_id)
+    assert not isinstance(raised.value, GoalBudgetUnavailable)
     assert sql("SELECT 1 FROM base_cycle_budgets WHERE cycle_id = %s", (cycles[3].cycle_id,)) == []
 
     reserve_directly(first.budget_id, 300_000)
@@ -173,7 +178,7 @@ async def test_goals_sharing_a_budget_never_exceed_it(seeded) -> None:
 
 
 @pytest.mark.asyncio
-async def test_missing_inactive_or_foreign_goal_budget_is_used_up(seeded) -> None:
+async def test_missing_inactive_or_foreign_goal_budget_is_unavailable(seeded) -> None:
     workspace_id, program_id = seeded
     store = PostgresBaseStore(DATABASE_URL)
     budgets = PostgresBudgets(DATABASE_URL)
@@ -189,7 +194,7 @@ async def test_missing_inactive_or_foreign_goal_budget_is_used_up(seeded) -> Non
     for parent in candidates:
         goal = await spending_goal(store, seeded, parent, 1_000_000)
         cycle = await store.create_cycle(goal.goal_id, [])
-        with pytest.raises(GoalBudgetUsedUp):
+        with pytest.raises(GoalBudgetUnavailable):
             await budgets.open_cycle_budget(goal=goal, cycle_id=cycle.cycle_id)
 
 
@@ -239,3 +244,36 @@ async def test_ledger_holds_a_cycle_to_its_ceiling() -> None:
     assert await budgets.cycle_spend(cycle.cycle_id) == Spend(limit_micros=100, committed_micros=100)
     with pytest.raises(BudgetExceeded, match="exceed"):
         await ledger.reserve_for_effect(**{**on_cycle, "reservation_key": f"more-{uuid4()}"}, estimated_micros=1)
+
+
+@pytest.mark.asyncio
+async def test_missing_or_inactive_goal_budget_holds_with_its_own_sentence(seeded) -> None:
+    workspace_id, program_id = seeded
+    store = PostgresBaseStore(DATABASE_URL)
+    evidence = InMemoryEvidence()
+    evidence.add(workspace_id, program_id, "claim 0", supporting=1)
+    pipeline = FakePipeline(evidence)
+    pipeline.register(workspace_id, program_id, "n")
+    orch = Orchestrator(
+        store=store,
+        control=pipeline,
+        approvals=ApprovalService(store, ai=FixtureAIReviewer()),
+        evidence=evidence,
+        budgets=PostgresBudgets(DATABASE_URL),
+    )
+    for parent in (str(uuid4()), goal_budget(workspace_id, program_id, "5.000000", status="closed")):
+        goal = await store.create_goal(
+            GoalSpec(
+                workspace_id=workspace_id,
+                content_program_id=program_id,
+                niche="n",
+                mode="draft",
+                max_cycle_spend_micros=1_000_000,
+                creative_budget_id=parent,
+            )
+        )
+        cycle = await orch.start_cycle(goal.goal_id, Actor("owner"))
+        cycle = await orch.run_until_blocked(cycle.cycle_id)
+        assert (cycle.state, cycle.stage) == ("held", "create_gate")
+        assert (await store.list_events(cycle.cycle_id))[-1].summary == "This goal's budget is missing or closed."
+        assert sql("SELECT 1 FROM base_cycle_budgets WHERE cycle_id = %s", (cycle.cycle_id,)) == []

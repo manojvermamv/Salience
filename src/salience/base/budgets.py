@@ -29,7 +29,14 @@ class Spend:
 
 
 class GoalBudgetUsedUp(Exception):
-    """The goal's budget has nothing left for another cycle (or is missing or not active)."""
+    """The goal's budget has nothing left for another cycle."""
+
+
+class GoalBudgetUnavailable(GoalBudgetUsedUp):
+    """The goal's budget is missing, not active, or belongs to another workspace or program.
+
+    A subclass so callers that only know "used up" still refuse to spend; waiting cannot fix it.
+    """
 
 
 class DrawnBudget(NamedTuple):
@@ -116,7 +123,7 @@ class InMemoryBudgets:
             return CycleBudget(cycle_id, existing.budget_id, existing.limit_micros)
         goal_limit = self._goal_limits.get(goal_budget_id)
         if goal_limit is None:
-            raise GoalBudgetUsedUp("the goal's budget does not exist")
+            raise GoalBudgetUnavailable("the goal's budget does not exist")
         drawn = [
             DrawnBudget(r.open, r.limit_micros, r.committed_micros)
             for r in self._cycles.values()
