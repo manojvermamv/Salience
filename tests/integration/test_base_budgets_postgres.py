@@ -186,6 +186,27 @@ async def test_concurrent_cycle_budgets_never_exceed_goal_budget(seeded) -> None
 
 
 @pytest.mark.asyncio
+async def test_concurrent_cycle_budgets_hold_under_a_stricter_default_isolation(seeded, monkeypatch) -> None:
+    # A database whose default is REPEATABLE READ would read a stale snapshot after waiting for the
+    # goal budget's lock; opening a cycle budget sets READ COMMITTED itself.
+    monkeypatch.setenv("PGOPTIONS", r"-c default_transaction_isolation=repeatable\ read")
+    workspace_id, program_id = seeded
+    store = PostgresBaseStore(DATABASE_URL)
+    budgets = PostgresBudgets(DATABASE_URL)
+    for _ in range(3):
+        goal = await spending_goal(store, seeded, goal_budget(workspace_id, program_id, "1.000000"), 1_000_000)
+        cycles = [await store.create_cycle(goal.goal_id, []) for _ in range(4)]
+        results = await asyncio.gather(
+            *(budgets.open_cycle_budget(goal=goal, cycle_id=c.cycle_id) for c in cycles), return_exceptions=True
+        )
+        assert len([r for r in results if isinstance(r, CycleBudget)]) == 1, results
+        ((total,),) = sql(
+            "SELECT COALESCE(sum(limit_micros), 0) FROM base_cycle_budgets WHERE goal_id = %s", (goal.goal_id,)
+        )
+        assert total == 1_000_000
+
+
+@pytest.mark.asyncio
 async def test_goals_sharing_a_budget_never_exceed_it(seeded) -> None:
     workspace_id, program_id = seeded
     store = PostgresBaseStore(DATABASE_URL)

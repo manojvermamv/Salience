@@ -6,6 +6,7 @@ Spend is read with the ledger's own definition of committed money
 
 from datetime import datetime
 
+import psycopg
 from psycopg.rows import tuple_row
 
 from salience.base.budgets import (
@@ -36,7 +37,12 @@ class PostgresBudgets(_Postgres):
 
         def work(connection: Conn) -> CycleBudget:
             # Locking the goal's budget row serialises every cycle budget drawn from it, across
-            # processes, so two cycles can never both take the same remainder.
+            # processes, so two cycles can never both take the same remainder. That holds only under
+            # READ COMMITTED, where each statement after the lock wait reads what the previous holder
+            # committed. Under REPEATABLE READ or SERIALIZABLE the reads after the wait would use the
+            # snapshot taken before it, and every waiter would take the same remainder again. So the
+            # level is set here rather than left to the database default.
+            connection.isolation_level = psycopg.IsolationLevel.READ_COMMITTED
             parent = connection.execute(
                 """
                 SELECT limit_amount, status, currency, workspace_id::text AS workspace_id,
