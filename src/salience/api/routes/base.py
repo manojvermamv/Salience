@@ -1,8 +1,10 @@
 import functools
 import hashlib
+import logging
 import secrets
 from datetime import datetime
 from typing import Literal
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict
@@ -12,6 +14,7 @@ from salience.base.runtime import BaseRuntime
 from salience.base.store import Conflict, NotFound
 
 router = APIRouter(prefix="/v1/base", tags=["base"])
+logger = logging.getLogger("salience.api.base")
 
 
 class ModeRequest(BaseModel):
@@ -52,6 +55,14 @@ def _errors(handler):
     return wrapper
 
 
+def _id(value: str) -> str:
+    """A path id; a malformed one is treated like an unknown one."""
+    try:
+        return str(UUID(value))
+    except ValueError:
+        raise NotFound(value) from None
+
+
 def _runtime(request: Request) -> BaseRuntime:
     return request.app.state.base
 
@@ -73,6 +84,18 @@ async def owner_only(who: Actor = Depends(actor)) -> Actor:
     if who.kind != "owner":
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the owner can do this.")
     return who
+
+
+async def _advance_saved(runtime: BaseRuntime, cycle_id: str) -> Cycle | None:
+    """Advance a cycle after a change that is already saved; a failure here is logged, not reported.
+
+    The background runner retries the cycle. Returns None when advancing failed.
+    """
+    try:
+        return await runtime.orchestrator.run_until_blocked(cycle_id)
+    except Exception:
+        logger.exception("Advancing cycle %s after a saved change failed", cycle_id)
+        return None
 
 
 def _iso(value: datetime | None) -> str | None:
@@ -120,12 +143,14 @@ async def create_goal(spec: GoalSpec, request: Request, _: Actor = Depends(owner
 @router.get("/goals/{goal_id}")
 @_errors
 async def get_goal(goal_id: str, request: Request, _: Actor = Depends(actor)) -> dict:
+    goal_id = _id(goal_id)
     return _goal_view(await _runtime(request).store.get_goal(goal_id))
 
 
 @router.post("/goals/{goal_id}/mode")
 @_errors
 async def set_mode(goal_id: str, body: ModeRequest, request: Request, _: Actor = Depends(owner_only)) -> dict:
+    goal_id = _id(goal_id)
     store = _runtime(request).store
     overrides = body.overrides
     if overrides is None:
@@ -136,24 +161,29 @@ async def set_mode(goal_id: str, body: ModeRequest, request: Request, _: Actor =
 @router.post("/goals/{goal_id}/stop")
 @_errors
 async def stop_goal(goal_id: str, request: Request, who: Actor = Depends(owner_only)) -> dict:
+    goal_id = _id(goal_id)
     runtime = _runtime(request)
     goal = await runtime.orchestrator.stop_goal(goal_id, who)
-    await runtime.orchestrator.tick()
+    for cycle in await runtime.store.list_cycles(goal_id):
+        if cycle.state in ("running", "waiting"):
+            await _advance_saved(runtime, cycle.cycle_id)
     return _goal_view(goal)
 
 
 @router.post("/goals/{goal_id}/cycles", status_code=status.HTTP_202_ACCEPTED)
 @_errors
 async def start_cycle(goal_id: str, request: Request, who: Actor = Depends(owner_only)) -> dict:
+    goal_id = _id(goal_id)
     runtime = _runtime(request)
     cycle = await runtime.orchestrator.start_cycle(goal_id, who)
-    cycle = await runtime.orchestrator.run_until_blocked(cycle.cycle_id)
+    cycle = await _advance_saved(runtime, cycle.cycle_id) or await runtime.store.get_cycle(cycle.cycle_id)
     return await _cycle_view(runtime, cycle)
 
 
 @router.get("/cycles/{cycle_id}")
 @_errors
 async def get_cycle(cycle_id: str, request: Request, _: Actor = Depends(actor)) -> dict:
+    cycle_id = _id(cycle_id)
     runtime = _runtime(request)
     return await _cycle_view(runtime, await runtime.store.get_cycle(cycle_id))
 
@@ -161,6 +191,7 @@ async def get_cycle(cycle_id: str, request: Request, _: Actor = Depends(actor)) 
 @router.post("/cycles/{cycle_id}/resume")
 @_errors
 async def resume_cycle(cycle_id: str, request: Request, who: Actor = Depends(owner_only)) -> dict:
+    cycle_id = _id(cycle_id)
     runtime = _runtime(request)
     return await _cycle_view(runtime, await runtime.orchestrator.resume(cycle_id, who))
 
@@ -168,6 +199,7 @@ async def resume_cycle(cycle_id: str, request: Request, who: Actor = Depends(own
 @router.post("/cycles/{cycle_id}/end")
 @_errors
 async def end_cycle(cycle_id: str, request: Request, who: Actor = Depends(owner_only)) -> dict:
+    cycle_id = _id(cycle_id)
     runtime = _runtime(request)
     return await _cycle_view(runtime, await runtime.orchestrator.end(cycle_id, who))
 
@@ -183,12 +215,14 @@ async def list_approvals(
 @router.get("/approvals/{approval_id}")
 @_errors
 async def get_approval(approval_id: str, request: Request, _: Actor = Depends(actor)) -> dict:
+    approval_id = _id(approval_id)
     return _approval_view(await _runtime(request).store.get_approval(approval_id))
 
 
 @router.post("/approvals/{approval_id}/decision")
 @_errors
 async def decide(approval_id: str, body: DecisionRequest, request: Request, who: Actor = Depends(actor)) -> dict:
+    approval_id = _id(approval_id)
     runtime = _runtime(request)
     approval = await runtime.approvals.decide(
         approval_id,
@@ -197,7 +231,7 @@ async def decide(approval_id: str, body: DecisionRequest, request: Request, who:
         reason=body.reason,
         subject_sha256=body.subject_sha256,
     )
-    await runtime.orchestrator.run_until_blocked(approval.cycle_id)
+    await _advance_saved(runtime, approval.cycle_id)
     return _approval_view(approval)
 
 

@@ -33,7 +33,7 @@ def in_memory_runtime(
     store = InMemoryBaseStore(clock=clock)
     evidence = evidence if evidence is not None else InMemoryEvidence()
     approvals = ApprovalService(store, ai=FixtureAIReviewer(), clock=clock)
-    orchestrator = Orchestrator(store=store, control=control, approvals=approvals, evidence=evidence)
+    orchestrator = Orchestrator(store=store, control=control, approvals=approvals, evidence=evidence, clock=clock)
     return BaseRuntime(store=store, orchestrator=orchestrator, approvals=approvals, notifiers=[LogNotifier()])
 
 
@@ -53,11 +53,13 @@ def postgres_runtime(
 
 async def run_forever(runtime: BaseRuntime, interval_seconds: float = 2.0) -> None:
     while True:
+        # Separate guards: a failed tick must not skip delivery, and a failed delivery must not skip the next tick.
         try:
             await runtime.orchestrator.tick()
-            await deliver_pending(runtime.store, runtime.notifiers)
-        except asyncio.CancelledError:
-            raise
         except Exception:
-            logger.exception("Base runner iteration failed; continuing")
+            logger.exception("Base runner tick failed; continuing")
+        try:
+            await deliver_pending(runtime.store, runtime.notifiers)
+        except Exception:
+            logger.exception("Base notification delivery failed; continuing")
         await asyncio.sleep(interval_seconds)

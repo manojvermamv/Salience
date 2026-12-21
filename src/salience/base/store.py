@@ -79,7 +79,9 @@ class BaseStore(Protocol):
         expires_at: datetime,
     ) -> Approval: ...
     async def get_approval(self, approval_id: str) -> Approval: ...
-    async def list_approvals(self, status: ApprovalStatus | None = None) -> list[Approval]: ...
+    async def list_approvals(
+        self, status: ApprovalStatus | None = None, *, cycle_id: str | None = None
+    ) -> list[Approval]: ...
     async def resolve_approval(
         self, approval_id: str, *, status: ApprovalStatus, decided_by: str, reason: str
     ) -> Approval: ...
@@ -96,6 +98,9 @@ class EvidencePort(Protocol):
     async def verify_claims(
         self, workspace_id: str, content_program_id: str, claim_ids: Sequence[str], reviewed_by: str
     ) -> int: ...
+    async def verified_claims(self, workspace_id: str, content_program_id: str) -> list[dict]:
+        """Verified claims as {"claim_id", "text", "reviewed_by": str | None}."""
+        ...
 
 
 class InMemoryBaseStore:
@@ -237,8 +242,14 @@ class InMemoryBaseStore:
         except KeyError:
             raise NotFound(approval_id) from None
 
-    async def list_approvals(self, status: ApprovalStatus | None = None) -> list[Approval]:
-        return [_copy_approval(a) for a in self._approvals.values() if status is None or a.status == status]
+    async def list_approvals(
+        self, status: ApprovalStatus | None = None, *, cycle_id: str | None = None
+    ) -> list[Approval]:
+        return [
+            _copy_approval(a)
+            for a in self._approvals.values()
+            if (status is None or a.status == status) and (cycle_id is None or a.cycle_id == cycle_id)
+        ]
 
     async def resolve_approval(
         self, approval_id: str, *, status: ApprovalStatus, decided_by: str, reason: str
@@ -292,6 +303,7 @@ class InMemoryEvidence:
     def __init__(self) -> None:
         self._claims: dict[str, dict] = {}
         self.verified: set[str] = set()
+        self.reviewed_by: dict[str, str] = {}
 
     def add(
         self, workspace_id: str, program_id: str, text: str, supporting: int = 1, contradicting: int = 0
@@ -322,12 +334,18 @@ class InMemoryEvidence:
         count = 0
         for claim_id in claim_ids:
             claim = self._claims.get(claim_id)
-            if (
-                claim
-                and claim["workspace_id"] == workspace_id
-                and claim["program_id"] == content_program_id
-                and claim_id not in self.verified
-            ):
+            if claim and claim["workspace_id"] == workspace_id and claim["program_id"] == content_program_id:
+                # Re-verifying an already verified claim records the newer reviewer.
                 self.verified.add(claim_id)
+                self.reviewed_by[claim_id] = reviewed_by
                 count += 1
         return count
+
+    async def verified_claims(self, workspace_id: str, content_program_id: str) -> list[dict]:
+        return [
+            {"claim_id": c["claim_id"], "text": c["text"], "reviewed_by": self.reviewed_by.get(c["claim_id"])}
+            for c in self._claims.values()
+            if c["workspace_id"] == workspace_id
+            and c["program_id"] == content_program_id
+            and c["claim_id"] in self.verified
+        ]

@@ -5,10 +5,13 @@ import pytest
 from salience.base.contracts import GoalSpec
 from salience.base.store import Conflict, InMemoryBaseStore, NewEvent
 
+WS = "00000000-0000-4000-8000-000000000001"
+PROG = "00000000-0000-4000-8000-000000000002"
+
 
 async def make():
     store = InMemoryBaseStore()
-    goal = await store.create_goal(GoalSpec(workspace_id="w", content_program_id="p", niche="n"))
+    goal = await store.create_goal(GoalSpec(workspace_id=WS, content_program_id=PROG, niche="n"))
     cycle = await store.create_cycle(goal.goal_id, [])
     return store, goal, cycle
 
@@ -38,7 +41,7 @@ async def test_resolve_non_pending_conflicts_and_subject_is_copied() -> None:
     store, goal, cycle = await make()
     subject = {"claims": [1]}
     a = await store.create_approval(
-        workspace_id="w", cycle_id=cycle.cycle_id, gate="evidence", approver_kind="person",
+        workspace_id=WS, cycle_id=cycle.cycle_id, gate="evidence", approver_kind="person",
         subject=subject, summary="s", expires_at=datetime(2030, 1, 1, tzinfo=UTC),
     )
     subject["claims"].append(2)
@@ -57,3 +60,22 @@ async def test_stop_goal_twice_is_harmless() -> None:
     first = await store.stop_goal(goal.goal_id)
     second = await store.stop_goal(goal.goal_id)
     assert first.stopped and second == first
+
+
+@pytest.mark.asyncio
+async def test_list_approvals_filters_by_cycle() -> None:
+    store, goal, cycle = await make()
+    other = await store.create_cycle(goal.goal_id, [])
+    expires = datetime(2030, 1, 1, tzinfo=UTC)
+    mine = await store.create_approval(
+        workspace_id=WS, cycle_id=cycle.cycle_id, gate="evidence", approver_kind="person",
+        subject={}, summary="s", expires_at=expires,
+    )
+    await store.create_approval(
+        workspace_id=WS, cycle_id=other.cycle_id, gate="evidence", approver_kind="person",
+        subject={}, summary="s", expires_at=expires,
+    )
+    assert [a.approval_id for a in await store.list_approvals(cycle_id=cycle.cycle_id)] == [mine.approval_id]
+    assert [a.approval_id for a in await store.list_approvals("pending", cycle_id=cycle.cycle_id)] == [mine.approval_id]
+    assert await store.list_approvals("approved", cycle_id=cycle.cycle_id) == []
+    assert len(await store.list_approvals()) == 2

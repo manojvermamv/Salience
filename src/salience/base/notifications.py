@@ -59,18 +59,33 @@ class WebhookNotifier:
         response.raise_for_status()
 
 
-async def deliver_pending(store: BaseStore, notifiers: Sequence[Notifier]) -> int:
+# (notification_id, notifier index) pairs already sent by this process, so a retry skips them.
+_SENT: set[tuple[str, int]] = set()
+
+
+async def deliver_pending(
+    store: BaseStore, notifiers: Sequence[Notifier], *, sent: set[tuple[str, int]] | None = None
+) -> int:
+    """Send undelivered notifications; one is marked delivered only once every notifier has taken it."""
+    sent = _SENT if sent is None else sent
     delivered = 0
     for notification in await store.list_notifications(undelivered_only=True):
         if notification.attempts >= MAX_ATTEMPTS:
             continue
         ok = True
-        for notifier in notifiers:
+        for index, notifier in enumerate(notifiers):
+            key = (notification.notification_id, index)
+            if key in sent:
+                continue
             try:
                 await notifier.send(notification)
             except Exception:
                 _log.exception("Notification %s failed", notification.notification_id)
                 ok = False
+            else:
+                sent.add(key)
         await store.mark_notification(notification.notification_id, delivered=ok)
+        if ok:
+            sent.difference_update({(notification.notification_id, i) for i in range(len(notifiers))})
         delivered += ok
     return delivered

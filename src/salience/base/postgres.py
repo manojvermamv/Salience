@@ -38,6 +38,14 @@ def _sync_url(database_url: str) -> str:
     return database_url.replace("postgresql+asyncpg://", "postgresql://", 1)
 
 
+def _lookup(connection: psycopg.Connection, record_id: str, statement: str, values: Any) -> psycopg.Cursor:
+    """Run an id lookup; an id PostgreSQL cannot read (a DataError) is simply not found."""
+    try:
+        return connection.execute(statement, values)
+    except psycopg.errors.DataError:
+        raise NotFound(record_id) from None
+
+
 class _Postgres:
     def __init__(self, database_url: str) -> None:
         self._database_url = _sync_url(database_url)
@@ -139,20 +147,25 @@ def _append_events(
 class PostgresBaseStore(_Postgres):
     async def create_goal(self, spec: GoalSpec) -> Goal:
         def work(connection: psycopg.Connection) -> Goal:
-            row = connection.execute(
-                """
-                INSERT INTO base_goals (workspace_id, spec) VALUES (%s, %s)
-                RETURNING id::text AS id, spec, stopped, revision
-                """,
-                (spec.workspace_id, Jsonb(spec.model_dump(mode="json"))),
-            ).fetchone()
+            try:
+                row = connection.execute(
+                    """
+                    INSERT INTO base_goals (workspace_id, spec) VALUES (%s, %s)
+                    RETURNING id::text AS id, spec, stopped, revision
+                    """,
+                    (spec.workspace_id, Jsonb(spec.model_dump(mode="json"))),
+                ).fetchone()
+            except psycopg.errors.ForeignKeyViolation:
+                raise ValueError("workspace or program does not exist") from None
             return _goal(row)
 
         return await self._run(work)
 
     @staticmethod
     def _load_goal(connection: psycopg.Connection, goal_id: str, *, lock: bool = False) -> dict:
-        row = connection.execute(
+        row = _lookup(
+            connection,
+            goal_id,
             "SELECT id::text AS id, spec, stopped, revision FROM base_goals WHERE id = %s"
             + (" FOR UPDATE" if lock else ""),
             (goal_id,),
@@ -216,8 +229,8 @@ class PostgresBaseStore(_Postgres):
 
     async def get_cycle(self, cycle_id: str) -> Cycle:
         def work(connection: psycopg.Connection) -> Cycle:
-            row = connection.execute(
-                f"SELECT {_CYCLE_COLUMNS} FROM base_cycles WHERE id = %s", (cycle_id,)
+            row = _lookup(
+                connection, cycle_id, f"SELECT {_CYCLE_COLUMNS} FROM base_cycles WHERE id = %s", (cycle_id,)
             ).fetchone()
             if row is None:
                 raise NotFound(cycle_id)
@@ -227,8 +240,8 @@ class PostgresBaseStore(_Postgres):
 
     async def save_cycle(self, cycle: Cycle, events: Sequence[NewEvent]) -> Cycle:
         def work(connection: psycopg.Connection) -> Cycle:
-            exists = connection.execute(
-                "SELECT 1 FROM base_cycles WHERE id = %s", (cycle.cycle_id,)
+            exists = _lookup(
+                connection, cycle.cycle_id, "SELECT 1 FROM base_cycles WHERE id = %s", (cycle.cycle_id,)
             ).fetchone()
             if exists is None:
                 raise NotFound(cycle.cycle_id)
@@ -267,7 +280,9 @@ class PostgresBaseStore(_Postgres):
 
     async def list_cycles(self, goal_id: str) -> list[Cycle]:
         def work(connection: psycopg.Connection) -> list[Cycle]:
-            rows = connection.execute(
+            rows = _lookup(
+                connection,
+                goal_id,
                 f"SELECT {_CYCLE_COLUMNS} FROM base_cycles WHERE goal_id = %s ORDER BY created_at, id",
                 (goal_id,),
             ).fetchall()
@@ -277,7 +292,9 @@ class PostgresBaseStore(_Postgres):
 
     async def list_events(self, cycle_id: str) -> list[Event]:
         def work(connection: psycopg.Connection) -> list[Event]:
-            rows = connection.execute(
+            rows = _lookup(
+                connection,
+                cycle_id,
                 """
                 SELECT cycle_id::text AS cycle_id, seq, created_at, kind, summary, detail
                 FROM base_cycle_events WHERE cycle_id = %s ORDER BY seq
@@ -338,7 +355,9 @@ class PostgresBaseStore(_Postgres):
 
     @staticmethod
     def _load_approval(connection: psycopg.Connection, approval_id: str) -> Approval:
-        row = connection.execute(
+        row = _lookup(
+            connection,
+            approval_id,
             f"SELECT {_APPROVAL_COLUMNS} FROM approval_requests WHERE id = %(id)s AND {_BASE_ONLY}",
             {"id": approval_id, "schema": BASE_APPROVAL_SCHEMA},
         ).fetchone()
@@ -349,15 +368,18 @@ class PostgresBaseStore(_Postgres):
     async def get_approval(self, approval_id: str) -> Approval:
         return await self._run(lambda c: self._load_approval(c, approval_id))
 
-    async def list_approvals(self, status: ApprovalStatus | None = None) -> list[Approval]:
+    async def list_approvals(
+        self, status: ApprovalStatus | None = None, *, cycle_id: str | None = None
+    ) -> list[Approval]:
         def work(connection: psycopg.Connection) -> list[Approval]:
             rows = connection.execute(
                 f"""
                 SELECT {_APPROVAL_COLUMNS} FROM approval_requests
                 WHERE {_BASE_ONLY} AND (%(status)s::text IS NULL OR status = %(status)s)
+                  AND (%(cycle)s::text IS NULL OR request_context->'base'->>'cycle_id' = %(cycle)s)
                 ORDER BY created_at, id
                 """,
-                {"schema": BASE_APPROVAL_SCHEMA, "status": status},
+                {"schema": BASE_APPROVAL_SCHEMA, "status": status, "cycle": cycle_id},
             ).fetchall()
             return [_approval(r) for r in rows]
 
@@ -367,7 +389,9 @@ class PostgresBaseStore(_Postgres):
         self, approval_id: str, *, status: ApprovalStatus, decided_by: str, reason: str
     ) -> Approval:
         def work(connection: psycopg.Connection) -> Approval:
-            row = connection.execute(
+            row = _lookup(
+                connection,
+                approval_id,
                 f"""
                 UPDATE approval_requests
                 SET status = %(status)s, decided_by = %(by)s, decided_at = clock_timestamp(),
@@ -392,7 +416,9 @@ class PostgresBaseStore(_Postgres):
 
     async def escalate_approval(self, approval_id: str) -> Approval:
         def work(connection: psycopg.Connection) -> Approval:
-            row = connection.execute(
+            row = _lookup(
+                connection,
+                approval_id,
                 f"""
                 UPDATE approval_requests
                 SET request_context = jsonb_set(request_context, '{{base,approver_kind}}', '"person"'),
@@ -469,7 +495,9 @@ class PostgresBaseStore(_Postgres):
 
     async def mark_notification(self, notification_id: str, *, delivered: bool) -> None:
         def work(connection: psycopg.Connection) -> None:
-            row = connection.execute(
+            row = _lookup(
+                connection,
+                notification_id,
                 """
                 UPDATE base_notifications
                 SET attempts = attempts + 1,
@@ -523,14 +551,30 @@ class PostgresEvidence(_Postgres):
             cursor = connection.execute(
                 """
                 UPDATE claims
-                SET verification_status = 'verified', confidence = 0.8,
+                SET confidence = CASE WHEN verification_status = 'unverified' THEN 0.8 ELSE confidence END,
+                    verification_status = 'verified',
                     provenance = provenance || jsonb_build_object('reviewed_by', %s::text, 'reviewed_at', now()),
                     updated_at = CURRENT_TIMESTAMP
                 WHERE id = ANY(%s::uuid[]) AND workspace_id = %s AND content_program_id = %s
-                  AND verification_status = 'unverified'
+                  AND verification_status IN ('unverified', 'verified')
                 """,
                 (reviewed_by, list(claim_ids), workspace_id, content_program_id),
             )
             return cursor.rowcount
+
+        return await self._run(work)
+
+    async def verified_claims(self, workspace_id: str, content_program_id: str) -> list[dict]:
+        def work(connection: psycopg.Connection) -> list[dict]:
+            rows = connection.execute(
+                """
+                SELECT id::text AS claim_id, claim_text AS text, provenance->>'reviewed_by' AS reviewed_by
+                FROM claims
+                WHERE workspace_id = %s AND content_program_id = %s AND verification_status = 'verified'
+                ORDER BY created_at, id
+                """,
+                (workspace_id, content_program_id),
+            ).fetchall()
+            return [{"claim_id": r["claim_id"], "text": r["text"], "reviewed_by": r["reviewed_by"]} for r in rows]
 
         return await self._run(work)

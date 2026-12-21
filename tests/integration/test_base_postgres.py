@@ -284,7 +284,46 @@ async def test_pending_and_verify_claims(seeded) -> None:
     assert await repository.claim_status(claim_id) == ("verified", 0.8)
     provenance = sql("SELECT provenance FROM claims WHERE id = %s", (claim_id,))[0][0]
     assert provenance["reviewed_by"] == "owner" and "reviewed_at" in provenance
-    assert await evidence.verify_claims(workspace_id, program_id, [claim_id], "owner") == 0
+    assert await evidence.verified_claims(workspace_id, program_id) == [
+        {"claim_id": claim_id, "text": "Seasonal checklists matter", "reviewed_by": "owner"}
+    ]
+    assert await evidence.verified_claims(workspace_id, str(uuid4())) == []
+
+
+@pytest.mark.asyncio
+async def test_reverifying_a_claim_records_the_newer_reviewer(seeded) -> None:
+    workspace_id, program_id = seeded
+    repository = IntelligenceRepository(DATABASE_URL)
+    evidence = PostgresEvidence(DATABASE_URL)
+    by_ai = await repository.record_claim(
+        workspace_id=workspace_id, program_id=program_id, claim=ClaimInput(fingerprint="a", text="AI checked"), trace_id="t"
+    )
+    by_pipeline = await repository.record_claim(
+        workspace_id=workspace_id,
+        program_id=program_id,
+        claim=ClaimInput(fingerprint="b", text="Pipeline verified", verification_status="verified", confidence=0.9),
+        trace_id="t",
+    )
+    contradicted = await repository.record_claim(
+        workspace_id=workspace_id,
+        program_id=program_id,
+        claim=ClaimInput(fingerprint="c", text="Contradicted", verification_status="contradicted", confidence=0.0),
+        trace_id="t",
+    )
+    assert await evidence.verify_claims(workspace_id, program_id, [by_ai], "ai:fixture-approver") == 1
+    first_at = sql("SELECT provenance->>'reviewed_at' FROM claims WHERE id = %s", (by_ai,))[0][0]
+    assert await evidence.verified_claims(workspace_id, program_id) == [
+        {"claim_id": by_ai, "text": "AI checked", "reviewed_by": "ai:fixture-approver"},
+        {"claim_id": by_pipeline, "text": "Pipeline verified", "reviewed_by": None},
+    ]
+    assert await evidence.verify_claims(workspace_id, program_id, [by_ai, by_pipeline, contradicted], "owner") == 2
+    reviewed = {c["claim_id"]: c["reviewed_by"] for c in await evidence.verified_claims(workspace_id, program_id)}
+    assert reviewed == {by_ai: "owner", by_pipeline: "owner"}
+    second_at = sql("SELECT provenance->>'reviewed_at' FROM claims WHERE id = %s", (by_ai,))[0][0]
+    assert second_at != first_at
+    assert await repository.claim_status(by_ai) == ("verified", 0.8)
+    assert await repository.claim_status(by_pipeline) == ("verified", 0.9)
+    assert await repository.claim_status(contradicted) == ("contradicted", 0.0)
 
 
 @pytest.mark.asyncio
@@ -302,9 +341,9 @@ async def test_approval_mode_walks_to_completed_on_postgres(seeded) -> None:
         content_program_id=program_id,
         niche="n",
         mode="approval",
-        publish=PublishTarget(publisher_account_id="acct", budget_id="pub-budget"),
+        publish=PublishTarget(publisher_account_id=str(uuid4()), budget_id=str(uuid4())),
         max_cycle_spend_micros=1,
-        creative_budget_id="b",
+        creative_budget_id=str(uuid4()),
     )
     goal = await store.create_goal(spec)
     owner = Actor("owner")
@@ -337,3 +376,32 @@ async def _approve(store, approvals, orch, cycle, gate):
         subject_sha256=approval.subject_sha256,
     )
     return await orch.run_until_blocked(cycle.cycle_id)
+
+
+@pytest.mark.asyncio
+async def test_unreadable_ids_are_not_found_and_missing_workspace_is_a_value_error() -> None:
+    store = PostgresBaseStore(DATABASE_URL)
+    for lookup in (store.get_goal, store.get_cycle, store.get_approval, store.list_cycles, store.list_events):
+        with pytest.raises(NotFound):
+            await lookup("not-a-uuid")
+    with pytest.raises(NotFound):
+        await store.resolve_approval("not-a-uuid", status="approved", decided_by="owner", reason="ok")
+    with pytest.raises(ValueError, match="workspace or program does not exist"):
+        await store.create_goal(
+            GoalSpec(workspace_id=str(uuid4()), content_program_id=str(uuid4()), niche="n")
+        )
+
+
+@pytest.mark.asyncio
+async def test_list_approvals_filters_by_cycle(seeded) -> None:
+    store = PostgresBaseStore(DATABASE_URL)
+    goal = await store.create_goal(spec_for(seeded))
+    cycle = await store.create_cycle(goal.goal_id, [])
+    other = await store.create_cycle(goal.goal_id, [])
+    mine = await make_approval(store, seeded, cycle.cycle_id)
+    theirs = await make_approval(store, seeded, other.cycle_id)
+    assert [a.approval_id for a in await store.list_approvals(cycle_id=cycle.cycle_id)] == [mine.approval_id]
+    assert [a.approval_id for a in await store.list_approvals("pending", cycle_id=other.cycle_id)] == [
+        theirs.approval_id
+    ]
+    assert await store.list_approvals("approved", cycle_id=cycle.cycle_id) == []

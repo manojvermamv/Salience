@@ -3,8 +3,9 @@ import json
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
+from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 Mode = Literal["research_only", "draft", "approval", "sandbox_publish", "autonomous"]
 Gate = Literal["evidence", "create", "publish"]
@@ -24,6 +25,17 @@ ApproverKind = Literal["person", "auto"]
 ApprovalStatus = Literal["pending", "approved", "rejected", "expired", "cancelled"]
 
 
+def _uuid_string(value: str | None) -> str | None:
+    """Ids stay typed str, but must parse as a UUID so a bad one is a 422, not a database error."""
+    if value is None:
+        return value
+    try:
+        UUID(value)
+    except (TypeError, ValueError):
+        raise ValueError("must be a UUID") from None
+    return value
+
+
 class PublishTarget(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -36,6 +48,8 @@ class PublishTarget(BaseModel):
     visibility: str = "private"
     capability_profile_version: int = 1
     sandbox: bool = True
+
+    _ids_are_uuids = field_validator("publisher_account_id", "budget_id")(_uuid_string)
 
 
 class GoalSpec(BaseModel):
@@ -52,6 +66,8 @@ class GoalSpec(BaseModel):
     target_profile_key: str = "fixture-short"
     target_profile_version: int = 1
     publish: PublishTarget | None = None
+
+    _ids_are_uuids = field_validator("workspace_id", "content_program_id", "creative_budget_id")(_uuid_string)
 
     @model_validator(mode="after")
     def spend_needs_budget(self):

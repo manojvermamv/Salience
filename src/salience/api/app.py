@@ -56,7 +56,9 @@ def create_app(
     app = FastAPI(title="Salience control plane", version="0.1.0")
     app.state.control_token = control_token
     app.state.control_plane = control_plane or InMemoryControlPlane()
-    app.state.base = base_runtime or in_memory_runtime(app.state.control_plane)
+    # The base contract authenticates with the control token; an app without one (P0) has no base routes.
+    base_enabled = bool(control_token.strip())
+    app.state.base = (base_runtime or in_memory_runtime(app.state.control_plane)) if base_enabled else None
     app.state.agent_service = agent_service or fixture_agent_service()
     app.state.creative_providers = dict(creative_providers or {})
     app.state.creative_repository = creative_repository
@@ -71,7 +73,8 @@ def create_app(
             raise ValueError("project observer credentials must be distinct and non-empty")
         app.include_router(project_jobs.router())
     app.include_router(health.router)
-    app.include_router(base.router)
+    if base_enabled:
+        app.include_router(base.router)
     app.include_router(legacy_control_router or control.router)
     app.include_router(agents.router)
     app.include_router(legacy_intelligence_router or intelligence.router)
@@ -82,7 +85,7 @@ def create_app(
 
 def _run_base_in_background(app: FastAPI) -> None:
     app.state.base_runner_task = None
-    if os.environ.get("BASE_RUNNER_ENABLED", "true") == "false":
+    if app.state.base is None or os.environ.get("BASE_RUNNER_ENABLED", "true") == "false":
         return
     inner = app.router.lifespan_context
 

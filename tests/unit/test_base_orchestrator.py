@@ -16,6 +16,11 @@ OWNER = Actor("owner")
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE)
 ZERO_SPEND = "The script passed its checks. Nothing was produced because this goal's spending limit is zero."
 SANDBOX = "Sandbox mode only publishes to a sandbox account."
+WS = "00000000-0000-4000-8000-000000000001"
+PROG = "00000000-0000-4000-8000-000000000002"
+BUDGET = "00000000-0000-4000-8000-000000000003"
+ACCT = "00000000-0000-4000-8000-000000000004"
+PUB_BUDGET = "00000000-0000-4000-8000-000000000005"
 
 
 class Clock:
@@ -78,7 +83,7 @@ class YieldingStore(InMemoryBaseStore):
         return await super().create_approval(**kwargs)
 
 
-PUBLISH = PublishTarget(publisher_account_id="acct", budget_id="pub-budget")
+PUBLISH = PublishTarget(publisher_account_id=ACCT, budget_id=PUB_BUDGET)
 
 
 async def build(mode: str, *, claims: int = 1, store_cls: type = InMemoryBaseStore, **spec_kwargs) -> Env:
@@ -86,12 +91,12 @@ async def build(mode: str, *, claims: int = 1, store_cls: type = InMemoryBaseSto
     store = store_cls(clock=clock)
     evidence = InMemoryEvidence()
     for i in range(claims):
-        evidence.add("w", "p", f"claim {i}", supporting=1)
+        evidence.add(WS, PROG, f"claim {i}", supporting=1)
     pipeline = FakePipeline(evidence)
-    pipeline.register("w", "p", "n")
+    pipeline.register(WS, PROG, "n")
     approvals = ApprovalService(store, ai=FixtureAIReviewer(), clock=clock)
-    orch = Orchestrator(store=store, control=pipeline, approvals=approvals, evidence=evidence)
-    spec = GoalSpec(workspace_id="w", content_program_id="p", niche="n", mode=mode, **spec_kwargs)
+    orch = Orchestrator(store=store, control=pipeline, approvals=approvals, evidence=evidence, clock=clock)
+    spec = GoalSpec(workspace_id=WS, content_program_id=PROG, niche="n", mode=mode, **spec_kwargs)
     goal = await store.create_goal(spec)
     return Env(clock, store, evidence, pipeline, approvals, orch, goal.goal_id)
 
@@ -108,7 +113,7 @@ async def approve_pending(env: Env, cycle_id: str, gate: str) -> None:
 
 @pytest.mark.asyncio
 async def test_autonomous_runs_to_published_with_ai_approvals() -> None:
-    env = await build("autonomous", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id="b")
+    env = await build("autonomous", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id=BUDGET)
     cycle = await env.orch.start_cycle(env.goal_id, OWNER)
     cycle = await env.orch.run_until_blocked(cycle.cycle_id)
     assert cycle.state == "completed"
@@ -128,7 +133,7 @@ async def test_autonomous_runs_to_published_with_ai_approvals() -> None:
 
 @pytest.mark.asyncio
 async def test_approval_mode_waits_for_owner_at_every_gate() -> None:
-    env = await build("approval", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id="b")
+    env = await build("approval", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id=BUDGET)
     cycle = await env.orch.start_cycle(env.goal_id, OWNER)
     cycle = await env.orch.run_until_blocked(cycle.cycle_id)
     assert (cycle.state, cycle.stage) == ("waiting", "evidence_gate")
@@ -161,7 +166,7 @@ async def test_research_only_ends_after_research() -> None:
 
 @pytest.mark.asyncio
 async def test_draft_ends_after_creative_without_publishing() -> None:
-    env = await build("draft", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id="b")
+    env = await build("draft", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id=BUDGET)
     cycle = await env.orch.start_cycle(env.goal_id, OWNER)
     cycle = await env.orch.run_until_blocked(cycle.cycle_id)
     assert (cycle.state, cycle.stage) == ("ended_at_ceiling", "creative")
@@ -182,9 +187,38 @@ async def test_zero_spend_completes_without_producing() -> None:
 
 
 @pytest.mark.asyncio
+async def test_default_goal_completes_without_claiming_a_video() -> None:
+    env = await build("draft")
+    cycle = await env.orch.start_cycle(env.goal_id, OWNER)
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    assert cycle.state == "completed"
+    assert await env.last_summary(cycle.cycle_id) == ZERO_SPEND
+    assert not any("was made" in e.summary for e in await env.store.list_events(cycle.cycle_id))
+    await env.assert_clean_summaries(cycle.cycle_id)
+
+
+@pytest.mark.asyncio
+async def test_creative_without_package_holds_when_spend_allowed() -> None:
+    env = await build("draft", max_cycle_spend_micros=1, creative_budget_id=BUDGET)
+    original = env.pipeline.start_creative
+
+    async def no_package(**kwargs):
+        run = await original(**kwargs)
+        run = replace(run, output={**run.output, "ready_package_id": None})
+        env.pipeline._creative_runs[run.job_id] = run
+        return run
+
+    env.pipeline.start_creative = no_package
+    cycle = await env.orch.start_cycle(env.goal_id, OWNER)
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    assert (cycle.state, cycle.stage) == ("held", "creative")
+    assert await env.last_summary(cycle.cycle_id) == "The creative step finished without producing a package."
+
+
+@pytest.mark.asyncio
 async def test_sandbox_mode_refuses_real_account() -> None:
-    target = PublishTarget(publisher_account_id="acct", budget_id="pub-budget", sandbox=False)
-    env = await build("sandbox_publish", publish=target, max_cycle_spend_micros=1, creative_budget_id="b")
+    target = PublishTarget(publisher_account_id=ACCT, budget_id=PUB_BUDGET, sandbox=False)
+    env = await build("sandbox_publish", publish=target, max_cycle_spend_micros=1, creative_budget_id=BUDGET)
     cycle = await env.orch.start_cycle(env.goal_id, OWNER)
     cycle = await env.orch.run_until_blocked(cycle.cycle_id)
     assert cycle.state == "completed"
@@ -203,14 +237,14 @@ async def test_no_claims_holds_cycle() -> None:
     assert summary == "The brief has no verified claims, so nothing can be written."
     assert cycle.data["held_reason"] == summary
     summaries = [e.summary for e in await env.store.list_events(cycle.cycle_id)]
-    assert "No new claims needed checking." in summaries
+    assert "Research produced no new claims to check." in summaries
     assert await env.store.list_approvals() == []
     await env.assert_clean_summaries(cycle.cycle_id)
 
 
 @pytest.mark.asyncio
 async def test_reject_at_create_stops_everything_after() -> None:
-    env = await build("approval", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id="b")
+    env = await build("approval", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id=BUDGET)
     cycle = await env.orch.start_cycle(env.goal_id, OWNER)
     cycle = await env.orch.run_until_blocked(cycle.cycle_id)
     await approve_pending(env, cycle.cycle_id, "evidence")
@@ -275,7 +309,7 @@ async def test_stop_goal_while_waiting_cancels_request() -> None:
 
 @pytest.mark.asyncio
 async def test_stop_goal_while_publishing_cancels_publication() -> None:
-    env = await build("autonomous", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id="b")
+    env = await build("autonomous", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id=BUDGET)
     env.pipeline.stall = {"publication"}
     cycle = await env.orch.start_cycle(env.goal_id, OWNER)
     cycle = await env.orch.run_until_blocked(cycle.cycle_id)
@@ -289,7 +323,7 @@ async def test_stop_goal_while_publishing_cancels_publication() -> None:
 
 @pytest.mark.asyncio
 async def test_stalled_stage_is_not_restarted() -> None:
-    env = await build("autonomous", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id="b")
+    env = await build("autonomous", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id=BUDGET)
     env.pipeline.stall = {"creative"}
     cycle = await env.orch.start_cycle(env.goal_id, OWNER)
     for _ in range(4):
@@ -308,7 +342,7 @@ async def test_stalled_stage_is_not_restarted() -> None:
 
 @pytest.mark.asyncio
 async def test_denied_creative_holds_and_resume_is_capped() -> None:
-    env = await build("autonomous", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id="b")
+    env = await build("autonomous", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id=BUDGET)
     env.pipeline.creative_state = "denied"
     env.pipeline.creative_denial = "the budget is exhausted"
     cycle = await env.orch.start_cycle(env.goal_id, OWNER)
@@ -329,7 +363,7 @@ async def test_denied_creative_holds_and_resume_is_capped() -> None:
 
 @pytest.mark.asyncio
 async def test_start_error_holds_cycle_and_resume_retries() -> None:
-    env = await build("autonomous", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id="b")
+    env = await build("autonomous", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id=BUDGET)
     env.pipeline.start_errors = {
         "start_creative": PermissionError("non-dry-run creative effects require an explicitly enabled worker policy")
     }
@@ -409,7 +443,7 @@ async def test_lost_save_after_person_gate_opened_reuses_the_request() -> None:
 
 @pytest.mark.asyncio
 async def test_lost_save_after_auto_gate_reuses_the_approval() -> None:
-    env = await build("autonomous", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id="b", store_cls=LosingStore)
+    env = await build("autonomous", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id=BUDGET, store_cls=LosingStore)
     env.store.lose_when = lambda c: c.stage == "creative" and "creative_job_id" not in c.data
     cycle = await env.orch.start_cycle(env.goal_id, OWNER)
     for _ in range(3):
@@ -422,7 +456,7 @@ async def test_lost_save_after_auto_gate_reuses_the_approval() -> None:
 
 @pytest.mark.asyncio
 async def test_lost_save_after_start_creative_does_not_start_a_second_run() -> None:
-    env = await build("autonomous", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id="b", store_cls=LosingStore)
+    env = await build("autonomous", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id=BUDGET, store_cls=LosingStore)
     env.pipeline.stall = {"creative"}
     env.store.lose_when = lambda c: "creative_job_id" in c.data
     cycle = await env.orch.start_cycle(env.goal_id, OWNER)
@@ -478,7 +512,7 @@ async def test_waiting_without_request_is_held() -> None:
 
 @pytest.mark.asyncio
 async def test_stop_after_publication_finished_does_not_cancel_it() -> None:
-    env = await build("autonomous", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id="b")
+    env = await build("autonomous", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id=BUDGET)
     env.pipeline.stall = {"publication"}
     cycle = await env.orch.start_cycle(env.goal_id, OWNER)
     cycle = await env.orch.run_until_blocked(cycle.cycle_id)
@@ -500,7 +534,7 @@ async def test_stop_after_publication_finished_does_not_cancel_it() -> None:
 
 @pytest.mark.asyncio
 async def test_cancel_error_is_swallowed() -> None:
-    env = await build("autonomous", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id="b")
+    env = await build("autonomous", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id=BUDGET)
     env.pipeline.stall = {"publication"}
     cycle = await env.orch.start_cycle(env.goal_id, OWNER)
     cycle = await env.orch.run_until_blocked(cycle.cycle_id)
@@ -516,7 +550,7 @@ async def test_cancel_error_is_swallowed() -> None:
 @pytest.mark.asyncio
 async def test_ids_in_outside_text_are_scrubbed_from_summaries() -> None:
     record = "123e4567-e89b-12d3-a456-426614174000"
-    env = await build("autonomous", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id="b")
+    env = await build("autonomous", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id=BUDGET)
     env.pipeline.creative_state = "denied"
     env.pipeline.creative_denial = f"budget {record} is exhausted"
     cycle = await env.orch.start_cycle(env.goal_id, OWNER)
@@ -529,7 +563,7 @@ async def test_ids_in_outside_text_are_scrubbed_from_summaries() -> None:
 
 @pytest.mark.asyncio
 async def test_second_cycle_continues_when_claims_already_verified_autonomous() -> None:
-    env = await build("autonomous", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id="b")
+    env = await build("autonomous", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id=BUDGET)
     first = await env.orch.start_cycle(env.goal_id, OWNER)
     first = await env.orch.run_until_blocked(first.cycle_id)
     assert len(env.evidence.verified) == 1
@@ -538,14 +572,16 @@ async def test_second_cycle_continues_when_claims_already_verified_autonomous() 
     assert second.state == first.state == "completed"
     own = [a for a in await env.store.list_approvals() if a.cycle_id == second.cycle_id]
     assert "evidence" not in [a.gate for a in own]
-    summaries = [e.summary for e in await env.store.list_events(second.cycle_id)]
-    assert "No new claims needed checking." in summaries
+    events = await env.store.list_events(second.cycle_id)
+    checked = [e for e in events if e.summary == "The research claims were already checked by ai:fixture-approver."]
+    assert len(checked) == 1
+    assert checked[0].detail["verified_by"] == ["ai:fixture-approver"]
     await env.assert_clean_summaries(second.cycle_id)
 
 
 @pytest.mark.asyncio
-async def test_second_cycle_skips_evidence_request_in_approval_mode() -> None:
-    env = await build("approval", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id="b")
+async def test_second_cycle_skips_evidence_request_in_approval_mode_when_a_person_verified() -> None:
+    env = await build("approval", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id=BUDGET)
     first = await env.orch.start_cycle(env.goal_id, OWNER)
     first = await env.orch.run_until_blocked(first.cycle_id)
     for gate in ("evidence", "create", "publish"):
@@ -557,8 +593,183 @@ async def test_second_cycle_skips_evidence_request_in_approval_mode() -> None:
     assert (second.state, second.stage) == ("waiting", "create_gate")
     own = [a for a in await env.store.list_approvals() if a.cycle_id == second.cycle_id]
     assert [a.gate for a in own] == ["create"]
+    summaries = [e.summary for e in await env.store.list_events(second.cycle_id)]
+    assert "The research claims were already checked by owner." in summaries
     for gate in ("create", "publish"):
         await approve_pending(env, second.cycle_id, gate)
         second = await env.orch.run_until_blocked(second.cycle_id)
     assert second.state == "completed"
     await env.assert_clean_summaries(second.cycle_id)
+
+
+@pytest.mark.asyncio
+async def test_approval_mode_rechecks_claims_an_ai_verified_earlier() -> None:
+    env = await build("autonomous", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id=BUDGET)
+    first = await env.orch.start_cycle(env.goal_id, OWNER)
+    first = await env.orch.run_until_blocked(first.cycle_id)
+    assert first.state == "completed"
+    (claim_id,) = env.evidence.verified
+    assert env.evidence.reviewed_by[claim_id] == "ai:fixture-approver"
+    await env.store.set_mode(env.goal_id, "approval", {})
+    second = await env.orch.start_cycle(env.goal_id, OWNER)
+    second = await env.orch.run_until_blocked(second.cycle_id)
+    assert (second.state, second.stage) == ("waiting", "evidence_gate")
+    approval = await env.store.get_approval(second.pending_approval_id)
+    assert (approval.gate, approval.approver_kind, approval.status) == ("evidence", "person", "pending")
+    assert approval.summary == "Check the 1 claims an automated reviewer approved earlier."
+    assert approval.subject == {
+        "claims": [
+            {
+                "claim_id": claim_id,
+                "text": "claim 0",
+                "supporting": 1,
+                "contradicting": 0,
+                "previously_reviewed_by": "ai:fixture-approver",
+            }
+        ]
+    }
+    await approve_pending(env, second.cycle_id, "evidence")
+    second = await env.orch.run_until_blocked(second.cycle_id)
+    assert (second.state, second.stage) == ("waiting", "create_gate")
+    assert env.evidence.reviewed_by[claim_id] == "owner"
+    assert (await env.evidence.verified_claims(WS, PROG))[0]["reviewed_by"] == "owner"
+    await env.assert_clean_summaries(second.cycle_id)
+
+
+MODE_GONE = "This goal's mode no longer includes this step."
+PARKED = "This cycle hit an internal error and was parked."
+
+
+@pytest.mark.asyncio
+async def test_mode_changed_to_research_only_while_waiting_at_create_gate() -> None:
+    env = await build("approval", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id=BUDGET)
+    cycle = await env.orch.start_cycle(env.goal_id, OWNER)
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    await approve_pending(env, cycle.cycle_id, "evidence")
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    assert (cycle.state, cycle.stage) == ("waiting", "create_gate")
+    await env.store.set_mode(env.goal_id, "research_only", {})
+    await approve_pending(env, cycle.cycle_id, "create")
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    assert cycle.state == "ended_at_ceiling"
+    assert "start_publication" not in env.methods()
+    await env.assert_clean_summaries(cycle.cycle_id)
+
+
+@pytest.mark.asyncio
+async def test_mode_changed_to_research_only_before_a_gate_opens_ends_the_cycle() -> None:
+    env = await build("approval", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id=BUDGET)
+    cycle = await env.orch.start_cycle(env.goal_id, OWNER)
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    assert (cycle.state, cycle.stage) == ("waiting", "evidence_gate")
+    await env.store.set_mode(env.goal_id, "research_only", {})
+    await approve_pending(env, cycle.cycle_id, "evidence")
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    assert (cycle.state, cycle.stage) == ("ended_at_ceiling", "create_gate")
+    assert await env.last_summary(cycle.cycle_id) == MODE_GONE
+    assert (await env.store.list_notifications())[-1].summary == MODE_GONE
+    assert [a.gate for a in await env.store.list_approvals()] == ["evidence"]
+    assert "start_creative" not in env.methods()
+    await env.assert_clean_summaries(cycle.cycle_id)
+
+
+class BrokenProgramPipeline(FakePipeline):
+    """Raises on every research poll for one program; other programs work."""
+
+    broken_program: str = ""
+
+    async def start_intelligence(self, **kwargs):
+        if kwargs["content_program_id"] == self.broken_program:
+            raise RuntimeError("control plane exploded")
+        return await super().start_intelligence(**kwargs)
+
+
+@pytest.mark.asyncio
+async def test_one_failing_cycle_does_not_stall_the_others_and_is_parked() -> None:
+    env = await build("autonomous", publish=PUBLISH)
+    broken_program = "00000000-0000-4000-8000-0000000000bb"
+    pipeline = BrokenProgramPipeline(env.evidence)
+    pipeline.register(WS, PROG, "n")
+    pipeline.register(WS, broken_program, "n")
+    pipeline.broken_program = broken_program
+    env.orch._control = pipeline
+    bad_goal = await env.store.create_goal(
+        GoalSpec(workspace_id=WS, content_program_id=broken_program, niche="n", mode="autonomous")
+    )
+    bad = await env.orch.start_cycle(bad_goal.goal_id, OWNER)
+    good = await env.orch.start_cycle(env.goal_id, OWNER)
+    await env.orch.tick()
+    assert (await env.store.get_cycle(good.cycle_id)).state == "completed"
+    assert (await env.store.get_cycle(bad.cycle_id)).state == "running"
+    await env.orch.tick()
+    assert (await env.store.get_cycle(bad.cycle_id)).state == "running"
+    await env.orch.tick()
+    bad = await env.store.get_cycle(bad.cycle_id)
+    assert bad.state == "held"
+    events = await env.store.list_events(bad.cycle_id)
+    assert events[-1].summary == PARKED
+    assert "control plane exploded" in events[-1].detail["error"]
+    assert (await env.store.list_notifications())[-1].summary == PARKED
+
+
+@pytest.mark.asyncio
+async def test_failure_count_resets_after_a_successful_tick() -> None:
+    env = await build("autonomous", publish=PUBLISH)
+    env.pipeline.stall = {"research"}
+    failing = {"on": False}
+    original = env.pipeline.get_intelligence
+
+    async def poll(job_id):
+        if failing["on"]:
+            raise RuntimeError("flaky")
+        return await original(job_id)
+
+    env.pipeline.get_intelligence = poll
+    cycle = await env.orch.start_cycle(env.goal_id, OWNER)
+    await env.orch.tick()
+    for outcome in (True, True, False, True, True):
+        failing["on"] = outcome
+        await env.orch.tick()
+        assert (await env.store.get_cycle(cycle.cycle_id)).state == "running"
+    failing["on"] = True
+    await env.orch.tick()
+    assert (await env.store.get_cycle(cycle.cycle_id)).state == "held"
+
+
+@pytest.mark.asyncio
+async def test_expiry_failure_does_not_stop_the_cycles() -> None:
+    env = await build("autonomous", publish=PUBLISH)
+
+    async def broken():
+        raise RuntimeError("expiry broke")
+
+    env.approvals.expire_due = broken
+    cycle = await env.orch.start_cycle(env.goal_id, OWNER)
+    assert await env.orch.tick() == 1
+    assert (await env.store.get_cycle(cycle.cycle_id)).state == "completed"
+
+
+@pytest.mark.asyncio
+async def test_stage_that_never_finishes_is_held_after_the_deadline() -> None:
+    env = await build("autonomous", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id=BUDGET)
+    env.pipeline.stall = {"creative"}
+    cycle = await env.orch.start_cycle(env.goal_id, OWNER)
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    assert (cycle.state, cycle.stage) == ("running", "creative")
+    assert cycle.data["stage_started_at"] == env.clock.now.isoformat()
+    env.clock.now += timedelta(seconds=899)
+    cycle = await env.orch.advance(cycle.cycle_id)
+    assert cycle.state == "running"
+    assert env.methods().count("start_creative") == 1
+    env.clock.now += timedelta(seconds=2)
+    cycle = await env.orch.advance(cycle.cycle_id)
+    assert (cycle.state, cycle.stage) == ("held", "creative")
+    assert await env.last_summary(cycle.cycle_id) == "The creative step has not finished after 15 minutes."
+    assert (await env.store.list_notifications())[-1].kind == "held"
+    cycle = await env.orch.resume(cycle.cycle_id, OWNER)
+    assert "stage_started_at" not in cycle.data
+    cycle = await env.orch.advance(cycle.cycle_id)
+    keys = [key for method, key in env.pipeline.calls if method == "start_creative"]
+    assert len(keys) == 2 and len(set(keys)) == 2
+    assert cycle.data["stage_started_at"] == env.clock.now.isoformat()
+    await env.assert_clean_summaries(cycle.cycle_id)

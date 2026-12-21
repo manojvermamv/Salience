@@ -6,6 +6,9 @@ from salience.base.approvals import AIVerdict, ApprovalService, FixtureAIReviewe
 from salience.base.contracts import Actor, GoalSpec
 from salience.base.store import Conflict, InMemoryBaseStore
 
+WS = "00000000-0000-4000-8000-000000000001"
+PROG = "00000000-0000-4000-8000-000000000002"
+
 
 class Clock:
     def __init__(self) -> None:
@@ -37,7 +40,7 @@ BAD = {"claims": [{"claim_id": "c1", "text": "t", "supporting": 1, "contradictin
 async def setup(mode="autonomous", ai=None, **spec_kwargs):
     clock = Clock()
     store = InMemoryBaseStore(clock=clock)
-    spec = GoalSpec(workspace_id="w", content_program_id="p", niche="n", mode=mode, **spec_kwargs)
+    spec = GoalSpec(workspace_id=WS, content_program_id=PROG, niche="n", mode=mode, **spec_kwargs)
     goal = await store.create_goal(spec)
     cycle = await store.create_cycle(goal.goal_id, [])
     ai = ai or FixtureAIReviewer()
@@ -147,7 +150,7 @@ async def test_raising_rule_fails_closed() -> None:
 
     clock = Clock()
     store = InMemoryBaseStore(clock=clock)
-    goal = await store.create_goal(GoalSpec(workspace_id="w", content_program_id="p", niche="n", mode="autonomous"))
+    goal = await store.create_goal(GoalSpec(workspace_id=WS, content_program_id=PROG, niche="n", mode="autonomous"))
     cycle = await store.create_cycle(goal.goal_id, [])
     spy = SpyAI()
     svc = ApprovalService(store, ai=spy, rules={"evidence": (broken_rule,)}, clock=clock)

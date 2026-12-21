@@ -38,9 +38,9 @@ async def test_postgres_runtime_runs_an_autonomous_cycle_to_a_terminal_state() -
             content_program_id=pid,
             niche="n",
             mode="autonomous",
-            publish=PublishTarget(publisher_account_id="acct", budget_id="b"),
+            publish=PublishTarget(publisher_account_id=str(uuid4()), budget_id=str(uuid4())),
             max_cycle_spend_micros=1,
-            creative_budget_id="b",
+            creative_budget_id=str(uuid4()),
         )
     )
     # The orchestrator reads claims through its own evidence port; the fake pipeline shares ours.

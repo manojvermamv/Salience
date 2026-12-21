@@ -4,8 +4,12 @@ from pydantic import ValidationError
 from salience.base.contracts import Actor, GoalSpec, PublishTarget, subject_digest
 from salience.base.policy import approver_for, last_stage, publish_block_reason
 
-BASE = {"workspace_id": "w", "content_program_id": "p", "niche": "cats"}
-TARGET = PublishTarget(publisher_account_id="a", budget_id="b")
+WS = "00000000-0000-4000-8000-000000000001"
+PROG = "00000000-0000-4000-8000-000000000002"
+BUDGET = "00000000-0000-4000-8000-000000000003"
+ACCT = "00000000-0000-4000-8000-000000000004"
+BASE = {"workspace_id": WS, "content_program_id": PROG, "niche": "cats"}
+TARGET = PublishTarget(publisher_account_id=ACCT, budget_id=BUDGET)
 
 TABLE = {
     "research_only": (None, None, None),
@@ -50,7 +54,25 @@ def test_override_cannot_loosen():
 def test_spend_requires_budget():
     with pytest.raises(ValidationError):
         GoalSpec(**BASE, max_cycle_spend_micros=1)
-    assert GoalSpec(**BASE, max_cycle_spend_micros=1, creative_budget_id="c").creative_budget_id == "c"
+    assert GoalSpec(**BASE, max_cycle_spend_micros=1, creative_budget_id=BUDGET).creative_budget_id == BUDGET
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"workspace_id": "w"},
+        {"content_program_id": "opp-1"},
+        {"max_cycle_spend_micros": 1, "creative_budget_id": "b"},
+    ],
+)
+def test_goal_ids_must_be_uuid_strings(bad):
+    with pytest.raises(ValidationError):
+        GoalSpec(**{**BASE, **bad})
+    with pytest.raises(ValidationError):
+        PublishTarget(publisher_account_id="a", budget_id=BUDGET)
+    with pytest.raises(ValidationError):
+        PublishTarget(publisher_account_id=ACCT, budget_id="b")
+    assert isinstance(GoalSpec(**BASE).workspace_id, str)
 
 
 def test_default_mode_is_draft():
@@ -66,7 +88,7 @@ def test_publish_block_reasons():
     assert publish_block_reason(GoalSpec(**BASE, mode="autonomous")) == "No publishing account is set on this goal."
     assert publish_block_reason(GoalSpec(**BASE, mode="draft", publish=TARGET)) == "This goal's mode does not publish."
     assert publish_block_reason(GoalSpec(**BASE, mode="research_only", publish=TARGET)) == "This goal's mode does not publish."
-    live = PublishTarget(publisher_account_id="a", budget_id="b", sandbox=False)
+    live = PublishTarget(publisher_account_id=ACCT, budget_id=BUDGET, sandbox=False)
     assert (
         publish_block_reason(GoalSpec(**BASE, mode="sandbox_publish", publish=live))
         == "Sandbox mode only publishes to a sandbox account."

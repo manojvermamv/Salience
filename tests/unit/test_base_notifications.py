@@ -7,6 +7,9 @@ from salience.base.contracts import GoalSpec
 from salience.base.notifications import MAX_ATTEMPTS, WebhookNotifier, deliver_pending
 from salience.base.store import InMemoryBaseStore, NewEvent
 
+WS = "00000000-0000-4000-8000-000000000001"
+PROG = "00000000-0000-4000-8000-000000000002"
+
 
 class Failing:
     async def send(self, notification) -> None:
@@ -23,7 +26,7 @@ class Ok:
 
 async def make_store():
     store = InMemoryBaseStore()
-    goal = await store.create_goal(GoalSpec(workspace_id="w", content_program_id="p", niche="n"))
+    goal = await store.create_goal(GoalSpec(workspace_id=WS, content_program_id=PROG, niche="n"))
     cycle = await store.create_cycle(goal.goal_id, [])
     return store, cycle
 
@@ -111,3 +114,45 @@ def test_webhook_rejects_lookalike_urls(url) -> None:
 @pytest.mark.parametrize("url", ["http://127.0.0.1:9000/hook", "https://example.com/hook", "http://localhost/x", "http://[::1]:80/x"])
 def test_webhook_accepts_good_urls(url) -> None:
     WebhookNotifier(url)
+
+
+@pytest.mark.asyncio
+async def test_runner_delivers_even_when_the_tick_fails() -> None:
+    import asyncio
+
+    from salience.base.runtime import BaseRuntime, run_forever
+
+    store, cycle = await make_store()
+    await store.save_cycle(cycle, [NewEvent("b", "Loud.", notify=True)])
+
+    class BrokenOrchestrator:
+        async def tick(self) -> int:
+            raise RuntimeError("tick broke")
+
+    ok = Ok()
+    runtime = BaseRuntime(store=store, orchestrator=BrokenOrchestrator(), approvals=None, notifiers=[ok])
+    task = asyncio.create_task(run_forever(runtime, interval_seconds=0))
+    for _ in range(50):
+        await asyncio.sleep(0)
+        if ok.sent:
+            break
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    assert len(ok.sent) == 1
+    assert await store.list_notifications(undelivered_only=True) == []
+
+
+@pytest.mark.asyncio
+async def test_retry_does_not_resend_to_a_notifier_that_already_succeeded() -> None:
+    store, cycle = await make_store()
+    await store.save_cycle(cycle, [NewEvent("b", "Loud.", notify=True)])
+    ok = Ok()
+    flaky = Failing()
+    assert await deliver_pending(store, [ok, flaky]) == 0
+    assert await deliver_pending(store, [ok, flaky]) == 0
+    assert len(ok.sent) == 1
+    (n,) = await store.list_notifications(undelivered_only=True)
+    assert n.attempts == 2
+    later = Ok()
+    assert await deliver_pending(store, [ok, later]) == 1
+    assert len(ok.sent) == 1 and len(later.sent) == 1

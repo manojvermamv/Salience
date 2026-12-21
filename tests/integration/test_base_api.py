@@ -7,19 +7,22 @@ from salience.base.store import InMemoryEvidence
 from support.base_fakes import FakePipeline
 
 OWNER = {"Authorization": "Bearer t"}
-PUBLISH = {"publisher_account_id": "acct", "budget_id": "pub-budget"}
+WS = "00000000-0000-4000-8000-000000000001"
+PROG = "00000000-0000-4000-8000-000000000002"
+BUDGET = "00000000-0000-4000-8000-000000000003"
+PUBLISH = {"publisher_account_id": "00000000-0000-4000-8000-000000000004", "budget_id": "00000000-0000-4000-8000-000000000005"}
 
 
 def spec(**kwargs) -> dict:
-    return {"workspace_id": "w", "content_program_id": "p", "niche": "n", **kwargs}
+    return {"workspace_id": WS, "content_program_id": PROG, "niche": "n", **kwargs}
 
 
 @pytest.fixture
 def client() -> TestClient:
     evidence = InMemoryEvidence()
-    evidence.add("w", "p", "a supported claim", supporting=1)
+    evidence.add(WS, PROG, "a supported claim", supporting=1)
     pipeline = FakePipeline(evidence)
-    pipeline.register("w", "p", "n")
+    pipeline.register(WS, PROG, "n")
     runtime = in_memory_runtime(pipeline, evidence=evidence)
     return TestClient(create_app(control_token="t", base_runtime=runtime))
 
@@ -67,7 +70,7 @@ def test_create_goal_defaults_to_draft(client: TestClient) -> None:
 
 def test_approval_goal_walks_every_gate_to_completed(client: TestClient) -> None:
     goal_id = make_goal(
-        client, mode="approval", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id="b"
+        client, mode="approval", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id=BUDGET
     )
     cycle = start_cycle(client, goal_id)
     gates = []
@@ -85,7 +88,7 @@ def test_approval_goal_walks_every_gate_to_completed(client: TestClient) -> None
 
 def test_autonomous_cycle_completes_in_the_start_response(client: TestClient) -> None:
     goal_id = make_goal(
-        client, mode="autonomous", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id="b"
+        client, mode="autonomous", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id=BUDGET
     )
     assert start_cycle(client, goal_id)["state"] == "completed"
 
@@ -134,6 +137,20 @@ def test_reviewer_can_decide_but_not_administer(client: TestClient) -> None:
 def test_duplicate_reviewer_name_is_a_conflict(client: TestClient) -> None:
     assert client.post("/v1/base/reviewers", headers=OWNER, json={"name": "robin"}).status_code == 201
     assert client.post("/v1/base/reviewers", headers=OWNER, json={"name": "robin"}).status_code == 409
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"workspace_id": "abc"},
+        {"content_program_id": "p"},
+        {"max_cycle_spend_micros": 1, "creative_budget_id": "b"},
+        {"publish": {"publisher_account_id": "acct", "budget_id": BUDGET}},
+        {"publish": {"publisher_account_id": BUDGET, "budget_id": "pub-budget"}},
+    ],
+)
+def test_goal_ids_must_be_uuids(client: TestClient, bad: dict) -> None:
+    assert client.post("/v1/base/goals", headers=OWNER, json=spec(**bad)).status_code == 422
 
 
 def test_overrides_may_only_tighten(client: TestClient) -> None:
@@ -189,3 +206,54 @@ def test_existing_routes_still_work(client: TestClient) -> None:
 def test_default_app_has_a_lazy_in_memory_runtime() -> None:
     client = TestClient(create_app(control_token="t"))
     assert client.get("/v1/base/approvals", headers=OWNER).json() == []
+
+
+def pipeline_client() -> tuple[TestClient, FakePipeline, object]:
+    evidence = InMemoryEvidence()
+    evidence.add(WS, PROG, "a supported claim", supporting=1)
+    pipeline = FakePipeline(evidence)
+    pipeline.register(WS, PROG, "n")
+    runtime = in_memory_runtime(pipeline, evidence=evidence)
+    return TestClient(create_app(control_token="t", base_runtime=runtime)), pipeline, runtime
+
+
+def test_saved_decision_is_not_reported_as_an_error() -> None:
+    client, pipeline, _ = pipeline_client()
+    _, approval_id = waiting_approval(client)
+    pipeline.start_errors = {"start_content_brief": RuntimeError("control plane down")}
+    response = decide(client, approval_id)
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "approved"
+    assert client.get(f"/v1/base/approvals/{approval_id}", headers=OWNER).json()["status"] == "approved"
+
+
+def test_started_cycle_is_returned_even_when_advancing_fails() -> None:
+    client, pipeline, _ = pipeline_client()
+    goal_id = make_goal(client, mode="autonomous", publish=PUBLISH)
+    pipeline.start_errors = {"start_intelligence": RuntimeError("control plane down")}
+    response = client.post(f"/v1/base/goals/{goal_id}/cycles", headers=OWNER)
+    assert response.status_code == 202, response.text
+    assert (response.json()["state"], response.json()["stage"]) == ("running", "research")
+
+
+def test_stop_advances_only_that_goals_cycles() -> None:
+    client, _, runtime = pipeline_client()
+    cycle, _ = waiting_approval(client)
+    other, _ = waiting_approval(client)
+
+    async def no_global_tick() -> int:
+        raise AssertionError("stop must not tick every cycle")
+
+    runtime.orchestrator.tick = no_global_tick
+    response = client.post(f"/v1/base/goals/{cycle['goal_id']}/stop", headers=OWNER)
+    assert response.status_code == 200, response.text
+    assert client.get(f"/v1/base/cycles/{cycle['cycle_id']}", headers=OWNER).json()["state"] == "stopped"
+    assert client.get(f"/v1/base/cycles/{other['cycle_id']}", headers=OWNER).json()["state"] == "waiting"
+
+
+def test_app_without_control_token_has_no_base_routes() -> None:
+    assert any(path.startswith("/v1/base") for path in create_app(control_token="t").openapi()["paths"])
+    app = create_app(control_token="")
+    assert not [path for path in app.openapi()["paths"] if path.startswith("/v1/base")]
+    assert app.state.base is None
+    assert TestClient(app).get("/v1/base/approvals", headers={"Authorization": "Bearer x"}).status_code == 404
