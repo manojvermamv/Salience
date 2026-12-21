@@ -1,22 +1,34 @@
 #!/usr/bin/env bash
 # Local fixture stack without Docker: PostgreSQL 17, Temporal dev server, mock provider,
 # worker and API, all on loopback. Usage: dev-local-stack.sh up|down|status [STATE_DIR]
+# Optional env: PG_BIN, PG_PORT (55432), TEMPORAL_PORT (7233), MOCK_PORT (8081), API_PORT (8000).
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CMD="${1:-}"
 STATE_DIR="${2:-$HOME/.local/share/salience/dev}"
-PG_BIN=/opt/homebrew/opt/postgresql@17/bin
-PG_PORT=55432
-TEMPORAL_PORT=7233
-MOCK_PORT=8081
-API_PORT=8000
+case "$STATE_DIR" in
+  /*) ;;
+  *) STATE_DIR="$PWD/$STATE_DIR" ;;
+esac
+if [ -z "${PG_BIN:-}" ]; then
+  if command -v brew >/dev/null 2>&1 && PG_PREFIX="$(brew --prefix postgresql@17 2>/dev/null)" && [ -n "$PG_PREFIX" ]; then
+    PG_BIN="$PG_PREFIX/bin"
+  else
+    PG_BIN=/opt/homebrew/opt/postgresql@17/bin
+  fi
+fi
+PG_PORT="${PG_PORT:-55432}"
+TEMPORAL_PORT="${TEMPORAL_PORT:-7233}"
+MOCK_PORT="${MOCK_PORT:-8081}"
+API_PORT="${API_PORT:-8000}"
+PG_PASSWORD=salience
 PY="$REPO/.venv/bin/python"
 PGDATA="$STATE_DIR/pgdata"
 PIDS="$STATE_DIR/pids"
 LOGS="$STATE_DIR/logs"
 TOKEN_FILE="$STATE_DIR/token"
-DB_URL_BASE="postgresql+asyncpg://salience:salience@127.0.0.1:$PG_PORT"
+DB_URL_BASE="postgresql+asyncpg://salience:$PG_PASSWORD@127.0.0.1:$PG_PORT"
 
 export LC_ALL=en_US.UTF-8
 
@@ -24,11 +36,50 @@ usage() { echo "usage: $0 up|down|status [STATE_DIR]" >&2; exit 2; }
 
 port_busy() { lsof -nP -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1; }
 
-pid_alive() {  # pid file path
-  [ -f "$1" ] && kill -0 "$(cat "$1")" 2>/dev/null
+# A pid file holds the pid on line 1 and its start time (ps -o lstart=) on line 2. Files written by
+# the previous version of this script hold only the pid.
+proc_start() {  # pid
+  ps -o lstart= -p "$1" 2>/dev/null | sed 's/^ *//; s/ *$//'
+}
+
+component_exe() {  # name -> executable name expected on an old-format pid's command line
+  case "$1" in
+    temporal) echo temporal ;;
+    mock | api) echo uvicorn ;;
+    worker) echo dev_local_worker ;;
+    postgres) echo postgres ;;
+    *) return 1 ;;
+  esac
+}
+
+owned_pid() {  # name -> prints the pid when the recorded process is alive and still the one we started
+  local name="$1" file="$PIDS/$1.pid" pid recorded exe
+  [ -f "$file" ] || return 1
+  pid="$(sed -n 1p "$file")"
+  recorded="$(sed -n 2p "$file")"
+  case "$pid" in '' | *[!0-9]*) return 1 ;; esac
+  kill -0 "$pid" 2>/dev/null || return 1
+  if [ -n "$recorded" ]; then
+    [ "$(proc_start "$pid")" = "$recorded" ] || return 1
+  else
+    exe="$(component_exe "$name")" || return 1
+    ps -o command= -p "$pid" 2>/dev/null | grep -q -- "$exe" || return 1
+  fi
+  echo "$pid"
+}
+
+drop_stale() {  # name: forget a pid file whose process is gone or not ours; never signal it
+  if [ -f "$PIDS/$1.pid" ] && ! owned_pid "$1" >/dev/null; then
+    echo "$1: stale pid file (process gone or not ours); removed it and sent no signal"
+    rm -f "$PIDS/$1.pid"
+  fi
 }
 
 pg_running() { [ -f "$PGDATA/postmaster.pid" ] && "$PG_BIN/pg_isready" -q -h 127.0.0.1 -p "$PG_PORT"; }
+
+psql_as_salience() {  # psql args...
+  PGPASSWORD="$PG_PASSWORD" "$PG_BIN/psql" -h 127.0.0.1 -p "$PG_PORT" -U salience "$@"
+}
 
 refuse_if_foreign() {  # name port
   if port_busy "$2"; then
@@ -51,21 +102,25 @@ wait_for() {  # description timeout_seconds command...
 }
 
 start_proc() {  # name command...
-  local name="$1"
+  local name="$1" pid
   shift
   nohup "$@" >"$LOGS/$name.log" 2>&1 &
-  echo $! >"$PIDS/$name.pid"
+  pid=$!
+  printf '%s\n%s\n' "$pid" "$(proc_start "$pid")" >"$PIDS/$name.pid"
 }
 
-stop_proc() {
-  local name="$1" pidfile="$PIDS/$1.pid" i=0
-  if pid_alive "$pidfile"; then
-    kill "$(cat "$pidfile")" 2>/dev/null || true
-    while pid_alive "$pidfile" && [ "$i" -lt 15 ]; do sleep 1; i=$((i + 1)); done
-    pid_alive "$pidfile" && kill -9 "$(cat "$pidfile")" 2>/dev/null || true
-    echo "stopped $name"
+stop_proc() {  # name: signal only a process this script started and that is still the same process
+  local name="$1" pid i=0
+  [ -f "$PIDS/$name.pid" ] || return 0
+  if ! pid="$(owned_pid "$name")"; then
+    drop_stale "$name"
+    return 0
   fi
-  rm -f "$pidfile"
+  kill "$pid" 2>/dev/null || true
+  while owned_pid "$name" >/dev/null && [ "$i" -lt 15 ]; do sleep 1; i=$((i + 1)); done
+  if owned_pid "$name" >/dev/null; then kill -9 "$pid" 2>/dev/null || true; fi
+  echo "stopped $name"
+  rm -f "$PIDS/$name.pid"
 }
 
 app_env() {
@@ -81,6 +136,10 @@ app_env() {
 }
 
 up() {
+  if [ ! -d "$STATE_DIR" ]; then
+    mkdir -p "$STATE_DIR"
+    chmod 700 "$STATE_DIR"
+  fi
   mkdir -p "$PIDS" "$LOGS"
   if [ ! -f "$TOKEN_FILE" ]; then
     (umask 077; openssl rand -hex 24 >"$TOKEN_FILE")
@@ -93,18 +152,30 @@ up() {
   else
     refuse_if_foreign postgres "$PG_PORT"
     if [ ! -f "$PGDATA/PG_VERSION" ]; then
-      "$PG_BIN/initdb" -D "$PGDATA" -U salience --auth=trust -E UTF8 >"$LOGS/initdb.log" 2>&1
+      local pwfile
+      pwfile="$(mktemp "$STATE_DIR/pwfile.XXXXXX")"
+      printf '%s\n' "$PG_PASSWORD" >"$pwfile"
+      if ! "$PG_BIN/initdb" -D "$PGDATA" -U salience --auth=scram-sha-256 --pwfile="$pwfile" -E UTF8 \
+        >"$LOGS/initdb.log" 2>&1; then
+        rm -f "$pwfile"
+        echo "initdb failed; see $LOGS/initdb.log" >&2
+        exit 1
+      fi
+      rm -f "$pwfile"
     fi
     "$PG_BIN/pg_ctl" -D "$PGDATA" -l "$LOGS/postgres.log" -w \
       -o "-p $PG_PORT -c listen_addresses=127.0.0.1 -c unix_socket_directories=''" start >/dev/null
     wait_for postgres 30 "$PG_BIN/pg_isready" -h 127.0.0.1 -p "$PG_PORT"
   fi
-  local psql=("$PG_BIN/psql" -h 127.0.0.1 -p "$PG_PORT" -U salience -d postgres -qAt)
-  "${psql[@]}" -c "ALTER USER salience PASSWORD 'salience'" >/dev/null
+  # Password auth on loopback. A data directory from an older run (trust auth) also accepts this.
+  if ! psql_as_salience -d postgres -qAt -c "SELECT 1" >/dev/null; then
+    echo "cannot connect to postgres on $PG_PORT as salience with the password" >&2
+    exit 1
+  fi
   local db
   for db in salience salience_test; do
-    if [ "$("${psql[@]}" -c "SELECT 1 FROM pg_database WHERE datname='$db'")" != "1" ]; then
-      "${psql[@]}" -c "CREATE DATABASE $db OWNER salience" >/dev/null
+    if [ "$(psql_as_salience -d postgres -qAt -c "SELECT 1 FROM pg_database WHERE datname='$db'")" != "1" ]; then
+      psql_as_salience -d postgres -qAt -c "CREATE DATABASE $db OWNER salience" >/dev/null
     fi
     (cd "$REPO" && DATABASE_URL="$DB_URL_BASE/$db" PYTHONPATH="$REPO/src" "$PY" -m alembic upgrade head) \
       >>"$LOGS/migrate.log" 2>&1
@@ -112,9 +183,10 @@ up() {
   echo "postgres ready on $PG_PORT, databases migrated"
 
   # Temporal
-  if pid_alive "$PIDS/temporal.pid"; then
+  if owned_pid temporal >/dev/null; then
     echo "temporal already running"
   else
+    drop_stale temporal
     refuse_if_foreign temporal "$TEMPORAL_PORT"
     start_proc temporal temporal server start-dev --ip 127.0.0.1 --port "$TEMPORAL_PORT" \
       --headless --db-filename "$STATE_DIR/temporal.db"
@@ -123,9 +195,10 @@ up() {
   fi
 
   # Mock provider
-  if pid_alive "$PIDS/mock.pid"; then
+  if owned_pid mock >/dev/null; then
     echo "mock provider already running"
   else
+    drop_stale mock
     refuse_if_foreign "mock provider" "$MOCK_PORT"
     PYTHONPATH="$REPO/src" start_proc mock "$PY" -m uvicorn salience.fixtures.mock_effect_provider:app \
       --host 127.0.0.1 --port "$MOCK_PORT"
@@ -134,12 +207,13 @@ up() {
   fi
 
   # Worker
-  if pid_alive "$PIDS/worker.pid"; then
+  if owned_pid worker >/dev/null; then
     echo "worker already running"
   else
+    drop_stale worker
     app_env start_proc worker "$PY" "$REPO/scripts/dev_local_worker.py"
     sleep 3
-    if ! pid_alive "$PIDS/worker.pid"; then
+    if ! owned_pid worker >/dev/null; then
       echo "worker exited at startup; see $LOGS/worker.log" >&2
       exit 1
     fi
@@ -147,9 +221,10 @@ up() {
   fi
 
   # API
-  if pid_alive "$PIDS/api.pid"; then
+  if owned_pid api >/dev/null; then
     echo "api already running"
   else
+    drop_stale api
     refuse_if_foreign api "$API_PORT"
     app_env start_proc api "$PY" -m uvicorn salience.api.app:create_configured_app --factory \
       --host 127.0.0.1 --port "$API_PORT"
@@ -174,7 +249,13 @@ status() {
   local name
   if pg_running; then echo "postgres: running"; else echo "postgres: stopped"; fi
   for name in temporal mock worker api; do
-    if pid_alive "$PIDS/$name.pid"; then echo "$name: running"; else echo "$name: stopped"; fi
+    if owned_pid "$name" >/dev/null; then
+      echo "$name: running"
+    elif [ -f "$PIDS/$name.pid" ]; then
+      echo "$name: stale pid file (process gone or not ours)"
+    else
+      echo "$name: stopped"
+    fi
   done
 }
 

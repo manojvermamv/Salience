@@ -24,7 +24,11 @@ def main() -> int:
     parser.add_argument("--token-file", default=None)
     args = parser.parse_args()
     token_file = Path(args.token_file) if args.token_file else Path(args.state_dir) / "token"
-    token = token_file.read_text().strip()
+    try:
+        token = token_file.read_text().strip()
+    except FileNotFoundError:
+        print(f"No token file at {token_file}. Run scripts/dev-local-stack.sh up first.", file=sys.stderr)
+        return 1
     bearer = {"Authorization": f"Bearer {token}"}
     fixture = {**bearer, "X-Salience-Scopes": "control:read,control:write"}
     try:
@@ -56,6 +60,7 @@ def run(http, bearer, fixture) -> int:
     program_id = program["content_program_id"]
     print(f"workspace {workspace_id}, program {program_id}")
 
+    unfinished = []
     for mode in ("approval", "autonomous"):
         goal = call(
             http, "POST", "/v1/base/goals", bearer,
@@ -73,9 +78,16 @@ def run(http, bearer, fixture) -> int:
         print(f"final state: {cycle['state']}")
         for event in cycle["timeline"]:
             print(f"  {event['at'][11:19]}  {event['summary']}")
+        if cycle["state"] != "completed":
+            last = cycle["timeline"][-1]["summary"] if cycle["timeline"] else "(no timeline)"
+            unfinished.append(f"{mode} cycle {cycle['cycle_id']} ended {cycle['state']}: {last}")
 
     notes = call(http, "GET", "/v1/base/notifications", bearer)
     print(f"\nnotifications: {len(notes)}")
+    if unfinished:
+        for line in unfinished:
+            print(f"NOT COMPLETED: {line}", file=sys.stderr)
+        return 1
     return 0
 
 
