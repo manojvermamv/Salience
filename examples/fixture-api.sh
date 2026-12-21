@@ -9,12 +9,17 @@ if (( $# != 2 )); then
 fi
 salience_state_dir=$1
 example=$2
-if [[ ! -r "$salience_state_dir/deployment.env" ]]; then
-  printf 'A running fixture state directory with deployment.env is required.\n' >&2
+if [[ -r "$salience_state_dir/deployment.env" ]]; then
+  salience_port=$(sed -n 's/^SELF_HOST_API_PORT=//p' "$salience_state_dir/deployment.env")
+  salience_token=$(sed -n 's/^CONTROL_PLANE_TOKEN=//p' "$salience_state_dir/deployment.env")
+elif [[ -r "$salience_state_dir/token" ]]; then
+  # Local stack from scripts/dev-local-stack.sh: token file, API on API_PORT (default 8000).
+  salience_port=${API_PORT:-8000}
+  salience_token=$(<"$salience_state_dir/token")
+else
+  printf 'A running fixture state directory with deployment.env (or the local stack token file) is required.\n' >&2
   exit 2
 fi
-salience_port=$(sed -n 's/^SELF_HOST_API_PORT=//p' "$salience_state_dir/deployment.env")
-salience_token=$(sed -n 's/^CONTROL_PLANE_TOKEN=//p' "$salience_state_dir/deployment.env")
 if [[ ! "$salience_port" =~ ^[0-9]+$ || -z "$salience_token" ]]; then
   printf 'The fixture port or bearer token is missing.\n' >&2
   exit 2
@@ -44,6 +49,21 @@ salience_wait() {
   return 1
 }
 
+# Wait until a base cycle stops moving: completed, held, waiting, or ended.
+salience_wait_cycle() {
+  local cycle_id=$1 cycle state=unknown attempt
+  for ((attempt = 0; attempt < 90; attempt++)); do
+    cycle=$(salience_request read "/v1/base/cycles/$cycle_id") || return 1
+    state=$(jq -er '.state' <<< "$cycle") || return 1
+    case "$state" in
+      running) sleep 1 ;;
+      *) printf '%s\n' "$cycle"; return 0 ;;
+    esac
+  done
+  printf 'Timed out waiting for cycle %s\n' "$cycle_id" >&2
+  return 1
+}
+
 case "$example" in
   dummy)
     job_id=$(jq -n --arg key "fixture-dummy-$(openssl rand -hex 8)" \
@@ -62,17 +82,17 @@ case "$example" in
       salience_request write "/v1/workspaces/$workspace_id/programs" --json @- |
       jq -er '.content_program_id')
 
-    job_id=$(jq -n --arg workspace "$workspace_id" --arg program "$program_id" \
-        --arg topic "$topic" --arg key "fixture-video-$example_id" \
-        --slurpfile intent "$example_dir/video-intent.json" \
+    run=$(jq -n --arg workspace "$workspace_id" --arg program "$program_id" \
+        --arg topic "$topic" --slurpfile intent "$example_dir/video-intent.json" \
         '{workspace_id: $workspace, content_program_id: $program, niche: $topic,
-          dry_run: true, idempotency_key: $key, video_intent: $intent[0]}' |
-      salience_request write /v1/intelligence/runs --json @- | jq -er '.job_id')
-    run=$(salience_wait "/v1/intelligence/runs/$job_id")
-    brief_id=$(jq -r '.output.content_brief_id // empty' <<< "$run")
+          mode: "draft", max_cycle_spend_micros: 0, video_intent: $intent[0]}' |
+      salience_request write /v1/base/runs --json @-)
+    cycle_id=$(jq -er '.cycle.cycle_id' <<< "$run")
+    cycle=$(salience_wait_cycle "$cycle_id")
+    jq '{state, stage, outputs, timeline: [.timeline[].summary]}' <<< "$cycle"
+    brief_id=$(jq -r '.outputs.brief_id // empty' <<< "$cycle")
     if [[ -z "$brief_id" ]]; then
-      jq . <<< "$run"
-      printf 'This run completed without a content brief.\n'
+      printf 'This run produced no content brief.\n'
       exit 0
     fi
     salience_request read "/v1/intelligence/briefs/$brief_id" | jq .

@@ -16,7 +16,7 @@ Without Docker, on a Mac with Homebrew `postgresql@17` and `temporal` (see the [
 scripts/dev-local-stack.sh up
 ```
 
-Then try the [examples](examples/README.md) or open `/docs` on the API for the OpenAPI page.
+Start work through the base: one-off runs, goals, cycles and approvals, from the `content base` command line or `/v1/base` (see the [base contract](docs/dev/base-contract.md#driving-the-base-from-the-command-line)). Then try the [examples](examples/README.md) or open `/docs` on the API for the OpenAPI page.
 
 ## How it fits together
 
@@ -31,7 +31,7 @@ flowchart LR
 
 ## Current limits
 
-- No user interface; everything goes through the HTTP API and the `content` CLI.
+- No user interface; everything goes through the HTTP API and the `content` CLI. Research, briefs, creative runs and publications start only through the base, with one exception: hosted creative project jobs.
 - The AI reviewer is a fixture stand-in that always approves. There are no schedules.
 - A default run ends at a dry-run creative step; real creative runs and publication are disabled.
 - Formal qualification on a target environment has not been run.

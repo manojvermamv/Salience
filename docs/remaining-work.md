@@ -6,7 +6,11 @@ Not built or not proven yet. Each item is something a developer can pick up.
 
 - [ ] A user interface. Everything goes through the API and CLI.
 - [ ] A real AI reviewer. The fixture stand-in always approves (`ai:fixture-approver`); connect a real one before offering `autonomous` outside a fixture.
-- [ ] Schedules for starting cycles.
+- [ ] Base schedules (recurring cycles). The base has none; recurring runs need a design on top of goals and cycles.
+- [ ] Starting a cycle from an existing brief or package. One-off runs and goals always start at research.
+- [ ] Paging for `GET /v1/base/goals` and `GET /v1/base/goals/{id}/cycles`.
+- [ ] Merge the P0 v4 goal system with the base. The signed-identity P0 app keeps its frozen legacy routers.
+- [ ] Hosted creative project jobs start work outside the base; bring them under it or retire them.
 - [ ] Multiple teams, a real model provider, real platform publishing, and account or budget setup for the base.
 - [ ] Stop does not cancel research or brief runs; needed before research spends money.
 - [ ] Spend line is shown only after a successful creative step; show it when a spending step fails, is refused or is stopped.

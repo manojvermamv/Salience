@@ -16,16 +16,28 @@ Open `/docs` on the running API for interactive documentation, or request `/open
 | `/v1/workspaces`, `/v1/workspaces/{id}/programs` | write | create a workspace and a content program |
 | `/v1/jobs/dummy`, `/v1/jobs/{id}` | write / read | start and read a dry-run job |
 | `/v1/jobs/{id}/inspection`, `/audit`, `/provenance`, `/costs`, `/trace` | read | inspect a job |
-| `/v1/agents`, `/v1/agents/{id}`, `/v1/agents/{id}/runs` | read / write | list, describe and run fixture agents |
-| `/v1/intelligence/runs`, `/runs/{id}` | write / read | start and read a research run |
-| `/v1/intelligence/schedules` | write | create a research schedule |
-| `/v1/intelligence/opportunities/{id}/briefs`, `/briefs/{id}`, `/briefs/{id}/lineage` | write / read | create and read briefs |
-| `/v1/creative/runs`, `/runs/{id}`, `/script`, `/asset`, `/package` | write / read | start a creative run and read its outputs |
+| `/v1/agents`, `/v1/agents/{id}` | read | list and describe fixture agents |
+| `/v1/intelligence/runs/{id}` | read | read a research run |
+| `/v1/intelligence/briefs/{id}`, `/briefs/{id}/lineage` | read | read a brief |
+| `/v1/creative/runs/{id}`, `/script`, `/asset`, `/package` | read | read a creative run and its outputs |
 | `/v1/creative/packages/{id}/lineage` | read | package lineage |
 | `/v1/creative/providers/{id}/webhooks` | signature | provider webhooks, verified by the provider adapter |
-| `/v1/publications/requests`, `/schedules`, `/runs/{id}`, `/runs/{id}/cancel` | write / read | governed publication |
+| `/v1/publications/runs/{id}`, `/runs/{id}/cancel` | read / write | read a publication run; cancel it (a stop, never a start) |
 | `/v1/publishers/{id}/webhooks` | signature | publisher webhooks |
-| `/v1/base/...` | bearer | goals, cycles, approvals; see the [base contract](base-contract.md) |
+| `/v1/base/...` | bearer | goals, one-off runs, cycles, approvals, stop-all, status; see the [base contract](base-contract.md) |
+
+Research, briefs, creative runs, publications and agent runs start only through the base. A cycle's `outputs` hold the ids to read them with the GET routes above.
+
+## Removed routes
+
+These start stage work outside the base and no longer exist in the fixture app (the signed-identity P0 app keeps its own legacy routers):
+
+- `POST /v1/intelligence/runs`, `POST /v1/intelligence/schedules`, `POST /v1/intelligence/opportunities/{opportunity_id}/briefs`
+- `POST /v1/creative/runs`
+- `POST /v1/publications/requests`, `POST /v1/publications/schedules`
+- `POST /v1/agents/{agent_id}/runs`
+
+The one exception is hosted creative project jobs (`/v1/creative/programs/{program}/jobs/...`, `/v1/creative/project/...`; see [creative projects](creative-projects.md)). They are opt-in, owner-token only, and start work outside the base.
 
 ## Dry-run job
 
@@ -43,4 +55,6 @@ The 202 response carries a job ID. Poll `GET /v1/jobs/{id}` with `control:read` 
 content jobs start-dummy --dry-run --idempotency-key demo-1
 ```
 
-Other groups: `jobs inspect`, `intelligence`, `creative`, `publication`, `agents` and `cycles`. Run `content <group> --help`. The Python client is `salience.sdk.SalienceClient` ([client.py](../../src/salience/sdk/client.py)).
+To start work, use `content base` ([base_cli.py](../../src/salience/base_cli.py)): `goal create|show|cycles|mode|stop|start`, `goals`, `run`, `cycle start|show|resume|end`, `approvals`, `approval show|decide`, `stop-all`, `status`, `notifications` and `reviewer add`. Every command prints JSON; add `--help` for flags. A worked example is in the [base contract](base-contract.md#driving-the-base-from-the-command-line).
+
+Read commands for what a cycle produced: `intelligence inspect|inspect-brief|resume-brief`, `creative inspect`, `package-lineage`, plus `jobs inspect`, `publication` and `agents`. Run `content <group> --help`. The Python client is `salience.sdk.SalienceClient` ([client.py](../../src/salience/sdk/client.py)); its `base` property is the typed base client ([base.py](../../src/salience/sdk/base.py)).

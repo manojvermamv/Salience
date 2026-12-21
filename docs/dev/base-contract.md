@@ -109,12 +109,15 @@ All routes are under `/v1/base` and take `Authorization: Bearer <token>`.
 | Route | Who | Purpose |
 | --- | --- | --- |
 | `POST /goals` | owner | create a goal for an existing workspace and program |
+| `POST /runs` | owner | one-off run: create a goal limited to one cycle and start its cycle; returns `{"goal", "cycle"}` |
+| `GET /goals?workspace_id=` | any | the workspace's goals, newest first (unknown workspace: empty list) |
 | `GET /goals/{id}` | any | read it |
+| `GET /goals/{id}/cycles` | any | the goal's cycles, newest first, without timelines |
 | `POST /goals/{id}/mode` | owner | change mode or overrides |
 | `POST /goals/{id}/stop` | owner | stop the goal and all its unfinished cycles, held ones included |
 | `POST /goals/{id}/start` | owner | let a stopped goal start cycles again |
 | `POST /goals/{id}/cycles` | owner | start a cycle |
-| `GET /cycles/{id}` | any | state and timeline |
+| `GET /cycles/{id}` | any | state, `outputs` and timeline |
 | `POST /cycles/{id}/resume`, `/end` | owner | act on a parked cycle |
 | `POST /stop-all` | owner | stop everything in a workspace |
 | `GET /status?workspace_id=` | any | what is still running or spending |
@@ -124,9 +127,48 @@ All routes are under `/v1/base` and take `Authorization: Bearer <token>`.
 | `POST /reviewers` | owner | invite a reviewer |
 | `GET /notifications` | owner | what was sent |
 
+A goal spec can also carry `max_cycles` (at least 1; a one-off run sets it to 1) and `video_intent` (a `VideoIntent@v1`, passed to the research step). Starting a cycle past `max_cycles` is refused with 422 "This goal has used all its cycles." Lists are not paged yet.
+
+A cycle view has `outputs`: whichever of `research_job_id`, `opportunity_id`, `brief_id`, `creative_job_id`, `ready_package_id` and `publication_job_id` the cycle has recorded. Use them with the read routes and commands (`content intelligence inspect`, `content creative inspect`, and so on). Its timeline entries carry `detail`: who decided, which claims were kept or turned down, and spend lines. Timeline summaries never contain ids.
+
 Path ids are UUIDs: a malformed or unknown one is a 404. The `workspace_id` of `/stop-all` and `/status` must be a UUID (422 otherwise), and a workspace with no goals is a 404. A goal is refused with 422 if its workspace, program or budget id is not a UUID, or its workspace or content program does not exist (or the program belongs to another workspace). The routes exist only when the app has a control token. A saved decision or new cycle is reported as saved even if moving the cycle forward then fails; the runner retries.
 
 Set `BASE_NOTIFY_WEBHOOK_URL` (https, or http on loopback) to post notifications to a webhook as well as log them. Set `BASE_RUNNER_ENABLED=false` to stop the background runner that moves cycles forward.
+
+## Driving the base from the command line
+
+`content base` ([base_cli.py](../../src/salience/base_cli.py)) wraps the routes above and prints JSON. It needs `CONTROL_PLANE_TOKEN` (the owner token) and, off the default port, `SALIENCE_CONTROL_URL`. Workspaces and programs are set up with the kept setup routes; the rest goes through the base:
+
+```bash
+export CONTROL_PLANE_TOKEN=$(cat ~/.local/share/salience/dev/token)
+auth=(-H "Authorization: Bearer $CONTROL_PLANE_TOKEN" -H 'X-Salience-Scopes: control:write' -H 'Content-Type: application/json')
+workspace=$(curl -s "${auth[@]}" -d '{"slug": "demo", "display_name": "Demo"}' http://127.0.0.1:8000/v1/workspaces | jq -r .workspace_id)
+program=$(curl -s "${auth[@]}" -d '{"slug": "coffee", "name": "Coffee", "niche": "home coffee brewing"}' "http://127.0.0.1:8000/v1/workspaces/$workspace/programs" | jq -r .content_program_id)
+
+# One-off run: a goal limited to one cycle, started at once
+cycle=$(content base run --workspace-id "$workspace" --program-id "$program" --niche "home coffee brewing" --mode approval | jq -r .cycle.cycle_id)
+
+content base cycle show "$cycle"          # state, outputs, timeline
+content base approvals --status pending   # what is waiting for a person
+content base approval show APPROVAL_ID    # the request, with its claims
+content base approval decide APPROVAL_ID --approve --reason "Checked the sources" --reject-claim CLAIM_ID
+
+content base stop-all --workspace-id "$workspace" --reason "Stopping to check spend"
+content base status --workspace-id "$workspace"
+```
+
+`approval decide` reads the request's current digest itself; if the request changed since it was read, it prints a plain error and exits non-zero. A missing `CONTROL_PLANE_TOKEN` is also a plain error. For recurring goals use `content base goal create` (same flags as `run`, plus `--max-cycles`) and `content base cycle start GOAL_ID`. Other commands: `goals --workspace-id`, `goal show|cycles|mode|stop|start`, `cycle resume|end`, `notifications`, `reviewer add NAME`. Add `--video-intent-json FILE` to `run` or `goal create` to carry a `VideoIntent@v1` (see [creative projects](creative-projects.md#10-structured-video-intent-and-local-render)). The typed Python client is `SalienceClient.base`.
+
+## After upgrading
+
+Earlier versions could create research and publication schedules through routes that no longer exist. Removing the routes does not delete the Temporal schedules already made. They keep starting runs that stop-all and status cannot see. Once per machine, list them and delete each:
+
+```bash
+temporal schedule list --address 127.0.0.1:7233
+temporal schedule delete --address 127.0.0.1:7233 --schedule-id ID
+```
+
+The local stack keeps Temporal state in `$STATE_DIR/temporal.db`. Runs already started finish on their own.
 
 ## Run it on a Mac without Docker
 
@@ -211,4 +253,4 @@ Then an `autonomous` goal on the same program, with nobody involved:
 
 ## Not in the base
 
-A user interface, schedules, multiple teams, a real model provider, real platform publishing, and account or budget setup. Each of these sits on top and uses the routes above.
+A user interface, schedules (the base has none yet; see [remaining work](../remaining-work.md)), multiple teams, a real model provider, real platform publishing, and account or budget setup. Each of these sits on top and uses the routes above.

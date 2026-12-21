@@ -183,16 +183,18 @@ Personal generation stays disabled: preflight reports `isolation_blocked`, and t
 
 ## 10. Structured video intent and local render
 
-On the effects-disabled fixture, send the topic as `niche` (1-160 characters) plus a separate `VideoIntent@v1` (see [video-intent.json](../../examples/video-intent.json) and [video_intent.py](../../src/salience/intelligence/video_intent.py)). Starting needs write scope; see [api.md](api.md) for URL and token.
+On the effects-disabled fixture, send the topic as `niche` (1-160 characters) plus a separate `VideoIntent@v1` (see [video-intent.json](../../examples/video-intent.json) and [video_intent.py](../../src/salience/intelligence/video_intent.py)) through a one-off base run. It needs the owner token (`CONTROL_PLANE_TOKEN`); see [api.md](api.md) for URL and token and the [base contract](base-contract.md#driving-the-base-from-the-command-line) for the commands.
 
 ```bash
-content intelligence start --dry-run --workspace-id "$workspace" --program-id "$program" \
-  --niche "desk plant care" --idempotency-key "$key" --video-intent-json intent.json
-SALIENCE_CONTROL_SCOPES=control:read content intelligence inspect "$job"
-SALIENCE_CONTROL_SCOPES=control:read content intelligence resume-brief "$job"
+content base run --workspace-id "$workspace" --program-id "$program" \
+  --niche "desk plant care" --mode draft --max-cycle-spend-micros 0 \
+  --video-intent-json intent.json
+content base cycle show "$cycle"
+content intelligence resume-brief "$research_job"
+content creative inspect "$creative_job"
 ```
 
-Wait for outer `state=succeeded`, then read `output.content_brief_id`. `resume-brief` returns the brief and lineage; compare `brief.content.video_intent` with what you sent. Empty research gives `video_research_no_findings`. Check the opportunity's evidence and fetch lineage, and review claims against exact excerpts before narration. The creative workflow then returns a `production_plan` with `video_intent_production_unavailable` before any script, budget or provider call; save that object as `production-plan.json`.
+`run` prints the cycle id. `cycle show` prints the cycle's `outputs` once each step has run: `research_job_id` and `brief_id` for the brief, `creative_job_id` for the creative run. `resume-brief` returns the brief and lineage; compare `brief.content.video_intent` with what you sent. Empty research gives `video_research_no_findings`, and the cycle is held with a reason on its timeline. Check the opportunity's evidence and lineage, and review claims against exact excerpts before narration. The creative step then returns a `production_plan` with `video_intent_production_unavailable` before any script, budget or provider call, and the cycle is held. Read that plan from the creative run (`content creative inspect "$creative_job"` or `GET /v1/creative/runs/{job_id}`) and save the `production_plan` object as `production-plan.json`.
 
 Render it on a host with Python 3.13 and `ffprobe`. The renderer is a trusted executable taking the plan and an output MP4 path:
 
@@ -209,7 +211,7 @@ Apple Silicon example: [render-ltx-mlx.py](../../examples/render-ltx-mlx.py) (ne
 
 ## 11. Hosted delivery for one program
 
-Additive to `/v1/creative/runs`; it never turns a denied run into generation. API and worker share one private filesystem and set the same values:
+This is the one place creative work starts outside the base: hosted project jobs are opt-in, owner-token only and carry their own approval fields (see [remaining work](../remaining-work.md)). They never turn a denied run into generation. API and worker share one private filesystem and set the same values:
 
 `SALIENCE_DEPLOYMENT_MODE=fixture`, `SALIENCE_EFFECTS_ENABLED=false`, `TEMPORAL_TARGET`, `WORKER_TASK_QUEUE`, `SALIENCE_PROJECT_WORKSPACE`, `SALIENCE_PROJECT_PROGRAM`, `SALIENCE_PROJECT_ROOT`, `SALIENCE_PROJECT_POLICY`, `SALIENCE_PROJECT_EXCHANGE` (absolute canonical paths; exchange outside the project).
 
