@@ -203,3 +203,47 @@ def test_reply_of_the_wrong_shape_is_a_plain_error(calls: list[dict[str, Any]], 
 
 def test_salience_client_has_base() -> None:
     assert isinstance(SalienceClient("https://a", "t").base, BaseClient)
+
+
+def test_validation_messages_name_their_field(calls: list[dict[str, Any]]) -> None:
+    detail = [
+        {"loc": ["body", "niche"], "msg": "String should have at most 500 characters"},
+        {"loc": ["body", "video_intent", "required_actions", 0], "msg": "Field required"},
+        {"loc": ["body"], "msg": "Value error, a creative budget is required when spending is allowed"},
+        {"loc": ["query", "workspace_id"], "msg": "Input should be a valid UUID"},
+    ]
+    calls[0]["responses"].append(Resp({"detail": detail}, 422))
+    with pytest.raises(BaseApiError) as info:
+        BaseClient("https://api.example", "t").create_goal({})
+    assert info.value.message == (
+        "niche: String should have at most 500 characters; "
+        "video_intent.required_actions.0: Field required; "
+        "Value error, a creative budget is required when spending is allowed; "
+        "query.workspace_id: Input should be a valid UUID"
+    )
+
+
+@pytest.mark.parametrize(
+    ("call", "path", "reply"),
+    [
+        (lambda b: b.get_goal("../approvals"), "goals/..%2Fapprovals", GOAL),
+        (lambda b: b.goal_cycles("a b?c#d"), "goals/a%20b%3Fc%23d/cycles", [CYCLE]),
+        (lambda b: b.set_mode("g/1", "draft"), "goals/g%2F1/mode", GOAL),
+        (lambda b: b.stop_goal("g/1"), "goals/g%2F1/stop", GOAL),
+        (lambda b: b.start_goal("g/1"), "goals/g%2F1/start", GOAL),
+        (lambda b: b.start_cycle("g/1"), "goals/g%2F1/cycles", CYCLE),
+        (lambda b: b.get_cycle("c/../x"), "cycles/c%2F..%2Fx", CYCLE),
+        (lambda b: b.resume_cycle("c/1"), "cycles/c%2F1/resume", CYCLE),
+        (lambda b: b.end_cycle("c/1"), "cycles/c%2F1/end", CYCLE),
+        (lambda b: b.get_approval("a/1"), "approvals/a%2F1", APPROVAL),
+        (
+            lambda b: b.decide("a/1", action="approve", reason="ok", subject_sha256="x"),
+            "approvals/a%2F1/decision",
+            APPROVAL,
+        ),
+    ],
+)
+def test_path_ids_are_quoted(calls: list[dict[str, Any]], call: Any, path: str, reply: Any) -> None:
+    calls[0]["responses"].append(Resp(reply))
+    call(BaseClient("https://api.example", "t"))
+    assert calls[-1]["url"] == f"https://api.example/v1/base/{path}"

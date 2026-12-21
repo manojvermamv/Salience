@@ -3,6 +3,7 @@
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, TypeVar
+from urllib.parse import quote
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
@@ -115,10 +116,25 @@ def _detail_message(response: httpx.Response) -> str:
     if isinstance(detail, str):
         return detail
     if isinstance(detail, list):
-        messages = [str(item["msg"]) for item in detail if isinstance(item, dict) and "msg" in item]
+        messages = [_field_message(item) for item in detail if isinstance(item, dict) and "msg" in item]
         if messages:
             return "; ".join(messages)
     return response.text
+
+
+def _field_message(item: dict[str, Any]) -> str:
+    """One validation error as "field.path: message"; the leading "body" of a request-body field is left out."""
+    loc = item.get("loc")
+    parts = [str(part) for part in loc] if isinstance(loc, list) else []
+    if parts[:1] == ["body"]:
+        parts = parts[1:]
+    message = str(item["msg"])
+    return f"{'.'.join(parts)}: {message}" if parts else message
+
+
+def _segment(value: str) -> str:
+    """A path id, quoted so it stays one path segment whatever it holds."""
+    return quote(value, safe="")
 
 
 UNREADABLE_REPLY = "The API answered but the reply could not be read; check content base status."
@@ -181,34 +197,34 @@ class BaseClient:
         return _parse(self._request("GET", "/goals", params={"workspace_id": workspace_id}), _GOALS)
 
     def get_goal(self, goal_id: str) -> GoalView:
-        return _parse(self._request("GET", f"/goals/{goal_id}"), _GOAL)
+        return _parse(self._request("GET", f"/goals/{_segment(goal_id)}"), _GOAL)
 
     def goal_cycles(self, goal_id: str) -> list[CycleView]:
-        return _parse(self._request("GET", f"/goals/{goal_id}/cycles"), _CYCLES)
+        return _parse(self._request("GET", f"/goals/{_segment(goal_id)}/cycles"), _CYCLES)
 
     def set_mode(self, goal_id: str, mode: str, overrides: dict[str, str] | None = None) -> GoalView:
         body: dict[str, Any] = {"mode": mode}
         if overrides is not None:
             body["overrides"] = overrides
-        return _parse(self._request("POST", f"/goals/{goal_id}/mode", body=body), _GOAL)
+        return _parse(self._request("POST", f"/goals/{_segment(goal_id)}/mode", body=body), _GOAL)
 
     def stop_goal(self, goal_id: str) -> GoalView:
-        return _parse(self._request("POST", f"/goals/{goal_id}/stop"), _GOAL)
+        return _parse(self._request("POST", f"/goals/{_segment(goal_id)}/stop"), _GOAL)
 
     def start_goal(self, goal_id: str) -> GoalView:
-        return _parse(self._request("POST", f"/goals/{goal_id}/start"), _GOAL)
+        return _parse(self._request("POST", f"/goals/{_segment(goal_id)}/start"), _GOAL)
 
     def start_cycle(self, goal_id: str) -> CycleView:
-        return _parse(self._request("POST", f"/goals/{goal_id}/cycles"), _CYCLE)
+        return _parse(self._request("POST", f"/goals/{_segment(goal_id)}/cycles"), _CYCLE)
 
     def get_cycle(self, cycle_id: str) -> CycleView:
-        return _parse(self._request("GET", f"/cycles/{cycle_id}"), _CYCLE)
+        return _parse(self._request("GET", f"/cycles/{_segment(cycle_id)}"), _CYCLE)
 
     def resume_cycle(self, cycle_id: str) -> CycleView:
-        return _parse(self._request("POST", f"/cycles/{cycle_id}/resume"), _CYCLE)
+        return _parse(self._request("POST", f"/cycles/{_segment(cycle_id)}/resume"), _CYCLE)
 
     def end_cycle(self, cycle_id: str) -> CycleView:
-        return _parse(self._request("POST", f"/cycles/{cycle_id}/end"), _CYCLE)
+        return _parse(self._request("POST", f"/cycles/{_segment(cycle_id)}/end"), _CYCLE)
 
     def run(self, spec: dict[str, Any]) -> RunView:
         return _parse(self._request("POST", "/runs", body=spec), _RUN)
@@ -217,7 +233,7 @@ class BaseClient:
         return _parse(self._request("GET", "/approvals", params={"status": status} if status else None), _APPROVALS)
 
     def get_approval(self, approval_id: str) -> ApprovalView:
-        return _parse(self._request("GET", f"/approvals/{approval_id}"), _APPROVAL)
+        return _parse(self._request("GET", f"/approvals/{_segment(approval_id)}"), _APPROVAL)
 
     def decide(
         self,
@@ -234,7 +250,7 @@ class BaseClient:
             "subject_sha256": subject_sha256,
             "rejected_claim_ids": list(rejected_claim_ids),
         }
-        return _parse(self._request("POST", f"/approvals/{approval_id}/decision", body=body), _APPROVAL)
+        return _parse(self._request("POST", f"/approvals/{_segment(approval_id)}/decision", body=body), _APPROVAL)
 
     def stop_all(self, workspace_id: str, reason: str) -> StopAllView:
         body = {"workspace_id": workspace_id, "reason": reason}
