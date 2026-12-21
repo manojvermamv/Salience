@@ -103,7 +103,7 @@ async def build(
         evidence.add(WS, PROG, f"claim {i}", supporting=1)
     pipeline = FakePipeline(evidence)
     pipeline.register(WS, PROG, "n")
-    approvals = ApprovalService(store, ai=FixtureAIReviewer(), clock=clock)
+    approvals = ApprovalService(store, ai=FixtureAIReviewer(), evidence=evidence, clock=clock)
     budgets = InMemoryBudgets({BUDGET: goal_limit}, store=store, clock=clock)
     orch = Orchestrator(
         store=store, control=pipeline, approvals=approvals, evidence=evidence, budgets=budgets, clock=clock
@@ -1190,6 +1190,90 @@ async def test_recheck_carries_real_counts() -> None:
     _, approval = await _waiting_evidence(env)
     (view,) = approval.subject["claims"]
     assert (view["supporting"], view["contradicting"]) == (3, 0)
+
+
+@pytest.mark.asyncio
+async def test_person_rejection_survives_ending_the_cycle_before_it_advances() -> None:
+    env = await build("approval", publish=PUBLISH)
+    cycle, approval = await _waiting_evidence(env)
+    (claim_id,) = [c["claim_id"] for c in approval.subject["claims"]]
+    await env.approvals.decide(
+        approval.approval_id,
+        actor=Actor("reviewer", "robin"),
+        action="reject",
+        reason="wrong",
+        subject_sha256=approval.subject_sha256,
+        rejected_claim_ids=[claim_id],
+    )
+    # The owner ends the cycle before the runner applies the decision.
+    await env.orch.end(cycle.cycle_id, OWNER)
+    assert env.evidence.rejected == {claim_id}
+    # Later the goal runs on its own: automation never approves the claim the person turned down.
+    await env.store.set_mode(env.goal_id, "autonomous", {})
+    second = await _run_cycle(env)
+    assert claim_id not in env.evidence.verified
+    assert second.state == "held"
+    assert await env.last_summary(second.cycle_id) == "Every claim for this program was turned down."
+
+
+async def _park_on_decision(env: Env, cycle_id: str) -> None:
+    """Applying the decision fails on three ticks in a row, so the cycle is parked."""
+    original = env.evidence.reject_claims
+
+    async def broken(*args):
+        raise RuntimeError("database down")
+
+    env.evidence.reject_claims = broken
+    for _ in range(3):
+        await env.orch.tick()
+    env.evidence.reject_claims = original
+    parked = await env.store.get_cycle(cycle_id)
+    assert (parked.state, await env.last_summary(cycle_id)) == ("held", PARKED)
+
+
+@pytest.mark.asyncio
+async def test_person_rejection_survives_parking_and_resuming() -> None:
+    env = await build("approval", claims=2)
+    cycle, approval = await _waiting_evidence(env)
+    bad, keep = [c["claim_id"] for c in approval.subject["claims"]]
+    await _decide(env, approval, "reject", [bad])
+    await _park_on_decision(env, cycle.cycle_id)
+    cycle = await env.orch.resume(cycle.cycle_id, OWNER)
+    assert (cycle.state, cycle.stage) == ("waiting", "evidence_gate")
+    again = await env.store.get_approval(cycle.pending_approval_id)
+    assert [c["claim_id"] for c in again.subject["claims"]] == [keep]
+    assert env.evidence.rejected == {bad}
+
+
+@pytest.mark.asyncio
+async def test_person_approval_with_rejections_survives_parking_and_resuming() -> None:
+    env = await build("approval", claims=2)
+    cycle, approval = await _waiting_evidence(env)
+    bad, good = [c["claim_id"] for c in approval.subject["claims"]]
+    await _decide(env, approval, "approve", [bad])
+    await _park_on_decision(env, cycle.cycle_id)
+    await env.orch.resume(cycle.cycle_id, OWNER)
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    # Nobody is asked about the kept claim again, and the turned-down one stays rejected.
+    assert (cycle.state, cycle.stage) == ("waiting", "create_gate")
+    gates = [a.gate for a in await env.store.list_approvals(cycle_id=cycle.cycle_id)]
+    assert gates.count("evidence") == 1
+    assert (env.evidence.rejected, env.evidence.verified) == ({bad}, {good})
+
+
+@pytest.mark.asyncio
+async def test_person_reject_with_ids_unverifies_the_rest_at_decision_time() -> None:
+    env = await build("autonomous", claims=2)
+    first = await env.orch.start_cycle(env.goal_id, OWNER)
+    await env.orch.run_until_blocked(first.cycle_id)
+    await env.store.set_mode(env.goal_id, "approval", {})
+    cycle, approval = await _waiting_evidence(env)
+    bad, keep = [c["claim_id"] for c in approval.subject["claims"]]
+    await _decide(env, approval, "reject", [bad])
+    # Before the runner applies anything, the claim an automated reviewer verified is unverified again.
+    assert (env.evidence.rejected, env.evidence.verified) == ({bad}, set())
+    await env.orch.end(cycle.cycle_id, OWNER)
+    assert [c["claim_id"] for c in await env.evidence.pending_claims(WS, PROG)] == [keep]
 
 
 USED_UP = "The goal's budget is used up."

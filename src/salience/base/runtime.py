@@ -39,7 +39,7 @@ def in_memory_runtime(
     """`goal_budgets` maps a goal budget id to its limit in micros; without it no cycle can spend."""
     store = InMemoryBaseStore(clock=clock)
     evidence = evidence if evidence is not None else InMemoryEvidence()
-    approvals = ApprovalService(store, ai=FixtureAIReviewer(), clock=clock)
+    approvals = ApprovalService(store, ai=FixtureAIReviewer(), evidence=evidence, clock=clock)
     budgets = InMemoryBudgets(goal_budgets or {}, store=store, clock=clock)
     orchestrator = Orchestrator(
         store=store, control=control, approvals=approvals, evidence=evidence, budgets=budgets, clock=clock
@@ -58,13 +58,14 @@ def postgres_runtime(
     control: ControlPlane, database_url: str, *, webhook_url: str | None = None
 ) -> BaseRuntime:
     store = PostgresBaseStore(database_url)
-    approvals = ApprovalService(store, ai=FixtureAIReviewer())
+    evidence = PostgresEvidence(database_url)
+    approvals = ApprovalService(store, ai=FixtureAIReviewer(), evidence=evidence)
     budgets = PostgresBudgets(database_url)
     orchestrator = Orchestrator(
         store=store,
         control=control,
         approvals=approvals,
-        evidence=PostgresEvidence(database_url),
+        evidence=evidence,
         budgets=budgets,
     )
     notifiers: list[Notifier] = [LogNotifier()]

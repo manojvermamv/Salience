@@ -11,7 +11,7 @@ from typing import Any, Literal
 
 from salience.api.dependencies import ControlCreativeRun, ControlPlane, ControlPublicationRun
 from salience.base import policy
-from salience.base.approvals import ApprovalService
+from salience.base.approvals import ApprovalService, apply_claim_decision
 from salience.base.budgets import BudgetPort, CycleBudget, GoalBudgetUnavailable, GoalBudgetUsedUp
 from salience.base.contracts import (
     STAGES,
@@ -709,21 +709,14 @@ class Orchestrator:
         data.setdefault("used_approval_ids", []).append(approval.approval_id)
         by_person = gate == "evidence" and _checked_by_person(approval.decided_by)
         rejected_ids = set(await self._store.rejected_claim_ids(approval.approval_id)) if by_person else set()
+        # A person's decision was already applied when it was made; applying it again is harmless.
+        await apply_claim_decision(self._evidence, spec, approval, rejected_ids)
         subject_claims: list[ClaimView] = approval.subject.get("claims", [])
         kept = [c for c in subject_claims if c["claim_id"] not in rejected_ids]
         turned_down = [c for c in subject_claims if c["claim_id"] in rejected_ids]
         if approval.status == "approved":
             summary = f"The {words} was approved."
             if gate == "evidence":
-                await self._evidence.reject_claims(
-                    spec.workspace_id, spec.content_program_id, sorted(rejected_ids)
-                )
-                await self._evidence.verify_claims(
-                    spec.workspace_id,
-                    spec.content_program_id,
-                    [c["claim_id"] for c in kept],
-                    approval.decided_by or "",
-                )
                 if turned_down:
                     summary = f"The {words} was approved; {len(kept)} claims kept, {len(turned_down)} turned down."
                     detail = {**detail, "kept": [_short(c["text"]) for c in kept],
@@ -743,12 +736,6 @@ class Orchestrator:
         if approval.status == "rejected":
             rejected_detail: Detail = {**detail, "reason": approval.reason}
             if rejected_ids:
-                await self._evidence.reject_claims(
-                    spec.workspace_id, spec.content_program_id, sorted(rejected_ids)
-                )
-                await self._evidence.unverify_claims(
-                    spec.workspace_id, spec.content_program_id, [c["claim_id"] for c in kept]
-                )
                 rejected_detail["kept"] = [_short(c["text"]) for c in kept]
                 rejected_detail["turned_down"] = [_short(c["text"]) for c in turned_down]
             step = self._to(

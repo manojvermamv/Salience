@@ -268,13 +268,32 @@ def _decision(client: TestClient, approval_id: str, **extra):
     ), approval
 
 
-def test_decision_route_accepts_rejected_claim_ids(client: TestClient) -> None:
+def test_decision_route_accepts_rejected_claim_ids() -> None:
+    client, pipeline, _ = pipeline_client()
     cycle, approval_id = waiting_approval(client)
     approval = client.get(f"/v1/base/approvals/{approval_id}", headers=OWNER).json()
     claim_id = approval["subject"]["claims"][0]["claim_id"]
     response, _ = _decision(client, approval_id, rejected_claim_ids=[claim_id])
     assert response.status_code == 200, response.text
     assert client.get(f"/v1/base/cycles/{cycle['cycle_id']}", headers=OWNER).json()["state"] == "rejected"
+    assert pipeline.evidence.rejected == {claim_id}
+
+
+def test_decision_route_marks_rejected_claims_even_when_advancing_fails() -> None:
+    client, pipeline, runtime = pipeline_client()
+    cycle, approval_id = waiting_approval(client)
+    approval = client.get(f"/v1/base/approvals/{approval_id}", headers=OWNER).json()
+    claim_id = approval["subject"]["claims"][0]["claim_id"]
+
+    async def runner_down(cycle_id: str, max_steps: int = 40):
+        raise RuntimeError("runner down")
+
+    runtime.orchestrator.run_until_blocked = runner_down
+    response, _ = _decision(client, approval_id, rejected_claim_ids=[claim_id])
+    assert response.status_code == 200, response.text
+    # Nothing advanced the cycle, yet the person's rejection is already on the claim.
+    assert client.get(f"/v1/base/cycles/{cycle['cycle_id']}", headers=OWNER).json()["state"] == "waiting"
+    assert pipeline.evidence.rejected == {claim_id}
 
 
 def test_decision_route_422_on_unknown_claim(client: TestClient) -> None:

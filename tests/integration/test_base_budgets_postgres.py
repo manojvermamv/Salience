@@ -257,7 +257,7 @@ async def test_missing_or_inactive_goal_budget_holds_with_its_own_sentence(seede
     orch = Orchestrator(
         store=store,
         control=pipeline,
-        approvals=ApprovalService(store, ai=FixtureAIReviewer()),
+        approvals=ApprovalService(store, ai=FixtureAIReviewer(), evidence=evidence),
         evidence=evidence,
         budgets=PostgresBudgets(DATABASE_URL),
     )

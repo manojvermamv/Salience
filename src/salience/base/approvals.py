@@ -1,5 +1,5 @@
 import logging
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Literal, Protocol
@@ -7,7 +7,7 @@ from typing import Any, Literal, Protocol
 from salience.base import policy
 from salience.base.contracts import Actor, Approval, Gate, Goal, GoalSpec, subject_digest
 from salience.base.payloads import Subject
-from salience.base.store import BaseStore, Conflict, utcnow
+from salience.base.store import BaseStore, Conflict, EvidencePort, utcnow
 
 logger = logging.getLogger("salience.base.approvals")
 
@@ -65,17 +65,41 @@ DEFAULT_RULES: dict[Gate, tuple[Rule, ...]] = {
 }
 
 
+async def apply_claim_decision(
+    evidence: EvidencePort, spec: GoalSpec, approval: Approval, rejected_ids: Collection[str]
+) -> None:
+    """Apply a decided evidence request to the claims it lists. Safe to repeat.
+
+    `rejected_ids` are the claims a person turned down; only a person's decision carries any.
+    Approved: those are rejected and the rest verified by whoever decided. Rejected with claims
+    turned down: those are rejected and the rest go back to unverified, to be asked again. Any other
+    rejection, and any other gate, marks nothing.
+    """
+    if approval.gate != "evidence":
+        return
+    workspace_id, program_id = spec.workspace_id, spec.content_program_id
+    kept = [c["claim_id"] for c in approval.subject.get("claims", []) if c["claim_id"] not in rejected_ids]
+    if rejected_ids:
+        await evidence.reject_claims(workspace_id, program_id, sorted(rejected_ids))
+    if approval.status == "approved":
+        await evidence.verify_claims(workspace_id, program_id, kept, approval.decided_by or "")
+    elif approval.status == "rejected" and rejected_ids:
+        await evidence.unverify_claims(workspace_id, program_id, kept)
+
+
 class ApprovalService:
     def __init__(
         self,
         store: BaseStore,
         *,
         ai: AIReviewer,
+        evidence: EvidencePort,
         rules: Mapping[Gate, Sequence[Rule]] = DEFAULT_RULES,
         clock: Callable[[], datetime] = utcnow,
     ) -> None:
         self._store = store
         self._ai = ai
+        self._evidence = evidence
         self._rules = rules
         self._clock = clock
 
@@ -173,13 +197,20 @@ class ApprovalService:
                 raise ValueError("A rejected claim is not part of this request.")
             if action == "approve" and subject_ids <= set(rejected):
                 raise ValueError("Approve at least one claim, or reject the request.")
-        return await self._store.resolve_approval(
+        resolved = await self._store.resolve_approval(
             approval_id,
             status="approved" if action == "approve" else "rejected",
             decided_by=actor.label,
             reason=reason.strip(),
             rejected_claim_ids=rejected,
         )
+        if resolved.gate == "evidence":
+            # Marked now, not when the cycle next advances: an end, a stop or a parked cycle in
+            # between must never lose what the person decided. The cycle step applies it again.
+            cycle = await self._store.get_cycle(resolved.cycle_id)
+            goal = await self._store.get_goal(cycle.goal_id)
+            await apply_claim_decision(self._evidence, goal.spec, resolved, rejected)
+        return resolved
 
     async def expire_due(self) -> list[Approval]:
         expired: list[Approval] = []

@@ -4,7 +4,7 @@ import pytest
 
 from salience.base.approvals import AIVerdict, ApprovalService, FixtureAIReviewer
 from salience.base.contracts import Actor, GoalSpec
-from salience.base.store import Conflict, InMemoryBaseStore
+from salience.base.store import Conflict, InMemoryBaseStore, InMemoryEvidence
 
 WS = "00000000-0000-4000-8000-000000000001"
 PROG = "00000000-0000-4000-8000-000000000002"
@@ -44,7 +44,7 @@ async def setup(mode="autonomous", ai=None, **spec_kwargs):
     goal = await store.create_goal(spec)
     cycle = await store.create_cycle(goal.goal_id, [])
     ai = ai or FixtureAIReviewer()
-    return clock, store, goal, cycle, ai, ApprovalService(store, ai=ai, clock=clock)
+    return clock, store, goal, cycle, ai, ApprovalService(store, ai=ai, evidence=InMemoryEvidence(), clock=clock)
 
 
 @pytest.mark.asyncio
@@ -153,7 +153,7 @@ async def test_raising_rule_fails_closed() -> None:
     goal = await store.create_goal(GoalSpec(workspace_id=WS, content_program_id=PROG, niche="n", mode="autonomous"))
     cycle = await store.create_cycle(goal.goal_id, [])
     spy = SpyAI()
-    svc = ApprovalService(store, ai=spy, rules={"evidence": (broken_rule,)}, clock=clock)
+    svc = ApprovalService(store, ai=spy, evidence=InMemoryEvidence(), rules={"evidence": (broken_rule,)}, clock=clock)
     a = await svc.open(goal, cycle.cycle_id, "evidence", GOOD, "x")
     assert (a.status, a.decided_by, a.reason) == ("rejected", "rule:broken_rule", "A safety rule could not be checked.")
     assert spy.calls == 0

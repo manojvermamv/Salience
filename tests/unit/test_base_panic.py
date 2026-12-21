@@ -45,6 +45,8 @@ class Env:
     budgets: InMemoryBudgets
     orch: Orchestrator
     panic: PanicService
+    evidence: InMemoryEvidence
+    approvals: ApprovalService
 
     def starts(self) -> list[str]:
         return [method for method, _ in self.pipeline.calls if method.startswith("start_")]
@@ -58,13 +60,13 @@ def build(store_cls: type = InMemoryBaseStore) -> Env:
     for workspace, program in ((WS, PROG), (OTHER_WS, OTHER_PROG)):
         evidence.add(workspace, program, "a supported claim", supporting=1)
         pipeline.register(workspace, program, "n")
-    approvals = ApprovalService(store, ai=FixtureAIReviewer(), clock=clock)
+    approvals = ApprovalService(store, ai=FixtureAIReviewer(), evidence=evidence, clock=clock)
     budgets = InMemoryBudgets({BUDGET: 100_000_000}, store=store, clock=clock)
     orch = Orchestrator(
         store=store, control=pipeline, approvals=approvals, evidence=evidence, budgets=budgets, clock=clock
     )
     panic = PanicService(store=store, orchestrator=orch, control=pipeline, budgets=budgets, clock=clock)
-    return Env(clock, store, pipeline, budgets, orch, panic)
+    return Env(clock, store, pipeline, budgets, orch, panic, evidence, approvals)
 
 
 async def goal(env: Env, niche: str, *, workspace: str = WS, program: str = PROG, **kwargs) -> str:
@@ -142,6 +144,29 @@ async def test_stop_all_stops_every_goal_and_cycle() -> None:
     assert_plain(timeline)
     with pytest.raises(ValueError):
         await env.orch.start_cycle(making, OWNER)
+
+
+@pytest.mark.asyncio
+async def test_person_rejection_survives_stop_all_before_the_cycle_advances() -> None:
+    env = build()
+    goal_id = await goal(env, "gardens", mode="approval", publish=PUBLISH)
+    cycle = await waiting_for_person(env, goal_id)
+    approval = await env.store.get_approval(cycle.pending_approval_id)
+    (claim_id,) = [c["claim_id"] for c in approval.subject["claims"]]
+    await env.approvals.decide(
+        approval.approval_id,
+        actor=Actor("reviewer", "robin"),
+        action="reject",
+        reason="wrong",
+        subject_sha256=approval.subject_sha256,
+        rejected_claim_ids=[claim_id],
+    )
+
+    await env.panic.stop_all(WS, OWNER, "panic")
+
+    assert (await env.store.get_cycle(cycle.cycle_id)).state == "stopped"
+    assert claim_id in env.evidence.rejected
+    assert claim_id not in env.evidence.verified
 
 
 @pytest.mark.asyncio

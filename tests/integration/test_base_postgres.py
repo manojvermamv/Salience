@@ -11,6 +11,7 @@ from salience.base.contracts import Actor, GoalSpec, PublishTarget, subject_dige
 from salience.base.orchestrator import Orchestrator
 from salience.base.postgres import PostgresBaseStore, PostgresEvidence
 from salience.base.postgres_budgets import PostgresBudgets
+from salience.base.runtime import postgres_runtime
 from salience.base.store import Conflict, InMemoryEvidence, NewEvent, NotFound
 from salience.intelligence.contracts import ClaimInput, FetchInput, SourceInput
 from salience.intelligence.repository import IntelligenceRepository
@@ -335,7 +336,7 @@ async def test_approval_mode_walks_to_completed_on_postgres(seeded) -> None:
     memory_evidence.add(workspace_id, program_id, "claim 0", supporting=1)
     pipeline = FakePipeline(memory_evidence)
     pipeline.register(workspace_id, program_id, "n")
-    approvals = ApprovalService(store, ai=FixtureAIReviewer())
+    approvals = ApprovalService(store, ai=FixtureAIReviewer(), evidence=memory_evidence)
     orch = Orchestrator(
         store=store,
         control=pipeline,
@@ -558,6 +559,33 @@ async def test_claim_counts_match_pending_counts(seeded) -> None:
     assert await evidence.claim_counts(workspace_id, program_id, [b, "not-a-uuid"]) == {b: (1, 0)}
     assert await evidence.claim_counts(workspace_id, program_id, []) == {}
     assert await evidence.claim_counts(workspace_id, str(uuid4()), [a]) == {}
+
+
+@pytest.mark.asyncio
+async def test_person_rejection_marks_the_claim_when_decided_on_postgres(seeded) -> None:
+    workspace_id, program_id = seeded
+    repository, (keep, drop) = await make_claims(seeded, "keep", "drop")
+    runtime = postgres_runtime(FakePipeline(InMemoryEvidence()), DATABASE_URL)
+    goal = await runtime.store.create_goal(spec_for(seeded, mode="approval"))
+    cycle = await runtime.store.create_cycle(goal.goal_id, [])
+    claims = await PostgresEvidence(DATABASE_URL).pending_claims(workspace_id, program_id)
+    approval = await runtime.approvals.open(goal, cycle.cycle_id, "evidence", {"claims": claims}, "Check.")
+    assert approval.status == "pending"
+
+    await runtime.approvals.decide(
+        approval.approval_id,
+        actor=Actor("reviewer", "robin"),
+        action="reject",
+        reason="wrong",
+        subject_sha256=approval.subject_sha256,
+        rejected_claim_ids=[drop],
+    )
+
+    # No cycle step ran: the decision itself marked the claim.
+    assert (await repository.claim_status(drop))[0] == "rejected"
+    assert (await repository.claim_status(keep))[0] == "unverified"
+    await runtime.orchestrator.end(cycle.cycle_id, Actor("owner"))
+    assert (await repository.claim_status(drop))[0] == "rejected"
 
 
 @pytest.mark.asyncio
