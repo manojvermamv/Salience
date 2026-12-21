@@ -2,7 +2,7 @@ from copy import deepcopy
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from typing import Protocol
+from typing import Any, Literal, Protocol
 from uuid import uuid4
 
 from salience.base.contracts import (
@@ -17,6 +17,7 @@ from salience.base.contracts import (
     Mode,
     subject_digest,
 )
+from salience.base.payloads import ClaimView, Detail, Subject, VerifiedClaim
 
 
 def _copy_approval(approval: Approval) -> Approval:
@@ -39,7 +40,7 @@ class NotFound(KeyError):
 class NewEvent:
     kind: str
     summary: str
-    detail: dict = field(default_factory=dict)
+    detail: Detail = field(default_factory=dict[str, Any])
     notify: bool = False
 
 
@@ -50,7 +51,7 @@ class Notification:
     cycle_id: str | None
     kind: str
     summary: str
-    detail: dict
+    detail: Detail
     created_at: datetime
     delivered_at: datetime | None
     attempts: int
@@ -59,7 +60,7 @@ class Notification:
 class BaseStore(Protocol):
     async def create_goal(self, spec: GoalSpec) -> Goal: ...
     async def get_goal(self, goal_id: str) -> Goal: ...
-    async def set_mode(self, goal_id: str, mode: Mode, overrides: dict) -> Goal: ...
+    async def set_mode(self, goal_id: str, mode: Mode, overrides: dict[Gate, Literal["person"]]) -> Goal: ...
     async def stop_goal(self, goal_id: str) -> Goal: ...
     async def create_cycle(self, goal_id: str, events: Sequence[NewEvent]) -> Cycle: ...
     async def get_cycle(self, cycle_id: str) -> Cycle: ...
@@ -74,7 +75,7 @@ class BaseStore(Protocol):
         cycle_id: str,
         gate: Gate,
         approver_kind: ApproverKind,
-        subject: dict,
+        subject: Subject,
         summary: str,
         expires_at: datetime,
     ) -> Approval: ...
@@ -94,11 +95,11 @@ class BaseStore(Protocol):
 
 
 class EvidencePort(Protocol):
-    async def pending_claims(self, workspace_id: str, content_program_id: str) -> list[dict]: ...
+    async def pending_claims(self, workspace_id: str, content_program_id: str) -> list[ClaimView]: ...
     async def verify_claims(
         self, workspace_id: str, content_program_id: str, claim_ids: Sequence[str], reviewed_by: str
     ) -> int: ...
-    async def verified_claims(self, workspace_id: str, content_program_id: str) -> list[dict]:
+    async def verified_claims(self, workspace_id: str, content_program_id: str) -> list[VerifiedClaim]:
         """Verified claims as {"claim_id", "text", "reviewed_by": str | None}."""
         ...
 
@@ -125,7 +126,7 @@ class InMemoryBaseStore:
         except KeyError:
             raise NotFound(goal_id) from None
 
-    async def set_mode(self, goal_id: str, mode: Mode, overrides: dict) -> Goal:
+    async def set_mode(self, goal_id: str, mode: Mode, overrides: dict[Gate, Literal["person"]]) -> Goal:
         goal = await self.get_goal(goal_id)
         spec = goal.spec.model_copy(update={"mode": mode, "overrides": overrides})
         # Re-validate so invalid overrides cannot slip in through the update.
@@ -217,7 +218,7 @@ class InMemoryBaseStore:
         cycle_id: str,
         gate: Gate,
         approver_kind: ApproverKind,
-        subject: dict,
+        subject: Subject,
         summary: str,
         expires_at: datetime,
     ) -> Approval:
@@ -301,7 +302,7 @@ class InMemoryBaseStore:
 
 class InMemoryEvidence:
     def __init__(self) -> None:
-        self._claims: dict[str, dict] = {}
+        self._claims: dict[str, dict[str, Any]] = {}
         self.verified: set[str] = set()
         self.reviewed_by: dict[str, str] = {}
 
@@ -319,9 +320,14 @@ class InMemoryEvidence:
         }
         return claim_id
 
-    async def pending_claims(self, workspace_id: str, content_program_id: str) -> list[dict]:
+    async def pending_claims(self, workspace_id: str, content_program_id: str) -> list[ClaimView]:
         return [
-            {k: c[k] for k in ("claim_id", "text", "supporting", "contradicting")}
+            ClaimView(
+                claim_id=c["claim_id"],
+                text=c["text"],
+                supporting=c["supporting"],
+                contradicting=c["contradicting"],
+            )
             for c in self._claims.values()
             if c["workspace_id"] == workspace_id
             and c["program_id"] == content_program_id
@@ -341,9 +347,9 @@ class InMemoryEvidence:
                 count += 1
         return count
 
-    async def verified_claims(self, workspace_id: str, content_program_id: str) -> list[dict]:
+    async def verified_claims(self, workspace_id: str, content_program_id: str) -> list[VerifiedClaim]:
         return [
-            {"claim_id": c["claim_id"], "text": c["text"], "reviewed_by": self.reviewed_by.get(c["claim_id"])}
+            VerifiedClaim(claim_id=c["claim_id"], text=c["text"], reviewed_by=self.reviewed_by.get(c["claim_id"]))
             for c in self._claims.values()
             if c["workspace_id"] == workspace_id
             and c["program_id"] == content_program_id

@@ -2,10 +2,12 @@ import hashlib
 import json
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Literal
+from typing import Literal, Self
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from salience.base.payloads import CycleData, Detail, Subject
 
 Mode = Literal["research_only", "draft", "approval", "sandbox_publish", "autonomous"]
 Gate = Literal["evidence", "create", "publish"]
@@ -69,7 +71,7 @@ class GoalSpec(BaseModel):
     _ids_are_uuids = field_validator("workspace_id", "content_program_id", "creative_budget_id")(_uuid_string)
 
     @model_validator(mode="after")
-    def spend_needs_budget(self):
+    def spend_needs_budget(self) -> Self:
         if self.max_cycle_spend_micros > 0 and not self.creative_budget_id:
             raise ValueError("a creative budget is required when spending is allowed")
         return self
@@ -103,7 +105,7 @@ class Cycle:
     goal_id: str
     state: CycleState
     stage: Stage
-    data: dict
+    data: CycleData
     revision: int
     pending_approval_id: str | None = None
 
@@ -115,7 +117,7 @@ class Event:
     at: datetime
     kind: str
     summary: str
-    detail: dict
+    detail: Detail
 
 
 @dataclass(frozen=True)
@@ -126,7 +128,7 @@ class Approval:
     gate: Gate
     status: ApprovalStatus
     approver_kind: ApproverKind
-    subject: dict
+    subject: Subject
     subject_sha256: str
     summary: str
     expires_at: datetime
@@ -135,5 +137,5 @@ class Approval:
     reason: str | None = None
 
 
-def subject_digest(subject: dict) -> str:
+def subject_digest(subject: Subject) -> str:
     return hashlib.sha256(json.dumps(subject, sort_keys=True, separators=(",", ":")).encode()).hexdigest()

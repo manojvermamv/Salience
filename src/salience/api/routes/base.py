@@ -2,8 +2,9 @@ import functools
 import hashlib
 import logging
 import secrets
+from collections.abc import Awaitable, Callable
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal, ParamSpec, TypeVar
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -38,9 +39,13 @@ class ReviewerRequest(BaseModel):
     name: str
 
 
-def _errors(handler):
+P = ParamSpec("P")
+R = TypeVar("R")
+
+
+def _errors(handler: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable[R]]:
     @functools.wraps(handler)
-    async def wrapper(*args, **kwargs):
+    async def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
         try:
             return await handler(*args, **kwargs)
         except NotFound as error:
@@ -64,7 +69,8 @@ def _id(value: str) -> str:
 
 
 def _runtime(request: Request) -> BaseRuntime:
-    return request.app.state.base
+    runtime: BaseRuntime = request.app.state.base
+    return runtime
 
 
 async def actor(request: Request) -> Actor:
@@ -102,11 +108,11 @@ def _iso(value: datetime | None) -> str | None:
     return value.isoformat() if value else None
 
 
-def _goal_view(goal: Goal) -> dict:
+def _goal_view(goal: Goal) -> dict[str, Any]:
     return {"goal_id": goal.goal_id, "spec": goal.spec.model_dump(mode="json"), "stopped": goal.stopped}
 
 
-async def _cycle_view(runtime: BaseRuntime, cycle: Cycle) -> dict:
+async def _cycle_view(runtime: BaseRuntime, cycle: Cycle) -> dict[str, Any]:
     events = await runtime.store.list_events(cycle.cycle_id)
     return {
         "cycle_id": cycle.cycle_id,
@@ -118,7 +124,7 @@ async def _cycle_view(runtime: BaseRuntime, cycle: Cycle) -> dict:
     }
 
 
-def _approval_view(approval: Approval) -> dict:
+def _approval_view(approval: Approval) -> dict[str, Any]:
     return {
         "approval_id": approval.approval_id,
         "cycle_id": approval.cycle_id,
@@ -136,20 +142,20 @@ def _approval_view(approval: Approval) -> dict:
 
 @router.post("/goals", status_code=status.HTTP_201_CREATED)
 @_errors
-async def create_goal(spec: GoalSpec, request: Request, _: Actor = Depends(owner_only)) -> dict:
+async def create_goal(spec: GoalSpec, request: Request, _: Actor = Depends(owner_only)) -> dict[str, Any]:
     return _goal_view(await _runtime(request).store.create_goal(spec))
 
 
 @router.get("/goals/{goal_id}")
 @_errors
-async def get_goal(goal_id: str, request: Request, _: Actor = Depends(actor)) -> dict:
+async def get_goal(goal_id: str, request: Request, _: Actor = Depends(actor)) -> dict[str, Any]:
     goal_id = _id(goal_id)
     return _goal_view(await _runtime(request).store.get_goal(goal_id))
 
 
 @router.post("/goals/{goal_id}/mode")
 @_errors
-async def set_mode(goal_id: str, body: ModeRequest, request: Request, _: Actor = Depends(owner_only)) -> dict:
+async def set_mode(goal_id: str, body: ModeRequest, request: Request, _: Actor = Depends(owner_only)) -> dict[str, Any]:
     goal_id = _id(goal_id)
     store = _runtime(request).store
     overrides = body.overrides
@@ -160,7 +166,7 @@ async def set_mode(goal_id: str, body: ModeRequest, request: Request, _: Actor =
 
 @router.post("/goals/{goal_id}/stop")
 @_errors
-async def stop_goal(goal_id: str, request: Request, who: Actor = Depends(owner_only)) -> dict:
+async def stop_goal(goal_id: str, request: Request, who: Actor = Depends(owner_only)) -> dict[str, Any]:
     goal_id = _id(goal_id)
     runtime = _runtime(request)
     goal = await runtime.orchestrator.stop_goal(goal_id, who)
@@ -172,7 +178,7 @@ async def stop_goal(goal_id: str, request: Request, who: Actor = Depends(owner_o
 
 @router.post("/goals/{goal_id}/cycles", status_code=status.HTTP_202_ACCEPTED)
 @_errors
-async def start_cycle(goal_id: str, request: Request, who: Actor = Depends(owner_only)) -> dict:
+async def start_cycle(goal_id: str, request: Request, who: Actor = Depends(owner_only)) -> dict[str, Any]:
     goal_id = _id(goal_id)
     runtime = _runtime(request)
     cycle = await runtime.orchestrator.start_cycle(goal_id, who)
@@ -182,7 +188,7 @@ async def start_cycle(goal_id: str, request: Request, who: Actor = Depends(owner
 
 @router.get("/cycles/{cycle_id}")
 @_errors
-async def get_cycle(cycle_id: str, request: Request, _: Actor = Depends(actor)) -> dict:
+async def get_cycle(cycle_id: str, request: Request, _: Actor = Depends(actor)) -> dict[str, Any]:
     cycle_id = _id(cycle_id)
     runtime = _runtime(request)
     return await _cycle_view(runtime, await runtime.store.get_cycle(cycle_id))
@@ -190,7 +196,7 @@ async def get_cycle(cycle_id: str, request: Request, _: Actor = Depends(actor)) 
 
 @router.post("/cycles/{cycle_id}/resume")
 @_errors
-async def resume_cycle(cycle_id: str, request: Request, who: Actor = Depends(owner_only)) -> dict:
+async def resume_cycle(cycle_id: str, request: Request, who: Actor = Depends(owner_only)) -> dict[str, Any]:
     cycle_id = _id(cycle_id)
     runtime = _runtime(request)
     return await _cycle_view(runtime, await runtime.orchestrator.resume(cycle_id, who))
@@ -198,7 +204,7 @@ async def resume_cycle(cycle_id: str, request: Request, who: Actor = Depends(own
 
 @router.post("/cycles/{cycle_id}/end")
 @_errors
-async def end_cycle(cycle_id: str, request: Request, who: Actor = Depends(owner_only)) -> dict:
+async def end_cycle(cycle_id: str, request: Request, who: Actor = Depends(owner_only)) -> dict[str, Any]:
     cycle_id = _id(cycle_id)
     runtime = _runtime(request)
     return await _cycle_view(runtime, await runtime.orchestrator.end(cycle_id, who))
@@ -208,20 +214,20 @@ async def end_cycle(cycle_id: str, request: Request, who: Actor = Depends(owner_
 @_errors
 async def list_approvals(
     request: Request, status: ApprovalStatus | None = None, _: Actor = Depends(actor)
-) -> list[dict]:
+) -> list[dict[str, Any]]:
     return [_approval_view(a) for a in await _runtime(request).store.list_approvals(status)]
 
 
 @router.get("/approvals/{approval_id}")
 @_errors
-async def get_approval(approval_id: str, request: Request, _: Actor = Depends(actor)) -> dict:
+async def get_approval(approval_id: str, request: Request, _: Actor = Depends(actor)) -> dict[str, Any]:
     approval_id = _id(approval_id)
     return _approval_view(await _runtime(request).store.get_approval(approval_id))
 
 
 @router.post("/approvals/{approval_id}/decision")
 @_errors
-async def decide(approval_id: str, body: DecisionRequest, request: Request, who: Actor = Depends(actor)) -> dict:
+async def decide(approval_id: str, body: DecisionRequest, request: Request, who: Actor = Depends(actor)) -> dict[str, Any]:
     approval_id = _id(approval_id)
     runtime = _runtime(request)
     approval = await runtime.approvals.decide(
@@ -237,7 +243,7 @@ async def decide(approval_id: str, body: DecisionRequest, request: Request, who:
 
 @router.post("/reviewers", status_code=status.HTTP_201_CREATED)
 @_errors
-async def create_reviewer(body: ReviewerRequest, request: Request, _: Actor = Depends(owner_only)) -> dict:
+async def create_reviewer(body: ReviewerRequest, request: Request, _: Actor = Depends(owner_only)) -> dict[str, Any]:
     name = body.name.strip()
     if not name:
         raise ValueError("A reviewer name is required.")
@@ -248,7 +254,7 @@ async def create_reviewer(body: ReviewerRequest, request: Request, _: Actor = De
 
 @router.get("/notifications")
 @_errors
-async def list_notifications(request: Request, _: Actor = Depends(owner_only)) -> list[dict]:
+async def list_notifications(request: Request, _: Actor = Depends(owner_only)) -> list[dict[str, Any]]:
     return [
         {
             "notification_id": n.notification_id,

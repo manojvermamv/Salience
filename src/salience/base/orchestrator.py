@@ -24,6 +24,7 @@ from salience.base.contracts import (
     Stage,
     subject_digest,
 )
+from salience.base.payloads import ClaimView, CycleData, Detail, Subject, VerifiedClaim
 from salience.base.store import BaseStore, Conflict, EvidencePort, NewEvent, utcnow
 
 logger = logging.getLogger("salience.base.orchestrator")
@@ -289,7 +290,7 @@ class Orchestrator:
             pass
 
     @staticmethod
-    def _beyond_mode(cycle: Cycle, goal: Goal, data: dict) -> bool:
+    def _beyond_mode(cycle: Cycle, goal: Goal, data: CycleData) -> bool:
         """True when this cycle is about to open a gate or start a stage its goal's mode no longer reaches.
 
         A gate counts as the stage it guards. A stage job already started is left to finish.
@@ -301,14 +302,14 @@ class Orchestrator:
             return False
         return index > STAGES.index(policy.last_stage(goal.spec.mode))
 
-    def _key(self, cycle: Cycle, data: dict) -> str:
+    def _key(self, cycle: Cycle, data: CycleData) -> str:
         attempt = data["attempts"].get(cycle.stage, 0)
         return f"base:{cycle.cycle_id}:{cycle.stage}:{attempt}"
 
     async def _job(
         self,
         cycle: Cycle,
-        data: dict,
+        data: CycleData,
         start: Callable[[str], Awaitable[Any]],
         get: Callable[[str], Awaitable[Any]],
     ) -> tuple[Any, bool]:
@@ -327,14 +328,14 @@ class Orchestrator:
         data["stage_started_at"] = self._clock().isoformat()
         return run, True
 
-    def _past_deadline(self, data: dict) -> bool:
+    def _past_deadline(self, data: CycleData) -> bool:
         started_at = data.get("stage_started_at")
         if not started_at:
             return False
         elapsed = self._clock() - datetime.fromisoformat(started_at)
         return elapsed > timedelta(seconds=STAGE_DEADLINE_SECONDS)
 
-    async def _pending_or_failed(self, cycle: Cycle, data: dict, run: Any, started: bool) -> Step | None:
+    async def _pending_or_failed(self, cycle: Cycle, data: CycleData, run: Any, started: bool) -> Step | None:
         """Handle a run that has not succeeded. Returns None when nothing changed."""
         word = _STEP_WORDS[cycle.stage]
         if run is not None and run.state in _IN_FLIGHT:
@@ -351,7 +352,7 @@ class Orchestrator:
         prefix = f"The {word} step was refused" if run.state == "denied" else f"The {word} step did not finish"
         return self._held(cycle, data, _sentence(prefix, reason), {"reason": reason})
 
-    async def _research(self, cycle: Cycle, goal: Goal, data: dict) -> Step | None:
+    async def _research(self, cycle: Cycle, goal: Goal, data: CycleData) -> Step | None:
         spec = goal.spec
         run, started = await self._job(
             cycle,
@@ -383,7 +384,7 @@ class Orchestrator:
             )
         return self._to(cycle, data, stage="evidence_gate", kind="stage_finished", summary="Research finished.")
 
-    async def _brief(self, cycle: Cycle, goal: Goal, data: dict) -> Step | None:
+    async def _brief(self, cycle: Cycle, goal: Goal, data: CycleData) -> Step | None:
         spec = goal.spec
         run, started = await self._job(
             cycle,
@@ -405,7 +406,7 @@ class Orchestrator:
         data["brief_id"] = brief_id
         return self._to(cycle, data, stage="create_gate", kind="stage_finished", summary="The brief is written.")
 
-    async def _creative(self, cycle: Cycle, goal: Goal, data: dict) -> Step | None:
+    async def _creative(self, cycle: Cycle, goal: Goal, data: CycleData) -> Step | None:
         spec = goal.spec
         run, started = await self._job(
             cycle,
@@ -446,7 +447,7 @@ class Orchestrator:
             return self._to(cycle, data, state="completed", kind="completed", summary=blocked, notify=True)
         return self._to(cycle, data, stage="publish_gate", kind="stage_finished", summary="The video is ready.")
 
-    async def _publication(self, cycle: Cycle, goal: Goal, data: dict) -> Step | None:
+    async def _publication(self, cycle: Cycle, goal: Goal, data: CycleData) -> Step | None:
         spec = goal.spec
         target = spec.publish
         if target is None:
@@ -477,7 +478,7 @@ class Orchestrator:
 
     # Gates
 
-    async def _open_gate(self, cycle: Cycle, goal: Goal, data: dict) -> Step | None:
+    async def _open_gate(self, cycle: Cycle, goal: Goal, data: CycleData) -> Step | None:
         spec = goal.spec
         gate = _GATES[cycle.stage]
         approver = policy.approver_for(spec.mode, gate, spec.overrides)
@@ -490,7 +491,7 @@ class Orchestrator:
                 automated = _automated(verified)
                 if not claims and not automated:
                     return self._continue_to_brief(cycle, data, verified)
-                subject: dict = {"claims": claims + automated}
+                subject: Subject = {"claims": claims + automated}
                 summary = _person_evidence_summary(len(claims), len(automated))
             elif claims:
                 subject = {"claims": claims}
@@ -536,7 +537,7 @@ class Orchestrator:
             )
         return await self._on_decision(cycle, goal, data, approval)
 
-    def _continue_to_brief(self, cycle: Cycle, data: dict, verified: list[dict]) -> Step:
+    def _continue_to_brief(self, cycle: Cycle, data: CycleData, verified: list[VerifiedClaim]) -> Step:
         """No claim needs a check here. The brief stage still holds when the brief carries no verified claim."""
         if not verified:
             return self._to(
@@ -554,7 +555,7 @@ class Orchestrator:
         )
 
     async def _reusable_approval(
-        self, cycle: Cycle, data: dict, gate: Gate, digest: str, approver: str
+        self, cycle: Cycle, data: CycleData, gate: Gate, digest: str, approver: str
     ) -> Approval | None:
         """An approval this cycle opened at this gate whose save was lost, if any.
 
@@ -578,7 +579,7 @@ class Orchestrator:
                 return approval
         return None
 
-    async def _on_decision(self, cycle: Cycle, goal: Goal, data: dict, approval: Approval) -> Step | None:
+    async def _on_decision(self, cycle: Cycle, goal: Goal, data: CycleData, approval: Approval) -> Step | None:
         spec = goal.spec
         gate = approval.gate
         words = _GATE_WORDS[gate]
@@ -630,26 +631,26 @@ class Orchestrator:
 
     # Transitions
 
-    def _mode_gone(self, cycle: Cycle, data: dict) -> Step:
+    def _mode_gone(self, cycle: Cycle, data: CycleData) -> Step:
         return self._to(
             cycle, data, state="ended_at_ceiling", kind="ended_at_ceiling", summary=MODE_GONE_SENTENCE, notify=True
         )
 
-    def _held(self, cycle: Cycle, data: dict, reason: str, detail: dict | None = None) -> Step:
+    def _held(self, cycle: Cycle, data: CycleData, reason: str, detail: Detail | None = None) -> Step:
         data["held_reason"] = reason
         return self._to(cycle, data, state="held", kind="held", summary=reason, notify=True, detail=detail)
 
     def _to(
         self,
         cycle: Cycle,
-        data: dict,
+        data: CycleData,
         *,
         kind: str,
         summary: str,
         state: CycleState | None = None,
         stage: Stage | None = None,
         notify: bool = False,
-        detail: dict | None = None,
+        detail: Detail | None = None,
     ) -> Step:
         updated = replace(cycle, data=data, state=state or cycle.state, stage=stage or cycle.stage)
         event_detail = {"stage": updated.stage, "state": updated.state, **(detail or {})}
@@ -657,19 +658,19 @@ class Orchestrator:
 
 
 def _checked_by_person(reviewed_by: str | None) -> bool:
-    return bool(reviewed_by) and (reviewed_by.startswith("owner") or reviewed_by.startswith("reviewer:"))
+    return reviewed_by is not None and (reviewed_by.startswith("owner") or reviewed_by.startswith("reviewer:"))
 
 
-def _automated(verified: list[dict]) -> list[dict]:
+def _automated(verified: list[VerifiedClaim]) -> list[ClaimView]:
     """Verified claims that no person checked, shaped as evidence-request claims."""
     return [
-        {
-            "claim_id": c["claim_id"],
-            "text": c["text"],
-            "supporting": 1,
-            "contradicting": 0,
-            "previously_reviewed_by": c["reviewed_by"],
-        }
+        ClaimView(
+            claim_id=c["claim_id"],
+            text=c["text"],
+            supporting=1,
+            contradicting=0,
+            previously_reviewed_by=c["reviewed_by"],
+        )
         for c in verified
         if not _checked_by_person(c["reviewed_by"])
     ]

@@ -2,10 +2,11 @@ import logging
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol
 
 from salience.base import policy
 from salience.base.contracts import Actor, Approval, Gate, Goal, GoalSpec, subject_digest
+from salience.base.payloads import Subject
 from salience.base.store import BaseStore, Conflict, utcnow
 
 logger = logging.getLogger("salience.base.approvals")
@@ -20,33 +21,33 @@ class AIVerdict:
 class AIReviewer(Protocol):
     reviewer_id: str
 
-    async def review(self, gate: Gate, subject: dict, summary: str) -> AIVerdict: ...
+    async def review(self, gate: Gate, subject: Subject, summary: str) -> AIVerdict: ...
 
 
 class FixtureAIReviewer:
     reviewer_id = "fixture-approver"
 
-    async def review(self, gate: Gate, subject: dict, summary: str) -> AIVerdict:
+    async def review(self, gate: Gate, subject: Subject, summary: str) -> AIVerdict:
         return AIVerdict("approve", "Fixture reviewer: no real model is connected.")
 
 
-Rule = Callable[[GoalSpec, dict], str | None]
+Rule = Callable[[GoalSpec, dict[str, Any]], str | None]
 
 
-def evidence_rule(spec: GoalSpec, subject: dict) -> str | None:
+def evidence_rule(spec: GoalSpec, subject: Subject) -> str | None:
     claims = subject.get("claims") or []
     if not claims or any(c.get("supporting", 0) < 1 or c.get("contradicting", 0) != 0 for c in claims):
         return "A claim has no supporting source, or a source contradicts it."
     return None
 
 
-def spend_rule(spec: GoalSpec, subject: dict) -> str | None:
+def spend_rule(spec: GoalSpec, subject: Subject) -> str | None:
     if subject.get("dry_run") is False and spec.creative_budget_id is None:
         return "A real creative run needs a budget."
     return None
 
 
-def publish_rule(spec: GoalSpec, subject: dict) -> str | None:
+def publish_rule(spec: GoalSpec, subject: Subject) -> str | None:
     return policy.publish_block_reason(spec)
 
 
@@ -71,7 +72,7 @@ class ApprovalService:
         self._rules = rules
         self._clock = clock
 
-    async def open(self, goal: Goal, cycle_id: str, gate: Gate, subject: dict, summary: str) -> Approval:
+    async def open(self, goal: Goal, cycle_id: str, gate: Gate, subject: Subject, summary: str) -> Approval:
         spec = goal.spec
         kind = policy.approver_for(spec.mode, gate, spec.overrides)
         if kind is None:

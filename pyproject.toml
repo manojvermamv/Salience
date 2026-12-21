@@ -34,6 +34,7 @@ browser = [
 dev = [
   "pytest==9.1.1",
   "pytest-asyncio==1.3.0",
+  "mypy==2.5.0",
 ]
 
 [project.scripts]
@@ -46,6 +47,16 @@ markers = [
   "browser: requires the locally installed Playwright Chromium runtime",
   "live: requires explicitly configured live network or provider access",
 ]
+
+[tool.mypy]
+python_version = "3.13"
+plugins = ["pydantic.mypy"]
+mypy_path = "src"
+follow_imports = "silent"
+
+[[tool.mypy.overrides]]
+module = ["salience.base.*", "salience.api.routes.base"]
+strict = true
 
 [tool.setuptools.packages.find]
 where = ["src"]
