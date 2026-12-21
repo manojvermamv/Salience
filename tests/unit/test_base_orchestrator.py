@@ -787,12 +787,15 @@ async def test_stage_that_never_finishes_is_held_after_the_deadline() -> None:
     env.clock.now += timedelta(seconds=2)
     cycle = await env.orch.advance(cycle.cycle_id)
     assert (cycle.state, cycle.stage) == ("held", "creative")
-    assert await env.last_summary(cycle.cycle_id) == "The creative step has not finished after 15 minutes."
+    summaries = [e.summary for e in await env.store.list_events(cycle.cycle_id)]
+    assert summaries[-2:] == ["The creative step has not finished after 15 minutes.", ASKED_CREATIVE]
     assert (await env.store.list_notifications())[-1].kind == "held"
     job_id = cycle.data["creative_job_id"]
     env.pipeline._creative_runs[job_id] = replace(env.pipeline._creative_runs[job_id], state="failed")
     cycle = await env.orch.resume(cycle.cycle_id, OWNER)
     assert "stage_started_at" not in cycle.data
+    # The run that was asked to stop has ended, so its stop request no longer describes the cycle.
+    assert not {"halt_requested_at", "halted_stage", "halt_failed"} & set(cycle.data)
     cycle = await env.orch.advance(cycle.cycle_id)
     keys = [key for method, key in env.pipeline.calls if method == "start_creative"]
     assert len(keys) == 2 and len(set(keys)) == 2
@@ -847,6 +850,7 @@ async def test_publication_past_the_deadline_is_cancelled_when_held() -> None:
     cycle = await _held_past_deadline(env, "publication")
     assert (cycle.state, cycle.stage) == ("held", "publication")
     assert cancelled == [cycle.data["publication_job_id"]]
+    assert await env.last_summary(cycle.cycle_id) == "The publishing step was asked to stop."
     assert (await env.pipeline.get_publication(cycle.data["publication_job_id"])).state == "cancelled"
     cycle = await env.orch.resume(cycle.cycle_id, OWNER)
     cycle = await env.orch.advance(cycle.cycle_id)
@@ -1065,6 +1069,11 @@ async def test_creative_deadline_requests_cancellation() -> None:
     assert ("cancel_creative", job_id) in env.pipeline.calls
     assert env.pipeline._creative_runs[job_id].state == "cancelled"
     assert cycle.data["halted_stage"] == "creative"
+    # The timeline says so, the same way an end or a stop does.
+    summaries = [e.summary for e in await env.store.list_events(cycle.cycle_id)]
+    assert summaries[-2:] == ["The creative step has not finished after 15 minutes.", ASKED_CREATIVE]
+    assert cycle.data["held_reason"] == "The creative step has not finished after 15 minutes."
+    await env.assert_clean_summaries(cycle.cycle_id)
 
 
 CREATIVE_NOT_ASKED = "The creative step could not be asked to stop; it may still be running."

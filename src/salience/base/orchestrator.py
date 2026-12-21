@@ -80,6 +80,7 @@ _IN_FLIGHT = ("running", "queued")
 RUN_TERMINAL = frozenset({"succeeded", "denied", "failed", "cancelled"})
 HaltableStage = Literal["creative", "publication"]
 _HALTABLE: tuple[HaltableStage, ...] = ("creative", "publication")
+HALT_KEYS = ("halt_requested_at", "halted_stage", "halt_failed")
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE)
 
 Step = tuple[Cycle, list[NewEvent]]
@@ -219,6 +220,9 @@ class Orchestrator:
                     data.pop(job_key, None)
             data.pop("stage_started_at", None)
             data.pop("held_reason", None)
+            # Any run asked to stop has ended (checked above), so its stop request is history.
+            for key in HALT_KEYS:
+                data.pop(key, None)
             updated = replace(cycle, state="running", data=data, pending_approval_id=None)
             saved = await self._store.save_cycle(
                 updated, [NewEvent("resumed", "The owner resumed this cycle.", {"stage": cycle.stage})]
@@ -419,9 +423,11 @@ class Orchestrator:
             if started:
                 return self._to(cycle, data, kind="stage_started", summary=f"The {word} step started.")
             if self._past_deadline(data):
+                asked: list[NewEvent] = []
                 if cycle.stage == "creative" or cycle.stage == "publication":
-                    await self._ask_to_stop(cycle.stage, data)
-                return self._held(cycle, data, f"The {word} step has not finished after 15 minutes.")
+                    asked = await self._ask_to_stop(cycle.stage, data)
+                held, events = self._held(cycle, data, f"The {word} step has not finished after 15 minutes.")
+                return held, [*events, *asked]
             return None
         if run is None:
             return self._held(cycle, data, f"The {word} step could not be found.")

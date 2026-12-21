@@ -338,6 +338,31 @@ async def test_stop_all_still_stops_when_asking_creative_to_stop_fails() -> None
 
 
 @pytest.mark.asyncio
+async def test_status_says_a_held_run_was_asked_to_stop_until_it_ends() -> None:
+    env = build()
+    env.pipeline.slow_cancel = True
+    goal_id = await goal(env, "gardens", **SPENDING)
+    running = await making_the_video(env, goal_id)
+    job_id = running.data["creative_job_id"]
+    env.clock.now += timedelta(seconds=901)
+    held = await env.orch.advance(running.cycle_id)
+    assert (held.state, held.data["halted_stage"]) == ("held", "creative")
+    assert ("cancel_creative", job_id) in env.pipeline.calls
+
+    env.clock.now += timedelta(minutes=3)
+    status = await env.panic.status(WS)
+
+    assert [w.sentence for w in status.working] == [
+        "Held: The creative step has not finished after 15 minutes; asked to stop 3 minutes ago."
+    ]
+    assert_plain([w.sentence for w in status.working])
+    env.pipeline._creative_runs[job_id] = replace(env.pipeline._creative_runs[job_id], state="cancelled")
+    assert [w.sentence for w in (await env.panic.status(WS)).working] == [
+        "Held: The creative step has not finished after 15 minutes."
+    ]
+
+
+@pytest.mark.asyncio
 async def test_status_forgets_stop_requests_older_than_a_day() -> None:
     env = build()
     env.pipeline.slow_cancel = True

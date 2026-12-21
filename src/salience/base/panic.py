@@ -240,13 +240,17 @@ class PanicService:
                 return ANSWER_IN
             return WAITING_SENTENCES[approval.gate] if approval.approver_kind == "person" else AUTOMATED_WAIT
         if cycle.state == "held":
-            return plain_sentence("Held", cycle.data.get("held_reason"))
+            held = plain_sentence("Held", cycle.data.get("held_reason"))
+            stopping = await self._stop_request(cycle, now)
+            return f"{held.rstrip('.')}; {stopping[1]}." if stopping else held
         if cycle.state == "stopped":
-            return await self._still_stopping(cycle, now)
+            stopping = await self._stop_request(cycle, now)
+            return f"{_DOING[stopping[0]].rstrip('.')}; {stopping[1]}." if stopping else None
         return None
 
-    async def _still_stopping(self, cycle: Cycle, now: datetime) -> str | None:
-        """For a stopped cycle whose run was asked to stop in the last day and has not ended yet."""
+    async def _stop_request(self, cycle: Cycle, now: datetime) -> tuple[Stage, str] | None:
+        """The stage and a phrase such as "asked to stop 2 minutes ago", for a run asked to stop in the
+        last day that has not ended yet; None otherwise."""
         asked_at = cycle.data.get("halt_requested_at")
         stage = cycle.data.get("halted_stage")
         if not asked_at or stage not in ("creative", "publication"):
@@ -257,7 +261,7 @@ class PanicService:
         if not await self._still_running(stage, cycle.data.get(JOB_KEYS[stage])):
             return None
         asked = "asking it to stop failed" if cycle.data.get("halt_failed") else "asked to stop"
-        return f"{_DOING[stage].rstrip('.')}; {asked} {_ago(age)}."
+        return stage, f"{asked} {_ago(age)}"
 
     async def _still_running(self, stage: Stage, job_id: str | None) -> bool:
         if not job_id:
