@@ -121,7 +121,7 @@ class _RehearsalInterceptor(Interceptor):
 async def run_worker() -> None:
     from salience.cycles.publication_recovery_compatibility import (
         PUBLICATION_WORKER_START_MODE_ENV,
-        ROLLBACK_MIGRATION_HEAD_V13,
+        ROLLBACK_MIGRATION_HEAD_V14,
         require_publication_worker_compatibility_from_environment,
     )
 
@@ -131,7 +131,7 @@ async def run_worker() -> None:
         if os.environ.get("SALIENCE_EFFECTS_ENABLED") != "false" or not database_url:
             raise ValueError("production rollback requires a database and explicitly disabled effects")
         require_publication_worker_compatibility_from_environment(
-            database_url, required_rollback_head=ROLLBACK_MIGRATION_HEAD_V13,
+            database_url, required_rollback_head=ROLLBACK_MIGRATION_HEAD_V14,
         )
         return
     if deployment_mode != "fixture":

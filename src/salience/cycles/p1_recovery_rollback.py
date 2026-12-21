@@ -52,6 +52,9 @@ ROLLBACK_MIGRATION_HEAD_V12 = "0065_p1_claimed_successor_send"
 ROLLBACK_VERIFIER_ABI_V13 = "salience.p1-recovery-rollback-verifier.v13"
 ROLLBACK_INVENTORY_SCHEMA_V13 = "salience.p1-recovery-rollback-inventory.v13"
 ROLLBACK_MIGRATION_HEAD_V13 = "0066_avatar_inventory"
+ROLLBACK_VERIFIER_ABI_V14 = "salience.p1-recovery-rollback-verifier.v14"
+ROLLBACK_INVENTORY_SCHEMA_V14 = "salience.p1-recovery-rollback-inventory.v14"
+ROLLBACK_MIGRATION_HEAD_V14 = "0067_base_contract"
 _CLAIMED_CLOSURE_SCHEMA = "salience.p1-claimed-publication-closure.v1"
 _CLAIMED_CLOSURES = "claimed_publication_closures"
 _CLAIMED_CLOSURE_UUID_KEYS = frozenset({
@@ -1168,6 +1171,19 @@ def read_p1_recovery_rollback_inventory_v13(
     )
 
 
+def read_p1_recovery_rollback_inventory_v14(
+    database_url: str, *, workspace_id: UUID,
+) -> RecoveryRollbackInventoryV2:
+    # 0067 adds base contract tables only; they carry no publication
+    # liabilities. Keep the publication SQL and its v12 lineage checks intact
+    # and bind the verified payload to the actual 0067 head, as v13 does.
+    return _read_workspace_inventory(
+        database_url, workspace_id, ROLLBACK_MIGRATION_HEAD_V14,
+        "SELECT public.v4_p1_recovery_rollback_inventory_v12(%s)",
+        validate_recovery_rollback_inventory_v12,
+    )
+
+
 def _read_workspace_inventory(
     database_url: str, workspace_id: UUID, migration: str, query: str, validate,
 ) -> RecoveryRollbackInventoryV2:
@@ -1202,6 +1218,11 @@ def _read_workspace_inventory(
             if migration == ROLLBACK_MIGRATION_HEAD_V13:
                 raw_inventory = raw_inventory | {
                     "schema_version": ROLLBACK_INVENTORY_SCHEMA_V13,
+                    "migration_head": migration,
+                }
+            elif migration == ROLLBACK_MIGRATION_HEAD_V14:
+                raw_inventory = raw_inventory | {
+                    "schema_version": ROLLBACK_INVENTORY_SCHEMA_V14,
                     "migration_head": migration,
                 }
             from salience.cycles.p1_recovery_rollback_fixtures import (
@@ -1502,6 +1523,16 @@ def verify_p1_recovery_rollback_v13(
 ) -> RecoveryRollbackInventoryV2:
     return _verify_workspace_readbacks(
         read_p1_recovery_rollback_inventory_v13(database_url, workspace_id=workspace_id),
+        route_authority, temporal_readback,
+    )
+
+
+def verify_p1_recovery_rollback_v14(
+    database_url: str, *, workspace_id: UUID,
+    route_authority: RouteLeaseAuthority, temporal_readback: TemporalWorkerReadback,
+) -> RecoveryRollbackInventoryV2:
+    return _verify_workspace_readbacks(
+        read_p1_recovery_rollback_inventory_v14(database_url, workspace_id=workspace_id),
         route_authority, temporal_readback,
     )
 

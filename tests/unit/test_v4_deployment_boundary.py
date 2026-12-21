@@ -54,7 +54,7 @@ async def test_production_rollback_verifies_exact_inventory_before_clean_exit(
 
     monkeypatch.setattr(compatibility, "require_publication_worker_compatibility_from_environment", verify)
     assert await run_worker() is None
-    assert calls == [(production_rollback_environment, "0066_avatar_inventory")]
+    assert calls == [(production_rollback_environment, "0067_base_contract")]
 
 
 @pytest.mark.asyncio

@@ -1192,6 +1192,7 @@ def test_authenticated_migration_inventory_rejects_unexpected_state(
     (64, "0064_p1_claimed_successor_claim", "salience.p1-recovery-rollback-verifier.v11"),
     (65, "0065_p1_claimed_successor_send", "salience.p1-recovery-rollback-verifier.v12"),
     (66, "0066_avatar_inventory", "salience.p1-recovery-rollback-verifier.v13"),
+    (67, "0067_base_contract", "salience.p1-recovery-rollback-verifier.v14"),
 ])
 def test_launcher_v2_lock_builder_binds_exact_final_migration_head_and_verifier_abi(
     tmp_path, monkeypatch, head_number, expected_head, expected_abi,
@@ -8607,7 +8608,7 @@ def _write_v2_route_lock(
     return v2_lock, wheel_path, route
 
 
-@pytest.mark.parametrize("cycle_database", ["0065_p1_claimed_successor_send", "0066_avatar_inventory"], indirect=True)
+@pytest.mark.parametrize("cycle_database", ["0065_p1_claimed_successor_send", "0066_avatar_inventory", "0067_base_contract"], indirect=True)
 @pytest.mark.parametrize("deployment_wiring", [False, True])
 def test_v2_launcher_carries_independent_trust_to_isolated_preflight(
     tmp_path, monkeypatch, cycle_database, deployment_wiring, request,
