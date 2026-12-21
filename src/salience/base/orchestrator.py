@@ -58,7 +58,10 @@ PARKED_SENTENCE = "This cycle hit an internal error and was parked."
 ENDED_SENTENCE = "The owner ended this cycle."
 GOAL_STOPPED_SENTENCE = "The goal was stopped, so this cycle stopped."
 GOAL_BUDGET_USED_UP = "The goal's budget is used up."
-GOAL_BUDGET_SET_ASIDE = "The goal's budget is set aside for its other unfinished cycles; end one to free it."
+GOAL_BUDGET_SET_ASIDE = (
+    "The goal's budget is set aside for other unfinished cycles that draw on it; "
+    "see `content base status` and end one to free it."
+)
 GOAL_BUDGET_UNAVAILABLE = "This goal's budget is missing or closed."
 NO_ALLOWANCE_REASON = "this cycle has no spending allowance"
 

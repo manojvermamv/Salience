@@ -1376,7 +1376,10 @@ async def test_person_reject_with_ids_unverifies_the_rest_at_decision_time() -> 
 
 
 USED_UP = "The goal's budget is used up."
-SET_ASIDE = "The goal's budget is set aside for its other unfinished cycles; end one to free it."
+SET_ASIDE = (
+    "The goal's budget is set aside for other unfinished cycles that draw on it; "
+    "see `content base status` and end one to free it."
+)
 BUDGET_UNAVAILABLE = "This goal's budget is missing or closed."
 UNKNOWN_BUDGET = "00000000-0000-4000-8000-000000000006"
 NO_ALLOWANCE = "This cycle has no spending allowance."
