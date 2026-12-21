@@ -544,7 +544,9 @@ class IntelligenceActivities:
                 relation=relation,
                 trace_id=run.trace_context.trace_id,
             )
-        verification_status, confidence = await self._state.repository.claim_status(claim_id)
+        verification_status, confidence = await reconcile_claim_status(
+            self._state.repository, claim_id, claim.claim.verification_status, claim.claim.confidence
+        )
         return {
             "id": claim_id,
             "fingerprint": claim.claim.fingerprint,
@@ -728,6 +730,31 @@ def build_intelligence_worker(
             activities.brief,
         ],
     )
+
+
+def merge_claim_status(stored: str, computed: str) -> str:
+    """A fresh contradiction wins; otherwise a verification from either side holds; otherwise unverified."""
+    if computed == "contradicted":
+        return "contradicted"
+    if "verified" in (stored, computed):
+        return "verified"
+    return "unverified"
+
+
+async def reconcile_claim_status(
+    repository: IntelligenceRepository, claim_id: str, computed: str, computed_confidence: float
+) -> tuple[str, float]:
+    """Merge a freshly computed claim status into the stored row (see merge_claim_status)."""
+    stored, confidence = await repository.claim_status(claim_id)
+    merged = merge_claim_status(stored, computed)
+    if merged == "contradicted":
+        if (stored, confidence) != ("contradicted", 0.0):
+            await repository.update_claim_status(claim_id, "contradicted", 0.0)
+        return "contradicted", 0.0
+    if merged == "verified" and computed == "verified" and stored == "unverified":
+        await repository.update_claim_status(claim_id, "verified", computed_confidence)
+        return "verified", computed_confidence
+    return merged, confidence
 
 
 def _video_intent(payload: dict[str, Any]) -> VideoIntent | None:

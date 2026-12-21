@@ -313,8 +313,20 @@ class IntelligenceRepository:
                 "SELECT verification_status, confidence FROM claims WHERE id = %s",
                 (claim_id,),
             )
-            status, confidence = cursor.fetchone()
+            row = cursor.fetchone()
+            if row is None:
+                raise KeyError(claim_id)
+            status, confidence = row
             return status, float(confidence)
+
+    async def update_claim_status(self, claim_id: str, status: str, confidence: float) -> None:
+        await self._thread_no_result(
+            """
+            UPDATE claims SET verification_status = %s, confidence = %s, updated_at = CURRENT_TIMESTAMP
+            WHERE id = %s
+            """,
+            (status, confidence, claim_id),
+        )
 
     async def link_claim_evidence(
         self, *, claim_id: str, evidence_id: str, relation: str, trace_id: str

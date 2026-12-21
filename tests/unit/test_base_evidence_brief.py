@@ -1,7 +1,10 @@
 import hashlib
 
+import pytest
+
 from salience.intelligence.briefs import ContentBriefAssembler
 from salience.intelligence.contracts import ClaimInput, OpportunityInput, PackageInput
+from salience.workflows.intelligence import merge_claim_status
 
 PACKAGE = PackageInput(
     diversity_fingerprint="fp",
@@ -58,3 +61,21 @@ def test_brief_key_ignores_claim_order():
     a = _create([("c1", _claim("verified")), ("c2", _claim("verified"))])
     b = _create([("c2", _claim("verified")), ("c1", _claim("verified"))])
     assert a.brief_key == b.brief_key
+
+
+@pytest.mark.parametrize(
+    "stored,computed,merged",
+    [
+        ("verified", "contradicted", "contradicted"),
+        ("unverified", "contradicted", "contradicted"),
+        ("contradicted", "contradicted", "contradicted"),
+        ("verified", "unverified", "verified"),
+        ("unverified", "verified", "verified"),
+        ("verified", "verified", "verified"),
+        ("contradicted", "verified", "verified"),
+        ("unverified", "unverified", "unverified"),
+        ("contradicted", "unverified", "unverified"),
+    ],
+)
+def test_merge_claim_status(stored, computed, merged):
+    assert merge_claim_status(stored, computed) == merged

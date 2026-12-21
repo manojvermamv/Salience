@@ -16,6 +16,7 @@ from salience.intelligence.contracts import (
     SourceInput,
 )
 from salience.intelligence.repository import IntelligenceRepository
+from salience.workflows.intelligence import reconcile_claim_status
 from salience.workflows.persistence import CanonicalJobStore
 
 
@@ -198,3 +199,49 @@ async def test_claim_status_reports_stored_verification_after_reproposal() -> No
     )
     assert again == claim_id
     assert await repository.claim_status(claim_id) == ("verified", 0.8)
+
+
+async def _claim_in_new_program(label: str, status: str = "unverified", confidence: float = 0.5):
+    store = CanonicalJobStore(os.environ["TEST_DATABASE_URL"])
+    workspace = await store.create_workspace(slug=f"{label}-{uuid4().hex}", display_name=label)
+    program = await store.create_content_program(
+        workspace_id=workspace.workspace_id, slug="loop", name="Loop", niche="Gardening"
+    )
+    repository = IntelligenceRepository(os.environ["TEST_DATABASE_URL"])
+    claim_id = await repository.record_claim(
+        workspace_id=workspace.workspace_id,
+        program_id=program.content_program_id,
+        claim=ClaimInput(fingerprint="merge-claim", text="A claim", verification_status=status, confidence=confidence),
+        trace_id="trace-merge",
+    )
+    return repository, claim_id
+
+
+@pytest.mark.asyncio
+async def test_recomputed_contradiction_wins_over_stored_verified() -> None:
+    repository, claim_id = await _claim_in_new_program("merge-contradicted", "verified", 0.8)
+    assert await reconcile_claim_status(repository, claim_id, "contradicted", 0.0) == ("contradicted", 0.0)
+    assert await repository.claim_status(claim_id) == ("contradicted", 0.0)
+
+
+@pytest.mark.asyncio
+async def test_computed_verified_promotes_stored_unverified() -> None:
+    repository, claim_id = await _claim_in_new_program("merge-verified")
+    assert await reconcile_claim_status(repository, claim_id, "verified", 0.8) == ("verified", 0.8)
+    assert await repository.claim_status(claim_id) == ("verified", 0.8)
+
+
+@pytest.mark.asyncio
+async def test_stored_verified_survives_an_unverified_recomputation() -> None:
+    repository, claim_id = await _claim_in_new_program("merge-kept", "verified", 0.8)
+    assert await reconcile_claim_status(repository, claim_id, "unverified", 0.5) == ("verified", 0.8)
+    assert await repository.claim_status(claim_id) == ("verified", 0.8)
+
+
+@pytest.mark.asyncio
+async def test_claim_status_of_a_missing_claim_is_a_key_error() -> None:
+    repository = IntelligenceRepository(os.environ["TEST_DATABASE_URL"])
+    missing = str(uuid4())
+    with pytest.raises(KeyError) as raised:
+        await repository.claim_status(missing)
+    assert raised.value.args == (missing,)
