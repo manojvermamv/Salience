@@ -36,11 +36,15 @@ A person answering an evidence request may add `rejected_claim_ids`. Each id mus
 - `reject` with ids: those claims are turned down; the others go back to unchecked and are asked again next cycle. The cycle ends `rejected`.
 - `reject` without ids: the cycle ends `rejected` and nothing is marked ("Nothing was marked; the same claims will be asked again.").
 
-A turned-down claim is final. Nobody is asked about it again, and no rule, AI reviewer or later research run can verify it. Only a person's rejection marks claims. The timeline names the claims kept and turned down by their text. When every claim of the program has been turned down, the cycle is held with "Every claim for this program was turned down."
+A turned-down claim is final. Nobody is asked about it again, and no rule, AI reviewer or later research run can verify it. Only a person's rejection marks claims. Claims are marked when the person decides, not when the cycle next moves, so ending or stopping the cycle first, or a cycle parked and resumed in between, loses nothing. The timeline names the claims kept and turned down by their text. When every claim of the program has been turned down, the cycle is held with "Every claim for this program was turned down."
 
 ## What no mode can switch off
 
 - Stopping a goal or ending a cycle cancels open requests, starts no further stage, and asks a running creative or publication run to stop. A run checks for that between its own stages, so a provider call already under way finishes its current stage first; unused reservations are then released. The timeline says "The creative step was asked to stop." and never claims the run stopped. `GET /status` lists it until it has.
+- If the request to stop cannot be sent, the cycle still stops, the error is logged, and the timeline says "The creative step could not be asked to stop; it may still be running." (or "The publishing step ..."). `GET /status` lists it the same way until the run reads as ended.
+- Stopping a goal ends every unfinished cycle of it, held ones included, and closes their budgets at once.
+- Research and brief runs are not asked to stop: they finish on their own and the cycle moves no further. Nothing they do spends money today.
+- Stopping relies on one API process running the background runner. Steps on a cycle are serialised by a lock inside that process, so a stop waits for a step already under way; a runner in a second process could start a step the stop never waits for.
 - Creative work never starts from a brief without a verified claim.
 - A spending limit of zero means dry runs only. A real run needs a budget, and spends only from its cycle's own budget (see below).
 - A request to a person expires (default 24 hours). Expiry parks the cycle; it never approves.
@@ -51,8 +55,11 @@ A turned-down claim is final. Nobody is asked about it again, and no rule, AI re
 
 A goal with `max_cycle_spend_micros` above zero needs a `creative_budget_id`; that budget is the goal's total allowance. When a cycle reaches the create gate, the base opens a budget for that cycle alone, with the per-cycle ceiling or what the goal's budget has left as its limit, whichever is smaller. The creative run reserves only against it, so the ledger enforces the ceiling, retries and variants included. The create request shows that budget (`cycle_budget_id`, `cycle_limit_micros`), so whoever approves sees the exact ceiling. Two cycles cannot both take the last of a goal's budget.
 
-- Nothing left: the cycle is held with "The goal's budget is used up." A missing or closed goal budget holds it with "This goal's budget is missing or closed."
+- Nothing left because it was spent: the cycle is held with "The goal's budget is used up."
+- Nothing left because other unfinished cycles (running, waiting or held) still hold their budgets: the cycle is held with "The goal's budget is set aside for its other unfinished cycles; end one to free it." Ending one closes its budget; resume the held cycle afterwards.
+- A missing or closed goal budget holds it with "This goal's budget is missing or closed."
 - When a cycle finishes, in any final state, its budget closes and its unspent limit returns to the goal.
+- A spending cycle that passed the create gate before cycle budgets existed has none, so its creative step is held with "The creative step could not start: this cycle has no spending allowance." End such cycles and start new ones.
 - After the creative step the timeline records the ledger's spend, for example "Spent $0.42 of $1.00."
 - A provider that settles above its reservation goes to the ledger's existing overage approval path. While runs stay fixture-only this is a known limit.
 
@@ -60,7 +67,7 @@ A goal with `max_cycle_spend_micros` above zero needs a `creative_budget_id`; th
 
 The cycle is parked as `held` with the reason, and the owner is notified. The owner can resume it (up to three times per stage) or end it.
 
-- A stage still running 15 minutes after it started is held with "The <step> step has not finished after 15 minutes." (a publication that overruns is cancelled first). A step whose earlier run is still going cannot be resumed; if it never stops, end the cycle and start a new one. If the earlier run has succeeded by then, resuming uses its result; otherwise it starts the step again under a new attempt.
+- A stage still running 15 minutes after it started is held with "The <step> step has not finished after 15 minutes." A creative or publication run that overruns is asked to stop first, and the timeline says so as it does for a stop. A step whose earlier run is still going cannot be resumed; if it never stops, end the cycle and start a new one. If the earlier run has succeeded by then, resuming uses its result; otherwise it starts the step again under a new attempt.
 - If moving a cycle forward fails with an internal error three times in a row, the background runner parks it as `held` ("This cycle hit an internal error and was parked.", error in the event detail). One failing cycle never stops the runner moving the others.
 - If the goal's mode is changed so it no longer reaches the next stage or gate, the cycle ends at the ceiling with "This goal's mode no longer includes this step." before that gate or stage. A stage already running is left to finish.
 - A request the rules and AI reviewer had not answered when the process stopped is reviewed again by them on the next step, rather than left waiting. A person is asked only if the reviewer errors or is unsure, as usual.
@@ -81,12 +88,12 @@ The response is `{"stopped": {"goals_stopped", "cycles_stopped", "failures"}, "s
 | Field | Meaning |
 | --- | --- |
 | `counts` | cycles by state, for example `{"stopped": 2, "completed": 5}` |
-| `working` | each cycle still doing work: `goal_niche`, `stage`, `state`, `spent_micros` (from its own budget, or null) and a `sentence` such as "Making the video.", "Waiting for a person to check the research claims.", "Held: <reason>." or "Making the video; asked to stop 2 minutes ago." |
+| `working` | each cycle still doing work: `cycle_id`, `goal_niche`, `stage`, `state`, `spent_micros` (from its own budget, or null) and a `sentence` such as "Making the video.", "Waiting for a person to check the research claims.", "Held: <reason>.", "Making the video; asked to stop 2 minutes ago." or "Making the video; asking it to stop failed just now." ("just now" under a minute) |
 | `spent_today_micros` | spend committed by the workspace's cycle budgets opened since midnight UTC |
 | `waiting_on_person` | requests waiting for a person |
 | `all_quiet` | true when `working` is empty |
 
-A stopped cycle stays in `working` until its run reports an end, for up to a day after the stop was asked. A run whose state cannot be read counts as still running.
+A stopped cycle stays in `working` until its run reports an end, for up to a day after the stop was asked. A held cycle whose run was asked to stop says so while the run may still be going, for example "Held: The creative step has not finished after 15 minutes; asked to stop 3 minutes ago." A run whose state cannot be read counts as still running.
 
 Nothing restarts on its own. `POST /v1/base/goals/{id}/start` (owner) lets a stopped goal start cycles again; the cycles the stop ended stay stopped.
 
@@ -104,7 +111,7 @@ All routes are under `/v1/base` and take `Authorization: Bearer <token>`.
 | `POST /goals` | owner | create a goal for an existing workspace and program |
 | `GET /goals/{id}` | any | read it |
 | `POST /goals/{id}/mode` | owner | change mode or overrides |
-| `POST /goals/{id}/stop` | owner | stop the goal and its cycles |
+| `POST /goals/{id}/stop` | owner | stop the goal and all its unfinished cycles, held ones included |
 | `POST /goals/{id}/start` | owner | let a stopped goal start cycles again |
 | `POST /goals/{id}/cycles` | owner | start a cycle |
 | `GET /cycles/{id}` | any | state and timeline |
