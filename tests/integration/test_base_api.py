@@ -24,7 +24,8 @@ def client() -> TestClient:
     pipeline = FakePipeline(evidence)
     pipeline.register(WS, PROG, "n")
     runtime = in_memory_runtime(pipeline, evidence=evidence, goal_budgets={BUDGET: 10_000_000})
-    return TestClient(create_app(control_token="t", base_runtime=runtime))
+    # The app reads runs from the same pipeline the base drives, as a configured app does.
+    return TestClient(create_app(control_token="t", control_plane=pipeline, base_runtime=runtime))
 
 
 def bearer(token: str) -> dict:
@@ -573,3 +574,22 @@ def test_a_stored_goal_with_a_long_topic_still_loads() -> None:
 
     stored = GoalSpec.model_validate(spec(niche="n" * 300, video_intent=VIDEO))
     assert len(stored.niche) == 300 and stored.video_intent is not None
+
+
+READ = {"Authorization": "Bearer t", "X-Salience-Scopes": "control:read"}
+
+
+def test_cycle_outputs_name_the_brief_run_and_the_research_brief(client: TestClient) -> None:
+    response = client.post("/v1/base/runs", headers=OWNER, json=spec())
+    assert response.status_code == 202, response.text
+    outputs = response.json()["cycle"]["outputs"]
+    assert list(outputs) == [
+        "research_job_id", "research_brief_id", "opportunity_id", "brief_job_id", "brief_id", "creative_job_id",
+    ]
+    research = client.get(f"/v1/intelligence/runs/{outputs['research_job_id']}", headers=READ).json()
+    assert research["output"]["content_brief_id"] == outputs["research_brief_id"]
+    brief_run = client.get(f"/v1/intelligence/runs/{outputs['brief_job_id']}", headers=READ).json()
+    assert brief_run["output"]["content_brief_id"] == outputs["brief_id"]
+    goal_id = response.json()["goal"]["goal_id"]
+    listed = client.get(f"/v1/base/goals/{goal_id}/cycles", headers=OWNER).json()
+    assert listed[0]["outputs"] == outputs

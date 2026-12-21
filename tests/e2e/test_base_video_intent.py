@@ -108,8 +108,7 @@ async def video_run() -> AsyncIterator[VideoRun]:
 async def test_brief_stage_run_carries_the_video_intent() -> None:
     async with video_run() as run:
         outputs = run.cycle["outputs"]
-        brief_job_id = (await run.runtime.store.get_cycle(run.cycle["cycle_id"])).data["brief_job_id"]
-        for job_id in (outputs["research_job_id"], brief_job_id):
+        for job_id in (outputs["research_job_id"], outputs["brief_job_id"]):
             # Without the intent the brief run asked the RSS source for unstructured research, which
             # it refuses, so the brief stage never finished.
             job = (await run.http.get(f"/v1/intelligence/runs/{job_id}")).json()

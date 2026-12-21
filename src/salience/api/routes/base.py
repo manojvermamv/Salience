@@ -136,14 +136,17 @@ def _goal_view(goal: Goal) -> dict[str, Any]:
     return {"goal_id": goal.goal_id, "spec": goal.spec.model_dump(mode="json"), "stopped": goal.stopped}
 
 
-_OUTPUT_KEYS = (
-    "research_job_id",
-    "opportunity_id",
-    "brief_id",
-    "creative_job_id",
-    "ready_package_id",
-    "publication_job_id",
-)
+# Output name -> the cycle data key it is read from, in the order the cycle records them.
+_OUTPUT_KEYS = {
+    "research_job_id": "research_job_id",
+    "research_brief_id": "first_brief_id",
+    "opportunity_id": "opportunity_id",
+    "brief_job_id": "brief_job_id",
+    "brief_id": "brief_id",
+    "creative_job_id": "creative_job_id",
+    "ready_package_id": "ready_package_id",
+    "publication_job_id": "publication_job_id",
+}
 
 
 def _cycle_summary(cycle: Cycle) -> dict[str, Any]:
@@ -154,7 +157,7 @@ def _cycle_summary(cycle: Cycle) -> dict[str, Any]:
         "state": cycle.state,
         "stage": cycle.stage,
         "pending_approval_id": cycle.pending_approval_id,
-        "outputs": {key: data[key] for key in _OUTPUT_KEYS if isinstance(data.get(key), str)},
+        "outputs": {name: data[key] for name, key in _OUTPUT_KEYS.items() if isinstance(data.get(key), str)},
     }
 
 
