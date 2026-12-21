@@ -7,14 +7,16 @@ import json
 import os
 from pathlib import Path
 from collections.abc import Callable
-from typing import Any, NoReturn
+from typing import Any, NoReturn, get_args
 
 from pydantic import BaseModel
 
+from salience.base.contracts import ApprovalStatus, Mode
 from salience.intelligence.video_intent import VideoIntent
 from salience.sdk.base import BaseApiError, BaseClient
 
-MODES = ["research_only", "draft", "approval", "sandbox_publish", "autonomous"]
+MODES = list(get_args(Mode))
+APPROVAL_STATUSES = list(get_args(ApprovalStatus))
 DEFAULT_URL = "http://127.0.0.1:8000"
 Fail = Callable[[str], NoReturn]
 MISSING_TOKEN = "Set CONTROL_PLANE_TOKEN to the owner or reviewer token."
@@ -57,7 +59,7 @@ def add_base_parser(parser: argparse.ArgumentParser) -> None:
         cycle_commands.add_parser(name).add_argument("cycle_id")
 
     approvals = commands.add_parser("approvals")
-    approvals.add_argument("--status")
+    approvals.add_argument("--status", choices=APPROVAL_STATUSES)
     approval = commands.add_parser("approval")
     approval_commands = approval.add_subparsers(dest="approval_command", required=True)
     approval_commands.add_parser("show").add_argument("approval_id")

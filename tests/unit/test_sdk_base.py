@@ -247,3 +247,63 @@ def test_path_ids_are_quoted(calls: list[dict[str, Any]], call: Any, path: str, 
     calls[0]["responses"].append(Resp(reply))
     call(BaseClient("https://api.example", "t"))
     assert calls[-1]["url"] == f"https://api.example/v1/base/{path}"
+
+
+WS = "00000000-0000-4000-8000-000000000001"
+PROG = "00000000-0000-4000-8000-000000000002"
+SUMMARY = {key: value for key, value in CYCLE.items() if key != "timeline"}
+
+
+def test_goal_cycles_are_summaries_without_a_timeline(calls: list[dict[str, Any]]) -> None:
+    from salience.sdk.base import CycleSummaryView, CycleView
+
+    cycles, _ = run(calls, [SUMMARY], lambda b: b.goal_cycles("g1"))
+    assert type(cycles[0]) is CycleSummaryView
+    assert "timeline" not in cycles[0].model_dump()
+    assert issubclass(CycleView, CycleSummaryView) and "timeline" in CycleView.model_fields
+
+
+def test_create_goal_and_run_accept_contract_models(calls: list[dict[str, Any]]) -> None:
+    from types import MappingProxyType
+
+    from salience.base.contracts import GoalSpec, RunRequest
+    from salience.intelligence.video_intent import VideoIntent
+
+    spec = GoalSpec(workspace_id=WS, content_program_id=PROG, niche="tea", max_cycles=2)
+    _, c = run(calls, GOAL, lambda b: b.create_goal(spec))
+    assert c["json"] == spec.model_dump(mode="json") and c["json"]["max_cycles"] == 2
+    intent = VideoIntent(
+        objective="o", visual_style="documentary", audience="a", language="en", region="IE",
+        duration_seconds=30, required_actions=("x",), requires_subject_motion=False, allow_still_fallback=True,
+    )
+    request = RunRequest(workspace_id=WS, content_program_id=PROG, niche="tea", video_intent=intent)
+    _, c = run(calls, {"goal": GOAL, "cycle": CYCLE}, lambda b: b.run(request))
+    assert c["json"] == request.model_dump(mode="json") and "max_cycles" not in c["json"]
+    assert c["json"]["video_intent"]["required_actions"] == ["x"]
+    _, c = run(calls, GOAL, lambda b: b.create_goal(MappingProxyType({"niche": "x"})))
+    assert c["json"] == {"niche": "x"}
+
+
+def test_view_fields_use_the_contract_literals() -> None:
+    from salience.base import contracts
+    from salience.sdk import base as sdk
+
+    fields = {
+        (sdk.CycleSummaryView, "state"): contracts.CycleState,
+        (sdk.CycleSummaryView, "stage"): contracts.Stage,
+        (sdk.ApprovalView, "gate"): contracts.Gate,
+        (sdk.ApprovalView, "status"): contracts.ApprovalStatus,
+        (sdk.ApprovalView, "approver_kind"): contracts.ApproverKind,
+        (sdk.WorkingCycle, "state"): contracts.CycleState,
+        (sdk.WorkingCycle, "stage"): contracts.Stage,
+    }
+    for (model, name), expected in fields.items():
+        assert model.model_fields[name].annotation == expected, (model.__name__, name)
+    assert sdk.CycleView.model_config["extra"] == "ignore"
+
+
+def test_unknown_state_is_an_unreadable_reply(calls: list[dict[str, Any]]) -> None:
+    calls[0]["responses"].append(Resp({**CYCLE, "state": "exploded"}))
+    with pytest.raises(BaseApiError) as info:
+        BaseClient("https://api.example", "t").get_cycle("c1")
+    assert info.value.message == UNREADABLE

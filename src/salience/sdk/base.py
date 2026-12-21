@@ -1,12 +1,23 @@
 """Typed client for the base contract (`/v1/base`). Every method maps to one route."""
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, TypeVar
 from urllib.parse import quote
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+
+from salience.base.contracts import (
+    ApprovalStatus,
+    ApproverKind,
+    CycleState,
+    Gate,
+    GoalSpec,
+    Mode,
+    RunRequest,
+    Stage,
+)
 
 
 class _View(BaseModel):
@@ -26,13 +37,18 @@ class TimelineEntry(_View):
     detail: dict[str, Any] = Field(default_factory=dict)
 
 
-class CycleView(_View):
+class CycleSummaryView(_View):
+    """A cycle as a goal's cycle list shows it: no timeline."""
+
     cycle_id: str
     goal_id: str
-    state: str
-    stage: str
+    state: CycleState
+    stage: Stage
     pending_approval_id: str | None = None
     outputs: dict[str, str] = Field(default_factory=dict)
+
+
+class CycleView(CycleSummaryView):
     timeline: list[TimelineEntry] = Field(default_factory=list)
 
 
@@ -44,9 +60,9 @@ class RunView(_View):
 class ApprovalView(_View):
     approval_id: str
     cycle_id: str
-    gate: str
-    status: str
-    approver_kind: str
+    gate: Gate
+    status: ApprovalStatus
+    approver_kind: ApproverKind
     summary: str
     subject: dict[str, Any] = Field(default_factory=dict)
     subject_sha256: str
@@ -64,8 +80,8 @@ class StopAllResult(_View):
 class WorkingCycle(_View):
     cycle_id: str
     goal_niche: str
-    stage: str
-    state: str
+    stage: Stage
+    state: CycleState
     sentence: str
     spent_micros: int | None = None
 
@@ -132,6 +148,11 @@ def _field_message(item: dict[str, Any]) -> str:
     return f"{'.'.join(parts)}: {message}" if parts else message
 
 
+def _body(spec: BaseModel | Mapping[str, Any]) -> dict[str, Any]:
+    """A request body: a contract model as its JSON form, a mapping as given."""
+    return spec.model_dump(mode="json") if isinstance(spec, BaseModel) else dict(spec)
+
+
 def _segment(value: str) -> str:
     """A path id, quoted so it stays one path segment whatever it holds."""
     return quote(value, safe="")
@@ -143,7 +164,7 @@ T = TypeVar("T")
 _GOAL: TypeAdapter[GoalView] = TypeAdapter(GoalView)
 _GOALS: TypeAdapter[list[GoalView]] = TypeAdapter(list[GoalView])
 _CYCLE: TypeAdapter[CycleView] = TypeAdapter(CycleView)
-_CYCLES: TypeAdapter[list[CycleView]] = TypeAdapter(list[CycleView])
+_CYCLE_SUMMARIES: TypeAdapter[list[CycleSummaryView]] = TypeAdapter(list[CycleSummaryView])
 _RUN: TypeAdapter[RunView] = TypeAdapter(RunView)
 _APPROVAL: TypeAdapter[ApprovalView] = TypeAdapter(ApprovalView)
 _APPROVALS: TypeAdapter[list[ApprovalView]] = TypeAdapter(list[ApprovalView])
@@ -190,8 +211,8 @@ class BaseClient:
             raise BaseApiError(response.status_code, _detail_message(response))
         return response
 
-    def create_goal(self, spec: dict[str, Any]) -> GoalView:
-        return _parse(self._request("POST", "/goals", body=spec), _GOAL)
+    def create_goal(self, spec: GoalSpec | Mapping[str, Any]) -> GoalView:
+        return _parse(self._request("POST", "/goals", body=_body(spec)), _GOAL)
 
     def list_goals(self, workspace_id: str) -> list[GoalView]:
         return _parse(self._request("GET", "/goals", params={"workspace_id": workspace_id}), _GOALS)
@@ -199,13 +220,15 @@ class BaseClient:
     def get_goal(self, goal_id: str) -> GoalView:
         return _parse(self._request("GET", f"/goals/{_segment(goal_id)}"), _GOAL)
 
-    def goal_cycles(self, goal_id: str) -> list[CycleView]:
-        return _parse(self._request("GET", f"/goals/{_segment(goal_id)}/cycles"), _CYCLES)
+    def goal_cycles(self, goal_id: str) -> list[CycleSummaryView]:
+        return _parse(self._request("GET", f"/goals/{_segment(goal_id)}/cycles"), _CYCLE_SUMMARIES)
 
-    def set_mode(self, goal_id: str, mode: str, overrides: dict[str, str] | None = None) -> GoalView:
+    def set_mode(
+        self, goal_id: str, mode: Mode, overrides: Mapping[Gate, Literal["person"]] | None = None
+    ) -> GoalView:
         body: dict[str, Any] = {"mode": mode}
         if overrides is not None:
-            body["overrides"] = overrides
+            body["overrides"] = dict(overrides)
         return _parse(self._request("POST", f"/goals/{_segment(goal_id)}/mode", body=body), _GOAL)
 
     def stop_goal(self, goal_id: str) -> GoalView:
@@ -226,10 +249,10 @@ class BaseClient:
     def end_cycle(self, cycle_id: str) -> CycleView:
         return _parse(self._request("POST", f"/cycles/{_segment(cycle_id)}/end"), _CYCLE)
 
-    def run(self, spec: dict[str, Any]) -> RunView:
-        return _parse(self._request("POST", "/runs", body=spec), _RUN)
+    def run(self, spec: RunRequest | Mapping[str, Any]) -> RunView:
+        return _parse(self._request("POST", "/runs", body=_body(spec)), _RUN)
 
-    def list_approvals(self, status: str | None = None) -> list[ApprovalView]:
+    def list_approvals(self, status: ApprovalStatus | None = None) -> list[ApprovalView]:
         return _parse(self._request("GET", "/approvals", params={"status": status} if status else None), _APPROVALS)
 
     def get_approval(self, approval_id: str) -> ApprovalView:

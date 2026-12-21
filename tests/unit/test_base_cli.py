@@ -252,3 +252,18 @@ def test_lost_answer_on_run_is_a_plain_error(monkeypatch, capsys) -> None:
         cli.main(["base", "run", *GOAL_FLAGS])
     err = capsys.readouterr().err
     assert "Traceback" not in err and "the request may have been applied" in err and "0:" not in err
+
+
+def test_goal_cycles_prints_no_timeline(monkeypatch, capsys) -> None:
+    class Reply:
+        status_code = 200
+
+        def json(self) -> Any:
+            return [{"cycle_id": "c1", "goal_id": "g1", "state": "completed", "stage": "creative",
+                     "pending_approval_id": None, "outputs": {"research_job_id": "j1"}}]
+
+    monkeypatch.setenv("CONTROL_PLANE_TOKEN", "tok")
+    monkeypatch.setattr("salience.sdk.base.httpx.request", lambda *a, **k: Reply())
+    cli.main(["base", "goal", "cycles", "g1"])
+    (item,) = json.loads(capsys.readouterr().out)
+    assert "timeline" not in item and item["outputs"] == {"research_job_id": "j1"}
