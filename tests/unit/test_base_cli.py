@@ -267,3 +267,57 @@ def test_goal_cycles_prints_no_timeline(monkeypatch, capsys) -> None:
     cli.main(["base", "goal", "cycles", "g1"])
     (item,) = json.loads(capsys.readouterr().out)
     assert "timeline" not in item and item["outputs"] == {"research_job_id": "j1"}
+
+
+PUBLISH = {
+    "publisher_account_id": "00000000-0000-4000-8000-000000000004",
+    "budget_id": "00000000-0000-4000-8000-000000000005",
+}
+
+
+@pytest.mark.parametrize("command", [["goal", "create"], ["run"]])
+def test_publish_person_gates_and_ttl_reach_the_spec(tmp_path: Path, command: list[str]) -> None:
+    from salience.base.contracts import PublishTarget
+
+    target = tmp_path / "publish.json"
+    target.write_text(json.dumps({**PUBLISH, "sandbox": False}))
+    client = FakeClient()
+    _run([
+        *command, *GOAL_FLAGS, "--mode", "sandbox_publish", "--publish-json", str(target),
+        "--person-gate", "publish", "--person-gate", "evidence", "--approval-ttl-seconds", "3600",
+    ], client)
+    spec = client.calls[0][1][0]
+    assert spec["publish"] == PublishTarget(**PUBLISH, sandbox=False).model_dump(mode="json")
+    assert spec["overrides"] == {"publish": "person", "evidence": "person"}
+    assert spec["approval_ttl_seconds"] == 3600
+    json.dumps(spec)
+
+
+@pytest.mark.parametrize("command", [["goal", "create"], ["run"]])
+def test_bad_publish_file_or_gate_is_refused_before_any_call(tmp_path: Path, command: list[str]) -> None:
+    client = FakeClient()
+    unknown = tmp_path / "unknown.json"
+    unknown.write_text(json.dumps({**PUBLISH, "bogus": 1}))
+    not_uuid = tmp_path / "not-uuid.json"
+    not_uuid.write_text(json.dumps({**PUBLISH, "budget_id": "b1"}))
+    broken = tmp_path / "broken.json"
+    broken.write_text("{")
+    for path in (unknown, not_uuid, broken, tmp_path / "missing.json"):
+        with pytest.raises(SystemExit) as exc:
+            _run([*command, *GOAL_FLAGS, "--publish-json", str(path)], client)
+        assert exc.value.code == 2
+    with pytest.raises(SystemExit):
+        _run([*command, *GOAL_FLAGS, "--person-gate", "everything"], client)
+    with pytest.raises(SystemExit):
+        _run([*command, *GOAL_FLAGS, "--approval-ttl-seconds", "soon"], client)
+    assert client.calls == []
+
+
+def test_bad_publish_file_says_what_is_wrong(tmp_path: Path, monkeypatch, capsys) -> None:
+    unknown = tmp_path / "unknown.json"
+    unknown.write_text(json.dumps({**PUBLISH, "bogus": 1}))
+    monkeypatch.setenv("CONTROL_PLANE_TOKEN", "tok")
+    with pytest.raises(SystemExit):
+        cli.main(["base", "run", *GOAL_FLAGS, "--publish-json", str(unknown)])
+    err = capsys.readouterr().err
+    assert "cannot use publish JSON" in err and "bogus" in err and "Traceback" not in err

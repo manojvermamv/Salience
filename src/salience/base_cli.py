@@ -11,12 +11,13 @@ from typing import Any, NoReturn, get_args
 
 from pydantic import BaseModel
 
-from salience.base.contracts import ApprovalStatus, Mode
+from salience.base.contracts import ApprovalStatus, Gate, Mode, PublishTarget
 from salience.intelligence.video_intent import VideoIntent
 from salience.sdk.base import BaseApiError, BaseClient
 
 MODES = list(get_args(Mode))
 APPROVAL_STATUSES = list(get_args(ApprovalStatus))
+GATES = list(get_args(Gate))
 DEFAULT_URL = "http://127.0.0.1:8000"
 Fail = Callable[[str], NoReturn]
 MISSING_TOKEN = "Set CONTROL_PLANE_TOKEN to the owner or reviewer token."
@@ -30,6 +31,12 @@ def _spec_flags(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--max-cycle-spend-micros", type=int)
     parser.add_argument("--creative-budget-id")
     parser.add_argument("--video-intent-json", type=Path)
+    parser.add_argument("--publish-json", type=Path, help="a PublishTarget: publisher account, budget, destination")
+    parser.add_argument(
+        "--person-gate", action="append", choices=GATES, default=[], dest="person_gates",
+        help="a gate a person must answer whatever the mode (repeatable)",
+    )
+    parser.add_argument("--approval-ttl-seconds", type=int)
 
 
 def add_base_parser(parser: argparse.ArgumentParser) -> None:
@@ -99,16 +106,25 @@ def _spec(parsed: argparse.Namespace, fail: Fail) -> dict[str, Any]:
         "mode": parsed.mode,
         "max_cycle_spend_micros": parsed.max_cycle_spend_micros,
         "creative_budget_id": parsed.creative_budget_id,
+        "approval_ttl_seconds": parsed.approval_ttl_seconds,
         "max_cycles": getattr(parsed, "max_cycles", None),
     }
     spec.update({key: value for key, value in optional.items() if value is not None})
+    if parsed.person_gates:
+        spec["overrides"] = {gate: "person" for gate in parsed.person_gates}
     if parsed.video_intent_json is not None:
-        try:
-            raw = json.loads(parsed.video_intent_json.read_text(encoding="utf-8"))
-            spec["video_intent"] = VideoIntent.model_validate(raw).model_dump(mode="json")
-        except (OSError, ValueError) as error:  # pydantic's ValidationError is a ValueError
-            fail(f"cannot use video intent JSON: {error}")
+        spec["video_intent"] = _json_file(parsed.video_intent_json, VideoIntent, "video intent", fail)
+    if parsed.publish_json is not None:
+        spec["publish"] = _json_file(parsed.publish_json, PublishTarget, "publish", fail)
     return spec
+
+
+def _json_file(path: Path, model: type[BaseModel], what: str, fail: Fail) -> dict[str, Any]:
+    """Read a JSON file as `model`, in its JSON form; a missing, broken or invalid file fails the command."""
+    try:
+        return model.model_validate(json.loads(path.read_text(encoding="utf-8"))).model_dump(mode="json")
+    except (OSError, ValueError) as error:  # pydantic's ValidationError is a ValueError
+        fail(f"cannot use {what} JSON: {error}")
 
 
 def _fail(parsed: argparse.Namespace) -> Fail:
