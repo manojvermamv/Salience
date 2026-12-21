@@ -2,10 +2,10 @@
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, TypeVar
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 
 class _View(BaseModel):
@@ -121,12 +121,38 @@ def _detail_message(response: httpx.Response) -> str:
     return response.text
 
 
+UNREADABLE_REPLY = "The API answered but the reply could not be read; check content base status."
+
+T = TypeVar("T")
+_GOAL: TypeAdapter[GoalView] = TypeAdapter(GoalView)
+_GOALS: TypeAdapter[list[GoalView]] = TypeAdapter(list[GoalView])
+_CYCLE: TypeAdapter[CycleView] = TypeAdapter(CycleView)
+_CYCLES: TypeAdapter[list[CycleView]] = TypeAdapter(list[CycleView])
+_RUN: TypeAdapter[RunView] = TypeAdapter(RunView)
+_APPROVAL: TypeAdapter[ApprovalView] = TypeAdapter(ApprovalView)
+_APPROVALS: TypeAdapter[list[ApprovalView]] = TypeAdapter(list[ApprovalView])
+_STOP_ALL: TypeAdapter[StopAllView] = TypeAdapter(StopAllView)
+_STATUS: TypeAdapter[StatusView] = TypeAdapter(StatusView)
+_NOTIFICATIONS: TypeAdapter[list[NotificationView]] = TypeAdapter(list[NotificationView])
+_REVIEWER: TypeAdapter[ReviewerView] = TypeAdapter(ReviewerView)
+
+
+def _parse(response: httpx.Response, shape: TypeAdapter[T]) -> T:
+    """Read a success reply as `shape`; a reply that is not JSON or not that shape is a BaseApiError."""
+    try:
+        return shape.validate_python(response.json())
+    except ValueError as error:  # json's decode error and pydantic's ValidationError are both ValueErrors
+        raise BaseApiError(response.status_code, UNREADABLE_REPLY) from error
+
+
 @dataclass
 class BaseClient:
     base_url: str
     token: str
 
-    def _request(self, method: str, path: str, *, body: Any = None, params: dict[str, str] | None = None) -> Any:
+    def _request(
+        self, method: str, path: str, *, body: Any = None, params: dict[str, str] | None = None
+    ) -> httpx.Response:
         kwargs: dict[str, Any] = {"headers": {"Authorization": f"Bearer {self.token}"}, "timeout": 30}
         if body is not None:
             kwargs["json"] = body
@@ -134,58 +160,64 @@ class BaseClient:
             kwargs["params"] = params
         try:
             response = httpx.request(method, f"{self.base_url.rstrip('/')}/v1/base{path}", **kwargs)
-        except httpx.HTTPError as error:
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.UnsupportedProtocol) as error:
+            # Nothing was sent, so nothing was applied.
             raise BaseApiError(0, f"Could not reach the Salience API at {self.base_url}.") from error
+        except httpx.HTTPError as error:
+            # The request may have reached the API; only its answer was lost.
+            raise BaseApiError(
+                0,
+                f"No answer from the Salience API at {self.base_url}; the request may have been applied. "
+                "Check `content base goals` or `content base status` before retrying.",
+            ) from error
         if not 200 <= response.status_code < 300:
             raise BaseApiError(response.status_code, _detail_message(response))
-        return response.json()
+        return response
 
     def create_goal(self, spec: dict[str, Any]) -> GoalView:
-        return GoalView.model_validate(self._request("POST", "/goals", body=spec))
+        return _parse(self._request("POST", "/goals", body=spec), _GOAL)
 
     def list_goals(self, workspace_id: str) -> list[GoalView]:
-        data = self._request("GET", "/goals", params={"workspace_id": workspace_id})
-        return [GoalView.model_validate(item) for item in data]
+        return _parse(self._request("GET", "/goals", params={"workspace_id": workspace_id}), _GOALS)
 
     def get_goal(self, goal_id: str) -> GoalView:
-        return GoalView.model_validate(self._request("GET", f"/goals/{goal_id}"))
+        return _parse(self._request("GET", f"/goals/{goal_id}"), _GOAL)
 
     def goal_cycles(self, goal_id: str) -> list[CycleView]:
-        return [CycleView.model_validate(i) for i in self._request("GET", f"/goals/{goal_id}/cycles")]
+        return _parse(self._request("GET", f"/goals/{goal_id}/cycles"), _CYCLES)
 
     def set_mode(self, goal_id: str, mode: str, overrides: dict[str, str] | None = None) -> GoalView:
         body: dict[str, Any] = {"mode": mode}
         if overrides is not None:
             body["overrides"] = overrides
-        return GoalView.model_validate(self._request("POST", f"/goals/{goal_id}/mode", body=body))
+        return _parse(self._request("POST", f"/goals/{goal_id}/mode", body=body), _GOAL)
 
     def stop_goal(self, goal_id: str) -> GoalView:
-        return GoalView.model_validate(self._request("POST", f"/goals/{goal_id}/stop"))
+        return _parse(self._request("POST", f"/goals/{goal_id}/stop"), _GOAL)
 
     def start_goal(self, goal_id: str) -> GoalView:
-        return GoalView.model_validate(self._request("POST", f"/goals/{goal_id}/start"))
+        return _parse(self._request("POST", f"/goals/{goal_id}/start"), _GOAL)
 
     def start_cycle(self, goal_id: str) -> CycleView:
-        return CycleView.model_validate(self._request("POST", f"/goals/{goal_id}/cycles"))
+        return _parse(self._request("POST", f"/goals/{goal_id}/cycles"), _CYCLE)
 
     def get_cycle(self, cycle_id: str) -> CycleView:
-        return CycleView.model_validate(self._request("GET", f"/cycles/{cycle_id}"))
+        return _parse(self._request("GET", f"/cycles/{cycle_id}"), _CYCLE)
 
     def resume_cycle(self, cycle_id: str) -> CycleView:
-        return CycleView.model_validate(self._request("POST", f"/cycles/{cycle_id}/resume"))
+        return _parse(self._request("POST", f"/cycles/{cycle_id}/resume"), _CYCLE)
 
     def end_cycle(self, cycle_id: str) -> CycleView:
-        return CycleView.model_validate(self._request("POST", f"/cycles/{cycle_id}/end"))
+        return _parse(self._request("POST", f"/cycles/{cycle_id}/end"), _CYCLE)
 
     def run(self, spec: dict[str, Any]) -> RunView:
-        return RunView.model_validate(self._request("POST", "/runs", body=spec))
+        return _parse(self._request("POST", "/runs", body=spec), _RUN)
 
     def list_approvals(self, status: str | None = None) -> list[ApprovalView]:
-        data = self._request("GET", "/approvals", params={"status": status} if status else None)
-        return [ApprovalView.model_validate(item) for item in data]
+        return _parse(self._request("GET", "/approvals", params={"status": status} if status else None), _APPROVALS)
 
     def get_approval(self, approval_id: str) -> ApprovalView:
-        return ApprovalView.model_validate(self._request("GET", f"/approvals/{approval_id}"))
+        return _parse(self._request("GET", f"/approvals/{approval_id}"), _APPROVAL)
 
     def decide(
         self,
@@ -202,17 +234,17 @@ class BaseClient:
             "subject_sha256": subject_sha256,
             "rejected_claim_ids": list(rejected_claim_ids),
         }
-        return ApprovalView.model_validate(self._request("POST", f"/approvals/{approval_id}/decision", body=body))
+        return _parse(self._request("POST", f"/approvals/{approval_id}/decision", body=body), _APPROVAL)
 
     def stop_all(self, workspace_id: str, reason: str) -> StopAllView:
         body = {"workspace_id": workspace_id, "reason": reason}
-        return StopAllView.model_validate(self._request("POST", "/stop-all", body=body))
+        return _parse(self._request("POST", "/stop-all", body=body), _STOP_ALL)
 
     def status(self, workspace_id: str) -> StatusView:
-        return StatusView.model_validate(self._request("GET", "/status", params={"workspace_id": workspace_id}))
+        return _parse(self._request("GET", "/status", params={"workspace_id": workspace_id}), _STATUS)
 
     def notifications(self) -> list[NotificationView]:
-        return [NotificationView.model_validate(i) for i in self._request("GET", "/notifications")]
+        return _parse(self._request("GET", "/notifications"), _NOTIFICATIONS)
 
     def add_reviewer(self, name: str) -> ReviewerView:
-        return ReviewerView.model_validate(self._request("POST", "/reviewers", body={"name": name}))
+        return _parse(self._request("POST", "/reviewers", body={"name": name}), _REVIEWER)

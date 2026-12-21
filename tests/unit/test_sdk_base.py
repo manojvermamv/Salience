@@ -137,14 +137,68 @@ def test_non_json_error_uses_text(calls: list[dict[str, Any]]) -> None:
     assert (info.value.status_code, info.value.message) == (502, "Bad gateway")
 
 
-def test_network_error(monkeypatch: pytest.MonkeyPatch) -> None:
+UNREACHABLE = "Could not reach the Salience API at https://api.example."
+NO_ANSWER = (
+    "No answer from the Salience API at https://api.example; the request may have been applied. "
+    "Check `content base goals` or `content base status` before retrying."
+)
+UNREADABLE = "The API answered but the reply could not be read; check content base status."
+
+
+def _raise(monkeypatch: pytest.MonkeyPatch, error: Exception) -> None:
     def boom(*a: Any, **k: Any) -> None:
-        raise httpx.ConnectError("x")
+        raise error
 
     monkeypatch.setattr("salience.sdk.base.httpx.request", boom)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [httpx.ConnectError("x"), httpx.ConnectTimeout("x"), httpx.UnsupportedProtocol("x")],
+)
+def test_nothing_sent_says_unreachable(monkeypatch: pytest.MonkeyPatch, error: Exception) -> None:
+    _raise(monkeypatch, error)
     with pytest.raises(BaseApiError) as info:
         BaseClient("https://api.example", "t").get_goal("g1")
-    assert (info.value.status_code, info.value.message) == (0, "Could not reach the Salience API at https://api.example.")
+    assert (info.value.status_code, info.value.message) == (0, UNREACHABLE)
+
+
+@pytest.mark.parametrize(
+    "error", [httpx.ReadTimeout("x"), httpx.RemoteProtocolError("x"), httpx.WriteTimeout("x"), httpx.ReadError("x")]
+)
+def test_lost_answer_says_it_may_have_been_applied(monkeypatch: pytest.MonkeyPatch, error: Exception) -> None:
+    _raise(monkeypatch, error)
+    with pytest.raises(BaseApiError) as info:
+        BaseClient("https://api.example", "t").run({"niche": "x"})
+    assert (info.value.status_code, info.value.message) == (0, NO_ANSWER)
+
+
+def test_non_json_success_reply_is_a_plain_error(calls: list[dict[str, Any]]) -> None:
+    class Bad(Resp):
+        def json(self) -> Any:
+            raise ValueError("Expecting value")
+
+    calls[0]["responses"].append(Bad(None, 200, "<html>proxy</html>"))
+    with pytest.raises(BaseApiError) as info:
+        BaseClient("https://api.example", "t").stop_all("w1", "panic")
+    assert (info.value.status_code, info.value.message) == (200, UNREADABLE)
+
+
+@pytest.mark.parametrize(
+    ("data", "call"),
+    [
+        ({"unexpected": True}, lambda b: b.stop_all("w1", "panic")),
+        ({"goal_id": "g1"}, lambda b: b.list_goals("w1")),
+        ([{"goal_id": "g1"}], lambda b: b.list_goals("w1")),
+        ([1], lambda b: b.list_approvals()),
+        ("text", lambda b: b.status("w1")),
+    ],
+)
+def test_reply_of_the_wrong_shape_is_a_plain_error(calls: list[dict[str, Any]], data: Any, call: Any) -> None:
+    calls[0]["responses"].append(Resp(data, 201))
+    with pytest.raises(BaseApiError) as info:
+        call(BaseClient("https://api.example", "t"))
+    assert (info.value.status_code, info.value.message) == (201, UNREADABLE)
 
 
 def test_salience_client_has_base() -> None:

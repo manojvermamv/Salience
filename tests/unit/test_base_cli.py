@@ -219,3 +219,36 @@ def test_main_prints_json_and_uses_env_url(monkeypatch, capsys) -> None:
     cli.main(["base", "status", "--workspace-id", "w1"])
     assert json.loads(capsys.readouterr().out)["all_quiet"] is True
     assert seen == {"url": "http://example:9", "token": "tok"}
+
+
+def test_unreadable_reply_on_stop_all_is_a_plain_error(monkeypatch, capsys) -> None:
+    class Html:
+        status_code = 200
+        text = "<html>proxy</html>"
+
+        def json(self) -> Any:
+            raise ValueError("Expecting value")
+
+    monkeypatch.setenv("CONTROL_PLANE_TOKEN", "tok")
+    monkeypatch.setattr("salience.sdk.base.httpx.request", lambda *a, **k: Html())
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["base", "stop-all", "--workspace-id", "w1", "--reason", "panic"])
+    assert exc.value.code == 2
+    err = capsys.readouterr().err
+    assert "Traceback" not in err
+    assert "The API answered but the reply could not be read; check content base status." in err
+    assert "200:" not in err
+
+
+def test_lost_answer_on_run_is_a_plain_error(monkeypatch, capsys) -> None:
+    import httpx
+
+    def timeout(*a: Any, **k: Any) -> None:
+        raise httpx.ReadTimeout("timed out")
+
+    monkeypatch.setenv("CONTROL_PLANE_TOKEN", "tok")
+    monkeypatch.setattr("salience.sdk.base.httpx.request", timeout)
+    with pytest.raises(SystemExit):
+        cli.main(["base", "run", *GOAL_FLAGS])
+    err = capsys.readouterr().err
+    assert "Traceback" not in err and "the request may have been applied" in err and "0:" not in err

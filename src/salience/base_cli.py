@@ -128,7 +128,8 @@ def run_base_command(parsed: argparse.Namespace, client: BaseClient | None = Non
     try:
         return _plain(_dispatch(parsed, client, fail))
     except BaseApiError as error:
-        fail(error.message if error.status_code == 0 else f"{error.status_code}: {error.message}")
+        # A refusal shows its status; an unreachable API (0) or an unreadable success reply does not.
+        fail(f"{error.status_code}: {error.message}" if error.status_code >= 300 else error.message)
 
 
 def _dispatch(parsed: argparse.Namespace, client: BaseClient, fail: Fail) -> object:
