@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Drive two real base cycles (autonomous, then approval) through the local API."""
+"""Drive two real base cycles (approval, then autonomous) through the local API."""
 import argparse
 import sys
 import time
@@ -16,10 +16,15 @@ TIMEOUT_SECONDS = 180
 def main() -> int:
     default_state = Path.home() / ".local/share/salience/dev"
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "state_dir", nargs="?", default=str(default_state),
+        help="state directory used by dev-local-stack.sh (holds the token file)",
+    )
     parser.add_argument("--base-url", default="http://127.0.0.1:8000")
-    parser.add_argument("--token-file", default=str(default_state / "token"))
+    parser.add_argument("--token-file", default=None)
     args = parser.parse_args()
-    token = Path(args.token_file).read_text().strip()
+    token_file = Path(args.token_file) if args.token_file else Path(args.state_dir) / "token"
+    token = token_file.read_text().strip()
     bearer = {"Authorization": f"Bearer {token}"}
     fixture = {**bearer, "X-Salience-Scopes": "control:read,control:write"}
     try:
@@ -51,7 +56,7 @@ def run(http, bearer, fixture) -> int:
     program_id = program["content_program_id"]
     print(f"workspace {workspace_id}, program {program_id}")
 
-    for mode in ("autonomous", "approval"):
+    for mode in ("approval", "autonomous"):
         goal = call(
             http, "POST", "/v1/base/goals", bearer,
             json={

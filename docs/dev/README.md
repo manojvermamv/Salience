@@ -21,6 +21,7 @@ The editable install exposes changes in `src/salience/` to the local Python envi
 - Use the [architecture guide](architecture.md) to find the API, workflow, worker, and persistence code.
 - Run the [focused tests and non-live regression suite](testing.md) as appropriate for the change.
 - Use the [fixture API and CLI](api.md) to exercise a running stack.
+- Read the [base contract](base-contract.md) for operating modes, approval gates and a Docker-free local stack.
 
 The `browser` extra and Chromium are needed for the browser-marked tests. Follow the [browser test setup](testing.md#optional-browser-tests) when your change affects the browser adapter.
 
