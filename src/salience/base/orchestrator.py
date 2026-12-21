@@ -1,6 +1,8 @@
 """Step machine that carries one content cycle from research to publication."""
 
+import asyncio
 import copy
+import re
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from typing import Any
@@ -18,6 +20,7 @@ from salience.base.contracts import (
     Gate,
     Goal,
     Stage,
+    subject_digest,
 )
 from salience.base.store import BaseStore, Conflict, EvidencePort, NewEvent
 
@@ -51,12 +54,15 @@ _WAITING_SENTENCES: dict[Gate, str] = {
     "publish": "Waiting for a person to allow publishing.",
 }
 _IN_FLIGHT = ("running", "queued")
+_RUN_TERMINAL = frozenset({"succeeded", "denied", "failed", "cancelled"})
+_UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE)
 
 Step = tuple[Cycle, list[NewEvent]]
 
 
 def _sentence(prefix: str, reason: Any) -> str:
-    text = str(reason or "").strip().rstrip(".").strip()
+    """Build a summary from outside text; ids in that text are replaced so summaries never carry them."""
+    text = _UUID.sub("a record", str(reason or "")).strip().rstrip(".").strip()
     return f"{prefix}: {text}." if text else f"{prefix}."
 
 
@@ -74,6 +80,11 @@ class Orchestrator:
         self._control = control
         self._approvals = approvals
         self._evidence = evidence
+        self._locks: dict[str, asyncio.Lock] = {}
+
+    def _lock(self, cycle_id: str) -> asyncio.Lock:
+        """Serialise steps on one cycle within this process (not re-entrant)."""
+        return self._locks.setdefault(cycle_id, asyncio.Lock())
 
     # Public API
 
@@ -85,15 +96,18 @@ class Orchestrator:
         return await self._store.create_cycle(goal_id, [NewEvent("cycle_started", "A new cycle started.")])
 
     async def advance(self, cycle_id: str) -> Cycle:
-        cycle = await self._store.get_cycle(cycle_id)
-        step = await self._step(cycle)
-        if step is None:
-            return cycle
-        updated, events = step
-        try:
-            return await self._store.save_cycle(updated, events)
-        except Conflict:
-            return await self._store.get_cycle(cycle_id)
+        async with self._lock(cycle_id):
+            cycle = await self._store.get_cycle(cycle_id)
+            step = await self._step(cycle)
+            if step is None:
+                return cycle
+            updated, events = step
+            try:
+                return await self._store.save_cycle(updated, events)
+            except Conflict:
+                # Side effects of the lost step are safe to repeat: control starts reuse the
+                # same idempotency key and gates reuse their unconsumed approval.
+                return await self._store.get_cycle(cycle_id)
 
     async def run_until_blocked(self, cycle_id: str, max_steps: int = 40) -> Cycle:
         cycle = await self._store.get_cycle(cycle_id)
@@ -115,37 +129,40 @@ class Orchestrator:
 
     async def resume(self, cycle_id: str, actor: Actor) -> Cycle:
         _require_owner(actor)
-        cycle = await self._store.get_cycle(cycle_id)
-        if cycle.state != "held":
-            raise ValueError("only a held cycle can be resumed")
-        data = copy.deepcopy(cycle.data)
-        attempts = data.setdefault("attempts", {})
-        used = attempts.get(cycle.stage, 0)
-        if used >= MAX_RESUMES:
-            raise ValueError("this step has been resumed too many times")
-        attempts[cycle.stage] = used + 1
-        job_key = _JOB_KEYS.get(cycle.stage)
-        if job_key:
-            data.pop(job_key, None)
-        data.pop("held_reason", None)
-        updated = replace(cycle, state="running", data=data, pending_approval_id=None)
-        saved = await self._store.save_cycle(
-            updated, [NewEvent("resumed", "The owner resumed this cycle.", {"stage": cycle.stage})]
-        )
+        async with self._lock(cycle_id):
+            cycle = await self._store.get_cycle(cycle_id)
+            if cycle.state != "held":
+                raise ValueError("only a held cycle can be resumed")
+            data = copy.deepcopy(cycle.data)
+            attempts = data.setdefault("attempts", {})
+            used = attempts.get(cycle.stage, 0)
+            if used >= MAX_RESUMES:
+                raise ValueError("this step has been resumed too many times")
+            attempts[cycle.stage] = used + 1
+            job_key = _JOB_KEYS.get(cycle.stage)
+            if job_key:
+                data.pop(job_key, None)
+            data.pop("held_reason", None)
+            updated = replace(cycle, state="running", data=data, pending_approval_id=None)
+            saved = await self._store.save_cycle(
+                updated, [NewEvent("resumed", "The owner resumed this cycle.", {"stage": cycle.stage})]
+            )
+        # Outside the lock: advance takes it itself.
         if cycle.stage in _GATES:
             return await self.advance(cycle_id)
         return saved
 
     async def end(self, cycle_id: str, actor: Actor) -> Cycle:
         _require_owner(actor)
-        cycle = await self._store.get_cycle(cycle_id)
-        if cycle.state in TERMINAL_STATES:
-            return cycle
-        await self._halt_in_flight(cycle, "The owner ended this cycle.")
-        updated = replace(cycle, state="stopped", pending_approval_id=None)
-        return await self._store.save_cycle(
-            updated, [NewEvent("stopped", "The owner ended this cycle.", notify=True)]
-        )
+        async with self._lock(cycle_id):
+            cycle = await self._store.get_cycle(cycle_id)
+            if cycle.state in TERMINAL_STATES:
+                return cycle
+            await self._halt_in_flight(cycle, "The owner ended this cycle.")
+            updated = replace(cycle, state="stopped", pending_approval_id=None)
+            return await self._store.save_cycle(
+                updated, [NewEvent("stopped", "The owner ended this cycle.", notify=True)]
+            )
 
     async def stop_goal(self, goal_id: str, actor: Actor) -> Goal:
         _require_owner(actor)
@@ -170,6 +187,8 @@ class Orchestrator:
         data = copy.deepcopy(cycle.data)
         data.setdefault("attempts", {})
         if cycle.state == "waiting":
+            if not cycle.pending_approval_id:
+                return self._held(cycle, data, "This cycle lost track of its approval request.")
             approval = await self._store.get_approval(cycle.pending_approval_id)
             return await self._on_decision(cycle, goal, data, approval)
         if cycle.stage in _GATES:
@@ -184,14 +203,23 @@ class Orchestrator:
             return await self._publication(cycle, goal, data)
         except _StartFailed as failed:
             word = _STEP_WORDS[cycle.stage]
-            return self._held(cycle, data, _sentence(f"The {word} step could not start", failed.message))
+            return self._held(
+                cycle, data, _sentence(f"The {word} step could not start", failed.message), {"reason": failed.message}
+            )
 
     async def _halt_in_flight(self, cycle: Cycle, reason: str) -> None:
         if cycle.pending_approval_id:
             await self._approvals.cancel(cycle.pending_approval_id, reason)
         job_id = cycle.data.get("publication_job_id")
-        if job_id:
+        if not job_id:
+            return
+        run = await self._control.get_publication(job_id)
+        if run is None or run.state in _RUN_TERMINAL:
+            return
+        try:
             await self._control.cancel_publication(job_id)
+        except (KeyError, ValueError):
+            pass
 
     def _key(self, cycle: Cycle, data: dict) -> str:
         attempt = data["attempts"].get(cycle.stage, 0)
@@ -229,7 +257,7 @@ class Orchestrator:
             return self._held(cycle, data, f"The {word} step could not be found.")
         reason = run.output.get("denial_reason")
         prefix = f"The {word} step was refused" if run.state == "denied" else f"The {word} step did not finish"
-        return self._held(cycle, data, _sentence(prefix, reason))
+        return self._held(cycle, data, _sentence(prefix, reason), {"reason": reason})
 
     async def _research(self, cycle: Cycle, goal: Goal, data: dict) -> Step | None:
         spec = goal.spec
@@ -358,6 +386,12 @@ class Orchestrator:
         if gate == "evidence":
             claims = await self._evidence.pending_claims(spec.workspace_id, spec.content_program_id)
             if not claims:
+                # A lost save after the evidence decision leaves the claims verified; reuse that decision.
+                earlier = await self._reusable_approval(cycle, data, gate, None)
+                if earlier is not None and earlier.status == "approved":
+                    return await self._on_decision(
+                        replace(cycle, pending_approval_id=earlier.approval_id), goal, data, earlier
+                    )
                 return self._held(cycle, data, "Research produced no claims that could be checked.")
             subject: dict = {"claims": claims}
             summary = f"Check the {len(claims)} claims research found before a brief is written."
@@ -383,7 +417,9 @@ class Orchestrator:
                 "capability_profile_version": target.capability_profile_version,
             }
             summary = "Allow the finished video to be published."
-        approval = await self._approvals.open(goal, cycle.cycle_id, gate, subject, summary)
+        approval = await self._reusable_approval(cycle, data, gate, subject_digest(subject))
+        if approval is None:
+            approval = await self._approvals.open(goal, cycle.cycle_id, gate, subject, summary)
         cycle = replace(cycle, pending_approval_id=approval.approval_id)
         if approval.status == "pending":
             return self._to(
@@ -397,6 +433,26 @@ class Orchestrator:
             )
         return await self._on_decision(cycle, goal, data, approval)
 
+    async def _reusable_approval(
+        self, cycle: Cycle, data: dict, gate: Gate, digest: str | None
+    ) -> Approval | None:
+        """An approval this cycle opened at this gate whose save was lost, if any.
+
+        Matches on subject digest (any subject when digest is None), status pending or approved,
+        and not yet consumed by an applied gate decision.
+        """
+        used = set(data.get("used_approval_ids", []))
+        for approval in await self._store.list_approvals():
+            if (
+                approval.cycle_id == cycle.cycle_id
+                and approval.gate == gate
+                and approval.status in ("pending", "approved")
+                and approval.approval_id not in used
+                and (digest is None or approval.subject_sha256 == digest)
+            ):
+                return approval
+        return None
+
     async def _on_decision(self, cycle: Cycle, goal: Goal, data: dict, approval: Approval) -> Step | None:
         spec = goal.spec
         gate = approval.gate
@@ -404,6 +460,7 @@ class Orchestrator:
         detail = {"gate": gate, "approval_id": approval.approval_id, "decided_by": approval.decided_by}
         if approval.status == "pending":
             return None
+        data.setdefault("used_approval_ids", []).append(approval.approval_id)
         if approval.status == "approved":
             if gate == "evidence":
                 await self._evidence.verify_claims(
@@ -432,7 +489,7 @@ class Orchestrator:
                 kind="rejected",
                 summary=_sentence(f"The {words} was turned down", approval.reason),
                 notify=True,
-                detail=detail,
+                detail={**detail, "reason": approval.reason},
             )
         if approval.status == "expired":
             return self._held(cycle, data, f"The request for the {words} expired before anyone answered.", detail)

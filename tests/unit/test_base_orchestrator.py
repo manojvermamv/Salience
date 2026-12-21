@@ -1,13 +1,15 @@
+import asyncio
 import re
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
 
 from salience.base.approvals import ApprovalService, FixtureAIReviewer
-from salience.base.contracts import Actor, GoalSpec, PublishTarget
+from salience.base.contracts import Actor, Cycle, GoalSpec, PublishTarget
 from salience.base.orchestrator import Orchestrator
-from salience.base.store import InMemoryBaseStore, InMemoryEvidence
+from salience.base.store import Conflict, InMemoryBaseStore, InMemoryEvidence
 from support.base_fakes import FakePipeline
 
 OWNER = Actor("owner")
@@ -48,12 +50,40 @@ class Env:
             assert not UUID.search(event.summary), event.summary
 
 
+class LosingStore(InMemoryBaseStore):
+    """Raises Conflict once, without saving, for the first save whose cycle matches `lose_when`."""
+
+    def __init__(self, clock: Clock) -> None:
+        super().__init__(clock=clock)
+        self.lose_when: Callable[[Cycle], bool] | None = None
+        self.lost = 0
+
+    async def save_cycle(self, cycle, events):
+        if self.lose_when is not None and self.lose_when(cycle):
+            self.lose_when = None
+            self.lost += 1
+            raise Conflict("lost the race")
+        return await super().save_cycle(cycle, events)
+
+
+class YieldingStore(InMemoryBaseStore):
+    """Yields to the event loop on reads and before creating approvals, so concurrent calls interleave."""
+
+    async def get_cycle(self, cycle_id):
+        await asyncio.sleep(0)
+        return await super().get_cycle(cycle_id)
+
+    async def create_approval(self, **kwargs):
+        await asyncio.sleep(0)
+        return await super().create_approval(**kwargs)
+
+
 PUBLISH = PublishTarget(publisher_account_id="acct", budget_id="pub-budget")
 
 
-async def build(mode: str, *, claims: int = 1, **spec_kwargs) -> Env:
+async def build(mode: str, *, claims: int = 1, store_cls: type = InMemoryBaseStore, **spec_kwargs) -> Env:
     clock = Clock()
-    store = InMemoryBaseStore(clock=clock)
+    store = store_cls(clock=clock)
     evidence = InMemoryEvidence()
     for i in range(claims):
         evidence.add("w", "p", f"claim {i}", supporting=1)
@@ -356,4 +386,139 @@ async def test_only_owner_controls_cycles() -> None:
         await env.orch.resume(cycle.cycle_id, OWNER)
     cycle = await env.orch.end(cycle.cycle_id, OWNER)
     assert cycle.state == "stopped"
+    await env.assert_clean_summaries(cycle.cycle_id)
+
+
+@pytest.mark.asyncio
+async def test_lost_save_after_person_gate_opened_reuses_the_request() -> None:
+    env = await build("approval", publish=PUBLISH, store_cls=LosingStore)
+    env.store.lose_when = lambda c: c.state == "waiting"
+    cycle = await env.orch.start_cycle(env.goal_id, OWNER)
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    assert env.store.lost == 1
+    for _ in range(3):
+        cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    evidence = [a for a in await env.store.list_approvals() if a.gate == "evidence"]
+    assert len(evidence) == 1
+    assert (cycle.state, cycle.stage) == ("waiting", "evidence_gate")
+    assert cycle.pending_approval_id == evidence[0].approval_id
+
+
+@pytest.mark.asyncio
+async def test_lost_save_after_auto_gate_reuses_the_approval() -> None:
+    env = await build("autonomous", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id="b", store_cls=LosingStore)
+    env.store.lose_when = lambda c: c.stage == "creative" and "creative_job_id" not in c.data
+    cycle = await env.orch.start_cycle(env.goal_id, OWNER)
+    for _ in range(3):
+        cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    assert env.store.lost == 1
+    assert cycle.state == "completed"
+    gates = sorted(a.gate for a in await env.store.list_approvals())
+    assert gates == ["create", "evidence", "publish"]
+
+
+@pytest.mark.asyncio
+async def test_lost_save_after_start_creative_does_not_start_a_second_run() -> None:
+    env = await build("autonomous", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id="b", store_cls=LosingStore)
+    env.pipeline.stall = {"creative"}
+    env.store.lose_when = lambda c: "creative_job_id" in c.data
+    cycle = await env.orch.start_cycle(env.goal_id, OWNER)
+    for _ in range(3):
+        cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    assert env.store.lost == 1
+    assert (cycle.state, cycle.stage) == ("running", "creative")
+    keys = {key for method, key in env.pipeline.calls if method == "start_creative"}
+    assert len(keys) == 1
+    assert len(env.pipeline._creative_runs) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["approval", "autonomous"])
+async def test_lost_save_after_evidence_decision_is_harmless(mode) -> None:
+    env = await build(mode, publish=PUBLISH, store_cls=LosingStore)
+    env.store.lose_when = lambda c: c.stage == "brief"
+    cycle = await env.orch.start_cycle(env.goal_id, OWNER)
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    if mode == "approval":
+        await approve_pending(env, cycle.cycle_id, "evidence")
+    for _ in range(3):
+        cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    assert env.store.lost == 1
+    assert cycle.stage not in ("research", "evidence_gate"), (cycle.state, cycle.stage, cycle.data.get("held_reason"))
+    assert len(env.evidence.verified) == 1
+    assert len([a for a in await env.store.list_approvals() if a.gate == "evidence"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_concurrent_advance_opens_one_request() -> None:
+    env = await build("approval", publish=PUBLISH, store_cls=YieldingStore)
+    cycle = await env.orch.start_cycle(env.goal_id, OWNER)
+    cycle = await env.orch.advance(cycle.cycle_id)
+    assert cycle.stage == "evidence_gate"
+    await asyncio.gather(env.orch.advance(cycle.cycle_id), env.orch.advance(cycle.cycle_id))
+    assert len(await env.store.list_approvals()) == 1
+    cycle = await env.store.get_cycle(cycle.cycle_id)
+    assert cycle.state == "waiting"
+
+
+@pytest.mark.asyncio
+async def test_waiting_without_request_is_held() -> None:
+    env = await build("approval", publish=PUBLISH)
+    cycle = await env.orch.start_cycle(env.goal_id, OWNER)
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    await env.store.save_cycle(replace(cycle, pending_approval_id=None), [])
+    cycle = await env.orch.advance(cycle.cycle_id)
+    assert cycle.state == "held"
+    assert await env.last_summary(cycle.cycle_id) == "This cycle lost track of its approval request."
+    assert (await env.store.list_notifications())[-1].kind == "held"
+
+
+@pytest.mark.asyncio
+async def test_stop_after_publication_finished_does_not_cancel_it() -> None:
+    env = await build("autonomous", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id="b")
+    env.pipeline.stall = {"publication"}
+    cycle = await env.orch.start_cycle(env.goal_id, OWNER)
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    job_id = cycle.data["publication_job_id"]
+    env.pipeline._publication_runs[job_id] = replace(env.pipeline._publication_runs[job_id], state="succeeded")
+    cancelled = []
+    original = env.pipeline.cancel_publication
+
+    async def spy(job):
+        cancelled.append(job)
+        return await original(job)
+
+    env.pipeline.cancel_publication = spy
+    cycle = await env.orch.end(cycle.cycle_id, OWNER)
+    assert cycle.state == "stopped"
+    assert cancelled == []
+    assert env.pipeline._publication_runs[job_id].state == "succeeded"
+
+
+@pytest.mark.asyncio
+async def test_cancel_error_is_swallowed() -> None:
+    env = await build("autonomous", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id="b")
+    env.pipeline.stall = {"publication"}
+    cycle = await env.orch.start_cycle(env.goal_id, OWNER)
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+
+    async def broken(job):
+        raise ValueError("cannot cancel")
+
+    env.pipeline.cancel_publication = broken
+    cycle = await env.orch.end(cycle.cycle_id, OWNER)
+    assert cycle.state == "stopped"
+
+
+@pytest.mark.asyncio
+async def test_ids_in_outside_text_are_scrubbed_from_summaries() -> None:
+    record = "123e4567-e89b-12d3-a456-426614174000"
+    env = await build("autonomous", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id="b")
+    env.pipeline.creative_state = "denied"
+    env.pipeline.creative_denial = f"budget {record} is exhausted"
+    cycle = await env.orch.start_cycle(env.goal_id, OWNER)
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    events = await env.store.list_events(cycle.cycle_id)
+    assert events[-1].summary == "The creative step was refused: budget a record is exhausted."
+    assert events[-1].detail["reason"] == f"budget {record} is exhausted"
     await env.assert_clean_summaries(cycle.cycle_id)
