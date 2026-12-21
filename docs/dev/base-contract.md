@@ -119,34 +119,33 @@ Recorded on 2026-12-21 against the local stack, one program, spending limit zero
 An `approval` goal, with the owner approving each request:
 
 ```text
-16:10:05  A new cycle started.
-16:10:05  The research step started.
-16:10:06  Research finished.
-16:10:06  Waiting for a person to check the research claims.
-16:10:07  The evidence check was approved.
-16:10:07  The brief step started.
-16:10:08  The brief is written.
-16:10:08  Waiting for a person to allow the video to be made.
-16:10:09  The go-ahead to create was approved.
-16:10:09  The creative step started.
-16:10:10  The script passed its checks. Nothing was produced because this goal's spending limit is zero.
+16:44:15  A new cycle started.
+16:44:15  The research step started.
+16:44:16  Research finished.
+16:44:16  Waiting for a person to check the research claims.
+16:44:17  The evidence check was approved.
+16:44:17  The brief step started.
+16:44:18  The brief is written.
+16:44:18  Waiting for a person to allow the video to be made.
+16:44:19  The go-ahead to create was approved.
+16:44:19  The creative step started.
+16:44:20  The script passed its checks. Nothing was produced because this goal's spending limit is zero.
 ```
 
 Then an `autonomous` goal on the same program, with nobody involved:
 
 ```text
-16:10:11  A new cycle started.
-16:10:11  The research step started.
-16:10:12  Research finished.
-16:10:12  No new claims needed checking.
-16:10:12  The brief step started.
-16:10:14  The brief is written.
-16:10:14  The go-ahead to create was approved.
-16:10:14  The creative step started.
-16:10:16  The script passed its checks. Nothing was produced because this goal's spending limit is zero.
+16:44:21  A new cycle started.
+16:44:21  The research step started.
+16:44:22  Research finished.
+16:44:22  The research claims were already checked by owner.
+16:44:22  The brief step started.
+16:44:24  The brief is written.
+16:44:24  The go-ahead to create was approved.
+16:44:24  The creative step started.
+16:44:26  The script passed its checks. Nothing was produced because this goal's spending limit is zero.
 ```
 
-This run was recorded before the evidence-gate wording changed: the "No new claims needed checking." line now names who checked the claims, as described under [Gates](#gates).
 
 ### Where a real run stops, and why
 
