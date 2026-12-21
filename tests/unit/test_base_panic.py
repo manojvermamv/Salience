@@ -285,7 +285,7 @@ async def test_status_reports_cancelling_creative_until_terminal() -> None:
             goal_niche="gardens",
             stage="creative",
             state="stopped",
-            sentence="Making the video; asked to stop 1 minute ago.",
+            sentence="Making the video; asked to stop just now.",
             spent_micros=420_000,
         )
     ]
@@ -293,7 +293,11 @@ async def test_status_reports_cancelling_creative_until_terminal() -> None:
     assert status.counts == {"stopped": 1}
     assert status.spent_today_micros == 420_000
 
-    env.clock.now += timedelta(seconds=110)
+    env.clock.now += timedelta(seconds=30)
+    status = await env.panic.status(WS)
+    assert [w.sentence for w in status.working] == ["Making the video; asked to stop 1 minute ago."]
+
+    env.clock.now += timedelta(seconds=80)
     status = await env.panic.status(WS)
     assert [w.sentence for w in status.working] == ["Making the video; asked to stop 2 minutes ago."]
 
@@ -323,6 +327,8 @@ async def test_stop_all_still_stops_when_asking_creative_to_stop_fails() -> None
     assert "The creative step could not be asked to stop; it may still be running." in timeline
     assert_plain(timeline)
     # Never quiet while the run may still be going: it stays listed until a read shows it ended.
+    status = await env.panic.status(WS)
+    assert [w.sentence for w in status.working] == ["Making the video; asking it to stop failed just now."]
     env.clock.now += timedelta(minutes=2)
     status = await env.panic.status(WS)
     assert [w.sentence for w in status.working] == ["Making the video; asking it to stop failed 2 minutes ago."]

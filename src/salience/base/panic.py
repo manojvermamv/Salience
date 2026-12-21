@@ -76,6 +76,14 @@ class WorkspaceStatus:
     all_quiet: bool
 
 
+def _ago(age: timedelta) -> str:
+    """How long ago, in whole minutes; "just now" under a minute."""
+    minutes = int(age.total_seconds() // 60)
+    if minutes < 1:
+        return "just now"
+    return f"{minutes} {'minute' if minutes == 1 else 'minutes'} ago"
+
+
 def _error_text(error: Exception) -> str:
     if isinstance(error, KeyError):
         # A KeyError's message is the missing key, usually an id.
@@ -248,10 +256,8 @@ class PanicService:
             return None
         if not await self._still_running(stage, cycle.data.get(JOB_KEYS[stage])):
             return None
-        minutes = max(1, int(age.total_seconds() // 60))
-        unit = "minute" if minutes == 1 else "minutes"
         asked = "asking it to stop failed" if cycle.data.get("halt_failed") else "asked to stop"
-        return f"{_DOING[stage].rstrip('.')}; {asked} {minutes} {unit} ago."
+        return f"{_DOING[stage].rstrip('.')}; {asked} {_ago(age)}."
 
     async def _still_running(self, stage: Stage, job_id: str | None) -> bool:
         if not job_id:
