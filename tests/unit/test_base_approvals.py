@@ -205,3 +205,39 @@ async def test_rejected_ids_on_create_gate_are_refused() -> None:
             a.approval_id, actor=Actor("owner"), action="reject", reason="no",
             subject_sha256=a.subject_sha256, rejected_claim_ids=["c1"],
         )
+
+
+async def _orphan(store, goal, cycle, subject=GOOD):
+    return await store.create_approval(
+        workspace_id=WS, cycle_id=cycle.cycle_id, gate="evidence", approver_kind="auto",
+        subject=subject, summary="Check claims", expires_at=datetime(2027, 1, 1, tzinfo=UTC),
+    )
+
+
+@pytest.mark.asyncio
+async def test_review_pending_resolves_the_same_row() -> None:
+    _, store, goal, cycle, _, svc = await setup()
+    orphan = await _orphan(store, goal, cycle)
+    done = await svc.review_pending(orphan, goal)
+    assert (done.approval_id, done.status, done.decided_by) == (orphan.approval_id, "approved", "ai:fixture-approver")
+    assert len(await store.list_approvals()) == 1
+
+
+@pytest.mark.asyncio
+async def test_review_pending_rejects_by_rule_and_escalates() -> None:
+    _, store, goal, cycle, _, svc = await setup()
+    bad = await svc.review_pending(await _orphan(store, goal, cycle, BAD), goal)
+    assert (bad.status, bad.decided_by) == ("rejected", "rule:evidence_rule")
+    _, store, goal, cycle, _, svc = await setup(ai=SpyAI("escalate"))
+    esc = await svc.review_pending(await _orphan(store, goal, cycle), goal)
+    assert (esc.status, esc.approver_kind) == ("pending", "person")
+
+
+@pytest.mark.asyncio
+async def test_review_pending_leaves_other_approvals_alone() -> None:
+    spy = SpyAI()
+    _, store, goal, cycle, _, svc = await setup(ai=spy)
+    orphan = await _orphan(store, goal, cycle)
+    done = await svc.review_pending(orphan, goal)
+    again = await svc.review_pending(done, goal)
+    assert again == done and spy.calls == 1

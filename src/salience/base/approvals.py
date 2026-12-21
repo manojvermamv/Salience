@@ -86,6 +86,20 @@ class ApprovalService:
             summary=summary,
             expires_at=self._clock() + timedelta(seconds=spec.approval_ttl_seconds),
         )
+        return await self._decide_automatically(goal, approval, gate)
+
+    async def review_pending(self, approval: Approval, goal: Goal) -> Approval:
+        """Run rules and the AI on an automated approval a crash left pending; other approvals pass through."""
+        if approval.status != "pending" or approval.approver_kind != "auto":
+            return approval
+        try:
+            return await self._decide_automatically(goal, approval, approval.gate)
+        except Conflict:
+            return await self._store.get_approval(approval.approval_id)
+
+    async def _decide_automatically(self, goal: Goal, approval: Approval, gate: Gate) -> Approval:
+        spec = goal.spec
+        subject = approval.subject
         for rule in self._rules.get(gate, ()):
             try:
                 sentence = rule(spec, subject)
@@ -99,10 +113,10 @@ class ApprovalService:
                     decided_by=f"rule:{rule.__name__}",
                     reason=sentence,
                 )
-        if kind == "person":
+        if approval.approver_kind == "person":
             return approval
         try:
-            verdict = await self._ai.review(gate, subject, summary)
+            verdict = await self._ai.review(gate, subject, approval.summary)
         except Exception:
             logger.exception("AI reviewer failed; escalating to a person")
             return await self._store.escalate_approval(approval.approval_id)

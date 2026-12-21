@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from salience.base.approvals import ApprovalService, FixtureAIReviewer
+from salience.base.approvals import AIVerdict, ApprovalService, FixtureAIReviewer
 from salience.base.contracts import Actor, Cycle, GoalSpec, PublishTarget
 from salience.base.orchestrator import Orchestrator
 from salience.base.store import Conflict, InMemoryBaseStore, InMemoryEvidence
@@ -935,6 +935,50 @@ async def test_pending_auto_leftover_is_cancelled_when_a_person_request_opens() 
     assert cycle.state == "waiting" and cycle.pending_approval_id != leftover.approval_id
     gone = await env.store.get_approval(leftover.approval_id)
     assert (gone.status, gone.reason) == ("cancelled", "superseded by a person request")
+
+
+async def _orphaned_auto_approval(env: Env):
+    cycle = await env.orch.start_cycle(env.goal_id, OWNER)
+    cycle = await env.orch.advance(cycle.cycle_id)
+    assert (cycle.state, cycle.stage) == ("running", "evidence_gate")
+    claims = await env.evidence.pending_claims(WS, PROG)
+    await env.store.create_approval(
+        workspace_id=WS, cycle_id=cycle.cycle_id, gate="evidence", approver_kind="auto",
+        subject={"claims": claims}, summary="s", expires_at=env.clock.now + timedelta(days=1),
+    )
+    return cycle
+
+
+@pytest.mark.asyncio
+async def test_orphaned_auto_approval_is_reviewed_not_waited_on() -> None:
+    env = await build("autonomous", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id=BUDGET)
+    cycle = await _orphaned_auto_approval(env)
+    cycle = await env.orch.advance(cycle.cycle_id)
+    assert cycle.state != "waiting" and cycle.stage != "evidence_gate"
+    summaries = [e.summary for e in await env.store.list_events(cycle.cycle_id)]
+    assert not any("Waiting for a person" in s for s in summaries)
+    evidence = [a for a in await env.store.list_approvals() if a.gate == "evidence"]
+    assert len(evidence) == 1 and evidence[0].status == "approved"
+    await env.assert_clean_summaries(cycle.cycle_id)
+
+
+@pytest.mark.asyncio
+async def test_escalated_approval_still_waits_for_person() -> None:
+    env = await build("autonomous", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id=BUDGET)
+
+    class Escalating:
+        reviewer_id = "esc"
+
+        async def review(self, gate, subject, summary):
+            return AIVerdict("escalate", "unsure")
+
+    env.approvals._ai = Escalating()
+    cycle = await _orphaned_auto_approval(env)
+    cycle = await env.orch.advance(cycle.cycle_id)
+    assert (cycle.state, cycle.stage) == ("waiting", "evidence_gate")
+    evidence = [a for a in await env.store.list_approvals() if a.gate == "evidence"]
+    assert len(evidence) == 1 and (evidence[0].status, evidence[0].approver_kind) == ("pending", "person")
+    assert await env.last_summary(cycle.cycle_id) == "Waiting for a person to check the research claims."
 
 
 ASKED_CREATIVE = "The creative step was asked to stop."

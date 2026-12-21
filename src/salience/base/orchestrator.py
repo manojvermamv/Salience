@@ -560,14 +560,17 @@ class Orchestrator:
         approval = await self._reusable_approval(cycle, data, gate, subject_digest(subject), approver)
         if approval is None:
             approval = await self._approvals.open(goal, cycle.cycle_id, gate, subject, summary)
+        else:
+            approval = await self._approvals.review_pending(approval, goal)
         cycle = replace(cycle, pending_approval_id=approval.approval_id)
         if approval.status == "pending":
+            needs_person = approval.approver_kind == "person"
             return self._to(
                 cycle,
                 data,
                 state="waiting",
                 kind="approval_requested",
-                summary=_WAITING_SENTENCES[gate],
+                summary=_WAITING_SENTENCES[gate] if needs_person else "Waiting for the automated reviewer.",
                 notify=True,
                 detail={"gate": gate, "approval_id": approval.approval_id},
             )
