@@ -136,11 +136,8 @@ app_env() {
 }
 
 up() {
-  if [ ! -d "$STATE_DIR" ]; then
-    mkdir -p "$STATE_DIR"
-    chmod 700 "$STATE_DIR"
-  fi
-  mkdir -p "$PIDS" "$LOGS"
+  mkdir -p "$STATE_DIR" "$PIDS" "$LOGS"
+  chmod 700 "$STATE_DIR"
   if [ ! -f "$TOKEN_FILE" ]; then
     (umask 077; openssl rand -hex 24 >"$TOKEN_FILE")
   fi
