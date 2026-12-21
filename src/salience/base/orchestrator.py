@@ -44,6 +44,7 @@ EVERY_CLAIM_TURNED_DOWN = "Every claim for this program was turned down."
 NOTHING_MARKED_SENTENCE = "Nothing was marked; the same claims will be asked again."
 PARKED_SENTENCE = "This cycle hit an internal error and was parked."
 ENDED_SENTENCE = "The owner ended this cycle."
+GOAL_STOPPED_SENTENCE = "The goal was stopped, so this cycle stopped."
 GOAL_BUDGET_USED_UP = "The goal's budget is used up."
 GOAL_BUDGET_SET_ASIDE = "The goal's budget is set aside for its other unfinished cycles; end one to free it."
 GOAL_BUDGET_UNAVAILABLE = "This goal's budget is missing or closed."
@@ -277,7 +278,7 @@ class Orchestrator:
                 halted,
                 state="stopped",
                 kind="stopped",
-                summary="The goal was stopped, so this cycle stopped.",
+                summary=GOAL_STOPPED_SENTENCE,
                 notify=True,
             )
             return step[0], [*step[1], *asked]

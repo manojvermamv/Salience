@@ -251,6 +251,30 @@ def test_stop_advances_only_that_goals_cycles() -> None:
     assert client.get(f"/v1/base/cycles/{other['cycle_id']}", headers=OWNER).json()["state"] == "waiting"
 
 
+def test_stop_goal_ends_its_held_cycles_and_closes_their_budgets() -> None:
+    evidence = InMemoryEvidence()
+    evidence.add(WS, PROG, "a supported claim", supporting=1)
+    pipeline = FakePipeline(evidence)
+    pipeline.register(WS, PROG, "n")
+    runtime = in_memory_runtime(pipeline, evidence=evidence, goal_budgets={BUDGET: 10_000_000})
+    client = TestClient(create_app(control_token="t", base_runtime=runtime))
+    goal_id = make_goal(client, mode="draft", max_cycle_spend_micros=1_000_000, creative_budget_id=BUDGET)
+    pipeline.creative_state = "denied"
+    held = start_cycle(client, goal_id)
+    assert (held["state"], held["stage"]) == ("held", "creative")
+
+    response = client.post(f"/v1/base/goals/{goal_id}/stop", headers=OWNER)
+
+    assert response.status_code == 200, response.text
+    cycle = client.get(f"/v1/base/cycles/{held['cycle_id']}", headers=OWNER).json()
+    assert cycle["state"] == "stopped"
+    assert cycle["timeline"][-1]["summary"] == "The goal was stopped, so this cycle stopped."
+    # Its budget refuses reservations at once, and nothing of the goal reads as still going.
+    assert runtime.budgets._cycles[held["cycle_id"]].open is False
+    status = client.get(f"/v1/base/status?workspace_id={WS}", headers=OWNER).json()
+    assert (status["counts"], status["all_quiet"]) == ({"stopped": 1}, True)
+
+
 def test_app_without_control_token_has_no_base_routes() -> None:
     assert any(path.startswith("/v1/base") for path in create_app(control_token="t").openapi()["paths"])
     app = create_app(control_token="")

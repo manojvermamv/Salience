@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict, StringConstraints
 
 from salience.base.contracts import Actor, Approval, ApprovalStatus, Cycle, Gate, Goal, GoalSpec, Mode
+from salience.base.orchestrator import GOAL_STOPPED_SENTENCE
 from salience.base.panic import UnknownWorkspace
 from salience.base.runtime import BaseRuntime
 from salience.base.store import Conflict, NotFound
@@ -179,12 +180,21 @@ async def set_mode(goal_id: str, body: ModeRequest, request: Request, _: Actor =
 @router.post("/goals/{goal_id}/stop")
 @_errors
 async def stop_goal(goal_id: str, request: Request, who: Actor = Depends(owner_only)) -> dict[str, Any]:
+    """Stop the goal and every unfinished cycle of it, held ones included, as stop-all does for a workspace."""
     goal_id = _id(goal_id)
     runtime = _runtime(request)
     goal = await runtime.orchestrator.stop_goal(goal_id, who)
     for cycle in await runtime.store.list_cycles(goal_id):
         if cycle.state in ("running", "waiting"):
             await _advance_saved(runtime, cycle.cycle_id)
+        elif cycle.state == "held":
+            # The runner never steps a held cycle, so it is ended here.
+            await runtime.orchestrator.end(cycle.cycle_id, who, summary=GOAL_STOPPED_SENTENCE)
+    try:
+        # Closed now rather than on the next tick, so the stopped cycles' budgets refuse reservations at once.
+        await runtime.budgets.close_finished()
+    except Exception:
+        logger.exception("Closing the budgets of stopped goal %s failed; the runner will close them", goal_id)
     return _goal_view(goal)
 
 
