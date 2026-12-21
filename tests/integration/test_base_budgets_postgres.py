@@ -10,7 +10,7 @@ import pytest
 import pytest_asyncio
 
 from salience.base.approvals import ApprovalService, FixtureAIReviewer
-from salience.base.budgets import CycleBudget, GoalBudgetUnavailable, GoalBudgetUsedUp, Spend
+from salience.base.budgets import CycleBudget, GoalBudgetSetAside, GoalBudgetUnavailable, GoalBudgetUsedUp, Spend
 from salience.base.contracts import Actor, Goal, GoalSpec
 from salience.base.orchestrator import Orchestrator
 from salience.base.postgres import PostgresBaseStore
@@ -140,6 +140,27 @@ async def test_postgres_cycle_budget_limits_and_idempotency(seeded) -> None:
     assert await budgets.workspace_spend(workspace_id, since) == 300_000
     assert await budgets.workspace_spend(workspace_id, since + timedelta(days=1)) == 0
     assert await budgets.workspace_spend("not-a-uuid", since) == 0
+
+
+@pytest.mark.asyncio
+async def test_postgres_budget_held_by_open_cycles_is_set_aside_not_used_up(seeded) -> None:
+    workspace_id, program_id = seeded
+    store = PostgresBaseStore(DATABASE_URL)
+    budgets = PostgresBudgets(DATABASE_URL)
+    goal = await spending_goal(store, seeded, goal_budget(workspace_id, program_id, "2.000000"), 1_000_000)
+    first, second, third = [await store.create_cycle(goal.goal_id, []) for _ in range(3)]
+    opened = [await budgets.open_cycle_budget(goal=goal, cycle_id=c.cycle_id) for c in (first, second)]
+    # Nothing was spent: the two unfinished cycles only hold the budget.
+    with pytest.raises(GoalBudgetSetAside):
+        await budgets.open_cycle_budget(goal=goal, cycle_id=third.cycle_id)
+    reserve_directly(opened[0].budget_id, 1_000_000)
+    with pytest.raises(GoalBudgetSetAside):
+        await budgets.open_cycle_budget(goal=goal, cycle_id=third.cycle_id)
+    reserve_directly(opened[1].budget_id, 1_000_000)
+    with pytest.raises(GoalBudgetUsedUp) as raised:
+        await budgets.open_cycle_budget(goal=goal, cycle_id=third.cycle_id)
+    assert not isinstance(raised.value, (GoalBudgetSetAside, GoalBudgetUnavailable))
+    assert sql("SELECT 1 FROM base_cycle_budgets WHERE cycle_id = %s", (third.cycle_id,)) == []
 
 
 @pytest.mark.asyncio

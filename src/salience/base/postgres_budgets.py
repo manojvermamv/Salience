@@ -12,9 +12,8 @@ from salience.base.budgets import (
     CycleBudget,
     DrawnBudget,
     GoalBudgetUnavailable,
-    GoalBudgetUsedUp,
     Spend,
-    remaining_micros,
+    available_micros,
     require_spending,
 )
 from salience.base.contracts import TERMINAL_STATES, Goal
@@ -70,7 +69,7 @@ class PostgresBudgets(_Postgres):
                 """,
                 (goal_budget_id,),
             ).fetchall()
-            remaining = remaining_micros(
+            remaining = available_micros(
                 _to_micros(parent["limit_amount"]),
                 _committed(connection, goal_budget_id),
                 [
@@ -78,8 +77,6 @@ class PostgresBudgets(_Postgres):
                     for r in drawn_rows
                 ],
             )
-            if remaining <= 0:
-                raise GoalBudgetUsedUp("the goal's budget is used up")
             limit = min(ceiling, remaining)
             budget_id: str = _required(
                 connection.execute(

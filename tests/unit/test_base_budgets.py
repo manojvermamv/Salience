@@ -3,7 +3,13 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from salience.base.budgets import GoalBudgetUnavailable, GoalBudgetUsedUp, InMemoryBudgets, Spend
+from salience.base.budgets import (
+    GoalBudgetSetAside,
+    GoalBudgetUnavailable,
+    GoalBudgetUsedUp,
+    InMemoryBudgets,
+    Spend,
+)
 from salience.base.contracts import Goal, GoalSpec
 from salience.base.store import InMemoryBaseStore
 
@@ -90,11 +96,35 @@ async def test_used_up_goal_budget_raises() -> None:
     goal = await spending_goal(store, 1_000_000)
     first = await store.create_cycle(goal.goal_id, [])
     await budgets.open_cycle_budget(goal=goal, cycle_id=first.cycle_id)
+    budgets.record_spend(first.cycle_id, 1_000_000)
     second = await store.create_cycle(goal.goal_id, [])
     with pytest.raises(GoalBudgetUsedUp) as raised:
         await budgets.open_cycle_budget(goal=goal, cycle_id=second.cycle_id)
-    assert not isinstance(raised.value, GoalBudgetUnavailable)
+    assert not isinstance(raised.value, (GoalBudgetUnavailable, GoalBudgetSetAside))
     assert await budgets.cycle_spend(second.cycle_id) is None
+
+
+@pytest.mark.asyncio
+async def test_budget_held_by_open_cycles_is_set_aside_not_used_up() -> None:
+    store = InMemoryBaseStore()
+    budgets = InMemoryBudgets({BUDGET: 2_000_000}, store=store)
+    goal = await spending_goal(store, 1_000_000)
+    first, second, third = [await store.create_cycle(goal.goal_id, []) for _ in range(3)]
+    await budgets.open_cycle_budget(goal=goal, cycle_id=first.cycle_id)
+    await budgets.open_cycle_budget(goal=goal, cycle_id=second.cycle_id)
+    # Nothing was spent: the two unfinished cycles only hold the budget.
+    with pytest.raises(GoalBudgetSetAside):
+        await budgets.open_cycle_budget(goal=goal, cycle_id=third.cycle_id)
+    # Callers that only know "used up" still refuse to spend.
+    assert issubclass(GoalBudgetSetAside, GoalBudgetUsedUp)
+    budgets.record_spend(first.cycle_id, 1_000_000)
+    with pytest.raises(GoalBudgetSetAside):
+        await budgets.open_cycle_budget(goal=goal, cycle_id=third.cycle_id)
+    budgets.record_spend(second.cycle_id, 1_000_000)
+    with pytest.raises(GoalBudgetUsedUp) as raised:
+        await budgets.open_cycle_budget(goal=goal, cycle_id=third.cycle_id)
+    assert not isinstance(raised.value, GoalBudgetSetAside)
+    assert await budgets.cycle_spend(third.cycle_id) is None
 
 
 @pytest.mark.asyncio

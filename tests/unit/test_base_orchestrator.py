@@ -1277,6 +1277,7 @@ async def test_person_reject_with_ids_unverifies_the_rest_at_decision_time() -> 
 
 
 USED_UP = "The goal's budget is used up."
+SET_ASIDE = "The goal's budget is set aside for its other unfinished cycles; end one to free it."
 BUDGET_UNAVAILABLE = "This goal's budget is missing or closed."
 UNKNOWN_BUDGET = "00000000-0000-4000-8000-000000000006"
 NO_ALLOWANCE = "This cycle has no spending allowance."
@@ -1341,17 +1342,49 @@ async def _finish_creative(env: Env, cycle: Cycle) -> Cycle:
 
 
 @pytest.mark.asyncio
-async def test_used_up_goal_budget_holds_cycle() -> None:
+async def test_budget_held_by_a_running_sibling_holds_the_cycle_as_set_aside() -> None:
     env = await build("draft", max_cycle_spend_micros=1_000_000, creative_budget_id=BUDGET, goal_limit=1_000_000)
     await _creative_running(env)
     second = await _run_cycle(env)
     assert (second.state, second.stage) == ("held", "create_gate")
-    assert await env.last_summary(second.cycle_id) == USED_UP
-    assert second.data["held_reason"] == USED_UP
+    assert await env.last_summary(second.cycle_id) == SET_ASIDE
+    assert second.data["held_reason"] == SET_ASIDE
     assert "cycle_budget_id" not in second.data
     assert [a for a in await env.store.list_approvals(cycle_id=second.cycle_id) if a.gate == "create"] == []
     assert env.methods().count("start_creative") == 1
     await env.assert_clean_summaries(second.cycle_id)
+
+
+async def _to_create_gate(env: Env) -> Cycle:
+    """Start a cycle and answer its evidence request, if it asks one, so it waits at the create gate."""
+    cycle = await _run_cycle(env)
+    if (cycle.state, cycle.stage) == ("waiting", "evidence_gate"):
+        await approve_pending(env, cycle.cycle_id, "evidence")
+        cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    return cycle
+
+
+@pytest.mark.asyncio
+async def test_budget_held_by_unanswered_cycles_reads_as_set_aside_not_used_up() -> None:
+    env = await build(
+        "approval", publish=PUBLISH, max_cycle_spend_micros=1_000_000, creative_budget_id=BUDGET, goal_limit=2_000_000
+    )
+    first, second = [await _to_create_gate(env) for _ in range(2)]
+    assert [(c.state, c.stage) for c in (first, second)] == [("waiting", "create_gate")] * 2
+    # Nobody answers: both requests expire and their cycles are held, each still holding its share.
+    env.clock.now += timedelta(days=2)
+    await env.orch.tick()
+    assert (await env.store.get_cycle(first.cycle_id)).state == "held"
+    third = await _to_create_gate(env)
+    assert (third.state, third.stage) == ("held", "create_gate")
+    assert await env.last_summary(third.cycle_id) == SET_ASIDE
+    assert sum(r.committed_micros for r in env.budgets._cycles.values()) == 0
+    await env.assert_clean_summaries(third.cycle_id)
+    # Ending one held cycle frees its share, as the sentence says.
+    await env.orch.end(first.cycle_id, OWNER)
+    third = await env.orch.resume(third.cycle_id, OWNER)
+    assert (third.state, third.stage) == ("waiting", "create_gate")
+    assert third.data["cycle_budget_id"]
 
 
 @pytest.mark.asyncio

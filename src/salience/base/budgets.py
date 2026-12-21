@@ -39,6 +39,13 @@ class GoalBudgetUnavailable(GoalBudgetUsedUp):
     """
 
 
+class GoalBudgetSetAside(GoalBudgetUsedUp):
+    """Nothing is left for another cycle, but not because it was spent: other unfinished cycles hold it.
+
+    Ending one of them frees its share. A subclass so callers that only know "used up" still refuse to spend.
+    """
+
+
 class DrawnBudget(NamedTuple):
     """One cycle budget drawn from a goal budget: whether it can still take reservations, its limit, its spend."""
 
@@ -55,6 +62,22 @@ def remaining_micros(goal_limit_micros: int, goal_committed_micros: int, drawn: 
     """
     held = sum(max(d.limit_micros, d.committed_micros) if d.open else d.committed_micros for d in drawn)
     return max(0, goal_limit_micros - goal_committed_micros - held)
+
+
+def available_micros(goal_limit_micros: int, goal_committed_micros: int, drawn: Iterable[DrawnBudget]) -> int:
+    """What a goal budget has left for a new cycle budget; raises when nothing is left.
+
+    Raises GoalBudgetUsedUp when spending took it all, and GoalBudgetSetAside when part of it is
+    only held, unspent, by open cycle budgets of unfinished cycles.
+    """
+    budgets = list(drawn)
+    remaining = remaining_micros(goal_limit_micros, goal_committed_micros, budgets)
+    if remaining > 0:
+        return remaining
+    spent = goal_committed_micros + sum(d.committed_micros for d in budgets)
+    if spent >= goal_limit_micros:
+        raise GoalBudgetUsedUp("the goal's budget is used up")
+    raise GoalBudgetSetAside("the goal's budget is set aside for other unfinished cycles")
 
 
 class BudgetPort(Protocol):
@@ -130,9 +153,7 @@ class InMemoryBudgets:
             if r.goal_budget_id == goal_budget_id
         ]
         # No await between reading what is left and recording the new budget, so concurrent opens cannot both take it.
-        remaining = remaining_micros(goal_limit, 0, drawn)
-        if remaining <= 0:
-            raise GoalBudgetUsedUp("the goal's budget is used up")
+        remaining = available_micros(goal_limit, 0, drawn)
         record = _Record(
             cycle_id=cycle_id,
             goal_budget_id=goal_budget_id,

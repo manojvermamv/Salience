@@ -12,7 +12,13 @@ from typing import Any, Literal
 from salience.api.dependencies import ControlCreativeRun, ControlPlane, ControlPublicationRun
 from salience.base import policy
 from salience.base.approvals import ApprovalService, apply_claim_decision
-from salience.base.budgets import BudgetPort, CycleBudget, GoalBudgetUnavailable, GoalBudgetUsedUp
+from salience.base.budgets import (
+    BudgetPort,
+    CycleBudget,
+    GoalBudgetSetAside,
+    GoalBudgetUnavailable,
+    GoalBudgetUsedUp,
+)
 from salience.base.contracts import (
     STAGES,
     TERMINAL_STATES,
@@ -39,6 +45,7 @@ NOTHING_MARKED_SENTENCE = "Nothing was marked; the same claims will be asked aga
 PARKED_SENTENCE = "This cycle hit an internal error and was parked."
 ENDED_SENTENCE = "The owner ended this cycle."
 GOAL_BUDGET_USED_UP = "The goal's budget is used up."
+GOAL_BUDGET_SET_ASIDE = "The goal's budget is set aside for its other unfinished cycles; end one to free it."
 GOAL_BUDGET_UNAVAILABLE = "This goal's budget is missing or closed."
 NO_ALLOWANCE_REASON = "this cycle has no spending allowance"
 
@@ -603,6 +610,8 @@ class Orchestrator:
                     budget = await self._open_cycle_budget(goal, cycle.cycle_id)
                 except GoalBudgetUnavailable:
                     return self._held(cycle, data, GOAL_BUDGET_UNAVAILABLE)
+                except GoalBudgetSetAside:
+                    return self._held(cycle, data, GOAL_BUDGET_SET_ASIDE)
                 except GoalBudgetUsedUp:
                     return self._held(cycle, data, GOAL_BUDGET_USED_UP)
                 data["cycle_budget_id"] = budget.budget_id
@@ -644,10 +653,11 @@ class Orchestrator:
         return await self._on_decision(cycle, goal, data, approval)
 
     async def _open_cycle_budget(self, goal: Goal, cycle_id: str) -> CycleBudget:
-        """Open the cycle's budget; when the goal's budget looks used up, close finished cycles' budgets and retry once.
+        """Open the cycle's budget; when nothing looks left, close finished cycles' budgets and retry once.
 
-        Budgets otherwise close only on the next tick, so a sibling cycle that just finished would
-        still hold its whole limit. A missing or closed goal budget is not retried: closing cannot fix it.
+        Budgets otherwise close only on the next tick, so a sibling cycle that just finished (or was
+        just ended) would still hold its whole limit. A missing or closed goal budget is not retried:
+        closing cannot fix it.
         """
         try:
             return await self._budgets.open_cycle_budget(goal=goal, cycle_id=cycle_id)
