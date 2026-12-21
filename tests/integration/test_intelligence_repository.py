@@ -167,3 +167,34 @@ async def test_intelligence_repository_is_idempotent_and_preserves_brief_lineage
         "package_id": package_id,
         "claim_ids": [claim_id],
     }
+
+
+@pytest.mark.asyncio
+async def test_claim_status_reports_stored_verification_after_reproposal() -> None:
+    store = CanonicalJobStore(os.environ["TEST_DATABASE_URL"])
+    workspace = await store.create_workspace(
+        slug=f"claim-status-{uuid4().hex}", display_name="Claim status"
+    )
+    program = await store.create_content_program(
+        workspace_id=workspace.workspace_id, slug="loop", name="Loop", niche="Gardening"
+    )
+    repository = IntelligenceRepository(os.environ["TEST_DATABASE_URL"])
+    claim = ClaimInput(fingerprint="status-claim", text="A claim", confidence=0.8)
+    claim_id = await repository.record_claim(
+        workspace_id=workspace.workspace_id,
+        program_id=program.content_program_id,
+        claim=claim,
+        trace_id="trace-status-1",
+    )
+    with psycopg.connect(os.environ["TEST_DATABASE_URL"]) as connection:
+        connection.execute(
+            "UPDATE claims SET verification_status = 'verified' WHERE id = %s", (claim_id,)
+        )
+    again = await repository.record_claim(
+        workspace_id=workspace.workspace_id,
+        program_id=program.content_program_id,
+        claim=claim,
+        trace_id="trace-status-2",
+    )
+    assert again == claim_id
+    assert await repository.claim_status(claim_id) == ("verified", 0.8)

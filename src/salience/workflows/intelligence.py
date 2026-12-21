@@ -544,12 +544,13 @@ class IntelligenceActivities:
                 relation=relation,
                 trace_id=run.trace_context.trace_id,
             )
+        verification_status, confidence = await self._state.repository.claim_status(claim_id)
         return {
             "id": claim_id,
             "fingerprint": claim.claim.fingerprint,
             "text": claim.claim.text,
-            "verification_status": claim.claim.verification_status,
-            "confidence": claim.claim.confidence,
+            "verification_status": verification_status,
+            "confidence": confidence,
             **({"provenance": claim.claim.provenance} if "source_excerpts" in claim.claim.provenance else {}),
         }
 

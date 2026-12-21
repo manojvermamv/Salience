@@ -43,9 +43,14 @@ class ContentBriefAssembler:
                         "status": claim.verification_status,
                         "source_excerpts": claim.provenance["source_excerpts"],
                     })
-        brief_key = hashlib.sha256(
+        base_key = hashlib.sha256(
             f"{program_id}:{opportunity_id}:{package_id}".encode()
         ).hexdigest()[:32]
+        brief_key = base_key
+        if verified_claim_ids:
+            brief_key = hashlib.sha256(
+                f"{program_id}:{opportunity_id}:{package_id}:{','.join(sorted(verified_claim_ids))}".encode()
+            ).hexdigest()[:32]
         return ContentBriefInput(
             brief_key=brief_key,
             version=1,
@@ -79,5 +84,6 @@ class ContentBriefAssembler:
                 "assembler": "content-brief-v1",
                 "program_id": program_id,
                 "package_fingerprint": package.diversity_fingerprint,
+                **({"supersedes_brief_key": base_key} if verified_claim_ids else {}),
             },
         )

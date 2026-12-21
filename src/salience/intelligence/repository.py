@@ -304,6 +304,18 @@ class IntelligenceRepository:
             ),
         )
 
+    async def claim_status(self, claim_id: str) -> tuple[str, float]:
+        return await asyncio.to_thread(self._claim_status, claim_id)
+
+    def _claim_status(self, claim_id: str) -> tuple[str, float]:
+        with self._connect() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT verification_status, confidence FROM claims WHERE id = %s",
+                (claim_id,),
+            )
+            status, confidence = cursor.fetchone()
+            return status, float(confidence)
+
     async def link_claim_evidence(
         self, *, claim_id: str, evidence_id: str, relation: str, trace_id: str
     ) -> str:
