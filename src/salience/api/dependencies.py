@@ -147,6 +147,7 @@ class ControlPlane(Protocol):
         content_program_id: str,
         idempotency_key: str,
         dry_run: bool,
+        video_intent: dict[str, object] | None = None,
     ) -> ControlIntelligenceRun: ...
 
     async def get_content_brief(self, brief_id: str) -> ControlContentBrief | None: ...
@@ -290,6 +291,7 @@ class InMemoryControlPlane:
         content_program_id: str,
         idempotency_key: str,
         dry_run: bool,
+        video_intent: dict[str, object] | None = None,
     ) -> ControlIntelligenceRun:
         program = next(
             (
@@ -308,6 +310,7 @@ class InMemoryControlPlane:
             dry_run=dry_run,
             idempotency_key=idempotency_key,
             selected_opportunity_id=opportunity_id,
+            video_intent=video_intent,
         )
 
     async def start_creative(
@@ -606,6 +609,7 @@ class TemporalControlPlane:
         content_program_id: str,
         idempotency_key: str,
         dry_run: bool,
+        video_intent: dict[str, object] | None = None,
     ) -> ControlIntelligenceRun:
         details = await self._intelligence.opportunity_details(
             opportunity_id=opportunity_id, program_id=content_program_id
@@ -617,6 +621,7 @@ class TemporalControlPlane:
             dry_run=dry_run,
             idempotency_key=idempotency_key,
             selected_opportunity_id=opportunity_id,
+            video_intent=video_intent,
         )
 
     async def start_creative(

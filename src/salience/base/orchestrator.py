@@ -494,6 +494,7 @@ class Orchestrator:
                 content_program_id=spec.content_program_id,
                 idempotency_key=key,
                 dry_run=True,
+                video_intent=spec.video_intent.model_dump(mode="json") if spec.video_intent else None,
             ),
             self._control.get_intelligence,
         )

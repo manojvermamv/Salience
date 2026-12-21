@@ -89,8 +89,8 @@ async def test_video_intake_api_persists_intent_and_creative_holds_without_rende
     from salience.api.dependencies import TemporalControlPlane
     from salience.creative.repository import CreativeRepository
     from salience.intelligence.video_intent import VideoIntent
-    from salience.research.rss import ConfiguredRssResearchConnector
     from salience.workflows.creative import CreativeWorkflowState, build_creative_worker
+    from support.video_fixtures import VIDEO_INTENT, desk_plant_rss_connector
 
     database_url = os.environ["TEST_DATABASE_URL"]
     target = os.environ["TEST_TEMPORAL_TARGET"]
@@ -102,18 +102,7 @@ async def test_video_intake_api_persists_intent_and_creative_holds_without_rende
     # the HTTP app is used only for setup and the kept read routes.
     plane = TemporalControlPlane(database_url=database_url, temporal_target=target, task_queue=queue)
     app = create_app(control_token="video-test", control_plane=plane)
-    intent = {
-        "contract_version": "VideoIntent@v1",
-        "objective": "Teach before watering",
-        "visual_style": "live_action_style",
-        "audience": "desk plant owners",
-        "language": "en",
-        "region": "GB",
-        "duration_seconds": 35,
-        "required_actions": ["Maya speaks and checks the soil", "Water drains from the pot"],
-        "requires_subject_motion": True,
-        "allow_still_fallback": False,
-    }
+    intent = dict(VIDEO_INTENT)
     class EmptyVideoConnector:
         async def research(self, niche):
             raise AssertionError("structured research should receive a plan")
@@ -126,25 +115,7 @@ async def test_video_intake_api_persists_intent_and_creative_holds_without_rende
     if source == "empty":
         connector = EmptyVideoConnector()
     elif source == "rss":
-        feed = b"""<rss><channel><item><title>Desk plant care and drainage</title>
-        <link>https://feeds.example/plant-care</link><guid>plant-care</guid>
-        <description>Allow excess water to drain.</description>
-        </item><item><title>Desk plant care and lighting</title>
-        <link>https://feeds.example/light</link><guid>light</guid>
-        <description>Observe how much light reaches the desk.</description>
-        </item></channel></rss>"""
-        def research_response(request):
-            assert dict(request.url.params) == {"q": "Desk Plant Care", "lang": "en", "region": "GB"}
-            return httpx.Response(200, content=feed, headers={"content-type": "application/rss+xml"})
-
-        connector = ConfiguredRssResearchConnector(
-            feed_urls=(),
-            search_urls=("https://feeds.example/rss?q={topic}&lang={language}&region={region}",),
-            allowed_domains=frozenset({"feeds.example"}),
-            timeout_seconds=2,
-            max_response_bytes=10_000,
-            client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(research_response)),
-        )
+        connector = desk_plant_rss_connector()
 
     intel_worker = build_intelligence_worker(
         temporal, task_queue=queue,

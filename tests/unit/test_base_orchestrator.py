@@ -1703,6 +1703,28 @@ async def test_research_passes_video_intent() -> None:
 
 
 @pytest.mark.asyncio
+async def test_brief_stage_passes_video_intent() -> None:
+    # The brief stage starts a second intelligence run; without the intent its brief would lose it.
+    env = await build("draft", video_intent=INTENT)
+    cycle = await env.orch.start_cycle(env.goal_id, OWNER)
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    assert "start_content_brief" in env.methods()
+    assert env.pipeline.brief_video_intents == [INTENT.model_dump(mode="json")]
+    brief_run = await env.pipeline.get_intelligence(cycle.data["brief_job_id"])
+    assert brief_run is not None and brief_run.output["video_intent"] == INTENT.model_dump(mode="json")
+
+
+@pytest.mark.asyncio
+async def test_brief_stage_without_video_intent_passes_none() -> None:
+    env = await build("draft")
+    cycle = await env.orch.start_cycle(env.goal_id, OWNER)
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    assert env.pipeline.brief_video_intents == [None]
+    brief_run = await env.pipeline.get_intelligence(cycle.data["brief_job_id"])
+    assert brief_run is not None and "video_intent" not in brief_run.output
+
+
+@pytest.mark.asyncio
 async def test_research_without_video_intent_passes_none() -> None:
     env = await build("research_only")
     cycle = await env.orch.start_cycle(env.goal_id, OWNER)

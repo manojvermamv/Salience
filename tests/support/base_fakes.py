@@ -26,6 +26,7 @@ class FakePipeline(InMemoryControlPlane):
         self.start_errors: dict[str, Exception] = {}
         self.calls: list[tuple[str, str]] = []
         self.video_intents: list[dict[str, object] | None] = []
+        self.brief_video_intents: list[dict[str, object] | None] = []
         # A start call of a method named here is recorded, then waits for the event (holding the cycle lock).
         self.hold_starts: dict[str, asyncio.Event] = {}
         self.holding = asyncio.Event()
@@ -107,9 +108,16 @@ class FakePipeline(InMemoryControlPlane):
         )
 
     async def start_content_brief(
-        self, *, opportunity_id: str, content_program_id: str, idempotency_key: str, dry_run: bool
+        self,
+        *,
+        opportunity_id: str,
+        content_program_id: str,
+        idempotency_key: str,
+        dry_run: bool,
+        video_intent: dict[str, object] | None = None,
     ) -> ControlIntelligenceRun:
         await self._record("start_content_brief", idempotency_key)
+        self.brief_video_intents.append(video_intent)
         program = next(
             (p for p in self._content_programs.values() if p.content_program_id == content_program_id), None
         )
@@ -123,6 +131,7 @@ class FakePipeline(InMemoryControlPlane):
             dry_run=dry_run,
             idempotency_key=idempotency_key,
             selected_opportunity_id=opportunity_id,
+            video_intent=video_intent,
         )
 
     async def start_creative(self, **kwargs) -> ControlCreativeRun:
