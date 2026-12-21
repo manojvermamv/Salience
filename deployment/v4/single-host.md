@@ -45,4 +45,3 @@ location /salience/ {
 ## Other files in this folder
 
 - `compose.routed-publication.yaml`, the `publication-worker-launch-lock-v2-development.*` and `publication-worker-launch-lock.json` files, the `local_qualification_*.py` scripts and the `qualification-*.sql` files support the separately scoped routed-publication qualification, not the fixture stack. Procedure: [routed publication runbook](../../docs/dev/routed-publication.md).
-- [qualification-aws](qualification-aws/README.md) holds the optional Terraform module.

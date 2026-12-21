@@ -15,7 +15,6 @@ Current pins:
 | Lock builder | [build_publication_worker_launch_lock.py](../../scripts/build_publication_worker_launch_lock.py) |
 | Compose service | [compose.routed-publication.yaml](../../deployment/v4/compose.routed-publication.yaml) |
 | Lease SQL | [qualification-route-schema.sql](../../deployment/v4/qualification-route-schema.sql), [qualification-schedule-authority.sql](../../deployment/v4/qualification-schedule-authority.sql), [qualification-schedule-dispatch.sql](../../deployment/v4/qualification-schedule-dispatch.sql) |
-| AWS module | [qualification-aws](../../deployment/v4/qualification-aws/README.md) |
 
 ## 1. Before launch
 

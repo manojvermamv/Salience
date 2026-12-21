@@ -17,4 +17,8 @@ Not built or not proven yet. Each item is something a developer can pick up.
 - [ ] Personal-media execution. It stays [blocked](../src/salience/creative/project_generation.py) until an isolated worker and launcher are qualified.
 - [ ] The full integration and end-to-end suites on one machine: some tests need Docker or Linux.
 - [ ] Formal qualification on a target environment (restricted roles, upgrade, recovery, backup restore).
+
+## Frozen
+
+The publication qualification code (rollback verifiers, routed worker launcher, lease SQL, acceptance checker, `cycles/` recovery) is frozen: kept working, not extended, and kept out of the base's path. Revisit it once the base, a user interface and one real provider work, and rebuild only the checks real publishing needs. The AWS Terraform module was removed; it is in git history before this commit.
 - [ ] Live media with real providers, and playback checks on the target devices.
