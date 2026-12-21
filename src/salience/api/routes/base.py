@@ -1,0 +1,229 @@
+import functools
+import hashlib
+import secrets
+from datetime import datetime
+from typing import Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from pydantic import BaseModel, ConfigDict
+
+from salience.base.contracts import Actor, Approval, ApprovalStatus, Cycle, Gate, Goal, GoalSpec, Mode
+from salience.base.runtime import BaseRuntime
+from salience.base.store import Conflict, NotFound
+
+router = APIRouter(prefix="/v1/base", tags=["base"])
+
+
+class ModeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    mode: Mode
+    overrides: dict[Gate, Literal["person"]] | None = None
+
+
+class DecisionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action: Literal["approve", "reject"]
+    reason: str
+    subject_sha256: str
+
+
+class ReviewerRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+
+
+def _errors(handler):
+    @functools.wraps(handler)
+    async def wrapper(*args, **kwargs):
+        try:
+            return await handler(*args, **kwargs)
+        except NotFound as error:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Not found.") from error
+        except Conflict as error:
+            raise HTTPException(status.HTTP_409_CONFLICT, str(error)) from error
+        except PermissionError as error:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, str(error)) from error
+        except ValueError as error:  # includes pydantic ValidationError
+            raise HTTPException(422, str(error)) from error
+
+    return wrapper
+
+
+def _runtime(request: Request) -> BaseRuntime:
+    return request.app.state.base
+
+
+async def actor(request: Request) -> Actor:
+    header = request.headers.get("authorization", "")
+    scheme, _, token = header.partition(" ")
+    if scheme.lower() != "bearer" or not token:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "A bearer token is required.")
+    if secrets.compare_digest(token.encode(), request.app.state.control_token.encode()):
+        return Actor("owner")
+    name = await _runtime(request).store.find_member(hashlib.sha256(token.encode()).hexdigest())
+    if name is None:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Unknown token.")
+    return Actor("reviewer", name)
+
+
+async def owner_only(who: Actor = Depends(actor)) -> Actor:
+    if who.kind != "owner":
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the owner can do this.")
+    return who
+
+
+def _iso(value: datetime | None) -> str | None:
+    return value.isoformat() if value else None
+
+
+def _goal_view(goal: Goal) -> dict:
+    return {"goal_id": goal.goal_id, "spec": goal.spec.model_dump(mode="json"), "stopped": goal.stopped}
+
+
+async def _cycle_view(runtime: BaseRuntime, cycle: Cycle) -> dict:
+    events = await runtime.store.list_events(cycle.cycle_id)
+    return {
+        "cycle_id": cycle.cycle_id,
+        "goal_id": cycle.goal_id,
+        "state": cycle.state,
+        "stage": cycle.stage,
+        "pending_approval_id": cycle.pending_approval_id,
+        "timeline": [{"at": e.at.isoformat(), "kind": e.kind, "summary": e.summary} for e in events],
+    }
+
+
+def _approval_view(approval: Approval) -> dict:
+    return {
+        "approval_id": approval.approval_id,
+        "cycle_id": approval.cycle_id,
+        "gate": approval.gate,
+        "status": approval.status,
+        "approver_kind": approval.approver_kind,
+        "summary": approval.summary,
+        "subject": approval.subject,
+        "subject_sha256": approval.subject_sha256,
+        "expires_at": _iso(approval.expires_at),
+        "decided_by": approval.decided_by,
+        "reason": approval.reason,
+    }
+
+
+@router.post("/goals", status_code=status.HTTP_201_CREATED)
+@_errors
+async def create_goal(spec: GoalSpec, request: Request, _: Actor = Depends(owner_only)) -> dict:
+    return _goal_view(await _runtime(request).store.create_goal(spec))
+
+
+@router.get("/goals/{goal_id}")
+@_errors
+async def get_goal(goal_id: str, request: Request, _: Actor = Depends(actor)) -> dict:
+    return _goal_view(await _runtime(request).store.get_goal(goal_id))
+
+
+@router.post("/goals/{goal_id}/mode")
+@_errors
+async def set_mode(goal_id: str, body: ModeRequest, request: Request, _: Actor = Depends(owner_only)) -> dict:
+    store = _runtime(request).store
+    overrides = body.overrides
+    if overrides is None:
+        overrides = dict((await store.get_goal(goal_id)).spec.overrides)
+    return _goal_view(await store.set_mode(goal_id, body.mode, overrides))
+
+
+@router.post("/goals/{goal_id}/stop")
+@_errors
+async def stop_goal(goal_id: str, request: Request, who: Actor = Depends(owner_only)) -> dict:
+    runtime = _runtime(request)
+    goal = await runtime.orchestrator.stop_goal(goal_id, who)
+    await runtime.orchestrator.tick()
+    return _goal_view(goal)
+
+
+@router.post("/goals/{goal_id}/cycles", status_code=status.HTTP_202_ACCEPTED)
+@_errors
+async def start_cycle(goal_id: str, request: Request, who: Actor = Depends(owner_only)) -> dict:
+    runtime = _runtime(request)
+    cycle = await runtime.orchestrator.start_cycle(goal_id, who)
+    cycle = await runtime.orchestrator.run_until_blocked(cycle.cycle_id)
+    return await _cycle_view(runtime, cycle)
+
+
+@router.get("/cycles/{cycle_id}")
+@_errors
+async def get_cycle(cycle_id: str, request: Request, _: Actor = Depends(actor)) -> dict:
+    runtime = _runtime(request)
+    return await _cycle_view(runtime, await runtime.store.get_cycle(cycle_id))
+
+
+@router.post("/cycles/{cycle_id}/resume")
+@_errors
+async def resume_cycle(cycle_id: str, request: Request, who: Actor = Depends(owner_only)) -> dict:
+    runtime = _runtime(request)
+    return await _cycle_view(runtime, await runtime.orchestrator.resume(cycle_id, who))
+
+
+@router.post("/cycles/{cycle_id}/end")
+@_errors
+async def end_cycle(cycle_id: str, request: Request, who: Actor = Depends(owner_only)) -> dict:
+    runtime = _runtime(request)
+    return await _cycle_view(runtime, await runtime.orchestrator.end(cycle_id, who))
+
+
+@router.get("/approvals")
+@_errors
+async def list_approvals(
+    request: Request, status: ApprovalStatus | None = None, _: Actor = Depends(actor)
+) -> list[dict]:
+    return [_approval_view(a) for a in await _runtime(request).store.list_approvals(status)]
+
+
+@router.get("/approvals/{approval_id}")
+@_errors
+async def get_approval(approval_id: str, request: Request, _: Actor = Depends(actor)) -> dict:
+    return _approval_view(await _runtime(request).store.get_approval(approval_id))
+
+
+@router.post("/approvals/{approval_id}/decision")
+@_errors
+async def decide(approval_id: str, body: DecisionRequest, request: Request, who: Actor = Depends(actor)) -> dict:
+    runtime = _runtime(request)
+    approval = await runtime.approvals.decide(
+        approval_id,
+        actor=who,
+        action=body.action,
+        reason=body.reason,
+        subject_sha256=body.subject_sha256,
+    )
+    await runtime.orchestrator.run_until_blocked(approval.cycle_id)
+    return _approval_view(approval)
+
+
+@router.post("/reviewers", status_code=status.HTTP_201_CREATED)
+@_errors
+async def create_reviewer(body: ReviewerRequest, request: Request, _: Actor = Depends(owner_only)) -> dict:
+    name = body.name.strip()
+    if not name:
+        raise ValueError("A reviewer name is required.")
+    token = secrets.token_urlsafe(32)
+    await _runtime(request).store.add_member(name, hashlib.sha256(token.encode()).hexdigest())
+    return {"name": name, "token": token}
+
+
+@router.get("/notifications")
+@_errors
+async def list_notifications(request: Request, _: Actor = Depends(owner_only)) -> list[dict]:
+    return [
+        {
+            "notification_id": n.notification_id,
+            "cycle_id": n.cycle_id,
+            "kind": n.kind,
+            "summary": n.summary,
+            "created_at": _iso(n.created_at),
+            "delivered_at": _iso(n.delivered_at),
+            "attempts": n.attempts,
+        }
+        for n in await _runtime(request).store.list_notifications()
+    ]

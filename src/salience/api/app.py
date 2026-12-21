@@ -6,9 +6,10 @@ from collections.abc import Mapping
 from fastapi import FastAPI
 
 from salience.api.dependencies import ControlPlane, InMemoryControlPlane, TemporalControlPlane
-from salience.api.routes import agents, control, creative, health, intelligence, publication
+from salience.api.routes import agents, base, control, creative, health, intelligence, publication
 from salience.agents.execution import AgentService
 from salience.agents.fixtures import fixture_agent_service
+from salience.base.runtime import BaseRuntime, in_memory_runtime
 from salience.config import Settings
 from salience.creative.providers import CreativeProvider
 from salience.creative.repository import CreativeRepository
@@ -48,10 +49,12 @@ def create_app(
     legacy_creative_router=None,
     legacy_publication_router=None,
     project_jobs=None,
+    base_runtime: BaseRuntime | None = None,
 ) -> FastAPI:
     app = FastAPI(title="Salience control plane", version="0.1.0")
     app.state.control_token = control_token
     app.state.control_plane = control_plane or InMemoryControlPlane()
+    app.state.base = base_runtime or in_memory_runtime(app.state.control_plane)
     app.state.agent_service = agent_service or fixture_agent_service()
     app.state.creative_providers = dict(creative_providers or {})
     app.state.creative_repository = creative_repository
@@ -66,6 +69,7 @@ def create_app(
             raise ValueError("project observer credentials must be distinct and non-empty")
         app.include_router(project_jobs.router())
     app.include_router(health.router)
+    app.include_router(base.router)
     app.include_router(legacy_control_router or control.router)
     app.include_router(agents.router)
     app.include_router(legacy_intelligence_router or intelligence.router)
