@@ -62,7 +62,7 @@ The workflow only checks its cancel flag between stages. A running provider call
 - After the cycle finishes, the base records the cycle's actual spend in the timeline ("Spent $0.42 of $1.00."), read from the ledger.
 - `spend_rule` (*my call*): no estimate exists before the workflow picks a provider, so the rule does not guess one. It becomes: refuse a non-dry-run create when the cycle budget could not be created or has a zero limit. The ledger stays the real guard. The create-gate subject gains `cycle_budget_id` and its limit, so the person sees the exact ceiling. This changes the subject digest for new approvals only.
 - Overage (*my call*): a provider settling above its reservation goes to the existing `overage_pending_approval` path in `cost_repository.py`, which is frozen. While runs stay fixture-only this is a documented limit, not something this design closes.
-- Store protocol: add `create_cycle_budget(...)` and `cycle_spend(...)` to `BaseStore` with in-memory and Postgres versions. No migration is needed (the table exists).
+- Ports (planning ruling): budget operations live in their own `BudgetPort` protocol (in-memory and Postgres), not on `BaseStore`, so money code stays in one module. A base-only table `base_cycle_budgets` links each cycle to its budget row, so "every cycle budget of this goal" is a join, not a name parse.
 
 ### 3. Rejected claims stay rejected (per claim)
 
@@ -72,7 +72,7 @@ The workflow only checks its cancel flag between stages. A running provider call
   - `approve` with `rejected_claim_ids`: the listed claims are marked rejected, the rest approved. If that leaves no approved claim, the request gets 422 ("Approve at least one claim, or reject the request.").
   - `reject` with `rejected_claim_ids`: the listed claims are marked rejected; the others go back to `unverified` (including any an automated reviewer had verified for this request) and are asked again next cycle. The cycle ends `rejected`.
   - `reject` with no ids: the cycle ends `rejected` and no claim is marked. The timeline says "Nothing was marked; the same claims will be asked again."
-- Marking a claim rejected sets `verification_status = 'rejected'` and records who, why and when. *Claude's pick:* a new `base_claim_decisions` table (claim id, approval id, decided_by, reason, decided_at; append-only like `base_cycle_events`) in a base-only migration `0068_base_claim_decisions`. This keeps the frozen intelligence tables untouched and exercises goal 6 for real.
+- Marking a claim rejected sets `verification_status = 'rejected'` and records who, why and when. *Claude's pick:* a new `base_claim_decisions` table (claim id, approval id, decided_by, reason, decided_at; append-only like `base_cycle_events`) in the base-only migration `0068_base_safety` (which also holds `base_cycle_budgets`). This keeps the frozen intelligence tables untouched and exercises goal 6 for real.
 - `pending_claims` already selects only `unverified`, so rejected claims are never asked again.
 - The intelligence claim merge (`_persist_claim` in `src/salience/workflows/intelligence.py` and the repository reconcile) treats `rejected` like `contradicted`: it wins and sticks, and a later run can never flip it to `verified`.
 - If every claim for the program is rejected, the cycle is held with "Every claim for this program was turned down."
@@ -90,7 +90,7 @@ The workflow only checks its cancel flag between stages. A running provider call
 
 ### 6. Base-only migrations (freeze)
 
-`0068_base_claim_decisions` (section 3) is the first base-only migration and must pass every check below.
+`0068_base_safety` (sections 2 and 3) is the first base-only migration and must pass every check below.
 
 
 - New module constant `BASE_ONLY_MIGRATIONS` lists migration revision ids after `0067_base_contract` that only touch `base_*` tables. Each such migration file also declares `base_only = True`.
