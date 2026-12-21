@@ -15,6 +15,9 @@ Not built or not proven yet. Each item is something a developer can pick up.
 - [ ] Stop does not cancel research or brief runs; needed before research spends money.
 - [ ] Spend line is shown only after a successful creative step; show it when a spending step fails, is refused or is stopped.
 - [ ] Money display uses floats and a hard-coded $; use Decimal and the budget currency before real spending.
+- [ ] Production plan from a video intent on offline sources. Offline fixture sources propose no claims for a video intent, so the cycle is held at the brief and never reaches the creative step that returns the plan.
+- [ ] Production plan from a video intent on RSS sources through the base. The brief stage researches again, and an excerpt claim's fingerprint includes the new evidence ids, so the brief proposes fresh unverified claims instead of the ones the evidence gate checked; the cycle is held at the brief. Shown by the strict xfail in [test_base_video_intent.py](../tests/e2e/test_base_video_intent.py).
+- [ ] Idempotency key for one-off runs (a retried `content base run` after a timeout creates a second run).
 
 ## Not proven
 

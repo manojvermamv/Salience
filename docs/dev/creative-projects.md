@@ -186,15 +186,19 @@ Personal generation stays disabled: preflight reports `isolation_blocked`, and t
 On the effects-disabled fixture, send the topic as `niche` (1-160 characters) plus a separate `VideoIntent@v1` (see [video-intent.json](../../examples/video-intent.json) and [video_intent.py](../../src/salience/intelligence/video_intent.py)) through a one-off base run. It needs the owner token (`CONTROL_PLANE_TOKEN`); see [api.md](api.md) for URL and token and the [base contract](base-contract.md#driving-the-base-from-the-command-line) for the commands.
 
 ```bash
-content base run --workspace-id "$workspace" --program-id "$program" \
+cycle=$(content base run --workspace-id "$workspace" --program-id "$program" \
   --niche "desk plant care" --mode draft --max-cycle-spend-micros 0 \
-  --video-intent-json intent.json
-content base cycle show "$cycle"
+  --video-intent-json intent.json | jq -r .cycle.cycle_id)
+content base cycle show "$cycle" | jq '{state, stage, outputs, timeline: [.timeline[].summary]}'
+research_job=$(content base cycle show "$cycle" | jq -r .outputs.research_job_id)
 content intelligence resume-brief "$research_job"
-content creative inspect "$creative_job"
+creative_job=$(content base cycle show "$cycle" | jq -r '.outputs.creative_job_id // empty')
+[ -n "$creative_job" ] && content creative inspect "$creative_job"
 ```
 
-`run` prints the cycle id. `cycle show` prints the cycle's `outputs` once each step has run: `research_job_id` and `brief_id` for the brief, `creative_job_id` for the creative run. `resume-brief` returns the brief and lineage; compare `brief.content.video_intent` with what you sent. Empty research gives `video_research_no_findings`, and the cycle is held with a reason on its timeline. Check the opportunity's evidence and lineage, and review claims against exact excerpts before narration. The creative step then returns a `production_plan` with `video_intent_production_unavailable` before any script, budget or provider call, and the cycle is held. Read that plan from the creative run (`content creative inspect "$creative_job"` or `GET /v1/creative/runs/{job_id}`) and save the `production_plan` object as `production-plan.json`.
+`cycle show` prints the cycle's `outputs` once each step has run: `research_job_id` and `research_brief_id` for research, `brief_job_id` and `brief_id` for the brief stage, `creative_job_id` for the creative run. `resume-brief` returns the research run's brief and lineage; compare `brief.content.video_intent` with what you sent and read its `research_plan`. The brief stage writes its own brief with the same intent. Empty research gives `video_research_no_findings`, and the cycle is held with a reason on its timeline. Check the opportunity's evidence and lineage, and review claims against exact excerpts before narration.
+
+Offline fixture sources (both RSS settings empty) propose no claims for a video intent, so the brief stage has no verified claim to write from and the cycle is held at the brief: "The brief has no verified claims, so nothing can be written." `$creative_job` is then empty. With RSS sources configured, research proposes claims from source excerpts and the evidence gate checks them, but the brief stage researches again and proposes those claims afresh, unverified, so today the cycle is also held at the brief ([remaining work](../remaining-work.md)). When a cycle does reach the creative step, that step returns a `production_plan` with `video_intent_production_unavailable` before any script, budget or provider call, and the cycle is held with "The creative step was refused: video_intent_production_unavailable." Read that plan from the creative run (`content creative inspect "$creative_job"` or `GET /v1/creative/runs/{job_id}`) and save the `production_plan` object as `production-plan.json`.
 
 Render it on a host with Python 3.13 and `ffprobe`. The renderer is a trusted executable taking the plan and an output MP4 path:
 

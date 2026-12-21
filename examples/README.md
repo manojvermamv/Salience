@@ -12,6 +12,8 @@ Submits a dry-run dummy job with a fresh idempotency key and prints the finished
 ./examples/fixture-api.sh "$salience_state_dir" video-brief
 ```
 
-Creates a fixture workspace and content program, then starts a one-off base run (`POST /v1/base/runs`, mode `draft`, spending limit zero) carrying [video-intent.json](video-intent.json). It waits for the cycle to stop moving and prints its state, outputs and timeline, then the content brief and its lineage if there is one. With both RSS settings empty research uses offline sources, which find nothing for a video intent, so expect the cycle to be held with a timeline sentence saying why and the script to say no brief was produced. Review source evidence before relying on any claim.
+Creates a fixture workspace and content program, then starts a one-off base run (`POST /v1/base/runs`, mode `draft`, spending limit zero) carrying [video-intent.json](video-intent.json). It waits for the cycle to stop moving and prints its state, outputs and timeline, then the research run's brief (from `outputs.research_job_id`, its `output.content_brief_id`), which carries the `video_intent` and its `research_plan`. If the cycle reached the creative step it also prints the creative run's `production_plan`.
+
+Offline limit: with both RSS settings empty, research uses offline sources, which propose no claims for a video intent. The brief stage then has no verified claim to write from, so expect the cycle to be held at the brief ("The brief has no verified claims, so nothing can be written.") and the script to say there is no production plan yet. With RSS sources configured the cycle is currently held at the brief too; see [remaining work](../docs/remaining-work.md). Review source evidence before relying on any claim.
 
 [render-ltx-mlx.py](render-ltx-mlx.py) is a local Apple Silicon renderer for the creative render contract; see [creative-projects.md](../docs/dev/creative-projects.md).

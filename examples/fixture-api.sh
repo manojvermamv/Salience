@@ -90,13 +90,26 @@ case "$example" in
     cycle_id=$(jq -er '.cycle.cycle_id' <<< "$run")
     cycle=$(salience_wait_cycle "$cycle_id")
     jq '{state, stage, outputs, timeline: [.timeline[].summary]}' <<< "$cycle"
-    brief_id=$(jq -r '.outputs.brief_id // empty' <<< "$cycle")
-    if [[ -z "$brief_id" ]]; then
-      printf 'This run produced no content brief.\n'
+
+    # The research run's brief carries the video intent and the research plan, whatever happens next.
+    research_job=$(jq -er '.outputs.research_job_id' <<< "$cycle")
+    research_brief=$(salience_request read "/v1/intelligence/runs/$research_job" |
+      jq -r '.output.content_brief_id // empty')
+    if [[ -z "$research_brief" ]]; then
+      printf 'Research wrote no brief; the timeline above says why.\n'
       exit 0
     fi
-    salience_request read "/v1/intelligence/briefs/$brief_id" | jq .
-    salience_request read "/v1/intelligence/briefs/$brief_id/lineage" | jq .
+    salience_request read "/v1/intelligence/briefs/$research_brief" |
+      jq '{research_brief_id: .brief_id, video_intent: .content.video_intent, research_plan: .content.research_plan}'
+
+    # Only a cycle that got past the brief stage has a creative run; it holds with the production plan.
+    creative_job=$(jq -r '.outputs.creative_job_id // empty' <<< "$cycle")
+    if [[ -z "$creative_job" ]]; then
+      printf 'The cycle did not reach the creative step, so there is no production plan yet.\n'
+      exit 0
+    fi
+    salience_request read "/v1/creative/runs/$creative_job" |
+      jq '{state, denial_reason: .output.denial_reason, production_plan: .output.production_plan}'
     ;;
   *)
     printf 'Unknown example: %s\n' "$example" >&2
