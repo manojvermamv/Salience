@@ -386,13 +386,11 @@ class Orchestrator:
         if gate == "evidence":
             claims = await self._evidence.pending_claims(spec.workspace_id, spec.content_program_id)
             if not claims:
-                # A lost save after the evidence decision leaves the claims verified; reuse that decision.
-                earlier = await self._reusable_approval(cycle, data, gate, None)
-                if earlier is not None and earlier.status == "approved":
-                    return await self._on_decision(
-                        replace(cycle, pending_approval_id=earlier.approval_id), goal, data, earlier
-                    )
-                return self._held(cycle, data, "Research produced no claims that could be checked.")
+                # Claims for this program were already verified (an earlier cycle, or a lost save after
+                # this one's decision). The brief stage still holds if the brief carries no verified claim.
+                return self._to(
+                    cycle, data, stage="brief", kind="stage_finished", summary="No new claims needed checking."
+                )
             subject: dict = {"claims": claims}
             summary = f"Check the {len(claims)} claims research found before a brief is written."
         elif gate == "create":
@@ -433,13 +431,11 @@ class Orchestrator:
             )
         return await self._on_decision(cycle, goal, data, approval)
 
-    async def _reusable_approval(
-        self, cycle: Cycle, data: dict, gate: Gate, digest: str | None
-    ) -> Approval | None:
+    async def _reusable_approval(self, cycle: Cycle, data: dict, gate: Gate, digest: str) -> Approval | None:
         """An approval this cycle opened at this gate whose save was lost, if any.
 
-        Matches on subject digest (any subject when digest is None), status pending or approved,
-        and not yet consumed by an applied gate decision.
+        Matches on subject digest, status pending or approved, and not yet consumed by an applied
+        gate decision.
         """
         used = set(data.get("used_approval_ids", []))
         for approval in await self._store.list_approvals():
@@ -448,7 +444,7 @@ class Orchestrator:
                 and approval.gate == gate
                 and approval.status in ("pending", "approved")
                 and approval.approval_id not in used
-                and (digest is None or approval.subject_sha256 == digest)
+                and approval.subject_sha256 == digest
             ):
                 return approval
         return None

@@ -198,10 +198,13 @@ async def test_no_claims_holds_cycle() -> None:
     env = await build("autonomous", claims=0)
     cycle = await env.orch.start_cycle(env.goal_id, OWNER)
     cycle = await env.orch.run_until_blocked(cycle.cycle_id)
-    assert (cycle.state, cycle.stage) == ("held", "evidence_gate")
+    assert (cycle.state, cycle.stage) == ("held", "brief")
     summary = await env.last_summary(cycle.cycle_id)
-    assert "no claims" in summary
+    assert summary == "The brief has no verified claims, so nothing can be written."
     assert cycle.data["held_reason"] == summary
+    summaries = [e.summary for e in await env.store.list_events(cycle.cycle_id)]
+    assert "No new claims needed checking." in summaries
+    assert await env.store.list_approvals() == []
     await env.assert_clean_summaries(cycle.cycle_id)
 
 
@@ -522,3 +525,40 @@ async def test_ids_in_outside_text_are_scrubbed_from_summaries() -> None:
     assert events[-1].summary == "The creative step was refused: budget a record is exhausted."
     assert events[-1].detail["reason"] == f"budget {record} is exhausted"
     await env.assert_clean_summaries(cycle.cycle_id)
+
+
+@pytest.mark.asyncio
+async def test_second_cycle_continues_when_claims_already_verified_autonomous() -> None:
+    env = await build("autonomous", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id="b")
+    first = await env.orch.start_cycle(env.goal_id, OWNER)
+    first = await env.orch.run_until_blocked(first.cycle_id)
+    assert len(env.evidence.verified) == 1
+    second = await env.orch.start_cycle(env.goal_id, OWNER)
+    second = await env.orch.run_until_blocked(second.cycle_id)
+    assert second.state == first.state == "completed"
+    own = [a for a in await env.store.list_approvals() if a.cycle_id == second.cycle_id]
+    assert "evidence" not in [a.gate for a in own]
+    summaries = [e.summary for e in await env.store.list_events(second.cycle_id)]
+    assert "No new claims needed checking." in summaries
+    await env.assert_clean_summaries(second.cycle_id)
+
+
+@pytest.mark.asyncio
+async def test_second_cycle_skips_evidence_request_in_approval_mode() -> None:
+    env = await build("approval", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id="b")
+    first = await env.orch.start_cycle(env.goal_id, OWNER)
+    first = await env.orch.run_until_blocked(first.cycle_id)
+    for gate in ("evidence", "create", "publish"):
+        await approve_pending(env, first.cycle_id, gate)
+        first = await env.orch.run_until_blocked(first.cycle_id)
+    assert first.state == "completed"
+    second = await env.orch.start_cycle(env.goal_id, OWNER)
+    second = await env.orch.run_until_blocked(second.cycle_id)
+    assert (second.state, second.stage) == ("waiting", "create_gate")
+    own = [a for a in await env.store.list_approvals() if a.cycle_id == second.cycle_id]
+    assert [a.gate for a in own] == ["create"]
+    for gate in ("create", "publish"):
+        await approve_pending(env, second.cycle_id, gate)
+        second = await env.orch.run_until_blocked(second.cycle_id)
+    assert second.state == "completed"
+    await env.assert_clean_summaries(second.cycle_id)
