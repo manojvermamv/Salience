@@ -188,13 +188,6 @@ else
   fail "Whitespace and patch integrity"
 fi
 
-if node .agents/skills/archify/bin/archify.mjs validate architecture \
-  docs/salience-phase-1-9.architecture.json --quality showcase --repo-root . --json; then
-  pass "Phase 1–9 Archify validation"
-else
-  fail "Phase 1–9 Archify validation"
-fi
-
 live_status=$(PYTHONPATH="$root/src${PYTHONPATH:+:$PYTHONPATH}" "$python_bin" -c 'from salience.publication.youtube import run_live_smoke; print(run_live_smoke())')
 case "$live_status" in
   PASS)

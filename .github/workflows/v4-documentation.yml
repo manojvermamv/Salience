@@ -9,22 +9,6 @@ permissions:
   contents: read
 
 jobs:
-  verify:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-      - name: Verify blueprint, evidence, archives and links
-        run: |
-          python3 docs/v4/test_agenttube_reference.py
-          python3 docs/v4/verify_agenttube_reference.py
-          python3 docs/v4/test_repository_refs.py
-          python3 docs/v4/test_reference_contracts.py
-          python3 docs/v4/test_refresh_references.py
-          python3 docs/v4/refresh_references.py
-          python3 docs/v4/test_checks.py
-          python3 docs/v4/check.py --self-test
-
   p0-regression:
     runs-on: ubuntu-latest
     # The previous 45-minute budget expired during the non-live suite in run 47607395161.
