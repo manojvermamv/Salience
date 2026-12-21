@@ -21,7 +21,6 @@ from salience.base.contracts import (
     CycleState,
     Gate,
     Goal,
-    GoalSpec,
     Stage,
     subject_digest,
 )
@@ -182,13 +181,18 @@ class Orchestrator:
                 raise ValueError("only a held cycle can be resumed")
             data = copy.deepcopy(cycle.data)
             attempts = data.setdefault("attempts", {})
-            used = attempts.get(cycle.stage, 0)
-            if used >= MAX_RESUMES:
-                raise ValueError("this step has been resumed too many times")
-            attempts[cycle.stage] = used + 1
             job_key = _JOB_KEYS.get(cycle.stage)
-            if job_key:
-                data.pop(job_key, None)
+            earlier = await self._earlier_run(cycle.stage, data.get(job_key)) if job_key else None
+            if earlier is not None and earlier.state not in _RUN_TERMINAL:
+                raise ValueError("The earlier run of this step has not stopped yet.")
+            if earlier is None or earlier.state != "succeeded":
+                # Retry under the next attempt. A run that succeeded meanwhile is kept for the next advance.
+                used = attempts.get(cycle.stage, 0)
+                if used >= MAX_RESUMES:
+                    raise ValueError("this step has been resumed too many times")
+                attempts[cycle.stage] = used + 1
+                if job_key:
+                    data.pop(job_key, None)
             data.pop("stage_started_at", None)
             data.pop("held_reason", None)
             updated = replace(cycle, state="running", data=data, pending_approval_id=None)
@@ -199,6 +203,17 @@ class Orchestrator:
         if cycle.stage in _GATES:
             return await self.advance(cycle_id)
         return saved
+
+    async def _earlier_run(self, stage: Stage, job_id: str | None) -> Any:
+        if not job_id:
+            return None
+        getters = {
+            "research": self._control.get_intelligence,
+            "brief": self._control.get_intelligence,
+            "creative": self._control.get_creative,
+            "publication": self._control.get_publication,
+        }
+        return await getters[stage](job_id)
 
     async def end(self, cycle_id: str, actor: Actor) -> Cycle:
         _require_owner(actor)
@@ -260,7 +275,9 @@ class Orchestrator:
     async def _halt_in_flight(self, cycle: Cycle, reason: str) -> None:
         if cycle.pending_approval_id:
             await self._approvals.cancel(cycle.pending_approval_id, reason)
-        job_id = cycle.data.get("publication_job_id")
+        await self._cancel_publication(cycle.data.get("publication_job_id"))
+
+    async def _cancel_publication(self, job_id: str | None) -> None:
         if not job_id:
             return
         run = await self._control.get_publication(job_id)
@@ -317,13 +334,15 @@ class Orchestrator:
         elapsed = self._clock() - datetime.fromisoformat(started_at)
         return elapsed > timedelta(seconds=STAGE_DEADLINE_SECONDS)
 
-    def _pending_or_failed(self, cycle: Cycle, data: dict, run: Any, started: bool) -> Step | None:
+    async def _pending_or_failed(self, cycle: Cycle, data: dict, run: Any, started: bool) -> Step | None:
         """Handle a run that has not succeeded. Returns None when nothing changed."""
         word = _STEP_WORDS[cycle.stage]
         if run is not None and run.state in _IN_FLIGHT:
             if started:
                 return self._to(cycle, data, kind="stage_started", summary=f"The {word} step started.")
             if self._past_deadline(data):
+                if cycle.stage == "publication":
+                    await self._cancel_publication(data.get("publication_job_id"))
                 return self._held(cycle, data, f"The {word} step has not finished after 15 minutes.")
             return None
         if run is None:
@@ -347,7 +366,7 @@ class Orchestrator:
             self._control.get_intelligence,
         )
         if run is None or run.state != "succeeded":
-            return self._pending_or_failed(cycle, data, run, started)
+            return await self._pending_or_failed(cycle, data, run, started)
         opportunities = run.output.get("opportunity_ids") or []
         if not opportunities:
             return self._held(cycle, data, "Research found nothing worth making.")
@@ -378,7 +397,7 @@ class Orchestrator:
             self._control.get_intelligence,
         )
         if run is None or run.state != "succeeded":
-            return self._pending_or_failed(cycle, data, run, started)
+            return await self._pending_or_failed(cycle, data, run, started)
         brief_id = run.output.get("content_brief_id")
         brief = await self._control.get_content_brief(brief_id) if brief_id else None
         if brief is None or not brief.claim_ids:
@@ -404,7 +423,7 @@ class Orchestrator:
             self._control.get_creative,
         )
         if run is None or run.state != "succeeded":
-            return self._pending_or_failed(cycle, data, run, started)
+            return await self._pending_or_failed(cycle, data, run, started)
         data["ready_package_id"] = run.output.get("ready_package_id")
         if not data["ready_package_id"]:
             if spec.max_cycle_spend_micros == 0:
@@ -453,7 +472,7 @@ class Orchestrator:
             self._control.get_publication,
         )
         if run is None or run.state != "succeeded":
-            return self._pending_or_failed(cycle, data, run, started)
+            return await self._pending_or_failed(cycle, data, run, started)
         return self._to(cycle, data, state="completed", kind="completed", summary="Published.", notify=True)
 
     # Gates
@@ -461,19 +480,24 @@ class Orchestrator:
     async def _open_gate(self, cycle: Cycle, goal: Goal, data: dict) -> Step | None:
         spec = goal.spec
         gate = _GATES[cycle.stage]
-        if policy.approver_for(spec.mode, gate, spec.overrides) is None:
+        approver = policy.approver_for(spec.mode, gate, spec.overrides)
+        if approver is None:
             return self._mode_gone(cycle, data)
         if gate == "evidence":
             claims = await self._evidence.pending_claims(spec.workspace_id, spec.content_program_id)
-            if claims:
-                subject: dict = {"claims": claims}
+            if approver == "person":
+                verified = await self._evidence.verified_claims(spec.workspace_id, spec.content_program_id)
+                automated = _automated(verified)
+                if not claims and not automated:
+                    return self._continue_to_brief(cycle, data, verified)
+                subject: dict = {"claims": claims + automated}
+                summary = _person_evidence_summary(len(claims), len(automated))
+            elif claims:
+                subject = {"claims": claims}
                 summary = f"Check the {len(claims)} claims research found before a brief is written."
             else:
                 verified = await self._evidence.verified_claims(spec.workspace_id, spec.content_program_id)
-                recheck = _automated_recheck(spec, verified)
-                if recheck is None:
-                    return self._continue_to_brief(cycle, data, verified)
-                subject, summary = recheck
+                return self._continue_to_brief(cycle, data, verified)
         elif gate == "create":
             subject = {
                 "brief_id": data["brief_id"],
@@ -496,13 +520,9 @@ class Orchestrator:
                 "capability_profile_version": target.capability_profile_version,
             }
             summary = "Allow the finished video to be published."
-        approval = await self._reusable_approval(cycle, data, gate, subject_digest(subject))
+        approval = await self._reusable_approval(cycle, data, gate, subject_digest(subject), approver)
         if approval is None:
-            try:
-                approval = await self._approvals.open(goal, cycle.cycle_id, gate, subject, summary)
-            except ValueError:
-                # The mode changed between reading the goal and opening the request.
-                return self._mode_gone(cycle, data)
+            approval = await self._approvals.open(goal, cycle.cycle_id, gate, subject, summary)
         cycle = replace(cycle, pending_approval_id=approval.approval_id)
         if approval.status == "pending":
             return self._to(
@@ -533,20 +553,28 @@ class Orchestrator:
             detail={"verified_by": reviewers},
         )
 
-    async def _reusable_approval(self, cycle: Cycle, data: dict, gate: Gate, digest: str) -> Approval | None:
+    async def _reusable_approval(
+        self, cycle: Cycle, data: dict, gate: Gate, digest: str, approver: str
+    ) -> Approval | None:
         """An approval this cycle opened at this gate whose save was lost, if any.
 
         Matches on subject digest, status pending or approved, and not yet consumed by an applied
-        gate decision.
+        gate decision. A person gate reuses only a person request; a pending automated leftover is
+        cancelled instead, and one decided by a rule or the AI is never reused.
         """
         used = set(data.get("used_approval_ids", []))
         for approval in await self._store.list_approvals(cycle_id=cycle.cycle_id):
             if (
-                approval.gate == gate
-                and approval.status in ("pending", "approved")
-                and approval.approval_id not in used
-                and approval.subject_sha256 == digest
+                approval.gate != gate
+                or approval.status not in ("pending", "approved")
+                or approval.approval_id in used
             ):
+                continue
+            if approver == "person" and approval.approver_kind != "person":
+                if approval.status == "pending":
+                    await self._approvals.cancel(approval.approval_id, "superseded by a person request")
+                continue
+            if approval.subject_sha256 == digest:
                 return approval
         return None
 
@@ -632,26 +660,30 @@ def _checked_by_person(reviewed_by: str | None) -> bool:
     return bool(reviewed_by) and (reviewed_by.startswith("owner") or reviewed_by.startswith("reviewer:"))
 
 
-def _automated_recheck(spec: GoalSpec, verified: list[dict]) -> tuple[dict, str] | None:
-    """Subject and summary of a person request over claims only an automated reviewer approved, if one is due."""
-    if policy.approver_for(spec.mode, "evidence", spec.overrides) != "person":
-        return None
-    automated = [c for c in verified if not _checked_by_person(c["reviewed_by"])]
+def _automated(verified: list[dict]) -> list[dict]:
+    """Verified claims that no person checked, shaped as evidence-request claims."""
+    return [
+        {
+            "claim_id": c["claim_id"],
+            "text": c["text"],
+            "supporting": 1,
+            "contradicting": 0,
+            "previously_reviewed_by": c["reviewed_by"],
+        }
+        for c in verified
+        if not _checked_by_person(c["reviewed_by"])
+    ]
+
+
+def _person_evidence_summary(pending: int, automated: int) -> str:
     if not automated:
-        return None
-    subject = {
-        "claims": [
-            {
-                "claim_id": c["claim_id"],
-                "text": c["text"],
-                "supporting": 1,
-                "contradicting": 0,
-                "previously_reviewed_by": c["reviewed_by"],
-            }
-            for c in automated
-        ]
-    }
-    return subject, f"Check the {len(automated)} claims an automated reviewer approved earlier."
+        return f"Check the {pending} claims research found before a brief is written."
+    if not pending:
+        return f"Check the {automated} claims an automated reviewer approved earlier."
+    return (
+        f"Check the {pending + automated} claims research found, including {automated} "
+        "an automated reviewer approved earlier."
+    )
 
 
 def _require_owner(actor: Actor) -> None:

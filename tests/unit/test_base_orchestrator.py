@@ -769,6 +769,8 @@ async def test_stage_that_never_finishes_is_held_after_the_deadline() -> None:
     assert (cycle.state, cycle.stage) == ("held", "creative")
     assert await env.last_summary(cycle.cycle_id) == "The creative step has not finished after 15 minutes."
     assert (await env.store.list_notifications())[-1].kind == "held"
+    job_id = cycle.data["creative_job_id"]
+    env.pipeline._creative_runs[job_id] = replace(env.pipeline._creative_runs[job_id], state="failed")
     cycle = await env.orch.resume(cycle.cycle_id, OWNER)
     assert "stage_started_at" not in cycle.data
     cycle = await env.orch.advance(cycle.cycle_id)
@@ -776,6 +778,58 @@ async def test_stage_that_never_finishes_is_held_after_the_deadline() -> None:
     assert len(keys) == 2 and len(set(keys)) == 2
     assert cycle.data["stage_started_at"] == env.clock.now.isoformat()
     await env.assert_clean_summaries(cycle.cycle_id)
+
+
+async def _held_past_deadline(env: Env, stage: str) -> Cycle:
+    env.pipeline.stall = {stage}
+    cycle = await env.orch.start_cycle(env.goal_id, OWNER)
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    assert (cycle.state, cycle.stage) == ("running", stage)
+    env.clock.now += timedelta(seconds=901)
+    return await env.orch.advance(cycle.cycle_id)
+
+
+@pytest.mark.asyncio
+async def test_resume_refuses_while_the_earlier_run_is_still_going_and_reuses_it_once_it_succeeds() -> None:
+    env = await build("autonomous", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id=BUDGET)
+    cycle = await _held_past_deadline(env, "creative")
+    assert (cycle.state, cycle.stage) == ("held", "creative")
+    job_id = cycle.data["creative_job_id"]
+    with pytest.raises(ValueError, match="The earlier run of this step has not stopped yet."):
+        await env.orch.resume(cycle.cycle_id, OWNER)
+    unchanged = await env.store.get_cycle(cycle.cycle_id)
+    assert unchanged == cycle
+    assert unchanged.data["attempts"] == {}
+    env.pipeline._creative_runs[job_id] = replace(env.pipeline._creative_runs[job_id], state="succeeded")
+    cycle = await env.orch.resume(cycle.cycle_id, OWNER)
+    assert cycle.state == "running"
+    assert cycle.data["creative_job_id"] == job_id
+    assert cycle.data["attempts"] == {}
+    env.pipeline.stall = set()
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    assert cycle.state == "completed"
+    assert env.methods().count("start_creative") == 1
+
+
+@pytest.mark.asyncio
+async def test_publication_past_the_deadline_is_cancelled_when_held() -> None:
+    env = await build("autonomous", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id=BUDGET)
+    cancelled = []
+    original = env.pipeline.cancel_publication
+
+    async def spy(job):
+        cancelled.append(job)
+        return await original(job)
+
+    env.pipeline.cancel_publication = spy
+    cycle = await _held_past_deadline(env, "publication")
+    assert (cycle.state, cycle.stage) == ("held", "publication")
+    assert cancelled == [cycle.data["publication_job_id"]]
+    assert (await env.pipeline.get_publication(cycle.data["publication_job_id"])).state == "cancelled"
+    cycle = await env.orch.resume(cycle.cycle_id, OWNER)
+    cycle = await env.orch.advance(cycle.cycle_id)
+    assert env.methods().count("start_publication") == 2
+    assert len(cancelled) == 1
 
 
 @pytest.mark.asyncio
@@ -808,3 +862,74 @@ async def test_mode_tightened_while_a_stage_is_running_lets_that_stage_finish() 
     cycle = await env.orch.run_until_blocked(cycle.cycle_id)
     assert cycle.state == "ended_at_ceiling"
     assert await env.last_summary(cycle.cycle_id) == "Research finished, and this goal's mode stops after research."
+
+
+@pytest.mark.asyncio
+async def test_person_evidence_request_includes_claims_an_ai_verified_earlier() -> None:
+    env = await build("autonomous", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id=BUDGET)
+    first = await env.orch.start_cycle(env.goal_id, OWNER)
+    first = await env.orch.run_until_blocked(first.cycle_id)
+    (ai_claim,) = env.evidence.verified
+    new_claim = env.evidence.add(WS, PROG, "a new claim", supporting=1)
+    await env.store.set_mode(env.goal_id, "approval", {})
+    second = await env.orch.start_cycle(env.goal_id, OWNER)
+    second = await env.orch.run_until_blocked(second.cycle_id)
+    assert (second.state, second.stage) == ("waiting", "evidence_gate")
+    own = [a for a in await env.store.list_approvals(cycle_id=second.cycle_id)]
+    assert [a.gate for a in own] == ["evidence"]
+    approval = own[0]
+    assert approval.summary == "Check the 2 claims research found, including 1 an automated reviewer approved earlier."
+    claims = {c["claim_id"]: c for c in approval.subject["claims"]}
+    assert set(claims) == {ai_claim, new_claim}
+    assert claims[ai_claim]["previously_reviewed_by"] == "ai:fixture-approver"
+    assert "previously_reviewed_by" not in claims[new_claim]
+    await approve_pending(env, second.cycle_id, "evidence")
+    second = await env.orch.run_until_blocked(second.cycle_id)
+    assert (second.state, second.stage) == ("waiting", "create_gate")
+    assert env.evidence.reviewed_by == {ai_claim: "owner", new_claim: "owner"}
+    await env.assert_clean_summaries(second.cycle_id)
+
+
+@pytest.mark.asyncio
+async def test_ai_approval_from_a_lost_save_is_not_reused_for_a_person_gate() -> None:
+    env = await build("autonomous", publish=PUBLISH, store_cls=LosingStore)
+    env.store.lose_when = lambda c: c.stage == "brief"
+    original = env.evidence.verify_claims
+    calls = {"n": 0}
+
+    async def lost_verification(*args):
+        # The lost step's verification did not land either, so the claim is still pending.
+        calls["n"] += 1
+        return 0 if calls["n"] == 1 else await original(*args)
+
+    env.evidence.verify_claims = lost_verification
+    cycle = await env.orch.start_cycle(env.goal_id, OWNER)
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    assert env.store.lost == 1
+    assert (cycle.state, cycle.stage) == ("running", "evidence_gate")
+    (ai_approval,) = await env.store.list_approvals()
+    assert (ai_approval.status, ai_approval.decided_by) == ("approved", "ai:fixture-approver")
+    await env.store.set_mode(env.goal_id, "approval", {})
+    cycle = await env.orch.advance(cycle.cycle_id)
+    assert (cycle.state, cycle.stage) == ("waiting", "evidence_gate")
+    assert cycle.pending_approval_id != ai_approval.approval_id
+    request = await env.store.get_approval(cycle.pending_approval_id)
+    assert (request.approver_kind, request.status) == ("person", "pending")
+    assert env.evidence.verified == set()
+
+
+@pytest.mark.asyncio
+async def test_pending_auto_leftover_is_cancelled_when_a_person_request_opens() -> None:
+    env = await build("approval", publish=PUBLISH)
+    cycle = await env.orch.start_cycle(env.goal_id, OWNER)
+    cycle = await env.orch.advance(cycle.cycle_id)
+    assert (cycle.state, cycle.stage) == ("running", "evidence_gate")
+    claims = await env.evidence.pending_claims(WS, PROG)
+    leftover = await env.store.create_approval(
+        workspace_id=WS, cycle_id=cycle.cycle_id, gate="evidence", approver_kind="auto",
+        subject={"claims": claims}, summary="s", expires_at=env.clock.now + timedelta(days=1),
+    )
+    cycle = await env.orch.advance(cycle.cycle_id)
+    assert cycle.state == "waiting" and cycle.pending_approval_id != leftover.approval_id
+    gone = await env.store.get_approval(leftover.approval_id)
+    assert (gone.status, gone.reason) == ("cancelled", "superseded by a person request")

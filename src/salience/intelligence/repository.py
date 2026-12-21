@@ -323,9 +323,9 @@ class IntelligenceRepository:
         await self._thread_no_result(
             """
             UPDATE claims SET verification_status = %s, confidence = %s, updated_at = CURRENT_TIMESTAMP
-            WHERE id = %s
+            WHERE id = %s AND NOT (%s = 'verified' AND verification_status = 'contradicted')
             """,
-            (status, confidence, claim_id),
+            (status, confidence, claim_id, status),
         )
 
     async def link_claim_evidence(

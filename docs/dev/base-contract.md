@@ -28,7 +28,7 @@ A goal can force a person onto any single gate with `overrides`, for example `{"
 | `create` | a brief with verified claims exists | creative work for that brief |
 | `publish` | a ready package and a publish target exist | publishing that package to that account |
 
-Evidence belongs to the claim, not the cycle. When a later cycle on the same program finds no unchecked claims, a goal whose evidence gate is answered by a person still asks a person to re-check any verified claim that only an automated reviewer (or the research step itself) approved. Otherwise the cycle goes on to the brief, and its timeline names who checked the claims, for example "The research claims were already checked by owner."
+Evidence belongs to the claim, not the cycle. When a later cycle on the same program finds no unchecked claims, a goal whose evidence gate is answered by a person still asks a person to re-check any verified claim that only an automated reviewer (or the research step itself) approved. Those claims are also added to any evidence request a person answers, next to the new claims, and a request an automated reviewer decided is never reused for a person gate. Otherwise the cycle goes on to the brief, and its timeline names who checked the claims, for example "The research claims were already checked by owner."
 
 ## What no mode can switch off
 
@@ -43,7 +43,7 @@ Evidence belongs to the claim, not the cycle. When a later cycle on the same pro
 
 The cycle is parked as `held` with the reason, and the owner is notified. The owner can resume it (up to three times per stage) or end it.
 
-- A stage that is still running 15 minutes after it started is held with "The <step> step has not finished after 15 minutes." Resuming starts it again under a new attempt.
+- A stage that is still running 15 minutes after it started is held with "The <step> step has not finished after 15 minutes." (a publication that overruns is cancelled first). A step whose earlier run is still going cannot be resumed; if it never stops, end the cycle and start a new one. If the earlier run has succeeded by then, resuming uses its result; otherwise resuming starts the step again under a new attempt.
 - If moving a cycle forward fails with an internal error three times in a row, the background runner parks it as `held` ("This cycle hit an internal error and was parked.", with the error in the event detail). One failing cycle never stops the runner from moving the others.
 - If the goal's mode is changed so that it no longer reaches the next stage or gate, the cycle ends at the ceiling with "This goal's mode no longer includes this step." before opening that gate or starting that stage. A stage already running is left to finish.
 
@@ -71,7 +71,7 @@ All routes are under `/v1/base` and take `Authorization: Bearer <token>`.
 | `POST /reviewers` | owner | invite a reviewer |
 | `GET /notifications` | owner | what was sent |
 
-Ids are UUIDs: a malformed or unknown id is a 404, and a goal whose workspace, program or budget id is not a UUID, or whose workspace does not exist, is a 422. The base routes exist only when the app has a control token. A decision or a new cycle that was saved is reported as saved even if moving the cycle forward afterwards fails; the runner retries it.
+Ids are UUIDs: a malformed or unknown id is a 404, and a goal whose workspace, program or budget id is not a UUID, or whose workspace or content program does not exist (or whose program belongs to another workspace), is refused with 422. The base routes exist only when the app has a control token. A decision or a new cycle that was saved is reported as saved even if moving the cycle forward afterwards fails; the runner retries it.
 
 Set `BASE_NOTIFY_WEBHOOK_URL` (https, or http on loopback) to have notifications posted to a webhook as well as logged. Set `BASE_RUNNER_ENABLED=false` to stop the background runner that moves cycles forward.
 

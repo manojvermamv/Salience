@@ -104,3 +104,9 @@ def test_actor_labels():
     assert Actor("ai", "m").label == "ai:m"
     assert Actor("owner").is_person and Actor("reviewer", "a").is_person
     assert not Actor("rule", "r").is_person
+
+
+def test_goal_ids_are_stored_in_canonical_form():
+    spec = GoalSpec(**{**BASE, "workspace_id": WS.upper()})
+    assert spec.workspace_id == WS
+    assert PublishTarget(publisher_account_id=ACCT.replace("-", ""), budget_id=BUDGET).publisher_account_id == ACCT

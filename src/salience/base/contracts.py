@@ -26,14 +26,13 @@ ApprovalStatus = Literal["pending", "approved", "rejected", "expired", "cancelle
 
 
 def _uuid_string(value: str | None) -> str | None:
-    """Ids stay typed str, but must parse as a UUID so a bad one is a 422, not a database error."""
+    """Ids stay typed str, but must parse as a UUID (stored in canonical form) so a bad one is a 422."""
     if value is None:
         return value
     try:
-        UUID(value)
+        return str(UUID(value))
     except (TypeError, ValueError):
         raise ValueError("must be a UUID") from None
-    return value
 
 
 class PublishTarget(BaseModel):

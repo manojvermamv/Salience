@@ -253,3 +253,10 @@ async def test_stored_contradiction_sticks(computed, confidence) -> None:
     repository, claim_id = await _claim_in_new_program("merge-sticks", "contradicted", 0.0)
     assert await reconcile_claim_status(repository, claim_id, computed, confidence) == ("contradicted", 0.0)
     assert await repository.claim_status(claim_id) == ("contradicted", 0.0)
+
+
+@pytest.mark.asyncio
+async def test_update_to_verified_never_overwrites_a_contradiction() -> None:
+    repository, claim_id = await _claim_in_new_program("merge-guard", "contradicted", 0.0)
+    await repository.update_claim_status(claim_id, "verified", 0.8)
+    assert await repository.claim_status(claim_id) == ("contradicted", 0.0)
