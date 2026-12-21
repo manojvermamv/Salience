@@ -1,0 +1,339 @@
+import os
+from datetime import UTC, datetime, timedelta
+from uuid import uuid4
+
+import psycopg
+import pytest
+import pytest_asyncio
+
+from salience.base.approvals import ApprovalService, FixtureAIReviewer
+from salience.base.contracts import Actor, GoalSpec, PublishTarget, subject_digest
+from salience.base.orchestrator import Orchestrator
+from salience.base.postgres import PostgresBaseStore, PostgresEvidence
+from salience.base.store import Conflict, InMemoryEvidence, NewEvent, NotFound
+from salience.intelligence.contracts import ClaimInput, FetchInput, SourceInput
+from salience.intelligence.repository import IntelligenceRepository
+from salience.workflows.persistence import CanonicalJobStore
+from support.base_fakes import FakePipeline
+
+DATABASE_URL = os.environ.get("TEST_DATABASE_URL", "")
+
+
+@pytest_asyncio.fixture
+async def seeded():
+    store = CanonicalJobStore(DATABASE_URL)
+    workspace = await store.create_workspace(slug=f"base-{uuid4().hex}", display_name="Base postgres")
+    program = await store.create_content_program(
+        workspace_id=workspace.workspace_id, slug="loop", name="Loop", niche="Urban gardening"
+    )
+    return workspace.workspace_id, program.content_program_id
+
+
+def spec_for(seeded, **kwargs) -> GoalSpec:
+    workspace_id, program_id = seeded
+    return GoalSpec(workspace_id=workspace_id, content_program_id=program_id, niche="gardens", **kwargs)
+
+
+def sql(statement: str, values: tuple = ()):
+    with psycopg.connect(DATABASE_URL) as connection:
+        cursor = connection.execute(statement, values)
+        return cursor.fetchall() if cursor.description else None
+
+
+@pytest.mark.asyncio
+async def test_goal_round_trip_and_mode_and_stop(seeded) -> None:
+    store = PostgresBaseStore(DATABASE_URL)
+    spec = spec_for(seeded, mode="approval", overrides={"publish": "person"})
+    goal = await store.create_goal(spec)
+    assert (await store.get_goal(goal.goal_id)) == goal
+    assert goal.spec == spec and goal.revision == 1 and not goal.stopped
+    changed = await store.set_mode(goal.goal_id, "autonomous", {})
+    assert changed.spec.mode == "autonomous" and changed.revision == 2
+    stopped = await store.stop_goal(goal.goal_id)
+    assert stopped.stopped and stopped.revision == 3
+    assert (await store.stop_goal(goal.goal_id)).revision == 3
+    with pytest.raises(NotFound):
+        await store.get_goal(str(uuid4()))
+
+
+@pytest.mark.asyncio
+async def test_save_cycle_with_stale_revision_conflicts(seeded) -> None:
+    store = PostgresBaseStore(DATABASE_URL)
+    goal = await store.create_goal(spec_for(seeded))
+    cycle = await store.create_cycle(goal.goal_id, [])
+    assert (cycle.state, cycle.stage, cycle.revision) == ("running", "research", 1)
+    from dataclasses import replace
+
+    saved = await store.save_cycle(replace(cycle, stage="brief", data={"a": 1}), [])
+    assert saved.revision == 2
+    with pytest.raises(Conflict):
+        await store.save_cycle(replace(cycle, stage="creative"), [])
+    stored = await store.get_cycle(cycle.cycle_id)
+    assert (stored.stage, stored.data) == ("brief", {"a": 1})
+    assert [c.cycle_id for c in await store.list_cycles(goal.goal_id)] == [cycle.cycle_id]
+    assert cycle.cycle_id in [c.cycle_id for c in await store.list_active_cycles()]
+
+
+@pytest.mark.asyncio
+async def test_events_are_ordered_append_only_and_notify(seeded) -> None:
+    store = PostgresBaseStore(DATABASE_URL)
+    goal = await store.create_goal(spec_for(seeded))
+    cycle = await store.create_cycle(goal.goal_id, [NewEvent("started", "The cycle started.")])
+    await store.save_cycle(
+        cycle,
+        [
+            NewEvent("one", "First thing happened.", {"x": 1}),
+            NewEvent("approval_requested", "Your approval is needed.", {"gate": "evidence"}, notify=True),
+        ],
+    )
+    events = await store.list_events(cycle.cycle_id)
+    assert [e.seq for e in events] == [1, 2, 3]
+    assert [e.kind for e in events] == ["started", "one", "approval_requested"]
+    assert events[1].detail == {"x": 1}
+    with pytest.raises(psycopg.Error):
+        sql("UPDATE base_cycle_events SET summary = 'x' WHERE cycle_id = %s", (cycle.cycle_id,))
+    with pytest.raises(psycopg.Error):
+        sql("DELETE FROM base_cycle_events WHERE cycle_id = %s", (cycle.cycle_id,))
+    mine = [n for n in await store.list_notifications() if n.cycle_id == cycle.cycle_id]
+    assert len(mine) == 1
+    note = mine[0]
+    assert (note.kind, note.workspace_id, note.attempts, note.delivered_at) == (
+        "approval_requested",
+        seeded[0],
+        0,
+        None,
+    )
+    assert note.detail == {"gate": "evidence"}
+    await store.mark_notification(note.notification_id, delivered=False)
+    await store.mark_notification(note.notification_id, delivered=True)
+    again = [n for n in await store.list_notifications() if n.notification_id == note.notification_id][0]
+    assert again.attempts == 2 and again.delivered_at is not None
+    assert note.notification_id not in [n.notification_id for n in await store.list_notifications(True)]
+    with pytest.raises(NotFound):
+        await store.mark_notification(str(uuid4()), delivered=True)
+
+
+async def make_approval(store, seeded, cycle_id, gate="evidence", subject=None, expires=None, kind="auto"):
+    return await store.create_approval(
+        workspace_id=seeded[0],
+        cycle_id=cycle_id,
+        gate=gate,
+        approver_kind=kind,
+        subject=subject or {"claims": ["c1"]},
+        summary="Review this.",
+        expires_at=expires or datetime.now(UTC) + timedelta(hours=1),
+    )
+
+
+@pytest.mark.asyncio
+async def test_approval_create_resolve_and_second_resolve_conflicts(seeded) -> None:
+    store = PostgresBaseStore(DATABASE_URL)
+    goal = await store.create_goal(spec_for(seeded))
+    cycle = await store.create_cycle(goal.goal_id, [])
+    subject = {"claims": ["c1"], "nested": {"k": [1, 2]}}
+    approval = await make_approval(store, seeded, cycle.cycle_id, subject=subject)
+    assert approval.status == "pending" and approval.subject == subject
+    assert approval.subject_sha256 == subject_digest(subject)
+    assert (await store.get_approval(approval.approval_id)) == approval
+    assert approval.approval_id in [a.approval_id for a in await store.list_approvals("pending")]
+    resolved = await store.resolve_approval(
+        approval.approval_id, status="approved", decided_by="owner", reason="ok"
+    )
+    assert (resolved.status, resolved.decided_by, resolved.reason) == ("approved", "owner", "ok")
+    assert resolved.decided_at is not None
+    row = sql(
+        "SELECT status, decided_by, decision_reason, request_context->>'schema_version' "
+        "FROM approval_requests WHERE id = %s",
+        (approval.approval_id,),
+    )[0]
+    assert row == ("approved", "owner", "ok", "salience.base-approval.v1")
+    with pytest.raises(Conflict):
+        await store.resolve_approval(approval.approval_id, status="rejected", decided_by="owner", reason="no")
+    assert (await store.get_approval(approval.approval_id)).status == "approved"
+    assert approval.approval_id not in [a.approval_id for a in await store.list_approvals("pending")]
+    with pytest.raises(NotFound):
+        await store.get_approval(str(uuid4()))
+
+
+@pytest.mark.asyncio
+async def test_publish_approval_maps_to_publication_effect(seeded) -> None:
+    store = PostgresBaseStore(DATABASE_URL)
+    goal = await store.create_goal(spec_for(seeded))
+    cycle = await store.create_cycle(goal.goal_id, [])
+    package_id = str(uuid4())
+    publish = await make_approval(store, seeded, cycle.cycle_id, "publish", {"ready_package_id": package_id})
+    evidence = await make_approval(store, seeded, cycle.cycle_id, "evidence")
+    effect = lambda a: sql("SELECT effect_type FROM approval_requests WHERE id = %s", (a.approval_id,))[0][0]
+    assert effect(publish) == "publication"
+    assert effect(evidence) == "base.evidence"
+    assert sql(
+        "SELECT request_context @> %s::jsonb FROM approval_requests WHERE id = %s",
+        ('{"ready_package_id": "%s"}' % package_id, publish.approval_id),
+    )[0][0]
+    assert (await store.get_approval(publish.approval_id)).subject == {"ready_package_id": package_id}
+    assert (await store.get_approval(publish.approval_id)).gate == "publish"
+
+
+@pytest.mark.asyncio
+async def test_escalate_and_list_due_approvals(seeded) -> None:
+    store = PostgresBaseStore(DATABASE_URL)
+    goal = await store.create_goal(spec_for(seeded))
+    cycle = await store.create_cycle(goal.goal_id, [])
+    now = datetime.now(UTC)
+    due = await make_approval(store, seeded, cycle.cycle_id, expires=now - timedelta(minutes=1))
+    later = await make_approval(store, seeded, cycle.cycle_id, expires=now + timedelta(hours=2))
+    done = await make_approval(store, seeded, cycle.cycle_id, expires=now - timedelta(minutes=1))
+    await store.resolve_approval(done.approval_id, status="rejected", decided_by="owner", reason="no")
+    ids = [a.approval_id for a in await store.list_due_approvals(now)]
+    assert due.approval_id in ids and later.approval_id not in ids and done.approval_id not in ids
+    escalated = await store.escalate_approval(later.approval_id)
+    assert escalated.approver_kind == "person"
+    assert (await store.get_approval(later.approval_id)).approver_kind == "person"
+    with pytest.raises(Conflict):
+        await store.escalate_approval(done.approval_id)
+
+
+@pytest.mark.asyncio
+async def test_list_approvals_ignores_other_approval_rows(seeded) -> None:
+    store = PostgresBaseStore(DATABASE_URL)
+    sql(
+        "INSERT INTO approval_requests (workspace_id, effect_type, request_context, requested_by) "
+        "VALUES (%s, 'other', '{}'::jsonb, 'someone')",
+        (seeded[0],),
+    )
+    assert all(a.gate in ("evidence", "create", "publish") for a in await store.list_approvals())
+
+
+@pytest.mark.asyncio
+async def test_members(seeded) -> None:
+    store = PostgresBaseStore(DATABASE_URL)
+    await store.create_goal(spec_for(seeded))
+    name = f"reviewer-{uuid4().hex[:8]}"
+    token = uuid4().hex
+    assert await store.add_member(name, token) == name
+    assert await store.find_member(token) == name
+    assert await store.find_member("nope") is None
+    with pytest.raises(Conflict):
+        await store.add_member(name, uuid4().hex)
+    with pytest.raises(Conflict):
+        await store.add_member(f"other-{uuid4().hex[:8]}", token)
+
+
+@pytest.mark.asyncio
+async def test_pending_and_verify_claims(seeded) -> None:
+    workspace_id, program_id = seeded
+    repository = IntelligenceRepository(DATABASE_URL)
+    source_id = await repository.record_source(
+        workspace_id=workspace_id,
+        program_id=program_id,
+        source=SourceInput(
+            source_key="rss",
+            version="v1",
+            connector="rss_atom",
+            trust_level="untrusted_external",
+            configuration={"url": "https://feeds.example/x.xml"},
+        ),
+        trace_id="t1",
+    )
+    fetch_id = await repository.record_fetch(
+        workspace_id=workspace_id,
+        program_id=program_id,
+        fetch=FetchInput(
+            source_id=source_id,
+            resource_identity="guid-1",
+            window_key="w",
+            request_fingerprint="fp",
+            canonical_url="https://feeds.example/x/1",
+            raw_hash="a" * 64,
+        ),
+        trace_id="t2",
+    )
+    evidence_id = await repository.record_evidence(
+        workspace_id=workspace_id,
+        program_id=program_id,
+        source_id=source_id,
+        fetch_id=fetch_id,
+        source_uri="https://feeds.example/x/1",
+        content={"title": "t"},
+        content_hash="a" * 64,
+        idempotency_key="ev-1",
+        trace_id="t3",
+        source_identity="guid-1",
+        fetched_at=datetime(2026, 12, 1, tzinfo=UTC),
+    )
+    claim_id = await repository.record_claim(
+        workspace_id=workspace_id,
+        program_id=program_id,
+        claim=ClaimInput(fingerprint="c-1", text="Seasonal checklists matter"),
+        trace_id="t4",
+    )
+    await repository.link_claim_evidence(
+        claim_id=claim_id, evidence_id=evidence_id, relation="supporting", trace_id="t5"
+    )
+    evidence = PostgresEvidence(DATABASE_URL)
+    pending = await evidence.pending_claims(workspace_id, program_id)
+    assert pending == [
+        {"claim_id": claim_id, "text": "Seasonal checklists matter", "supporting": 1, "contradicting": 0}
+    ]
+    assert await evidence.pending_claims(workspace_id, str(uuid4())) == []
+    # Wrong program or workspace verifies nothing.
+    assert await evidence.verify_claims(workspace_id, str(uuid4()), [claim_id], "owner") == 0
+    assert await evidence.verify_claims(str(uuid4()), program_id, [claim_id], "owner") == 0
+    assert await evidence.verify_claims(workspace_id, program_id, [claim_id], "owner") == 1
+    assert await evidence.pending_claims(workspace_id, program_id) == []
+    assert await repository.claim_status(claim_id) == ("verified", 0.8)
+    provenance = sql("SELECT provenance FROM claims WHERE id = %s", (claim_id,))[0][0]
+    assert provenance["reviewed_by"] == "owner" and "reviewed_at" in provenance
+    assert await evidence.verify_claims(workspace_id, program_id, [claim_id], "owner") == 0
+
+
+@pytest.mark.asyncio
+async def test_approval_mode_walks_to_completed_on_postgres(seeded) -> None:
+    workspace_id, program_id = seeded
+    store = PostgresBaseStore(DATABASE_URL)
+    memory_evidence = InMemoryEvidence()
+    memory_evidence.add(workspace_id, program_id, "claim 0", supporting=1)
+    pipeline = FakePipeline(memory_evidence)
+    pipeline.register(workspace_id, program_id, "n")
+    approvals = ApprovalService(store, ai=FixtureAIReviewer())
+    orch = Orchestrator(store=store, control=pipeline, approvals=approvals, evidence=memory_evidence)
+    spec = GoalSpec(
+        workspace_id=workspace_id,
+        content_program_id=program_id,
+        niche="n",
+        mode="approval",
+        publish=PublishTarget(publisher_account_id="acct", budget_id="pub-budget"),
+        max_cycle_spend_micros=1,
+        creative_budget_id="b",
+    )
+    goal = await store.create_goal(spec)
+    owner = Actor("owner")
+    cycle = await orch.start_cycle(goal.goal_id, owner)
+    cycle = await orch.run_until_blocked(cycle.cycle_id)
+    assert (cycle.state, cycle.stage) == ("waiting", "evidence_gate")
+    for gate, next_stage in (("evidence", "create_gate"), ("create", "publish_gate")):
+        cycle = await _approve(store, approvals, orch, cycle, gate)
+        assert (cycle.state, cycle.stage) == ("waiting", next_stage)
+    cycle = await _approve(store, approvals, orch, cycle, "publish")
+    assert cycle.state == "completed"
+    mine = [a for a in await store.list_approvals() if a.cycle_id == cycle.cycle_id]
+    assert len(mine) == 3 and all(a.decided_by == "owner" for a in mine)
+    notes = [n for n in await store.list_notifications() if n.cycle_id == cycle.cycle_id]
+    assert len([n for n in notes if n.kind == "approval_requested"]) == 3
+    events = await store.list_events(cycle.cycle_id)
+    assert [e.seq for e in events] == list(range(1, len(events) + 1))
+
+
+async def _approve(store, approvals, orch, cycle, gate):
+    cycle = await store.get_cycle(cycle.cycle_id)
+    assert cycle.state == "waiting"
+    approval = await store.get_approval(cycle.pending_approval_id)
+    assert approval.gate == gate
+    await approvals.decide(
+        approval.approval_id,
+        actor=Actor("owner"),
+        action="approve",
+        reason="Looks right",
+        subject_sha256=approval.subject_sha256,
+    )
+    return await orch.run_until_blocked(cycle.cycle_id)

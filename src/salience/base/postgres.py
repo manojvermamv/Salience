@@ -1,0 +1,536 @@
+"""PostgreSQL implementations of the base store and the evidence port."""
+
+import asyncio
+from collections.abc import Callable, Sequence
+from datetime import datetime
+from typing import Any, TypeVar
+
+import psycopg
+from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
+
+from salience.base.contracts import (
+    Approval,
+    ApprovalStatus,
+    ApproverKind,
+    Cycle,
+    Event,
+    Gate,
+    Goal,
+    GoalSpec,
+    Mode,
+    subject_digest,
+)
+from salience.base.store import Conflict, NewEvent, Notification, NotFound
+
+T = TypeVar("T")
+
+BASE_APPROVAL_SCHEMA = "salience.base-approval.v1"
+_BASE_ONLY = "request_context->>'schema_version' = %(schema)s"
+_APPROVAL_COLUMNS = """
+    id::text AS id, workspace_id::text AS workspace_id, status, request_context,
+    decided_by, decided_at, decision_reason
+"""
+_CYCLE_COLUMNS = "id::text AS id, goal_id::text AS goal_id, state, stage, data, revision, pending_approval_id::text AS pending_approval_id"
+
+
+def _sync_url(database_url: str) -> str:
+    return database_url.replace("postgresql+asyncpg://", "postgresql://", 1)
+
+
+class _Postgres:
+    def __init__(self, database_url: str) -> None:
+        self._database_url = _sync_url(database_url)
+
+    def _connect(self) -> psycopg.Connection:
+        return psycopg.connect(self._database_url, row_factory=dict_row)
+
+    async def _run(self, work: Callable[[psycopg.Connection], T]) -> T:
+        def call() -> T:
+            with self._connect() as connection:
+                return work(connection)
+
+        return await asyncio.to_thread(call)
+
+
+def _goal(row: dict) -> Goal:
+    return Goal(
+        goal_id=row["id"],
+        spec=GoalSpec.model_validate(row["spec"]),
+        stopped=row["stopped"],
+        revision=row["revision"],
+    )
+
+
+def _cycle(row: dict) -> Cycle:
+    return Cycle(
+        cycle_id=row["id"],
+        goal_id=row["goal_id"],
+        state=row["state"],
+        stage=row["stage"],
+        data=row["data"],
+        revision=row["revision"],
+        pending_approval_id=row["pending_approval_id"],
+    )
+
+
+def _approval(row: dict) -> Approval:
+    context = dict(row["request_context"])
+    context.pop("schema_version", None)
+    base = context.pop("base")
+    return Approval(
+        approval_id=row["id"],
+        workspace_id=row["workspace_id"],
+        cycle_id=base["cycle_id"],
+        gate=base["gate"],
+        status=row["status"],
+        approver_kind=base["approver_kind"],
+        subject=context,
+        subject_sha256=base["subject_sha256"],
+        summary=base["summary"],
+        expires_at=datetime.fromisoformat(base["expires_at"]),
+        decided_by=row["decided_by"],
+        decided_at=row["decided_at"],
+        reason=row["decision_reason"],
+    )
+
+
+def _notification(row: dict) -> Notification:
+    return Notification(
+        notification_id=row["id"],
+        workspace_id=row["workspace_id"],
+        cycle_id=row["cycle_id"],
+        kind=row["kind"],
+        summary=row["summary"],
+        detail=row["detail"],
+        created_at=row["created_at"],
+        delivered_at=row["delivered_at"],
+        attempts=row["attempts"],
+    )
+
+
+def _append_events(
+    connection: psycopg.Connection, workspace_id: str, cycle_id: str, events: Sequence[NewEvent]
+) -> None:
+    if not events:
+        return
+    seq = connection.execute(
+        "SELECT COALESCE(max(seq), 0) AS seq FROM base_cycle_events WHERE cycle_id = %s", (cycle_id,)
+    ).fetchone()["seq"]
+    for new in events:
+        seq += 1
+        connection.execute(
+            """
+            INSERT INTO base_cycle_events (workspace_id, cycle_id, seq, kind, summary, detail)
+            VALUES (%s, %s, %s, %s, %s, %s)
+            """,
+            (workspace_id, cycle_id, seq, new.kind, new.summary, Jsonb(new.detail)),
+        )
+        if new.notify:
+            connection.execute(
+                """
+                INSERT INTO base_notifications (workspace_id, cycle_id, kind, summary, detail)
+                VALUES (%s, %s, %s, %s, %s)
+                """,
+                (workspace_id, cycle_id, new.kind, new.summary, Jsonb(new.detail)),
+            )
+
+
+class PostgresBaseStore(_Postgres):
+    async def create_goal(self, spec: GoalSpec) -> Goal:
+        def work(connection: psycopg.Connection) -> Goal:
+            row = connection.execute(
+                """
+                INSERT INTO base_goals (workspace_id, spec) VALUES (%s, %s)
+                RETURNING id::text AS id, spec, stopped, revision
+                """,
+                (spec.workspace_id, Jsonb(spec.model_dump(mode="json"))),
+            ).fetchone()
+            return _goal(row)
+
+        return await self._run(work)
+
+    @staticmethod
+    def _load_goal(connection: psycopg.Connection, goal_id: str, *, lock: bool = False) -> dict:
+        row = connection.execute(
+            "SELECT id::text AS id, spec, stopped, revision FROM base_goals WHERE id = %s"
+            + (" FOR UPDATE" if lock else ""),
+            (goal_id,),
+        ).fetchone()
+        if row is None:
+            raise NotFound(goal_id)
+        return row
+
+    async def get_goal(self, goal_id: str) -> Goal:
+        return await self._run(lambda c: _goal(self._load_goal(c, goal_id)))
+
+    async def set_mode(self, goal_id: str, mode: Mode, overrides: dict) -> Goal:
+        def work(connection: psycopg.Connection) -> Goal:
+            current = _goal(self._load_goal(connection, goal_id, lock=True))
+            spec = current.spec.model_copy(update={"mode": mode, "overrides": overrides})
+            # Re-validate so invalid overrides cannot slip in through the update.
+            spec = GoalSpec.model_validate(spec.model_dump())
+            row = connection.execute(
+                """
+                UPDATE base_goals SET spec = %s, revision = revision + 1 WHERE id = %s
+                RETURNING id::text AS id, spec, stopped, revision
+                """,
+                (Jsonb(spec.model_dump(mode="json")), goal_id),
+            ).fetchone()
+            return _goal(row)
+
+        return await self._run(work)
+
+    async def stop_goal(self, goal_id: str) -> Goal:
+        def work(connection: psycopg.Connection) -> Goal:
+            current = _goal(self._load_goal(connection, goal_id, lock=True))
+            if current.stopped:
+                return current
+            row = connection.execute(
+                """
+                UPDATE base_goals SET stopped = true, revision = revision + 1 WHERE id = %s
+                RETURNING id::text AS id, spec, stopped, revision
+                """,
+                (goal_id,),
+            ).fetchone()
+            return _goal(row)
+
+        return await self._run(work)
+
+    async def create_cycle(self, goal_id: str, events: Sequence[NewEvent]) -> Cycle:
+        def work(connection: psycopg.Connection) -> Cycle:
+            goal = _goal(self._load_goal(connection, goal_id))
+            row = connection.execute(
+                f"""
+                INSERT INTO base_cycles (workspace_id, goal_id, state, stage, data)
+                VALUES (%s, %s, 'running', 'research', %s)
+                RETURNING {_CYCLE_COLUMNS}
+                """,
+                (goal.spec.workspace_id, goal_id, Jsonb({"attempts": {}})),
+            ).fetchone()
+            cycle = _cycle(row)
+            _append_events(connection, goal.spec.workspace_id, cycle.cycle_id, events)
+            return cycle
+
+        return await self._run(work)
+
+    async def get_cycle(self, cycle_id: str) -> Cycle:
+        def work(connection: psycopg.Connection) -> Cycle:
+            row = connection.execute(
+                f"SELECT {_CYCLE_COLUMNS} FROM base_cycles WHERE id = %s", (cycle_id,)
+            ).fetchone()
+            if row is None:
+                raise NotFound(cycle_id)
+            return _cycle(row)
+
+        return await self._run(work)
+
+    async def save_cycle(self, cycle: Cycle, events: Sequence[NewEvent]) -> Cycle:
+        def work(connection: psycopg.Connection) -> Cycle:
+            exists = connection.execute(
+                "SELECT 1 FROM base_cycles WHERE id = %s", (cycle.cycle_id,)
+            ).fetchone()
+            if exists is None:
+                raise NotFound(cycle.cycle_id)
+            row = connection.execute(
+                f"""
+                UPDATE base_cycles
+                SET state = %s, stage = %s, data = %s, pending_approval_id = %s, revision = revision + 1
+                WHERE id = %s AND revision = %s
+                RETURNING {_CYCLE_COLUMNS}, workspace_id::text AS workspace_id
+                """,
+                (
+                    cycle.state,
+                    cycle.stage,
+                    Jsonb(cycle.data),
+                    cycle.pending_approval_id,
+                    cycle.cycle_id,
+                    cycle.revision,
+                ),
+            ).fetchone()
+            if row is None:
+                raise Conflict(f"cycle {cycle.cycle_id} changed since it was read")
+            _append_events(connection, row["workspace_id"], cycle.cycle_id, events)
+            return _cycle(row)
+
+        return await self._run(work)
+
+    async def list_active_cycles(self) -> list[Cycle]:
+        def work(connection: psycopg.Connection) -> list[Cycle]:
+            rows = connection.execute(
+                f"SELECT {_CYCLE_COLUMNS} FROM base_cycles "
+                "WHERE state IN ('running', 'waiting') ORDER BY created_at, id"
+            ).fetchall()
+            return [_cycle(r) for r in rows]
+
+        return await self._run(work)
+
+    async def list_cycles(self, goal_id: str) -> list[Cycle]:
+        def work(connection: psycopg.Connection) -> list[Cycle]:
+            rows = connection.execute(
+                f"SELECT {_CYCLE_COLUMNS} FROM base_cycles WHERE goal_id = %s ORDER BY created_at, id",
+                (goal_id,),
+            ).fetchall()
+            return [_cycle(r) for r in rows]
+
+        return await self._run(work)
+
+    async def list_events(self, cycle_id: str) -> list[Event]:
+        def work(connection: psycopg.Connection) -> list[Event]:
+            rows = connection.execute(
+                """
+                SELECT cycle_id::text AS cycle_id, seq, created_at, kind, summary, detail
+                FROM base_cycle_events WHERE cycle_id = %s ORDER BY seq
+                """,
+                (cycle_id,),
+            ).fetchall()
+            return [
+                Event(
+                    cycle_id=r["cycle_id"],
+                    seq=r["seq"],
+                    at=r["created_at"],
+                    kind=r["kind"],
+                    summary=r["summary"],
+                    detail=r["detail"],
+                )
+                for r in rows
+            ]
+
+        return await self._run(work)
+
+    async def create_approval(
+        self,
+        *,
+        workspace_id: str,
+        cycle_id: str,
+        gate: Gate,
+        approver_kind: ApproverKind,
+        subject: dict,
+        summary: str,
+        expires_at: datetime,
+    ) -> Approval:
+        context: dict[str, Any] = {
+            **subject,
+            "schema_version": BASE_APPROVAL_SCHEMA,
+            "base": {
+                "cycle_id": cycle_id,
+                "gate": gate,
+                "approver_kind": approver_kind,
+                "summary": summary,
+                "subject_sha256": subject_digest(subject),
+                "expires_at": expires_at.isoformat(),
+            },
+        }
+        effect_type = "publication" if gate == "publish" else f"base.{gate}"
+
+        def work(connection: psycopg.Connection) -> Approval:
+            row = connection.execute(
+                f"""
+                INSERT INTO approval_requests (workspace_id, effect_type, request_context, requested_by)
+                VALUES (%s, %s, %s, 'base-orchestrator')
+                RETURNING {_APPROVAL_COLUMNS}
+                """,
+                (workspace_id, effect_type, Jsonb(context)),
+            ).fetchone()
+            return _approval(row)
+
+        return await self._run(work)
+
+    @staticmethod
+    def _load_approval(connection: psycopg.Connection, approval_id: str) -> Approval:
+        row = connection.execute(
+            f"SELECT {_APPROVAL_COLUMNS} FROM approval_requests WHERE id = %(id)s AND {_BASE_ONLY}",
+            {"id": approval_id, "schema": BASE_APPROVAL_SCHEMA},
+        ).fetchone()
+        if row is None:
+            raise NotFound(approval_id)
+        return _approval(row)
+
+    async def get_approval(self, approval_id: str) -> Approval:
+        return await self._run(lambda c: self._load_approval(c, approval_id))
+
+    async def list_approvals(self, status: ApprovalStatus | None = None) -> list[Approval]:
+        def work(connection: psycopg.Connection) -> list[Approval]:
+            rows = connection.execute(
+                f"""
+                SELECT {_APPROVAL_COLUMNS} FROM approval_requests
+                WHERE {_BASE_ONLY} AND (%(status)s::text IS NULL OR status = %(status)s)
+                ORDER BY created_at, id
+                """,
+                {"schema": BASE_APPROVAL_SCHEMA, "status": status},
+            ).fetchall()
+            return [_approval(r) for r in rows]
+
+        return await self._run(work)
+
+    async def resolve_approval(
+        self, approval_id: str, *, status: ApprovalStatus, decided_by: str, reason: str
+    ) -> Approval:
+        def work(connection: psycopg.Connection) -> Approval:
+            row = connection.execute(
+                f"""
+                UPDATE approval_requests
+                SET status = %(status)s, decided_by = %(by)s, decided_at = clock_timestamp(),
+                    decision_reason = %(reason)s, updated_at = clock_timestamp()
+                WHERE id = %(id)s AND status = 'pending' AND {_BASE_ONLY}
+                RETURNING {_APPROVAL_COLUMNS}
+                """,
+                {
+                    "status": status,
+                    "by": decided_by,
+                    "reason": reason,
+                    "id": approval_id,
+                    "schema": BASE_APPROVAL_SCHEMA,
+                },
+            ).fetchone()
+            if row is None:
+                current = self._load_approval(connection, approval_id)
+                raise Conflict(f"approval {approval_id} is already {current.status}")
+            return _approval(row)
+
+        return await self._run(work)
+
+    async def escalate_approval(self, approval_id: str) -> Approval:
+        def work(connection: psycopg.Connection) -> Approval:
+            row = connection.execute(
+                f"""
+                UPDATE approval_requests
+                SET request_context = jsonb_set(request_context, '{{base,approver_kind}}', '"person"'),
+                    updated_at = clock_timestamp()
+                WHERE id = %(id)s AND status = 'pending' AND {_BASE_ONLY}
+                RETURNING {_APPROVAL_COLUMNS}
+                """,
+                {"id": approval_id, "schema": BASE_APPROVAL_SCHEMA},
+            ).fetchone()
+            if row is None:
+                current = self._load_approval(connection, approval_id)
+                raise Conflict(f"approval {approval_id} is already {current.status}")
+            return _approval(row)
+
+        return await self._run(work)
+
+    async def list_due_approvals(self, now: datetime) -> list[Approval]:
+        def work(connection: psycopg.Connection) -> list[Approval]:
+            rows = connection.execute(
+                f"""
+                SELECT {_APPROVAL_COLUMNS} FROM approval_requests
+                WHERE {_BASE_ONLY} AND status = 'pending'
+                  AND (request_context->'base'->>'expires_at')::timestamptz <= %(now)s
+                ORDER BY created_at, id
+                """,
+                {"schema": BASE_APPROVAL_SCHEMA, "now": now},
+            ).fetchall()
+            return [_approval(r) for r in rows]
+
+        return await self._run(work)
+
+    async def add_member(self, name: str, token_sha256: str) -> str:
+        def work(connection: psycopg.Connection) -> str:
+            goal = connection.execute(
+                "SELECT workspace_id::text AS workspace_id FROM base_goals ORDER BY created_at, id LIMIT 1"
+            ).fetchone()
+            if goal is None:
+                raise ValueError("create a goal first")
+            try:
+                connection.execute(
+                    "INSERT INTO base_members (workspace_id, name, token_sha256) VALUES (%s, %s, %s)",
+                    (goal["workspace_id"], name, token_sha256),
+                )
+            except psycopg.errors.UniqueViolation:
+                raise Conflict(f"member {name} already exists") from None
+            return name
+
+        return await self._run(work)
+
+    async def find_member(self, token_sha256: str) -> str | None:
+        def work(connection: psycopg.Connection) -> str | None:
+            row = connection.execute(
+                "SELECT name FROM base_members WHERE token_sha256 = %s", (token_sha256,)
+            ).fetchone()
+            return row["name"] if row else None
+
+        return await self._run(work)
+
+    async def list_notifications(self, undelivered_only: bool = False) -> list[Notification]:
+        def work(connection: psycopg.Connection) -> list[Notification]:
+            rows = connection.execute(
+                """
+                SELECT id::text AS id, workspace_id::text AS workspace_id, cycle_id::text AS cycle_id,
+                       kind, summary, detail, created_at, delivered_at, attempts
+                FROM base_notifications
+                WHERE NOT %s OR delivered_at IS NULL
+                ORDER BY created_at, id
+                """,
+                (undelivered_only,),
+            ).fetchall()
+            return [_notification(r) for r in rows]
+
+        return await self._run(work)
+
+    async def mark_notification(self, notification_id: str, *, delivered: bool) -> None:
+        def work(connection: psycopg.Connection) -> None:
+            row = connection.execute(
+                """
+                UPDATE base_notifications
+                SET attempts = attempts + 1,
+                    delivered_at = CASE WHEN %s THEN clock_timestamp() ELSE delivered_at END
+                WHERE id = %s RETURNING 1
+                """,
+                (delivered, notification_id),
+            ).fetchone()
+            if row is None:
+                raise NotFound(notification_id)
+
+        await self._run(work)
+
+
+class PostgresEvidence(_Postgres):
+    async def pending_claims(self, workspace_id: str, content_program_id: str) -> list[dict]:
+        def work(connection: psycopg.Connection) -> list[dict]:
+            rows = connection.execute(
+                """
+                SELECT c.id::text AS claim_id, c.claim_text AS text,
+                       count(e.id) FILTER (WHERE e.relation = 'supporting') AS supporting,
+                       count(e.id) FILTER (WHERE e.relation = 'contradicting') AS contradicting
+                FROM claims c
+                LEFT JOIN claim_evidence e ON e.claim_id = c.id
+                WHERE c.workspace_id = %s AND c.content_program_id = %s
+                  AND c.verification_status = 'unverified'
+                GROUP BY c.id, c.claim_text, c.created_at
+                ORDER BY c.created_at, c.id
+                """,
+                (workspace_id, content_program_id),
+            ).fetchall()
+            return [
+                {
+                    "claim_id": r["claim_id"],
+                    "text": r["text"],
+                    "supporting": r["supporting"],
+                    "contradicting": r["contradicting"],
+                }
+                for r in rows
+            ]
+
+        return await self._run(work)
+
+    async def verify_claims(
+        self, workspace_id: str, content_program_id: str, claim_ids: Sequence[str], reviewed_by: str
+    ) -> int:
+        if not claim_ids:
+            return 0
+
+        def work(connection: psycopg.Connection) -> int:
+            cursor = connection.execute(
+                """
+                UPDATE claims
+                SET verification_status = 'verified', confidence = 0.8,
+                    provenance = provenance || jsonb_build_object('reviewed_by', %s::text, 'reviewed_at', now()),
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE id = ANY(%s::uuid[]) AND workspace_id = %s AND content_program_id = %s
+                  AND verification_status = 'unverified'
+                """,
+                (reviewed_by, list(claim_ids), workspace_id, content_program_id),
+            )
+            return cursor.rowcount
+
+        return await self._run(work)
