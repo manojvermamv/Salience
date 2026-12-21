@@ -14,25 +14,12 @@ class AgentView(BaseModel):
     status: str | None = None
 
 
-class AgentRunView(BaseModel):
-    agent_id: str
-    status: str
-    run_id: str | None = None
-    output: dict[str, Any] = Field(default_factory=dict)
-
-
 class IntelligenceRunView(BaseModel):
     job_id: str
     state: str
     dry_run: bool
     trace_id: str
     output: dict[str, Any] = Field(default_factory=dict)
-
-
-class IntelligenceScheduleView(BaseModel):
-    schedule_id: str
-    job_type: str
-    schedule_expression: str
 
 
 class ContentBriefView(BaseModel):
@@ -78,12 +65,6 @@ class PublicationRunView(BaseModel):
     output: dict[str, Any] = Field(default_factory=dict)
 
 
-class PublicationScheduleView(BaseModel):
-    schedule_id: str
-    job_type: str
-    schedule_expression: str
-
-
 @dataclass
 class _ControlClient:
     base_url: str
@@ -111,93 +92,12 @@ class AgentsClient(_ControlClient):
     def describe(self, agent_id: str) -> AgentView:
         return AgentView.model_validate(self._request("GET", f"/v1/agents/{agent_id}"))
 
-    def run(
-        self, agent_id: str, input: dict[str, Any], *, mode: str = "async"
-    ) -> AgentRunView:
-        return AgentRunView.model_validate(
-            self._request(
-                "POST",
-                f"/v1/agents/{agent_id}/runs",
-                {"input": input, "mode": mode},
-            )
-        )
-
 
 @dataclass
 class IntelligenceClient(_ControlClient):
-    def start(
-        self,
-        *,
-        workspace_id: str,
-        content_program_id: str,
-        niche: str,
-        idempotency_key: str,
-        dry_run: bool = True,
-        video_intent: dict[str, Any] | None = None,
-    ) -> IntelligenceRunView:
-        return IntelligenceRunView.model_validate(
-            self._request(
-                "POST",
-                "/v1/intelligence/runs",
-                {
-                    "contract_version": "IntelligenceRunRequest@v1",
-                    "workspace_id": workspace_id,
-                    "content_program_id": content_program_id,
-                    "niche": niche,
-                    "dry_run": dry_run,
-                    "idempotency_key": idempotency_key,
-                    **({"video_intent": video_intent} if video_intent is not None else {}),
-                },
-            )
-        )
-
     def inspect(self, job_id: str) -> IntelligenceRunView:
         return IntelligenceRunView.model_validate(
             self._request("GET", f"/v1/intelligence/runs/{job_id}")
-        )
-
-    def schedule(
-        self,
-        *,
-        workspace_id: str,
-        content_program_id: str,
-        name: str,
-        every_seconds: int,
-        niche: str,
-    ) -> IntelligenceScheduleView:
-        return IntelligenceScheduleView.model_validate(
-            self._request(
-                "POST",
-                "/v1/intelligence/schedules",
-                {
-                    "workspace_id": workspace_id,
-                    "content_program_id": content_program_id,
-                    "name": name,
-                    "every_seconds": every_seconds,
-                    "niche": niche,
-                },
-            )
-        )
-
-    def start_brief(
-        self,
-        *,
-        opportunity_id: str,
-        content_program_id: str,
-        idempotency_key: str,
-        dry_run: bool = True,
-    ) -> IntelligenceRunView:
-        return IntelligenceRunView.model_validate(
-            self._request(
-                "POST",
-                f"/v1/intelligence/opportunities/{opportunity_id}/briefs",
-                {
-                    "contract_version": "ContentBriefRequest@v1",
-                    "content_program_id": content_program_id,
-                    "idempotency_key": idempotency_key,
-                    "dry_run": dry_run,
-                },
-            )
         )
 
     def get_brief(self, brief_id: str) -> ContentBriefView:
@@ -211,34 +111,6 @@ class IntelligenceClient(_ControlClient):
 
 @dataclass
 class CreativeClient(_ControlClient):
-    def start(
-        self,
-        *,
-        workspace_id: str,
-        content_program_id: str,
-        brief_id: str,
-        idempotency_key: str,
-        target_profile_key: str,
-        target_profile_version: int = 1,
-        dry_run: bool = True,
-    ) -> CreativeRunView:
-        return CreativeRunView.model_validate(
-            self._request(
-                "POST",
-                "/v1/creative/runs",
-                {
-                    "contract_version": "CreativeProductionRequest@v1",
-                    "workspace_id": workspace_id,
-                    "content_program_id": content_program_id,
-                    "brief_id": brief_id,
-                    "idempotency_key": idempotency_key,
-                    "target_profile_key": target_profile_key,
-                    "target_profile_version": target_profile_version,
-                    "dry_run": dry_run,
-                },
-            )
-        )
-
     def inspect(self, job_id: str) -> CreativeRunView:
         return CreativeRunView.model_validate(
             self._request("GET", f"/v1/creative/runs/{job_id}")
@@ -267,66 +139,9 @@ class CreativeClient(_ControlClient):
 
 @dataclass
 class PublicationClient(_ControlClient):
-    def start(
-        self,
-        *,
-        workspace_id: str,
-        content_program_id: str,
-        ready_package_id: str,
-        publisher_account_id: str,
-        publication_approval_request_id: str,
-        budget_id: str,
-        idempotency_key: str,
-    ) -> PublicationRunView:
-        return PublicationRunView.model_validate(
-            self._request(
-                "POST",
-                "/v1/publications/requests",
-                {
-                    "contract_version": "PublicationWorkflowRequest@v1",
-                    "workspace_id": workspace_id,
-                    "content_program_id": content_program_id,
-                    "ready_package_id": ready_package_id,
-                    "publisher_account_id": publisher_account_id,
-                    "publication_approval_request_id": publication_approval_request_id,
-                    "budget_id": budget_id,
-                    "idempotency_key": idempotency_key,
-                },
-            )
-        )
-
     def inspect(self, job_id: str) -> PublicationRunView:
         return PublicationRunView.model_validate(
             self._request("GET", f"/v1/publications/runs/{job_id}")
-        )
-
-    def schedule(
-        self,
-        *,
-        workspace_id: str,
-        content_program_id: str,
-        publication_request_id: str,
-        publication_plan_id: str,
-        schedule_version: int,
-        name: str,
-        every_seconds: int,
-        budget_id: str,
-    ) -> PublicationScheduleView:
-        return PublicationScheduleView.model_validate(
-            self._request(
-                "POST",
-                "/v1/publications/schedules",
-                {
-                    "workspace_id": workspace_id,
-                    "content_program_id": content_program_id,
-                    "publication_request_id": publication_request_id,
-                    "publication_plan_id": publication_plan_id,
-                    "schedule_version": schedule_version,
-                    "name": name,
-                    "every_seconds": every_seconds,
-                    "budget_id": budget_id,
-                },
-            )
         )
 
     def cancel(self, job_id: str) -> PublicationRunView:

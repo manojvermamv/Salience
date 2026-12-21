@@ -1,3 +1,5 @@
+import asyncio
+
 from fastapi.testclient import TestClient
 
 from salience.api.app import create_app
@@ -11,10 +13,9 @@ def _headers() -> dict[str, str]:
     }
 
 
-def test_admin_can_start_inspect_and_schedule_a_dry_run_intelligence_job() -> None:
-    app = create_app(
-        control_token="intelligence-token", control_plane=InMemoryControlPlane()
-    )
+def test_admin_can_inspect_dry_run_research_and_brief_jobs() -> None:
+    plane = InMemoryControlPlane()
+    app = create_app(control_token="intelligence-token", control_plane=plane)
     client = TestClient(app)
     workspace = client.post(
         "/v1/workspaces",
@@ -27,48 +28,29 @@ def test_admin_can_start_inspect_and_schedule_a_dry_run_intelligence_job() -> No
         json={"slug": "editorial", "name": "Editorial", "niche": "Urban gardening"},
     ).json()
 
-    started = client.post(
-        "/v1/intelligence/runs",
-        headers=_headers(),
-        json={
-            "contract_version": "IntelligenceRunRequest@v1",
-            "workspace_id": workspace["workspace_id"],
-            "content_program_id": program["content_program_id"],
-            "niche": "Urban gardening",
-            "dry_run": True,
-            "idempotency_key": "urban-garden-2026-09-12",
-        },
+    # Research and briefs start through the base; the base calls the control plane in-process.
+    started = asyncio.run(
+        plane.start_intelligence(
+            workspace_id=workspace["workspace_id"],
+            content_program_id=program["content_program_id"],
+            niche="Urban gardening",
+            dry_run=True,
+            idempotency_key="urban-garden-2026-09-12",
+        )
     )
-    assert started.status_code == 202
-    job_id = started.json()["job_id"]
-    assert started.json()["trace_id"]
-    assert client.get(f"/v1/intelligence/runs/{job_id}", headers=_headers()).json()[
-        "state"
-    ] == "succeeded"
+    research = client.get(f"/v1/intelligence/runs/{started.job_id}", headers=_headers())
+    assert research.status_code == 200
+    assert research.json()["state"] == "succeeded"
+    assert research.json()["trace_id"]
 
-    scheduled = client.post(
-        "/v1/intelligence/schedules",
-        headers=_headers(),
-        json={
-            "workspace_id": workspace["workspace_id"],
-            "content_program_id": program["content_program_id"],
-            "name": "daily-research",
-            "every_seconds": 86400,
-            "niche": "Urban gardening",
-        },
+    brief = asyncio.run(
+        plane.start_content_brief(
+            opportunity_id="opportunity-123",
+            content_program_id=program["content_program_id"],
+            idempotency_key="selected-brief-2026-09-12",
+            dry_run=True,
+        )
     )
-    assert scheduled.status_code == 201
-    assert scheduled.json()["job_type"] == "intelligence_research"
-
-    brief = client.post(
-        "/v1/intelligence/opportunities/opportunity-123/briefs",
-        headers=_headers(),
-        json={
-            "contract_version": "ContentBriefRequest@v1",
-            "content_program_id": program["content_program_id"],
-            "idempotency_key": "selected-brief-2026-09-12",
-            "dry_run": True,
-        },
-    )
-    assert brief.status_code == 202
-    assert brief.json()["job_id"]
+    inspected = client.get(f"/v1/intelligence/runs/{brief.job_id}", headers=_headers())
+    assert inspected.status_code == 200
+    assert inspected.json()["output"]["selected_opportunity_id"] == "opportunity-123"

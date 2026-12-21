@@ -83,10 +83,12 @@ async def test_niche_to_selected_content_brief_has_complete_lineage() -> None:
 async def test_video_intake_api_persists_intent_and_creative_holds_without_renderer(source):
     import httpx
     import psycopg
+    from pydantic import ValidationError
 
     from salience.api.app import create_app
     from salience.api.dependencies import TemporalControlPlane
     from salience.creative.repository import CreativeRepository
+    from salience.intelligence.video_intent import VideoIntent
     from salience.research.rss import ConfiguredRssResearchConnector
     from salience.workflows.creative import CreativeWorkflowState, build_creative_worker
 
@@ -96,12 +98,10 @@ async def test_video_intake_api_persists_intent_and_creative_holds_without_rende
     temporal = await Client.connect(target)
     store = CanonicalJobStore(database_url)
     repository = IntelligenceRepository(database_url)
-    app = create_app(
-        control_token="video-test",
-        control_plane=TemporalControlPlane(
-            database_url=database_url, temporal_target=target, task_queue=queue,
-        ),
-    )
+    # Research and creative runs start through the base, which calls the control plane in-process;
+    # the HTTP app is used only for setup and the kept read routes.
+    plane = TemporalControlPlane(database_url=database_url, temporal_target=target, task_queue=queue)
+    app = create_app(control_token="video-test", control_plane=plane)
     intent = {
         "contract_version": "VideoIntent@v1",
         "objective": "Teach before watering",
@@ -175,11 +175,15 @@ async def test_video_intake_api_persists_intent_and_creative_holds_without_rende
         pid = program["content_program_id"]
         request = {
             "workspace_id": wid, "content_program_id": pid, "niche": "Desk Plant Care",
-            "idempotency_key": queue, "video_intent": intent,
+            "idempotency_key": queue, "dry_run": True,
         }
-        started = await http.post("/v1/intelligence/runs", json=request)
-        assert started.status_code == 202, started.text
-        job_id = started.json()["job_id"]
+
+        def video(value):
+            # The base passes a validated intent to the control plane the same way.
+            return VideoIntent.model_validate(value).model_dump(mode="json")
+
+        started = await plane.start_intelligence(**request, video_intent=video(intent))
+        job_id = started.job_id
         workflow_id = await store.workflow_run_id_for_job(job_id)
         await asyncio.wait_for(temporal.get_workflow_handle(workflow_id).result(), timeout=30)
         retrieved = (await http.get(f"/v1/intelligence/runs/{job_id}")).json()
@@ -229,34 +233,30 @@ async def test_video_intake_api_persists_intent_and_creative_holds_without_rende
         with psycopg.connect(database_url) as db:
             assert db.execute("SELECT input_payload FROM jobs WHERE id = %s", (job_id,)).fetchone()[0]["video_intent"] == intent
 
-        replay = await http.post("/v1/intelligence/runs", json=request)
-        assert replay.status_code == 202 and replay.json()["job_id"] == job_id
-        conflict = await http.post("/v1/intelligence/runs", json={
-            **request, "video_intent": {**intent, "duration_seconds": 40},
-        })
-        assert conflict.status_code == 403
-        unstructured = {key: value for key, value in request.items() if key != "video_intent"}
-        assert (await http.post("/v1/intelligence/runs", json=unstructured)).status_code == 403
-        invalid = await http.post("/v1/intelligence/runs", json={
-            **request, "video_intent": {**intent, "allow_still_fallback": True},
-        })
-        assert invalid.status_code == 422
+        replay = await plane.start_intelligence(**request, video_intent=video(intent))
+        assert replay.job_id == job_id
+        conflict = {**intent, "duration_seconds": 40}
+        with pytest.raises(ValueError, match="idempotency key already binds a different"):
+            await plane.start_intelligence(**request, video_intent=video(conflict))
+        with pytest.raises(ValueError, match="idempotency key already binds a different"):
+            await plane.start_intelligence(**request)
+        with pytest.raises(ValidationError):
+            video({**intent, "allow_still_fallback": True})
 
-        creative_app = create_app(
-            control_token="video-test",
-            control_plane=TemporalControlPlane(
-                database_url=database_url, temporal_target=target, task_queue=creative_queue,
-            ),
+        creative_plane = TemporalControlPlane(
+            database_url=database_url, temporal_target=target, task_queue=creative_queue,
         )
+        creative_app = create_app(control_token="video-test", control_plane=creative_plane)
+        creative_request = {
+            "workspace_id": wid, "content_program_id": pid, "brief_id": brief_id,
+            "target_profile_key": "fixture-short-video", "target_profile_version": 1,
+            "idempotency_key": creative_queue, "dry_run": True, "budget_id": None,
+        }
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=creative_app), base_url="http://test", headers=headers,
         ) as creative_http:
-            started = await creative_http.post("/v1/creative/runs", json={
-                "workspace_id": wid, "content_program_id": pid, "brief_id": brief_id,
-                "target_profile_key": "fixture-short-video", "idempotency_key": creative_queue,
-            })
-            assert started.status_code == 202, started.text
-            creative_id = started.json()["job_id"]
+            started = await creative_plane.start_creative(**creative_request)
+            creative_id = started.job_id
             workflow_id = await store.workflow_run_id_for_job(creative_id)
             await asyncio.wait_for(temporal.get_workflow_handle(workflow_id).result(), timeout=30)
             job = (await creative_http.get(f"/v1/creative/runs/{creative_id}")).json()
@@ -266,9 +266,6 @@ async def test_video_intake_api_persists_intent_and_creative_holds_without_rende
             assert plan["video_intent"] == intent
             assert plan["render_status"] == plan["review_status"] == "not_run"
             assert [action for shot in plan["shots"] for action in shot["required_actions"]] == intent["required_actions"]
-            replay = await creative_http.post("/v1/creative/runs", json={
-                "workspace_id": wid, "content_program_id": pid, "brief_id": brief_id,
-                "target_profile_key": "fixture-short-video", "idempotency_key": creative_queue,
-            })
-            assert replay.status_code == 202 and replay.json()["job_id"] == creative_id
-            assert replay.json()["state"] == "denied"
+            replay = await creative_plane.start_creative(**creative_request)
+            assert replay.job_id == creative_id
+            assert replay.state == "denied"

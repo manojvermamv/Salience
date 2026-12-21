@@ -1,3 +1,6 @@
+import asyncio
+
+import pytest
 from fastapi.testclient import TestClient
 
 from salience.api.app import create_app
@@ -27,80 +30,59 @@ def _program(client: TestClient) -> tuple[str, str]:
     return workspace["workspace_id"], program["content_program_id"]
 
 
-def test_creative_control_defaults_to_dry_run_and_exposes_safe_inspection() -> None:
-    app = create_app(control_token="creative-token", control_plane=InMemoryControlPlane())
+def test_creative_control_exposes_safe_inspection_of_a_dry_run() -> None:
+    plane = InMemoryControlPlane()
+    app = create_app(control_token="creative-token", control_plane=plane)
     client = TestClient(app)
     workspace_id, program_id = _program(client)
-
-    started = client.post(
-        "/v1/creative/runs",
-        headers=_headers(),
-        json={
-            "contract_version": "CreativeProductionRequest@v1",
-            "workspace_id": workspace_id,
-            "content_program_id": program_id,
-            "brief_id": "brief-1",
-            "idempotency_key": "creative-control-1",
-            "target_profile_key": "fixture-short-video",
-            "target_profile_version": 1,
-        },
+    # Runs start through the base; the base calls the control plane in-process.
+    run = asyncio.run(
+        plane.start_creative(
+            workspace_id=workspace_id,
+            content_program_id=program_id,
+            brief_id="brief-1",
+            idempotency_key="creative-control-1",
+            target_profile_key="fixture-short-video",
+            target_profile_version=1,
+            dry_run=True,
+            budget_id=None,
+        )
     )
 
-    assert started.status_code == 202
-    payload = started.json()
+    inspected = client.get(f"/v1/creative/runs/{run.job_id}", headers=_headers())
+    assert inspected.status_code == 200
+    payload = inspected.json()
+    assert payload["job_id"] == run.job_id
     assert payload["dry_run"] is True
     assert payload["trace_id"]
     assert payload["output"]["brief_id"] == "brief-1"
-    inspected = client.get(f"/v1/creative/runs/{payload['job_id']}", headers=_headers())
-    assert inspected.status_code == 200
-    assert inspected.json()["job_id"] == payload["job_id"]
-    assert client.get(f"/v1/creative/runs/{payload['job_id']}/script", headers=_headers()).status_code == 404
-    assert client.get(f"/v1/creative/runs/{payload['job_id']}/asset", headers=_headers()).status_code == 404
-    assert client.get(f"/v1/creative/runs/{payload['job_id']}/package", headers=_headers()).status_code == 404
+    assert client.get(f"/v1/creative/runs/{run.job_id}/script", headers=_headers()).status_code == 404
+    assert client.get(f"/v1/creative/runs/{run.job_id}/asset", headers=_headers()).status_code == 404
+    assert client.get(f"/v1/creative/runs/{run.job_id}/package", headers=_headers()).status_code == 404
     assert client.get("/v1/creative/packages/no-package/lineage", headers=_headers()).status_code == 404
     assert "publication" not in payload["output"]
     assert app.state.publisher_adapters == {}
 
 
-def test_creative_control_requires_scoped_read_and_write_access() -> None:
-    app = create_app(control_token="creative-token", control_plane=InMemoryControlPlane())
-    client = TestClient(app)
-    workspace_id, program_id = _program(client)
-    response = client.post(
-        "/v1/creative/runs",
-        headers=_headers("control:read"),
-        json={
-            "workspace_id": workspace_id,
-            "content_program_id": program_id,
-            "brief_id": "brief-1",
-            "idempotency_key": "creative-control-no-write",
-            "target_profile_key": "fixture-short-video",
-            "target_profile_version": 1,
-        },
-    )
-
-    assert response.status_code == 403
-
-
 def test_creative_control_rejects_non_dry_run_without_budget_identity() -> None:
-    app = create_app(control_token="creative-token", control_plane=InMemoryControlPlane())
-    client = TestClient(app)
-    workspace_id, program_id = _program(client)
-
-    response = client.post(
-        "/v1/creative/runs",
-        headers=_headers(),
-        json={
-            "workspace_id": workspace_id,
-            "content_program_id": program_id,
-            "brief_id": "brief-1",
-            "idempotency_key": "creative-control-no-budget",
-            "target_profile_key": "fixture-short-video",
-            "dry_run": False,
-        },
+    plane = InMemoryControlPlane()
+    workspace_id, program_id = _program(
+        TestClient(create_app(control_token="creative-token", control_plane=plane))
     )
 
-    assert response.status_code == 422
+    with pytest.raises(ValueError, match="non-dry creative runs require a budget identity"):
+        asyncio.run(
+            plane.start_creative(
+                workspace_id=workspace_id,
+                content_program_id=program_id,
+                brief_id="brief-1",
+                idempotency_key="creative-control-no-budget",
+                target_profile_key="fixture-short-video",
+                target_profile_version=1,
+                dry_run=False,
+                budget_id=None,
+            )
+        )
 
 
 def test_creative_webhook_rejects_unverified_and_unknown_providers() -> None:

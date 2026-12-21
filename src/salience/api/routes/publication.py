@@ -1,54 +1,15 @@
-"""Scoped governed-publication controls and verified publisher webhook ingress."""
+"""Governed-publication reads, cancel and publisher webhooks; publications start through the base."""
 
 import json
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from salience.api.dependencies import RequestContext, require_scope
-from salience.api.schemas import (
-    PublicationRunRequest,
-    PublicationRunResponse,
-    PublicationScheduleRequest,
-    PublicationScheduleResponse,
-    PublicationWebhookResponse,
-)
+from salience.api.schemas import PublicationRunResponse, PublicationWebhookResponse
 from salience.publication.providers import FixturePublisherError
 
 
 router = APIRouter(prefix="/v1", tags=["publication"])
-
-
-@router.post(
-    "/publications/requests",
-    response_model=PublicationRunResponse,
-    status_code=status.HTTP_202_ACCEPTED,
-)
-async def start_publication(
-    payload: PublicationRunRequest,
-    request: Request,
-    _: RequestContext = Depends(require_scope("control:write")),
-) -> PublicationRunResponse:
-    try:
-        run = await request.app.state.control_plane.start_publication(
-            workspace_id=payload.workspace_id,
-            content_program_id=payload.content_program_id,
-            ready_package_id=payload.ready_package_id,
-            publisher_account_id=payload.publisher_account_id,
-            publication_approval_request_id=payload.publication_approval_request_id,
-            budget_id=payload.budget_id,
-            idempotency_key=payload.idempotency_key,
-            platform=payload.platform,
-            destination=payload.destination,
-            locale=payload.locale,
-            territory=payload.territory,
-            visibility=payload.visibility,
-            capability_profile_version=payload.capability_profile_version,
-        )
-    except KeyError as error:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND) from error
-    except (PermissionError, ValueError) as error:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(error)) from error
-    return PublicationRunResponse(**run.__dict__)
 
 
 @router.get("/publications/runs/{job_id}", response_model=PublicationRunResponse)
@@ -61,27 +22,6 @@ async def get_publication(
     if run is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
     return PublicationRunResponse(**run.__dict__)
-
-
-@router.post(
-    "/publications/schedules",
-    response_model=PublicationScheduleResponse,
-    status_code=status.HTTP_201_CREATED,
-)
-async def create_publication_schedule(
-    payload: PublicationScheduleRequest,
-    request: Request,
-    _: RequestContext = Depends(require_scope("control:write")),
-) -> PublicationScheduleResponse:
-    try:
-        schedule = await request.app.state.control_plane.create_publication_schedule(
-            **payload.model_dump()
-        )
-    except KeyError as error:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND) from error
-    except (PermissionError, ValueError) as error:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(error)) from error
-    return PublicationScheduleResponse(**schedule.__dict__)
 
 
 @router.post("/publications/runs/{job_id}/cancel", response_model=PublicationRunResponse)

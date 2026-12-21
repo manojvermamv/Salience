@@ -140,16 +140,6 @@ class ControlPlane(Protocol):
 
     async def get_intelligence(self, job_id: str) -> ControlIntelligenceRun | None: ...
 
-    async def create_intelligence_schedule(
-        self,
-        *,
-        workspace_id: str,
-        content_program_id: str,
-        name: str,
-        every_seconds: int,
-        niche: str,
-    ) -> ControlSchedule: ...
-
     async def start_content_brief(
         self,
         *,
@@ -205,19 +195,6 @@ class ControlPlane(Protocol):
 
     async def cancel_publication(self, job_id: str) -> ControlPublicationRun | None: ...
 
-    async def create_publication_schedule(
-        self,
-        *,
-        workspace_id: str,
-        content_program_id: str,
-        publication_request_id: str,
-        publication_plan_id: str,
-        schedule_version: int,
-        name: str,
-        every_seconds: int,
-        budget_id: str,
-    ) -> ControlSchedule: ...
-
     async def get_ready_package_lineage(
         self, ready_package_id: str
     ) -> dict[str, object] | None: ...
@@ -236,7 +213,6 @@ class InMemoryControlPlane:
     _creative_runs: dict[str, ControlCreativeRun] = field(default_factory=dict)
     _publication_runs: dict[str, ControlPublicationRun] = field(default_factory=dict)
     _ready_package_lineages: dict[str, dict[str, object]] = field(default_factory=dict)
-    _schedules: dict[tuple[str, str], ControlSchedule] = field(default_factory=dict)
     _briefs: dict[str, ControlContentBrief] = field(default_factory=dict)
 
     async def start_dummy(self, *, dry_run: bool, idempotency_key: str) -> ControlJob:
@@ -480,79 +456,10 @@ class InMemoryControlPlane:
         self._publication_runs[job_id] = cancelled
         return cancelled
 
-    async def create_publication_schedule(
-        self,
-        *,
-        workspace_id: str,
-        content_program_id: str,
-        publication_request_id: str,
-        publication_plan_id: str,
-        schedule_version: int,
-        name: str,
-        every_seconds: int,
-        budget_id: str,
-    ) -> ControlSchedule:
-        if every_seconds <= 0 or schedule_version <= 0:
-            raise ValueError("publication schedule interval and version must be positive")
-        if not all(
-            (
-                publication_request_id,
-                publication_plan_id,
-                budget_id,
-            )
-        ):
-            raise ValueError(
-                "publication schedule requires immutable request, plan, and budget"
-            )
-        if not any(
-            program.content_program_id == content_program_id and program.workspace_id == workspace_id
-            for program in self._content_programs.values()
-        ):
-            raise KeyError(content_program_id)
-        schedule = ControlSchedule(
-            schedule_id=(
-                f"publication:{publication_request_id}:{publication_plan_id}:{schedule_version}"
-            ),
-            workspace_id=workspace_id,
-            content_program_id=content_program_id,
-            name=name,
-            job_type="governed_publication",
-            schedule_expression=f"every {every_seconds}s",
-        )
-        self._schedules[(workspace_id, name)] = schedule
-        return schedule
-
     async def get_ready_package_lineage(
         self, ready_package_id: str
     ) -> dict[str, object] | None:
         return self._ready_package_lineages.get(ready_package_id)
-
-    async def create_intelligence_schedule(
-        self,
-        *,
-        workspace_id: str,
-        content_program_id: str,
-        name: str,
-        every_seconds: int,
-        niche: str,
-    ) -> ControlSchedule:
-        if every_seconds <= 0:
-            raise ValueError("every_seconds must be positive")
-        if not any(
-            program.content_program_id == content_program_id and program.workspace_id == workspace_id
-            for program in self._content_programs.values()
-        ):
-            raise KeyError(content_program_id)
-        schedule = ControlSchedule(
-            schedule_id=f"{workspace_id}:{name}",
-            workspace_id=workspace_id,
-            content_program_id=content_program_id,
-            name=name,
-            job_type="intelligence_research",
-            schedule_expression=f"every {every_seconds}s",
-        )
-        self._schedules[(workspace_id, name)] = schedule
-        return schedule
 
     async def get_job(self, job_id: str) -> ControlJob | None:
         return self._jobs.get(job_id)
@@ -917,6 +824,8 @@ class TemporalControlPlane:
         await handle.signal(GovernedPublicationWorkflow.request_cancellation)
         return replace(publication, state="cancelling")
 
+    # Not part of ControlPlane: no fixture route schedules work any more. Kept because the V4 native
+    # schedule tests create the schedules they adopt through it.
     async def create_publication_schedule(
         self,
         *,
@@ -1004,6 +913,8 @@ class TemporalControlPlane:
         except KeyError:
             return None
 
+    # Not part of ControlPlane: no fixture route schedules work any more. Kept because the V4 native
+    # schedule tests create the schedules they adopt through it.
     async def create_intelligence_schedule(
         self,
         *,

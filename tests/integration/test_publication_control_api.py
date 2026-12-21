@@ -30,76 +30,30 @@ def _program(client: TestClient) -> tuple[str, str]:
     return workspace["workspace_id"], program["content_program_id"]
 
 
-def test_publication_start_requires_ready_package_account_and_rejects_secret_fields() -> None:
-    client = TestClient(
-        create_app(control_token="publication-token", control_plane=InMemoryControlPlane())
-    )
+def test_publication_run_is_readable_and_cancel_requires_write_scope() -> None:
+    plane = InMemoryControlPlane()
+    client = TestClient(create_app(control_token="publication-token", control_plane=plane))
     workspace_id, program_id = _program(client)
-
-    missing = client.post("/v1/publications/requests", headers=_headers(), json={"ready_package_id": "ready-1"})
-    secret = client.post(
-        "/v1/publications/requests",
-        headers=_headers(),
-        json={
-            "workspace_id": workspace_id,
-            "content_program_id": program_id,
-            "ready_package_id": "ready-1",
-            "publisher_account_id": "account-1",
-            "publication_approval_request_id": "publication-approval-1",
-            "budget_id": "budget-1",
-            "idempotency_key": "publication-control-1",
-            "access_token": "must-never-enter-control-plane",
-        },
-    )
-    started = client.post(
-        "/v1/publications/requests",
-        headers=_headers(),
-        json={
-            "workspace_id": workspace_id,
-            "content_program_id": program_id,
-            "ready_package_id": "ready-1",
-            "publisher_account_id": "account-1",
-            "publication_approval_request_id": "publication-approval-1",
-            "budget_id": "budget-1",
-            "idempotency_key": "publication-control-2",
-        },
+    # Publications start through the base; the base calls the control plane in-process.
+    started = asyncio.run(
+        plane.start_publication(
+            workspace_id=workspace_id,
+            content_program_id=program_id,
+            ready_package_id="ready-1",
+            publisher_account_id="account-1",
+            publication_approval_request_id="publication-approval-1",
+            budget_id="budget-1",
+            idempotency_key="publication-control-2",
+        )
     )
 
-    assert missing.status_code == 422
-    assert secret.status_code == 422
-    assert started.status_code == 202
-    assert started.json()["trace_id"]
+    assert started.trace_id
     assert client.get(
-        f"/v1/publications/runs/{started.json()['job_id']}", headers=_headers()
+        f"/v1/publications/runs/{started.job_id}", headers=_headers()
     ).status_code == 200
     assert client.post(
-        f"/v1/publications/runs/{started.json()['job_id']}/cancel", headers=_headers("control:read")
+        f"/v1/publications/runs/{started.job_id}/cancel", headers=_headers("control:read")
     ).status_code == 403
-
-
-def test_publication_schedule_requires_scoped_immutable_references() -> None:
-    client = TestClient(
-        create_app(control_token="publication-token", control_plane=InMemoryControlPlane())
-    )
-    workspace_id, program_id = _program(client)
-    payload = {
-        "workspace_id": workspace_id,
-        "content_program_id": program_id,
-        "publication_request_id": "publication-request-1",
-        "publication_plan_id": "publication-plan-1",
-        "schedule_version": 1,
-        "name": "weekday-private-release",
-        "every_seconds": 86_400,
-        "budget_id": "budget-1",
-    }
-
-    denied = client.post("/v1/publications/schedules", headers=_headers("control:read"), json=payload)
-    created = client.post("/v1/publications/schedules", headers=_headers(), json=payload)
-
-    assert denied.status_code == 403
-    assert created.status_code == 201
-    assert created.json()["schedule_id"]
-    assert created.json()["job_type"] == "governed_publication"
 
 
 @dataclass(frozen=True)

@@ -33,130 +33,6 @@ def test_cli_uses_the_control_api_schema(monkeypatch, capsys) -> None:
     assert json.loads(capsys.readouterr().out)["job_id"] == "job-1"
 
 
-def test_cli_starts_creative_runs_with_the_versioned_control_schema(monkeypatch, capsys) -> None:
-    captured: dict[str, object] = {}
-
-    def request(method, url, **kwargs):
-        captured["method"] = method
-        captured["url"] = url
-        captured.update(kwargs)
-        return Response()
-
-    monkeypatch.setenv("CONTROL_PLANE_TOKEN", "test-token")
-    monkeypatch.setattr(cli.httpx, "request", request)
-
-    cli.main(
-        [
-            "creative",
-            "start",
-            "--workspace-id",
-            "workspace-1",
-            "--program-id",
-            "program-1",
-            "--brief-id",
-            "brief-1",
-            "--idempotency-key",
-            "creative-key",
-            "--profile-key",
-            "fixture-short-video",
-        ]
-    )
-
-    assert captured["method"] == "POST"
-    assert captured["url"] == "http://127.0.0.1:8000/v1/creative/runs"
-    assert captured["json"] == {
-        "contract_version": "CreativeProductionRequest@v1",
-        "workspace_id": "workspace-1",
-        "content_program_id": "program-1",
-        "brief_id": "brief-1",
-        "idempotency_key": "creative-key",
-        "target_profile_key": "fixture-short-video",
-        "target_profile_version": 1,
-        "dry_run": True,
-    }
-    assert json.loads(capsys.readouterr().out)["job_id"] == "job-1"
-
-
-def test_cli_starts_publication_through_the_control_api(monkeypatch, capsys) -> None:
-    captured: dict[str, object] = {}
-
-    def request(method, url, **kwargs):
-        captured["method"] = method
-        captured["url"] = url
-        captured.update(kwargs)
-        return Response()
-
-    monkeypatch.setenv("CONTROL_PLANE_TOKEN", "test-token")
-    monkeypatch.setattr(cli.httpx, "request", request)
-
-    cli.main(
-        [
-            "publication",
-            "start",
-            "--workspace-id",
-            "workspace-1",
-            "--program-id",
-            "program-1",
-            "--ready-package-id",
-            "ready-1",
-            "--publisher-account-id",
-            "account-1",
-            "--publication-approval-request-id",
-            "publication-approval-1",
-            "--budget-id",
-            "budget-1",
-            "--idempotency-key",
-            "publication-key",
-        ]
-    )
-
-    assert captured["method"] == "POST"
-    assert captured["url"] == "http://127.0.0.1:8000/v1/publications/requests"
-    assert captured["json"] == {
-        "contract_version": "PublicationWorkflowRequest@v1",
-        "workspace_id": "workspace-1",
-        "content_program_id": "program-1",
-        "ready_package_id": "ready-1",
-        "publisher_account_id": "account-1",
-        "publication_approval_request_id": "publication-approval-1",
-        "budget_id": "budget-1",
-        "idempotency_key": "publication-key",
-    }
-    assert json.loads(capsys.readouterr().out)["job_id"] == "job-1"
-
-
-def test_cli_schedules_publication_with_immutable_references(monkeypatch, capsys) -> None:
-    captured: dict[str, object] = {}
-
-    def request(method, url, **kwargs):
-        captured["method"] = method
-        captured["url"] = url
-        captured.update(kwargs)
-        return Response()
-
-    monkeypatch.setenv("CONTROL_PLANE_TOKEN", "test-token")
-    monkeypatch.setattr(cli.httpx, "request", request)
-
-    cli.main(
-        [
-            "publication", "schedule", "--workspace-id", "workspace-1", "--program-id", "program-1",
-            "--publication-request-id", "publication-request-1", "--publication-plan-id", "publication-plan-1",
-            "--schedule-version", "1", "--name", "weekday-private-release", "--every-seconds", "86400",
-            "--budget-id", "budget-1",
-        ]
-    )
-
-    assert captured["method"] == "POST"
-    assert captured["url"] == "http://127.0.0.1:8000/v1/publications/schedules"
-    assert captured["json"] == {
-        "workspace_id": "workspace-1", "content_program_id": "program-1",
-        "publication_request_id": "publication-request-1", "publication_plan_id": "publication-plan-1",
-        "schedule_version": 1, "name": "weekday-private-release", "every_seconds": 86400,
-        "budget_id": "budget-1",
-    }
-    assert json.loads(capsys.readouterr().out)["job_id"] == "job-1"
-
-
 def test_cli_uses_signed_fixture_cutover_contract(monkeypatch, capsys) -> None:
     captured = []
 
@@ -227,25 +103,6 @@ def test_intelligence_resume_brief_stops_without_a_canonical_id(monkeypatch, cap
     assert calls == [("GET", "/v1/intelligence/runs/job")]
 
 
-def test_cli_submits_video_intent_from_json_file(monkeypatch, tmp_path, capsys):
-    intent = {"required_actions": ["Show the first step", "Show the result"]}
-    path = tmp_path / "intent.json"
-    path.write_text(json.dumps(intent), encoding="utf-8")
-
-    def request(*, method, path, payload):
-        assert method == "POST" and path == "/v1/intelligence/runs"
-        assert payload["video_intent"] == intent
-        assert payload["dry_run"] is True
-        return {"job_id": "job"}
-
-    monkeypatch.setattr(cli, "_request", request)
-    cli.main([
-        "intelligence", "start", "--workspace-id", "workspace", "--program-id", "program",
-        "--niche", "Demonstration", "--idempotency-key", "test", "--video-intent-json", str(path),
-    ])
-    assert json.loads(capsys.readouterr().out)["job_id"] == "job"
-
-
 def test_control_requests_share_connection_settings_and_keep_separate_credentials(monkeypatch):
     calls = []
 
@@ -267,3 +124,23 @@ def test_control_requests_share_connection_settings_and_keep_separate_credential
         ("https://example.invalid/prefix/v1/v4/goals", 23, "Bearer jwt"),
         ("https://example.invalid/prefix/v1/v4/events", 23, "Bearer jwt"),
     ]
+
+
+@pytest.mark.parametrize("command", [
+    ["intelligence", "start"],
+    ["intelligence", "schedule"],
+    ["intelligence", "brief"],
+    ["creative", "start"],
+    ["publication", "start"],
+    ["publication", "schedule"],
+    ["agents", "run"],
+])
+def test_cli_has_no_command_that_starts_stage_work_outside_the_base(monkeypatch, capsys, command):
+    def request(*args, **kwargs):
+        raise AssertionError("a removed command reached the control API")
+
+    monkeypatch.setattr(cli.httpx, "request", request)
+    with pytest.raises(SystemExit) as exc:
+        cli.main(command)
+    assert exc.value.code == 2
+    assert "invalid choice" in capsys.readouterr().err

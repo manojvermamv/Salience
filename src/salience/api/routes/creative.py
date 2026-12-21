@@ -1,4 +1,4 @@
-"""Scoped inspection and start routes for provider-neutral creative workflows."""
+"""Creative run reads and provider webhooks; creative runs start through the base."""
 
 import json
 
@@ -8,7 +8,6 @@ from salience.api.dependencies import RequestContext, require_scope
 from salience.api.schemas import (
     CreativeAssetResponse,
     CreativePackageResponse,
-    CreativeRunRequest,
     CreativeRunResponse,
     CreativeScriptResponse,
     CreativeWebhookResponse,
@@ -49,33 +48,6 @@ async def receive_provider_webhook(provider_id: str, request: Request) -> Creati
     except KeyError as error:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND) from error
     return CreativeWebhookResponse(**receipt.__dict__)
-
-
-@router.post("/runs", response_model=CreativeRunResponse, status_code=status.HTTP_202_ACCEPTED)
-async def start_run(
-    payload: CreativeRunRequest,
-    request: Request,
-    _: RequestContext = Depends(require_scope("control:write")),
-) -> CreativeRunResponse:
-    try:
-        run = await request.app.state.control_plane.start_creative(
-            workspace_id=payload.workspace_id,
-            content_program_id=payload.content_program_id,
-            brief_id=payload.brief_id,
-            idempotency_key=payload.idempotency_key,
-            target_profile_key=payload.target_profile_key,
-            target_profile_version=payload.target_profile_version,
-            dry_run=payload.dry_run,
-            budget_id=payload.budget_id,
-            max_variants=payload.max_variants,
-        )
-    except KeyError as error:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND) from error
-    except PermissionError as error:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(error)) from error
-    except ValueError as error:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(error)) from error
-    return CreativeRunResponse(**run.__dict__)
 
 
 @router.get("/runs/{job_id}", response_model=CreativeRunResponse)

@@ -3,6 +3,7 @@
 import asyncio
 import os
 import sys
+from dataclasses import asdict
 from datetime import timedelta
 from pathlib import Path
 from uuid import uuid4
@@ -210,14 +211,14 @@ async def test_publication_readback_shows_only_public_denial_reasons(
         ),
         "idempotency_key": f"publication-denied-{uuid4()}",
     }
-    app = create_app(
-        control_token="publication-fixture-token",
-        control_plane=TemporalControlPlane(
-            database_url=database_url,
-            temporal_target=temporal_target,
-            task_queue=task_queue,
-        ),
+    # Publications start through the base, which calls the control plane in-process;
+    # the HTTP app is used only for the kept read routes.
+    control_plane = TemporalControlPlane(
+        database_url=database_url,
+        temporal_target=temporal_target,
+        task_queue=task_queue,
     )
+    app = create_app(control_token="publication-fixture-token", control_plane=control_plane)
     headers = {
         "Authorization": "Bearer publication-fixture-token",
         "X-Salience-Scopes": "control:read,control:write",
@@ -228,9 +229,8 @@ async def test_publication_readback_shows_only_public_denial_reasons(
         base_url="http://testserver",
         headers=headers,
     ) as api:
-        started = await api.post("/v1/publications/requests", json=request)
-        assert started.status_code == 202, started.text
-        job_id = started.json()["job_id"]
+        started = await control_plane.start_publication(**request)
+        job_id = started.job_id
         workflow_id = await store.workflow_run_id_for_job(job_id)
         assert workflow_id
         handle = temporal_client.get_workflow_handle_for(GovernedPublicationWorkflow.run, workflow_id)
@@ -254,9 +254,8 @@ async def test_publication_readback_shows_only_public_denial_reasons(
             "outcome": "denied",
             "details": {"status": "denied"},
         }
-        duplicate = await api.post("/v1/publications/requests", json=request)
-        assert duplicate.status_code == 202, duplicate.text
-        assert duplicate.json() == inspected.json()
+        duplicate = await control_plane.start_publication(**request)
+        assert asdict(duplicate) == inspected.json()
 
     await Replayer(workflows=[GovernedPublicationWorkflow]).replay_workflow(await handle.fetch_history())
 
