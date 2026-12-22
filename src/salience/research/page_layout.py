@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Sequence
 
-from salience.research.origins import source_line
+from salience.research.page_credit import source_line
 from salience.research.page_notices import ends_a_sentence, is_for_other_stories, is_notice, reads_as_text
 from salience.research.page_parser import BESIDE, BROKEN, FURTHEST_SEARCH, HEADINGS, Block, Element, PageParser
 

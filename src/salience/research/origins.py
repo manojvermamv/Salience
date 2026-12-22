@@ -1,239 +1,259 @@
-"""Who the words of an article come from: whom it credits, and which outlet's report it retells.
+"""Which outlet's report an article retells.
 
-Many articles retell one report in their own words. They are then one source, however different they read. No list of
-newspapers is kept. An outlet is known by what is said of it: things are "first reported by" it, people "told" it. Only
-agencies and release wires, which are named in many more ways, are listed. When it is not clear, a name counts as an
-outlet: to count too few independent sources is the safe mistake.
+Many articles retell one report in their own words. They are then one source, however different they read. An outlet is
+known by where its name stands: things are so "according to" it, people "told" it, it "reported" them. So does the name
+of anybody who is quoted, and it is not always clear. Then the name counts: to count too few independent sources is the
+safe mistake. It does not count when it is a person's or an office's, or when the text also speaks of it in other ways:
+then the article is about it.
 """
 
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections import Counter
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator
+from itertools import islice
 from urllib.parse import urlsplit
 
-_AGENCIES = {
-    "reuters": "Reuters", "thomson reuters": "Reuters", "ap": "Associated Press", "ap news": "Associated Press",
-    "associated press": "Associated Press", "afp": "AFP", "agence france-presse": "AFP", "dpa": "dpa",
-    "pa media": "PA Media", "press association": "PA Media", "bloomberg": "Bloomberg", "bloomberg news": "Bloomberg",
-    "xinhua": "Xinhua", "ians": "IANS", "ani": "ANI", "pti": "PTI", "press trust of india": "PTI", "upi": "UPI",
-    "kyodo": "Kyodo News", "kyodo news": "Kyodo News", "yonhap": "Yonhap", "ansa": "ANSA", "efe": "EFE",
-    "canadian press": "The Canadian Press", "prnewswire": "PR Newswire", "pr newswire": "PR Newswire",
-    "business wire": "Business Wire", "businesswire": "Business Wire", "globe newswire": "GlobeNewswire",
-    "globenewswire": "GlobeNewswire", "accesswire": "ACCESS Newswire", "access newswire": "ACCESS Newswire",
-    "newsfile corp.": "Newsfile", "cnw": "CNW", "ein presswire": "EIN Presswire",
+from salience.research.page_credit import AGENCIES
+
+# --- Agencies --------------------------------------------------------------------------------------------------------
+
+# Any mention of an agency counts, unless it is of the company or its people. These letters also stand for something
+# else, and count for the agency only when nothing in the text speaks of that.
+_OTHER_MEANINGS = {
+    "AFP": re.compile(r"Australian Federal Police"),
+    "PTI": re.compile(r"Tehreek|Imran Khan"),
+    "UPI": re.compile(r"\b[Pp]a(?:id|y|yments?|ying)\b"),
+    "ANI": None, "IANS": None, "EFE": None, "ANSA": None, "dpa": None, "CNW": None, "TASS": None,
 }  # fmt: skip
-_AGENCY = "|".join(re.escape(name) for name in sorted(_AGENCIES, key=len, reverse=True))
-# "TOKYO, Dec. 23, 2026 /PRNewswire/ -- Acme" and "TOKYO (Reuters) - Acme".
-_DATELINE = re.compile(rf".{{0,120}}?[/(]\s?({_AGENCY})(?:[-/][^/)]{{1,30}})?\s?[/)]\s*[-–—]", re.IGNORECASE)
-_BYLINE = re.compile(rf"(?:(?:by|from|via)\b\W*(?:.{{0,80}}[,/|&]\s*)?)?(?:the )?({_AGENCY})", re.IGNORECASE)
-# "Jo Doe with Reuters, AP", "With Agence France-Presse and Associated Press" and "jd/rc (AFP, dpa)". Before the agencies
-# only names may stand, so that "Acme partners with Reuters" is not one of them.
-_WITH_AGENCIES = re.compile(
-    r"(?:(?:[A-Z][\w.'’-]*,? (?:and )?){0,8}with|With(?: (?:inputs?|files|reporting|material) (?:from|by))?"
-    r"|(?:[Aa]dditional )?[Rr]eporting (?:by|from)|[\w/ ]{0,20}(?=\()) ?\(?(?P<names>[^()]{2,100})\)?"
+# "AP" is also a state of India, so it counts only where it is used as the agency.
+_AP = re.compile(
+    r"\(AP\)(?=\s*(?:[-–—:]|$))"
+    r"|\b(?:told|[Aa]ccording to|[Vv]ia|[Pp]er|reported by|inputs from|statement to|interview with|spoke to|agency) "
+    r"(?:[Tt]he )?AP\b"
+    r"|\bAP (?:news agency|reported|reports|quoted|cited|sources)\b"
+    r"|\b[Tt]he AP(?:'s)? (?:said|says|has|found|obtained|review(?:ed)?|reported|poll|analysis|investigation)\b",
+    re.MULTILINE,
 )
-_SOURCE_LINE = re.compile(r"(?:SOURCE:?|[Ss]ource:) (?:[Tt]he )?(\S.{0,80})")
-_MOST_WORDS_IN_A_NAME = 8
-_LONGEST_BYLINE = 120
-_LINES_BEFORE = 12
-_LINES_AFTER = 4
-
-
-def source_line(text: str) -> str:
-    """Who a line such as "SOURCE Acme Corp" names, or nothing."""
-    found = _SOURCE_LINE.fullmatch(text)
-    return found.group(1) if found and len(found.group(1).split()) <= _MOST_WORDS_IN_A_NAME else ""
-
-
-def credit_of(
-    paragraphs: Sequence[str],
-    *,
-    before: Sequence[str],
-    among: Sequence[str],
-    after: Sequence[str],
-    authors: Sequence[str],
-) -> str:
-    """The company at the end of a release, or else the agency that the page names at its beginning.
-
-    `before`, `among` and `after` are the page's lines from before the first paragraph to after the last.
-    """
-    for line in reversed((*among, *after[:_LINES_AFTER])):
-        if source := source_line(line):
-            return _AGENCIES.get(source.lower(), source)
-    for text in paragraphs[:3]:
-        if dateline := _DATELINE.match(text):
-            return _AGENCIES[dateline.group(1).lower()]
-    nearby = (*before[-_LINES_BEFORE:], *among, *after[:_LINES_AFTER])
-    for line in nearby:
-        if len(line) <= _LONGEST_BYLINE and (several := _WITH_AGENCIES.fullmatch(line)):
-            parts = [part.strip().lower() for part in re.split(r",|/|;|&|\band\b", several["names"])]
-            names = [_AGENCIES.get(part.removeprefix("the "), "") for part in parts if part]
-            if names and all(names):
-                return ", ".join(dict.fromkeys(names))
-    # "AP" alone is also the label of an Indian state.
-    for text in (*(line for line in before[-_LINES_BEFORE:] if line != "AP"), *authors):
-        if len(text) <= _LONGEST_BYLINE and (byline := _BYLINE.fullmatch(text)):
-            return _AGENCIES[byline.group(1).lower()]
-    return ""
-
-
-# --- Which outlet's report an article retells ------------------------------------------------------------------------
-
-# Letters that also stand for a state, a party, a payment system or a police force: only a mention as an agency counts.
-_LETTERS = "AP|AFP|PTI|ANI|UPI|IANS|EFE|ANSA|dpa|CNW"
-# The other names mean little else: a mention counts, unless it is of the company or its people.
-_CLEAR_NAMES = sorted(_AGENCIES.keys() - {*_LETTERS.lower().split("|"), "thomson reuters"}, key=len, reverse=True)
-_CLEAR = re.compile(rf"\b(?-i:(?=[A-Z]))(?:{'|'.join(map(re.escape, _CLEAR_NAMES))})(?!\w)", re.IGNORECASE)
-_SAME = {
-    "ap": "associatedpress", "agencefrancepresse": "afp", "presstrustofindia": "pti", "pressassociation": "pamedia",
-    "ft": "financialtimes", "wsj": "wallstreetjournal", "nyt": "newyorktimes", "accesswire": "accessnewswire",
-}  # fmt: skip
-# Broadcasters, whose letters do not show what they are.
-_BROADCASTERS = frozenset("bbc cnn cnbc nbc cbs abc npr pbs nhk msnbc".split())
-
-_NOT_THE_AGENCY_BEFORE = re.compile(r"\b(?:Thomson|Michael|Mike|Mayor|Mr\.?|Emma) $")
+_LETTERS = re.compile(rf"\b(?:{'|'.join(_OTHER_MEANINGS)})\b")
+_NAMES = sorted(AGENCIES.keys() - {*map(str.lower, _OTHER_MEANINGS), "ap", "thomson reuters"} | {"tass"}, key=len, reverse=True)
+_NAMED = re.compile(rf"\b(?-i:(?=[A-Z]))(?:{'|'.join(map(re.escape, _NAMES))})(?!\w)", re.IGNORECASE)
+_NOT_THE_AGENCY_BEFORE = re.compile(
+    r"(?:\b(?:Thomson|Michael|Mike|Mayor|Mr\.?|Emma|left|joined|(?:work(?:s|ed|ing)?|years) (?:for|at)|(?:formerly|once) (?:of|at|with)"
+    r"|sued|bought|owns?) (?:[Tt]he )?|\bex-)$"
+)
 _NOT_THE_AGENCY_AFTER = re.compile(
     r"(?:'s?)? (?:\w+ )?(?:journalist|reporter|photographer|photojournalist|correspondent|cameraman|editor|columnist"
     r"|staff|employee|worker|crew|office|building|bureau|headquarters|newsroom|executive|chief|ceo|president|owner|parent"
-    r"|founder|shares|stock|institute|foundation|philanthropies|terminal|lp|inc)s?\b",
+    r"|founder|shares|stock|institute|foundation|philanthropies|terminal|lp|inc)s?\b(?P<then> \w+)?",
     re.IGNORECASE,
 )
+# "A Reuters reporter saw it" is Reuters' own report, and so is what somebody told one.
+_WITNESSED = frozenset("saw heard counted witnessed reported watched visited said".split())
 _TO_ITS_PEOPLE = re.compile(r"\b(?:told|spoke to|spoke with|speaking to|reported by|according to) (?:an? |the |two )?$")
-_BY_LETTERS = re.compile(
-    rf"\((?P<a>{_LETTERS})\)(?=\s*(?:[-–—:]|$))"
-    rf"|\b(?:told|[Aa]ccording to|[Vv]ia|reported by|inputs from|statement to|interview with|spoke to) (?:the )?"
-    rf"(?P<b>{_LETTERS})\b"
-    rf"|\b(?P<c>{_LETTERS}) (?:news agency|reported|reports|quoted|cited)\b"
-    r"|\b[Tt]he (?P<d>AP) (?:said|says|has|found|obtained|reviewed)\b",
-    re.MULTILINE,
-)
 
-_WORD = r"(?:[A-Z]|\d{1,2}[a-z])[\w&'-]{0,30}"
-_NAME = rf"(?<![\w&'-])(?P<name>(?:[Tt]he )?{_WORD}(?:(?: of| and| &)? {_WORD}){{0,4}})"
+# --- Names where a source of news stands -----------------------------------------------------------------------------
+
+_BIG = "A-ZÀ-ÖØ-ÞŒŠŽ"
+_WORD = rf"(?:[{_BIG}]|\d{{1,2}}[a-z])[\w&'-]{{0,30}}"
+_JOINING = r"(?: (?:of|and|&|de|du|des|della|del|der|für|di|da|do))?"
+_NAME = rf"(?<![\w&-])(?P<name>(?:[Tt]he )?{_WORD}(?:{_JOINING} {_WORD}){{0,4}}(?:\.(?=[{_BIG}])\w+)?)(?![\w&'-])"
 _PEOPLE = r"(?:\w+ ){0,3}(?:people|persons?|sources?|officials|documents)\b"
-_OWN_FIGURES = r"(?! (?:an? |its )?(?:\w+ )?(?:loss|profit|revenue|earnings|sales|results|growth)\b)"
-# What only an outlet does or is done to, so any name counts.
-_SURELY = tuple(
-    re.compile(shape)
-    for shape in (
-        rf"\b(?:[Ff]irst|[Ee]arlier|[Pp]reviously|[Oo]riginally|[Aa]s) reported (?:on [A-Z]\w+ )?(?:by|in) {_NAME}",
-        rf"{_NAME} (?:first|exclusively) reported\b{_OWN_FIGURES}",
-        rf"\b[Aa]ccording to (?:an?|the) (?:\w+ )?(?:report|story|article|investigation) (?:by|in|from|on) {_NAME}",
-        r"\b(?:memos?|documents?|e?mails?|letters?|records|recording|copy|slides|messages) (?:(?:was|were) )?"
-        rf"(?:seen|reviewed|viewed|obtained) by {_NAME}",
-        rf"{_NAME} (?:reported|reports)[^.,]{{0,40}}, citing {_PEOPLE}",
-    )
+_OWN_FIGURES = r"(?! (?:on [A-Z]\w+ )?(?:that )?(?:an? |its )?(?:\w+ )?(?:loss|profit|revenue|earnings|sales|results|growth)\b)"
+_NOT_ASKED = r"(?! to \w)(?! (?:employees|staff|workers|investors|shareholders|customers|executives|engineers|users)\b)"
+_AGENCY_OF = (
+    r"(?:[Nn]ews agency|[Nn]achrichtenagentur|[Aa]gence de presse|[Aa]gencia(?: de noticias)?|[Aa]gência(?: de notícias)?"
+    r"|[Aa]genzia(?: di stampa)?)"
+)
+_A_REPORT = r"(?:report|story|article|investigation|scoop)"
+_THE = r"(?:[Tt]he |[Dd](?:er|ie|as|em|en) |[Ll]es? |[Ll]a |[Ll]'|[Ee]l |[Ll]os |[Oo]s? |[Aa]s? |[Ii]l |[Ll]o |all'|al )?"
+
+
+def _shapes(*shapes: str) -> tuple[re.Pattern[str], ...]:
+    return tuple(re.compile(shape) for shape in shapes)
+
+
+# What only an outlet does or is done to: here the article may also speak of it.
+_SURELY = _shapes(
+    rf"\b(?:[Ff]irst|[Ee]arlier|[Pp]reviously|[Oo]riginally|[Aa]s) (?:reported|published) (?:on [A-Z]\w+ )?(?:by|in) {_NAME}",
+    rf"{_NAME} (?:(?:first|exclusively) reported\b{_OWN_FIGURES}|was (?:the )?first to report\b|has learned\b)",
+    rf"\b[Aa]ccording to (?:an?|the) (?:\w+ )?{_A_REPORT} (?:by|in|from|on) {_NAME}",
+    r"\b(?:memos?|documents?|e?mails?|letters?|records|recording|copy|slides|messages) (?:(?:was|were) )?"
+    rf"(?:seen|reviewed|viewed|obtained) by {_NAME}",
+    rf"{_NAME} (?:reported|reports)[^.,]{{0,40}}, citing {_PEOPLE}",
+    rf"\b(?:news|story) was broken by {_NAME}",
+    rf"\b{_AGENCY_OF} {_NAME}",
+    rf"{_NAME} [Nn]ews agency\b",
 )
 # What outlets do, and sometimes others.
-_LIKELY = tuple(
-    re.compile(shape)
-    for shape in (
-        r"\b(?:told|tells|telling|(?:statements?|interviews?|comments?|remarks|e?mails?) (?:to|with)"
-        rf"|(?:spoke|speaking|spoken|talked|talking) (?:to|with)) {_NAME}",
-        rf"{_NAME}(?: (?:also|has|had|earlier|previously))? (?:reported|reports|revealed|broke)\b{_OWN_FIGURES}"
-        r"(?= that\b| on [A-Z]| earlier| last| this| in [A-Z]| the (?:news|story|deal)|[.,:])",
-        rf"\b(?:report|story|article|investigation|scoop) (?:by|in) {_NAME}",
-        rf"\b(?:an?|[Tt]he) {_NAME} (?:report|story|scoop|investigation)\b",
-        rf"{_NAME} (?:said|says|wrote)[^.,]{{0,40}}, citing {_PEOPLE}",
-        rf"{_NAME} (?:cited|quoted) {_PEOPLE}",
-    )
+_LIKELY = _shapes(
+    rf"\b(?:[Aa]ccording to|[Cc]iting|(?:cited|quoted|reported|published) by) {_NAME}",
+    rf", per {_NAME}(?=[.,]|$)",
+    r"\b(?:told|tells|telling|(?:statements?|interviews?|comments?|remarks|e?mails?) (?:to|with)"
+    rf"|(?:spoke|speaking|spoken|talked|talking) (?:to|with)) {_NAME}{_NOT_ASKED}",
+    rf"{_NAME}(?: (?:also|has|had|earlier|previously))? (?:reported|reports|revealed|broke)\b{_OWN_FIGURES}"
+    r"(?= that\b| on [A-Z]| earlier| last| this| in [A-Z]| the (?:news|story|deal)|[.,:])",
+    rf", (?:reports|reported|writes) {_NAME}(?=[.,]|$)",
+    rf"\b{_A_REPORT} (?:by|in) {_NAME}",
+    rf"\b(?:an?|[Tt]he) {_NAME} {_A_REPORT}\b",
+    rf"{_NAME} (?:said|says|wrote)[^.,]{{0,40}}, citing {_PEOPLE}",
+    rf"{_NAME} (?:cited|quoted) {_PEOPLE}",
+    # German: "laut", "berichtet das", "sagte sie der".
+    rf"\b(?:[Ll]aut|berichtete?|gegenüber|Bericht) {_THE}{_NAME}",
+    rf"\b(?:sagte|sagten|erklärte|bestätigte|teilte)\b[^.,]{{0,40}}? d(?:em|er) {_NAME}",
+    # French, Spanish, Portuguese and Italian, where only names have capitals.
+    rf"\b(?:[Ss]elon|d'après|[Ss]egún|[Ss]egundo|[Ss]econdo|[Dd]e acuerdo con|[Dd]e acordo com|rapporte|riporta|scrive) {_THE}{_NAME}",
+    rf"\b(?:informó|informa|reportó|publicó|reveló|informou|noticiou|revelou|publicou) {_THE}{_NAME}",
+    rf"\b(?:déclaré|confié|dit|indiqué|expliqué|affirmé)(?: \w+){{0,2}} (?:à (?:la |l'|les )?|au |aux ){_NAME}",
+    rf"\b(?:dijo|declaró|afirmó|explicó|aseguró) (?:a (?:la |el )?|al ){_NAME}",
+    rf"\b(?:disse|declarou|afirmou) (?:ao|à|a) {_NAME}",
+    rf"\b(?:detto|dichiarato|spiegato) (?:al |alla |all'|a ){_NAME}",
 )
-# What is said of everybody who is quoted. It counts for a name that is an outlet's by itself.
-_ACCORDING = re.compile(rf"\b(?:[Aa]ccording to|(?:cited|quoted|reported|published) by) {_NAME}")
-_OF_ANYBODY = tuple(
-    re.compile(shape)
-    for shape in (
-        rf"{_NAME} (?:reported|reports|revealed|broke|said|says|writes|wrote|found|cited)\b",
-        rf"\ban? {_NAME} (?:report|survey|poll|investigation|analysis|request)\b",
-    )
+# What is said of everybody who is quoted. It counts only for a name that is an outlet's by itself.
+_OF_ANYBODY = _shapes(
+    rf"{_NAME} (?:reported|reports|revealed|broke|said|says|writes|wrote|found|cited)\b",
+    rf"\ban? {_NAME} (?:survey|poll|analysis|request)\b",
+)
+# A company's own release. That it is quoted is not enough: every article about it does that.
+_RELEASE = r"(?:blog post|press release|news release|newsroom post)"
+_RELEASED = _shapes(
+    rf"{_NAME} (?:said|says|announced|wrote|writes)[^.]{{0,60}}? in an? (?:\w+ )?{_RELEASE}\b",
+    rf"\b{_RELEASE} (?:by|from|on) {_NAME}",
+    rf"{_NAME}'s (?:\w+ )?{_RELEASE}\b",
 )
 _VIA = re.compile(r"\(?(?:via|Via|VIA) (?P<name>[\w&'. -]{2,40}?)\)?")
+# More names in one text are not an article's.
+_MOST_NAMES = 300
 
+# Words that end or begin the names of newspapers and broadcasters.
 _OUTLET_WORDS = frozenset(
     "times post journal news herald tribune gazette telegraph guardian press magazine chronicle observer courier "
     "dispatch inquirer broadcasting tv radio insider newswire newspaper bulletin review zeitung".split()
 )
+# Outlets whose name does not show what they are: broadcasters, and those that news about technology cites most.
+_OUTLETS = frozenset(
+    "bbc cnn cnbc nbc cbs abc npr pbs nhk msnbc axios politico semafor nikkei nikkeiasia digitimes techcrunch "
+    "information verge wired engadget arstechnica cnet zdnet gizmodo mashable venturebeat economist forbes barrons "
+    "marketwatch quartz vox newsweek usatoday independent caixin scmp yicai handelsblatt spiegel faz heise golem "
+    "monde figaro echos liberation mediapart pais expansion corrieredellasera corriere repubblica stampa sole24ore "
+    "folhadespaulo folha globo valoreconomico estadao financialtimes wallstreetjournal newyorktimes".split()
+)
 _OFFICES = frozenset(
     "congress parliament senate house court commission committee council ministry department minister president police "
     "government board union nations treasury pentagon office university secretary lawmakers officials investigators "
-    "researchers scientists authorities analysts sources he she they it we i who".split()
+    "researchers scientists authorities analysts sources he she they it we i who beijing moscow washington brussels "
+    "london berlin paris tokyo delhi seoul "
+    # German nouns have capitals too.
+    "hague nachrichtenagentur polizei ministerium gericht behörde behörden regierung angaben bericht berichten medienberichten medien konzern "
+    "unternehmen unternehmens hersteller studie umfrage sprecher sprecherin firma experten gesetz vertrag anklage "
+    "staatsanwaltschaft statistik bundesamt bundesregierung kommission plan insidern kreisen mitteilung".split()
+)
+_PERSONS = frozenset("judge dr mr mrs ms mx prof professor sen rep gov gen chancellor king queen prince pope sir lady".split())
+_GIVEN_NAMES = frozenset(
+    "adam alan alex alexander alice amy ana andrea andreas andrew andy angela anna anne anthony antonio ben benjamin bill "
+    "bob brian bruce carl carlos caroline charles chris christian christine claire daniel dave david diana diego donald "
+    "elena elizabeth elon emily emma eric eva felix francesco frank fred gary george greg hans helen henry ian isabel jack "
+    "jacob james jan jane jason javier jean jeff jennifer jensen jessica jim joe johannes john jon jonathan jorge jose josé "
+    "joseph juan julia julie karen kate kevin kim klaus larry laura lee linda lisa louis lucas luis luke marc marco maria "
+    "marie mark marta martin mary matt matthew max michael michel miguel mike nancy nicolas nick oliver olivia pablo pat "
+    "patrick paul pedro peter philip pierre rachel richard rob robert roberto roger ryan sam sandra sara sarah satya scott "
+    "simon sophie stefan stephen steve sue sundar susan thomas tim tom tony victor walter wei wolfgang xi yann".split()
 )
 _NOT_OF_A_NAME = frozenset(
     "yet but and in on at by for from while as however meanwhile earlier last when after since if although though then "
-    "now still also separately according monday tuesday wednesday thursday friday saturday sunday january february "
+    "now still also separately according state official monday tuesday wednesday thursday friday saturday sunday january february "
     "march april may june july august september october november december".split()
 )
+_ARTICLES = frozenset("the le la les el los der die das dem den il lo o a".split())
+_ENDINGS = frozenset("news agency online com blog newsroom inc corp corporation ltd llc plc gmbh ag".split())
 # Places whose name begins with "The", as the names of many outlets do.
 _THE_PLACES = frozenset("hague bahamas gambia bronx".split())
-_ENDINGS = frozenset("news agency online com".split())
+_SAME = {
+    "ap": "associatedpress", "agencefrancepresse": "afp", "presstrustofindia": "pti", "pressassociation": "pamedia",
+    "deutschepresseagentur": "dpa", "deutschenpresseagentur": "dpa", "ft": "financialtimes", "wsj": "wallstreetjournal",
+    "nyt": "newyorktimes", "accesswire": "accessnewswire", "suddeutschenzeitung": "suddeutschezeitung",
+}  # fmt: skip
 _SECOND_LEVELS = frozenset("co com org net gov ac edu or ne go".split())
 
 
-def outlets_named(
-    text: str, *, title: str = "", credit: str = "", publishers: frozenset[str] = frozenset()
-) -> frozenset[str]:
-    """The outlets whose report this article retells, each by one short name.
-
-    `publishers` are the names of those that published the articles it is compared with, as `names_of_publisher` gives
-    them: "according to Chipworld" names an outlet when Chipworld wrote one of them.
-    """
-    text = text.replace("’", "'")
-    found = {*_agencies(text), *_agencies(title.replace("’", "'"))}
-    found.update(_key(name) for name in credit.split(", ") if name in _AGENCIES.values())
-    for shape in _SURELY:
-        found.update(_key(match["name"]) for match in shape.finditer(text))
+def outlets_named(text: str, *, title: str = "", credit: str = "") -> frozenset[str]:
+    """The outlets whose report this article retells, each by one short name."""
+    text, title = text.replace("’", "'"), title.replace("’", "'")
+    found = _agencies(text) | _agencies(title)
+    found.update(_key(name) for name in credit.split(", ") if name in AGENCIES.values())
     for line in text.split("\n"):
         if via := _VIA.fullmatch(line.strip()):
             found.add(_key(via["name"]))
-    likely = [match for shape in _LIKELY for match in shape.finditer(text)]
-    according = list(_ACCORDING.finditer(text))
-    # Counted once for the whole text, which can hold very many names.
-    as_outlet = Counter(word for match in (*likely, *according) for word in _bare(match["name"]).split())
-    in_all = Counter(word.removesuffix("'s") for word in re.findall(r"[\w&'-]+", text))
+    found.update(_key(match["name"]) for match in _all(_RELEASED, text))
+    found.update(_key(match["name"]) for match in _all(_SURELY, text) if not _is_person(_bare(match["name"])))
+    likely = list(_all(_LIKELY, text))
+    as_source = Counter(_bare(match["name"]) for match in (*likely, *_all(_SURELY, text)))
+    checked: dict[str, bool] = {}
     for match in likely:
         name = _bare(match["name"])
-        # A name the text also uses in other ways is part of the story: a person or a company.
-        does_more = not name or in_all[name.split()[-1]] > as_outlet[name.split()[-1]]
-        if _is_outlets(match, publishers) or not (_is_office(name) or does_more):
+        if name not in checked:
+            is_of_story = _is_office(name) or _is_person(name) or _is_subject(name, text, title, as_source)
+            checked[name] = not is_of_story
+        if checked[name] or _is_outlets(match):
             found.add(_key(name))
-    for match in (*according, *(match for shape in _OF_ANYBODY for match in shape.finditer(text))):
-        if _is_outlets(match, publishers):
-            found.add(_key(match["name"]))
+    found.update(_key(match["name"]) for match in _all(_OF_ANYBODY, text) if _is_outlets(match))
     return frozenset(found - {""})
 
 
 def names_of_publisher(publisher: str, address: str) -> frozenset[str]:
-    """The short names a publisher goes by: its own, and its site's with and without "the" and "news"."""
+    """The short names a publisher goes by: its own, and its site's with and without an article and "news"."""
     names = {_key(re.split(r"\s[|–—-]\s", publisher)[0])}
     try:
-        host = urlsplit(address).hostname or ""
+        host = (urlsplit(address).hostname or "").removeprefix("www.")
     except ValueError:
         host = ""
     labels = host.split(".")
-    if len(labels) > 1 and not labels[-1].isdigit():
-        # "bbc" of "www.bbc.co.uk".
-        is_second_level = len(labels) > 2 and len(labels[-1]) == 2 and labels[-2] in _SECOND_LEVELS
-        site = labels[-3 if is_second_level else -2].replace("-", "")
-        if site == "apnews":
-            site = "ap"
-        short = site.removeprefix("the") if len(site) > 6 else site
-        names |= {_SAME.get(name, name) for name in (site, short, site.removesuffix("news") or site)}
-    else:
+    is_second_level = len(labels[-1]) == 2 and len(labels) > 1 and labels[-2] in _SECOND_LEVELS
+    if len(labels) == 1 or labels[-1].isdigit() or (is_second_level and len(labels) == 2):
         names.add(host)
+    else:
+        # "bbc" of "news.bbc.co.uk".
+        site = labels[-3 if is_second_level else -2].replace("-", "")
+        site = "ap" if site == "apnews" else site
+        article = re.match(r"(?:the|les?|la|el|der|die|das|il)(?=\w{4})", site)
+        short = site[article.end() :] if article else site
+        names |= {_SAME.get(name, name) for name in (site, short, site.removesuffix("news") or site)}
     return frozenset(names - {""})
 
 
-def _agencies(text: str) -> Iterator[str]:
-    for match in _CLEAR.finditer(text):
-        before, after = text[max(0, match.start() - 30) : match.start()], text[match.end() : match.end() + 40]
-        is_of_company = _NOT_THE_AGENCY_BEFORE.search(before) or _NOT_THE_AGENCY_AFTER.match(after)
-        if not is_of_company or _TO_ITS_PEOPLE.search(before):
-            yield _key(_AGENCIES[match.group().lower()])
-    for match in _BY_LETTERS.finditer(text):
-        letters = next(group for group in match.groups() if group).lower()
-        yield _SAME.get(letters, letters)
+def company_credited(credit: str) -> str:
+    """The short name of the company that a release is credited to, or nothing."""
+    return "" if all(name in AGENCIES.values() for name in credit.split(", ")) else _key(credit)
+
+
+def _all(shapes: tuple[re.Pattern[str], ...], text: str) -> Iterator[re.Match[str]]:
+    for shape in shapes:
+        yield from islice(shape.finditer(text), _MOST_NAMES)
+
+
+def _agencies(text: str) -> set[str]:
+    # Once for the whole text, which can hold very many names.
+    found = {"associatedpress"} if _AP.search(text) else set()
+    taken = {letters for letters, other in _OTHER_MEANINGS.items() if other is not None and other.search(text)}
+    for match in _NAMED.finditer(text):
+        key = _key(AGENCIES[match.group().lower()])
+        if key not in found and not _is_of_the_company(match, text):
+            found.add(key)
+    for match in _LETTERS.finditer(text):
+        key = match.group().lower()
+        if key not in found and match.group() not in taken and not _is_of_the_company(match, text):
+            found.add(key)
+    return found
+
+
+def _is_of_the_company(match: re.Match[str], text: str) -> bool:
+    before, after = text[max(0, match.start() - 30) : match.start()], text[match.end() : match.end() + 50]
+    people = _NOT_THE_AGENCY_AFTER.match(after)
+    if people and ((people["then"] or "").strip() in _WITNESSED or _TO_ITS_PEOPLE.search(before)):
+        return False
+    return people is not None or _NOT_THE_AGENCY_BEFORE.search(before) is not None
 
 
 def _bare(name: str) -> str:
@@ -243,22 +263,24 @@ def _bare(name: str) -> str:
         words = words[words.index("The", 1) :]
     while words and words[0].lower() in _NOT_OF_A_NAME:
         words.pop(0)
-    while words and words[-1].lower() in _NOT_OF_A_NAME:
+    while words and (words[-1].lower() in _NOT_OF_A_NAME or words[-1].endswith("-based")):
         words.pop()
     return " ".join(words)
 
 
 def _key(name: str) -> str:
-    words = re.findall(r"[^\W_]+", _bare(name).casefold())
-    if words and words[0] == "the":
+    """One short form for "The Verge" and "Verge", "El País" and "Pais", "Acme Corp." and "ACME"."""
+    letters = unicodedata.normalize("NFKD", _bare(name).casefold())
+    words = re.findall(r"[^\W_]+", "".join(letter for letter in letters if not unicodedata.combining(letter)))
+    if len(words) > 1 and words[0] in _ARTICLES:
         words.pop(0)
     while len(words) > 1 and words[-1] in _ENDINGS:
         words.pop()
     key = "".join(words)
-    return _SAME.get(key, key)
+    return "" if key in _ARTICLES else _SAME.get(key, key)
 
 
-def _is_outlets(match: re.Match[str], publishers: frozenset[str]) -> bool:
+def _is_outlets(match: re.Match[str]) -> bool:
     """Whether the name is an outlet's by itself: "Example Post", "Times of Example", "Daily Example"."""
     name = _bare(match["name"])
     words = [word.lower() for word in name.removeprefix("The ").removeprefix("the ").split()]
@@ -268,7 +290,7 @@ def _is_outlets(match: re.Match[str], publishers: frozenset[str]) -> bool:
     has_the = name.startswith("The ") and match.start("name") > match.start() and words[0] not in _THE_PLACES
     return (
         has_the
-        or _key(name) in publishers | _BROADCASTERS | set(_SAME.values())
+        or _key(name) in _OUTLETS
         or words[-1] in _OUTLET_WORDS
         or words[0] in ("daily", "weekly")
         or (len(words) > 2 and words[0] in _OUTLET_WORDS and words[1] == "of")
@@ -277,3 +299,20 @@ def _is_outlets(match: re.Match[str], publishers: frozenset[str]) -> bool:
 
 def _is_office(name: str) -> bool:
     return not _OFFICES.isdisjoint(name.lower().split())
+
+
+def _is_person(name: str) -> bool:
+    words = name.lower().split()
+    return not _PERSONS.isdisjoint(words) or (len(words) > 1 and words[0] in _GIVEN_NAMES)
+
+
+def _is_subject(name: str, text: str, title: str, as_source: Counter[str]) -> bool:
+    """Whether the article is about the name, as it also speaks of it in other ways."""
+    if not name:
+        return True
+    pattern = re.compile(rf"(?<!\w){re.escape(name)}(?!\w)")
+    if pattern.search(title) or len(pattern.findall(text)) > as_source[name]:
+        return True
+    # "Goldman Sachs" is also "Goldman", and "Ana Ruiz" is also "Ruiz".
+    parts = name.split() if " " in name else []
+    return any(re.search(rf"(?<!\w){re.escape(part)}(?: (?:said|says|added)\b|'s\b)", text) for part in parts)

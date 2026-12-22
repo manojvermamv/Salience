@@ -1,0 +1,72 @@
+"""Whom a page credits for its words: the company of a release, or an agency."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Sequence
+
+AGENCIES = {
+    "reuters": "Reuters", "thomson reuters": "Reuters", "ap": "Associated Press", "ap news": "Associated Press",
+    "associated press": "Associated Press", "afp": "AFP", "agence france-presse": "AFP", "dpa": "dpa",
+    "deutsche presse-agentur": "dpa", "deutschen presse-agentur": "dpa", "tass": "TASS",
+    "pa media": "PA Media", "press association": "PA Media", "bloomberg": "Bloomberg", "bloomberg news": "Bloomberg",
+    "xinhua": "Xinhua", "ians": "IANS", "ani": "ANI", "pti": "PTI", "press trust of india": "PTI", "upi": "UPI",
+    "kyodo": "Kyodo News", "kyodo news": "Kyodo News", "yonhap": "Yonhap", "ansa": "ANSA", "efe": "EFE",
+    "canadian press": "The Canadian Press", "prnewswire": "PR Newswire", "pr newswire": "PR Newswire",
+    "business wire": "Business Wire", "businesswire": "Business Wire", "globe newswire": "GlobeNewswire",
+    "globenewswire": "GlobeNewswire", "accesswire": "ACCESS Newswire", "access newswire": "ACCESS Newswire",
+    "newsfile corp.": "Newsfile", "cnw": "CNW", "ein presswire": "EIN Presswire",
+}  # fmt: skip
+_AGENCY = "|".join(re.escape(name) for name in sorted(AGENCIES, key=len, reverse=True))
+# "TOKYO, Dec. 23, 2026 /PRNewswire/ -- Acme" and "TOKYO (Reuters) - Acme".
+_DATELINE = re.compile(rf".{{0,120}}?[/(]\s?({_AGENCY})(?:[-/][^/)]{{1,30}})?\s?[/)]\s*[-–—]", re.IGNORECASE)
+_BYLINE = re.compile(rf"(?:(?:by|from|via)\b\W*(?:.{{0,80}}[,/|&]\s*)?)?(?:the )?({_AGENCY})", re.IGNORECASE)
+# "Jo Doe with Reuters, AP", "With Agence France-Presse and Associated Press" and "jd/rc (AFP, dpa)". Before the agencies
+# only names may stand, so that "Acme partners with Reuters" is not one of them.
+_WITHAGENCIES = re.compile(
+    r"(?:(?:[A-Z][\w.'’-]*,? (?:and )?){0,8}with|With(?: (?:inputs?|files|reporting|material) (?:from|by))?"
+    r"|(?:[Aa]dditional )?[Rr]eporting (?:by|from)|[\w/ ]{0,20}(?=\()) ?\(?(?P<names>[^()]{2,100})\)?"
+)
+_SOURCE_LINE = re.compile(r"(?:SOURCE:?|[Ss]ource:) (?:[Tt]he )?(\S.{0,80})")
+_MOST_WORDS_IN_A_NAME = 8
+_LONGEST_BYLINE = 120
+_LINES_BEFORE = 12
+_LINES_AFTER = 4
+
+
+def source_line(text: str) -> str:
+    """Who a line such as "SOURCE Acme Corp" names, or nothing."""
+    found = _SOURCE_LINE.fullmatch(text)
+    return found.group(1) if found and len(found.group(1).split()) <= _MOST_WORDS_IN_A_NAME else ""
+
+
+def credit_of(
+    paragraphs: Sequence[str],
+    *,
+    before: Sequence[str],
+    among: Sequence[str],
+    after: Sequence[str],
+    authors: Sequence[str],
+) -> str:
+    """The company at the end of a release, or else the agency that the page names at its beginning.
+
+    `before`, `among` and `after` are the page's lines from before the first paragraph to after the last.
+    """
+    for line in reversed((*among, *after[:_LINES_AFTER])):
+        if source := source_line(line):
+            return AGENCIES.get(source.lower(), source)
+    for text in paragraphs[:3]:
+        if dateline := _DATELINE.match(text):
+            return AGENCIES[dateline.group(1).lower()]
+    nearby = (*before[-_LINES_BEFORE:], *among, *after[:_LINES_AFTER])
+    for line in nearby:
+        if len(line) <= _LONGEST_BYLINE and (several := _WITHAGENCIES.fullmatch(line)):
+            parts = [part.strip().lower() for part in re.split(r",|/|;|&|\band\b", several["names"])]
+            names = [AGENCIES.get(part.removeprefix("the "), "") for part in parts if part]
+            if names and all(names):
+                return ", ".join(dict.fromkeys(names))
+    # "AP" alone is also the label of an Indian state.
+    for text in (*(line for line in before[-_LINES_BEFORE:] if line != "AP"), *authors):
+        if len(text) <= _LONGEST_BYLINE and (byline := _BYLINE.fullmatch(text)):
+            return AGENCIES[byline.group(1).lower()]
+    return ""

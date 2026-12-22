@@ -10,7 +10,7 @@ from collections import deque
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, replace
 
-from salience.research.origins import credit_of
+from salience.research.page_credit import credit_of
 from salience.research.page_layout import FEWEST_CHARACTERS, Layout, within
 from salience.research.page_notices import BLOCKED, NO_ARTICLE, PAID, is_house_note, is_notice, offers_more, why_nothing
 from salience.research.page_parser import BROKEN, PageParser, tidy

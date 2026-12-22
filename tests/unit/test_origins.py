@@ -57,6 +57,51 @@ from salience.research.origins import names_of_publisher, outlets_named
         ("The Times of India said the deal was done.", "timesofindia"),
         ("According to the BBC, the deal is done.", "bbc"),
         ("The FT said the deal was done.", "financialtimes"),
+        # Any name that stands where a source of news stands.
+        ("The deal is done, according to Bolt Weekly Digest.", "boltweeklydigest"),
+        ("The deal is done, according to Chipworld.", "chipworld"),
+        ("Chipworld has learned that the deal is done.", "chipworld"),
+        ("The deal is done, per Chipworld.", "chipworld"),
+        ("The deal is done, reports Chipworld.", "chipworld"),
+        ("Citing Chipworld, the site said the deal was done.", "chipworld"),
+        ("The plan was first published by Chipworld.", "chipworld"),
+        ("Chipworld was first to report the plan.", "chipworld"),
+        ("The news was broken by Chipworld.", "chipworld"),
+        ("In its report, Axios says the deal is done.", "axios"),
+        ("Axios said on Monday that the deal was done.", "axios"),
+        ("The deal is done, according to the Information.", "information"),
+        ("The deal is done, according to Politico.", "politico"),
+        ("The deal is done, according to DigiTimes. DigiTimes is based in Taipei.", "digitimes"),
+        # Agencies by their letters.
+        ("The minister told news agency AFP that it was done.", "afp"),
+        ("He told news agency PTI that it was done.", "pti"),
+        ("An AFP journalist saw smoke over the plant.", "afp"),
+        ("Police told AFP on Monday that it was done.", "afp"),
+        ("He told The AP that it was done.", "associatedpress"),
+        ("The AP's review found it.", "associatedpress"),
+        ("State media Tass said it was done.", "tass"),
+        ("State news agency SPA said it was done.", "spa"),
+        # In other languages.
+        ("Das teilte die Behörde der Deutschen Presse-Agentur mit.", "dpa"),
+        ("Das sagte ein Sprecher der Nachrichtenagentur dpa.", "dpa"),
+        ("Das sagte sie der dpa.", "dpa"),
+        ("Der Verkauf ist beschlossen, laut Reuters.", "reuters"),
+        ("Der Verkauf ist beschlossen, berichtet das Handelsblatt.", "handelsblatt"),
+        ("Das sagte sie der Süddeutschen Zeitung.", "suddeutschezeitung"),
+        ("La vente est faite, a-t-il déclaré à l'AFP.", "afp"),
+        ("La vente est faite, selon l'agence de presse AFP.", "afp"),
+        ("La vente est faite, a indiqué lundi à l’AFP le ministre.", "afp"),
+        ("La vente est faite, selon Le Monde.", "monde"),
+        ("La vente est faite, rapporte Mediapart.", "mediapart"),
+        ("La venta está hecha, según informó EFE.", "efe"),
+        ("El ministro lo dijo a la agencia EFE.", "efe"),
+        ("La venta está hecha, según El País.", "pais"),
+        ("La vendita è fatta, ha detto all'ANSA.", "ansa"),
+        ("La vendita è fatta, secondo il Corriere della Sera.", "corrieredellasera"),
+        ("A venda está feita, segundo a Folha de S.Paulo.", "folhadespaulo"),
+        # A company's own release.
+        ("Nvidia said in a blog post that the chip was ready. Nvidia's shares rose.", "nvidia"),
+        ("The chip is ready, according to a press release from Nvidia. Nvidia sells it in May.", "nvidia"),
     ],
 )  # fmt: skip
 def test_an_outlet_that_a_report_rests_on_is_found(text: str, outlet: str) -> None:
@@ -81,10 +126,26 @@ def test_an_outlet_that_a_report_rests_on_is_found(text: str, outlet: str) -> No
         "Nvidia said the chip was ready.",
         "Nvidia reported revenue of 57 billion dollars.",
         "Acme reported a profit on Tuesday.",
-        "The fault was reported by OpenAI.",
-        "According to Nvidia, the chip is ready.",
-        "According to Krueger, the chip is ready.",
-        "According to UBS estimates, sales will double.",
+        "The fault was reported by OpenAI. OpenAI has mended it.",
+        "According to Nvidia, the chip is ready. Nvidia will sell it in May.",
+        "According to Krueger, the chip is ready. David Krueger teaches in Leeds.",
+        "According to Ana Ruiz, the chip is ready.",
+        "According to Dr. Lee, the chip is ready.",
+        "Nvidia said in a statement that the chip was ready.",
+        "Nvidia reported on Wednesday that sales rose.",
+        "Zuckerberg told Meta employees he was sorry.",
+        "The minister told Acme to stop.",
+        "She told Tim Cook she was happy.",
+        "The documents were seen by Judge Smith on Monday.",
+        "Beijing told Washington that it was ready.",
+        "He left Reuters in 2009.",
+        "He once worked for The Associated Press.",
+        "The Australian Federal Police (AFP) searched the plant. The AFP found nothing.",
+        "The authority (DPA) fined Acme.",
+        "Laut Polizei ist der Verkauf beschlossen.",
+        "Sie kommen per Linienflug nach Leeds.",
+        "A US-based news agency will sell the plant.",
+        "Nach Angaben des Unternehmens ist der Verkauf beschlossen.",
         "Ruiz told reporters that the chip was ready.",
         "Ruiz told Congress that the chip was ready.",
         "Ruiz told the US Senate that the chip was ready.",
@@ -114,11 +175,10 @@ def test_a_title_and_a_credit_name_an_origin_too() -> None:
     assert outlets_named("Acme won.", credit="Acme Corp") == frozenset()
 
 
-def test_a_name_counts_as_an_outlet_when_it_publishes_one_of_the_articles() -> None:
-    text = "According to Chipworld, the deal is done. Chipworld is a small firm in Leeds."
-    assert outlets_named(text) == frozenset()
-    assert outlets_named(text, publishers=frozenset({"chipworld"})) == {"chipworld"}
-    assert outlets_named("Chipworld opened an office.", publishers=frozenset({"chipworld"})) == frozenset()
+def test_the_subject_of_an_article_is_known_by_its_title_too() -> None:
+    text = "The chip is ready, according to Chipworld."
+    assert outlets_named(text) == {"chipworld"}
+    assert outlets_named(text, title="Chipworld builds a chip") == frozenset()
 
 
 @pytest.mark.parametrize(
@@ -129,6 +189,12 @@ def test_a_name_counts_as_an_outlet_when_it_publishes_one_of_the_articles() -> N
         ("AP News", "https://apnews.com/article/a", {"associatedpress"}),
         ("Financial Times", "https://www.ft.com/content/a", {"financialtimes"}),
         ("The Verge", "https://www.theverge.com/a", {"verge", "theverge"}),
+        ("Le Monde", "https://www.lemonde.fr/a", {"monde", "lemonde"}),
+        ("El País", "https://elpais.com/a", {"pais", "elpais"}),
+        ("NVIDIA Blog", "https://blogs.nvidia.com/a", {"nvidia"}),
+        ("Acme Corp.", "https://www.acme.com/a", {"acme"}),
+        ("GOV.UK", "https://www.gov.uk/a", {"govuk", "gov.uk"}),
+        ("Gov.pl", "https://www.gov.pl/a", {"govpl", "gov.pl"}),
         ("Fox Business", "https://www.foxnews.com/a", {"foxbusiness", "foxnews", "fox"}),
         ("TNW | Semiconductors", "https://thenextweb.com/a", {"tnw", "thenextweb", "nextweb"}),
         ("", "https://finance.yahoo.com/a", {"yahoo"}),
@@ -140,7 +206,11 @@ def test_a_publisher_is_known_by_its_name_and_its_site(publisher: str, address: 
     assert names_of_publisher(publisher, address) == names
 
 
-@pytest.mark.parametrize("piece", ["A", "A.", "Reuters ", "told A ", "A & ", "a report by A ", "(via ", "Reuters A "])
+@pytest.mark.parametrize(
+    "piece",
+    ["A", "A.", "Reuters ", "told A ", "A & ", "a report by A ", "(via ", "Reuters A ", "according to Apple Inc ", "laut A ",
+     "Apple reported ", "Apple reported a a a a a a a a a a ", "told Apple", "AFP ", "Apple Of And "],
+)  # fmt: skip
 def test_a_huge_text_is_searched_quickly(piece: str) -> None:
     started = time.monotonic()
     outlets_named(piece * (200_000 // len(piece)))

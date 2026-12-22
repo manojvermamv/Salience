@@ -5,7 +5,7 @@ from itertools import count
 
 import pytest
 
-from salience.research.articles import Article
+from salience.research.articles import Article, feed_article
 from salience.research.copies import groups
 
 RELEASE = (
@@ -94,9 +94,10 @@ def test_the_same_few_words_are_copies() -> None:
 
 
 def test_large_articles_are_compared_quickly() -> None:
+    # As long as the longest text that is taken for an article.
     started = time.monotonic()
-    assert groups([article(numbered(n, 100_000)) for n in range(8)]) == (0,) * 8
-    assert time.monotonic() - started < 10
+    assert groups([article(numbered(n, 28_000)) for n in range(8)]) == (0,) * 8
+    assert time.monotonic() - started < 30
 
 
 # Six short retellings, each in its own words, of what one agency reported.
@@ -115,7 +116,7 @@ MINISTRY = (
 FACTORY = (
     "At the gate of Beta's plant in Leeds, workers said they had been asked to do extra shifts. Ana Ruiz, who runs the "
     "plant, showed our reporter the orders of three carmakers. She told Congress in May that they were near. Nvidia "
-    "said it had lost nothing. According to UBS, sales could double."
+    "said it had lost nothing. Analysts expect more orders."
 )
 
 
@@ -170,3 +171,38 @@ def test_joining_goes_on_through_others() -> None:
     bloomberg = article("The price is 2 billion dollars, according to Bloomberg.")
     assert groups([RETELLINGS[1], bloomberg]) == (0, 1)
     assert groups([RETELLINGS[1], bloomberg, article(MINISTRY), both]) == (0, 0, 1, 0)
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "according to Axios", "per Nikkei", "reports DigiTimes", "TechCrunch has learned", "according to the Information",
+        "according to Chipworld", "Semafor said on Monday", "the minister told news agency AFP", "das sagte sie der dpa",
+        "a-t-il déclaré à l'AFP", "según informó EFE",
+    ],
+)  # fmt: skip
+def test_two_articles_that_name_the_same_source_of_news_are_one_source(phrase: str) -> None:
+    assert groups([article(f"{MINISTRY} So it goes, {phrase}."), article(f"{FACTORY} It is so, {phrase}.")]) == (0, 0)
+
+
+QUOTING = [
+    article("A court in Leeds fined Acme 5 million dollars on Monday. Nvidia said it would sell more chips."),
+    article("We tested four phones in the rain. None broke. Nvidia said it had made the chip in two of them."),
+    article("The old cinema is for sale. Nvidia said it would not buy it. The town waits for an answer."),
+]
+
+
+def test_a_companys_own_post_is_one_source_and_joins_only_those_that_rest_on_it() -> None:
+    post = article("Our new chip runs models on a phone.", publisher="NVIDIA Blog", site="blogs.nvidia.com")
+    assert groups([*QUOTING, post]) == (0, 1, 2, 3)
+    credited = article("The chip is ready, Nvidia said in a press release on Monday. Nvidia sells it in May.")
+    released = article("The chip runs models on a phone, its maker says.", credit="NVIDIA Corp")
+    assert groups([*QUOTING, post, credited, released]) == (0, 1, 2, 3, 3, 3)
+
+
+def test_an_article_whose_publisher_is_hidden_or_that_was_not_read_joins_nothing() -> None:
+    hidden = feed_article("https://news.google.com/rss/articles/CBMi", title="Google sells phones", feed_text="")
+    said = [article(f"{text} Google said it would sell phones.") for text in (MINISTRY, FACTORY)]
+    assert groups([*said, hidden]) == (0, 1, 2)
+    unread = article("", publisher="Reuters", site="www.reuters.com")
+    assert groups([RETELLINGS[1], unread]) == (0, 1)

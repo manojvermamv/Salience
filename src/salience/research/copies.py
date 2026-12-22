@@ -7,7 +7,7 @@ from collections.abc import Sequence
 from itertools import combinations
 
 from salience.research.articles import Article
-from salience.research.origins import names_of_publisher, outlets_named
+from salience.research.origins import company_credited, names_of_publisher, outlets_named
 
 _WORDS_IN_A_GROUP = 5
 _COPY = 0.6
@@ -23,21 +23,31 @@ def groups(articles: Sequence[Article]) -> tuple[int, ...]:
     """
     word_groups = [_word_groups(article.text) for article in articles]
     credits = [" ".join(_words(article.credit)) for article in articles]
-    published_by = [names_of_publisher(article.publisher, article.address) for article in articles]
-    publishers = frozenset[str]().union(*published_by)
-    rests_on = [
-        outlets_named(article.text, title=article.title, credit=article.credit, publishers=publishers)
-        for article in articles
-    ]
+    published_by = [_publishers(article) for article in articles]
+    rests_on = [outlets_named(article.text, title=article.title, credit=article.credit) for article in articles]
+    companies = [frozenset({company_credited(article.credit)} - {""}) for article in articles]
     group = list(range(len(articles)))
     for first, second in combinations(range(len(articles)), 2):
         needed = _COPY_WITH_SAME_CREDIT if credits[first] and credits[first] == credits[second] else _COPY
-        has_same_origin = (published_by[first] | rests_on[first]) & (published_by[second] | rests_on[second])
+        has_same_origin = (
+            (published_by[first] | rests_on[first]) & (published_by[second] | rests_on[second])
+            # A release printed elsewhere, and its company's own page.
+            or companies[first] & published_by[second]
+            or companies[second] & published_by[first]
+        )
         if has_same_origin or _shared(word_groups[first], word_groups[second]) >= needed:
             joined, left = group[first], group[second]
             group = [joined if number == left else number for number in group]
     numbers: dict[int, int] = {}
     return tuple(numbers.setdefault(number, len(numbers)) for number in group)
+
+
+def _publishers(article: Article) -> frozenset[str]:
+    """The names of who published the article. One that was not read, or whose publisher is not known, has none: the
+    site of a news search would be "google", which many articles are about."""
+    if article.state != "read" or not article.publisher:
+        return frozenset()
+    return names_of_publisher(article.publisher, article.address)
 
 
 def _shared(first: frozenset[tuple[str, ...]], second: frozenset[tuple[str, ...]]) -> float:
