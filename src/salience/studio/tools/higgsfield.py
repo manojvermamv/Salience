@@ -302,9 +302,12 @@ class HiggsfieldVideo:
                 kept.unlink(missing_ok=True)
                 alone = not any(out_dir.glob(marks + "*"))
                 if not alone:
-                    save_first(kept, content)  # the same request may still bring the other worker's clip back
+                    # The same request may still bring the other worker's clip back. Without room for it, the answer
+                    # stays the same.
+                    with suppress(WebProblem):
+                        save_first(kept, content)
             else:
-                alone = not mark.exists() and not kept.is_file()
+                alone = not any(out_dir.glob(marks + "*")) and not kept.is_file()
             if not alone:
                 reason = f"{refused} Another try with this order may have been accepted."
                 return _unknown(key, reason, refused.wait_seconds)
