@@ -642,14 +642,53 @@ async def test_captions_a_dead_worker_never_tried_are_added_by_a_look(
     assert len(service.captions) == len(service.pictures) == 1
 
 
+def pictures_sent(service: YouTubeStandIn) -> int:
+    return sum(asked.path.endswith("/thumbnails/set") for asked in service.asked)
+
+
 @pytest.mark.asyncio
-async def test_a_short_keeps_the_picture_youtube_chose(service: YouTubeStandIn, place: YouTube, post: Post) -> None:
-    short = post.model_copy(update={"aspect": "9:16"})
-    standing = await place.send(short, "one", KeptNotes())
-    assert standing.reason == (
-        "YouTube chose the picture itself, because it takes one for a Short only after it has worked on the video."
-    )
-    assert service.pictures == {} and len(service.captions) == 1
+@pytest.mark.parametrize("aspect", ["9:16", "1:1", "4:5"])
+async def test_a_short_gets_its_picture_once_youtube_has_worked_on_it(
+    service: YouTubeStandIn, place: YouTube, post: Post, aspect: str
+) -> None:
+    service.makes_shorts = True
+    short, notes = post.model_copy(update={"aspect": aspect}), KeptNotes()
+    standing = await place.send(short, "one", notes)
+    assert (standing.state, standing.reason) == ("delivered", None)
+    assert (await place.look(short, "one", notes, standing.handle, SINCE)).reason is None
+    assert pictures_sent(service) == 0  # too early: it might not be used
+    (video,) = service.videos.values()
+    video["status"]["uploadStatus"] = "processed"
+    for _ in range(3):
+        looked = await place.look(short, "one", notes, standing.handle, SINCE)
+        assert (looked.state, looked.reason) == ("live", None)
+    assert service.pictures == {video["id"]: JPEG}
+    assert pictures_sent(service) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_shorts_picture_that_cannot_be_added_is_said_and_the_post_stays_live(
+    service: YouTubeStandIn, post: Post
+) -> None:
+    service.makes_shorts = True
+    now = datetime.now(UTC)
+    place = YouTube(service.settings, test_url=service.url, clock=lambda: now)
+    short, notes, began = post.model_copy(update={"aspect": "9:16"}), KeptNotes(), now
+    handle = await sent(place, short, notes)
+    (video,) = service.videos.values()
+    video["status"]["uploadStatus"] = "processed"
+    video["processing"] = "processing"  # its picture has to wait for this one, says the page
+    waiting = await place.look(short, "one", notes, handle, began)
+    assert (waiting.state, waiting.reason) == ("live", "The picture could not be added yet.")
+    assert pictures_sent(service) == 0
+    del video["processing"]
+    service.upset("POST", "/thumbnails/set", youtube_error(403, "forbidden"))
+    refused = await place.look(short, "one", notes, handle, began)
+    assert (refused.state, refused.reason) == ("live", "The picture could not be added yet.")
+    now += timedelta(hours=25)
+    late = await place.look(short, "one", notes, handle, began)
+    assert (late.state, late.reason) == ("live", "The picture could not be added.")
+    assert pictures_sent(service) == 1 and service.pictures == {}
 
 
 # --- Looking, taking down, counting
@@ -767,6 +806,73 @@ async def test_numbers_are_what_youtube_says_and_nothing_else(
     service.upset("GET", "/videos", Reply(500))
     with pytest.raises(PlaceBroken):
         await place.numbers(handle)
+
+
+# --- A busy YouTube
+
+
+BUSY = [
+    (Reply(429, headers={"Retry-After": "120"}), 120),
+    (Reply(503, headers={"Retry-After": "30"}), 30),
+    (youtube_error(403, "userRateLimitExceeded"), 60),
+    (Reply(503), None),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("reply", "wait"), BUSY)
+async def test_how_long_youtube_wants_to_be_left_alone_is_passed_on(
+    service: YouTubeStandIn, place: YouTube, post: Post, reply: Reply, wait: float | None
+) -> None:
+    notes = KeptNotes()
+    service.upset("PUT", "/videos", reply)
+    with pytest.raises(PlaceBroken) as broken:
+        await place.send(post, "one", notes)
+    assert broken.value.wait_seconds == wait
+    service.upset("PUT", "/videos", reply)
+    with pytest.raises(PlaceBroken) as broken:
+        await place.look(post, "one", notes, None, SINCE)
+    assert broken.value.wait_seconds == wait
+    handle = await sent(place, post, notes)
+    for method, call in (("GET", place.numbers), ("DELETE", place.remove)):
+        service.upset(method, "/youtube/v3/videos", reply)
+        with pytest.raises(PlaceBroken) as broken:
+            await call(handle)
+        assert broken.value.wait_seconds == wait
+
+
+@pytest.mark.asyncio
+async def test_an_unfinished_upload_goes_on_when_youtube_says(
+    service: YouTubeStandIn, place: YouTube, post: Post
+) -> None:
+    notes = KeptNotes()
+    pause = Reply(308, headers={"Range": f"bytes=0-{PART - 1}", "Retry-After": "45"})
+    service.upset("PUT", "/videos", pause, handled=True)
+    with pytest.raises(PlaceBroken) as broken:
+        await place.send(post, "one", notes)
+    assert (broken.value.wait_seconds, broken.value.may_have_sent) == (45, False)
+    service.upset("PUT", "/videos", pause)
+    with pytest.raises(PlaceBroken) as broken:
+        await place.look(post, "one", notes, None, SINCE)
+    assert broken.value.wait_seconds == 45
+    await sent(place, post, notes)
+    assert [service.files[video] for video in service.videos] == [post.video.read_bytes()]
+
+
+@pytest.mark.asyncio
+async def test_a_wait_is_not_lost_when_the_video_is_already_there(
+    service: YouTubeStandIn, post: Post
+) -> None:
+    now = datetime.now(UTC)
+    place, notes = YouTube(service.settings, test_url=service.url, clock=lambda: now), KeptNotes()
+    service.upset("GET", "/youtube/v3/videos", Reply(503, headers={"Retry-After": "90"}))
+    service.upset("POST", "/captions", Reply(429, headers={"Retry-After": "600"}))
+    standing = await place.send(post, "one", notes)
+    assert (standing.state, standing.wait_seconds) == ("delivered", 90)
+    for seconds, there in ((300, 0), (299, 0), (2, 1)):  # the captions are left alone for as long as it asked
+        now += timedelta(seconds=seconds)
+        await place.look(post, "one", notes, standing.handle, SINCE)
+        assert len(service.captions) == there
 
 
 # --- Careful requests

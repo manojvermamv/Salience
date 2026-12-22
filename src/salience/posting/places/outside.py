@@ -37,9 +37,8 @@ class Trouble(PlaceBroken):
         wait_seconds: float | None = None,
         sent: bool = False,
     ) -> None:
-        super().__init__(sentence)
+        super().__init__(sentence, wait_seconds=wait_seconds)
         self.cause: Literal["passing", "needs_setup"] = cause
-        self.wait_seconds = wait_seconds
         self.sent = sent
 
     def usable(self) -> Usable:
@@ -139,18 +138,19 @@ class Web:
         """The outage or the full queue an answer tells of, if it does."""
         if answer.status == 429:
             # Turned away at the door, so nothing was done with the request.
-            return Trouble(f"{self._service} asked for a pause.", wait_seconds=_wait(answer.headers))
+            return Trouble(f"{self._service} asked for a pause.", wait_seconds=asked_wait(answer))
         if answer.status >= 500:
             sentence = f"{self._service} has a problem of its own at the moment."
-            return Trouble(sentence, wait_seconds=_wait(answer.headers), sent=True)
+            return Trouble(sentence, wait_seconds=asked_wait(answer), sent=True)
         return None
 
     def unreadable(self) -> Trouble:
         return Trouble(f"{self._service} did not give a usable answer.", sent=True)
 
 
-def _wait(headers: httpx.Headers) -> float | None:
-    """How long to wait, from `Retry-After` in seconds or from the time in `X-RateLimit-Reset`."""
+def asked_wait(answer: Answer) -> float | None:
+    """How long a service asks to be left alone, by `Retry-After` in seconds or the time in `X-RateLimit-Reset`."""
+    headers = answer.headers
     seconds = headers.get("Retry-After", "").strip()
     if seconds.isascii() and seconds.isdigit():
         return min(float(seconds), _LONGEST_WAIT_SECONDS)

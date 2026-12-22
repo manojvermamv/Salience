@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, timedelta
 from secrets import token_hex
@@ -34,6 +34,7 @@ from salience.posting.places.outside import (
     Answer,
     Trouble,
     Web,
+    asked_wait,
     entries,
     found,
     paragraphs,
@@ -209,13 +210,14 @@ class YouTube:
                 if isinstance(ended, Standing):
                     return ended
                 handle = ended
+            # YouTube took it a moment ago, so it is there, even when it does not show it yet or cannot be asked.
+            taken = Standing(state="delivered", handle=handle, address=_watch(handle.rpartition("/")[2]))
             try:
                 standing = await self._where_it_stands(handle, notes)
-            except Trouble:
-                standing = None
-            if standing is None or (taken_now and standing.state in ("not_there", "unknown")):
-                # YouTube took it a moment ago, so it is there, even when it does not show it yet or cannot be asked.
-                standing = Standing(state="delivered", handle=handle, address=_watch(handle.rpartition("/")[2]))
+            except Trouble as trouble:
+                standing = taken.model_copy(update={"wait_seconds": trouble.wait_seconds})
+            if taken_now and standing.state in ("not_there", "unknown"):
+                standing = taken
             return await self._complete(standing, post, notes, self._clock())
 
     async def _upload(self, post: Post, notes: Notes) -> str | Standing:
@@ -251,6 +253,7 @@ class YouTube:
             answer = await self._put(upload.address, part, f"bytes {begun}-{begun + len(part) - 1}/{size}")
             if answer.status in (200, 201):
                 return await self._taken(answer, notes)
+            self._pause(answer)
             if answer.status != 308:
                 return await self._refused_part(answer, upload, post, notes)
             received = _received(answer)
@@ -263,7 +266,6 @@ class YouTube:
     async def _refused_part(self, answer: Answer, upload: _Upload, post: Post, notes: Notes) -> Standing:
         """A part was sent and turned down. That ends this upload, and it certainly made no video, unless its last part
         was sent before and only the answer was lost."""
-        self._pause(answer)
         if not 400 <= answer.status < 500:
             raise self._web.unreadable()
         if upload.finishing:
@@ -320,6 +322,8 @@ class YouTube:
         """Raise when YouTube is only asking to be left alone for a while."""
         if answer.status == 403 and _reason(answer) in _PAUSES:
             raise Trouble(_PAUSES[_reason(answer)], wait_seconds=self._pause_seconds(_reason(answer)))
+        if answer.status == 308 and asked_wait(answer):  # an upload that is to go on, but not yet
+            raise Trouble("YouTube asked for a pause.", wait_seconds=asked_wait(answer))
 
     def _pause_seconds(self, reason: str) -> float:
         return self._until_a_new_day() if reason in ("quotaExceeded", "dailyLimitExceeded") else 60.0
@@ -384,66 +388,77 @@ class YouTube:
         video = kept.get("video", "").rpartition("/")[2]
         if standing.state not in ("delivered", "live") or (standing.handle or "").rpartition("/")[2] != video:
             return standing
+        extras = {"captions": self._add_captions} if post.captions is not None else {}
+        # YouTube takes the picture of a Short only once it has worked on the video.
+        if post.picture is not None and (standing.state == "live" or not _is_short(post)):
+            extras["picture"] = self._add_picture
         now = self._clock()
         in_time = now - since < _EXTRAS_FOR
-        extras = {"captions": self._add_captions} if post.captions is not None else {}
-        if post.picture is not None and not _is_short(post):
-            extras["picture"] = self._add_picture
         missing = []
         for name, add in extras.items():
-            tried = kept.get(name, "")
-            if tried == "added":
-                continue
-            if in_time and _is_due(tried, now):
-                added = await add(post, video)
-                await notes.write(name, "added" if added else f"{_tries(tried) + 1} {now.isoformat()}")
-                if added:
-                    continue
-            missing.append(name)
-        said = []
-        if missing:
-            said.append(f"The {' and the '.join(missing)} could not be added{' yet' if in_time else ''}.")
-        if post.picture is not None and _is_short(post):
-            said.append(
-                "YouTube chose the picture itself, because it takes one for a Short only after it has worked on the "
-                "video."
-            )
-        return standing.model_copy(update={"reason": " ".join(said) or None})
+            noted = kept.get(name, "")
+            if noted != "added" and in_time and _is_due(noted, now):
+                noted = await self._try(add(post, video), noted, now)
+                await notes.write(name, noted)
+            if noted != "added":
+                missing.append(name)
+        if not missing:
+            return standing
+        sentence = f"The {' and the '.join(missing)} could not be added{' yet' if in_time else ''}."
+        return standing.model_copy(update={"reason": sentence})
+
+    async def _try(self, adding: Awaitable[bool], noted: str, now: datetime) -> str:
+        """What to note about one more try: "added", or how many there were and when the next one is due.
+
+        That is at once after the first, and then after 1, 4, 16, 64, 256 and 1,024 minutes, or when YouTube says. Each
+        try for captions costs 400 of the 10,000 units YouTube gives for a day, so there cannot be many.
+        """
+        wait = 0.0
+        try:
+            if await adding:
+                return "added"
+        except Trouble as trouble:
+            wait = trouble.wait_seconds or 0.0
+        except OSError:
+            pass  # the file cannot be read now
+        tries = int(noted.split()[0]) + 1 if noted else 1
+        gap = 60.0 * 4 ** (tries - 2) if tries > 1 else 0.0
+        return f"{tries} {(now + timedelta(seconds=max(gap, wait))).isoformat()}"
 
     async def _add_captions(self, post: Post, video: str) -> bool:
         assert post.captions is not None
         about = json.dumps({"snippet": {"videoId": video, "language": post.language, "name": ""}})
         mark = token_hex(16)
-        try:
-            track = await asyncio.to_thread(post.captions.read_bytes)
-            content = (
-                f"--{mark}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{about}\r\n"
-                f"--{mark}\r\nContent-Type: application/octet-stream\r\nContent-Transfer-Encoding: binary\r\n\r\n"
-            ).encode() + track + f"\r\n--{mark}--\r\n".encode()
-            answer = await self._api(
-                "POST",
-                "/upload/youtube/v3/captions",
-                {"uploadType": "multipart", "part": "snippet"},
-                headers={"Content-Type": f"multipart/related; boundary={mark}"},
-                content=content,
-            )
-        except (OSError, Trouble):
-            return False
+        track = await asyncio.to_thread(post.captions.read_bytes)
+        content = (
+            f"--{mark}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{about}\r\n"
+            f"--{mark}\r\nContent-Type: application/octet-stream\r\nContent-Transfer-Encoding: binary\r\n\r\n"
+        ).encode() + track + f"\r\n--{mark}--\r\n".encode()
+        answer = await self._api(
+            "POST",
+            "/upload/youtube/v3/captions",
+            {"uploadType": "multipart", "part": "snippet"},
+            headers={"Content-Type": f"multipart/related; boundary={mark}"},
+            content=content,
+        )
+        self._pause(answer)
         return answer.status == 200 or _reason(answer) == "captionExists"  # an earlier try added them
 
     async def _add_picture(self, post: Post, video: str) -> bool:
         assert post.picture is not None
-        try:
-            picture = await asyncio.to_thread(post.picture.read_bytes)
-            answer = await self._api(
-                "POST",
-                "/upload/youtube/v3/thumbnails/set",
-                {"videoId": video},
-                headers={"Content-Type": picture_type(post.picture) or "application/octet-stream"},
-                content=picture,
-            )
-        except (OSError, Trouble):
-            return False
+        if _is_short(post):
+            worked_on = await self._video(video, "processingDetails")
+            if word(worked_on, "processingDetails", "processingStatus") != "succeeded":
+                return False  # it would be taken, but might not be used
+        picture = await asyncio.to_thread(post.picture.read_bytes)
+        answer = await self._api(
+            "POST",
+            "/upload/youtube/v3/thumbnails/set",
+            {"videoId": video},
+            headers={"Content-Type": picture_type(post.picture) or "application/octet-stream"},
+            content=picture,
+        )
+        self._pause(answer)
         return answer.status == 200
 
     # --- Looking
@@ -726,16 +741,8 @@ def _later(sentence: str, wait_seconds: float | None) -> Standing:
     return Standing(state="refused", reason=sentence, again="later", wait_seconds=wait_seconds)
 
 
-def _tries(noted: str) -> int:
-    return int(noted.split()[0]) if noted else 0
-
-
 def _is_due(noted: str, now: datetime) -> bool:
-    """At once after the first try, and then after 1, 4, 16, 64, 256 and 1,024 minutes. Each try for captions costs 400
-    of the 10,000 units YouTube gives for a day, so there cannot be many."""
-    if _tries(noted) < 2:
-        return True
-    return now - datetime.fromisoformat(noted.split()[1]) >= timedelta(minutes=4 ** (_tries(noted) - 2))
+    return not noted or now >= datetime.fromisoformat(noted.split()[1])
 
 
 def _received(answer: Answer) -> int:

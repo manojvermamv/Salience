@@ -257,6 +257,7 @@ class YouTubeStandIn(StandIn):
         self.captions: dict[str, list[tuple[str, bytes]]] = {}
         self.pictures: dict[str, bytes] = {}
         self.slow_to_delete = False
+        self.makes_shorts = False  # its videos are upright and short
         self.refuses_videos: Reply | None = None  # said when the last part of an upload has come
         self._tokens: set[str] = set()
         self._parts = {
@@ -387,10 +388,16 @@ class YouTubeStandIn(StandIn):
         for video in asked.query["id"].split(","):
             found = self._seen(video)
             if found is not None:
+                found = {**found, "processingDetails": {"processingStatus": self._processing(found)}}
                 item = {"id": video, **{part: dict(found[part]) for part in parts if part != "id"}}
                 item.get("status", {}).pop("containsSyntheticMedia", None)  # said in answers to writes only
                 items.append(item)
         return answer({"kind": "youtube#videoListResponse", "items": items})
+
+    @staticmethod
+    def _processing(video: dict[str, Any]) -> str:
+        done = video["status"].get("uploadStatus") == "processed"
+        return str(video.get("processing", "succeeded" if done else "processing"))
 
     def _delete(self, asked: Asked) -> Reply:
         found = self._seen(asked.query["id"])
@@ -445,7 +452,8 @@ class YouTubeStandIn(StandIn):
             return youtube_error(404, "videoNotFound")
         if len(asked.body) < 4 or asked.headers["content-type"] not in ("image/jpeg", "image/png"):
             return youtube_error(400, "invalidImage")
-        self.pictures[asked.query["videoId"]] = asked.body
+        if not self.makes_shorts or self._processing(self.videos[asked.query["videoId"]]) == "succeeded":
+            self.pictures[asked.query["videoId"]] = asked.body  # one for a Short is lost when it comes too early
         return answer({"items": [{}]})
 
 

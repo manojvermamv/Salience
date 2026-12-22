@@ -663,6 +663,40 @@ async def test_numbers_are_what_the_server_says_and_nothing_else(
     assert (await place.numbers(handle)).comments is None
 
 
+# --- A busy server
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [429, 503])
+async def test_how_long_the_server_wants_to_be_left_alone_is_passed_on(
+    service: MastodonStandIn, place: Mastodon, post: Post, status: int
+) -> None:
+    until = (datetime.now(UTC) + timedelta(seconds=200)).isoformat()
+    for headers, wait in (({"X-RateLimit-Reset": until}, 200), ({"Retry-After": "30"}, 30), ({}, None)):
+        busy, notes = Reply(status, headers=headers), KeptNotes()
+
+        def told(broken: PlaceBroken, wait: float | None = wait) -> bool:
+            return broken.wait_seconds == (None if wait is None else pytest.approx(wait, abs=5))
+
+        for path in ("/api/v2/media", "/api/v1/statuses"):
+            service.upset("POST", path, busy)
+            with pytest.raises(PlaceBroken) as broken:
+                await place.send(post, f"{status} {wait}", notes)
+            assert told(broken.value)
+        service.upset("GET", "/statuses", busy)
+        with pytest.raises(PlaceBroken) as broken:
+            await place.look(post, f"{status} {wait}", notes, None, SINCE)
+        assert told(broken.value)
+        standing = await place.send(post, f"{status} {wait}", notes)
+        assert standing.handle is not None
+        number = standing.handle.rsplit("/", 1)[1]
+        for method, call in (("GET", place.numbers), ("DELETE", place.remove)):
+            service.upset(method, number, busy)
+            with pytest.raises(PlaceBroken) as broken:
+                await call(standing.handle)
+            assert told(broken.value)
+
+
 # --- Careful requests
 
 
