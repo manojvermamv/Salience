@@ -28,7 +28,17 @@ from salience.studio.production import (
 )
 from salience.studio.router import ToolRests
 from salience.studio.store import Ending, StudioStore
-from support.studio_productions import CLIP, DOLLAR, ORDER, PAID_CARD, START, card, option, production
+from support.studio_productions import (
+    CLIP,
+    DOLLAR,
+    ORDER,
+    PAID_CARD,
+    SAME_KEY_CARD,
+    START,
+    card,
+    option,
+    production,
+)
 
 ARM, CHECK = shot_part("arm"), shot_part("check")
 UNKNOWN_ID = "11111111-2222-3333-4444-555555555555"
@@ -112,6 +122,8 @@ class StoreCases:
                 store.changes(unknown),
                 store.renders(unknown),
                 store.left_micros(unknown),
+                store.start_begun(unknown),
+                store.take_start_refused(unknown, "No."),
                 store.job_started(unknown, "job-1"),
                 store.take_ended(unknown, ready()),
                 store.render_checked(unknown, ()),
@@ -421,6 +433,63 @@ class StoreCases:
         with pytest.raises(Conflict):
             await world.store.take_not_started(take.take_id, "It never ran.")
 
+    @pytest.mark.asyncio
+    async def test_a_number_that_turns_up_later_replaces_one_nobody_could_follow(self, world: World) -> None:
+        """A tool may answer a repeated start with the key itself while the first start is still being made."""
+        video = await world.video(limit_micros=DOLLAR)
+        take, _ = await claim(world, video, micros=200_000)
+        await world.store.job_started(take.take_id, take.take_id)
+        await world.store.take_outcome_unknown(take.take_id, "Another try may have been accepted.")
+        found = await world.store.job_started(take.take_id, "the-real-number")
+        assert (found.state, found.job_id) == ("working", "the-real-number")
+
+    # --- Starting
+
+    @pytest.mark.asyncio
+    async def test_every_start_is_counted_before_the_tool_is_called(self, world: World) -> None:
+        video = await world.video(limit_micros=DOLLAR)
+        take, _ = await claim(world, video, tool=SAME_KEY_CARD, micros=200_000)
+        assert take.starts_begun == 0
+        assert (await world.store.start_begun(take.take_id)).starts_begun == 1
+        again = await world.store.start_begun(take.take_id)
+        assert (again.starts_begun, again.state) == (2, "starting")
+        found, mine = await claim(world, video, tool=SAME_KEY_CARD, micros=200_000)
+        assert (found, mine) == (again, False)
+        # A job that its service has lost is asked for again with the same key.
+        await world.store.job_started(take.take_id, "job-1")
+        assert (await world.store.start_begun(take.take_id)).starts_begun == 3
+
+    @pytest.mark.asyncio
+    async def test_a_paid_tool_that_could_make_it_twice_is_started_once_whoever_asks(self, world: World) -> None:
+        """The one who claimed it may have slept, and another worker may have begun it meanwhile, or the reverse."""
+        video = await world.video(limit_micros=DOLLAR)
+        take, _ = await claim(world, video, micros=200_000)
+        begun = await asyncio.gather(
+            *(world.store.start_begun(take.take_id) for _ in range(4)), return_exceptions=True
+        )
+        assert sorted(isinstance(answer, Conflict) for answer in begun) == [False, True, True, True]
+        (now,) = await world.store.takes(video.production_id)
+        assert (now.starts_begun, now.state) == (1, "starting")
+
+    @pytest.mark.asyncio
+    async def test_a_free_tool_can_be_started_again(self, world: World) -> None:
+        video = await world.video()
+        take, _ = await claim(world, video, tool=card(same_key_same_job=False))
+        await world.store.start_begun(take.take_id)
+        assert (await world.store.start_begun(take.take_id)).starts_begun == 2
+
+    @pytest.mark.asyncio
+    async def test_nothing_is_started_for_a_take_that_ended_or_that_nobody_can_place(self, world: World) -> None:
+        video = await world.video(limit_micros=DOLLAR)
+        lost, _ = await claim(world, video, ARM, tool=SAME_KEY_CARD, micros=1)
+        await world.store.take_outcome_unknown(lost.take_id, "No answer.")
+        ended, _ = await claim(world, video, CHECK, tool=SAME_KEY_CARD, micros=1)
+        await world.store.take_ended(ended.take_id, failed(0))
+        for take in (lost, ended):
+            with pytest.raises(Conflict):
+                await world.store.start_begun(take.take_id)
+        assert [take.starts_begun for take in await world.store.takes(video.production_id)] == [0, 0]
+
     # --- Finished files of the whole video
 
     @pytest.mark.asyncio
@@ -501,12 +570,92 @@ class MoneyCases:
         assert await world.committed(video) == 0
 
     @pytest.mark.asyncio
+    async def test_a_refused_first_start_gives_everything_back(self, world: World) -> None:
+        video = await world.video(limit_micros=DOLLAR)
+        take, _ = await claim(world, video, micros=300_000)
+        await world.store.start_begun(take.take_id)
+        refused = await world.store.take_start_refused(take.take_id, "The service refused the request.")
+        assert (refused.state, refused.charged_micros) == ("failed", 0)
+        assert refused.reason == "The service refused the request."
+        assert await world.store.take_start_refused(take.take_id, "Again.") == refused
+        assert await world.committed(video) == 0
+        _, mine = await claim(world, video, micros=300_000, try_number=2)
+        assert mine
+
+    @pytest.mark.asyncio
+    async def test_a_refused_repeat_says_nothing_about_the_start_before_it(self, world: World) -> None:
+        """The first worker's start was accepted and its answer lost. The next worker cannot even connect."""
+        video = await world.video(limit_micros=DOLLAR)
+        take, _ = await claim(world, video, tool=SAME_KEY_CARD, micros=300_000)
+        for _ in range(2):
+            await world.store.start_begun(take.take_id)
+
+        refused = await world.store.take_start_refused(take.take_id, "It could not be reached.")
+
+        assert (refused.state, refused.charged_micros, refused.reason) == ("unknown", None, "It could not be reached.")
+        assert await world.store.take_start_refused(take.take_id, "Again.") == refused
+        assert await world.committed(video) == 300_000
+        assert await claim(world, video, tool=SAME_KEY_CARD, micros=300_000, try_number=2) == (refused, False)
+        # The first job's number can still turn up.
+        assert (await world.store.job_started(take.take_id, "job-1")).state == "working"
+
+    @pytest.mark.asyncio
+    async def test_a_refused_repeat_of_a_job_with_a_number_does_not_give_its_money_back(self, world: World) -> None:
+        video = await world.video(limit_micros=DOLLAR)
+        take, _ = await claim(world, video, tool=SAME_KEY_CARD, micros=300_000)
+        await world.store.start_begun(take.take_id)
+        await world.store.job_started(take.take_id, "job-1")
+        await world.store.start_begun(take.take_id)
+        refused = await world.store.take_start_refused(take.take_id, "It could not be reached.")
+        assert (refused.state, refused.job_id) == ("unknown", "job-1")
+        assert await world.committed(video) == 300_000
+
+    @pytest.mark.asyncio
+    async def test_the_only_start_that_was_refused_ends_a_doubt_that_another_worker_had(self, world: World) -> None:
+        """The other worker could not know that the start it found was about to be refused."""
+        video = await world.video(limit_micros=DOLLAR)
+        take, _ = await claim(world, video, micros=300_000)
+        await world.store.start_begun(take.take_id)
+        await world.store.take_outcome_unknown(take.take_id, "It is not known whether it was reached.")
+        refused = await world.store.take_start_refused(take.take_id, "The service refused the request.")
+        assert (refused.state, refused.charged_micros) == ("failed", 0)
+        assert await world.committed(video) == 0
+
+    @pytest.mark.asyncio
+    async def test_a_free_start_that_is_refused_is_over_and_nobody_is_asked(self, world: World) -> None:
+        video = await world.video()
+        take, _ = await claim(world, video)
+        for _ in range(2):
+            await world.store.start_begun(take.take_id)
+        refused = await world.store.take_start_refused(take.take_id, "It could not be run.")
+        assert (refused.state, refused.charged_micros) == ("failed", 0)
+
+    @pytest.mark.asyncio
+    async def test_money_is_not_given_back_as_never_started_once_a_start_was_begun(self, world: World) -> None:
+        """Whoever says so may have slept while another worker began it."""
+        video = await world.video(limit_micros=DOLLAR)
+        take, _ = await claim(world, video, micros=300_000)
+        await world.store.start_begun(take.take_id)
+        with pytest.raises(Conflict):
+            await world.store.take_not_started(take.take_id, "It was not started in time.")
+        assert (await world.store.takes(video.production_id))[0].state == "starting"
+        assert await world.committed(video) == 300_000
+
+    @pytest.mark.asyncio
+    async def test_a_refusal_without_a_counted_start_is_a_mistake(self, world: World) -> None:
+        video = await world.video(limit_micros=DOLLAR)
+        take, _ = await claim(world, video, micros=300_000)
+        with pytest.raises(ValueError, match="counted"):
+            await world.store.take_start_refused(take.take_id, "The service refused the request.")
+        assert await world.committed(video) == 300_000
+
+    @pytest.mark.asyncio
     async def test_a_charge_above_the_hold_shows_on_the_take_and_counts_as_an_overage(self, world: World) -> None:
         video = await world.video(limit_micros=DOLLAR)
         take, _ = await claim(world, video, micros=300_000)
         done = await world.store.take_ended(take.take_id, ready(450_000))
         assert (done.charged_micros, done.above_hold_micros) == (450_000, 150_000)
-        # Until someone approves an overage, the ledger counts the hold as well as the charge.
+        # The ledger counts the hold of an overage as well as its charge, and nothing takes the hold back.
         assert await world.committed(video) == 750_000
         assert spent_micros((done,)) == 450_000
 

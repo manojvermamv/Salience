@@ -281,6 +281,19 @@ def test_a_change_of_what_is_shown_drops_the_old_search_words() -> None:
     assert after.shots[0].search == ("robot painting",)
 
 
+def test_a_change_of_what_is_shown_drops_the_note_about_the_old_wish() -> None:
+    video = apply(production(), RedoShot(shot_id="street", note="Make the car red."))
+    beach = "Waves on an empty beach"
+    assert apply(video, SetShot(shot_id="street", wanted=beach)).shots[2].note == ""
+    noted = apply(video, SetShot(shot_id="street", wanted=beach, note="At dawn."))
+    assert (noted.shots[2].wanted, noted.shots[2].note) == (beach, "At dawn.")
+    # Any other change leaves it, and so does saying the same wish again.
+    assert apply(video, SetShot(shot_id="street", camera=Camera(framing="wide"))).shots[2].note == "Make the car red."
+    assert apply(video, SetShot(shot_id="street", wanted=video.shots[2].wanted)) == video
+    # A note alone is a wish of its own.
+    assert changed(video, apply(video, SetShot(shot_id="street", note="Make it blue."))) == {STREET}
+
+
 def test_a_moved_shot_takes_its_place_and_its_lines_along() -> None:
     video = apply(production(), MoveShot(shot_id="street", to=1))
     assert [shot.shot_id for shot in video.shots] == ["street", "arm", "check"]
@@ -509,7 +522,11 @@ def test_any_video_that_fits_is_placed_without_a_gap_an_overlap_or_a_needless_ne
         )
         video = production(intent=intent(duration_seconds=seconds), shots=shots, lines=lines)
         speech = spoken(video, **{line.line_id: dice.uniform(0.2, 4) for line in lines})
-        clips = tuple(ready(video, shot_part(shot.shot_id), seconds=dice.uniform(1, 20)) for shot in shots)
+        # Some videos have clips of about the right length, so that they are too short together.
+        longest = 20 if dice.random() < 0.5 else 1.5 * seconds / len(shots)
+        clips = tuple(
+            ready(video, shot_part(shot.shot_id), seconds=dice.uniform(1, max(2, longest))) for shot in shots
+        )
         chosen = [clip for clip in clips if dice.random() < 0.2]
         for clip in chosen:
             video = apply(video, ChooseTake(take_id=clip.take_id), clips)
@@ -527,10 +544,21 @@ def test_any_video_that_fits_is_placed_without_a_gap_an_overlap_or_a_needless_ne
             assert before <= line.start_ms and line.end_ms <= ends[shot_id]
             before = line.end_ms
         assert all(shot.frames >= 1.5 * fps for shot in placed.shots)
-        usable = [(take.seconds or 0) * fps for take in clips]
-        if not lines and min(usable) >= 1.5 * fps and sum(length - 1 for length in usable) >= seconds * fps:
+        words = {shot.shot_id: 0.0 for shot in shots}
+        for text, said in zip(lines, speech, strict=True):
+            words[text.shot_id] += said.seconds or 0
+        # A clip that cannot hold what is said over it has to be made again in any case.
+        holds = {
+            shot.shot_id: int((clip.seconds or 0) * fps)
+            for shot, clip in zip(shots, clips, strict=True)
+            if (clip.seconds or 0) >= max(1.5, words[shot.shot_id]) + 0.1
+        }
+        overrun = [shot for shot in placed.shots if shot.frames > holds.get(shot.shot_id, shot.frames)]
+        assert len(overrun) <= 1
+        if overrun:
             capped += 1
-            assert all(shot.frames <= length for shot, length in zip(placed.shots, usable, strict=True))
+            full = [shot.frames >= holds.get(shot.shot_id, 0) for shot in placed.shots if shot not in overrun]
+            assert all(full)
     assert placed_videos > 200 and capped > 10
 
 
@@ -565,11 +593,63 @@ def test_a_kept_take_is_not_stretched_past_its_end_while_other_shots_have_room()
     short = ready(video, ARM, seconds=3)
     speech = spoken(video, one=1, two=1, three=1, four=1)
     assert frames(video, (*speech, short)) == [90, 135, 135]
-    # When every kept take is too short, an unlocked shot must be made again.
+    # When all kept takes together are too short, one of the unlocked shots is made again, and only one.
     all_short = tuple(ready(video, part, seconds=3) for part in SHOTS)
-    assert frames(video, (*speech, *all_short)) == [120, 120, 120]
+    assert frames(video, (*speech, *all_short)) == [180, 90, 90]
     locked = apply(video, LockShot(shot_id="arm"), all_short)
-    assert frames(locked, (*speech, *all_short)) == [90, 135, 135]
+    assert frames(locked, (*speech, *all_short)) == [90, 180, 90]
+
+
+def silent(*wishes: float, seconds: int) -> Production:
+    """A video in which nothing is said, with a shot called s0, s1 and so on for each wish."""
+    shots = tuple(Shot(shot_id=f"s{number}", wanted="x", seconds=wish) for number, wish in enumerate(wishes))
+    return production(intent=intent(duration_seconds=seconds), shots=shots, lines=())
+
+
+def clips_of(video: Production, *seconds: float | None, **fields: Any) -> tuple[Take, ...]:
+    return tuple(
+        ready(video, shot_part(shot.shot_id), seconds=length, **fields)
+        for shot, length in zip(video.shots, seconds)
+        if length is not None
+    )
+
+
+def test_choosing_one_shorter_take_asks_for_one_new_take_at_most() -> None:
+    video = silent(5, 5, 5, 5, 5, 5, seconds=30)
+    clips = clips_of(video, *[5.1] * 6, minutes=1)
+    earlier = ready(video, shot_part("s0"), seconds=4)
+    assert frames(video, (earlier, *clips)) == [150] * 6
+
+    video = apply(video, ChooseTake(take_id=earlier.take_id), (earlier, *clips))
+
+    # The other five have half a second of room together, and a whole one is missing.
+    assert frames(video, (earlier, *clips)) == [120, 168, 153, 153, 153, 153]
+
+
+def test_no_clip_is_overrun_while_another_has_room() -> None:
+    video = silent(5, 5, 5, 5, seconds=20)
+    assert frames(video, clips_of(video, 4, 4, 4, 8)) == [120, 120, 120, 240]
+    assert frames(video, clips_of(video, 4, 4, 4, 7.9)) == [123, 120, 120, 237]
+
+
+def test_missing_time_goes_to_clips_with_room_first_and_then_to_shots_without_one() -> None:
+    video = silent(5, 5, 5, seconds=15)
+    assert frames(video, clips_of(video, 4, 8, None)) == [120, 180, 150]
+    assert frames(video, clips_of(video, 4, 5.5, None)) == [120, 165, 165]
+    # Those with room share it by what they wish for.
+    video = silent(4, 4, 8, seconds=16)
+    assert frames(video, clips_of(video, 1.5, 20, 20)) == [45, 145, 290]
+
+
+def test_the_shot_that_is_made_again_is_the_one_that_was_cheapest_to_make() -> None:
+    video = silent(4, 4, 4, seconds=12)
+    dear, cheap, middle = (
+        ready(video, shot_part(f"s{number}"), seconds=3, price_micros=1000, charged_micros=price)
+        for number, price in enumerate((900, 100, 500))
+    )
+    assert frames(video, (dear, cheap, middle)) == [90, 180, 90]
+    chosen = apply(video, ChooseTake(take_id=cheap.take_id), (cheap,))
+    assert frames(chosen, (dear, cheap, middle)) == [90, 90, 180]
 
 
 def test_a_chosen_take_that_cannot_cover_its_shot_is_for_a_person_to_decide() -> None:
@@ -597,6 +677,30 @@ def test_pauses_give_way_to_a_chosen_take_that_is_long_enough_for_the_words() ->
     assert placed.why_not is None
     assert placed.shots[0].frames <= 90
     assert 0 < placed.lines[1].start_ms - placed.lines[0].end_ms <= 100
+
+
+def test_a_kept_clip_that_is_long_enough_for_the_words_is_not_made_again_for_a_pause() -> None:
+    video = production(
+        lines=tuple(
+            Line(line_id=f"{shot}-{number}", shot_id=shot, text="x") for shot in ("arm", "check") for number in (1, 2)
+        )
+    )
+    speech = spoken(video, **{line.line_id: 1.4 for line in video.lines})
+    clips = (ready(video, ARM, seconds=3), ready(video, CHECK, seconds=6), ready(video, STREET, seconds=6))
+    placed = timeline(video, (*speech, *clips))
+    assert placed.shots[0].frames <= 90
+    pauses = [placed.lines[number + 1].start_ms - placed.lines[number].end_ms for number in (0, 2)]
+    # Only the shot with the short clip is spoken more tightly.
+    assert 0 < pauses[0] <= 100 and pauses[1] == 300
+
+
+def test_a_chosen_take_too_short_for_any_shot_is_told_as_that() -> None:
+    video = production(lines=())
+    short = ready(video, ARM, seconds=1.2)
+    video = apply(video, ChooseTake(take_id=short.take_id), (short,))
+    assert timeline(video, (short,)).why_not == (
+        "The take chosen for shot 1 lasts 1.2 seconds, but a shot lasts at least 1.5 seconds."
+    )
 
 
 def test_a_refusal_never_says_the_same_length_twice() -> None:

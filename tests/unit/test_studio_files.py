@@ -139,6 +139,17 @@ async def test_a_nearly_full_disk_is_said_before_anything_is_written(tmp_path: P
 
 
 @pytest.mark.asyncio
+async def test_a_file_that_is_already_kept_needs_no_room(kept: StudioFiles, made: Path) -> None:
+    """A worker that died right after keeping it comes back when the disk is full."""
+    await kept.keep(made)
+    full = StudioFiles(kept.root, disk_usage=lambda folder: (10**12, 10**12, 0))
+    assert await full.keep(made) == SHA256
+    full.path(SHA256).write_bytes(b"damaged")
+    with pytest.raises(NoRoom):
+        await full.keep(made)
+
+
+@pytest.mark.asyncio
 async def test_a_disk_that_fills_up_half_way_leaves_nothing_behind(
     kept: StudioFiles, made: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -168,6 +179,23 @@ async def test_only_a_file_with_something_in_it_is_kept(kept: StudioFiles, tmp_p
         await kept.keep(path)
     assert str(raised.value) == "A tool said that it made a file, but there is nothing in it."
     assert not kept.root.exists() or everything_in(kept.root) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("free", [10**12, 0], ids=["room", "no room"])
+async def test_a_file_that_is_taken_away_meanwhile_is_told_like_one_that_never_was(
+    tmp_path: Path, made: Path, free: int
+) -> None:
+    """Another worker finished the same take, and tidied up what the tool had left."""
+
+    def tidied(folder: Path) -> tuple[int, int, int]:
+        made.unlink()
+        return 10**12, 0, free
+
+    kept = StudioFiles(tmp_path / "files", disk_usage=tidied)
+    with pytest.raises(FileTrouble, match="nothing in it"):
+        await kept.keep(made)
+    assert everything_in(kept.root) == []
 
 
 @pytest.mark.asyncio

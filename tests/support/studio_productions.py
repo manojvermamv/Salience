@@ -81,6 +81,7 @@ def card(tool_id: str = "free-maker", *, charge: Charge = FREE, **changes: Any) 
 
 
 PAID_CARD = card("paid-maker", charge=PAID, name="Paid maker", same_key_same_job=False)
+SAME_KEY_CARD = card("careful-maker", charge=PAID, name="Careful maker", same_key_same_job=True)
 ORDER = ShotOrder(wanted="A robot arm welds a car door", seconds=4, aspect="9:16")
 
 
