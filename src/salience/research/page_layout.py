@@ -47,8 +47,7 @@ class Block:
 _VOID = frozenset("area base br col embed hr img input link meta param source track wbr".split())
 _INLINE = frozenset(
     "a abbr acronym b bdi bdo big button cite code data del dfn em font i ins kbd label mark output q s samp "
-    "small span "
-    "strike strong sub sup time tt u var".split()
+    "small span strike strong sub sup time tt u var".split()
 )
 _UNSEEN = frozenset(
     "audio canvas del iframe math noembed noframes noscript object option s script select strike style svg template "

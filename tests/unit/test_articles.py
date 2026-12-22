@@ -580,9 +580,26 @@ async def test_we_say_who_we_are_and_send_nothing_else() -> None:
     assert (await web.read()).address == f"{SITE}/b"
     assert len(web.requests) == 3
     for request in web.requests:
-        assert request.headers["user-agent"] == "SalienceResearch"
+        assert request.headers["user-agent"] == "NewsReader/1.0 (automated; respects robots.txt)"
+        # The name of this product is nobody else's business.
+        assert "salience" not in repr([request.url, *request.headers.raw]).lower()
         assert request.method == "GET"
         assert {"cookie", "referer", "authorization"}.isdisjoint(request.headers)
+
+
+@pytest.mark.asyncio
+async def test_the_name_we_give_can_be_set_and_is_the_one_looked_for_in_the_rules() -> None:
+    web = Web({ROBOTS: rules("User-agent: DeskReader\nDisallow: /\n\nUser-agent: *\nAllow: /"), NEWS: html()})
+    reader = ArticleReader(resolve=web.resolve, connect_client=web.client, reader_name="DeskReader/2.1 (test)")
+    assert_not_read(await reader.read(NEWS, title=TITLE, feed_text=""), FORBIDDEN)
+    assert [request.headers["user-agent"] for request in web.requests] == ["DeskReader/2.1 (test)"]
+    assert (await web.read()).state == "read"
+
+
+@pytest.mark.parametrize("name", ["", "/1.0", "Two Words/1.0", "Bad\r\nHost: x", "Näme/1.0", "*/1.0"])
+def test_a_name_that_no_site_could_write_rules_for_is_refused(name: str) -> None:
+    with pytest.raises(ValueError):
+        ArticleReader(reader_name=name)
 
 
 @pytest.mark.asyncio
@@ -777,13 +794,13 @@ async def test_a_story_that_now_leads_to_the_front_page_is_not_read() -> None:
         ("User-agent: *\nDisallow: /b", "/a", True),
         ("User-agent: *\nDisallow: /a", "/abc", False),
         ("User-agent: OtherBot\nDisallow: /", "/a", True),
-        ("User-agent: SalienceResearch\nDisallow: /", "/a", False),
-        ("user-AGENT: salienceresearch/2.0\nDISALLOW: /", "/a", False),
+        ("User-agent: NewsReader\nDisallow: /", "/a", False),
+        ("user-AGENT: newsreader/2.0\nDISALLOW: /", "/a", False),
         # Rules for our name are used in place of those for everyone.
-        ("User-agent: *\nDisallow: /\n\nUser-agent: SalienceResearch\nDisallow: /b", "/a", True),
-        ("User-agent: SalienceResearch\nAllow: /\n\nUser-agent: *\nDisallow: /", "/a", True),
+        ("User-agent: *\nDisallow: /\n\nUser-agent: NewsReader\nDisallow: /b", "/a", True),
+        ("User-agent: NewsReader\nAllow: /\n\nUser-agent: *\nDisallow: /", "/a", True),
         # Several names can share rules, and several groups can be for one name.
-        ("User-agent: OtherBot\nUser-agent: SalienceResearch\nDisallow: /a", "/a", False),
+        ("User-agent: OtherBot\nUser-agent: NewsReader\nDisallow: /a", "/a", False),
         ("User-agent: *\nDisallow: /b\n\nUser-agent: X\nDisallow: /c\n\nUser-agent: *\nDisallow: /a", "/a", False),
         # The longest rule counts, whatever the order, and "allow" when both are as long.
         ("User-agent: *\nDisallow: /\nAllow: /news/", "/news/a", True),

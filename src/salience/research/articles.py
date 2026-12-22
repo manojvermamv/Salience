@@ -28,6 +28,7 @@ from salience.research.proof import main_words
 from salience.research.robots import Rules, may_read, rules_for
 
 __all__ = [
+    "READER_NAME",
     "Article",
     "ArticleReader",
     "client_to",
@@ -61,9 +62,11 @@ class Article:
 Resolve = Callable[[str], Awaitable[Sequence[str]]]
 ConnectClient = Callable[[Sequence[str]], httpx.AsyncClient]
 
-# What we call ourselves, to sites and in their robots.txt.
-_OUR_NAME = "SalienceResearch"
-_HEADERS = {"User-Agent": _OUR_NAME, "Accept": "text/html, text/plain", "Accept-Encoding": "gzip"}
+# What sites are told. The part before the slash is the name that their robots.txt can have rules for. It says what the
+# reader does, not whose it is.
+READER_NAME = "NewsReader/1.0 (automated; respects robots.txt)"
+# As RFC 9309 has it: a site could not write rules for any other name.
+_NAME_WITH_VERSION = re.compile(r"([A-Za-z_-]+)(?:/[ -~]*)?")
 _MOST_REDIRECTS = 3
 _RULES_ARE_KEPT = timedelta(hours=1)
 _LONGEST_TITLE = 300
@@ -115,7 +118,13 @@ class ArticleReader:
         page_seconds: float = 15,
         page_bytes: int = 2_000_000,
         clock: Callable[[], datetime] = _utcnow,
+        reader_name: str = READER_NAME,
     ) -> None:
+        name = _NAME_WITH_VERSION.fullmatch(reader_name)
+        if name is None:
+            raise ValueError("the reader's name must be letters, then a slash and a version")
+        self._name_in_rules = name.group(1)
+        self._headers = {"User-Agent": reader_name, "Accept": "text/html, text/plain", "Accept-Encoding": "gzip"}
         self._resolve = resolve
         self._connect_client = connect_client
         self._page_seconds = page_seconds
@@ -175,7 +184,7 @@ class ArticleReader:
         # "Not found" means no rules. A refusal is not that, and says that programs are not welcome.
         if answer.status != 200 and (not 400 <= answer.status < 500 or answer.status in (401, 403, 429)):
             raise _NotRead(_NO_RULES)
-        rules = rules_for(_OUR_NAME, answer.body.decode("utf-8", "replace")) if answer.status == 200 else ()
+        rules = rules_for(self._name_in_rules, answer.body.decode("utf-8", "replace")) if answer.status == 200 else ()
         self._rules = {host: known for host, known in self._rules.items() if now < known[0]}
         self._rules[url.host] = (now + _RULES_ARE_KEPT, rules)
         return rules
@@ -188,7 +197,7 @@ class ArticleReader:
                     if url.host not in visit.addresses:
                         visit.addresses[url.host] = _checked(await self._resolve(url.host))
                     async with self._connect_client(visit.addresses[url.host]) as client:
-                        async with client.stream("GET", url, headers=_HEADERS, follow_redirects=False) as response:
+                        async with client.stream("GET", url, headers=self._headers, follow_redirects=False) as response:
                             return await self._answer(response)
             except httpx.TimeoutException:
                 raise _NotRead(_SLOW) from None
