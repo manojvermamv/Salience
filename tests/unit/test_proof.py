@@ -26,7 +26,7 @@ def split(text: str) -> list[str]:
         ["The chip draws 3.5 watts and costs $1,299.99 today.", "That is 2.5 times less."],
         ["Sales rose on Dec. 23, 2026 from Jan. 4 levels.", "Costs fell."],
         ["It ships in the U.S. Apple will sell it."],  # could be a name, so it is not cut
-        ["It ships in the U.S. today.", "Acme made it in the U.S.", "The price is $5."],
+        ["It ships in the U.S. today.", "Acme made it."],
         ["The No. 1 maker said no.", "Rivals agreed."],
         ["Acme filed at 5 p.m. on Friday.", "Nobody objected."],
         ["Model No. 5 beats v2.0 vs. older ones, e.g. Alpha.", "Good."],
@@ -38,7 +38,9 @@ def split(text: str) -> list[str]:
         ["“Will it work?” asked nobody.", "It did."],
         ["The 6.1\" screen is new.", "The 5\" one is not."],
         ["Prices fell (see our table. It is long) last year.", "They rose again."],
-        ["Wait... it works.", "Fine…", "Yes."],
+        ["Wait... it works.", "Fine."],
+        ["Many had Covid-19.", "Nobody knew it.", "It didn’t.", "Beta’s model is the X-H.", "Some like it."],
+        ["The claim of Lt.-Gen. Smith is false.", "Nobody knew."],
         ["Visit example.com.", "It has more."],
         ["新しい半導体が発表された。", "価格は未定だ。"],
         ["¿Es rápido?", "¡Sí!", "Él lo dijo."],
@@ -47,6 +49,68 @@ def split(text: str) -> list[str]:
 def test_a_text_is_split_into_its_sentences(expected: list[str]) -> None:
     joined = "".join(expected) if "。" in expected[0] else " ".join(expected)
     assert split(joined) == expected
+
+
+WHOLE = [
+    "It is false that Maj. Gen. Smith ordered the strike.",
+    "It is false, the agency said, that Maj. Gen. John Smith ordered the strike on the hospital on Friday.",
+    "Critics denied that Adm. Linda Fagan approved the use of the chips in the drones.",
+    "The measure was blocked by Sens. Ted Cruz and Mike Lee, who said the bill would ban chip exports to China.",
+    "The lawsuit says that Yum! Brands knew about the lead in its meals for years.",
+    "There is no proof for the claim by Brig. Gen. Lee that Yahoo! Finance sold the names of its users.",
+    "The study by Lee et al. Google rejected as wrong was withdrawn.",
+    "Officials from Calif. Gov. Gavin Newsom's office denied that the state had bought the chips.",
+    "The deal, worth approx. $5 million, was signed by Messrs. Smith and Jones on Friday in London.",
+    "No one believes the claim of Supt. John Wood that the school bought the software for nothing.",
+    "Nobody believes that Miss. Gov. Tate Reeves bought the chips.",
+    "It is not true that Asst. Sec. Jo Doe or Vice Pres. Ruiz bought the chips.",
+    "Der Entwurf verbietet laut Art. 5 Abs. 2 der KI-Verordnung den Einsatz von Kameras in Schulen.",
+    "Der Preis liegt bei 999 Euro inkl. Mehrwertsteuer und soll im Januar um zehn Prozent steigen.",
+    "Falsch ist, dass sog. Deepfakes seit dem Sommer in Deutschland verboten sind und bestraft werden.",
+    "Der Bund zahlt ggf. Kosten von bis zu drei Millionen Euro an die Betreiber der Anlagen.",
+    "Es stimmt nicht, dass lt. Ministerium evtl. Strafen drohen, vgl. Seite 5 im Absatz.",
+    "El art. 5 del reglamento prohibe el uso, según la pág. 12 del texto que publicó el Gobierno.",
+    "No es cierto que el Gral. Ruiz comprara los chips.",
+    "Il est faux que Mme. Ruiz ou MM. Lee et Roy aient acheté les puces.",
+    "Não é verdade que a Sra. Ruiz e a Cia. Beta compraram os chips.",
+    "Non è vero che l'On. Ruiz e il Gen. Lee abbiano comprato i chip, ecc. Beta lo nega.",
+]
+
+
+@pytest.mark.parametrize("sentence", WHOLE)
+def test_half_a_sentence_is_never_cut_off_at_a_short_form(sentence: str) -> None:
+    assert sentences(sentence) == (sentence,)
+    assert sentences(f"Acme sold chips. {sentence} Nobody knew.") == ("Acme sold chips.", sentence, "Nobody knew.")
+
+
+def test_what_holds_a_short_word_that_may_be_a_short_form_is_not_offered() -> None:
+    # It is one sentence, or two. Neither half may be offered, and the two together are not one sentence.
+    text = "Acme sold chips. It is not true that Ctrl. Beta bought the chips. Nobody knew."
+    assert sentences(text) == ("Acme sold chips.", "Nobody knew.")
+    assert split("The system was built with AI. Samsung sells it in May. Nobody knew.") == [
+        "The system was built with AI.", "Samsung sells it in May.", "Nobody knew.",
+    ]  # fmt: skip
+
+
+def test_a_short_word_that_the_text_also_uses_without_a_stop_can_end_a_sentence() -> None:
+    known = "Tesla sells cars in Ohio and Iran now. Rivals wait. Acme built a plant in Ohio. Beta built one in Iran. Nobody knew."
+    assert split(known) == [
+        "Tesla sells cars in Ohio and Iran now.", "Rivals wait.", "Acme built a plant in Ohio.", "Beta built one in Iran.",
+        "Nobody knew.",
+    ]  # fmt: skip
+    # Not one that is always a short form.
+    assert sentences("Gen Z likes it. It is false that Gen. Smith left.")[-1] == "It is false that Gen. Smith left."
+
+
+def test_a_sentence_after_a_doubtful_stop_is_not_offered() -> None:
+    # "The" begins a new sentence, but it is not sure that the one before has ended.
+    text = "Acme sold its plant to Beta Inc. The price was not named. Nobody knew."
+    assert sentences(text) == ("Acme sold its plant to Beta Inc.", "Nobody knew.")
+    assert sentences("It ships in the U.S. The price is $5. Nobody knew.") == ("It ships in the U.S.", "Nobody knew.")
+    # Words are left out at the dots.
+    assert sentences("It is wrong to say... Nvidia sold them. Nobody knew.") == ("It is wrong to say...", "Nobody knew.")
+    # What is close to a claim is still found there.
+    assert closest("The price was named.", text, count=1) == ("The price was not named.",)
 
 
 def test_a_sentence_never_crosses_a_paragraph() -> None:
@@ -73,6 +137,9 @@ def test_nothing_gives_no_sentences() -> None:
         "Apple and Google plan to ship smaller models next year.",
         "Revenue rose 12% to $3.4 billion in the quarter.",
         "Phones that run models locally keep the data on the device.",
+        "There are 5 million phones with the chip in Japan.",
+        "One of the phones was sold for 5 million dollars.",
+        "The same chip was sold in Japan for 5 dollars.",
         "The European Union fined Acme 20 million euros on Tuesday.",
         "iPhone sales rose in China for the first time in 2 years.",
         "The 6.1\" screen is brighter than the last one.",
@@ -106,6 +173,16 @@ def test_a_full_statement_stands_alone(sentence: str) -> None:
         "They said the chip was ready for new phones.",
         "Its chips were not ready for the new phones.",
         "Meanwhile, the chip was not ready for new phones.",
+        "The latter would sell chips to buyers in China from May.",
+        "One of them said the company would sell chips in China.",
+        "Because of this, Nvidia has stopped selling chips in China.",
+        "If so, Nvidia will stop selling chips in China in May.",
+        "There, Nvidia sells its chips to buyers in China.",
+        "The same is true of AMD, which sells chips in China.",
+        "As a result, Nvidia stopped selling its chips in China.",
+        "For example, Nvidia stopped selling its chips in China.",
+        "In contrast, AMD sells its chips in China without any limits.",
+        "Neither company would say how many chips were sold.",
         "We are proud to ship the chip this year.",
         "“Our chips are ready for the new phones,” Ruiz said.",
         "New phones with a small chip designed by",
@@ -168,6 +245,12 @@ def test_a_full_statement_in_another_language_stands_alone(language: str, senten
         ("de", "Sie sagte, der Chip sei bereit für die Telefone."),
         ("de", "Das ist der schnellste Chip auf dem Markt."),
         ("de", "Aber der Chip war nicht bereit für die Telefone."),
+        ("de", "Zum Beispiel war der Chip nicht bereit für die Telefone."),
+        ("fr", "Par exemple, la puce n’était pas prête pour les téléphones."),
+        ("es", "Por ejemplo, el chip no estaba listo para los teléfonos."),
+        ("es", "Uno de ellos dijo que el chip estaba listo."),
+        ("pt", "Por exemplo, o chip não estava pronto para os telefones."),
+        ("it", "Di conseguenza, il chip non era pronto per i telefoni."),
         ("de", "„Wir haben 5 Millionen Chips verkauft“, sagte Ana Ruiz."),
         ("de", "Dieser Chip ist der schnellste auf dem Markt."),
         ("pt", "Ela disse que o chip estava pronto para os telefones."),
@@ -230,6 +313,11 @@ def test_the_limits_are_6_and_45_words() -> None:
         ("a semi\u00adconductor plant", "It is a semi\u200bconductor plant."),
         ("  sold 5 million  ", "Acme sold 5 million."),
         ("costs $1,299.99", "It costs $1,299.99."),
+        ("1 300 people", "It had 1\u202f300 people."),
+        ("300 people", "In 2025, 300 people came."),
+        ("10:30 a.m.", "It began at 10:30 a.m. on Monday."),
+        ("5 million dollars", "It paid 5\nmillion dollars."),
+        ("ends here.\n\nThe next", "It ends here.\n\nThe next begins."),
     ],
 )
 def test_exact_words_are_found_whatever_the_spaces_quotation_marks_and_hyphens(quote: str, text: str) -> None:
@@ -269,6 +357,19 @@ def test_the_place_found_is_in_the_text_as_it_was_given() -> None:
         ("", "Acme sold 5 million chips."),
         ("\u00ad \u00a0", "Acme sold 5 million chips."),
         ("anything", ""),
+        # The rest of the number stands before a space, a slash or a colon.
+        ("300 personnes ont perdu", "Quelque 1\u202f300 personnes ont perdu leur emploi."),
+        ("300 people", "It had 21 300 people."),
+        ("sold 1", "Acme sold 1 300 chips."),
+        ("2 percent", "Rates rose 1/2 percent."),
+        ("rose 1", "Rates rose 1/2 percent."),
+        ("30 a.m. on Monday", "It began at 10:30 a.m. on Monday."),
+        ("$5 million", "It paid A$5 million."),
+        # The accent is a character of its own.
+        ("at the cafe", "He ate at the cafe\u0301 on Monday."),
+        ("कित", "किताब"),
+        # An empty line parts what is on both sides of it.
+        ("Apple sued Samsung", "The company is Apple\n\nsued Samsung on Monday."),
     ],
 )
 def test_other_words_other_numbers_and_parts_of_words_are_not_found(quote: str, text: str) -> None:
