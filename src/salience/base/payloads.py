@@ -20,14 +20,6 @@ class ClaimView(TypedDict):
     previously_reviewed_by: NotRequired[str | None]
 
 
-class VerifiedClaim(TypedDict):
-    """A verified claim and who reviewed it, if known."""
-
-    claim_id: str
-    text: str
-    reviewed_by: str | None
-
-
 class ClaimRecord(TypedDict):
     """A claim as stored now: its status ("unverified", "verified", "rejected" or "contradicted"), who verified
     it when it is verified (None otherwise, and when the research step verified it), and its real evidence

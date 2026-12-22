@@ -128,6 +128,18 @@ async def build(
     return Env(clock, store, evidence, pipeline, approvals, orch, goal.goal_id, budgets)
 
 
+async def _statuses(env: Env, *claim_ids: str) -> dict[str, str]:
+    return {c["claim_id"]: c["verification_status"] for c in await env.evidence.claims_for(WS, PROG, claim_ids)}
+
+
+async def _unchecked_views(env: Env, cycle: Cycle) -> list[dict]:
+    """The cycle's research claims nobody checked, as an evidence request lists them."""
+    run = await env.pipeline.get_intelligence(cycle.data["research_job_id"])
+    claims = await env.evidence.claims_for(WS, PROG, run.output["claim_ids"])
+    keys = ("claim_id", "text", "supporting", "contradicting")
+    return [{key: c[key] for key in keys} for c in claims if c["verification_status"] == "unverified"]
+
+
 async def approve_pending(env: Env, cycle_id: str, gate: str) -> None:
     cycle = await env.store.get_cycle(cycle_id)
     assert cycle.state == "waiting"
@@ -691,7 +703,8 @@ async def test_approval_mode_rechecks_claims_an_ai_verified_earlier() -> None:
     second = await env.orch.run_until_blocked(second.cycle_id)
     assert (second.state, second.stage) == ("waiting", "create_gate")
     assert env.evidence.reviewed_by[claim_id] == "owner"
-    assert (await env.evidence.verified_claims(WS, PROG))[0]["reviewed_by"] == "owner"
+    (stored,) = await env.evidence.claims_for(WS, PROG, [claim_id])
+    assert (stored["verification_status"], stored["reviewed_by"]) == ("verified", "owner")
     await env.assert_clean_summaries(second.cycle_id)
 
 
@@ -989,7 +1002,7 @@ async def test_pending_auto_leftover_is_cancelled_when_a_person_request_opens() 
     cycle = await env.orch.start_cycle(env.goal_id, OWNER)
     cycle = await env.orch.advance(cycle.cycle_id)
     assert (cycle.state, cycle.stage) == ("running", "evidence_gate")
-    claims = await env.evidence.pending_claims(WS, PROG)
+    claims = await _unchecked_views(env, cycle)
     leftover = await env.store.create_approval(
         workspace_id=WS, cycle_id=cycle.cycle_id, gate="evidence", approver_kind="auto",
         subject={"claims": claims}, summary="s", expires_at=env.clock.now + timedelta(days=1),
@@ -1004,7 +1017,7 @@ async def _orphaned_auto_approval(env: Env):
     cycle = await env.orch.start_cycle(env.goal_id, OWNER)
     cycle = await env.orch.advance(cycle.cycle_id)
     assert (cycle.state, cycle.stage) == ("running", "evidence_gate")
-    claims = await env.evidence.pending_claims(WS, PROG)
+    claims = await _unchecked_views(env, cycle)
     await env.store.create_approval(
         workspace_id=WS, cycle_id=cycle.cycle_id, gate="evidence", approver_kind="auto",
         subject={"claims": claims}, summary="s", expires_at=env.clock.now + timedelta(days=1),
@@ -1257,7 +1270,7 @@ async def test_reject_with_ids_unverifies_the_rest() -> None:
     assert cycle.state == "rejected"
     assert env.evidence.rejected == {bad}
     assert env.evidence.verified == set()
-    assert [c["claim_id"] for c in await env.evidence.pending_claims(WS, PROG)] == [keep]
+    assert await _statuses(env, bad, keep) == {bad: "rejected", keep: "unverified"}
     events = await env.store.list_events(cycle.cycle_id)
     rejected = next(e for e in events if e.kind == "rejected")
     assert len(rejected.detail["kept"]) == 1 and len(rejected.detail["turned_down"]) == 1
@@ -1411,7 +1424,7 @@ async def test_person_reject_with_ids_unverifies_the_rest_at_decision_time() -> 
     # Before the runner applies anything, the claim an automated reviewer verified is unverified again.
     assert (env.evidence.rejected, env.evidence.verified) == ({bad}, set())
     await env.orch.end(cycle.cycle_id, OWNER)
-    assert [c["claim_id"] for c in await env.evidence.pending_claims(WS, PROG)] == [keep]
+    assert await _statuses(env, bad, keep) == {bad: "rejected", keep: "unverified"}
 
 
 USED_UP = "The goal's budget is used up."

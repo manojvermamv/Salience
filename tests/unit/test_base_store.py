@@ -115,18 +115,19 @@ async def test_rejected_claim_ids_empty_when_none() -> None:
     assert await store.rejected_claim_ids("unknown") == []
 
 
+async def statuses(evidence: InMemoryEvidence, *claim_ids: str) -> dict[str, str]:
+    return {c["claim_id"]: c["verification_status"] for c in await evidence.claims_for(WS, PROG, claim_ids)}
+
+
 @pytest.mark.asyncio
-async def test_reject_claims_is_idempotent_and_hides_from_pending() -> None:
+async def test_reject_claims_is_idempotent_and_final() -> None:
     evidence = InMemoryEvidence()
     keep = evidence.add(WS, PROG, "keep")
     drop = evidence.add(WS, PROG, "drop")
-    assert not await evidence.any_rejected(WS, PROG)
     assert await evidence.reject_claims(WS, PROG, [drop, "unknown"]) == 1
     assert await evidence.reject_claims(WS, PROG, [drop]) == 0
     assert await evidence.reject_claims("other", PROG, [keep]) == 0
-    assert await evidence.any_rejected(WS, PROG)
-    assert not await evidence.any_rejected("other", PROG)
-    assert [c["claim_id"] for c in await evidence.pending_claims(WS, PROG)] == [keep]
+    assert await statuses(evidence, keep, drop) == {keep: "unverified", drop: "rejected"}
 
 
 @pytest.mark.asyncio
@@ -136,10 +137,10 @@ async def test_verify_never_overrides_rejected() -> None:
     drop = evidence.add(WS, PROG, "drop")
     await evidence.reject_claims(WS, PROG, [drop])
     assert await evidence.verify_claims(WS, PROG, [keep, drop], "owner") == 1
-    assert [c["claim_id"] for c in await evidence.verified_claims(WS, PROG)] == [keep]
+    assert await statuses(evidence, keep, drop) == {keep: "verified", drop: "rejected"}
     # Rejecting a verified claim removes it from the verified set.
     assert await evidence.reject_claims(WS, PROG, [keep]) == 1
-    assert await evidence.verified_claims(WS, PROG) == []
+    assert await statuses(evidence, keep, drop) == {keep: "rejected", drop: "rejected"}
 
 
 @pytest.mark.asyncio
@@ -151,19 +152,8 @@ async def test_unverify_returns_verified_to_pending_only() -> None:
     await evidence.verify_claims(WS, PROG, [a, b], "owner")
     await evidence.reject_claims(WS, PROG, [b])
     assert await evidence.unverify_claims(WS, PROG, [a, b, c]) == 1
-    assert sorted(x["claim_id"] for x in await evidence.pending_claims(WS, PROG)) == sorted([a, c])
-    assert await evidence.verified_claims(WS, PROG) == []
-    assert await evidence.any_rejected(WS, PROG)
-
-
-@pytest.mark.asyncio
-async def test_claim_counts_match_pending_counts() -> None:
-    evidence = InMemoryEvidence()
-    a = evidence.add(WS, PROG, "a", supporting=2, contradicting=1)
-    b = evidence.add(WS, PROG, "b", supporting=0, contradicting=0)
-    assert await evidence.claim_counts(WS, PROG, [a, "unknown"]) == {a: (2, 1)}
-    pending = {c["claim_id"]: (c["supporting"], c["contradicting"]) for c in await evidence.pending_claims(WS, PROG)}
-    assert await evidence.claim_counts(WS, PROG, [a, b]) == pending
+    assert await statuses(evidence, a, b, c) == {a: "unverified", b: "rejected", c: "unverified"}
+    assert (await evidence.claims_for(WS, PROG, [a]))[0]["reviewed_by"] is None
 
 
 @pytest.mark.asyncio

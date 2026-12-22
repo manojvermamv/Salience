@@ -17,7 +17,7 @@ from salience.base.contracts import (
     Mode,
     subject_digest,
 )
-from salience.base.payloads import ClaimRecord, ClaimView, Detail, Subject, VerifiedClaim
+from salience.base.payloads import ClaimRecord, Detail, Subject
 
 
 def _copy_approval(approval: Approval) -> Approval:
@@ -120,30 +120,23 @@ class BaseStore(Protocol):
 
 
 class EvidencePort(Protocol):
+    """The claims the base checks. It reads only claims named by id (a research run's own), never a whole
+    program's."""
+
     async def claims_for(
         self, workspace_id: str, content_program_id: str, claim_ids: Sequence[str]
     ) -> list[ClaimRecord]:
         """The named claims of the program as stored now, oldest first; unknown ids and other programs' drop."""
         ...
-    async def pending_claims(self, workspace_id: str, content_program_id: str) -> list[ClaimView]: ...
     async def verify_claims(
         self, workspace_id: str, content_program_id: str, claim_ids: Sequence[str], reviewed_by: str
     ) -> int: ...
-    async def verified_claims(self, workspace_id: str, content_program_id: str) -> list[VerifiedClaim]:
-        """Verified claims as {"claim_id", "text", "reviewed_by": str | None}."""
-        ...
     async def reject_claims(self, workspace_id: str, content_program_id: str, claim_ids: Sequence[str]) -> int:
         """Mark claims of the program rejected (final); returns how many changed."""
         ...
     async def unverify_claims(self, workspace_id: str, content_program_id: str, claim_ids: Sequence[str]) -> int:
         """Return verified claims to unverified; never touches rejected or contradicted ones."""
         ...
-    async def claim_counts(
-        self, workspace_id: str, content_program_id: str, claim_ids: Sequence[str]
-    ) -> dict[str, tuple[int, int]]:
-        """Real (supporting, contradicting) evidence counts per claim id."""
-        ...
-    async def any_rejected(self, workspace_id: str, content_program_id: str) -> bool: ...
 
 
 class InMemoryBaseStore:
@@ -423,21 +416,6 @@ class InMemoryEvidence:
             return "rejected"
         return "verified" if claim_id in self.verified else "unverified"
 
-    async def pending_claims(self, workspace_id: str, content_program_id: str) -> list[ClaimView]:
-        return [
-            ClaimView(
-                claim_id=c["claim_id"],
-                text=c["text"],
-                supporting=c["supporting"],
-                contradicting=c["contradicting"],
-            )
-            for c in self._claims.values()
-            if c["workspace_id"] == workspace_id
-            and c["program_id"] == content_program_id
-            and c["claim_id"] not in self.verified
-            and c["claim_id"] not in self.rejected
-        ]
-
     async def verify_claims(
         self, workspace_id: str, content_program_id: str, claim_ids: Sequence[str], reviewed_by: str
     ) -> int:
@@ -455,16 +433,6 @@ class InMemoryEvidence:
                 self.reviewed_by[claim_id] = reviewed_by
                 count += 1
         return count
-
-    async def verified_claims(self, workspace_id: str, content_program_id: str) -> list[VerifiedClaim]:
-        return [
-            VerifiedClaim(claim_id=c["claim_id"], text=c["text"], reviewed_by=self.reviewed_by.get(c["claim_id"]))
-            for c in self._claims.values()
-            if c["workspace_id"] == workspace_id
-            and c["program_id"] == content_program_id
-            and c["claim_id"] in self.verified
-            and c["claim_id"] not in self.rejected
-        ]
 
     def _owned(self, workspace_id: str, content_program_id: str, claim_id: str) -> bool:
         claim = self._claims.get(claim_id)
@@ -488,15 +456,3 @@ class InMemoryEvidence:
         for claim_id in changed:
             self.reviewed_by.pop(claim_id, None)
         return len(changed)
-
-    async def claim_counts(
-        self, workspace_id: str, content_program_id: str, claim_ids: Sequence[str]
-    ) -> dict[str, tuple[int, int]]:
-        return {
-            i: (self._claims[i]["supporting"], self._claims[i]["contradicting"])
-            for i in claim_ids
-            if self._owned(workspace_id, content_program_id, i)
-        }
-
-    async def any_rejected(self, workspace_id: str, content_program_id: str) -> bool:
-        return any(self._owned(workspace_id, content_program_id, i) for i in self.rejected)

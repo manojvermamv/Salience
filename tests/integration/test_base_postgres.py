@@ -275,23 +275,21 @@ async def test_pending_and_verify_claims(seeded) -> None:
         claim_id=claim_id, evidence_id=evidence_id, relation="supporting", trace_id="t5"
     )
     evidence = PostgresEvidence(DATABASE_URL)
-    pending = await evidence.pending_claims(workspace_id, program_id)
-    assert pending == [
-        {"claim_id": claim_id, "text": "Seasonal checklists matter", "supporting": 1, "contradicting": 0}
+    claim = {"claim_id": claim_id, "text": "Seasonal checklists matter", "supporting": 1, "contradicting": 0}
+    assert await evidence.claims_for(workspace_id, program_id, [claim_id]) == [
+        {**claim, "verification_status": "unverified", "reviewed_by": None}
     ]
-    assert await evidence.pending_claims(workspace_id, str(uuid4())) == []
+    assert await evidence.claims_for(workspace_id, str(uuid4()), [claim_id]) == []
     # Wrong program or workspace verifies nothing.
     assert await evidence.verify_claims(workspace_id, str(uuid4()), [claim_id], "owner") == 0
     assert await evidence.verify_claims(str(uuid4()), program_id, [claim_id], "owner") == 0
     assert await evidence.verify_claims(workspace_id, program_id, [claim_id], "owner") == 1
-    assert await evidence.pending_claims(workspace_id, program_id) == []
     assert await repository.claim_status(claim_id) == ("verified", 0.8)
     provenance = sql("SELECT provenance FROM claims WHERE id = %s", (claim_id,))[0][0]
     assert provenance["reviewed_by"] == "owner" and "reviewed_at" in provenance
-    assert await evidence.verified_claims(workspace_id, program_id) == [
-        {"claim_id": claim_id, "text": "Seasonal checklists matter", "reviewed_by": "owner"}
+    assert await evidence.claims_for(workspace_id, program_id, [claim_id]) == [
+        {**claim, "verification_status": "verified", "reviewed_by": "owner"}
     ]
-    assert await evidence.verified_claims(workspace_id, str(uuid4())) == []
 
 
 @pytest.mark.asyncio
@@ -316,13 +314,23 @@ async def test_reverifying_a_claim_records_the_newer_reviewer(seeded) -> None:
     )
     assert await evidence.verify_claims(workspace_id, program_id, [by_ai], "ai:fixture-approver") == 1
     first_at = sql("SELECT provenance->>'reviewed_at' FROM claims WHERE id = %s", (by_ai,))[0][0]
-    assert await evidence.verified_claims(workspace_id, program_id) == [
-        {"claim_id": by_ai, "text": "AI checked", "reviewed_by": "ai:fixture-approver"},
-        {"claim_id": by_pipeline, "text": "Pipeline verified", "reviewed_by": None},
-    ]
-    assert await evidence.verify_claims(workspace_id, program_id, [by_ai, by_pipeline, contradicted], "owner") == 2
-    reviewed = {c["claim_id"]: c["reviewed_by"] for c in await evidence.verified_claims(workspace_id, program_id)}
-    assert reviewed == {by_ai: "owner", by_pipeline: "owner"}
+    every = [by_ai, by_pipeline, contradicted]
+
+    async def reviewed() -> dict[str, tuple[str, str | None]]:
+        claims = await evidence.claims_for(workspace_id, program_id, every)
+        return {c["claim_id"]: (c["verification_status"], c["reviewed_by"]) for c in claims}
+
+    assert await reviewed() == {
+        by_ai: ("verified", "ai:fixture-approver"),
+        by_pipeline: ("verified", None),
+        contradicted: ("contradicted", None),
+    }
+    assert await evidence.verify_claims(workspace_id, program_id, every, "owner") == 2
+    assert await reviewed() == {
+        by_ai: ("verified", "owner"),
+        by_pipeline: ("verified", "owner"),
+        contradicted: ("contradicted", None),
+    }
     second_at = sql("SELECT provenance->>'reviewed_at' FROM claims WHERE id = %s", (by_ai,))[0][0]
     assert second_at != first_at
     assert await repository.claim_status(by_ai) == ("verified", 0.8)
@@ -463,6 +471,12 @@ async def make_claims(seeded, *texts, link=True):
     return repository, ids
 
 
+async def statuses(seeded, *claim_ids: str) -> dict[str, str]:
+    workspace_id, program_id = seeded
+    claims = await PostgresEvidence(DATABASE_URL).claims_for(workspace_id, program_id, claim_ids)
+    return {c["claim_id"]: c["verification_status"] for c in claims}
+
+
 async def pending_approval(seeded):
     store = PostgresBaseStore(DATABASE_URL)
     goal = await store.create_goal(spec_for(seeded))
@@ -504,19 +518,16 @@ async def test_rejected_claim_ids_empty_when_none(seeded) -> None:
 
 
 @pytest.mark.asyncio
-async def test_reject_claims_is_idempotent_and_hides_from_pending(seeded) -> None:
+async def test_reject_claims_is_idempotent_and_final(seeded) -> None:
     workspace_id, program_id = seeded
     repository, (keep, drop) = await make_claims(seeded, "keep", "drop")
     evidence = PostgresEvidence(DATABASE_URL)
-    assert not await evidence.any_rejected(workspace_id, program_id)
     assert await evidence.reject_claims(workspace_id, program_id, []) == 0
     assert await evidence.reject_claims(workspace_id, program_id, [drop, "not-a-uuid", str(uuid4())]) == 1
     assert await evidence.reject_claims(workspace_id, program_id, [drop]) == 0
     assert await evidence.reject_claims(workspace_id, str(uuid4()), [keep]) == 0
     assert await evidence.reject_claims(str(uuid4()), program_id, [keep]) == 0
-    assert await evidence.any_rejected(workspace_id, program_id)
-    assert not await evidence.any_rejected(workspace_id, str(uuid4()))
-    assert [c["claim_id"] for c in await evidence.pending_claims(workspace_id, program_id)] == [keep]
+    assert await statuses(seeded, keep, drop) == {keep: "unverified", drop: "rejected"}
     assert (await repository.claim_status(drop))[0] == "rejected"
 
 
@@ -527,9 +538,9 @@ async def test_verify_never_overrides_rejected(seeded) -> None:
     evidence = PostgresEvidence(DATABASE_URL)
     await evidence.reject_claims(workspace_id, program_id, [drop])
     assert await evidence.verify_claims(workspace_id, program_id, [keep, drop], "owner") == 1
-    assert [c["claim_id"] for c in await evidence.verified_claims(workspace_id, program_id)] == [keep]
+    assert await statuses(seeded, keep, drop) == {keep: "verified", drop: "rejected"}
     assert await evidence.reject_claims(workspace_id, program_id, [keep]) == 1
-    assert await evidence.verified_claims(workspace_id, program_id) == []
+    assert await statuses(seeded, keep, drop) == {keep: "rejected", drop: "rejected"}
 
 
 @pytest.mark.asyncio
@@ -542,25 +553,8 @@ async def test_unverify_returns_verified_to_pending_only(seeded) -> None:
     assert await evidence.unverify_claims(workspace_id, program_id, []) == 0
     assert await evidence.unverify_claims(workspace_id, program_id, [a, b, c, "not-a-uuid"]) == 1
     assert await evidence.unverify_claims(workspace_id, str(uuid4()), [a]) == 0
-    assert sorted(x["claim_id"] for x in await evidence.pending_claims(workspace_id, program_id)) == sorted([a, c])
+    assert await statuses(seeded, a, b, c) == {a: "unverified", b: "rejected", c: "unverified"}
     assert (await repository.claim_status(b))[0] == "rejected"
-
-
-@pytest.mark.asyncio
-async def test_claim_counts_match_pending_counts(seeded) -> None:
-    workspace_id, program_id = seeded
-    _, (a, b) = await make_claims(seeded, "a", "b")
-    evidence = PostgresEvidence(DATABASE_URL)
-    pending = {
-        x["claim_id"]: (x["supporting"], x["contradicting"])
-        for x in await evidence.pending_claims(workspace_id, program_id)
-    }
-    assert pending == {a: (1, 0), b: (1, 0)}
-    assert await evidence.claim_counts(workspace_id, program_id, [a, b]) == pending
-    await evidence.reject_claims(workspace_id, program_id, [b])
-    assert await evidence.claim_counts(workspace_id, program_id, [b, "not-a-uuid"]) == {b: (1, 0)}
-    assert await evidence.claim_counts(workspace_id, program_id, []) == {}
-    assert await evidence.claim_counts(workspace_id, str(uuid4()), [a]) == {}
 
 
 @pytest.mark.asyncio
@@ -599,7 +593,8 @@ async def test_person_rejection_marks_the_claim_when_decided_on_postgres(seeded)
     runtime = postgres_runtime(FakePipeline(InMemoryEvidence()), DATABASE_URL)
     goal = await runtime.store.create_goal(spec_for(seeded, mode="approval"))
     cycle = await runtime.store.create_cycle(goal.goal_id, [])
-    claims = await PostgresEvidence(DATABASE_URL).pending_claims(workspace_id, program_id)
+    stored = await PostgresEvidence(DATABASE_URL).claims_for(workspace_id, program_id, [keep, drop])
+    claims = [{key: c[key] for key in ("claim_id", "text", "supporting", "contradicting")} for c in stored]
     approval = await runtime.approvals.open(goal, cycle.cycle_id, "evidence", {"claims": claims}, "Check.")
     assert approval.status == "pending"
 

@@ -22,7 +22,7 @@ from salience.base.contracts import (
     Mode,
     subject_digest,
 )
-from salience.base.payloads import ClaimRecord, ClaimView, Subject, VerifiedClaim
+from salience.base.payloads import ClaimRecord, Subject
 from salience.base.store import Conflict, CycleLimitReached, NewEvent, Notification, NotFound
 
 T = TypeVar("T")
@@ -646,34 +646,6 @@ class PostgresEvidence(_Postgres):
 
         return await self._run(work)
 
-    async def pending_claims(self, workspace_id: str, content_program_id: str) -> list[ClaimView]:
-        def work(connection: Conn) -> list[ClaimView]:
-            rows = connection.execute(
-                """
-                SELECT c.id::text AS claim_id, c.claim_text AS text,
-                       count(e.id) FILTER (WHERE e.relation = 'supporting') AS supporting,
-                       count(e.id) FILTER (WHERE e.relation = 'contradicting') AS contradicting
-                FROM claims c
-                LEFT JOIN claim_evidence e ON e.claim_id = c.id
-                WHERE c.workspace_id = %s AND c.content_program_id = %s
-                  AND c.verification_status = 'unverified'
-                GROUP BY c.id, c.claim_text, c.created_at
-                ORDER BY c.created_at, c.id
-                """,
-                (workspace_id, content_program_id),
-            ).fetchall()
-            return [
-                ClaimView(
-                    claim_id=r["claim_id"],
-                    text=r["text"],
-                    supporting=r["supporting"],
-                    contradicting=r["contradicting"],
-                )
-                for r in rows
-            ]
-
-        return await self._run(work)
-
     async def verify_claims(
         self, workspace_id: str, content_program_id: str, claim_ids: Sequence[str], reviewed_by: str
     ) -> int:
@@ -694,24 +666,6 @@ class PostgresEvidence(_Postgres):
                 (reviewed_by, list(claim_ids), workspace_id, content_program_id),
             )
             return cursor.rowcount
-
-        return await self._run(work)
-
-    async def verified_claims(self, workspace_id: str, content_program_id: str) -> list[VerifiedClaim]:
-        def work(connection: Conn) -> list[VerifiedClaim]:
-            rows = connection.execute(
-                """
-                SELECT id::text AS claim_id, claim_text AS text, provenance->>'reviewed_by' AS reviewed_by
-                FROM claims
-                WHERE workspace_id = %s AND content_program_id = %s AND verification_status = 'verified'
-                ORDER BY created_at, id
-                """,
-                (workspace_id, content_program_id),
-            ).fetchall()
-            return [
-                VerifiedClaim(claim_id=r["claim_id"], text=r["text"], reviewed_by=r["reviewed_by"])
-                for r in rows
-            ]
 
         return await self._run(work)
 
@@ -752,38 +706,3 @@ class PostgresEvidence(_Postgres):
         return await self._set_status(
             workspace_id, content_program_id, claim_ids, new="unverified", only_from="verified"
         )
-
-    async def claim_counts(
-        self, workspace_id: str, content_program_id: str, claim_ids: Sequence[str]
-    ) -> dict[str, tuple[int, int]]:
-        ids = [i for i in (_uuid_or_none(i) for i in claim_ids) if i is not None]
-        if not ids:
-            return {}
-
-        def work(connection: Conn) -> dict[str, tuple[int, int]]:
-            rows = connection.execute(
-                """
-                SELECT c.id::text AS claim_id,
-                       count(e.id) FILTER (WHERE e.relation = 'supporting') AS supporting,
-                       count(e.id) FILTER (WHERE e.relation = 'contradicting') AS contradicting
-                FROM claims c
-                LEFT JOIN claim_evidence e ON e.claim_id = c.id
-                WHERE c.workspace_id = %s AND c.content_program_id = %s AND c.id = ANY(%s::uuid[])
-                GROUP BY c.id
-                """,
-                (workspace_id, content_program_id, ids),
-            ).fetchall()
-            return {r["claim_id"]: (r["supporting"], r["contradicting"]) for r in rows}
-
-        return await self._run(work)
-
-    async def any_rejected(self, workspace_id: str, content_program_id: str) -> bool:
-        def work(connection: Conn) -> bool:
-            row = connection.execute(
-                "SELECT EXISTS (SELECT 1 FROM claims WHERE workspace_id = %s AND content_program_id = %s "
-                "AND verification_status = 'rejected') AS found",
-                (workspace_id, content_program_id),
-            ).fetchone()
-            return bool(row and row["found"])
-
-        return await self._run(work)

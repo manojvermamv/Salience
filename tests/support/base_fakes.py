@@ -166,10 +166,8 @@ class FakePipeline(InMemoryControlPlane):
         program = next(
             p for p in self._content_programs.values() if p.content_program_id == research.content_program_id
         )
-        verified = {
-            claim["claim_id"]
-            for claim in await self.evidence.verified_claims(program.workspace_id, program.content_program_id)
-        }
+        claims = await self.evidence.claims_for(program.workspace_id, program.content_program_id, claim_ids)
+        verified = {c["claim_id"] for c in claims if c["verification_status"] == "verified"}
         return self._store_checked_brief(research, [i for i in claim_ids if i in verified])
 
     async def start_creative(self, **kwargs) -> ControlCreativeRun:
