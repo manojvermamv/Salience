@@ -270,7 +270,9 @@ class PaperPlace:
         except PaperDown:
             raise PlaceBroken("Paper cannot be reached.") from None
         try:
-            made = made or self.service.publish(self.token, post.title, draft=draft)
+            if made is None:
+                await notes.read()  # Raises when another worker may be at it by now.
+                made = self.service.publish(self.token, post.title, draft=draft)
         except PaperDown:
             raise PlaceBroken("Paper stopped answering.", may_have_sent=True) from None
         return self._standing(made)
@@ -320,6 +322,7 @@ class KeyedPaperPlace(PaperPlace):
         super().__init__(service, **{"same_key_seconds": 3000, **card})
 
     async def send(self, post: Post, key: str, notes: Notes) -> Standing:
+        await notes.read()  # Raises when another worker may be at it by now.
         try:
             return self._standing(self.service.publish(self.token, post.title, key=key))
         except PaperDown:

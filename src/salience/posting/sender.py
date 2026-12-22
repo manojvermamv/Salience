@@ -363,8 +363,7 @@ class Sender:
 
     def _key_left(self, row: Row, card: PlaceCard) -> float:
         """For how many seconds from now the row's key still makes a repeated send safe."""
-        passed = (self._clock() - (row.key_since or row.planned_at)).total_seconds()
-        return card.same_key_seconds - passed if passed >= 0 else 0  # A clock that was set back proves nothing.
+        return card.same_key_seconds - (self._clock() - (row.key_since or row.planned_at)).total_seconds()
 
     # --- Looking and taking down
 

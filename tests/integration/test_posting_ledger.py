@@ -90,7 +90,8 @@ async def postgres_bench(folder: Path, options: str = "") -> tuple[Bench, str]:
     goal = await store.create_goal(
         GoalSpec(workspace_id=workspace.workspace_id, content_program_id=program.content_program_id, niche="Bees")
     )
-    bench = Bench(store, PostgresLedger(url, clock), clock, goal, await store.create_cycle(goal.goal_id, []), folder, url)
+    cycle = await store.create_cycle(goal.goal_id, [])
+    bench = Bench(store, PostgresLedger(url, clock), clock, goal, cycle, folder, url)
     await bench.at(bench.cycle)
     return bench, schema
 

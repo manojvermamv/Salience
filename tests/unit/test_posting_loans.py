@@ -12,7 +12,7 @@ from salience.base.store import utcnow
 from salience.posting.contracts import Notes, PlaceBroken, Post, Standing
 from salience.posting.sender import Sender
 from support.desk import CUT_OFF, Desk
-from support.places import LIVE, NOT_THERE, PaperDown, PaperPlace, PaperService, ScriptedPlace
+from support.places import DELIVERED, LIVE, NOT_THERE, PaperDown, PaperPlace, PaperService, ScriptedPlace
 
 
 class SlowPaper(PaperPlace):
@@ -102,7 +102,7 @@ async def test_a_call_that_goes_on_after_waking_is_ended_at_once(tmp_path: Path)
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("how", ["read", "write", "write, and sleep while it is kept"])
-async def test_a_place_that_turns_to_its_notes_before_it_posts_cannot_post_after_waking(tmp_path: Path, how: str) -> None:
+async def test_a_place_that_turns_to_its_notes_first_cannot_post_after_waking(tmp_path: Path, how: str) -> None:
     posts = 0
 
     class Careful(ScriptedPlace):
@@ -243,6 +243,21 @@ async def test_two_workers_are_never_both_inside_a_send_when_the_first_one_hangs
 
 
 @pytest.mark.asyncio
+async def test_a_call_about_a_row_that_a_command_took_over_is_ended(tmp_path: Path) -> None:
+    async def hang() -> Standing:
+        desk.place.now_look([LIVE, NOT_THERE])
+        assert (await desk.sender.take_down(desk.row_id)).state == "removed"
+        await asyncio.Event().wait()
+        return LIVE
+
+    desk = Desk(tmp_path, ScriptedPlace(send=DELIVERED, look=hang), loan_seconds=2)
+    await desk.plan()
+    await desk.after()
+    async with asyncio.timeout(1):
+        assert (await desk.after(seconds=5)).state == "removed"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("other", ["the same program", "another program"])
 async def test_a_place_that_ignores_its_end_still_has_only_one_send_under_way(tmp_path: Path, other: str) -> None:
     inside = Inside()
@@ -283,6 +298,20 @@ async def test_a_program_never_sends_for_a_row_while_its_own_call_for_it_is_open
     await desk.plan()
     await desk.sender.send_due()
     assert (second, desk.place.count("send")) == (0, 1)
+
+
+@pytest.mark.asyncio
+async def test_a_stopped_send_whose_worker_never_came_back_is_not_called_unsent_at_the_first_look(
+    tmp_path: Path,
+) -> None:
+    """The worker may have slept and be about to end its call, with the post made in the meantime."""
+    desk = Desk(tmp_path, ScriptedPlace(send=asyncio.CancelledError(), look=NOT_THERE))
+    await desk.plan()
+    with pytest.raises(asyncio.CancelledError):
+        await desk.sender.send_due()
+    await desk.store.stop_goal(desk.goal_id)
+    assert (await desk.after(minutes=5)).state == "sending"
+    assert (await desk.after(seconds=5)).state == "cancelled"
 
 
 @pytest.mark.asyncio
