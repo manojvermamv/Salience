@@ -1,0 +1,810 @@
+"""The video as data: what is seen and said, by whom, what was tried for it, and what a person changed.
+
+A production says what is wanted. Every attempt at one of its parts (a line, a shot, the music) is a take, and is kept.
+Two things are always worked out and never stored, so they cannot be wrong: which takes still count (`recipe` and
+`current_take`), and where in time everything is (`timeline`).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import unicodedata
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from fractions import Fraction
+from itertools import accumulate
+from typing import Annotated, Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+
+from salience.intelligence.video_intent import VideoIntent
+from salience.studio.contracts import (
+    Ability,
+    Aspect,
+    Camera,
+    Character,
+    Check,
+    Licence,
+    Name,
+    Option,
+    Order,
+    Sentence,
+    Sha256,
+    Source,
+    WordTime,
+)
+
+Pace = Literal["calm", "steady", "brisk"]
+Join = Literal["cut", "crossfade", "dip"]
+MusicKind = Literal["none", "quiet", "lively"]
+TakeState = Literal["starting", "working", "ready", "refused", "failed", "cancelled", "unknown"]
+
+Phrase = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+Search = Annotated[tuple[Phrase, ...], Field(max_length=6)]
+Wanted = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=400)]
+Spoken = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=600)]
+Note = Annotated[str, StringConstraints(strip_whitespace=True, max_length=400)]
+Manner = Annotated[str, StringConstraints(strip_whitespace=True, max_length=200)]
+Voice = Annotated[str, StringConstraints(min_length=1, max_length=200)]  # a tool's own id for it
+Micros = Annotated[int, Field(ge=0)]
+
+SHORTEST_SHOT_SECONDS = 1.5
+NARRATOR = "narrator"  # who speaks a line that nobody in the cast speaks
+MUSIC = "music"  # the part that is the music; the other parts are `line:<line_id>` and `shot:<shot_id>`
+
+_UNFINISHED: frozenset[TakeState] = frozenset({"starting", "working", "unknown"})
+# How long nothing is said after a line. This is what the pace decides, so changing it makes nothing out of date.
+_PAUSE_MS: dict[Pace, int] = {"calm": 500, "steady": 300, "brisk": 150}
+_WORDS_A_SECOND = 2.4
+_WIDE_LETTERS_A_SECOND = 5  # Chinese, Japanese and Korean, which are not counted in words
+_FASTEST_SPEECH_PERCENT = 200
+
+
+class _Model(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+
+# --- What is wanted
+
+
+class VideoSettings(_Model):
+    """How a goal wants its video. Everything has a default."""
+
+    aspect: Aspect = "9:16"
+    look: Note = ""
+    pace: Pace = "steady"
+    voices: dict[Name, Voice] = {}  # the narrator's voice, by the id of the tool it belongs to
+    voice_manner: Manner = ""  # how every line is spoken
+    cast: tuple[Character, ...] = ()
+    music: MusicKind = "quiet"
+    tools: dict[Ability, tuple[str, ...]] = {}  # an ability that is left out allows every free tool and no paid one
+    item_limit_micros: Micros = 0
+    licences: tuple[Licence, ...] = ("public-domain", "cc0", "cc-by", "nasa-media")
+
+
+class Line(_Model):
+    """Something that is said, over one shot. Lines over the same shot are spoken in their order."""
+
+    line_id: Name
+    shot_id: Name
+    text: Spoken
+    claim_ids: tuple[str, ...] = ()  # the checked claims it rests on; empty when it states no fact
+    speaker: Name = NARRATOR  # or a character's id
+    chosen: str | None = None  # the take a person chose, which counts whatever its recipe
+
+
+class Shot(_Model):
+    """Something that is seen. Its place is its place among the shots."""
+
+    shot_id: Name
+    wanted: Wanted
+    search: Search = ()
+    camera: Camera = Camera()
+    characters: tuple[Name, ...] = Field(default=(), max_length=9)
+    # How long it is wished to be. `timeline` says how long it is.
+    seconds: float = Field(ge=SHORTEST_SHOT_SECONDS, le=600)
+    join: Join = "cut"  # how it follows the shot before
+    note: Note = ""  # what a person asked for when they had it made again
+    action: int | None = Field(default=None, ge=0)  # which of the intent's required actions it shows, from 0
+    redone: int = Field(default=0, ge=0)  # how often a person asked for another take
+    chosen: str | None = None  # the take a person chose, which counts whatever its recipe
+    locked: bool = False  # whether the chosen take is kept from every change of the shot's picture
+
+
+class MusicPart(_Model):
+    mood: Manner = ""  # empty until someone says more than `VideoSettings.music` does
+    search: Search = ()
+    chosen: str | None = None
+
+
+class Production(_Model):
+    """One video as it is wanted now.
+
+    `doing` and `progress_at` are written often while it is made. They are not part of a revision, and saving a
+    production does not write them.
+    """
+
+    contract_version: Literal["Production@v1"] = "Production@v1"
+    production_id: str
+    workspace_id: str
+    content_program_id: str
+    brief_id: str
+    cycle_id: str | None = None
+    budget_id: str | None = None  # what paid takes are paid from; without one only free tools can be used
+    revision: int = Field(default=1, ge=1)
+    settings: VideoSettings = VideoSettings()
+    topic: str = Field(min_length=1, max_length=500)
+    intent: VideoIntent
+    headline: str = Field(default="", max_length=300)
+    lines: tuple[Line, ...] = ()
+    shots: tuple[Shot, ...] = ()
+    music: MusicPart | None = None
+    credits: tuple[str, ...] = ()
+    doing: str = ""
+    progress_at: datetime | None = None
+
+    @model_validator(mode="after")
+    def hangs_together(self) -> Production:
+        problem = _problem(self)
+        if problem is not None:
+            raise ValueError(problem)
+        return self
+
+
+def _problem(production: Production) -> str | None:
+    """Why the parts of a production do not fit each other, as a sentence, or None when they do."""
+    shots = [shot.shot_id for shot in production.shots]
+    cast = [character.character_id for character in production.settings.cast]
+    for what, ids in (("shots", shots), ("lines", [line.line_id for line in production.lines]), ("characters", cast)):
+        if len(set(ids)) < len(ids):
+            return f"Two {what} have the same name."
+    if NARRATOR in cast:
+        return "A character cannot be called the narrator."
+    for number, line in enumerate(production.lines, 1):
+        if line.shot_id not in shots:
+            return f"Line {number} is spoken over a shot that is not in the video."
+        if line.speaker != NARRATOR and line.speaker not in cast:
+            return f"Line {number} is spoken by someone who is not in the cast."
+    for number, shot in enumerate(production.shots, 1):
+        if not set(shot.characters) <= set(cast):
+            return f"Shot {number} shows someone who is not in the cast."
+        if shot.action is not None and shot.action >= len(production.intent.required_actions):
+            return f"Shot {number} shows an action that the goal does not have."
+        if shot.locked and shot.chosen is None:
+            return f"Shot {number} is locked without a take."
+    shown = [shot.action for shot in production.shots if shot.action is not None]
+    if shown != sorted(shown):
+        return "The shots do not show the goal's actions in order."
+    return None
+
+
+# --- Its parts
+
+
+def line_part(line_id: str) -> str:
+    return f"line:{line_id}"
+
+
+def shot_part(shot_id: str) -> str:
+    return f"shot:{shot_id}"
+
+
+def parts(production: Production) -> tuple[str, ...]:
+    """Everything that has to be made before the video can be put together."""
+    return (
+        *(line_part(line.line_id) for line in production.lines),
+        *(shot_part(shot.shot_id) for shot in production.shots),
+        *((MUSIC,) if production.music is not None else ()),
+    )
+
+
+def _find(production: Production, part: str) -> Line | Shot | MusicPart:
+    """The part itself, or KeyError."""
+    kind, _, name = part.partition(":")
+    found: Iterable[Line | Shot | MusicPart] = ()
+    if kind == "line":
+        found = (line for line in production.lines if line.line_id == name)
+    elif kind == "shot":
+        found = (shot for shot in production.shots if shot.shot_id == name)
+    elif part == MUSIC and production.music is not None:
+        found = (production.music,)
+    for one in found:
+        return one
+    raise KeyError(part)
+
+
+def recipe(production: Production, part: str) -> str:
+    """The hash of everything that decides how a part turns out. KeyError for a part the video does not have.
+
+    A take counts while its recipe is this one. So these are left out, and whoever makes a part must not let them
+    decide what is in it: how long a shot is, its place and join, the pace, and the words before and after a line.
+    """
+    wanted = _find(production, part)
+    settings, intent = production.settings, production.intent
+    cast = {character.character_id: character for character in settings.cast}
+    decides: dict[str, Any]
+    if isinstance(wanted, Shot):
+        decides = wanted.model_dump(mode="json", include={"wanted", "search", "camera", "note", "redone"}) | {
+            "kind": "shot",
+            "characters": [cast[name].model_dump(mode="json", exclude={"voices"}) for name in wanted.characters],
+            "aspect": settings.aspect,
+            "look": settings.look,
+            "style": intent.visual_style,
+        }
+    elif isinstance(wanted, Line):
+        speaker = cast.get(wanted.speaker)
+        decides = {
+            "kind": "line",
+            "text": wanted.text,
+            "speaker": wanted.speaker,
+            "voices": settings.voices if speaker is None else speaker.voices,
+            "manner": settings.voice_manner,
+            "language": intent.language,
+        }
+    else:
+        decides = {"kind": "music", "music": settings.music, "mood": wanted.mood, "search": wanted.search}
+    return hashlib.sha256(json.dumps(decides, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+# --- What was tried
+
+
+class Take(_Model):
+    """One attempt at one part, and one start of a tool. `take_id` is the key the tool is given.
+
+    `starting`: it was claimed, and the tool may or may not have heard of it.
+    `working`: the tool gave a job number, so it is only looked at from now on.
+    `ready`: its file is kept and passed the checks. `refused`: its file did not pass them.
+    `failed`, `cancelled`: it ended without a file.
+    `unknown`: nobody can tell whether it ran. It is never started again, and its money stays held until a person says.
+    """
+
+    contract_version: Literal["Take@v1"] = "Take@v1"
+    take_id: str
+    production_id: str
+    part: str
+    recipe: Sha256
+    try_number: int = Field(ge=1)  # which try at this part and recipe it is
+    tool_id: Name
+    tool_version: str
+    tool_name: str
+    order: Order  # exactly what was asked, so that the same can be asked again
+    option: Option
+    paid: bool  # whether the tool charges, so that its price is held
+    run_job_id: str | None = None  # the canonical job of the run that started it, which the cost ledger asks for
+    state: TakeState
+    job_id: str | None = None  # the tool's number for it
+    price_micros: Micros  # the most it can cost, which is what is held
+    charged_micros: int | None = Field(default=None, ge=0)  # None until it is settled
+    charge_is_estimate: bool = False  # the service did not say what it took, so the held price counts
+    file_sha256: Sha256 | None = None
+    seconds: float | None = Field(default=None, ge=0)  # how much of the file can be used, from `start_seconds` on
+    start_seconds: float = Field(default=0, ge=0)
+    focus: tuple[float, float] | None = None  # what matters in the picture, from 0 to 1 across and down
+    words: tuple[WordTime, ...] = ()
+    source: Source | None = None
+    checks: tuple[Check, ...] = ()
+    reason: Sentence | None = None  # why it did not end well
+    made_at: datetime  # when it was claimed
+
+    @model_validator(mode="after")
+    def has_its_file(self) -> Take:
+        if self.state == "ready" and self.file_sha256 is None:
+            raise ValueError("a ready take has a file")
+        return self
+
+    @property
+    def unfinished(self) -> bool:
+        """Whether it still stands in the way of another try at the same part and recipe."""
+        return self.state in _UNFINISHED
+
+    @property
+    def above_hold_micros(self) -> int:
+        """How much more it cost than was held for it."""
+        return max(0, (self.charged_micros or 0) - self.price_micros)
+
+
+class Render(_Model):
+    """One finished file of the whole video, and what it was made from."""
+
+    contract_version: Literal["Render@v1"] = "Render@v1"
+    render_id: str
+    production_id: str
+    revision: int = Field(ge=1)
+    file_sha256: Sha256
+    seconds: float = Field(gt=0)
+    takes: dict[str, str]  # the take used for each part
+    captions_sha256: Sha256 | None = None
+    credits: tuple[str, ...] = ()
+    checks: tuple[Check, ...] = ()  # empty until it was inspected
+    made_at: datetime
+
+
+def current_take(production: Production, part: str, takes: Sequence[Take], *, at_least: float = 0) -> Take | None:
+    """The take that counts for a part now, or None when it has to be made.
+
+    A chosen take always counts, even one shorter than `at_least` seconds. Otherwise it is the last claimed of the
+    ready takes with today's recipe that are long enough. So a job that ends late never takes the place of a newer one.
+    """
+    mine = [take for take in takes if take.part == part]
+    chosen = _find(production, part).chosen
+    if chosen is not None:
+        return next((take for take in mine if take.take_id == chosen), None)
+    wanted = recipe(production, part)
+    return max(
+        (
+            take
+            for take in mine
+            if take.state == "ready" and take.recipe == wanted and (take.seconds is None or take.seconds >= at_least)
+        ),
+        key=lambda take: (take.made_at, take.try_number),
+        default=None,
+    )
+
+
+# --- What a person can change
+
+
+class SetLine(_Model):
+    kind: Literal["set_line"] = "set_line"
+    line_id: str
+    text: Spoken | None = None
+    claim_ids: tuple[str, ...] | None = None
+    speaker: Name | None = None
+
+
+class SetShot(_Model):
+    """New `wanted` words drop the old search words, unless new ones come with them."""
+
+    kind: Literal["set_shot"] = "set_shot"
+    shot_id: str
+    wanted: Wanted | None = None
+    search: Search | None = None
+    camera: Camera | None = None
+    characters: Annotated[tuple[Name, ...], Field(max_length=9)] | None = None
+    seconds: float | None = Field(default=None, gt=0, le=600)
+    join: Join | None = None
+
+
+class RedoShot(_Model):
+    kind: Literal["redo_shot"] = "redo_shot"
+    shot_id: str
+    note: Note = ""
+
+
+class ChooseTake(_Model):
+    kind: Literal["choose_take"] = "choose_take"
+    take_id: str
+
+
+class LockShot(_Model):
+    """Keep the take that counts now, or let go of it. After letting go it still counts until the shot is changed."""
+
+    kind: Literal["lock_shot"] = "lock_shot"
+    shot_id: str
+    locked: bool = True
+
+
+class MoveShot(_Model):
+    kind: Literal["move_shot"] = "move_shot"
+    shot_id: str
+    to: int  # its new place, from 1
+
+
+class SetLook(_Model):
+    kind: Literal["set_look"] = "set_look"
+    look: Note | None = None
+    aspect: Aspect | None = None
+    pace: Pace | None = None
+
+
+class SetVoice(_Model):
+    """The narrator's voice, and the manner every line is spoken in."""
+
+    kind: Literal["set_voice"] = "set_voice"
+    voices: dict[Name, Voice] | None = None
+    manner: Manner | None = None
+
+
+class SetCharacter(_Model):
+    kind: Literal["set_character"] = "set_character"
+    character_id: str
+    looks: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=600)] | None = None
+    pictures: Annotated[tuple[Sha256, ...], Field(max_length=9)] | None = None
+    voices: dict[Name, Voice] | None = None
+
+
+class SetMusic(_Model):
+    kind: Literal["set_music"] = "set_music"
+    music: MusicKind | None = None
+    mood: Manner | None = None
+    search: Search | None = None
+
+
+class SettleUnknown(_Model):
+    """What became of a paid request whose outcome was unknown: what it cost, or None when it did not run."""
+
+    kind: Literal["settle_unknown"] = "settle_unknown"
+    take_id: str
+    charged_micros: Micros | None
+
+
+Change = Annotated[
+    SetLine
+    | SetShot
+    | RedoShot
+    | ChooseTake
+    | LockShot
+    | MoveShot
+    | SetLook
+    | SetVoice
+    | SetCharacter
+    | SetMusic
+    | SettleUnknown,
+    Field(discriminator="kind"),
+]
+
+
+class ChangeRecord(_Model):
+    """One change as it was recorded. `revision` is the one it made."""
+
+    contract_version: Literal["ChangeRecord@v1"] = "ChangeRecord@v1"
+    production_id: str
+    revision: int
+    change: Change
+    changed_by: str
+    changed_at: datetime
+
+
+class ChangeRefused(ValueError):
+    """The change makes no sense for this video. `str()` is a sentence for a person."""
+
+
+def apply(production: Production, change: Change, takes: Sequence[Take] = ()) -> Production:
+    """The production with the change made. The store numbers the revisions, so the revision stays as it was.
+
+    No take is touched: what is out of date follows from the recipes. A newer wish for one part ends an older choice of
+    its take, so that the wish has an effect; a change of the whole video's look does not. `takes` are the production's
+    takes, without which nothing can be chosen, locked or settled.
+    """
+    after = _changed(production, change, takes)
+    problem = _problem(after)
+    if problem is not None:
+        raise ChangeRefused(problem)
+    return after
+
+
+def _changed(production: Production, change: Change, takes: Sequence[Take]) -> Production:
+    match change:
+        case SetLine():
+            line = _line(production, change.line_id)
+            new = _given(change, "text", "claim_ids", "speaker")
+            if {"text", "speaker"} & new.keys():
+                new["chosen"] = None
+            return _with_line(production, line.model_copy(update=new))
+        case SetShot():
+            return _with_shot(production, _reshaped(production, _shot(production, change.shot_id), change))
+        case RedoShot():
+            shot = _unlocked(production, _shot(production, change.shot_id))
+            new = {"note": change.note, "redone": shot.redone + 1, "chosen": None}
+            return _with_shot(production, shot.model_copy(update=new))
+        case ChooseTake():
+            return _with_choice(production, _take(takes, change.take_id))
+        case LockShot():
+            shot = _shot(production, change.shot_id)
+            if not change.locked:
+                return _with_shot(production, shot.model_copy(update={"locked": False}))
+            kept = current_take(production, shot_part(shot.shot_id), takes)
+            if kept is None:
+                number = production.shots.index(shot) + 1
+                raise ChangeRefused(f"Shot {number} has no finished take yet, so there is nothing to lock.")
+            return _with_shot(production, shot.model_copy(update={"locked": True, "chosen": kept.take_id}))
+        case MoveShot():
+            return _moved(production, _shot(production, change.shot_id), change.to)
+        case SetLook():
+            return _with_settings(production, _given(change, "look", "aspect", "pace"))
+        case SetVoice():
+            new = _given(change, "voices", "manner")
+            everyone = "manner" in new
+            if everyone:
+                new["voice_manner"] = new.pop("manner")
+            # One speaker has one voice through a video, so no line may stay behind in the old one.
+            return _unchoose_lines(_with_settings(production, new), None if everyone else NARRATOR)
+        case SetCharacter():
+            return _recast(production, change)
+        case SetMusic():
+            return _retuned(production, change)
+        case SettleUnknown():
+            if _take(takes, change.take_id).state != "unknown":
+                raise ChangeRefused("What became of that take is already known.")
+            return production
+
+
+def _given(change: BaseModel, *names: str) -> dict[str, Any]:
+    """What a change says, by name. A change that says nothing is refused."""
+    given = {name: getattr(change, name) for name in names if getattr(change, name) is not None}
+    if not given:
+        raise ChangeRefused("This change does not say what to change.")
+    return given
+
+
+def _line(production: Production, line_id: str) -> Line:
+    for line in production.lines:
+        if line.line_id == line_id:
+            return line
+    raise ChangeRefused("There is no such line in this video.")
+
+
+def _shot(production: Production, shot_id: str) -> Shot:
+    for shot in production.shots:
+        if shot.shot_id == shot_id:
+            return shot
+    raise ChangeRefused("There is no such shot in this video.")
+
+
+def _take(takes: Sequence[Take], take_id: str) -> Take:
+    for take in takes:
+        if take.take_id == take_id:
+            return take
+    raise ChangeRefused("There is no such take of this video.")
+
+
+def _unlocked(production: Production, shot: Shot) -> Shot:
+    if shot.locked:
+        number = production.shots.index(shot) + 1
+        raise ChangeRefused(f"Shot {number} is locked. Unlock it before you change it.")
+    return shot
+
+
+def _with_line(production: Production, new: Line) -> Production:
+    lines = tuple(new if line.line_id == new.line_id else line for line in production.lines)
+    return production.model_copy(update={"lines": lines})
+
+
+def _with_shot(production: Production, new: Shot) -> Production:
+    shots = tuple(new if shot.shot_id == new.shot_id else shot for shot in production.shots)
+    return production.model_copy(update={"shots": shots})
+
+
+def _with_settings(production: Production, new: dict[str, Any]) -> Production:
+    return production.model_copy(update={"settings": production.settings.model_copy(update=new)})
+
+
+def _reshaped(production: Production, shot: Shot, change: SetShot) -> Shot:
+    new = _given(change, "wanted", "search", "camera", "characters", "seconds", "join")
+    if new.keys() - {"seconds", "join"}:
+        _unlocked(production, shot)
+        new["chosen"] = None
+    if "wanted" in new:
+        new.setdefault("search", ())
+    if change.seconds is not None:
+        if change.seconds < SHORTEST_SHOT_SECONDS:
+            raise ChangeRefused(f"A shot lasts at least {SHORTEST_SHOT_SECONDS} seconds.")
+        longest = production.intent.duration_seconds
+        if change.seconds > longest:
+            raise ChangeRefused(f"The video lasts {longest} seconds, so one shot cannot last {change.seconds:g}.")
+    return shot.model_copy(update=new)
+
+
+def _with_choice(production: Production, take: Take) -> Production:
+    if take.state == "refused":
+        raise ChangeRefused("That take did not pass its checks, so it cannot be chosen.")
+    if take.state != "ready":
+        raise ChangeRefused("That take has no finished file, so it cannot be chosen.")
+    try:
+        part = _find(production, take.part)
+    except KeyError:
+        raise ChangeRefused("That take is for something that is no longer part of the video.") from None
+    if isinstance(part, Shot):
+        return _with_shot(production, _unlocked(production, part).model_copy(update={"chosen": take.take_id}))
+    if isinstance(part, Line):
+        return _with_line(production, part.model_copy(update={"chosen": take.take_id}))
+    return production.model_copy(update={"music": part.model_copy(update={"chosen": take.take_id})})
+
+
+def _moved(production: Production, shot: Shot, to: int) -> Production:
+    shots = list(production.shots)
+    if not 1 <= to <= len(shots):
+        raise ChangeRefused(
+            f"This video has {len(shots)} shots, so a shot can only move to a place from 1 to {len(shots)}."
+        )
+    number = shots.index(shot) + 1
+    shots.remove(shot)
+    shots.insert(to - 1, shot)
+    after = production.model_copy(update={"shots": tuple(shots)})
+    if _problem(after) is not None:
+        when = "early" if to < number else "late"
+        raise ChangeRefused(f"The goal's actions must be seen in order, and shot {number} would show one too {when}.")
+    return after
+
+
+def _recast(production: Production, change: SetCharacter) -> Production:
+    cast = {character.character_id: character for character in production.settings.cast}
+    if change.character_id not in cast:
+        raise ChangeRefused("There is no such character in this video.")
+    new = _given(change, "looks", "pictures", "voices")
+    cast[change.character_id] = cast[change.character_id].model_copy(update=new)
+    after = _with_settings(production, {"cast": tuple(cast.values())})
+    return _unchoose_lines(after, change.character_id) if "voices" in new else after
+
+
+def _retuned(production: Production, change: SetMusic) -> Production:
+    new = _given(change, "music", "mood", "search")
+    kind = new.pop("music", production.settings.music)
+    if kind == "none":
+        if new:
+            raise ChangeRefused(
+                "A video without music has no mood or search words for it."
+                if change.music == "none"
+                else "This video has no music. Say first whether it should be quiet or lively."
+            )
+        return _with_settings(production, {"music": kind}).model_copy(update={"music": None})
+    # Another kind of music starts afresh: the old mood and search words were for the old kind.
+    before = production.music if kind == production.settings.music and production.music else MusicPart()
+    music = before.model_copy(update=new | {"chosen": None})
+    return _with_settings(production, {"music": kind}).model_copy(update={"music": music})
+
+
+def _unchoose_lines(production: Production, speaker: str | None) -> Production:
+    """Let go of the chosen takes of one speaker's lines, or of everyone's."""
+    lines = tuple(
+        line.model_copy(update={"chosen": None}) if speaker in (None, line.speaker) else line
+        for line in production.lines
+    )
+    return production.model_copy(update={"lines": lines})
+
+
+# --- Where everything is in time
+
+
+@dataclass(frozen=True)
+class ShotPlace:
+    shot_id: str
+    start_frame: int
+    frames: int
+
+
+@dataclass(frozen=True)
+class LinePlace:
+    line_id: str
+    start_ms: int
+    end_ms: int
+    measured: bool  # False while the line was not spoken yet, so its length is an estimate
+
+
+@dataclass(frozen=True)
+class Timeline:
+    """Where every shot and line is. Or neither, and `why_not` as a sentence for a person."""
+
+    fps: int
+    shots: tuple[ShotPlace, ...] = ()
+    lines: tuple[LinePlace, ...] = ()
+    why_not: str | None = None
+    # How much faster the speech must be to fit, 1.08 for 8% faster. None when it fits, or when no speed would help.
+    speed_to_fit: float | None = None
+
+
+def timeline(production: Production, takes: Sequence[Take], *, fps: int = 30) -> Timeline:
+    """Where everything is, with the takes that count now. The shots together last exactly as long as the intent says.
+
+    Every shot lasts at least 1.5 seconds and as long as what is said over it. The rest of the time goes to the shots
+    by their wished `seconds`, so they last exactly that when their wishes add up. No shot is made longer than its take
+    while another has room, so that a change elsewhere does not ask for new takes.
+    """
+    shots, lasts = production.shots, production.intent.duration_seconds
+    if not shots:
+        return Timeline(fps, why_not="The video has no shots yet.")
+    total = lasts * fps
+    shortest = math.ceil(SHORTEST_SHOT_SECONDS * fps)
+    if len(shots) * shortest > total:
+        why_not = f"{len(shots)} shots of at least {SHORTEST_SHOT_SECONDS} seconds each do not fit into {lasts} seconds."
+        return Timeline(fps, why_not=why_not)
+    speech = {line.line_id: _speech_ms(production, line, takes) for line in production.lines}
+    over = {shot.shot_id: [line for line in production.lines if line.shot_id == shot.shot_id] for shot in shots}
+
+    def least(pause: int, percent: int = 100) -> list[int]:
+        """The frames each shot needs, with this pause after every line and speech at this speed."""
+        needed = (sum(speech[line.line_id][0] * 100 + pause * percent for line in over[s.shot_id]) for s in shots)
+        return [max(shortest, _ceil_divide(ms * fps, 1000 * percent)) for ms in needed]
+
+    pause = next((ms for ms in range(_PAUSE_MS[production.settings.pace], -1, -10) if sum(least(ms)) <= total), None)
+    if pause is None:
+        needs = _ceil_divide(sum(least(0)) * 10, fps) / 10
+        faster = (percent for percent in range(101, _FASTEST_SPEECH_PERCENT + 1) if sum(least(0, percent)) <= total)
+        speed = next(faster, None)
+        return Timeline(
+            fps,
+            why_not=f"With at least {SHORTEST_SHOT_SECONDS} seconds for each shot, what is said needs {needs} seconds, "
+            f"but the video lasts {lasts} seconds.",
+            speed_to_fit=speed / 100 if speed is not None else None,
+        )
+    needed = least(pause)
+    kept = [current_take(production, shot_part(shot.shot_id), takes) for shot in shots]
+    # A take holds its shot to its own length, unless what is said needs more anyway.
+    lengths = [None if take is None or take.seconds is None else int(round(take.seconds * fps, 6)) for take in kept]
+    too_short = _choice_too_short(production, lengths, least(0), fps)
+    if too_short is not None:
+        return Timeline(fps, why_not=too_short)
+    wishes = [Fraction(shot.seconds) for shot in shots]
+    most = [total if length is None or length < need else length for length, need in zip(lengths, needed)]
+    if sum(most) < total:
+        most = [limit if shot.chosen is not None else total for shot, limit in zip(shots, most)]
+    frames = _shared(total, wishes, needed, most)
+    return _placed(production, frames, speech, pause, fps)
+
+
+def _placed(
+    production: Production, frames: Sequence[int], speech: dict[str, tuple[int, bool]], pause: int, fps: int
+) -> Timeline:
+    starts = list(accumulate(frames, initial=0))
+    places: list[LinePlace] = []
+    for shot, start in zip(production.shots, starts):
+        at = start * 1000 // fps
+        for line in production.lines:
+            if line.shot_id == shot.shot_id:
+                milliseconds, measured = speech[line.line_id]
+                places.append(LinePlace(line.line_id, at, at + milliseconds, measured))
+                at += milliseconds + pause
+    shots = tuple(
+        ShotPlace(shot.shot_id, start, length) for shot, start, length in zip(production.shots, starts, frames)
+    )
+    return Timeline(fps, shots, tuple(places))
+
+
+def _choice_too_short(
+    production: Production, lengths: Sequence[int | None], needed: Sequence[int], fps: int
+) -> str | None:
+    """Why the takes a person chose cannot fill their shots. Only a person can put that right."""
+    chosen = [length if shot.chosen is not None else None for shot, length in zip(production.shots, lengths)]
+    for number, (length, need) in enumerate(zip(chosen, needed), 1):
+        if length is not None and length < need:
+            return (
+                f"The take chosen for shot {number} lasts {length / fps:.1f} seconds, "
+                f"but what is said over it needs {need / fps:.1f} seconds."
+            )
+    known = [length for length in chosen if length is not None]
+    lasts = production.intent.duration_seconds
+    if len(known) == len(chosen) and sum(known) < lasts * fps:
+        return f"The chosen takes last {sum(known) / fps:.1f} seconds together, but the video lasts {lasts} seconds."
+    return None
+
+
+def _shared(total: int, wishes: Sequence[Fraction], least: Sequence[int], most: Sequence[int]) -> list[int]:
+    """Whole numbers that add up to `total`, in proportion to the wishes as far as the limits allow.
+
+    The limits must allow it: `least` adds up to no more than `total`, and `most` to no less.
+    """
+    held: dict[int, int] = {}
+    while True:
+        free = [n for n in range(len(wishes)) if n not in held]
+        rest = total - sum(held.values())
+        weight = sum(wishes[n] for n in free)
+        shares = {n: rest * wishes[n] / weight for n in free}
+        within = {n: min(max(share, Fraction(least[n])), Fraction(most[n])) for n, share in shares.items()}
+        # Too much was given or taken by the limits as a whole. The ones that did it stay where they are.
+        off = sum(within.values()) - rest
+        if off == 0:
+            break
+        held |= {n: int(within[n]) for n in free if (within[n] > shares[n] if off > 0 else within[n] < shares[n])}
+    whole = held | {n: math.floor(share) for n, share in within.items()}
+    missing = total - sum(whole.values())
+    for n in sorted(within, key=lambda n: whole[n] - within[n])[:missing]:
+        whole[n] += 1
+    return [whole[n] for n in range(len(wishes))]
+
+
+def _speech_ms(production: Production, line: Line, takes: Sequence[Take]) -> tuple[int, bool]:
+    """How long a line takes to say, and whether that was measured."""
+    take = current_take(production, line_part(line.line_id), takes)
+    if take is not None and take.seconds is not None:
+        return math.ceil(round(take.seconds * 1000, 3)), True
+    wide = sum(unicodedata.east_asian_width(letter) in "WF" for letter in line.text)
+    words = len("".join(" " if unicodedata.east_asian_width(c) in "WF" else c for c in line.text).split())
+    return math.ceil(1000 * (words / _WORDS_A_SECOND + wide / _WIDE_LETTERS_A_SECOND)), False
+
+
+def _ceil_divide(number: int, by: int) -> int:
+    return -(-number // by)
