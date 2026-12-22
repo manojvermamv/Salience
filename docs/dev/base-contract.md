@@ -262,6 +262,7 @@ What to expect from it. It is a small model, and it makes mistakes in both direc
 - **Off-topic articles:** it accepted none of 131, counting an article once for each goal it was judged for: 89 real headlines and 42 texts written for the tests. That does not mean it never will. Earlier versions also looked clean until they met new texts, and then accepted articles about another car maker for Jaguar.
 - **On-topic articles:** it kept 61 of 86 real headlines, but only 6 of 13 texts written for the tests. Expect about half.
 - Most of those texts, the real headlines, were also used to choose the judge's wording, so their numbers look better than new articles will. One borderline article, about AI in the Edge browser, is not counted; it was accepted for 2 of 3 edge AI goals.
+- **The test that counts:** 90 new texts on ten topics, written by someone else and run once on the finished judge. It accepted 3 of 60 off-topic texts, which missed the target of at most 1. All three were deceptive: two were written to talk the judge round, and one had a title that didn't match its text. Of the 44 honest ones (another thing of the same kind, the same word in another meaning, the topic only mentioned) it accepted none. It kept 17 of 30 on-topic texts. So a page that sets out to deceive can still get through; a stronger model behind `RELEVANCE_JUDGE_COMMAND`, or a person at the evidence check, is the way to catch it.
 
 The rest are left out and listed: either it judged them not about the topic, or it could not decide, which counts as not checked.
 
