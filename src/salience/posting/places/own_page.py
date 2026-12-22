@@ -1,0 +1,426 @@
+"""The owner's own page: a folder on this machine, with one page for each video.
+
+`videos/<slug>/` holds all of one page. It is made under `unfinished/` and appears by one rename, so half a page is
+never seen, and it leaves the same way. `keys.sqlite3` holds which page each key stands for, so that one key never
+makes two pages. `api/routes/watch.py` shows what is here.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import errno
+import hashlib
+import hmac
+import os
+import re
+import shutil
+import sqlite3
+import time
+import unicodedata
+from collections.abc import Callable, Mapping
+from contextlib import closing
+from datetime import UTC, datetime
+from pathlib import Path
+from secrets import token_hex
+from typing import NamedTuple
+
+from pydantic import BaseModel, ConfigDict, ValidationError
+
+from salience.posting.contracts import (
+    Notes,
+    Numbers,
+    PlaceBroken,
+    PlaceCard,
+    Post,
+    Shown,
+    Standing,
+    Usable,
+    WhoCanSee,
+)
+from salience.studio.contracts import Aspect
+
+AI_LABEL = "Made with AI"
+CREDITS = "Credits"
+SHORTEST_PLAY_SECONDS = 3.0
+
+_DEFAULT_ADDRESS = "http://127.0.0.1:8000"
+_SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,79}")
+_NUMBER_HALF = 32  # letters of a one-time number that are chance; as many again show that this page gave it out
+_LEFTOVER_SECONDS = 86_400
+_DATABASE_WAIT_SECONDS = 10.0
+_NO_FOLDER = "No folder has been chosen for your own page."
+
+
+class Page(BaseModel):
+    """One video as it is shown. Kept as `post.json` beside its files."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    title: str
+    text: str
+    credits: str
+    language: str
+    made_with_ai: bool
+    who_can_see: WhoCanSee
+    seconds: float
+    size: int  # of the video, in bytes
+    aspect: Aspect
+    captions: bool
+    picture: bool
+    posted_at: datetime
+    number_secret: str  # proves that a one-time number was given out by this page
+
+
+class Plays(NamedTuple):
+    views: int
+    seconds: float  # watched in all of them together
+
+
+class Pages:
+    """The pages in a folder, and who watched how much. Safe to use from several processes at once."""
+
+    def __init__(self, folder: Path) -> None:
+        self.folder = folder
+        self.videos = folder / "videos"
+
+    def find(self, slug: str) -> Page | None:
+        """The page, or None when it is not there. Without its video there is no page."""
+        if _SLUG.fullmatch(slug) is None or not self.file(slug, "video.mp4").is_file():
+            return None
+        try:
+            return Page.model_validate_json((self.videos / slug / "post.json").read_bytes())
+        except (OSError, ValidationError):
+            return None
+
+    def every(self) -> list[tuple[str, Page]]:
+        """All pages that can be read, the newest first."""
+        try:
+            slugs = [entry.name for entry in self.videos.iterdir()]
+        except OSError:
+            return []
+        found = [(slug, page) for slug in slugs if (page := self.find(slug)) is not None]
+        return sorted(found, key=lambda each: (each[1].posted_at, each[0]), reverse=True)
+
+    def file(self, slug: str, name: str) -> Path:
+        return self.videos / slug / name
+
+    @staticmethod
+    def new_number(slug: str, page: Page) -> str:
+        """A one-time number for one view of a page. Nothing is written down until it is played."""
+        chance = token_hex(_NUMBER_HALF // 2)
+        return chance + _proof(slug, page, chance)
+
+    def count_play(self, slug: str, page: Page, number: str, seconds: float) -> bool:
+        """Count a view once, however often it is told. False when this page never gave out the number."""
+        chance, proof = number[:_NUMBER_HALF], number[_NUMBER_HALF:]
+        if not hmac.compare_digest(proof.encode(), _proof(slug, page, chance).encode()):
+            return False
+        if seconds < SHORTEST_PLAY_SECONDS:
+            return True
+        with closing(_open(self.file(slug, "plays.sqlite3"))) as database, database:
+            # The page tells again when the same view goes on, so the longest time is the one that is kept.
+            database.execute(
+                "INSERT INTO plays VALUES (?, ?) ON CONFLICT (number) DO UPDATE SET seconds = max(seconds, excluded.seconds)",
+                (chance, min(seconds, page.seconds)),
+            )
+        return True
+
+    def plays(self, slug: str) -> Plays:
+        with closing(_open(self.file(slug, "plays.sqlite3"))) as database:
+            views, seconds = database.execute("SELECT count(*), coalesce(sum(seconds), 0.0) FROM plays").fetchone()
+        return Plays(views, seconds)
+
+
+class OwnPage:
+    """Needs `OWN_PAGE_DIR`. `OWN_PAGE_ADDRESS` is where the API answers, when that is not its usual address."""
+
+    def __init__(
+        self, settings: Mapping[str, str], *, clock: Callable[[], datetime] = lambda: datetime.now(UTC)
+    ) -> None:
+        folder = settings.get("OWN_PAGE_DIR", "").strip()
+        self._pages = Pages(Path(folder).expanduser()) if folder else None
+        self._address = (settings.get("OWN_PAGE_ADDRESS", "").strip() or _DEFAULT_ADDRESS).rstrip("/") + "/watch"
+        self._clock = clock
+
+    @property
+    def card(self) -> PlaceCard:
+        return PlaceCard(
+            place_id="own-page",
+            version="1",
+            name="Your own page",
+            same_key_seconds=365 * 86_400,  # the key is kept beside the pages for as long as they are there
+            can_take_down=True,
+            gives_numbers=True,
+            judged_by="views",
+            has_ai_label=True,
+            price_micros=0,
+            outside=False,
+        )
+
+    async def check(self) -> Usable:
+        problem = await asyncio.to_thread(self._folder_problem)
+        if problem is not None:
+            return Usable(problem=problem, cause="needs_setup")
+        return Usable(account=f"Your own page at {self._address}")
+
+    def shown(self, post: Post) -> Shown:
+        credits = f"{CREDITS}\n{post.credits}" if post.credits else ""
+        text = "\n\n".join(part for part in (post.text, AI_LABEL if post.made_with_ai else "", credits) if part)
+        return Shown(title=post.title, text=text, title_length=len(post.title), text_length=len(text))
+
+    async def problems(self, post: Post) -> tuple[str, ...]:
+        found = []
+        if post.captions is not None and not _start(post.captions).removeprefix(b"\xef\xbb\xbf").startswith(b"WEBVTT"):
+            found.append("The captions are not a WebVTT file, so browsers would not show them.")
+        if post.picture is not None and picture_type(post.picture) is None:
+            found.append("The picture is not a JPEG or PNG file.")
+        return tuple(found)
+
+    async def send(self, post: Post, key: str, notes: Notes) -> Standing:
+        return await asyncio.to_thread(self._put, post, key)
+
+    async def look(self, post: Post, key: str, notes: Notes, handle: str | None, since: datetime) -> Standing:
+        return await asyncio.to_thread(self._look, post, key, handle, since)
+
+    async def remove(self, handle: str) -> Standing:
+        return await asyncio.to_thread(self._remove, handle)
+
+    async def numbers(self, handle: str) -> Numbers:
+        return await asyncio.to_thread(self._numbers, handle)
+
+    async def aclose(self) -> None:
+        pass
+
+    def _folder_problem(self) -> str | None:
+        if self._pages is None:
+            return _NO_FOLDER
+        folder = self._pages.folder
+        if not folder.is_absolute():
+            return "The folder for your own page has to be given as a full path."
+        # A folder that is not there yet is made by the first post, so its nearest parent has to allow that.
+        nearest = next(path for path in (folder, *folder.parents) if path.exists())
+        if not nearest.is_dir() or not os.access(nearest, os.W_OK | os.X_OK):
+            return "The folder for your own page cannot be written to."
+        return None
+
+    def _usable_pages(self) -> Pages:
+        problem = self._folder_problem()
+        if problem is not None or self._pages is None:
+            raise PlaceBroken(problem or _NO_FOLDER)
+        return self._pages
+
+    def _put(self, post: Post, key: str) -> Standing:
+        pages = self._usable_pages()
+        there = self._page_of_key(pages, key)
+        if there is not None:
+            return there
+        try:
+            unfinished = pages.folder / "unfinished"
+            for folder in (pages.folder, pages.videos, unfinished):
+                folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+            _clear_leftovers(unfinished)
+            making = unfinished / token_hex(16)
+            try:
+                refusal = self._make(post, making)
+                if refusal is not None:
+                    return refusal
+                slug = _claim(pages.folder / "keys.sqlite3", key, _new_slug(post))
+                try:
+                    os.rename(making, pages.videos / slug)
+                    _sync(pages.videos)
+                except OSError as error:
+                    # Another worker with the same key was first, and its page is the same.
+                    if error.errno not in (errno.ENOTEMPTY, errno.EEXIST):
+                        raise
+            finally:
+                shutil.rmtree(making, ignore_errors=True)
+        except (OSError, sqlite3.Error) as error:
+            raise PlaceBroken(_not_written(error)) from None
+        return self._standing(pages, slug)
+
+    def _make(self, post: Post, making: Path) -> Standing | None:
+        """Make all of a page in a folder nobody sees yet, or say why this post is refused."""
+        making.mkdir(mode=0o700)
+        parts = {"video.mp4": post.video, "captions.vtt": post.captions, "picture.jpg": post.picture}
+        for name, source in parts.items():
+            if source is None:
+                continue
+            try:
+                source.open("rb").close()
+            except OSError:
+                kind = {"video.mp4": "video", "captions.vtt": "captions", "picture.jpg": "picture"}[name]
+                raise PlaceBroken(f"The {kind} file could not be read.") from None
+            shutil.copyfile(source, making / name)
+            _sync(making / name)
+        with (making / "video.mp4").open("rb") as video:
+            if hashlib.file_digest(video, "sha256").hexdigest() != post.video_sha256:
+                return Standing(
+                    state="refused", reason="The video file is not the one that was approved.", again="never"
+                )
+        page = Page(
+            title=post.title,
+            text=post.text,
+            credits=post.credits,
+            language=post.language,
+            made_with_ai=post.made_with_ai,
+            who_can_see=post.who_can_see,
+            seconds=post.seconds,
+            size=(making / "video.mp4").stat().st_size,
+            aspect=post.aspect,
+            captions=post.captions is not None,
+            picture=post.picture is not None,
+            posted_at=self._clock(),
+            number_secret=token_hex(32),
+        )
+        (making / "post.json").write_text(page.model_dump_json(), encoding="utf-8")
+        _sync(making / "post.json")
+        with closing(sqlite3.connect(making / "plays.sqlite3")) as database, database:
+            database.execute("CREATE TABLE plays (number TEXT PRIMARY KEY, seconds REAL NOT NULL) WITHOUT ROWID")
+        _sync(making)
+        return None
+
+    def _look(self, post: Post, key: str, handle: str | None, since: datetime) -> Standing:
+        pages = self._usable_pages()
+        if handle is not None:
+            return self._standing(pages, self._slug(handle))
+        there = self._page_of_key(pages, key)
+        if there is not None:
+            return there
+        alike = [slug for slug, page in pages.every() if page.title == post.title and page.posted_at >= since]
+        if alike:
+            return Standing(state="unknown", could_be=tuple(f"{self._address}/{slug}" for slug in alike[:5]))
+        return Standing(state="not_there")
+
+    def _page_of_key(self, pages: Pages, key: str) -> Standing | None:
+        try:
+            slug = _claimed(pages.folder / "keys.sqlite3", key)
+        except sqlite3.Error:
+            raise PlaceBroken("Your own page could not be read just now.") from None
+        if slug is None:
+            return None
+        standing = self._standing(pages, slug)
+        return standing if standing.state == "live" else None
+
+    def _standing(self, pages: Pages, slug: str) -> Standing:
+        page = pages.find(slug)
+        if page is None:
+            return Standing(state="not_there")
+        return Standing(
+            state="live", handle=slug, address=f"{self._address}/{slug}", who_can_see=page.who_can_see
+        )
+
+    def _slug(self, handle: str) -> str:
+        """The page a handle means. The page's address works too, because that is what an owner can point at."""
+        return handle.removeprefix(f"{self._address}/")
+
+    def _remove(self, handle: str) -> Standing:
+        pages = self._usable_pages()
+        slug = self._slug(handle)
+        if _SLUG.fullmatch(slug) is None:
+            return Standing(state="not_there")
+        unfinished = pages.folder / "unfinished"
+        leaving = unfinished / token_hex(16)
+        try:
+            unfinished.mkdir(mode=0o700, parents=True, exist_ok=True)
+            os.rename(pages.videos / slug, leaving)
+            _sync(pages.videos)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            raise PlaceBroken("The page could not be taken down, so it is still there.") from None
+        shutil.rmtree(leaving, ignore_errors=True)
+        standing = self._standing(pages, slug)
+        return standing if standing.state == "live" else Standing(state="removed")
+
+    def _numbers(self, handle: str) -> Numbers:
+        pages = self._usable_pages()
+        now = self._clock()
+        slug = self._slug(handle)
+        page = pages.find(slug)
+        if page is None:
+            return Numbers(read_at=now)
+        try:
+            plays = pages.plays(slug)
+        except sqlite3.Error:
+            raise PlaceBroken("The plays of this page could not be read just now.") from None
+        share = min(1.0, plays.seconds / (plays.views * page.seconds)) if plays.views else None
+        return Numbers(read_at=now, counted_until=now, views=plays.views, watched_share=share)
+
+
+def picture_type(path: Path) -> str | None:
+    """What a picture really is, told from its first bytes, because its name may be wrong."""
+    start = _start(path)
+    if start.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    return "image/png" if start.startswith(b"\x89PNG\r\n\x1a\n") else None
+
+
+def _start(path: Path) -> bytes:
+    try:
+        with path.open("rb") as file:
+            return file.read(16)
+    except OSError:
+        return b""
+
+
+def _new_slug(post: Post) -> str:
+    if post.who_can_see != "everyone":
+        return token_hex(16)  # the address is all that keeps others out, so it cannot be guessed or read as a title
+    plain = unicodedata.normalize("NFKD", post.title).encode("ascii", "ignore").decode().lower()
+    words = "-".join(re.findall(r"[a-z0-9]+", plain))[:60].strip("-")
+    return f"{words}-{token_hex(4)}".lstrip("-")
+
+
+def _proof(slug: str, page: Page, chance: str) -> str:
+    return hmac.new(page.number_secret.encode(), f"{slug}/{chance}".encode(), "sha256").hexdigest()[:_NUMBER_HALF]
+
+
+def _open(path: Path) -> sqlite3.Connection:
+    """Open a database that is there; a missing one is an error, so that a page that left does not come back."""
+    return sqlite3.connect(f"{path.as_uri()}?mode=rw", uri=True, timeout=_DATABASE_WAIT_SECONDS)
+
+
+def _key_name(key: str) -> str:
+    return hashlib.sha256(key.encode()).hexdigest()
+
+
+def _claimed(path: Path, key: str) -> str | None:
+    if not path.exists():
+        return None
+    with closing(_open(path)) as database:
+        row = database.execute("SELECT slug FROM keys WHERE key = ?", (_key_name(key),)).fetchone()
+    return None if row is None else str(row[0])
+
+
+def _claim(path: Path, key: str, slug: str) -> str:
+    """The page this key stands for: `slug`, unless another worker was first."""
+    with closing(sqlite3.connect(path, timeout=_DATABASE_WAIT_SECONDS)) as database, database:
+        database.execute("CREATE TABLE IF NOT EXISTS keys (key TEXT PRIMARY KEY, slug TEXT NOT NULL) WITHOUT ROWID")
+        database.execute("INSERT OR IGNORE INTO keys VALUES (?, ?)", (_key_name(key), slug))
+        row = database.execute("SELECT slug FROM keys WHERE key = ?", (_key_name(key),)).fetchone()
+    return str(row[0])
+
+
+def _clear_leftovers(unfinished: Path) -> None:
+    """Remove what a crash left behind, but nothing that another worker may still be making."""
+    for left in unfinished.iterdir():
+        try:
+            if left.stat().st_mtime < time.time() - _LEFTOVER_SECONDS:
+                shutil.rmtree(left, ignore_errors=True)
+        except FileNotFoundError:
+            continue
+
+
+def _sync(path: Path) -> None:
+    """Make sure that a file or a folder's list of names is on the disk before the next step relies on it."""
+    descriptor = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def _not_written(error: Exception) -> str:
+    if isinstance(error, OSError) and error.errno in (errno.ENOSPC, errno.EDQUOT):
+        return "There is not enough room left on the disk for your own page."
+    return "The page could not be written to its folder."
