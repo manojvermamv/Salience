@@ -39,7 +39,7 @@ class FakePipeline(InMemoryControlPlane):
         # A start call of a method named here is recorded, then waits for the event (holding the cycle lock).
         self.hold_starts: dict[str, asyncio.Event] = {}
         self.holding = asyncio.Event()
-        # Like a Temporal workflow, a cancelled creative run keeps running until its current stage ends.
+        # Like a Temporal workflow, a run asked to stop keeps running until its work in progress has ended.
         self.slow_cancel = False
         # What a research run proposes (its `claim_ids`): the claims added to its program since the program's
         # previous research run, plus the program's `stable_claims`, in the order added. A stable claim stands
@@ -227,6 +227,12 @@ class FakePipeline(InMemoryControlPlane):
         run = replace(run, state=self._state("creative", self.creative_state), output=output)
         self._creative_runs[run.job_id] = run
         return run
+
+    async def cancel_intelligence(self, job_id: str) -> ControlIntelligenceRun | None:
+        self.calls.append(("cancel_intelligence", job_id))
+        if self.slow_cancel:
+            return self._intelligence_runs.get(job_id)
+        return await super().cancel_intelligence(job_id)
 
     async def cancel_creative(self, job_id: str) -> ControlCreativeRun | None:
         self.calls.append(("cancel_creative", job_id))

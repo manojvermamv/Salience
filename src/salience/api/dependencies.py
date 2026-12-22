@@ -1,6 +1,6 @@
 import hashlib
 import json
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from secrets import token_hex
@@ -18,6 +18,7 @@ from salience.workflows.jobs import DummyWorkflowRequest, DurableDummyWorkflow
 from salience.workflows.intelligence import (
     INTELLIGENCE_WORKFLOW_TYPE,
     IntelligenceLoopRequest,
+    IntelligenceLoopWorkflow,
 )
 from salience.workflows.creative import (
     CREATIVE_WORKFLOW_TYPE,
@@ -224,6 +225,10 @@ def _research_brief_and_claims(
     return str(brief_id), claim_ids
 
 
+# The states a research or creative run ends in; there is nothing left to stop.
+_FINISHED = frozenset({"succeeded", "denied", "failed", "cancelled"})
+
+
 class ControlPlane(Protocol):
     async def start_dummy(self, *, dry_run: bool, idempotency_key: str) -> ControlJob: ...
 
@@ -247,6 +252,10 @@ class ControlPlane(Protocol):
     ) -> ControlIntelligenceRun: ...
 
     async def get_intelligence(self, job_id: str) -> ControlIntelligenceRun | None: ...
+
+    async def cancel_intelligence(self, job_id: str) -> ControlIntelligenceRun | None:
+        """Ask the research run to stop. None when nothing was sent (no such run, or nothing to signal)."""
+        ...
 
     async def start_content_brief(
         self,
@@ -541,11 +550,17 @@ class InMemoryControlPlane:
     async def get_creative(self, job_id: str) -> ControlCreativeRun | None:
         return self._creative_runs.get(job_id)
 
+    async def cancel_intelligence(self, job_id: str) -> ControlIntelligenceRun | None:
+        run = self._intelligence_runs.get(job_id)
+        if run is None or run.state in _FINISHED:
+            return run
+        cancelled = replace(run, state="cancelled")
+        self._intelligence_runs[job_id] = cancelled
+        return cancelled
+
     async def cancel_creative(self, job_id: str) -> ControlCreativeRun | None:
         run = self._creative_runs.get(job_id)
-        if run is None:
-            return None
-        if run.state in {"succeeded", "denied", "failed", "cancelled"}:
+        if run is None or run.state in _FINISHED:
             return run
         cancelled = replace(run, state="cancelled")
         self._creative_runs[job_id] = cancelled
@@ -969,6 +984,15 @@ class TemporalControlPlane:
         snapshot = await self._store.job_snapshot(job_id)
         return _creative_from_job(snapshot) if snapshot is not None else None
 
+    async def cancel_intelligence(self, job_id: str) -> ControlIntelligenceRun | None:
+        """Ask a running research workflow to stop; None when nothing was sent, as for `cancel_creative`."""
+        research = await self.get_intelligence(job_id)
+        if research is None or research.state in _FINISHED:
+            return research
+        if not await self._signal_stop(job_id, IntelligenceLoopWorkflow.request_cancellation):
+            return None
+        return await self.get_intelligence(job_id) or research
+
     async def cancel_creative(self, job_id: str) -> ControlCreativeRun | None:
         """Ask a running creative workflow to stop; None when nothing was sent.
 
@@ -976,22 +1000,25 @@ class TemporalControlPlane:
         not know (it never started). A finished run is returned as it is. Other errors raise.
         """
         creative = await self.get_creative(job_id)
-        if creative is None:
-            return None
-        if creative.state in {"succeeded", "denied", "failed", "cancelled"}:
+        if creative is None or creative.state in _FINISHED:
             return creative
+        if not await self._signal_stop(job_id, CreativeProductionWorkflow.request_cancellation):
+            return None
+        return await self.get_creative(job_id) or creative
+
+    async def _signal_stop(self, job_id: str, signal: Callable[..., None]) -> bool:
+        """Send a job's workflow its own signal to stop; False when it has no workflow, or Temporal knows none."""
         workflow_run_id = await self._store.workflow_run_id_for_job(job_id)
         if workflow_run_id is None:
-            return None
+            return False
         client = await Client.connect(self._temporal_target)
-        handle = client.get_workflow_handle(workflow_run_id)
         try:
-            await handle.signal(CreativeProductionWorkflow.request_cancellation)
+            await client.get_workflow_handle(workflow_run_id).signal(signal)
         except RPCError as error:
             if error.status == RPCStatusCode.NOT_FOUND:
-                return None
+                return False
             raise
-        return await self.get_creative(job_id) or creative
+        return True
 
     async def get_publication(self, job_id: str) -> ControlPublicationRun | None:
         snapshot = await self._store.job_snapshot(job_id)

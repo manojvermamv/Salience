@@ -76,10 +76,10 @@ A cycle has one research run; the brief step fetches nothing again. It writes th
 
 ## What no mode can switch off
 
-- Stopping a goal or ending a cycle cancels open requests, starts no further stage, and asks a running creative or publication run to stop. A run checks for that between its own stages, so a provider call already under way finishes its current stage first; unused reservations are then released. The timeline says "The creative step was asked to stop." and never claims the run stopped. `GET /status` lists it until it has.
-- If the request to stop cannot be sent, the cycle still stops, the error is logged, and the timeline says "The creative step could not be asked to stop; it may still be running." (or "The publishing step ..."). `GET /status` lists it the same way until the run reads as ended.
+- Stopping a goal or ending a cycle cancels open requests, starts no further stage, and asks a running research, creative or publication run to stop. A creative or publication run checks for that between its own stages, so a provider call already under way finishes its current stage first; unused reservations are then released. The timeline says "The creative step was asked to stop." and never claims the run stopped. `GET /status` lists it until it has.
+- If the request to stop cannot be sent, the cycle still stops, the error is logged, and the timeline says "The creative step could not be asked to stop; it may still be running." (or "The research step ...", "The publishing step ..."). `GET /status` lists it the same way until the run reads as ended.
 - Stopping a goal ends every unfinished cycle of it, held ones included, and closes their budgets at once.
-- Research runs are not asked to stop: they finish on their own and the cycle moves no further. Nothing they do spends money today.
+- A research run asked to stop gives up what it is reading: the program that checks the sources is ended, usually within a few seconds, nothing it was given is stored, and the run ends as `cancelled`. When the reading is already done, the research stage in progress finishes, which takes moments, and no other starts, so evidence or a claim it was recording stays. What the checking program costs, if anything, is in no budget.
 - Stopping relies on one API process running the background runner. Steps on a cycle are serialised by a lock inside that process, so a stop waits for a step already under way; a runner in a second process could start a step the stop never waits for.
 - Creative work never starts from a brief without a verified claim.
 - A spending limit of zero means dry runs only. A real run needs a budget, and spends only from its cycle's own budget (see below).
@@ -103,7 +103,7 @@ A goal with `max_cycle_spend_micros` above zero needs a `creative_budget_id`; th
 
 The cycle is parked as `held` with the reason, and the owner is notified. The owner can resume it (up to three times per stage) or end it.
 
-- A stage still running 15 minutes after it started is held with "The <step> step has not finished after 15 minutes." A creative or publication run that overruns is asked to stop first, and the timeline says so as it does for a stop. A step whose earlier run is still going cannot be resumed; if it never stops, end the cycle and start a new one. If the earlier run has succeeded by then, resuming uses its result; otherwise it starts the step again under a new attempt.
+- A stage still running 15 minutes after it started is held with "The <step> step has not finished after 15 minutes." The run is asked to stop first, and the timeline says so as it does for a stop. A step whose earlier run is still going cannot be resumed; if it never stops, end the cycle and start a new one. If the earlier run has succeeded by then, resuming uses its result; otherwise it starts the step again under a new attempt.
 - A research run that ran out of time is held with "The research step did not finish: it took too long." When its worker died or hung on the last of its three tries, the line is "The research step did not finish: its worker stopped responding."
 - If moving a cycle forward fails with an internal error three times in a row, the background runner parks it as `held` ("This cycle hit an internal error and was parked.", error in the event detail). One failing cycle never stops the runner moving the others.
 - If the goal's mode is changed so it no longer reaches the next stage or gate, the cycle ends at the ceiling with "This goal's mode no longer includes this step." before that gate or stage. A stage already running is left to finish.
@@ -114,7 +114,7 @@ The cycle is parked as `held` with the reason, and the owner is notified. The ow
 `POST /v1/base/stop-all` with `{"workspace_id": ..., "reason": ...}` (owner only; a blank reason or a malformed workspace id is a 422) is the one action for "something is running or spending and I want it to stop". In one pass it:
 
 1. stops every goal in the workspace first, so new cycles are refused and no goal keeps advancing while another goal's cycle is being ended;
-2. then ends every `running`, `waiting` or `held` cycle as `stopped`, cancelling open requests and asking creative and publication runs to stop;
+2. then ends every `running`, `waiting` or `held` cycle as `stopped`, cancelling open requests and asking running research, creative and publication runs to stop;
 3. closes those cycles' budgets at once;
 4. sends one notification: "Everything in this workspace was stopped by owner: <reason>."
 
@@ -125,7 +125,7 @@ The response is `{"stopped": {"goals_stopped", "cycles_stopped", "failures"}, "s
 | Field | Meaning |
 | --- | --- |
 | `counts` | cycles by state, for example `{"stopped": 2, "completed": 5}` |
-| `working` | each cycle still doing work: `cycle_id`, `goal_niche`, `stage`, `state`, `spent_micros` (from its own budget, or null) and a `sentence` such as "Making the video.", "Waiting for a person to check the research claims.", "Held: <reason>.", "Making the video; asked to stop 2 minutes ago." or "Making the video; asking it to stop failed just now." ("just now" under a minute) |
+| `working` | each cycle still doing work: `cycle_id`, `goal_niche`, `stage`, `state`, `spent_micros` (from its own budget, or null) and a `sentence` such as "Researching.", "Making the video.", "Waiting for a person to check the research claims.", "Held: <reason>.", "Making the video; asked to stop 2 minutes ago." or "Making the video; asking it to stop failed just now." ("just now" under a minute) |
 | `spent_today_micros` | spend committed by the workspace's cycle budgets opened since midnight UTC |
 | `waiting_on_person` | requests waiting for a person |
 | `all_quiet` | true when `working` is empty |

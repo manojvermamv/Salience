@@ -7,11 +7,12 @@ import re
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
-from typing import Any, Literal
+from typing import Any, Literal, TypeIs
 
 from salience.api.dependencies import (
     PRE_UPDATE_RESEARCH,
     ControlCreativeRun,
+    ControlIntelligenceRun,
     ControlPlane,
     ControlPublicationRun,
     ResearchRelevance,
@@ -142,7 +143,6 @@ WAITING_SENTENCES: dict[Gate, str] = {
 }
 _IN_FLIGHT = ("running", "queued")
 RUN_TERMINAL = frozenset({"succeeded", "denied", "failed", "cancelled"})
-_HALTABLE: tuple[HaltableStage, ...] = ("creative", "publication")
 HALT_KEYS: tuple[Literal["halt_requested_at", "halted_stage", "halt_failed"], ...] = (
     "halt_requested_at",
     "halted_stage",
@@ -169,6 +169,11 @@ def _refusal_sentence(prefix: str, reason: str) -> str:
     if text[:1].isupper() and text.endswith((".", "!", "?")):
         return text
     return plain_sentence(prefix, text)
+
+
+def _has_a_run(stage: Stage) -> TypeIs[HaltableStage]:
+    """Whether this stage starts a run, which can be asked to stop."""
+    return stage in JOB_KEYS
 
 
 def stage_job_id(stage: Stage, data: CycleData) -> str | None:
@@ -339,7 +344,7 @@ class Orchestrator:
     async def end(
         self, cycle_id: str, actor: Actor, *, summary: str = ENDED_SENTENCE, notify: bool = True
     ) -> Cycle:
-        """Stop a cycle that has not finished, cancelling its open request and any creative or publication run.
+        """Stop a cycle that has not finished, cancelling its open request and any run of a step still going.
 
         `summary` is the timeline line and the reason recorded on a cancelled request. A caller that
         ends many cycles at once passes `notify=False` and sends one notification itself.
@@ -408,9 +413,8 @@ class Orchestrator:
         if cycle.pending_approval_id:
             await self._approvals.cancel(cycle.pending_approval_id, reason)
         data = copy.deepcopy(cycle.data)
-        events: list[NewEvent] = []
-        for stage in _HALTABLE:
-            events.extend(await self._ask_to_stop(stage, data))
+        # Only the step the cycle is at can still have a run going: a cycle moves on when that run has succeeded.
+        events = await self._ask_to_stop(cycle.stage, data) if _has_a_run(cycle.stage) else []
         return data, events
 
     async def _ask_to_stop(self, stage: HaltableStage, data: CycleData) -> list[NewEvent]:
@@ -434,16 +438,18 @@ class Orchestrator:
         return [NewEvent("stop_requested", f"The {word} step was asked to stop.", {"stage": stage})]
 
     async def _cancel_run(self, stage: HaltableStage, job_id: str | None) -> Literal["asked", "failed"] | None:
-        """Ask a creative or publication run to stop. Never raises: a stop must always stop the cycle.
+        """Ask a step's run to stop. Never raises: a stop must always stop the cycle.
 
         None when there was nothing to ask (no run, a finished run, or the control plane sent
         nothing), "asked" when the request went out, "failed" when sending it failed.
         """
         if not job_id:
             return None
-        run: ControlCreativeRun | ControlPublicationRun | None
+        run: ControlIntelligenceRun | ControlCreativeRun | ControlPublicationRun | None
         try:
-            if stage == "creative":
+            if stage == "research":
+                run = await self._control.get_intelligence(job_id)
+            elif stage == "creative":
                 run = await self._control.get_creative(job_id)
             else:
                 run = await self._control.get_publication(job_id)
@@ -453,9 +459,12 @@ class Orchestrator:
         else:
             if run is None or run.state in RUN_TERMINAL:
                 return None
+        sent: ControlIntelligenceRun | ControlCreativeRun | ControlPublicationRun | None
         try:
-            if stage == "creative":
-                sent: ControlCreativeRun | ControlPublicationRun | None = await self._control.cancel_creative(job_id)
+            if stage == "research":
+                sent = await self._control.cancel_intelligence(job_id)
+            elif stage == "creative":
+                sent = await self._control.cancel_creative(job_id)
             else:
                 sent = await self._control.cancel_publication(job_id)
         except Exception:
@@ -522,9 +531,7 @@ class Orchestrator:
             if started:
                 return self._to(cycle, data, kind="stage_started", summary=f"The {word} step started.")
             if self._past_deadline(data):
-                asked: list[NewEvent] = []
-                if cycle.stage == "creative" or cycle.stage == "publication":
-                    asked = await self._ask_to_stop(cycle.stage, data)
+                asked = await self._ask_to_stop(cycle.stage, data) if _has_a_run(cycle.stage) else []
                 held, events = self._held(cycle, data, f"The {word} step has not finished after 15 minutes.")
                 return held, [*events, *asked]
             return None

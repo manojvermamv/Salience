@@ -10,7 +10,12 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
-from salience.api.dependencies import ControlCreativeRun, ControlPlane, ControlPublicationRun
+from salience.api.dependencies import (
+    ControlCreativeRun,
+    ControlIntelligenceRun,
+    ControlPlane,
+    ControlPublicationRun,
+)
 from salience.base.budgets import BudgetPort
 from salience.base.contracts import Actor, Approval, Cycle, CycleState, Goal, Stage
 from salience.base.orchestrator import (
@@ -259,7 +264,7 @@ class PanicService:
         last day that has not ended yet; None otherwise."""
         asked_at = cycle.data.get("halt_requested_at")
         stage = cycle.data.get("halted_stage")
-        if not asked_at or stage not in ("creative", "publication"):
+        if not asked_at or stage not in ("research", "creative", "publication"):
             return None
         age = now - datetime.fromisoformat(asked_at)
         if age > STOP_REQUEST_WINDOW:
@@ -272,9 +277,11 @@ class PanicService:
     async def _still_running(self, stage: Stage, job_id: str | None) -> bool:
         if not job_id:
             return False
-        run: ControlCreativeRun | ControlPublicationRun | None
+        run: ControlIntelligenceRun | ControlCreativeRun | ControlPublicationRun | None
         try:
-            if stage == "creative":
+            if stage == "research":
+                run = await self._control.get_intelligence(job_id)
+            elif stage == "creative":
                 run = await self._control.get_creative(job_id)
             else:
                 run = await self._control.get_publication(job_id)

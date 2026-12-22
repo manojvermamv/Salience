@@ -2,6 +2,7 @@ import asyncio
 import re
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 from temporalio.service import RPCError, RPCStatusCode
@@ -87,6 +88,23 @@ async def making_the_video(env: Env, goal_id: str) -> Cycle:
     cycle = await run(env, goal_id)
     assert (cycle.state, cycle.stage) == ("running", "creative")
     return cycle
+
+
+# The steps whose run can be asked to stop, by what the status says they are doing.
+STOPPABLE = pytest.mark.parametrize(
+    ("stage", "doing"), [("research", "Researching"), ("creative", "Making the video")], ids=["research", "creative"]
+)
+CANCELS = {"research": "cancel_intelligence", "creative": "cancel_creative"}
+
+
+async def in_flight(env: Env, goal_id: str, stage: str) -> tuple[Cycle, str, dict[str, Any]]:
+    """A cycle whose `stage` run is still going, with that run's id and the fake pipeline's runs of the stage."""
+    env.pipeline.stall.add(stage)
+    cycle = await run(env, goal_id)
+    assert (cycle.state, cycle.stage) == ("running", stage)
+    if stage == "research":
+        return cycle, cycle.data["research_job_id"], env.pipeline._intelligence_runs
+    return cycle, cycle.data["creative_job_id"], env.pipeline._creative_runs
 
 
 async def waiting_for_person(env: Env, goal_id: str) -> Cycle:
@@ -266,17 +284,20 @@ async def test_stop_all_during_runner_step_starts_nothing(held_start: str) -> No
         assert env.pipeline._creative_runs[stopped.data["creative_job_id"]].state == "cancelled"
 
 
+@STOPPABLE
 @pytest.mark.asyncio
-async def test_status_reports_cancelling_creative_until_terminal() -> None:
+async def test_status_reports_a_run_asked_to_stop_until_it_has_ended(stage: str, doing: str) -> None:
     env = build()
     env.pipeline.slow_cancel = True
     goal_id = await goal(env, "gardens", **SPENDING)
-    running = await making_the_video(env, goal_id)
-    env.budgets.record_spend(running.cycle_id, 420_000)
+    running, job_id, runs = await in_flight(env, goal_id, stage)
+    spent = None
+    if stage == "creative":
+        spent = 420_000
+        env.budgets.record_spend(running.cycle_id, spent)
     await env.panic.stop_all(WS, OWNER, "the bill looked wrong")
-    job_id = running.data["creative_job_id"]
-    assert ("cancel_creative", job_id) in env.pipeline.calls
-    assert env.pipeline._creative_runs[job_id].state == "running"
+    assert (CANCELS[stage], job_id) in env.pipeline.calls
+    assert runs[job_id].state == "running"
 
     env.clock.now += timedelta(seconds=30)
     status = await env.panic.status(WS)
@@ -284,82 +305,99 @@ async def test_status_reports_cancelling_creative_until_terminal() -> None:
         WorkingCycle(
             cycle_id=running.cycle_id,
             goal_niche="gardens",
-            stage="creative",
+            stage=stage,
             state="stopped",
-            sentence="Making the video; asked to stop just now.",
-            spent_micros=420_000,
+            sentence=f"{doing}; asked to stop just now.",
+            spent_micros=spent,
         )
     ]
     assert status.all_quiet is False
     assert status.counts == {"stopped": 1}
-    assert status.spent_today_micros == 420_000
+    assert status.spent_today_micros == (spent or 0)
 
     env.clock.now += timedelta(seconds=30)
     status = await env.panic.status(WS)
-    assert [w.sentence for w in status.working] == ["Making the video; asked to stop 1 minute ago."]
+    assert [w.sentence for w in status.working] == [f"{doing}; asked to stop 1 minute ago."]
 
     env.clock.now += timedelta(seconds=80)
     status = await env.panic.status(WS)
-    assert [w.sentence for w in status.working] == ["Making the video; asked to stop 2 minutes ago."]
+    assert [w.sentence for w in status.working] == [f"{doing}; asked to stop 2 minutes ago."]
 
-    env.pipeline._creative_runs[job_id] = replace(env.pipeline._creative_runs[job_id], state="cancelled")
+    runs[job_id] = replace(runs[job_id], state="cancelled")
     status = await env.panic.status(WS)
     assert status.working == []
     assert status.all_quiet is True
 
 
+@STOPPABLE
 @pytest.mark.asyncio
-async def test_stop_all_still_stops_when_asking_creative_to_stop_fails() -> None:
+async def test_stop_all_still_stops_when_asking_a_run_to_stop_fails(stage: str, doing: str) -> None:
     env = build()
     goal_id = await goal(env, "gardens", **SPENDING)
-    running = await making_the_video(env, goal_id)
-    job_id = running.data["creative_job_id"]
+    running, job_id, runs = await in_flight(env, goal_id, stage)
 
     async def unreachable(job):
         raise RPCError("workflow service unavailable", RPCStatusCode.UNAVAILABLE, b"")
 
-    env.pipeline.cancel_creative = unreachable
+    setattr(env.pipeline, CANCELS[stage], unreachable)
 
     result = await env.panic.stop_all(WS, OWNER, "panic")
 
     assert result == StopAllResult(goals_stopped=1, cycles_stopped=1, failures=[])
     assert (await env.store.get_cycle(running.cycle_id)).state == "stopped"
     timeline = [e.summary for e in await env.store.list_events(running.cycle_id)]
-    assert "The creative step could not be asked to stop; it may still be running." in timeline
+    assert f"The {stage} step could not be asked to stop; it may still be running." in timeline
     assert_plain(timeline)
     # Never quiet while the run may still be going: it stays listed until a read shows it ended.
     status = await env.panic.status(WS)
-    assert [w.sentence for w in status.working] == ["Making the video; asking it to stop failed just now."]
+    assert [w.sentence for w in status.working] == [f"{doing}; asking it to stop failed just now."]
     env.clock.now += timedelta(minutes=2)
     status = await env.panic.status(WS)
-    assert [w.sentence for w in status.working] == ["Making the video; asking it to stop failed 2 minutes ago."]
+    assert [w.sentence for w in status.working] == [f"{doing}; asking it to stop failed 2 minutes ago."]
     assert status.all_quiet is False
-    env.pipeline._creative_runs[job_id] = replace(env.pipeline._creative_runs[job_id], state="succeeded")
+    runs[job_id] = replace(runs[job_id], state="succeeded")
     assert (await env.panic.status(WS)).all_quiet is True
 
 
+@STOPPABLE
 @pytest.mark.asyncio
-async def test_status_says_a_held_run_was_asked_to_stop_until_it_ends() -> None:
+async def test_a_run_that_cannot_be_read_after_a_stop_is_never_called_quiet(stage: str, doing: str) -> None:
+    env = build()
+    goal_id = await goal(env, "gardens", **SPENDING)
+    await in_flight(env, goal_id, stage)
+    await env.panic.stop_all(WS, OWNER, "panic")
+
+    async def unreadable(job):
+        raise RuntimeError("database down")
+
+    setattr(env.pipeline, "get_intelligence" if stage == "research" else "get_creative", unreadable)
+    status = await env.panic.status(WS)
+    assert [w.sentence for w in status.working] == [f"{doing}; asked to stop just now."]
+    assert status.all_quiet is False
+
+
+@STOPPABLE
+@pytest.mark.asyncio
+async def test_status_says_a_held_run_was_asked_to_stop_until_it_ends(stage: str, doing: str) -> None:
     env = build()
     env.pipeline.slow_cancel = True
     goal_id = await goal(env, "gardens", **SPENDING)
-    running = await making_the_video(env, goal_id)
-    job_id = running.data["creative_job_id"]
+    running, job_id, runs = await in_flight(env, goal_id, stage)
     env.clock.now += timedelta(seconds=901)
     held = await env.orch.advance(running.cycle_id)
-    assert (held.state, held.data["halted_stage"]) == ("held", "creative")
-    assert ("cancel_creative", job_id) in env.pipeline.calls
+    assert (held.state, held.data["halted_stage"]) == ("held", stage)
+    assert (CANCELS[stage], job_id) in env.pipeline.calls
 
     env.clock.now += timedelta(minutes=3)
     status = await env.panic.status(WS)
 
     assert [w.sentence for w in status.working] == [
-        "Held: The creative step has not finished after 15 minutes; asked to stop 3 minutes ago."
+        f"Held: The {stage} step has not finished after 15 minutes; asked to stop 3 minutes ago."
     ]
     assert_plain([w.sentence for w in status.working])
-    env.pipeline._creative_runs[job_id] = replace(env.pipeline._creative_runs[job_id], state="cancelled")
+    runs[job_id] = replace(runs[job_id], state="cancelled")
     assert [w.sentence for w in (await env.panic.status(WS)).working] == [
-        "Held: The creative step has not finished after 15 minutes."
+        f"Held: The {stage} step has not finished after 15 minutes."
     ]
 
 
