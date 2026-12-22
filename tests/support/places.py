@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from salience.posting.contracts import Notes, Numbers, PlaceCard, Post, Shown, Standing, Usable
+from salience.posting.contracts import Notes, Numbers, PlaceBroken, PlaceCard, Post, Shown, Standing, Usable
+from support.place_contract import Case
 
 
 class Clock:
@@ -146,3 +148,208 @@ class ScriptedPlace:
 
     async def aclose(self) -> None:
         return None
+
+
+# --- A small service, and two good places that use it in the two ways real services allow
+
+
+class PaperDown(Exception):
+    """The connection to the service broke. Whether it did what was asked is not known."""
+
+
+@dataclass
+class PaperService:
+    """What exists outside, whatever happens to the program that uses it."""
+
+    token: str = field(default_factory=lambda: f"paper-token-{uuid4().hex}")
+    account: str = ACCOUNT
+    posts: dict[str, dict[str, Any]] = field(default_factory=dict)
+    drafts: dict[str, str | None] = field(default_factory=dict)  # draft -> the post made of it
+    keys: dict[str, str] = field(default_factory=dict)
+    writes: int = 0
+    down: bool = False
+    lose_answer: bool = False
+    keep_removed: bool = False
+    counts: bool = True
+
+    def _open(self, token: str) -> None:
+        if self.down:
+            raise PaperDown(f"no answer to the call with {token}")
+        if token != self.token:
+            raise PermissionError("wrong token")
+
+    def who(self, token: str) -> str:
+        self._open(token)
+        return self.account
+
+    def draft(self, token: str) -> str:
+        self._open(token)
+        self.writes += 1
+        draft = f"draft-{uuid4().hex}"
+        self.drafts[draft] = None
+        return draft
+
+    def draft_became(self, token: str, draft: str) -> str | None:
+        self._open(token)
+        return self.drafts[draft]
+
+    def publish(self, token: str, title: str, *, draft: str | None = None, key: str | None = None) -> str:
+        self._open(token)
+        self.writes += 1
+        if key is not None and key in self.keys:
+            return self.keys[key]
+        post = f"post-{uuid4().hex}"
+        self.posts[post] = {"title": title, "live": False}
+        if draft is not None:
+            self.drafts[draft] = post
+        if key is not None:
+            self.keys[key] = post
+        if self.lose_answer:
+            self.lose_answer = False
+            raise PaperDown(f"no answer to the call with {token}")
+        return post
+
+    def read(self, token: str, post: str) -> dict[str, Any] | None:
+        self._open(token)
+        return self.posts.get(post)
+
+    def titled(self, token: str, title: str) -> list[str]:
+        self._open(token)
+        return [post for post, content in self.posts.items() if content["title"] == title]
+
+    def delete(self, token: str, post: str) -> None:
+        self._open(token)
+        self.writes += 1
+        if not self.keep_removed:
+            self.posts.pop(post, None)
+
+
+def paper_address(post: str) -> str:
+    return f"https://paper.example/{post}"
+
+
+class PaperPlace:
+    """Makes a draft first and notes it, so a send can go on and its outcome can be asked."""
+
+    def __init__(self, service: PaperService, **card: Any) -> None:
+        self.service = service
+        self.token = service.token
+        self.card = make_card(judged_by="likes", secrets=("PAPER_TOKEN",), **card)
+
+    async def check(self) -> Usable:
+        try:
+            return Usable(account=self.service.who(self.token))
+        except PaperDown:
+            return Usable(problem="Paper cannot be reached.", cause="passing")
+
+    def shown(self, post: Post) -> Shown:
+        return Shown(title=post.title, text=post.text, title_length=len(post.title), text_length=len(post.text))
+
+    async def problems(self, post: Post) -> tuple[str, ...]:
+        return ()
+
+    async def send(self, post: Post, key: str, notes: Notes) -> Standing:
+        draft = (await notes.read()).get("draft")
+        try:
+            if draft is None:
+                draft = self.service.draft(self.token)
+                await notes.write("draft", draft)
+            made = self.service.draft_became(self.token, draft)
+        except PaperDown:
+            raise PlaceBroken("Paper cannot be reached.") from None
+        try:
+            made = made or self.service.publish(self.token, post.title, draft=draft)
+        except PaperDown:
+            raise PlaceBroken("Paper stopped answering.", may_have_sent=True) from None
+        return self._standing(made)
+
+    async def look(self, post: Post, key: str, notes: Notes, handle: str | None, since: datetime) -> Standing:
+        try:
+            return self._standing(handle) if handle else await self._search(post, key, notes)
+        except PaperDown:
+            raise PlaceBroken("Paper cannot be reached.") from None
+
+    async def _search(self, post: Post, key: str, notes: Notes) -> Standing:
+        draft = (await notes.read()).get("draft")
+        made = self.service.draft_became(self.token, draft) if draft else None
+        return self._standing(made) if made else NOT_THERE
+
+    def _standing(self, handle: str) -> Standing:
+        found = self.service.read(self.token, handle)
+        if found is None:
+            return NOT_THERE
+        return Standing(state="live" if found["live"] else "delivered", handle=handle, address=paper_address(handle))
+
+    async def remove(self, handle: str) -> Standing:
+        try:
+            self.service.delete(self.token, handle)
+            return self._standing(handle)
+        except PaperDown:
+            raise PlaceBroken("Paper cannot be reached.") from None
+
+    async def numbers(self, handle: str) -> Numbers:
+        return Numbers(read_at=datetime.now(UTC), likes=3 if self.service.counts else None)
+
+    async def aclose(self) -> None:
+        return None
+
+
+class KeyedPaperPlace(PaperPlace):
+    """Sends in one call with a key that the service knows again. Without its answer it cannot tell which is ours."""
+
+    def __init__(self, service: PaperService, **card: Any) -> None:
+        super().__init__(service, **{"same_key_seconds": 3000, **card})
+
+    async def send(self, post: Post, key: str, notes: Notes) -> Standing:
+        try:
+            return self._standing(self.service.publish(self.token, post.title, key=key))
+        except PaperDown:
+            raise PlaceBroken("Paper stopped answering.", may_have_sent=True) from None
+
+    async def _search(self, post: Post, key: str, notes: Notes) -> Standing:
+        alike = self.service.titled(self.token, post.title)
+        if not alike:
+            return NOT_THERE
+        return Standing(state="unknown", could_be=tuple(paper_address(one) for one in alike[:5]))
+
+
+class PaperCase(Case):
+    """The stand-in service as the shared suite needs it."""
+
+    def __init__(self, folder: Path) -> None:
+        self.service = PaperService()
+        self.post = make_post(folder)
+        self.secrets = (self.service.token,)
+
+    def posts(self) -> int:
+        return len(self.service.posts)
+
+    def writes(self) -> int:
+        return self.service.writes
+
+    async def finish(self) -> None:
+        for post in self.service.posts.values():
+            post["live"] = True
+
+    async def pass_time(self, seconds: float) -> None:
+        if seconds > 3600:
+            self.service.keys.clear()
+
+    async def lose_answer(self) -> None:
+        self.service.lose_answer = True
+
+    async def go_down(self) -> None:
+        self.service.down = True
+
+    async def look_alike(self) -> str:
+        self.service.posts["another"] = {"title": self.post.title, "live": True}
+        return paper_address("another")
+
+    async def other_account(self) -> None:
+        self.service.account = "Wasp Channel"
+
+    async def keep_removed(self) -> None:
+        self.service.keep_removed = True
+
+    async def forget_numbers(self) -> None:
+        self.service.counts = False
