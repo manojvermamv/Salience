@@ -1,4 +1,4 @@
-"""Runs FFmpeg so that it cannot hang unseen, outlive its caller, or leave half a file that looks finished."""
+"""Runs FFmpeg so that it cannot hang unseen, run on without a limit, or leave half a file that looks finished."""
 
 from __future__ import annotations
 
@@ -7,9 +7,11 @@ import logging
 import os
 import shutil
 import signal
+import sys
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
+from math import ceil
 from pathlib import Path
 from secrets import token_hex
 
@@ -24,6 +26,18 @@ _SAID_LIMIT = 8_000_000
 _ANSWER_LIMIT = 32_000_000
 _LOGGED = 600
 _REAP_SECONDS = 1.0
+# Starts a program with an alarm that ends it even when this process is no longer there to do so. The alarm stays set
+# when the program takes the place of the few lines that set it.
+_WITH_ALARM = """
+import os, signal, sys
+signal.alarm(int(sys.argv[1]))
+try:
+    os.execv(sys.argv[2], sys.argv[2:])
+except OSError:
+    sys.exit(126)
+"""
+_NOT_STARTED = 126
+_ALARM_ROOM_SECONDS = 10  # so that this process, while it lives, always comes first
 _EXIT_POLL_SECONDS = 0.01
 
 logger = logging.getLogger(__name__)
@@ -158,7 +172,7 @@ async def _run_program[Answer](
     """Run a program to its end, and give back what `follow` made of its output and what it said on stderr."""
     starting = asyncio.create_task(
         asyncio.create_subprocess_exec(
-            program,
+            *(sys.executable, "-IS", "-c", _WITH_ALARM, str(ceil(hard_seconds + _ALARM_ROOM_SECONDS)), program),
             # "file:" keeps a name that starts with a dash, or has a colon, from meaning anything else.
             *(f"file:{item}" if isinstance(item, Path) else item for item in arguments),
             stdin=asyncio.subprocess.DEVNULL,
@@ -194,6 +208,8 @@ async def _run_program[Answer](
     finally:
         listening.cancel()
         await _end(process)
+    if process.returncode == _NOT_STARTED:
+        raise EditFailed("FFmpeg could not be started.")
     if process.returncode != 0:
         # The program's own words are for the operator's log only.
         logger.warning("%s exited with status %s and said %r", program.name, process.returncode, said[-_LOGGED:])

@@ -1,13 +1,15 @@
 from __future__ import annotations
 
 import asyncio
+import subprocess
+import sys
 import textwrap
 import time
 from pathlib import Path
 
 import pytest
 
-from salience.studio.edit.ffmpeg import EditFailed, Media, MediaMissing, find_media, reading
+from salience.studio.edit.ffmpeg import EditFailed, FileRefused, Media, MediaMissing, find_media, reading
 from support.studio_clips import FFMPEG, FFPROBE, alive, ffmpeg, ffprobe, needs_ffmpeg, pretend_program
 
 ODD_NAMES = [
@@ -271,6 +273,45 @@ async def test_a_cancel_ends_the_program_and_all_it_started(tmp_path: Path) -> N
 
     assert await gone(child)
     assert names_in(out.parent) == []
+
+
+WORKER = """
+import asyncio, sys
+from pathlib import Path
+from salience.studio.edit import ffmpeg
+
+ffmpeg._ALARM_ROOM_SECONDS = 1
+program = Path(sys.argv[1])
+asyncio.run(ffmpeg.Media(program, program).run(["-i", "x", "-"], hard_seconds=2, idle_seconds=60))
+"""
+
+
+@pytest.mark.asyncio
+async def test_the_time_limit_holds_when_the_worker_is_killed(tmp_path: Path) -> None:
+    program = pretend_program(tmp_path / "ffmpeg", HANGS + "time.sleep(60)")
+    sources = Path(__file__).parents[2] / "src"
+    worker = subprocess.Popen([sys.executable, "-c", WORKER, program], env={"PYTHONPATH": str(sources)})
+    hung = await pid_from(tmp_path / "pid")
+
+    worker.kill()
+    worker.wait()
+
+    assert alive(hung)
+    await asyncio.sleep(3)
+    assert await gone(hung)
+
+
+@pytest.mark.asyncio
+async def test_a_program_that_is_not_there_is_not_the_files_fault(tmp_path: Path) -> None:
+    broken = tmp_path / "broken"
+    broken.write_bytes(b"\x00 not a program")
+    broken.chmod(0o755)
+
+    for program in (tmp_path / "missing", broken):
+        with pytest.raises(EditFailed) as failed:
+            await Media(program, program).run(["-i", "x", "-"], hard_seconds=5)
+        assert str(failed.value) == "FFmpeg could not be started."
+        assert not isinstance(failed.value, FileRefused)
 
 
 @needs_ffmpeg
