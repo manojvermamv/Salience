@@ -221,6 +221,7 @@ The worker it starts ([dev_local_worker.py](../../scripts/dev_local_worker.py)) 
 - Every host in `DATABASE_URL`, and any `hostaddr`, is `127.0.0.1`, `localhost` or `::1`, and the URL names no `service`. `PGHOST`, `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE` are not set.
 - `TEMPORAL_TARGET` and `MOCK_EFFECT_PROVIDER_URL`, and `OBJECT_STORE_ENDPOINT` when set, point at a loopback host.
 - `RESEARCH_RSS_FEED_URLS` and `RESEARCH_RSS_SEARCH_URLS` are empty, unless `SALIENCE_DEV_LIVE_RESEARCH` is `1`. Then every feed and search URL's host must be listed in `RESEARCH_ALLOWED_DOMAINS` (comma-separated). `SALIENCE_DEV_LIVE_RESEARCH` itself must be unset, `0` or `1`.
+- `RELEVANCE_JUDGE_COMMAND` is the absolute path of an executable file when any feed or search URL is set. It names the program that checks sources are about the topic; `up` fills it in when it is empty (see "The topic check" below).
 
 Live research is off by default; turning it on lets the stack send read-only GET requests to the listed hosts to fetch research text. The worker reads these settings only when it starts, so run `down` first if the stack is already up:
 
@@ -229,6 +230,10 @@ SALIENCE_DEV_LIVE_RESEARCH=1 \
 RESEARCH_RSS_SEARCH_URLS='https://www.bing.com/news/search?q={topic}&format=rss&setlang={language}' \
 RESEARCH_ALLOWED_DOMAINS=www.bing.com MOCK_PORT=8091 scripts/dev-local-stack.sh up
 ```
+
+**The topic check.** A source counts only when a program that reads for meaning says it is about the goal's topic; sharing a word is not enough. With live research on and `RELEVANCE_JUDGE_COMMAND` empty, `up` builds the one in [tools/relevance-judge](../../tools/relevance-judge/main.swift) into `$STATE_DIR/bin` and prints `topic check: <path>`. It uses the language model built into macOS, so it is free, needs no account, and sends nothing off the Mac. It needs macOS 26 or later with Apple Intelligence turned on, and Xcode to build it. If it cannot be built or cannot run here, `up` stops before it starts anything and says why. It takes about a second per source. It is strict: it leaves out some articles that are on topic rather than let one in that is not. The model sometimes declines to answer; those articles count as not checked and are left out.
+
+To use another program, set `RELEVANCE_JUDGE_COMMAND` to its absolute path; `up` then builds nothing. The program reads one `RelevanceRequest@v1` JSON object on stdin and writes one `RelevanceResult@v1` object on stdout, with one verdict per source, in order: `about`, `not_about` or `unchecked`.
 
 Listed hosts are matched as written, so list them in lower case. A listed private address (such as `127.0.0.1` or `10.0.0.5`) is refused. A search URL sends the video's topic, language and region to the listed host in its query string.
 

@@ -1,10 +1,14 @@
-"""The local dev worker refuses live research unless a person turns it on."""
+"""The local dev worker refuses live research unless a person turns it on, and never without a topic check."""
 import importlib.util
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
-SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "dev_local_worker.py"
+SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
+SCRIPT = SCRIPTS / "dev_local_worker.py"
 _spec = importlib.util.spec_from_file_location("dev_local_worker", SCRIPT)
 dev_local_worker = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(dev_local_worker)
@@ -24,6 +28,8 @@ def problems(**settings: str) -> list[str]:
 
 
 def live(**settings: str) -> list[str]:
+    # Any program will do for the judge: the guard checks that it can be run, not what it answers.
+    settings = {"RELEVANCE_JUDGE_COMMAND": sys.executable} | settings
     return problems(SALIENCE_DEV_LIVE_RESEARCH="1", **settings)
 
 
@@ -95,3 +101,121 @@ def test_listed_private_addresses_are_refused(name, netloc, host):
     assert live(**{name: url, "RESEARCH_ALLOWED_DOMAINS": host}) == [
         f"{name} host {host} is a private network address"
     ]
+
+
+@pytest.mark.parametrize("name", FEED_SETTINGS)
+def test_live_feeds_need_a_topic_check(name):
+    assert live(
+        **{name: SEARCH, "RESEARCH_ALLOWED_DOMAINS": "www.bing.com", "RELEVANCE_JUDGE_COMMAND": ""}
+    ) == [
+        "RELEVANCE_JUDGE_COMMAND must name the program that checks sources are about the topic "
+        "when SALIENCE_DEV_LIVE_RESEARCH=1"
+    ]
+
+
+def test_no_topic_check_is_needed_without_live_feeds():
+    assert live(RELEVANCE_JUDGE_COMMAND="") == []
+
+
+@pytest.mark.parametrize("command", ["relative", "missing", "directory", "not executable", "blank"])
+def test_topic_check_must_be_an_absolute_executable_file(command, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    for name, mode in (("judge", 0o755), ("notes.txt", 0o644)):
+        (tmp_path / name).write_text("#!/bin/sh\n")
+        (tmp_path / name).chmod(mode)
+    value = {
+        "relative": "judge",
+        "missing": str(tmp_path / "gone"),
+        "directory": str(tmp_path),
+        "not executable": str(tmp_path / "notes.txt"),
+        "blank": " ",
+    }[command]
+    assert live(
+        RESEARCH_RSS_SEARCH_URLS=SEARCH,
+        RESEARCH_ALLOWED_DOMAINS="www.bing.com",
+        RELEVANCE_JUDGE_COMMAND=value,
+    ) == ["RELEVANCE_JUDGE_COMMAND must be an absolute path to an executable file"]
+
+
+def stack_up(tmp_path: Path, swiftc: str, **settings: str) -> subprocess.CompletedProcess[str]:
+    """Run `up` with a stand-in Swift compiler. It cannot get past PostgreSQL, whose binaries are missing."""
+    tools = tmp_path / "tools"
+    tools.mkdir(exist_ok=True)
+    (tools / "swiftc").write_text(f"#!/bin/sh\necho called >>{tmp_path}/swiftc-calls\n{swiftc}\n")
+    (tools / "swiftc").chmod(0o755)
+    environ = {
+        "HOME": str(tmp_path),
+        "PATH": f"{tools}:{os.environ['PATH']}",
+        "PG_BIN": str(tmp_path / "no-postgres"),
+        "PG_PORT": "55598",
+        "SALIENCE_DEV_LIVE_RESEARCH": "1",
+        "RESEARCH_RSS_SEARCH_URLS": SEARCH,
+        "RESEARCH_ALLOWED_DOMAINS": "www.bing.com",
+    }
+    return subprocess.run(
+        ["bash", str(SCRIPTS / "dev-local-stack.sh"), "up", str(tmp_path / "state")],
+        env=environ | settings,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+
+def built(check: str) -> str:
+    """A compiler that writes a judge whose --check runs the given shell line."""
+    return (
+        'while [ "$1" != -o ]; do shift; done\n'
+        f"printf '#!/bin/sh\\n[ \"$1\" = --check ] || exit 9\\n{check}\\n' >\"$2\"\n"
+        'chmod 755 "$2"'
+    )
+
+
+READY = built("echo ready")
+
+
+def test_up_builds_the_topic_check_once(tmp_path):
+    judge = tmp_path / "state" / "bin" / "relevance-judge"
+    for _ in range(2):
+        assert f"topic check: {judge}\n" in stack_up(tmp_path, READY).stdout
+    assert (tmp_path / "swiftc-calls").read_text() == "called\n"
+
+
+def test_up_rebuilds_a_topic_check_older_than_its_source(tmp_path):
+    stack_up(tmp_path, READY)
+    os.utime(tmp_path / "state" / "bin" / "relevance-judge", (0, 0))
+    stack_up(tmp_path, READY)
+    assert (tmp_path / "swiftc-calls").read_text() == "called\ncalled\n"
+
+
+def test_up_stops_when_the_topic_check_cannot_be_built(tmp_path):
+    result = stack_up(tmp_path, "echo no such module >&2; exit 1")
+    log = tmp_path / "state" / "logs" / "relevance-judge.log"
+    assert (result.returncode, result.stdout) == (1, "")
+    assert result.stderr == (
+        f"the topic check could not be built, so live research cannot start; see {log}\n"
+    )
+    assert log.read_text() == "no such module\n"
+    assert not (tmp_path / "state" / "bin" / "relevance-judge").exists()
+
+
+def test_up_stops_when_the_topic_check_cannot_judge(tmp_path):
+    result = stack_up(tmp_path, built("echo the model is not ready; exit 1"))
+    assert (result.returncode, result.stdout) == (1, "")
+    assert result.stderr == (
+        "the topic check cannot run here, so live research cannot start: the model is not ready\n"
+    )
+
+
+def test_up_uses_the_topic_check_it_is_given(tmp_path):
+    result = stack_up(tmp_path, READY, RELEVANCE_JUDGE_COMMAND="/opt/judge")
+    assert "topic check: /opt/judge\n" in result.stdout
+    assert not (tmp_path / "swiftc-calls").exists()
+
+
+@pytest.mark.parametrize(
+    "offline", [{"SALIENCE_DEV_LIVE_RESEARCH": "0"}, {"RESEARCH_RSS_SEARCH_URLS": " , "}]
+)
+def test_up_builds_no_topic_check_offline(tmp_path, offline):
+    result = stack_up(tmp_path, READY, **offline)
+    assert "topic check" not in result.stdout + result.stderr
+    assert not (tmp_path / "swiftc-calls").exists()

@@ -2,6 +2,7 @@
 # Local fixture stack without Docker: PostgreSQL 17, Temporal dev server, mock provider,
 # worker and API, all on loopback. Usage: dev-local-stack.sh up|down|status [STATE_DIR]
 # Optional env: PG_BIN, PG_PORT (55432), TEMPORAL_PORT (7233), MOCK_PORT (8081), API_PORT (8000).
+# Live research also needs RELEVANCE_JUDGE_COMMAND; when it is empty, up builds this Mac's own.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -146,6 +147,32 @@ research_line() {  # what the running worker researches on, as recorded when up 
   fi
 }
 
+prepare_topic_check() {  # live research only: have a program that can check sources are about the topic
+  local judge="${RELEVANCE_JUDGE_COMMAND:-}" source="$REPO/tools/relevance-judge/main.swift" answer
+  if [ "${SALIENCE_DEV_LIVE_RESEARCH:-}" != 1 ] \
+    || [ -z "$(list_items "${RESEARCH_RSS_FEED_URLS:-},${RESEARCH_RSS_SEARCH_URLS:-}")" ]; then
+    return 0
+  fi
+  if [ -z "$judge" ]; then
+    judge="$STATE_DIR/bin/relevance-judge"
+    if ! [ "$judge" -nt "$source" ]; then
+      mkdir -p "$STATE_DIR/bin"
+      if ! swiftc "$source" -o "$judge.new" >"$LOGS/relevance-judge.log" 2>&1; then
+        rm -f "$judge.new"
+        echo "the topic check could not be built, so live research cannot start; see $LOGS/relevance-judge.log" >&2
+        exit 1
+      fi
+      mv "$judge.new" "$judge"
+    fi
+    if ! answer="$("$judge" --check 2>&1)"; then
+      echo "the topic check cannot run here, so live research cannot start: $answer" >&2
+      exit 1
+    fi
+    export RELEVANCE_JUDGE_COMMAND="$judge"
+  fi
+  echo "topic check: $judge"
+}
+
 app_env() {
   DATABASE_URL="$DB_URL_BASE/salience" \
   TEMPORAL_TARGET="127.0.0.1:$TEMPORAL_PORT" \
@@ -165,6 +192,9 @@ up() {
     (umask 077; openssl rand -hex 24 >"$TOKEN_FILE")
   fi
   chmod 600 "$TOKEN_FILE"
+
+  # Before anything starts, so a refusal leaves nothing running. A running worker keeps the one it has.
+  if ! owned_pid worker >/dev/null; then prepare_topic_check; fi
 
   # PostgreSQL
   if pg_running; then
