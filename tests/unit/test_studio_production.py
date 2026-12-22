@@ -77,7 +77,8 @@ def test_a_production_reads_back_from_its_json_as_the_same_production() -> None:
 
 def test_a_goal_can_leave_every_video_setting_out() -> None:
     settings = VideoSettings()
-    assert (settings.aspect, settings.pace, settings.music, settings.item_limit_micros) == ("9:16", "steady", "quiet", 0)
+    assert (settings.aspect, settings.pace, settings.music) == ("9:16", "steady", "quiet")
+    assert settings.item_limit_micros == 0
     # An owner must be able to keep the finished video to themselves, so share-alike is asked for by name.
     assert "cc-by" in settings.licences and "cc-by-sa" not in settings.licences
 
@@ -196,7 +197,7 @@ def test_a_late_result_for_an_old_wish_does_not_count_for_the_new_one() -> None:
     video = production()
     started = ready(video, ARM, state="working")
     after = apply(video, SetShot(shot_id="arm", wanted="A robot arm paints a door"))
-    ended = started.model_copy(update={"state": "ready", "file_sha256": "e" * 64})
+    ended = started.model_copy(update={"state": "ready", "charged_micros": 0, "file_sha256": "e" * 64})
 
     assert current_take(after, ARM, (ended,)) is None
 
@@ -243,6 +244,29 @@ def test_a_newer_wish_for_the_same_part_ends_an_older_choice() -> None:
     assert left(SetVoice(voices={"mac-voice": "Serena"})) == everything - {LINES[0]}
     assert left(SetCharacter(character_id="maya", voices={"mac-voice": "Fiona"})) == everything - {LINES[2]}
     assert left(SetVoice(manner="excited")) == everything - {LINES[0], LINES[2]}
+
+
+@pytest.mark.parametrize(
+    "same",
+    [
+        SetShot(shot_id="arm", wanted="A robot arm welds a car door", search=("robot welding",), seconds=4, join="cut"),
+        SetShot(shot_id="arm", wanted="A robot arm welds a car door"),
+        SetLine(line_id="one", text="This arm has never welded before.", speaker=NARRATOR),
+        SetLook(look="calm daylight", aspect="9:16", pace="steady"),
+        SetVoice(voices={"mac-voice": "Daniel"}, manner=""),
+        SetCharacter(character_id="maya", looks="a welder in a blue jacket", voices={"mac-voice": "Moira"}),
+        SetMusic(music="quiet", mood="calm piano"),
+    ],
+    ids=lambda change: change.kind,
+)
+def test_saying_again_what_is_already_so_changes_nothing(same: Change) -> None:
+    """A client may send back everything it was shown. That is no reason to pay for anything again."""
+    video = production()
+    kept = tuple(ready(video, part) for part in parts(video))
+    for take in kept:
+        video = apply(video, ChooseTake(take_id=take.take_id), kept)
+    video = apply(video, LockShot(shot_id="arm"), kept)
+    assert apply(video, same) == video
 
 
 # --- What a change may do
@@ -312,9 +336,10 @@ def test_a_change_that_makes_no_sense_is_refused_with_a_sentence(change: Change,
 
 
 def test_a_mood_for_a_video_without_music_is_refused() -> None:
-    assert refusal(production(music=None, settings=VideoSettings(music="none", cast=production().settings.cast)), SetMusic(
-        mood="calm"
-    )) == "This video has no music. Say first whether it should be quiet or lively."
+    silent = apply(production(), SetMusic(music="none"))
+    assert refusal(silent, SetMusic(mood="calm")) == (
+        "This video has no music. Say first whether it should be quiet or lively."
+    )
 
 
 def test_a_locked_shot_refuses_what_would_change_its_picture_and_nothing_else() -> None:
@@ -495,13 +520,11 @@ def test_any_video_that_fits_is_placed_without_a_gap_an_overlap_or_a_needless_ne
             shot_id = next(other.shot_id for other in lines if other.line_id == line.line_id)
             assert before <= line.start_ms and line.end_ms <= ends[shot_id]
             before = line.end_ms
-        fits = [
-            (take.seconds or 0) * fps >= shot.frames >= 1.5 * fps for take, shot in zip(clips, placed.shots, strict=True)
-        ]
         assert all(shot.frames >= 1.5 * fps for shot in placed.shots)
-        if sum((take.seconds or 0) * fps - 1 for take in clips) >= seconds * fps and not lines:
+        usable = [(take.seconds or 0) * fps for take in clips]
+        if not lines and min(usable) >= 1.5 * fps and sum(length - 1 for length in usable) >= seconds * fps:
             capped += 1
-            assert all(fits) or any((take.seconds or 0) < 1.5 for take in clips)
+            assert all(shot.frames <= length for shot, length in zip(placed.shots, usable, strict=True))
     assert placed_videos > 200 and capped > 10
 
 
@@ -564,11 +587,14 @@ def test_a_chosen_take_that_cannot_cover_its_shot_is_for_a_person_to_decide() ->
 
 def test_a_take_says_whether_it_cost_more_than_was_held() -> None:
     video = production()
-    assert ready(video, ARM, paid=True, price_micros=100, charged_micros=100).above_hold_micros == 0
-    assert ready(video, ARM, paid=True, price_micros=100, charged_micros=130).above_hold_micros == 30
-    assert ready(video, ARM, state="unknown", paid=True, price_micros=100).above_hold_micros == 0
+    assert ready(video, ARM, price_micros=100, charged_micros=100).above_hold_micros == 0
+    assert ready(video, ARM, price_micros=100, charged_micros=130).above_hold_micros == 30
+    assert ready(video, ARM, state="unknown", price_micros=100).above_hold_micros == 0
 
 
-def test_a_ready_take_has_a_file() -> None:
+def test_a_take_says_how_it_ended() -> None:
     with pytest.raises(ValidationError, match="file"):
         ready(production(), ARM, file_sha256=None)
+    for state, charged in (("ready", None), ("failed", None), ("working", 5), ("unknown", 0)):
+        with pytest.raises(ValidationError, match="charge"):
+            ready(production(), ARM, state=state, charged_micros=charged)

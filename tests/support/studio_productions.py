@@ -41,7 +41,9 @@ def production(**changes: Any) -> Production:
             look="calm daylight",
             voices={"mac-voice": "Daniel"},
             cast=(
-                Character(character_id="maya", name="Maya", looks="a welder in a blue jacket", voices={"mac-voice": "Moira"}),
+                Character(
+                    character_id="maya", name="Maya", looks="a welder in a blue jacket", voices={"mac-voice": "Moira"}
+                ),
                 Character(character_id="tom", name="Tom", looks="an engineer with grey hair"),
             ),
         ),
@@ -100,9 +102,9 @@ def take(
         "tool_name": "Free maker",
         "order": ORDER,
         "option": option(),
-        "paid": False,
         "state": state,
         "price_micros": 0,
+        "charged_micros": None if state in ("starting", "working", "unknown") else 0,
         "file_sha256": CLIP if state == "ready" else None,
         "made_at": START + timedelta(minutes=minutes),
     }

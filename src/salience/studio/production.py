@@ -273,12 +273,12 @@ class Take(_Model):
     tool_name: str
     order: Order  # exactly what was asked, so that the same can be asked again
     option: Option
-    paid: bool  # whether the tool charges, so that its price is held
+    budget_id: str | None = None  # what its price is held against; None for a free tool, which holds nothing
     run_job_id: str | None = None  # the canonical job of the run that started it, which the cost ledger asks for
     state: TakeState
     job_id: str | None = None  # the tool's number for it
     price_micros: Micros  # the most it can cost, which is what is held
-    charged_micros: int | None = Field(default=None, ge=0)  # None until it is settled
+    charged_micros: int | None = Field(default=None, ge=0)  # None until it has ended
     charge_is_estimate: bool = False  # the service did not say what it took, so the held price counts
     file_sha256: Sha256 | None = None
     seconds: float | None = Field(default=None, ge=0)  # how much of the file can be used, from `start_seconds` on
@@ -291,10 +291,16 @@ class Take(_Model):
     made_at: datetime  # when it was claimed
 
     @model_validator(mode="after")
-    def has_its_file(self) -> Take:
+    def says_how_it_ended(self) -> Take:
         if self.state == "ready" and self.file_sha256 is None:
             raise ValueError("a ready take has a file")
+        if self.unfinished == (self.charged_micros is not None):
+            raise ValueError("a take has a charge when it has ended, and not before")
         return self
+
+    @property
+    def paid(self) -> bool:
+        return self.budget_id is not None
 
     @property
     def unfinished(self) -> bool:
@@ -481,7 +487,7 @@ def _changed(production: Production, change: Change, takes: Sequence[Take]) -> P
     match change:
         case SetLine():
             line = _line(production, change.line_id)
-            new = _given(change, "text", "claim_ids", "speaker")
+            new = _differing(line, _given(change, "text", "claim_ids", "speaker"))
             if {"text", "speaker"} & new.keys():
                 new["chosen"] = None
             return _with_line(production, line.model_copy(update=new))
@@ -508,11 +514,14 @@ def _changed(production: Production, change: Change, takes: Sequence[Take]) -> P
             return _with_settings(production, _given(change, "look", "aspect", "pace"))
         case SetVoice():
             new = _given(change, "voices", "manner")
-            everyone = "manner" in new
-            if everyone:
+            if "manner" in new:
                 new["voice_manner"] = new.pop("manner")
+            new = _differing(production.settings, new)
+            after = _with_settings(production, new)
             # One speaker has one voice through a video, so no line may stay behind in the old one.
-            return _unchoose_lines(_with_settings(production, new), None if everyone else NARRATOR)
+            if "voice_manner" in new:
+                return _unchoose_lines(after, None)
+            return _unchoose_lines(after, NARRATOR) if new else after
         case SetCharacter():
             return _recast(production, change)
         case SetMusic():
@@ -529,6 +538,11 @@ def _given(change: BaseModel, *names: str) -> dict[str, Any]:
     if not given:
         raise ChangeRefused("This change does not say what to change.")
     return given
+
+
+def _differing(now: BaseModel, given: dict[str, Any]) -> dict[str, Any]:
+    """What is new in a change. Someone may send back all that they were shown, and only the rest is a new wish."""
+    return {name: value for name, value in given.items() if getattr(now, name) != value}
 
 
 def _line(production: Production, line_id: str) -> Line:
@@ -574,7 +588,7 @@ def _with_settings(production: Production, new: dict[str, Any]) -> Production:
 
 
 def _reshaped(production: Production, shot: Shot, change: SetShot) -> Shot:
-    new = _given(change, "wanted", "search", "camera", "characters", "seconds", "join")
+    new = _differing(shot, _given(change, "wanted", "search", "camera", "characters", "seconds", "join"))
     if new.keys() - {"seconds", "join"}:
         _unlocked(production, shot)
         new["chosen"] = None
@@ -625,8 +639,9 @@ def _recast(production: Production, change: SetCharacter) -> Production:
     cast = {character.character_id: character for character in production.settings.cast}
     if change.character_id not in cast:
         raise ChangeRefused("There is no such character in this video.")
-    new = _given(change, "looks", "pictures", "voices")
-    cast[change.character_id] = cast[change.character_id].model_copy(update=new)
+    character = cast[change.character_id]
+    new = _differing(character, _given(change, "looks", "pictures", "voices"))
+    cast[change.character_id] = character.model_copy(update=new)
     after = _with_settings(production, {"cast": tuple(cast.values())})
     return _unchoose_lines(after, change.character_id) if "voices" in new else after
 
@@ -642,9 +657,10 @@ def _retuned(production: Production, change: SetMusic) -> Production:
                 else "This video has no music. Say first whether it should be quiet or lively."
             )
         return _with_settings(production, {"music": kind}).model_copy(update={"music": None})
-    # Another kind of music starts afresh: the old mood and search words were for the old kind.
+    # Another kind of music starts afresh: the old mood, search words and choice were for the old kind.
     before = production.music if kind == production.settings.music and production.music else MusicPart()
-    music = before.model_copy(update=new | {"chosen": None})
+    new = _differing(before, new)
+    music = before.model_copy(update=new | {"chosen": None}) if new else before
     return _with_settings(production, {"music": kind}).model_copy(update={"music": music})
 
 
@@ -700,8 +716,11 @@ def timeline(production: Production, takes: Sequence[Take], *, fps: int = 30) ->
     total = lasts * fps
     shortest = math.ceil(SHORTEST_SHOT_SECONDS * fps)
     if len(shots) * shortest > total:
-        why_not = f"{len(shots)} shots of at least {SHORTEST_SHOT_SECONDS} seconds each do not fit into {lasts} seconds."
-        return Timeline(fps, why_not=why_not)
+        return Timeline(
+            fps,
+            why_not=f"{len(shots)} shots of at least {SHORTEST_SHOT_SECONDS} seconds each do not fit "
+            f"into {lasts} seconds.",
+        )
     speech = {line.line_id: _speech_ms(production, line, takes) for line in production.lines}
     over = {shot.shot_id: [line for line in production.lines if line.shot_id == shot.shot_id] for shot in shots}
 

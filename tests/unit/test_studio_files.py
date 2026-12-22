@@ -38,7 +38,9 @@ def mode(path: Path) -> int:
 
 
 @pytest.mark.asyncio
-async def test_a_file_is_kept_under_its_hash_and_only_for_its_owner(kept: StudioFiles, made: Path, tmp_path: Path) -> None:
+async def test_a_file_is_kept_under_its_hash_and_only_for_its_owner(
+    kept: StudioFiles, made: Path, tmp_path: Path
+) -> None:
     assert await kept.keep(made) == SHA256
 
     path = kept.path(SHA256)
