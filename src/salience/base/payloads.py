@@ -7,7 +7,7 @@ writes and another reads are checked statically. They change no stored shape.
 from typing import Any, Literal, NotRequired, TypedDict, final
 
 JobKey = Literal["research_job_id", "creative_job_id", "publication_job_id"]
-HaltableStage = Literal["creative", "publication"]
+HaltableStage = Literal["research", "creative", "publication"]
 
 
 class ClaimView(TypedDict):
@@ -45,7 +45,7 @@ class CycleData(TypedDict, total=False):
     publication_job_id: str
     stage_started_at: str  # ISO time the current stage's run started
     held_reason: str  # the sentence the cycle was held with
-    halt_requested_at: str  # ISO time a creative or publishing run was asked to stop
+    halt_requested_at: str  # ISO time a research, creative or publishing run was asked to stop
     halted_stage: HaltableStage  # whose run that was
     halt_failed: bool  # asking it to stop failed, so it may still be running
     opportunity_id: str

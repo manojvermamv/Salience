@@ -33,6 +33,7 @@ from salience.workflows.jobs import (
     build_worker,
 )
 from salience.workflows.intelligence import (
+    HEARTBEAT_THROTTLE,
     IntelligenceActivities,
     IntelligenceLoopWorkflow,
     IntelligenceWorkflowState,
@@ -255,6 +256,7 @@ def build_deployable_worker(
     return Worker(
         client,
         task_queue=task_queue,
+        max_heartbeat_throttle_interval=HEARTBEAT_THROTTLE,
         workflows=workflows,
         activities=activities,
     )

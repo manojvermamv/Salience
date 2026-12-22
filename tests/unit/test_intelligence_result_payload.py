@@ -1,7 +1,7 @@
 """A research run's output records the ids of the claims it proposed, which of its sources were about its topic
 and, for a video run, its research plan's status. A run with nothing on topic is refused after its fetch; one
 whose stage fails is recorded failed, with the failure's own words as its reason. The fetch stage says it is alive
-while it works, and runs recorded before that replay."""
+while it works, and runs recorded before that replay. A run asked to stop gives up the stage in progress."""
 
 from __future__ import annotations
 
@@ -16,12 +16,21 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+from temporalio.api.enums.v1 import PendingActivityState
 from temporalio.api.failure.v1 import Failure
 from temporalio.client import WorkflowHistory
 from temporalio.converter import DataConverter
-from temporalio.exceptions import ActivityError, ApplicationError, RetryState, TimeoutError, TimeoutType
+from temporalio.exceptions import (
+    ActivityError,
+    ApplicationError,
+    CancelledError,
+    RetryState,
+    TimeoutError,
+    TimeoutType,
+)
 from temporalio.testing import ActivityEnvironment
 from temporalio.worker import Replayer
+from temporalio.workflow import ActivityCancellationType
 
 from salience.workflows import intelligence
 from salience.workflows.intelligence import (
@@ -357,6 +366,14 @@ def test_fetch_without_a_relevance_record_adds_no_key(output: dict[str, Any]) ->
     assert "research_relevance" not in _fetch({"findings": [FINDING], **output})
 
 
+def _environment(*pending: tuple[str, PendingActivityState.ValueType]) -> ActivityEnvironment:
+    """An activity's surroundings, whose Temporal server knows its run's `pending` activities and their states."""
+    known = [SimpleNamespace(activity_id=activity_id, state=state) for activity_id, state in pending]
+    description = SimpleNamespace(raw_description=SimpleNamespace(pending_activities=known))
+    handle = SimpleNamespace(describe=AsyncMock(return_value=description))
+    return ActivityEnvironment(client=SimpleNamespace(get_workflow_handle=lambda *_, **__: handle))  # type: ignore[arg-type]
+
+
 async def _wait_for(condition: Callable[[], bool]) -> None:
     async with asyncio.timeout(5):
         while not condition():
@@ -379,7 +396,7 @@ async def test_fetch_says_it_is_alive_until_it_returns(monkeypatch: pytest.Monke
         await answer.wait()
         return {"findings": []}
 
-    environment = ActivityEnvironment()
+    environment = _environment()
     environment.on_heartbeat = lambda *details: beats.append(1)
     running = asyncio.ensure_future(environment.run(_fetching(research).fetch, _request()))
     await _wait_for(lambda: len(beats) >= 3)
@@ -401,7 +418,7 @@ async def test_fetch_goes_quiet_when_it_is_cancelled_or_fails(monkeypatch: pytes
         await fail.wait()
         raise RuntimeError("refused")
 
-    environment = ActivityEnvironment()
+    environment = _environment()
     environment.on_heartbeat = lambda *details: beats.append(1)
     running = asyncio.ensure_future(environment.run(_fetching(research).fetch, _request()))
     await _wait_for(lambda: len(beats) >= 3)
@@ -415,6 +432,36 @@ async def test_fetch_goes_quiet_when_it_is_cancelled_or_fails(monkeypatch: pytes
     assert await _no_more(beats)
 
 
+STARTED = PendingActivityState.PENDING_ACTIVITY_STATE_STARTED
+CANCEL_REQUESTED = PendingActivityState.PENDING_ACTIVITY_STATE_CANCEL_REQUESTED
+
+
+@pytest.mark.asyncio
+async def test_fetch_that_was_asked_to_stop_stores_nothing_it_read() -> None:
+    # The request reaches the activity with its next heartbeat; the reading can end before that.
+    async def research() -> dict[str, Any]:
+        return {"findings": [FINDING]}
+
+    activities = _fetching(research)
+    environment = _environment(("another", STARTED), ("test", CANCEL_REQUESTED))
+    with pytest.raises(ApplicationError) as stopped:
+        await environment.run(activities.fetch, _request())
+
+    assert stopped.value.non_retryable
+    assert activities._state.repository.mock_calls == []  # type: ignore[attr-defined]
+
+
+@pytest.mark.asyncio
+async def test_fetch_that_was_not_asked_to_stop_stores_what_it_read() -> None:
+    async def research() -> dict[str, Any]:
+        return {"findings": [FINDING]}
+
+    environment = _environment(("another", CANCEL_REQUESTED), ("test", STARTED))
+    payload = await environment.run(_fetching(research).fetch, _request())
+
+    assert [item["evidence_id"] for item in payload["observations"]] == ["evidence-1"]
+
+
 class _Stages:
     """Runs the workflow's own code with stand-in activities, recording each stage it schedules."""
 
@@ -426,6 +473,9 @@ class _Stages:
         self.patches: list[str] = []
         # Patches a run being replayed was recorded without.
         self.recorded_without: set[str] = set()
+        # What happens while a stage is in progress, by stage.
+        self.during: dict[str, Callable[[IntelligenceLoopWorkflow], Awaitable[None]]] = {}
+        self.workflow = IntelligenceLoopWorkflow()
         monkeypatch.setattr(intelligence.workflow, "execute_activity", self._execute)
         monkeypatch.setattr(intelligence.workflow, "patched", self._patched)
 
@@ -437,19 +487,28 @@ class _Stages:
         stage = name.removeprefix("salience.intelligence.")
         self.scheduled.append(stage)
         self.options[stage] = options
+        if stage in self.during:
+            try:
+                await self.during[stage](self.workflow)
+            except asyncio.CancelledError:
+                # What the workflow gets when an activity it waited for says it was cancelled.
+                raise _activity_error(CancelledError("Cancelled")) from None
         if stage == "fetch":
             return dict(self.fetched)
         if stage == "complete":
             self.completed_with = argument
             return IntelligenceLoopResult(state="completed", job_id="j", trace_id="t")
+        if stage == "cancel":
+            return IntelligenceLoopResult(state="cancelled", job_id="j", trace_id="t")
         return argument
 
-    def run(self, *, video: bool = False) -> None:
-        asyncio.run(IntelligenceLoopWorkflow().run(_request(video)))
+    def run(self, *, video: bool = False) -> IntelligenceLoopResult:
+        return asyncio.run(self.workflow.run(_request(video)))
 
 
 FETCH_TIME_BUDGET = "structured-rss-fetch-time-budget-v1"
 RELEVANCE_REFUSAL = "research-relevance-refusal-v1"
+RESEARCH_STOP = "research-stop-v1"
 ALL_STAGES = ["fetch", "normalize", "rank", "strategy", "queue", "packages", "claims", "brief", "complete"]
 
 
@@ -475,7 +534,7 @@ def test_a_run_with_nothing_on_topic_is_refused_after_its_fetch(
     assert stages.completed_with["denial_reason"] == reason
     assert stages.completed_with["research_relevance"] == relevance
     # Older code refused such a video run too, so only a standard run needs a marker to replay as it was recorded.
-    assert stages.patches == [FETCH_TIME_BUDGET if video else RELEVANCE_REFUSAL]
+    assert stages.patches == [RESEARCH_STOP, FETCH_TIME_BUDGET if video else RELEVANCE_REFUSAL]
 
 
 def test_a_standard_run_recorded_without_the_refusal_goes_on_as_it_did(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -541,6 +600,103 @@ def test_fetch_may_take_two_minutes_but_never_goes_quiet_for_ten_seconds(
         assert stages.options[stage].get("heartbeat_timeout") is None
 
 
+A_SOURCE = {"observations": [{"evidence_id": "e"}]}
+STOPPABLE_STAGES = ALL_STAGES[:-1]
+
+
+@pytest.mark.parametrize("stage", STOPPABLE_STAGES)
+def test_a_run_asked_to_stop_gives_up_the_stage_in_progress(monkeypatch: pytest.MonkeyPatch, stage: str) -> None:
+    async def stop(workflow: IntelligenceLoopWorkflow) -> None:
+        asyncio.get_running_loop().call_soon(workflow.request_cancellation)
+        async with asyncio.timeout(5):
+            await asyncio.Event().wait()
+
+    stages = _Stages(monkeypatch, A_SOURCE)
+    stages.during = {stage: stop}
+
+    assert stages.run().state == "cancelled"
+    assert stages.scheduled == [*STOPPABLE_STAGES[: STOPPABLE_STAGES.index(stage) + 1], "cancel"]
+    # The run waits until the stage has really ended, so it is not called cancelled while the judge still reads.
+    assert stages.options[stage]["cancellation_type"] == ActivityCancellationType.WAIT_CANCELLATION_COMPLETED
+
+
+@pytest.mark.parametrize("stage", STOPPABLE_STAGES)
+def test_a_stage_that_ended_just_before_the_stop_is_the_last(monkeypatch: pytest.MonkeyPatch, stage: str) -> None:
+    async def stop(workflow: IntelligenceLoopWorkflow) -> None:
+        workflow.request_cancellation()
+
+    stages = _Stages(monkeypatch, A_SOURCE)
+    stages.during = {stage: stop}
+
+    assert stages.run().state == "cancelled"
+    assert stages.scheduled == [*STOPPABLE_STAGES[: STOPPABLE_STAGES.index(stage) + 1], "cancel"]
+
+
+def test_a_stage_that_fails_after_the_stop_leaves_the_run_cancelled(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Its worker died, or the fetch saw the request before its cancellation arrived.
+    async def stop_and_fail(workflow: IntelligenceLoopWorkflow) -> None:
+        workflow.request_cancellation()
+        raise _activity_error(ApplicationError("source request failed with HTTP 403"))
+
+    stages = _Stages(monkeypatch, A_SOURCE)
+    stages.during = {"fetch": stop_and_fail}
+
+    assert stages.run().state == "cancelled"
+    assert stages.scheduled == ["fetch", "cancel"]
+
+
+def test_a_second_request_to_stop_changes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A stage held after 15 minutes is asked to stop, and asked again when its cycle is ended.
+    cancelled = []
+
+    async def stop_twice(workflow: IntelligenceLoopWorkflow) -> None:
+        loop = asyncio.get_running_loop()
+        for delay in (0, 0.01):
+            loop.call_later(delay, workflow.request_cancellation)
+        while len(cancelled) < 2:
+            try:
+                async with asyncio.timeout(0.1):
+                    await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.append(True)
+            except builtins.TimeoutError:
+                break
+        raise asyncio.CancelledError
+
+    stages = _Stages(monkeypatch, A_SOURCE)
+    stages.during = {"fetch": stop_twice}
+
+    assert stages.run().state == "cancelled"
+    assert (stages.scheduled, cancelled) == (["fetch", "cancel"], [True])
+
+
+def test_a_run_asked_to_stop_before_its_first_stage_starts_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    stages = _Stages(monkeypatch, A_SOURCE)
+    stages.workflow.request_cancellation()
+
+    assert stages.run().state == "cancelled"
+    assert stages.scheduled == ["cancel"]
+
+
+def test_a_run_recorded_before_the_stop_reached_its_stage_lets_the_stage_finish(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    finished = []
+
+    async def stop(workflow: IntelligenceLoopWorkflow) -> None:
+        asyncio.get_running_loop().call_soon(workflow.request_cancellation)
+        await asyncio.sleep(0.01)
+        finished.append(True)
+
+    stages = _Stages(monkeypatch, A_SOURCE)
+    stages.recorded_without = {RESEARCH_STOP}
+    stages.during = {"fetch": stop}
+
+    assert stages.run().state == "cancelled"
+    assert (stages.scheduled, finished) == (["fetch", "cancel"], [True])
+    assert stages.options["fetch"]["cancellation_type"] == ActivityCancellationType.TRY_CANCEL
+
+
 def _payloads(*values: Any) -> dict[str, Any]:
     encoding = base64.b64encode(b"json/plain").decode()
     return {
@@ -552,12 +708,15 @@ def _payloads(*values: Any) -> dict[str, Any]:
 
 
 PATCHED = "patched"
+SIGNALLED = "signalled"
+CANCELLED = object()
 
 
 def _recorded_history(request: IntelligenceLoopRequest, steps: list[tuple[str, Any]]) -> WorkflowHistory:
     """A finished research run's history as Temporal keeps it: each stage it scheduled, with that stage's result.
 
-    A `(PATCHED, name)` step is the marker the workflow left there for that patch.
+    A `(PATCHED, name)` step is the marker the workflow left there for that patch. After `(SIGNALLED, None)` the
+    run is asked to stop while the next stage is in progress; a stage whose result is `CANCELLED` was given up.
     """
     events: list[dict[str, Any]] = []
 
@@ -596,7 +755,11 @@ def _recorded_history(request: IntelligenceLoopRequest, steps: list[tuple[str, A
     )
     turn = workflow_turn()
     scheduled_stages = 0
+    signalled = False
     for stage, result in steps:
+        if stage == SIGNALLED:
+            signalled = True
+            continue
         if stage == PATCHED:
             marker = {"patch-data": _payloads({"id": result, "deprecated": False})}
             add(
@@ -616,11 +779,22 @@ def _recorded_history(request: IntelligenceLoopRequest, steps: list[tuple[str, A
                 "workflowTaskCompletedEventId": turn,
             },
         )
+        asked = ""
+        if signalled:
+            signalled = False
+            add("WORKFLOW_EXECUTION_SIGNALED", {"signalName": "request_cancellation", "input": {}})
+            turn = workflow_turn()
+            if result is CANCELLED:
+                asked = add(
+                    "ACTIVITY_TASK_CANCEL_REQUESTED",
+                    {"scheduledEventId": scheduled, "workflowTaskCompletedEventId": turn},
+                )
         started = add("ACTIVITY_TASK_STARTED", {"scheduledEventId": scheduled, "attempt": 1})
-        add(
-            "ACTIVITY_TASK_COMPLETED",
-            {"scheduledEventId": scheduled, "startedEventId": started, "result": _payloads(result)},
-        )
+        ended = {"scheduledEventId": scheduled, "startedEventId": started}
+        if result is CANCELLED:
+            add("ACTIVITY_TASK_CANCELED", {**ended, "latestCancelRequestedEventId": asked})
+        else:
+            add("ACTIVITY_TASK_COMPLETED", {**ended, "result": _payloads(result)})
         turn = workflow_turn()
     add("WORKFLOW_EXECUTION_COMPLETED", {"result": _payloads(steps[-1][1]), "workflowTaskCompletedEventId": turn})
     return WorkflowHistory.from_json("recorded", {"events": events})
@@ -668,5 +842,25 @@ async def test_a_run_refused_with_nothing_on_topic_replays(video: bool) -> None:
     fetched = ("fetch", FETCHED_NONE_ABOUT)
     steps = [(PATCHED, FETCH_TIME_BUDGET), fetched] if video else [fetched, (PATCHED, RELEVANCE_REFUSAL)]
     history = _recorded_history(_request(video=video), [*steps, ("complete", OLD_RESULT)])
+
+    await Replayer(workflows=[IntelligenceLoopWorkflow]).replay_workflow(history)
+
+
+STOPPED_RESULT = {"state": "cancelled", "job_id": "j", "trace_id": "t"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "steps",
+    [
+        # Before stops reached the stage in progress, it finished first.
+        [(SIGNALLED, None), ("fetch", A_SOURCE)],
+        [(PATCHED, RESEARCH_STOP), (SIGNALLED, None), ("fetch", CANCELLED)],
+        [(PATCHED, RESEARCH_STOP), ("fetch", A_SOURCE), (SIGNALLED, None), ("normalize", CANCELLED)],
+    ],
+    ids=["before-stops-reached-it", "in-its-fetch", "later"],
+)
+async def test_a_run_that_was_asked_to_stop_replays(steps: list[tuple[str, Any]]) -> None:
+    history = _recorded_history(_request(), [*steps, ("cancel", STOPPED_RESULT)])
 
     await Replayer(workflows=[IntelligenceLoopWorkflow]).replay_workflow(history)
