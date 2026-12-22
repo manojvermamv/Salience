@@ -435,15 +435,16 @@ async def test_a_refusal_does_not_hide_what_another_worker_started(video, higgsf
 @pytest.mark.asyncio
 @pytest.mark.parametrize("answer", ["late", "lost"])
 async def test_a_refusal_is_no_zero_while_another_worker_may_have_a_clip(answer, video, higgsfield, tmp_path) -> None:
-    option = await first_option(video, shot(), tmp_path)
+    order = shot(first_frame=picture(tmp_path, "first"))  # it gets another address if it is ever sent again
+    option = await first_option(video, order, tmp_path)
     busy = json_reply({"detail": "x"}, 429)
     higgsfield.instead(Reply(busy.status, busy.body, busy.headers, wait_seconds=0.3), header="idempotency-key")
-    first = asyncio.create_task(video.start(shot(), option, "take-1", tmp_path))
+    first = asyncio.create_task(video.start(order, option, "take-1", tmp_path))
     while higgsfield.starts() < 1:
         await asyncio.sleep(0.01)
     late = Reply(lost=True, wait_seconds=1.0 if answer == "late" else 0.05)
     higgsfield.instead(late, header="idempotency-key", after_handling=True)
-    second = asyncio.create_task(video.start(shot(), option, "take-1", tmp_path))
+    second = asyncio.create_task(video.start(order, option, "take-1", tmp_path))
 
     refused = await first
 
@@ -451,7 +452,7 @@ async def test_a_refusal_is_no_zero_while_another_worker_may_have_a_clip(answer,
     assert (refused.state, refused.charged_micros) == ("unknown", None)
     with pytest.raises(ToolBroken):
         await second
-    assert (await video.start(shot(), option, "take-1", tmp_path)).state == "working"
+    assert (await video.start(order, option, "take-1", tmp_path)).state == "working"
     assert len(higgsfield.jobs) == 1
 
 
