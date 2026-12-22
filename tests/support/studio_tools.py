@@ -7,7 +7,7 @@ import asyncio
 import json
 import sys
 import textwrap
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date
@@ -60,6 +60,8 @@ class ScriptedTool:
         charge: Charge = FREE,
         check: str | Exception | float | None = None,
         plan: Plan | Exception | float | None = None,
+        secrets: Sequence[str] = (),
+        hosts: Sequence[str] = (),
     ) -> None:
         self.card = ToolCard(
             tool_id=tool_id,
@@ -70,6 +72,8 @@ class ScriptedTool:
             charge=charge,
             cancel="never",
             same_key_same_job=True,
+            secrets=tuple(secrets),
+            hosts=tuple(hosts),
         )
         self._check = check
         self._plan = plan
@@ -289,6 +293,8 @@ class PaidMaker:
             differs.append("It cannot follow a camera move, so that is left out.")
         if order.first_frame or order.last_frame:
             differs.append("It cannot begin or end with a given picture, so that is left out.")
+        if order.seed is not None:
+            differs.append("It takes no seed, so making it again gives another clip.")
         price = round(order.seconds * 50_000)
         settings = {"prompt": order.wanted, "seconds": order.seconds}
         return Plan(options=(Option(settings=settings, price_micros=price, differs=tuple(differs)),))

@@ -38,8 +38,11 @@ _LONG_ANSWER = 1_000_000  # a plan or a job, which can hold a long text and the 
 _SHORT_ANSWER = 64_000
 _SENTENCE_LIMIT = 400  # the contract's, for `Sentence`
 _SAID_LIMIT = 300
-# What opens the worker's own doors. The names on a card are the program's choice, so these are refused.
-_THE_WORKERS_OWN = frozenset({"DATABASE_URL", "CONTROL_PLANE_TOKEN"})
+# How the names of the worker's own settings begin. The names on a card are the program's choice, so these are refused.
+_THE_WORKERS_OWN = tuple(
+    "DATABASE_ CONTROL_PLANE_ SALIENCE_ BASE_ WORKER_ TEMPORAL_ OBJECT_STORE_ MODEL_ RESEARCH_ RELEVANCE_ BROWSER_ "
+    "AWS_ MCP_ A2A_ CREATIVE_ STUDIO_ SYNTHESIA_ YOUTUBE_PUBLISHER_ MOCK_ TEST_ V4_".split()
+)
 # A shorter secret would turn up in good answers by chance.
 _SECRET_LOOKED_FOR = 8
 _LARGEST_NUMBER = 2**63 - 1  # the largest whole number the database can store
@@ -57,6 +60,10 @@ class _CheckAnswer(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     why_not: Sentence | None
+
+
+class ToolTooSlow(ToolBroken):
+    """A tool was ended for taking too long. It may be slow and still work, so this alone says little against it."""
 
 
 class _NotUsable(ValueError):
@@ -93,7 +100,7 @@ class ProgramTool:
         asking = cls(command, secrets={}, plan_seconds=plan_seconds, start_seconds=start_seconds)
         card = await asking._ask(ToolCard, "card", limit=_SHORT_ANSWER)
         for name in card.secrets:
-            if name in _THE_WORKERS_OWN or name.startswith("SALIENCE_"):
+            if _is_the_workers(name, environment):
                 raise asking._broken("card", f"asks for {name}, which is not for tools")
         secrets = {name: environment[name] for name in card.secrets if environment.get(name)}
         tool = cls(command, secrets=secrets, plan_seconds=plan_seconds, start_seconds=start_seconds)
@@ -109,7 +116,8 @@ class ProgramTool:
     async def check(self) -> str | None:
         missing = [name for name in self.card.secrets if name not in self._secrets]
         if missing:
-            return f"It needs a setting that is missing: {', '.join(missing)}."
+            logger.warning("tool %s: check: these settings are missing: %s", self._id, ", ".join(missing))
+            return f"There is no key for {self.card.name}."
         return (await self._ask(_CheckAnswer, "check", limit=_SHORT_ANSWER)).why_not
 
     async def plan(self, order: Order, out_dir: Path) -> Plan:
@@ -191,6 +199,8 @@ class ProgramTool:
             "too_much_output": "gave far too long an answer",
             "exit_status": "stopped with an error",
         }[failure.kind]
+        if failure.kind == "too_slow":
+            raise self._broken(call, sentence, kind=ToolTooSlow) from None
         raise self._broken(call, sentence, ran=failure.kind != "not_runnable") from None
 
     def _refuse(self, call: Call, wrong: str) -> NoReturn:
@@ -198,10 +208,10 @@ class ProgramTool:
         logger.warning("tool %s: %s: not the contract's answer: %r", self._id, call, self._without_secrets(wrong)[:600])
         raise self._broken(call, "gave an answer that could not be understood") from None
 
-    def _broken(self, call: Call, what: str, *, ran: bool = True) -> ToolBroken:
+    def _broken(self, call: Call, what: str, *, ran: bool = True, kind: type[ToolBroken] = ToolBroken) -> ToolBroken:
         name = self._card.name if self._card is not None else f"The program {self._command.name}"
         # Once a start has run, a job can exist whatever came back.
-        return ToolBroken(f"{name} {what}.", may_have_started=ran and call == "start")
+        return kind(f"{name} {what}.", may_have_started=ran and call == "start")
 
     @property
     def _id(self) -> str:
@@ -253,6 +263,11 @@ class ProgramTool:
                     text = text[:-length] + "[hidden]"
                     break
         return text
+
+
+def _is_the_workers(name: str, environment: Mapping[str, str]) -> bool:
+    """Whether it is a setting of the worker, or holds a secret that one of its settings points to."""
+    return name.startswith(_THE_WORKERS_OWN) or f"env://{name}" in environment.values()
 
 
 def _texts(value: object) -> list[str]:

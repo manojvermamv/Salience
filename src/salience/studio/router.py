@@ -16,12 +16,14 @@ from pathlib import Path
 from typing import Protocol
 
 from salience.studio.contracts import Ability, Option, Order, Plan, Tool, ToolBroken
+from salience.studio.program import ToolTooSlow
 from salience.studio.toolbox import Toolbox
 
 _FAILURES_BEFORE_A_REST = 3
 _RESTS = (timedelta(minutes=1), timedelta(minutes=5), timedelta(minutes=30))
 # However long a service asks for, it is tried again after a day.
 _LONGEST_WAIT_SECONDS = 86_400.0
+_CUT_OFFS_BEFORE_THEY_COUNT = 3
 _PAID_NOT_NAMED = "It costs money, so it is used only when the goal names it."
 
 logger = logging.getLogger(__name__)
@@ -111,33 +113,48 @@ class InMemoryRests:
         record.resting = now + rest if rest else None
 
 
+@dataclass(frozen=True)
+class _Question:
+    order: Order
+    rules: ToolRules
+    left_micros: int
+    out_dir: Path
+    seconds: float
+
+
 class Router:
-    def __init__(
-        self,
-        toolbox: Toolbox,
-        rests: ToolRests,
-        clock: Callable[[], datetime],
-        *,
-        # More than a program is given for the same call, so that its own reason is the one that is told.
-        answer_seconds: float = 90,
-    ) -> None:
+    """Keep one for as long as the worker runs, since it remembers which tools were too slow the last times."""
+
+    def __init__(self, toolbox: Toolbox, rests: ToolRests, clock: Callable[[], datetime]) -> None:
         self._toolbox = toolbox
         self._rests = rests
         self._clock = clock
-        self._answer_seconds = answer_seconds
+        self._cut_offs: dict[str, int] = {}  # in a row, by tool id
 
     async def choose(
-        self, order: Order, rules: ToolRules, *, left_micros: int, out_dir: Path, only: str | None = None
+        self,
+        order: Order,
+        rules: ToolRules,
+        *,
+        left_micros: int,
+        out_dir: Path,
+        only: str | None = None,
+        plan_seconds: float = 200,
     ) -> Choice:
-        """The first allowed tool that can do the order. `only` keeps to one tool, as for a voice chosen before."""
+        """The first allowed tool that can do the order. `only` keeps to one tool, as for a voice chosen before.
+
+        `plan_seconds` is how long a tool may take for its check, and again for its plan. The slowest built-in tools,
+        those for footage, allow themselves 195.
+        """
         listed = rules.allowed.get(order.ability)
         tools = self._toolbox.with_ability(order.ability)
         wanted = [tool.card.tool_id for tool in tools if tool.card.free] if listed is None else list(listed)
         if only is not None:
             wanted = [only]
+        question = _Question(order, rules, left_micros, out_dir, plan_seconds)
         passed_over: list[PassedOver] = []
         for tool_id in dict.fromkeys(wanted):
-            answer = await self._ask(tool_id, listed, order, rules.item_limit_micros, left_micros, out_dir)
+            answer = await self._consider(tool_id, question)
             if isinstance(answer, Choice):
                 return Choice(answer.tool, answer.plan, tuple(passed_over))
             passed_over.append(answer)
@@ -145,20 +162,14 @@ class Router:
             passed_over += [_passed(tool, _PAID_NOT_NAMED) for tool in tools if not tool.card.free]
         return Choice(None, None, tuple(passed_over))
 
-    async def _ask(
-        self,
-        tool_id: str,
-        listed: tuple[str, ...] | None,
-        order: Order,
-        item_limit_micros: int,
-        left_micros: int,
-        out_dir: Path,
-    ) -> Choice | PassedOver:
+    async def _consider(self, tool_id: str, question: _Question) -> Choice | PassedOver:
+        """What speaks against a tool before it is asked, then what it answers."""
+        listed = question.rules.allowed.get(question.order.ability)
         try:
             tool = self._toolbox.get(tool_id)
         except KeyError:
             return PassedOver(tool_id, tool_id, "It is not installed here.", False)
-        if tool.card.ability != order.ability:
+        if tool.card.ability != question.order.ability:
             return _passed(tool, "It does not make this kind of thing.")
         if listed is None and not tool.card.free:
             return _passed(tool, _PAID_NOT_NAMED)
@@ -169,27 +180,53 @@ class Router:
             minutes = max(1, math.ceil((resting - self._clock()) / timedelta(minutes=1)))
             more = f"{minutes} more minute{'' if minutes == 1 else 's'}"
             return _passed(tool, f"It has been failing, so it is left alone for {more}.", ask_again=True)
+        return await self._ask(tool, question)
+
+    async def _ask(self, tool: Tool, question: _Question) -> Choice | PassedOver:
+        """Asks the tool. One that broke is counted at once; one that we cut off may only be slow, so it is counted
+        from the third time in a row."""
+        tool_id = tool.card.tool_id
+        answer: object = None
+        may_pass = False
+        why = "It gave an answer that could not be understood."
         try:
-            why_not = await self._answer(tool.check())
-            if why_not is not None:
-                return _passed(tool, why_not, ask_again=True)
-            plan = await self._answer(tool.plan(order, out_dir))
+            answer = await _within(question.seconds, tool.check())
+            if answer is None or tool.card.hosts:
+                # Asked of a service that cannot be used now too: only a plan can say whether that may pass.
+                plan = await _within(question.seconds, tool.plan(question.order, question.out_dir))
+                if answer is None:
+                    answer = plan
+                else:
+                    may_pass = plan.ask_again or plan.why_not is None
+        except ToolTooSlow as error:
+            self._cut_offs[tool_id] = self._cut_offs.get(tool_id, 0) + 1
+            if self._cut_offs[tool_id] >= _CUT_OFFS_BEFORE_THEY_COUNT:
+                await self._rests.failed(tool_id, None)
+            return _passed(tool, str(error), ask_again=True)
         except ToolBroken as error:
             why = str(error)
-        except TimeoutError:
-            why = "It took too long to answer."
         except Exception as error:
             # Only its kind goes to the log: the message can hold an address or a key.
             logger.warning("tool %s broke while it was asked: %s", tool_id, type(error).__name__)
             why = "It stopped with an error."
-        else:
-            return _priced(tool, plan, item_limit_micros, left_micros)
+        self._cut_offs.pop(tool_id, None)
+        if isinstance(answer, str):
+            return _passed(tool, answer, ask_again=may_pass)
+        if isinstance(answer, Plan):
+            return _priced(tool, answer, question.rules.item_limit_micros, question.left_micros)
         await self._rests.failed(tool_id, None)
         return _passed(tool, why, ask_again=True)
 
-    async def _answer[Answer](self, asked: Awaitable[Answer]) -> Answer:
-        async with asyncio.timeout(self._answer_seconds):
+
+async def _within[Answer](seconds: float, asked: Awaitable[Answer]) -> Answer:
+    limit = asyncio.timeout(seconds)
+    try:
+        async with limit:
             return await asked
+    except TimeoutError:
+        if limit.expired():
+            raise ToolTooSlow("It took too long to answer.") from None
+        raise
 
 
 def _passed(tool: Tool, why: str, *, ask_again: bool = False) -> PassedOver:
@@ -200,15 +237,10 @@ def _priced(tool: Tool, plan: Plan, item_limit_micros: int, left_micros: int) ->
     """The plan with only the options that may be paid for."""
     if plan.why_not is not None:
         return _passed(tool, plan.why_not, ask_again=plan.ask_again)
-    if tool.card.free:
-        kept = tuple(option for option in plan.options if not option.price_micros)
-        why = "It is listed as free but asked for money."
-    else:
-        limit = max(0, min(item_limit_micros, left_micros))
-        kept = tuple(option for option in plan.options if _costs_at_most(option, limit))
-        why = _too_dear(plan, item_limit_micros, left_micros)
+    limit = 0 if tool.card.free else max(0, min(item_limit_micros, left_micros))
+    kept = tuple(option for option in plan.options if _costs_at_most(option, limit))
     if not kept:
-        return _passed(tool, why)
+        return _passed(tool, _too_dear(tool, plan, item_limit_micros, left_micros))
     return Choice(tool, plan.model_copy(update={"options": kept}))
 
 
@@ -216,10 +248,12 @@ def _costs_at_most(option: Option, limit_micros: int) -> bool:
     return option.price_micros is not None and option.price_micros <= limit_micros
 
 
-def _too_dear(plan: Plan, item_limit_micros: int, left_micros: int) -> str:
+def _too_dear(tool: Tool, plan: Plan, item_limit_micros: int, left_micros: int) -> str:
     prices = [option.price_micros for option in plan.options if option.price_micros is not None]
     if not prices:
         return "It could not say what this would cost."
+    if tool.card.free:
+        return "It is listed as free but asked for money."
     cost = f"It would cost {_dollars(min(prices))}"
     if item_limit_micros <= 0:
         return f"{cost}, and the goal allows no money for one item."

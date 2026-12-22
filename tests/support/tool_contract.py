@@ -5,6 +5,9 @@
 It starts several real jobs, so give it a stand-in service and made-up keys, never a real account. It raises
 RuleBroken, which names the rule. A rule that it could not check does not count as kept: it then says what the cases
 lack, under the rule "cases".
+
+A job must outlive the tool that started it: a tool made again after a restart is asked about it. So work that takes
+long belongs in a service or a program of its own, never in the worker's process.
 """
 
 from __future__ import annotations
@@ -35,6 +38,7 @@ from salience.studio.contracts import (
     Character,
     EarOrder,
     Job,
+    Licence,
     MusicOrder,
     Option,
     Order,
@@ -55,13 +59,14 @@ Rule = Literal[
     "starts nothing",  # only `start` starts a job
     "answers",  # in time, in the contract's shape, and what was planned can be done
     "saved",  # an option can be stored and used after a restart
-    "price",  # said before, and never more afterwards
+    "price",  # said before, in the right unit, and never more afterwards
+    "source",  # what was found names where it is from, under a licence that the order allows
     "one job",  # one start is one job with an id of its own
     "same key",  # gives the first job, where the card says so
     "lost start",  # a job that may exist is never said not to
     "result",  # what was made is there, in its own folder, and of the right kind
-    "look",  # says how a job stands, after a restart too, and never guesses
-    "cancel",  # says what really happened
+    "look",  # says how a job stands, running or ended, after a restart too, and never guesses
+    "cancel",  # says what really happened, after a restart too
     "limits",  # an order beyond the card is refused, and what is left out is said
     "errors",  # nothing but ToolBroken is raised
     "secrets",  # in no answer, error, log, print or file
@@ -70,6 +75,8 @@ Rule = Literal[
 
 _SHORTEST_SECRET = 8
 _LOOK_AGAIN_SECONDS = 0.05
+# A card may hold only the dearest of a tool's rates, so its price can be lower, but not by this much.
+_CHEAPER_THAN_ITS_CARD = 100
 _MAKES: Mapping[str, str] = {"shot": "video/", "voice": "audio/", "music": "audio/", "titles": "image/png"}
 _ENDED = ("done", "failed", "cancelled")
 
@@ -133,6 +140,7 @@ class _Suite:
         self._check_cases(card)
         plan = await self._free_calls(tool, card)
         option = self._usable_option(plan, card)
+        await self._sources(tool, plan, card)
 
         folder = self._folder("first")
         first = await self._start_new(tool, option, "first")
@@ -208,8 +216,8 @@ class _Suite:
                 raise RuleBroken(
                     "cases", f"give the tool a made-up {name} of {_SHORTEST_SECRET} letters or more, and name it here"
                 )
-        if card.secrets and not cases.troubles:
-            raise RuleBroken("cases", "a tool with secrets needs `troubles`, to see what it says when they happen")
+        if (card.secrets or card.hosts) and not cases.troubles:
+            raise RuleBroken("cases", "a tool with secrets or hosts needs `troubles`, to see what it says in them")
 
     # --- One call
 
@@ -296,8 +304,10 @@ class _Suite:
         for option in plan.options:
             if card.free and option.price_micros != 0:
                 raise RuleBroken("price", "a free tool's price is 0")
-            if not card.free and card.charge.kind != "asked" and option.price_micros == 0:
-                raise RuleBroken("price", "it has a fixed price on its card, and says that this costs nothing")
+            if option.price_micros is None:
+                continue
+            if option.price_micros * _CHEAPER_THAN_ITS_CARD < _price_by_the_card(card, self._cases.order):
+                raise RuleBroken("price", "it says far less than its card; a price is in millionths of a dollar")
         best = next((option for option in plan.options if option.price_micros is not None), None)
         if best is None:
             raise RuleBroken("price", "it names no price for any option, so it would never be used")
@@ -305,6 +315,32 @@ class _Suite:
         if saved != best:
             raise RuleBroken("saved", "an option is not the same after it was saved; use only plain JSON values in it")
         return saved
+
+    async def _sources(self, tool: Tool, plan: Plan, card: ToolCard) -> None:
+        order = self._cases.order
+        self._check_sources(plan, order, card)
+        found = plan.options[0].source
+        if found is None or not isinstance(order, ShotOrder | MusicOrder):
+            return
+        another: Licence = "cc0" if found.licence != "cc0" else "cc-by"
+        for changed in (
+            _changed(order, licences=[one for one in order.licences if one != found.licence] or [another]),
+            _changed(order, already_refused=[*order.already_refused, found.item]),
+        ):
+            again = await self._ask("plan", tool.plan(changed, self._folder("plan")), Plan)
+            self._check_sources(again, changed, card)
+
+    def _check_sources(self, plan: Plan, order: Order, card: ToolCard) -> None:
+        for option in plan.options:
+            source = option.source
+            if (source is not None) != (card.origin == "recorded"):
+                raise RuleBroken("source", "what was found names its source, and what was generated has none")
+            if source is None or not isinstance(order, ShotOrder | MusicOrder):
+                continue
+            if source.licence not in order.licences:
+                raise RuleBroken("source", f"it offers something under {source.licence}, which the order rules out")
+            if source.item in order.already_refused:
+                raise RuleBroken("source", "it offers again what the order says was already refused")
 
     # --- Jobs
 
@@ -413,17 +449,34 @@ class _Suite:
         run = self._cases.run
         if run is None and card.cancel == "before_it_runs":
             raise RuleBroken("cases", "by its card only a waiting job can be cancelled, so `run` is needed too")
-        await self._cancel_one(tool, option, "cancelled-waiting", stops=card.cancel != "never")
+        await self._cancel_one(tool, tool, option, "cancelled", stops=card.cancel != "never")
+        # The studio looks at and cancels what an earlier run of the worker started, so the rest is asked of a tool
+        # made anew.
+        anew = await self._new_tool()
+        await self._cancel_one(tool, anew, option, "cancelled-after-a-restart", stops=card.cancel != "never")
         if run is not None:
-            await self._cancel_one(tool, option, "cancelled-running", stops=card.cancel == "any_time", run=run)
+            await self._cancel_one(tool, anew, option, "cancelled-running", stops=card.cancel == "any_time", run=run)
 
     async def _cancel_one(
-        self, tool: Tool, option: Option, name: str, *, stops: bool, run: Callable[[str], None] | None = None
+        self,
+        starter: Tool,
+        tool: Tool,
+        option: Option,
+        name: str,
+        *,
+        stops: bool,
+        run: Callable[[str], None] | None = None,
     ) -> None:
+        """One tool starts a job, and the same or another cancels it and says what became of it."""
         when = "a job that was being made" if run else "a job that had just started"
-        job = await self._start_new(tool, option, name)
+        if tool is not starter:
+            when += " before a restart"
+        job = await self._start_new(starter, option, name)
         if run is not None:
             run(job.job_id)
+        seen = await self._look(tool, job.job_id, self._folder(name))
+        if seen.state not in ("working", "done"):
+            raise RuleBroken("look", f"it said that {when} is {seen.state}")
         result = await self._cancel(tool, job.job_id)
         if result == "too_late" and (await self._look(tool, job.job_id, self._folder(name))).state == "done":
             raise RuleBroken("cases", f"{when} had ended before it could be cancelled; give an order that takes longer")
@@ -504,6 +557,19 @@ class _Suite:
         return job.state not in ("failed", "cancelled")
 
 
+def _price_by_the_card(card: ToolCard, order: Order) -> float:
+    """What the order costs at the card's rate, in millionths of a dollar. 0 when the card has no rate, and 1 when it
+    has one in a unit that this order does not name: then only a price of nothing is known to be wrong."""
+    rate = card.charge.micros
+    if rate is None:
+        return 0
+    if card.charge.kind == "per_second":
+        return rate * order.seconds if isinstance(order, ShotOrder | MusicOrder) else 1
+    if card.charge.kind == "per_1000_characters":
+        return rate * len(order.text) / 1000 if isinstance(order, VoiceOrder) else 1
+    return rate
+
+
 # --- Orders past what a card allows
 
 
@@ -567,6 +633,9 @@ def _would_be_left_out(card: ToolCard, order: Order, pictures: Path) -> Iterator
             yield "a shot shorter than its shortest", _changed(order, seconds=limits.min_seconds / 2)
         if not limits.camera:
             yield "a camera move", _changed(order, camera=Camera(framing="close", move="orbit"))
+        # What was filmed comes out the same each time, and only what a model makes needs a seed for that.
+        if card.origin == "generated" and not limits.seed:
+            yield "a seed", _changed(order, seed=4711)
         if not limits.first_frame:
             yield "a given first picture", _changed(order, first_frame=_picture(pictures, 0))
         if not limits.last_frame:

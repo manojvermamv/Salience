@@ -1,35 +1,33 @@
 # Writing a studio tool
 
-A tool makes or judges one kind of thing: a shot, a voice, music, lettering, what a clip shows or says, or text. It is a Python class with the calls of `Tool` in [contracts.py](../../src/salience/studio/contracts.py), or any program. That file has every field.
+A tool makes or judges one kind of thing, such as a shot or a voice. It is a Python class with the calls of `Tool`, or any program. Every field is in [contracts.py](../../src/salience/studio/contracts.py).
 
 ## The six calls
 
-A program is run once for each call, as `<command> <call>`. It reads one JSON object, prints one, and exits with 0.
+A program is run anew for each call, as `<command> <call>`. It reads one JSON object and prints one.
 
 | Call | Is given | Prints |
 | --- | --- | --- |
-| `card` | | `ToolCard`: what it is, its limits, price and secrets |
+| `card` | | `ToolCard` |
 | `check` | | `{"why_not": null}`, or a sentence |
-| `plan` | `order`, `out_dir` | `Plan`: options with their highest price, or why not |
+| `plan` | `order`, `out_dir` | `Plan`: options with prices, or why not |
 | `start` | `order`, `option`, `key`, `out_dir` | `Job` |
 | `look` | `job_id`, `out_dir` | `Job` |
 | `cancel` | `job_id` | `Cancelled` |
 
-Each request also has `contract_version` (`ToolCall@v1`) and `call`.
-
-- Only `start` starts anything. The rest are free.
-- Refuse an order beyond your card in `plan`. Name in `differs` what you would leave out.
-- Leave files only in `out_dir`, under a temporary name until they are whole.
-- The same `key` means the same job.
-- A tool that cannot work prints one sentence on stderr, for the operator's log, and exits with 1. When `start` does that, a job may exist, so if nothing was started, print a failed job instead.
+- Only `start` starts anything, and the same `key` gives the same job.
+- Everything you started ends with your answer, background work too. Finish the work inside `start`, or hand it to a service: `start` answers `{"job_id": "<its number>", "state": "working"}`, and `look` asks the service and fetches the file.
+- `start` and `look` have 3 minutes, the others one.
+- In `plan`, refuse an order beyond your card, and name in `differs` what you would leave out. Free means a price of 0.
+- Leave files only in `out_dir`, named by full path. Use a temporary name until a file is whole.
+- If you cannot work, print a sentence on stderr and exit with 1. After such a `start` a job may exist; if none does, print a failed job.
 - You get `HOME`, `PATH`, `TMPDIR`, `LANG` and the secrets on your card. Never print or store a secret.
-- `start` and `look` have 3 minutes, the others one. Then the program is ended with all it started.
 
 ## An example
 
 ```python
 #!/usr/bin/env python3
-"""One low note, for as long as it is asked."""
+"""One low note."""
 import json, math, os, struct, sys, wave
 
 CARD = {
@@ -75,21 +73,38 @@ print(json.dumps(answer))
 
 ## Add it
 
-Put its full path in `STUDIO_TOOLS`. A free tool is then used by default, a paid one only by goals that name it.
+Run `chmod +x` on it and put its full path in `STUDIO_TOOLS`. Goals use a free tool by default, a paid one only by name.
 
 ## Test it
 
-Every tool must pass the shared suite. It starts real jobs, so give it a stand-in service and made-up keys.
+Every tool must pass the shared suite. It starts real jobs, so use a stand-in service and made-up keys. As `tests/unit/test_drone.py`:
 
 ```python
-await check_tool(
-    lambda: ProgramTool.open(command, environment={}),
-    ToolCases(
+from pathlib import Path
+
+import pytest
+
+from salience.studio.contracts import MusicOrder
+from salience.studio.program import ProgramTool
+from support.tool_contract import ToolCases, check_tool
+
+COMMAND = Path("/full/path/to/drone")
+
+
+@pytest.mark.asyncio
+async def test_drone(tmp_path: Path) -> None:
+    cases = ToolCases(
         order=MusicOrder(mood="calm", seconds=2),
-        out_dir=out_dir,
-        started=lambda: len(list(out_dir.rglob("*.wav"))),
-    ),
-)
+        out_dir=tmp_path,
+        started=lambda: len(list(tmp_path.rglob("*.wav"))),  # jobs really started
+    )
+    await check_tool(lambda: ProgramTool.open(COMMAND, environment={}), cases)
 ```
 
-It raises `RuleBroken` with the rule. "cases" means that your cases leave a rule untested. A tool with secrets or a queue also needs `secrets`, `troubles`, `run` and `finish`; see [tool_contract.py](../../tests/support/tool_contract.py).
+The settings keep pytest from starting Docker:
+
+```bash
+TEST_DATABASE_URL=none TEST_TEMPORAL_TARGET=none python -m pytest -q tests/unit/test_drone.py
+```
+
+It names the broken rule; "cases" means that your cases leave one untested. With a service, secrets or a queue you also need `troubles`, `secrets`, `run` and `finish`: see [tool_contract.py](../../tests/support/tool_contract.py).
