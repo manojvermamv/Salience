@@ -2255,13 +2255,15 @@ async def test_other_refused_research_keeps_its_refusal_sentence(reason: str, pl
 
 @pytest.mark.asyncio
 async def test_video_research_that_found_no_source_says_so() -> None:
-    # The in-memory plane's video run records that it found no source, which is why it lists no claims.
+    # Like the workflow, the fake refuses a video run that found no source; the cycle is held at research.
     env = await build("autonomous", claims=0, video_intent=INTENT)
     cycle = await _run_cycle(env)
-    assert (cycle.state, cycle.stage) == ("held", "brief")
-    summaries = [e.summary for e in await env.store.list_events(cycle.cycle_id)]
-    assert [s for s in summaries if s in NO_CLAIMS_SENTENCES] == [NO_FINDINGS]
-    assert summaries[-1] == NO_VERIFIED
+    assert (cycle.state, cycle.stage) == ("held", "research")
+    events = await env.store.list_events(cycle.cycle_id)
+    assert events[-1].summary == NO_FINDINGS
+    assert events[-1].detail["reason"] == "video_research_no_findings"
+    assert _checked_briefs(env) == []
+    await env.assert_clean_summaries(cycle.cycle_id)
 
 
 @pytest.mark.asyncio

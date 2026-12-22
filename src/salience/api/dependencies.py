@@ -332,7 +332,9 @@ class InMemoryControlPlane:
             return existing
         run = ControlIntelligenceRun(
             job_id=str(uuid4()),
-            state="succeeded",
+            # A video run lists no claims here, as a run whose research found no source does; like the workflow,
+            # such a run is refused.
+            state="denied" if video_intent is not None else "succeeded",
             dry_run=dry_run,
             trace_id=token_hex(16),
             output={
@@ -341,9 +343,12 @@ class InMemoryControlPlane:
                 "idempotency_key": idempotency_key,
                 "selected_opportunity_id": selected_opportunity_id,
                 "claim_ids": [],
-                # A video run lists no claims here, as a run whose research found no source does.
                 **(
-                    {"video_intent": video_intent, "research_plan_status": "no_findings"}
+                    {
+                        "video_intent": video_intent,
+                        "denial_reason": "video_research_no_findings",
+                        "research_plan_status": "no_findings",
+                    }
                     if video_intent is not None
                     else {}
                 ),

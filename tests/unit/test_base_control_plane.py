@@ -112,8 +112,8 @@ async def test_in_memory_research_run_always_records_claim_ids() -> None:
 
 
 @pytest.mark.asyncio
-async def test_in_memory_video_research_run_records_that_it_found_nothing() -> None:
-    # Its claim list is empty, so its research plan status says no source was found.
+async def test_in_memory_video_research_run_is_refused_for_finding_nothing() -> None:
+    # Its claim list is empty, so, like the workflow, it is refused saying no source was found.
     plane = InMemoryControlPlane()
     workspace = await plane.create_workspace(slug="w", display_name="W")
     program = await plane.create_content_program(
@@ -124,24 +124,29 @@ async def test_in_memory_video_research_run_records_that_it_found_nothing() -> N
         "niche": "tea", "dry_run": True,
     }
     video = await plane.start_intelligence(**request, idempotency_key="k1", video_intent=INTENT)
+    assert (video.state, video.output["denial_reason"]) == ("denied", "video_research_no_findings")
     assert (video.output["claim_ids"], video.output["research_plan_status"]) == ([], "no_findings")
     plain = await plane.start_intelligence(**request, idempotency_key="k2")
-    assert "research_plan_status" not in plain.output
+    assert plain.state == "succeeded"
+    assert "research_plan_status" not in plain.output and "denial_reason" not in plain.output
 
 
 @pytest.mark.asyncio
 async def test_fake_video_research_status_matches_its_claims() -> None:
-    # Like the real plane: a video run that proposes claims found sources; one that proposes none found no source.
+    # Like the real plane: a video run that proposes claims found sources; one that proposes none found no source
+    # and is refused for it.
     evidence = InMemoryEvidence()
     plane = FakePipeline(evidence)
     plane.register("w", "p", "tea")
     request: dict[str, Any] = {"workspace_id": "w", "content_program_id": "p", "niche": "tea", "dry_run": True}
     plane.propose_next(evidence.add("w", "p", "a claim"))
     found = await plane.start_intelligence(**request, idempotency_key="k1", video_intent=INTENT)
-    assert found.output["research_plan_status"] == "findings_unreviewed"
+    assert (found.state, found.output["research_plan_status"]) == ("succeeded", "findings_unreviewed")
+    assert "denial_reason" not in found.output
     plane.propose_next()
     empty = await plane.start_intelligence(**request, idempotency_key="k2", video_intent=INTENT)
-    assert empty.output["research_plan_status"] == "no_findings"
+    assert (empty.state, empty.output["research_plan_status"]) == ("denied", "no_findings")
+    assert empty.output["denial_reason"] == "video_research_no_findings"
     plane.propose_next(evidence.add("w", "p", "another claim"))
     plain = await plane.start_intelligence(**request, idempotency_key="k3")
     assert "research_plan_status" not in plain.output

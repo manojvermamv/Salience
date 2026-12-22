@@ -100,18 +100,25 @@ class FakePipeline(InMemoryControlPlane):
             # Like a real research brief, it requires only this run's claims that were already verified.
             claim_ids=sorted(i for i in claim_ids if i in self.evidence.verified),
         )
-        run = replace(
-            run,
-            state=self._state(stage),
-            output={
-                **run.output,
-                "opportunity_ids": ["opp-1"],
-                "content_brief_id": brief_id,
-                "claim_ids": claim_ids,
-                # Like the real plane, a video run that proposes claims found sources to draft them from.
-                **({"research_plan_status": "findings_unreviewed"} if video_intent is not None and claim_ids else {}),
-            },
-        )
+        output = {
+            **run.output,
+            "opportunity_ids": ["opp-1"],
+            "content_brief_id": brief_id,
+            "claim_ids": claim_ids,
+        }
+        if video_intent is not None and claim_ids:
+            # Like the real plane, a video run that proposes claims found sources to draft them from.
+            output["research_plan_status"] = "findings_unreviewed"
+            output.pop("denial_reason", None)
+            done = "succeeded"
+        elif video_intent is not None:
+            # One that proposes none found no source, and the workflow refuses it before writing a brief.
+            output.update(opportunity_ids=[], content_brief_id=None)
+            del self._briefs[brief_id]
+            done = "denied"
+        else:
+            done = "succeeded"
+        run = replace(run, state=self._state(stage, done), output=output)
         self._intelligence_runs[run.job_id] = run
         return run
 
