@@ -22,6 +22,8 @@ Code is in `src/salience/`:
 - `workflows/`: Temporal workflows, activities and the worker (`worker.py`).
 - `base/`: the base contract: orchestrator, approval policy, store, notifications, runtime.
 - `intelligence/`, `research/`: briefs, claims, scoring; research sources (RSS, fixtures).
+- `studio/`: making videos with tools that can be swapped ([how to write a tool](studio-tools.md)).
+- `posting/`: putting a finished video in the places a goal names, and learning from its results.
 - `creative/`: creative runs, projects, providers, local rendering and review.
 - `publication/`: governed publication, providers and repository.
 - `cycles/`, `governance/`: cycle records, scopes, audit and cost policy.
