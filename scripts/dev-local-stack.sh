@@ -28,6 +28,8 @@ PGDATA="$STATE_DIR/pgdata"
 PIDS="$STATE_DIR/pids"
 LOGS="$STATE_DIR/logs"
 TOKEN_FILE="$STATE_DIR/token"
+# The hosts the running worker may fetch research from, written when up starts it; empty when it is offline.
+WORKER_RESEARCH="$STATE_DIR/worker-research"
 DB_URL_BASE="postgresql+asyncpg://salience:$PG_PASSWORD@127.0.0.1:$PG_PORT"
 
 export LC_ALL=en_US.UTF-8
@@ -123,6 +125,27 @@ stop_proc() {  # name: signal only a process this script started and that is sti
   rm -f "$PIDS/$name.pid"
 }
 
+list_items() {  # value: its comma-separated items, trimmed, one per line; empty items left out
+  printf '%s\n' "$1" | tr ',' '\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | grep -v '^$' || true
+}
+
+started_research_hosts() {  # the hosts a worker started now researches on, ", "-separated; nothing when offline
+  # As the worker reads its settings: research is live only when a feed or search URL is set.
+  [ -n "$(list_items "${RESEARCH_RSS_FEED_URLS:-},${RESEARCH_RSS_SEARCH_URLS:-}")" ] || return 0
+  list_items "${RESEARCH_ALLOWED_DOMAINS:-}" | paste -s -d , - | sed 's/,/, /g'
+}
+
+research_line() {  # what the running worker researches on, as recorded when up started it
+  local hosts
+  if [ ! -f "$WORKER_RESEARCH" ]; then
+    echo "live research: unknown"
+  elif hosts="$(cat "$WORKER_RESEARCH")" && [ -n "$hosts" ]; then
+    echo "live research: on ($hosts)"
+  else
+    echo "live research: off"
+  fi
+}
+
 app_env() {
   DATABASE_URL="$DB_URL_BASE/salience" \
   TEMPORAL_TARGET="127.0.0.1:$TEMPORAL_PORT" \
@@ -204,6 +227,7 @@ up() {
   fi
 
   # Worker
+  local search_only=""
   if owned_pid worker >/dev/null; then
     echo "worker already running"
     if [ "${SALIENCE_DEV_LIVE_RESEARCH:-}" = 1 ]; then
@@ -211,11 +235,16 @@ up() {
     fi
   else
     drop_stale worker
+    rm -f "$WORKER_RESEARCH"
     app_env start_proc worker "$PY" "$REPO/scripts/dev_local_worker.py"
     sleep 3
     if ! owned_pid worker >/dev/null; then
       echo "worker exited at startup; see $LOGS/worker.log" >&2
       exit 1
+    fi
+    started_research_hosts >"$WORKER_RESEARCH"
+    if [ -s "$WORKER_RESEARCH" ] && [ -z "$(list_items "${RESEARCH_RSS_FEED_URLS:-}")" ]; then
+      search_only=1
     fi
     echo "worker started"
   fi
@@ -231,9 +260,9 @@ up() {
     wait_for api 60 curl -fsS "http://127.0.0.1:$API_PORT/health/ready"
     echo "api ready on $API_PORT"
   fi
-  if [ "${SALIENCE_DEV_LIVE_RESEARCH:-}" = 1 ] &&
-    [ -n "${RESEARCH_RSS_FEED_URLS:-}${RESEARCH_RSS_SEARCH_URLS:-}" ]; then
-    echo "live research: on (${RESEARCH_ALLOWED_DOMAINS:-})"
+  research_line
+  if [ -n "$search_only" ]; then
+    echo "live research: search only; goals without a video intent need a fixed feed"
   fi
   echo "token file: $TOKEN_FILE"
 }
@@ -241,6 +270,7 @@ up() {
 down() {
   stop_proc api
   stop_proc worker
+  rm -f "$WORKER_RESEARCH"
   stop_proc mock
   stop_proc temporal
   if [ -f "$PGDATA/postmaster.pid" ]; then
@@ -261,6 +291,7 @@ status() {
       echo "$name: stopped"
     fi
   done
+  if owned_pid worker >/dev/null; then research_line; fi
 }
 
 case "$CMD" in
