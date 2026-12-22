@@ -1,0 +1,508 @@
+"""Stand-ins for the services the studio's tools talk to: small web servers on this machine.
+
+Each one is written from the service's official documentation, checks requests as strictly as that says, and records
+what it was asked, so a test can count what a tool would have started or paid for.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import re
+import threading
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from types import TracebackType
+from typing import Any, Self
+from urllib.parse import parse_qs, unquote, urlsplit
+from uuid import uuid4
+
+from jsonschema import Draft202012Validator
+
+
+@dataclass(frozen=True)
+class Asked:
+    method: str
+    path: str  # decoded, without the query
+    query: dict[str, str]
+    headers: dict[str, str]  # names in lower case
+    body: bytes
+
+    def json(self) -> Any:
+        return json.loads(self.body)
+
+
+@dataclass(frozen=True)
+class Reply:
+    status: int = 200
+    body: bytes = b""
+    headers: dict[str, str] = field(default_factory=dict)
+    stop_after: int | None = None  # close the connection after this many bytes of the body
+    said_size: int | None = None  # the Content-Length of an answer to HEAD, which has no body
+    says_size: bool = True  # whether the answer announces how long it is
+    lost: bool = False  # close the connection without any answer, after the request was handled
+    wait_seconds: float = 0.0
+
+
+def json_reply(value: object, status: int = 200, headers: dict[str, str] | None = None) -> Reply:
+    return Reply(status, json.dumps(value).encode(), {"Content-Type": "application/json", **(headers or {})})
+
+
+class StandIn:
+    """A web server that lives for one test. `instead` replaces the answer to the next request it accepts."""
+
+    def __init__(self) -> None:
+        self.asked: list[Asked] = []
+        self.most_at_once = 0
+        self._running = 0
+        self._counting = threading.Lock()
+        self._always: tuple[Reply, str, bool] | None = None
+        self._instead: list[tuple[Callable[[Asked], bool], Callable[[Asked], Reply]]] = []
+        self._over = threading.Event()
+        stand_in = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def _handle(self) -> None:
+                parts = urlsplit(self.path)
+                asked = Asked(
+                    method=self.command,
+                    path=unquote(parts.path),
+                    query={name: values[0] for name, values in parse_qs(parts.query, keep_blank_values=True).items()},
+                    headers={name.lower(): value for name, value in self.headers.items()},
+                    body=self.rfile.read(int(self.headers.get("Content-Length") or 0)),
+                )
+                with stand_in._counting:
+                    stand_in.asked.append(asked)
+                    stand_in._running += 1
+                    stand_in.most_at_once = max(stand_in.most_at_once, stand_in._running)
+                try:
+                    self._send(stand_in._reply_to(asked))
+                finally:
+                    with stand_in._counting:
+                        stand_in._running -= 1
+
+            def _send(self, reply: Reply) -> None:
+                stand_in._over.wait(reply.wait_seconds)
+                if reply.lost:
+                    self.close_connection = True
+                    return
+                self.send_response(reply.status)
+                for name, value in reply.headers.items():
+                    self.send_header(name, value)
+                size = len(reply.body) if reply.said_size is None else reply.said_size
+                if reply.says_size:
+                    self.send_header("Content-Length", str(size))
+                else:
+                    self.close_connection = True
+                self.end_headers()
+                if self.command != "HEAD":
+                    self.wfile.write(reply.body[: reply.stop_after])
+                if reply.stop_after is not None:
+                    self.close_connection = True
+
+            do_GET = do_POST = do_PUT = do_HEAD = do_DELETE = _handle
+
+            def log_message(self, format: str, *args: object) -> None:
+                pass
+
+        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self._server.daemon_threads = True
+        self._thread = threading.Thread(target=self._server.serve_forever, args=(0.02,), daemon=True)
+
+    @property
+    def url(self) -> str:
+        return f"http://127.0.0.1:{self._server.server_address[1]}"
+
+    def __enter__(self) -> Self:
+        self._thread.start()
+        return self
+
+    def __exit__(
+        self, kind: type[BaseException] | None, error: BaseException | None, trace: TracebackType | None
+    ) -> None:
+        self._over.set()
+        self._server.shutdown()
+        self._server.server_close()
+
+    def instead(
+        self,
+        reply: Reply,
+        *,
+        method: str = "",
+        path: str = "",
+        words: str = "",
+        header: str = "",
+        after_handling: bool = False,
+    ) -> None:
+        """Give `reply` to the next request with this method, this part of a path, these words in its query and this
+        header. With `after_handling` the request takes effect first, as when a service does the work and its answer
+        is lost."""
+
+        def fits(asked: Asked) -> bool:
+            asks_for = "\n".join(asked.query.values())
+            return (
+                (not method or asked.method == method)
+                and path in asked.path
+                and words in asks_for
+                and (not header or header in asked.headers)
+            )
+
+        def give(asked: Asked) -> Reply:
+            if after_handling:
+                self.answer(asked)
+            return reply
+
+        self._instead.append((fits, give))
+
+    @contextmanager
+    def always(self, reply: Reply, *, only: str = "", after_handling: bool = False) -> Iterator[None]:
+        """Give `reply` to every request in the meantime, or only to those that start a job."""
+        self._always = (reply, only, after_handling)
+        try:
+            yield
+        finally:
+            self._always = None
+
+    def starts_a_job(self, asked: Asked) -> bool:
+        return False
+
+    def _reply_to(self, asked: Asked) -> Reply:
+        if self._always is not None and (self._always[1] != "starts" or self.starts_a_job(asked)):
+            reply, _, after_handling = self._always
+            if after_handling:
+                self.answer(asked)
+            return reply
+        for index, (fits, give) in enumerate(self._instead):
+            if fits(asked):
+                del self._instead[index]
+                return give(asked)
+        return self.answer(asked)
+
+    def answer(self, asked: Asked) -> Reply:
+        return Reply(404)
+
+    def count(self, method: str, path: str = "") -> int:
+        return sum(asked.method == method and path in asked.path for asked in self.asked)
+
+
+# --- Free footage and music, answering with what the real services said on 2026-12-23
+
+_DATA = Path(__file__).resolve().parents[1] / "fixtures" / "studio"
+# The smallest thing that begins like a JPEG. Tools look at the first bytes only.
+SMALL_PICTURE = b"\xff\xd8\xff\xe0" + b"\0" * 60
+
+
+class Wikimedia(StandIn):
+    """Wikimedia's listing and its file servers. `listings` maps kind and words to what a search finds."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.listings: dict[str, dict[str, Any]] = json.loads((_DATA / "wikimedia.json").read_text("utf-8"))
+        self.files: dict[str, bytes] = {}  # by the end of their path; any other file is missing
+        self.given = 0  # how many files were handed out
+        self.pictures = True
+
+    def page(self, kind: str, words: str, start: str) -> dict[str, Any]:
+        """One found file, to be changed by a test before the tool asks."""
+        pages = self.listings[kind][words]["query"]["pages"]
+        found: dict[str, Any] = next(page for page in pages if page["title"].startswith("File:" + start))
+        return found
+
+    def answer(self, asked: Asked) -> Reply:
+        if asked.path == "/w/api.php":
+            return self._list(asked.query)
+        if "/thumb/" in asked.path:
+            return Reply(200, SMALL_PICTURE, {"Content-Type": "image/jpeg"}) if self.pictures else Reply(404)
+        for end, content in self.files.items():
+            if asked.path.endswith(end):
+                self.given += 1
+                return Reply(200, content, {"Content-Type": "application/octet-stream"})
+        return Reply(404)
+
+    def _list(self, query: dict[str, str]) -> Reply:
+        assert (query["action"], query["format"]) == ("query", "json")
+        if "generator" not in query:
+            return json_reply({"batchcomplete": True})
+        assert (query["generator"], query["gsrnamespace"]) == ("search", "6")
+        assert query["prop"] in ("imageinfo", "videoinfo")
+        words, _, kind = query["gsrsearch"].partition(" filetype:")
+        listing = self.listings[kind].get(words, {"batchcomplete": True})
+        text = json.dumps(listing)
+        for host in ("upload.wikimedia.org", "thumb.wikimedia.org"):
+            text = text.replace("https://" + host, self.url)
+        return Reply(200, text.encode(), {"Content-Type": "application/json; charset=utf-8"})
+
+
+class Nasa(StandIn):
+    """NASA's image and video library: search, the files of an item, their data and the files themselves."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        data = json.loads((_DATA / "nasa.json").read_text("utf-8"))
+        self.searches: dict[str, Any] = data["search"]
+        self.assets: dict[str, Any] = data["asset"]
+        self.metadata: dict[str, dict[str, Any]] = data["metadata"]
+        self.bytes: dict[str, int | None] = data["bytes"]  # what each file's size is said to be
+        self.files: dict[str, bytes] = {}  # by path
+        self.given = 0  # how many of them were handed out
+
+    def item(self, words: str, title: str) -> dict[str, Any]:
+        items = self.searches[words]["collection"]["items"]
+        found: dict[str, Any] = next(item["data"][0] for item in items if item["data"][0]["title"].startswith(title))
+        return found
+
+    def answer(self, asked: Asked) -> Reply:
+        if asked.path == "/search":
+            assert asked.query["media_type"] == "video"
+            nothing = {"collection": {"items": [], "metadata": {"total_hits": 0}}}
+            return self._listing(self.searches.get(asked.query["q"], nothing))
+        if asked.path.startswith("/asset/"):
+            asset = self.assets.get(asked.path.removeprefix("/asset/"))
+            return Reply(404) if asset is None else self._listing(asset)
+        if asked.path.endswith("/metadata.json"):
+            return self._listing(self.metadata[asked.path.split("/")[2]])
+        if asked.path.endswith(".jpg"):
+            return Reply(200, SMALL_PICTURE, {"Content-Type": "image/jpeg"})
+        if asked.path in self.files:
+            self.given += asked.method == "GET"
+            return Reply(200, self.files[asked.path], {"Content-Type": "video/mp4"})
+        if asked.method == "HEAD" and self.bytes.get(asked.path) is not None:
+            return Reply(200, said_size=self.bytes[asked.path])
+        return Reply(404)
+
+    def _listing(self, value: object) -> Reply:
+        text = json.dumps(value)
+        for scheme in ("http", "https"):
+            text = text.replace(scheme + "://images-assets.nasa.gov", self.url)
+        return Reply(200, text.encode(), {"Content-Type": "application/json"})
+
+
+# --- Higgsfield, from https://docs.higgsfield.ai/docs (read 2026-12-23): requests, idempotency, errors, rate limits,
+# billing, file uploads, cancelling, and the three pages of Seedance 2.5
+
+
+def _fields(required: list[str], **more: dict[str, Any]) -> dict[str, Any]:
+    """The input schema of one Seedance 2.5 endpoint, as its page gives it."""
+    return {
+        "type": "object",
+        "required": required,
+        "additionalProperties": False,
+        "properties": {
+            "prompt": {"type": "string", "minLength": 1},
+            "duration": {"type": "integer", "minimum": 4, "maximum": 30},
+            "resolution": {"enum": ["480p", "720p", "1080p"]},
+            "bitrate_mode": {"enum": ["standard", "high"]},
+            "generate_audio": {"type": "boolean"},
+            **more,
+        },
+    }
+
+
+_ADDRESS = {"type": "string", "pattern": "^https?://"}
+_SHAPE = {"enum": ["16:9", "4:3", "1:1", "3:4", "9:16", "21:9"]}
+_SEEDANCE = "/bytedance/seedance-2.5/"
+_HIGGSFIELD_MODELS = {
+    _SEEDANCE + "text-to-video": _fields(["prompt"], aspect_ratio=_SHAPE, output_format={"enum": ["mp4", "mov"]}),
+    _SEEDANCE + "image-to-video": _fields(["image_url"], image_url=_ADDRESS, end_image_url=_ADDRESS),
+    _SEEDANCE + "reference-to-video": _fields(
+        ["image_urls"],  # or videos or sounds, which no tool here sends
+        aspect_ratio=_SHAPE,
+        image_urls={"type": "array", "items": _ADDRESS, "minItems": 1, "maxItems": 30},
+    ),
+}
+
+
+@dataclass
+class HiggsfieldJob:
+    path: str
+    body: Any
+    status: str = "queued"
+    file: str = "/cdn/clip.mp4"
+
+
+class Higgsfield(StandIn):
+    KEY_ID, KEY_SECRET = "key-id-4711", "key-secret-0815"
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.jobs: dict[str, HiggsfieldJob] = {}  # by request id; each one is a clip somebody pays for
+        self.keys: dict[str, str] = {}
+        self.uploads: dict[str, bytes] = {}
+        self.usd: str | None = None  # what every estimate says, or None to work it out
+        self.clip = b""
+        self.files_at = ""  # where uploads and finished clips are, when not here
+        self.links_at = ""  # where the addresses of a job lead, when not here
+
+    def starts_a_job(self, asked: Asked) -> bool:
+        return "idempotency-key" in asked.headers
+
+    def move(self, status: str, only: str | None = None) -> None:
+        """Every job, or only one, goes on to `status`. One that was cancelled stays so."""
+        for name, job in self.jobs.items():
+            if only in (None, name) and job.status != "canceled":
+                job.status = status
+
+    def answer(self, asked: Asked) -> Reply:
+        with_key = asked.headers.get("authorization") == f"Key {self.KEY_ID}:{self.KEY_SECRET}"
+        if asked.path.startswith(("/storage/", "/cdn/")):
+            assert "authorization" not in asked.headers, "a key was sent to a file server"
+            return self._file(asked)
+        if not with_key:
+            return json_reply({"detail": "Invalid credentials"}, 401)
+        if asked.path == "/files/generate-upload-url":
+            return self._upload_address(asked.json())
+        if asked.path.startswith("/requests/"):
+            return self._job(asked)
+        estimate = asked.path.startswith("/estimate/")
+        path = asked.path.removeprefix("/estimate")
+        if asked.method != "POST" or path not in _HIGGSFIELD_MODELS:
+            return json_reply({"detail": "Not Found"}, 404)
+        body = asked.json()
+        problems = [error.message for error in Draft202012Validator(_HIGGSFIELD_MODELS[path]).iter_errors(body)]
+        if problems:
+            return json_reply({"detail": [{"msg": problem} for problem in problems]}, 422)
+        if estimate:
+            rate = {"480p": 0.05, "720p": 0.1, "1080p": 0.25}[body.get("resolution", "720p")]
+            return json_reply({"usd": self.usd if self.usd is not None else f"{rate * body.get('duration', 5):.3f}"})
+        return self._start(path, body, asked.headers.get("idempotency-key"))
+
+    def _start(self, path: str, body: object, key: str | None) -> Reply:
+        if key is not None and not re.fullmatch(r"[\x21-\x7e]{1,255}", key):
+            return json_reply({"detail": "Invalid Idempotency-Key"}, 422)
+        name = self.keys.get(key or "")
+        if name is None:
+            name = str(uuid4())
+            self.jobs[name] = HiggsfieldJob(path, body)
+            if key is not None:
+                self.keys[key] = name
+        elif (self.jobs[name].path, self.jobs[name].body) != (path, body):
+            detail = "Idempotency-Key was already used with different request parameters"
+            return json_reply({"detail": detail}, 422)
+        job = f"{self.links_at or self.url}/requests/{name}"
+        links = {"status_url": f"{job}/status", "cancel_url": f"{job}/cancel"}
+        return json_reply({"status": "queued", "request_id": name, **links, "expires_after": 604800})
+
+    def _job(self, asked: Asked) -> Reply:
+        _, _, name, what = asked.path.split("/")
+        job = self.jobs.get(name)
+        if job is None:
+            return json_reply({"detail": "Request not found"}, 404)
+        if (asked.method, what) == ("POST", "cancel"):
+            if job.status != "queued":
+                return json_reply({"detail": "Request can no longer be canceled"}, 400)
+            job.status = "canceled"
+            return Reply(202)
+        assert (asked.method, what) == ("GET", "status")
+        state: dict[str, Any] = {"status": job.status, "request_id": name}
+        if job.status == "completed":
+            state |= {"video": {"url": (self.files_at or self.url) + job.file}}
+        if job.status == "failed":
+            state |= {"error": "Generation failed"}
+        return json_reply(state)
+
+    def _upload_address(self, wanted: dict[str, str]) -> Reply:
+        assert wanted["content_type"] in ("image/jpeg", "image/png", "image/webp", "image/gif")
+        name = f"/storage/{len(self.uploads)}-{uuid4().hex[:6]}"
+        self.uploads[name] = b""
+        where = self.files_at or self.url
+        headers = {"Content-Type": wanted["content_type"], "x-amz-tagging": "retention=temporary"}
+        signed = where + name + "?X-Amz-Signature=signed-part"
+        return json_reply(
+            {"public_url": where + name, "upload_url": signed, "upload_headers": headers, **wanted},
+        )
+
+    def _file(self, asked: Asked) -> Reply:
+        if asked.method == "PUT":
+            if asked.query.get("X-Amz-Signature") != "signed-part" or "x-amz-tagging" not in asked.headers:
+                return Reply(403)
+            self.uploads[asked.path] = asked.body
+            return Reply(200)
+        return Reply(200, self.clip, {"Content-Type": "video/mp4"}) if self.clip else Reply(404)
+
+
+# --- ElevenLabs, from https://elevenlabs.io/docs (read 2026-12-23): speech with timing, compose music, get voice, list
+# models, errors, authentication
+
+
+class ElevenLabs(StandIn):
+    KEY = "sk_el_secret_2718"
+    NARRATOR = "WQP7cQUF5aAS6Axh5yaa"
+
+    def __init__(self) -> None:
+        super().__init__()
+        shared = {"status": "copied", "rate": None, "fiat_rate": None, "category": "professional"}
+        self.voices: dict[str, dict[str, Any]] = {
+            # Nobody outside an account can see how the service marks this one.
+            self.NARRATOR: {"name": "Elara - Crisp Pro Narrator", "category": "premade", "is_owner": False},
+            "OwnDesign1": {"name": "Our narrator", "category": "generated", "is_owner": True, "sharing": None},
+            "Copied1": {"category": "cloned", "is_owner": True},
+            "Studio1": {"category": "high_quality", "is_owner": True},  # a professional copy of studio quality
+            "Library1": {"category": "professional", "is_owner": False, "sharing": shared},
+            "Colleague1": {"category": "professional", "is_owner": False, "sharing": None},
+            "TheirDesign1": {"category": "generated", "is_owner": False},
+            "Taken1": {"category": "premade", "is_owner": False, "sharing": {"status": "copied"}},
+            "Dressed1": {"category": "generated", "is_owner": True, "sharing": {"category": "cloned"}},
+            "Unsaid1": {"name": "Nothing is said of this one"},
+            "Odd1": {"category": "brand_new_kind", "is_owner": True},
+        }
+        self.paid: list[Any] = []  # the body of every request that made sound
+        self.sound = b"ID3\x04" + b"\0" * 4000
+
+    def starts_a_job(self, asked: Asked) -> bool:
+        return asked.method == "POST"
+
+    def answer(self, asked: Asked) -> Reply:
+        if asked.headers.get("xi-api-key") != self.KEY:
+            return self._error(401, "authentication_error", "invalid_api_key")
+        if (asked.method, asked.path) == ("GET", "/v1/models"):
+            names = ("eleven_multilingual_v2", "eleven_v4")
+            return json_reply([{"model_id": name, "can_do_text_to_speech": True} for name in names])
+        if asked.method == "GET" and asked.path.startswith("/v1/voices/"):
+            name = asked.path.removeprefix("/v1/voices/")
+            if name not in self.voices:
+                return self._error(404, "not_found", "voice_not_found")
+            return json_reply({"voice_id": name, **self.voices[name]})
+        if asked.method == "POST" and asked.path.endswith("/with-timestamps"):
+            return self._speak(asked)
+        if (asked.method, asked.path) == ("POST", "/v1/music"):
+            return self._compose(asked)
+        return self._error(404, "not_found", "not_found")
+
+    def _speak(self, asked: Asked) -> Reply:
+        assert asked.path.split("/")[3] in self.voices
+        assert asked.query["output_format"] == "mp3_44100_128"
+        body = asked.json()
+        allowed = {"text", "model_id", "voice_settings", "seed", "previous_text", "next_text"}
+        assert set(body) <= allowed and len(body["text"]) <= 10_000
+        assert 0.7 <= body.get("voice_settings", {}).get("speed", 1.0) <= 1.2
+        self.paid.append(body)
+        characters = list(body["text"])
+        alignment = {
+            "characters": characters,
+            "character_start_times_seconds": [round(number * 0.05, 3) for number in range(len(characters))],
+            "character_end_times_seconds": [round(number * 0.05 + 0.05, 3) for number in range(len(characters))],
+        }
+        answer = {
+            "audio_base64": base64.b64encode(self.sound).decode(),
+            "alignment": alignment,
+            "normalized_alignment": alignment,
+        }
+        return json_reply(answer, headers={"character-cost": str(len(characters)), "request-id": "r-1"})
+
+    def _compose(self, asked: Asked) -> Reply:
+        body = asked.json()
+        assert set(body) == {"prompt", "music_length_ms", "model_id", "force_instrumental"}
+        assert body["model_id"] in ("music_v2", "music_v2_5")  # v1 is about to be removed
+        assert isinstance(body["music_length_ms"], int) and 3000 <= body["music_length_ms"] <= 600_000
+        self.paid.append(body)
+        return Reply(200, self.sound, {"Content-Type": "audio/mpeg", "song-id": "s-1"})
+
+    @staticmethod
+    def _error(status: int, kind: str, code: str) -> Reply:
+        detail = {"type": kind, "code": code, "message": "Something in English.", "status": code, "request_id": "r-1"}
+        return json_reply({"detail": detail}, status)
