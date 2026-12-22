@@ -284,6 +284,42 @@ async def test_fake_checked_brief_refuses_a_claim_outside_the_program(foreign: s
 
 
 @pytest.mark.asyncio
+async def test_claim_verified_then_contradicted_reads_as_in_postgres() -> None:
+    evidence = InMemoryEvidence()
+    plane = FakePipeline(evidence)
+    contradicted = evidence.add("w1", "p1", "verified, then its sources contradicted it")
+    kept = evidence.add("w1", "p1", "verified")
+    await evidence.verify_claims("w1", "p1", [contradicted, kept], "owner")
+
+    assert await evidence.contradict_claims("w1", "p1", [contradicted]) == 1
+
+    (record,) = await evidence.claims_for("w1", "p1", [contradicted])
+    assert (record["verification_status"], record["reviewed_by"]) == ("contradicted", None)
+    assert await evidence.unverify_claims("w1", "p1", [contradicted]) == 0
+    assert await evidence.verify_claims("w1", "p1", [contradicted], "owner") == 0
+    # The research brief requires only the claim still verified, so the checked brief is the research brief.
+    run = await _fake_research(plane)
+    research = await plane.get_content_brief(str(run.output["content_brief_id"]))
+    assert research is not None and research.claim_ids == [kept]
+    assert await plane.issue_checked_brief(research_job_id=run.job_id) == research
+
+
+@pytest.mark.asyncio
+async def test_contradicting_a_rejected_or_foreign_claim_changes_nothing() -> None:
+    evidence = InMemoryEvidence()
+    rejected = evidence.add("w1", "p1", "turned down")
+    foreign = evidence.add("w1", "other", "another program's")
+    await evidence.reject_claims("w1", "p1", [rejected])
+
+    assert await evidence.contradict_claims("w1", "p1", [rejected, foreign]) == 0
+
+    (record,) = await evidence.claims_for("w1", "p1", [rejected])
+    assert record["verification_status"] == "rejected"
+    (other,) = await evidence.claims_for("w1", "other", [foreign])
+    assert other["verification_status"] == "unverified"
+
+
+@pytest.mark.asyncio
 async def test_fake_checked_brief_honours_start_errors() -> None:
     plane = FakePipeline(InMemoryEvidence())
     run = await _fake_research(plane)

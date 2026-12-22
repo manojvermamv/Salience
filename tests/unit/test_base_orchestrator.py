@@ -2056,7 +2056,7 @@ async def _mark(env: Env, claim_id: str, status: str) -> None:
     if status == "rejected":
         await env.evidence.reject_claims(WS, PROG, [claim_id])
     else:
-        env.evidence.contradicted.add(claim_id)
+        await env.evidence.contradict_claims(WS, PROG, [claim_id])
 
 
 @pytest.mark.asyncio

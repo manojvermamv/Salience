@@ -371,7 +371,8 @@ class InMemoryEvidence:
         self.verified: set[str] = set()
         self.reviewed_by: dict[str, str] = {}
         self.rejected: set[str] = set()
-        # Claims research found its sources contradict. Like a rejection it sticks: nothing verifies them.
+        # Claims research found its sources contradict (mark them with `contradict_claims`). Like a rejection it
+        # sticks: nothing verifies them.
         self.contradicted: set[str] = set()
 
     def add(
@@ -449,6 +450,23 @@ class InMemoryEvidence:
         }
         self.rejected |= changed
         self.verified -= changed
+        return len(changed)
+
+    async def contradict_claims(self, workspace_id: str, content_program_id: str, claim_ids: Sequence[str]) -> int:
+        """Mark claims of the program contradicted, as research does when their sources contradict them.
+
+        As in Postgres, where a claim has one status: a verified claim stops being verified and loses its reviewer,
+        and a rejected one stays rejected. Returns how many changed.
+        """
+        changed = {
+            i
+            for i in claim_ids
+            if self._owned(workspace_id, content_program_id, i) and i not in self.rejected | self.contradicted
+        }
+        self.contradicted |= changed
+        self.verified -= changed
+        for claim_id in changed:
+            self.reviewed_by.pop(claim_id, None)
         return len(changed)
 
     async def unverify_claims(self, workspace_id: str, content_program_id: str, claim_ids: Sequence[str]) -> int:
