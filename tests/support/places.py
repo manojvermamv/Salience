@@ -140,6 +140,9 @@ class ScriptedPlace:
         self.since.append(since)
         return await self._answer("look")
 
+    def handle_at(self, address: str) -> str | None:
+        return paper_handle(address)
+
     async def remove(self, handle: str) -> Standing:
         return await self._answer("remove")
 
@@ -228,6 +231,11 @@ def paper_address(post: str) -> str:
     return f"https://paper.example/{post}"
 
 
+def paper_handle(address: str) -> str | None:
+    site, _, post = address.partition("paper.example/")
+    return post if site == "https://" and post else None
+
+
 class PaperPlace:
     """Makes a draft first and notes it, so a send can go on and its outcome can be asked."""
 
@@ -279,6 +287,9 @@ class PaperPlace:
         if found is None:
             return NOT_THERE
         return Standing(state="live" if found["live"] else "delivered", handle=handle, address=paper_address(handle))
+
+    def handle_at(self, address: str) -> str | None:
+        return paper_handle(address)
 
     async def remove(self, handle: str) -> Standing:
         try:

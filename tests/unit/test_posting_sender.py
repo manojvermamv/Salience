@@ -2,81 +2,28 @@
 
 import asyncio
 import logging
+from dataclasses import replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
-from uuid import uuid4
 
 import pytest
 
-from salience.base.contracts import GoalSpec
-from salience.base.store import InMemoryBaseStore, NotFound, utcnow
+from salience.base.store import NotFound
 from salience.posting.contracts import Limit, PlaceBroken, Post, Standing, Usable
-from salience.posting.ledger import InMemoryLedger, Row
+from salience.posting.ledger import InTheWay, Row
 from salience.posting.sender import Problem, Sender
+from support.desk import CUT_OFF, NOT_SENT, Desk, sent, unknown_desk
 from support.places import (
     ACCOUNT,
     DELIVERED,
     LIVE,
     NOT_THERE,
     UNKNOWN,
-    Clock,
     ScriptedPlace,
     make_post,
     refused,
 )
-
-CUT_OFF = PlaceBroken("Paper stopped answering.", may_have_sent=True)
-NOT_SENT = PlaceBroken("Paper could not be reached.")
-
-
-class Desk:
-    """A sender with one place, a stopped clock and one goal with one cycle."""
-
-    def __init__(self, folder: Path, place: ScriptedPlace, clock: Any = None, **settings: Any) -> None:
-        self.folder = folder
-        self.place = place
-        self.clock = clock or Clock()
-        self.store = InMemoryBaseStore(self.clock)
-        self.ledger = InMemoryLedger(self.store, self.clock)
-        self.sender = Sender({"paper": place}, self.ledger, self.clock, **settings)
-        self.goal_id = self.cycle_id = self.row_id = ""
-
-    async def plan(self, post: Post | None = None, **changes: Any) -> Row:
-        if not self.goal_id:
-            spec = GoalSpec(workspace_id=str(uuid4()), content_program_id=str(uuid4()), niche="Bees")
-            self.goal_id = (await self.store.create_goal(spec)).goal_id
-            self.cycle_id = (await self.store.create_cycle(self.goal_id, [])).cycle_id
-        fields: dict[str, Any] = {
-            "goal_id": self.goal_id,
-            "cycle_id": self.cycle_id,
-            "place_id": "paper",
-            "account": ACCOUNT,
-            "post": post or make_post(self.folder),
-        }
-        row = await self.ledger.plan(**{**fields, **changes})
-        self.row_id = row.row_id
-        return row
-
-    async def row(self) -> Row:
-        return await self.ledger.get(self.row_id)
-
-    async def after(self, **time: float) -> Row:
-        """Move the clock on, let the sender do what is due, and give the row."""
-        self.clock.forward(**time)
-        await self.sender.send_due()
-        await self.sender.look_due()
-        return await self.row()
-
-    async def notices(self) -> list[tuple[str, str]]:
-        return [(n.kind, n.summary) for n in await self.store.list_notifications()]
-
-
-async def sent(folder: Path, place: ScriptedPlace, **changes: Any) -> tuple[Desk, Row]:
-    desk = Desk(folder, place)
-    await desk.plan(**changes)
-    return desk, await desk.after()
-
 
 # --- Sending
 
@@ -129,6 +76,28 @@ async def test_a_place_can_say_when_to_look_again(tmp_path: Path) -> None:
     forever = Standing(state="delivered", handle="1", wait_seconds=float("inf"))
     desk, row = await sent(tmp_path, ScriptedPlace(send=forever))
     assert (row.state, row.next_look_at) == ("delivered", desk.clock() + timedelta(days=1))
+
+
+@pytest.mark.asyncio
+async def test_a_place_that_cannot_be_asked_can_say_when_to_ask_again(tmp_path: Path) -> None:
+    for send in (DELIVERED, CUT_OFF):
+        desk, _ = await sent(tmp_path, ScriptedPlace(send=send))
+        desk.place.usable = Usable(problem="Paper is busy.", cause="passing", wait_seconds=3600)
+        row = await desk.after(seconds=5)
+        assert row.next_look_at == desk.clock() + timedelta(hours=1)
+
+
+@pytest.mark.asyncio
+async def test_a_delivered_post_of_a_place_that_is_gone_from_here_is_told_of(tmp_path: Path) -> None:
+    desk, _ = await sent(tmp_path, ScriptedPlace(send=DELIVERED))
+    desk.sender = Sender({}, desk.ledger, desk.clock)
+    for _ in range(48):
+        row = await desk.after(hours=1)
+    sentence = (
+        "The place it was sent to has had the video for more than 6 hours and cannot be asked about it. "
+        "This place is not set up here."
+    )
+    assert (row.state, row.reason, await desk.notices()) == ("delivered", sentence, [("post_slow", sentence)])
 
 
 @pytest.mark.asyncio
@@ -186,6 +155,31 @@ async def test_the_owner_is_told_when_others_can_see_a_post_than_was_asked(tmp_p
     sentence = "The video is on Paper, but only you can see it. It was meant for everyone."
     assert (row.state, row.who_can_see, row.reason) == ("live", "only_me", sentence)
     assert await desk.notices() == [("post_seen_by", sentence)]
+
+
+@pytest.mark.asyncio
+async def test_what_a_place_adds_to_its_yes_is_kept_and_told_once(tmp_path: Path) -> None:
+    says = "The captions could not be added."
+    delivered = Standing(state="delivered", handle="1", reason=says)
+    live = Standing(state="live", handle="1", reason=says)
+    desk, row = await sent(tmp_path, ScriptedPlace(send=delivered, look=[delivered, live, LIVE]))
+    assert (row.state, row.reason) == ("delivered", says)
+    assert await desk.notices() == [("post_remark", says)]
+    for state in ("delivered", "live"):
+        row = await desk.after(minutes=5)
+        assert (row.state, row.reason) == (state, says)
+    assert (await desk.sender.look(desk.row_id)).reason == says
+    assert len(await desk.notices()) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_remark_and_a_different_audience_are_told_together(tmp_path: Path) -> None:
+    live = Standing(state="live", handle="1", reason="The captions could not be added.", who_can_see="only_me")
+    desk, row = await sent(tmp_path, ScriptedPlace(send=live))
+    sentence = (
+        "The captions could not be added. The video is on Paper, but only you can see it. It was meant for everyone."
+    )
+    assert row.reason == sentence and [says for _, says in await desk.notices()] == [sentence]
 
 
 @pytest.mark.asyncio
@@ -325,6 +319,45 @@ async def test_a_place_that_never_takes_the_call_is_not_called_every_few_seconds
         assert desk.place.count("send") == number
         row = await desk.after(seconds=1)
         assert (desk.place.count("send"), row.state, row.tries) == (number + 1, "planned", 0)
+
+
+@pytest.mark.asyncio
+async def test_the_time_a_key_is_safe_counts_from_the_first_send_with_it(tmp_path: Path) -> None:
+    """The service may have counted since a send that it refused."""
+    busy = refused("Paper is busy.", "later", wait_seconds=40 * 60)
+    desk, first = await sent(tmp_path, ScriptedPlace(send=[busy, CUT_OFF, LIVE], look=NOT_SENT, same_key_seconds=3000))
+    row = await desk.after(minutes=40)
+    assert (row.state, row.tries, row.key, row.key_since) == ("sending", 2, first.key, first.sent_at)
+    desk.place.now_look(UNKNOWN)
+    assert (await desk.after(minutes=21)).state == "unknown"
+    assert desk.place.count("send") == 2
+
+
+@pytest.mark.asyncio
+async def test_a_new_try_does_not_begin_with_a_key_whose_time_is_over(tmp_path: Path) -> None:
+    place = ScriptedPlace(send=[refused("Paper is full.", "later"), CUT_OFF, LIVE], look=UNKNOWN, same_key_seconds=600)
+    desk, first = await sent(tmp_path, place)
+    row = await desk.after(hours=1)
+    assert row.key != first.key and row.key_since == desk.clock()
+    assert ((await desk.after(seconds=5)).state, place.keys) == ("live", [first.key, row.key, row.key])
+
+
+@pytest.mark.asyncio
+async def test_a_clock_that_was_set_back_makes_no_key_safe_for_longer(tmp_path: Path) -> None:
+    desk, _ = await sent(tmp_path, ScriptedPlace(send=CUT_OFF, look=UNKNOWN, same_key_seconds=60))
+    desk.clock.forward(hours=-1)
+    assert (await desk.sender.look(desk.row_id)).state == "unknown"
+
+
+@pytest.mark.asyncio
+async def test_looking_at_a_cut_off_send_that_was_not_stopped_lets_it_go_on(tmp_path: Path) -> None:
+    desk, _ = await sent(tmp_path, ScriptedPlace(send=[CUT_OFF, LIVE], look=NOT_THERE))
+    row = await desk.sender.look(desk.row_id)
+    assert (row.state, row.next_look_at, desk.place.count("send")) == ("planned", desk.clock(), 1)
+    assert (await desk.after()).state == "live"
+    desk, _ = await sent(tmp_path, ScriptedPlace(send=CUT_OFF, look=NOT_THERE))
+    await desk.store.stop_goal(desk.goal_id)
+    assert (await desk.sender.look(desk.row_id)).state == "cancelled"
 
 
 @pytest.mark.asyncio
@@ -471,48 +504,22 @@ async def test_after_a_crash_inside_a_send_the_next_worker_waits_for_the_loan_an
     assert (await next_worker.send_due(), await next_worker.look_due()) == (0, 0)
     desk.clock.forward(seconds=1)
     assert await next_worker.send_due() == 1
-    assert desk.place.calls == ["check", "problems", "send", "check", "look", "check", "problems", "send"]
+    # The first worker may only have slept. It gets a moment to notice that its loan is over and to end its call.
+    assert ((await desk.row()).state, desk.place.count("send")) == ("sending", 1)
+    desk.clock.forward(seconds=5)
+    assert await next_worker.send_due() == 1
+    asked = ["check", "look"]
+    assert desk.place.calls == ["check", "problems", "send", *asked, *asked, "check", "problems", "send"]
     assert (await desk.row()).state == "live"
 
 
 @pytest.mark.asyncio
-async def test_two_workers_are_never_both_inside_a_send_even_when_the_first_one_hangs(tmp_path: Path) -> None:
-    """On real clocks: the first worker's call hangs until its time limit, while a second one keeps trying."""
-    inside = most = 0
-    times: list[tuple[datetime, datetime]] = []
-
-    async def hang() -> Standing:
-        nonlocal inside, most
-        inside, most = inside + 1, max(most, inside + 1)
-        entered = utcnow()
-        until = (await desk.row()).taken_until
-        assert until is not None
-        try:
-            await asyncio.Event().wait()
-        finally:
-            inside -= 1
-            times.append((entered, until))
-        return LIVE
-
-    place = ScriptedPlace(send=hang, look=NOT_THERE)
-    desk = Desk(tmp_path, place, clock=utcnow, send_seconds=0.3, call_seconds=0.1)
+async def test_after_a_crash_inside_a_send_somebody_looks_within_5_minutes(tmp_path: Path) -> None:
+    desk = Desk(tmp_path, ScriptedPlace(send=asyncio.CancelledError(), look=LIVE))
     await desk.plan()
-    second = Sender({"paper": place}, desk.ledger, utcnow, send_seconds=0.3, call_seconds=0.1)
-    hanging = asyncio.create_task(desk.sender.send_due())
-    while not inside:
-        await asyncio.sleep(0.01)
-    turned_away = 0
-    while not hanging.done():
-        assert (await second.send_due(), await second.look_due()) == (0, 0)
-        turned_away += 1
-        await asyncio.sleep(0.01)
-    assert turned_away > 10
-    assert (await hanging, most, place.count("send")) == (1, 1, 1)
-    # The call was over, and its worker had written down so, well before the loan was.
-    ((entered, until),) = times
-    row = await desk.row()
-    assert (row.state, row.reason, row.taken_until) == ("sending", "Paper did not answer in time.", None)
-    assert until - entered > timedelta(seconds=0.3) and utcnow() < until
+    with pytest.raises(asyncio.CancelledError):
+        await desk.sender.send_due()
+    assert (await desk.after(minutes=5)).state == "live"
 
 
 @pytest.mark.asyncio
@@ -545,7 +552,7 @@ async def test_every_call_to_a_place_has_a_time_limit(tmp_path: Path, call: str)
 
 
 @pytest.mark.asyncio
-async def test_a_fault_of_our_own_leaves_the_row_and_its_loan_and_logs_only_its_type(
+async def test_a_fault_of_our_own_leaves_the_state_and_logs_only_its_type(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     caplog.set_level(logging.DEBUG)
@@ -553,37 +560,82 @@ async def test_a_fault_of_our_own_leaves_the_row_and_its_loan_and_logs_only_its_
     await desk.plan()
     assert await desk.sender.send_due() == 0
     row = await desk.row()
-    assert (row.state, row.reason) == ("sending", None) and row.taken_until is not None
+    assert (row.state, row.reason, row.faults, row.next_look_at) == (
+        "sending", None, 1, desk.clock() + timedelta(minutes=5)
+    )
     assert "KeyError" in caplog.text and "token-123" not in caplog.text and row.key not in caplog.text
-    assert (await desk.after(hours=1)).state == "live"
-    assert desk.place.count("send") == 1
+    row = await desk.after(minutes=5)
+    assert (row.state, row.faults, desk.place.count("send")) == ("live", 0, 1)
 
 
 @pytest.mark.asyncio
-async def test_a_fault_with_one_post_does_not_stop_the_others(tmp_path: Path) -> None:
+@pytest.mark.parametrize("look", [KeyError("x"), NOT_THERE])
+async def test_after_3_faults_in_a_row_the_owner_is_asked_about_a_send_that_was_begun(tmp_path: Path, look: Any) -> None:
+    desk, _ = await sent(tmp_path, ScriptedPlace(send=KeyError("token-123"), look=look))
+    row = await desk.after(minutes=5)
+    assert (row.state, row.faults) == ("sending", 2)
+    for _ in range(5):
+        row = await desk.after(minutes=5)
+        assert row.state == "unknown"
+    ((kind, sentence),) = await desk.notices()
+    assert kind == "post_unknown" and sentence.startswith("Something unexpected went wrong 3 times in a row. It is not")
+    # When the fault is mended, what became of the post is still found out.
+    desk.place.now_look(LIVE)
+    assert (await desk.after(minutes=5)).state == "live"
+
+
+@pytest.mark.asyncio
+async def test_after_3_faults_in_a_row_before_a_send_the_post_is_refused_and_can_be_tried_again(tmp_path: Path) -> None:
+    place = ScriptedPlace()
+    place.usable = KeyError("token-123")
+    desk, _ = await sent(tmp_path, place)
+    for _ in range(4):
+        row = await desk.after(minutes=5)
+    sentence = "Something unexpected went wrong 3 times in a row, so the video was not sent to Paper."
+    assert (row.state, row.reason, row.again) == ("refused", sentence, "later")
+    assert await desk.notices() == [("post_fault", sentence)]
+    place.usable = Usable(account=ACCOUNT)
+    await desk.sender.try_again(desk.row_id)
+    assert (await desk.after()).state == "live"
+
+
+@pytest.mark.asyncio
+async def test_faults_that_are_not_in_a_row_are_not_added_up(tmp_path: Path) -> None:
+    desk, _ = await sent(tmp_path, ScriptedPlace(send=DELIVERED, look=[KeyError("x"), DELIVERED, KeyError("x")] * 3))
+    for _ in range(9):
+        assert (await desk.after(minutes=5)).state == "delivered"
+    assert await desk.notices() == []
+
+
+@pytest.mark.asyncio
+async def test_a_fault_while_taking_down_is_told_once_and_the_post_is_not_called_unknown(tmp_path: Path) -> None:
+    desk, _ = await sent(tmp_path, ScriptedPlace())
+    desk.place.now_remove(KeyError("x"))
+    await desk.sender.take_down(desk.row_id)
+    for _ in range(5):
+        row = await desk.after(minutes=5)
+        assert row.state == "removing"
+    sentence = (
+        "Something unexpected went wrong 3 times in a row while the video was being taken down from Paper. "
+        "Please look there."
+    )
+    assert await desk.notices() == [("post_not_taken_down", sentence)]
+
+
+@pytest.mark.asyncio
+async def test_a_zero_byte_in_what_a_place_says_does_no_harm(tmp_path: Path) -> None:
+    desk, row = await sent(tmp_path, ScriptedPlace(send=refused("Bad\x00 byte.")))
+    assert (row.state, row.reason) == ("refused", "Bad byte.")
+
+
+@pytest.mark.asyncio
+async def test_a_fault_with_one_post_does_not_hold_up_the_others(tmp_path: Path) -> None:
     desk = Desk(tmp_path, ScriptedPlace(send=[KeyError("x"), LIVE]))
     rows = [await desk.plan(place_id="paper")]
     desk.sender = Sender({"paper": desk.place, "other": desk.place}, desk.ledger, desk.clock, at_once=1)
     rows.append(await desk.plan(place_id="other"))
     assert await desk.sender.send_due() == 1
     assert sorted([(await desk.ledger.get(row.row_id)).state for row in rows]) == ["live", "sending"]
-
-
-@pytest.mark.asyncio
-async def test_a_worker_that_comes_back_after_its_loan_cannot_change_the_row(tmp_path: Path) -> None:
-    desk = Desk(tmp_path, ScriptedPlace())
-
-    async def long_gone() -> Standing:
-        desk.clock.forward(hours=3)  # As if the computer slept in the middle of the call.
-        assert await Sender({"paper": desk.place}, desk.ledger, desk.clock).send_due() == 1
-        return refused("Too late.")
-
-    desk.place.now_send(long_gone)
-    desk.place.now_look(LIVE)
-    await desk.plan()
-    assert await desk.sender.send_due() == 0
-    assert (await desk.row()).state == "live"
-    assert desk.place.count("send") == 1
 
 
 @pytest.mark.asyncio
@@ -605,7 +657,7 @@ async def test_a_worker_with_an_old_list_does_not_deal_with_a_row_again(
 
     monkeypatch.setattr(desk.ledger, "due", due)
     assert await desk.sender.send_due() == 0
-    assert await desk.row() == before
+    assert replace(await desk.row(), loan=before.loan) == before
     assert desk.place.count("send") == (0 if late else 1)
     assert len(await desk.notices()) == (1 if late else 0)
 
@@ -704,8 +756,7 @@ async def test_what_the_owner_has_to_do_is_told_before_what_only_takes_time(tmp_
     place = ScriptedPlace(limits=(a_day,))
     desk, _ = await sent(tmp_path, place)
     place.usable = Usable(problem="Paper needs you to sign in again.", cause="needs_setup")
-    cycle = await desk.store.create_cycle(desk.goal_id, [])
-    await desk.plan(cycle_id=cycle.cycle_id)
+    await desk.plan(cycle_id=await desk.new_cycle())
     assert (await desk.after(minutes=1)).reason == "Paper needs you to sign in again."
 
 
@@ -716,7 +767,11 @@ async def test_a_place_that_needs_the_owner_tells_once_and_goes_on_when_it_is_pu
     desk, _ = await sent(tmp_path, place)
     for _ in range(4):
         row = await desk.after(minutes=5)
-    assert row.state == "planned"
+        assert row.state == "planned"
+        needs = place.usable
+        place.usable = PlaceBroken("Paper did not answer.")
+        await desk.after(minutes=5)
+        place.usable = needs
     assert await desk.notices() == [("post_waits", "Paper needs you to sign in again.")]
     place.usable = Usable(account=ACCOUNT)
     row = await desk.after(minutes=5)
@@ -740,13 +795,29 @@ async def test_a_place_that_took_its_posts_of_the_day_is_sent_the_next_when_ther
     for _ in range(3):
         changes: dict[str, Any] = {}
         if rows:
-            changes["cycle_id"] = (await desk.store.create_cycle(desk.goal_id, [])).cycle_id
+            changes["cycle_id"] = await desk.new_cycle()
         rows.append(await desk.plan(**changes))
         last = await desk.after(hours=1)
     assert (last.state, last.reason) == ("planned", "Paper was sent 2 posts in the last day; it allows 2 a day.")
     assert last.next_look_at == rows[0].planned_at + timedelta(hours=1 + 24)
     assert (await desk.after(hours=21, minutes=59)).state == "planned"
     assert (await desk.after(minutes=1)).state == "live"
+
+
+@pytest.mark.asyncio
+async def test_posts_sent_in_one_round_count_for_each_other(tmp_path: Path) -> None:
+    class Net(ScriptedPlace):
+        async def check(self) -> Usable:
+            await asyncio.sleep(0)
+            return await super().check()
+
+    a_day = TITLE_LIMIT.model_copy(update={"name": "posts_a_day", "value": 2})
+    desk = Desk(tmp_path, Net(limits=(a_day,)))
+    await desk.plan()
+    for _ in range(4):
+        await desk.plan(cycle_id=await desk.new_cycle())
+    await desk.sender.send_due()
+    assert desk.place.count("send") == 2
 
 
 @pytest.mark.asyncio
@@ -762,8 +833,7 @@ async def test_a_video_that_another_cycle_put_there_is_not_sent_again(tmp_path: 
     desk = Desk(tmp_path, ScriptedPlace())
     post = make_post(tmp_path)
     await desk.plan(post)
-    other = await desk.store.create_cycle(desk.goal_id, [])
-    second = await desk.plan(post, cycle_id=other.cycle_id)
+    second = await desk.plan(post, cycle_id=await desk.new_cycle())
     await desk.sender.send_due()
     states = {row.state: row.reason for row in [*await desk.ledger.of_cycle(desk.cycle_id), await desk.row()]}
     assert desk.place.count("send") == 1 and second.row_id == desk.row_id
@@ -971,6 +1041,30 @@ async def test_a_post_the_place_will_not_take_down_is_still_live(tmp_path: Path)
 
 
 @pytest.mark.asyncio
+async def test_after_a_refused_removal_the_row_says_what_the_look_said(tmp_path: Path) -> None:
+    no = refused("Paper does not let this account take it down.")
+    for look, state in ((refused("Paper rejected the video."), "refused"), (UNKNOWN, "removing"), (DELIVERED, "delivered")):
+        desk, _ = await sent(tmp_path, ScriptedPlace(look=[LIVE, look]))
+        desk.place.now_remove(no)
+        row = await desk.sender.take_down(desk.row_id)
+        assert row.state == state
+        assert await desk.notices() == [("post_not_taken_down", no.reason)]
+        await desk.after(minutes=5)
+        assert len(await desk.notices()) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_post_that_stays_though_its_removal_was_agreed_to_is_told_of_once(tmp_path: Path) -> None:
+    desk, _ = await sent(tmp_path, ScriptedPlace())
+    await desk.sender.take_down(desk.row_id)
+    for _ in range(24 * 12):
+        row = await desk.after(minutes=5)
+    sentence = "Paper agreed to take the video down, but it is still there. Please take it down there."
+    assert (row.state, row.reason, await desk.notices()) == ("removing", sentence, [("post_not_taken_down", sentence)])
+    assert desk.place.count("remove") < 50  # From then on it is asked once an hour.
+
+
+@pytest.mark.asyncio
 async def test_a_post_that_cannot_be_taken_down_from_here_says_so(tmp_path: Path) -> None:
     desk, _ = await sent(tmp_path, ScriptedPlace(can_take_down=False))
     row = await desk.sender.take_down(desk.row_id)
@@ -997,30 +1091,54 @@ async def test_taking_down_wins_over_a_look_that_is_going_on(tmp_path: Path) -> 
     assert (await desk.after(seconds=5)).state == "removed"
 
 
-async def unknown_desk(folder: Path, **place: Any) -> Desk:
-    desk, _ = await sent(folder, ScriptedPlace(**{"send": [CUT_OFF, LIVE], "look": UNKNOWN, **place}))
-    assert (await desk.after(seconds=5)).state == "unknown"
-    return desk
-
-
 @pytest.mark.asyncio
 async def test_the_owner_can_say_where_an_unknown_post_is(tmp_path: Path) -> None:
-    desk = await unknown_desk(tmp_path)
+    there = Standing(state="live", handle="7", who_can_see="everyone")
+    desk = await unknown_desk(tmp_path, look=[UNKNOWN, there])
     for _ in range(2):
         row = await desk.sender.settle_unknown(desk.row_id, address="https://paper.example/7")
-        assert (row.state, row.address, row.reason) == ("live", "https://paper.example/7", None)
+        assert (row.state, row.address, row.handle, row.reason) == ("live", "https://paper.example/7", "7", None)
         assert row.live_at == desk.clock()
+    assert desk.place.handles[-1] == "7"
     assert (await desk.sender.settle_unknown(desk.row_id, address=None)).state == "live"
     await desk.after(days=1)
     assert desk.place.count("send") == 1
-    # Without the place's own handle it can neither be asked about nor taken down from here.
-    row = await desk.sender.take_down(desk.row_id)
-    assert (row.state, row.reason) == (
-        "live", "You named this post yourself, so Paper cannot be asked to take it down. Please take it down there."
-    )
-    # What it could not find before it does not find now, which says nothing new.
-    desk.place.now_look(NOT_THERE)
-    assert (await desk.sender.look(desk.row_id)).state == "live"
+    desk.place.now_look([LIVE, NOT_THERE])
+    assert (await desk.sender.take_down(desk.row_id)).state == "removed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", [NOT_SENT, UNKNOWN])
+async def test_the_owners_word_counts_when_the_place_cannot_say(tmp_path: Path, answer: Any) -> None:
+    desk = await unknown_desk(tmp_path, look=[UNKNOWN, answer])
+    row = await desk.sender.settle_unknown(desk.row_id, address="https://paper.example/7")
+    assert (row.state, row.handle) == ("live", "7")
+
+
+@pytest.mark.asyncio
+async def test_an_address_the_place_does_not_know_is_refused_with_a_sentence(tmp_path: Path) -> None:
+    desk = await unknown_desk(tmp_path, look=[UNKNOWN, NOT_THERE])
+    with pytest.raises(ValueError, match="^This is not the address of a post on Paper.$"):
+        await desk.sender.settle_unknown(desk.row_id, address="https://elsewhere.example/7")
+    with pytest.raises(ValueError, match="^Paper has no post at this address.$"):
+        await desk.sender.settle_unknown(desk.row_id, address="https://paper.example/7")
+    assert (await desk.row()).state == "unknown"
+    desk.sender = Sender({}, desk.ledger, desk.clock)
+    with pytest.raises(ValueError, match="^This place is not set up here.$"):
+        await desk.sender.settle_unknown(desk.row_id, address="https://paper.example/7")
+
+
+@pytest.mark.asyncio
+async def test_an_answer_about_an_earlier_send_changes_nothing(tmp_path: Path) -> None:
+    desk = await unknown_desk(tmp_path, send=CUT_OFF)
+    asked = (await desk.row()).sent_at
+    await desk.sender.settle_unknown(desk.row_id, address=None, sent_at=asked)
+    await desk.after(seconds=1)
+    assert (await desk.after(seconds=5)).state == "unknown"
+    assert (await desk.sender.settle_unknown(desk.row_id, address=None, sent_at=asked)).state == "unknown"
+    assert desk.place.count("send") == 2
+    row = await desk.row()
+    assert (await desk.sender.settle_unknown(desk.row_id, address=None, sent_at=row.sent_at)).state == "planned"
 
 
 @pytest.mark.asyncio
@@ -1058,7 +1176,7 @@ async def test_a_new_send_the_owner_asked_for_is_not_too_late_but_a_stop_still_h
 @pytest.mark.parametrize("address", ["", "7", "javascript:alert(1)", "https://", "http:///x", "https://a b"])
 async def test_what_is_no_address_is_not_taken_for_one(tmp_path: Path, address: str) -> None:
     desk = await unknown_desk(tmp_path)
-    with pytest.raises(ValueError, match="starting with https://"):
+    with pytest.raises(ValueError, match="starting with https://|not the address of a post"):
         await desk.sender.settle_unknown(desk.row_id, address=address)
     assert (await desk.row()).state == "unknown"
 
@@ -1083,6 +1201,54 @@ async def test_a_live_post_can_be_asked_about_and_is_not_called_live_when_it_is_
     assert (row.state, row.reason, row.live_at) == (state, reason, before.live_at)
     await desk.after(days=1)
     assert desk.place.count("send") == 1
+
+
+@pytest.mark.asyncio
+async def test_a_refused_post_whose_cause_was_mended_can_be_tried_again(tmp_path: Path) -> None:
+    desk, refused_row = await sent(tmp_path, ScriptedPlace(), account="Wasp Channel")
+    assert (refused_row.state, refused_row.again) == ("refused", "later")
+    desk.place.usable = Usable(account="Wasp Channel")
+    for _ in range(2):
+        row = await desk.sender.try_again(desk.row_id)
+        assert (row.state, row.reason, row.again, row.tries) == ("planned", None, None, 0)
+    assert row.key != refused_row.key
+    # The step that planned it can run again without changing this.
+    assert await desk.plan(row.post, account="Wasp Channel") == row
+    assert ((await desk.after()).state, desk.place.count("send")) == ("live", 1)
+    assert (await desk.sender.try_again(desk.row_id)).state == "live"
+    await desk.after(days=1)
+    assert desk.place.count("send") == 1
+
+
+@pytest.mark.asyncio
+async def test_trying_again_is_at_once_has_all_its_tries_and_heeds_a_stop(tmp_path: Path) -> None:
+    full = refused("Paper is full.", "later", wait_seconds=60)
+    desk = Desk(tmp_path, ScriptedPlace(send=full))
+    await desk.plan(send_at=desk.clock() + timedelta(hours=1))
+    await desk.after(hours=1)
+    for _ in range(4):
+        row = await desk.after(minutes=1)
+    assert (row.state, row.again, desk.place.count("send")) == ("refused", "later", 4)
+    desk.clock.forward(days=1)
+    await desk.sender.try_again(desk.row_id)
+    for _ in range(5):
+        row = await desk.after(minutes=1)
+    assert (row.state, desk.place.count("send")) == ("refused", 8)
+    await desk.store.stop_goal(desk.goal_id)
+    await desk.sender.try_again(desk.row_id)
+    assert ((await desk.after()).state, desk.place.count("send")) == ("cancelled", 8)
+
+
+@pytest.mark.asyncio
+async def test_an_old_version_is_not_tried_again_beside_a_newer_one(tmp_path: Path) -> None:
+    desk, old = await sent(tmp_path, ScriptedPlace(send=[refused(), LIVE]))
+    assert old.again == "never"
+    await desk.plan(old.post.model_copy(update={"title": "How bees dance"}))
+    for _ in range(2):  # While the newer one is planned, and when it is there.
+        with pytest.raises(InTheWay):
+            await desk.sender.try_again(old.row_id)
+        await desk.after()
+    assert (await desk.ledger.get(old.row_id)).state == "refused"
 
 
 # --- Checking ahead
