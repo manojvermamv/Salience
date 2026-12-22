@@ -14,7 +14,7 @@ import re
 import socket
 import ssl
 import zlib
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
@@ -60,6 +60,7 @@ ConnectClient = Callable[[Sequence[str]], httpx.AsyncClient]
 
 # What we call ourselves, to sites and in their robots.txt.
 _OUR_NAME = "SalienceResearch"
+_HEADERS = {"User-Agent": _OUR_NAME, "Accept": "text/html, text/plain", "Accept-Encoding": "gzip"}
 _MOST_REDIRECTS = 3
 _RULES_ARE_KEPT = timedelta(hours=1)
 _LONGEST_TITLE = 300
@@ -193,8 +194,7 @@ class ArticleReader:
                     if url.host not in visit.addresses:
                         visit.addresses[url.host] = _checked(await self._resolve(url.host))
                     async with self._connect_client(visit.addresses[url.host]) as client:
-                        headers = {"User-Agent": _OUR_NAME, "Accept": "text/html, text/plain", "Accept-Encoding": "gzip"}
-                        async with client.stream("GET", url, headers=headers, follow_redirects=False) as response:
+                        async with client.stream("GET", url, headers=_HEADERS, follow_redirects=False) as response:
                             return await self._answer(response)
             except httpx.TimeoutException:
                 raise _NotRead(_SLOW) from None
@@ -217,12 +217,14 @@ class ArticleReader:
 def feed_article(address: str, *, title: str, feed_text: str) -> Article:
     """What a feed itself says of an article, when its page is not asked for: its text, or only its headline."""
     target = publisher_address(address)
+    # Where the publisher is hidden, its name is not known either.
+    publisher = "" if target is None else None
     kind = "text/html" if re.search(r"<[a-zA-Z/!]|&#?\w{1,30};", feed_text) else "text/plain"
     page = _read_page_safely(feed_text.encode("utf-8", "replace"), f"{kind}; charset=utf-8")
     if page.text:
-        return _article(target or address, title, page, "read", publisher="" if target is None else None)
+        return _article(target or address, title, page, "read", publisher=publisher)
     reason = _HIDDEN if target is None else _SHORT_FEED
-    return _article(target or address, title, _Page(reason=reason), "headline_only", publisher="" if target is None else None)
+    return _article(target or address, title, _Page(reason=reason), "headline_only", publisher=publisher)
 
 
 def publisher_address(address: str) -> str | None:
@@ -248,7 +250,7 @@ def publisher_address(address: str) -> str | None:
 
 def main_text(html: bytes, content_type: str) -> tuple[str, str]:
     """The article's paragraphs and whom it credits. Both are empty when the page holds no whole article."""
-    page = _read_page(html, content_type)
+    page = _read_page_safely(html, content_type)
     return page.text, page.credit
 
 
@@ -403,17 +405,20 @@ _Rules = tuple[tuple[bool, str], ...]
 
 
 def _rules_for_us(text: str) -> _Rules:
+    # Rules for others are not kept: a file of many names and many rules would grow without end.
     rules: dict[str, list[tuple[bool, str]]] = {}
-    names: list[str] = []
+    names: set[str] = set()
     names_are_complete = False
     for line in text.removeprefix("\ufeff").splitlines():
         key, _, value = line.split("#", 1)[0].partition(":")
         key, value = key.strip().lower(), value.strip()
         if key == "user-agent":
             if names_are_complete:
-                names, names_are_complete = [], False
-            names.append(value.split("/", 1)[0].strip().lower())
-            rules.setdefault(names[-1], [])
+                names, names_are_complete = set(), False
+            name = value.split("/", 1)[0].strip().lower()
+            if name in (_OUR_NAME.lower(), "*"):
+                names.add(name)
+                rules.setdefault(name, [])
         elif key in ("allow", "disallow"):
             names_are_complete = True
             for name in names if value else ():
@@ -592,8 +597,8 @@ class _Block:
 
 _VOID = frozenset("area base br col embed hr img input link meta param source track wbr".split())
 _INLINE = frozenset(
-    "a abbr acronym b bdi bdo big cite code data del dfn em font i ins kbd label mark output q s samp small span strike "
-    "strong sub sup time tt u var button".split()
+    "a abbr acronym b bdi bdo big button cite code data del dfn em font i ins kbd label mark output q s samp small span "
+    "strike strong sub sup time tt u var".split()
 )
 _UNSEEN = frozenset(
     "audio canvas del iframe math noembed noframes noscript object option s script select strike style svg template "
@@ -625,9 +630,13 @@ _MAYBE_ASIDE = frozenset(
 )
 
 _LINE_BREAK = "\x1f"
-_RAISED = str.maketrans("0123456789+-n", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻ⁿ")
-# Never shown: control characters, soft hyphen, zero-width space, word joiner, byte order mark, half characters.
-_NOT_SHOWN = re.compile("[\x00-\x08\x0e-\x1f\x7f\x80-\x84\x86-\x9f\u00ad\u200b\u2060\ufeff\ud800-\udfff]")
+_RAISED = str.maketrans("0123456789+-−–", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁻⁻")
+# Never shown: control characters, soft hyphen, zero-width space, word joiner, byte order mark, half characters, those
+# that turn the direction of what follows, and tags, which can hide a whole message.
+_NOT_SHOWN = re.compile(
+    "[\x00-\x08\x0e-\x1f\x7f\x80-\x84\x86-\x9f\u00ad\u200b\u2060\ufeff\ud800-\udfff"
+    "\u202a-\u202e\u2066-\u2069\U000e0000-\U000e007f]"
+)
 
 
 class _PageParser(HTMLParser):
@@ -674,8 +683,9 @@ class _PageParser(HTMLParser):
             self._data_script = []
         elif tag == "q":
             self.handle_data("“")
-        elif tag == "time" and "datetime" in attributes:
-            self.named.append(("time", attributes["datetime"]))
+        elif tag == "time" and "datepublished" in attributes.get("itemprop", "").lower():
+            # Any other time can be today's, or another story's.
+            self.named.append(("datepublished", attributes.get("datetime", "")))
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         # In HTML "<div/>" is an opening tag.
@@ -713,7 +723,8 @@ class _PageParser(HTMLParser):
                 # The number of a footnote.
                 return
             # "5 m2" and "10 to the 6th" must not become other numbers.
-            text = "™" if text.strip() == "TM" else text.translate(_RAISED) if text.strip().isdigit() else text
+            is_number = any(map(str.isdigit, text)) and all(ord(sign) in _RAISED for sign in text.strip())
+            text = text.translate(_RAISED) if is_number else "™" if text.strip() == "TM" else text
         self._text.append(text)
         if element.link:
             self._link_characters += len(text.strip())
@@ -737,7 +748,7 @@ class _PageParser(HTMLParser):
         # A word of a sentence is never left out for its class: the sentence would say something else.
         if not in_a_sentence and tag not in ("html", "body", "main"):
             element.aside = _is_aside(tag, attributes)
-        if tag == "button" and not self._open_tags["p"]:
+        if (tag == "button" and not self._open_tags["p"]) or (tag == "dialog" and "open" not in attributes):
             element.unseen = True
         self.elements.append(element)
         self._open.append(number)
@@ -950,7 +961,7 @@ class _Layout:
         return self.elements[self.elements[number].parent].block
 
     def of_story(self, story: int, blocks: Sequence[_Block]) -> list[_Block]:
-        """The blocks that belong to the story. One that is there twice, as for small and large screens, is taken once."""
+        """The blocks that belong to the story. One that is there twice, for small and large screens, is taken once."""
         inside = self._inside(story)
         found: dict[str, _Block] = {}
         for block in blocks:
@@ -984,8 +995,7 @@ def _article_of(parser: _PageParser) -> _Page:
         publisher=_tidy(named.get("og:site_name", "") or facts.publisher),
         published=named.get("article:published_time", "")
         or facts.published
-        or named.get("datepublished", "")
-        or named.get("time", ""),
+        or named.get("datepublished", ""),
     )
     layout = _Layout(parser)
     # Menus often offer a login on pages that are free.
@@ -1023,11 +1033,13 @@ def _within(elements: Sequence[_Element], tags: set[str]) -> list[bool]:
 # English, like most of what follows: in other languages a notice is only known by its class or its length.
 _NOTICE = re.compile(
     r"\b(?:cookies?|consent|legitimate interest|privacy (?:policy|settings|notice|cent(?:er|re)|choices)|personal data|"
-    r"accept all|reject all|newsletters?|sign up for|inbox|subscri(?:be|ption|bers?)|terms of (?:use|service)|ad ?blocker|javascript|"
-    r"all rights reserved)\b",
+    r"accept all|reject all|newsletters?|sign up for|(?:in|to) your inbox|subscri(?:be|ption|bers?)|"
+    r"terms of (?:use|service)|ad ?blocker|javascript|all rights reserved)\b",
     re.IGNORECASE,
 )
-_SPEAKS_TO_THE_READER = re.compile(r"\b(?:you|your)\b|\bwe (?:and our|use|value|may)\b|\ball rights reserved\b", re.IGNORECASE)
+_SPEAKS_TO_THE_READER = re.compile(
+    r"\b(?:you|your)\b|\bwe (?:and our|use|value|may)\b|\ball rights reserved\b", re.IGNORECASE
+)
 _QUOTED = re.compile(r"“[^“”]*”|\"[^\"]*\"")
 _WALL = re.compile(
     r"\b(?:subscribe|sign[ -]?(?:in|up)|log[ -]?in|register|create (?:an?|your) (?:free )?account|"
@@ -1053,13 +1065,12 @@ _LONGEST_NOTICE = 300
 
 
 def _is_notice(block: _Block) -> bool:
+    # Someone quoted in a story also says "you" and "we".
     said = _QUOTED.sub("", block.text)
     return _NOTICE.search(block.text) is not None and _SPEAKS_TO_THE_READER.search(said) is not None
 
 
-def _whole_text(
-    paragraphs: Sequence[_Block], notices: Sequence[_Block], shown: Sequence[_Block]
-) -> tuple[str, str]:
+def _whole_text(paragraphs: Sequence[_Block], notices: Sequence[_Block], shown: Sequence[_Block]) -> tuple[str, str]:
     """The paragraphs as one text, or nothing and the reason when they are not a whole article."""
     text = "\n\n".join(block.text for block in paragraphs)
     if len(text) > _MOST_CHARACTERS:
@@ -1072,7 +1083,8 @@ def _whole_text(
         if reason in (_BLOCKED, _PAID):
             return "", reason
         own = {id(block) for block in paragraphs}
-        if any(len(block.text) <= _LONGEST_NOTICE and _OFFER.search(block.text) for block in shown if id(block) not in own):
+        outside = [block.text for block in shown if id(block) not in own and len(block.text) <= _LONGEST_NOTICE]
+        if any(map(_OFFER.search, outside)):
             return "", _PAID
     return text, ""
 
@@ -1091,8 +1103,8 @@ def _why_nothing(shown: Sequence[_Block]) -> str:
 # --- Who the words come from -----------------------------------------------------------------------------------------
 
 _AGENCIES = {
-    "reuters": "Reuters", "thomson reuters": "Reuters", "ap": "Associated Press", "associated press": "Associated Press",
-    "ap news": "Associated Press", "afp": "AFP", "agence france-presse": "AFP", "dpa": "dpa", "pa": "PA Media",
+    "reuters": "Reuters", "thomson reuters": "Reuters", "ap": "Associated Press", "ap news": "Associated Press",
+    "associated press": "Associated Press", "afp": "AFP", "agence france-presse": "AFP", "dpa": "dpa",
     "pa media": "PA Media", "press association": "PA Media", "bloomberg": "Bloomberg", "bloomberg news": "Bloomberg",
     "xinhua": "Xinhua", "ians": "IANS", "ani": "ANI", "pti": "PTI", "press trust of india": "PTI", "upi": "UPI",
     "kyodo": "Kyodo News", "kyodo news": "Kyodo News", "yonhap": "Yonhap", "ansa": "ANSA", "efe": "EFE",
@@ -1127,7 +1139,8 @@ def _credit(paragraphs: Sequence[_Block], lines: Sequence[_Block], authors: Sequ
     for block in paragraphs[:3]:
         if dateline := _DATELINE.match(block.text):
             return _AGENCIES[dateline.group(1).lower()]
-    before = [line.text for line in lines[max(0, first - _LINES_BEFORE) : first]]
+    # "AP" alone is also the label of an Indian state.
+    before = [line.text for line in lines[max(0, first - _LINES_BEFORE) : first] if line.text != "AP"]
     for text in (*before, *authors):
         if len(text) <= _LONGEST_BYLINE and (byline := _BYLINE.fullmatch(text)):
             return _AGENCIES[byline.group(1).lower()]
@@ -1157,11 +1170,11 @@ class _Facts:
 def _items(scripts: Sequence[str]) -> Iterator[dict[str, object]]:
     for script in scripts:
         try:
-            waiting: list[object] = [json.loads(script)]
+            waiting: deque[object] = deque([json.loads(script)])
         except (ValueError, RecursionError):
             continue
         while waiting:
-            value = waiting.pop(0)
+            value = waiting.popleft()
             if isinstance(value, dict):
                 yield value
                 waiting.append(value.get("@graph"))
@@ -1214,9 +1227,11 @@ def _decoded(body: bytes, content_type: str, *, is_html: bool) -> str | None:
 def _character_set(content_type: str, start: bytes) -> str:
     in_header = re.search(r"charset\s*=\s*[\"']?\s*([\w.:-]+)", content_type, re.IGNORECASE)
     in_page = _CHARSET.search(start)
-    for name in (in_header.group(1) if in_header else "", in_page.group(1).decode("ascii", "ignore") if in_page else ""):
+    names = [in_header.group(1)] if in_header else []
+    names += [in_page.group(1).decode("ascii", "ignore")] if in_page else []
+    for name in names:
         try:
-            known = codecs.lookup(name).name if name else ""
+            known = codecs.lookup(name).name
         except (LookupError, ValueError):
             continue
         if known.startswith(_LETTER_SETS):

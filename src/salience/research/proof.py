@@ -58,7 +58,9 @@ _VERBS = frozenset(
     "competes adds helps tells believe expect allow provide include require announce continue become remain".split()
 )
 # These are also said of a thing ("a chip built for phones"), so what follows them counts.
-_VERBS_OR_DESCRIPTIONS = frozenset("made built bought sold led held found left paid sent seen given known shown".split())
+_VERBS_OR_DESCRIPTIONS = frozenset(
+    "made built bought sold led held found left paid sent seen given known shown".split()
+)
 # These are also names of things ("a report", "the use"), so what comes before them counts.
 _VERBS_OR_NAMES = frozenset(
     "run runs make use uses need needs plan plans offer offers support supports help show shows showed give take get "
@@ -225,7 +227,9 @@ def _opens(paragraph: str, at: int) -> bool:
 
 def _closing(paragraph: str, mark: str, start: int) -> int | None:
     closing = _CLOSED_BY[mark]
-    found = re.compile(f"[{re.escape(closing)}]" + (r"(?!\w)" if closing in _APOSTROPHES else "")).search(paragraph, start)
+    # An apostrophe inside a word closes nothing.
+    pattern = re.compile(f"[{re.escape(closing)}]" + (r"(?!\w)" if closing in _APOSTROPHES else ""))
+    found = pattern.search(paragraph, start)
     return found.end() if found else None
 
 
