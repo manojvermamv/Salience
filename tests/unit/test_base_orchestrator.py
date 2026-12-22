@@ -29,7 +29,9 @@ BRIEF_WRITTEN = "The brief is written from the checked claims."
 NO_NEW_CLAIMS = "Research produced no new claims to check."
 TOPIC_ONLY = "This cycle's research source cannot search for a video's topic, so there was no text to draft claims from."
 NO_FINDINGS = "Research found no source that mentions the topic's main words, so there were no claims to check."
-FINDINGS_UNREVIEWED = "Research found sources, but none had a short excerpt to draft claims from."
+FINDINGS_UNREVIEWED = (
+    "Research found sources, but the one chosen for the video had no short excerpt to draft claims from."
+)
 NO_CLAIMS_SENTENCES = (NO_NEW_CLAIMS, TOPIC_ONLY, NO_FINDINGS, FINDINGS_UNREVIEWED)
 EVERY_CLAIM_TURNED_DOWN = "Every claim this cycle's research found was turned down."
 EVERY_CLAIM_CONTRADICTED = "Every claim this cycle's research found was contradicted by its sources."
@@ -284,13 +286,13 @@ async def test_no_claims_holds_cycle() -> None:
     env = await build("autonomous", claims=0)
     cycle = await env.orch.start_cycle(env.goal_id, OWNER)
     cycle = await env.orch.run_until_blocked(cycle.cycle_id)
-    assert (cycle.state, cycle.stage) == ("held", "brief")
+    # Held at the gate with why research proposed no claims; nothing is asked and no brief is requested.
+    assert (cycle.state, cycle.stage) == ("held", "evidence_gate")
     summary = await env.last_summary(cycle.cycle_id)
-    assert summary == "The brief has no verified claims, so nothing can be written."
+    assert summary == "Research produced no new claims to check."
     assert cycle.data["held_reason"] == summary
-    summaries = [e.summary for e in await env.store.list_events(cycle.cycle_id)]
-    assert "Research produced no new claims to check." in summaries
     assert await env.store.list_approvals() == []
+    assert "issue_checked_brief" not in env.methods()
     await env.assert_clean_summaries(cycle.cycle_id)
 
 
@@ -1948,7 +1950,7 @@ async def test_pre_update_research_run_holds_at_the_brief_stage(unlisted: dict[s
 
 
 @pytest.mark.asyncio
-async def test_empty_claim_list_holds_without_verified_claims() -> None:
+async def test_empty_claim_list_holds_at_the_gate_saying_why() -> None:
     # Research that proposed no claims, as offline video research does.
     env = await build("autonomous", claims=0)
     cycle, job_id = await _research_stalled(env)
@@ -1958,11 +1960,39 @@ async def test_empty_claim_list_holds_without_verified_claims() -> None:
     await env.evidence.verify_claims(WS, PROG, [earlier], "owner")
     _finish_research(env, job_id)
     cycle = await env.orch.run_until_blocked(cycle.cycle_id)
-    assert (cycle.state, cycle.stage) == ("held", "brief")
-    assert await env.last_summary(cycle.cycle_id) == NO_VERIFIED
-    assert _checked_briefs(env) == [job_id]
+    assert (cycle.state, cycle.stage) == ("held", "evidence_gate")
+    assert await env.last_summary(cycle.cycle_id) == NO_NEW_CLAIMS
+    assert _checked_briefs(env) == []
     assert "brief_id" not in cycle.data
     await env.assert_clean_summaries(cycle.cycle_id)
+
+
+@pytest.mark.asyncio
+async def test_brief_without_a_verified_claim_holds_as_a_backstop() -> None:
+    # The gate passed a verified claim, which was then turned down before the brief was written.
+    env = await build("autonomous")
+    cycle = await env.orch.start_cycle(env.goal_id, OWNER)
+    for _ in range(2):
+        cycle = await env.orch.advance(cycle.cycle_id)
+    assert (cycle.state, cycle.stage) == ("running", "brief")
+    await env.evidence.reject_claims(WS, PROG, list(env.evidence.verified))
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    assert (cycle.state, cycle.stage) == ("held", "brief")
+    assert await env.last_summary(cycle.cycle_id) == NO_VERIFIED
+    assert "brief_id" not in cycle.data
+
+
+@pytest.mark.asyncio
+async def test_resume_cannot_clear_research_that_proposed_no_claims() -> None:
+    # Research is never repeated within a cycle, so only a new cycle can find claims.
+    env = await build("autonomous", claims=0)
+    cycle = await _run_cycle(env)
+    assert (cycle.state, cycle.stage) == ("held", "evidence_gate")
+    cycle = await env.orch.resume(cycle.cycle_id, OWNER)
+    assert (cycle.state, cycle.stage) == ("held", "evidence_gate")
+    assert await env.last_summary(cycle.cycle_id) == NO_NEW_CLAIMS
+    assert env.methods().count("start_intelligence") == 1
+    assert _checked_briefs(env) == []
 
 
 # The evidence gate checks only the claims this cycle's research run proposed, the same claims its brief uses.
@@ -1984,11 +2014,10 @@ async def test_gate_does_not_credit_a_checked_claim_this_run_did_not_propose() -
     await env.evidence.verify_claims(WS, PROG, [earlier], "owner")
     env.pipeline.propose_next()
     cycle = await _run_cycle(env)
-    assert (cycle.state, cycle.stage) == ("held", "brief")
+    assert (cycle.state, cycle.stage) == ("held", "evidence_gate")
     summaries = [e.summary for e in await env.store.list_events(cycle.cycle_id)]
-    assert NO_NEW_CLAIMS in summaries
     assert not [s for s in summaries if "already checked" in s]
-    assert summaries[-1] == NO_VERIFIED
+    assert summaries[-1] == NO_NEW_CLAIMS
     await env.assert_clean_summaries(cycle.cycle_id)
 
 
@@ -2142,10 +2171,10 @@ async def test_no_new_claims_sentence_only_for_research_that_proposed_none() -> 
     cycle = await _run_cycle(env)
     summaries = [e.summary for e in await env.store.list_events(cycle.cycle_id)]
     assert NO_NEW_CLAIMS in summaries
-    assert (cycle.state, cycle.stage) == ("held", "brief")
+    assert (cycle.state, cycle.stage) == ("held", "evidence_gate")
 
 
-# When research proposed no claims, the gate says why, from the research plan status a video run records.
+# When research proposed no claims, the gate holds saying why, from the research plan status a video run records.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["approval", "autonomous"])
 @pytest.mark.parametrize(
@@ -2167,11 +2196,14 @@ async def test_research_without_claims_says_why(mode: str, plan_status: dict[str
     cycle, job_id = await _research_stalled(env)
     _finish_research(env, job_id, claim_ids=[], **plan_status)
     cycle = await env.orch.run_until_blocked(cycle.cycle_id)
-    assert (cycle.state, cycle.stage) == ("held", "brief")
+    assert (cycle.state, cycle.stage) == ("held", "evidence_gate")
     summaries = [e.summary for e in await env.store.list_events(cycle.cycle_id)]
     assert [s for s in summaries if s in NO_CLAIMS_SENTENCES] == [sentence]
-    assert summaries[-1] == NO_VERIFIED
+    assert summaries[-1] == sentence
+    assert cycle.data["held_reason"] == sentence
+    # Nothing is asked and no brief is requested.
     assert await env.store.list_approvals(cycle_id=cycle.cycle_id) == []
+    assert _checked_briefs(env) == []
     await env.assert_clean_summaries(cycle.cycle_id)
 
 

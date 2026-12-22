@@ -29,7 +29,6 @@ from salience.workflows.worker import build_deployable_worker
 from support.video_fixtures import VIDEO_INTENT, desk_plant_rss_connector
 
 TOKEN = "base-video-test"
-NO_VERIFIED = "The brief has no verified claims, so nothing can be written."
 TOPIC_ONLY = "This cycle's research source cannot search for a video's topic, so there was no text to draft claims from."
 NO_FINDINGS = "Research found no source that mentions the topic's main words, so there were no claims to check."
 FETCH_REFUSED = "The research step did not finish: source request failed with HTTP 403."
@@ -186,9 +185,10 @@ async def test_offline_video_run_says_its_source_cannot_search_the_topic() -> No
         await _drive(stack.runtime, cycle_id)
         cycle = (await stack.http.get(f"/v1/base/cycles/{cycle_id}")).json()
         summaries = [entry["summary"] for entry in cycle["timeline"]]
-        assert (cycle["state"], cycle["stage"]) == ("held", "brief"), summaries[-1]
-        assert TOPIC_ONLY in summaries
-        assert summaries[-1] == NO_VERIFIED
+        # Held at the evidence gate with why; nothing is asked and no brief is written.
+        assert (cycle["state"], cycle["stage"]) == ("held", "evidence_gate"), summaries[-1]
+        assert summaries[-1] == TOPIC_ONLY
+        assert "brief_id" not in cycle["outputs"]
         research = (await stack.http.get(f"/v1/intelligence/runs/{cycle['outputs']['research_job_id']}")).json()
         assert (research["output"]["claim_ids"], research["output"]["research_plan_status"]) == ([], "topic_only")
 

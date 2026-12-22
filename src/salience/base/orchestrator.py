@@ -74,7 +74,9 @@ RESEARCH_SOURCE_CANNOT_SEARCH_TOPIC = (
 RESEARCH_FOUND_NO_SOURCE = (
     "Research found no source that mentions the topic's main words, so there were no claims to check."
 )
-RESEARCH_FOUND_NO_EXCERPT = "Research found sources, but none had a short excerpt to draft claims from."
+RESEARCH_FOUND_NO_EXCERPT = (
+    "Research found sources, but the one chosen for the video had no short excerpt to draft claims from."
+)
 # Why research proposed no claims, by the research plan status a video run records. Other runs, which record
 # none (None), get NO_NEW_CLAIMS_SENTENCE.
 _NO_CLAIMS_SENTENCES: dict[str | None, str] = {
@@ -699,8 +701,8 @@ class Orchestrator:
             if isinstance(found, str):
                 return self._held(cycle, data, found)
             if isinstance(found, _NoClaims):
-                # Nothing to check; the brief step then holds, since the brief has no verified claim.
-                return self._to(cycle, data, stage="brief", kind="stage_finished", summary=found.sentence)
+                # Nothing to check or write from: held here with why, like the other holds above and below.
+                return self._held(cycle, data, found.sentence)
             claims = [_view(c) for c in found if c["verification_status"] == "unverified"]
             verified = [c for c in found if c["verification_status"] == "verified"]
             if found and not claims and not verified:
@@ -814,8 +816,8 @@ class Orchestrator:
     def _continue_to_brief(self, cycle: Cycle, data: CycleData, verified: list[ClaimRecord]) -> Step:
         """No claim needs a check here, and `verified` is never empty.
 
-        Research that proposed no claims goes on to the brief before this, and the gate holds on claims that are
-        all turned down or contradicted.
+        The gate holds before this on research that proposed no claims, and on claims that are all turned down or
+        contradicted.
         """
         reviewers = list(dict.fromkeys(c["reviewed_by"] for c in verified))
         names = ", ".join(r or "the research step" for r in reviewers)
