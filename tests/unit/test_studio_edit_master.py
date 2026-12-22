@@ -575,25 +575,22 @@ async def test_the_same_focus_written_in_two_ways_is_one_cut(
 
 @pytest.mark.asyncio
 async def test_what_a_killed_worker_left_is_removed_after_a_day(tmp_path: Path) -> None:
-    cache = tmp_path / "cache"
-    for name in (".work-old", ".work-new"):
-        (cache / name).mkdir(parents=True)
-        (cache / name / "mixed.wav").write_bytes(b"half")
-    for name in (".cut-old.mp4", ".part-old.mp4", ".cut-new.mp4", "someone-elses.txt"):
-        (cache / name).write_bytes(b"half")
-    for name in (".work-old", ".cut-old.mp4", ".part-old.mp4", "someone-elses.txt"):
-        make_old(cache / name, 2)
+    cache, out = tmp_path / "cache", tmp_path / "out"
+    old, new, others = "0123456789abcdef", "fedcba9876543210", "someone-elses"
+    ours = [cache / f".cut-{old}.mp4", cache / f".part-{old}.wav", out / f".master-{old}.mp4", out / f".part-{old}.mp4"]
+    kept = [cache / f".cut-{new}.mp4", cache / f".cut-{others}.mp4"]
+    kept += [out / f".part-{others}", out / ".work-plan" / "a.txt"]
+    for path in [*ours, *kept, cache / ".work-old" / "mixed.wav", cache / ".work-new" / "mixed.wav"]:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"half")
+    for path in [*ours, *kept[1:], out / ".work-plan", cache / ".work-old"]:
+        make_old(path, 2)
+    edit = EditList(SMALL, (shot(moving(tmp_path / "clip.mp4", size="320x240")),))
 
-    await render(tmp_path, shot(moving(tmp_path / "clip.mp4", size="320x240")))
+    await render_master(MEDIA, edit, out / "out.mp4", cache, on_progress=None)
 
-    beside = tmp_path / ".master-old.mp4"
-    beside.write_bytes(b"half")
-    make_old(beside, 2)
-    await render(tmp_path, shot(tmp_path / "clip.mp4"))
-
-    assert not beside.exists()
-    left = {path.name for path in cache.iterdir() if not path.name.endswith(".mp4") or path.name.startswith(".")}
-    assert left == {".work-new", ".cut-new.mp4", "someone-elses.txt"}
+    assert not [path for path in [*ours, cache / ".work-old"] if path.exists()]
+    assert not [path for path in [*kept, cache / ".work-new"] if not path.exists()]
 
 
 @pytest.mark.asyncio

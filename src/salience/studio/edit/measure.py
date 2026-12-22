@@ -128,7 +128,7 @@ def _own_pictures(clip: Track, path: Path, start_seconds: float, seconds: float)
         return whole, part
     # Land somewhere well before the part, and find it by the file's own clock. Playing a long file from its start
     # would take so long without a sign of life that it would be given up.
-    clock = ["-copyts", "-start_at_zero", "-noaccurate_seek", "-ss", f"{early:.6f}"]
+    clock = ["-copyts", "-start_at_zero", "-ss", f"{early:.6f}"]
     return [*clock, *whole], part
 
 

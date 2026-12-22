@@ -7,6 +7,7 @@ was built to the length of the picture. The file gets its name only after it has
 from __future__ import annotations
 
 import asyncio
+import re
 import shutil
 import tempfile
 import time
@@ -45,7 +46,7 @@ _ENCODE = (
 _CUT_BYTES_PER_PIXEL_SECOND = 3
 _BYTES_PER_SECOND = 4_000_000
 _LEFT_OVER_SECONDS = 24 * 3600
-_HALF_DONE = (".work-", ".cut-", ".part-", ".master-")
+_HALF_DONE = re.compile(r"\.(part|cut|master)-[0-9a-f]{16}(\..*)?")
 
 
 @dataclass(frozen=True)
@@ -83,8 +84,7 @@ async def render_master(
     cards, notes = _cards(edit)
     cache.mkdir(parents=True, exist_ok=True)
     out.parent.mkdir(parents=True, exist_ok=True)
-    for folder in {cache, out.parent}:
-        _clear_left_overs(folder)
+    _clear_left_overs(cache, out.parent)
     pixels = edit.frame.width * edit.frame.height
     media.require_space(cache, round(frames / fps * (pixels * _CUT_BYTES_PER_PIXEL_SECOND + _BYTES_PER_SECOND)))
     seconds = frames / fps
@@ -344,13 +344,17 @@ class _Progress:
             self._hear(share)
 
 
-def _clear_left_overs(folder: Path) -> None:
+def _clear_left_overs(cache: Path, out_dir: Path) -> None:
     """Remove what a worker that was killed left behind. Another worker's own files are never that old."""
-    for path in folder.glob(".*"):
+
+    def old(path: Path) -> bool:
+        return time.time() - path.stat().st_mtime > _LEFT_OVER_SECONDS
+
+    for path in [*cache.glob(".*"), *out_dir.glob(".*")]:
         with suppress(OSError):
-            if not path.name.startswith(_HALF_DONE) or time.time() - path.stat().st_mtime < _LEFT_OVER_SECONDS:
-                continue
-            if path.is_dir():
-                shutil.rmtree(path)
-            else:
+            if _HALF_DONE.fullmatch(path.name) and old(path):
                 path.unlink()
+    for path in cache.glob(".work-*"):
+        with suppress(OSError):
+            if old(path):
+                shutil.rmtree(path)

@@ -23,7 +23,7 @@ PICTURE_BYTES = len(_SHIFTS) * _SIZE
 _BEFORE_WIDTH = 480
 
 _AVERAGED = 6  # pictures
-_FAR, _HALF_WAY, _NEAR = 16, 8, 3  # pictures between two averages that are compared
+_FAR, _NEAR = 16, 3  # pictures between two averages that are compared
 # In clips made of still pictures, grain, flicker, weave by a pixel and coding change a square by up to 5.4 of 255 over
 # 16 pictures, and by 10 where the film weaves most. Clouds that drift by 10 pixels a second change some by 7.6.
 _SHIMMER = 6.5
@@ -59,37 +59,48 @@ def as_it_is(picture: bytes) -> bytes:
 
 
 def stops(pictures: Sequence[bytes], width: int) -> Stops:
-    """Find where nothing moves. `width` is the clip's own, in pixels."""
+    """Find where nothing moves. `width` is the clip's own, in pixels.
+
+    A part that is too short to tell counts as one stop, as it must not pass for motion.
+    """
     count = len(pictures)
+    averages = count - _AVERAGED + 1
+    if averages <= _NEAR:
+        return Stops(count, count, 0.0)
+    far = min(_FAR, averages - 1)
     calm = _Calm(pictures, max(_WEAVE_PIXELS, width * _WEAVE_SHARE) * _BEFORE_WIDTH / width)
     still = [False] * count
     longest = 0
-    change = 0.0
+    most = 0.0
 
     begins = None
-    for at in range(count - _FAR - _AVERAGED + 1):
-        # Half way as well, for something that swings and is back at the same place.
-        left = calm.change(at, _FAR, _SHIMMER)
-        if left <= _SHIMMER:
-            left = max(left, calm.change(at, _HALF_WAY, _SHIMMER))
-        if left > _SHIMMER:
-            begins = None
-            continue
-        begins = at if begins is None else begins
-        end = at + _FAR + _AVERAGED
-        still[at:end] = [True] * (end - at)
-        longest = max(longest, end - begins)
-        change = max(change, left)
+    steps = []
+    for at in range(averages - _NEAR):
+        steps.append(calm.change(at, _NEAR, 0.0))
+        if at + far < averages:
+            change = calm.change(at, far, _SHIMMER)
+            # On the way there as well, for something that swings and is back at the same place.
+            for part in (2, 4):
+                if change <= _SHIMMER:
+                    change = max(change, calm.change(at, max(1, far // part), _SHIMMER))
+            if change <= _SHIMMER:
+                begins = at if begins is None else begins
+                end = at + far + _AVERAGED
+                still[at:end] = [True] * (end - at)
+                longest = max(longest, end - begins)
+                most = max(most, change)
+            else:
+                begins = None
+        calm.forget(at)
 
-    steps = [calm.change(at, _NEAR, 0.0) for at in range(count - _NEAR - _AVERAGED + 1)]
-    usual = sorted(steps)[len(steps) * 3 // 4] if steps else 0.0
-    for at, left in enumerate(steps):
-        if left <= min(_SHIMMER, usual * _USUAL_SHARE):
+    usual = sorted(steps)[len(steps) * 3 // 4]
+    for at, change in enumerate(steps):
+        if change <= min(_SHIMMER, usual * _USUAL_SHARE):
             end = at + _NEAR + _AVERAGED
             still[at:end] = [True] * (end - at)
             longest = max(longest, end - at)
-            change = max(change, left)
-    return Stops(longest, sum(still), change)
+            most = max(most, change)
+    return Stops(longest, sum(still), most)
 
 
 class _Calm:
@@ -98,7 +109,13 @@ class _Calm:
     def __init__(self, pictures: Sequence[bytes], weave: float) -> None:
         self._pictures = pictures
         self._weave = weave
-        self._averages: dict[tuple[int, int], list[float]] = {}
+        self._averages: dict[int, list[float]] = {}
+        self._shifts: dict[int, list[list[float]]] = {}
+
+    def forget(self, at: int) -> None:
+        """Let go of what only `at` needed. All of a long clip would fill the memory."""
+        self._averages.pop(at, None)
+        self._shifts.pop(at, None)
 
     def change(self, at: int, later: int, enough: float) -> float:
         """The most that one square changes, of 255. Weave is taken out only when the change is above `enough`."""
@@ -120,23 +137,28 @@ class _Calm:
             return most
         return max(map(abs, left))
 
-    def _average(self, at: int, shift: int = 0) -> list[float]:
-        found = self._averages.get((at, shift))
-        if found is None:
-            part = slice(shift * _SIZE, (shift + 1) * _SIZE)
-            rows = zip(*(picture[part] for picture in self._pictures[at : at + _AVERAGED]), strict=True)
-            found = self._averages[at, shift] = [total / _AVERAGED for total in map(sum, rows)]
-        return found
+    def _average(self, at: int) -> list[float]:
+        if at not in self._averages:
+            self._averages[at] = self._averaged(at, 0)
+        return self._averages[at]
+
+    def _averaged(self, at: int, shift: int) -> list[float]:
+        part = slice(shift * _SIZE, (shift + 1) * _SIZE)
+        rows = zip(*(picture[part] for picture in self._pictures[at : at + _AVERAGED]), strict=True)
+        return [total / _AVERAGED for total in map(sum, rows)]
 
     def _weave_of(self, at: int) -> list[list[float]]:
         """What a shift by one pixel changes, sideways and up or down, and how that bends when the shift grows."""
-        here, left, right, up, down = (self._average(at, shift) for shift in range(len(_SHIFTS)))
-        return [
-            [(b - a) / 2 for a, b in zip(left, right, strict=True)],
-            [(b - a) / 2 for a, b in zip(up, down, strict=True)],
-            [a + b - 2 * c for a, b, c in zip(left, right, here, strict=True)],
-            [a + b - 2 * c for a, b, c in zip(up, down, here, strict=True)],
-        ]
+        if at not in self._shifts:
+            here = self._average(at)
+            left, right, up, down = (self._averaged(at, shift) for shift in range(1, len(_SHIFTS)))
+            self._shifts[at] = [
+                [(b - a) / 2 for a, b in zip(left, right, strict=True)],
+                [(b - a) / 2 for a, b in zip(up, down, strict=True)],
+                [a + b - 2 * c for a, b, c in zip(left, right, here, strict=True)],
+                [a + b - 2 * c for a, b, c in zip(up, down, here, strict=True)],
+            ]
+        return self._shifts[at]
 
 
 def _without(change: Sequence[float], causes: Sequence[Sequence[float]]) -> tuple[list[float], list[float]]:

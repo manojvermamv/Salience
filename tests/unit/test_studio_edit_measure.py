@@ -206,6 +206,7 @@ SHIMMERS = {
     "grain": "noise=alls=14:allf=t",
     "strong grain": "noise=alls=28:allf=t",
     "flicker": "geq=lum='lum(X,Y)*(1+0.05*sin(N*1.7))+4*sin(N*0.9)':cb='cb(X,Y)':cr='cr(X,Y)'",
+    "light that comes and goes": "geq=lum='lum(X,Y)*(0.85+0.15*sin(N*0.2))':cb='cb(X,Y)':cr='cr(X,Y)'",
     "quick weave": WEAVE.format(4, 1.1) + ",noise=alls=8:allf=t",
     "slow weave": WEAVE.format(4, 0.25) + ",noise=alls=8:allf=t",
 }
