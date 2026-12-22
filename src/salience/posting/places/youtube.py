@@ -13,6 +13,7 @@ import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, timedelta
+from functools import partial
 from secrets import token_hex
 from typing import NamedTuple
 from urllib.parse import parse_qs, urlsplit
@@ -60,6 +61,8 @@ _LONG_VIDEO_SECONDS = 900  # https://support.google.com/youtube/answer/71673
 _SHORT_SECONDS = 180  # https://support.google.com/youtube/answer/15424877
 
 _EXTRAS_FOR = timedelta(hours=24)  # for how long captions and a picture are tried again
+# How long one of them may take. Posting ends a look after a minute, and then nobody would learn that the video is live.
+_EXTRA_SECONDS = 12.0
 
 # The one right that covers sending, looking, taking down and captions.
 _RIGHT = "https://www.googleapis.com/auth/youtube.force-ssl"
@@ -123,6 +126,7 @@ class YouTube:
         *,
         test_url: str | None = None,
         part_bytes: int = _PART_BYTES,
+        extra_seconds: float = _EXTRA_SECONDS,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         if part_bytes <= 0 or part_bytes % _PART_UNIT:
@@ -130,6 +134,7 @@ class YouTube:
         self._secrets = {name: secret(settings, name) for name in _SECRETS}
         self._web = Web("YouTube", self.card.hosts, test_url=test_url)
         self._part_bytes = part_bytes
+        self._extra_seconds = extra_seconds
         self._clock = clock
         self._token: tuple[str, datetime] | None = None
 
@@ -253,9 +258,9 @@ class YouTube:
             answer = await self._put(upload.address, part, f"bytes {begun}-{begun + len(part) - 1}/{size}")
             if answer.status in (200, 201):
                 return await self._taken(answer, notes)
-            self._pause(answer)
             if answer.status != 308:
                 return await self._refused_part(answer, upload, post, notes)
+            self._pause(answer)
             received = _received(answer)
             if received >= size:
                 return await self._cannot_tell(post, None, _HAS_IT_ALL)
@@ -269,6 +274,7 @@ class YouTube:
         if not 400 <= answer.status < 500:
             raise self._web.unreadable()
         if upload.finishing:
+            self._pause(answer)
             return await self._verdict(answer, upload, post, notes, None)
         # Asked again, it would only say the same. The next try begins a new one.
         await notes.write("ended", upload.address)
@@ -398,8 +404,7 @@ class YouTube:
         for name, add in extras.items():
             noted = kept.get(name, "")
             if noted != "added" and in_time and _is_due(noted, now):
-                noted = await self._try(add(post, video), noted, now)
-                await notes.write(name, noted)
+                noted = await self._try(name, partial(add, post, video), noted, now, notes)
             if noted != "added":
                 missing.append(name)
         if not missing:
@@ -407,23 +412,34 @@ class YouTube:
         sentence = f"The {' and the '.join(missing)} could not be added{' yet' if in_time else ''}."
         return standing.model_copy(update={"reason": sentence})
 
-    async def _try(self, adding: Awaitable[bool], noted: str, now: datetime) -> str:
-        """What to note about one more try: "added", or how many there were and when the next one is due.
+    async def _try(
+        self, name: str, add: Callable[[], Awaitable[bool]], noted: str, now: datetime, notes: Notes
+    ) -> str:
+        """Try once more, and note it: "added", or how many tries there were and when the next one is due.
 
         That is at once after the first, and then after 1, 4, 16, 64, 256 and 1,024 minutes, or when YouTube says. Each
         try for captions costs 400 of the 10,000 units YouTube gives for a day, so there cannot be many.
         """
-        wait = 0.0
-        try:
-            if await adding:
-                return "added"
-        except Trouble as trouble:
-            wait = trouble.wait_seconds or 0.0
-        except OSError:
-            pass  # the file cannot be read now
         tries = int(noted.split()[0]) + 1 if noted else 1
         gap = 60.0 * 4 ** (tries - 2) if tries > 1 else 0.0
-        return f"{tries} {(now + timedelta(seconds=max(gap, wait))).isoformat()}"
+
+        async def note(value: str) -> str:
+            await notes.write(name, value)
+            return value
+
+        def next_after(seconds: float) -> str:
+            return f"{tries} {(now + timedelta(seconds=seconds)).isoformat()}"
+
+        # Counted before it is made, because this can end while YouTube is still silent.
+        tried = await note(next_after(gap))
+        try:
+            async with asyncio.timeout(self._extra_seconds):
+                return await note("added") if await add() else tried
+        except Trouble as trouble:
+            wait = trouble.wait_seconds or 0.0
+            return await note(next_after(wait)) if wait > gap else tried
+        except (OSError, TimeoutError):
+            return tried
 
     async def _add_captions(self, post: Post, video: str) -> bool:
         assert post.captions is not None

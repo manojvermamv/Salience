@@ -10,6 +10,7 @@ import hashlib
 import json
 import re
 import threading
+import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -123,6 +124,8 @@ class StandIn:
         self.asked: list[Asked] = []
         self.now = datetime.now(UTC)
         self.down = False  # no request gets a useful answer
+        self.hangs_at: tuple[str, ...] = ()  # requests for these paths are read, and then nothing comes
+        self._over = threading.Event()
         self._upsets: list[_Upset] = []
         self._one_at_a_time = threading.Lock()
         stand_in = self
@@ -145,12 +148,17 @@ class StandIn:
                     )
                     stand_in.asked.append(asked)
                     reply: Reply | None = None
-                    if stand_in.down:
+                    hangs = parts.path.endswith(stand_in.hangs_at) if stand_in.hangs_at else False
+                    if hangs:
+                        pass
+                    elif stand_in.down:
                         reply = Reply(503)
                     elif upset is None or upset.handled:
                         reply = stand_in.reply(asked)
                     if upset is not None:
                         reply = upset.reply
+                if hangs:
+                    stand_in._over.wait()
                 if reply is None:
                     self.close_connection = True
                     return
@@ -181,6 +189,7 @@ class StandIn:
     def __exit__(
         self, kind: type[BaseException] | None, error: BaseException | None, trace: TracebackType | None
     ) -> None:
+        self._over.set()
         self._server.shutdown()
         self._server.server_close()
 
@@ -547,8 +556,14 @@ class MastodonStandIn(StandIn):
 
     def sent_to(self, post: str) -> list[str]:
         """Everyone the text of a post names, who are shown it whoever else can see it."""
-        words = unescape(re.sub(r"<[^>]*>", " ", self.posts[post]["content"]))
-        return [found[0] for found in _OFFICIAL_MENTION.finditer(words)]
+        return self.names(unescape(re.sub(r"<[^>]*>", " ", self.posts[post]["content"])))
+
+    @staticmethod
+    def names(text: str) -> list[str]:
+        # For Ruby a mark, such as a Hindi vowel sign, is part of a word, and no name begins inside one.
+        marked = (unicodedata.category(text[found.start() - 1]).startswith("M") if found.start() else False
+                  for found in _OFFICIAL_MENTION.finditer(text))
+        return [found[0] for found, inside in zip(_OFFICIAL_MENTION.finditer(text), marked, strict=True) if not inside]
 
     def reply(self, asked: Asked) -> Reply:
         signed = asked.headers.get("authorization") == "Bearer " + self.settings["MASTODON_TOKEN"]

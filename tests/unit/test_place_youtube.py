@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import inspect
 import logging
 from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
@@ -11,6 +13,7 @@ from salience.posting.contracts import PlaceBroken, Post, Standing
 from salience.posting.places import BUILT_IN
 from salience.posting.places.outside import Web
 from salience.posting.places.youtube import YouTube
+from salience.posting.sender import Sender
 from tests.support.place_services import (
     CAPTIONS,
     JPEG,
@@ -482,6 +485,21 @@ async def test_a_refusal_with_the_last_part_is_final_for_that_upload_only(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["quotaExceeded", "userRateLimitExceeded"])
+async def test_a_quota_refusal_of_the_last_part_begins_anew_later(
+    service: YouTubeStandIn, place: YouTube, tmp_path: Path, reason: str
+) -> None:
+    small, notes = a_post(tmp_path / "small", size=1_000), KeptNotes()
+    service.refuses_videos = youtube_error(403, reason)
+    refused = await place.send(small, "one", notes)
+    assert (refused.state, refused.again) == ("refused", "later") and refused.wait_seconds
+    assert (await place.look(small, "one", notes, None, SINCE)).state == "not_there"
+    service.refuses_videos = None
+    await sent(place, small, notes)
+    assert (len(service.sessions), len(service.videos)) == (2, 1)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("refusal", [youtube_error(400, "badRequest"), Reply(404), Reply(410)])
 async def test_a_refusal_of_a_last_part_that_was_sent_before_is_not_certain(
     service: YouTubeStandIn, place: YouTube, tmp_path: Path, refusal: Reply
@@ -628,6 +646,46 @@ async def test_captions_and_a_picture_are_tried_again_for_a_day_and_the_owner_is
     assert service.captions == {}
     bare = post.model_copy(update={"captions": None, "picture": None})
     assert (await place.send(bare, "two", KeptNotes())).reason is None
+
+
+@pytest.mark.asyncio
+async def test_captions_and_a_picture_that_get_no_answer_are_counted_and_do_not_hold_up_the_post(
+    service: YouTubeStandIn, post: Post
+) -> None:
+    now = datetime.now(UTC)
+    place = YouTube(service.settings, test_url=service.url, clock=lambda: now, extra_seconds=0.05)
+    notes, began = KeptNotes(), now
+    service.hangs_at = ("/captions", "/thumbnails/set")
+    handle = await sent(place, post, notes)
+    for video in service.videos.values():
+        video["status"]["uploadStatus"] = "processed"
+    for _ in range(23 * 12):
+        looked = await place.look(post, "one", notes, handle, began)
+        assert (looked.state, looked.reason) == ("live", "The captions and the picture could not be added yet.")
+        now += timedelta(minutes=5)
+    for path in ("/captions", "/thumbnails/set"):
+        assert 5 <= sum(asked.path.endswith(path) for asked in service.asked) <= 8
+
+
+@pytest.mark.asyncio
+async def test_a_try_is_counted_even_when_the_look_is_cut_off(service: YouTubeStandIn, post: Post) -> None:
+    now = datetime.now(UTC)
+    place = YouTube(service.settings, test_url=service.url, clock=lambda: now)
+    notes = KeptNotes()
+    service.hangs_at = ("/captions",)
+    for _ in range(2):
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.5):
+                await place.send(post, "one", notes)
+    standing = await place.send(post, "one", notes)  # both were counted, so this one leaves YouTube alone
+    assert (standing.state, standing.reason) == ("delivered", "The captions could not be added yet.")
+    assert sum(asked.path.endswith("/captions") for asked in service.asked) == 2
+
+
+def test_the_extras_leave_a_look_half_its_time() -> None:
+    a_look = inspect.signature(Sender).parameters["call_seconds"].default
+    each = inspect.signature(YouTube).parameters["extra_seconds"].default
+    assert 2 * each <= a_look / 2
 
 
 @pytest.mark.asyncio
@@ -814,7 +872,6 @@ async def test_numbers_are_what_youtube_says_and_nothing_else(
 BUSY = [
     (Reply(429, headers={"Retry-After": "120"}), 120),
     (Reply(503, headers={"Retry-After": "30"}), 30),
-    (youtube_error(403, "userRateLimitExceeded"), 60),
     (Reply(503), None),
 ]
 
