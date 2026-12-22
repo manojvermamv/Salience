@@ -5,6 +5,7 @@ import json
 import os
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Any
 from uuid import uuid4
 
 import psycopg
@@ -239,6 +240,73 @@ async def test_rejected_claim_is_never_required() -> None:
 
 
 @pytest.mark.asyncio
+async def test_contradicted_claim_is_never_required() -> None:
+    run = await research_records("Drainage stops root rot.", "Plants never need light.")
+    keep, contradicted = run.claim_ids
+    evidence = PostgresEvidence(DATABASE_URL)
+    await evidence.verify_claims(run.workspace_id, run.program_id, [keep, contradicted], "fixture-ai")
+    # Later research found the claim's sources contradict it; that status sticks and nobody can verify it again.
+    await IntelligenceRepository(DATABASE_URL).update_claim_status(contradicted, "contradicted", 0.0)
+    await evidence.verify_claims(run.workspace_id, run.program_id, [contradicted], "owner")
+
+    brief = await checked(run)
+
+    content = brief["content"]
+    assert content["required_claims"] == ["Drainage stops root rot."]
+    assert content["prohibited_claims"] == ["Plants never need light."]
+    assert brief["claim_ids"] == [keep]
+
+
+class RejectingWhileRecording(IntelligenceRepository):
+    """A person turns `claim_id` down after the checked brief read the claims' statuses and before it records the
+    brief, once. Keeps the id of every brief recorded."""
+
+    def __init__(self, run: ResearchRun, claim_id: str | None) -> None:
+        super().__init__(DATABASE_URL)
+        self._run = run
+        self._claim_id = claim_id
+        self.recorded: list[str] = []
+
+    async def record_content_brief(self, **kwargs: Any) -> str:
+        if self._claim_id is not None:
+            claim_id, self._claim_id = self._claim_id, None
+            await PostgresEvidence(DATABASE_URL).reject_claims(self._run.workspace_id, self._run.program_id, [claim_id])
+        brief_id = await super().record_content_brief(**kwargs)
+        self.recorded.append(brief_id)
+        return brief_id
+
+
+@pytest.mark.asyncio
+async def test_claim_turned_down_while_the_brief_is_recorded_is_not_required() -> None:
+    run = await research_records("Drainage stops root rot.", "Plants never need light.")
+    keep, drop = run.claim_ids
+    await PostgresEvidence(DATABASE_URL).verify_claims(run.workspace_id, run.program_id, [keep, drop], "owner")
+    repository = RejectingWhileRecording(run, drop)
+
+    brief_id = await issue_checked_brief(repository, research_brief_id=run.brief_id, claim_ids=run.claim_ids)
+
+    brief = await read_brief(run, brief_id)
+    assert brief["claim_ids"] == [keep]
+    assert brief["content"]["required_claims"] == ["Drainage stops root rot."]
+    assert brief["content"]["prohibited_claims"] == ["Plants never need light."]
+    # The brief recorded before the rejection was seen is never returned.
+    stale, fresh = repository.recorded
+    assert fresh == brief_id != stale
+    assert (await read_brief(run, stale))["claim_ids"] == [keep, drop]
+
+
+@pytest.mark.asyncio
+async def test_brief_is_recorded_once_when_no_claim_changes_meanwhile() -> None:
+    run = await research_records("Drainage stops root rot.")
+    await PostgresEvidence(DATABASE_URL).verify_claims(run.workspace_id, run.program_id, run.claim_ids, "owner")
+    repository = RejectingWhileRecording(run, None)
+
+    brief_id = await issue_checked_brief(repository, research_brief_id=run.brief_id, claim_ids=run.claim_ids)
+
+    assert repository.recorded == [brief_id]
+
+
+@pytest.mark.asyncio
 async def test_unverified_claims_are_prohibited() -> None:
     run = await research_records("Drainage stops root rot.", "Light decides watering.")
 
@@ -332,6 +400,22 @@ async def test_first_brief_pointing_outside_its_program_is_refused(column: str) 
 async def test_missing_first_brief_is_refused(brief_id: str) -> None:
     with pytest.raises(CheckedBriefUnavailable):
         await issue_checked_brief(IntelligenceRepository(DATABASE_URL), research_brief_id=brief_id, claim_ids=[])
+
+
+@pytest.mark.asyncio
+async def test_package_row_is_read_for_its_fingerprint_and_program_only() -> None:
+    run = await research_records("Drainage stops root rot.")
+    other = await second_program(run.workspace_id)
+    repository = IntelligenceRepository(DATABASE_URL)
+    record = await repository.content_brief_record(run.brief_id)
+    assert record is not None
+    research = await read_brief(run, run.brief_id)
+
+    package = await repository.package_details(package_id=record["package_id"], program_id=run.program_id)
+
+    fingerprint = research["provenance"]["package_fingerprint"]
+    assert package == {"id": record["package_id"], "diversity_fingerprint": fingerprint}
+    assert await repository.package_details(package_id=record["package_id"], program_id=other[1]) is None
 
 
 def edit_first_brief(run: ResearchRun, assignment: str, *values: object) -> None:

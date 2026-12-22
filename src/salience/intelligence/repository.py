@@ -501,6 +501,11 @@ class IntelligenceRepository:
         return await asyncio.to_thread(self._content_brief_record, brief_id)
 
     async def package_details(self, *, package_id: str, program_id: str) -> dict[str, Any] | None:
+        """The package's id and diversity fingerprint when it belongs to the program; None otherwise.
+
+        Only the fingerprint and the program scope are read: a checked brief takes the package content from the
+        research run's first brief.
+        """
         return await asyncio.to_thread(self._package_details, package_id, program_id)
 
     async def claims_by_ids(
@@ -724,7 +729,7 @@ class IntelligenceRepository:
         with self._connect() as connection, connection.cursor() as cursor:
             cursor.execute(
                 """
-                SELECT id::text, diversity_fingerprint, package
+                SELECT id::text, diversity_fingerprint
                 FROM strategic_packages WHERE id = %s AND content_program_id = %s
                 """,
                 (package_id, program_id),
@@ -732,7 +737,7 @@ class IntelligenceRepository:
             row = cursor.fetchone()
             if row is None:
                 return None
-            return dict(zip(("id", "diversity_fingerprint", "content"), row, strict=True))
+            return dict(zip(("id", "diversity_fingerprint"), row, strict=True))
 
     def _claims_by_ids(
         self, workspace_id: str, program_id: str, claim_ids: list[str]

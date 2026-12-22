@@ -42,10 +42,11 @@ A turned-down claim is final. Nobody is asked about it again, and no rule, AI re
 
 ## The brief step
 
-A cycle has one research run; the brief step fetches nothing again. It writes the brief from the claims that run proposed, each with its status as it is now: verified claims are required, and rejected or unchecked claims never are. It runs in place, so there is no brief run to wait for or stop, and running it again (after a lost save or a resume) gives the same brief while the claims' statuses are unchanged.
+A cycle has one research run; the brief step fetches nothing again. It writes the brief from the claims that run proposed, each with its status as it is now: verified claims are required, and rejected, contradicted or unchecked claims never are. It runs in place, so there is no brief run to wait for or stop, and running it again (after a lost save or a resume) gives the same brief while the claims' statuses are unchanged.
 
 - When the verified claims are the same as when research wrote its own brief, `brief_id` equals `research_brief_id`.
-- Only the required claims are guaranteed current. A reused brief keeps the rest as first written, including its prohibited claims and claim review queue.
+- Only the required claims are guaranteed current. A reused brief keeps the rest as first written, including its prohibited claims and claim review queue: a recorded brief is never rewritten, since creative work may already have used it.
+- A claim turned down while the brief is being recorded is not required: after recording, the brief's required claims are read again, and if one is no longer verified the brief is written once more from the statuses as they are then.
 - With no verified claim, the cycle is held with "The brief has no verified claims, so nothing can be written."
 - A cycle that passed the evidence gate before the update that records claim ids is held here with the same sentence as at the gate: "This cycle's research ran before an update; end the cycle and start a new one."
 

@@ -19,6 +19,11 @@ claim-derived fields (`required_claims`, `prohibited_claims`, `claim_review_queu
 
 The assembler keys a brief by its verified claim ids and the insert is idempotent, so a re-run
 returns the same brief, and an unchanged verified set returns the research run's own brief.
+
+A person may turn a claim down between the status read and the insert. So once the brief is
+recorded, the statuses of the claims it requires are read again; if one is no longer verified,
+the brief is assembled and recorded once more with the statuses as they are then, and that
+brief is the one returned.
 """
 
 from __future__ import annotations
@@ -26,13 +31,14 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
 from pydantic import ValidationError
 
 from salience.intelligence.briefs import ContentBriefAssembler
-from salience.intelligence.contracts import ClaimInput, OpportunityInput, PackageInput
+from salience.intelligence.contracts import ClaimInput, ContentBriefInput, OpportunityInput, PackageInput
 from salience.intelligence.repository import IntelligenceRepository
 from salience.intelligence.video_intent import VideoIntent
 
@@ -57,12 +63,59 @@ class CheckedBriefUnavailable(ValueError):
 async def issue_checked_brief(
     repository: IntelligenceRepository, *, research_brief_id: str, claim_ids: Sequence[str]
 ) -> str:
-    """Record the research run's brief again with its claims' current statuses; return its id."""
+    """Record the research run's brief again with its claims' current statuses; return its id.
+
+    A brief already recorded with the same verified claims is returned as it is, not rewritten: creative work
+    may already have used it, so a recorded brief never changes and only its required claims are kept current.
+    """
+    research = await _research_brief(repository, research_brief_id)
+    brief_id, required = await _record(repository, research, claim_ids)
+    if await _still_verified(repository, research, required):
+        return brief_id
+    # A required claim lost its verified status (a person turned it down) after the statuses were read, so the
+    # brief just recorded may require it. That brief is never returned: one with the statuses read now is.
+    brief_id, _ = await _record(repository, research, claim_ids)
+    return brief_id
+
+
+@dataclass(frozen=True)
+class _ResearchBrief:
+    """What the research run's first brief was assembled from, except its claims."""
+
+    workspace_id: str
+    program_id: str
+    opportunity_id: str
+    package_id: str
+    strategy_version_id: str | None
+    trace_id: str
+    opportunity: OpportunityInput
+    package: PackageInput
+    video_intent: VideoIntent | None
+    research_plan: dict[str, object] | None
+
+    def assemble(self, claims: list[tuple[str, ClaimInput]]) -> ContentBriefInput:
+        try:
+            return ContentBriefAssembler().create(
+                program_id=self.program_id,
+                opportunity_id=self.opportunity_id,
+                opportunity=self.opportunity,
+                package_id=self.package_id,
+                package=self.package,
+                strategy_version_id=self.strategy_version_id,
+                claims=claims,
+                video_intent=self.video_intent,
+                research_plan=self.research_plan,
+            )
+        except (KeyError, TypeError):
+            # The stored strategic package lacks a field (or has one of the wrong kind) the brief is made from.
+            raise CheckedBriefUnavailable(BRIEF_INCOMPLETE) from None
+
+
+async def _research_brief(repository: IntelligenceRepository, research_brief_id: str) -> _ResearchBrief:
     brief_id = _uuid(research_brief_id, BRIEF_NOT_FOUND)
     first = await repository.content_brief_record(brief_id)
     if first is None:
         raise CheckedBriefUnavailable(BRIEF_NOT_FOUND)
-    workspace_id: str = first["workspace_id"]
     program_id: str = first["content_program_id"]
     opportunity_id: str = first["opportunity_id"]
     topic, signal_ids, strategic_package = _first_brief_content(first["content"])
@@ -74,43 +127,61 @@ async def issue_checked_brief(
         )
     except KeyError:
         raise CheckedBriefUnavailable(OPPORTUNITY_NOT_FOUND) from None
+    # The package row is read only for its diversity fingerprint and to check it is this program's; its content
+    # is the first brief's `strategic_package`.
     package = await repository.package_details(package_id=first["package_id"], program_id=program_id)
     if package is None:
         raise CheckedBriefUnavailable(PACKAGE_NOT_FOUND)
-    claims = await _current_claims(repository, workspace_id, program_id, claim_ids)
-    try:
-        brief = ContentBriefAssembler().create(
-            program_id=program_id,
-            opportunity_id=opportunity_id,
-            opportunity=OpportunityInput(
-                fingerprint=_opportunity_fingerprint(opportunity_id),
-                topic=topic,
-                score=opportunity["score"],
-                signal_ids=signal_ids,
-                explanation=OPPORTUNITY_EXPLANATION,
-                risks=list(OPPORTUNITY_RISKS),
-            ),
-            package_id=first["package_id"],
-            package=PackageInput(
-                diversity_fingerprint=package["diversity_fingerprint"],
-                content=strategic_package,
-                status="selected",
-            ),
-            strategy_version_id=first["strategy_version_id"],
-            claims=claims,
-            video_intent=video_intent,
-            research_plan=content.get("research_plan"),
-        )
-    except (KeyError, TypeError):
-        # The stored strategic package lacks a field (or has one of the wrong kind) the brief is made from.
-        raise CheckedBriefUnavailable(BRIEF_INCOMPLETE) from None
-    return await repository.record_content_brief(
-        workspace_id=workspace_id,
+    return _ResearchBrief(
+        workspace_id=first["workspace_id"],
         program_id=program_id,
-        brief=brief,
+        opportunity_id=opportunity_id,
+        package_id=first["package_id"],
+        strategy_version_id=first["strategy_version_id"],
         # The checked brief stays on the research run's trace.
         trace_id=first["trace_id"],
+        opportunity=OpportunityInput(
+            fingerprint=_opportunity_fingerprint(opportunity_id),
+            topic=topic,
+            score=opportunity["score"],
+            signal_ids=signal_ids,
+            explanation=OPPORTUNITY_EXPLANATION,
+            risks=list(OPPORTUNITY_RISKS),
+        ),
+        package=PackageInput(
+            diversity_fingerprint=package["diversity_fingerprint"],
+            content=strategic_package,
+            status="selected",
+        ),
+        video_intent=video_intent,
+        research_plan=content.get("research_plan"),
     )
+
+
+async def _record(
+    repository: IntelligenceRepository, research: _ResearchBrief, claim_ids: Sequence[str]
+) -> tuple[str, list[str]]:
+    """Assemble the brief with the claims' statuses read now and record it; its id and its required claim ids."""
+    claims = await _current_claims(repository, research.workspace_id, research.program_id, claim_ids)
+    brief = research.assemble(claims)
+    brief_id = await repository.record_content_brief(
+        workspace_id=research.workspace_id,
+        program_id=research.program_id,
+        brief=brief,
+        trace_id=research.trace_id,
+    )
+    return brief_id, brief.claim_ids
+
+
+async def _still_verified(repository: IntelligenceRepository, research: _ResearchBrief, required: list[str]) -> bool:
+    """Whether every claim the recorded brief requires is still verified."""
+    if not required:
+        return True
+    rows = await repository.claims_by_ids(
+        workspace_id=research.workspace_id, program_id=research.program_id, claim_ids=required
+    )
+    statuses = {row["id"]: row["verification_status"] for row in rows}
+    return all(statuses.get(claim_id) == "verified" for claim_id in required)
 
 
 async def _current_claims(
