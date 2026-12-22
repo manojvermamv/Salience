@@ -37,10 +37,11 @@ class ScriptClaim(_Model):
 
 class ScriptGiven(_Model):
     topic: Text
-    objective: str = Field(max_length=600)
+    objective: str = Field(max_length=3000)
     audience: str = Field(max_length=600)
-    actions: tuple[Text, ...] = Field(min_length=1, max_length=12)  # what must be seen, in order
-    claims: tuple[ScriptClaim, ...] = Field(min_length=1, max_length=12)
+    # What must be seen, in order. Each is as long as `ShotOrder.wanted` can be.
+    actions: tuple[Annotated[Text, StringConstraints(max_length=400)], ...] = Field(min_length=1, max_length=30)
+    claims: tuple[ScriptClaim, ...] = Field(min_length=1, max_length=40)
     seconds: float = Field(gt=0, le=600)
     style: str = Field(default="", max_length=400)
     pace: Literal["calm", "steady", "brisk"] = "steady"
