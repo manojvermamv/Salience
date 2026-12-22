@@ -3,9 +3,12 @@ import importlib.util
 import os
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
+
+from salience.research.relevance import _PASSED_ENVIRONMENT
 
 SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 SCRIPT = SCRIPTS / "dev_local_worker.py"
@@ -137,15 +140,23 @@ def test_topic_check_must_be_an_absolute_executable_file(command, tmp_path, monk
     ) == ["RELEVANCE_JUDGE_COMMAND must be an absolute path to an executable file"]
 
 
-def stack_up(tmp_path: Path, swiftc: str, **settings: str) -> subprocess.CompletedProcess[str]:
-    """Run `up` with a stand-in Swift compiler. It cannot get past PostgreSQL, whose binaries are missing."""
-    tools = tmp_path / "tools"
-    tools.mkdir(exist_ok=True)
-    (tools / "swiftc").write_text(f"#!/bin/sh\necho called >>{tmp_path}/swiftc-calls\n{swiftc}\n")
-    (tools / "swiftc").chmod(0o755)
+def program(path: Path, body: str) -> Path:
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(f"#!/bin/sh\n{body}\n")
+    path.chmod(0o755)
+    return path
+
+
+def compiler(tmp_path: Path, body: str) -> None:
+    """Put a stand-in Swift compiler first on the PATH that `stack_up` uses."""
+    program(tmp_path / "tools" / "swiftc", f"echo called >>{tmp_path}/swiftc-calls\n{body}")
+
+
+def stack_up(tmp_path: Path, typed: str = "", **settings: str) -> subprocess.CompletedProcess[str]:
+    """Run `up`. It cannot get past PostgreSQL, whose binaries are missing."""
     environ = {
         "HOME": str(tmp_path),
-        "PATH": f"{tools}:{os.environ['PATH']}",
+        "PATH": f"{tmp_path / 'tools'}:{os.environ['PATH']}",
         "PG_BIN": str(tmp_path / "no-postgres"),
         "PG_PORT": "55598",
         "SALIENCE_DEV_LIVE_RESEARCH": "1",
@@ -155,6 +166,7 @@ def stack_up(tmp_path: Path, swiftc: str, **settings: str) -> subprocess.Complet
     return subprocess.run(
         ["bash", str(SCRIPTS / "dev-local-stack.sh"), "up", str(tmp_path / "state")],
         env=environ | settings,
+        input=typed,
         capture_output=True,
         text=True,
         timeout=60,
@@ -171,51 +183,122 @@ def built(check: str) -> str:
 
 
 READY = built("echo ready")
+CANNOT = "the topic check cannot run here, so live research cannot start: "
 
 
 def test_up_builds_the_topic_check_once(tmp_path):
     judge = tmp_path / "state" / "bin" / "relevance-judge"
-    for _ in range(2):
-        assert f"topic check: {judge}\n" in stack_up(tmp_path, READY).stdout
+    compiler(tmp_path, READY)
+    assert f"topic check: {judge}\n" in stack_up(tmp_path).stdout
+    os.utime(judge, (0, 0))  # Its age says nothing about what it was built from.
+    assert f"topic check: {judge}\n" in stack_up(tmp_path).stdout
     assert (tmp_path / "swiftc-calls").read_text() == "called\n"
 
 
-def test_up_rebuilds_a_topic_check_older_than_its_source(tmp_path):
-    stack_up(tmp_path, READY)
-    os.utime(tmp_path / "state" / "bin" / "relevance-judge", (0, 0))
-    stack_up(tmp_path, READY)
+def test_up_rebuilds_a_topic_check_built_from_other_source(tmp_path):
+    compiler(tmp_path, READY)
+    stack_up(tmp_path)
+    (tmp_path / "state" / "bin" / "relevance-judge.swift").write_text("// from another checkout\n")
+    for _ in range(2):
+        stack_up(tmp_path)
     assert (tmp_path / "swiftc-calls").read_text() == "called\ncalled\n"
 
 
+def test_two_ups_at_once_both_build_the_topic_check(tmp_path):
+    compiler(tmp_path, f"sleep 1\n{READY}")
+    with ThreadPoolExecutor() as pool:
+        results = list(pool.map(lambda _: stack_up(tmp_path), range(2)))
+    assert ["topic check: " in result.stdout for result in results] == [True, True]
+    assert (tmp_path / "swiftc-calls").read_text() == "called\ncalled\n"
+    assert sorted(path.name for path in (tmp_path / "state" / "bin").iterdir()) == [
+        "relevance-judge",
+        "relevance-judge.swift",
+    ]
+
+
 def test_up_stops_when_the_topic_check_cannot_be_built(tmp_path):
-    result = stack_up(tmp_path, "echo no such module >&2; exit 1")
+    compiler(tmp_path, "echo no such module >&2; exit 1")
+    result = stack_up(tmp_path)
     log = tmp_path / "state" / "logs" / "relevance-judge.log"
     assert (result.returncode, result.stdout) == (1, "")
     assert result.stderr == (
         f"the topic check could not be built, so live research cannot start; see {log}\n"
     )
     assert log.read_text() == "no such module\n"
-    assert not (tmp_path / "state" / "bin" / "relevance-judge").exists()
+    assert list((tmp_path / "state" / "bin").iterdir()) == []
 
 
 def test_up_stops_when_the_topic_check_cannot_judge(tmp_path):
-    result = stack_up(tmp_path, built("echo the model is not ready; exit 1"))
+    compiler(tmp_path, built("echo the model is not ready; exit 1"))
+    result = stack_up(tmp_path)
     assert (result.returncode, result.stdout) == (1, "")
-    assert result.stderr == (
-        "the topic check cannot run here, so live research cannot start: the model is not ready\n"
-    )
+    assert result.stderr == f"{CANNOT}the model is not ready\n"
 
 
-def test_up_uses_the_topic_check_it_is_given(tmp_path):
-    result = stack_up(tmp_path, READY, RELEVANCE_JUDGE_COMMAND="/opt/judge")
-    assert "topic check: /opt/judge\n" in result.stdout
+def test_up_replaces_a_broken_topic_check_the_next_time(tmp_path):
+    judge = tmp_path / "state" / "bin" / "relevance-judge"
+    compiler(tmp_path, READY)
+    stack_up(tmp_path)
+    judge.write_text("")  # An empty file runs, as an empty script, and exits 0.
+    result = stack_up(tmp_path)
+    assert (result.returncode, result.stdout) == (1, "")
+    assert result.stderr == f"{CANNOT}it gave no answer\n"
+    assert f"topic check: {judge}\n" in stack_up(tmp_path).stdout
+    assert (tmp_path / "swiftc-calls").read_text() == "called\ncalled\n"
+
+
+def test_up_checks_the_judge_it_is_given_and_builds_none(tmp_path):
+    compiler(tmp_path, READY)
+    # It is asked with nothing on its stdin, whatever is typed at the script.
+    judge = program(tmp_path / "judge", '[ "$1" = --check ] && ! read -r line && echo ready')
+    result = stack_up(tmp_path, typed="typed\n", RELEVANCE_JUDGE_COMMAND=str(judge))
+    assert f"topic check: {judge}\n" in result.stdout
     assert not (tmp_path / "swiftc-calls").exists()
+
+
+def test_up_checks_a_judge_with_only_what_the_worker_will_give_it(tmp_path):
+    judge = program(tmp_path / "judge", f"/usr/bin/env >{tmp_path}/seen; echo ready")
+    settings = {"TMPDIR": str(tmp_path), "LANG": "en_US.UTF-8", "JUDGE_KEY": "only in this shell"}
+    stack_up(tmp_path, RELEVANCE_JUDGE_COMMAND=str(judge), **settings)
+    seen = dict(line.split("=", 1) for line in (tmp_path / "seen").read_text().splitlines())
+    set_by_the_shell = {"PWD", "OLDPWD", "SHLVL", "_"}
+    assert set(seen) - set_by_the_shell == set(_PASSED_ENVIRONMENT)
+    assert (seen["HOME"], seen["TMPDIR"], seen["LANG"]) == (str(tmp_path), str(tmp_path), "en_US.UTF-8")
+
+
+@pytest.mark.parametrize(
+    "body, reason",
+    [
+        ("echo no key is set; exit 1", "no key is set"),
+        ("echo no key is set >&2; echo more >&2; exit 1", "no key is set"),
+        ("exit 1", "it gave no answer"),
+        ("exit 0", "it gave no answer"),
+        ("echo ' '", "it gave no answer"),
+    ],
+)
+def test_up_stops_when_the_judge_it_is_given_says_no(tmp_path, body, reason):
+    judge = program(tmp_path / "judge", body)
+    result = stack_up(tmp_path, RELEVANCE_JUDGE_COMMAND=str(judge))
+    assert (result.returncode, result.stdout) == (1, "")
+    assert result.stderr == f"{CANNOT}{reason}\n"
+    assert judge.exists()
+
+
+@pytest.mark.parametrize("command", ["/nowhere/judge", "judge", "/bin"])
+def test_up_stops_when_the_judge_it_is_given_is_no_program(tmp_path, command):
+    program(tmp_path / "tools" / "judge", "echo ready")  # On the PATH, which is not enough.
+    result = stack_up(tmp_path, RELEVANCE_JUDGE_COMMAND=command)
+    assert (result.returncode, result.stdout) == (1, "")
+    assert result.stderr == "RELEVANCE_JUDGE_COMMAND must be an absolute path to an executable file\n"
 
 
 @pytest.mark.parametrize(
     "offline", [{"SALIENCE_DEV_LIVE_RESEARCH": "0"}, {"RESEARCH_RSS_SEARCH_URLS": " , "}]
 )
-def test_up_builds_no_topic_check_offline(tmp_path, offline):
-    result = stack_up(tmp_path, READY, **offline)
-    assert "topic check" not in result.stdout + result.stderr
+def test_up_checks_and_builds_nothing_offline(tmp_path, offline):
+    compiler(tmp_path, READY)
+    for judge in ("", "/nowhere/judge"):
+        result = stack_up(tmp_path, **offline, RELEVANCE_JUDGE_COMMAND=judge)
+        assert "topic check" not in result.stdout + result.stderr
+        assert "RELEVANCE_JUDGE_COMMAND" not in result.stderr
     assert not (tmp_path / "swiftc-calls").exists()
