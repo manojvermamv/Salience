@@ -77,7 +77,8 @@ struct Lettering {
       switch card.role {
       case .caption: Style(size: 0.056, tallest: 0.45, font: "AvenirNext-Heavy", place: 0)
       case .headline: Style(size: 0.085, tallest: 0.75, font: "AvenirNext-Heavy", place: 0.6)
-      case .credit: Style(size: 0.03, tallest: 0.6, font: "AvenirNext-DemiBold", place: 0)
+      // At the top, so that it can stand while captions are shown.
+      case .credit: Style(size: 0.03, tallest: 0.6, font: "AvenirNext-DemiBold", place: 1)
       }
     text = card.text.components(separatedBy: .newlines)
       .map { $0.split(whereSeparator: \.isWhitespace).joined(separator: " ") }.filter { !$0.isEmpty }

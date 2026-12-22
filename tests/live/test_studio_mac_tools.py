@@ -282,6 +282,18 @@ def pixels(ffmpeg: str, path: Path, form: str) -> bytes:
     return subprocess.run(command, capture_output=True, check=True, timeout=60).stdout
 
 
+def test_a_caption_a_headline_and_a_credit_can_be_shown_together(program, ffmpeg):
+    text = "Volunteers mend things together with the people who bring them."
+    roles = ("credit", "headline", "caption")
+    files = program("titles").make(titles([(text, role) for role in roles])).files
+    spans = []
+    for file in files:
+        alpha = pixels(ffmpeg, file.path, "rgba")[3::4]
+        rows = [row for row in range(1920) if any(alpha[row * 1080 : (row + 1) * 1080])]
+        spans.append((rows[0], rows[-1]))
+    assert spans[0][1] < spans[1][0] and spans[1][1] < spans[2][0], spans
+
+
 def test_letters_are_white_with_a_dark_edge_and_emoji_keep_their_colours(program, ffmpeg):
     plain, emoji = program("titles").make(titles([("Hello", "caption"), ("🍎🍎", "caption")])).files
     data = pixels(ffmpeg, plain.path, "rgba")
