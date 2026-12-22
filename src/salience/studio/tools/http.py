@@ -165,16 +165,26 @@ class Web:
         self._service = service
         self._hosts = frozenset(hosts)
         self._test_origin = None if test_url is None else _this_machine(test_url)
-        # Used without httpx's client, which would keep cookies and write addresses to the log.
-        self._transport = httpx.AsyncHTTPTransport(
-            verify=httpx.create_ssl_context(trust_env=False),
-            limits=httpx.Limits(max_connections=8, keepalive_expiry=5.0),
-            trust_env=False,
-        )
+        self._certificates = httpx.create_ssl_context(trust_env=False)
+        self._transports: dict[str, httpx.AsyncHTTPTransport] = {}
         self._rest_until: dict[str, float] = {}
 
     async def aclose(self) -> None:
-        await self._transport.aclose()
+        for transport in self._transports.values():
+            await transport.aclose()
+        self._transports.clear()
+
+    def _transport(self, host: str) -> httpx.AsyncHTTPTransport:
+        """The connections to one host. They are made to an address, so hosts that share one address would otherwise
+        share a connection too, and only the first host's certificate would ever be checked."""
+        if host not in self._transports:
+            # Used without httpx's client, which would keep cookies and write addresses to the log.
+            self._transports[host] = httpx.AsyncHTTPTransport(
+                verify=self._certificates,
+                limits=httpx.Limits(max_connections=8, keepalive_expiry=5.0),
+                trust_env=False,
+            )
+        return self._transports[host]
 
     async def ask(
         self,
@@ -231,8 +241,14 @@ class Web:
                 self._expect_ok(target, response)
                 return _length(response)
 
-    async def fetch(self, url: str, to: Path, *, limit: int, seconds: float = 540.0) -> None:
-        """Fetch a file of at most `limit` bytes. `to` exists only once all of it is there."""
+    async def fetch(
+        self, url: str, to: Path, *, limit: int, size: int | None = None, seconds: float = 540.0
+    ) -> None:
+        """Fetch a file of at most `limit` bytes. `to` exists only once all of it is there.
+
+        A server that neither announces a length nor sends the file in marked pieces could stop anywhere, and it would
+        look like the end. From such a one only a file of the known `size` is taken.
+        """
         target = self._address(url)
         part = to.with_name(f".{to.name}.{uuid4().hex}.part")
         try:
@@ -243,7 +259,10 @@ class Web:
                     if length is not None and length > limit:
                         raise self._too_big()
                     room_for(to.parent, length or limit)
-                    await self._save(response, part, limit, self.manners.get(target.host))
+                    got = await self._save(response, part, limit, self.manners.get(target.host))
+                    marked = "chunked" in response.headers.get("Transfer-Encoding", "").lower()
+                    if length is None and not marked and got != size:
+                        raise self._cut_short()
             os.replace(part, to)
         except TimeoutError:
             raise self._cut_short() from None
@@ -263,7 +282,7 @@ class Web:
             self._let_rest(url)  # the source may have asked for it while this waited
             yield
 
-    async def _save(self, response: httpx.Response, part: Path, limit: int, manners: Manners | None) -> None:
+    async def _save(self, response: httpx.Response, part: Path, limit: int, manners: Manners | None) -> int:
         size = 0
         with part.open("xb") as file:
             try:
@@ -274,11 +293,12 @@ class Web:
                     file.write(chunk)
                     if manners is not None:
                         await manners.received(len(chunk))
-            except httpx.TransportError:
+            except (httpx.TransportError, httpx.DecodingError):
                 raise self._cut_short() from None
             file.flush()
             # Otherwise a crash right after the rename could leave an empty file under the finished name.
             await asyncio.to_thread(os.fsync, file.fileno())
+        return size
 
     async def _body(self, response: httpx.Response, limit: int) -> bytes:
         body = bytearray()
@@ -333,7 +353,7 @@ class Web:
                 extensions={"timeout": timeout, "sni_hostname": url.host},
             )
             try:
-                response = await self._transport.handle_async_request(request)
+                response = await self._transport(url.host).handle_async_request(request)
                 break
             except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
                 continue
@@ -501,6 +521,8 @@ def save_first(path: Path, content: bytes) -> bool:
         os.link(part, path)
     except FileExistsError:
         return False
+    except OSError as error:
+        raise _not_written(error) from None
     finally:
         part.unlink(missing_ok=True)
     return True

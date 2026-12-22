@@ -1,14 +1,24 @@
 """How the studio's tools talk to the outside: only where they may, within limits, and never half a file."""
 
 import asyncio
+import errno
+import os
 import socket
+import ssl
 import time
+from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
 from pathlib import Path
 
+import httpx
 import pytest
 import pytest_asyncio
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
+from cryptography.x509.oid import NameOID
 
 from salience.studio.contracts import ToolBroken
 from salience.studio.tools.http import Manners, Web, WebProblem, kind_of, retry_after, save_first
@@ -84,6 +94,66 @@ async def test_a_host_that_leads_to_a_private_address_is_refused(address, monkey
 
     assert (await problem(web.read("https://files.example.org/x"))).kind == "not_allowed"
     await web.aclose()
+
+
+@pytest.mark.asyncio
+async def test_each_host_must_show_its_own_certificate(tmp_path, monkeypatch) -> None:
+    """Two hosts at one address, of which only the first has a certificate there."""
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "one.example.org")])
+    now = datetime.now(UTC)
+    certificate = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(1)
+        .not_valid_before(now - timedelta(days=1))
+        .not_valid_after(now + timedelta(days=1))
+        .add_extension(x509.SubjectAlternativeName([x509.DNSName("one.example.org")]), critical=False)
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .sign(key, hashes.SHA256())
+    )
+    shown = tmp_path / "shown.pem"
+    shown.write_bytes(
+        certificate.public_bytes(Encoding.PEM)
+        + key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption())
+    )
+    seen: list[str] = []
+
+    async def answer(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        while request := await reader.readuntil(b"\r\n\r\n"):
+            seen.append(request.decode().lower())
+            writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
+            await writer.drain()
+
+    async def quietly(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        with suppress(asyncio.IncompleteReadError, OSError):
+            await answer(reader, writer)
+
+    server_side = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server_side.load_cert_chain(shown)
+    monkeypatch.setattr(httpx, "create_ssl_context", lambda **_: ssl.create_default_context(cafile=str(shown)))
+    server = await asyncio.start_server(quietly, "127.0.0.1", 0, ssl=server_side)
+    port = server.sockets[0].getsockname()[1]
+
+    class OnThisMachine(Web):
+        def _check(self, url: httpx.URL) -> None:
+            assert url.host in self._hosts
+
+        async def _public_addresses(self, url: httpx.URL) -> list[str]:
+            return ["127.0.0.1"]
+
+    web = OnThisMachine("The Archive", ("one.example.org", "two.example.org"))
+    key_header = {"Authorization": "Key abc"}
+    assert (await web.ask("GET", f"https://one.example.org:{port}/", headers=key_header)).status == 200
+    refused = await problem(web.ask("GET", f"https://two.example.org:{port}/", headers=key_header))
+
+    assert (refused.kind, refused.sent) == ("unreachable", False)
+    assert not any("two.example.org" in request for request in seen), "a request went out on the other's connection"
+    assert (await web.ask("GET", f"https://one.example.org:{port}/")).status == 200
+    await web.aclose()
+    server.close()
 
 
 @pytest.mark.parametrize("url", ["https://files.example.org", "http://10.0.0.4:80", "http://127.0.0.1.evil.example"])
@@ -300,6 +370,39 @@ async def test_a_file_is_there_whole_or_not_at_all(server, web, tmp_path) -> Non
     await web.fetch(server.url + "/clip", target, limit=1_000_000)
     assert target.read_bytes() == clip
     assert list(tmp_path.iterdir()) == [target]
+
+
+@pytest.mark.asyncio
+async def test_a_file_that_does_not_say_how_long_it_is_must_have_its_known_size(server, web, tmp_path) -> None:
+    clip = b"\0\0\0\x18ftypmp42" + b"m" * 200_000
+    target = tmp_path / "clip.mp4"
+
+    async def fetch(sent: int, size: int | None) -> None:
+        server.instead(Reply(200, clip, says_size=False, stop_after=sent))
+        await web.fetch(server.url + "/clip", target, limit=1_000_000, size=size)
+
+    for sent, size in ((90_000, len(clip)), (90_000, None), (len(clip), None)):
+        assert (await problem(fetch(sent, size))).kind == "cut_short"
+        assert list(tmp_path.iterdir()) == []
+    await fetch(len(clip), len(clip))
+    assert target.read_bytes() == clip
+
+
+@pytest.mark.asyncio
+async def test_a_file_that_cannot_be_unpacked_is_not_a_crash(server, web, tmp_path) -> None:
+    server.instead(Reply(200, b"not packed", headers={"Content-Encoding": "gzip"}))
+    broken = await problem(web.fetch(server.url + "/clip", tmp_path / "clip.mp4", limit=1000))
+    assert broken.kind == "cut_short" and list(tmp_path.iterdir()) == []
+
+
+def test_a_disk_that_cannot_link_files_is_not_a_crash(tmp_path, monkeypatch) -> None:
+    def no_links(*_: object) -> None:
+        raise OSError(errno.EPERM, "Operation not permitted")
+
+    monkeypatch.setattr(os, "link", no_links)
+    with pytest.raises(WebProblem, match="The file could not be written to the disk."):
+        save_first(tmp_path / "request.json", b"one")
+    assert list(tmp_path.iterdir()) == []
 
 
 @pytest.mark.asyncio

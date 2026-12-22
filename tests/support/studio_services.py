@@ -10,7 +10,8 @@ import base64
 import json
 import re
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -58,6 +59,7 @@ class StandIn:
         self.most_at_once = 0
         self._running = 0
         self._counting = threading.Lock()
+        self._always: tuple[Reply, str, bool] | None = None
         self._instead: list[tuple[Callable[[Asked], bool], Callable[[Asked], Reply]]] = []
         self._over = threading.Event()
         stand_in = self
@@ -157,7 +159,24 @@ class StandIn:
 
         self._instead.append((fits, give))
 
+    @contextmanager
+    def always(self, reply: Reply, *, only: str = "", after_handling: bool = False) -> Iterator[None]:
+        """Give `reply` to every request in the meantime, or only to those that start a job."""
+        self._always = (reply, only, after_handling)
+        try:
+            yield
+        finally:
+            self._always = None
+
+    def starts_a_job(self, asked: Asked) -> bool:
+        return False
+
     def _reply_to(self, asked: Asked) -> Reply:
+        if self._always is not None and (self._always[1] != "starts" or self.starts_a_job(asked)):
+            reply, _, after_handling = self._always
+            if after_handling:
+                self.answer(asked)
+            return reply
         for index, (fits, give) in enumerate(self._instead):
             if fits(asked):
                 del self._instead[index]
@@ -185,6 +204,7 @@ class Wikimedia(StandIn):
         super().__init__()
         self.listings: dict[str, dict[str, Any]] = json.loads((_DATA / "wikimedia.json").read_text("utf-8"))
         self.files: dict[str, bytes] = {}  # by the end of their path; any other file is missing
+        self.given = 0  # how many files were handed out
         self.pictures = True
 
     def page(self, kind: str, words: str, start: str) -> dict[str, Any]:
@@ -200,6 +220,7 @@ class Wikimedia(StandIn):
             return Reply(200, SMALL_PICTURE, {"Content-Type": "image/jpeg"}) if self.pictures else Reply(404)
         for end, content in self.files.items():
             if asked.path.endswith(end):
+                self.given += 1
                 return Reply(200, content, {"Content-Type": "application/octet-stream"})
         return Reply(404)
 
@@ -228,6 +249,7 @@ class Nasa(StandIn):
         self.metadata: dict[str, dict[str, Any]] = data["metadata"]
         self.bytes: dict[str, int | None] = data["bytes"]  # what each file's size is said to be
         self.files: dict[str, bytes] = {}  # by path
+        self.given = 0  # how many of them were handed out
 
     def item(self, words: str, title: str) -> dict[str, Any]:
         items = self.searches[words]["collection"]["items"]
@@ -247,6 +269,7 @@ class Nasa(StandIn):
         if asked.path.endswith(".jpg"):
             return Reply(200, SMALL_PICTURE, {"Content-Type": "image/jpeg"})
         if asked.path in self.files:
+            self.given += asked.method == "GET"
             return Reply(200, self.files[asked.path], {"Content-Type": "video/mp4"})
         if asked.method == "HEAD" and self.bytes.get(asked.path) is not None:
             return Reply(200, said_size=self.bytes[asked.path])
@@ -315,10 +338,14 @@ class Higgsfield(StandIn):
         self.files_at = ""  # where uploads and finished clips are, when not here
         self.links_at = ""  # where the addresses of a job lead, when not here
 
-    def move(self, status: str) -> None:
-        """Every job goes on to `status`."""
-        for job in self.jobs.values():
-            job.status = status
+    def starts_a_job(self, asked: Asked) -> bool:
+        return "idempotency-key" in asked.headers
+
+    def move(self, status: str, only: str | None = None) -> None:
+        """Every job, or only one, goes on to `status`. One that was cancelled stays so."""
+        for name, job in self.jobs.items():
+            if only in (None, name) and job.status != "canceled":
+                job.status = status
 
     def answer(self, asked: Asked) -> Reply:
         with_key = asked.headers.get("authorization") == f"Key {self.KEY_ID}:{self.KEY_SECRET}"
@@ -408,13 +435,25 @@ class ElevenLabs(StandIn):
 
     def __init__(self) -> None:
         super().__init__()
+        shared = {"status": "copied", "rate": None, "fiat_rate": None, "category": "professional"}
         self.voices: dict[str, dict[str, Any]] = {
-            self.NARRATOR: {"name": "Elara - Crisp Pro Narrator", "category": "professional", "is_owner": False},
-            "OwnDesign1": {"name": "Our narrator", "category": "generated", "is_owner": True},
-            "SomeoneReal1": {"name": "A person", "category": "cloned", "is_owner": True},
+            # Nobody outside an account can see how the service marks this one.
+            self.NARRATOR: {"name": "Elara - Crisp Pro Narrator", "category": "premade", "is_owner": False},
+            "OwnDesign1": {"name": "Our narrator", "category": "generated", "is_owner": True, "sharing": None},
+            "Copied1": {"category": "cloned", "is_owner": True},
+            "Studio1": {"category": "high_quality", "is_owner": True},  # a professional copy of studio quality
+            "Library1": {"category": "professional", "is_owner": False, "sharing": shared},
+            "Colleague1": {"category": "professional", "is_owner": False, "sharing": None},
+            "TheirDesign1": {"category": "generated", "is_owner": False},
+            "Taken1": {"category": "premade", "is_owner": False, "sharing": shared},
+            "Unsaid1": {"name": "Nothing is said of this one"},
+            "Odd1": {"category": "brand_new_kind", "is_owner": True},
         }
         self.paid: list[Any] = []  # the body of every request that made sound
         self.sound = b"ID3\x04" + b"\0" * 4000
+
+    def starts_a_job(self, asked: Asked) -> bool:
+        return asked.method == "POST"
 
     def answer(self, asked: Asked) -> Reply:
         if asked.headers.get("xi-api-key") != self.KEY:
