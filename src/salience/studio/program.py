@@ -59,6 +59,10 @@ class _CheckAnswer(BaseModel):
     why_not: Sentence | None
 
 
+class ToolTooSlow(ToolBroken):
+    """A tool was ended for taking too long. It may be slow and still work, so this alone says little against it."""
+
+
 class _NotUsable(ValueError):
     """An answer that is JSON, but that the studio could not keep."""
 
@@ -191,6 +195,8 @@ class ProgramTool:
             "too_much_output": "gave far too long an answer",
             "exit_status": "stopped with an error",
         }[failure.kind]
+        if failure.kind == "too_slow":
+            raise self._broken(call, sentence, kind=ToolTooSlow) from None
         raise self._broken(call, sentence, ran=failure.kind != "not_runnable") from None
 
     def _refuse(self, call: Call, wrong: str) -> NoReturn:
@@ -198,10 +204,10 @@ class ProgramTool:
         logger.warning("tool %s: %s: not the contract's answer: %r", self._id, call, self._without_secrets(wrong)[:600])
         raise self._broken(call, "gave an answer that could not be understood") from None
 
-    def _broken(self, call: Call, what: str, *, ran: bool = True) -> ToolBroken:
+    def _broken(self, call: Call, what: str, *, ran: bool = True, kind: type[ToolBroken] = ToolBroken) -> ToolBroken:
         name = self._card.name if self._card is not None else f"The program {self._command.name}"
         # Once a start has run, a job can exist whatever came back.
-        return ToolBroken(f"{name} {what}.", may_have_started=ran and call == "start")
+        return kind(f"{name} {what}.", may_have_started=ran and call == "start")
 
     @property
     def _id(self) -> str:

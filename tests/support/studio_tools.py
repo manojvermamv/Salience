@@ -7,7 +7,7 @@ import asyncio
 import json
 import sys
 import textwrap
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date
@@ -60,6 +60,8 @@ class ScriptedTool:
         charge: Charge = FREE,
         check: str | Exception | float | None = None,
         plan: Plan | Exception | float | None = None,
+        secrets: Sequence[str] = (),
+        hosts: Sequence[str] = (),
     ) -> None:
         self.card = ToolCard(
             tool_id=tool_id,
@@ -70,6 +72,8 @@ class ScriptedTool:
             charge=charge,
             cancel="never",
             same_key_same_job=True,
+            secrets=tuple(secrets),
+            hosts=tuple(hosts),
         )
         self._check = check
         self._plan = plan
