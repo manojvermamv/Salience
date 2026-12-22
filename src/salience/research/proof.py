@@ -51,11 +51,13 @@ _POINTS_BACK = frozenset(
 _VERBS = frozenset(
     "is are was were am has have had does did do will would can cannot could may might must should shall said says "
     "told rose fell grew took gave became began won lost got went came saw kept met spent ran wrote brought thought "
-    "knew drew drove flew broke chose spoke stood sought taught caught fought threw wore froze stole swore "
-    "sank shrank sprang makes sells buys builds allows provides includes unveils announces introduces expects lets "
-    "keeps brings comes goes holds means remains becomes rises falls grows reaches requires argues warns believes "
-    "thinks knows wants gives takes gets begins continues delivers relies depends creates develops joins follows "
-    "competes adds helps tells believe expect allow provide include require announce continue become remain".split()
+    "knew drew drove flew broke chose spoke stood sought taught caught fought threw wore froze stole swore sank "
+    "shrank sprang makes sells buys builds allows provides includes unveils announces introduces expects lets keeps "
+    "brings comes goes holds means remains becomes rises falls grows reaches requires argues warns believes thinks "
+    "knows wants gives takes gets begins continues delivers relies depends creates develops joins follows competes "
+    "adds helps tells contains contain involves involve seeks seek represents represent maintains maintain carries "
+    "wears remembers explains describes suggests believe expect allow provide include require announce continue "
+    "become remain".split()
 )
 # These are also said of a thing ("a chip built for phones"), so what follows them counts.
 _VERBS_OR_DESCRIPTIONS = frozenset(
@@ -68,12 +70,16 @@ _VERBS_OR_NAMES = frozenset(
     "hope hopes aim aims call calls mark marks move moves turn turns start starts end ends open opens close closes "
     "face faces cover covers power powers process processes design designs combine combines perform performs handle "
     "handles cut cuts hit hits set sets put puts beat beats lead leads read reads draw draws bring come go let want "
-    "say think know see tell reach rise fall grow join follow compete add rely depend create develop deliver".split()
+    "say think know see tell reach rise fall grow join follow compete add rely depend create develop deliver treat "
+    "treats target targets matter matters account accounts extend extends highlight highlights feature features track "
+    "tracks block blocks generate generates live lives stay stays".split()
 )
 _BEFORE_A_NAME = frozenset(
     "a an the to of for in on at by with from its their his her our your my this that these those which who new no "
     "any each every some more".split()
 )
+# "Called for" is said of someone who does it; "designed for" of a thing.
+_DONE_FOR = frozenset("called asked paid applied opted looked waited searched voted pushed accounted".split())
 _NOT_PAST = frozenset(
     "need speed seed feed breed bleed deed weed indeed hundred red bed shed sacred based limited advanced aged "
     "related so-called exceed proceed succeed embed".split()
@@ -280,9 +286,9 @@ def _has_verb(words: list[str]) -> bool:
         before = words[at - 1].lower() if at else ""
         after = " ".join(words[at + 1 : at + 3]).lower()
         # "Built for phones" and "built by Acme" describe a thing; "increased by 5 percent" does not.
-        describes = re.match(r"for\b|by\b(?! \d)", after) is not None
         lower = word.lower()
-        if lower in _VERBS or re.search(r"(?:n't|'ll|'re|'ve)$", lower):
+        describes = lower not in _DONE_FOR and re.match(r"for\b|by\b(?! \d)", after) is not None
+        if lower in _VERBS or lower == "there's" or re.search(r"(?:n't|'ll|'re|'ve)$", lower):
             return True
         if lower in _VERBS_OR_DESCRIPTIONS and not describes:
             return True

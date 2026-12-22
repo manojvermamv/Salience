@@ -77,6 +77,11 @@ def test_nothing_gives_no_sentences() -> None:
         "iPhone sales rose in China for the first time in 2 years.",
         "The 6.1\" screen is brighter than the last one.",
         "Acme isn’t planning a new phone this year.",
+        "China accounts for more than 20 percent of the revenue.",
+        "The largest image contains more than 10 billion pixels.",
+        "The legislation seeks to stop the sale of chips.",
+        "The mayor called for a new plant in Ohio.",
+        "There’s another way to run small models on phones.",
     ],
 )
 def test_a_full_statement_stands_alone(sentence: str) -> None:
@@ -91,6 +96,7 @@ def test_a_full_statement_stands_alone(sentence: str) -> None:
         "New chips for phones, laptops and cars in 2026.",  # no verb
         "A report on the use of small models in phones.",  # nouns that look like verbs
         "Five ways to run small models on a phone.",  # only "to run"
+        "Download the new app from the shop on your phone.",  # tells the reader what to do
         "It sold 5 million chips in the third quarter.",
         "This makes the chip faster than any rival.",
         "He said the chip was ready for new phones.",
