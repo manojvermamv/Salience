@@ -6,7 +6,7 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -14,7 +14,7 @@ import psycopg
 import pytest
 import pytest_asyncio
 
-from salience.base.contracts import Cycle, Goal, GoalSpec
+from salience.base.contracts import STAGES, Cycle, CycleState, Goal, GoalSpec
 from salience.base.postgres import PostgresBaseStore
 from salience.base.store import BaseStore, InMemoryBaseStore, NotFound
 from salience.posting.contracts import PlaceBroken, Post
@@ -46,6 +46,14 @@ class Bench:
             "account": "Bee Channel",
         }
         return await self.ledger.plan(**{**fields, **changes}, post=post)
+
+    async def new_cycle(self) -> Cycle:
+        """Another cycle of the goal, at the step in which posts are sent."""
+        return await self.at(await self.store.create_cycle(self.goal.goal_id, []))
+
+    async def at(self, cycle: Cycle, *, stage: Any = "publication", state: Any = "running") -> Cycle:
+        now = await self.store.get_cycle(cycle.cycle_id)
+        return await self.store.save_cycle(replace(now, stage=stage, state=state), [])
 
     async def put_in(self, row: Row, state: Any, **changes: Any) -> Row:
         """Bring a planned row to a state the way the sender does."""
@@ -82,8 +90,9 @@ async def postgres_bench(folder: Path, options: str = "") -> tuple[Bench, str]:
     goal = await store.create_goal(
         GoalSpec(workspace_id=workspace.workspace_id, content_program_id=program.content_program_id, niche="Bees")
     )
-    cycle = await store.create_cycle(goal.goal_id, [])
-    return Bench(store, PostgresLedger(url, clock), clock, goal, cycle, folder, url), schema
+    bench = Bench(store, PostgresLedger(url, clock), clock, goal, await store.create_cycle(goal.goal_id, []), folder, url)
+    await bench.at(bench.cycle)
+    return bench, schema
 
 
 def drop(schema: str) -> None:
@@ -95,8 +104,9 @@ async def memory_bench(folder: Path) -> Bench:
     clock = Clock()
     store = InMemoryBaseStore(clock)
     goal = await store.create_goal(GoalSpec(workspace_id=str(uuid4()), content_program_id=str(uuid4()), niche="Bees"))
-    cycle = await store.create_cycle(goal.goal_id, [])
-    return Bench(store, InMemoryLedger(store, clock), clock, goal, cycle, folder)
+    bench = Bench(store, InMemoryLedger(store, clock), clock, goal, await store.create_cycle(goal.goal_id, []), folder)
+    await bench.at(bench.cycle)
+    return bench
 
 
 @pytest_asyncio.fixture(params=["memory", "postgres"])
@@ -177,7 +187,7 @@ async def test_a_video_that_may_be_there_is_not_planned_there_again(bench: Bench
     corrected = post.model_copy(update={"title": "How bees dance"})
     with pytest.raises(InTheWay, match="already in this place"):
         await bench.plan(corrected)
-    other_cycle = await bench.store.create_cycle(bench.goal.goal_id, [])
+    other_cycle = await bench.new_cycle()
     with pytest.raises(InTheWay):
         await bench.plan(corrected, cycle_id=other_cycle.cycle_id)
     assert (await bench.plan(corrected, place_id="other")).state == "planned"
@@ -279,20 +289,44 @@ async def test_what_a_worker_brings_back_after_its_loan_went_to_another_is_not_k
     slow = await bench.ledger.take(row.row_id, 60)
     bench.clock.forward(seconds=60)
     quick = await bench.ledger.take(row.row_id, 60)
-    assert slow is not None and quick is not None
-    with pytest.raises(LoanLost):
-        await bench.ledger.start(slow, 60)
-    with pytest.raises(LoanLost):
-        await bench.ledger.note(slow, "upload", "slow")
-    with pytest.raises(LoanLost):
-        await bench.ledger.save(replace(slow, state="refused", reason="No."), Notice("post_unknown", "Hello."))
+    assert slow is not None and quick is not None and quick.loan == slow.loan + 1 == row.loan + 2
+    for old in (slow, row):
+        with pytest.raises(LoanLost):
+            await bench.ledger.renew(old, 60)
+        with pytest.raises(LoanLost):
+            await bench.ledger.start(old, 60)
+        with pytest.raises(LoanLost):
+            await bench.ledger.note(old, "upload", "slow")
+        with pytest.raises(LoanLost):
+            await bench.ledger.save(replace(old, state="refused", reason="No."), Notice("post_unknown", "Hello."))
     assert await bench.ledger.get(row.row_id) == quick
     assert await bench.notifications() == []
     await bench.ledger.save(quick)
-    with pytest.raises(LoanLost):
-        await bench.ledger.save(quick)
-    with pytest.raises(LoanLost):
-        await bench.ledger.save(row)
+    for after in (bench.ledger.save(quick), bench.ledger.renew(quick, 60)):
+        with pytest.raises(LoanLost):
+            await after
+
+
+@pytest.mark.asyncio
+async def test_a_loan_can_be_renewed_while_it_lasts_and_nothing_is_begun_after_it(bench: Bench) -> None:
+    taken = await bench.ledger.take((await bench.plan(make_post(bench.folder))).row_id, 60)
+    assert taken is not None
+    for _ in range(3):
+        bench.clock.forward(seconds=59)
+        await bench.ledger.renew(taken, 60)
+    stored = await bench.ledger.get(taken.row_id)
+    assert (stored.loan, stored.taken_until) == (taken.loan, bench.clock() + timedelta(seconds=60))
+    # A loan that is over is over, even when nobody else took the row: the computer may have slept.
+    bench.clock.forward(seconds=60)
+    for late in (
+        bench.ledger.renew(taken, 60),
+        bench.ledger.start(taken, 60),
+        bench.ledger.note(taken, "upload", "1"),
+    ):
+        with pytest.raises(LoanLost):
+            await late
+    # What it knows can still be written down, as long as nobody else has had the row since.
+    assert (await bench.ledger.save(replace(taken, reason="Asleep."))).reason == "Asleep."
 
 
 @pytest.mark.asyncio
@@ -304,16 +338,60 @@ async def test_a_stop_cancels_what_was_not_sent(bench: Bench, what: str) -> None
     assert await bench.ledger.stopped(bench.goal.goal_id, bench.cycle.cycle_id)
     assert await bench.ledger.take(row.row_id, 60) is None
     after = await bench.ledger.get(row.row_id)
-    assert (after.state, after.reason) == ("cancelled", "This was stopped, so the video was not sent.")
+    assert (after.state, after.reason) == ("cancelled", "This was stopped or has ended, so the video was not sent.")
     assert await bench.ledger.due("send", bench.clock()) == []
+
+
+@pytest.mark.asyncio
+async def test_a_stop_also_cancels_what_is_held_or_planned_for_later(bench: Bench) -> None:
+    later = await bench.plan(make_post(bench.folder), send_at=bench.clock() + timedelta(days=3))
+    held = await bench.plan(make_post(bench.folder), place_id="other")
+    taken = await bench.ledger.take(held.row_id, 60)
+    assert taken is not None
+    await bench.ledger.save(replace(taken, next_look_at=None, reason="Give it a new time."))
+    assert await bench.ledger.due("send", bench.clock()) == []
+    await stop(bench, "goal")
+    assert sorted(await bench.ledger.due("send", bench.clock())) == sorted([later.row_id, held.row_id])
+    for row in (later, held):
+        assert await bench.ledger.take(row.row_id, 60) is None
+        assert (await bench.ledger.get(row.row_id)).state == "cancelled"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", get_args(CycleState))
+async def test_only_a_cycle_that_is_publishing_has_its_posts_sent(bench: Bench, state: Any) -> None:
+    row = await bench.plan(make_post(bench.folder))
+    await bench.at(bench.cycle, state=state)
+    taken = await bench.ledger.take(row.row_id, 60)
+    after = await bench.ledger.get(row.row_id)
+    if state in ("running", "waiting", "held"):
+        assert taken is not None and not await bench.ledger.stopped(bench.goal.goal_id, bench.cycle.cycle_id)
+        return
+    assert (taken, after.state) == (None, "cancelled")
+    assert await bench.ledger.stopped(bench.goal.goal_id, bench.cycle.cycle_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", [stage for stage in STAGES if stage != "publication"])
+async def test_nothing_is_sent_or_cancelled_before_the_cycle_comes_to_publishing(bench: Bench, stage: Any) -> None:
+    row = await bench.plan(make_post(bench.folder))
+    taken = await bench.ledger.take(row.row_id, 60)
+    assert taken is not None
+    await bench.at(bench.cycle, stage=stage)
+    assert await bench.ledger.start(taken, 60) is None
+    assert (await bench.ledger.get(row.row_id)).state == "planned"
+    assert await bench.ledger.take(row.row_id, 60) is None
+    assert await bench.ledger.due("send", bench.clock()) == []
+    assert not await bench.ledger.stopped(bench.goal.goal_id, bench.cycle.cycle_id)
+    await bench.at(bench.cycle)
+    assert await bench.ledger.due("send", bench.clock()) == [row.row_id]
 
 
 async def stop(bench: Bench, what: str) -> None:
     if what == "goal":
         await bench.store.stop_goal(bench.goal.goal_id)
     else:
-        cycle = await bench.store.get_cycle(bench.cycle.cycle_id)
-        await bench.store.save_cycle(replace(cycle, state="stopped"), [])
+        await bench.at(bench.cycle, state="stopped")
 
 
 @pytest.mark.asyncio
@@ -361,8 +439,14 @@ async def test_starting_a_send_is_on_record_before_it_happens_and_renews_the_loa
     started = await bench.ledger.start(replace(taken, tries=1, sent_at=bench.clock()), 1800)
     assert started is not None
     assert (started.state, started.tries, started.sent_at) == ("sending", 1, bench.clock())
+    assert (started.loan, started.under_way) == (taken.loan, True)
     assert started.taken_until == bench.clock() + timedelta(seconds=1800)
     assert await bench.ledger.get(started.row_id) == started
+    # The next worker sees that the end of this send was never written down; whoever writes says that it is over.
+    bench.clock.forward(seconds=1800)
+    found = await bench.ledger.take(started.row_id, 60)
+    assert found is not None and found.under_way
+    assert not (await bench.ledger.save(found)).under_way
 
 
 @pytest.mark.asyncio
@@ -390,7 +474,7 @@ async def test_a_stop_before_a_repeated_send_leaves_the_first_one_to_be_looked_a
 @pytest.mark.asyncio
 async def test_two_rows_of_one_video_are_never_both_on_their_way_to_a_place(bench: Bench) -> None:
     post = make_post(bench.folder)
-    other_cycle = await bench.store.create_cycle(bench.goal.goal_id, [])
+    other_cycle = await bench.new_cycle()
     first = await bench.plan(post)
     second = await bench.plan(post, cycle_id=other_cycle.cycle_id)
     await bench.put_in(first, "sending")
@@ -419,6 +503,11 @@ async def test_a_note_is_kept_at_once_and_belongs_to_the_key(bench: Bench) -> No
     again = await bench.ledger.take(taken.row_id, 60)
     assert again is not None
     assert dict((await bench.ledger.save(replace(again, key="b" * 32))).notes) == {}
+    taken = await bench.ledger.take(taken.row_id, 60)
+    assert taken is not None
+    await bench.ledger.note(taken, "upload", "https://example.org/2")
+    started = await bench.ledger.start(replace(taken, key="c" * 32), 60)
+    assert started is not None and dict(started.notes) == {}
 
 
 @pytest.mark.asyncio
@@ -460,23 +549,28 @@ async def test_everything_a_worker_or_a_command_changes_is_kept(bench: Bench) ->
         "reason": "Who knows?",
         "tries": 2,
         "looks": 3,
+        "faults": 1,
+        "again": "later",
+        "told": "Told.",
+        "remark": "No captions.",
         "key": "c" * 32,
         **{
             name: moment + timedelta(hours=number)
             for number, name in enumerate(
-                ("planned_at", "send_at", "next_look_at", "sent_at", "delivered_at", "live_at"), start=1
+                ("planned_at", "send_at", "next_look_at", "key_since", "sent_at", "delivered_at", "live_at"), start=1
             )
         },
     }
     unchanged = {"row_id", "goal_id", "cycle_id", "place_id", "post_sha256", "post", "taken_until", "notes"}
-    assert set(changes) | unchanged == set(Row.__dataclass_fields__)
+    by_the_ledger = {"loan", "under_way"}
+    assert set(changes) | unchanged | by_the_ledger == set(Row.__dataclass_fields__)
     changed = await bench.ledger.change(row.row_id, ("planned",), lambda before: replace(before, **changes))
-    assert changed == replace(row, **changes)
+    assert changed == replace(row, **changes, loan=row.loan + 1)
     assert await bench.ledger.get(row.row_id) == changed
     taken = await bench.ledger.take(row.row_id, 60, to="look")
     assert taken is not None
     back = {name: getattr(row, name) for name in changes}
-    assert await bench.ledger.save(replace(taken, **back)) == row
+    assert await bench.ledger.save(replace(taken, **back)) == replace(row, loan=row.loan + 2)
 
 
 @pytest.mark.asyncio
@@ -549,7 +643,7 @@ async def test_of_two_rows_of_one_video_started_together_one_gets_through(databa
     post = make_post(database.folder)
     taken = []
     for _ in range(5):
-        cycle = await database.store.create_cycle(database.goal.goal_id, [])
+        cycle = await database.new_cycle()
         row = await database.plan(post, cycle_id=cycle.cycle_id)
         lent = await database.ledger.take(row.row_id, 60)
         assert lent is not None
@@ -599,9 +693,15 @@ async def test_a_stop_being_written_is_waited_for(tmp_path: Path, step: str) -> 
 async def test_loans_end_by_the_databases_own_clock(database: Bench) -> None:
     ledger = PostgresLedger(database.database_url)
     row = await database.plan(make_post(database.folder))
-    assert await ledger.take(row.row_id, 0.4) is not None
+    first = await ledger.take(row.row_id, 0.4)
+    assert first is not None and await ledger.take(row.row_id, 0.4) is None
+    await asyncio.sleep(0.3)
+    await ledger.renew(first, 0.4)
+    await asyncio.sleep(0.2)
     assert await ledger.take(row.row_id, 0.4) is None
-    await asyncio.sleep(0.45)
+    await asyncio.sleep(0.25)
+    with pytest.raises(LoanLost):
+        await ledger.renew(first, 0.4)
     assert await ledger.take(row.row_id, 0.4) is not None
 
 

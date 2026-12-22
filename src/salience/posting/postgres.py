@@ -12,15 +12,19 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 from salience.base import postgres as base
+from salience.base.contracts import TERMINAL_STATES
 from salience.base.postgres import Conn, _lookup, _Postgres, _required, _uuid_or_none
 from salience.base.store import NotFound
 from salience.posting.contracts import Post
 from salience.posting.ledger import (
     ACTIVE,
+    AT_WORK,
     LENT_FOR,
+    PUBLISHING,
     REPLACED,
     STOPPED,
     InTheWay,
+    Leave,
     LoanLost,
     Notice,
     Purpose,
@@ -29,8 +33,10 @@ from salience.posting.ledger import (
     cancelled,
     first_look,
     in_utc,
+    leave_to_send,
     new_key,
     newest_yes,
+    not_begun,
     post_digest,
 )
 
@@ -56,12 +62,19 @@ TABLES: tuple[str, ...] = (
         address TEXT,
         who_can_see TEXT,
         reason TEXT,
+        again TEXT,
+        remark TEXT,
+        told TEXT,
         planned_at TIMESTAMPTZ NOT NULL,
         send_at TIMESTAMPTZ,
         tries INTEGER NOT NULL DEFAULT 0 CHECK (tries >= 0),
         looks INTEGER NOT NULL DEFAULT 0 CHECK (looks >= 0),
+        faults INTEGER NOT NULL DEFAULT 0 CHECK (faults >= 0),
         next_look_at TIMESTAMPTZ,
+        loan BIGINT NOT NULL DEFAULT 0,
         taken_until TIMESTAMPTZ,
+        under_way BOOLEAN NOT NULL DEFAULT false,
+        key_since TIMESTAMPTZ,
         sent_at TIMESTAMPTZ,
         delivered_at TIMESTAMPTZ,
         live_at TIMESTAMPTZ,
@@ -79,19 +92,26 @@ TABLES: tuple[str, ...] = (
 )
 
 _COLUMNS = """
-    p.id::text AS row_id, p.goal_id::text AS goal_id, p.cycle_id::text AS cycle_id, p.place_id, p.account,
-    p.post_sha256, p.key, p.post, p.state, p.handle, p.address, p.who_can_see, p.reason, p.planned_at, p.send_at,
-    p.tries, p.looks, p.next_look_at, p.taken_until, p.sent_at, p.delivered_at, p.live_at, p.notes
+    p.id::text AS row_id, p.goal_id::text AS goal_id, p.cycle_id::text AS cycle_id, p.place_id, p.post_sha256, p.post,
+    p.account, p.key, p.state, p.planned_at, p.handle, p.address, p.who_can_see, p.reason, p.again, p.remark, p.told,
+    p.send_at, p.tries, p.looks, p.faults, p.next_look_at, p.loan, p.taken_until, p.under_way, p.key_since, p.sent_at,
+    p.delivered_at, p.live_at, p.notes
 """
 # What a worker or a command may change. Notes go with their key, so a new key starts without any.
-_CHANGES = """
-    planned_at = %(planned_at)s, account = %(account)s, state = %(state)s, handle = %(handle)s, address = %(address)s,
-    who_can_see = %(who_can_see)s, reason = %(reason)s, send_at = %(send_at)s, tries = %(tries)s, looks = %(looks)s,
-    next_look_at = %(next_look_at)s, taken_until = %(taken_until)s, sent_at = %(sent_at)s,
-    delivered_at = %(delivered_at)s, live_at = %(live_at)s, key = %(key)s,
-    notes = CASE WHEN p.key = %(key)s THEN p.notes ELSE '{}'::jsonb END
-"""
-_TIMES = ("planned_at", "send_at", "next_look_at", "taken_until", "sent_at", "delivered_at", "live_at")
+_CHANGED = (
+    "account", "key", "state", "planned_at", "handle", "address", "who_can_see", "reason", "again", "remark", "told",
+    "send_at", "tries", "looks", "faults", "next_look_at", "loan", "taken_until", "under_way", "key_since", "sent_at",
+    "delivered_at", "live_at",
+)
+_CHANGES = (
+    ", ".join(f"{name} = %({name})s" for name in _CHANGED)
+    + ", notes = CASE WHEN p.key = %(key)s THEN p.notes ELSE '{}'::jsonb END"
+)
+_TIMES = ("planned_at", "send_at", "next_look_at", "taken_until", "key_since", "sent_at", "delivered_at", "live_at")
+# Whether a cycle's posts may be sent, as `leave_to_send` says it for one cycle.
+_OVER = "(g.stopped OR c.state = ANY(%(ended)s))"
+_OPEN = "(NOT g.stopped AND c.stage = %(publishing)s AND c.state = ANY(%(at_work)s))"
+_LEAVE = {"ended": sorted(TERMINAL_STATES), "publishing": PUBLISHING, "at_work": list(AT_WORK)}
 
 
 def _row(found: base.Row) -> Row:
@@ -102,10 +122,10 @@ def _row(found: base.Row) -> Row:
 
 def _write(connection: Conn, row: Row) -> Row:
     """Write a row that this transaction has locked."""
-    values: dict[str, Any] = {name: getattr(row, name) for name in Row.__dataclass_fields__ if name != "post"}
+    values: dict[str, Any] = {name: getattr(row, name) for name in ("row_id", *_CHANGED)}
     written = connection.execute(
         f"UPDATE base_posts p SET {_CHANGES} WHERE p.id = %(row_id)s RETURNING {_COLUMNS}",
-        {**values, "notes": None},
+        values,
     ).fetchone()
     return _row(_required(written))
 
@@ -120,20 +140,22 @@ def _locked(connection: Conn, row_id: str) -> Row:
 
 
 def _held_by(connection: Conn, row: Row) -> Row:
-    """The row as stored and locked, if `row` still shows a loan that is in force."""
+    """The row as stored and locked, if nobody else had it since it was lent to the holder of `row`."""
     stored = _locked(connection, row.row_id)
-    if row.taken_until is None or stored.taken_until != row.taken_until:
+    if stored.loan != row.loan or stored.taken_until is None:
         raise LoanLost
     return stored
 
 
-def _stopped(connection: Conn, goal_id: str, cycle_id: str, *, wait: bool = False) -> bool:
+def _leave(connection: Conn, goal_id: str, cycle_id: str, *, wait: bool = False) -> Leave:
     """With `wait`, a stop that is being written is waited for, and none can be written until this step is done."""
     lock = " FOR SHARE" if wait else ""
     # The goal, then its cycle, then the post: every step locks in this order, so none waits for another in a circle.
     goal = connection.execute(f"SELECT stopped FROM base_goals WHERE id = %s{lock}", (goal_id,)).fetchone()
-    cycle = connection.execute(f"SELECT state FROM base_cycles WHERE id = %s{lock}", (cycle_id,)).fetchone()
-    return goal is None or cycle is None or goal["stopped"] or cycle["state"] == "stopped"
+    cycle = connection.execute(f"SELECT state, stage FROM base_cycles WHERE id = %s{lock}", (cycle_id,)).fetchone()
+    if goal is None or cycle is None:
+        return "over"
+    return leave_to_send(goal["stopped"], cycle["state"], cycle["stage"])
 
 
 class PostgresLedger(_Postgres):
@@ -156,6 +178,13 @@ class PostgresLedger(_Postgres):
             return self._clock()
         now: datetime = _required(connection.execute("SELECT clock_timestamp() AS now").fetchone())["now"]
         return now.astimezone(UTC)
+
+    def _held_in_time(self, connection: Conn, row: Row) -> Row:
+        """As `_held_by`, for a loan whose time is not over either."""
+        stored = _held_by(connection, row)
+        if stored.taken_until is None or stored.taken_until <= self._now(connection):
+            raise LoanLost
+        return stored
 
     async def plan(
         self,
@@ -201,7 +230,8 @@ class PostgresLedger(_Postgres):
                 raise InTheWay
             connection.execute(
                 """
-                UPDATE base_posts SET state = 'cancelled', reason = %s, next_look_at = NULL, taken_until = NULL
+                UPDATE base_posts
+                SET state = 'cancelled', reason = %s, next_look_at = NULL, loan = loan + 1, taken_until = NULL
                 WHERE cycle_id = %s AND place_id = %s AND state = 'planned'
                 """,
                 (REPLACED, cycle_id, place_id),
@@ -255,23 +285,19 @@ class PostgresLedger(_Postgres):
 
     async def due(self, purpose: Purpose, now: datetime) -> list[str]:
         def work(connection: Conn) -> list[str]:
+            come = "p.next_look_at <= %(now)s"
+            to_send = f"({come} AND {_OPEN}) OR (p.state = 'planned' AND {_OVER})"
+            to_look = f"{come} AND (p.state <> 'sending' OR NOT {_OPEN})"
             rows = connection.execute(
-                """
+                f"""
                 SELECT p.id::text AS id FROM base_posts p
                 JOIN base_goals g ON g.id = p.goal_id
                 JOIN base_cycles c ON c.id = p.cycle_id
-                WHERE p.next_look_at <= %(now)s
-                  AND (p.taken_until IS NULL OR p.taken_until <= %(lent_at)s)
-                  AND p.state = ANY(%(states)s)
-                  AND (p.state <> 'sending' OR (g.stopped OR c.state = 'stopped') = %(to_look)s)
-                ORDER BY p.next_look_at, p.id
+                WHERE p.state = ANY(%(states)s) AND (p.taken_until IS NULL OR p.taken_until <= %(lent_at)s)
+                  AND ({to_send if purpose == "send" else to_look})
+                ORDER BY COALESCE(p.next_look_at, p.planned_at), p.id
                 """,
-                {
-                    "now": now,
-                    "lent_at": self._now(connection),
-                    "states": list(LENT_FOR[purpose]),
-                    "to_look": purpose == "look",
-                },
+                {**_LEAVE, "now": now, "lent_at": self._now(connection), "states": list(LENT_FOR[purpose])},
             ).fetchall()
             return [found["id"] for found in rows]
 
@@ -281,7 +307,7 @@ class PostgresLedger(_Postgres):
         goal, cycle = _uuid_or_none(goal_id), _uuid_or_none(cycle_id)
         if goal is None or cycle is None:
             return True
-        return await self._run(lambda connection: _stopped(connection, goal, cycle))
+        return await self._run(lambda connection: _leave(connection, goal, cycle)) == "over"
 
     async def take(self, row_id: str, seconds: float, *, to: Purpose = "send") -> Row | None:
         def work(connection: Conn) -> Row | None:
@@ -293,31 +319,39 @@ class PostgresLedger(_Postgres):
             ).fetchone()
             if owner is None:
                 raise NotFound(row_id)
-            stopped = to == "send" and _stopped(connection, owner["goal_id"], owner["cycle_id"], wait=True)
+            leave = _leave(connection, owner["goal_id"], owner["cycle_id"], wait=True) if to == "send" else "open"
             row = _locked(connection, row_id)
             now = self._now(connection)
             if row.state not in LENT_FOR[to] or (row.taken_until is not None and row.taken_until > now):
                 return None
-            if stopped:
-                if row.state == "planned":
+            if leave != "open":
+                if leave == "over" and row.state == "planned":
                     _write(connection, replace(cancelled(row, STOPPED), taken_until=None))
                 return None
-            return _write(connection, replace(row, taken_until=now + timedelta(seconds=seconds)))
+            return _write(connection, replace(row, loan=row.loan + 1, taken_until=now + timedelta(seconds=seconds)))
 
         return await self._run(work)
 
+    async def renew(self, row: Row, seconds: float) -> None:
+        def work(connection: Conn) -> None:
+            self._held_in_time(connection, row)
+            connection.execute(
+                "UPDATE base_posts SET taken_until = %s WHERE id = %s",
+                (self._now(connection) + timedelta(seconds=seconds), row.row_id),
+            )
+
+        await self._run(work)
+
     async def start(self, row: Row, seconds: float) -> Row | None:
         def work(connection: Conn) -> Row | None:
-            stopped = _stopped(connection, row.goal_id, row.cycle_id, wait=True)
-            stored = _held_by(connection, row)
-            if stopped:
-                # `row` says what is known now: after a look that found nothing there it is only planned again.
-                after = cancelled(stored, STOPPED) if row.state == "planned" else stored
-                _write(connection, replace(after, taken_until=None))
+            leave = _leave(connection, row.goal_id, row.cycle_id, wait=True)
+            stored = self._held_in_time(connection, row)
+            if leave != "open":
+                _write(connection, replace(not_begun(stored, row, leave), taken_until=None))
                 return None
             until = self._now(connection) + timedelta(seconds=seconds)
             try:
-                return _write(connection, replace(row, state="sending", taken_until=until))
+                return _write(connection, replace(row, state="sending", under_way=True, taken_until=until))
             except psycopg.errors.UniqueViolation:
                 raise InTheWay from None
 
@@ -325,7 +359,7 @@ class PostgresLedger(_Postgres):
 
     async def note(self, row: Row, name: str, value: str) -> None:
         def work(connection: Conn) -> None:
-            _held_by(connection, row)
+            self._held_in_time(connection, row)
             connection.execute(
                 "UPDATE base_posts SET notes = notes || %s WHERE id = %s", (Jsonb({name: value}), row.row_id)
             )
@@ -335,7 +369,7 @@ class PostgresLedger(_Postgres):
     async def save(self, row: Row, notice: Notice | None = None) -> Row:
         def work(connection: Conn) -> Row:
             _held_by(connection, row)
-            saved = _write(connection, replace(row, taken_until=None))
+            saved = _write(connection, replace(row, under_way=False, taken_until=None))
             if notice is not None:
                 connection.execute(
                     """
@@ -359,7 +393,7 @@ class PostgresLedger(_Postgres):
             row = _locked(connection, row_id)
             if row.state not in states:
                 return None
-            return _write(connection, replace(change(row), taken_until=None))
+            return _write(connection, replace(change(row), under_way=False, loan=row.loan + 1, taken_until=None))
 
         return await self._run(work)
 
