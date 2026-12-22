@@ -4,11 +4,11 @@ The steps of a take are the heart of it. A tool is started outside the database,
 of them. What the next worker finds tells it what it may do:
 
 - no take: nothing was started and no money is held. Claim it.
-- `starting`: `claim_take` went through, and the tool may or may not have heard of it. While `made_at` is younger than
-  a start may take, another worker may still be at it, so wait. After that: where the tool's card says that the same
-  key gives the same job, or where it is free, start it again with the same `take_id`, `order` and `option`.
-  Otherwise call `take_outcome_unknown`, and start nothing.
-- `working`: `job_started` went through. Look at the job by its number, and never start it again.
+- `starting`: `claim_take` went through. While `made_at` is younger than a start may take, another worker may still be
+  at it, so wait. After that call `start_begun`, and start it with the same `take_id`, `order` and `option`. When
+  `start_begun` refuses, the tool may have heard of it and could make it twice: call `take_outcome_unknown`.
+- `working`: `job_started` went through. Look at the job by its number. Only when its service has lost it may the same
+  key be asked for again, and only if `start_begun` allows it.
 - `unknown`: only a job number that turns up, or a person, can say more.
 - anything else: `take_ended` or `take_not_started` went through, and its money is settled.
 """
@@ -82,7 +82,8 @@ class Ending(BaseModel):
 class StudioStore(Protocol):
     """Every call is one transaction. Raises NotFound for an id that is not there.
 
-    Each step of a take is safe to repeat: when it has already happened, the take comes back as it is.
+    Each step of a take is safe to repeat: when it has already happened, the take comes back as it is. Only
+    `start_begun` counts every time.
     """
 
     async def create(self, production: Production) -> Production:
@@ -94,7 +95,8 @@ class StudioStore(Protocol):
     async def save(self, production: Production) -> Production:
         """Keep what the maker wrote, as a new revision. Raises Conflict when `production` is not the newest one.
 
-        Its workspace, its program and its progress are not written.
+        Its workspace, its program and its progress are not written. Raises ValueError for a cycle or budget that is
+        not there or not its own.
         """
         ...
 
@@ -136,7 +138,8 @@ class StudioStore(Protocol):
         `try_number` is one more than the takes the caller has seen for this part and recipe. When that try was
         already claimed, or another one is unfinished, that take comes back with False. `run_job_id` is the canonical
         job of the run, which a tool that is not free needs. Raises Conflict when the recipe is no longer the part's,
-        and NotEnoughLeft. Then nothing was written. A claim that is cancelled before it answers is given back.
+        and NotEnoughLeft. Then nothing was written. A claim that is cancelled before it answers is given back,
+        unless the whole program ends first.
         """
         ...
 
@@ -144,12 +147,29 @@ class StudioStore(Protocol):
         """The tool gave a job number. From now on the job is only looked at. Say it also of a job that has already
         finished when the start answers, before `take_ended`.
 
-        Raises Conflict for a second number, or for a take that has ended: then there is a job that nobody follows.
+        A number that turns up for an `unknown` take takes the place of an older one. Otherwise raises Conflict for a
+        second number, and for a take that has ended: then there is a job that nobody follows.
+        """
+        ...
+
+    async def start_begun(self, take_id: str) -> Take:
+        """Count a start, right before every call of the tool's `start`, the first one included.
+
+        Raises Conflict when the tool must not be called: the take has ended or is `unknown`, or a start of it was
+        already begun and its paid tool could make it twice. So of all workers only one ever starts such a take.
         """
         ...
 
     async def take_not_started(self, take_id: str, reason: str) -> Take:
-        """The tool certainly did not start it, so its money is given back. Raises Conflict when it has a job number."""
+        """The tool was never called for it, so its money is given back. Raises Conflict when a start was begun."""
+        ...
+
+    async def take_start_refused(self, take_id: str, reason: str) -> Take:
+        """The tool said that the start which the caller had just begun certainly did not happen.
+
+        If it was the only one ever begun, the take has failed and its money is given back. Otherwise an earlier one may
+        have been accepted, so a paid take becomes `unknown`. To ask the tool once more, begin another start first.
+        """
         ...
 
     async def take_outcome_unknown(self, take_id: str, reason: str) -> Take:
@@ -239,6 +259,7 @@ def new_take(
         option=option,
         budget_id=None if card.free else production.budget_id,
         run_job_id=run_job_id,
+        same_key_same_job=card.same_key_same_job,
         state="starting",
         price_micros=option.price_micros,
         source=option.source,
@@ -292,6 +313,15 @@ def _told(reason: str) -> str | None:
     return (reason if len(reason) <= _REASON_LIMIT else f"{reason[: _REASON_LIMIT - 1]}…") or None
 
 
+def _lost(take: Take, reason: str, money: TakeMoney) -> Take:
+    """An unfinished take of which nobody can tell whether it ran. The first reason stays."""
+    if take.state == "unknown":
+        return take
+    if take.paid:
+        money.keep_unknown(take)
+    return _ended(take, "unknown", reason)
+
+
 def _settled(take: Take, micros: int | None, money: TakeMoney) -> Take:
     return money.settle(take, micros) if take.paid else with_charge(take, micros)
 
@@ -313,9 +343,21 @@ class TakeSteps(ABC):
                 return take
             if not take.unfinished:
                 raise Conflict("This part had already ended when a job for it was reported.")
-            if take.job_id not in (None, job_id):
+            if take.state != "unknown" and take.job_id not in (None, job_id):
                 raise Conflict("Another job is already making this part.")
             return take.model_copy(update={"state": "working", "job_id": job_id, "reason": None})
+
+        return await self._step(take_id, step)
+
+    async def start_begun(self, take_id: str) -> Take:
+        def step(take: Take, money: TakeMoney) -> Take:
+            if not take.unfinished:
+                raise Conflict("This part has already ended, so nothing is started for it.")
+            if take.state == "unknown":
+                raise Conflict("It is not known whether this part was started, so it is not started again.")
+            if take.starts_begun and take.paid and not take.same_key_same_job:
+                raise Conflict("This part was already started once, and starting it again could be paid for twice.")
+            return take.model_copy(update={"starts_begun": take.starts_begun + 1})
 
         return await self._step(take_id, step)
 
@@ -323,19 +365,28 @@ class TakeSteps(ABC):
         def step(take: Take, money: TakeMoney) -> Take:
             if not take.unfinished:
                 return take
-            if take.job_id is not None:
-                raise Conflict("This part has a job, so it did start.")
+            if take.starts_begun or take.job_id is not None:
+                raise Conflict("A start of this part was begun, so it may have happened.")
             return _ended(_given_back(take, money), "failed", reason)
+
+        return await self._step(take_id, step)
+
+    async def take_start_refused(self, take_id: str, reason: str) -> Take:
+        def step(take: Take, money: TakeMoney) -> Take:
+            if not take.starts_begun:
+                raise ValueError("a start is counted with start_begun before the tool is called")
+            if not take.unfinished:
+                return take
+            # The caller's own start is counted, so with a count of one there was no other that could have happened.
+            if not take.paid or (take.starts_begun == 1 and take.job_id is None):
+                return _ended(_given_back(take, money), "failed", reason)
+            return _lost(take, reason, money)
 
         return await self._step(take_id, step)
 
     async def take_outcome_unknown(self, take_id: str, reason: str) -> Take:
         def step(take: Take, money: TakeMoney) -> Take:
-            if not take.unfinished or take.state == "unknown":
-                return take
-            if take.paid:
-                money.keep_unknown(take)
-            return _ended(take, "unknown", reason)
+            return _lost(take, reason, money) if take.unfinished else take
 
         return await self._step(take_id, step)
 

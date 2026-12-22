@@ -257,7 +257,7 @@ def recipe(production: Production, part: str) -> str:
 class Take(_Model):
     """One attempt at one part, and one start of a tool. `take_id` is the key the tool is given.
 
-    `starting`: it was claimed, and the tool may or may not have heard of it.
+    `starting`: it was claimed. The tool has not heard of it while `starts_begun` is 0, and may have afterwards.
     `working`: the tool gave a job number, so it is only looked at from now on.
     `ready`: its file is kept and passed the checks. `refused`: its file did not pass them.
     `failed`, `cancelled`: it ended without a file.
@@ -277,6 +277,8 @@ class Take(_Model):
     option: Option
     budget_id: str | None = None  # what its price is held against; None for a free tool, which holds nothing
     run_job_id: str | None = None  # the canonical job of the run that started it, which the cost ledger asks for
+    same_key_same_job: bool = False  # as its tool's card said: whether starting it again makes no second job
+    starts_begun: int = Field(default=0, ge=0)  # how often the tool was about to be called to start it
     state: TakeState
     job_id: str | None = None  # the tool's number for it
     price_micros: Micros  # the most it can cost, which is what is held
