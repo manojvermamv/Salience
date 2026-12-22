@@ -7,10 +7,10 @@ of them. What the next worker finds tells it what it may do:
 - `starting`: `claim_take` went through. While `made_at` is younger than a start may take, another worker may still be
   at it, so wait. After that call `start_begun`, and start it with the same `take_id`, `order` and `option`. When
   `start_begun` refuses, the tool may have heard of it and could make it twice: call `take_outcome_unknown`.
-- `working`: `job_started` went through. Look at the job by its number. Only when its service has lost it may the same
-  key be asked for again, and only if `start_begun` allows it.
+- `working`: `job_started` went through. Look at the job by its number: from now on only that job can end the take, or
+  be the one that is lost. When its service has lost it, the same key may be asked for again if `start_begun` allows it.
 - `unknown`: only a job number that turns up, or a person, can say more.
-- anything else: `take_ended` or `take_not_started` went through, and its money is settled.
+- anything else: it has ended, and its money is settled.
 """
 
 from __future__ import annotations
@@ -144,8 +144,9 @@ class StudioStore(Protocol):
         ...
 
     async def job_started(self, take_id: str, job_id: str) -> Take:
-        """The tool gave a job number. From now on the job is only looked at. Say it also of a job that has already
-        finished when the start answers, before `take_ended`.
+        """The tool answered a start with a job that is working or done. From now on the job is only looked at.
+
+        A start that is answered with a failed or cancelled job was refused: that is for `take_start_refused`.
 
         A number that turns up for an `unknown` take takes the place of an older one. Otherwise raises Conflict for a
         second number, and for a take that has ended: then there is a job that nobody follows.
@@ -164,20 +165,32 @@ class StudioStore(Protocol):
         """The tool was never called for it, so its money is given back. Raises Conflict when a start was begun."""
         ...
 
-    async def take_start_refused(self, take_id: str, reason: str) -> Take:
-        """The tool said that the start which the caller had just begun certainly did not happen.
+    async def take_start_refused(self, take_id: str, reason: str, *, charged_micros: int | None = 0) -> Take:
+        """The start that the caller had just begun came to nothing: the tool said that it certainly did not happen, or
+        answered it with a failed or cancelled job. `charged_micros` is what that job cost; None when it did not say.
 
-        If it was the only one ever begun, the take has failed and its money is given back. Otherwise an earlier one may
-        have been accepted, so a paid take becomes `unknown`. To ask the tool once more, begin another start first.
+        If it was the only one ever begun, the take has failed and its money is settled. Otherwise another one may have
+        been accepted, so a paid take becomes `unknown`. A take that has a job number stays as it is: another start was
+        accepted, and its job goes on. To ask the tool once more, begin another start first.
         """
         ...
 
-    async def take_outcome_unknown(self, take_id: str, reason: str) -> Take:
-        """Nobody can tell whether it ran. Its money stays held, and no other try can be claimed."""
+    async def take_outcome_unknown(self, take_id: str, reason: str, *, job_id: str | None = None) -> Take:
+        """Nobody can tell whether it ran. Its money stays held, and no other try can be claimed.
+
+        Without `job_id` this is about a start, and a take that has got a job number since stays as it is. With it, it
+        is about a job that its service has lost, and changes nothing when the take follows another one.
+        """
         ...
 
-    async def take_ended(self, take_id: str, ending: Ending) -> Take:
-        """It ended this way. The charge replaces the hold. The first ending that is told is the one that counts."""
+    async def take_ended(self, take_id: str, ending: Ending, *, job_id: str | None = None) -> Take:
+        """Its job ended this way. The charge replaces the hold. The first ending that is told is the one that counts.
+
+        `job_id` names the job that ended. When the take follows another one, nothing changes, and it comes back
+        unfinished. Without a name it is taken for the take's own job only while no second start was begun. Raises
+        Conflict when that is not so, and for a take that has no job number yet. Only a free take can be given up as
+        `failed` or `cancelled` before it has one.
+        """
         ...
 
     async def left_micros(self, production_id: str) -> int:
@@ -307,9 +320,15 @@ def _ended(take: Take, state: TakeState, reason: str) -> Take:
     return take.model_copy(update={"state": state, "reason": _told(reason)})
 
 
+def storable(text: str) -> str:
+    """The text without what a database cannot keep: a zero character, and half of a letter, which is what is left when
+    a service cuts its message in the middle of an emoji."""
+    return text.replace("\x00", "").encode("utf-8", "replace").decode()
+
+
 def _told(reason: str) -> str | None:
     """A tool's reason as a take can hold it. What became of the take must be kept however long the reason is."""
-    reason = reason.strip()
+    reason = storable(reason).strip()
     return (reason if len(reason) <= _REASON_LIMIT else f"{reason[: _REASON_LIMIT - 1]}…") or None
 
 
@@ -338,6 +357,8 @@ class TakeSteps(ABC):
         """Give the newest state of a take to `step`, alone, and keep what it returns."""
 
     async def job_started(self, take_id: str, job_id: str) -> Take:
+        job_id = storable(job_id)
+
         def step(take: Take, money: TakeMoney) -> Take:
             if take.job_id == job_id and take.state != "unknown":
                 return take
@@ -371,28 +392,43 @@ class TakeSteps(ABC):
 
         return await self._step(take_id, step)
 
-    async def take_start_refused(self, take_id: str, reason: str) -> Take:
+    async def take_start_refused(self, take_id: str, reason: str, *, charged_micros: int | None = 0) -> Take:
         def step(take: Take, money: TakeMoney) -> Take:
             if not take.starts_begun:
                 raise ValueError("a start is counted with start_begun before the tool is called")
-            if not take.unfinished:
+            if not take.unfinished or take.job_id is not None:
                 return take
             # The caller's own start is counted, so with a count of one there was no other that could have happened.
-            if not take.paid or (take.starts_begun == 1 and take.job_id is None):
-                return _ended(_given_back(take, money), "failed", reason)
-            return _lost(take, reason, money)
+            if take.paid and take.starts_begun > 1:
+                return _lost(take, reason, money)
+            nothing = charged_micros == 0
+            return _ended(
+                _given_back(take, money) if nothing else _settled(take, charged_micros, money), "failed", reason
+            )
 
         return await self._step(take_id, step)
 
-    async def take_outcome_unknown(self, take_id: str, reason: str) -> Take:
+    async def take_outcome_unknown(self, take_id: str, reason: str, *, job_id: str | None = None) -> Take:
+        lost = None if job_id is None else storable(job_id)
+
         def step(take: Take, money: TakeMoney) -> Take:
-            return _lost(take, reason, money) if take.unfinished else take
+            return _lost(take, reason, money) if take.unfinished and take.job_id == lost else take
 
         return await self._step(take_id, step)
 
-    async def take_ended(self, take_id: str, ending: Ending) -> Take:
+    async def take_ended(self, take_id: str, ending: Ending, *, job_id: str | None = None) -> Take:
+        ended = None if job_id is None else storable(job_id)
+
         def step(take: Take, money: TakeMoney) -> Take:
             if not take.unfinished:
+                return take
+            if take.job_id is None:
+                given_up = ended is None and not take.paid and ending.state in ("failed", "cancelled")
+                if not given_up:
+                    raise Conflict("No job of this part is known yet, so none can have ended.")
+            elif ended is None and take.starts_begun > 1:
+                raise Conflict("This part was started more than once, so it has to be said which job ended.")
+            elif ended not in (None, take.job_id):
                 return take
             found = {name: getattr(ending, name) for name in Ending.model_fields if name != "charged_micros"}
             found["source"] = ending.source or take.source

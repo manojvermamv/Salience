@@ -13,11 +13,12 @@ pytest.register_assert_rewrite("support.studio_store_cases")
 
 from salience.base.store import Conflict  # noqa: E402
 from salience.studio.contracts import ToolCard  # noqa: E402
+from salience.studio.money import spent_micros  # noqa: E402
 from salience.studio.router import InMemoryRests  # noqa: E402
 from salience.studio.store import CannotRead, InMemoryStudioStore, read_as  # noqa: E402
 from salience.studio.production import Production  # noqa: E402
 from support.studio_productions import DOLLAR, PAID_CARD, SAME_KEY_CARD, production  # noqa: E402
-from support.studio_store_cases import RestCases, StoreCases, World, claim  # noqa: E402
+from support.studio_store_cases import RestCases, StoreCases, World, claim, failed  # noqa: E402
 from support.studio_worlds import Clock, InMemoryWorld  # noqa: E402
 
 
@@ -48,6 +49,7 @@ async def test_what_a_service_accepted_is_never_given_back_whoever_dies_or_sleep
         video = await world.video(limit_micros=DOLLAR)
         started: list[str] = []
         accepted: set[str] = set()
+        numbered: set[str] = set()
 
         async def worker() -> None:
             async def goes_on() -> bool:
@@ -71,16 +73,21 @@ async def test_what_a_service_accepted_is_never_given_back_whoever_dies_or_sleep
             if not await goes_on():
                 return
             started.append(take.take_id)
-            answer = dice.choice(("a number", "refused", "accepted, but the answer is lost"))
-            if answer != "refused":
+            answer = dice.choice(("a number", "refused", "a failed job", "accepted, but the answer is lost"))
+            if answer not in ("refused", "a failed job"):
                 accepted.add(take.take_id)
             if not await goes_on():
                 return
             if answer == "refused":
                 await store.take_start_refused(take.take_id, "It could not be reached.")
-            elif answer == "a number":
+            elif answer == "a failed job":
+                await store.take_start_refused(take.take_id, "It is busy.", charged_micros=dice.choice((0, None)))
                 with suppress(Conflict):
-                    await store.job_started(take.take_id, f"job-of-{take.take_id}")
+                    # A worker that does not know better must not do harm either.
+                    await store.take_ended(take.take_id, failed(0))
+            elif answer == "a number":
+                numbered.add(take.take_id)
+                await store.job_started(take.take_id, f"job-of-{take.take_id}")
             else:
                 await store.take_outcome_unknown(take.take_id, "The answer was lost.")
 
@@ -89,11 +96,12 @@ async def test_what_a_service_accepted_is_never_given_back_whoever_dies_or_sleep
             ends[take.state] += 1
             if take.take_id in accepted:
                 assert take.unfinished, (seed, take.state)
+            if take.take_id in numbered:
+                # The job runs, and nobody has said yet that it ended.
+                assert take.state == "working", (seed, take.state)
             if not tool.same_key_same_job:
                 assert started.count(take.take_id) <= 1, seed
-        assert await world.committed(video) == 300_000 * sum(
-            take.unfinished for take in await world.store.takes(video.production_id)
-        )
+        assert await world.committed(video) == spent_micros(await world.store.takes(video.production_id))
     assert all(ends[state] > 20 for state in ("working", "unknown", "failed")), ends
 
 
