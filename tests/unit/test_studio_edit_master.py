@@ -32,6 +32,7 @@ from support.studio_clips import (
     ffprobe,
     grey_levels,
     level,
+    loud,
     moving,
     moving_bar,
     needs_ffmpeg,
@@ -691,6 +692,30 @@ async def test_sound_and_picture_meet_at_the_same_moment(tmp_path: Path) -> None
     assert [level > 128 for level in grey_levels(out)].index(True) == 75
     assert level(out, 2.4, 2.49) < -50
     assert level(out, 2.51, 2.6) > -25
+
+
+SNARE = "0.7*(random(0)-0.5)*exp(-18*mod(t+0.5,1))"
+HAT = "0.25*(random(1)-0.5)*exp(-60*mod(t,0.125))"
+PAD = "0.04*(sin(2*PI*330*t)+sin(2*PI*415*t)+sin(2*PI*494*t))"
+KICK = "0.8*sin(2*PI*(50+60*exp(-30*mod(t,0.5)))*mod(t,0.5))*exp(-7*mod(t,0.5))"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "tune",
+    [SNARE, f"{SNARE}+{HAT}", f"{SNARE}*1.3+{PAD}", f"{KICK}+{SNARE}+{HAT}"],
+    ids=["snare", "snare and hat", "clap over pad", "drums"],
+)
+async def test_music_with_hard_beats_keeps_to_the_limits_in_the_finished_file(tmp_path: Path, tune: str) -> None:
+    # Coding the sound makes such beats higher than they were.
+    ffmpeg("-f", "lavfi", "-i", f"aevalsrc='{tune}':d=8:s=44100", "-ac", "2", tmp_path / "tune.wav")
+    clip = moving(tmp_path / "clip.mp4", size="128x128", seconds=8)
+
+    await render(tmp_path, shot(clip, 0, 240), music=Music(tmp_path / "tune.wav"))
+
+    loudness, peak = loud(tmp_path / "out.mp4")
+    assert peak <= -1
+    assert loudness == pytest.approx(-14, abs=1)
 
 
 @pytest.mark.asyncio

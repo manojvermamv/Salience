@@ -1,7 +1,8 @@
-"""The video's sound, built once and by itself: speech at its moments, and music that steps back while someone speaks.
+"""The video's sound, built by itself: speech at its moments, and music that steps back while someone speaks.
 
 It is made as plain samples, exactly as many as the picture needs, so sound and picture cannot drift apart however
-long the files are that it is made from.
+long the files are that it is made from. It is also coded here, because coding changes its peaks, and only the coded
+sound is what people hear.
 """
 
 from __future__ import annotations
@@ -21,9 +22,12 @@ _FADE_OUT_SECONDS = 1.0
 _LATE_SECONDS = 0.1  # how far speech may run past the end of the video: the breath after the last word
 _SILENT_DB = -60.0
 _NEAR_ENOUGH = 0.2  # LU
-_ROUNDS = 4
-# Coding the sound can raise a peak a little, so peaks are held this much lower before it.
+_ROUNDS = 8
+# Coding the sound can raise a peak, so peaks are held this much lower before it. Hard beats rise by more. Then the
+# sound is coded again with what they rose too far taken off as well, and a little more.
 _PEAK_ROOM_DB = 1.0
+_MORE_ROOM_DB = 0.3
+_CODED_AGAIN = 2
 # What FFmpeg says when a sound is too quiet or too short for its loudness to be measured.
 _UNMEASURED = -69.9
 
@@ -72,12 +76,31 @@ async def build_sound(
     peak: float,
     work: Path,
 ) -> Path:
-    """Write the whole sound into `work`, as many samples as `frames` pictures last."""
+    """Write the whole sound into `work`, coded as it will be in the video and exactly as long as `frames` pictures.
+
+    Its peaks can still be above `peak` when holding them down has not helped. The check of the video says so.
+    """
     samples = round(frames * RATE / fps)
     mixed = await _mix(media, speech, music, samples, loudness, work)
     if not speech and music is None:
-        return mixed
-    return await _bring_to(media, mixed, samples, loudness, peak, work)
+        return await _code(media, mixed, work)
+    ceiling = peak - _PEAK_ROOM_DB
+    for _ in range(1 + _CODED_AGAIN):
+        coded = await _code(media, await _bring_to(media, mixed, samples, loudness, ceiling, work), work)
+        heard = await measure_sound(media, coded, strict=True)
+        if heard.peak is None or heard.peak <= peak:
+            break
+        ceiling -= heard.peak - peak + _MORE_ROOM_DB
+    return coded
+
+
+async def _code(media: Media, sound: Path, work: Path) -> Path:
+    out = work / "sound.m4a"
+    save = ["-map", "0:a:0", "-c:a", "aac", "-b:a", "256k", "-map_metadata", "-1", "-bitexact"]
+    # The file counts its length in samples, or it would be rounded to thousandths of a second.
+    save += ["-movie_timescale", str(RATE)]
+    await media.run([*reading(sound), *save, out], hard_seconds=300)
+    return out
 
 
 async def _mix(
@@ -148,17 +171,16 @@ def _ducking(spoken: Sequence[tuple[float, float]]) -> str:
     return f"asetnsamples=n=240,volume=volume='pow(10,-{DUCK_DB / 20}*({down}))':eval=frame,"
 
 
-async def _bring_to(media: Media, mixed: Path, samples: int, loudness: float, peak: float, work: Path) -> Path:
+async def _bring_to(media: Media, mixed: Path, samples: int, loudness: float, ceiling: float, work: Path) -> Path:
     """Measure, change the level, and measure again, so that the result is known and not hoped for.
 
     One gain for the whole sound is enough, unless that would push its peaks too high. Then they are held down,
     which takes a little loudness away, and the next round puts it back.
     """
-    out = work / "sound.wav"
+    out = work / "level.wav"
     before = await measure_sound(media, mixed)
     if before.loudness is None or before.peak is None:
         raise EditFailed("The sound of the video came out silent.")
-    ceiling = peak - _PEAK_ROOM_DB
     gain = loudness - before.loudness
     for _ in range(_ROUNDS):
         change = f"volume={gain:.2f}dB"

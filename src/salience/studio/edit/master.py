@@ -1,7 +1,7 @@
 """Turns an edit list into the finished video.
 
-Each shot is cut once and kept. Joining, lettering and coding happen in one last pass, with sound that was built to
-the length of the picture. The file gets its name only after it has been played to its end.
+Each shot is cut once and kept. Joining, lettering and coding the picture happen in one last pass, with sound that
+was built to the length of the picture. The file gets its name only after it has been played to its end.
 """
 
 from __future__ import annotations
@@ -38,7 +38,7 @@ __all__ = [
 
 _ENCODE = (
     "-c:v libx264 -preset veryfast -crf 19 -maxrate 16M -bufsize 32M -profile:v high -pix_fmt yuv420p "
-    f"-threads {THREADS} -c:a aac -b:a 192k -movflags +faststart -map_metadata -1 -bitexact"
+    f"-threads {THREADS} -c:a copy -movflags +faststart -map_metadata -1 -bitexact"
 ).split()
 # Room on the disk, on the safe side: kept cuts by their size in pixels, the rest by the second.
 _CUT_BYTES_PER_PIXEL_SECOND = 3

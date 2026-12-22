@@ -35,7 +35,7 @@ async def test_the_sound_is_exactly_as_long_as_the_picture(tmp_path: Path, frame
     made = await build(tmp_path, (speech,), music, frames=frames)
 
     entries = "stream=codec_name,sample_rate,channels,duration_ts"
-    assert ffprobe(made, entries) == ["pcm_f32le", "48000", "2", str(frames * 1600)]
+    assert ffprobe(made, entries) == ["aac", "48000", "2", str(frames * 1600)]
 
 
 async def test_speech_starts_at_its_moment(tmp_path: Path) -> None:
@@ -124,7 +124,7 @@ async def test_loudness_and_peaks_are_right_even_for_sound_with_sharp_peaks(tmp_
     made = await build(tmp_path, (Speech(tmp_path / "sharp.wav", 200),))
 
     loudness, peak = loud(made)
-    assert loudness == pytest.approx(-14, abs=0.5)
+    assert loudness == pytest.approx(-14, abs=1)
     assert peak <= -1
 
 
@@ -134,6 +134,23 @@ async def test_loudness_is_brought_to_what_was_asked(tmp_path: Path, target: flo
     music = Music(sound(tmp_path / "music.wav", 10, hz=LOW))
 
     assert loud(await build(tmp_path, speech, music, loudness=target))[0] == pytest.approx(target, abs=0.3)
+
+
+async def test_the_sound_is_coded_again_at_most_twice(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    too_loud = tmp_path / "loud.wav"
+    ffmpeg("-f", "lavfi", "-i", "aevalsrc='sin(2*PI*1000*t)|sin(2*PI*1000*t)':d=1:s=48000", too_loud)
+    coded: list[Path] = []
+
+    async def stubborn(media: Media, level: Path, work: Path) -> Path:
+        coded.append(level)
+        return too_loud
+
+    monkeypatch.setattr("salience.studio.edit.sound._code", stubborn)
+    made = await build(tmp_path, (Speech(sound(tmp_path / "speech.wav", 1, hz=HIGH), 0),))
+
+    # It is given back as it is: the check of the finished video measures it and says what is wrong.
+    assert made == too_loud
+    assert len(coded) == 3
 
 
 async def test_limiting_does_not_move_the_sound_in_time(tmp_path: Path) -> None:
