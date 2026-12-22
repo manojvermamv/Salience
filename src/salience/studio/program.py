@@ -38,8 +38,11 @@ _LONG_ANSWER = 1_000_000  # a plan or a job, which can hold a long text and the 
 _SHORT_ANSWER = 64_000
 _SENTENCE_LIMIT = 400  # the contract's, for `Sentence`
 _SAID_LIMIT = 300
-# What opens the worker's own doors. The names on a card are the program's choice, so these are refused.
-_THE_WORKERS_OWN = frozenset({"DATABASE_URL", "CONTROL_PLANE_TOKEN"})
+# How the names of the worker's own settings begin. The names on a card are the program's choice, so these are refused.
+_THE_WORKERS_OWN = tuple(
+    "DATABASE_ CONTROL_PLANE_ SALIENCE_ BASE_ WORKER_ TEMPORAL_ OBJECT_STORE_ MODEL_ RESEARCH_ RELEVANCE_ BROWSER_ MCP_ "
+    "A2A_ CREATIVE_ STUDIO_ SYNTHESIA_ YOUTUBE_PUBLISHER_ MOCK_ TEST_ V4_".split()
+)
 # A shorter secret would turn up in good answers by chance.
 _SECRET_LOOKED_FOR = 8
 _LARGEST_NUMBER = 2**63 - 1  # the largest whole number the database can store
@@ -97,7 +100,7 @@ class ProgramTool:
         asking = cls(command, secrets={}, plan_seconds=plan_seconds, start_seconds=start_seconds)
         card = await asking._ask(ToolCard, "card", limit=_SHORT_ANSWER)
         for name in card.secrets:
-            if name in _THE_WORKERS_OWN or name.startswith("SALIENCE_"):
+            if _is_the_workers(name, environment):
                 raise asking._broken("card", f"asks for {name}, which is not for tools")
         secrets = {name: environment[name] for name in card.secrets if environment.get(name)}
         tool = cls(command, secrets=secrets, plan_seconds=plan_seconds, start_seconds=start_seconds)
@@ -259,6 +262,11 @@ class ProgramTool:
                     text = text[:-length] + "[hidden]"
                     break
         return text
+
+
+def _is_the_workers(name: str, environment: Mapping[str, str]) -> bool:
+    """Whether it is a setting of the worker, or holds a secret that one of its settings points to."""
+    return name.startswith(_THE_WORKERS_OWN) or f"env://{name}" in environment.values()
 
 
 def _texts(value: object) -> list[str]:

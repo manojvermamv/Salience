@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import time
 from collections.abc import Mapping
 from datetime import UTC, datetime
@@ -11,8 +12,9 @@ from typing import Any
 
 import pytest
 
+import salience
 from salience.studio.contracts import MadeFile, Option, Plan, ShotOrder, ToolBroken
-from salience.studio.program import ProgramTool
+from salience.studio.program import ProgramTool, _is_the_workers
 from support.studio_tools import write_program
 
 ORDER = ShotOrder(wanted="A robot arm welds a car door", seconds=4, aspect="9:16")
@@ -149,12 +151,26 @@ async def test_a_program_gets_only_the_secrets_its_card_names(tmp_path: Path) ->
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("name", ["DATABASE_URL", "CONTROL_PLANE_TOKEN", "SALIENCE_CONTROL_JWT"])
-async def test_a_card_cannot_ask_for_the_workers_own_credentials(tmp_path: Path, name: str) -> None:
+@pytest.mark.parametrize("name", ["DATABASE_URL", "BASE_NOTIFY_WEBHOOK_URL", "SOME_MODEL_KEY"])
+async def test_a_card_cannot_ask_for_the_workers_own_settings(tmp_path: Path, name: str) -> None:
     command = answering(tmp_path, {"card": {**CARD, "secrets": ["MAKER_KEY", name]}})
+    # The worker names the variables that hold its own secrets in this way.
+    environment = {"MAKER_KEY": SECRET, name: "the worker's own", "MODEL_SECRET_REF": "env://SOME_MODEL_KEY"}
 
     with pytest.raises(ToolBroken, match=f"^The program tool asks for {name}, which is not for tools.$"):
-        await opened(command, {"MAKER_KEY": SECRET, name: "the worker's own"})
+        await opened(command, environment)
+
+
+def test_every_setting_the_worker_reads_is_kept_from_tools() -> None:
+    source = Path(salience.__file__).parent
+    read = set(re.findall(r'"([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)"', (source / "config.py").read_text(encoding="utf-8")))
+    for path in source.rglob("*.py"):
+        if "studio" not in path.parts:
+            read |= set(re.findall(r"environ(?:\.get\(|\[)\s*[\"']([A-Z0-9_]+)", path.read_text(encoding="utf-8")))
+
+    assert {"DATABASE_URL", "MODEL_SECRET_REF", "BASE_NOTIFY_WEBHOOK_URL"} <= read
+    assert [name for name in sorted(read) if not _is_the_workers(name, {})] == []
+    assert not any(_is_the_workers(name, {}) for name in ("ELEVENLABS_API_KEY", "HIGGSFIELD_KEY_ID", "MAKER_KEY"))
 
 
 @pytest.mark.asyncio
