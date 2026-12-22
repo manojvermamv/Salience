@@ -176,6 +176,11 @@ def _has_a_run(stage: Stage) -> TypeIs[HaltableStage]:
     return stage in JOB_KEYS
 
 
+def stop_not_sent(cycle: Cycle) -> bool:
+    """Whether this cycle has stopped but its run could not be asked to, so ending the cycle again asks again."""
+    return cycle.state == "stopped" and cycle.data.get("halt_failed", False)
+
+
 def stage_job_id(stage: Stage, data: CycleData) -> str | None:
     """The id of the run this stage started, if it starts one and has; None for the brief stage, which starts none."""
     key = JOB_KEYS.get(stage)
@@ -346,17 +351,21 @@ class Orchestrator:
     ) -> Cycle:
         """Stop a cycle that has not finished, cancelling its open request and any run of a step still going.
 
+        A cycle that has stopped stays as it is, except that its run is asked again if it could not be asked before.
         `summary` is the timeline line and the reason recorded on a cancelled request. A caller that
         ends many cycles at once passes `notify=False` and sends one notification itself.
         """
         _require_owner(actor)
         async with self._lock(cycle_id):
             cycle = await self._store.get_cycle(cycle_id)
-            if cycle.state in TERMINAL_STATES:
+            again = stop_not_sent(cycle)
+            if cycle.state in TERMINAL_STATES and not again:
                 return cycle
-            data, asked = await self._halt_in_flight(cycle, summary)
+            data, events = await self._halt_in_flight(cycle, summary)
+            if not again:
+                events = [NewEvent("stopped", summary, notify=notify), *events]
             updated = replace(cycle, state="stopped", pending_approval_id=None, data=data)
-            return await self._store.save_cycle(updated, [NewEvent("stopped", summary, notify=notify), *asked])
+            return await self._store.save_cycle(updated, events)
 
     async def stop_goal(self, goal_id: str, actor: Actor) -> Goal:
         _require_owner(actor)
@@ -422,10 +431,15 @@ class Orchestrator:
 
         The run may take a while to stop, so the line only says it was asked. When asking failed the
         halt is still recorded (with `halt_failed`), so the status keeps listing the run until a read
-        shows it ended.
+        shows it ended, and the next stop asks again. A request that went out is not repeated.
         """
+        if "halt_requested_at" in data and not data.get("halt_failed"):
+            return []
         outcome = await self._cancel_run(stage, stage_job_id(stage, data))
         if outcome is None:
+            # There is nothing left to stop, so an earlier request that failed no longer matters.
+            for key in HALT_KEYS:
+                data.pop(key, None)
             return []
         data["halt_requested_at"] = self._clock().isoformat()
         data["halted_stage"] = stage

@@ -217,6 +217,40 @@ async def test_stop_all_is_idempotent() -> None:
     assert len(await env.store.list_notifications()) == notes
 
 
+@pytest.mark.asyncio
+async def test_stop_all_again_asks_only_the_runs_it_could_not_ask_before() -> None:
+    env = build()
+    env.pipeline.slow_cancel = True
+    finished = await run(env, await goal(env, "finished", mode="research_only"))
+    reached, reached_job, _ = await in_flight(env, await goal(env, "reached", **SPENDING), "research")
+    missed, missed_job, _ = await in_flight(env, await goal(env, "missed", **SPENDING), "research")
+    working = env.pipeline.cancel_intelligence
+
+    async def misses_one(job_id):
+        if job_id == missed_job:
+            raise RPCError("workflow service unavailable", RPCStatusCode.UNAVAILABLE, b"")
+        return await working(job_id)
+
+    env.pipeline.cancel_intelligence = misses_one
+    await env.panic.stop_all(WS, OWNER, "the bill looked wrong")
+    env.pipeline.cancel_intelligence = working
+    notes = len(await env.store.list_notifications())
+    before = {c.cycle_id: await env.store.list_events(c.cycle_id) for c in (finished, reached)}
+
+    again = await env.panic.stop_all(WS, OWNER, "still worried")
+
+    # Nothing more was stopped, so nothing is counted or notified; the run that was missed has been asked.
+    assert again == StopAllResult(goals_stopped=0, cycles_stopped=0, failures=[])
+    assert len(await env.store.list_notifications()) == notes
+    cancelled = [job for method, job in env.pipeline.calls if method == "cancel_intelligence"]
+    assert cancelled == [reached_job, missed_job]
+    assert {cycle_id: await env.store.list_events(cycle_id) for cycle_id in before} == before
+    assert (await env.store.list_events(missed.cycle_id))[-1].summary == "The research step was asked to stop."
+    assert sorted(w.sentence for w in (await env.panic.status(WS)).working) == [
+        "Researching; asked to stop just now.", "Researching; asked to stop just now.",
+    ]
+
+
 class FailingStore(InMemoryBaseStore):
     """Fails to stop one goal, with that goal's id in the error."""
 

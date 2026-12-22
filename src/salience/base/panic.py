@@ -24,6 +24,7 @@ from salience.base.orchestrator import (
     Orchestrator,
     plain_sentence,
     stage_job_id,
+    stop_not_sent,
 )
 from salience.base.store import BaseStore, NotFound, utcnow
 
@@ -119,7 +120,8 @@ class PanicService:
         self._clock = clock
 
     async def stop_all(self, workspace_id: str, actor: Actor, reason: str) -> StopAllResult:
-        """Stop every goal in the workspace, then end every unfinished cycle; a second call changes nothing.
+        """Stop every goal in the workspace, then end every unfinished cycle. A second call stops nothing more; it
+        only asks again the runs that could not be asked to stop.
 
         Every goal is stopped before any cycle is ended: ending waits for a cycle's in-flight step, and
         meanwhile no other goal may keep starting work. Each goal is handled on its own, so one failure
@@ -177,7 +179,8 @@ class PanicService:
         return goals
 
     async def _end_cycles(self, goal: Goal, actor: Actor, line: str) -> tuple[int, Exception | None]:
-        """End the goal's unfinished cycles, even if stopping the goal failed.
+        """End the goal's unfinished cycles, even if stopping the goal failed, and ask again the runs of stopped
+        cycles that could not be asked before.
 
         Returns (cycles moved to stopped, the first error or None).
         """
@@ -189,7 +192,8 @@ class PanicService:
             return 0, error
         ended = 0
         for cycle in cycles:
-            if cycle.state not in _UNFINISHED:
+            unfinished = cycle.state in _UNFINISHED
+            if not unfinished and not stop_not_sent(cycle):
                 continue
             try:
                 after = await self._orchestrator.end(cycle.cycle_id, actor, summary=line, notify=False)
@@ -197,7 +201,7 @@ class PanicService:
                 logger.exception("Ending cycle %s failed", cycle.cycle_id)
                 first_error = first_error or error
                 continue
-            if after.state == "stopped":
+            if unfinished and after.state == "stopped":
                 ended += 1
         return ended, first_error
 

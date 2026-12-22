@@ -23,7 +23,7 @@ from salience.base.contracts import (
     RunRequest,
     check_new_goal,
 )
-from salience.base.orchestrator import GOAL_STOPPED_SENTENCE
+from salience.base.orchestrator import GOAL_STOPPED_SENTENCE, stop_not_sent
 from salience.base.panic import UnknownWorkspace
 from salience.base.runtime import BaseRuntime
 from salience.base.store import Conflict, NotFound
@@ -246,8 +246,8 @@ async def stop_goal(goal_id: str, request: Request, who: Actor = Depends(owner_o
     for cycle in await runtime.store.list_cycles(goal_id):
         if cycle.state in ("running", "waiting"):
             await _advance_saved(runtime, cycle.cycle_id)
-        elif cycle.state == "held":
-            # The runner never steps a held cycle, so it is ended here.
+        elif cycle.state == "held" or stop_not_sent(cycle):
+            # The runner never steps a held cycle, so it is ended here. Ending a stopped one asks its run again.
             await runtime.orchestrator.end(cycle.cycle_id, who, summary=GOAL_STOPPED_SENTENCE)
     try:
         # Closed now rather than on the next tick, so the stopped cycles' budgets refuse reservations at once.

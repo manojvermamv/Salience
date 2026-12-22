@@ -6,6 +6,7 @@ import time
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from temporalio.api.enums.v1 import PendingActivityState
@@ -165,3 +166,47 @@ async def test_an_answer_that_comes_after_the_stop_is_not_kept() -> None:
         await asyncio.wait_for(runner, timeout=10)
         assert await asyncio.to_thread(_stored, stack.program_id) == ([], [])
         assert (await _status(stack))["all_quiet"] is True
+
+
+@pytest.mark.asyncio
+async def test_pressing_stop_again_reaches_a_run_the_first_stop_could_not(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    judge, note = _endless_judge(tmp_path)
+    async with base_stack(NICHE, _fixed_feed(COMPUTING), judge) as stack:
+        cycle_id = await _start_run(stack, NICHE, mode="draft", max_cycle_spend_micros=0)
+        runner = asyncio.create_task(_drive(stack.runtime, cycle_id))
+        async with asyncio.timeout(20):
+            while not (note.exists() and note.read_text().endswith("\n")):
+                await asyncio.sleep(0.05)
+        process_id = int(note.read_text())
+
+        with monkeypatch.context() as broken:
+            # The API cannot reach Temporal; the worker still can.
+            broken.setattr(Client, "connect", AsyncMock(side_effect=RuntimeError("temporal is unreachable")))
+            reply = await _stop_all(stack)
+        assert [entry["sentence"] for entry in reply["status"]["working"]] == [
+            "Researching; asking it to stop failed just now."
+        ]
+        await asyncio.wait_for(runner, timeout=10)
+        assert _is_running(process_id)
+
+        reply = await _stop_all(stack)
+        assert reply["stopped"] == {"goals_stopped": 0, "cycles_stopped": 0, "failures": []}
+        assert [entry["sentence"] for entry in reply["status"]["working"]] == ["Researching; asked to stop just now."]
+        async with asyncio.timeout(15):
+            while not (await _status(stack))["all_quiet"]:
+                await asyncio.sleep(0.2)
+        assert not _is_running(process_id)
+        assert await asyncio.to_thread(_stored, stack.program_id) == ([], [])
+
+        # Nothing is left to stop, so another press adds nothing.
+        await _stop_all(stack)
+        cycle = (await stack.http.get(f"/v1/base/cycles/{cycle_id}")).json()
+        assert [entry["summary"] for entry in cycle["timeline"]] == [
+            "A new cycle started.",
+            "The research step started.",
+            "The owner stopped everything in this workspace: the reading took too long.",
+            "The research step could not be asked to stop; it may still be running.",
+            "The research step was asked to stop.",
+        ]

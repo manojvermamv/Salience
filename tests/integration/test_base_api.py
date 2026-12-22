@@ -210,13 +210,13 @@ def test_default_app_has_a_lazy_in_memory_runtime() -> None:
     assert client.get("/v1/base/approvals", headers=OWNER).json() == []
 
 
-def pipeline_client() -> tuple[TestClient, FakePipeline, object]:
+def pipeline_client(goal_budgets: dict[str, int] | None = None) -> tuple[TestClient, FakePipeline, object]:
     evidence = InMemoryEvidence()
     pipeline = FakePipeline(evidence)
     # An ordinary topic: every research run proposes this claim again.
     pipeline.stable_claims.add(evidence.add(WS, PROG, "a supported claim", supporting=1))
     pipeline.register(WS, PROG, "n")
-    runtime = in_memory_runtime(pipeline, evidence=evidence)
+    runtime = in_memory_runtime(pipeline, evidence=evidence, goal_budgets=goal_budgets)
     return TestClient(create_app(control_token="t", base_runtime=runtime)), pipeline, runtime
 
 
@@ -252,6 +252,66 @@ def test_stop_advances_only_that_goals_cycles() -> None:
     assert response.status_code == 200, response.text
     assert client.get(f"/v1/base/cycles/{cycle['cycle_id']}", headers=OWNER).json()["state"] == "stopped"
     assert client.get(f"/v1/base/cycles/{other['cycle_id']}", headers=OWNER).json()["state"] == "waiting"
+
+
+STOPS = {
+    "end": lambda client, cycle: client.post(f"/v1/base/cycles/{cycle['cycle_id']}/end", headers=OWNER),
+    "stop-goal": lambda client, cycle: client.post(f"/v1/base/goals/{cycle['goal_id']}/stop", headers=OWNER),
+    "stop-all": lambda client, cycle: client.post("/v1/base/stop-all", headers=OWNER, json=STOP_ALL),
+}
+
+
+@pytest.mark.parametrize("way", STOPS)
+@pytest.mark.parametrize(
+    ("stage", "cancel", "word", "doing"),
+    [
+        ("research", "cancel_intelligence", "research", "Researching"),
+        ("creative", "cancel_creative", "creative", "Making the video"),
+        ("publication", "cancel_publication", "publishing", "Publishing"),
+    ],
+    ids=["research", "creative", "publication"],
+)
+def test_stopping_again_asks_again_when_the_request_failed(
+    way: str, stage: str, cancel: str, word: str, doing: str
+) -> None:
+    client, pipeline, _ = pipeline_client({BUDGET: 10_000_000})
+    pipeline.stall = {stage}
+    pipeline.slow_cancel = True
+    goal_id = make_goal(
+        client, mode="autonomous", publish=PUBLISH, max_cycle_spend_micros=1_000, creative_budget_id=BUDGET
+    )
+    cycle = start_cycle(client, goal_id)
+    assert (cycle["state"], cycle["stage"]) == ("running", stage)
+    working = getattr(pipeline, cancel)
+
+    async def unreachable(job_id: str) -> None:
+        raise RuntimeError("temporal is down")
+
+    def stop() -> None:
+        response = STOPS[way](client, cycle)
+        assert response.status_code == 200, response.text
+
+    def lines() -> list[str]:
+        timeline = client.get(f"/v1/base/cycles/{cycle['cycle_id']}", headers=OWNER).json()["timeline"]
+        return [entry["summary"] for entry in timeline if entry["kind"] in ("stop_requested", "stop_failed")]
+
+    def doing_now() -> list[str]:
+        status = client.get(f"/v1/base/status?workspace_id={WS}", headers=OWNER).json()
+        return [entry["sentence"] for entry in status["working"]]
+
+    failed = f"The {word} step could not be asked to stop; it may still be running."
+    asked = f"The {word} step was asked to stop."
+    setattr(pipeline, cancel, unreachable)
+    stop()
+    assert (lines(), doing_now()) == ([failed], [f"{doing}; asking it to stop failed just now."])
+    stop()
+    assert lines() == [failed, failed]
+    setattr(pipeline, cancel, working)
+    stop()
+    assert (lines(), doing_now()) == ([failed, failed, asked], [f"{doing}; asked to stop just now."])
+    stop()
+    assert lines() == [failed, failed, asked]
+    assert [method for method, _ in pipeline.calls].count(cancel) == 1
 
 
 def test_stop_goal_ends_its_held_cycles_and_closes_their_budgets() -> None:
