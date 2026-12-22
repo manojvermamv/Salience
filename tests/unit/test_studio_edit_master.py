@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -15,6 +17,7 @@ from salience.studio.edit.master import (
     MasterFacts,
     Music,
     Speech,
+    _Progress,
     frame_for,
     render_master,
 )
@@ -196,6 +199,20 @@ async def test_a_fault_after_the_part_that_is_used_does_no_harm(tmp_path: Path) 
 
 
 @pytest.mark.asyncio
+async def test_a_clip_from_a_phone_in_high_dynamic_range_keeps_its_colours(tmp_path: Path) -> None:
+    bright = "color=0xC04020:s=640x360:r=30:d=1,format=gbrp"
+    high = "in_transfer=bt709:in_primaries=bt709:out_transfer=arib-std-b67:out_primaries=bt2020"
+    look = f"{bright},scale={high}:out_color_matrix=bt2020nc:out_range=tv,format=yuv420p10le"
+    marks = ("-colorspace", "bt2020nc", "-color_primaries", "bt2020", "-color_trc", "arib-std-b67")
+    ffmpeg("-f", "lavfi", "-i", look, "-c:v", "libx264", "-pix_fmt", "yuv420p10le", *marks, tmp_path / "clip.mp4")
+    assert ffprobe(tmp_path / "clip.mp4", "stream=color_transfer") == ["arib-std-b67"]
+
+    await render(tmp_path, shot(tmp_path / "clip.mp4"))
+
+    assert colour_at(tmp_path / "out.mp4", 0.5, 0.5, 0.5) == pytest.approx((0xC0, 0x40, 0x20), abs=20)
+
+
+@pytest.mark.asyncio
 async def test_a_transport_stream_is_cut_at_the_asked_picture(tmp_path: Path) -> None:
     clip = numbered(tmp_path / "clip.ts", frames=85, codec=(*H264, "-g", "48"))
 
@@ -249,15 +266,18 @@ async def test_a_crossfade_without_extra_picture_becomes_a_cut_and_says_so(tmp_p
 
 
 @pytest.mark.asyncio
-async def test_a_crossfade_never_shows_another_scene_of_the_clip(tmp_path: Path) -> None:
-    # Right after the part that is used, the first clip changes to white.
-    white = "drawbox=c=white:t=fill:enable='gte(n,30)'"
-    ffmpeg("-f", "lavfi", "-i", f"testsrc2=s=320x240:r=30:d=3,{white}", *H264, tmp_path / "one.mp4")
-    two = numbered(tmp_path / "two.mp4", frames=40)
+@pytest.mark.parametrize("side", ["before", "after"])
+async def test_a_crossfade_never_shows_another_scene_of_the_clip(tmp_path: Path, side: str) -> None:
+    # The scene changes to or from white right where the part that is used ends or begins.
+    when = "gte(n,30)" if side == "after" else "lt(n,30)"
+    white = f"drawbox=c=white:t=fill:enable='{when}'"
+    clip = tmp_path / "clip.mp4"
+    ffmpeg("-f", "lavfi", "-i", f"testsrc2=s=320x240:r=30:d=3,{white}", *H264, clip)
+    # The other clip alone has too few spare pictures: none before it starts, and 15 after it ends.
+    other = shot(numbered(tmp_path / "other.mp4", frames=60), 0, 30, join="crossfade", join_frames=10)
+    ending, beginning = shot(clip, 0, 30), shot(clip, 1.0, 30, join="crossfade", join_frames=20)
 
-    made = await render(
-        tmp_path, shot(tmp_path / "one.mp4", 0, 30), shot(two, 0, 30, join="crossfade", join_frames=8)
-    )
+    made = await render(tmp_path, *([ending, other] if side == "after" else [other, beginning]))
 
     assert "plain cut" in made.notes[0]
     assert max(grey_levels(tmp_path / "out.mp4")) < 200
@@ -447,6 +467,24 @@ async def test_a_disk_that_fills_up_half_way_keeps_what_is_finished(tmp_path: Pa
 
 
 @pytest.mark.asyncio
+async def test_what_a_killed_worker_left_is_removed_after_a_day(tmp_path: Path) -> None:
+    cache = tmp_path / "cache"
+    for name in (".work-old", ".work-new"):
+        (cache / name).mkdir(parents=True)
+        (cache / name / "mixed.wav").write_bytes(b"half")
+    for name in (".cut-old.mp4", ".part-old.mp4", ".cut-new.mp4", "someone-elses.txt"):
+        (cache / name).write_bytes(b"half")
+    two_days_ago = time.time() - 2 * 24 * 3600
+    for name in (".work-old", ".cut-old.mp4", ".part-old.mp4", "someone-elses.txt"):
+        os.utime(cache / name, (two_days_ago, two_days_ago))
+
+    await render(tmp_path, shot(moving(tmp_path / "clip.mp4", size="320x240")))
+
+    left = {path.name for path in cache.iterdir() if not path.name.endswith(".mp4") or path.name.startswith(".")}
+    assert left == {".work-new", ".cut-new.mp4", "someone-elses.txt"}
+
+
+@pytest.mark.asyncio
 async def test_progress_goes_from_nothing_to_all_and_never_back(tmp_path: Path) -> None:
     shots = tuple(shot(moving(tmp_path / f"{at}.mp4", size="320x240", seconds=1.5)) for at in range(2))
     heard: list[float] = []
@@ -458,6 +496,21 @@ async def test_progress_goes_from_nothing_to_all_and_never_back(tmp_path: Path) 
     assert heard == sorted(heard)
     assert 0 < heard[0] < 0.6 and heard[-1] == 1
     assert len(set(heard)) >= 4
+
+
+def test_a_step_fills_its_whole_share_by_the_end_of_its_work() -> None:
+    heard: list[float] = []
+    progress = _Progress(heard.append, 4)
+
+    first = progress.step(1, seconds=10)
+    first(5)
+    first(10)
+    second = progress.step(3, seconds=10)
+    second(5)
+    second(4)
+    second(99)
+
+    assert heard == [0.125, 0.25, 0.625, 1.0]
 
 
 # --- Lettering

@@ -6,6 +6,8 @@ the length of the picture. The file gets its name only after it has been played 
 
 from __future__ import annotations
 
+import asyncio
+import shutil
 import tempfile
 import time
 from collections.abc import Callable, Sequence
@@ -42,6 +44,7 @@ _ENCODE = (
 _CUT_BYTES_PER_PIXEL_SECOND = 3
 _BYTES_PER_SECOND = 4_000_000
 _LEFT_OVER_SECONDS = 24 * 3600
+_HALF_DONE = (".work-", ".cut-", ".part-")
 
 
 @dataclass(frozen=True)
@@ -82,9 +85,10 @@ async def render_master(
     _clear_left_overs(cache)
     pixels = edit.frame.width * edit.frame.height
     media.require_space(cache, round(frames / fps * (pixels * _CUT_BYTES_PER_PIXEL_SECOND + _BYTES_PER_SECOND)))
-    # In seconds of video, by how long each takes: cutting, the last pass, and playing the result.
     seconds = frames / fps
-    progress = _Progress(on_progress, seconds + 2 * seconds + seconds / 2)
+    # The last pass takes about twice as long as cutting all shots, and playing the result half as long.
+    last_pass, playing = 2 * seconds, seconds / 2
+    progress = _Progress(on_progress, seconds + last_pass + playing)
 
     unproved = out.with_name(f".master-{token_hex(8)}.mp4")
     with tempfile.TemporaryDirectory(prefix=".work-", dir=cache) as folder:
@@ -101,8 +105,9 @@ async def render_master(
         )
         cuts = []
         for number, shot in enumerate(edit.shots, 1):
+            lasts = shot.frames / fps
             try:
-                cuts.append(await cut_shot(media, shot, edit.frame, cache, progress.step(shot.frames / fps)))
+                cuts.append(await cut_shot(media, shot, edit.frame, cache, progress.step(lasts, seconds=lasts)))
             except FileRefused as refused:
                 raise EditFailed(f"Shot {number} could not be cut. {refused}") from None
         joins, plain = _joins(edit.shots, cuts, fps)
@@ -119,10 +124,10 @@ async def render_master(
             await media.run(
                 ["-xerror", *inputs, "-filter_complex", graph, *streams, *coding, unproved],
                 hard_seconds=180 + 30 * seconds,
-                on_progress=progress.step(2 * seconds),
+                on_progress=progress.step(last_pass, seconds=seconds),
             )
-            await _prove(media, unproved, frames, seconds, progress.step(seconds / 2))
-            digest = file_sha256(unproved)
+            await _prove(media, unproved, frames, seconds, progress.step(playing, seconds=seconds))
+            digest = await asyncio.to_thread(file_sha256, unproved)
             unproved.replace(out)
         finally:
             unproved.unlink(missing_ok=True)
@@ -312,7 +317,7 @@ def _overlays(lanes: Sequence[Sequence[_Card]], first_input: int, fps: int) -> l
 
 
 class _Progress:
-    """Turns the seconds each step has done into one share of the whole that only grows."""
+    """Turns the seconds of video that each step has done into one share of the whole, which only grows."""
 
     def __init__(self, hear: Callable[[float], None] | None, whole: float) -> None:
         self._hear = hear
@@ -320,12 +325,12 @@ class _Progress:
         self._begun = 0.0
         self._told = 0.0
 
-    def step(self, size: float) -> Callable[[float], None]:
-        """Begin the next step. What comes back takes the seconds that it has done."""
+    def step(self, weight: float, *, seconds: float) -> Callable[[float], None]:
+        """Begin the next step, which has `seconds` of video to do and takes up `weight` of the whole."""
         before = self._begun
-        self._begun += size
+        self._begun += weight
         self._tell(before)
-        return lambda seconds: self._tell(before + min(seconds, size))
+        return lambda done: self._tell(before + weight * min(1.0, done / seconds))
 
     def end(self) -> None:
         self._tell(self._whole)
@@ -341,5 +346,9 @@ def _clear_left_overs(cache: Path) -> None:
     """Remove what a worker that was killed left behind. Another worker's own files are never that old."""
     for path in cache.glob(".*"):
         with suppress(OSError):
-            if path.name.startswith((".cut-", ".part-")) and time.time() - path.stat().st_mtime > _LEFT_OVER_SECONDS:
+            if not path.name.startswith(_HALF_DONE) or time.time() - path.stat().st_mtime < _LEFT_OVER_SECONDS:
+                continue
+            if path.is_dir():
+                shutil.rmtree(path)
+            else:
                 path.unlink()
