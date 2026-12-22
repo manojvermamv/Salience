@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 
+from salience.research.proof import ends_in_a_short_form
+
 
 
 def _any_of(*shapes: str) -> re.Pattern[str]:
@@ -32,16 +34,20 @@ _DATA_USE = _any_of(
     r"(?:our|unsere[nr]?|notre|nuestra|nossa|nostra) (?:privacy|datenschutz|politique de|política de|informativa)\w*",
     r"(?:withdraw|retirer|retirar|revocar|revocare|revogar) .{0,20}\bconsen\w+|einwilligung widerrufen",
     r"(?:our|and) (?:\d+ )?(?:partners|vendors)|(?:partners|vendors) (?:is|are|do|and)|with (?:the help of )?vendors",
-    r"(?:access|store) information on a device|precise geolocation(?: data)?|device characteristics|link different devices",
+    r"(?:access|store) information on a device|precise geolocation(?: data)?|device characteristics"
+    r"|link different devices",
     r"identify devices|personali[sz]ed (?:advertising|ads)(?: and content)?|content measurement|audience research",
     r"legitimate (?:business )?interest|combine data",
     r"unsere (?:\d+ )?partner|(?:auf|von) (?:ihrem|einem|deinem) gerät|genaue standortdaten|geräteeigenschaften",
-    r"(?:anzeigen|werbung) und inhalte|personalisierte (?:anzeigen|werbung)|berechtigte[nsm]? interesses?|wir verarbeiten daten",
+    r"(?:anzeigen|werbung) und inhalte|personalisierte (?:anzeigen|werbung)|berechtigte[nsm]? interesses?"
+    r"|wir verarbeiten daten",
     r"nos (?:\d+ )?partenaires|publicités? et (?:du )?contenus? personnalisés?|intérêt légitime|mesure de performance",
     r"études d['’]audience|géolocalisation précises?|sur un (?:appareil|terminal)|développement de services",
-    r"nuestros (?:\d+ )?socios|(?:publicidad|anuncios) y contenido personalizados|interés legítimo|localización geográfica",
+    r"nuestros (?:\d+ )?socios|(?:publicidad|anuncios) y contenido personalizados|interés legítimo"
+    r"|localización geográfica",
     r"(?:medición|investigación) de (?:publicidad|audiencia|contenido)|en un dispositivo|desarrollo de servicios",
-    r"nossos (?:\d+ )?parceiros|(?:publicidade|anúncios) e conteúdo personalizados|interesse legítimo|pesquisa de público",
+    r"nossos (?:\d+ )?parceiros|(?:publicidade|anúncios) e conteúdo personalizados|interesse legítimo"
+    r"|pesquisa de público",
     r"medição de publicidade|em um dispositivo|geolocalização precis[oa]s?|desenvolvimento de serviços",
     r"nostri (?:\d+ )?partner|(?:annunci|pubblicità) e contenuti personalizzati|interesse legittimo|su un dispositivo",
     r"misurazione delle prestazioni|ricerche sul pubblico|geolocalizzazione precis[ai]|sviluppo di servizi",
@@ -50,19 +56,23 @@ _QUOTED = re.compile(r"“[^“”]*”|\"[^\"]*\"")
 # Said only where the rest of a text is kept from the reader.
 _STORY = r"(?:article|story|report|content|post)"
 _WALL = _any_of(
-    r"(?:subscribe|sign[ -]?(?:in|up)|log[ -]?in|register|create (?:an?|your) (?:free )?account|become an? (?:member|subscriber))"
+    r"(?:subscribe|sign[ -]?(?:in|up)|log[ -]?in|register|create (?:an?|your) (?:free )?account"
+    r"|become an? (?:member|subscriber))"
     r"\b.{0,40}\b(?:to|and) (?:continue|keep|read|finish|unlock|access|view)",
     r"to (?:continue|keep) reading|continue reading (?:with|for|in|by)|(?:want|like) to read more\?",
     rf"(?:read|get|see|unlock|finish) the (?:full|whole|complete|entire|rest of (?:the|this)) {_STORY}",
     rf"(?:rest|remainder) of (?:this|the) {_STORY}|\d+ ?% of (?:this|the) {_STORY}",
     rf"this is an? (?:premium|exclusive|paid|members?|subscribers?)(?:[ -]only)? {_STORY}",
-    rf"this {_STORY} is (?:only |exclusively |exclusive |reserved |available |just )*(?:for|to) (?:\w+ ){{0,2}}(?:subscribers|members)",
+    rf"this {_STORY} is (?:only |exclusively |exclusive |reserved |available |just )*(?:for"
+    rf"|to) (?:\w+ ){{0,2}}(?:subscribers|members)",
     r"(?:for|to) (?:our |paid |premium )*(?:subscribers|members) only|(?:subscribers?|members?)[ -]only",
     r"(?:only|exclusively?) (?:for|to|available to) (?:our |paid |premium )*(?:subscribers|members)",
     r"(?:reached|used|hit) (?:your|the|all) .{0,30}\b(?:limit|free articles?)|last free (?:article|story)",
     r"free articles? (?:left|remaining)|already an? (?:subscriber|member)",
-    r"nur für (?:unsere )?(?:abonnent\w+|mitglieder|registrierte)|weiterlesen (?:mit|nach|und)|(?:und|jetzt) weiterlesen",
-    r"(?:il vous )?reste \d+ ?%|réservée?s? (?:à|aux) (?:nos )?(?:abonnés|membres)|pour lire la suite|la suite (?:est|de cet)",
+    r"nur für (?:unsere )?(?:abonnent\w+|mitglieder|registrierte)|weiterlesen (?:mit|nach|und)|(?:und"
+    r"|jetzt) weiterlesen",
+    r"(?:il vous )?reste \d+ ?%|réservée?s? (?:à|aux) (?:nos )?(?:abonnés|membres)|pour lire la suite"
+    r"|la suite (?:est|de cet)",
     r"(?:contenido|artículo|noticia) (?:exclusiv[oa]|reservad[oa]) para|para (?:seguir|continuar) leyendo",
     r"(?:conteúdo|matéria|reportagem|artigo) (?:exclusiv[oa]|restrit[oa]) (?:para|a)|para (?:continuar|seguir) lendo",
     r"(?:contenuto|articolo) (?:riservato|esclusivo) (?:agli|ai|per)|per continuare a leggere",
@@ -77,10 +87,13 @@ _BLOCK = re.compile(
 )
 # These words can also be the story's own, so they count only outside it.
 _OFFER = _any_of(
-    r"(?:full|quick|unlimited|instant) access|subscribe|subscriptions?|(?:free|paid|week|month) trial|free trial|paywall",
-    r"become a member|membership|(?:exclusive to|for) (?:paying |registered )?(?:members|subscribers)|premium (?:article|content)",
+    r"(?:full|quick|unlimited|instant) access|subscribe|subscriptions?|(?:free|paid|week|month) trial"
+    r"|free trial|paywall",
+    r"become a member|membership|(?:exclusive to|for) (?:paying |registered )?(?:members|subscribers)"
+    r"|premium (?:article|content)",
     r"(?:free|your|an) account (?:to|and|now)|choose a plan",
-    r"abos?|abonnements?|abonnent\w*|abonnieren|probe(?:abo|monat|woche)\w*|mitglied werden|(?:jetzt|bitte) (?:anmelden|testen)",
+    r"abos?|abonnements?|abonnent\w*|abonnieren|probe(?:abo|monat|woche)\w*|mitglied werden|(?:jetzt"
+    r"|bitte) (?:anmelden|testen)",
     r"abonnez-vous|abonnés?|abonnements?|essai gratuit|devenez membre|créez (?:un|votre) compte",
     r"suscr[ií]be\w*|suscripci(?:ón|ones)|suscriptor\w*|inicia sesión|prueba gratis|crea (?:una|tu) cuenta",
     r"assine|assinaturas?|assinantes?|faça login|cadastre-se|teste grátis|crie (?:uma|sua) conta",
@@ -89,7 +102,8 @@ _OFFER = _any_of(
     r"(?:week|month|year|woche|monat|jahr|mois|semaine|mes|semana|año|mês|ano|mese|settimana|anno)",
 )
 _ASKS = re.compile(
-    r"(?:^|[.!?] )(?:Subscribe|Join|Start|Unlock|Get|Try|Become|Jetzt|Testen|Lesen|Abonnez|Profitez|Suscr[ií]b|Prueb|Assin|Abbon"
+    r"(?:^|[.!?] )(?:Subscribe|Join|Start|Unlock|Get|Try|Become|Jetzt|Testen|Lesen|Abonnez|Profitez"
+    r"|Suscr[ií]b|Prueb|Assin|Abbon"
     r"|Prova)"
 )
 # An offer of something else than the rest of the story.
@@ -97,7 +111,8 @@ _OF_OTHER_THINGS = _any_of(r"newsletters?|podcasts?|youtube|whatsapp|telegram|rs
 _FEWEST_WORDS_IN_AN_OFFER = 4
 # About the writer or the house, at the end of a story.
 _HOUSE_NOTE = _any_of(
-    r"(?:is|was|has (?:been|worked as)) (?:an? |the )?(?:[\w-]+ ){0,4}(?:reporter|editor|writer|journalist|correspondent|columnist)"
+    r"(?:is|was|has (?:been|worked as)) (?:an? |the )?(?:[\w-]+ ){0,4}(?:reporter|editor|writer|journalist"
+    r"|correspondent|columnist)"
     r" (?:at|for|with|covering|based)",
     r"earns? an? (?:small |affiliate )?commission|subject to copyright|may not be reproduced",
     r"(?:contact|reach|email) \w+ (?:at|by|via) .{0,40}(?:@|e-?mail).*",
@@ -120,7 +135,7 @@ def is_notice(text: str) -> bool:
 
 
 def is_house_note(text: str) -> bool:
-    """Whether a paragraph is about the writer or the house. It is one only at the end: a story can be about a reporter."""
+    """Whether a paragraph is about the writer or the house. Only at the end: a story can be about a reporter."""
     return _HOUSE_NOTE.search(_QUOTED.sub("", text)) is not None
 
 
@@ -133,7 +148,7 @@ _MOST_WORDS_IN_A_LABEL = 4
 
 def ends_a_sentence(text: str) -> bool:
     """Whether the line's last sentence is finished. In languages without full stops a line's end has to do."""
-    if _ENDS_OPEN.search(text):
+    if _ENDS_OPEN.search(text) or ends_in_a_short_form(text):
         return False
     return _ENDS_WITH_STOP.search(text) is not None or any(
         letter.isalpha() and letter.lower() == letter.upper() for letter in text[-20:]
@@ -193,28 +208,37 @@ _FOR_OTHERS = re.compile(
             # English
             r"related(?: (?:stor(?:y|ies)|articles?|news|topics?|posts?|content|reading|links?|coverage|videos?))?",
             r"(?:the )?(?:most|also) (?:read|popular|viewed|shared|commented)(?: X)?",
-            r"(?:popular|trending|latest|recommended|top)(?: (?:now|today|stories|articles|news|posts|reading|for you))?",
+            r"(?:popular|trending|latest|recommended|top)(?: (?:now|today|stories|articles|news|posts|reading"
+            r"|for you))?",
             r"read (?:more|next|also|on)(?: X)?|up next|what to read next|see also|further reading|more to read",
             r"more (?:stories|news|articles|posts|coverage)(?: X)?|more (?:from|on|about|in) X",
             r"you (?:may|might) (?:also )?(?:like|be interested in)(?: X)?|share this(?: \w+)?|tags|topics",
             r"(?:leave|post|add|write) a (?:comment|reply)|(?:join|start) the (?:discussion|conversation)",
             r"comments?|replies|responses|discussion|about the (?:authors?|writers?)|(?:our )?newsletters?",
             # German
-            r"mehr (?:zum thema|aus|von|zu|über|lesen)(?: X)?|(?:auch )?zum thema|lesen sie (?:auch|mehr|weiter)(?: X)?",
-            r"das könnte (?:sie|dich|ihnen) X|kommentare?|meistgelesen(?: X)?|empfohlen(?: X)?|über d(?:en|ie) autor(?:in|en)?",
+            r"mehr (?:zum thema|aus|von|zu|über|lesen)(?: X)?|(?:auch )?zum thema|lesen sie (?:auch|mehr"
+            r"|weiter)(?: X)?",
+            r"das könnte (?:sie|dich|ihnen) X|kommentare?|meistgelesen(?: X)?|empfohlen(?: X)?|über d(?:en"
+            r"|ie) autor(?:in|en)?",
             r"(?:verwandte|weitere|ähnliche) (?:artikel|themen|beiträge|meldungen|nachrichten)(?: X)?",
             # French
             r"(?:[àa] )?lire (?:aussi|également|ensuite|la suite)(?: X)?|sur le même (?:sujet|thème)|voir aussi",
-            r"(?:articles?|sujets?|contenus?) (?:liés?|associés?|similaires?|recommandés?)|les plus (?:lus|populaires|commentés)",
+            r"(?:articles?|sujets?|contenus?) (?:liés?|associés?|similaires?|recommandés?)|les plus (?:lus|populaires"
+            r"|commentés)",
             r"commentaires?|vous (?:aimerez|pourriez) X|à propos de l['’]aut(?:eure?|rice)|dans la même rubrique",
             # Spanish and Portuguese
-            r"(?:más|otras|mais|outras) (?:noticias|notícias|información|artículos|artigos|historias|sobre|de|en|em)(?: X)?",
-            r"(?:noticias|notícias|art[ií]culos|artigos|temas|matérias|contenidos?|conteúdos?) relacionad[oa]s?|relacionad[oa]s?",
-            r"(?:quizás |también )?(?:te|le) (?:puede|podría|pueden) interesar|(?:lo más|as mais|mais) (?:le[ií]d[oa]s?|vist[oa]s?)",
+            r"(?:más|otras|mais|outras) (?:noticias|notícias|información|artículos|artigos|historias|sobre|de|en"
+            r"|em)(?: X)?",
+            r"(?:noticias|notícias|art[ií]culos|artigos|temas|matérias|contenidos?|conteúdos?) relacionad[oa]s?"
+            r"|relacionad[oa]s?",
+            r"(?:quizás |también )?(?:te|le) (?:puede|podría|pueden) interesar|(?:lo más|as mais"
+            r"|mais) (?:le[ií]d[oa]s?|vist[oa]s?)",
             r"(?:lee|leer|ver|vea|leia|veja) (?:también|más|também|mais)(?: X)?|coment[aá]rios?",
-            r"você (?:também )?pode (?:gostar|se interessar)(?: X)?|sobre (?:el|la|o|a) autora?|recomendad[oa]s?(?: X)?",
+            r"você (?:também )?pode (?:gostar|se interessar)(?: X)?|sobre (?:el|la|o|a) autora?"
+            r"|recomendad[oa]s?(?: X)?",
             # Italian
-            r"leggi anche(?: X)?|vedi anche|(?:articoli|notizie|contenuti) (?:correlat[ie]|consigliat[ie]|simili)|correlati",
+            r"leggi anche(?: X)?|vedi anche|(?:articoli|notizie|contenuti) (?:correlat[ie]|consigliat[ie]|simili)"
+            r"|correlati",
             r"(?:ti )?potrebbe(?:ro)? (?:anche )?X|(?:i più|le più) (?:letti|lette|visti)|comment[io]|per approfondire",
             r"altr[ie] (?:notizie|storie|articoli)(?: X)?|sull['’]autor[ei]",
         )

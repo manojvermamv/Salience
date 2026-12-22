@@ -55,9 +55,16 @@ def test_a_picture_an_icon_or_a_script_leaves_the_sentence_whole(inside: str) ->
         "<p>Nobody believes, he said,</p><p>{}</p>",
         "<p>Falsch ist, dass</p><p>{}</p>",
         "<p>It is not true that<br><br>{}</p>",
+        "<p>It is not true that</p>{}",
+        "It is not true that<p>{}</p>",
+        "<div><p>It is not true that</p></div><div><p>{}</p></div>",
+        "<p>It is false that Maj. Gen.<br>{}</p>",
+        "<p>It is false that he works for Beta Inc.<br>{}</p>",
         # A page's own elements can be lines or parts of one.
         "<x-title>It is not true</x-title><x-text>{}</x-text>",
         "<div><span>It is not true</span><span>{}</span></div>",
+        "<div><span>It is not true</span> <span>{}</span></div>",
+        "<div><strong>It is not true</strong>\n<a href=x>Read on</a>\n<em>{}</em></div>",
         # Words that are seen but not known, or that may not be seen.
         "<p>It is <em aria-hidden=true>not</em> true that {}</p>",
         "<p>The formula <math><mi>x</mi></math> shows that {}</p>",
@@ -94,6 +101,12 @@ def test_lines_are_not_joined_into_a_sentence_that_is_not_on_the_page() -> None:
         "<h2>What now</h2><p>The judges meet again in May.</p>"
     )
     assert parts == ["It has 36 offices.", "The judges meet again in May."]
+
+
+def test_marked_words_in_a_sentence_stay_in_it() -> None:
+    whole = "Acme Corp sold Beta Ltd to Ana Ruiz in May."
+    assert after_body("<p>Acme <b>Corp</b> sold <i>Beta</i> <b>Ltd</b> to <a href=x>Ana</a> <a href=y>Ruiz</a> in May.</p>") == [whole]
+    assert after_body("<div>Acme <b>Corp</b> sold <i>Beta</i> Ltd to <a href=x>Ana Ruiz</a> in May.</div>") == [whole]
 
 
 def test_a_heading_before_a_paragraph_does_not_make_it_doubtful() -> None:

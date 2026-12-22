@@ -57,7 +57,8 @@ _INLINE = frozenset(
     "small span strike strong sub sup time tt u var ruby rb nobr picture".split()
 )
 _UNSEEN = frozenset(
-    "audio canvas del iframe math noembed noframes noscript object option rp rt s script select strike style svg template "
+    "audio canvas del iframe math noembed noframes noscript object option rp rt s script select strike "
+    "style svg template "
     "textarea video".split()
 )
 # In a paragraph they stand among the words. Elsewhere they part what is before from what is after.
@@ -81,15 +82,16 @@ _HIDDEN_NAMES = re.compile(r"\b(?:sr-only|visually-?hidden|screen-reader(?:-text
 _HIDDEN_STYLE = re.compile(r"display\s*:\s*none|visibility\s*:\s*hidden", re.IGNORECASE)
 _SURELY_ASIDE = frozenset("comment comments disqus cookie cookies consent gdpr newsletter newsletters".split())
 _MAYBE_ASIDE = frozenset(
-    "ad ads advert advertisement advertising adslot sponsor sponsored promo promos promotion related recommended "
-    "recommendation recommendations recirc recirculation outbrain taboola trending popular share sharing social sidebar "
-    "breadcrumb breadcrumbs menu nav navigation navbar footer caption credit credits byline modal popup overlay banner "
-    "toolbar subscribe subscription subscriptions signup tweet twitter instagram copyright teaser teasers discussion "
-    "replies responses bio legend latest disclaimer".split()
+    "ad ads advert advertisement advertising adslot sponsor sponsored promo promos promotion related "
+    "recommended recommendation recommendations recirc recirculation outbrain taboola trending popular "
+    "share sharing social sidebar breadcrumb breadcrumbs menu nav navigation navbar footer caption credit "
+    "credits byline modal popup overlay banner toolbar subscribe subscription subscriptions signup tweet "
+    "twitter instagram copyright teaser teasers discussion replies responses bio legend latest disclaimer".split()
 )
 # The same, where one word alone says too little: "story-body" is the story, "story-card" another one.
 _MAYBE_ASIDE_TOGETHER = re.compile(
-    r"\b(?:more-(?:stories|story|news|on|from|articles|posts)|most-(?:read|viewed|shared)|read-(?:more|next|also)|up-next"
+    r"\b(?:more-(?:stories|story|news|on|from|articles|posts)|most-(?:read|viewed|shared)|read-(?:more|next"
+    r"|also)|up-next"
     r"|also-(?:read|like)|(?:story|article|news|post)-cards?|cards?-(?:list|grid)|inline-(?:story|article)|see-also"
     r"|further-reading|(?:may|might)-(?:also-)?like|about-(?:the-)?authors?|author-(?:info|box|card|description)"
     r"|(?:image|img|photo|picture)-(?:description|desc|text|info))\b"
@@ -104,6 +106,8 @@ _GOES_ON = re.compile(
     r"|avec|dans|de|des|du|est|et|le|les|la|ou|par|pas|pour|que|qui|sur|un|une"
     r"|con|del|el|en|es|las|los|para|por|una|y|com|em|não|os|se|um|uma|che|di|il|non|per|è|é))$"
 )
+# Stands for every <p>: many pages put each in a box of its own.
+_ANY_PARAGRAPH = -1
 # Fewer are a label: "Sort by".
 _FEWEST_WORDS_THAT_GO_ON = 3
 # Never shown: control characters, soft hyphen, zero-width space, word joiner, byte order mark, half characters, those
@@ -134,9 +138,12 @@ class PageParser(HTMLParser):
         self._after_tag = False
         # The elements whose last line did not end its sentence.
         self._unfinished: set[int] = set()
-        # Where the last line stood, if it ended in the middle of a sentence. Kept once for the lines of the text and
-        # once for those that stand apart: an advertisement between the two halves does not end the sentence.
-        self._goes_on: dict[bool, int | None] = {False: None, True: None}
+        # Where the last line stood, if it ended in the middle of a sentence: its element and the one around. Kept once
+        # for the lines of the text and once for those that stand apart: an advertisement between the two halves does
+        # not end the sentence.
+        self._goes_on: dict[bool, set[int]] = {False: set(), True: set()}
+        # Since the last words, an element of words has ended (1), and another has begun (2).
+        self._seam = 0
         # A picture has come since the last words.
         self._after_picture = False
         self._data_script: list[str] | None = None
@@ -168,6 +175,7 @@ class PageParser(HTMLParser):
                 self._close_inline("a")
             if tag in _ENDS_AT_NEXT:
                 self._close_previous(*_ENDS_AT_NEXT[tag])
+        self._seam = 2 if inline and not is_unseen and self._seam else self._seam
         if tag == "math" and self._text:
             # It is seen, but not read.
             self._text.append(BROKEN)
@@ -196,6 +204,7 @@ class PageParser(HTMLParser):
             return
         if tag == "q":
             self.handle_data("”")
+        self._seam = max(self._seam, int(inline and not self.elements[self._open[-1]].unseen))
         if inline:
             self._close_inline(tag)
         else:
@@ -222,6 +231,12 @@ class PageParser(HTMLParser):
             # "5 m2" and "10 to the 6th" must not become other numbers.
             is_number = any(map(str.isdigit, text)) and all(ord(sign) in _RAISED for sign in text.strip())
             text = text.translate(_RAISED) if is_number else "™" if text.strip() == "TM" else text
+        words = text.strip()
+        if self._seam == 2 and not self._open_tags["p"] and words[:1].isupper() and self._ends_in_a_word():
+            # Outside a paragraph, "<span>Not true</span> <span>Nvidia" can be two lines or one.
+            self._text.append(BROKEN)
+        if words:
+            self._seam = 0
         if self._after_tag and text and self._text:
             before = self._text[-1][-1:]
             if self._after_picture and before.isalnum() and text[0].isalnum():
@@ -235,6 +250,10 @@ class PageParser(HTMLParser):
             self._link_ends.append(element.link)
         if element.link:
             self._link_characters += len(text.strip())
+
+    def _ends_in_a_word(self) -> bool:
+        last = next((part.rstrip() for part in reversed(self._text) if part.strip()), "")
+        return last[-1:].isalnum()
 
     def close(self) -> None:
         super().close()
@@ -338,7 +357,9 @@ class PageParser(HTMLParser):
     def _keep(self, text: str, element: int, link_characters: int, has_own_ends: bool) -> None:
         apart = self.elements[element].apart
         around = self.elements[self.elements[element].parent].block
-        in_doubt = element in self._unfinished or self._goes_on[apart] == around
+        is_paragraph = self.elements[element].tag == "p"
+        place = {element, around} | ({_ANY_PARAGRAPH} if is_paragraph else set())
+        in_doubt = element in self._unfinished or not place.isdisjoint(self._goes_on[apart])
         is_finished = ends_a_sentence(text)
         if is_finished:
             self._unfinished.discard(element)
@@ -351,9 +372,9 @@ class PageParser(HTMLParser):
         if text:
             self.blocks.append(Block(text, element, link_characters, has_own_ends, in_doubt and not is_finished))
         if is_finished or self.elements[element].tag in HEADINGS:
-            self._goes_on[apart] = None
+            self._goes_on[apart] = set()
         elif len(text.split()) >= _FEWEST_WORDS_THAT_GO_ON and _GOES_ON.search(text):
-            self._goes_on[apart] = around
+            self._goes_on[apart] = place
 
 
 def tidy(text: str) -> str:

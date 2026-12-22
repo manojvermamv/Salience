@@ -38,15 +38,18 @@ _AP = re.compile(
     re.MULTILINE,
 )
 _LETTERS = re.compile(rf"\b(?:{'|'.join(_OTHER_MEANINGS)})\b")
-_NAMES = sorted(AGENCIES.keys() - {*map(str.lower, _OTHER_MEANINGS), "ap", "thomson reuters"} | {"tass"}, key=len, reverse=True)
+_NOT_CLEAR = {*map(str.lower, _OTHER_MEANINGS), "ap", "thomson reuters"} - {"tass"}
+_NAMES = sorted(AGENCIES.keys() - _NOT_CLEAR, key=len, reverse=True)
 _NAMED = re.compile(rf"\b(?-i:(?=[A-Z]))(?:{'|'.join(map(re.escape, _NAMES))})(?!\w)", re.IGNORECASE)
 _NOT_THE_AGENCY_BEFORE = re.compile(
-    r"(?:\b(?:Thomson|Michael|Mike|Mayor|Mr\.?|Emma|left|joined|(?:work(?:s|ed|ing)?|years) (?:for|at)|(?:formerly|once) (?:of|at|with)"
+    r"(?:\b(?:Thomson|Michael|Mike|Mayor|Mr\.?|Emma|left|joined|(?:work(?:s|ed|ing)?|years) (?:for|at)"
+    r"|(?:formerly|once) (?:of|at|with)"
     r"|sued|bought|owns?) (?:[Tt]he )?|\bex-)$"
 )
 _NOT_THE_AGENCY_AFTER = re.compile(
     r"(?:'s?)? (?:\w+ )?(?:journalist|reporter|photographer|photojournalist|correspondent|cameraman|editor|columnist"
-    r"|staff|employee|worker|crew|office|building|bureau|headquarters|newsroom|executive|chief|ceo|president|owner|parent"
+    r"|staff|employee|worker|crew|office|building|bureau|headquarters|newsroom|executive|chief|ceo|president"
+    r"|owner|parent"
     r"|founder|shares|stock|institute|foundation|philanthropies|terminal|lp|inc)s?\b(?P<then> \w+)?",
     re.IGNORECASE,
 )
@@ -64,7 +67,8 @@ _PEOPLE = r"(?:\w+ ){0,3}(?:people|persons?|sources?|officials|documents)\b"
 _OWN_FIGURES = r"(?! (?:on [A-Z]\w+ )?(?:that )?(?:an? |its )?(?:\w+ )?(?:loss|profit|revenue|earnings|sales|results|growth)\b)"
 _NOT_ASKED = r"(?! to \w)(?! (?:employees|staff|workers|investors|shareholders|customers|executives|engineers|users)\b)"
 _AGENCY_OF = (
-    r"(?:[Nn]ews agency|[Nn]achrichtenagentur|[Aa]gence de presse|[Aa]gencia(?: de noticias)?|[Aa]gência(?: de notícias)?"
+    r"(?:[Nn]ews agency|[Nn]achrichtenagentur|[Aa]gence de presse|[Aa]gencia(?: de noticias)?"
+    r"|[Aa]gência(?: de notícias)?"
     r"|[Aa]genzia(?: di stampa)?)"
 )
 _A_REPORT = r"(?:report|story|article|investigation|scoop)"
@@ -77,7 +81,8 @@ def _shapes(*shapes: str) -> tuple[re.Pattern[str], ...]:
 
 # What only an outlet does or is done to: here the article may also speak of it.
 _SURELY = _shapes(
-    rf"\b(?:[Ff]irst|[Ee]arlier|[Pp]reviously|[Oo]riginally|[Aa]s) (?:reported|published) (?:on [A-Z]\w+ )?(?:by|in) {_NAME}",
+    rf"\b(?:[Ff]irst|[Ee]arlier|[Pp]reviously|[Oo]riginally|[Aa]s) (?:reported"
+    rf"|published) (?:on [A-Z]\w+ )?(?:by|in) {_NAME}",
     rf"{_NAME} (?:(?:first|exclusively) reported\b{_OWN_FIGURES}|was (?:the )?first to report\b|has learned\b)",
     rf"\b[Aa]ccording to (?:an?|the) (?:\w+ )?{_A_REPORT} (?:by|in|from|on) {_NAME}",
     r"\b(?:memos?|documents?|e?mails?|letters?|records|recording|copy|slides|messages) (?:(?:was|were) )?"
@@ -104,7 +109,8 @@ _LIKELY = _shapes(
     rf"\b(?:[Ll]aut|berichtete?|gegenüber|Bericht) {_THE}{_NAME}",
     rf"\b(?:sagte|sagten|erklärte|bestätigte|teilte)\b[^.,]{{0,40}}? d(?:em|er) {_NAME}",
     # French, Spanish, Portuguese and Italian, where only names have capitals.
-    rf"\b(?:[Ss]elon|d'après|[Ss]egún|[Ss]egundo|[Ss]econdo|[Dd]e acuerdo con|[Dd]e acordo com|rapporte|riporta|scrive) {_THE}{_NAME}",
+    rf"\b(?:[Ss]elon|d'après|[Ss]egún|[Ss]egundo|[Ss]econdo|[Dd]e acuerdo con|[Dd]e acordo com|rapporte"
+    rf"|riporta|scrive) {_THE}{_NAME}",
     rf"\b(?:informó|informa|reportó|publicó|reveló|informou|noticiou|revelou|publicou) {_THE}{_NAME}",
     rf"\b(?:déclaré|confié|dit|indiqué|expliqué|affirmé)(?: \w+){{0,2}} (?:à (?:la |l'|les )?|au |aux ){_NAME}",
     rf"\b(?:dijo|declaró|afirmó|explicó|aseguró) (?:a (?:la |el )?|al ){_NAME}",
@@ -146,25 +152,29 @@ _OFFICES = frozenset(
     "researchers scientists authorities analysts sources he she they it we i who beijing moscow washington brussels "
     "london berlin paris tokyo delhi seoul "
     # German nouns have capitals too.
-    "hague nachrichtenagentur polizei ministerium gericht behörde behörden regierung angaben bericht berichten medienberichten medien konzern "
-    "unternehmen unternehmens hersteller studie umfrage sprecher sprecherin firma experten gesetz vertrag anklage "
-    "staatsanwaltschaft statistik bundesamt bundesregierung kommission plan insidern kreisen mitteilung".split()
+    "hague nachrichtenagentur polizei ministerium gericht behörde behörden regierung angaben bericht "
+    "berichten medienberichten medien konzern unternehmen unternehmens hersteller studie umfrage sprecher "
+    "sprecherin firma experten gesetz vertrag anklage staatsanwaltschaft statistik bundesamt "
+    "bundesregierung kommission plan insidern kreisen mitteilung".split()
 )
 _PERSONS = frozenset("judge dr mr mrs ms mx prof professor sen rep gov gen chancellor king queen prince pope sir lady".split())
 _GIVEN_NAMES = frozenset(
-    "adam alan alex alexander alice amy ana andrea andreas andrew andy angela anna anne anthony antonio ben benjamin bill "
-    "bob brian bruce carl carlos caroline charles chris christian christine claire daniel dave david diana diego donald "
-    "elena elizabeth elon emily emma eric eva felix francesco frank fred gary george greg hans helen henry ian isabel jack "
-    "jacob james jan jane jason javier jean jeff jennifer jensen jessica jim joe johannes john jon jonathan jorge jose josé "
-    "joseph juan julia julie karen kate kevin kim klaus larry laura lee linda lisa louis lucas luis luke marc marco maria "
-    "marie mark marta martin mary matt matthew max michael michel miguel mike nancy nicolas nick oliver olivia pablo pat "
-    "patrick paul pedro peter philip pierre rachel richard rob robert roberto roger ryan sam sandra sara sarah satya scott "
-    "simon sophie stefan stephen steve sue sundar susan thomas tim tom tony victor walter wei wolfgang xi yann".split()
+    "adam alan alex alexander alice amy ana andrea andreas andrew andy angela anna anne anthony antonio "
+    "ben benjamin bill bob brian bruce carl carlos caroline charles chris christian christine claire "
+    "daniel dave david diana diego donald elena elizabeth elon emily emma eric eva felix francesco frank "
+    "fred gary george greg hans helen henry ian isabel jack jacob james jan jane jason javier jean jeff "
+    "jennifer jensen jessica jim joe johannes john jon jonathan jorge jose josé joseph juan julia julie "
+    "karen kate kevin kim klaus larry laura lee linda lisa louis lucas luis luke marc marco maria marie "
+    "mark marta martin mary matt matthew max michael michel miguel mike nancy nicolas nick oliver olivia "
+    "pablo pat patrick paul pedro peter philip pierre rachel richard rob robert roberto roger ryan sam "
+    "sandra sara sarah satya scott simon sophie stefan stephen steve sue sundar susan thomas tim tom tony "
+    "victor walter wei wolfgang xi yann".split()
 )
 _NOT_OF_A_NAME = frozenset(
-    "yet but and in on at by for from while as however meanwhile earlier last when after since if although though then "
-    "now still also separately according state official monday tuesday wednesday thursday friday saturday sunday january february "
-    "march april may june july august september october november december".split()
+    "yet but and in on at by for from while as however meanwhile earlier last when after since if "
+    "although though then now still also separately according state official monday tuesday wednesday "
+    "thursday friday saturday sunday january february march april may june july august september october "
+    "november december".split()
 )
 _ARTICLES = frozenset("the le la les el los der die das dem den il lo o a".split())
 _ENDINGS = frozenset("news agency online com blog newsroom inc corp corporation ltd llc plc gmbh ag".split())
