@@ -12,14 +12,20 @@ from salience.base.approvals import AIVerdict, ApprovalService, FixtureAIReviewe
 from salience.base.budgets import InMemoryBudgets
 from salience.base.contracts import Actor, Cycle, GoalSpec, PublishTarget
 from salience.base.orchestrator import Orchestrator
+from salience.base.panic import PanicService
 from salience.base.store import Conflict, CycleLimitReached, InMemoryBaseStore, InMemoryEvidence
+from salience.intelligence.checked_brief import BRIEF_NOT_FOUND, CheckedBriefUnavailable
 from salience.intelligence.video_intent import VideoIntent
 from support.base_fakes import FakePipeline
 
 OWNER = Actor("owner")
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE)
+RECORD = "123e4567-e89b-12d3-a456-426614174000"
 ZERO_SPEND = "The script passed its checks. Nothing was produced because this goal's spending limit is zero."
 SANDBOX = "Sandbox mode only publishes to a sandbox account."
+PRE_UPDATE = "This cycle's research ran before an update; end the cycle and start a new one."
+NO_VERIFIED = "The brief has no verified claims, so nothing can be written."
+BRIEF_WRITTEN = "The brief is written from the checked claims."
 WS = "00000000-0000-4000-8000-000000000001"
 PROG = "00000000-0000-4000-8000-000000000002"
 BUDGET = "00000000-0000-4000-8000-000000000003"
@@ -406,11 +412,37 @@ async def test_start_error_holds_cycle_and_resume_retries() -> None:
 @pytest.mark.asyncio
 async def test_missing_record_start_error_holds_without_leaking_id() -> None:
     env = await build("autonomous")
-    env.pipeline.start_errors = {"start_content_brief": KeyError("123e4567-e89b-12d3-a456-426614174000")}
+    env.pipeline.start_errors = {"issue_checked_brief": KeyError("123e4567-e89b-12d3-a456-426614174000")}
     cycle = await env.orch.start_cycle(env.goal_id, OWNER)
     cycle = await env.orch.run_until_blocked(cycle.cycle_id)
     assert (cycle.state, cycle.stage) == ("held", "brief")
-    assert (await env.last_summary(cycle.cycle_id)).startswith("The brief step could not start:")
+    assert await env.last_summary(cycle.cycle_id) == "The brief step could not start: a record it needs was not found."
+    await env.assert_clean_summaries(cycle.cycle_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "summary"),
+    [
+        # A refusal that is already a sentence is shown as it is.
+        (ValueError(PRE_UPDATE), PRE_UPDATE),
+        (CheckedBriefUnavailable("The research run wrote no brief."), "The research run wrote no brief."),
+        (ValueError(f"Run {RECORD} is gone."), "Run a record is gone."),
+        # A fragment follows the step's prefix.
+        (CheckedBriefUnavailable(BRIEF_NOT_FOUND), f"The brief step could not start: {BRIEF_NOT_FOUND}."),
+        (PermissionError("only dry runs write briefs"), "The brief step could not start: only dry runs write briefs."),
+    ],
+)
+async def test_brief_refusal_holds_with_a_plain_sentence(error: Exception, summary: str) -> None:
+    env = await build("autonomous")
+    env.pipeline.start_errors = {"issue_checked_brief": error}
+    cycle = await env.orch.start_cycle(env.goal_id, OWNER)
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    assert (cycle.state, cycle.stage) == ("held", "brief")
+    assert await env.last_summary(cycle.cycle_id) == summary
+    assert cycle.data["held_reason"] == summary
+    assert (await env.store.list_events(cycle.cycle_id))[-1].detail["reason"] == str(error)
+    assert "brief_id" not in cycle.data
     await env.assert_clean_summaries(cycle.cycle_id)
 
 
@@ -1706,25 +1738,218 @@ async def test_research_passes_video_intent() -> None:
 
 
 @pytest.mark.asyncio
-async def test_brief_stage_passes_video_intent() -> None:
-    # The brief stage starts a second intelligence run; without the intent its brief would lose it.
+async def test_checked_brief_keeps_the_research_runs_video_intent() -> None:
+    # No second run: the checked brief is the research run's brief, so it keeps the intent research used.
     env = await build("draft", video_intent=INTENT)
     cycle = await env.orch.start_cycle(env.goal_id, OWNER)
     cycle = await env.orch.run_until_blocked(cycle.cycle_id)
-    assert "start_content_brief" in env.methods()
-    assert env.pipeline.brief_video_intents == [INTENT.model_dump(mode="json")]
-    brief_run = await env.pipeline.get_intelligence(cycle.data["brief_job_id"])
-    assert brief_run is not None and brief_run.output["video_intent"] == INTENT.model_dump(mode="json")
+    assert env.pipeline.video_intents == [INTENT.model_dump(mode="json")]
+    assert env.pipeline.brief_video_intents == []
+    brief = await env.pipeline.get_content_brief(cycle.data["brief_id"])
+    assert brief is not None and brief.content["video_intent"] == INTENT.model_dump(mode="json")
 
 
 @pytest.mark.asyncio
-async def test_brief_stage_without_video_intent_passes_none() -> None:
+async def test_checked_brief_without_video_intent_has_none() -> None:
     env = await build("draft")
     cycle = await env.orch.start_cycle(env.goal_id, OWNER)
     cycle = await env.orch.run_until_blocked(cycle.cycle_id)
-    assert env.pipeline.brief_video_intents == [None]
-    brief_run = await env.pipeline.get_intelligence(cycle.data["brief_job_id"])
-    assert brief_run is not None and "video_intent" not in brief_run.output
+    assert env.pipeline.brief_video_intents == []
+    brief = await env.pipeline.get_content_brief(cycle.data["brief_id"])
+    assert brief is not None and "video_intent" not in brief.content
+
+
+def _checked_briefs(env: Env) -> list[str]:
+    """The research run ids the brief step asked a checked brief for, in order."""
+    return [key for method, key in env.pipeline.calls if method == "issue_checked_brief"]
+
+
+async def _research_stalled(env: Env) -> tuple[Cycle, str]:
+    """A cycle whose research run is still going; returns the cycle and the run's id."""
+    env.pipeline.stall = {"research"}
+    cycle = await env.orch.start_cycle(env.goal_id, OWNER)
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    assert (cycle.state, cycle.stage) == ("running", "research")
+    return cycle, cycle.data["research_job_id"]
+
+
+def _finish_research(env: Env, job_id: str, *, drop: str | None = None) -> None:
+    run = env.pipeline._intelligence_runs[job_id]
+    output = {key: value for key, value in run.output.items() if key != drop}
+    env.pipeline._intelligence_runs[job_id] = replace(run, state="succeeded", output=output)
+
+
+@pytest.mark.asyncio
+async def test_brief_stage_never_starts_a_second_research_run() -> None:
+    env = await build("draft")
+    cycle = await env.orch.start_cycle(env.goal_id, OWNER)
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    assert cycle.state == "completed"
+    assert "start_content_brief" not in env.methods()
+    assert env.methods().count("start_intelligence") == 1
+    assert _checked_briefs(env) == [cycle.data["research_job_id"]]
+    assert "brief_job_id" not in cycle.data
+    brief = await env.pipeline.get_content_brief(cycle.data["brief_id"])
+    assert brief is not None and brief.claim_ids == sorted(env.evidence.verified)
+    events = await env.store.list_events(cycle.cycle_id)
+    written = [e for e in events if e.summary == BRIEF_WRITTEN]
+    assert len(written) == 1 and written[0].detail["stage"] == "create_gate"
+    assert "The brief is written." not in [e.summary for e in events]
+    await env.assert_clean_summaries(cycle.cycle_id)
+
+
+@pytest.mark.asyncio
+async def test_brief_uses_research_claims_as_checked() -> None:
+    env = await build("approval", claims=2)
+    cycle, approval = await _waiting_evidence(env)
+    turned_down, kept = [c["claim_id"] for c in approval.subject["claims"]]
+    await _decide(env, approval, "approve", [turned_down])
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    assert (cycle.state, cycle.stage) == ("waiting", "create_gate")
+    research = await env.pipeline.get_intelligence(cycle.data["research_job_id"])
+    assert research is not None and set(research.output["claim_ids"]) == {turned_down, kept}
+    assert _checked_briefs(env) == [research.job_id]
+    brief = await env.pipeline.get_content_brief(cycle.data["brief_id"])
+    assert brief is not None and brief.claim_ids == [kept]
+    create = await env.store.get_approval(cycle.pending_approval_id)
+    assert create.subject["brief_id"] == brief.brief_id
+    await env.assert_clean_summaries(cycle.cycle_id)
+
+
+@pytest.mark.asyncio
+async def test_pre_update_research_run_holds_with_its_sentence() -> None:
+    env = await build("autonomous")
+    cycle, job_id = await _research_stalled(env)
+    # A run recorded before research runs listed their claim ids.
+    _finish_research(env, job_id, drop="claim_ids")
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    assert (cycle.state, cycle.stage) == ("held", "brief")
+    assert await env.last_summary(cycle.cycle_id) == PRE_UPDATE
+    assert cycle.data["held_reason"] == PRE_UPDATE
+    assert _checked_briefs(env) == [job_id]
+    assert "brief_id" not in cycle.data
+    await env.assert_clean_summaries(cycle.cycle_id)
+
+
+@pytest.mark.asyncio
+async def test_empty_claim_list_holds_without_verified_claims() -> None:
+    # Research that proposed no claims, as offline video research does.
+    env = await build("autonomous", claims=0)
+    cycle, job_id = await _research_stalled(env)
+    assert env.pipeline._intelligence_runs[job_id].output["claim_ids"] == []
+    # The program has a checked claim this run did not propose; it never enters this run's brief.
+    earlier = env.evidence.add(WS, PROG, "an earlier claim")
+    await env.evidence.verify_claims(WS, PROG, [earlier], "owner")
+    _finish_research(env, job_id)
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    assert (cycle.state, cycle.stage) == ("held", "brief")
+    assert await env.last_summary(cycle.cycle_id) == NO_VERIFIED
+    assert _checked_briefs(env) == [job_id]
+    assert "brief_id" not in cycle.data
+    await env.assert_clean_summaries(cycle.cycle_id)
+
+
+@pytest.mark.asyncio
+async def test_lost_save_reissues_the_same_brief() -> None:
+    env = await build("draft", store_cls=LosingStore)
+    env.store.lose_when = lambda c: "brief_id" in c.data
+    issued: list[str] = []
+    issue = env.pipeline.issue_checked_brief
+
+    async def spy(*, research_job_id: str):
+        brief = await issue(research_job_id=research_job_id)
+        issued.append(brief.brief_id)
+        return brief
+
+    env.pipeline.issue_checked_brief = spy
+    cycle = await env.orch.start_cycle(env.goal_id, OWNER)
+    for _ in range(3):
+        cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    assert env.store.lost == 1
+    assert cycle.state == "completed"
+    assert len(issued) == 2 and len(set(issued)) == 1
+    assert cycle.data["brief_id"] == issued[0]
+    research = await env.pipeline.get_intelligence(cycle.data["research_job_id"])
+    assert research is not None
+    # No second brief row: only the research run's brief and the checked one (which may be the same).
+    assert set(env.pipeline._briefs) == {research.output["content_brief_id"], issued[0]}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("how", "held"),
+    # A stopped goal stops its running cycles; a held one is ended by the owner or by stop-all.
+    [("end", False), ("end", True), ("stop_goal", False), ("stop_all", False), ("stop_all", True)],
+)
+async def test_stop_at_brief_stage_has_nothing_to_cancel(how: str, held: bool) -> None:
+    env = await build("autonomous", publish=PUBLISH)
+    panic = PanicService(
+        store=env.store, orchestrator=env.orch, control=env.pipeline, budgets=env.budgets, clock=env.clock
+    )
+    cycle = await env.orch.start_cycle(env.goal_id, OWNER)
+    if held:
+        env.pipeline.start_errors = {"issue_checked_brief": CheckedBriefUnavailable(BRIEF_NOT_FOUND)}
+        cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+        assert (cycle.state, cycle.stage) == ("held", "brief")
+    else:
+        for _ in range(2):
+            cycle = await env.orch.advance(cycle.cycle_id)
+        assert (cycle.state, cycle.stage) == ("running", "brief")
+    (working,) = (await panic.status(WS)).working
+    assert working.stage == "brief"
+    before = list(env.pipeline.calls)
+    if how == "end":
+        cycle = await env.orch.end(cycle.cycle_id, OWNER)
+    elif how == "stop_goal":
+        await env.orch.stop_goal(env.goal_id, OWNER)
+        await env.orch.tick()
+        cycle = await env.store.get_cycle(cycle.cycle_id)
+    else:
+        result = await panic.stop_all(WS, OWNER, "checking what runs")
+        assert (result.cycles_stopped, result.failures) == (1, [])
+        cycle = await env.store.get_cycle(cycle.cycle_id)
+    assert (cycle.state, cycle.stage) == ("stopped", "brief")
+    assert env.pipeline.calls == before
+    assert not {"halt_requested_at", "halted_stage", "halt_failed"} & set(cycle.data)
+    kinds = [e.kind for e in await env.store.list_events(cycle.cycle_id)]
+    assert "stop_requested" not in kinds and "stop_failed" not in kinds
+    assert (await panic.status(WS)).all_quiet
+    await env.assert_clean_summaries(cycle.cycle_id)
+
+
+@pytest.mark.asyncio
+async def test_resume_at_brief_stage_reissues() -> None:
+    env = await build("draft")
+    env.pipeline.start_errors = {"issue_checked_brief": CheckedBriefUnavailable(BRIEF_NOT_FOUND)}
+    cycle = await env.orch.start_cycle(env.goal_id, OWNER)
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    assert (cycle.state, cycle.stage) == ("held", "brief")
+    env.pipeline.start_errors = {}
+    cycle = await env.orch.resume(cycle.cycle_id, OWNER)
+    assert (cycle.state, cycle.stage) == ("running", "brief")
+    assert cycle.data["attempts"] == {"brief": 1}
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    assert cycle.state == "completed"
+    research_job_id = cycle.data["research_job_id"]
+    assert _checked_briefs(env) == [research_job_id, research_job_id]
+    assert env.methods().count("start_intelligence") == 1
+    assert "start_content_brief" not in env.methods()
+    await env.assert_clean_summaries(cycle.cycle_id)
+
+
+@pytest.mark.asyncio
+async def test_resume_at_brief_stage_is_capped() -> None:
+    env = await build("draft")
+    env.pipeline.start_errors = {"issue_checked_brief": CheckedBriefUnavailable(BRIEF_NOT_FOUND)}
+    cycle = await env.orch.start_cycle(env.goal_id, OWNER)
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    for _ in range(3):
+        cycle = await env.orch.resume(cycle.cycle_id, OWNER)
+        cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+        assert (cycle.state, cycle.stage) == ("held", "brief")
+    with pytest.raises(ValueError, match="resumed too many times"):
+        await env.orch.resume(cycle.cycle_id, OWNER)
+    assert len(_checked_briefs(env)) == 4
 
 
 @pytest.mark.asyncio

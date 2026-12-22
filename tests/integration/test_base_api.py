@@ -221,7 +221,7 @@ def pipeline_client() -> tuple[TestClient, FakePipeline, object]:
 def test_saved_decision_is_not_reported_as_an_error() -> None:
     client, pipeline, _ = pipeline_client()
     _, approval_id = waiting_approval(client)
-    pipeline.start_errors = {"start_content_brief": RuntimeError("control plane down")}
+    pipeline.start_errors = {"issue_checked_brief": RuntimeError("control plane down")}
     response = decide(client, approval_id)
     assert response.status_code == 200, response.text
     assert response.json()["status"] == "approved"
@@ -579,17 +579,17 @@ def test_a_stored_goal_with_a_long_topic_still_loads() -> None:
 READ = {"Authorization": "Bearer t", "X-Salience-Scopes": "control:read"}
 
 
-def test_cycle_outputs_name_the_brief_run_and_the_research_brief(client: TestClient) -> None:
+def test_cycle_outputs_name_the_checked_brief_and_the_research_brief(client: TestClient) -> None:
     response = client.post("/v1/base/runs", headers=OWNER, json=spec())
     assert response.status_code == 202, response.text
     outputs = response.json()["cycle"]["outputs"]
-    assert list(outputs) == [
-        "research_job_id", "research_brief_id", "opportunity_id", "brief_job_id", "brief_id", "creative_job_id",
-    ]
+    # The brief step starts no run, so there is no brief run to name.
+    assert list(outputs) == ["research_job_id", "research_brief_id", "opportunity_id", "brief_id", "creative_job_id"]
     research = client.get(f"/v1/intelligence/runs/{outputs['research_job_id']}", headers=READ).json()
     assert research["output"]["content_brief_id"] == outputs["research_brief_id"]
-    brief_run = client.get(f"/v1/intelligence/runs/{outputs['brief_job_id']}", headers=READ).json()
-    assert brief_run["output"]["content_brief_id"] == outputs["brief_id"]
+    brief = client.get(f"/v1/intelligence/briefs/{outputs['brief_id']}", headers=READ)
+    assert brief.status_code == 200, brief.text
+    assert brief.json()["claim_ids"] and set(brief.json()["claim_ids"]) <= set(research["output"]["claim_ids"])
     goal_id = response.json()["goal"]["goal_id"]
     listed = client.get(f"/v1/base/goals/{goal_id}/cycles", headers=OWNER).json()
     assert listed[0]["outputs"] == outputs

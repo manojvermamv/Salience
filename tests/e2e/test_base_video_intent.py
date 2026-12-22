@@ -1,4 +1,5 @@
-"""A one-off video run through the base carries its intent past research (Temporal + RSS fixture)."""
+"""The base on Temporal: a one-off video run carries its intent to the creative step (RSS fixture), and an
+ordinary cycle researches once, writing its brief from the research run's checked claims."""
 
 import asyncio
 import os
@@ -9,6 +10,7 @@ from typing import Any
 from uuid import uuid4
 
 import httpx
+import psycopg
 import pytest
 from temporalio.client import Client
 
@@ -18,6 +20,7 @@ from salience.api.dependencies import TemporalControlPlane
 from salience.base.runtime import BaseRuntime, postgres_runtime
 from salience.creative.repository import CreativeRepository
 from salience.intelligence.repository import IntelligenceRepository
+from salience.research.contracts import ResearchConnector
 from salience.workflows.creative import CreativeWorkflowState
 from salience.workflows.intelligence import IntelligenceWorkflowState
 from salience.workflows.jobs import WorkflowScenarioState
@@ -27,6 +30,15 @@ from support.video_fixtures import VIDEO_INTENT, desk_plant_rss_connector
 
 TOKEN = "base-video-test"
 HEADERS = {"Authorization": f"Bearer {TOKEN}", "X-Salience-Scopes": "control:read,control:write"}
+
+
+@dataclass
+class BaseStack:
+    http: httpx.AsyncClient
+    runtime: BaseRuntime
+    plane: TemporalControlPlane
+    workspace_id: str
+    program_id: str
 
 
 @dataclass
@@ -49,24 +61,24 @@ async def _drive(runtime: BaseRuntime, cycle_id: str, timeout: float = 120.0) ->
 
 
 @asynccontextmanager
-async def video_run() -> AsyncIterator[VideoRun]:
-    """A draft, zero-spend one-off run with a video intent, started through POST /v1/base/runs and driven."""
+async def base_stack(niche: str, research_connector: ResearchConnector | None = None) -> AsyncIterator[BaseStack]:
+    """The API with the base on Postgres and Temporal, a worker, and a fresh workspace with one program."""
     database_url = os.environ["TEST_DATABASE_URL"]
     target = os.environ["TEST_TEMPORAL_TARGET"]
-    queue = f"base-video-{uuid4()}"
+    queue = f"base-e2e-{uuid4()}"
     temporal = await Client.connect(target)
     store = CanonicalJobStore(database_url)
     repository = IntelligenceRepository(database_url)
     plane = TemporalControlPlane(database_url=database_url, temporal_target=target, task_queue=queue)
     runtime = postgres_runtime(plane, database_url.replace("postgresql://", "postgresql+asyncpg://"))
     app = create_app(control_token=TOKEN, control_plane=plane, base_runtime=runtime)
-    # One queue serves research, brief and creative runs, as the deployable worker does.
+    # One queue serves research and creative runs, as the deployable worker does.
     worker = build_deployable_worker(
         temporal,
         task_queue=queue,
         dummy_state=WorkflowScenarioState(),
         intelligence_state=IntelligenceWorkflowState(
-            store=store, repository=repository, agents=fixture_agent_service(research_connector=desk_plant_rss_connector())
+            store=store, repository=repository, agents=fixture_agent_service(research_connector=research_connector)
         ),
         creative_state=CreativeWorkflowState(
             store=store,
@@ -81,51 +93,62 @@ async def video_run() -> AsyncIterator[VideoRun]:
         workspace = (await http.post("/v1/workspaces", json={"slug": queue, "display_name": queue})).json()
         wid = workspace["workspace_id"]
         program = (
-            await http.post(
-                f"/v1/workspaces/{wid}/programs",
-                json={"slug": "plants", "niche": "Desk Plant Care", "name": "Desk Plant Care"},
-            )
+            await http.post(f"/v1/workspaces/{wid}/programs", json={"slug": "loop", "niche": niche, "name": niche})
         ).json()
-        started = await http.post(
-            "/v1/base/runs",
-            json={
-                "workspace_id": wid,
-                "content_program_id": program["content_program_id"],
-                "niche": "Desk Plant Care",
-                "mode": "draft",
-                "max_cycle_spend_micros": 0,
-                "video_intent": VIDEO_INTENT,
-            },
+        yield BaseStack(
+            http=http, runtime=runtime, plane=plane, workspace_id=wid, program_id=program["content_program_id"]
         )
-        assert started.status_code == 202, started.text
-        cycle_id = started.json()["cycle"]["cycle_id"]
-        await _drive(runtime, cycle_id)
-        cycle = (await http.get(f"/v1/base/cycles/{cycle_id}")).json()
-        yield VideoRun(http=http, runtime=runtime, plane=plane, cycle=cycle)
+
+
+async def _start_run(stack: BaseStack, niche: str, **body: Any) -> str:
+    """Start a one-off run through POST /v1/base/runs; returns its cycle id."""
+    started = await stack.http.post(
+        "/v1/base/runs",
+        json={"workspace_id": stack.workspace_id, "content_program_id": stack.program_id, "niche": niche, **body},
+    )
+    assert started.status_code == 202, started.text
+    return str(started.json()["cycle"]["cycle_id"])
+
+
+@asynccontextmanager
+async def video_run() -> AsyncIterator[VideoRun]:
+    """A draft, zero-spend one-off run with a video intent, started through POST /v1/base/runs and driven."""
+    async with base_stack("Desk Plant Care", desk_plant_rss_connector()) as stack:
+        cycle_id = await _start_run(
+            stack, "Desk Plant Care", mode="draft", max_cycle_spend_micros=0, video_intent=VIDEO_INTENT
+        )
+        await _drive(stack.runtime, cycle_id)
+        cycle = (await stack.http.get(f"/v1/base/cycles/{cycle_id}")).json()
+        yield VideoRun(http=stack.http, runtime=stack.runtime, plane=stack.plane, cycle=cycle)
+
+
+def _intelligence_jobs(program_id: str) -> int:
+    with psycopg.connect(os.environ["TEST_DATABASE_URL"]) as connection:
+        row = connection.execute(
+            "SELECT count(*) FROM jobs WHERE content_program_id = %s AND job_type LIKE 'intelligence%%'",
+            (program_id,),
+        ).fetchone()
+    assert row is not None
+    return int(row[0])
 
 
 @pytest.mark.asyncio
-async def test_brief_stage_run_carries_the_video_intent() -> None:
+async def test_checked_brief_carries_the_video_intent() -> None:
     async with video_run() as run:
         outputs = run.cycle["outputs"]
-        for job_id in (outputs["research_job_id"], outputs["brief_job_id"]):
-            # Without the intent the brief run asked the RSS source for unstructured research, which
-            # it refuses, so the brief stage never finished.
-            job = (await run.http.get(f"/v1/intelligence/runs/{job_id}")).json()
-            assert job["state"] == "succeeded", job
-            brief = (await run.http.get(f"/v1/intelligence/briefs/{job['output']['content_brief_id']}")).json()
+        assert "brief_job_id" not in outputs
+        research = (await run.http.get(f"/v1/intelligence/runs/{outputs['research_job_id']}")).json()
+        assert research["state"] == "succeeded", research
+        assert research["output"]["content_brief_id"] == outputs["research_brief_id"]
+        for brief_id in (outputs["research_brief_id"], outputs["brief_id"]):
+            brief = (await run.http.get(f"/v1/intelligence/briefs/{brief_id}")).json()
             assert brief["content"]["video_intent"] == VIDEO_INTENT
             assert brief["content"]["research_plan"]["status"] == "findings_unreviewed"
+        checked = (await run.http.get(f"/v1/intelligence/briefs/{outputs['brief_id']}")).json()
+        # The claims the evidence gate checked are the research run's own.
+        assert checked["claim_ids"] and set(checked["claim_ids"]) <= set(research["output"]["claim_ids"])
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "Pipeline gap: the brief run fetches again, its excerpt claim's fingerprint includes the new "
-        "research_evidence ids, so it proposes a fresh unverified claim instead of the one the evidence "
-        "gate verified; the brief has no verified claims and the cycle holds at the brief."
-    ),
-)
 @pytest.mark.asyncio
 async def test_video_intent_run_reaches_creative_and_holds_with_a_production_plan() -> None:
     async with video_run() as run:
@@ -146,3 +169,32 @@ async def test_video_intent_run_reaches_creative_and_holds_with_a_production_pla
         # The same plan is reachable through the control plane the base drives.
         creative_run = await run.plane.get_creative(outputs["creative_job_id"])
         assert creative_run is not None and creative_run.output["production_plan"] == plan
+
+
+@pytest.mark.asyncio
+async def test_ordinary_cycle_runs_research_once() -> None:
+    niche = "Urban gardening"
+    async with base_stack(niche) as stack:
+        cycle_id = await _start_run(stack, niche, mode="approval", max_cycle_spend_micros=0)
+        for gate in ("evidence", "create"):
+            await _drive(stack.runtime, cycle_id)
+            cycle = (await stack.http.get(f"/v1/base/cycles/{cycle_id}")).json()
+            assert cycle["state"] == "waiting", cycle["timeline"][-1]["summary"]
+            approval = (await stack.http.get(f"/v1/base/approvals/{cycle['pending_approval_id']}")).json()
+            assert approval["gate"] == gate
+            decided = await stack.http.post(
+                f"/v1/base/approvals/{approval['approval_id']}/decision",
+                json={"action": "approve", "reason": "Checked", "subject_sha256": approval["subject_sha256"]},
+            )
+            assert decided.status_code == 200, decided.text
+        await _drive(stack.runtime, cycle_id)
+        cycle = (await stack.http.get(f"/v1/base/cycles/{cycle_id}")).json()
+        summaries = [entry["summary"] for entry in cycle["timeline"]]
+        assert cycle["state"] == "completed", summaries[-1]
+        # One research run per cycle: the brief step fetched nothing again.
+        assert _intelligence_jobs(stack.program_id) == 1
+        assert "The brief is written from the checked claims." in summaries
+        assert "brief_job_id" not in cycle["outputs"]
+        brief = (await stack.http.get(f"/v1/intelligence/briefs/{cycle['outputs']['brief_id']}")).json()
+        research = (await stack.http.get(f"/v1/intelligence/runs/{cycle['outputs']['research_job_id']}")).json()
+        assert brief["claim_ids"] and set(brief["claim_ids"]) <= set(research["output"]["claim_ids"])

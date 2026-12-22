@@ -99,7 +99,7 @@ def test_every_base_operation_parses_with_the_sdk_models(setup: tuple[sdk.BaseCl
     assert_all_sent(decided)
     assert decided.status == "approved" and decided.decided_by == "owner"
     after = client.get_cycle(cycle.cycle_id)
-    assert after.stage == "create_gate" and "brief_job_id" in after.outputs
+    assert after.stage == "create_gate" and "brief_id" in after.outputs and "brief_job_id" not in after.outputs
     assert any(entry.detail.get("turned_down") for entry in after.timeline)
 
     assert_all_sent(client.set_mode(goal.goal_id, "approval", {"publish": "person"}))

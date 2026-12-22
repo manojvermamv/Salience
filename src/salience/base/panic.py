@@ -13,7 +13,13 @@ from datetime import UTC, datetime, timedelta
 from salience.api.dependencies import ControlCreativeRun, ControlPlane, ControlPublicationRun
 from salience.base.budgets import BudgetPort
 from salience.base.contracts import Actor, Approval, Cycle, CycleState, Goal, Stage
-from salience.base.orchestrator import JOB_KEYS, RUN_TERMINAL, WAITING_SENTENCES, Orchestrator, plain_sentence
+from salience.base.orchestrator import (
+    RUN_TERMINAL,
+    WAITING_SENTENCES,
+    Orchestrator,
+    plain_sentence,
+    stage_job_id,
+)
 from salience.base.store import BaseStore, NotFound, utcnow
 
 logger = logging.getLogger("salience.base.panic")
@@ -258,7 +264,7 @@ class PanicService:
         age = now - datetime.fromisoformat(asked_at)
         if age > STOP_REQUEST_WINDOW:
             return None
-        if not await self._still_running(stage, cycle.data.get(JOB_KEYS[stage])):
+        if not await self._still_running(stage, stage_job_id(stage, cycle.data)):
             return None
         asked = "asking it to stop failed" if cycle.data.get("halt_failed") else "asked to stop"
         return stage, f"{asked} {_ago(age)}"

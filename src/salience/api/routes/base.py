@@ -141,7 +141,6 @@ _OUTPUT_KEYS = {
     "research_job_id": "research_job_id",
     "research_brief_id": "first_brief_id",
     "opportunity_id": "opportunity_id",
-    "brief_job_id": "brief_job_id",
     "brief_id": "brief_id",
     "creative_job_id": "creative_job_id",
     "ready_package_id": "ready_package_id",

@@ -6,7 +6,7 @@ writes and another reads are checked statically. They change no stored shape.
 
 from typing import Any, Literal, NotRequired, TypedDict, final
 
-JobKey = Literal["research_job_id", "brief_job_id", "creative_job_id", "publication_job_id"]
+JobKey = Literal["research_job_id", "creative_job_id", "publication_job_id"]
 HaltableStage = Literal["creative", "publication"]
 
 
@@ -29,11 +29,13 @@ class VerifiedClaim(TypedDict):
 
 
 class CycleData(TypedDict, total=False):
-    """What a cycle remembers between steps: the cycle's stored `data`. Every key may be missing."""
+    """What a cycle remembers between steps: the cycle's stored `data`. Every key may be missing.
+
+    Cycles saved before the brief was written from the checked claims may also hold `brief_job_id`; nothing reads it.
+    """
 
     attempts: dict[str, int]  # resumes used, per stage
     research_job_id: str
-    brief_job_id: str
     creative_job_id: str
     publication_job_id: str
     stage_started_at: str  # ISO time the current stage's run started

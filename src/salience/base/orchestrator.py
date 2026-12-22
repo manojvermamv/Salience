@@ -64,15 +64,19 @@ GOAL_BUDGET_SET_ASIDE = (
 )
 GOAL_BUDGET_UNAVAILABLE = "This goal's budget is missing or closed."
 NO_ALLOWANCE_REASON = "this cycle has no spending allowance"
+RECORD_NOT_FOUND_REASON = "a record it needs was not found"
+BRIEF_WRITTEN_SENTENCE = "The brief is written from the checked claims."
+NO_VERIFIED_CLAIMS_SENTENCE = "The brief has no verified claims, so nothing can be written."
 
 ZERO_SPEND_SENTENCE = (
     "The script passed its checks. Nothing was produced because this goal's spending limit is zero."
 )
 
 _GATES: dict[Stage, Gate] = {"evidence_gate": "evidence", "create_gate": "create", "publish_gate": "publish"}
+# The stages that start a run, and the cycle data key its job id is kept under. The brief stage starts none:
+# it writes the brief from the research run's checked claims in place.
 JOB_KEYS: dict[Stage, JobKey] = {
     "research": "research_job_id",
-    "brief": "brief_job_id",
     "creative": "creative_job_id",
     "publication": "publication_job_id",
 }
@@ -109,6 +113,23 @@ def plain_sentence(prefix: str, reason: Any) -> str:
     """Build a summary from outside text; ids in that text are replaced so summaries never carry them."""
     text = _UUID.sub("a record", str(reason or "")).strip().rstrip(".").strip()
     return f"{prefix}: {text}." if text else f"{prefix}."
+
+
+def _refusal_sentence(prefix: str, reason: str) -> str:
+    """A refusal that is already a sentence (capitalised, ending in ".") as it stands; a fragment after `prefix`.
+
+    Ids are replaced either way, so summaries never carry them.
+    """
+    text = _UUID.sub("a record", reason).strip()
+    if text[:1].isupper() and text.endswith("."):
+        return text
+    return plain_sentence(prefix, text)
+
+
+def stage_job_id(stage: Stage, data: CycleData) -> str | None:
+    """The id of the run this stage started, if it starts one and has; None for the brief stage, which starts none."""
+    key = JOB_KEYS.get(stage)
+    return data.get(key) if key else None
 
 
 class _StartFailed(Exception):
@@ -226,7 +247,7 @@ class Orchestrator:
             data = copy.deepcopy(cycle.data)
             attempts = data.setdefault("attempts", {})
             job_key = JOB_KEYS.get(cycle.stage)
-            earlier = await self._earlier_run(cycle.stage, data.get(job_key)) if job_key else None
+            earlier = await self._earlier_run(cycle.stage, stage_job_id(cycle.stage, data))
             if earlier is not None and earlier.state not in RUN_TERMINAL:
                 raise ValueError("The earlier run of this step has not stopped yet.")
             if earlier is None or earlier.state != "succeeded":
@@ -252,15 +273,16 @@ class Orchestrator:
         return saved
 
     async def _earlier_run(self, stage: Stage, job_id: str | None) -> Any:
-        if not job_id:
-            return None
+        """The run this stage started, read now; None when it started none (the brief stage never does)."""
         getters = {
             "research": self._control.get_intelligence,
-            "brief": self._control.get_intelligence,
             "creative": self._control.get_creative,
             "publication": self._control.get_publication,
         }
-        return await getters[stage](job_id)
+        get = getters.get(stage)
+        if not job_id or get is None:
+            return None
+        return await get(job_id)
 
     async def end(
         self, cycle_id: str, actor: Actor, *, summary: str = ENDED_SENTENCE, notify: bool = True
@@ -315,7 +337,7 @@ class Orchestrator:
             if cycle.stage == "research":
                 return await self._research(cycle, goal, data)
             if cycle.stage == "brief":
-                return await self._brief(cycle, goal, data)
+                return await self._brief(cycle, data)
             if cycle.stage == "creative":
                 return await self._creative(cycle, goal, data)
             return await self._publication(cycle, goal, data)
@@ -346,7 +368,7 @@ class Orchestrator:
         halt is still recorded (with `halt_failed`), so the status keeps listing the run until a read
         shows it ended.
         """
-        outcome = await self._cancel_run(stage, data.get(JOB_KEYS[stage]))
+        outcome = await self._cancel_run(stage, stage_job_id(stage, data))
         if outcome is None:
             return []
         data["halt_requested_at"] = self._clock().isoformat()
@@ -398,7 +420,7 @@ class Orchestrator:
         index = STAGES.index(cycle.stage)
         if cycle.stage in _GATES:
             index += 1
-        elif data.get(JOB_KEYS[cycle.stage]):
+        elif stage_job_id(cycle.stage, data):
             return False
         return index > STAGES.index(policy.last_stage(goal.spec.mode))
 
@@ -413,6 +435,7 @@ class Orchestrator:
         start: Callable[[str], Awaitable[Any]],
         get: Callable[[str], Awaitable[Any]],
     ) -> tuple[Any, bool]:
+        """Start the stage's run once, or read the one it started. Only stages in JOB_KEYS start a run."""
         job_key = JOB_KEYS[cycle.stage]
         job_id = data.get(job_key)
         if job_id:
@@ -421,7 +444,7 @@ class Orchestrator:
             run = await start(self._key(cycle, data))
         except KeyError as exc:
             # A KeyError's message is the missing key, usually an id; summaries never carry ids.
-            raise _StartFailed("a record it needs was not found") from exc
+            raise _StartFailed(RECORD_NOT_FOUND_REASON) from exc
         except (PermissionError, ValueError) as exc:
             raise _StartFailed(str(exc)) from exc
         data[job_key] = run.job_id
@@ -487,28 +510,27 @@ class Orchestrator:
             )
         return self._to(cycle, data, stage="evidence_gate", kind="stage_finished", summary="Research finished.")
 
-    async def _brief(self, cycle: Cycle, goal: Goal, data: CycleData) -> Step | None:
-        spec = goal.spec
-        run, started = await self._job(
-            cycle,
-            data,
-            lambda key: self._control.start_content_brief(
-                opportunity_id=data["opportunity_id"],
-                content_program_id=spec.content_program_id,
-                idempotency_key=key,
-                dry_run=True,
-                video_intent=spec.video_intent.model_dump(mode="json") if spec.video_intent else None,
-            ),
-            self._control.get_intelligence,
-        )
-        if run is None or run.state != "succeeded":
-            return await self._pending_or_failed(cycle, data, run, started)
-        brief_id = run.output.get("content_brief_id")
-        brief = await self._control.get_content_brief(brief_id) if brief_id else None
-        if brief is None or not brief.claim_ids:
-            return self._held(cycle, data, "The brief has no verified claims, so nothing can be written.")
-        data["brief_id"] = brief_id
-        return self._to(cycle, data, stage="create_gate", kind="stage_finished", summary="The brief is written.")
+    async def _brief(self, cycle: Cycle, data: CycleData) -> Step:
+        """Write the brief from the research run's own claims as they were checked; nothing is researched again.
+
+        It runs in place, so there is no run to wait for or cancel, and doing it again (after a lost save or a
+        resume) gives the same brief.
+        """
+        try:
+            brief = await self._control.issue_checked_brief(research_job_id=data["research_job_id"])
+        except KeyError:
+            # A KeyError's message is the missing key, usually an id; summaries never carry ids.
+            return self._brief_refused(cycle, data, RECORD_NOT_FOUND_REASON)
+        except (PermissionError, ValueError) as exc:
+            return self._brief_refused(cycle, data, str(exc))
+        if not brief.claim_ids:
+            return self._held(cycle, data, NO_VERIFIED_CLAIMS_SENTENCE)
+        data["brief_id"] = brief.brief_id
+        return self._to(cycle, data, stage="create_gate", kind="stage_finished", summary=BRIEF_WRITTEN_SENTENCE)
+
+    def _brief_refused(self, cycle: Cycle, data: CycleData, reason: str) -> Step:
+        summary = _refusal_sentence("The brief step could not start", reason)
+        return self._held(cycle, data, summary, {"reason": reason})
 
     async def _creative(self, cycle: Cycle, goal: Goal, data: CycleData) -> Step | None:
         spec = goal.spec

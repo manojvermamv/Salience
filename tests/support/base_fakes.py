@@ -68,12 +68,14 @@ class FakePipeline(InMemoryControlPlane):
         run = await InMemoryControlPlane.start_intelligence(self, **kwargs)
         claim_ids = self.evidence.claim_ids_for(kwargs["workspace_id"], kwargs["content_program_id"])
         brief_id = str(uuid4())
+        video_intent = kwargs.get("video_intent")
         self._briefs[brief_id] = ControlContentBrief(
             brief_id=brief_id,
             content_program_id=kwargs["content_program_id"],
             opportunity_id="opp-1",
             package_id=f"package-{brief_id}",
-            content={"niche": kwargs["niche"]},
+            # Like a real research brief, it carries the intent the run researched for.
+            content={"niche": kwargs["niche"], **({"video_intent": video_intent} if video_intent is not None else {})},
             claim_ids=sorted(self.evidence.verified),
         )
         run = replace(
