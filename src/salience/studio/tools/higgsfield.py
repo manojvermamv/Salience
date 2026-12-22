@@ -275,23 +275,39 @@ class HiggsfieldVideo:
         kept, ticket = (out_dir / f"{what}-{file_tag(key)}.json" for what in ("request", "accepted"))
         if ticket.is_file():
             return _working(ticket.read_text("utf-8"))
+        # Every worker that sends a request it did not write leaves a mark before it reads it. One that is refused
+        # deletes its request and then looks for marks. In this order neither can miss the other.
+        marks = f"again-{file_tag(key)}-"
+        mark = out_dir / f"{marks}{uuid4().hex}"
+        content: bytes | None = None
         first = False
         try:
-            if not kept.is_file():
-                request = await self._request(order, option)
-                first = save_first(kept, json.dumps(request).encode())
-            request = json.loads(kept.read_bytes())
+            while content is None:
+                if kept.is_file():
+                    content = _join(mark, kept)
+                    continue
+                fresh = json.dumps(await self._request(order, option)).encode()
+                first = save_first(kept, fresh)
+                content = fresh if first else None
+            request = json.loads(content)
             answer = await self._ask_api(request["path"], request["body"], start_key=_usable_key(key))
         except _KeyUsed:
             # There is a clip under this key, from a request that is not the kept one, and nothing says how it stands.
-            return self._unknown(key)
+            reason = f"{_SERVICE} already had an order under this name, and does not say what became of it."
+            return _unknown(key, reason)
         except _Refused as refused:
             if ticket.is_file():
                 return _working(ticket.read_text("utf-8"))  # another worker had more luck in the meantime
-            if kept.is_file() and not first:
-                # An earlier try sent this request, and it may have been accepted. This refusal says nothing of that.
-                raise ToolBroken(str(refused), may_have_started=True) from None
-            kept.unlink(missing_ok=True)  # nothing was accepted, so a later try may prepare it afresh
+            if first and content is not None:
+                kept.unlink(missing_ok=True)
+                alone = not any(out_dir.glob(marks + "*"))
+                if not alone:
+                    save_first(kept, content)  # the same request may still bring the other worker's clip back
+            else:
+                alone = not mark.exists() and not kept.is_file()
+            if not alone:
+                reason = f"{refused} Another try with this order may have been accepted."
+                return _unknown(key, reason, refused.wait_seconds)
             return Job(
                 job_id=key,
                 state="failed",
@@ -356,14 +372,12 @@ class HiggsfieldVideo:
             raise _Refused(f"{_SERVICE} did not take one of the given pictures.", "later", passing=True)
         return address
 
-    def _unknown(self, key: str) -> Job:
-        reason = f"{_SERVICE} already had an order under this name, and does not say what became of it."
-        return Job(job_id=key, state="unknown", reason=reason)
-
     async def look(self, job_id: str, out_dir: Path) -> Job:
-        if (out_dir / f"request-{file_tag(job_id)}.json").is_file():
-            return self._unknown(job_id)  # the service never gave this one a number, so it goes by its key
-        ticket = self._ticket(job_id)
+        # A start whose answer was unclear is known by its key, until the same key brings the service's number.
+        accepted, kept = (out_dir / f"{what}-{file_tag(job_id)}.json" for what in ("accepted", "request"))
+        if not accepted.is_file() and kept.is_file():
+            return _unknown(job_id, f"It is not known what became of this order at {_SERVICE}.")
+        ticket = self._ticket(accepted.read_text("utf-8") if accepted.is_file() else job_id)
         clip = out_dir / f"clip-{file_tag(ticket['request_id'])}.mp4"
         if clip.is_file():
             return _done(job_id, clip)
@@ -408,17 +422,20 @@ class HiggsfieldVideo:
         return _done(job_id, clip)
 
     async def cancel(self, job_id: str) -> Cancelled:
+        unclear = ToolBroken(f"It is not known whether {_SERVICE} stopped this clip.", may_have_started=True)
+        if not job_id.startswith("{"):
+            raise unclear  # the key of a start whose answer was unclear, and not a number to cancel by
         ticket = self._ticket(job_id)
         for pause in _CANCEL_PAUSES:
             await asyncio.sleep(pause)
             try:
                 answer = await self._web.ask("POST", ticket["cancel_url"], headers=self._key, seconds=10)
-                if answer.status in (200, 202):
+                if answer.status == 202:
                     return Cancelled(result="cancelled")
             except WebProblem:
                 pass
-            # Refused, or no clear answer. Only the job's own state says what became of it, and one that still waits
-            # can still be cancelled.
+            # Refused, or not the documented yes. Only the job's own state says what became of it, and one that still
+            # waits can still be cancelled.
             try:
                 status = (await self._state(ticket) or {}).get("status")
             except ToolBroken:
@@ -429,7 +446,7 @@ class HiggsfieldVideo:
                 return Cancelled(result="too_late")
             if status == "in_progress":
                 return Cancelled(result="still_running")
-        raise ToolBroken(f"It is not known whether {_SERVICE} stopped this clip.", may_have_started=True)
+        raise unclear
 
     def _own_address(self, given: object, number: str, what: str) -> str:
         """The address the service gave for a job, or the documented one if the key must not be sent there."""
@@ -493,7 +510,7 @@ class HiggsfieldVideo:
                 wait = retry_after(answer.headers)
                 raise _Refused(str(busy(_SERVICE, wait)), "later", passing=True, wait_seconds=wait)
             raise _Refused(sentence, "later", passing=True)
-        if starts and answer.status == 422 and not _lists_problems(answer):
+        if starts and answer.status == 422 and _says_key_used(answer):
             raise _KeyUsed(str(refused), "never")
         raise refused
 
@@ -501,10 +518,23 @@ class HiggsfieldVideo:
 # --- What an answer means
 
 
-def _lists_problems(answer: Answer) -> bool:
-    """Whether a 422 is about the fields of a request. The other kind, that its key was used before, is one sentence."""
-    said = answer.json()
-    return isinstance(said, dict) and isinstance(said.get("detail"), list)
+def _says_key_used(answer: Answer) -> bool:
+    """Whether a 422 is about a key that an earlier request had, and not about this request. Only its words tell."""
+    said = json.dumps(answer.json()).lower()
+    return "idempotency" in said and "used" in said
+
+
+def _join(mark: Path, kept: Path) -> bytes | None:
+    """Mark that one more worker sends the kept request, and read it. None when it was deleted just now."""
+    try:
+        save(mark, b"")
+    except WebProblem as full:
+        raise ToolBroken(str(full), may_have_started=True) from None  # the one who wrote it may have a clip
+    try:
+        return kept.read_bytes()
+    except FileNotFoundError:
+        mark.unlink()
+        return None
 
 
 def _refusal(answer: Answer) -> _Refused | None:
@@ -531,6 +561,10 @@ def _not_reached(problem: WebProblem) -> _Refused:
     if problem.kind == "not_allowed":
         return _Refused(str(problem), "never")
     return _Refused(str(problem), "later", passing=True, wait_seconds=problem.wait_seconds)
+
+
+def _unknown(job_id: str, reason: str, wait_seconds: float | None = None) -> Job:
+    return Job(job_id=job_id, state="unknown", reason=reason, wait_seconds=wait_seconds)
 
 
 def _working(job_id: str) -> Job:

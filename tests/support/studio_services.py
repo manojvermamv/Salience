@@ -341,6 +341,9 @@ class Higgsfield(StandIn):
     def starts_a_job(self, asked: Asked) -> bool:
         return "idempotency-key" in asked.headers
 
+    def starts(self) -> int:
+        return sum(self.starts_a_job(asked) for asked in self.asked)
+
     def move(self, status: str, only: str | None = None) -> None:
         """Every job, or only one, goes on to `status`. One that was cancelled stays so."""
         for name, job in self.jobs.items():
@@ -431,14 +434,19 @@ class Higgsfield(StandIn):
 
 class ElevenLabs(StandIn):
     KEY = "sk_el_secret_2718"
-    NARRATOR = "WQP7cQUF5aAS6Axh5yaa"
+    # One of the service's lasting voices. The docs keep these in the Voice Library, where only professional copies are.
+    LIBRARY_NARRATOR = "WQP7cQUF5aAS6Axh5yaa"
 
     def __init__(self) -> None:
         super().__init__()
         shared = {"status": "copied", "rate": None, "fiat_rate": None, "category": "professional"}
         self.voices: dict[str, dict[str, Any]] = {
-            # Nobody outside an account can see how the service marks this one.
-            self.NARRATOR: {"name": "Elara - Crisp Pro Narrator", "category": "premade", "is_owner": False},
+            self.LIBRARY_NARRATOR: {
+                "name": "Elara - Crisp Pro Narrator",
+                "category": "professional",
+                "is_owner": False,
+                "sharing": shared,
+            },
             "OwnDesign1": {"name": "Our narrator", "category": "generated", "is_owner": True, "sharing": None},
             "Copied1": {"category": "cloned", "is_owner": True},
             "Studio1": {"category": "high_quality", "is_owner": True},  # a professional copy of studio quality
@@ -462,6 +470,8 @@ class ElevenLabs(StandIn):
         if (asked.method, asked.path) == ("GET", "/v1/models"):
             names = ("eleven_multilingual_v2", "eleven_v4")
             return json_reply([{"model_id": name, "can_do_text_to_speech": True} for name in names])
+        if (asked.method, asked.path) == ("GET", "/v2/voices"):
+            return self._list_voices(asked.query)
         if asked.method == "GET" and asked.path.startswith("/v1/voices/"):
             name = asked.path.removeprefix("/v1/voices/")
             if name not in self.voices:
@@ -472,6 +482,15 @@ class ElevenLabs(StandIn):
         if (asked.method, asked.path) == ("POST", "/v1/music"):
             return self._compose(asked)
         return self._error(404, "not_found", "not_found")
+
+    def _list_voices(self, query: dict[str, str]) -> Reply:
+        size = int(query.get("page_size", "10"))
+        assert 0 < size <= 100
+        first = int(query.get("next_page_token", "0"))
+        every = [{"voice_id": name, **about} for name, about in self.voices.items()]
+        more = first + size < len(every)
+        page = {"voices": every[first : first + size], "has_more": more, "total_count": len(every)}
+        return json_reply({**page, "next_page_token": str(first + size) if more else None})
 
     def _speak(self, asked: Asked) -> Reply:
         assert asked.path.split("/")[3] in self.voices

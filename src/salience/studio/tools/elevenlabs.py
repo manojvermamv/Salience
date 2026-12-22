@@ -58,9 +58,7 @@ _SPEECH_MODEL = "eleven_multilingual_v2"
 _SPEECH_MICROS = 80_000  # for 1,000 characters
 _SPEEDS = (0.7, 1.2)
 _LANGUAGES = tuple("en ja zh de hi fr ko pt it es id nl tr fil pl sv bg ro ar cs el fi hr ms sk da ta uk ru".split())
-# "Elara - Crisp Pro Narrator". It is one of the voices the service promises to keep; its older default voices end on
-# 2026-12-31.
-_NARRATOR = "WQP7cQUF5aAS6Axh5yaa"
+_VOICE_PAGES = 10  # of 100 voices each
 
 # Music. The oldest model, which is used when none is named, ends on 2027-01-31.
 _MUSIC_MODEL = "music_v2_5"
@@ -124,11 +122,11 @@ class _ElevenLabs:
         # There is a job number only once the answer has come.
         return Cancelled(result="too_late")
 
-    async def _ask_free(self, path: str) -> Answer:
+    async def _ask_free(self, path: str, params: Mapping[str, str] | None = None) -> Answer:
         if self._key is None:
             raise _Refused(f"There is no key for {_SERVICE}.", "never")
         try:
-            answer = await self._web.ask("GET", self._api + path, headers=self._key)
+            answer = await self._web.ask("GET", self._api + path, params=params, headers=self._key)
         except WebProblem as problem:
             raise _not_reached(problem) from None
         if answer.status != 200:
@@ -136,21 +134,34 @@ class _ElevenLabs:
         return answer
 
     async def _pay_once(
-        self, key: str, out_dir: Path, path: str, body: dict[str, Any], *, params: dict[str, str], seconds: float
+        self,
+        key: str,
+        option: Option,
+        out_dir: Path,
+        path: str,
+        body: dict[str, Any],
+        *,
+        params: dict[str, str],
+        seconds: float,
     ) -> Job:
-        """Send a request that costs money, unless one was already sent under this key."""
+        """Send a request that costs money, unless one was already sent under this key or its price is not known."""
         result, noted = _notes(key, out_dir)
         if result.is_file():
             return Job.model_validate_json(result.read_bytes())
+        sent = ToolBroken(f"It is not known whether {_SERVICE} already made this.", may_have_started=True)
+        if noted.is_file():
+            raise sent  # before anything that could end as a refusal
         try:
             if self._key is None:
                 raise _Refused(f"There is no key for {_SERVICE}.", "never")
+            if option.price_micros is None:
+                raise _Refused(f"{_SERVICE} did not say what this would cost.", "never")
             try:
                 room_for(out_dir, _SOUND_BYTES)
             except WebProblem as full:
                 raise _Refused(str(full), "later") from None
             if not save_first(noted, b"{}"):
-                raise ToolBroken(f"It is not known whether {_SERVICE} already made this.", may_have_started=True)
+                raise sent
             try:
                 answer = await self._web.ask(
                     "POST",
@@ -220,11 +231,12 @@ class ElevenLabsVoice(_ElevenLabs):
             return Plan(why_not=f"{_SERVICE} speaks between {slowest} and {fastest} times the normal speed.")
         if re.split("[-_]", order.language.lower())[0] not in _LANGUAGES:
             return Plan(why_not=f"{_SERVICE} does not speak this language with the model used here.")
-        voice = order.voice or _NARRATOR
         try:
-            about = await self._about(voice)
+            about = await (self._first_ready() if order.voice is None else self._about(order.voice))
         except _Refused as refused:
             return Plan(why_not=str(refused), ask_again=refused.passing)
+        if about is None and order.voice is None:
+            return Plan(why_not=f"Choose a voice for {_SERVICE}: this account has none that is ready-made.")
         if about is None:
             return Plan(why_not=f"{_SERVICE} does not have the voice that was asked for.")
         if not _is_nobodys_copy(about):
@@ -232,11 +244,33 @@ class ElevenLabsVoice(_ElevenLabs):
             return Plan(why_not=only)
         left_out = ("It cannot be told how to speak, so that wish is left out.",) if order.manner else ()
         option = Option(
-            settings={"model": _SPEECH_MODEL, "voice": voice},
+            settings={"model": _SPEECH_MODEL, "voice": order.voice or about["voice_id"]},
             price_micros=_speech_price(len(order.text), _rate(about)),
             differs=left_out,
         )
         return Plan(options=(option,))
+
+    async def _first_ready(self) -> dict[str, Any] | None:
+        """What the service says of the account's first voice that may be used and whose price is known.
+
+        No voice is built in: the service's old ready-made ones end on 2026-12-31, and the ones that follow them are
+        in its library, among copies of real people. The oldest comes first, so that a new voice changes nothing.
+        """
+        question = {"page_size": "100", "sort": "created_at_unix", "sort_direction": "asc"}
+        for _ in range(_VOICE_PAGES):
+            page = (await self._ask_free("/v2/voices", question)).json()
+            voices = page.get("voices") if isinstance(page, dict) else None
+            if not isinstance(voices, list):
+                raise _Refused(f"{_SERVICE} did not give a usable answer.", "later", passing=True)
+            for about in voices:
+                if isinstance(about, dict) and _is_voice(str(about.get("voice_id"))) and _is_nobodys_copy(about):
+                    if _rate(about) is not None:
+                        return about
+            following = page.get("next_page_token")
+            if page.get("has_more") is not True or not isinstance(following, str):
+                break
+            question["next_page_token"] = following
+        return None
 
     async def _about(self, voice: str) -> dict[str, Any] | None:
         """What the service says of a voice, or None when it has no such voice."""
@@ -262,7 +296,8 @@ class ElevenLabsVoice(_ElevenLabs):
         if order.seed is not None:
             body["seed"] = order.seed
         path = f"/v1/text-to-speech/{voice}/with-timestamps"
-        return await self._pay_once(key, out_dir, path, body, params={"output_format": "mp3_44100_128"}, seconds=150)
+        params = {"output_format": "mp3_44100_128"}
+        return await self._pay_once(key, option, out_dir, path, body, params=params, seconds=150)
 
     def _keep(self, key: str, answer: Answer, out_dir: Path) -> Job:
         said = answer.json()
@@ -324,7 +359,7 @@ class ElevenLabsMusic(_ElevenLabs):
         if not isinstance(prompt, str) or not isinstance(length, int):
             raise ToolBroken("This plan was not made by this tool.")
         body = {"prompt": prompt, "music_length_ms": length, "model_id": _MUSIC_MODEL, "force_instrumental": True}
-        return await self._pay_once(key, out_dir, "/v1/music", body, params={}, seconds=400)
+        return await self._pay_once(key, option, out_dir, "/v1/music", body, params={}, seconds=400)
 
     def _keep(self, key: str, answer: Answer, out_dir: Path) -> Job:
         return _finished(key, answer.body, out_dir)
@@ -422,7 +457,7 @@ def _words(alignment: object) -> tuple[WordTime, ...]:
             elif text:
                 words.append(WordTime(text=text, start_ms=round(start * 1000), end_ms=round(end * 1000)))
                 text = ""
-    except (AttributeError, TypeError, ValueError):
+    except (AttributeError, TypeError, ValueError, OverflowError):
         return ()
     return tuple(words)
 
