@@ -4,7 +4,7 @@ from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from secrets import token_hex
 from typing import Protocol
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from fastapi import HTTPException, Request, status
 from temporalio.client import Client
@@ -32,6 +32,11 @@ from salience.workflows.publication import (
 from salience.workflows.persistence import CanonicalJobStore
 from salience.workflows.schedules import ScheduleRequest, TemporalScheduleService
 from salience.creative.repository import CreativeRepository
+from salience.intelligence.checked_brief import (
+    BRIEF_NOT_FOUND,
+    CheckedBriefUnavailable,
+    issue_checked_brief as reissue_research_brief,
+)
 from salience.intelligence.repository import IntelligenceRepository
 from salience.publication.repository import PublicationRepository
 
@@ -116,6 +121,25 @@ class ControlContentBrief:
     claim_ids: list[str]
 
 
+# A research run recorded before runs listed their claim ids cannot give a checked brief.
+PRE_UPDATE_RESEARCH = "This cycle's research ran before an update; end the cycle and start a new one."
+
+
+def _research_brief_and_claims(
+    run: ControlIntelligenceRun | None, research_job_id: str
+) -> tuple[str, list[str]]:
+    """What a checked brief is made from: the research run's first brief and its claim ids."""
+    if run is None:
+        raise KeyError(research_job_id)
+    # Only a missing key means an old run; an empty list is a run that proposed no claims.
+    if "claim_ids" not in run.output:
+        raise ValueError(PRE_UPDATE_RESEARCH)
+    brief_id = run.output.get("content_brief_id")
+    if not brief_id:
+        raise CheckedBriefUnavailable("The research run wrote no brief.")
+    return str(brief_id), [str(claim_id) for claim_id in run.output["claim_ids"]]
+
+
 class ControlPlane(Protocol):
     async def start_dummy(self, *, dry_run: bool, idempotency_key: str) -> ControlJob: ...
 
@@ -149,6 +173,10 @@ class ControlPlane(Protocol):
         dry_run: bool,
         video_intent: dict[str, object] | None = None,
     ) -> ControlIntelligenceRun: ...
+
+    async def issue_checked_brief(self, *, research_job_id: str) -> ControlContentBrief:
+        """The research run's brief again, with its claims as checked now; no research is repeated."""
+        ...
 
     async def get_content_brief(self, brief_id: str) -> ControlContentBrief | None: ...
 
@@ -278,6 +306,7 @@ class InMemoryControlPlane:
                 "niche": niche,
                 "idempotency_key": idempotency_key,
                 "selected_opportunity_id": selected_opportunity_id,
+                "claim_ids": [],
                 **({"video_intent": video_intent} if video_intent is not None else {}),
             },
         )
@@ -360,6 +389,29 @@ class InMemoryControlPlane:
         )
         self._creative_runs[run.job_id] = run
         return run
+
+    async def issue_checked_brief(self, *, research_job_id: str) -> ControlContentBrief:
+        # No claim statuses here, so the research brief's claims are kept.
+        research, _ = self._research_records(research_job_id)
+        return self._store_checked_brief(research, research.claim_ids)
+
+    def _research_records(self, research_job_id: str) -> tuple[ControlContentBrief, list[str]]:
+        brief_id, claim_ids = _research_brief_and_claims(
+            self._intelligence_runs.get(research_job_id), research_job_id
+        )
+        research = self._briefs.get(brief_id)
+        if research is None:
+            raise CheckedBriefUnavailable(BRIEF_NOT_FOUND)
+        return research, claim_ids
+
+    def _store_checked_brief(
+        self, research: ControlContentBrief, claim_ids: list[str]
+    ) -> ControlContentBrief:
+        # Keyed like the real brief, so a re-run with the same claims gives the same brief.
+        key = json.dumps([research.brief_id, sorted(claim_ids)])
+        brief = replace(research, brief_id=str(uuid5(NAMESPACE_URL, key)), claim_ids=list(claim_ids))
+        self._briefs[brief.brief_id] = brief
+        return brief
 
     async def get_content_brief(self, brief_id: str) -> ControlContentBrief | None:
         return self._briefs.get(brief_id)
@@ -770,6 +822,28 @@ class TemporalControlPlane:
                 "idempotency_key": idempotency_key,
             },
         )
+
+    async def issue_checked_brief(self, *, research_job_id: str) -> ControlContentBrief:
+        brief_id, claim_ids = _research_brief_and_claims(
+            await self.get_intelligence(research_job_id), research_job_id
+        )
+        research_brief = await self.get_content_brief(brief_id)
+        if research_brief is None:
+            raise CheckedBriefUnavailable(BRIEF_NOT_FOUND)
+        # The run's output names the brief; its job row says which program the run was for.
+        workflow_run_id = await self._store.workflow_run_id_for_job(research_job_id)
+        if workflow_run_id is None:
+            raise KeyError(research_job_id)
+        research_run = await self._store.run_for_workflow(workflow_run_id)
+        if research_brief.content_program_id != str(research_run.content_program_id):
+            raise CheckedBriefUnavailable("The research run's brief belongs to another program.")
+        checked_id = await reissue_research_brief(
+            self._intelligence, research_brief_id=brief_id, claim_ids=claim_ids
+        )
+        checked = await self.get_content_brief(checked_id)
+        if checked is None:
+            raise RuntimeError("the checked brief is not inspectable")
+        return checked
 
     async def get_content_brief(self, brief_id: str) -> ControlContentBrief | None:
         details = await self._intelligence.brief_details(brief_id)

@@ -66,6 +66,7 @@ class FakePipeline(InMemoryControlPlane):
         if existing is not None:
             return existing
         run = await InMemoryControlPlane.start_intelligence(self, **kwargs)
+        claim_ids = self.evidence.claim_ids_for(kwargs["workspace_id"], kwargs["content_program_id"])
         brief_id = str(uuid4())
         self._briefs[brief_id] = ControlContentBrief(
             brief_id=brief_id,
@@ -78,7 +79,12 @@ class FakePipeline(InMemoryControlPlane):
         run = replace(
             run,
             state=self._state(stage),
-            output={**run.output, "opportunity_ids": ["opp-1"], "content_brief_id": brief_id},
+            output={
+                **run.output,
+                "opportunity_ids": ["opp-1"],
+                "content_brief_id": brief_id,
+                "claim_ids": claim_ids,
+            },
         )
         self._intelligence_runs[run.job_id] = run
         return run
@@ -133,6 +139,18 @@ class FakePipeline(InMemoryControlPlane):
             selected_opportunity_id=opportunity_id,
             video_intent=video_intent,
         )
+
+    async def issue_checked_brief(self, *, research_job_id: str) -> ControlContentBrief:
+        await self._record("issue_checked_brief", research_job_id)
+        research, claim_ids = self._research_records(research_job_id)
+        program = next(
+            p for p in self._content_programs.values() if p.content_program_id == research.content_program_id
+        )
+        verified = {
+            claim["claim_id"]
+            for claim in await self.evidence.verified_claims(program.workspace_id, program.content_program_id)
+        }
+        return self._store_checked_brief(research, [i for i in claim_ids if i in verified])
 
     async def start_creative(self, **kwargs) -> ControlCreativeRun:
         key = kwargs["idempotency_key"]

@@ -388,6 +388,14 @@ class InMemoryEvidence:
         }
         return claim_id
 
+    def claim_ids_for(self, workspace_id: str, content_program_id: str) -> list[str]:
+        """Every claim of the program, whatever its status, in the order added."""
+        return [
+            claim_id
+            for claim_id, c in self._claims.items()
+            if c["workspace_id"] == workspace_id and c["program_id"] == content_program_id
+        ]
+
     async def pending_claims(self, workspace_id: str, content_program_id: str) -> list[ClaimView]:
         return [
             ClaimView(

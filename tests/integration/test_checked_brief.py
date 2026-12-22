@@ -12,6 +12,7 @@ import pytest
 from temporalio.client import Client
 
 from salience.agents.fixtures import fixture_agent_service
+from salience.api.dependencies import TemporalControlPlane
 from salience.base.postgres import PostgresEvidence
 from salience.intelligence.briefs import ContentBriefAssembler
 from salience.intelligence.checked_brief import CheckedBriefUnavailable, issue_checked_brief
@@ -45,6 +46,7 @@ class ResearchRun:
     program_id: str
     brief_id: str
     claim_ids: list[str]
+    job_id: str = ""  # only a run of the real workflow has one
 
 
 async def new_program(niche: str = "Desk plants") -> tuple[str, str]:
@@ -361,7 +363,9 @@ async def real_research_run(*, video: bool) -> ResearchRun:
             id=workflow_id, task_queue=queue,
         )
     assert result.state == "completed" and result.content_brief_id and result.claim_ids
-    return ResearchRun(workspace_id, program_id, result.content_brief_id, list(result.claim_ids))
+    return ResearchRun(
+        workspace_id, program_id, result.content_brief_id, list(result.claim_ids), job_id=result.job_id
+    )
 
 
 @pytest.mark.asyncio
@@ -388,3 +392,44 @@ async def test_only_claim_fields_differ_from_a_real_research_brief(video: bool) 
     assert brief["provenance"]["package_fingerprint"] == research["provenance"]["package_fingerprint"]
     assert brief["provenance"]["supersedes_brief_key"] == research["brief_key"]
     assert brief["trace_id"] == research["trace_id"]
+
+
+def control_plane() -> TemporalControlPlane:
+    return TemporalControlPlane(
+        database_url=DATABASE_URL, temporal_target=os.environ["TEST_TEMPORAL_TARGET"], task_queue="unused"
+    )
+
+
+@pytest.mark.asyncio
+async def test_control_plane_issues_the_checked_brief_of_a_research_job() -> None:
+    run = await real_research_run(video=True)
+    await PostgresEvidence(DATABASE_URL).verify_claims(run.workspace_id, run.program_id, run.claim_ids, "owner")
+
+    brief = await control_plane().issue_checked_brief(research_job_id=run.job_id)
+
+    assert brief.brief_id != run.brief_id
+    assert brief.content_program_id == run.program_id
+    assert brief.claim_ids == run.claim_ids
+    assert brief.content["required_claims"] and brief.content["prohibited_claims"] == []
+    assert await control_plane().issue_checked_brief(research_job_id=run.job_id) == brief
+    with pytest.raises(KeyError):
+        await control_plane().issue_checked_brief(research_job_id=str(uuid4()))
+
+
+@pytest.mark.asyncio
+async def test_control_plane_refuses_a_brief_of_another_program() -> None:
+    run = await real_research_run(video=False)
+    other = await research_records("Another program's claim.", program=await second_program(run.workspace_id))
+    with psycopg.connect(DATABASE_URL) as connection:
+        connection.execute(
+            "UPDATE jobs SET output_payload = output_payload || jsonb_build_object('content_brief_id', %s::text)"
+            " WHERE id = %s",
+            (other.brief_id, run.job_id),
+        )
+    before = (brief_rows(run.program_id), brief_rows(other.program_id))
+
+    with pytest.raises(CheckedBriefUnavailable) as error:
+        await control_plane().issue_checked_brief(research_job_id=run.job_id)
+
+    assert str(error.value) == "The research run's brief belongs to another program."
+    assert (brief_rows(run.program_id), brief_rows(other.program_id)) == before

@@ -1,11 +1,20 @@
-"""The brief run a control plane starts keeps the goal's video intent."""
+"""The brief run keeps the goal's video intent; a checked brief is re-issued from a research run."""
 
+from dataclasses import replace
 from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
 
-from salience.api.dependencies import ControlIntelligenceRun, InMemoryControlPlane, TemporalControlPlane
+from salience.api.dependencies import (
+    ControlContentBrief,
+    ControlIntelligenceRun,
+    InMemoryControlPlane,
+    TemporalControlPlane,
+)
+from salience.base.store import InMemoryEvidence
+from salience.intelligence.checked_brief import CheckedBriefUnavailable
+from support.base_fakes import FakePipeline
 
 INTENT: dict[str, object] = {"contract_version": "VideoIntent@v1", "objective": "o"}
 
@@ -56,3 +65,135 @@ async def test_temporal_brief_run_forwards_video_intent(intent: dict[str, object
         "selected_opportunity_id": "opp-1",
         "video_intent": intent,
     }
+
+
+PRE_UPDATE = "This cycle's research ran before an update; end the cycle and start a new one."
+
+
+def _research_run(output: dict[str, object]) -> ControlIntelligenceRun:
+    return ControlIntelligenceRun(job_id="job-1", state="succeeded", dry_run=True, trace_id="t", output=output)
+
+
+@pytest.mark.asyncio
+async def test_in_memory_checked_brief_copies_the_research_brief() -> None:
+    plane = InMemoryControlPlane()
+    research = ControlContentBrief(
+        brief_id="brief-1", content_program_id="p1", opportunity_id="opp-1", package_id="pkg-1",
+        content={"topic": "tea"}, claim_ids=["c1", "c2"],
+    )
+    plane._briefs[research.brief_id] = research
+    plane._intelligence_runs["job-1"] = _research_run({"content_brief_id": "brief-1", "claim_ids": ["c1", "c2"]})
+
+    checked = await plane.issue_checked_brief(research_job_id="job-1")
+
+    assert checked.brief_id != research.brief_id
+    assert replace(checked, brief_id=research.brief_id) == research
+    assert await plane.get_content_brief(checked.brief_id) == checked
+    # Issuing again (a re-run after a lost save) gives the same brief.
+    assert await plane.issue_checked_brief(research_job_id="job-1") == checked
+
+
+@pytest.mark.asyncio
+async def test_in_memory_research_run_always_records_claim_ids() -> None:
+    plane = InMemoryControlPlane()
+    workspace = await plane.create_workspace(slug="w", display_name="W")
+    program = await plane.create_content_program(
+        workspace_id=workspace.workspace_id, slug="p", name="P", niche="tea"
+    )
+    run = await plane.start_intelligence(
+        workspace_id=workspace.workspace_id, content_program_id=program.content_program_id,
+        niche="tea", dry_run=True, idempotency_key="k",
+    )
+    assert run.output["claim_ids"] == []
+    with pytest.raises(CheckedBriefUnavailable, match="^The research run wrote no brief.$"):
+        await plane.issue_checked_brief(research_job_id=run.job_id)
+
+
+def _temporal_plane(run: ControlIntelligenceRun | None) -> TemporalControlPlane:
+    plane = TemporalControlPlane(database_url="postgresql://unused", temporal_target="unused", task_queue="q")
+    plane.get_intelligence = AsyncMock(return_value=run)  # type: ignore[method-assign]
+    return plane
+
+
+def _in_memory_plane(run: ControlIntelligenceRun | None) -> InMemoryControlPlane:
+    plane = InMemoryControlPlane()
+    if run is not None:
+        plane._intelligence_runs[run.job_id] = run
+    return plane
+
+
+def _fake_plane(run: ControlIntelligenceRun | None) -> FakePipeline:
+    plane = FakePipeline(InMemoryEvidence())
+    if run is not None:
+        plane._intelligence_runs[run.job_id] = run
+    return plane
+
+
+PLANES = pytest.mark.parametrize(
+    "plane_for", [_in_memory_plane, _fake_plane, _temporal_plane], ids=["memory", "fake", "temporal"]
+)
+
+
+@PLANES
+@pytest.mark.asyncio
+async def test_unknown_research_run_is_a_key_error(plane_for: Any) -> None:
+    with pytest.raises(KeyError, match="job-1"):
+        await plane_for(None).issue_checked_brief(research_job_id="job-1")
+
+
+@PLANES
+@pytest.mark.asyncio
+async def test_pre_update_research_run_is_refused(plane_for: Any) -> None:
+    plane = plane_for(_research_run({"content_brief_id": "brief-1"}))
+    with pytest.raises(ValueError) as error:
+        await plane.issue_checked_brief(research_job_id="job-1")
+    assert str(error.value) == PRE_UPDATE
+
+
+@PLANES
+@pytest.mark.asyncio
+@pytest.mark.parametrize("output", [{"claim_ids": []}, {"claim_ids": [], "content_brief_id": None}])
+async def test_research_run_without_a_brief_is_refused(plane_for: Any, output: dict[str, object]) -> None:
+    with pytest.raises(CheckedBriefUnavailable) as error:
+        await plane_for(_research_run(output)).issue_checked_brief(research_job_id="job-1")
+    assert str(error.value) == "The research run wrote no brief."
+
+
+async def _fake_research(plane: FakePipeline) -> ControlIntelligenceRun:
+    plane.register("w1", "p1")
+    return await plane.start_intelligence(
+        workspace_id="w1", content_program_id="p1", niche="tea", dry_run=True, idempotency_key="k"
+    )
+
+
+@pytest.mark.asyncio
+async def test_fake_checked_brief_uses_the_research_claims_as_checked_now() -> None:
+    evidence = InMemoryEvidence()
+    plane = FakePipeline(evidence)
+    keep = evidence.add("w1", "p1", "kept")
+    drop = evidence.add("w1", "p1", "rejected")
+    pending = evidence.add("w1", "p1", "unchecked")
+    evidence.add("w1", "other", "another program's")
+    run = await _fake_research(plane)
+    assert run.output["claim_ids"] == [keep, drop, pending]
+
+    later = evidence.add("w1", "p1", "proposed after research")
+    await evidence.verify_claims("w1", "p1", [keep, drop, later], "owner")
+    await evidence.reject_claims("w1", "p1", [drop])
+    checked = await plane.issue_checked_brief(research_job_id=run.job_id)
+
+    assert checked.claim_ids == [keep]
+    assert checked.brief_id != run.output["content_brief_id"]
+    assert await plane.get_content_brief(checked.brief_id) == checked
+    assert await plane.issue_checked_brief(research_job_id=run.job_id) == checked
+    assert plane.calls[-1] == ("issue_checked_brief", run.job_id)
+
+
+@pytest.mark.asyncio
+async def test_fake_checked_brief_honours_start_errors() -> None:
+    plane = FakePipeline(InMemoryEvidence())
+    run = await _fake_research(plane)
+    plane.start_errors["issue_checked_brief"] = RuntimeError("down")
+    with pytest.raises(RuntimeError, match="down"):
+        await plane.issue_checked_brief(research_job_id=run.job_id)
+    assert plane.calls[-1] == ("issue_checked_brief", run.job_id)
