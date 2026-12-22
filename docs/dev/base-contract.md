@@ -38,12 +38,21 @@ A person answering an evidence request may add `rejected_claim_ids`. Each id mus
 
 A turned-down claim is final. Nobody is asked about it again, and no rule, AI reviewer or later research run can verify it. Only a person's rejection marks claims. Claims are marked when the person decides, not when the cycle next moves, so ending or stopping the cycle first, or a cycle parked and resumed in between, loses nothing. The timeline names the claims kept and turned down by their text. When every claim of the program has been turned down, the cycle is held with "Every claim for this program was turned down."
 
+## The brief step
+
+A cycle has one research run; the brief step fetches nothing again. It writes the brief from the claims that run proposed, each with its status as it is now: verified claims are required, and rejected or unchecked claims never are. It runs in place, so there is no brief run to wait for or stop, and running it again (after a lost save or a resume) gives the same brief.
+
+- When the verified claims are the same as when research wrote its own brief, `brief_id` equals `research_brief_id`.
+- Only the required claims are guaranteed current. A reused brief keeps the rest as first written, including its prohibited claims and claim review queue.
+- With no verified claim, the cycle is held with "The brief has no verified claims, so nothing can be written."
+- A cycle whose research ran before the update that records claim ids is held with "This cycle's research ran before an update; end the cycle and start a new one."
+
 ## What no mode can switch off
 
 - Stopping a goal or ending a cycle cancels open requests, starts no further stage, and asks a running creative or publication run to stop. A run checks for that between its own stages, so a provider call already under way finishes its current stage first; unused reservations are then released. The timeline says "The creative step was asked to stop." and never claims the run stopped. `GET /status` lists it until it has.
 - If the request to stop cannot be sent, the cycle still stops, the error is logged, and the timeline says "The creative step could not be asked to stop; it may still be running." (or "The publishing step ..."). `GET /status` lists it the same way until the run reads as ended.
 - Stopping a goal ends every unfinished cycle of it, held ones included, and closes their budgets at once.
-- Research and brief runs are not asked to stop: they finish on their own and the cycle moves no further. Nothing they do spends money today.
+- Research runs are not asked to stop: they finish on their own and the cycle moves no further. Nothing they do spends money today.
 - Stopping relies on one API process running the background runner. Steps on a cycle are serialised by a lock inside that process, so a stop waits for a step already under way; a runner in a second process could start a step the stop never waits for.
 - Creative work never starts from a brief without a verified claim.
 - A spending limit of zero means dry runs only. A real run needs a budget, and spends only from its cycle's own budget (see below).
@@ -129,7 +138,7 @@ All routes are under `/v1/base` and take `Authorization: Bearer <token>`.
 
 A goal spec can also carry `max_cycles` (at least 1; a one-off run sets it to 1) and `video_intent` (a `VideoIntent@v1`, passed to the research step). Starting a cycle past `max_cycles` is refused with 422 "This goal has used all its cycles." Lists are not paged yet.
 
-A cycle view has `outputs`: whichever of `research_job_id`, `research_brief_id` (the brief the research run wrote), `opportunity_id`, `brief_job_id` (the brief stage's run), `brief_id` (the brief stage's brief, once it has verified claims), `creative_job_id`, `ready_package_id` and `publication_job_id` the cycle has recorded. A goal's cycle list (`GET /goals/{id}/cycles`, `content base goal cycles`) shows the same fields without the timeline. Use them with the read routes and commands (`content intelligence inspect`, `content creative inspect`, and so on). Its timeline entries carry `detail`: who decided, which claims were kept or turned down, and spend lines. Timeline summaries never contain ids.
+A cycle view has `outputs`: whichever of `research_job_id`, `research_brief_id` (the brief the research run wrote), `opportunity_id`, `brief_id` (the brief written from the checked claims, once it has a verified one), `creative_job_id`, `ready_package_id` and `publication_job_id` the cycle has recorded. A goal's cycle list (`GET /goals/{id}/cycles`, `content base goal cycles`) shows the same fields without the timeline. Use them with the read routes and commands (`content intelligence inspect`, `content creative inspect`, and so on). Its timeline entries carry `detail`: who decided, which claims were kept or turned down, and spend lines. Timeline summaries never contain ids.
 
 Path ids are UUIDs: a malformed or unknown one is a 404. The `workspace_id` of `/stop-all` and `/status` must be a UUID (422 otherwise), and a workspace with no goals is a 404. A goal is refused with 422 if its workspace, program or budget id is not a UUID, or its workspace or content program does not exist (or the program belongs to another workspace). The routes exist only when the app has a control token. A saved decision or new cycle is reported as saved even if moving the cycle forward then fails; the runner retries.
 
@@ -220,31 +229,29 @@ Recorded against the local stack: one program, spending limit zero, no publish t
 An `approval` goal, with the owner approving each request:
 
 ```text
-16:44:15  A new cycle started.
-16:44:15  The research step started.
-16:44:16  Research finished.
-16:44:16  Waiting for a person to check the research claims.
-16:44:17  The evidence check was approved.
-16:44:17  The brief step started.
-16:44:18  The brief is written.
-16:44:18  Waiting for a person to allow the video to be made.
-16:44:19  The go-ahead to create was approved.
-16:44:19  The creative step started.
-16:44:20  The script passed its checks. Nothing was produced because this goal's spending limit is zero.
+11:58:46  A new cycle started.
+11:58:46  The research step started.
+11:58:49  Research finished.
+11:58:49  Waiting for a person to check the research claims.
+11:58:51  The evidence check was approved.
+11:58:51  The brief is written from the checked claims.
+11:58:51  Waiting for a person to allow the video to be made.
+11:58:51  The go-ahead to create was approved.
+11:58:51  The creative step started.
+11:58:54  The script passed its checks. Nothing was produced because this goal's spending limit is zero.
 ```
 
 Then an `autonomous` goal on the same program, with nobody involved:
 
 ```text
-16:44:21  A new cycle started.
-16:44:21  The research step started.
-16:44:22  Research finished.
-16:44:22  The research claims were already checked by owner.
-16:44:22  The brief step started.
-16:44:24  The brief is written.
-16:44:24  The go-ahead to create was approved.
-16:44:24  The creative step started.
-16:44:26  The script passed its checks. Nothing was produced because this goal's spending limit is zero.
+11:58:56  A new cycle started.
+11:58:56  The research step started.
+11:58:58  Research finished.
+11:58:58  The research claims were already checked by owner.
+11:58:58  The brief is written from the checked claims.
+11:58:58  The go-ahead to create was approved.
+11:58:58  The creative step started.
+11:59:00  The script passed its checks. Nothing was produced because this goal's spending limit is zero.
 ```
 
 ### Where a real run stops, and why
