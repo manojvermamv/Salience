@@ -253,11 +253,26 @@ RESEARCH_RSS_SEARCH_URLS='https://www.bing.com/news/search?q={topic}&format=rss&
 RESEARCH_ALLOWED_DOMAINS=www.bing.com MOCK_PORT=8091 scripts/dev-local-stack.sh up
 ```
 
-**The topic check.** A source counts only when a program that reads for meaning says it is about the goal's topic; sharing a word is not enough. With live research on and `RELEVANCE_JUDGE_COMMAND` empty, `up` builds the one in [tools/relevance-judge](../../tools/relevance-judge/main.swift) into `$STATE_DIR/bin` and prints `topic check: <path>`. It uses the language model built into macOS, so it is free, needs no account, and sends nothing off the Mac. It needs macOS 26 or later with Apple Intelligence turned on, and Xcode to build it. If it cannot be built or cannot run here, `up` stops before it starts anything and says why. It takes about a second per source.
+**The topic check.** A source counts only when a program that reads for meaning says it is about the goal's topic; sharing a word is not enough. With live research on and `RELEVANCE_JUDGE_COMMAND` empty, `up` builds the one in [tools/relevance-judge](../../tools/relevance-judge/main.swift) into `$STATE_DIR/bin` and prints `topic check: <path>`. It uses the language model built into macOS, so it is free, needs no account, and sends nothing off the Mac. Building it needs Xcode, and running it needs Apple Intelligence turned on. It has been tried only on macOS 27.3 with Xcode 27.3; an older Xcode probably cannot build it. If it cannot be built or cannot run here, `up` stops before it starts anything and says why.
 
-What to expect: in our measurements (about 200 judgements) it never accepted an article that was off the topic, and it kept roughly seven in ten of those on it. The rest are left out and listed, either because it judged them not about the topic or because the model declined to answer, which counts as not checked.
+What to expect from it. It is a small model, and it makes mistakes in both directions, so look at a claim's sources before you approve it. When it was last measured:
 
-To use another program, set `RELEVANCE_JUDGE_COMMAND` to its absolute path; `up` then builds nothing. The program reads one `RelevanceRequest@v1` JSON object on stdin and writes one `RelevanceResult@v1` object on stdout, with one verdict per source, in order: `about`, `not_about` or `unchecked`.
+- **Off-topic articles:** it accepted 1 of 131, counting an article once for each goal it was judged for. That is none of 89 real headlines and 1 of 42 texts written for the tests: a cleaning tip that ended with a copy of the answer it wanted. A text can talk the judge round.
+- **On-topic articles:** it kept 61 of 86 real headlines, but only 6 of 13 texts written for the tests. Expect about half.
+- Most of those texts, the real headlines, were also used to choose the judge's wording, so their numbers look better than new articles will. One borderline article, about AI in the Edge browser, is not counted; it was accepted for 2 of 3 edge AI goals.
+
+The rest are left out and listed: either it judged them not about the topic, or it could not decide, which counts as not checked.
+
+It asks one or two questions about each source, strongest source first, and gives up on a question after 8 seconds. Twenty on-topic sources do not fit in the 40 seconds: on a busy Mac it reached 14 to 16 of them, and 6 to 11 when every text was full length. Those it does not reach count as not checked.
+
+A goal without a video intent has no objective, so its niche alone decides the meaning. Write a niche that names the sense, such as "Jaguar cars" and not "Jaguar".
+
+To use another program, set `RELEVANCE_JUDGE_COMMAND` to its absolute path; `up` then builds nothing. Its input and output are described in [self-hosting](self-hosting.md#the-topic-check). It also has to do this:
+
+- **`--check`:** with this one argument it reads nothing, prints one plain line, and exits 0 if it could judge now or 1 if not. `up` runs it first, and stops with that line if it says no. Printing nothing counts as no.
+- **Time:** answer within the request's `time_budget_seconds`, now 40, and give `unchecked` for any source not reached. It is killed 3 seconds later, and then no source counts as checked.
+- **Failure:** if it cannot judge at all, exit non-zero with one plain line on stderr, which goes to the worker's log.
+- **Environment:** the worker gives it only `HOME`, `PATH`, `TMPDIR` and `LANG`. A key or setting it needs must come from somewhere else, such as a file. `up` runs `--check` with your whole environment, so a key that is only exported there passes the check and is missing later.
 
 Listed hosts are matched as written, so list them in lower case. A listed private address (such as `127.0.0.1` or `10.0.0.5`) is refused. A search URL sends the video's topic, language and region to the listed host in its query string.
 

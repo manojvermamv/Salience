@@ -148,28 +148,43 @@ research_line() {  # what the running worker researches on, as recorded when up 
 }
 
 prepare_topic_check() {  # live research only: have a program that can check sources are about the topic
-  local judge="${RELEVANCE_JUDGE_COMMAND:-}" source="$REPO/tools/relevance-judge/main.swift" answer
+  local judge="${RELEVANCE_JUDGE_COMMAND:-}" source="$REPO/tools/relevance-judge/main.swift" built="" new answer ready=1
   if [ "${SALIENCE_DEV_LIVE_RESEARCH:-}" != 1 ] \
     || [ -z "$(list_items "${RESEARCH_RSS_FEED_URLS:-},${RESEARCH_RSS_SEARCH_URLS:-}")" ]; then
     return 0
   fi
   if [ -z "$judge" ]; then
     judge="$STATE_DIR/bin/relevance-judge"
-    if ! [ "$judge" -nt "$source" ]; then
+    built="$judge"
+    # The source it was built from is kept beside it: checkouts share this folder, and file times cannot tell them apart.
+    if ! [ -f "$judge" ] || ! cmp -s "$source" "$judge.swift"; then
+      new="$judge.new.$$"
       mkdir -p "$STATE_DIR/bin"
-      if ! swiftc "$source" -o "$judge.new" >"$LOGS/relevance-judge.log" 2>&1; then
-        rm -f "$judge.new"
+      cp "$source" "$new.swift"
+      if ! swiftc "$new.swift" -o "$new" >"$LOGS/relevance-judge.log" 2>&1; then
+        rm -f "$new" "$new.swift"
         echo "the topic check could not be built, so live research cannot start; see $LOGS/relevance-judge.log" >&2
         exit 1
       fi
-      mv "$judge.new" "$judge"
+      mv "$new" "$judge"
+      mv "$new.swift" "$judge.swift"
     fi
-    if ! answer="$("$judge" --check 2>&1)"; then
-      echo "the topic check cannot run here, so live research cannot start: $answer" >&2
-      exit 1
-    fi
-    export RELEVANCE_JUDGE_COMMAND="$judge"
+  elif [ "${judge#/}" = "$judge" ] || ! [ -f "$judge" ] || ! [ -x "$judge" ]; then
+    echo "RELEVANCE_JUDGE_COMMAND must be an absolute path to an executable file" >&2
+    exit 1
   fi
+  answer="$("$judge" --check 2>&1 </dev/null)" || ready=0
+  answer="${answer%%$'\n'*}"
+  if [ -z "${answer//[[:space:]]/}" ]; then
+    ready=0
+    answer="it gave no answer"
+  fi
+  if [ "$ready" = 0 ]; then
+    if [ -n "$built" ]; then rm -f "$built" "$built.swift"; fi  # In case it is the file that is broken.
+    echo "the topic check cannot run here, so live research cannot start: $answer" >&2
+    exit 1
+  fi
+  export RELEVANCE_JUDGE_COMMAND="$judge"
   echo "topic check: $judge"
 }
 

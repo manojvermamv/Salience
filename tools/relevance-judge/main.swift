@@ -28,7 +28,7 @@ struct Report: Encodable {
   let verdicts: [Verdict]
 }
 
-// Articles are compared with the meaning alone. When the model also sees the topic's name it can match the word:
+// Articles are first compared with the meaning alone. When the model also sees the topic's name it can match the word:
 // "Jaguar: a car maker" let in articles about the animal, "a car maker" did not. The price is some missed articles.
 let define = """
   You write encyclopedia definitions. You are given a topic and the plan of a video about it. The plan only shows \
@@ -47,6 +47,10 @@ let compare = """
   say whether that is the topic, or an example, a part or a use of it. Go by meaning: the article can use a word in a \
   different sense from the topic. If the article is about something else, or you cannot tell, the answer is no.
   """
+
+// The meaning alone also fits other things of the same kind: any car maker is "a car maker". So an article that passes
+// is asked about again with the topic's name, and counts only when both answers are yes.
+let compareNamed = compare + " An article about another thing of the same kind as the topic is about something else."
 
 @Generable struct Article {
   @Guide(description: "what the article is mainly about, in ten words or fewer")
@@ -77,6 +81,23 @@ func ask<Answer: Generable>(_ instructions: String, _ prompt: String) async thro
     to: prompt, generating: Answer.self,
     options: GenerationOptions(samplingMode: .greedy, maximumResponseTokens: 200)
   ).content
+}
+
+/// Ask about one source. Nil when the model declines, fails, or takes more than 8 seconds, so that one slow answer
+/// cannot use up the time of all the others.
+func answer(_ instructions: String, _ prompt: String) async -> Article? {
+  let (answers, first) = AsyncStream.makeStream(of: Article?.self)
+  let question = Task { first.yield(try? await ask(instructions, prompt)) }
+  let timer = Task {
+    try? await Task.sleep(for: .seconds(8), tolerance: .zero)
+    first.yield(nil)
+  }
+  defer {
+    question.cancel()
+    timer.cancel()
+  }
+  for await answer in answers { return answer }
+  return nil
 }
 
 /// Text on one line, so a source cannot lay itself out as a new topic.
@@ -119,10 +140,17 @@ do {
   topic = try await ask(define, "Topic: \(line(request.topic))\nPlan: \(line(request.objective))")
 } catch { fail("the on-device model could not say what the topic means") }
 
+// Each source is finished before the next is started, because the strongest are sent first. One that the model
+// declines, fails on or takes too long over stays unchecked, whichever question it was.
 for (index, source) in request.sources.enumerated() {
-  let prompt = "Topic: \(topic!.meaning)\n\nArticle title: \(line(source.title))\nArticle text: \(line(source.text))"
-  // The model declines when it is unsure. That source stays unchecked, as does one it fails on.
-  guard let article: Article = try? await ask(compare, prompt) else { continue }
-  verdicts[index] = .init(verdict: article.informsTopic ? "about" : "not_about", subject: article.subject)
+  let article = "Article title: \(line(source.title))\nArticle text: \(line(source.text))"
+  guard let first = await answer(compare, "Topic: \(topic!.meaning)\n\n\(article)") else { continue }
+  var about = first.informsTopic
+  if about {
+    let named = "Topic: \(line(request.topic)), \(topic!.meaning)\n\n\(article)"
+    guard let second = await answer(compareNamed, named) else { continue }
+    about = second.informsTopic
+  }
+  verdicts[index] = .init(verdict: about ? "about" : "not_about", subject: first.subject)
 }
 finish()
