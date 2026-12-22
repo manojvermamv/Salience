@@ -305,13 +305,13 @@ class _Suite:
         for option in plan.options:
             if card.free and option.price_micros != 0:
                 raise RuleBroken("price", "a free tool's price is 0")
-            if not card.free and card.charge.kind != "asked" and option.price_micros == 0:
-                raise RuleBroken("price", "it has a fixed price on its card, and says that this costs nothing")
+            if option.price_micros is None:
+                continue
+            if option.price_micros * _CHEAPER_THAN_ITS_CARD < _price_by_the_card(card, self._cases.order):
+                raise RuleBroken("price", "it says far less than its card; a price is in millionths of a dollar")
         best = next((option for option in plan.options if option.price_micros is not None), None)
         if best is None:
             raise RuleBroken("price", "it names no price for any option, so it would never be used")
-        if (best.price_micros or 0) * _CHEAPER_THAN_ITS_CARD < _price_by_the_card(card, self._cases.order):
-            raise RuleBroken("price", "it says far less than its card; a price is in millionths of a dollar")
         saved = Option.model_validate_json(best.model_dump_json())
         if saved != best:
             raise RuleBroken("saved", "an option is not the same after it was saved; use only plain JSON values in it")
@@ -555,12 +555,15 @@ class _Suite:
 
 
 def _price_by_the_card(card: ToolCard, order: Order) -> float:
-    """What the order costs at the card's rate, in millionths of a dollar. 0 when the card alone cannot say."""
-    rate = card.charge.micros or 0
+    """What the order costs at the card's rate, in millionths of a dollar. 0 when the card has no rate, and 1 when it
+    has one in a unit that this order does not name: then only a price of nothing is known to be wrong."""
+    rate = card.charge.micros
+    if rate is None:
+        return 0
     if card.charge.kind == "per_second":
-        return rate * order.seconds if isinstance(order, ShotOrder | MusicOrder) else 0
+        return rate * order.seconds if isinstance(order, ShotOrder | MusicOrder) else 1
     if card.charge.kind == "per_1000_characters":
-        return rate * len(order.text) / 1000 if isinstance(order, VoiceOrder) else 0
+        return rate * len(order.text) / 1000 if isinstance(order, VoiceOrder) else 1
     return rate
 
 

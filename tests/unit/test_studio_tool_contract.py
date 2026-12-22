@@ -185,6 +185,19 @@ async def test_good_tools_of_other_kinds_pass(tmp_path: Path) -> None:
     await try_voice(Footage, tmp_path / "footage", filming)
 
 
+class CannotPriceItsBestOption(PaidMaker):
+    async def plan(self, order: Order, out_dir: Path) -> Plan:
+        plan = await super().plan(order, out_dir)
+        dearer = tuple(option.model_copy(update={"price_micros": None}) for option in plan.options)
+        return plan.model_copy(update={"options": dearer + plan.options})
+
+
+@pytest.mark.asyncio
+async def test_a_paid_tool_may_leave_one_option_without_a_price(tmp_path: Path) -> None:
+    # The studio only leaves that option out.
+    await try_maker(CannotPriceItsBestOption, tmp_path)
+
+
 @pytest.mark.asyncio
 async def test_a_tool_can_be_made_asynchronously(tmp_path: Path) -> None:
     spoken: list[str] = []
