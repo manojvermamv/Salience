@@ -149,6 +149,15 @@ async def test_a_program_gets_only_the_secrets_its_card_names(tmp_path: Path) ->
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["DATABASE_URL", "CONTROL_PLANE_TOKEN", "SALIENCE_CONTROL_JWT"])
+async def test_a_card_cannot_ask_for_the_workers_own_credentials(tmp_path: Path, name: str) -> None:
+    command = answering(tmp_path, {"card": {**CARD, "secrets": ["MAKER_KEY", name]}})
+
+    with pytest.raises(ToolBroken, match=f"^The program tool asks for {name}, which is not for tools.$"):
+        await opened(command, {"MAKER_KEY": SECRET, name: "the worker's own"})
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("environment", [{}, {"MAKER_KEY": ""}])
 async def test_a_missing_secret_is_said_without_running_the_program(
     tmp_path: Path, environment: dict[str, str]
@@ -245,14 +254,15 @@ async def test_a_file_outside_the_tools_folder_is_refused(tmp_path: Path, out: P
     secret_file.write_bytes(b"private")
     (out / "link.mp4").symlink_to(secret_file)
     (out / "folder").symlink_to(outside)
-    named: Path | str = {
+    names: dict[str, Path | str] = {
         "elsewhere": secret_file,
         "dots": f"{out}/../out-other/private.mp4",
         "link": out / "link.mp4",
         "linked folder": out / "folder" / "private.mp4",
         "relative": "clip.mp4",
         "the folder's neighbour": f"{out}-other/private.mp4",
-    }[kind]
+    }
+    named = names[kind]
     preview = {"settings": {}, "price_micros": 0, "previews": [str(named)]}
     tool = await opened(answering(tmp_path, {"look": job(named), "start": job(named), "plan": {"options": [preview]}}))
     sentence = "^Test shots named a file that is not in its own folder.$"

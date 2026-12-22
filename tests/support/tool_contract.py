@@ -163,6 +163,8 @@ class _Suite:
             except Exception as error:
                 if not quietly:
                     raise RuleBroken("errors", f"`aclose` raised {type(error).__name__}") from None
+        if not quietly and self._cases.started() != self._jobs:
+            raise RuleBroken("starts nothing", "`aclose` started a job, or one started by itself")
 
     def look_for_secrets_left_behind(self, heard: _Listening) -> None:
         self._no_secret("what it logged or printed", *heard.texts())
@@ -198,6 +200,9 @@ class _Suite:
         cases = self._cases
         if cases.order.ability != card.ability:
             raise RuleBroken("cases", f"the order asks for {cases.order.ability}, and the tool makes {card.ability}")
+        for name in cases.secrets:
+            if name not in card.secrets:
+                raise RuleBroken("card", f"it was given {name}, which its card does not name")
         for name in card.secrets:
             if len(cases.secrets.get(name, "")) < _SHORTEST_SECRET:
                 raise RuleBroken(
@@ -420,6 +425,8 @@ class _Suite:
         if run is not None:
             run(job.job_id)
         result = await self._cancel(tool, job.job_id)
+        if result == "too_late" and (await self._look(tool, job.job_id, self._folder(name))).state == "done":
+            raise RuleBroken("cases", f"{when} had ended before it could be cancelled; give an order that takes longer")
         if result not in (("cancelled", "asked") if stops else ("still_running",)):
             raise RuleBroken("cancel", f"by its card it {'can' if stops else 'cannot'} stop {when}; it said {result}")
         # Now the service would finish it, if it had not really been stopped.

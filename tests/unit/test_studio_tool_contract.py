@@ -222,6 +222,11 @@ class LookSpeaksAgain(FreeVoice):
         return await super().look(job_id, out_dir)
 
 
+class ClosingSpeaks(FreeVoice):
+    async def aclose(self) -> None:
+        self.spoken.append("goodbye")
+
+
 class CheckBreaks(FreeVoice):
     async def check(self) -> str | None:
         raise ToolBroken("It does not know how it is.")
@@ -452,6 +457,7 @@ def _with_options(plan: Plan, **update: object) -> Plan:
         ("starts nothing", PlanSpeaks),
         ("starts nothing", PlanSpeaksLater),
         ("starts nothing", LookSpeaksAgain),
+        ("starts nothing", ClosingSpeaks),
         ("answers", CheckBreaks),
         ("answers", PlanBreaks),
         ("answers", CheckAlwaysSaysNo),
@@ -523,6 +529,10 @@ async def test_a_result_of_the_wrong_kind_is_caught(tool: type[FreeVoice], order
 
 class HasNoOrigin(PaidMaker):
     CARD = PaidMaker.CARD.model_copy(update={"origin": None})
+
+
+class HidesThatItUsesASecret(PaidMaker):
+    CARD = PaidMaker.CARD.model_copy(update={"secrets": ()})
 
 
 class NamesNoPrice(PaidMaker):
@@ -850,6 +860,7 @@ class SecretKeptInAnotherSpelling(PaidMaker):
     ("rule", "tool"),
     [
         ("card", HasNoOrigin),
+        ("card", HidesThatItUsesASecret),
         ("price", NamesNoPrice),
         ("price", SaysItCostsNothing),
         ("price", ChargesMoreThanItSaid),
@@ -935,6 +946,21 @@ async def test_cases_that_leave_a_rule_untested_are_refused(change: Change, says
         await try_maker(PaidMaker, tmp_path, change)
 
     assert caught.value.rule == "cases", caught.value
+
+
+class EndsBeforeItCanBeCancelled(PaidMaker):
+    def submit(self, key: str, price: int, out_dir: Path) -> str:
+        job_id = super().submit(key, price, out_dir)
+        self.service.finish(job_id)
+        return job_id
+
+
+@pytest.mark.asyncio
+async def test_a_job_too_quick_to_cancel_is_not_held_against_the_tool(tmp_path: Path) -> None:
+    with pytest.raises(RuleBroken, match="takes longer") as caught:
+        await try_maker(EndsBeforeItCanBeCancelled, tmp_path)
+
+    assert caught.value.rule == "cases"
 
 
 class SpeaksForAMinute(FreeVoice):
