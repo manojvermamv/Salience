@@ -58,6 +58,15 @@ _LONG_ENOUGH = 100
 _MOST_WORDS_IN_A_LABEL = 4
 
 
+def ends_a_sentence(text: str) -> bool:
+    """Whether the line's last sentence is finished. In languages without full stops a line's end has to do."""
+    if _ENDS_OPEN.search(text):
+        return False
+    return _ENDS_WITH_STOP.search(text) is not None or any(
+        letter.isalpha() and letter.lower() == letter.upper() for letter in text[-20:]
+    )
+
+
 def reads_as_text(text: str) -> bool:
     """Whether a line is made of sentences. A label, a menu, a name or a headline is not."""
     if _ENDS_OPEN.search(text):
@@ -85,3 +94,48 @@ def why_nothing(shown: Sequence[str]) -> str:
 def offers_more(outside: Sequence[str]) -> bool:
     """Whether a line outside the story offers access to more than the page shows."""
     return any(len(text) <= _LONGEST_NOTICE and _OFFER.search(text) for text in outside)
+
+
+# Headings of boxes for other stories, for readers' comments and about the author. "X" stands for anything short.
+_FOR_OTHERS = re.compile(
+    "|".join(
+        shape.replace("X", ".{1,40}")
+        for shape in (
+            # English
+            r"related(?: (?:stor(?:y|ies)|articles?|news|topics?|posts?|content|reading|links?|coverage|videos?))?",
+            r"(?:the )?(?:most|also) (?:read|popular|viewed|shared|commented)(?: X)?",
+            r"(?:popular|trending|latest|recommended|top)(?: (?:now|today|stories|articles|news|posts|reading|for you))?",
+            r"read (?:more|next|also|on)(?: X)?|up next|what to read next|see also|further reading|more to read",
+            r"more (?:stories|news|articles|posts|coverage)(?: X)?|more (?:from|on|about|in) X",
+            r"you (?:may|might) (?:also )?(?:like|be interested in)(?: X)?|share this(?: \w+)?|tags|topics",
+            r"(?:leave|post|add|write) a (?:comment|reply)|(?:join|start) the (?:discussion|conversation)",
+            r"comments?|replies|responses|discussion|about the (?:authors?|writers?)|(?:our )?newsletters?",
+            # German
+            r"mehr (?:zum thema|aus|von|zu|über|lesen)(?: X)?|(?:auch )?zum thema|lesen sie (?:auch|mehr|weiter)(?: X)?",
+            r"das könnte (?:sie|dich|ihnen) X|kommentare?|meistgelesen(?: X)?|empfohlen(?: X)?|über d(?:en|ie) autor(?:in|en)?",
+            r"(?:verwandte|weitere|ähnliche) (?:artikel|themen|beiträge|meldungen|nachrichten)(?: X)?",
+            # French
+            r"(?:[àa] )?lire (?:aussi|également|ensuite|la suite)(?: X)?|sur le même (?:sujet|thème)|voir aussi",
+            r"(?:articles?|sujets?|contenus?) (?:liés?|associés?|similaires?|recommandés?)|les plus (?:lus|populaires|commentés)",
+            r"commentaires?|vous (?:aimerez|pourriez) X|à propos de l['’]aut(?:eure?|rice)|dans la même rubrique",
+            # Spanish and Portuguese
+            r"(?:más|otras|mais|outras) (?:noticias|notícias|información|artículos|artigos|historias|sobre|de|en|em)(?: X)?",
+            r"(?:noticias|notícias|art[ií]culos|artigos|temas|matérias|contenidos?|conteúdos?) relacionad[oa]s?|relacionad[oa]s?",
+            r"(?:quizás |también )?(?:te|le) (?:puede|podría|pueden) interesar|(?:lo más|as mais|mais) (?:le[ií]d[oa]s?|vist[oa]s?)",
+            r"(?:lee|leer|ver|vea|leia|veja) (?:también|más|também|mais)(?: X)?|coment[aá]rios?",
+            r"você (?:também )?pode (?:gostar|se interessar)(?: X)?|sobre (?:el|la|o|a) autora?|recomendad[oa]s?(?: X)?",
+            # Italian
+            r"leggi anche(?: X)?|vedi anche|(?:articoli|notizie|contenuti) (?:correlat[ie]|consigliat[ie]|simili)|correlati",
+            r"(?:ti )?potrebbe(?:ro)? (?:anche )?X|(?:i più|le più) (?:letti|lette|visti)|comment[io]|per approfondire",
+            r"altr[ie] (?:notizie|storie|articoli)(?: X)?|sull['’]autor[ei]",
+        )
+    ),
+    re.IGNORECASE,
+)
+
+
+def is_for_other_stories(heading: str) -> bool:
+    """Whether what stands under the heading is something else than the article."""
+    # Without what only counts or points: "3 comments", "Comments (12)", "Read more:".
+    bare = re.sub(r"^[\d\s.,]+|[\s\d().,:»›>-]+$", "", heading)
+    return len(bare) <= 80 and _FOR_OTHERS.fullmatch(bare) is not None

@@ -126,6 +126,11 @@ def test_the_beginning_is_read_when_most_of_the_story_is_in_an_inner_part() -> N
     assert text_of(f"<section><div><p>{ONE}</p><div>{inner}</div></div>{other}</section>") == ARTICLE
 
 
+def test_the_beginning_in_a_part_of_its_own_is_read() -> None:
+    parts = f"<div><p>{ONE}</p></div><div><p>{TWO}</p><p>{THREE}</p><p>{FOUR}</p><p>{SALES[3:800]}</p></div>"
+    assert text_of(f"<section>{parts}</section>").startswith(ARTICLE)
+
+
 def test_a_story_in_two_parts_is_read_whole() -> None:
     parts = f"<div><p>{ONE}</p></div><div><p>{TWO}</p><p>{THREE}</p><p>{FOUR}</p></div>"
     assert text_of(f"<article>{parts}</article>") == ARTICLE
@@ -159,7 +164,7 @@ def test_the_first_whole_article_is_taken_when_a_page_goes_on_with_another() -> 
 
 def test_a_text_in_one_block_with_line_breaks_is_read_as_paragraphs() -> None:
     assert text_of(f"<div>{ONE}<br><br>{TWO}<br/>\n<br>{THREE}<br><br><br>{FOUR}</div>") == ARTICLE
-    assert text_of(f"<div>{ONE} {TWO}<br>{THREE} {FOUR}</div>") == " ".join((ONE, TWO, THREE, FOUR))
+    assert text_of(f"<div>{ONE} {TWO}<br>{THREE} {FOUR}</div>") == f"{ONE} {TWO}\n\n{THREE} {FOUR}"
     assert text_of(f"<table><tr><td><font size=2>{ONE}<p>{TWO}<p>{THREE}<p>{FOUR}</font></td></tr></table>") == ARTICLE
 
 

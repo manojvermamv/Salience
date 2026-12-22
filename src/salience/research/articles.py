@@ -22,7 +22,7 @@ from weakref import WeakValueDictionary
 import httpx
 
 from salience.research.checked_client import client_to, is_public
-from salience.research.page_layout import tidy
+from salience.research.page_parser import tidy
 from salience.research.page_text import Page, read_page
 from salience.research.proof import main_words
 from salience.research.robots import Rules, may_read, rules_for

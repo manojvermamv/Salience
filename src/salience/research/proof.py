@@ -141,6 +141,12 @@ def sentences(text: str) -> tuple[str, ...]:
     return tuple(text[start:end] for start, end in _places(text))
 
 
+def after_first_sentence(text: str) -> str:
+    """The text from its second sentence on."""
+    places = list(_places(text))
+    return text[places[1][0] :] if len(places) > 1 else ""
+
+
 def stands_alone(sentence: str, language: str = "en") -> bool:
     """Whether the sentence is whole and can be understood without the one before it.
 

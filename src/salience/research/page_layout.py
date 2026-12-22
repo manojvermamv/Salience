@@ -1,282 +1,18 @@
-"""Takes a page of HTML apart, and finds which part of it is the article."""
+"""Finds which part of a page is the article: what holds most of the text and is not something else by its name."""
 
 from __future__ import annotations
 
-import re
 from collections import Counter
 from collections.abc import Sequence
-from dataclasses import dataclass
-from html.parser import HTMLParser
-from typing import Literal
 
 from salience.research.origins import source_line
-from salience.research.page_notices import is_notice, reads_as_text
+from salience.research.page_notices import ends_a_sentence, is_for_other_stories, is_notice, reads_as_text
+from salience.research.page_parser import BESIDE, BROKEN, FURTHEST_SEARCH, HEADINGS, Block, Element, PageParser
 
 # Less is not an article.
 FEWEST_CHARACTERS = 400
-# Stands for a letter that could not be read.
-BROKEN = "\ufffd"
 _A_PARAGRAPH = 100
 _FEW_HEADINGS = 3
-
-
-@dataclass(slots=True)
-class Element:
-    tag: str
-    parent: int
-    # The nearest element, itself included, that starts a new line on the page.
-    block: int
-    # Not shown to a person at all.
-    unseen: bool
-    # Inside a link.
-    link: bool
-    # Its class or id says that it is something else than the article: "surely", "maybe" or "no".
-    aside: Literal["no", "maybe", "surely"] = "no"
-    is_body: bool = False
-
-
-@dataclass(slots=True)
-class Block:
-    """One run of text on the page, up to the next line."""
-
-    text: str
-    element: int
-    link_characters: int
-
-
-_VOID = frozenset("area base br col embed hr img input link meta param source track wbr".split())
-_INLINE = frozenset(
-    "a abbr acronym b bdi bdo big button cite code data del dfn em font i ins kbd label mark output q s samp "
-    "small span strike strong sub sup time tt u var".split()
-)
-_UNSEEN = frozenset(
-    "audio canvas del iframe math noembed noframes noscript object option s script select strike style svg template "
-    "textarea video".split()
-)
-_BESIDE = frozenset("aside dialog figcaption footer header menu nav".split())
-# A <figure> with one of these is a picture with its caption. Without, it can be a part of the text.
-_PICTURES = frozenset("canvas iframe img picture svg table video".split())
-_HEADINGS = frozenset("h1 h2 h3 h4 h5 h6".split())
-# An unclosed one of these ends where the next one begins, unless a new list or table has begun.
-_ENDS_AT_NEXT = {
-    "li": ({"li"}, {"ul", "ol", "menu"}),
-    "dt": ({"dt", "dd"}, {"dl"}),
-    "dd": ({"dt", "dd"}, {"dl"}),
-    "td": ({"td", "th"}, {"tr", "table"}),
-    "th": ({"td", "th"}, {"tr", "table"}),
-    "tr": ({"tr"}, {"table"}),
-}
-_FURTHEST_SEARCH = 50
-
-_HIDDEN_NAMES = re.compile(r"\b(?:sr-only|visually-?hidden|screen-reader(?:-text|-only)?)\b", re.IGNORECASE)
-_HIDDEN_STYLE = re.compile(r"display\s*:\s*none|visibility\s*:\s*hidden", re.IGNORECASE)
-_SURELY_ASIDE = frozenset("comment comments disqus cookie cookies consent gdpr newsletter newsletters".split())
-_MAYBE_ASIDE = frozenset(
-    "ad ads advert advertisement advertising adslot sponsor sponsored promo promos promotion related recommended "
-    "recommendations recirc recirculation outbrain taboola trending popular share sharing social sidebar breadcrumb "
-    "breadcrumbs menu nav navigation navbar footer caption credit credits byline modal popup overlay banner toolbar "
-    "subscribe subscription subscriptions signup tweet twitter instagram copyright".split()
-)
-
-_LINE_BREAK = "\x1f"
-_RAISED = str.maketrans("0123456789+-−–", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁻⁻")
-# Never shown: control characters, soft hyphen, zero-width space, word joiner, byte order mark, half characters, those
-# that turn the direction of what follows, and tags, which can hide a whole message.
-_NOT_SHOWN = re.compile(
-    "[\x00-\x08\x0e-\x1f\x7f\x80-\x84\x86-\x9f\u00ad\u200b\u2060\ufeff\ud800-\udfff"
-    "\u202a-\u202e\u2066-\u2069\U000e0000-\U000e007f]"
-)
-
-
-class PageParser(HTMLParser):
-    """Collects a page's runs of text and where each stands. It forgives what browsers forgive."""
-
-    def __init__(self) -> None:
-        super().__init__(convert_charrefs=True)
-        self.elements = [Element("html", 0, 0, False, False)]
-        self.blocks: list[Block] = []
-        self.named: list[tuple[str, str]] = []
-        self.data: list[str] = []
-        self.title = ""
-        self._open = [0]
-        self._open_tags: Counter[str] = Counter()
-        self._text: list[str] = []
-        self._link_characters = 0
-        self._data_script: list[str] | None = None
-
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        attributes = {name: value or "" for name, value in reversed(attrs)}
-        if tag == "br":
-            self._text.append(_LINE_BREAK)
-        elif tag == "meta":
-            name = attributes.get("property") or attributes.get("name") or attributes.get("itemprop") or ""
-            self.named.append((name.lower(), attributes.get("content", "")))
-        if tag == "hr":
-            self._end_block()
-        if tag in _PICTURES and self._open_tags["figure"]:
-            self._mark_picture()
-        if tag in _VOID:
-            return
-        # Elements of a page's own making are inline unless its style says otherwise.
-        inline = tag in _INLINE or "-" in tag
-        if not inline:
-            self._end_block()
-            if self._open_tags["p"]:
-                self._close("p")
-        if tag == "a" and self._open_tags["a"]:
-            self._close_inline("a")
-        if tag in _ENDS_AT_NEXT:
-            self._close_previous(*_ENDS_AT_NEXT[tag])
-        self._add(tag, attributes, inline=inline)
-        if tag == "script" and "ld+json" in attributes.get("type", "").lower():
-            self._data_script = []
-        elif tag == "q":
-            self.handle_data("“")
-        elif tag == "time" and "datepublished" in attributes.get("itemprop", "").lower():
-            # Any other time can be today's, or another story's.
-            self.named.append(("datepublished", attributes.get("datetime", "")))
-
-    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        # In HTML "<div/>" is an opening tag.
-        self.handle_starttag(tag, attrs)
-
-    def handle_endtag(self, tag: str) -> None:
-        inline = tag in _INLINE or "-" in tag
-        if not inline:
-            self._end_block()
-        if tag == "script" and self._data_script is not None:
-            self.data.append("".join(self._data_script))
-            self._data_script = None
-        if not self._open_tags[tag]:
-            return
-        if tag == "q":
-            self.handle_data("”")
-        if inline:
-            self._close_inline(tag)
-        else:
-            self._close(tag)
-
-    def handle_data(self, data: str) -> None:
-        if self._data_script is not None:
-            self._data_script.append(data)
-            return
-        element = self.elements[self._open[-1]]
-        if element.unseen:
-            return
-        if element.tag == "title":
-            self.title += data
-            return
-        text = _NOT_SHOWN.sub("", data)
-        if self._open_tags["sup"]:
-            if element.link:
-                # The number of a footnote.
-                return
-            # "5 m2" and "10 to the 6th" must not become other numbers.
-            is_number = any(map(str.isdigit, text)) and all(ord(sign) in _RAISED for sign in text.strip())
-            text = text.translate(_RAISED) if is_number else "™" if text.strip() == "TM" else text
-        self._text.append(text)
-        if element.link:
-            self._link_characters += len(text.strip())
-
-    def close(self) -> None:
-        super().close()
-        self._end_block()
-
-    def _add(self, tag: str, attributes: dict[str, str], *, inline: bool) -> None:
-        number = len(self.elements)
-        parent = self.elements[self._open[-1]]
-        element = Element(
-            tag=tag,
-            parent=self._open[-1],
-            block=parent.block if inline else number,
-            unseen=parent.unseen or (tag in _UNSEEN) or _is_hidden(attributes),
-            link=parent.link or (tag == "a" and "href" in attributes),
-            is_body="articlebody" in attributes.get("itemprop", "").lower(),
-        )
-        in_a_sentence = inline and (tag in _INLINE or self._open_tags["p"] > 0)
-        # A word of a sentence is never left out for its class: the sentence would say something else.
-        if not in_a_sentence and tag not in ("html", "body", "main"):
-            element.aside = _is_aside(tag, attributes)
-        if (tag == "button" and not self._open_tags["p"]) or (tag == "dialog" and "open" not in attributes):
-            element.unseen = True
-        self.elements.append(element)
-        self._open.append(number)
-        self._open_tags[tag] += 1
-
-    def _pop(self) -> str:
-        tag = self.elements[self._open.pop()].tag
-        self._open_tags[tag] -= 1
-        return tag
-
-    def _close(self, tag: str) -> None:
-        while self._pop() != tag:
-            pass
-
-    def _close_inline(self, tag: str) -> None:
-        """Closes the element unless a line of the page has begun inside it."""
-        for depth, number in enumerate(reversed(self._open[-_FURTHEST_SEARCH:])):
-            element = self.elements[number]
-            if element.tag == tag:
-                for _ in range(depth + 1):
-                    self._pop()
-                return
-            if element.block == number:
-                return
-
-    def _close_previous(self, same: set[str], limits: set[str]) -> None:
-        for depth, number in enumerate(reversed(self._open[-_FURTHEST_SEARCH:])):
-            tag = self.elements[number].tag
-            if tag in limits:
-                return
-            if tag in same:
-                for _ in range(depth + 1):
-                    self._pop()
-                return
-
-    def _mark_picture(self) -> None:
-        for number in reversed(self._open[-_FURTHEST_SEARCH:]):
-            if self.elements[number].tag == "figure":
-                self.elements[number].aside = "surely"
-                return
-
-    def _end_block(self) -> None:
-        if not self._text:
-            return
-        whole = "".join(self._text)
-        parts = [tidy(part) for part in re.split(rf"{_LINE_BREAK}\s*{_LINE_BREAK}", whole)]
-        element = self.elements[self._open[-1]].block
-        # Links are counted for the whole run. Its parts share them by their length.
-        length = max(1, sum(map(len, parts)))
-        for part in parts:
-            if part:
-                self.blocks.append(Block(part, element, round(self._link_characters * len(part) / length)))
-        self._text = []
-        self._link_characters = 0
-
-
-def tidy(text: str) -> str:
-    """The text with one plain space for every kind and number of spaces, and without what a page does not show."""
-    return " ".join(_NOT_SHOWN.sub("", text.replace(_LINE_BREAK, " ")).split())
-
-
-def _is_hidden(attributes: dict[str, str]) -> bool:
-    return (
-        "hidden" in attributes
-        or attributes.get("aria-hidden", "").lower() == "true"
-        or _HIDDEN_STYLE.search(attributes.get("style", "")) is not None
-        or _HIDDEN_NAMES.search(attributes.get("class", "")) is not None
-    )
-
-
-def _is_aside(tag: str, attributes: dict[str, str]) -> Literal["no", "maybe", "surely"]:
-    names = f"{attributes.get('class', '')} {attributes.get('id', '')}"[:1000]
-    words = {word.lower() for word in re.findall(r"[A-Z]?[a-z]+|[A-Z]+", names)}
-    if tag == "article":
-        # Its class often lists the story's own subjects.
-        return "surely" if words & {"comment", "comments"} else "no"
-    if words & _SURELY_ASIDE:
-        return "surely"
-    return "maybe" if words & _MAYBE_ASIDE or tag == "form" else "no"
 
 
 class Layout:
@@ -290,7 +26,7 @@ class Layout:
         self.home = [0] * len(self.elements)
         beside = [False] * len(self.elements)
         for number, element in enumerate(self.elements[1:], start=1):
-            beside[number] = beside[element.parent] or element.tag in _BESIDE
+            beside[number] = beside[element.parent] or element.tag in BESIDE
             is_home = element.tag == "article" and articles > 1
             self.home[number] = number if is_home else self.home[element.parent]
         paragraphs = [block for block in self.blocks if not beside[block.element] and self._is_paragraph(block)]
@@ -301,10 +37,17 @@ class Layout:
         self.notices = [block for block in self.notices if not self.dropped[block.element]]
         self.paragraphs = [block for block in self.paragraphs if not self.dropped[block.element]]
         self.length = self._lengths()
+        others = self._under_headings_for_others()
+        self.paragraphs = [block for block in self.paragraphs if id(block) not in others]
+        self.length = self._lengths()
 
     def _is_paragraph(self, block: Block) -> bool:
-        if self.elements[block.element].tag in _HEADINGS or block.link_characters * 2 > len(block.text):
+        tag = self.elements[block.element].tag
+        if tag in HEADINGS or block.in_doubt:
             return False
+        if block.link_characters * 2 > len(block.text):
+            # A list of links, unless the link stands in the middle of a paragraph's sentence.
+            return tag == "p" and block.has_own_ends and ends_a_sentence(block.text)
         return reads_as_text(block.text)
 
     def _lengths(self) -> list[int]:
@@ -339,6 +82,43 @@ class Layout:
             dropped[number] |= dropped[element.parent] or (is_aside and not is_story)
         return dropped
 
+    def _under_headings_for_others(self) -> set[int]:
+        """The blocks under headings such as "Related stories" or "Comments", by their id."""
+        # The elements inside one have the numbers that follow it, up to this one.
+        last = list(range(len(self.elements)))
+        for number in range(len(self.elements) - 1, 0, -1):
+            parent = self.elements[number].parent
+            last[parent] = max(last[parent], last[number])
+        found: set[int] = set()
+        boxes: set[int] = set()
+        whole = self._own_length()
+        until_heading = 0
+        for block in self.blocks:
+            if self.elements[block.element].tag in HEADINGS:
+                until_heading = 0
+                if is_for_other_stories(block.text) and not self.dropped[block.element]:
+                    box = self._box_of(block.element)
+                    if self.length[box] * 2 > whole[self.home[box]]:
+                        # The heading stands in the story itself.
+                        until_heading = box
+                    else:
+                        boxes.add(box)
+            elif until_heading <= block.element <= last[until_heading] and until_heading:
+                found.add(id(block))
+        in_box = [False] * len(self.elements)
+        for number, element in enumerate(self.elements):
+            in_box[number] = number in boxes or (number > 0 and in_box[element.parent])
+        return found | {id(block) for block in self.blocks if in_box[block.element]}
+
+    def _box_of(self, heading: int) -> int:
+        """The nearest element around the heading that holds text."""
+        box = self._around(heading)
+        for _ in range(FURTHEST_SEARCH):
+            if not box or self.length[box]:
+                break
+            box = self._around(box)
+        return box
+
     def _own_length(self) -> Counter[int]:
         """The characters of each <article> without the ones inside it."""
         own: Counter[int] = Counter()
@@ -368,7 +148,8 @@ class Layout:
     def _smallest_with_most(self, start: int) -> int | None:
         """The smallest element that has most of the text, going down from `start`.
 
-        It stops at one that has paragraphs of its own beside its parts: they are often how the story begins.
+        It stops at one that has paragraphs of its own beside its parts, or text before the part with most: they are
+        often how the story begins.
         """
         if self.length[start] < FEWEST_CHARACTERS:
             return None
@@ -376,12 +157,19 @@ class Layout:
         for block in self.paragraphs:
             beside_parts[block.element] += len(block.text)
             beside_parts[self._around(block.element)] += len(block.text)
+        # The characters of all paragraphs before each element.
+        before = [0] * (len(self.elements) + 1)
+        for block in self.paragraphs:
+            before[block.element + 1] += len(block.text)
+        for number in range(1, len(before)):
+            before[number] += before[number - 1]
         found = start
         # An element always comes after the one it is in, so one pass goes all the way down.
         for number in range(start + 1, len(self.elements)):
             if beside_parts[found] >= _A_PARAGRAPH:
                 break
             is_part = self.elements[number].block == number and self._around(number) == found
+            is_part = is_part and before[number] - before[found] < _A_PARAGRAPH
             if is_part and self.length[number] * 3 > self.length[found] * 2:
                 found = number
         return found
@@ -403,7 +191,7 @@ class Layout:
         """How many headings the story has; a few are never counted, as they say nothing."""
         inside = self._inside(story)
         headings = sum(
-            inside[block.element] and not self.dropped[block.element] and self.elements[block.element].tag in _HEADINGS
+            inside[block.element] and not self.dropped[block.element] and self.elements[block.element].tag in HEADINGS
             for block in self.blocks
         )
         return headings if headings > _FEW_HEADINGS else 0

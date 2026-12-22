@@ -11,8 +11,9 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, replace
 
 from salience.research.origins import credit_of
-from salience.research.page_layout import BROKEN, FEWEST_CHARACTERS, Layout, PageParser, tidy, within
+from salience.research.page_layout import FEWEST_CHARACTERS, Layout, within
 from salience.research.page_notices import BLOCKED, NO_ARTICLE, PAID, is_notice, offers_more, why_nothing
+from salience.research.page_parser import BROKEN, PageParser, tidy
 
 logger = logging.getLogger(__name__)
 
