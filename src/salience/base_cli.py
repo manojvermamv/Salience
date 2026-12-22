@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import unicodedata
 from pathlib import Path
 from collections.abc import Callable
 from typing import Any, NoReturn, get_args
@@ -88,11 +89,39 @@ def add_base_parser(parser: argparse.ArgumentParser) -> None:
     reviewer_commands.add_parser("add").add_argument("name")
 
 
+# What a timeline line's detail says about research's sources: the topic's meaning, and each source left out.
+# Titles and subjects come from outside.
+_SOURCE_DETAIL = ("topic_meaning", "judge_id", "left_out")
+# The direction codes that make text read in another order than it is written.
+_REORDERING = frozenset({"LRE", "RLE", "LRO", "RLO", "PDF", "LRI", "RLI", "FSI", "PDI"})
+
+
 def _plain(value: object) -> object:
     if isinstance(value, BaseModel):
-        return value.model_dump(mode="json")
+        reply = value.model_dump(mode="json")
+        # A one-off run's reply holds its cycle; any other reply with a timeline is the cycle.
+        cycle = reply.get("cycle", reply)
+        for entry in cycle.get("timeline", ()):
+            detail = entry["detail"]
+            detail.update({key: _printable(detail[key]) for key in _SOURCE_DETAIL if key in detail})
+        return reply
     if isinstance(value, list):
         return [_plain(item) for item in value]
+    return value
+
+
+def _printable(value: object) -> object:
+    """Outside text as one line a terminal only shows: no control characters, and nothing that reorders it."""
+    if isinstance(value, str):
+        kept = (
+            c for c in value
+            if c.isspace() or not (unicodedata.category(c) == "Cc" or unicodedata.bidirectional(c) in _REORDERING)
+        )
+        return " ".join("".join(kept).split())
+    if isinstance(value, list):
+        return [_printable(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _printable(item) for key, item in value.items()}
     return value
 
 
