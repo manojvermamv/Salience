@@ -74,6 +74,7 @@ def tries(first: datetime, read: Sequence[datetime], *, failures: int = 0) -> li
     while (at := next_reading(LIVE, read, failures + len(tried), tried[-1], tried[-1])) is not None:
         if at > due + timedelta(hours=24):
             break
+        assert at > tried[-1], "a reading that just failed is tried again at once"
         tried.append(at)
     return tried
 

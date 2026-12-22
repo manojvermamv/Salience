@@ -20,7 +20,7 @@ _LONGEST_WAIT_MINUTES = 60
 
 def reading_times(live_at: datetime) -> tuple[datetime, ...]:
     """When to read a post's numbers: at 1, 6, 24 and 72 hours, and 7 and 28 days. In UTC."""
-    live = _utc(live_at)
+    live = in_utc(live_at)
     return tuple(live + timedelta(hours=hours) for hours in READING_HOURS)
 
 
@@ -37,19 +37,19 @@ def next_reading(
     if failures > 0:
         if last_failed_at is None:
             raise ValueError("a failed reading needs the time when it failed")
-        waited = _utc(last_failed_at) + _wait(failures)
+        waited = in_utc(last_failed_at) + _wait(failures)
     for hours, due in zip(READING_HOURS, reading_times(live_at), strict=True):
         if any(_off(time, due) <= _allowed(hours) for time in read):
             continue
         try_at = due if waited is None else max(due, waited)
-        if max(try_at, _utc(now)) <= due + _allowed(hours):
+        if max(try_at, in_utc(now)) <= due + _allowed(hours):
             return try_at
     return None
 
 
 def at_age(numbers: Sequence[Numbers], live_at: datetime, hours: float) -> Numbers | None:
     """The numbers read nearest to when the post was this old, or None when none were read within a tenth of that."""
-    aimed_at = _utc(live_at) + timedelta(hours=hours)
+    aimed_at = in_utc(live_at) + timedelta(hours=hours)
     nearest = min(numbers, key=lambda one: _off(one.read_at, aimed_at), default=None)
     if nearest is None or _off(nearest.read_at, aimed_at) > _allowed(hours):
         return None
@@ -78,11 +78,11 @@ def _allowed(hours: float) -> timedelta:
 
 
 def _off(time: datetime, aimed_at: datetime) -> timedelta:
-    return abs(_utc(time) - aimed_at)
+    return abs(in_utc(time) - aimed_at)
 
 
-def _utc(time: datetime) -> datetime:
-    # Python adds hours to a local time by the clock on the wall, which is an hour off when the clocks change.
+def in_utc(time: datetime) -> datetime:
+    """The same moment in UTC. Local times cannot be compared or added to safely when the clocks change."""
     if time.utcoffset() is None:
         raise ValueError("a time needs its time zone")
     return time.astimezone(UTC)

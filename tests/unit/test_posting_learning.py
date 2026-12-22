@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import random
+import re
 from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import replace
@@ -8,10 +9,12 @@ from datetime import UTC, datetime, timedelta
 from functools import cache
 from itertools import combinations
 from math import comb
+from statistics import median
 
 import pytest
 
-from salience.posting.learning import Choice, Opening, Pace, Tried, choose, learned, rank_test
+from salience.posting import learning
+from salience.posting.learning import Choice, Lesson, Opening, Pace, Ranked, Tried, choose, learned, rank_test
 from salience.posting.results import standing
 
 # Critical values of U for a two-sided test, first group of each size against second groups of 5, 8, 10, 15 and 20:
@@ -127,8 +130,20 @@ OPENING_VIDEOS = 3 + 240 + TOO_YOUNG
 ALL_VIDEOS = OPENING_VIDEOS + 240 + TOO_YOUNG
 
 
-def video(number: int, opening: Opening, pace: Pace = "steady", result: float | None = None) -> Tried:
-    return Tried(number, opening, pace, result, datetime(2026, 1, 1, tzinfo=UTC) + timedelta(days=number))
+def on_day(day: float) -> datetime:
+    return datetime(2026, 1, 1, tzinfo=UTC) + timedelta(days=day)
+
+
+def video(
+    number: int,
+    opening: Opening,
+    pace: Pace = "steady",
+    result: float | None = None,
+    known_on: float | None = None,
+) -> Tried:
+    """One video a day. Its result is known three days later unless `known_on` says another day."""
+    known = None if result is None else on_day(number + TOO_YOUNG if known_on is None else known_on)
+    return Tried(number, opening, pace, result, on_day(number), known)
 
 
 def carry_on(history: Sequence[Tried], result: Callable[[Choice], float | None], posts: int) -> list[Tried]:
@@ -183,7 +198,7 @@ def test_a_post_too_young_for_a_result_counts_as_tried() -> None:
 
 def test_nothing_is_compared_before_every_opening_has_ten_results() -> None:
     history = rounds_of_openings(10, question_wins)
-    history[-1] = replace(history[-1], standing=None)
+    history[-1] = replace(history[-1], standing=None, standing_at=None)
     choice = choose(history, number=31)
     assert choice.pace == "steady"
     assert "Not enough results yet" in choice.why and "better" not in choice.why
@@ -208,6 +223,61 @@ def test_what_was_found_is_not_taken_back_by_later_results() -> None:
     assert [lesson.winner for lesson in learned(rounds_of_openings(30, early))] == ["question", None]
 
 
+def test_a_result_that_comes_late_does_not_take_back_a_winner() -> None:
+    def close(opening: Opening, turn: int) -> float:
+        # Put in the place of the eleventh result, the first two would undo what the ten before it showed.
+        return question_wins(opening, turn) if opening != "question" or turn > 1 else 0.1
+
+    history = [*rounds_of_openings(10, close), video(31, "question", result=2.5), video(32, "fact"), video(33, "scene")]
+    waiting = [video(1, "question"), *history[1:]]
+    late = [video(1, "question", result=0.1, known_on=40), *history[1:]]
+    assert learned(waiting)[0].winner == "question"
+    assert learned(late) == learned(waiting)
+    assert choose(late, number=34) == choose(waiting, number=34)
+
+
+def told(lessons: Sequence[Lesson]) -> set[tuple[str, str]]:
+    """What did better than what, with the number of results that showed it, as the lessons say it."""
+    pairs = set()
+    for lesson in lessons:
+        for better, others in re.findall(r"([A-Z][a-z ]+) did better than ([^.]+)\.", lesson.says):
+            pairs |= {(better, other) for other in others.split(" and ")}
+    return pairs
+
+
+def test_what_was_said_stays_said_in_whatever_order_results_arrive() -> None:
+    said_something = gone_on = 0
+    for seed in range(20):
+        rng = random.Random(seed)
+        history: list[Tried] = []
+        arriving: dict[int, list[Tried]] = {}  # by the day they are known: half of them up to 30 days late
+        lessons = learned([])
+        for day in range(1, 201):
+            choice = choose(history, number=day)
+            # Differences that are not easy to see, so that much hangs on which results are the first.
+            better = (2 if choice.opening == "question" else 1) * (2 if choice.pace == "brisk" else 1)
+            known_on = day + TOO_YOUNG + (rng.randint(1, 30) if rng.random() < 0.5 else 0)
+            result = rng.lognormvariate(0, SPREAD) * better
+            arriving.setdefault(known_on, []).append(video(day, choice.opening, choice.pace, result, known_on))
+            history.append(video(day, choice.opening, choice.pace))
+            for late in arriving.pop(day, []):
+                history[late.number - 1] = late
+            before, lessons = lessons, learned(history)
+            assert told(before) <= told(lessons)
+            assert all(old.winner in (None, new.winner) for old, new in zip(before, lessons, strict=True))
+            assert "has not been varied" in before[1].says or "has not been varied" not in lessons[1].says
+        said_something += bool(told(lessons))
+        gone_on += "has not been varied" not in lessons[1].says
+    assert said_something >= 15 and gone_on >= 5
+
+
+def test_a_result_and_its_time_come_together() -> None:
+    with pytest.raises(ValueError, match="come together"):
+        Tried(1, "fact", "steady", 1.0, on_day(1), None)
+    with pytest.raises(ValueError, match="come together"):
+        Tried(1, "fact", "steady", None, on_day(1), on_day(4))
+
+
 def test_a_clear_opening_is_kept_while_the_pace_varies() -> None:
     history = carry_on(rounds_of_openings(10, question_wins), lambda choice: 1.0, 100)[30:]
     kept = [tried for tried in history if tried.number % 5]
@@ -222,7 +292,7 @@ def test_after_a_clear_opening_one_video_in_five_tries_another_the_least_tried_f
     history += [video(31, "fact"), video(32, "fact"), video(33, "question"), video(34, "question")]
     others = [tried for tried in carry_on(history, lambda choice: 1.0, 26) if tried.number % 5 == 0][6:]
     assert [tried.opening for tried in others[:2]] == ["scene", "scene"]
-    assert set(others[2:4]) and {tried.opening for tried in others[2:4]} == {"fact", "scene"}
+    assert {tried.opening for tried in others[2:4]} == {"fact", "scene"}
     assert {tried.pace for tried in others} == {"steady"}
 
 
@@ -274,15 +344,43 @@ def test_without_a_clear_pace_rounds_go_on() -> None:
     assert "none stands out" in learned(history)[1].says
 
 
-def test_a_choice_says_why_in_plain_sentences() -> None:
-    first = choose([], number=1)
-    assert first.why.startswith("This video ") and "Not enough results yet" in first.why
+def test_a_choice_says_why_with_the_numbers_behind_it() -> None:
+    assert choose([], number=1).why == (
+        "This video goes straight into the scene, as a new round of all openings begins "
+        "(0 videos of each so far). Not enough results yet to say which opening works: each needs 10, and the fewest "
+        "so far is 0. The pace stays steady until then."
+    )
     fourth = choose([video(1, "scene"), video(2, "question"), video(3, "scene")], number=4)
     assert "This video opens with a fact, because that has been tried least (0 of 3 videos)." in fourth.why
-    kept = choose(rounds_of_openings(10, question_wins), number=31)
-    assert "opens with a question, which did better than the other openings after 10 results of each" in kept.why
-    another = choose(rounds_of_openings(10, question_wins), number=35)
-    assert "one video in 5 still tries something else" in another.why
+
+
+def test_a_choice_that_follows_a_winner_gives_its_numbers() -> None:
+    history = rounds_of_openings(10, question_wins)
+    won = "did better than a fact (10 results of each) and the scene (10 results of each), at 2.0 times the usual "
+    kept = choose(history, number=31).why
+    assert kept.endswith(f"It opens with a question, which {won}against 1.0 and 1.0.")
+    assert "(0 videos of each so far)" in kept
+    assert choose(history, number=35).why.endswith(
+        f"to keep testing (10 of 30 videos so far). A question {won}against 1.0 and 1.0, but one video in 5 still "
+        "tries something else, the least tried first."
+    )
+    paces = carry_on(history, lambda choice: {"calm": 3.0, "steady": 1.0, "brisk": 1.0}[choice.pace], 60)
+    assert choose(paces, number=91).why.startswith("This video has a calm pace, which did better than ")
+    assert "at 3.0 times the usual against 1.0 and 1.0." in choose(paces, number=91).why
+    # Counted among the videos in which the pace varies with the best opening, and not among all.
+    assert re.search(r"tried least \(\d of (8|7) videos that compare paces\)", choose(paces[:40], number=41).why)
+
+
+def test_a_choice_without_a_winner_gives_its_numbers() -> None:
+    rng = random.Random(1)
+    history = rounds_of_openings(80, lambda opening, turn: rng.lognormvariate(0, SPREAD))
+    middles = {one: median(tried.standing or 0 for tried in history if tried.opening == one) for one in OPENINGS}
+    assert not says_better(history) and max(middles, key=lambda one: middles[one]) == "question"
+    assert choose(history, number=241).why.endswith(
+        f"It opens with a question, which had the highest middle result after 80 results of each opening "
+        f"({middles['question']:.1f} times the usual against {middles['fact']:.1f} and {middles['scene']:.1f}), but "
+        "that may be chance."
+    )
 
 
 def test_with_few_results_the_lesson_is_that_nothing_is_known_yet() -> None:
@@ -298,9 +396,47 @@ def test_with_few_results_the_lesson_is_that_nothing_is_known_yet() -> None:
 
 def test_a_lesson_gives_the_numbers_behind_it() -> None:
     assert learned(rounds_of_openings(10, question_wins))[0].says == (
-        "A question did better than a fact and the scene after 10 results of each opening: its middle result was 2.0 "
-        "times the goal's usual, against 1.0 and 1.0. The real difference may be smaller."
+        "A question did better than a fact (10 results of each) and the scene (10 results of each). "
+        "After 10 results of each, its middle result is 2.0 times the goal's usual, against 1.0 and 1.0. The real "
+        "difference may be smaller."
     )
+
+
+def test_a_lesson_names_for_each_pair_how_many_results_showed_it() -> None:
+    def scene_falls_back(opening: Opening, turn: int) -> float:
+        scene = 2.0 if turn < 4 else 0.5
+        return {"question": 1.9, "fact": 1.0, "scene": scene}[opening] + turn / 1000
+
+    lesson = learned(rounds_of_openings(20, scene_falls_back))[0]
+    assert lesson.winner == "question"
+    assert "than a fact (10 results of each) and the scene (20 results of each)." in lesson.says
+
+
+def fact_shoots_up(opening: Opening, turn: int) -> float:
+    """A question beats a fact in the first 10 results of each and the scene in the first 20, but then a fact soars."""
+    if turn < 10:
+        return {"question": 2.0, "fact": 1.9, "scene": 1.9 if turn >= 2 else 2.1}[opening] + turn / 1000
+    return {"question": 2.0, "fact": 30.0 if turn < 20 else 0.5, "scene": 0.5}[opening] + turn / 1000
+
+
+def test_no_winner_is_named_against_its_own_numbers() -> None:
+    history = rounds_of_openings(20, fact_shoots_up)
+    lesson = learned(history)[0]
+    assert lesson.winner is None
+    assert lesson.says == (
+        "A question did better than a fact (10 results of each) and the scene (20 results of each). A fact did better "
+        "than the scene (20 results of each). After 20 results of each, the middle results are 2.0 times the goal's "
+        "usual for a question, 16.0 for a fact and 1.2 for the scene. None is clearly ahead of both others, and the "
+        "next comparison is at 40 of each."
+    )
+    choice = choose(history, number=61)
+    assert choice.pace == "steady" and "not clear yet which opening works" in choice.why
+
+
+def test_a_winner_is_named_once_its_numbers_agree() -> None:
+    lesson = learned(rounds_of_openings(40, fact_shoots_up))[0]
+    assert lesson.winner == "question"
+    assert "After 40 results of each, its middle result is 2.0 times the goal's usual" in lesson.says
 
 
 def test_a_lesson_tells_one_pair_apart_without_calling_a_winner() -> None:
@@ -310,9 +446,43 @@ def test_a_lesson_tells_one_pair_apart_without_calling_a_winner() -> None:
     lesson = learned(rounds_of_openings(10, fact_is_poor))[0]
     assert lesson.winner is None
     assert lesson.says == (
-        "A question did better than a fact (10 results of each opening). The scene did better than a fact (10 results "
-        "of each opening). The rest is not clear yet, and they are compared again at 20 results of each."
+        "A question did better than a fact (10 results of each). The scene did better than a fact (10 results "
+        "of each). After 10 results of each, the middle results are 1.0 times the goal's usual for a question, "
+        "0.0 for a fact and 1.0 for the scene. None is clearly ahead of both others, and the next comparison is "
+        "at 20 of each."
     )
+
+
+def test_a_lesson_without_a_difference_does_not_say_how_large_one_could_be() -> None:
+    says = learned(rounds_of_openings(80, no_difference))[0].says
+    assert says == (
+        "After 80 results of each opening, none stands out. There may be a difference that this cannot show. "
+        "Comparing has stopped."
+    )
+
+
+def test_sentences_stay_short_enough_with_huge_results() -> None:
+    def huge(opening: Opening, turn: int) -> float:
+        return fact_shoots_up(opening, turn) * 1e12
+
+    paces = {"calm": 3e12, "steady": 1e12, "brisk": 2e12}
+    history = carry_on(rounds_of_openings(40, huge), lambda choice: paces[choice.pace], 200)
+    assert [lesson.winner for lesson in learned(history)] == ["question", "calm"]
+    assert "over 1000 times" in learned(history)[0].says
+    assert learned(rounds_of_openings(20, huge))[0].winner is None
+
+
+def test_the_longest_sentence_fits(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A longer one would be refused and stop the goal. The longest comes when each choice beats one other in a circle,
+    # which chance could do some day, so the test is made to say so here.
+    size = {"question": 3e9, "fact": 2e9, "scene": 1e9}
+
+    def in_a_circle(ones: Sequence[float], others: Sequence[float]) -> Ranked:
+        return Ranked(0.0 if {ones[0], others[0]} == {3e9, 1e9} else 1.0, 0.0)
+
+    monkeypatch.setattr(learning, "rank_test", in_a_circle)
+    says = learned(rounds_of_openings(10, lambda opening, turn: size[opening]))[0].says
+    assert says.count("did better than") == 3 and says.count("over 1000") == 3
 
 
 def with_results(choices: Sequence[tuple[Opening, Pace]], numbers: Sequence[float]) -> list[Tried]:
@@ -333,7 +503,8 @@ def goal_day_by_day(number_for: Callable[[Opening, Pace], float], videos: int) -
         numbers.append(number_for(choice.opening, choice.pace))
         history.append(video(number, choice.opening, choice.pace))
         if (at := number - 1 - TOO_YOUNG) >= 0:
-            history[at] = replace(history[at], standing=standing(numbers[at], numbers[:at]))
+            result = standing(numbers[at], numbers[:at])
+            history[at] = video(at + 1, history[at].opening, history[at].pace, result)
     return history
 
 
