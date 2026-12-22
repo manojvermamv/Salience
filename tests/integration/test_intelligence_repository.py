@@ -275,3 +275,19 @@ async def test_rejected_claim_survives_recomputed_verification_in_postgres() -> 
     repository, claim_id = await _claim_in_new_program("reject-sticks", "rejected", 0.4)
     assert await reconcile_claim_status(repository, claim_id, "verified", 0.9) == ("rejected", 0.4)
     assert await repository.claim_status(claim_id) == ("rejected", 0.4)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["rejected", "verified", "contradicted", "unverified"])
+async def test_only_a_rejected_claim_was_turned_down(status: str) -> None:
+    repository, claim_id = await _claim_in_new_program("turned-down", status)
+    with psycopg.connect(os.environ["TEST_DATABASE_URL"]) as connection:
+        program_id, = connection.execute(
+            "SELECT content_program_id::text FROM claims WHERE id = %s", (claim_id,)
+        ).fetchone()
+
+    turned_down = repository.claim_turned_down
+    assert await turned_down(program_id=program_id, fingerprint="merge-claim") is (status == "rejected")
+    assert await turned_down(program_id=program_id, fingerprint="another-claim") is False
+    # Another program's claims are not this one's.
+    assert await turned_down(program_id=str(uuid4()), fingerprint="merge-claim") is False

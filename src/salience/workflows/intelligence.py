@@ -537,15 +537,17 @@ class IntelligenceActivities:
             claims = [await self._persist_claim(run, proposal) for proposal in proposals]
             await self._checkpoint("claims.review_required")
             return {**payload, "claims": claims}
+        # An ordinary topic's claim is one row, which gathers the evidence of every run that proposes it.
+        identity = {"topic": payload["selected_opportunity"]["topic"], "kind": "research"}
+        if payload.get("research_relevance") and not await self._state.repository.claim_turned_down(
+            program_id=str(run.content_program_id), fingerprint=_hash(identity)
+        ):
+            # A run whose sources were judged has a row of its own, so that none of its evidence, and no approval
+            # resting on it, is from before sources were judged. A person's no does carry over: it is final.
+            identity["sources"] = "judged"
         claim = ClaimVerifier().link(
             ClaimInput(
-                fingerprint=_hash({
-                    "topic": payload["selected_opportunity"]["topic"],
-                    "kind": "research",
-                    # An ordinary topic's claim gathers the evidence of every run that proposes it. A run whose
-                    # sources were judged has its own, so that none of it is from before sources were judged.
-                    **({"sources": "judged"} if payload.get("research_relevance") else {}),
-                }),
+                fingerprint=_hash(identity),
                 text=(
                     f"External evidence may support the selected topic "
                     f"{payload['selected_opportunity']['topic']}."

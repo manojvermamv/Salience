@@ -204,7 +204,7 @@ If a command reports "No answer from the Salience API ... the request may have b
 
 Research on live feeds now needs a program that checks what sources are about. Until `RELEVANCE_JUDGE_COMMAND` names one, it uses none of them ([the topic check](self-hosting.md#the-topic-check)).
 
-A cycle whose research ran before the upgrade keeps sources nobody judged: end it and start a new one. New research never adds to a claim from before; it proposes its own, which is checked again even if the old one was approved or turned down.
+A cycle whose research ran before the upgrade keeps sources nobody judged: end it and start a new one. New research on an ordinary topic proposes a claim of its own, which rests only on sources that were judged. So a claim approved before the upgrade is asked about once more; one turned down stays turned down, and nobody is asked again.
 
 Earlier versions could create research and publication schedules through routes that no longer exist. Removing the routes does not delete the Temporal schedules already made. They keep starting runs that stop-all and status cannot see. Once per machine, list them and delete each:
 

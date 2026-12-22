@@ -408,10 +408,10 @@ def _stored(program_id: str) -> tuple[list[str], list[tuple[str, list[str]]]]:
     return [uri for (uri,) in evidence], [(text, uris) for text, uris in claims]
 
 
-async def _edge_cycle(stack: BaseStack, *, video: bool = True) -> dict[str, Any]:
-    """Start a one-off draft run on the topic, drive it until it stops, and return its cycle."""
+async def _edge_cycle(stack: BaseStack, *, video: bool = True, mode: str = "draft") -> dict[str, Any]:
+    """Start a one-off run on the topic, drive it until it stops, and return its cycle."""
     cycle_id = await _start_run(
-        stack, NICHE, mode="draft", max_cycle_spend_micros=0, **({"video_intent": VIDEO_INTENT} if video else {})
+        stack, NICHE, mode=mode, max_cycle_spend_micros=0, **({"video_intent": VIDEO_INTENT} if video else {})
     )
     await _drive(stack.runtime, cycle_id)
     return dict((await stack.http.get(f"/v1/base/cycles/{cycle_id}")).json())
@@ -592,33 +592,43 @@ def _brief_rests_on(brief_id: str) -> tuple[list[str], list[str]]:
     return [uri for (uri,) in claims], [uri for (uri,) in script]
 
 
-@pytest.mark.asyncio
-async def test_a_judged_claim_does_not_rest_on_evidence_from_before_sources_were_judged(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    upgraded = False
-    judge = ScriptedJudge(lambda source: not upgraded or "sensors" in source.text)
+class _Upgrade:
+    """Whether sources are judged yet. Before, research used every item and recorded no check of them."""
+
+    done = False
+
+    def judge(self) -> ScriptedJudge:
+        return ScriptedJudge(lambda source: not self.done or "sensors" in source.text)
+
+
+@pytest.fixture
+def upgrade(monkeypatch: pytest.MonkeyPatch) -> _Upgrade:
+    upgrade = _Upgrade()
     invoke = ResearchAgentRuntime.invoke
 
     async def as_of_then(
         self: ResearchAgentRuntime, invocation: AgentInvocation, context: AgentExecutionContext
     ) -> dict[str, Any]:
-        """Before the upgrade research used every item, and recorded no check of them."""
         output = await invoke(self, invocation, context)
-        if not upgraded:
+        if not upgrade.done:
             del output["relevance"]
         return output
 
     monkeypatch.setattr(ResearchAgentRuntime, "invoke", as_of_then)
+    return upgrade
+
+
+@pytest.mark.asyncio
+async def test_a_judged_claim_does_not_rest_on_evidence_from_before_sources_were_judged(upgrade: _Upgrade) -> None:
     feed = _fixed_feed(ADVANTAGE, COMPUTING, KNIFE, newest=COMPUTING)
     everything = sorted(map(_address, ARTICLES))
-    async with base_stack(NICHE, feed, judge) as stack:
+    async with base_stack(NICHE, feed, upgrade.judge()) as stack:
         old = await _edge_cycle(stack, video=False)
         assert old["state"] == "completed", old["timeline"][-1]["summary"]
         assert await asyncio.to_thread(_brief_rests_on, old["outputs"]["brief_id"]) == (everything, everything)
 
         # The same headline comes first again, which on an ordinary topic proposes the same claim again.
-        upgraded = True
+        upgrade.done = True
         new = await _edge_cycle(stack, video=False)
         summaries = [entry["summary"] for entry in new["timeline"]]
         assert new["state"] == "completed", summaries[-1]
@@ -632,6 +642,71 @@ async def test_a_judged_claim_does_not_rest_on_evidence_from_before_sources_were
         assert "The research claims were already checked by ai:fixture-approver." not in summaries
         _, claims = await asyncio.to_thread(_stored, stack.program_id)
         assert sorted(uris for _, uris in claims) == sorted([everything, [_address(COMPUTING)]])
+
+
+async def _asked(stack: BaseStack, cycle: dict[str, Any]) -> dict[str, Any]:
+    """The evidence request the cycle waits on."""
+    assert (cycle["state"], cycle["stage"]) == ("waiting", "evidence_gate"), cycle["timeline"][-1]["summary"]
+    approval = dict((await stack.http.get(f"/v1/base/approvals/{cycle['pending_approval_id']}")).json())
+    assert approval["gate"] == "evidence"
+    return approval
+
+
+async def _answer(stack: BaseStack, approval: dict[str, Any], action: str, **body: Any) -> None:
+    decided = await stack.http.post(
+        f"/v1/base/approvals/{approval['approval_id']}/decision",
+        json={"action": action, "reason": "Read it", "subject_sha256": approval["subject_sha256"], **body},
+    )
+    assert decided.status_code == 200, decided.text
+
+
+def _claim_statuses(program_id: str) -> dict[str, str]:
+    with psycopg.connect(os.environ["TEST_DATABASE_URL"]) as connection:
+        rows = connection.execute(
+            "SELECT id::text, verification_status FROM claims WHERE content_program_id = %s", (program_id,)
+        ).fetchall()
+    return {claim_id: status for claim_id, status in rows}
+
+
+@pytest.mark.asyncio
+async def test_a_claim_turned_down_before_sources_were_judged_stays_turned_down(upgrade: _Upgrade) -> None:
+    feed = _fixed_feed(ADVANTAGE, COMPUTING, KNIFE, newest=COMPUTING)
+    async with base_stack(NICHE, feed, upgrade.judge()) as stack:
+        asked = await _asked(stack, await _edge_cycle(stack, video=False, mode="approval"))
+        claim, = asked["subject"]["claims"]
+        await _answer(stack, asked, "reject", rejected_claim_ids=[claim["claim_id"]])
+
+        upgrade.done = True
+        # Neither a person nor the automated reviewer is asked about the same headline again.
+        for mode in ("approval", "draft"):
+            cycle = await _edge_cycle(stack, video=False, mode=mode)
+            assert (cycle["state"], cycle["stage"]) == ("held", "evidence_gate"), cycle["timeline"][-1]["summary"]
+            assert cycle["timeline"][-1]["summary"] == "Every claim this cycle's research found was turned down."
+            assert await stack.runtime.store.list_approvals(cycle_id=cycle["cycle_id"]) == []
+        assert await asyncio.to_thread(_claim_statuses, stack.program_id) == {claim["claim_id"]: "rejected"}
+
+
+@pytest.mark.asyncio
+async def test_a_claim_approved_before_sources_were_judged_is_asked_about_once_more(upgrade: _Upgrade) -> None:
+    feed = _fixed_feed(ADVANTAGE, COMPUTING, KNIFE, newest=COMPUTING)
+    async with base_stack(NICHE, feed, upgrade.judge()) as stack:
+        asked = await _asked(stack, await _edge_cycle(stack, video=False, mode="approval"))
+        old, = asked["subject"]["claims"]
+        assert old["supporting"] == 3
+        await _answer(stack, asked, "approve")
+
+        # That approval may have rested on the other two articles, so it does not cover the judged claim.
+        upgrade.done = True
+        asked = await _asked(stack, await _edge_cycle(stack, video=False, mode="approval"))
+        new, = asked["subject"]["claims"]
+        assert (new["text"], new["supporting"]) == (old["text"], 1)
+        assert new["claim_id"] != old["claim_id"]
+        await _answer(stack, asked, "approve")
+
+        # Once, and not again.
+        cycle = await _edge_cycle(stack, video=False, mode="approval")
+        assert (cycle["state"], cycle["stage"]) == ("waiting", "create_gate"), cycle["timeline"][-1]["summary"]
+        assert "The research claims were already checked by owner." in [e["summary"] for e in cycle["timeline"]]
 
 
 async def _approve_through(stack: BaseStack, cycle_id: str, gates: tuple[str, ...]) -> dict[str, Any]:

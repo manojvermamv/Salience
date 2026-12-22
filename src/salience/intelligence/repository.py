@@ -319,6 +319,19 @@ class IntelligenceRepository:
             status, confidence = row
             return status, float(confidence)
 
+    async def claim_turned_down(self, *, program_id: str, fingerprint: str) -> bool:
+        """Whether a person turned down the program's claim with this fingerprint. Only a person's no is stored so."""
+        return await asyncio.to_thread(self._claim_turned_down, program_id, fingerprint)
+
+    def _claim_turned_down(self, program_id: str, fingerprint: str) -> bool:
+        with self._connect() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT 1 FROM claims WHERE content_program_id = %s AND fingerprint = %s"
+                " AND verification_status = 'rejected'",
+                (program_id, fingerprint),
+            )
+            return cursor.fetchone() is not None
+
     async def update_claim_status(self, claim_id: str, status: str, confidence: float) -> None:
         await self._thread_no_result(
             """
