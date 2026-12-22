@@ -62,6 +62,9 @@ module = [
   "salience.base_cli",
   "salience.intelligence.checked_brief",
   "salience.research.relevance",
+  "salience.programs",
+  "salience.studio.*",
+  "salience.posting.*",
 ]
 strict = true
 

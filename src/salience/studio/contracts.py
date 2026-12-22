@@ -21,7 +21,7 @@ Name = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9-]{0,62}$")]
 Sha256 = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 Sentence = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=400)]
 Aspect = Literal["9:16", "16:9", "1:1", "4:5"]
-Licence = Literal["public-domain", "cc0", "cc-by", "cc-by-sa", "nasa-media", "tool-terms", "own"]
+Licence = Literal["public-domain", "cc0", "cc-by", "cc-by-sa", "nasa-media"]
 
 
 class _Model(BaseModel):
@@ -83,6 +83,8 @@ class ToolCard(_Model):
     # Whether starting again with the same key gives the first job back instead of a second one.
     same_key_same_job: bool
     keeps_files_hours: int | None = Field(default=None, gt=0)
+    # How long a job may stay as it is, waiting in its service's queue included, before it counts as stuck.
+    quiet_seconds: int = Field(default=180, gt=0, le=86_400)
     secrets: tuple[Annotated[str, StringConstraints(pattern=r"^[A-Z][A-Z0-9_]{2,63}$")], ...] = ()
     hosts: tuple[str, ...] = ()  # every host it talks to
 
@@ -101,6 +103,8 @@ class Character(_Model):
     name: str = Field(min_length=1, max_length=80)
     looks: str = Field(min_length=1, max_length=600)
     pictures: tuple[Sha256, ...] = Field(default=(), max_length=9)
+    # Their voice by tool id, since a voice belongs to one tool. The same tool speaks for them all through a video.
+    voices: dict[Name, str] = {}
 
 
 class Camera(_Model):
@@ -177,6 +181,8 @@ class EyeOrder(_Model):
     wanted: str = Field(min_length=1, max_length=400)
     # When set, also measure in this clip how much moves by itself, apart from the camera.
     clip: Path | None = None
+    # When set, also say for each picture whether this someone or something is in it.
+    same_as: tuple[PictureFile, ...] = Field(default=(), max_length=3)
 
 
 class EarOrder(_Model):
@@ -204,7 +210,8 @@ Order = Annotated[
 
 
 class Source(_Model):
-    """Where recorded footage or music comes from, and what its licence asks for."""
+    """Where recorded footage or music comes from, and what its licence asks for. Generated things have none: the
+    tool that made them, and so its terms, is what gets recorded."""
 
     item: str = Field(min_length=1, max_length=400)  # names the file at its source, and never changes
     page_url: str = Field(min_length=1, max_length=2000)
@@ -260,7 +267,8 @@ class Job(_Model):
     """Where one started job stands.
 
     `unknown` is for a job that may or may not exist or have been charged: it is never started again by itself.
-    `charged_micros` is what the tool says it took; None while it has not said.
+    `charged_micros` is what the tool says it took; None when it has not said, as with services that never do. A job
+    that the service promises not to charge for, such as a failed one, says 0.
     """
 
     job_id: str = Field(max_length=1000)
@@ -284,9 +292,10 @@ class Job(_Model):
 
 
 class Cancelled(_Model):
-    """`cancelled`: it will not finish or be charged. `asked`: it may still do both. `too_late`: it had ended."""
+    """`cancelled`: it will not finish or be charged. `asked`: it was told to stop, and may still finish and be charged.
+    `still_running`: it cannot be stopped any more, and goes on. `too_late`: it had already ended."""
 
-    result: Literal["cancelled", "asked", "too_late"]
+    result: Literal["cancelled", "asked", "still_running", "too_late"]
 
 
 class Check(_Model):
@@ -310,7 +319,8 @@ class ToolBroken(RuntimeError):
 
 
 class Tool(Protocol):
-    """One plug-in. `out_dir` is an empty folder of the studio's, where the tool leaves every file it makes."""
+    """One plug-in. `out_dir` is a folder of the studio's for one job, where the tool leaves every file it makes. A call
+    made again for the same job gets the same folder, with what the first call left there."""
 
     @property
     def card(self) -> ToolCard: ...
@@ -325,6 +335,9 @@ class Tool(Protocol):
 
     async def start(self, order: Order, option: Option, key: str, out_dir: Path) -> Job:
         """Start one job. `key` is the same whenever the same job is asked for again.
+
+        A tool whose service wants the very same request with the same key keeps the request in `out_dir` before
+        sending it, and sends that one again.
 
         Raises ToolBroken with `may_have_started` when it cannot tell whether the job was accepted.
         """
