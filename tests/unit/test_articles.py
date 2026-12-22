@@ -1,10 +1,31 @@
 from __future__ import annotations
 
+import asyncio
+import gzip
+import socket
+import ssl
 import time
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from datetime import UTC, datetime, timedelta
+from hashlib import sha256
+from pathlib import Path
 
+import anyio
+import httpx
 import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
 
-from salience.research.articles import main_text
+from salience.research.articles import (
+    Article,
+    ArticleReader,
+    client_to,
+    feed_article,
+    main_text,
+    publisher_address,
+)
 
 HTML = "text/html; charset=utf-8"
 ONE = (
@@ -319,3 +340,657 @@ def test_a_hostile_page_is_handled_quickly(piece: str) -> None:
 def test_data_nested_without_end_is_ignored() -> None:
     head = '<script type="application/ld+json">' + "[" * 200_000 + "</script>"
     assert text_of(f"<article>{PARAGRAPHS}</article>", head) == ARTICLE
+
+
+# --- Reading from an address -----------------------------------------------------------------------------------------
+
+SITE = "https://news.example"
+NEWS = f"{SITE}/chips/a5"
+ROBOTS = f"{SITE}/robots.txt"
+TITLE = "Acme unveils A5 chip for phones"
+NOW = datetime(2026, 12, 23, 12, tzinfo=UTC)
+PUBLIC = "93.184.216.34"
+WHOLE = page(f"<article><h1>{TITLE}</h1>{PARAGRAPHS}</article>")
+SLOW = "The page did not answer in time."
+UNREACHABLE = "The site could not be reached."
+PRIVATE = "The address leads to a private network."
+FORBIDDEN = "The page asks programs not to read it."
+NO_RULES = "The site did not say whether programs may read it."
+
+Answer = httpx.Response | Exception
+Answers = Mapping[str, Answer | Callable[[], Awaitable[Answer]]]
+
+
+def html(body: bytes = WHOLE, **headers: str) -> httpx.Response:
+    return httpx.Response(200, content=body, headers={"content-type": HTML} | headers)
+
+
+def moved(address: str, status: int = 302) -> httpx.Response:
+    return httpx.Response(status, headers={"location": address})
+
+
+def rules(text: str) -> httpx.Response:
+    return httpx.Response(200, content=text.encode())
+
+
+class Web:
+    """Answers by address, and remembers what was asked for and which addresses were connected to.
+
+    What it does not know is a 404, so a site has no robots.txt unless a test gives it one.
+    """
+
+    def __init__(self, answers: Answers, places: Mapping[str, Sequence[str]] | None = None) -> None:
+        self.answers = answers
+        self.places = places or {}
+        self.requests: list[httpx.Request] = []
+        self.resolved: list[str] = []
+        self.connected: list[Sequence[str]] = []
+
+    async def resolve(self, host: str) -> Sequence[str]:
+        self.resolved.append(host)
+        return self.places.get(host, (PUBLIC,))
+
+    async def _answer(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        answer = self.answers.get(str(request.url), httpx.Response(404))
+        if callable(answer):
+            answer = await answer()
+        if isinstance(answer, Exception):
+            raise answer
+        return httpx.Response(answer.status_code, headers=answer.headers, content=answer.content)
+
+    def client(self, addresses: Sequence[str]) -> httpx.AsyncClient:
+        self.connected.append(tuple(addresses))
+        return httpx.AsyncClient(transport=httpx.MockTransport(self._answer))
+
+    @property
+    def asked(self) -> list[str]:
+        return [str(request.url) for request in self.requests]
+
+    def reader(
+        self, *, page_seconds: float = 15, page_bytes: int = 2_000_000, clock: Callable[[], datetime] = lambda: NOW
+    ) -> ArticleReader:
+        return ArticleReader(
+            resolve=self.resolve, connect_client=self.client, page_seconds=page_seconds, page_bytes=page_bytes, clock=clock
+        )
+
+    async def read(self, address: str = NEWS, *, title: str = TITLE, feed_text: str = "") -> Article:
+        return await self.reader().read(address, title=title, feed_text=feed_text)
+
+
+def assert_not_read(article: Article, reason: str) -> None:
+    assert (article.state, article.reason) == ("not_read", reason)
+    assert (article.text, article.sha256, article.credit) == ("", "", "")
+
+
+@pytest.mark.asyncio
+async def test_an_article_is_read_with_what_the_page_says_about_it() -> None:
+    head = (
+        '<meta property="og:site_name" content="The  Example News">'
+        '<meta property="article:published_time" content="2026-12-22T09:30:00+09:00">'
+    )
+    web = Web({NEWS: html(page(f"<article><p>TOKYO (Reuters) - It is here.</p>{PARAGRAPHS}</article>", head))})
+    text = "TOKYO (Reuters) - It is here.\n\n" + ARTICLE
+    assert await web.read() == Article(
+        address=NEWS, title=TITLE, publisher="The Example News", published_at=datetime(2026, 12, 22, 0, 30, tzinfo=UTC),
+        state="read", text=text, sha256=sha256(text.encode()).hexdigest(), reason="", credit="Reuters",
+    )
+    assert web.asked == [ROBOTS, NEWS]
+
+
+@pytest.mark.asyncio
+async def test_a_page_that_says_nothing_about_itself_is_known_by_its_host() -> None:
+    article = await Web({"https://www.news.example/a": html()}).read("https://www.news.example/a", title="")
+    assert (article.state, article.title, article.publisher, article.published_at) == ("read", "A5", "news.example", None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("head", "expected"),
+    [
+        ('<script type="application/ld+json">{"@type": "NewsArticle", "datePublished": "2026-12-20"}</script>',
+         datetime(2026, 12, 20, tzinfo=UTC)),
+        ('<meta itemprop="datePublished" content="2026-12-20T10:00:00Z">', datetime(2026, 12, 20, 10, tzinfo=UTC)),
+        ('<meta property="article:published_time" content="yesterday">', None),
+        ('<meta property="article:published_time" content="2031-01-01T00:00:00Z">', None),
+        ('<meta property="article:published_time" content="0001-01-01T00:00:00Z">', None),
+        ('<meta property="article:published_time" content="0001-01-01T00:00:00+14:00">', None),
+    ],
+)  # fmt: skip
+async def test_a_date_is_taken_only_when_it_can_be_true(head: str, expected: datetime | None) -> None:
+    assert (await Web({NEWS: html(page(f"<article>{PARAGRAPHS}</article>", head))}).read()).published_at == expected
+
+
+@pytest.mark.asyncio
+async def test_we_say_who_we_are_and_send_nothing_else() -> None:
+    web = Web({
+        ROBOTS: httpx.Response(200, text="", headers={"set-cookie": "a=1; Path=/"}),
+        NEWS: httpx.Response(302, headers={"location": "/b", "set-cookie": "b=2; Path=/"}),
+        f"{SITE}/b": html(),
+    })
+    assert (await web.read()).address == f"{SITE}/b"
+    assert len(web.requests) == 3
+    for request in web.requests:
+        assert request.headers["user-agent"] == "SalienceResearch"
+        assert request.method == "GET"
+        assert {"cookie", "referer", "authorization"}.isdisjoint(request.headers)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "address",
+    ["http://news.example/a", "ftp://news.example/a", "https://me:secret@news.example/a", f"{SITE}:8443/a", "https:///a",
+     "news.example/a", "", "https://[::1/a", f"{SITE}/\x00", "javascript:alert(1)", "https://" + "a" * 300 + ".example/"],
+)  # fmt: skip
+async def test_only_plain_https_addresses_are_asked_for(address: str) -> None:
+    web = Web({})
+    article = await web.read(address)
+    assert article.state == "not_read" and article.reason.endswith(".") and "secret" not in article.reason
+    assert web.requests == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "addresses",
+    [
+        ["127.0.0.1"], ["10.0.0.5"], ["192.168.1.1"], ["172.16.0.1"], ["169.254.169.254"], ["100.64.0.1"], ["0.0.0.0"],
+        ["198.18.0.1"], ["224.0.0.1"], ["240.0.0.1"], ["255.255.255.255"], ["::1"], ["::"], ["fe80::1%en0"], ["fc00::1"],
+        ["fec0::1"], ["ff0e::1"], ["::ffff:127.0.0.1"], ["::ffff:93.184.216.34"], ["64:ff9b::a00:1"], ["2002:7f00:1::"],
+        ["::127.0.0.1"], [PUBLIC, "10.0.0.5"], ["10.0.0.5", PUBLIC], ["not an address"],
+    ],
+)  # fmt: skip
+async def test_every_address_of_a_name_must_be_public(addresses: list[str]) -> None:
+    web = Web({NEWS: html()}, {"news.example": addresses})
+    assert_not_read(await web.read(), PRIVATE)
+    assert web.connected == [] == web.requests
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("addresses", [[PUBLIC], ["2606:4700::1", PUBLIC]])
+async def test_the_connection_goes_to_the_checked_addresses(addresses: list[str]) -> None:
+    web = Web({NEWS: html()}, {"news.example": addresses})
+    assert (await web.read()).state == "read"
+    assert set(web.connected) == {tuple(addresses)}
+
+
+@pytest.mark.asyncio
+async def test_a_name_that_changes_its_address_after_the_check_is_not_asked_again() -> None:
+    answers = iter([(PUBLIC,), ("127.0.0.1",), ("127.0.0.1",)])
+
+    async def resolve(host: str) -> Sequence[str]:
+        return next(answers)
+
+    web = Web({NEWS: html()})
+    article = await ArticleReader(resolve=resolve, connect_client=web.client).read(NEWS, title=TITLE, feed_text="")
+    assert article.state == "read"
+    assert set(web.connected) == {(PUBLIC,)}
+
+
+@pytest.mark.asyncio
+async def test_by_default_the_system_is_asked_once_and_its_checked_answer_is_dialled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lookups: list[str] = []
+    dialled: list[tuple[str, int]] = []
+
+    def getaddrinfo(host: str, port: int, *_: object, **__: object) -> list[tuple[object, ...]]:
+        lookups.append(host)
+        address = PUBLIC if len(lookups) == 1 else "127.0.0.1"
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, port))]
+
+    async def connect_tcp(remote_host: str, remote_port: int, **_: object) -> None:
+        dialled.append((remote_host, remote_port))
+        raise OSError("no network in tests")
+
+    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
+    monkeypatch.setattr(anyio, "connect_tcp", connect_tcp)
+    assert_not_read(await ArticleReader().read(NEWS, title=TITLE, feed_text=""), UNREACHABLE)
+    assert lookups == ["news.example"]
+    assert dialled == [(PUBLIC, 443)]
+
+
+def certificate(directory: Path, name: str) -> tuple[Path, ssl.SSLContext]:
+    """A certificate for the name with its key in one file, and a client's settings that trust it."""
+    key = ec.generate_private_key(ec.SECP256R1())
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])
+    now = datetime.now(UTC)
+    builder = x509.CertificateBuilder().subject_name(subject).issuer_name(subject).public_key(key.public_key())
+    builder = builder.serial_number(1).not_valid_before(now - timedelta(days=1)).not_valid_after(now + timedelta(days=1))
+    builder = builder.add_extension(x509.SubjectAlternativeName([x509.DNSName(name)]), critical=False)
+    builder = builder.add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+    written = builder.sign(key, hashes.SHA256()).public_bytes(serialization.Encoding.PEM)
+    key_format = (serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+    path = directory / "server.pem"
+    path.write_bytes(key.private_bytes(*key_format) + written)
+    return path, ssl.create_default_context(cadata=written.decode())
+
+
+@pytest.mark.asyncio
+async def test_a_real_connection_uses_the_given_address_and_still_checks_the_real_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path, trusted = certificate(tmp_path, "news.example")
+    names: list[str | None] = []
+    heads: list[bytes] = []
+    serving = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+    serving.load_cert_chain(path)
+    serving.sni_callback = lambda connection, name, context: names.append(name)
+
+    async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        heads.append(await reader.readuntil(b"\r\n\r\n"))
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+        await writer.drain()
+        writer.close()
+
+    lookups: list[str] = []
+
+    def getaddrinfo(host: str, *_: object, **__: object) -> list[tuple[object, ...]]:
+        lookups.append(host)
+        raise socket.gaierror(8, "no lookups in this test")
+
+    server = await asyncio.start_server(serve, "127.0.0.1", 0, ssl=serving)
+    port = server.sockets[0].getsockname()[1]
+    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
+    async with server:
+        # Nothing listens on the first address, so the second is tried.
+        async with client_to(("::1", "127.0.0.1"), verify=trusted) as client:
+            assert (await client.get(f"https://news.example:{port}/a")).text == "ok"
+            # The same address again, for a name that the certificate is not for.
+            with pytest.raises(httpx.ConnectError, match="CERTIFICATE_VERIFY_FAILED"):
+                await client.get(f"https://other.example:{port}/a")
+    assert names == ["news.example", "other.example"]
+    assert f"host: news.example:{port}".encode() in heads[0].lower()
+    assert lookups == []
+
+
+@pytest.mark.asyncio
+async def test_a_proxy_in_the_environment_is_not_used(monkeypatch: pytest.MonkeyPatch) -> None:
+    dialled: list[str] = []
+
+    async def connect_tcp(remote_host: str, remote_port: int, **_: object) -> None:
+        dialled.append(remote_host)
+        raise OSError("no network in tests")
+
+    monkeypatch.setenv("HTTPS_PROXY", "http://10.1.1.1:3128")
+    monkeypatch.setattr(anyio, "connect_tcp", connect_tcp)
+    async with client_to((PUBLIC,)) as client:
+        with pytest.raises(httpx.ConnectError):
+            await client.get(NEWS)
+    assert dialled == [PUBLIC]
+
+
+@pytest.mark.asyncio
+async def test_a_redirect_is_checked_as_a_new_address_and_the_last_one_is_named() -> None:
+    other = "https://www.other.example"
+    web = Web({NEWS: moved(f"{other}/x/a", 301), f"{other}/x/a": moved("../y?z=1#part", 308), f"{other}/y?z=1": html()})
+    article = await web.read()
+    assert (article.state, article.address, article.publisher) == ("read", f"{other}/y?z=1", "other.example")
+    assert web.resolved == ["news.example", "www.other.example"]
+    assert web.asked == [ROBOTS, NEWS, f"{other}/robots.txt", f"{other}/x/a", f"{other}/y?z=1"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("location", "reason"),
+    [
+        ("https://inside.example/admin", PRIVATE),
+        ("https://127.0.0.1/", PRIVATE),
+        ("http://news.example/a", "The address is not a plain, secure web address."),
+        ("https://me:word@news.example/a", "The address is not a plain, secure web address."),
+        ("https://[/", "The address is not a plain, secure web address."),
+    ],
+)
+async def test_a_redirect_to_a_private_or_an_open_address_is_not_followed(location: str, reason: str) -> None:
+    web = Web({NEWS: moved(location)}, {"inside.example": ["10.0.0.5"], "127.0.0.1": ["127.0.0.1"]})
+    assert_not_read(await web.read(), reason)
+    assert web.asked == [ROBOTS, NEWS]
+
+
+@pytest.mark.asyncio
+async def test_at_most_three_redirects_are_followed() -> None:
+    chain = {f"{SITE}/{n}": moved(f"/{n + 1}") for n in range(1, 5)} | {f"{SITE}/5": html()}
+    assert (await Web(chain).read(f"{SITE}/2")).state == "read"
+    assert_not_read(await Web(chain).read(f"{SITE}/1"), "The address sends its readers on too many times.")
+
+
+@pytest.mark.asyncio
+async def test_a_story_that_now_leads_to_the_front_page_is_not_read() -> None:
+    web = Web({NEWS: moved("/"), f"{SITE}/": html()})
+    assert_not_read(await web.read(), "The address now leads to the site's front page.")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("text", "path", "may_read"),
+    [
+        ("User-agent: *\nDisallow: /", "/a", False),
+        ("User-agent: *\nDisallow:", "/a", True),
+        ("User-agent: *\nDisallow: /b", "/a", True),
+        ("User-agent: *\nDisallow: /a", "/abc", False),
+        ("User-agent: OtherBot\nDisallow: /", "/a", True),
+        ("User-agent: SalienceResearch\nDisallow: /", "/a", False),
+        ("user-AGENT: salienceresearch/2.0\nDISALLOW: /", "/a", False),
+        # Rules for our name are used in place of those for everyone.
+        ("User-agent: *\nDisallow: /\n\nUser-agent: SalienceResearch\nDisallow: /b", "/a", True),
+        ("User-agent: SalienceResearch\nAllow: /\n\nUser-agent: *\nDisallow: /", "/a", True),
+        # Several names can share rules, and several groups can be for one name.
+        ("User-agent: OtherBot\nUser-agent: SalienceResearch\nDisallow: /a", "/a", False),
+        ("User-agent: *\nDisallow: /b\n\nUser-agent: X\nDisallow: /c\n\nUser-agent: *\nDisallow: /a", "/a", False),
+        # The longest rule counts, whatever the order, and "allow" when both are as long.
+        ("User-agent: *\nDisallow: /\nAllow: /news/", "/news/a", True),
+        ("User-agent: *\nAllow: /news/\nDisallow: /news/paid/", "/news/paid/a", False),
+        ("User-agent: *\nDisallow: /a\nAllow: /a", "/a", True),
+        # Stars and a dollar sign.
+        ("User-agent: *\nDisallow: /*?print=", "/a?print=1", False),
+        ("User-agent: *\nDisallow: /*/paid/*.html$", "/x/y/paid/b.html", False),
+        ("User-agent: *\nDisallow: /*/paid/*.html$", "/x/paid/b.html?a=1", True),
+        ("User-agent: *\nDisallow: /*.html$", "/a.html/b.html", False),
+        ("User-agent: *\nDisallow: /a$", "/ab", True),
+        ("User-agent: *\nDisallow: /a$", "/a", False),
+        ("User-agent: *\nDisallow: *a*a*b", "/xaab", False),
+        ("\ufeffUser-agent: * # all\r\nDisallow: /a # not this\r\n", "/a", False),
+        ("User-agent: *\nSitemap: https://news.example/s.xml\nDisallow: /a", "/a", False),
+        ("User-agent: *\nDisallow: /caf%C3%A9", "/café", False),
+        ("User-agent: *\nDisallow: /café", "/caf%c3%a9/a", False),
+        ("Disallow: /a", "/a", True),
+        ("<html><body>Not found</body></html>", "/a", True),
+        ("", "/a", True),
+    ],
+)
+async def test_the_sites_rules_for_programs_are_kept(text: str, path: str, may_read: bool) -> None:
+    address = str(httpx.URL(SITE + path))
+    web = Web({ROBOTS: rules(text), address: html()})
+    article = await web.read(address)
+    if may_read:
+        assert article.state == "read"
+    else:
+        assert_not_read(article, FORBIDDEN)
+        assert web.asked == [ROBOTS]
+
+
+@pytest.mark.asyncio
+async def test_rules_written_to_be_slow_are_not() -> None:
+    started = time.monotonic()
+    web = Web({ROBOTS: rules("User-agent: *\n" + "Disallow: /" + "*a" * 5000 + "b\n" * 1 + "Disallow: /*a*a*a*b\n" * 20_000)})
+    await web.read(f"{SITE}/" + "a" * 2000)
+    assert time.monotonic() - started < 5
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [404, 410, 400])
+async def test_a_site_without_rules_may_be_read(status: int) -> None:
+    web = Web({ROBOTS: httpx.Response(status, text="User-agent: *\nDisallow: /"), NEWS: html()})
+    assert (await web.read()).state == "read"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [500, 503, 429, 403, 401])
+async def test_a_site_that_does_not_show_its_rules_is_not_read(status: int) -> None:
+    web = Web({ROBOTS: httpx.Response(status), NEWS: html()})
+    assert_not_read(await web.read(), NO_RULES)
+    assert web.asked == [ROBOTS]
+
+
+@pytest.mark.asyncio
+async def test_rules_are_followed_to_where_the_site_keeps_them() -> None:
+    elsewhere = "https://www.news.example/robots.txt"
+    web = Web({ROBOTS: moved(elsewhere), elsewhere: rules("User-agent: *\nDisallow: /chips"), NEWS: html()})
+    assert_not_read(await web.read(), FORBIDDEN)
+    assert_not_read(await Web({ROBOTS: moved("/robots.txt"), NEWS: html()}).read(), NO_RULES)
+
+
+@pytest.mark.asyncio
+async def test_the_rules_of_a_redirects_host_are_kept_too() -> None:
+    other = "https://other.example"
+    web = Web({NEWS: moved(f"{other}/a"), f"{other}/robots.txt": rules("User-agent: *\nDisallow: /"), f"{other}/a": html()})
+    assert_not_read(await web.read(), FORBIDDEN)
+    assert f"{other}/a" not in web.asked
+
+
+@pytest.mark.asyncio
+async def test_a_sites_rules_are_asked_for_again_only_after_an_hour() -> None:
+    now = [NOW]
+    web = Web({NEWS: html()})
+    reader = web.reader(clock=lambda: now[0])
+    for _ in range(3):
+        assert (await reader.read(NEWS, title=TITLE, feed_text="")).state == "read"
+    assert web.asked.count(ROBOTS) == 1
+    now[0] += timedelta(hours=1, seconds=1)
+    await reader.read(NEWS, title=TITLE, feed_text="")
+    assert web.asked.count(ROBOTS) == 2
+
+
+def after(seconds: float, answer: Answer) -> Callable[[], Awaitable[Answer]]:
+    async def wait() -> Answer:
+        await asyncio.sleep(seconds)
+        return answer
+
+    return wait
+
+
+@pytest.mark.asyncio
+async def test_a_slow_site_is_given_up() -> None:
+    started = time.monotonic()
+    slow_page = Web({NEWS: after(60, html())})
+    assert_not_read(await slow_page.reader(page_seconds=0.1).read(NEWS, title=TITLE, feed_text=""), SLOW)
+    slow_rules = Web({ROBOTS: after(60, rules("")), NEWS: html()})
+    assert_not_read(await slow_rules.reader(page_seconds=0.1).read(NEWS, title=TITLE, feed_text=""), SLOW)
+    assert slow_rules.asked == [ROBOTS]
+
+    async def resolve(host: str) -> Sequence[str]:
+        await asyncio.sleep(60)
+        return ()
+
+    slow_lookup = ArticleReader(resolve=resolve, connect_client=slow_page.client, page_seconds=0.1)
+    assert_not_read(await slow_lookup.read(NEWS, title=TITLE, feed_text=""), SLOW)
+    assert time.monotonic() - started < 5
+
+
+@pytest.mark.asyncio
+async def test_the_time_is_for_all_requests_of_a_page_together() -> None:
+    web = Web({ROBOTS: after(0.2, httpx.Response(404)), NEWS: after(0.2, html())})
+    assert_not_read(await web.reader(page_seconds=0.3).read(NEWS, title=TITLE, feed_text=""), SLOW)
+    assert (await web.read()).state == "read"
+
+
+@pytest.mark.asyncio
+async def test_a_host_is_asked_one_thing_at_a_time_and_waiting_for_it_costs_no_time() -> None:
+    running = {"news.example": 0, "other.example": 0}
+    most = dict(running)
+    most_together = 0
+
+    def slow(host: str) -> Callable[[], Awaitable[Answer]]:
+        async def wait() -> Answer:
+            nonlocal most_together
+            running[host] += 1
+            most[host] = max(most[host], running[host])
+            most_together = max(most_together, sum(running.values()))
+            await asyncio.sleep(0.1)
+            running[host] -= 1
+            return html()
+
+        return wait
+
+    addresses = [f"{SITE}/{n}" for n in range(1, 6)] + ["https://other.example/a"]
+    web = Web({address: slow(address.split("/")[2]) for address in addresses})
+    reader = web.reader(page_seconds=0.35)
+    articles = await asyncio.gather(*(reader.read(address, title=TITLE, feed_text="") for address in addresses))
+    assert [article.state for article in articles] == ["read"] * 6
+    assert most == {"news.example": 1, "other.example": 1}
+    assert most_together == 2
+
+
+@pytest.mark.asyncio
+async def test_stopping_the_reader_is_not_taken_for_a_pages_fault() -> None:
+    reading = asyncio.create_task(Web({NEWS: after(60, html())}).read())
+    await asyncio.sleep(0.05)
+    reading.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await reading
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("answer", "reason"),
+    [
+        (httpx.Response(404), "The page is no longer there."),
+        (httpx.Response(410), "The page is no longer there."),
+        (httpx.Response(401), "The page needs a login or a payment."),
+        (httpx.Response(402), "The page needs a login or a payment."),
+        (httpx.Response(403, content=WHOLE), "The site refused to show the page to a program."),
+        (httpx.Response(429), "The site refused to show the page to a program."),
+        (httpx.Response(451), "The site refused to show the page to a program."),
+        (httpx.Response(500, content=WHOLE), "The site had a fault and did not show the page."),
+        (httpx.Response(302), "The site had a fault and did not show the page."),
+        (httpx.Response(204), "The site had a fault and did not show the page."),
+        (httpx.ConnectError("name or secret"), UNREACHABLE),
+        (httpx.ReadError("cut"), UNREACHABLE),
+        (httpx.RemoteProtocolError("half"), UNREACHABLE),
+        (httpx.Response(200, content=b"%PDF-1.7", headers={"content-type": "application/pdf"}),
+         "The address does not lead to a page of text."),
+        (html(page("<p>Short.</p>")), "No article text was found on the page."),
+        (html(page(COOKIES)), "The page showed a notice about cookies or privacy instead of the article."),
+        (html(page(f"{PARAGRAPHS}<p>Subscribe to continue reading.</p>")),
+         "The page shows the whole article only to subscribers."),
+    ],
+)  # fmt: skip
+async def test_a_page_that_cannot_be_read_says_why(answer: Answer, reason: str) -> None:
+    # What the feed says does not stand in for a page that was refused.
+    assert_not_read(await Web({NEWS: answer}).read(feed_text="Long enough text. " * 100), reason)
+
+
+@pytest.mark.asyncio
+async def test_a_name_that_leads_nowhere_cannot_be_reached() -> None:
+    async def resolve(host: str) -> Sequence[str]:
+        raise socket.gaierror(8, "nodename nor servname provided")
+
+    reader = ArticleReader(resolve=resolve, connect_client=Web({}).client)
+    assert_not_read(await reader.read(NEWS, title=TITLE, feed_text=""), UNREACHABLE)
+    assert_not_read(await Web({}, {"news.example": []}).read(), UNREACHABLE)
+
+
+@pytest.mark.asyncio
+async def test_a_page_that_is_too_big_is_not_read() -> None:
+    web = Web({NEWS: html()})
+    assert (await web.reader(page_bytes=len(WHOLE)).read(NEWS, title=TITLE, feed_text="")).state == "read"
+    article = await web.reader(page_bytes=len(WHOLE) - 1).read(NEWS, title=TITLE, feed_text="")
+    assert_not_read(article, "The page is too big to read.")
+
+
+class Pieces(httpx.AsyncByteStream):
+    def __init__(self, whole: bytes) -> None:
+        self.whole = whole
+        self.sent = 0
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        for start in range(0, len(self.whole), 1000):
+            self.sent += 1
+            yield self.whole[start : start + 1000]
+
+
+@pytest.mark.asyncio
+async def test_a_packed_page_is_opened_only_as_far_as_the_limit() -> None:
+    async def read(whole: bytes, packing: str = "gzip") -> tuple[Article, int]:
+        pieces = Pieces(whole)
+
+        def answer(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/robots.txt":
+                return httpx.Response(404)
+            return httpx.Response(200, stream=pieces, headers={"content-type": HTML, "content-encoding": packing})
+
+        reader = ArticleReader(
+            resolve=Web({}).resolve,
+            connect_client=lambda addresses: httpx.AsyncClient(transport=httpx.MockTransport(answer)),
+        )
+        return await reader.read(NEWS, title=TITLE, feed_text=""), pieces.sent
+
+    assert (await read(gzip.compress(WHOLE)))[0].text == ARTICLE
+    # 100 MB of nothing, packed into 100 KB.
+    article, sent = await read(gzip.compress(bytes(100_000_000), 9))
+    assert_not_read(article, "The page is too big to read.")
+    assert sent < 10
+    cannot_open = "The page was sent in a form that cannot be opened."
+    assert_not_read((await read(gzip.compress(WHOLE)[:-20]))[0], cannot_open)
+    assert_not_read((await read(b"not packed at all"))[0], cannot_open)
+    assert_not_read((await read(gzip.compress(gzip.compress(WHOLE)), "gzip, gzip"))[0], cannot_open)
+
+
+@pytest.mark.asyncio
+async def test_a_page_about_something_else_than_its_headline_is_not_the_article() -> None:
+    web = Web({NEWS: html()})
+    other = await web.read(title="Flood closes three schools near Lisbon")
+    assert_not_read(other, "The page that opened is not the article with this headline.")
+    # Other words for the same story, a title too short to tell, and none at all.
+    for title in ("Phone chip that runs models offline shown by Acme in Tokyo", "Flood in Lisbon", ""):
+        assert (await web.read(title=title)).state == "read"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "body",
+    [b"", b"<![foo[", b"<!DOCTYPE", b"&#xD800;&#0;&#99999999999;", b"\xff\xfe\x00", b"<p" * 1000, b"<![CDATA[x", b"<!x[",
+     b'<script type="application/ld+json">{"@type": ["NewsArticle", 1], "author": [[]], "publisher": 5}</script>'],
+)  # fmt: skip
+async def test_no_page_makes_the_reader_fail(body: bytes) -> None:
+    article = await Web({NEWS: html(body)}).read()
+    assert article.state == "not_read" and article.reason
+
+
+BING = (
+    "http://www.bing.com/news/apiclick.aspx?ref=FexRss&aid=&tid=1"
+    "&url=https%3a%2f%2fnews.example%2fchips%2fa5&c=9&mkt=en-us"
+)
+HIDDEN = "https://news.google.com/rss/articles/CBMiW2h0dHBz?oc=5"
+
+
+@pytest.mark.parametrize(
+    ("address", "expected"),
+    [
+        (NEWS, NEWS),
+        (BING, NEWS),
+        (BING.replace("http://www.", "https://"), NEWS),
+        ("https://www.bing.com/news/apiclick.aspx?ref=FexRss", None),
+        ("https://www.bing.com/news/apiclick.aspx?url=javascript%3aalert(1)", None),
+        ("https://www.bing.com/news/search?q=chips", None),
+        ("https://blogs.bing.com/search/a", "https://blogs.bing.com/search/a"),
+        (HIDDEN, None),
+        ("https://www.google.com/url?rct=j&sa=t&url=https://news.example/chips/a5&ct=ga", NEWS),
+        ("https://www.google.com/url?q=https://news.example/chips/a5&ct=ga", NEWS),
+        ("https://duckduckgo.com/l/?uddg=https%3A%2F%2Fnews.example%2Fchips%2Fa5&rut=1", NEWS),
+        ("https://r.search.yahoo.com/_ylt=A/RV=2/RU=https%3a%2f%2fnews.example%2fchips%2fa5/RK=2/RS=x-", NEWS),
+        # A link to a link.
+        ("https://www.google.com/url?url=https%3A%2F%2Fnews.google.com%2Frss%2Farticles%2FCBMi", None),
+        ("https://www.google.com/url?url=" + BING.replace("%", "%25").replace("&", "%26"), NEWS),
+        ("https://notbing.com/news/apiclick.aspx?url=x", "https://notbing.com/news/apiclick.aspx?url=x"),
+    ],
+)
+def test_the_publishers_address_is_taken_out_of_a_searchs_link(address: str, expected: str | None) -> None:
+    assert publisher_address(address) == expected
+
+
+@pytest.mark.asyncio
+async def test_a_searchs_link_is_read_at_the_publisher() -> None:
+    web = Web({NEWS: html()})
+    article = await web.read(BING)
+    assert (article.state, article.address, article.publisher) == ("read", NEWS, "news.example")
+    assert set(web.resolved) == {"news.example"}
+
+
+@pytest.mark.asyncio
+async def test_a_link_that_hides_the_publisher_gives_only_what_the_feed_says() -> None:
+    web = Web({})
+    article = await web.read(HIDDEN, feed_text='<a href="x">Acme unveils A5 chip</a> <font>News</font>')
+    assert (article.state, article.text, article.sha256) == ("headline_only", "", "")
+    assert article.reason == "The link does not say where the article is, so only its headline is known."
+    article = await web.read(HIDDEN, feed_text=PARAGRAPHS)
+    assert (article.state, article.text, article.reason) == ("read", ARTICLE, "")
+    assert web.requests == [] == web.resolved
+
+
+def test_a_feeds_own_text_is_read_when_it_is_long_enough() -> None:
+    article = feed_article(NEWS, title=TITLE, feed_text=ARTICLE)
+    assert (article.state, article.text, article.address, article.publisher) == ("read", ARTICLE, NEWS, "news.example")
+    assert article.sha256 == sha256(ARTICLE.encode()).hexdigest()
+    article = feed_article(BING, title=TITLE, feed_text="Acme &amp; Beta. " + ONE)
+    assert (article.state, article.text, article.address) == ("headline_only", "", NEWS)
+    assert article.reason == "The feed holds only the headline or a short summary."

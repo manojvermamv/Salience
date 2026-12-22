@@ -6,15 +6,32 @@ text is the whole article at the address, the article is not read, because a cla
 
 from __future__ import annotations
 
+import asyncio
 import codecs
 import json
+import logging
 import re
+import socket
+import ssl
+import zlib
 from collections import Counter
-from collections.abc import Iterator, Sequence
-from dataclasses import dataclass, replace
-from datetime import datetime
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime, timedelta
+from functools import cache
+from hashlib import sha256
 from html.parser import HTMLParser
+from ipaddress import IPv6Address, ip_address
 from typing import Literal
+from urllib.parse import parse_qs, unquote, urlsplit
+from weakref import WeakValueDictionary
+
+import httpx
+
+from salience.research.proof import main_words
+
+logger = logging.getLogger(__name__)
 
 State = Literal["read", "headline_only", "not_read"]
 
@@ -38,10 +55,446 @@ class Article:
     credit: str
 
 
+Resolve = Callable[[str], Awaitable[Sequence[str]]]
+ConnectClient = Callable[[Sequence[str]], httpx.AsyncClient]
+
+# What we call ourselves, to sites and in their robots.txt.
+_OUR_NAME = "SalienceResearch"
+_MOST_REDIRECTS = 3
+_RULES_ARE_KEPT = timedelta(hours=1)
+_LONGEST_TITLE = 300
+_LONGEST_PUBLISHER = 100
+_FEWEST_HEADLINE_WORDS = 4
+_SHARE_OF_HEADLINE = 0.25
+_EARLIEST = datetime(1990, 1, 1, tzinfo=UTC)
+
+_NOT_PLAIN = "The address is not a plain, secure web address."
+_PRIVATE = "The address leads to a private network."
+_UNREACHABLE = "The site could not be reached."
+_SLOW = "The page did not answer in time."
+_FORBIDDEN = "The page asks programs not to read it."
+_NO_RULES = "The site did not say whether programs may read it."
+_SENT_ON = "The address sends its readers on too many times."
+_FRONT_PAGE = "The address now leads to the site's front page."
+_GONE = "The page is no longer there."
+_LOGIN = "The page needs a login or a payment."
+_REFUSED = "The site refused to show the page to a program."
+_FAULT = "The site had a fault and did not show the page."
+_TOO_BIG = "The page is too big to read."
+_PACKED = "The page was sent in a form that cannot be opened."
+_OTHER_STORY = "The page that opened is not the article with this headline."
+_HIDDEN = "The link does not say where the article is, so only its headline is known."
+_SHORT_FEED = "The feed holds only the headline or a short summary."
+
+
+def _utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+async def _ask_system(host: str) -> Sequence[str]:
+    found = await asyncio.get_running_loop().getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+    return tuple(dict.fromkeys(str(entry[4][0]) for entry in found))
+
+
+def client_to(addresses: Sequence[str], *, verify: ssl.SSLContext | None = None) -> httpx.AsyncClient:
+    """A client that connects to these network addresses whatever the name in the web address is.
+
+    The certificate must still be for that name. No proxy from the environment is used: it would look the name up again.
+    """
+    transport = _GivenAddresses(addresses, verify or _trusted())
+    return httpx.AsyncClient(transport=transport, trust_env=False, timeout=httpx.Timeout(15, connect=4))
+
+
+class ArticleReader:
+    """Reads the page at an address, if its site allows it, and never anything on a private network.
+
+    `resolve` gives the network addresses of a name. `connect_client` gives a client that connects only to the addresses
+    it is called with; they are the ones that were checked, so a name that changes its mind leads nowhere else.
+    """
+
+    def __init__(
+        self,
+        *,
+        resolve: Resolve = _ask_system,
+        connect_client: ConnectClient = client_to,
+        page_seconds: float = 15,
+        page_bytes: int = 2_000_000,
+        clock: Callable[[], datetime] = _utcnow,
+    ) -> None:
+        self._resolve = resolve
+        self._connect_client = connect_client
+        self._page_seconds = page_seconds
+        self._page_bytes = page_bytes
+        self._clock = clock
+        # One request at a time to a host. A lock is forgotten when nobody holds or waits for it.
+        self._turns: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+        self._rules: dict[str, tuple[datetime, _Rules]] = {}
+
+    async def read(self, address: str, *, title: str, feed_text: str) -> Article:
+        """The article, or why it was not read. `feed_text` is used only when no page can be asked for."""
+        target = publisher_address(address)
+        if target is None:
+            return feed_article(address, title=title, feed_text=feed_text)
+        visit = _Visit(self._page_seconds)
+        try:
+            first = _plain_address(target)
+            url, answer = await self._open(first, visit, ask_rules=True)
+            if answer.status != 200:
+                raise _NotRead(_refusal(answer.status))
+            if url.path == "/" and first.path != "/":
+                raise _NotRead(_FRONT_PAGE)
+            async with visit.time():
+                # Away from the event loop: a big page takes a second or more.
+                page = await asyncio.to_thread(_read_page_safely, answer.body, answer.content_type)
+            if not page.text:
+                raise _NotRead(page.reason)
+            if not _has_headline(title, page):
+                raise _NotRead(_OTHER_STORY)
+        except _NotRead as stopped:
+            return _article(target, title, _Page(reason=str(stopped)), "not_read")
+        return _article(str(url), title, page, "read", published_at=_believable(page.published, self._clock()))
+
+    async def _open(self, url: httpx.URL, visit: _Visit, *, ask_rules: bool) -> tuple[httpx.URL, _Answer]:
+        """The answer at the end of the redirects, and its address."""
+        for _ in range(_MOST_REDIRECTS + 1):
+            if ask_rules and not _may_read(await self._rules_of(url, visit), url):
+                raise _NotRead(_FORBIDDEN)
+            answer = await self._ask(url, visit)
+            if not answer.moved_to:
+                return url, answer
+            url = _plain_address(answer.moved_to, base=url)
+        raise _NotRead(_SENT_ON)
+
+    async def _rules_of(self, url: httpx.URL, visit: _Visit) -> _Rules:
+        """The site's robots.txt. A site that cannot show it is not read; one that has none may be."""
+        now = self._clock()
+        kept = self._rules.get(url.host)
+        if kept and now < kept[0]:
+            return kept[1]
+        try:
+            _, answer = await self._open(url.copy_with(raw_path=b"/robots.txt"), visit, ask_rules=False)
+        except _NotRead as stopped:
+            if str(stopped) in (_SENT_ON, _NOT_PLAIN, _PACKED, _TOO_BIG):
+                raise _NotRead(_NO_RULES) from None
+            raise
+        # "Not found" means no rules. A refusal is not that, and says that programs are not welcome.
+        if answer.status != 200 and (not 400 <= answer.status < 500 or answer.status in (401, 403, 429)):
+            raise _NotRead(_NO_RULES)
+        rules = _rules_for_us(answer.body.decode("utf-8", "replace")) if answer.status == 200 else ()
+        self._rules = {host: known for host, known in self._rules.items() if now < known[0]}
+        self._rules[url.host] = (now + _RULES_ARE_KEPT, rules)
+        return rules
+
+    async def _ask(self, url: httpx.URL, visit: _Visit) -> _Answer:
+        """One request. Its host is looked up once in a visit, and only checked addresses are connected to."""
+        async with self._turns.setdefault(url.host, asyncio.Lock()):
+            try:
+                async with visit.time():
+                    if url.host not in visit.addresses:
+                        visit.addresses[url.host] = _checked(await self._resolve(url.host))
+                    async with self._connect_client(visit.addresses[url.host]) as client:
+                        headers = {"User-Agent": _OUR_NAME, "Accept": "text/html, text/plain", "Accept-Encoding": "gzip"}
+                        async with client.stream("GET", url, headers=headers, follow_redirects=False) as response:
+                            return await self._answer(response)
+            except httpx.TimeoutException:
+                raise _NotRead(_SLOW) from None
+            except (httpx.HTTPError, httpx.StreamError, OSError, UnicodeError):
+                raise _NotRead(_UNREACHABLE) from None
+
+    async def _answer(self, response: httpx.Response) -> _Answer:
+        if response.is_redirect:
+            return _Answer(response.status_code, moved_to=response.headers.get("location", ""))
+        if response.status_code != 200:
+            return _Answer(response.status_code)
+        body = bytearray()
+        async for piece in _unpacked(response, self._page_bytes + 1):
+            body += piece
+            if len(body) > self._page_bytes:
+                raise _NotRead(_TOO_BIG)
+        return _Answer(200, content_type=response.headers.get("content-type", ""), body=bytes(body))
+
+
+def feed_article(address: str, *, title: str, feed_text: str) -> Article:
+    """What a feed itself says of an article, when its page is not asked for: its text, or only its headline."""
+    target = publisher_address(address)
+    kind = "text/html" if re.search(r"<[a-zA-Z/!]|&#?\w{1,30};", feed_text) else "text/plain"
+    page = _read_page_safely(feed_text.encode("utf-8", "replace"), f"{kind}; charset=utf-8")
+    if page.text:
+        return _article(target or address, title, page, "read", publisher="" if target is None else None)
+    reason = _HIDDEN if target is None else _SHORT_FEED
+    return _article(target or address, title, _Page(reason=reason), "headline_only", publisher="" if target is None else None)
+
+
+def publisher_address(address: str) -> str | None:
+    """The article's own address, taken out of a news search's link; None when the link hides it."""
+    try:
+        parts = urlsplit(address.strip())
+        host = parts.hostname or ""
+    except ValueError:
+        # Not an address at all, which the reader says when it is asked to read it.
+        return address
+    for name, path, fields in _SEARCHES:
+        if name.fullmatch(host):
+            break
+    else:
+        return address
+    found = path.fullmatch(parts.path)
+    if found is None:
+        return None
+    given = parse_qs(parts.query)
+    inner = unquote(found.group(1)) if found.groups() else next((given[one][0] for one in fields if one in given), "")
+    return publisher_address(inner) if re.match(r"https?://[^/]", inner, re.IGNORECASE) else None
+
+
 def main_text(html: bytes, content_type: str) -> tuple[str, str]:
     """The article's paragraphs and whom it credits. Both are empty when the page holds no whole article."""
     page = _read_page(html, content_type)
     return page.text, page.credit
+
+
+# --- Asking for a page -----------------------------------------------------------------------------------------------
+
+# A news search's host, the paths of its links, and which field of the link holds the article's address. In a path with
+# a group, the group does. Any other address of these hosts hides it.
+_SEARCHES = (
+    (re.compile(r"(?:www\.|cn\.)?bing\.com"), re.compile(r"/news/apiclick\.aspx", re.IGNORECASE), ("url",)),
+    (re.compile(r"(?:www\.)?google\.[a-z.]{2,6}"), re.compile(r"/url"), ("url", "q")),
+    (re.compile(r"news\.google\.[a-z.]{2,6}"), re.compile(r"(?!)"), ()),
+    (re.compile(r"(?:\w+\.)*search\.yahoo\.com"), re.compile(r"/.*/RU=([^/]+)/.*"), ()),
+    (re.compile(r"(?:\w+\.)?duckduckgo\.com"), re.compile(r"/l/"), ("uddg",)),
+)
+_HOST = re.compile(r"(?=.{1,253}$)(?:[a-z0-9_-]{1,63}\.)*[a-z0-9_-]{1,63}\.?|[0-9a-f:.]+", re.IGNORECASE)
+
+
+class _NotRead(Exception):
+    """Why a page is not read, as a sentence for a person."""
+
+
+@dataclass
+class _Visit:
+    """What is left of one page's time, and the checked addresses of the hosts it has led to."""
+
+    seconds_left: float
+    addresses: dict[str, tuple[str, ...]] = field(default_factory=dict)
+
+    @asynccontextmanager
+    async def time(self) -> AsyncIterator[None]:
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        try:
+            async with asyncio.timeout(self.seconds_left):
+                yield
+        except TimeoutError:
+            raise _NotRead(_SLOW) from None
+        finally:
+            self.seconds_left -= loop.time() - started
+
+
+@dataclass(frozen=True)
+class _Answer:
+    status: int
+    moved_to: str = ""
+    content_type: str = ""
+    body: bytes = b""
+
+
+class _GivenAddresses(httpx.AsyncBaseTransport):
+    """Connects to the given addresses, tried in turn, instead of looking the name up."""
+
+    def __init__(self, addresses: Sequence[str], verify: ssl.SSLContext) -> None:
+        self._addresses = addresses
+        # No connection is used twice. The transport knows them by network address only, so another name at the same
+        # address would get one whose certificate was checked for the first name.
+        limits = httpx.Limits(max_keepalive_connections=0)
+        self._transport = httpx.AsyncHTTPTransport(verify=verify, trust_env=False, limits=limits)
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        name = request.url.raw_host.decode("ascii")
+        failed: httpx.TransportError = httpx.ConnectError("there is no address to connect to")
+        for address in self._addresses:
+            to_address = httpx.Request(
+                request.method,
+                request.url.copy_with(host=address),
+                # The Host header in here is the real name's.
+                headers=request.headers,
+                stream=request.stream,
+                # For the server to choose its certificate by, and for us to check it by.
+                extensions={**request.extensions, "sni_hostname": name},
+            )
+            try:
+                return await self._transport.handle_async_request(to_address)
+            except (httpx.ConnectError, httpx.ConnectTimeout) as error:
+                failed = error
+        raise failed
+
+    async def aclose(self) -> None:
+        await self._transport.aclose()
+
+
+@cache
+def _trusted() -> ssl.SSLContext:
+    return httpx.create_ssl_context(trust_env=False)
+
+
+def _plain_address(address: str, *, base: httpx.URL | None = None) -> httpx.URL:
+    try:
+        url = base.join(address) if base else httpx.URL(address)
+        host = url.raw_host.decode("ascii")
+    except (httpx.InvalidURL, ValueError):
+        raise _NotRead(_NOT_PLAIN) from None
+    if url.scheme != "https" or url.userinfo or url.port is not None or not _HOST.fullmatch(host):
+        raise _NotRead(_NOT_PLAIN)
+    return url.copy_with(fragment=None)
+
+
+def _checked(addresses: Sequence[str]) -> tuple[str, ...]:
+    if not addresses:
+        raise _NotRead(_UNREACHABLE)
+    # One private address among public ones is enough to refuse the name: nobody publishes that for readers.
+    if not all(map(_is_public, addresses)):
+        raise _NotRead(_PRIVATE)
+    return tuple(addresses)
+
+
+def _is_public(address: str) -> bool:
+    try:
+        ip = ip_address(address)
+    except ValueError:
+        return False
+    # Python also calls some addresses global that no web site has: groups of receivers, old local ones, and those of
+    # IPv6 that carry an IPv4 address, which can be a private one.
+    if isinstance(ip, IPv6Address) and (ip.ipv4_mapped is not None or ip.is_site_local):
+        return False
+    return ip.is_global and not ip.is_multicast and not ip.is_reserved
+
+
+def _refusal(status: int) -> str:
+    if status in (404, 410):
+        return _GONE
+    if status in (401, 402):
+        return _LOGIN
+    return _REFUSED if 400 <= status < 500 else _FAULT
+
+
+async def _unpacked(response: httpx.Response, most: int) -> AsyncIterator[bytes]:
+    """The body in pieces. A packed one is opened here only as far as `most`: 1 MB can hold 1 GB."""
+    packing = response.headers.get("content-encoding", "").strip().lower()
+    if packing in ("", "identity"):
+        async for piece in response.aiter_bytes():
+            yield piece
+        return
+    if packing not in ("gzip", "x-gzip"):
+        raise _NotRead(_PACKED)
+    unpacker = zlib.decompressobj(wbits=16 + zlib.MAX_WBITS)
+    try:
+        async for piece in response.aiter_raw():
+            yield unpacker.decompress(piece, most)
+    except zlib.error:
+        raise _NotRead(_PACKED) from None
+    if not unpacker.eof:
+        raise _NotRead(_PACKED)
+
+
+# --- A site's rules for programs (robots.txt, RFC 9309) --------------------------------------------------------------
+
+# Each rule as whether it allows, and its pattern. The library's own reader of these files knows no stars and takes the
+# first rule that fits, not the longest, so it would read pages that a site has closed.
+_Rules = tuple[tuple[bool, str], ...]
+
+
+def _rules_for_us(text: str) -> _Rules:
+    rules: dict[str, list[tuple[bool, str]]] = {}
+    names: list[str] = []
+    names_are_complete = False
+    for line in text.removeprefix("\ufeff").splitlines():
+        key, _, value = line.split("#", 1)[0].partition(":")
+        key, value = key.strip().lower(), value.strip()
+        if key == "user-agent":
+            if names_are_complete:
+                names, names_are_complete = [], False
+            names.append(value.split("/", 1)[0].strip().lower())
+            rules.setdefault(names[-1], [])
+        elif key in ("allow", "disallow"):
+            names_are_complete = True
+            for name in names if value else ():
+                rules[name].append((key == "allow", value))
+    return tuple(rules.get(_OUR_NAME.lower(), rules.get("*", [])))
+
+
+def _may_read(rules: _Rules, url: httpx.URL) -> bool:
+    path = unquote(url.raw_path.decode("ascii"))
+    # The longest pattern counts, and "allow" when two are as long.
+    fitting = [(len(pattern), allows) for allows, pattern in rules if _fits(pattern, path)]
+    return max(fitting)[1] if fitting else True
+
+
+def _fits(pattern: str, path: str) -> bool:
+    """Whether the path begins as the pattern says. A star stands for anything, a dollar sign for the end."""
+    to_the_end = pattern.endswith("$")
+    first, *others = (unquote(part) for part in pattern.removesuffix("$").split("*"))
+    if not path.startswith(first):
+        return False
+    at = len(first)
+    if not others:
+        return at == len(path) or not to_the_end
+    last = others.pop() if to_the_end else ""
+    for part in others:
+        found = path.find(part, at)
+        if found < 0:
+            return False
+        at = found + len(part)
+    return path.endswith(last) and len(path) - len(last) >= at
+
+
+# --- What is said of an article --------------------------------------------------------------------------------------
+
+
+def _article(
+    address: str,
+    title: str,
+    page: _Page,
+    state: State,
+    *,
+    publisher: str | None = None,
+    published_at: datetime | None = None,
+) -> Article:
+    if publisher is None:
+        publisher = page.publisher or _host(address).removeprefix("www.")
+    return Article(
+        address=address,
+        title=(_tidy(title) or page.title)[:_LONGEST_TITLE],
+        publisher=publisher[:_LONGEST_PUBLISHER],
+        published_at=published_at,
+        state=state,
+        text=page.text,
+        sha256=sha256(page.text.encode()).hexdigest() if page.text else "",
+        reason=page.reason,
+        credit=page.credit,
+    )
+
+
+def _host(address: str) -> str:
+    try:
+        return urlsplit(address).hostname or ""
+    except ValueError:
+        return ""
+
+
+def _has_headline(title: str, page: _Page) -> bool:
+    """Whether the page is about what its headline says. Pages that ask for something first come instead of the article,
+    and in many languages; none of them speaks of the story."""
+    wanted = main_words(title)
+    found = wanted & main_words(f"{page.title} {page.text}")
+    return len(wanted) < _FEWEST_HEADLINE_WORDS or len(found) >= len(wanted) * _SHARE_OF_HEADLINE
+
+
+def _believable(date: str, now: datetime) -> datetime | None:
+    try:
+        found = datetime.fromisoformat(date.strip())
+        found = found.replace(tzinfo=found.tzinfo or UTC).astimezone(UTC)
+    except (ValueError, OverflowError):
+        return None
+    return found if _EARLIEST <= found <= now + timedelta(days=1) else None
 
 
 # --- The article in a page -------------------------------------------------------------------------------------------
@@ -76,6 +529,16 @@ class _Page:
     title: str = ""
     publisher: str = ""
     published: str = ""
+
+
+def _read_page_safely(body: bytes, content_type: str) -> _Page:
+    """As `_read_page`, but a page that is built to break it is one page not read, not the end of the run."""
+    try:
+        return _read_page(body, content_type)
+    except Exception as fault:
+        # The kind only: a fault's own words can hold the page's text.
+        logger.warning("a page could not be taken apart: %s", type(fault).__name__)
+        return _Page(reason=_NO_ARTICLE)
 
 
 def _read_page(body: bytes, content_type: str) -> _Page:

@@ -139,9 +139,9 @@ def closest(claim: str, text: str, *, count: int = 3) -> tuple[str, ...]:
 
     A passage is up to 3 sentences that follow each other. None overlap, and one that shares nothing is left out.
     """
-    wanted = _main_words(claim)
+    wanted = main_words(claim)
     places = list(_places(text))
-    shared = [_main_words(text[start:end]) & wanted for start, end in places]
+    shared = [main_words(text[start:end]) & wanted for start, end in places]
     windows: list[tuple[int, int, int]] = []
     for first in range(len(places)):
         found: set[str] = set()
@@ -162,6 +162,15 @@ def closest(claim: str, text: str, *, count: int = 3) -> tuple[str, ...]:
             used.update(members)
             passages.append(text[places[first][0] : places[first + size - 1][1]])
     return tuple(passages)
+
+
+def main_words(text: str) -> set[str]:
+    """What the text is about: its words without the small ones, one and many as the same word."""
+    found: set[str] = set()
+    for word in _WORD.findall(text.translate(dict.fromkeys(map(ord, _UNSEEN))).casefold()):
+        if word not in _SMALL_WORDS and (len(word) > 1 or word.isdigit()):
+            found.add(word[:-1] if len(word) > 3 and word.endswith("s") and not word.endswith("ss") else word)
+    return found
 
 
 def _places(text: str) -> Iterator[tuple[int, int]]:
@@ -329,12 +338,3 @@ def _cuts_after(plain: str, end: int, text: str, places: list[int]) -> bool:
     if after == "'":
         return further.isalpha()
     return after.isalnum() or (last.isdigit() and (after == "%" or (after in ".," and further.isdigit())))
-
-
-def _main_words(text: str) -> set[str]:
-    """What the text is about: its words without the small ones, one and many as the same word."""
-    found: set[str] = set()
-    for word in _WORD.findall(text.translate(dict.fromkeys(map(ord, _UNSEEN))).casefold()):
-        if word not in _SMALL_WORDS and (len(word) > 1 or word.isdigit()):
-            found.add(word[:-1] if len(word) > 3 and word.endswith("s") and not word.endswith("ss") else word)
-    return found
