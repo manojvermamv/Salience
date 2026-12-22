@@ -123,8 +123,7 @@ _SURELY = tuple(
         rf"\b[Aa]ccording to (?:an?|the) (?:\w+ )?(?:report|story|article|investigation) (?:by|in|from|on) {_NAME}",
         r"\b(?:memos?|documents?|e?mails?|letters?|records|recording|copy|slides|messages) (?:(?:was|were) )?"
         rf"(?:seen|reviewed|viewed|obtained) by {_NAME}",
-        rf"{_NAME} (?:reported|reports|said|says|wrote)[^.,]{{0,40}}, citing {_PEOPLE}",
-        rf"{_NAME} (?:cited|quoted) {_PEOPLE}",
+        rf"{_NAME} (?:reported|reports)[^.,]{{0,40}}, citing {_PEOPLE}",
     )
 )
 # What outlets do, and sometimes others.
@@ -136,13 +135,16 @@ _LIKELY = tuple(
         rf"{_NAME}(?: (?:also|has|had|earlier|previously))? (?:reported|reports|revealed|broke)\b{_OWN_FIGURES}"
         r"(?= that\b| on [A-Z]| earlier| last| this| in [A-Z]| the (?:news|story|deal)|[.,:])",
         rf"\b(?:report|story|article|investigation|scoop) (?:by|in) {_NAME}",
+        rf"\b(?:an?|[Tt]he) {_NAME} (?:report|story|scoop|investigation)\b",
+        rf"{_NAME} (?:said|says|wrote)[^.,]{{0,40}}, citing {_PEOPLE}",
+        rf"{_NAME} (?:cited|quoted) {_PEOPLE}",
     )
 )
 # What is said of everybody who is quoted. It counts for a name that is an outlet's by itself.
+_ACCORDING = re.compile(rf"\b(?:[Aa]ccording to|(?:cited|quoted|reported|published) by) {_NAME}")
 _OF_ANYBODY = tuple(
     re.compile(shape)
     for shape in (
-        rf"\b(?:[Aa]ccording to|(?:cited|quoted|reported|published) by) {_NAME}",
         rf"{_NAME} (?:reported|reports|revealed|broke|said|says|writes|wrote|found|cited)\b",
         rf"\ban? {_NAME} (?:report|survey|poll|investigation|analysis|request)\b",
     )
@@ -163,6 +165,8 @@ _NOT_OF_A_NAME = frozenset(
     "now still also separately according monday tuesday wednesday thursday friday saturday sunday january february "
     "march april may june july august september october november december".split()
 )
+# Places whose name begins with "The", as the names of many outlets do.
+_THE_PLACES = frozenset("hague bahamas gambia bronx".split())
 _ENDINGS = frozenset("news agency online com".split())
 _SECOND_LEVELS = frozenset("co com org net gov ac edu or ne go".split())
 
@@ -183,19 +187,20 @@ def outlets_named(
     for line in text.split("\n"):
         if via := _VIA.fullmatch(line.strip()):
             found.add(_key(via["name"]))
-    likely = [_bare(match["name"]) for shape in _LIKELY for match in shape.finditer(text)]
+    likely = [match for shape in _LIKELY for match in shape.finditer(text)]
+    according = list(_ACCORDING.finditer(text))
     # Counted once for the whole text, which can hold very many names.
-    as_outlet = Counter(word for name in likely for word in name.split())
+    as_outlet = Counter(word for match in (*likely, *according) for word in _bare(match["name"]).split())
     in_all = Counter(word.removesuffix("'s") for word in re.findall(r"[\w&'-]+", text))
-    for name in filter(None, likely):
-        last = name.split()[-1]
+    for match in likely:
+        name = _bare(match["name"])
         # A name the text also uses in other ways is part of the story: a person or a company.
-        does_more = in_all[last] > as_outlet[last]
-        if _is_outlets(name, publishers) or not (_is_office(name) or does_more):
+        does_more = not name or in_all[name.split()[-1]] > as_outlet[name.split()[-1]]
+        if _is_outlets(match, publishers) or not (_is_office(name) or does_more):
             found.add(_key(name))
-    for shape in _OF_ANYBODY:
-        names = (_bare(match["name"]) for match in shape.finditer(text))
-        found.update(_key(name) for name in names if _is_outlets(name, publishers))
+    for match in (*according, *(match for shape in _OF_ANYBODY for match in shape.finditer(text))):
+        if _is_outlets(match, publishers):
+            found.add(_key(match["name"]))
     return frozenset(found - {""})
 
 
@@ -253,13 +258,17 @@ def _key(name: str) -> str:
     return _SAME.get(key, key)
 
 
-def _is_outlets(name: str, publishers: frozenset[str]) -> bool:
+def _is_outlets(match: re.Match[str], publishers: frozenset[str]) -> bool:
     """Whether the name is an outlet's by itself: "Example Post", "Times of Example", "Daily Example"."""
+    name = _bare(match["name"])
     words = [word.lower() for word in name.removeprefix("The ").removeprefix("the ").split()]
     if not words:
         return False
+    # In the middle of a sentence, as after "according to", a capital "The" is part of a name.
+    has_the = name.startswith("The ") and match.start("name") > match.start() and words[0] not in _THE_PLACES
     return (
-        _key(name) in publishers | _BROADCASTERS | set(_SAME.values())
+        has_the
+        or _key(name) in publishers | _BROADCASTERS | set(_SAME.values())
         or words[-1] in _OUTLET_WORDS
         or words[0] in ("daily", "weekly")
         or (len(words) > 2 and words[0] in _OUTLET_WORDS and words[1] == "of")

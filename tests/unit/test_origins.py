@@ -42,6 +42,12 @@ from salience.research.origins import names_of_publisher, outlets_named
         ("Prices will rise, he told CNBC's \"Morning Bell\" on Monday.", "cnbc"),
         ("A memo seen by Semafor names three buyers.", "semafor"),
         ("(via 9to5Chips)", "9to5chips"),
+        # Named more than once.
+        ("Semafor reported on Monday that it was done. According to Semafor, three people know.", "semafor"),
+        ("People told Semafor that the deal was done. The Semafor report names them.", "semafor"),
+        ("The deal was first reported by Semafor. Semafor has offices in New York.", "semafor"),
+        # "The" is part of the name.
+        ("The deal is done, according to The Information. The Information Commissioner did not comment.", "information"),
         ("Via The Verge", "verge"),
         # By a name that only a newspaper or a broadcaster has.
         ("Acme spoke to the Financial Times about its plans.", "financialtimes"),
@@ -87,6 +93,9 @@ def test_an_outlet_that_a_report_rests_on_is_found(text: str, outlet: str) -> No
         "In an interview with Jensen Huang, the chip was shown. Huang said it was ready.",
         "According to White House Press Secretary Jo Doe, the bill was signed.",
         "Acme's plant was seen by Ruiz on Monday.",
+        "Ruiz said on Tuesday, citing officials, that the deal was done. Ana Ruiz then left.",
+        "Ruiz cited three people. Ana Ruiz then left.",
+        "The judges, according to The Hague, will decide.",
         "The chip was sold via Amazon and in shops.",
         "",
     ],
