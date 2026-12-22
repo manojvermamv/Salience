@@ -211,7 +211,15 @@ The worker it starts ([dev_local_worker.py](../../scripts/dev_local_worker.py)) 
 - `SALIENCE_DEPLOYMENT_MODE` is `fixture`, and `SALIENCE_EFFECTS_ENABLED` is unset or `false`.
 - Every host in `DATABASE_URL`, and any `hostaddr`, is `127.0.0.1`, `localhost` or `::1`, and the URL names no `service`. `PGHOST`, `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE` are not set.
 - `TEMPORAL_TARGET` and `MOCK_EFFECT_PROVIDER_URL`, and `OBJECT_STORE_ENDPOINT` when set, point at a loopback host.
-- `RESEARCH_RSS_FEED_URLS` and `RESEARCH_RSS_SEARCH_URLS` are empty.
+- `RESEARCH_RSS_FEED_URLS` and `RESEARCH_RSS_SEARCH_URLS` are empty, unless `SALIENCE_DEV_LIVE_RESEARCH` is `1`. Then every feed and search URL's host must be listed in `RESEARCH_ALLOWED_DOMAINS` (comma-separated). `SALIENCE_DEV_LIVE_RESEARCH` itself must be unset, `0` or `1`.
+
+Live research is off by default; turning it on lets the stack send read-only GET requests to the listed hosts to fetch research text. The worker reads these settings only when it starts, so run `down` first if the stack is already up:
+
+```bash
+SALIENCE_DEV_LIVE_RESEARCH=1 \
+RESEARCH_RSS_SEARCH_URLS='https://www.bing.com/news/search?q={topic}&format=rss&setlang={language}' \
+RESEARCH_ALLOWED_DOMAINS=www.bing.com MOCK_PORT=8091 scripts/dev-local-stack.sh up
+```
 
 `drive-base-local.py` exits 1 unless both cycles end `completed`, and prints which one did not and its last timeline line.
 

@@ -228,6 +228,9 @@ up() {
     wait_for api 60 curl -fsS "http://127.0.0.1:$API_PORT/health/ready"
     echo "api ready on $API_PORT"
   fi
+  if [ "${SALIENCE_DEV_LIVE_RESEARCH:-}" = 1 ]; then
+    echo "live research: on (${RESEARCH_ALLOWED_DOMAINS:-})"
+  fi
   echo "token file: $TOKEN_FILE"
 }
 

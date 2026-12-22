@@ -3,7 +3,9 @@
 
 Mirrors salience.workflows.worker.run_worker (same states, same
 build_deployable_worker) but skips the publication launch-lock check, and refuses to
-start unless everything it would touch is a loopback fixture service.
+start unless everything it would touch is a loopback fixture service. The one
+exception is opt-in: with SALIENCE_DEV_LIVE_RESEARCH=1 it also accepts RSS research
+feeds whose hosts are listed in RESEARCH_ALLOWED_DOMAINS.
 Exit code 2 means a refused configuration.
 """
 import asyncio
@@ -45,6 +47,43 @@ def _database_problems(url: str) -> list[str]:
     return problems
 
 
+def _research_problems(environ: Mapping[str, str]) -> list[str]:
+    problems = []
+    flag = environ.get("SALIENCE_DEV_LIVE_RESEARCH")
+    if flag not in (None, "0", "1"):
+        problems.append("SALIENCE_DEV_LIVE_RESEARCH must be unset, '0' or '1'")
+    feeds = {
+        name: [url.strip() for url in environ.get(name, "").split(",") if url.strip()]
+        for name in ("RESEARCH_RSS_FEED_URLS", "RESEARCH_RSS_SEARCH_URLS")
+    }
+    if flag != "1":
+        problems.extend(
+            f"{name} must be empty unless SALIENCE_DEV_LIVE_RESEARCH=1 "
+            "(no live research feeds by default)"
+            for name in feeds
+            if environ.get(name, "").strip()
+        )
+        return problems
+    allowed = {
+        domain.strip().lower()
+        for domain in environ.get("RESEARCH_ALLOWED_DOMAINS", "").split(",")
+        if domain.strip()
+    }
+    if any(feeds.values()) and not allowed:
+        problems.append(
+            "RESEARCH_ALLOWED_DOMAINS must list the feed hosts when SALIENCE_DEV_LIVE_RESEARCH=1"
+        )
+    elif allowed:
+        for name, urls in feeds.items():
+            for url in urls:
+                host = _host(url)
+                if host not in allowed:
+                    problems.append(
+                        f"{name} host {host or 'empty'} is not in RESEARCH_ALLOWED_DOMAINS"
+                    )
+    return problems
+
+
 def check_environment(environ: Mapping[str, str] = os.environ) -> list[str]:
     problems = []
     if environ.get("SALIENCE_DEPLOYMENT_MODE") != "fixture":
@@ -64,9 +103,7 @@ def check_environment(environ: Mapping[str, str] = os.environ) -> list[str]:
                 problems.append(f"{name} is not set")
         elif _host(value) not in LOOPBACK:
             problems.append(f"{name} must point at a loopback host (host is {_host(value) or 'empty'!r})")
-    for name in ("RESEARCH_RSS_FEED_URLS", "RESEARCH_RSS_SEARCH_URLS"):
-        if environ.get(name, "").strip():
-            problems.append(f"{name} must be empty (no live research feeds)")
+    problems.extend(_research_problems(environ))
     effects = environ.get("SALIENCE_EFFECTS_ENABLED")
     if effects is not None and effects != "false":
         problems.append("SALIENCE_EFFECTS_ENABLED must be unset or 'false'")
