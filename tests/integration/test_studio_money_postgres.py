@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import random
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import psycopg
 import pytest
@@ -17,11 +17,19 @@ from salience.base.contracts import GoalSpec  # noqa: E402
 from salience.base.postgres import PostgresBaseStore  # noqa: E402
 from salience.base.postgres_budgets import PostgresBudgets  # noqa: E402
 from salience.governance.cost_repository import CostReservationRepository  # noqa: E402
+from salience.observability.tracing import TraceContext  # noqa: E402
 from salience.studio import postgres  # noqa: E402
 from salience.studio.money import NotEnoughLeft  # noqa: E402
 from salience.studio.postgres import PostgresStudioStore  # noqa: E402
-from salience.studio.production import RedoShot, SettleUnknown, recipe, shot_part  # noqa: E402
-from salience.workflows.persistence import CanonicalJobStore  # noqa: E402
+from salience.studio.production import (  # noqa: E402
+    Production,
+    RedoShot,
+    SettleUnknown,
+    Take,
+    recipe,
+    shot_part,
+)
+from salience.workflows.persistence import CanonicalJobStore, CanonicalRun  # noqa: E402
 from support.studio_postgres import (  # noqa: E402
     DATABASE_URL,
     PostgresWorld,
@@ -177,9 +185,10 @@ async def test_a_connection_that_dies_while_claiming_leaves_nothing_and_blocks_n
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stops", [1, 3])
 @pytest.mark.parametrize("limit_micros", [DOLLAR, 1], ids=["enough money", "too little money"])
 async def test_a_claim_that_is_stopped_before_it_answers_leaves_no_money_held(
-    world: PostgresWorld, limit_micros: int
+    world: PostgresWorld, limit_micros: int, stops: int
 ) -> None:
     """The database finishes what it was asked, but nobody was told, so nobody will start the tool."""
     video = await world.video(limit_micros=limit_micros)
@@ -187,15 +196,48 @@ async def test_a_claim_that_is_stopped_before_it_answers_leaves_no_money_held(
         blocker.execute("SELECT 1 FROM budgets WHERE id = %s FOR UPDATE", (video.budget_id,))
         claiming = asyncio.create_task(claim(world, video, micros=300_000))
         await asyncio.to_thread(wait_until_blocked, 1)
-        claiming.cancel()
-        await asyncio.sleep(0)
+        for _ in range(stops):
+            claiming.cancel()
+            await asyncio.sleep(0.02)
     with pytest.raises(asyncio.CancelledError):
         await claiming
-    await asyncio.to_thread(wait_until_idle)
+    await until_nothing_is_starting(world, video)
 
     takes = await world.store.takes(video.production_id)
     assert [(take.state, take.charged_micros) for take in takes] == ([("failed", 0)] if limit_micros > 1 else [])
     assert await world.committed(video) == 0
+
+
+async def until_nothing_is_starting(world: PostgresWorld, video: Production) -> None:
+    """Until what a stop left to be put right has been, or for two seconds."""
+    await asyncio.to_thread(wait_until_idle)
+    for _ in range(100):
+        if not any(take.state == "starting" for take in await world.store.takes(video.production_id)):
+            return
+        await asyncio.sleep(0.02)
+
+
+@pytest.mark.asyncio
+async def test_a_stopped_claim_that_another_worker_has_begun_is_left_to_it(
+    world: PostgresWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    video = await world.video(limit_micros=DOLLAR)
+    give_back = PostgresStudioStore.take_not_started
+
+    async def much_later(store: PostgresStudioStore, take_id: str, reason: str) -> Take:
+        await world.store.start_begun(take_id)  # this process slept, and another worker took over
+        return await give_back(store, take_id, reason)
+
+    with psycopg.connect(DATABASE_URL) as blocker:
+        blocker.execute("SELECT 1 FROM budgets WHERE id = %s FOR UPDATE", (video.budget_id,))
+        claiming = asyncio.create_task(claim(world, video, micros=300_000))
+        await asyncio.to_thread(wait_until_blocked, 1)
+        monkeypatch.setattr(PostgresStudioStore, "take_not_started", much_later)
+        claiming.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await claiming
+    (take,) = await world.store.takes(video.production_id)
+    assert (take.state, take.starts_begun, await world.committed(video)) == ("starting", 1, 300_000)
 
 
 @pytest.mark.asyncio
@@ -361,30 +403,68 @@ async def test_many_workers_on_one_video_leave_the_books_right(world: PostgresWo
 
 
 @pytest.mark.asyncio
-async def test_a_checkpoint_of_the_same_run_at_the_same_moment_only_costs_another_try(world: PostgresWorld) -> None:
-    """Both write to the run's audit trail, and take the trail and the run's job in opposite order."""
+async def test_a_step_that_ends_a_deadlock_is_made_again(world: PostgresWorld) -> None:
+    """Some other transaction holds the run's job and then wants the budget, which is the other way round."""
     video = await world.video(limit_micros=DOLLAR)
     with psycopg.connect(DATABASE_URL) as other:
-        # What writing a checkpoint does first: it takes the run's trail.
-        other.execute(
-            "SELECT pg_advisory_xact_lock(hashtextextended(workflow_run_id, 0)) FROM jobs WHERE id = %s",
-            (world.run_job_id,),
-        )
+        other.execute("SELECT 1 FROM jobs WHERE id = %s FOR UPDATE", (world.run_job_id,))
         claiming = asyncio.create_task(claim(world, video, micros=300_000))
         await asyncio.to_thread(wait_until_blocked, 1)
         await asyncio.to_thread(
-            other.execute,
-            """
-            INSERT INTO audit_events (workspace_id, job_id, run_id, sequence_no, actor_kind, action, resource_type,
-                                      outcome, trace_id)
-            SELECT workspace_id, id, workflow_run_id, 1, 'system', 'job.checkpointed', 'job', 'allowed', trace_id
-            FROM jobs WHERE id = %s
-            """,
-            (world.run_job_id,),
+            other.execute, "SELECT 1 FROM budgets WHERE id = %s FOR UPDATE", (video.budget_id,)
         )
     take, mine = await claiming
     assert mine and await world.store.takes(video.production_id) == (take,)
     assert ledger(take)["held"] == await world.committed(video) == 300_000
+
+
+@pytest.mark.asyncio
+async def test_checkpoints_of_the_run_do_not_get_in_the_way_of_its_takes(
+    world: PostgresWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(postgres, "_TRIES", 1)
+    video = await world.video(limit_micros=DOLLAR)
+    jobs = CanonicalJobStore(DATABASE_URL)
+    ((workflow_run_id, trace_id),) = sql(
+        "SELECT workflow_run_id, trace_id FROM jobs WHERE id = %s", (world.run_job_id,)
+    )
+    run = CanonicalRun(
+        UUID(world.workspace_id),
+        UUID(world.program_id),
+        UUID(world.run_job_id),
+        workflow_run_id,
+        TraceContext(trace_id=trace_id, span_id="0" * 16),
+    )
+
+    async def checkpoints() -> None:
+        # One at a time: two at once take the same number, and one of them fails.
+        for _ in range(40):
+            await jobs.checkpoint(run, "studio.shot")
+
+    await asyncio.gather(checkpoints(), *(start_and_end(world, video, part, 12) for part in (ARM, CHECK)))
+    assert await world.committed(video) == 0
+    assert len(await world.store.takes(video.production_id)) == 24
+
+
+@pytest.mark.asyncio
+async def test_two_videos_with_budgets_of_their_own_can_be_made_in_one_run(
+    world: PostgresWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(postgres, "_TRIES", 1)
+    videos = [await world.video(limit_micros=DOLLAR) for _ in range(3)]
+    await asyncio.gather(*(start_and_end(world, video, ARM, 12) for video in videos))
+    assert [await world.committed(video) for video in videos] == [0, 0, 0]
+
+
+async def start_and_end(world: PostgresWorld, video: Production, part: str, tries: int) -> None:
+    """Go through every step that writes to the ledger, again and again."""
+    for number in range(1, tries + 1):
+        take, mine = await claim(world, video, part, micros=10, try_number=number)
+        assert mine
+        if number % 3:
+            await world.store.take_ended(take.take_id, failed(0))
+        else:
+            await world.store.take_not_started(take.take_id, "It was not needed.")
 
 
 @pytest.mark.asyncio
@@ -417,32 +497,61 @@ async def test_settling_two_takes_while_one_of_them_ends_does_not_deadlock(
 
 
 @pytest.mark.asyncio
-async def test_money_is_never_held_across_workspaces_or_for_a_run_that_is_not_there(world: PostgresWorld) -> None:
+async def test_a_video_cannot_be_given_a_budget_or_place_that_is_not_its_own(world: PostgresWorld) -> None:
     stranger = await PostgresWorld.make()
-    theirs = new_budget(stranger.workspace_id, None, DOLLAR)
     other_program = await CanonicalJobStore(DATABASE_URL).create_content_program(
         workspace_id=world.workspace_id, slug="other", name="Other", niche="n"
     )
-    not_ours = new_budget(world.workspace_id, other_program.content_program_id, DOLLAR)
+    theirs = new_budget(stranger.workspace_id, None, DOLLAR)
+    of_another_program = new_budget(world.workspace_id, other_program.content_program_id, DOLLAR)
+    video = await world.video()
+
+    for budget_id in (theirs, of_another_program):
+        with pytest.raises(ValueError, match="its own workspace and program"):
+            await world.video(budget_id=budget_id)
+        with pytest.raises(ValueError, match="its own workspace and program"):
+            await world.store.save(video.model_copy(update={"budget_id": budget_id}))
+    for missing in (str(uuid4()), "not-an-id"):
+        with pytest.raises(ValueError, match="must exist"):
+            await world.store.save(video.model_copy(update={"budget_id": missing}))
+    with pytest.raises(ValueError, match="its own workspace"):
+        await world.video(content_program_id=stranger.program_id)
+    assert await world.store.get(video.production_id) == video
+
+    # A budget of the whole workspace is fine for any of its programs.
+    ours = new_budget(world.workspace_id, None, DOLLAR)
+    _, mine = await claim(world, await world.video(budget_id=ours), micros=1)
+    assert mine
+
+
+@pytest.mark.asyncio
+async def test_the_ledger_itself_holds_nothing_across_workspaces_or_for_a_run_that_is_not_there(
+    world: PostgresWorld,
+) -> None:
+    stranger = await PostgresWorld.make()
+    other_program = await CanonicalJobStore(DATABASE_URL).create_content_program(
+        workspace_id=world.workspace_id, slug="other", name="Other", niche="n"
+    )
+    theirs = new_budget(stranger.workspace_id, None, DOLLAR)
+    of_another_program = new_budget(world.workspace_id, other_program.content_program_id, DOLLAR)
     ours = new_budget(world.workspace_id, None, DOLLAR)
     cases = (
         (theirs, world.run_job_id),
         (theirs, stranger.run_job_id),
-        (not_ours, world.run_job_id),
+        (of_another_program, world.run_job_id),
         (ours, stranger.run_job_id),
         (ours, str(uuid4())),
     )
     for budget_id, run_job_id in cases:
-        video = await world.video(budget_id=budget_id)
+        video = await world.video()
+        # Past the store's own check, as if a budget had been moved.
+        sql("UPDATE base_productions SET budget_id = %s WHERE id = %s", (budget_id, video.production_id))
+        video = await world.store.get(video.production_id)
         run = PostgresWorld(PostgresStudioStore(DATABASE_URL), world.workspace_id, world.program_id, run_job_id)
         with pytest.raises(ValueError, match="same workspace"):
             await claim(run, video, micros=1)
         assert await world.store.takes(video.production_id) == ()
         assert await world.committed(video) == 0
-
-    # A budget of the whole workspace is fine for any of its programs.
-    _, mine = await claim(world, await world.video(budget_id=ours), micros=1)
-    assert mine
 
 
 @pytest.mark.asyncio

@@ -139,6 +139,17 @@ async def test_a_nearly_full_disk_is_said_before_anything_is_written(tmp_path: P
 
 
 @pytest.mark.asyncio
+async def test_a_file_that_is_already_kept_needs_no_room(kept: StudioFiles, made: Path) -> None:
+    """A worker that died right after keeping it comes back when the disk is full."""
+    await kept.keep(made)
+    full = StudioFiles(kept.root, disk_usage=lambda folder: (10**12, 10**12, 0))
+    assert await full.keep(made) == SHA256
+    full.path(SHA256).write_bytes(b"damaged")
+    with pytest.raises(NoRoom):
+        await full.keep(made)
+
+
+@pytest.mark.asyncio
 async def test_a_disk_that_fills_up_half_way_leaves_nothing_behind(
     kept: StudioFiles, made: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

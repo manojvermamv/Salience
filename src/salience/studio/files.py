@@ -15,6 +15,7 @@ import shutil
 import stat
 import time
 from collections.abc import Callable
+from contextlib import suppress
 from pathlib import Path
 from uuid import uuid4
 
@@ -83,7 +84,15 @@ class StudioFiles:
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.root.chmod(0o700)
         self._clear_left_overs()
-        self._require_room(path.stat().st_size)
+        try:
+            self._require_room(path.stat().st_size)
+        except NoRoom:
+            # Nothing new is needed for a file that is here already.
+            sha256 = _hash_of(path)
+            with suppress(FileLost):
+                self.path(sha256)
+                return sha256
+            raise
         half = self.root / f"{HALF_WRITTEN}{uuid4().hex}"
         try:
             sha256 = _copy(path, half)

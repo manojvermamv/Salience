@@ -1,8 +1,8 @@
 """PostgreSQL: the studio's store, the ledger side of paid takes, and which tools are resting.
 
-Every step that touches money locks in one order: the production, its budget, the take, and then the ledger's own rows.
-A take's row refers to its budget and the ledger's rows refer to the run's job, so writing them before the budget is
-locked would let two steps wait for each other.
+Every step that touches money locks in one order: the production, its budget, the take, the run's job, and then the
+ledger's own rows. Writing a row also locks what it refers to: a take its budget, and the ledger's rows the run's job.
+So each of these is locked alone before anything that refers to it is written, or two steps could wait for each other.
 """
 
 from __future__ import annotations
@@ -11,6 +11,7 @@ import asyncio
 import hashlib
 import math
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import suppress
 from datetime import datetime, timedelta
 from typing import Any, TypeVar, cast
 from uuid import uuid4
@@ -79,6 +80,9 @@ _RENDER = {
     "made_at": "made_at",
 }
 
+_NOT_THERE = (psycopg.errors.ForeignKeyViolation, psycopg.errors.InvalidTextRepresentation)
+_MUST_EXIST = "the workspace, program, cycle and budget of a video must exist"
+
 _TRIES = 4
 _REFERENCE_LIMIT = 255  # what the ledger has room for
 
@@ -96,9 +100,10 @@ def _document(record: BaseModel, columns: Mapping[str, str]) -> Jsonb:
 
 
 def _storable(value: Any) -> Any:
-    """The same value without the one character that PostgreSQL cannot keep in a text."""
+    """The same value without what PostgreSQL cannot keep in a text: a zero character, and half of a letter, which is
+    what is left when a service cuts its message in the middle of an emoji."""
     if isinstance(value, str):
-        return value.replace("\x00", "")
+        return value.replace("\x00", "").encode("utf-8", "replace").decode()
     if isinstance(value, dict):
         return {_storable(key): _storable(item) for key, item in value.items()}
     if isinstance(value, list):
@@ -126,8 +131,8 @@ class _OneByOne(_Postgres):
     async def _run(self, work: Callable[[Conn], T]) -> T:
         """Run a step. One that ended a deadlock is run again from its start, since nothing of it was kept.
 
-        These steps do not deadlock with each other. But the ledger and a run's checkpoints take the run's job and its
-        audit trail in opposite order.
+        These steps lock in one order. But the budgets, the jobs and the ledger are shared with the rest of the
+        program, and a paid job must not be lost because something else took two of them the other way round.
         """
         for _ in range(_TRIES - 1):
             try:
@@ -163,6 +168,7 @@ class LedgerMoney:
         if take.run_job_id is None:
             raise ValueError("a paid take needs the job of the run that starts it")
         self.lock(take.budget_id)
+        self._lock_run(take)
         require_left(micros, self.left(take.budget_id))
         try:
             effect_id = self._new_effect(take)
@@ -177,6 +183,11 @@ class LedgerMoney:
                 external_effect_id=effect_id,
                 estimated_micros=micros,
             )
+
+    def _lock_run(self, take: Take) -> None:
+        """The run's job is locked by its audit trail in the end. Two budgets can be used in one run, so holding the
+        budget does not keep others from it."""
+        self._connection.execute("SELECT 1 FROM jobs WHERE id = %s FOR UPDATE", (take.run_job_id,))
 
     def _new_effect(self, take: Take) -> str:
         """The outside effect the take is about to have. It counts as sent from here on, since a crash may hide it."""
@@ -196,6 +207,7 @@ class LedgerMoney:
 
     def settle(self, take: Take, charged: int | None) -> Take:
         settled = with_charge(take, charged)
+        self._lock_run(take)
         with self._connection.cursor(row_factory=tuple_row) as cursor:
             CostReservationRepository.settle_in_transaction(
                 cursor, self._reservation(take), settled.charged_micros or 0
@@ -211,6 +223,7 @@ class LedgerMoney:
         self._mark_effect(take, "unknown")
 
     def give_back(self, take: Take) -> Take:
+        self._lock_run(take)
         with self._connection.cursor(row_factory=tuple_row) as cursor:
             CostReservationRepository.release_in_transaction(cursor, self._reservation(take))
         self._mark_effect(take, "failed")
@@ -268,6 +281,10 @@ def _fingerprint(take: Take) -> str:
 class PostgresStudioStore(_OneByOne, TakeSteps):
     """`StudioStore` in PostgreSQL."""
 
+    def __init__(self, database_url: str) -> None:
+        super().__init__(database_url)
+        self._undoing: set[asyncio.Task[None]] = set()
+
     # --- The production
 
     async def create(self, production: Production) -> Production:
@@ -287,8 +304,9 @@ class PostgresStudioStore(_OneByOne, TakeSteps):
                         _document(production, _PRODUCTION),
                     ),
                 )
-            except (psycopg.errors.ForeignKeyViolation, psycopg.errors.InvalidTextRepresentation):
-                raise ValueError("the workspace, program, cycle and budget of a video must exist") from None
+            except _NOT_THERE:
+                raise ValueError(_MUST_EXIST) from None
+            self._require_its_own(connection, production.production_id)
             return self._load(connection, production.production_id)
 
         return await self._run(work)
@@ -306,20 +324,44 @@ class PostgresStudioStore(_OneByOne, TakeSteps):
         return _read(Production, row)
 
     @staticmethod
-    def _write(connection: Conn, production: Production, revision: int) -> Production:
-        row = connection.execute(
-            f"""
-            UPDATE base_productions SET document = %s, cycle_id = %s, budget_id = %s, revision = %s
-            WHERE id = %s RETURNING {_PRODUCTION_ROW}
+    def _require_its_own(connection: Conn, production_id: str) -> None:
+        """Refuse a video whose program, cycle or budget belongs elsewhere, before anything is planned with it."""
+        fits = connection.execute(
+            """
+            SELECT 1 FROM base_productions video
+            JOIN content_programs program
+              ON program.id = video.content_program_id AND program.workspace_id = video.workspace_id
+            LEFT JOIN base_cycles cycle ON cycle.id = video.cycle_id
+            LEFT JOIN budgets budget ON budget.id = video.budget_id
+            WHERE video.id = %s
+              AND (video.cycle_id IS NULL OR cycle.workspace_id = video.workspace_id)
+              AND (video.budget_id IS NULL OR budget.workspace_id = video.workspace_id)
+              AND (budget.content_program_id IS NULL OR budget.content_program_id = video.content_program_id)
             """,
-            (
-                _document(production, _PRODUCTION),
-                production.cycle_id,
-                production.budget_id,
-                revision,
-                production.production_id,
-            ),
+            (production_id,),
         ).fetchone()
+        if fits is None:
+            raise ValueError("the program, cycle and budget of a video must be of its own workspace and program")
+
+    @classmethod
+    def _write(cls, connection: Conn, production: Production, revision: int) -> Production:
+        try:
+            row = connection.execute(
+                f"""
+                UPDATE base_productions SET document = %s, cycle_id = %s, budget_id = %s, revision = %s
+                WHERE id = %s RETURNING {_PRODUCTION_ROW}
+                """,
+                (
+                    _document(production, _PRODUCTION),
+                    production.cycle_id,
+                    production.budget_id,
+                    revision,
+                    production.production_id,
+                ),
+            ).fetchone()
+        except _NOT_THERE:
+            raise ValueError(_MUST_EXIST) from None
+        cls._require_its_own(connection, production.production_id)
         return _read(Production, _required(row))
 
     async def get(self, production_id: str) -> Production:
@@ -452,7 +494,11 @@ class PostgresStudioStore(_OneByOne, TakeSteps):
         try:
             return await asyncio.shield(claiming)
         except asyncio.CancelledError:
-            await self._undo(claiming)
+            undoing = asyncio.create_task(self._undo(claiming))
+            # Held on to, so that it goes on when the caller is stopped once more and no longer waits for it.
+            self._undoing.add(undoing)
+            undoing.add_done_callback(self._undoing.discard)
+            await asyncio.shield(undoing)
             raise
 
     async def _undo(self, claiming: asyncio.Future[tuple[Take, bool]]) -> None:
@@ -463,7 +509,9 @@ class PostgresStudioStore(_OneByOne, TakeSteps):
         except Exception:
             return  # nothing was claimed
         if mine:
-            await self.take_not_started(take.take_id, "It was stopped before it was started.")
+            # If this process slept meanwhile, another worker may have begun it. Then it is that one's.
+            with suppress(Conflict):
+                await self.take_not_started(take.take_id, "It was stopped before it was started.")
 
     @staticmethod
     def _insert_take(connection: Conn, take: Take) -> Row | None:

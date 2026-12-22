@@ -182,6 +182,9 @@ async def test_text_the_database_cannot_hold_does_not_lose_a_result(world: Postg
     video = await world.video(headline="One\x00two \\u0000 three")
     assert (await world.store.get(video.production_id)).headline == "Onetwo \\u0000 three"
     take, _ = await claim(world, video)
+    # A service that cuts its message in the middle of an emoji leaves half a letter.
+    lost = await world.store.take_outcome_unknown(take.take_id, "It\x00 broke \ud83d")
+    assert lost.reason == "It broke ?"
     done = await world.store.take_ended(take.take_id, ready(reason="It\x00ended."))
     assert done.reason == "Itended."
 
