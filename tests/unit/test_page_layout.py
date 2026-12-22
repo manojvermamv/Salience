@@ -97,7 +97,7 @@ def test_a_whole_sentence_after_a_whole_sentence_is_read(html: str) -> None:
 def test_lines_are_not_joined_into_a_sentence_that_is_not_on_the_page() -> None:
     parts = after_body(
         "<p>Apple won the case<br>Samsung must pay 5 million dollars by Friday.</p>"
-        "<p><strong>About Cure SMA</strong><br>Cure SMA is the leading organization in its field. It has 36 offices.</p>"
+        "<p><strong>About Cure SMA</strong><br>Cure SMA is the leading organization in its country. It has 36 offices.</p>"
         "<h2>What now</h2><p>The judges meet again in May.</p>"
     )
     assert parts == ["It has 36 offices.", "The judges meet again in May."]

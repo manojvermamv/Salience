@@ -213,13 +213,13 @@ def test_a_publisher_is_known_by_its_name_and_its_site(publisher: str, address: 
      "Apple reported ", "Apple reported a a a a a a a a a a ", "told Apple", "AFP ", "Apple Of And "],
 )  # fmt: skip
 def test_a_huge_text_is_searched_quickly(piece: str) -> None:
-    started = time.monotonic()
+    started = time.process_time()
     outlets_named(piece * (200_000 // len(piece)))
-    assert time.monotonic() - started < 10
+    assert time.process_time() - started < 10
 
 
 def test_a_text_of_very_many_names_is_searched_quickly() -> None:
     text = " ".join(f"Word{n % 977} of Apple{n} reported on Monday, he told Name{n}." for n in range(3500))
-    started = time.monotonic()
+    started = time.process_time()
     outlets_named(text)
-    assert time.monotonic() - started < 3
+    assert time.process_time() - started < 3

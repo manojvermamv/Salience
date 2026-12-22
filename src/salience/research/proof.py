@@ -1,7 +1,8 @@
 """Proves that words are really in a text, and cuts a text into the sentences a claim can be made of.
 
-A claim is one of the text's own sentences. Half of one can say the opposite: "It is false that Gen. Smith left." So
-when it is not clear whether a full stop ends a sentence, what stands on both sides of it is left together.
+A claim is one of the text's own sentences. Half of one can say the opposite: "It is false that Gen. Smith left." No
+list of short forms is ever complete. So a full stop ends a sentence only when the word before it is known to be an
+ordinary word. When it is not known, neither what stands before the stop nor what stands after it is offered.
 """
 
 from __future__ import annotations
@@ -15,7 +16,10 @@ from typing import Literal
 from salience.research.word_lists import (
     BEFORE_A_NAME,
     BEFORE_A_NUMBER,
+    COMMON_WORDS,
     DONE_FOR,
+    GERMAN_WORDS,
+    MONTHS,
     NAMES_WITH_MARK,
     NOT_PAST,
     POINTS_BACK,
@@ -27,6 +31,7 @@ from salience.research.word_lists import (
     VERBS,
     VERBS_OR_DESCRIPTIONS,
     VERBS_OR_NAMES,
+    WORDS_TOO,
 )
 
 _PARAGRAPH_END = re.compile(r"\n\s*\n|\u2029")
@@ -42,8 +47,11 @@ _CLOSED_BY = {
 _HOLD_IF_OPEN = "“„«「『\""
 _APOSTROPHES = "'’"
 
-# A capitalised word of so few letters may be a short form that is not listed.
-_LONGEST_SHORT_FORM = 4
+# A word of so few letters may be a short form that is not listed.
+_LONGEST_SHORT_FORM = 5
+# "XIX" of "sec. XIX", but not "I" of "No. I was there".
+_ROMAN = re.compile(r"(?!I\b)[IVXLC]+\b")
+_AFTER_A_NUMBER = re.compile(r"\d[.ºª°]?(?: d[ei])? \w+$")
 _SPEAKING = re.compile(r"\s+(?:\S{1,30}\s+){1,4}?(?:said|says|asked|asks|added|adds|told|wrote|writes)\b")
 
 # What only says who spoke: "Ruiz wrote on Monday." It belongs to the quotation before it, also after a full stop.
@@ -70,8 +78,8 @@ _UNSEEN = "\u00ad\u200b\u2060\ufeff"
 def sentences(text: str) -> tuple[str, ...]:
     """The text's sentences, each exactly as it stands there.
 
-    One is left out when it is not sure that the sentence before it has ended, as after "Beta Inc. The price", or when
-    it may itself be two.
+    What stands on both sides of a stop is left out when it is not sure that the stop ends a sentence, as in
+    "Beta Inc. The price" and after a short word that nobody knows.
     """
     return tuple(text[start:end] for start, end, is_sure in _places(text) if is_sure)
 
@@ -80,7 +88,8 @@ def ends_in_a_short_form(text: str) -> bool:
     """Whether the last stop may belong to a word such as "Gen." or "Inc.", and not end a sentence."""
     word = re.split(r"[\s(/'’-]", text[-20:].rstrip())[-1]
     short = word.removesuffix(".")
-    return short != word and (short in TITLES | SHORT_FORMS or _is_dotted(short))
+    is_listed = (short.lower() in TITLES or short in SHORT_FORMS) and short not in WORDS_TOO
+    return short != word and (is_listed or _is_dotted(short))
 
 
 def _is_dotted(word: str) -> bool:
@@ -92,8 +101,8 @@ def _is_dotted(word: str) -> bool:
 
 def after_first_sentence(text: str) -> str:
     """The text from its second sentence on."""
-    begins = [start for start, _, is_sure in _places(text) if is_sure]
-    return text[begins[1] :] if len(begins) > 1 else ""
+    later = list(_places(text))[1:]
+    return next((text[start:] for start, _, is_sure in later if is_sure), "")
 
 
 def stands_alone(sentence: str, language: str = "en") -> bool:
@@ -178,9 +187,9 @@ _KindOfEnd = Literal["end", "doubt", "none", "unknown"]
 
 
 def _places(text: str) -> Iterator[tuple[int, int, bool]]:
-    """Where each sentence begins and ends, and whether it is sure that it begins there."""
-    # A word that the text also uses without a stop, or at the end of a paragraph, is no short form.
-    words = frozenset(re.findall(rf"(?<![\w.])([^\W\d_]{{1,{_LONGEST_SHORT_FORM}}})(?!\w|\.(?!\s*(?:\n|$)))", text))
+    """Where each sentence begins and ends, and whether both are sure."""
+    # A word that the text also uses without a stop is no short form.
+    words = frozenset(re.findall(rf"(?<![\w.])([^\W\d_]{{1,{_LONGEST_SHORT_FORM}}})(?![\w.])", text))
     start = 0
     for mark in _PARAGRAPH_END.finditer(text):
         yield from _places_in_paragraph(text[start : mark.start()], start, words)
@@ -202,7 +211,7 @@ def _places_in_paragraph(paragraph: str, offset: int, words: frozenset[str]) -> 
         piece = paragraph[start:end]
         if piece.strip():
             begin = start + len(piece) - len(piece.lstrip())
-            yield offset + begin, offset + start + len(piece.rstrip()), is_sure
+            yield offset + begin, offset + start + len(piece.rstrip()), is_sure and kind == "end"
             is_sure = kind == "end"
         start = end
 
@@ -250,7 +259,7 @@ def _kind_of_end(paragraph: str, mark: re.Match[str], words: frozenset[str]) -> 
     if next_word[0].islower():
         return "none"
     stop = mark.group().rstrip("\"'”’»“)]」』）")
-    if stop[0] in "!?." and mark.group()[-1] in "\"'”’»“":
+    if stop[0] in "!?." and len(mark.group()) > len(stop) and mark.group()[-1] in "\"'”’»“":
         # “It works!” Smith said.
         says_who = _SPEAKING if stop[0] in "!?" else _ONLY_SPEAKING
         if says_who.match(paragraph, end):
@@ -258,30 +267,58 @@ def _kind_of_end(paragraph: str, mark: re.Match[str], words: frozenset[str]) -> 
         if stop[0] in "!?":
             return "end"
     # The word before the stop. No short form is long, so only a little of the paragraph is looked at.
-    word = re.split(r"[\s(\[“\"«„]", paragraph[max(0, mark.start() - 30) : mark.start()])[-1].lstrip("'‘’")
+    before = paragraph[max(0, mark.start() - 30) : mark.start()]
+    word = re.split(r"[\s(\[“\"«„]", before)[-1].lstrip("'‘’")
     # "Gen" of "Lt.-Gen", but "Covid-19" and "didn't" are words of their own.
     last_part = re.split(r"[/'’-]", word)[-1]
-    if stop == "!" and word in NAMES_WITH_MARK:
+    if stop in ("!", "?") and word in NAMES_WITH_MARK:
         return "none"
     if stop[0] == "…" or stop.startswith(".."):
         # Words are left out, or the sentence goes on after a pause.
         return "doubt"
-    if stop != ".":
+    if stop != "." or before.endswith(tuple(")]\"'”’»“")):
+        # A short form has its stop inside the brackets: "(Inc.)".
         return "end"
-    if last_part in TITLES or (last_part in BEFORE_A_NUMBER and next_word[0].isdigit()):
+    if last_part.lower() in BEFORE_A_NUMBER and (next_word[0].isdigit() or _ROMAN.match(next_word)):
         return "none"
-    may_be_short = (
-        last_part in SHORT_FORMS
-        or _is_dotted(word)
-        # A day in "23. Dezember", or a number in a list.
-        or (word.isdigit() and len(word) <= 2)
+    kind = _kind_of_word(word, last_part, words)
+    if word in MONTHS and _AFTER_A_NUMBER.search(before):
+        kind = "short"
+    if kind == "ordinary":
+        return "end"
+    if kind == "title":
+        return "none"
+    if next_word in STARTERS:
+        return "doubt"
+    return "none" if kind == "short" else "unknown"
+
+
+def _kind_of_word(word: str, last_part: str, words: frozenset[str]) -> Literal["title", "short", "ordinary", "unknown"]:
+    """What a word before a stop is. `words` are those that the text also uses without one."""
+    lower = last_part.lower()
+    if word in WORDS_TOO:
+        # "It goes on." and "on. Rossi". In "l'on. Rossi" it is surely the title.
+        return "ordinary" if word in words else "unknown"
+    if lower in TITLES:
+        return "title"
+    if last_part in SHORT_FORMS or lower.endswith("str") or _is_dotted(word):
+        return "short"
+    if word.isdigit() and len(word) <= 2 and not GERMAN_WORDS.isdisjoint(words):
+        return "short"
+    letters = sum(map(str.isalpha, word))
+    is_known = (
+        letters == 0
+        or any(map(str.isdigit, word))
+        or last_part in words
+        or word in words
+        or last_part in COMMON_WORDS
+        or word in SHORT_WORDS
+        # "Didn't" and "it's".
+        or re.search(r"['’](?:s|t|re|ve|ll|d|m)$", word) is not None
     )
-    if may_be_short:
-        return "doubt" if next_word in STARTERS else "none"
-    is_unknown = word.isalpha() and word[0].isupper() and len(word) <= _LONGEST_SHORT_FORM and word not in words
-    if is_unknown and word not in SHORT_WORDS:
-        return "doubt" if next_word in STARTERS else "unknown"
-    return "end"
+    if is_known or (letters > _LONGEST_SHORT_FORM and lower.capitalize() not in SHORT_FORMS):
+        return "ordinary"
+    return "unknown"
 
 
 def _points_back(words: list[str], bare: list[str], pointing: frozenset[str]) -> bool:
@@ -290,12 +327,13 @@ def _points_back(words: list[str], bare: list[str], pointing: frozenset[str]) ->
     shortened, with_comma = first.split("'", 1)[0] + "'", words[0].lower().lstrip("\"'(")
     # "They" of "they've".
     alone = re.sub(r"'(?:ll|ve|d|s|re|m)$", "", first)
-    return not pointing.isdisjoint((first, alone, shortened, with_comma, f"{first} {second}", f"{first} {second} {third}"))
+    openings = (first, alone, shortened, with_comma, f"{first} {second}", f"{first} {second} {third}")
+    return not pointing.isdisjoint(openings)
 
 
 def _is_finished(sentence: str) -> bool:
     end = sentence.rstrip().rstrip("\"'”’»“)]」』）")
-    if re.split(r"[\s(/'’-]", end)[-1].removesuffix(".") in TITLES:
+    if re.split(r"[\s(/'’-]", end)[-1].removesuffix(".").lower() in TITLES - WORDS_TOO:
         return False
     return end.endswith((".", "!", "?", "。", "！", "？")) and not end.endswith("..")
 

@@ -450,17 +450,17 @@ def test_a_text_too_long_for_one_article_is_not_read() -> None:
      "<script>", "<sup>", "<q>", "<ul><li>", "<td>", "<p x='", "</", "<a href='x'>a</a> ", "<nav>", "<!", "<?", "<br>", "<x y=z "],
 )  # fmt: skip
 def test_a_hostile_page_is_handled_quickly(piece: str) -> None:
-    started = time.monotonic()
+    started = time.process_time()
     main_text((piece * (200_000 // len(piece))).encode(), HTML)
     main_text(page(PARAGRAPHS + piece * (200_000 // len(piece)) + PARAGRAPHS), HTML)
-    assert time.monotonic() - started < 10
+    assert time.process_time() - started < 10
 
 
 def test_a_hostile_list_in_the_pages_data_is_handled_quickly() -> None:
-    started = time.monotonic()
+    started = time.process_time()
     head = '<script type="application/ld+json">[' + "0," * 500_000 + "0]</script>"
     assert text_of(f"<article>{PARAGRAPHS}</article>", head) == ARTICLE
-    assert time.monotonic() - started < 10
+    assert time.process_time() - started < 10
 
 
 def test_data_nested_without_end_is_ignored() -> None:

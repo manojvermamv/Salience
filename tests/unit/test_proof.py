@@ -4,7 +4,7 @@ import time
 
 import pytest
 
-from salience.research.proof import closest, find, sentences, stands_alone
+from salience.research.proof import closest, ends_in_a_short_form, find, sentences, stands_alone
 
 
 def split(text: str) -> list[str]:
@@ -19,7 +19,7 @@ def split(text: str) -> list[str]:
 @pytest.mark.parametrize(
     "expected",
     [
-        ["Acme sold 5 million chips.", "Rivals sold fewer."],
+        ["Acme sold 5 million phones.", "Rivals sold fewer."],
         ["Is it fast?", "Yes!", "It is."],
         ["Mr. Lee and Dr. Ana Ruiz run Acme Inc. in the U.S. market.", "They met in 2019."],
         ["J. R. Smith wrote it.", "John F. Kennedy did not."],
@@ -29,7 +29,7 @@ def split(text: str) -> list[str]:
         ["It ships in the U.S. today.", "Acme made it."],
         ["The No. 1 maker said no.", "Rivals agreed."],
         ["Acme filed at 5 p.m. on Friday.", "Nobody objected."],
-        ["Model No. 5 beats v2.0 vs. older ones, e.g. Alpha.", "Good."],
+        ["Model No. 5 beats v2.0 vs. older ones, e.g. the first.", "Good."],
         ['"We will ship it. It is ready," she said on Monday.', "Rivals waited."],
         ["“We will ship it. It is ready,” she said on Monday.", "Rivals waited."],
         ["‘We’ll ship it. It is ready,’ she said on Monday.", "Rivals’ chips waited."],
@@ -41,7 +41,7 @@ def split(text: str) -> list[str]:
         ["The 6.1\" screen is new.", "The 5\" one is not."],
         ["Prices fell (see our table. It is long) last year.", "They rose again."],
         ["Wait... it works.", "Fine."],
-        ["Many had Covid-19.", "Nobody knew it.", "It didn’t.", "Beta’s model is the X-H.", "Some like it."],
+        ["Many had Covid-19.", "Nobody knew it.", "It didn’t.", "Some like it."],
         ["The claim of Lt.-Gen. Smith is false.", "Nobody knew."],
         ["Visit example.com.", "It has more."],
         ["新しい半導体が発表された。", "価格は未定だ。"],
@@ -85,23 +85,130 @@ WHOLE = [
 @pytest.mark.parametrize("sentence", WHOLE)
 def test_half_a_sentence_is_never_cut_off_at_a_short_form(sentence: str) -> None:
     assert sentences(sentence) == (sentence,)
-    assert sentences(f"Acme sold chips. {sentence} Nobody knew.") == ("Acme sold chips.", sentence, "Nobody knew.")
+    # The first line holds the short words at the end of these sentences without a stop.
+    text = f"The chips, puces and nega for users\n\nAcme sold phones. {sentence} Nobody knew."
+    assert sentences(text)[1:] == ("Acme sold phones.", sentence, "Nobody knew.")
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        "È falso che il prof. Mario Rossi ha venduto i dati dei suoi pazienti a una società cinese.",
+        "È falso che i sigg. Rossi e l'on. Verdi e il gen. Lee hanno venduto i dati nel sec. XIX.",
+        "No es cierto que el dr. García vendió los datos de sus pacientes a una empresa china.",
+        "No es verdad que p. ej. Google vende los datos de los niños a otras empresas.",
+        "Il est faux que le prof. Martin a vendu les données de ses élèves à une société chinoise.",
+        "É falso que o dep. Silva entregou o dinheiro dos moradores no séc. XIX à empresa do irmão.",
+        "Es ist falsch, dass der ehem. Minister Weber das Geld der Stadt an seine Firma gezahlt hat.",
+        "Es ist falsch, dass die gesetzl. Krankenkassen bzgl. Kosten und max. Leistung gelogen haben.",
+        "It is wrong to say that Assoc. Prof. Jane Lee copied the work of her students in May.",
+        "It is not true that Which? Magazine tested the phones that Guess? Jeans sold.",
+        "It is false that PROF. LEE and MAJ. Doe sold the chips.",
+    ],
+)
+def test_short_forms_count_with_small_and_large_letters(sentence: str) -> None:
+    assert sentences(sentence) == (sentence,)
+
+
+@pytest.mark.parametrize("short", ["Zorp", "zorp", "Brx", "brx", "qvl", "Qv", "ZQ"])
+@pytest.mark.parametrize("name", ["Smith sold the plant to a rival in May", "The Hague court sold it to a competitor"])
+def test_neither_side_of_a_stop_after_an_unknown_short_word_is_offered(short: str, name: str) -> None:
+    text = f"Acme sold a plant this year. It is false that {short}. {name}. Nobody said more."
+    assert sentences(text) == ("Acme sold a plant this year.", "Nobody said more.")
+
+
+@pytest.mark.parametrize(
+    "end",
+    [
+        "sold it to the customers",  # longer than 5 letters
+        "said so last year", "will do it", "did not see him", "had no more time",  # common in English
+        "das ist mehr als im Jahr", "elle est dans la ville", "así es la vida", "a vida é assim", "non è più oggi",
+        "paid 45", "paid $5", "was sold in 2019", "grew by 3.9%", "works with 5G", "had Covid-19", "didn’t",
+        "has a crust of vlorp", "lives in Zorby",  # these stand elsewhere in the text without a stop
+        # A short form would have its stop inside.
+        "uses the new system (NZQ)", "has [zurg]", "calls it „Zurg“", "calls it 'zurg'",
+    ],
+)  # fmt: skip
+def test_a_stop_after_an_ordinary_word_ends_the_sentence(end: str) -> None:
+    text = f"The vlorp of Zorby is red.\n\nShe {end}. Nvidia sold the factory. Nobody said more."
+    assert sentences(text)[1:] == (f"She {end}.", "Nvidia sold the factory.", "Nobody said more.")
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        "È falso che per es. Google ha venduto i dati dei bambini a una società cinese.",
+        "É falso que em 5 de out. João Silva entregou o dinheiro dos moradores à empresa do irmão.",
+        "É falso que em 12 set. Maria Silva entregou o dinheiro dos moradores à empresa do irmão.",
+        "No es cierto que el 3 de ago. Google vendió los datos de los pacientes a una empresa china.",
+        "Es ist falsch, dass in der Goethestr. Anwohner vor dem Lärm der neuen Anlage gewarnt haben.",
+        "Es ist falsch, dass die öffentl. Schulen und entspr. Behörden das Geld bekommen haben.",
+        "Nobody has shown that Toys R Us. Workers were paid less than the law demands.",
+    ],
+)
+def test_no_half_is_offered_after_a_word_that_is_a_short_form_only_in_some_places(sentence: str) -> None:
+    assert sentences(sentence) in ((sentence,), ())
+
+
+def test_the_same_words_end_a_sentence_in_their_own_language() -> None:
+    text = "Acme began ten years ago. Nvidia sold out. Rivals agreed. Google es así. Todos saben lo que es. Beta calla."
+    assert split(text) == [
+        "Acme began ten years ago.", "Nvidia sold out.", "Rivals agreed.", "Google es así.",
+        "Todos saben lo que es.", "Beta calla.",
+    ]  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        "Falsch ist, dass am 3. Januar alle Kinder im 19. Bezirk krank waren.",
+        "Es stimmt nicht, dass die Regierung einen 3. Weltkrieg mit den Staaten im Osten will.",
+        "Es ist falsch, dass nur jedes 4. Kind in der Stadt einen Platz bekommen hat.",
+        "Der 40. Geburtstag war im Mai.",
+    ],
+)
+def test_a_day_or_rank_in_german_does_not_end_the_sentence(sentence: str) -> None:
+    assert sentences(sentence) == (sentence,)
+
+
+def test_a_title_that_is_also_an_ordinary_word_does_not_glue_two_sentences() -> None:
+    assert sentences("Nvidia sold the card. Rivals waited. Nobody knew.") == ("Nobody knew.",)
+    text = "The card is new. Nvidia sold the card. Rivals waited. It was on her mind and off her mind. Nvidia left."
+    assert split(text) == [
+        "The card is new.", "Nvidia sold the card.", "Rivals waited.", "It was on her mind and off her mind.",
+        "Nvidia left.",
+    ]  # fmt: skip
+    assert "No. I was there." not in sentences("Did he sell it? No. I was there. Nobody knew.")
+
+
+@pytest.mark.parametrize(
+    ("text", "may_be"),
+    [
+        ("He met Gen.", True), ("ha visto il prof.", True), ("sold to Beta Inc.", True), ("It goes on.", False),
+        ("He sold it.", False),
+    ],
+)  # fmt: skip
+def test_a_line_may_end_in_a_short_form(text: str, may_be: bool) -> None:
+    assert ends_in_a_short_form(text) is may_be
 
 
 def test_what_holds_a_short_word_that_may_be_a_short_form_is_not_offered() -> None:
     # It is one sentence, or two. Neither half may be offered, and the two together are not one sentence.
-    text = "Acme sold chips. It is not true that Ctrl. Beta bought the chips. Nobody knew."
-    assert sentences(text) == ("Acme sold chips.", "Nobody knew.")
+    text = "Acme sold phones. It is not true that Ctrl. Beta bought the phones. Nobody knew."
+    assert sentences(text) == ("Acme sold phones.", "Nobody knew.")
     assert split("The system was built with AI. Samsung sells it in May. Nobody knew.") == [
         "The system was built with AI.", "Samsung sells it in May.", "Nobody knew.",
     ]  # fmt: skip
 
 
 def test_a_short_word_that_the_text_also_uses_without_a_stop_can_end_a_sentence() -> None:
-    known = "Tesla sells cars in Ohio and Iran now. Rivals wait. Acme built a plant in Ohio. Beta built one in Iran. Nobody knew."
+    known = (
+        "Tesla sells cars in Ohio and Iran now. Rivals wait. Acme built a plant in Ohio. Beta built one in Iran. "
+        "Nobody knew."
+    )
     assert split(known) == [
-        "Tesla sells cars in Ohio and Iran now.", "Rivals wait.", "Acme built a plant in Ohio.", "Beta built one in Iran.",
-        "Nobody knew.",
+        "Tesla sells cars in Ohio and Iran now.", "Rivals wait.", "Acme built a plant in Ohio.",
+        "Beta built one in Iran.", "Nobody knew.",
     ]  # fmt: skip
     # Not one that is always a short form.
     assert sentences("Gen Z likes it. It is false that Gen. Smith left.")[-1] == "It is false that Gen. Smith left."
@@ -109,13 +216,13 @@ def test_a_short_word_that_the_text_also_uses_without_a_stop_can_end_a_sentence(
 
 def test_a_sentence_after_a_doubtful_stop_is_not_offered() -> None:
     # "The" begins a new sentence, but it is not sure that the one before has ended.
-    text = "Acme sold its plant to Beta Inc. The price was not named. Nobody knew."
-    assert sentences(text) == ("Acme sold its plant to Beta Inc.", "Nobody knew.")
-    assert sentences("It ships in the U.S. The price is $5. Nobody knew.") == ("It ships in the U.S.", "Nobody knew.")
+    text = "Acme sold its plant to Beta Inc. The price was not published. Nobody knew."
+    assert sentences(text) == ("Nobody knew.",)
+    assert sentences("It ships in the U.S. The price is $5. Nobody knew.") == ("Nobody knew.",)
     # Words are left out at the dots.
-    assert sentences("It is wrong to say... Nvidia sold them. Nobody knew.") == ("It is wrong to say...", "Nobody knew.")
+    assert sentences("It is wrong to say... Nvidia sold them. Nobody knew.") == ("Nobody knew.",)
     # What is close to a claim is still found there.
-    assert closest("The price was named.", text, count=1) == ("The price was not named.",)
+    assert closest("The price was published.", text, count=1) == ("The price was not published.",)
 
 
 def test_a_sentence_never_crosses_a_paragraph() -> None:
@@ -182,6 +289,8 @@ def test_a_full_statement_stands_alone(sentence: str) -> None:
         "Meanwhile, the chip was not ready for new phones.",
         "The latter would sell chips to buyers in China from May.",
         "One of them said the company would sell chips in China.",
+        "Much of it is bad, but one chip from China is not.",
+        "Most of them said the company would sell chips in China.",
         "Because of this, Nvidia has stopped selling chips in China.",
         "If so, Nvidia will stop selling chips in China in May.",
         "There, Nvidia sells its chips to buyers in China.",
@@ -447,14 +556,15 @@ def test_one_and_many_are_the_same_main_word() -> None:
 
 @pytest.mark.parametrize(
     "piece",
-    ["Acme “sold 5 (million chips. ", "Acme sold chips. ", "‘a (b' ", "“a” ", ". ", "a.b.", "J. ", "\n ", "\n\n", "a", "“!” a ",
+    ["Acme “sold 5 (million phones. ", "Acme sold phones. ", "Acme sold chips. ", "Beta Inc. ", "am 3. ", "‘a (b' ",
+     "“a” ", ". ", "a.b.", "J. ", "\n ", "\n\n", "a", "“!” a ",
      ".", "あ。", "“！” ", "\"", " "],
 )
 def test_a_huge_text_is_handled_quickly(piece: str) -> None:
-    text = "Acme sold chips. " + piece * (400_000 // len(piece)) + "a"
-    started = time.monotonic()
+    text = "Acme sold phones. " + piece * (400_000 // len(piece)) + "a"
+    started = time.process_time()
     assert sentences(text)
     assert find("no such words", text) is None
-    closest("Acme sold chips.", text)
+    closest("Acme sold phones.", text)
     # Ten times what it takes, and far less than time that grows with the square of the length.
-    assert time.monotonic() - started < 10
+    assert time.process_time() - started < 10

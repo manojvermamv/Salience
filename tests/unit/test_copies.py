@@ -95,9 +95,9 @@ def test_the_same_few_words_are_copies() -> None:
 
 def test_large_articles_are_compared_quickly() -> None:
     # As long as the longest text that is taken for an article.
-    started = time.monotonic()
+    started = time.process_time()
     assert groups([article(numbered(n, 28_000)) for n in range(8)]) == (0,) * 8
-    assert time.monotonic() - started < 30
+    assert time.process_time() - started < 30
 
 
 # Six short retellings, each in its own words, of what one agency reported.
