@@ -85,7 +85,7 @@ _COLUMNS = """
 """
 # What a worker or a command may change. Notes go with their key, so a new key starts without any.
 _CHANGES = """
-    account = %(account)s, state = %(state)s, handle = %(handle)s, address = %(address)s,
+    planned_at = %(planned_at)s, account = %(account)s, state = %(state)s, handle = %(handle)s, address = %(address)s,
     who_can_see = %(who_can_see)s, reason = %(reason)s, send_at = %(send_at)s, tries = %(tries)s, looks = %(looks)s,
     next_look_at = %(next_look_at)s, taken_until = %(taken_until)s, sent_at = %(sent_at)s,
     delivered_at = %(delivered_at)s, live_at = %(live_at)s, key = %(key)s,
@@ -300,7 +300,7 @@ class PostgresLedger(_Postgres):
                 return None
             if stopped:
                 if row.state == "planned":
-                    _write(connection, cancelled(row, STOPPED))
+                    _write(connection, replace(cancelled(row, STOPPED), taken_until=None))
                 return None
             return _write(connection, replace(row, taken_until=now + timedelta(seconds=seconds)))
 
@@ -312,8 +312,8 @@ class PostgresLedger(_Postgres):
             stored = _held_by(connection, row)
             if stopped:
                 # `row` says what is known now: after a look that found nothing there it is only planned again.
-                released = replace(stored, taken_until=None)
-                _write(connection, cancelled(stored, STOPPED) if row.state == "planned" else released)
+                after = cancelled(stored, STOPPED) if row.state == "planned" else stored
+                _write(connection, replace(after, taken_until=None))
                 return None
             until = self._now(connection) + timedelta(seconds=seconds)
             try:
@@ -354,7 +354,7 @@ class PostgresLedger(_Postgres):
 
         return await self._run(work)
 
-    async def change(self, row_id: str, states: Collection[State], change: Callable[[Row], Row]) -> Row | None:
+    async def change(self, row_id: str, states: tuple[State, ...], change: Callable[[Row], Row]) -> Row | None:
         def work(connection: Conn) -> Row | None:
             row = _locked(connection, row_id)
             if row.state not in states:

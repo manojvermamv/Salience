@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -149,7 +149,7 @@ class Ledger(Protocol):
         """
         ...
 
-    async def change(self, row_id: str, states: Collection[State], change: Callable[[Row], Row]) -> Row | None:
+    async def change(self, row_id: str, states: tuple[State, ...], change: Callable[[Row], Row]) -> Row | None:
         """Carry out somebody's command, whoever has the row, if it is in one of `states`; else None.
 
         A loan ends with it, so what a worker was about to write about the row as it was is dropped.
@@ -168,12 +168,12 @@ def new_key() -> str:
 def post_digest(post: Post) -> str:
     """What makes two posts the same: every word and the content of every file, wherever the files are kept."""
     content = post.model_dump(mode="json", exclude={"video", "captions", "picture"})
-    content["captions"] = _file_digest(post.captions, "captions")
-    content["picture"] = _file_digest(post.picture, "picture")
+    content["captions"] = file_digest(post.captions, "captions")
+    content["picture"] = file_digest(post.picture, "picture")
     return hashlib.sha256(json.dumps(content, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def _file_digest(path: Path | None, what: str) -> str | None:
+def file_digest(path: Path | None, what: str) -> str | None:
     if path is None:
         return None
     try:
@@ -213,7 +213,7 @@ def newest_yes(row: Row, account: str, send_at: datetime | None, now: datetime) 
 
 
 def cancelled(row: Row, reason: str) -> Row:
-    return replace(row, state="cancelled", reason=reason, next_look_at=None, taken_until=None)
+    return replace(row, state="cancelled", reason=reason, next_look_at=None)
 
 
 class InMemoryLedger:
@@ -252,7 +252,7 @@ class InMemoryLedger:
         if self._in_the_way(place_id, post.video_sha256):
             raise InTheWay
         for row in planned_before:
-            self._put(cancelled(row, REPLACED))
+            self._put(replace(cancelled(row, REPLACED), taken_until=None))
         return self._put(
             Row(
                 row_id=str(uuid4()),
@@ -320,7 +320,7 @@ class InMemoryLedger:
             return None
         if stopped:
             if row.state == "planned":
-                self._put(cancelled(row, STOPPED))
+                self._put(replace(cancelled(row, STOPPED), taken_until=None))
             return None
         return self._put(replace(row, taken_until=self._clock() + timedelta(seconds=seconds)))
 
@@ -336,7 +336,8 @@ class InMemoryLedger:
         stored = self._held_by(row)
         if stopped:
             # `row` says what is known now: after a look that found nothing there it is only planned again.
-            self._put(cancelled(stored, STOPPED) if row.state == "planned" else replace(stored, taken_until=None))
+            after = cancelled(stored, STOPPED) if row.state == "planned" else stored
+            self._put(replace(after, taken_until=None))
             return None
         if stored.state not in ACTIVE and self._in_the_way(row.place_id, row.post.video_sha256):
             raise InTheWay
@@ -362,7 +363,7 @@ class InMemoryLedger:
             await self._store.add_notification(goal.spec.workspace_id, notice.kind, notice.sentence)
         return saved
 
-    async def change(self, row_id: str, states: Collection[State], change: Callable[[Row], Row]) -> Row | None:
+    async def change(self, row_id: str, states: tuple[State, ...], change: Callable[[Row], Row]) -> Row | None:
         row = await self.get(row_id)
         if row.state not in states:
             return None

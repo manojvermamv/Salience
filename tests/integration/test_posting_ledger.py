@@ -17,11 +17,12 @@ import pytest_asyncio
 from salience.base.contracts import Cycle, Goal, GoalSpec
 from salience.base.postgres import PostgresBaseStore
 from salience.base.store import BaseStore, InMemoryBaseStore, NotFound
-from salience.posting.contracts import Post
+from salience.posting.contracts import PlaceBroken, Post
 from salience.posting.ledger import InMemoryLedger, InTheWay, Ledger, LoanLost, Notice, Row
 from salience.posting.postgres import TABLES, PostgresLedger
+from salience.posting.sender import Sender
 from salience.workflows.persistence import CanonicalJobStore
-from support.places import Clock, make_post
+from support.places import DELIVERED, LIVE, NOT_THERE, UNKNOWN, Clock, ScriptedPlace, make_post
 
 DATABASE_URL = os.environ.get("TEST_DATABASE_URL", "")
 ACTIVE = ("sending", "delivered", "live", "unknown", "removing")
@@ -444,6 +445,64 @@ async def test_a_command_changes_a_row_only_from_the_states_it_names_and_ends_a_
     assert await bench.ledger.get(row.row_id) == after
     with pytest.raises(LoanLost):
         await bench.ledger.start(taken, 60)
+
+
+@pytest.mark.asyncio
+async def test_everything_a_worker_or_a_command_changes_is_kept(bench: Bench) -> None:
+    row = await bench.plan(make_post(bench.folder))
+    moment = bench.clock() + timedelta(microseconds=1)
+    changes: dict[str, Any] = {
+        "account": "Other Channel",
+        "state": "unknown",
+        "handle": "1",
+        "address": "https://paper.example/1",
+        "who_can_see": "only_me",
+        "reason": "Who knows?",
+        "tries": 2,
+        "looks": 3,
+        "key": "c" * 32,
+        **{
+            name: moment + timedelta(hours=number)
+            for number, name in enumerate(
+                ("planned_at", "send_at", "next_look_at", "sent_at", "delivered_at", "live_at"), start=1
+            )
+        },
+    }
+    unchanged = {"row_id", "goal_id", "cycle_id", "place_id", "post_sha256", "post", "taken_until", "notes"}
+    assert set(changes) | unchanged == set(Row.__dataclass_fields__)
+    changed = await bench.ledger.change(row.row_id, ("planned",), lambda before: replace(before, **changes))
+    assert changed == replace(row, **changes)
+    assert await bench.ledger.get(row.row_id) == changed
+    taken = await bench.ledger.take(row.row_id, 60, to="look")
+    assert taken is not None
+    back = {name: getattr(row, name) for name in changes}
+    assert await bench.ledger.save(replace(taken, **back)) == row
+
+
+@pytest.mark.asyncio
+async def test_a_send_that_was_cut_off_ends_in_one_post_whoever_goes_on(bench: Bench) -> None:
+    """The sender's whole way over each ledger: cut off, unknown, asked about, sent anew and taken down."""
+    place = ScriptedPlace(send=[PlaceBroken("Cut off.", may_have_sent=True), DELIVERED], look=UNKNOWN)
+    senders = [Sender({"paper": place}, bench.ledger, bench.clock) for _ in range(2)]
+    row = await bench.plan(make_post(bench.folder))
+
+    async def all_work(**time: float) -> Row:
+        bench.clock.forward(**time)
+        await asyncio.gather(*(work() for sender in senders for work in (sender.send_due, sender.look_due)))
+        return await bench.ledger.get(row.row_id)
+
+    assert (await all_work()).state == "sending"
+    unknown = await all_work(seconds=5)
+    assert unknown.state == "unknown"
+    assert await bench.notifications() == [("post_unknown", unknown.reason)]
+    await senders[0].settle_unknown(row.row_id, address=None)
+    delivered = await all_work()
+    assert (delivered.state, dict(delivered.notes), delivered.planned_at) == ("delivered", {"try": "2"}, bench.clock())
+    place.now_look([LIVE, LIVE, NOT_THERE])
+    live = await all_work(seconds=5)
+    assert (live.state, live.address, live.live_at) == ("live", LIVE.address, bench.clock())
+    assert (await senders[1].take_down(row.row_id)).state == "removed"
+    assert (place.count("send"), place.count("remove")) == (2, 1)
 
 
 @pytest.mark.asyncio
