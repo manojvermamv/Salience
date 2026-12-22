@@ -17,7 +17,9 @@ from salience.intelligence.checked_brief import CLAIM_NOT_FOUND, CheckedBriefUna
 # How the research workflow refuses a run that used none of its sources, by the outcome of checking them.
 _RELEVANCE_REFUSALS = {
     "none_about_topic": "research_none_about_topic",
-    "not_checked": "research_relevance_not_checked",
+    "undecided": "research_relevance_not_checked",
+    "check_unavailable": "research_relevance_not_checked",
+    "no_text": "research_relevance_not_checked",
 }
 
 

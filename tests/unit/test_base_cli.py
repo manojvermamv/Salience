@@ -276,9 +276,13 @@ def test_goal_cycles_prints_no_timeline(monkeypatch, capsys) -> None:
 
 # Titles and subjects are outside text: an escape sequence in one could rewrite the terminal it is shown in, and a
 # direction override could make it read as something else.
+COUNTS = {
+    "outcome": "kept", "found": 7, "about": 5, "not_about": 1, "unchecked": 1, "not_considered": 0,
+}
 HOSTILE_DETAIL = {
     "stage": "evidence_gate",
     "state": "running",
+    **COUNTS,
     "topic_meaning": "Running AI models\non devices.\x00",
     "judge_id": "test-judge\x07",
     "left_out": [
@@ -295,6 +299,7 @@ HOSTILE_DETAIL = {
 SHOWN_DETAIL = {
     "stage": "evidence_gate",
     "state": "running",
+    **COUNTS,
     "topic_meaning": "Running AI models on devices.",
     "judge_id": "test-judge",
     "left_out": [
@@ -308,7 +313,9 @@ SHOWN_DETAIL = {
          "verdict": "unchecked", "subject": ""},
     ],
 }
-LEFT_OUT_LINE = "Research finished. 5 of 7 sources were about the topic; the other 2 were left out."
+LEFT_OUT_LINE = (
+    "Research finished. It used 5 of the 7 sources it found: 1 was about something else and 1 could not be checked."
+)
 
 
 def _client_with_left_out_sources() -> FakeClient:

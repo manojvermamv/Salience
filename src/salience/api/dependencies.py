@@ -170,13 +170,15 @@ class ResearchRelevance(BaseModel):
 
     model_config = ConfigDict(frozen=True, strict=True)
 
-    outcome: Literal["kept", "none_about_topic", "not_checked"]
+    outcome: Literal["kept", "none_about_topic", "undecided", "check_unavailable", "no_text"]
     judge_id: str
     topic_meaning: str
+    # Every source that needed checking: the sum of the four counts below.
     found: NonNegativeInt
     about: NonNegativeInt
     not_about: NonNegativeInt
     unchecked: NonNegativeInt
+    # Beyond the most that are judged in one run, so never looked at.
     not_considered: NonNegativeInt
     # A JSON list, so not strictly a tuple; its entries are still read strictly.
     left_out: Annotated[tuple[LeftOutSource, ...], Field(strict=False)]
@@ -184,14 +186,13 @@ class ResearchRelevance(BaseModel):
     @model_validator(mode="after")
     def _counts_agree(self) -> Self:
         """The base says these counts to a person, so they must agree with one another and the outcome."""
-        if self.outcome == "not_checked":
-            # Its sentence gives no count: with no judge at all, there may be nothing to count.
-            agree = self.about == self.not_about == 0
+        if self.about:
+            fits = self.outcome == "kept"
+        elif self.not_about:
+            fits = self.outcome == "none_about_topic"
         else:
-            agree = self.found == self.about + self.not_about + self.unchecked and (
-                self.about > 0 if self.outcome == "kept" else self.about == 0 and self.not_about > 0
-            )
-        if not agree:
+            fits = self.outcome in ("undecided", "check_unavailable", "no_text") and self.unchecked > 0
+        if not fits or self.found != self.about + self.not_about + self.unchecked + self.not_considered:
             raise ValueError("the counts do not agree")
         return self
 
@@ -199,8 +200,8 @@ class ResearchRelevance(BaseModel):
 def research_relevance(output: Mapping[str, object]) -> ResearchRelevance | None:
     """Which sources a research run's output says were about its topic; None when it does not say.
 
-    A run whose sources had no text to judge (the offline source) and one recorded before sources were checked
-    have none. A malformed record counts as none too, so the base never says something it cannot read.
+    A run on the offline source, whose findings have no text, and one recorded before sources were checked have
+    none. A malformed record counts as none too, so the base never says something it cannot read.
     """
     try:
         return ResearchRelevance.model_validate(output.get("research_relevance"))

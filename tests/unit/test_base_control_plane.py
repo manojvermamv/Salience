@@ -230,7 +230,7 @@ RELEVANCE: dict[str, object] = {
     "outcome": "kept",
     "judge_id": "test-judge",
     "topic_meaning": "Running AI models on devices near where data is made.",
-    "found": 12,
+    "found": 15,
     "about": 5,
     "not_about": 5,
     "unchecked": 2,
@@ -244,7 +244,7 @@ def test_research_relevance_reads_the_whole_record() -> None:
     assert relevance is not None
     assert (relevance.outcome, relevance.judge_id) == ("kept", "test-judge")
     assert relevance.topic_meaning == "Running AI models on devices near where data is made."
-    assert (relevance.found, relevance.about, relevance.not_about, relevance.unchecked) == (12, 5, 5, 2)
+    assert (relevance.found, relevance.about, relevance.not_about, relevance.unchecked) == (15, 5, 5, 2)
     assert relevance.not_considered == 3
     first, second = relevance.left_out
     assert (first.title, first.source_uri) == ("The new hiring edge", "https://news.example/hiring")
@@ -257,14 +257,19 @@ def test_research_relevance_reads_the_whole_record() -> None:
 @pytest.mark.parametrize(
     "change",
     [
-        {"outcome": "none_about_topic", "found": 7, "about": 0, "not_about": 5},
-        {"outcome": "not_checked", "found": 2, "about": 0, "not_about": 0},
-        # No judge ran: nothing was judged, or every candidate counts as unchecked.
-        {"outcome": "not_checked", "found": 0, "about": 0, "not_about": 0, "unchecked": 0, "left_out": []},
-        {"outcome": "not_checked", "judge_id": "", "topic_meaning": "", "about": 0, "not_about": 0, "unchecked": 0},
+        {"outcome": "none_about_topic", "about": 0, "not_about": 10},
+        {"outcome": "undecided", "about": 0, "not_about": 0, "unchecked": 12},
+        {
+            "outcome": "check_unavailable", "judge_id": "", "topic_meaning": "", "about": 0, "not_about": 0,
+            "unchecked": 12,
+        },
+        {
+            "outcome": "no_text", "judge_id": "", "topic_meaning": "", "about": 0, "not_about": 0, "unchecked": 15,
+            "not_considered": 0,
+        },
         {"a_later_field": 1},
     ],
-    ids=["none-about", "not-checked", "nothing-judged", "no-judge", "later-field"],
+    ids=["none-about", "undecided", "check-unavailable", "no-text", "later-field"],
 )
 def test_research_relevance_reads_every_outcome(change: dict[str, object]) -> None:
     relevance = research_relevance({"research_relevance": {**RELEVANCE, **change}})
@@ -289,12 +294,24 @@ def test_research_relevance_reads_every_outcome(change: dict[str, object]) -> No
         {**RELEVANCE, "not_considered": True},
         {**RELEVANCE, "not_considered": -1},
         # Counts that contradict one another or the outcome would make an untrue sentence.
-        {**RELEVANCE, "found": 13},
+        {**RELEVANCE, "found": 12},
+        {**RELEVANCE, "found": 16},
         {**RELEVANCE, "about": 0, "not_about": 10},
         {**RELEVANCE, "outcome": "none_about_topic"},
         {**RELEVANCE, "outcome": "none_about_topic", "about": 0, "not_about": 0, "unchecked": 12},
-        {**RELEVANCE, "outcome": "not_checked"},
-        {**RELEVANCE, "outcome": "not_checked", "about": 0, "not_about": 10},
+        *(
+            {**RELEVANCE, "outcome": outcome, **counts}
+            for outcome in ("undecided", "check_unavailable", "no_text")
+            for counts in (
+                {},
+                {"about": 0, "not_about": 10},
+                {"about": 0, "not_about": 0, "unchecked": 11},
+                {"about": 0, "not_about": 0, "unchecked": 0, "not_considered": 15},
+                {"found": 0, "about": 0, "not_about": 0, "unchecked": 0, "not_considered": 0},
+            )
+        ),
+        # The first version of this record.
+        {**RELEVANCE, "outcome": "not_checked", "about": 0, "not_about": 0, "unchecked": 12},
         {**RELEVANCE, "left_out": None},
         {**RELEVANCE, "left_out": "The new hiring edge"},
         {**RELEVANCE, "left_out": ["The new hiring edge"]},
