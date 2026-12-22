@@ -47,7 +47,7 @@ class Bench:
         }
         return await self.ledger.plan(**{**fields, **changes}, post=post)
 
-    async def put_in(self, row: Row, state: str, **changes: Any) -> Row:
+    async def put_in(self, row: Row, state: Any, **changes: Any) -> Row:
         """Bring a planned row to a state the way the sender does."""
         taken = await self.ledger.take(row.row_id, 60)
         assert taken is not None

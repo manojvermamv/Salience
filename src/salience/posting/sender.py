@@ -19,6 +19,7 @@ from salience.base.store import utcnow
 from salience.posting import rules
 from salience.posting.contracts import Place, PlaceBroken, PlaceCard, Post, Standing
 from salience.posting.ledger import (
+    LATEST,
     STOPPED,
     InTheWay,
     Ledger,
@@ -38,13 +39,13 @@ T = TypeVar("T")
 FIRST_WAITS = (5.0, 15.0, 60.0)  # seconds between looks that change nothing
 EVERY = 300.0  # and from then on
 TRY_AGAIN_AFTER = (timedelta(hours=1), timedelta(hours=2), timedelta(hours=4))
-LATEST = timedelta(hours=2)  # after a planned time
 SLOW = timedelta(hours=6)
 DAY = timedelta(days=1)
-# About an hour of looks that the place could not answer; then the owner is asked.
-UNANSWERED_LOOKS = 15
+# About an hour of tries or looks. Nothing is given up after less, also when the system was off for days before.
+MANY = 15
 
 NOT_SET_UP = "This place is not set up here."
+SOME_PLACE = "the place it was sent to"
 NEW_TIME = "Give it a new time to send it."
 
 
@@ -298,7 +299,7 @@ class Sender:
         if row.state == "planned" and self._too_late(row, now):
             return await self._hold(row, self._late(place))
         if place is None:
-            return await self._wait(row, "This place", _Obstacle(NOT_SET_UP, "setup"))
+            return await self._wait(row, SOME_PLACE, _Obstacle(NOT_SET_UP, "setup"))
         if row.state == "planned" and row.send_at is not None and now < row.send_at:
             return await self._check_ahead(row, place, row.send_at)
         if going_on:
@@ -311,9 +312,11 @@ class Sender:
         if final and row.state == "planned":
             await self._refuse(row, final)
         elif final:
-            await self._ask_owner(row, place, final)
+            await self._ask_owner(row, place.card.name, final)
         elif obstacles:
-            await self._wait(row, place.card.name, obstacles[0])
+            # What the owner has to do comes first; the rest only takes time.
+            first = next((obstacle for obstacle in obstacles if obstacle.kind == "setup"), obstacles[0])
+            await self._wait(row, place.card.name, first)
         else:
             await self._send(row, place, going_on=going_on)
 
@@ -334,22 +337,21 @@ class Sender:
     async def _after_cut_off(self, row: Row, place: Place) -> Row | None:
         """The row if it may be sent (again), `planned` when it is certain that the post is not there; else None."""
         now = self._clock()
-        by_key = (
-            self._key_left(row, place.card) > 0 and not self._too_late(row, now) and not self._given_up(row, now)
-        )
+        name = place.card.name
+        given_up = self._worn_out(row, row.sent_at or row.planned_at)
+        by_key = self._key_left(row, place.card) > 0 and not self._too_late(row, now) and not given_up
         try:
             standing = await self._where(row, place)
         except PlaceBroken as broken:
             if by_key:
                 return row
-            await self._unanswered(row, place, str(broken))
+            await self._unanswered(row, name, str(broken))
             return None
         if standing.state == "not_there":
             row = replace(row, state="planned")
             if self._too_late(row, now):
                 await self._hold(row, self._late(place))
-            elif self._given_up(row, now):
-                name = place.card.name
+            elif given_up:
                 await self._refuse(row, f"Sending the video to {name} was cut off again and again for a day.")
             else:
                 return row
@@ -358,7 +360,7 @@ class Sender:
         elif by_key:
             return row
         else:
-            await self._ask_owner(row, place, standing.reason, standing.could_be)
+            await self._ask_owner(row, name, standing.reason, standing.could_be)
         return None
 
     async def _send(self, row: Row, place: Place, *, going_on: bool) -> None:
@@ -395,7 +397,7 @@ class Sender:
             return await self._cut_off(started, f"{name} did not say whether it has the video.")
         if standing.state == "refused" and not certain:
             # It says no to this call. The one before may still have put the video there.
-            return await self._ask_owner(started, place, standing.reason)
+            return await self._ask_owner(started, name, standing.reason)
         await self._record(started, place, standing)
 
     async def _cut_off(self, row: Row, sentence: str) -> None:
@@ -431,14 +433,15 @@ class Sender:
 
     async def _not_told(self, row: Row, place: Place, sentence: str | None, standing: Standing | None) -> None:
         """The place could not be asked (`sentence`), or cannot tell (`standing`)."""
+        name = place.card.name
         if row.state == "delivered":
-            await self._delivered(row, place, None)
+            await self._delivered(row, name, None, sentence)
         elif row.state == "live":
             await self._give_back(row)
         elif standing is not None:
-            await self._ask_owner(row, place, standing.reason, standing.could_be)
+            await self._ask_owner(row, name, standing.reason, standing.could_be)
         elif row.state == "sending":
-            await self._unanswered(row, place, sentence)
+            await self._unanswered(row, name, sentence)
         else:
             await self._later(row, row.reason, None)
 
@@ -467,7 +470,7 @@ class Sender:
             who_can_see=standing.who_can_see or row.who_can_see,
         )
         if standing.state == "delivered":
-            await self._delivered(row, place, standing)
+            await self._delivered(row, name, standing.wait_seconds)
         elif standing.state == "live":
             await self._live(row, name)
         elif standing.state == "removed":
@@ -478,18 +481,21 @@ class Sender:
         else:
             await self._refuse(row, standing.reason or f"{name} refused the video.")
 
-    async def _delivered(self, row: Row, place: Place, standing: Standing | None) -> None:
+    async def _delivered(
+        self, row: Row, name: str, wait_seconds: float | None, not_asked: str | None = None
+    ) -> None:
         now = self._clock()
         new = row.state != "delivered"
         looks = 0 if new else row.looks
         since = now if new or row.delivered_at is None else row.delivered_at
         reason = None if new else row.reason
         notice = None
-        slow = f"{place.card.name} has had the video for more than 6 hours and is not done with it yet."
-        # The sentence stays on the row, which is how it is known that the owner was told.
-        if now - since >= SLOW and reason != slow:
-            reason = slow
-            notice = Notice("post_slow", reason)
+        if now - since >= SLOW:
+            slow = f"{name} has had the video for more than 6 hours and "
+            # What the row said until now shows whether the owner was told.
+            told = reason is not None and reason.startswith(slow)
+            reason = slow + (f"cannot be asked about it. {not_asked}" if not_asked else "is not done with it yet.")
+            notice = None if told else Notice("post_slow", reason)
         await self._ledger.save(
             replace(
                 row,
@@ -497,7 +503,7 @@ class Sender:
                 delivered_at=since,
                 reason=reason,
                 looks=looks + 1,
-                next_look_at=self._next(looks, standing.wait_seconds if standing else None),
+                next_look_at=self._next(looks, wait_seconds),
             ),
             notice,
         )
@@ -574,9 +580,9 @@ class Sender:
     async def _wait(self, row: Row, name: str, obstacle: _Obstacle) -> None:
         """The post could not be sent just now."""
         if row.state == "sending":
-            return await self._unanswered(row, self._places[row.place_id], obstacle.sentence)
-        if row.send_at is None and self._clock() - row.planned_at >= DAY:
-            return await self._refuse(row, f"{name} could not be used for a whole day. {obstacle.sentence}")
+            return await self._unanswered(row, name, obstacle.sentence)
+        if row.send_at is None and self._worn_out(row, row.planned_at):
+            return await self._refuse(row, f"{_capital(name)} could not be used for a whole day. {obstacle.sentence}")
         new = obstacle.kind == "setup" and row.reason != obstacle.sentence
         at = self._next(row.looks, obstacle.wait_seconds)
         notice = Notice("post_waits", obstacle.sentence) if new else None
@@ -588,15 +594,14 @@ class Sender:
             return await self._hold(row, f"{reason} {sentence} {NEW_TIME}")
         await self._ledger.save(replace(row, state="planned", reason=reason, next_look_at=at), notice)
 
-    async def _unanswered(self, row: Row, place: Place, sentence: str | None) -> None:
+    async def _unanswered(self, row: Row, name: str, sentence: str | None) -> None:
         """Whether a cut-off send got there could not be asked."""
-        if row.looks >= UNANSWERED_LOOKS:
-            return await self._ask_owner(row, place, sentence)
+        if row.looks >= MANY:
+            return await self._ask_owner(row, name, sentence)
         await self._later(row, sentence, None)
 
-    async def _ask_owner(self, row: Row, place: Place, cause: str | None, could_be: tuple[str, ...] = ()) -> None:
+    async def _ask_owner(self, row: Row, name: str, cause: str | None, could_be: tuple[str, ...] = ()) -> None:
         """Nobody can tell whether the post is there. The owner is told once, and nothing is sent meanwhile."""
-        name = place.card.name
         parts = [
             cause,
             f"It is not known whether the video is on {name}. Please look there and say whether it is.",
@@ -620,10 +625,9 @@ class Sender:
     def _too_late(row: Row, at: datetime) -> bool:
         return row.send_at is not None and at > row.send_at + LATEST
 
-    @staticmethod
-    def _given_up(row: Row, now: datetime) -> bool:
-        """A day of sends that were cut off. One before the system was off for days is not enough to give up."""
-        return row.looks >= len(FIRST_WAITS) and now - (row.sent_at or row.planned_at) >= DAY
+    def _worn_out(self, row: Row, since: datetime) -> bool:
+        """Whether it has been tried for a day, and often enough in it."""
+        return row.looks >= MANY and self._clock() - since >= DAY
 
     @staticmethod
     def _late(place: Place | None) -> str:
@@ -643,13 +647,17 @@ def _file_problem(post: Post, row: Row | None) -> str | None:
     """Whether the files are still the ones that were agreed to."""
     try:
         if file_digest(post.video, "video") != post.video_sha256:
-            return "The video file is not the one that was agreed to."
+            return "The video file was changed after it was finished."
         digest = post_digest(post)
     except ValueError as missing:
         return str(missing)
     if row is not None and digest != row.post_sha256:
         return "The captions or the picture were changed after the yes."
     return None
+
+
+def _capital(text: str) -> str:
+    return text[:1].upper() + text[1:]
 
 
 def _is_address(text: str) -> bool:

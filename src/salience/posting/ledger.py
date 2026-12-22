@@ -26,7 +26,8 @@ ACTIVE: tuple[State, ...] = ("sending", "delivered", "live", "unknown", "removin
 Purpose = Literal["send", "look"]
 # `live` has no time of its own to be looked at, but a look may be asked for.
 LENT_FOR: dict[Purpose, tuple[State, ...]] = {"send": ("planned", "sending"), "look": ACTIVE}
-CHECK_BEFORE = timedelta(hours=1)
+CHECK_BEFORE = timedelta(hours=1)  # before a planned time
+LATEST = timedelta(hours=2)  # after a planned time; later, a post is held and not sent
 
 STOPPED = "This was stopped, so the video was not sent."
 REPLACED = "A newer version took its place."
@@ -198,7 +199,13 @@ def in_utc(moment: datetime | None) -> datetime | None:
 
 
 def newest_yes(row: Row, account: str, send_at: datetime | None, now: datetime) -> Row:
-    """An existing row after the same post was planned again: unsent, it follows a new time or account."""
+    """An existing row after the same post was planned again: unsent, it follows a new time or account.
+
+    A time that is long over is not a new one. It comes from a step that runs again, perhaps after the owner has said
+    that an unknown post is to be sent anew, at once.
+    """
+    if send_at is not None and send_at + LATEST < now:
+        send_at = row.send_at
     if row.state != "planned" or (row.account, row.send_at) == (account, send_at):
         return row
     return replace(
