@@ -186,10 +186,12 @@ class Router:
         """Asks the tool. One that broke is counted at once; one that we cut off may only be slow, so it is counted
         from the third time in a row."""
         tool_id = tool.card.tool_id
+        answer: object = None
+        why = "It gave an answer that could not be understood."
         try:
-            why_not = await _within(question.seconds, tool.check())
-            if why_not is None:
-                plan = await _within(question.seconds, tool.plan(question.order, question.out_dir))
+            answer = await _within(question.seconds, tool.check())
+            if answer is None:
+                answer = await _within(question.seconds, tool.plan(question.order, question.out_dir))
         except ToolTooSlow as error:
             self._cut_offs[tool_id] = self._cut_offs.get(tool_id, 0) + 1
             if self._cut_offs[tool_id] >= _CUT_OFFS_BEFORE_THEY_COUNT:
@@ -201,15 +203,11 @@ class Router:
             # Only its kind goes to the log: the message can hold an address or a key.
             logger.warning("tool %s broke while it was asked: %s", tool_id, type(error).__name__)
             why = "It stopped with an error."
-        else:
-            if isinstance(why_not, str):
-                self._cut_offs.pop(tool_id, None)
-                return _passed(tool, why_not, ask_again=_can_mend_itself(tool))
-            if why_not is None and isinstance(plan, Plan):
-                self._cut_offs.pop(tool_id, None)
-                return _priced(tool, plan, question.rules.item_limit_micros, question.left_micros)
-            why = "It gave an answer that could not be understood."
         self._cut_offs.pop(tool_id, None)
+        if isinstance(answer, str):
+            return _passed(tool, answer, ask_again=_can_mend_itself(tool))
+        if isinstance(answer, Plan):
+            return _priced(tool, answer, question.rules.item_limit_micros, question.left_micros)
         await self._rests.failed(tool_id, None)
         return _passed(tool, why, ask_again=True)
 

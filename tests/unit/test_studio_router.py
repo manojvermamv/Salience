@@ -210,7 +210,8 @@ async def test_an_answer_that_is_not_the_contracts_counts_as_broken(call: str, c
             return False if call == "check" else None  # type: ignore[return-value]
 
         async def plan(self, order: Order, out_dir: Path) -> Plan:
-            return {"options": []}  # type: ignore[return-value]
+            plan = await super().plan(order, out_dir)
+            return plan if call == "check" else plan.model_dump()  # type: ignore[return-value]
 
     rests = InMemoryRests(clock)
     for _ in range(3):
@@ -236,7 +237,7 @@ class Patience:
         self._router = Router(Toolbox([self.tool]), self.rests, clock)
         self._call = f"_{call}"
 
-    async def choose(self, answer: Plan | Exception | float | None) -> Choice:
+    async def choose(self, answer: Plan | Exception | str | float | None) -> Choice:
         setattr(self.tool, self._call, answer)
         return await self._router.choose(
             ORDER, ToolRules(), left_micros=0, out_dir=Path("/studio/job"), plan_seconds=0.05
@@ -263,9 +264,17 @@ async def test_a_tool_cut_off_by_our_limit_counts_only_from_the_third_time_in_a_
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("answer", [None, Plan(why_not="It has nothing like it."), ToolBroken("It broke.")])
-async def test_any_answer_in_time_ends_the_row(answer: Plan | Exception | None, clock: Clock) -> None:
-    slow = Patience(clock)
+@pytest.mark.parametrize(
+    ("call", "answer"),
+    [
+        ("plan", None),
+        ("plan", Plan(why_not="It has nothing like it.")),
+        ("plan", ToolBroken("It broke.")),
+        ("check", "It is busy."),
+    ],
+)
+async def test_any_answer_in_time_ends_the_row(call: str, answer: Plan | Exception | str | None, clock: Clock) -> None:
+    slow = Patience(clock, call)
 
     for next_answer in (30.0, 30.0, answer, 30.0, 30.0):
         await slow.choose(next_answer)
