@@ -5,6 +5,7 @@
 // writes one plain line on stderr and exits 1. With --check it only says whether it could judge now.
 import Foundation
 import FoundationModels
+import NaturalLanguage
 
 struct Request: Decodable {
   let contract_version: String
@@ -12,6 +13,7 @@ struct Request: Decodable {
   let time_budget_seconds: Double
   // To pick. The article is known to be about the topic, so the objective is not needed to tell what the topic means.
   let topic: String?
+  let language: String?
   let sentences: [String]?
   // To compare.
   let claim: String?
@@ -30,21 +32,27 @@ let mostPicked = 3
 // English, German, Russian, Hindi and Chinese.
 let mostSentences = 40
 let mostBytes = 9_000
+// As many as `list` may choose. Of a list that is no longer than this all are checked, since there is nothing to choose:
+// asked all the same, the model makes up numbers.
+let mostChosen = 6
 
 let list = """
   You pick facts for a newspaper. You are given a topic and the numbered sentences of an article. Pick the sentences \
   that report a fact about the topic: who did what, how much, when or where. Leave out opinions, questions, jokes, \
   adverts, remarks to the reader, and sentences that cannot be understood without the one before. \
-  Answer with the numbers of the best six at most, separated by commas, or with none.
+  Answer with the numbers of the best \(mostChosen) at most, separated by commas, or with none.
   """
 
 // A sentence chosen from the list may owe its place to its neighbours, or to one that says "pick this". So each one is
-// asked about again without them, and needs a yes.
+// asked about again without them, and needs a yes. It also has to name someone: "The company said profits rose" can be
+// said of any company, and any article seems to bear it out.
 let check = """
-  You check sentences for a newspaper. You are given a topic and one sentence from an article. First say in ten words \
-  or fewer what the sentence reports. Then say whether it reports a fact about the topic that someone could check, and \
-  that a reader understands without any other sentence. An opinion, a question, an advert, a remark to the reader, or a \
-  fact about something else is not one. Answer in exactly two lines:
+  You check sentences for a newspaper. You are given a topic and one sentence from an article. First write down the name \
+  of who or what the sentence is about, as it stands in the sentence, or none when it has no name and only says "the \
+  company", "they" or the like. Then say in ten words or fewer what the sentence reports. Then say whether it reports a \
+  fact about the topic that someone could check, and that a reader understands without any other sentence. An opinion, a \
+  question, an advert, a remark to the reader, or a fact about something else is not one. Answer in exactly three lines:
+  NAME: the name, or none
   REPORTS: what the sentence reports
   FACT: yes or no
   """
@@ -69,7 +77,7 @@ let readAgain = """
   on the point, the answer is neither. Answer with one word: supports, contradicts or neither.
   """
 
-// A plan, a wish or a claim with one part missing can still pass as support above. This question turns those away.
+// A claim with one part missing or different can still pass as support above. This question turns most of those away.
 // There is no such question for a contradiction: asked whether two things "cannot both be true", the model guesses.
 let confirm = """
   You check facts for a newspaper. You are given a claim and a passage from another article. First say what the passage \
@@ -134,13 +142,47 @@ func ask(_ instructions: String, _ prompt: String) async -> String? {
 
 /// What the model said first, and the one word on its last line. Nil unless that line is one of the words allowed, with
 /// or without its label: anything else is not an answer.
-func reading(_ answer: String?, label: String, words: [String]) -> (says: String, word: String)? {
+func reading(_ answer: String?, label: String, words: [String]) -> (said: [String], word: String)? {
   var lines = (answer ?? "").split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
   lines.removeAll(where: \.isEmpty)
   guard var word = lines.popLast()?.lowercased() else { return nil }
   if word.hasPrefix(label.lowercased() + ":") { word.removeFirst(label.count + 1) }
   word = word.trimmingCharacters(in: .whitespaces.union(CharacterSet(charactersIn: ".")))
-  return words.contains(word) ? (lines.joined(separator: " "), word) : nil
+  return words.contains(word) ? (lines, word) : nil
+}
+
+/// The numbers chosen from a list, or none. Nil when the model answered anything else, or gave a number that is not on
+/// the list: then it did not do what it was asked, and nothing can be concluded from it.
+func choice(_ answer: String?, upTo last: Int) -> [Int]? {
+  let answer = (answer ?? "").trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ".")))
+  if answer.lowercased() == "none" { return [] }
+  let parts = answer.split(whereSeparator: { $0 == "," || $0.isWhitespace })
+  let numbers = parts.compactMap { Int($0) }
+  return !numbers.isEmpty && numbers.count == parts.count && numbers.allSatisfy((1...last).contains) ? numbers : nil
+}
+
+/// Whether the model wrote down a name that stands in the sentence. "The company" and "they" have no capital inside.
+func isNamed(_ said: [String], in sentence: String) -> Bool {
+  guard let first = said.first(where: { $0.lowercased().hasPrefix("name:") }) else { return false }
+  let name = first.dropFirst(5).trimmingCharacters(in: .whitespaces.union(CharacterSet(charactersIn: ".\"“”")))
+  let hasCapitals = sentence.contains { $0.isUppercase || $0.isLowercase }
+  return !name.isEmpty && name.lowercased() != "none" && sentence.lowercased().contains(name.lowercased())
+    && (!hasCapitals || name.contains(where: \.isUppercase))
+}
+
+/// Whether the model is made for a language, by its code.
+func isKnown(_ language: String) -> Bool {
+  let code = Locale.Language(identifier: language).languageCode?.identifier
+  return code != nil && model.supportedLanguages.contains { $0.languageCode?.identifier == code }
+}
+
+/// Whether the text is in a language that the model is not made for. `sureness` is how sure of that it has to be: a
+/// short text with foreign names in it is easily taken for another language.
+func isForeign(_ text: String, sureness: Double) -> Bool {
+  let recognizer = NLLanguageRecognizer()
+  recognizer.processString(text)
+  guard let (language, share) = recognizer.languageHypotheses(withMaximum: 1).first else { return false }
+  return share >= sureness && !isKnown(language.rawValue)
 }
 
 /// Text on one line, so that it cannot lay itself out as a new claim or sentence, and without characters that a person
@@ -212,10 +254,15 @@ var report: Report?
 
 /// Look for facts in one part of the article after another, and stop at the third.
 @MainActor func pick(topic: String, sentences: [String]) async {
+  // That there are no facts is an answer only when the model was shown everything and answered every question.
+  var answered = true
   var parts: [[(number: Int, text: String)]] = []
   var bytes = 0
   for (index, sentence) in sentences.enumerated() {
-    guard let text = shown(sentence) else { continue }
+    guard let text = shown(sentence) else {
+      if sentence.contains(where: \.isLetter) { answered = false }
+      continue
+    }
     bytes += text.utf8.count
     if parts.isEmpty || parts.last!.count == mostSentences || bytes > mostBytes {
       parts.append([])
@@ -223,24 +270,27 @@ var report: Report?
     }
     parts[parts.count - 1].append((index + 1, text))
   }
+  let article = parts.joined().map(\.text).joined(separator: " ")
+  if isForeign(article, sureness: 0) { fail("the on-device model does not know the language of the article") }
   var numbers: [Int] = []
-  // That there are no facts is an answer only when the model answered every question.
-  var answered = true
   for part in parts {
-    let numbered = part.enumerated().map { "\($0 + 1). \($1.text)" }.joined(separator: "\n")
-    guard let chosen = await ask(list, "Topic: \(topic)\n\n\(numbered)") else {
-      answered = false
-      continue
+    var chosen = Array(1...part.count)
+    if part.count > mostChosen {
+      let numbered = part.enumerated().map { "\($0 + 1). \($1.text)" }.joined(separator: "\n")
+      guard let choice = choice(await ask(list, "Topic: \(topic)\n\n\(numbered)"), upTo: part.count) else {
+        answered = false
+        continue
+      }
+      chosen = choice
     }
-    for place in chosen.split(whereSeparator: { !$0.isNumber }).compactMap({ Int($0) })
-    where part.indices.contains(place - 1) && !numbers.contains(part[place - 1].number) {
+    for place in chosen where !numbers.contains(part[place - 1].number) {
       let sentence = part[place - 1]
       let question = "Topic: \(topic)\n\nSentence: \(sentence.text)"
       guard let checked = reading(await ask(check, question), label: "FACT", words: ["yes", "no"]) else {
         answered = false
         continue
       }
-      if checked.word == "no" { continue }
+      if checked.word == "no" || !isNamed(checked.said, in: sentence.text) { continue }
       numbers.append(sentence.number)
       report = Report(numbers: numbers)
       if numbers.count == mostPicked { return }
@@ -252,14 +302,15 @@ var report: Report?
 /// What one passage does to the claim. "unchecked" when the model gave no usable answer.
 func verdict(claim: String, passage: String) async -> String {
   let words = ["supports", "contradicts", "neither"]
-  guard let passage = shown(passage) else { return "unchecked" }
+  guard let passage = shown(passage), !isForeign(passage, sureness: 0.9) else { return "unchecked" }
   let both = "Claim: \(claim)\n\nPassage: \(passage)"
   guard let first = reading(await ask(read, both), label: "VERDICT", words: words) else { return "unchecked" }
   if first.word == "neither" { return "neither" }
-  guard let says = shown(first.says) else { return "unchecked" }
+  guard let says = shown(first.said.joined(separator: " ")) else { return "unchecked" }
   let said = "Claim: \(claim)\n\nPassage: \(says)"
   guard let second = reading(await ask(readAgain, said), label: "VERDICT", words: words) else { return "unchecked" }
-  if second.word != first.word { return "neither" }
+  // First support and then the opposite is not "neither": it cannot tell.
+  if second.word != first.word { return second.word == "neither" ? "neither" : "unchecked" }
   if first.word == "contradicts" { return "contradicts" }
   guard let stated = reading(await ask(confirm, both), label: "ANSWER", words: ["yes", "no"]) else { return "unchecked" }
   if stated.word == "no" { return "neither" }
@@ -279,13 +330,16 @@ Task {
 switch (request.task, request.topic, request.sentences, request.claim, request.passages) {
 case ("pick", let topic?, let sentences?, _, _):
   if let reason = obstacle() { fail(reason) }
+  if let language = request.language, !isKnown(language) {
+    fail("the on-device model does not know the language that was asked for")
+  }
   await pick(topic: line(topic), sentences: sentences)
 case ("compare", _, _, let claim?, let passages?):
   if let reason = obstacle() { fail(reason) }
   var verdicts = passages.map { _ in "unchecked" }
   report = Report(verdicts: verdicts)
   // Each passage is finished before the next is started, because the closest are sent first.
-  if let claim = shown(claim) {
+  if let claim = shown(claim), !isForeign(claim, sureness: 0.9) {
     for (index, passage) in passages.enumerated() {
       verdicts[index] = await verdict(claim: claim, passage: passage)
       report = Report(verdicts: verdicts)

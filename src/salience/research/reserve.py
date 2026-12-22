@@ -34,8 +34,8 @@ _LONGEST_TITLE = 5
 _SMALL = frozenset(word for listed in SMALL_WORDS.values() for word in listed.split())
 # The first word of a sentence that speaks of the one before.
 _POINTS_BACK = frozenset(
-    "that this these those it he she they so such the das dies diese dieser er sie es so der die cela ce ceci c il elle "
-    "ils elles le la les eso esto ese esa él ella ellos ellas el los así lo ciò questo questa quello lui lei loro il gli "
+    "that this these those it he she they so such the das dies diese dieser er sie es der die cela ce ceci c il elle "
+    "ils elles le la les eso esto ese esa él ella ellos ellas el los así lo ciò questo questa quello lui lei loro gli "
     "così isso isto esse essa ele ela eles elas o a os as".split()
 )
 _PLAIN = str.maketrans(
@@ -146,8 +146,8 @@ def _what_carries(stated: str, said: str, languages: frozenset[str]) -> str:
     if not most:
         return said
     best = next(found for found in shared if len(found) == most)
-    # What is told in two sentences needs both. One word more is not enough: it can be chance.
-    places = {place for place, found in enumerate(shared) if len(found) == most or len(found - best) >= 2}
+    # The rest of the words may stand in another sentence, and the deed is often the one word that does.
+    places = {place for place, found in enumerate(shared) if len(found) == most or found - best}
     for place in sorted(places):
         after = place + 1
         if after < len(sentences) and _takes_back(sentences[after]):

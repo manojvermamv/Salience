@@ -80,6 +80,7 @@ DROPPED = {
     "it told in a that-clause": ("Tutto lascia pensare che il broker abbia ingannato i clienti.", "Il broker ha ingannato i clienti."),
     "pt told in a that-clause": ("Tudo indica que o corretor enganou os clientes.", "O corretor enganou os clientes."),
     "not confirmed": ("Police have not confirmed that the driver was drunk.", "The driver was drunk."),
+    "hasn't confirmed": ("Nadia Ferro is leaving the club, which hasn't confirmed it.", "Nadia Ferro is leaving the club."),
     "de not confirmed": ("Die Polizei hat nicht bestätigt, dass der Fahrer betrunken war.", "Der Fahrer war betrunken."),
     "fr not confirmed": ("La police n'a pas confirmé que le conducteur était ivre.", "Le conducteur était ivre."),
     "de wirft vor": (
@@ -205,8 +206,15 @@ def test_only_the_sentence_that_carries_the_words_counts() -> None:
     assert drops_reserve(said, "Others followed, unions noted.")
 
 
-def test_words_spread_over_two_sentences_need_the_reserve_of_both() -> None:
-    said = "The mayor of Tarnow is in court this week. She is accused of having taken bribes from a builder."
+@pytest.mark.parametrize(
+    "said",
+    [
+        "The mayor of Tarnow is in court this week. She is accused of having taken bribes from a builder.",
+        "The mayor of Tarnow met a builder on Tuesday. Prosecutors accuse her of taking bribes.",
+    ],
+    ids=["most words in the second", "only the deed in the second"],
+)
+def test_words_spread_over_two_sentences_need_the_reserve_of_both(said: str) -> None:
     assert drops_reserve(said, BRIBES)
 
 

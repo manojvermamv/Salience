@@ -51,7 +51,7 @@ _BEFORE_A_PLACE = frozenset("the la le les el los las der den central northern s
 _WORD = re.compile(r"[^\W_][\w'’&.-]*")
 _OPENS = re.compile(r"[\"“”„«»‘:(\[.!?…]")
 # Before a German noun that is no name: an article, a number or anything else that ends as an adjective or a verb does.
-_BEFORE_A_NOUN = re.compile(r"(?!(?:mit|laut)$)(?:d(?:er|ie|as|en|em|es)|im|am|zum|zur|beim|vom|ins|ans|mehr|viel|\d.*|\w+(?:e|en|er|es|em|t))")
+_BEFORE_A_NOUN = re.compile(r"(?!(?:mit|laut)$)(?:das|im|am|zum|zur|beim|vom|ins|ans|mehr|viel|\d.*|\w+(?:e|en|er|es|em|t))")
 
 
 class _Word(NamedTuple):
