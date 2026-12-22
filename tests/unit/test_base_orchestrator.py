@@ -26,6 +26,8 @@ SANDBOX = "Sandbox mode only publishes to a sandbox account."
 PRE_UPDATE = "This cycle's research ran before an update; end the cycle and start a new one."
 NO_VERIFIED = "The brief has no verified claims, so nothing can be written."
 BRIEF_WRITTEN = "The brief is written from the checked claims."
+NO_NEW_CLAIMS = "Research produced no new claims to check."
+EVERY_CLAIM_TURNED_DOWN = "Every claim this cycle's research found was turned down."
 WS = "00000000-0000-4000-8000-000000000001"
 PROG = "00000000-0000-4000-8000-000000000002"
 BUDGET = "00000000-0000-4000-8000-000000000003"
@@ -103,14 +105,18 @@ async def build(
     claims: int = 1,
     store_cls: type = InMemoryBaseStore,
     goal_limit: int = 100_000_000,
+    ordinary_topic: bool = False,
     **spec_kwargs,
 ) -> Env:
+    """`claims` are proposed by the first research run; with `ordinary_topic` every research run proposes them
+    again, as research on a topic with stable claim fingerprints does."""
     clock = Clock()
     store = store_cls(clock=clock)
     evidence = InMemoryEvidence()
-    for i in range(claims):
-        evidence.add(WS, PROG, f"claim {i}", supporting=1)
+    added = [evidence.add(WS, PROG, f"claim {i}", supporting=1) for i in range(claims)]
     pipeline = FakePipeline(evidence)
+    if ordinary_topic:
+        pipeline.stable_claims.update(added)
     pipeline.register(WS, PROG, "n")
     approvals = ApprovalService(store, ai=FixtureAIReviewer(), evidence=evidence, clock=clock)
     budgets = InMemoryBudgets({BUDGET: goal_limit}, store=store, clock=clock)
@@ -616,7 +622,7 @@ async def test_ids_in_outside_text_are_scrubbed_from_summaries() -> None:
 
 @pytest.mark.asyncio
 async def test_second_cycle_continues_when_claims_already_verified_autonomous() -> None:
-    env = await build("autonomous", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id=BUDGET)
+    env = await build("autonomous", ordinary_topic=True, publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id=BUDGET)
     first = await env.orch.start_cycle(env.goal_id, OWNER)
     first = await env.orch.run_until_blocked(first.cycle_id)
     assert len(env.evidence.verified) == 1
@@ -634,7 +640,7 @@ async def test_second_cycle_continues_when_claims_already_verified_autonomous() 
 
 @pytest.mark.asyncio
 async def test_second_cycle_skips_evidence_request_in_approval_mode_when_a_person_verified() -> None:
-    env = await build("approval", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id=BUDGET)
+    env = await build("approval", ordinary_topic=True, publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id=BUDGET)
     first = await env.orch.start_cycle(env.goal_id, OWNER)
     first = await env.orch.run_until_blocked(first.cycle_id)
     for gate in ("evidence", "create", "publish"):
@@ -657,7 +663,7 @@ async def test_second_cycle_skips_evidence_request_in_approval_mode_when_a_perso
 
 @pytest.mark.asyncio
 async def test_approval_mode_rechecks_claims_an_ai_verified_earlier() -> None:
-    env = await build("autonomous", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id=BUDGET)
+    env = await build("autonomous", ordinary_topic=True, publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id=BUDGET)
     first = await env.orch.start_cycle(env.goal_id, OWNER)
     first = await env.orch.run_until_blocked(first.cycle_id)
     assert first.state == "completed"
@@ -925,7 +931,7 @@ async def test_mode_tightened_while_a_stage_is_running_lets_that_stage_finish() 
 
 @pytest.mark.asyncio
 async def test_person_evidence_request_includes_claims_an_ai_verified_earlier() -> None:
-    env = await build("autonomous", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id=BUDGET)
+    env = await build("autonomous", ordinary_topic=True, publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id=BUDGET)
     first = await env.orch.start_cycle(env.goal_id, OWNER)
     first = await env.orch.run_until_blocked(first.cycle_id)
     (ai_claim,) = env.evidence.verified
@@ -1238,7 +1244,7 @@ async def test_approve_with_some_claims_rejected_marks_only_those() -> None:
 
 @pytest.mark.asyncio
 async def test_reject_with_ids_unverifies_the_rest() -> None:
-    env = await build("autonomous", claims=2)
+    env = await build("autonomous", ordinary_topic=True, claims=2)
     first = await env.orch.start_cycle(env.goal_id, OWNER)
     await env.orch.run_until_blocked(first.cycle_id)
     ai_verified = set(env.evidence.verified)
@@ -1272,7 +1278,7 @@ async def test_reject_without_ids_marks_nothing() -> None:
 
 @pytest.mark.asyncio
 async def test_rejected_claim_not_asked_next_cycle() -> None:
-    env = await build("approval", claims=2)
+    env = await build("approval", ordinary_topic=True, claims=2)
     cycle, approval = await _waiting_evidence(env)
     bad, keep = [c["claim_id"] for c in approval.subject["claims"]]
     await _decide(env, approval, "reject", [bad])
@@ -1283,7 +1289,7 @@ async def test_rejected_claim_not_asked_next_cycle() -> None:
 
 @pytest.mark.asyncio
 async def test_autonomous_goal_never_approves_a_person_rejected_claim() -> None:
-    env = await build("approval", claims=2)
+    env = await build("approval", ordinary_topic=True, claims=2)
     cycle, approval = await _waiting_evidence(env)
     bad, keep = [c["claim_id"] for c in approval.subject["claims"]]
     await _decide(env, approval, "reject", [bad])
@@ -1298,7 +1304,7 @@ async def test_autonomous_goal_never_approves_a_person_rejected_claim() -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["approval", "autonomous"])
 async def test_all_claims_rejected_holds_cycle(mode) -> None:
-    env = await build("approval", claims=1)
+    env = await build("approval", ordinary_topic=True, claims=1)
     cycle, approval = await _waiting_evidence(env)
     (only,) = [c["claim_id"] for c in approval.subject["claims"]]
     await _decide(env, approval, "reject", [only])
@@ -1307,13 +1313,14 @@ async def test_all_claims_rejected_holds_cycle(mode) -> None:
     second = await env.orch.start_cycle(env.goal_id, OWNER)
     second = await env.orch.run_until_blocked(second.cycle_id)
     assert second.state == "held"
-    assert await env.last_summary(second.cycle_id) == "Every claim for this program was turned down."
+    assert await env.last_summary(second.cycle_id) == EVERY_CLAIM_TURNED_DOWN
 
 
 @pytest.mark.asyncio
 async def test_recheck_carries_real_counts() -> None:
     env = await build("autonomous", claims=0)
     claim = env.evidence.add(WS, PROG, "strong claim", supporting=3, contradicting=0)
+    env.pipeline.stable_claims.add(claim)
     first = await env.orch.start_cycle(env.goal_id, OWNER)
     await env.orch.run_until_blocked(first.cycle_id)
     assert claim in env.evidence.verified
@@ -1325,7 +1332,7 @@ async def test_recheck_carries_real_counts() -> None:
 
 @pytest.mark.asyncio
 async def test_person_rejection_survives_ending_the_cycle_before_it_advances() -> None:
-    env = await build("approval", publish=PUBLISH)
+    env = await build("approval", ordinary_topic=True, publish=PUBLISH)
     cycle, approval = await _waiting_evidence(env)
     (claim_id,) = [c["claim_id"] for c in approval.subject["claims"]]
     await env.approvals.decide(
@@ -1344,7 +1351,7 @@ async def test_person_rejection_survives_ending_the_cycle_before_it_advances() -
     second = await _run_cycle(env)
     assert claim_id not in env.evidence.verified
     assert second.state == "held"
-    assert await env.last_summary(second.cycle_id) == "Every claim for this program was turned down."
+    assert await env.last_summary(second.cycle_id) == EVERY_CLAIM_TURNED_DOWN
 
 
 async def _park_on_decision(env: Env, cycle_id: str) -> None:
@@ -1394,7 +1401,7 @@ async def test_person_approval_with_rejections_survives_parking_and_resuming() -
 
 @pytest.mark.asyncio
 async def test_person_reject_with_ids_unverifies_the_rest_at_decision_time() -> None:
-    env = await build("autonomous", claims=2)
+    env = await build("autonomous", ordinary_topic=True, claims=2)
     first = await env.orch.start_cycle(env.goal_id, OWNER)
     await env.orch.run_until_blocked(first.cycle_id)
     await env.store.set_mode(env.goal_id, "approval", {})
@@ -1500,7 +1507,7 @@ async def _finish_creative(env: Env, cycle: Cycle) -> Cycle:
 
 @pytest.mark.asyncio
 async def test_budget_held_by_a_running_sibling_holds_the_cycle_as_set_aside() -> None:
-    env = await build("draft", max_cycle_spend_micros=1_000_000, creative_budget_id=BUDGET, goal_limit=1_000_000)
+    env = await build("draft", ordinary_topic=True, max_cycle_spend_micros=1_000_000, creative_budget_id=BUDGET, goal_limit=1_000_000)
     await _creative_running(env)
     second = await _run_cycle(env)
     assert (second.state, second.stage) == ("held", "create_gate")
@@ -1524,7 +1531,7 @@ async def _to_create_gate(env: Env) -> Cycle:
 @pytest.mark.asyncio
 async def test_budget_held_by_unanswered_cycles_reads_as_set_aside_not_used_up() -> None:
     env = await build(
-        "approval", publish=PUBLISH, max_cycle_spend_micros=1_000_000, creative_budget_id=BUDGET, goal_limit=2_000_000
+        "approval", ordinary_topic=True, publish=PUBLISH, max_cycle_spend_micros=1_000_000, creative_budget_id=BUDGET, goal_limit=2_000_000
     )
     first, second = [await _to_create_gate(env) for _ in range(2)]
     assert [(c.state, c.stage) for c in (first, second)] == [("waiting", "create_gate")] * 2
@@ -1546,7 +1553,7 @@ async def test_budget_held_by_unanswered_cycles_reads_as_set_aside_not_used_up()
 
 @pytest.mark.asyncio
 async def test_just_finished_sibling_does_not_hold_the_next_cycle() -> None:
-    env = await build("draft", max_cycle_spend_micros=1_000_000, creative_budget_id=BUDGET, goal_limit=1_000_000)
+    env = await build("draft", ordinary_topic=True, max_cycle_spend_micros=1_000_000, creative_budget_id=BUDGET, goal_limit=1_000_000)
     first = await _run_cycle(env)
     assert first.state == "ended_at_ceiling"
     # No tick ran, so the first cycle's budget is still open when the second reaches the create gate.
@@ -1559,7 +1566,7 @@ async def test_just_finished_sibling_does_not_hold_the_next_cycle() -> None:
 
 @pytest.mark.asyncio
 async def test_finished_sibling_that_spent_the_whole_budget_still_holds() -> None:
-    env = await build("draft", max_cycle_spend_micros=1_000_000, creative_budget_id=BUDGET, goal_limit=1_000_000)
+    env = await build("draft", ordinary_topic=True, max_cycle_spend_micros=1_000_000, creative_budget_id=BUDGET, goal_limit=1_000_000)
     first = await _creative_running(env)
     env.budgets.record_spend(first.cycle_id, 1_000_000)
     first = await _finish_creative(env, first)
@@ -1571,7 +1578,7 @@ async def test_finished_sibling_that_spent_the_whole_budget_still_holds() -> Non
 
 @pytest.mark.asyncio
 async def test_held_cycle_resumes_once_the_budget_frees_up() -> None:
-    env = await build("draft", max_cycle_spend_micros=1_000_000, creative_budget_id=BUDGET, goal_limit=1_000_000)
+    env = await build("draft", ordinary_topic=True, max_cycle_spend_micros=1_000_000, creative_budget_id=BUDGET, goal_limit=1_000_000)
     first = await _creative_running(env)
     second = await _run_cycle(env)
     assert second.state == "held"
@@ -1817,15 +1824,50 @@ async def test_brief_uses_research_claims_as_checked() -> None:
 
 
 @pytest.mark.asyncio
-async def test_pre_update_research_run_holds_with_its_sentence() -> None:
-    env = await build("autonomous")
+@pytest.mark.parametrize("mode", ["approval", "autonomous"])
+async def test_pre_update_research_run_holds_at_the_evidence_gate(mode: str) -> None:
+    env = await build(mode)
     cycle, job_id = await _research_stalled(env)
     # A run recorded before research runs listed their claim ids.
     _finish_research(env, job_id, drop="claim_ids")
     cycle = await env.orch.run_until_blocked(cycle.cycle_id)
-    assert (cycle.state, cycle.stage) == ("held", "brief")
+    assert (cycle.state, cycle.stage) == ("held", "evidence_gate")
     assert await env.last_summary(cycle.cycle_id) == PRE_UPDATE
     assert cycle.data["held_reason"] == PRE_UPDATE
+    # Nothing is asked about claims the gate cannot tie to this cycle's research, and no brief is written.
+    assert await env.store.list_approvals() == []
+    assert cycle.pending_approval_id is None
+    assert _checked_briefs(env) == []
+    await env.assert_clean_summaries(cycle.cycle_id)
+
+
+@pytest.mark.asyncio
+async def test_research_run_gone_at_the_evidence_gate_holds_without_a_request() -> None:
+    env = await build("approval")
+    cycle = await env.orch.start_cycle(env.goal_id, OWNER)
+    cycle = await env.orch.advance(cycle.cycle_id)
+    assert (cycle.state, cycle.stage) == ("running", "evidence_gate")
+    del env.pipeline._intelligence_runs[cycle.data["research_job_id"]]
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    assert (cycle.state, cycle.stage) == ("held", "evidence_gate")
+    assert await env.last_summary(cycle.cycle_id) == "The research step could not be found."
+    assert await env.store.list_approvals() == []
+    await env.assert_clean_summaries(cycle.cycle_id)
+
+
+@pytest.mark.asyncio
+async def test_pre_update_research_run_holds_at_the_brief_stage() -> None:
+    # A cycle that passed the evidence gate before the update reaches the brief stage with such a run.
+    env = await build("autonomous")
+    cycle = await env.orch.start_cycle(env.goal_id, OWNER)
+    for _ in range(2):
+        cycle = await env.orch.advance(cycle.cycle_id)
+    assert (cycle.state, cycle.stage) == ("running", "brief")
+    job_id = cycle.data["research_job_id"]
+    _finish_research(env, job_id, drop="claim_ids")
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    assert (cycle.state, cycle.stage) == ("held", "brief")
+    assert await env.last_summary(cycle.cycle_id) == PRE_UPDATE
     assert _checked_briefs(env) == [job_id]
     assert "brief_id" not in cycle.data
     await env.assert_clean_summaries(cycle.cycle_id)
@@ -1847,6 +1889,116 @@ async def test_empty_claim_list_holds_without_verified_claims() -> None:
     assert _checked_briefs(env) == [job_id]
     assert "brief_id" not in cycle.data
     await env.assert_clean_summaries(cycle.cycle_id)
+
+
+# The evidence gate checks only the claims this cycle's research run proposed, the same claims its brief uses.
+
+
+async def _other_goal_cycle(env: Env, mode: str) -> Cycle:
+    """A cycle of another goal on the same program, run until it blocks; its research run proposes the claims
+    added since the previous research run."""
+    goal = await env.store.create_goal(GoalSpec(workspace_id=WS, content_program_id=PROG, niche="other", mode=mode))
+    cycle = await env.orch.start_cycle(goal.goal_id, OWNER)
+    return await env.orch.run_until_blocked(cycle.cycle_id)
+
+
+@pytest.mark.asyncio
+async def test_gate_does_not_credit_a_checked_claim_this_run_did_not_propose() -> None:
+    # Offline video research proposes no claims; the owner checked another claim of the program earlier.
+    env = await build("autonomous", claims=0)
+    earlier = env.evidence.add(WS, PROG, "an earlier claim")
+    await env.evidence.verify_claims(WS, PROG, [earlier], "owner")
+    env.pipeline.propose_next()
+    cycle = await _run_cycle(env)
+    assert (cycle.state, cycle.stage) == ("held", "brief")
+    summaries = [e.summary for e in await env.store.list_events(cycle.cycle_id)]
+    assert NO_NEW_CLAIMS in summaries
+    assert not [s for s in summaries if "already checked" in s]
+    assert summaries[-1] == NO_VERIFIED
+    await env.assert_clean_summaries(cycle.cycle_id)
+
+
+@pytest.mark.asyncio
+async def test_person_gate_asks_only_about_this_runs_claims() -> None:
+    env = await build("approval", claims=0)
+    other = env.evidence.add(WS, PROG, "a claim another run found")
+    assert (await _other_goal_cycle(env, "research_only")).state == "ended_at_ceiling"
+    mine = env.evidence.add(WS, PROG, "this run's claim")
+    cycle, approval = await _waiting_evidence(env)
+    assert [c["claim_id"] for c in approval.subject["claims"]] == [mine]
+    assert approval.summary == "Check the 1 claims research found before a brief is written."
+    # The other run's claim cannot be turned down here, so it cannot turn this cycle down either.
+    with pytest.raises(ValueError, match="not part of this request"):
+        await _decide(env, approval, "reject", [other])
+    await _decide(env, approval, "approve")
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    assert (cycle.state, cycle.stage) == ("waiting", "create_gate")
+    assert (env.evidence.verified, env.evidence.rejected) == ({mine}, set())
+    await env.assert_clean_summaries(cycle.cycle_id)
+
+
+@pytest.mark.asyncio
+async def test_person_gate_does_not_recheck_another_goals_ai_approved_claim() -> None:
+    env = await build("approval", claims=0)
+    theirs = env.evidence.add(WS, PROG, "a claim another goal's AI approved")
+    assert (await _other_goal_cycle(env, "autonomous")).state == "completed"
+    assert env.evidence.reviewed_by == {theirs: "ai:fixture-approver"}
+    mine = env.evidence.add(WS, PROG, "this run's claim")
+    cycle, approval = await _waiting_evidence(env)
+    assert approval.summary == "Check the 1 claims research found before a brief is written."
+    assert approval.subject == {"claims": [{"claim_id": mine, "text": "this run's claim", "supporting": 1, "contradicting": 0}]}
+    await _decide(env, approval, "approve")
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    assert (cycle.state, cycle.stage) == ("waiting", "create_gate")
+    assert env.evidence.reviewed_by == {theirs: "ai:fixture-approver", mine: "owner"}
+    await env.assert_clean_summaries(cycle.cycle_id)
+
+
+@pytest.mark.asyncio
+async def test_unrelated_unsupported_claim_does_not_turn_down_every_cycle() -> None:
+    env = await build("autonomous", claims=0)
+    # Another goal's research found a claim with no supporting source; nobody checked it.
+    env.evidence.add(WS, PROG, "a claim with no source", supporting=0)
+    assert (await _other_goal_cycle(env, "research_only")).state == "ended_at_ceiling"
+    mine = env.evidence.add(WS, PROG, "a supported claim", supporting=1)
+    env.pipeline.stable_claims.add(mine)
+    for _ in range(2):
+        cycle = await _run_cycle(env)
+        assert cycle.state == "completed", await env.last_summary(cycle.cycle_id)
+        await env.assert_clean_summaries(cycle.cycle_id)
+    evidence = [a for a in await env.store.list_approvals() if a.gate == "evidence"]
+    assert [(a.status, [c["claim_id"] for c in a.subject["claims"]]) for a in evidence] == [("approved", [mine])]
+
+
+@pytest.mark.asyncio
+async def test_every_claim_this_run_found_turned_down_holds_at_the_gate() -> None:
+    env = await build("approval", claims=0)
+    # A claim of the program that is still unchecked does not keep this cycle going.
+    env.evidence.add(WS, PROG, "a claim another run found")
+    assert (await _other_goal_cycle(env, "research_only")).state == "ended_at_ceiling"
+    mine = env.evidence.add(WS, PROG, "this run's claim")
+    await env.evidence.reject_claims(WS, PROG, [mine])
+    cycle = await _run_cycle(env)
+    assert (cycle.state, cycle.stage) == ("held", "evidence_gate")
+    assert await env.last_summary(cycle.cycle_id) == EVERY_CLAIM_TURNED_DOWN
+    assert await env.store.list_approvals(cycle_id=cycle.cycle_id) == []
+    await env.assert_clean_summaries(cycle.cycle_id)
+
+
+@pytest.mark.asyncio
+async def test_lost_save_at_the_gate_reuses_the_request_for_this_runs_claims() -> None:
+    env = await build("approval", claims=0, store_cls=LosingStore)
+    env.evidence.add(WS, PROG, "a claim another run found")
+    await _other_goal_cycle(env, "research_only")
+    mine = env.evidence.add(WS, PROG, "this run's claim")
+    env.store.lose_when = lambda c: c.state == "waiting"
+    cycle = await _run_cycle(env)
+    assert env.store.lost == 1
+    for _ in range(3):
+        cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    (request,) = [a for a in await env.store.list_approvals(cycle_id=cycle.cycle_id) if a.gate == "evidence"]
+    assert (cycle.state, cycle.stage, cycle.pending_approval_id) == ("waiting", "evidence_gate", request.approval_id)
+    assert [c["claim_id"] for c in request.subject["claims"]] == [mine]
 
 
 @pytest.mark.asyncio

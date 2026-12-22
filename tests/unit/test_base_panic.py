@@ -59,7 +59,8 @@ def build(store_cls: type = InMemoryBaseStore) -> Env:
     evidence = InMemoryEvidence()
     pipeline = FakePipeline(evidence)
     for workspace, program in ((WS, PROG), (OTHER_WS, OTHER_PROG)):
-        evidence.add(workspace, program, "a supported claim", supporting=1)
+        # An ordinary topic: every research run proposes this claim again.
+        pipeline.stable_claims.add(evidence.add(workspace, program, "a supported claim", supporting=1))
         pipeline.register(workspace, program, "n")
     approvals = ApprovalService(store, ai=FixtureAIReviewer(), evidence=evidence, clock=clock)
     budgets = InMemoryBudgets({BUDGET: 100_000_000}, store=store, clock=clock)

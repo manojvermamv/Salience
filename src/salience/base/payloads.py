@@ -28,6 +28,19 @@ class VerifiedClaim(TypedDict):
     reviewed_by: str | None
 
 
+class ClaimRecord(TypedDict):
+    """A claim as stored now: its status ("unverified", "verified", "rejected" or "contradicted"), who verified
+    it when it is verified (None otherwise, and when the research step verified it), and its real evidence
+    counts."""
+
+    claim_id: str
+    text: str
+    verification_status: str
+    reviewed_by: str | None
+    supporting: int
+    contradicting: int
+
+
 class CycleData(TypedDict, total=False):
     """What a cycle remembers between steps: the cycle's stored `data`. Every key may be missing.
 

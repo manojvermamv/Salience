@@ -171,24 +171,29 @@ async def test_video_intent_run_reaches_creative_and_holds_with_a_production_pla
         assert creative_run is not None and creative_run.output["production_plan"] == plan
 
 
+async def _approve_through(stack: BaseStack, cycle_id: str, gates: tuple[str, ...]) -> dict[str, Any]:
+    """Drive the cycle, the owner approving each gate in turn as it waits there; returns the cycle at the end."""
+    for gate in gates:
+        await _drive(stack.runtime, cycle_id)
+        cycle = (await stack.http.get(f"/v1/base/cycles/{cycle_id}")).json()
+        assert cycle["state"] == "waiting", cycle["timeline"][-1]["summary"]
+        approval = (await stack.http.get(f"/v1/base/approvals/{cycle['pending_approval_id']}")).json()
+        assert approval["gate"] == gate
+        decided = await stack.http.post(
+            f"/v1/base/approvals/{approval['approval_id']}/decision",
+            json={"action": "approve", "reason": "Checked", "subject_sha256": approval["subject_sha256"]},
+        )
+        assert decided.status_code == 200, decided.text
+    await _drive(stack.runtime, cycle_id)
+    return dict((await stack.http.get(f"/v1/base/cycles/{cycle_id}")).json())
+
+
 @pytest.mark.asyncio
 async def test_ordinary_cycle_runs_research_once() -> None:
     niche = "Urban gardening"
     async with base_stack(niche) as stack:
         cycle_id = await _start_run(stack, niche, mode="approval", max_cycle_spend_micros=0)
-        for gate in ("evidence", "create"):
-            await _drive(stack.runtime, cycle_id)
-            cycle = (await stack.http.get(f"/v1/base/cycles/{cycle_id}")).json()
-            assert cycle["state"] == "waiting", cycle["timeline"][-1]["summary"]
-            approval = (await stack.http.get(f"/v1/base/approvals/{cycle['pending_approval_id']}")).json()
-            assert approval["gate"] == gate
-            decided = await stack.http.post(
-                f"/v1/base/approvals/{approval['approval_id']}/decision",
-                json={"action": "approve", "reason": "Checked", "subject_sha256": approval["subject_sha256"]},
-            )
-            assert decided.status_code == 200, decided.text
-        await _drive(stack.runtime, cycle_id)
-        cycle = (await stack.http.get(f"/v1/base/cycles/{cycle_id}")).json()
+        cycle = await _approve_through(stack, cycle_id, ("evidence", "create"))
         summaries = [entry["summary"] for entry in cycle["timeline"]]
         assert cycle["state"] == "completed", summaries[-1]
         # One research run per cycle: the brief step fetched nothing again.
@@ -197,4 +202,25 @@ async def test_ordinary_cycle_runs_research_once() -> None:
         assert "brief_job_id" not in cycle["outputs"]
         brief = (await stack.http.get(f"/v1/intelligence/briefs/{cycle['outputs']['brief_id']}")).json()
         research = (await stack.http.get(f"/v1/intelligence/runs/{cycle['outputs']['research_job_id']}")).json()
+        assert brief["claim_ids"] and set(brief["claim_ids"]) <= set(research["output"]["claim_ids"])
+
+
+@pytest.mark.asyncio
+async def test_second_ordinary_cycle_finds_its_claim_already_checked_by_owner() -> None:
+    niche = "Urban gardening"
+    async with base_stack(niche) as stack:
+        first_id = await _start_run(stack, niche, mode="approval", max_cycle_spend_micros=0)
+        first = await _approve_through(stack, first_id, ("evidence", "create"))
+        assert first["state"] == "completed", first["timeline"][-1]["summary"]
+        # The next cycle's research proposes the same claim again (same topic, same claim row), which the
+        # owner already checked: the evidence gate asks nothing and the brief requires that claim.
+        second_id = await _start_run(stack, niche, mode="approval", max_cycle_spend_micros=0)
+        second = await _approve_through(stack, second_id, ("create",))
+        summaries = [entry["summary"] for entry in second["timeline"]]
+        assert second["state"] == "completed", summaries[-1]
+        assert "The research claims were already checked by owner." in summaries
+        assert _intelligence_jobs(stack.program_id) == 2
+        outputs = second["outputs"]
+        research = (await stack.http.get(f"/v1/intelligence/runs/{outputs['research_job_id']}")).json()
+        brief = (await stack.http.get(f"/v1/intelligence/briefs/{outputs['brief_id']}")).json()
         assert brief["claim_ids"] and set(brief["claim_ids"]) <= set(research["output"]["claim_ids"])

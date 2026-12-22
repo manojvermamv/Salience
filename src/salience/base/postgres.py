@@ -22,7 +22,7 @@ from salience.base.contracts import (
     Mode,
     subject_digest,
 )
-from salience.base.payloads import ClaimView, Subject, VerifiedClaim
+from salience.base.payloads import ClaimRecord, ClaimView, Subject, VerifiedClaim
 from salience.base.store import Conflict, CycleLimitReached, NewEvent, Notification, NotFound
 
 T = TypeVar("T")
@@ -609,6 +609,43 @@ class PostgresBaseStore(_Postgres):
 
 
 class PostgresEvidence(_Postgres):
+    async def claims_for(
+        self, workspace_id: str, content_program_id: str, claim_ids: Sequence[str]
+    ) -> list[ClaimRecord]:
+        ids = [i for i in (_uuid_or_none(i) for i in claim_ids) if i is not None]
+        if not ids:
+            return []
+
+        def work(connection: Conn) -> list[ClaimRecord]:
+            rows = connection.execute(
+                """
+                SELECT c.id::text AS claim_id, c.claim_text AS text, c.verification_status,
+                       CASE WHEN c.verification_status = 'verified' THEN c.provenance->>'reviewed_by' END
+                           AS reviewed_by,
+                       count(e.id) FILTER (WHERE e.relation = 'supporting') AS supporting,
+                       count(e.id) FILTER (WHERE e.relation = 'contradicting') AS contradicting
+                FROM claims c
+                LEFT JOIN claim_evidence e ON e.claim_id = c.id
+                WHERE c.workspace_id = %s AND c.content_program_id = %s AND c.id = ANY(%s::uuid[])
+                GROUP BY c.id
+                ORDER BY c.created_at, c.id
+                """,
+                (workspace_id, content_program_id, ids),
+            ).fetchall()
+            return [
+                ClaimRecord(
+                    claim_id=r["claim_id"],
+                    text=r["text"],
+                    verification_status=r["verification_status"],
+                    reviewed_by=r["reviewed_by"],
+                    supporting=r["supporting"],
+                    contradicting=r["contradicting"],
+                )
+                for r in rows
+            ]
+
+        return await self._run(work)
+
     async def pending_claims(self, workspace_id: str, content_program_id: str) -> list[ClaimView]:
         def work(connection: Conn) -> list[ClaimView]:
             rows = connection.execute(

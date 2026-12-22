@@ -20,8 +20,9 @@ def spec(**kwargs) -> dict:
 @pytest.fixture
 def client() -> TestClient:
     evidence = InMemoryEvidence()
-    evidence.add(WS, PROG, "a supported claim", supporting=1)
     pipeline = FakePipeline(evidence)
+    # An ordinary topic: every research run proposes this claim again.
+    pipeline.stable_claims.add(evidence.add(WS, PROG, "a supported claim", supporting=1))
     pipeline.register(WS, PROG, "n")
     runtime = in_memory_runtime(pipeline, evidence=evidence, goal_budgets={BUDGET: 10_000_000})
     # The app reads runs from the same pipeline the base drives, as a configured app does.
@@ -211,8 +212,9 @@ def test_default_app_has_a_lazy_in_memory_runtime() -> None:
 
 def pipeline_client() -> tuple[TestClient, FakePipeline, object]:
     evidence = InMemoryEvidence()
-    evidence.add(WS, PROG, "a supported claim", supporting=1)
     pipeline = FakePipeline(evidence)
+    # An ordinary topic: every research run proposes this claim again.
+    pipeline.stable_claims.add(evidence.add(WS, PROG, "a supported claim", supporting=1))
     pipeline.register(WS, PROG, "n")
     runtime = in_memory_runtime(pipeline, evidence=evidence)
     return TestClient(create_app(control_token="t", base_runtime=runtime)), pipeline, runtime

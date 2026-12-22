@@ -167,6 +167,29 @@ async def test_claim_counts_match_pending_counts() -> None:
 
 
 @pytest.mark.asyncio
+async def test_claims_for_reads_only_the_named_claims_of_the_program() -> None:
+    evidence = InMemoryEvidence()
+    a = evidence.add(WS, PROG, "a", supporting=2, contradicting=1)
+    b = evidence.add(WS, PROG, "b", supporting=0)
+    c = evidence.add(WS, PROG, "c")
+    evidence.add(WS, PROG, "not named")
+    elsewhere = evidence.add(WS, "other", "another program's claim")
+    await evidence.verify_claims(WS, PROG, [b], "ai:fixture-approver")
+    await evidence.reject_claims(WS, PROG, [c])
+    # In the order the program's claims were added, whatever order the ids come in; unknown and foreign ids drop.
+    assert await evidence.claims_for(WS, PROG, [c, "unknown", elsewhere, b, a, a]) == [
+        {"claim_id": a, "text": "a", "verification_status": "unverified", "reviewed_by": None,
+         "supporting": 2, "contradicting": 1},
+        {"claim_id": b, "text": "b", "verification_status": "verified", "reviewed_by": "ai:fixture-approver",
+         "supporting": 0, "contradicting": 0},
+        {"claim_id": c, "text": "c", "verification_status": "rejected", "reviewed_by": None,
+         "supporting": 1, "contradicting": 0},
+    ]
+    assert await evidence.claims_for(WS, PROG, []) == []
+    assert await evidence.claims_for("other", PROG, [a]) == []
+
+
+@pytest.mark.asyncio
 async def test_video_intent_round_trips() -> None:
     from salience.intelligence.video_intent import VideoIntent
 

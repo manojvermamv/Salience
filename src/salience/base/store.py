@@ -17,7 +17,7 @@ from salience.base.contracts import (
     Mode,
     subject_digest,
 )
-from salience.base.payloads import ClaimView, Detail, Subject, VerifiedClaim
+from salience.base.payloads import ClaimRecord, ClaimView, Detail, Subject, VerifiedClaim
 
 
 def _copy_approval(approval: Approval) -> Approval:
@@ -120,6 +120,11 @@ class BaseStore(Protocol):
 
 
 class EvidencePort(Protocol):
+    async def claims_for(
+        self, workspace_id: str, content_program_id: str, claim_ids: Sequence[str]
+    ) -> list[ClaimRecord]:
+        """The named claims of the program as stored now, oldest first; unknown ids and other programs' drop."""
+        ...
     async def pending_claims(self, workspace_id: str, content_program_id: str) -> list[ClaimView]: ...
     async def verify_claims(
         self, workspace_id: str, content_program_id: str, claim_ids: Sequence[str], reviewed_by: str
@@ -395,6 +400,28 @@ class InMemoryEvidence:
             for claim_id, c in self._claims.items()
             if c["workspace_id"] == workspace_id and c["program_id"] == content_program_id
         ]
+
+    async def claims_for(
+        self, workspace_id: str, content_program_id: str, claim_ids: Sequence[str]
+    ) -> list[ClaimRecord]:
+        named = set(claim_ids)
+        return [
+            ClaimRecord(
+                claim_id=claim_id,
+                text=c["text"],
+                verification_status=self._status(claim_id),
+                reviewed_by=self.reviewed_by.get(claim_id) if claim_id in self.verified else None,
+                supporting=c["supporting"],
+                contradicting=c["contradicting"],
+            )
+            for claim_id, c in self._claims.items()
+            if claim_id in named and self._owned(workspace_id, content_program_id, claim_id)
+        ]
+
+    def _status(self, claim_id: str) -> str:
+        if claim_id in self.rejected:
+            return "rejected"
+        return "verified" if claim_id in self.verified else "unverified"
 
     async def pending_claims(self, workspace_id: str, content_program_id: str) -> list[ClaimView]:
         return [

@@ -293,8 +293,9 @@ async def test_missing_or_inactive_goal_budget_holds_with_its_own_sentence(seede
     workspace_id, program_id = seeded
     store = PostgresBaseStore(DATABASE_URL)
     evidence = InMemoryEvidence()
-    evidence.add(workspace_id, program_id, "claim 0", supporting=1)
     pipeline = FakePipeline(evidence)
+    # An ordinary topic: both goals' research runs propose this claim.
+    pipeline.stable_claims.add(evidence.add(workspace_id, program_id, "claim 0", supporting=1))
     pipeline.register(workspace_id, program_id, "n")
     orch = Orchestrator(
         store=store,

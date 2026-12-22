@@ -9,7 +9,12 @@ from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
-from salience.api.dependencies import ControlCreativeRun, ControlPlane, ControlPublicationRun
+from salience.api.dependencies import (
+    PRE_UPDATE_RESEARCH,
+    ControlCreativeRun,
+    ControlPlane,
+    ControlPublicationRun,
+)
 from salience.base import policy
 from salience.base.approvals import ApprovalService, apply_claim_decision
 from salience.base.budgets import (
@@ -28,10 +33,12 @@ from salience.base.contracts import (
     CycleState,
     Gate,
     Goal,
+    GoalSpec,
     Stage,
     subject_digest,
 )
 from salience.base.payloads import (
+    ClaimRecord,
     ClaimView,
     CreateSubject,
     CycleData,
@@ -41,7 +48,6 @@ from salience.base.payloads import (
     JobKey,
     PublishSubject,
     Subject,
-    VerifiedClaim,
     subject_claims,
 )
 from salience.base.store import BaseStore, Conflict, EvidencePort, NewEvent, utcnow
@@ -52,7 +58,8 @@ MAX_RESUMES = 3
 MAX_TICK_FAILURES = 3
 STAGE_DEADLINE_SECONDS = 900
 MODE_GONE_SENTENCE = "This goal's mode no longer includes this step."
-EVERY_CLAIM_TURNED_DOWN = "Every claim for this program was turned down."
+EVERY_RESEARCH_CLAIM_TURNED_DOWN = "Every claim this cycle's research found was turned down."
+RESEARCH_RUN_NOT_FOUND = "The research step could not be found."
 NOTHING_MARKED_SENTENCE = "Nothing was marked; the same claims will be asked again."
 PARKED_SENTENCE = "This cycle hit an internal error and was parked."
 ENDED_SENTENCE = "The owner ended this cycle."
@@ -651,18 +658,16 @@ class Orchestrator:
         if approver is None:
             return self._mode_gone(cycle, data)
         if gate == "evidence":
-            claims = await self._evidence.pending_claims(spec.workspace_id, spec.content_program_id)
-            verified = await self._evidence.verified_claims(spec.workspace_id, spec.content_program_id)
-            if not claims and not verified and await self._evidence.any_rejected(
-                spec.workspace_id, spec.content_program_id
-            ):
-                return self._held(cycle, data, EVERY_CLAIM_TURNED_DOWN)
+            # Only this cycle's research claims are checked here: they are the claims its brief is written from.
+            found = await self._research_claims(spec, data)
+            if isinstance(found, str):
+                return self._held(cycle, data, found)
+            claims = [_view(c) for c in found if c["verification_status"] == "unverified"]
+            verified = [c for c in found if c["verification_status"] == "verified"]
+            if not claims and not verified and any(c["verification_status"] == "rejected" for c in found):
+                return self._held(cycle, data, EVERY_RESEARCH_CLAIM_TURNED_DOWN)
             if approver == "person":
-                unchecked = [c for c in verified if not _checked_by_person(c["reviewed_by"])]
-                counts = await self._evidence.claim_counts(
-                    spec.workspace_id, spec.content_program_id, [c["claim_id"] for c in unchecked]
-                )
-                automated = _automated(verified, counts)
+                automated = _automated(verified)
                 if not claims and not automated:
                     return self._continue_to_brief(cycle, data, verified)
                 subject: Subject = EvidenceSubject(claims=claims + automated)
@@ -742,7 +747,25 @@ class Orchestrator:
             await self._budgets.close_finished()
             return await self._budgets.open_cycle_budget(goal=goal, cycle_id=cycle_id)
 
-    def _continue_to_brief(self, cycle: Cycle, data: CycleData, verified: list[VerifiedClaim]) -> Step:
+    async def _research_claims(self, spec: GoalSpec, data: CycleData) -> list[ClaimRecord] | str:
+        """The claims this cycle's research run proposed, as stored now, oldest first.
+
+        A sentence to hold the cycle with instead when they cannot be known: the run is gone, or it was recorded
+        before runs listed their claims. There is no fallback to the program's other claims.
+        """
+        job_id = data.get("research_job_id")
+        run = await self._control.get_intelligence(job_id) if job_id else None
+        if run is None:
+            return RESEARCH_RUN_NOT_FOUND
+        listed = run.output.get("claim_ids")
+        if not isinstance(listed, list):
+            return PRE_UPDATE_RESEARCH
+        claim_ids = [str(claim_id) for claim_id in listed]
+        if not claim_ids:
+            return []
+        return await self._evidence.claims_for(spec.workspace_id, spec.content_program_id, claim_ids)
+
+    def _continue_to_brief(self, cycle: Cycle, data: CycleData, verified: list[ClaimRecord]) -> Step:
         """No claim needs a check here. The brief stage still holds when the brief carries no verified claim."""
         if not verified:
             return self._to(
@@ -891,14 +914,24 @@ def _short(text: str, limit: int = 80) -> str:
     return text if len(text) <= limit else text[:limit] + "…"
 
 
-def _automated(verified: list[VerifiedClaim], counts: dict[str, tuple[int, int]]) -> list[ClaimView]:
+def _view(claim: ClaimRecord) -> ClaimView:
+    """A claim as an evidence request lists it, with its real counts."""
+    return ClaimView(
+        claim_id=claim["claim_id"],
+        text=claim["text"],
+        supporting=claim["supporting"],
+        contradicting=claim["contradicting"],
+    )
+
+
+def _automated(verified: list[ClaimRecord]) -> list[ClaimView]:
     """Verified claims that no person checked, shaped as evidence-request claims with real counts."""
     return [
         ClaimView(
             claim_id=c["claim_id"],
             text=c["text"],
-            supporting=counts.get(c["claim_id"], (0, 0))[0],
-            contradicting=counts.get(c["claim_id"], (0, 0))[1],
+            supporting=c["supporting"],
+            contradicting=c["contradicting"],
             previously_reviewed_by=c["reviewed_by"],
         )
         for c in verified

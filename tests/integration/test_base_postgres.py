@@ -564,6 +564,35 @@ async def test_claim_counts_match_pending_counts(seeded) -> None:
 
 
 @pytest.mark.asyncio
+async def test_claims_for_reads_only_the_named_claims_of_the_program(seeded) -> None:
+    workspace_id, program_id = seeded
+    repository, (a, b, c, _) = await make_claims(seeded, "a", "b", "c", "not named")
+    other_program = await CanonicalJobStore(DATABASE_URL).create_content_program(
+        workspace_id=workspace_id, slug=f"other-{uuid4().hex}", name="Other", niche="n"
+    )
+    elsewhere = await repository.record_claim(
+        workspace_id=workspace_id, program_id=other_program.content_program_id,
+        claim=ClaimInput(fingerprint="c-0", text="another program's claim"), trace_id="t",
+    )
+    evidence = PostgresEvidence(DATABASE_URL)
+    await evidence.verify_claims(workspace_id, program_id, [b], "ai:fixture-approver")
+    await evidence.reject_claims(workspace_id, program_id, [c])
+    named = [c, "not-a-uuid", str(uuid4()), elsewhere, b, a, a]
+    # Ordered by when the claims were recorded, whatever order the ids come in; unknown and foreign ids drop.
+    assert await evidence.claims_for(workspace_id, program_id, named) == [
+        {"claim_id": a, "text": "a", "verification_status": "unverified", "reviewed_by": None,
+         "supporting": 1, "contradicting": 0},
+        {"claim_id": b, "text": "b", "verification_status": "verified", "reviewed_by": "ai:fixture-approver",
+         "supporting": 1, "contradicting": 0},
+        {"claim_id": c, "text": "c", "verification_status": "rejected", "reviewed_by": None,
+         "supporting": 1, "contradicting": 0},
+    ]
+    assert await evidence.claims_for(workspace_id, program_id, []) == []
+    assert await evidence.claims_for(str(uuid4()), program_id, [a]) == []
+    assert await evidence.claims_for(workspace_id, str(uuid4()), [a]) == []
+
+
+@pytest.mark.asyncio
 async def test_person_rejection_marks_the_claim_when_decided_on_postgres(seeded) -> None:
     workspace_id, program_id = seeded
     repository, (keep, drop) = await make_claims(seeded, "keep", "drop")

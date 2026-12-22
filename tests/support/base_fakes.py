@@ -32,6 +32,23 @@ class FakePipeline(InMemoryControlPlane):
         self.holding = asyncio.Event()
         # Like a Temporal workflow, a cancelled creative run keeps running until its current stage ends.
         self.slow_cancel = False
+        # What a research run proposes (its `claim_ids`): the claims added to its program since the program's
+        # previous research run, plus the program's `stable_claims`, in the order added. A stable claim stands
+        # for an ordinary topic, whose claim has a stable fingerprint, so every run proposes the same row again
+        # whatever its status. A list queued with `propose_next` replaces this for one run.
+        self.stable_claims: set[str] = set()
+        self.research_claims: list[list[str]] = []
+        self._seen_claims: set[str] = set()
+
+    def propose_next(self, *claim_ids: str) -> None:
+        """The next research run proposes exactly these claims."""
+        self.research_claims.append(list(claim_ids))
+
+    def _research_claims(self, workspace_id: str, content_program_id: str) -> list[str]:
+        program = self.evidence.claim_ids_for(workspace_id, content_program_id)
+        proposed = [i for i in program if i not in self._seen_claims or i in self.stable_claims]
+        self._seen_claims.update(program)
+        return self.research_claims.pop(0) if self.research_claims else proposed
 
     def register(self, workspace_id: str, content_program_id: str, niche: str = "fixture niche") -> None:
         self._workspaces[workspace_id] = ControlWorkspace(
@@ -66,7 +83,7 @@ class FakePipeline(InMemoryControlPlane):
         if existing is not None:
             return existing
         run = await InMemoryControlPlane.start_intelligence(self, **kwargs)
-        claim_ids = self.evidence.claim_ids_for(kwargs["workspace_id"], kwargs["content_program_id"])
+        claim_ids = self._research_claims(kwargs["workspace_id"], kwargs["content_program_id"])
         brief_id = str(uuid4())
         video_intent = kwargs.get("video_intent")
         self._briefs[brief_id] = ControlContentBrief(
@@ -76,7 +93,8 @@ class FakePipeline(InMemoryControlPlane):
             package_id=f"package-{brief_id}",
             # Like a real research brief, it carries the intent the run researched for.
             content={"niche": kwargs["niche"], **({"video_intent": video_intent} if video_intent is not None else {})},
-            claim_ids=sorted(self.evidence.verified),
+            # Like a real research brief, it requires only this run's claims that were already verified.
+            claim_ids=sorted(i for i in claim_ids if i in self.evidence.verified),
         )
         run = replace(
             run,
