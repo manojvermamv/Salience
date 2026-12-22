@@ -71,6 +71,7 @@ class IntelligenceLoopResult:
     selected_package_id: str | None = None
     content_brief_id: str | None = None
     denial_reason: str | None = None
+    claim_ids: tuple[str, ...] = ()
 
 
 @dataclass
@@ -623,6 +624,7 @@ class IntelligenceActivities:
             queue_entry_id=payload.get("queue_entry_id"),
             selected_package_id=payload.get("selected_package_id"),
             content_brief_id=payload.get("content_brief_id"),
+            claim_ids=tuple(item["id"] for item in payload.get("claims", ())),
         )
         await self._state.store.complete_with_output(
             run, status="denied" if denial_reason else "succeeded", output=_result_payload(result)
@@ -849,4 +851,5 @@ def _result_payload(result: IntelligenceLoopResult) -> dict[str, object]:
         "queue_entry_id": result.queue_entry_id,
         "selected_package_id": result.selected_package_id,
         "content_brief_id": result.content_brief_id,
+        "claim_ids": list(result.claim_ids),
     }
