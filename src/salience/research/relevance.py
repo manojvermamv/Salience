@@ -15,7 +15,7 @@ from typing import Literal, Protocol
 
 from pydantic import BaseModel, ValidationError
 
-from salience.programs import ProgramFailed, run_program
+from salience.programs import PASSED_ENVIRONMENT, REAP_SECONDS, ProgramFailed, run_program
 
 Verdict = Literal["about", "not_about", "unchecked"]
 
@@ -65,6 +65,10 @@ class RelevanceJudge(Protocol):
 
 _REQUEST_VERSION = "RelevanceRequest@v1"
 _RESULT_VERSION = "RelevanceResult@v1"
+# What the judge's program is given. The local stack tries a judge with exactly these.
+_PASSED_ENVIRONMENT = PASSED_ENVIRONMENT
+# Ending the judge's program can take this long on top of its time. The step around it leaves room for that.
+_REAP_SECONDS = REAP_SECONDS
 _TITLE_LIMIT = 300
 _TEXT_LIMIT = 1200
 _JUDGE_ID_LIMIT = 200

@@ -18,10 +18,11 @@ from typing import Literal
 FailureKind = Literal["not_runnable", "too_slow", "too_much_output", "exit_status"]
 
 # What every program is given. Everything else in the worker's environment, secrets included, stays here.
-_PASSED_ENVIRONMENT = ("HOME", "PATH", "TMPDIR", "LANG")
+PASSED_ENVIRONMENT = ("HOME", "PATH", "TMPDIR", "LANG")
 _NOTHING_EXTRA: Mapping[str, str] = MappingProxyType({})
 _SAID_LIMIT = 2_000
-_REAP_SECONDS = 1.0
+# The most that a run waits for a finished program's stderr to close, and for an ended program to be gone.
+REAP_SECONDS = 1.0
 _EXIT_POLL_SECONDS = 0.01
 _MESSAGES: Mapping[FailureKind, str] = {
     "not_runnable": "the program could not be run",
@@ -57,7 +58,7 @@ async def run_program(
     """Gives `request` to the program on stdin and returns what it printed, or raises ProgramFailed."""
     if not (command.is_absolute() and os.path.isfile(command) and os.access(command, os.X_OK)):
         raise ProgramFailed("not_runnable", "must be an absolute path to an executable file")
-    passed = {name: os.environ[name] for name in _PASSED_ENVIRONMENT if name in os.environ}
+    passed = {name: os.environ[name] for name in PASSED_ENVIRONMENT if name in os.environ}
     starting = asyncio.create_task(
         asyncio.create_subprocess_exec(
             command,
@@ -91,7 +92,7 @@ async def run_program(
                 await asyncio.sleep(_EXIT_POLL_SECONDS)
             _kill_group(process)
             # A process that left the group can hold stderr open. The answer does not wait for it.
-            await asyncio.wait({listening}, timeout=_REAP_SECONDS)
+            await asyncio.wait({listening}, timeout=REAP_SECONDS)
             status = process.returncode
     except TimeoutError:
         raise ProgramFailed("too_slow", _text(said)) from None
@@ -138,7 +139,7 @@ async def _kill(process: asyncio.subprocess.Process) -> None:
     # Both waits are bounded. Waiting on the process also waits for its pipes to close, and one that left
     # the group can hold them open; the program itself is already dead and the loop reaps it regardless.
     with suppress(TimeoutError):
-        async with asyncio.timeout(_REAP_SECONDS):
+        async with asyncio.timeout(REAP_SECONDS):
             while process.returncode is None:
                 await asyncio.sleep(_EXIT_POLL_SECONDS)
             # Again, for a child that was being started while the first signal was sent.

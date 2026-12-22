@@ -677,7 +677,8 @@ class LosesSightOfWhatItAskedToStop(CancelAnswers):
 class ThrowsAwayWhatWasFinished(PaidMaker):
     async def cancel(self, job_id: str) -> Cancelled:
         answer = await super().cancel(job_id)
-        self.service.jobs[job_id].state = "cancelled"
+        if answer.result == "too_late":
+            self.service.jobs[job_id].state = "cancelled"
         return answer
 
 
