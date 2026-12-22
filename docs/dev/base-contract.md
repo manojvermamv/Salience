@@ -31,7 +31,7 @@ The gate looks only at the claims this cycle's research run proposed, the same c
 Why research proposed no claims follows the research plan status a video run records in its output (`research_plan_status`):
 
 - `topic_only`: "This cycle's research source cannot search for a video's topic, so there was no text to draft claims from." The offline fixture source gives this.
-- `no_findings`: "Research found no source that mentions the topic's main words, so there were no claims to check." On Temporal, research that found nothing is refused at the research step first, with `video_research_no_findings`.
+- `no_findings`: "Research found no source that mentions the topic's main words, so there were no claims to check." On Temporal, research that found nothing is refused with `video_research_no_findings`, so the cycle is held at the research step with this sentence instead, and the code is in the held event's detail.
 - `findings_unreviewed`: "Research found sources, but none had a short excerpt to draft claims from."
 - No status (a run without a video intent, or one recorded before runs carried the status), or one the base does not know: "Research produced no new claims to check."
 
