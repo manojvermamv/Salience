@@ -64,7 +64,10 @@ _WORD = rf"(?:[{_BIG}]|\d{{1,2}}[a-z])[\w&'-]{{0,30}}"
 _JOINING = r"(?: (?:of|and|&|de|du|des|della|del|der|für|di|da|do))?"
 _NAME = rf"(?<![\w&-])(?P<name>(?:[Tt]he )?{_WORD}(?:{_JOINING} {_WORD}){{0,4}}(?:\.(?=[{_BIG}])\w+)?)(?![\w&'-])"
 _PEOPLE = r"(?:\w+ ){0,3}(?:people|persons?|sources?|officials|documents)\b"
-_OWN_FIGURES = r"(?! (?:on [A-Z]\w+ )?(?:that )?(?:an? |its )?(?:\w+ )?(?:loss|profit|revenue|earnings|sales|results|growth)\b)"
+_OWN_FIGURES = (
+    r"(?! (?:on [A-Z]\w+ )?(?:that )?(?:an? |its )?(?:\w+ )?"
+    r"(?:loss|profit|revenue|earnings|sales|results|growth)\b)"
+)
 _NOT_ASKED = r"(?! to \w)(?! (?:employees|staff|workers|investors|shareholders|customers|executives|engineers|users)\b)"
 _AGENCY_OF = (
     r"(?:[Nn]ews agency|[Nn]achrichtenagentur|[Aa]gence de presse|[Aa]gencia(?: de noticias)?"
@@ -72,7 +75,10 @@ _AGENCY_OF = (
     r"|[Aa]genzia(?: di stampa)?)"
 )
 _A_REPORT = r"(?:report|story|article|investigation|scoop)"
-_THE = r"(?:[Tt]he |[Dd](?:er|ie|as|em|en) |[Ll]es? |[Ll]a |[Ll]'|[Ee]l |[Ll]os |[Oo]s? |[Aa]s? |[Ii]l |[Ll]o |all'|al )?"
+_THE = (
+    r"(?:[Tt]he |[Dd](?:er|ie|as|em|en) |[Ll]es? |[Ll]a |[Ll]'"
+    r"|[Ee]l |[Ll]os |[Oo]s? |[Aa]s? |[Ii]l |[Ll]o |all'|al )?"
+)
 
 
 def _shapes(*shapes: str) -> tuple[re.Pattern[str], ...]:
@@ -102,7 +108,7 @@ _LIKELY = _shapes(
     r"(?= that\b| on [A-Z]| earlier| last| this| in [A-Z]| the (?:news|story|deal)|[.,:])",
     rf", (?:reports|reported|writes) {_NAME}(?=[.,]|$)",
     rf"\b{_A_REPORT} (?:by|in) {_NAME}",
-    rf"\b(?:an?|[Tt]he) {_NAME} {_A_REPORT}\b",
+    rf"\b(?:[Aa]n?|[Tt]he) {_NAME} {_A_REPORT}\b",
     rf"{_NAME} (?:said|says|wrote)[^.,]{{0,40}}, citing {_PEOPLE}",
     rf"{_NAME} (?:cited|quoted) {_PEOPLE}",
     # German: "laut", "berichtet das", "sagte sie der".
@@ -157,7 +163,10 @@ _OFFICES = frozenset(
     "sprecherin firma experten gesetz vertrag anklage staatsanwaltschaft statistik bundesamt "
     "bundesregierung kommission plan insidern kreisen mitteilung".split()
 )
-_PERSONS = frozenset("judge dr mr mrs ms mx prof professor sen rep gov gen chancellor king queen prince pope sir lady".split())
+_PERSONS = frozenset(
+    "judge dr mr mrs ms mx prof professor sen rep gov gen chancellor king queen prince pope sir "
+    "lady".split()
+)
 _GIVEN_NAMES = frozenset(
     "adam alan alex alexander alice amy ana andrea andreas andrew andy angela anna anne anthony antonio "
     "ben benjamin bill bob brian bruce carl carlos caroline charles chris christian christine claire "

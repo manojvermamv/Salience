@@ -21,8 +21,8 @@ _AGENCY = "|".join(re.escape(name) for name in sorted(AGENCIES, key=len, reverse
 # "TOKYO, Dec. 23, 2026 /PRNewswire/ -- Acme" and "TOKYO (Reuters) - Acme".
 _DATELINE = re.compile(rf".{{0,120}}?[/(]\s?({_AGENCY})(?:[-/][^/)]{{1,30}})?\s?[/)]\s*[-–—]", re.IGNORECASE)
 _BYLINE = re.compile(rf"(?:(?:by|from|via)\b\W*(?:.{{0,80}}[,/|&]\s*)?)?(?:the )?({_AGENCY})", re.IGNORECASE)
-# "Jo Doe with Reuters, AP", "With Agence France-Presse and Associated Press" and "jd/rc (AFP, dpa)". Before the agencies
-# only names may stand, so that "Acme partners with Reuters" is not one of them.
+# "Jo Doe with Reuters, AP", "With Agence France-Presse and Associated Press" and "jd/rc (AFP, dpa)". Before the
+# agencies only names may stand, so that "Acme partners with Reuters" is not one of them.
 _WITHAGENCIES = re.compile(
     r"(?:(?:[A-Z][\w.'’-]*,? (?:and )?){0,8}with|With(?: (?:inputs?|files|reporting|material) (?:from|by))?"
     r"|(?:[Aa]dditional )?[Rr]eporting (?:by|from)|[\w/ ]{0,20}(?=\()) ?\(?(?P<names>[^()]{2,100})\)?"

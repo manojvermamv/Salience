@@ -68,6 +68,7 @@ from salience.research.origins import names_of_publisher, outlets_named
         ("Chipworld was first to report the plan.", "chipworld"),
         ("The news was broken by Chipworld.", "chipworld"),
         ("In its report, Axios says the deal is done.", "axios"),
+        ("A Chipworld report said the deal was done.", "chipworld"),
         ("Axios said on Monday that the deal was done.", "axios"),
         ("The deal is done, according to the Information.", "information"),
         ("The deal is done, according to Politico.", "politico"),

@@ -206,6 +206,7 @@ def test_a_full_statement_stands_alone(sentence: str) -> None:
         "“The chip was ready for the new phones. Nobody was surprised by that.”",
         "\"The chip was ready for the new phones in May.\"",
         "They've sold 5 million chips in the third quarter.",
+        "Sciencenews. www.sciencenews.example/2026/12/261218.htm (accessed on December 22, 2026).",
         "The plant is the result of research.Acme builds chips.",  # two, with nothing between them
         "It'll sell 5 million chips in the third quarter.",
         "",
@@ -379,6 +380,9 @@ def test_the_place_found_is_in_the_text_as_it_was_given() -> None:
         ("rose 1", "Rates rose 1/2 percent."),
         ("30 a.m. on Monday", "It began at 10:30 a.m. on Monday."),
         ("$5 million", "It paid A$5 million."),
+        ("grew 10", "Sales grew 10 % last year."),
+        ("fell to 5", "It fell to 5° at night."),
+        ("5 people came", "On Monday 2—5 people came."),
         # The accent is a character of its own.
         ("at the cafe", "He ate at the cafe\u0301 on Monday."),
         ("कित", "किताब"),

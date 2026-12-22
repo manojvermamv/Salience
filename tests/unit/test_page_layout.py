@@ -176,7 +176,8 @@ OTHER = "Rival Bolt Inc fired its chief after a fire killed nine workers in Texa
         "more-stories", "moreStories", "most-read", "read-more", "read_next", "up-next", "also-read", "teaser", "story-card",
         "recommendation", "you-may-like", "you-may-also-like", "discussion", "replies", "responses", "author-bio",
         "about-author", "image-description", "photo-legend", "see-also", "further-reading", "more-on-this", "latest-news",
-        "inline-story", "card-list",
+        "inline-story", "card-list", "citations", "references", "user-posts",
+        "poll", "legal", "privacy", "regwall",
     ],
 )  # fmt: skip
 def test_a_box_for_other_stories_or_readers_is_not_the_article(name: str) -> None:

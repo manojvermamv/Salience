@@ -86,14 +86,16 @@ _MAYBE_ASIDE = frozenset(
     "recommended recommendation recommendations recirc recirculation outbrain taboola trending popular "
     "share sharing social sidebar breadcrumb breadcrumbs menu nav navigation navbar footer caption credit "
     "credits byline modal popup overlay banner toolbar subscribe subscription subscriptions signup tweet "
-    "twitter instagram copyright teaser teasers discussion replies responses bio legend latest disclaimer".split()
+    "twitter instagram copyright teaser teasers discussion replies responses bio legend latest disclaimer "
+    "legal privacy cmp poll regwall piano citation citations references bibliography".split()
 )
 # The same, where one word alone says too little: "story-body" is the story, "story-card" another one.
 _MAYBE_ASIDE_TOGETHER = re.compile(
     r"\b(?:more-(?:stories|story|news|on|from|articles|posts)|most-(?:read|viewed|shared)|read-(?:more|next"
     r"|also)|up-next"
     r"|also-(?:read|like)|(?:story|article|news|post)-cards?|cards?-(?:list|grid)|inline-(?:story|article)|see-also"
-    r"|further-reading|(?:may|might)-(?:also-)?like|about-(?:the-)?authors?|author-(?:info|box|card|description)"
+    r"|further-reading|user-(?:posts|comments)|(?:may|might)-(?:also-)?like"
+    r"|about-(?:the-)?authors?|author-(?:info|box|card|description)"
     r"|(?:image|img|photo|picture)-(?:description|desc|text|info))\b"
 )
 

@@ -107,7 +107,10 @@ _ASKS = re.compile(
     r"|Prova)"
 )
 # An offer of something else than the rest of the story.
-_OF_OTHER_THINGS = _any_of(r"newsletters?|podcasts?|youtube|whatsapp|telegram|rss|alerts?|briefing|channels?|kanal|cana(?:l|le|is)")
+_OF_OTHER_THINGS = _any_of(
+    r"newsletters?|podcasts?|youtube|whatsapp|telegram|rss|alerts?|briefing",
+    r"channels?|kanal|cana(?:l|le|is)",
+)
 _FEWEST_WORDS_IN_AN_OFFER = 4
 # About the writer or the house, at the end of a story.
 _HOUSE_NOTE = _any_of(
