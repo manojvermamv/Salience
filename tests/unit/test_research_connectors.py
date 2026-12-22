@@ -1,3 +1,4 @@
+import asyncio
 from datetime import UTC, datetime
 import gzip
 
@@ -162,7 +163,7 @@ async def test_configured_rss_research_uses_the_native_research_result_contract(
 
 
 @pytest.mark.asyncio
-async def test_structured_rss_research_selects_relevant_items_from_configured_feed():
+async def test_structured_rss_research_returns_every_item_the_feed_gave():
     from salience.research.contracts import VideoResearchRequest
 
     feed = b"""<rss><channel>
@@ -186,7 +187,8 @@ async def test_structured_rss_research_selects_relevant_items_from_configured_fe
         topic="Bicycle chain", audience="beginners", language="en", region="GB",
         questions=("Which chain maintenance steps can be verified?",),
     ))
-    assert [finding.source_identity for finding in findings] == ["relevant"]
+    # Whether an item is about the topic is the judge's decision, not the connector's.
+    assert [finding.source_identity for finding in findings] == ["unrelated", "relevant"]
     assert findings[0].verification_status == "unverified"
 
 
@@ -236,55 +238,6 @@ async def test_structured_search_accepts_valid_empty_feed():
     assert await connector.research_video(VideoResearchRequest(
         topic="Bicycle chain", audience="beginners", language="en", region="GB", questions=(),
     )) == []
-
-
-async def _video_research_ids(topic: str, items: str) -> list[str]:
-    from salience.research.contracts import VideoResearchRequest
-
-    feed = f"<rss><channel>{items}</channel></rss>".encode()
-    connector = ConfiguredRssResearchConnector(
-        feed_urls=("https://feeds.example/rss.xml",),
-        allowed_domains=frozenset({"feeds.example"}),
-        timeout_seconds=2,
-        max_response_bytes=10_000,
-        client_factory=lambda: httpx.AsyncClient(
-            transport=httpx.MockTransport(lambda request: httpx.Response(
-                200, content=feed, headers={"content-type": "application/rss+xml"},
-            )),
-        ),
-    )
-    findings = await connector.research_video(VideoResearchRequest(
-        topic=topic, audience="beginners", language="en", region="GB", questions=(),
-    ))
-    return [finding.source_identity for finding in findings]
-
-
-@pytest.mark.asyncio
-async def test_video_research_ignores_connecting_words():
-    items = """<item><title>Skill stacking becomes new hiring edge in the AI era</title>
-      <description>Employers want technology skills.</description>
-      <guid>hiring</guid><link>https://feeds.example/1</link></item>"""
-
-    assert await _video_research_ids("Edge AI and AI-Era Technology", items) == ["hiring"]
-
-
-@pytest.mark.asyncio
-async def test_video_research_still_requires_every_main_word():
-    items = """<item><title>Skill stacking becomes new hiring edge for AI</title>
-      <description>Employers want technology skills.</description>
-      <guid>no-era</guid><link>https://feeds.example/1</link></item>"""
-
-    assert await _video_research_ids("Edge AI and AI-Era Technology", items) == []
-
-
-@pytest.mark.asyncio
-async def test_video_research_topic_of_only_connecting_words_requires_them():
-    items = """<item><title>Gardens and patios</title>
-      <guid>no-the</guid><link>https://feeds.example/1</link></item>
-      <item><title>The garden and patio</title>
-      <guid>both</guid><link>https://feeds.example/2</link></item>"""
-
-    assert await _video_research_ids("The And", items) == ["both"]
 
 
 FEED_WITH_ONE_ITEM = b"""<rss><channel><item><title>Garden trends</title>
@@ -407,3 +360,39 @@ async def test_video_search_that_cannot_be_reached_next_to_a_feed_that_answers_f
     assert await connector.research_video(VideoResearchRequest(
         topic="Bicycle chain", audience="beginners", language="en", region="GB", questions=(),
     )) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("video", "message"),
+    [
+        (True, "structured RSS search exceeded its total time budget"),
+        (False, "RSS research exceeded its total time budget"),
+    ],
+    ids=["video", "standard"],
+)
+async def test_research_has_a_total_time_limit(video: bool, message: str, monkeypatch) -> None:
+    from salience.research import rss
+    from salience.research.contracts import VideoResearchRequest
+
+    async def slow(request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(0.5)
+        return httpx.Response(200, content=FEED_WITH_ONE_ITEM, headers={"content-type": "application/rss+xml"})
+
+    assert rss._TOTAL_FETCH_SECONDS == 60
+    monkeypatch.setattr(rss, "_TOTAL_FETCH_SECONDS", 0.01)
+    connector = ConfiguredRssResearchConnector(
+        feed_urls=("https://feeds.example/rss.xml",),
+        allowed_domains=frozenset({"feeds.example"}),
+        timeout_seconds=2,
+        max_response_bytes=10_000,
+        client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(slow)),
+    )
+
+    with pytest.raises(SourceFetchError, match=f"^{message}$"):
+        if video:
+            await connector.research_video(VideoResearchRequest(
+                topic="Garden", audience="beginners", language="en", region="GB", questions=(),
+            ))
+        else:
+            await connector.research("garden")

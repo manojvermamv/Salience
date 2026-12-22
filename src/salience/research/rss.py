@@ -31,6 +31,20 @@ CONNECTING_WORDS: frozenset[str] = frozenset(
 )
 
 
+# For all of one research request's feeds together.
+_TOTAL_FETCH_SECONDS = 60
+
+
+def words(text: str) -> set[str]:
+    return set(re.findall(r"[^\W_]+", text.casefold()))
+
+
+def main_words(topic: str) -> set[str]:
+    """A topic's words without the connecting ones, unless it has no others."""
+    found = words(topic)
+    return found - CONNECTING_WORDS or found
+
+
 class RssAtomConnector:
     def __init__(self, *, client: httpx.AsyncClient) -> None:
         self._client = client
@@ -88,12 +102,7 @@ class ConfiguredRssResearchConnector:
         self._client_factory = client_factory
 
     async def research_video(self, request: VideoResearchRequest) -> list[ResearchFinding]:
-        # Match topic terms against the source, before adding request metadata.
-        # Connecting words are not required unless the topic has no other words.
-        # This is lexical relevance over configured feeds, not a language verifier:
-        # a word can match in another sense.
-        words = set(re.findall(r"[^\W_]+", request.topic.casefold()))
-        terms = words - CONNECTING_WORDS or words
+        # Every item is returned: whether one is about the topic is the relevance judge's decision.
         urls = self._feed_urls + tuple(
             url.format(
                 topic=quote(request.topic, safe=""),
@@ -103,22 +112,19 @@ class ConfiguredRssResearchConnector:
             for url in self._search_urls
         )
         try:
-            async with asyncio.timeout(60):
-                findings = await self._research(request.topic, urls, allow_empty=True)
+            async with asyncio.timeout(_TOTAL_FETCH_SECONDS):
+                return await self._research(request.topic, urls, allow_empty=True)
         except TimeoutError as error:
             raise SourceFetchError("structured RSS search exceeded its total time budget") from error
-        return [
-            finding for finding in findings
-            if terms and terms <= set(re.findall(
-                r"[^\W_]+",
-                f"{finding.content.get('title') or ''} {finding.content.get('summary') or ''}".casefold(),
-            ))
-        ]
 
     async def research(self, niche: str) -> list[ResearchFinding]:
         if not self._feed_urls:
             raise SourceFetchError("standard research requires a configured fixed feed or a structured video request")
-        return await self._research(niche, self._feed_urls)
+        try:
+            async with asyncio.timeout(_TOTAL_FETCH_SECONDS):
+                return await self._research(niche, self._feed_urls)
+        except TimeoutError as error:
+            raise SourceFetchError("RSS research exceeded its total time budget") from error
 
     async def _research(
         self, niche: str, urls: tuple[str, ...], *, allow_empty: bool = False,

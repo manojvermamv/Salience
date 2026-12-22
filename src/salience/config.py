@@ -59,6 +59,7 @@ class Settings:
     creative_temp_directory: Path
     creative_synthesia_secret_ref: SecretReference | None
     research_rss_search_urls: tuple[str, ...] = ()
+    relevance_judge_command: Path | None = None
 
     @classmethod
     def from_environment(cls) -> "Settings":
@@ -96,6 +97,7 @@ class Settings:
             research_allowed_domains=_domain_list(values),
             research_rss_feed_urls=_url_list(values, "RESEARCH_RSS_FEED_URLS"),
             research_rss_search_urls=_url_list(values, "RESEARCH_RSS_SEARCH_URLS"),
+            relevance_judge_command=_optional_absolute_path(values, "RELEVANCE_JUDGE_COMMAND"),
             research_request_timeout_seconds=_positive_integer(
                 values, "RESEARCH_REQUEST_TIMEOUT_SECONDS", default=15
             ),
@@ -133,6 +135,15 @@ class Settings:
 def _optional_value(values: Mapping[str, str], name: str) -> str | None:
     value = values.get(name, "").strip()
     return value or None
+
+
+def _optional_absolute_path(values: Mapping[str, str], name: str) -> Path | None:
+    value = _optional_value(values, name)
+    if value is None:
+        return None
+    if not (path := Path(value)).is_absolute():
+        raise ConfigurationError(f"{name} must be an absolute path")
+    return path
 
 
 def _optional_secret_reference(

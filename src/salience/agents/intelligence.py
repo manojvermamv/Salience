@@ -2,37 +2,74 @@
 
 from __future__ import annotations
 
+import logging
+import re
+import unicodedata
 from dataclasses import asdict
 from typing import Any
 
 from salience.agents.execution import AgentExecutionContext, AgentInvocation, AgentRuntime
 from salience.browser.contracts import BrowserResearchRequest, BrowserResearchTool
 from salience.intelligence.video_intent import VideoIntent, research_plan
-from salience.research.contracts import ResearchConnector, VideoResearchConnector
+from salience.research.contracts import (
+    ResearchConnector,
+    ResearchFinding,
+    VideoResearchConnector,
+    without_url_secrets,
+)
+from salience.research.relevance import (
+    RelevanceJudge,
+    RelevanceJudgeUnavailable,
+    RelevanceReport,
+    RelevanceTopic,
+    SourceText,
+    SourceVerdict,
+)
+from salience.research.rss import main_words, words
+
+logger = logging.getLogger(__name__)
+
+_MAX_JUDGED = 20
+_MAX_LEFT_OUT = 20
+_MAX_RECORDED_TEXT = 200
 
 
 class ResearchAgentRuntime:
-    def __init__(self, *, connector: ResearchConnector, source_label: str = "research-runtime") -> None:
+    def __init__(
+        self,
+        *,
+        connector: ResearchConnector,
+        source_label: str = "research-runtime",
+        relevance_judge: RelevanceJudge | None = None,
+    ) -> None:
         self._connector = connector
         self._source_label = source_label
+        self._relevance_judge = relevance_judge
 
     async def invoke(
         self, invocation: AgentInvocation, context: AgentExecutionContext
     ) -> dict[str, Any]:
         niche = invocation.input["niche"]
         raw_intent = invocation.input.get("video_intent")
-        plan = research_plan(niche, VideoIntent.model_validate(raw_intent)) if raw_intent is not None else None
+        intent = VideoIntent.model_validate(raw_intent) if raw_intent is not None else None
+        plan = research_plan(niche, intent) if intent is not None else None
         if plan is not None and isinstance(self._connector, VideoResearchConnector):
             findings = await self._connector.research_video(plan)
-            plan_status = "findings_unreviewed" if findings else "no_findings"
+            found_status = "findings_unreviewed"
         else:
             findings = await self._connector.research(niche)
-            plan_status = "topic_only" if findings else "no_findings"
+            found_status = "topic_only"
+        findings, relevance = await self._about_topic(
+            RelevanceTopic(niche, intent.objective if intent else "", intent.language if intent else "en"),
+            findings,
+        )
+        plan_status = found_status if findings else "no_findings"
         return {
             "contract_version": "ResearchResult@v1",
             "niche": niche,
             "source": self._source_label,
             **({"research_plan": {**asdict(plan), "status": plan_status}} if plan is not None else {}),
+            **({"relevance": relevance} if relevance is not None else {}),
             "findings": [
                 {
                     "source_uri": finding.source_uri,
@@ -48,6 +85,125 @@ class ResearchAgentRuntime:
             "contradictions": [],
             "unresolved_questions": ["Verify fixture-derived findings with configured sources."],
         }
+
+    async def _about_topic(
+        self, topic: RelevanceTopic, findings: list[ResearchFinding]
+    ) -> tuple[list[ResearchFinding], dict[str, Any] | None]:
+        """Drop every finding not judged "about" the topic, and record what was dropped.
+
+        A finding without a title or summary has nothing to judge. One from outside is never used and counts
+        as unchecked; the offline source's passes, needing no check. When every finding passes there is no
+        record. Fails closed: when the judge cannot run, no judged finding is kept.
+        """
+        texts: dict[int, SourceText] = {}
+        passed: set[int] = set()
+        for index, finding in enumerate(findings):
+            if (text := _source_text(finding)) is not None:
+                texts[index] = text
+            elif finding.trust_level != "untrusted_external":
+                passed.add(index)
+        if len(passed) == len(findings):
+            return findings, None
+        terms = main_words(topic.topic)
+        # A stable sort: sources with as many of the topic's main words stay in the feed's order.
+        ranked = sorted(texts, key=lambda i: -len(terms & words(f"{texts[i].title} {texts[i].text}")))
+        # Sent strongest first, so a judge that runs out of time has read those.
+        considered = ranked[:_MAX_JUDGED]
+        report = await self._judge(topic, [texts[index] for index in considered]) if considered else None
+        verdicts = report.verdicts if report else (SourceVerdict("unchecked"),) * len(considered)
+        judged = dict(zip(considered, verdicts, strict=True))
+        unread = [index for index in range(len(findings)) if index not in passed and index not in texts]
+        about, not_about = (sum(v.verdict == name for v in verdicts) for name in ("about", "not_about"))
+        kept = [
+            finding
+            for index, finding in enumerate(findings)
+            if index in passed or (index in judged and judged[index].verdict == "about")
+        ]
+        # Judged sources first, then the ones without text; those not looked at are not listed.
+        left_out = [(index, verdict) for index, verdict in sorted(judged.items()) if verdict.verdict != "about"]
+        left_out += [(index, SourceVerdict("unchecked")) for index in unread]
+        if about:
+            outcome = "kept"
+        elif not_about:
+            outcome = "none_about_topic"
+        elif not texts:
+            outcome = "no_text"
+        elif report is None:
+            outcome = "check_unavailable"
+        else:
+            outcome = "undecided"
+        return kept, {
+            "outcome": outcome,
+            "judge_id": _recorded_text(report.judge_id) if report else "",
+            "topic_meaning": _recorded_text(report.topic_meaning) if report else "",
+            "found": len(findings) - len(passed),
+            "about": about,
+            "not_about": not_about,
+            "unchecked": len(considered) - about - not_about + len(unread),
+            "not_considered": len(texts) - len(considered),
+            "left_out": [
+                {
+                    "title": _recorded_text(findings[index].content.get("title"))[:_MAX_RECORDED_TEXT],
+                    "source_uri": _recorded_address(findings[index].source_uri),
+                    "verdict": verdict.verdict,
+                    "subject": _recorded_text(verdict.subject)[:_MAX_RECORDED_TEXT],
+                }
+                for index, verdict in left_out[:_MAX_LEFT_OUT]
+            ],
+        }
+
+    async def _judge(self, topic: RelevanceTopic, sources: list[SourceText]) -> RelevanceReport | None:
+        """The judge's report, or None when the check did not run. There is no other way to decide."""
+        if self._relevance_judge is None:
+            return None
+        try:
+            return _usable(await self._relevance_judge.judge(topic, sources), len(sources))
+        except RelevanceJudgeUnavailable as error:
+            # Our own adapter writes this text, and it is what an operator needs.
+            logger.warning("relevance judge unavailable: %s", error)
+        except Exception as error:
+            # Another failure's message may quote a source, so only its type is logged.
+            logger.warning("relevance judge failed: %s", type(error).__name__)
+        return None
+
+
+def _usable(report: RelevanceReport, count: int) -> RelevanceReport:
+    """The report as it can be recorded, or an exception when it cannot be matched to its sources."""
+    verdicts = tuple(
+        SourceVerdict(
+            item.verdict if item.verdict in ("about", "not_about") else "unchecked", item.subject
+        )
+        for item in report.verdicts
+    )
+    texts = (report.judge_id, report.topic_meaning, *(item.subject for item in verdicts))
+    if len(verdicts) != count or not all(isinstance(text, str) for text in texts):
+        raise ValueError("unusable relevance report")
+    return RelevanceReport(report.judge_id, report.topic_meaning, verdicts)
+
+
+def _recorded_text(value: object) -> str:
+    """Outside text fit for the record, which is stored as jsonb: no NUL or other control characters."""
+    if not isinstance(value, str):
+        return ""
+    return "".join(
+        " " if char.isspace() else char
+        for char in value.strip()
+        if char.isspace() or unicodedata.category(char) not in ("Cc", "Cs")
+    )
+
+
+def _recorded_address(uri: str) -> str:
+    """A source's address without user info, query or fragment, whether or not it has a scheme."""
+    address = re.split(r"[?#]", without_url_secrets(uri), maxsplit=1)[0]
+    return re.sub(r"^//[^/]*@", "//", address)
+
+
+def _source_text(finding: ResearchFinding) -> SourceText | None:
+    title, summary = (
+        value.strip() if isinstance(value := finding.content.get(key), str) else ""
+        for key in ("title", "summary")
+    )
+    return SourceText(title, summary) if title or summary else None
 
 
 class StrategyAgentRuntime:

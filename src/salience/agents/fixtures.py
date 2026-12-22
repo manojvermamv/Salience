@@ -4,6 +4,7 @@ from salience.agents.registry import AgentRegistry
 from salience.agents.specialists import fixture_specialist_runtimes
 from salience.models.contracts import ModelGateway
 from salience.research.contracts import ResearchConnector
+from salience.research.relevance import RelevanceJudge
 
 
 def fixture_agent_service(
@@ -11,6 +12,7 @@ def fixture_agent_service(
     model_gateways: dict[str, ModelGateway] | None = None,
     research_connector: ResearchConnector | None = None,
     research_source_label: str = "fixture",
+    relevance_judge: RelevanceJudge | None = None,
 ) -> AgentService:
     registry = AgentRegistry()
     registry.register(
@@ -29,7 +31,7 @@ def fixture_agent_service(
     registry.register(
         AgentManifest(
             agent_id="research_agent",
-            version="1.0.0",
+            version="1.1.0",
             input_schema={"type": "object", "required": ["niche"]},
             output_schema={
                 "type": "object",
@@ -47,6 +49,8 @@ def fixture_agent_service(
             effect_classification="read",
             supports_sync=True,
             supports_async=True,
+            # A video search may take 60 seconds and judging its sources about 30 more.
+            timeout_seconds=110,
         )
     )
     registry.register(
@@ -205,6 +209,7 @@ def fixture_agent_service(
         runtimes=fixture_specialist_runtimes(
             research_connector=research_connector,
             source_label=research_source_label,
+            relevance_judge=relevance_judge,
         ),
         model_gateways=model_gateways,
     )
