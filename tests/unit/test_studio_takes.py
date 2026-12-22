@@ -15,7 +15,8 @@ from salience.studio.contracts import Check, Job, MadeFile, Option, Order, ToolB
 from salience.studio.money import InMemoryTakeMoney, spent_micros
 from salience.studio.production import Production, Take, recipe
 from salience.studio.store import InMemoryStudioStore
-from salience.studio.takes import Verdict, finish, follow_up, make_take, stop
+from salience.studio.stops import follow_up, stop
+from salience.studio.takes import Verdict, finish, make_take
 from support.studio_bench import bench, step
 from support.studio_productions import DOLLAR, ORDER, production
 from support.studio_tools import FREE, PaidMaker, PretendService

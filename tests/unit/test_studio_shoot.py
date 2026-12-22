@@ -1,0 +1,393 @@
+"""One shot: footage is searched, judged, cut to its best stretch, and given up after three takes."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+import support.studio_writing  # noqa: F401
+from salience.studio.bench import Held, Step, Trouble
+from salience.studio.contracts import Job, MadeFile, Option, Order, Plan
+from salience.studio.eyes import HARM
+from salience.studio.production import ChooseTake, RedoShot, Shot, Take, VideoSettings
+from salience.studio.shoot import shoot, shots_to_make
+from support.studio_bench import bench, step
+from support.studio_clips import H264, ffmpeg, needs_ffmpeg
+from support.studio_productions import DOLLAR, production
+from support.studio_standins import Eye, Footage, Writer
+from support.studio_tools import PAID
+
+pytestmark = [pytest.mark.asyncio, needs_ffmpeg]
+
+
+@pytest.fixture(scope="module")
+def clips(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
+    folder = tmp_path_factory.mktemp("clips")
+    small = "s=640x480:r=30"
+    made = {
+        **{name: (f"testsrc2={small}:d=5,hue=h={hue}", 5) for name, hue in (("red", 0), ("green", 90), ("blue", 200))},
+        "long": (f"testsrc2={small}:d=16", 16),
+        "short": (f"testsrc2={small}:d=2", 2),
+        "still": (f"testsrc2={small}:d=5,trim=end_frame=1,loop=150:1", 5),
+    }
+    for name, (source, seconds) in made.items():
+        ffmpeg("-f", "lavfi", "-i", source, "-t", seconds, *H264, folder / f"{name}.mp4")
+    # Two scenes, 3 and 7 seconds long.
+    two = f"color=navy:{small}:d=3[a];testsrc2={small}:d=7[b];[a][b]concat=n=2"
+    ffmpeg("-f", "lavfi", "-i", two, *H264, folder / "two.mp4")
+    return {path.stem: path for path in folder.glob("*.mp4")}
+
+
+class World:
+    """Three shots of 4 seconds with nothing said over them."""
+
+    def __init__(self, folder: Path, footage: Sequence[Footage], *more: Any) -> None:
+        self.eye, self.writer = Eye(), Writer()
+        self.footage = footage[0]
+        self.bench = bench(folder, [*footage, self.eye, self.writer, *more])
+
+    async def begin(self, limit: int | None = None, **changes: Any) -> Step:
+        shots = tuple(Shot(shot_id=name, wanted=f"A {name} thing", search=(name,), seconds=4) for name in "abc")
+        fields: dict[str, Any] = {"shots": shots, "lines": (), "music": None, "settings": VideoSettings(music="none")}
+        if limit is not None:
+            self.bench.store.money.limits["budget"] = limit  # type: ignore[attr-defined]
+            fields["budget_id"] = "budget"
+        return step(self.bench, await self.bench.store.create(production(**fields | changes)))
+
+
+Make = Callable[..., World]
+
+
+@pytest.fixture
+def world(tmp_path: Path, clips: dict[str, Path]) -> Make:
+    def made(*names: str, **card: Any) -> World:
+        return World(tmp_path, [Footage([clips[name] for name in names], **card)])
+
+    return made
+
+
+def names(take: Take) -> dict[str, str]:
+    return {check.name: check.status for check in take.checks}
+
+
+def item(take: Take) -> str:
+    assert take.source is not None
+    return take.source.item
+
+
+async def test_the_find_that_shows_it_is_fetched_checked_and_cut(world: Make) -> None:
+    here = world("red", "green")
+    here.eye.sees = lambda wanted, picture: wanted != HARM and picture.name != "preview-red.jpg"
+    at = await here.begin()
+    take = await shoot(at, "a")
+    assert (take.state, item(take), len(await at.takes())) == ("ready", "green", 1)
+    assert set(names(take).values()) == {"pass"}
+    assert {"plays", "not_frozen", "shows_what_was_asked", "moves_by_itself", "nobody_is_harmed"} <= names(take).keys()
+    assert take.seconds == pytest.approx(4.5) and take.focus == (0.4, 0.5)
+    assert here.footage.planned[0].search == ("a",) and here.footage.planned[0].seconds == 4
+
+
+async def test_shooting_again_makes_nothing_new(world: Make) -> None:
+    here = world("red")
+    at = await here.begin()
+    assert await shoot(at, "a") == await shoot(at, "a")
+    assert await shots_to_make(at) == ("b", "c")
+    assert len(here.footage.orders) == 1
+
+
+async def test_the_stretch_that_shows_it_is_used(world: Make) -> None:
+    here = world("long")
+
+    def only_late(wanted: str, picture: Path) -> bool:
+        # A picture is named after its moment, in thousandths of a second.
+        moment = picture.stem.removeprefix("at-")
+        return wanted != HARM and (not moment.isdigit() or 9000 <= int(moment) <= 14500)
+
+    here.eye.sees = only_late
+    take = await shoot(await here.begin(), "a")
+    assert take.state == "ready"
+    assert 8.9 <= take.start_seconds and take.start_seconds + 4 <= 14.6
+
+
+async def test_a_stretch_has_no_cut_in_it(world: Make) -> None:
+    take = await shoot(await world("two").begin(), "a")
+    assert take.state == "ready" and take.start_seconds >= 3.05
+
+
+@pytest.mark.parametrize(
+    ("clip", "failed", "why"),
+    [("still", "not_frozen", "It is still for"), ("short", "long_enough", "It has no scene that lasts the 4.0 seconds")],
+)
+async def test_a_clip_that_cannot_be_used_is_refused_and_the_next_one_taken(
+    world: Make, clip: str, failed: str, why: str
+) -> None:
+    here = world(clip, "red")
+    at = await here.begin()
+    assert item(await shoot(at, "a")) == "red"
+    first = (await at.takes())[0]
+    assert (first.state, names(first)[failed]) == ("refused", "fail")
+    assert first.reason is not None and first.reason.startswith(why)
+    assert first.file_sha256 is not None  # kept, so that a person can look at it
+
+
+@pytest.mark.parametrize("seen", [2, 3])
+async def test_three_of_four_pictures_must_show_it(world: Make, seen: int) -> None:
+    here = world("red")
+    proof: list[str] = []
+
+    def sees(wanted: str, picture: Path) -> bool:
+        if wanted == HARM or picture.parent.name != "proof":
+            return wanted != HARM
+        proof.append(picture.name)
+        return len(proof) <= seen
+
+    here.eye.sees = sees
+    at = await here.begin()
+    if seen == 3:
+        assert (await shoot(at, "a")).state == "ready"
+    else:
+        with pytest.raises(Held, match="Shot 1 .*could not be made"):
+            await shoot(at, "a")
+        assert "Only 2 of 4 pictures from it show what was asked for. One shows: a coloured pattern." in str(
+            (await at.takes())[0].reason
+        )
+
+
+async def test_a_clip_that_shows_harm_is_refused(world: Make) -> None:
+    here = world("red", "green")
+    refused: list[Path] = []
+
+    def sees(wanted: str, picture: Path) -> bool:
+        if wanted == HARM and len(refused) < 4:
+            refused.append(picture)
+            return True
+        return wanted != HARM
+
+    here.eye.sees = sees
+    at = await here.begin()
+    assert item(await shoot(at, "a")) == "green"
+    assert names((await at.takes())[0])["nobody_is_harmed"] == "fail"
+
+
+@pytest.mark.parametrize(("by_itself", "status"), [(0.01, "fail"), (None, "not_checked")])
+async def test_what_does_not_move_by_itself_is_never_passed(world: Make, by_itself: Any, status: str) -> None:
+    here = world("red")
+    here.eye.by_itself = by_itself
+    at = await here.begin()
+    with pytest.raises(Held):
+        await shoot(at, "a")
+    assert names((await at.takes())[0])["moves_by_itself"] == status
+    assert {take.state for take in await at.takes()} == {"refused"}
+
+
+async def test_after_three_takes_a_person_is_told_why(world: Make) -> None:
+    here = world("red", "green", "blue", "long")
+    here.eye.by_itself = 0.0
+    at = await here.begin()
+    with pytest.raises(Held, match=r"Shot 1 \(A a thing\) could not be made in 3 tries. 0% of the picture moves"):
+        await shoot(at, "a")
+    assert [item(take) for take in await at.takes()] == ["red", "green", "blue"]
+
+
+# --- Searching
+
+
+async def test_other_words_are_searched_for_when_nothing_is_found(world: Make, clips: dict[str, Path]) -> None:
+    here = world()
+    here.writer.answers["search_words"] = [{"phrases": ["welding robot"]}, {"phrases": ["factory"]}]
+    here.footage.finds = lambda order: [clips["red"]] if order.search == ("factory",) else []
+    at = await here.begin()
+    assert (await shoot(at, "a")).order.search == ("factory",)
+    assert [order.search for order in here.footage.planned] == [("a",), ("welding robot",), ("factory",)]
+    assert here.writer.asked("search_words")[1]["tried"] == ["a", "welding robot"]
+    # The wish itself is as it was, so the approved video has not changed.
+    assert (await at.video()).revision == 1
+
+
+async def test_other_words_are_searched_for_when_no_find_shows_it(world: Make, clips: dict[str, Path]) -> None:
+    here = world()
+    here.footage.finds = lambda order: [clips["red"]] if order.search == ("a",) else [clips["green"]]
+    here.eye.sees = lambda wanted, picture: wanted != HARM and picture.name != "preview-red.jpg"
+    assert item(await shoot(await here.begin(), "a")) == "green"
+
+
+async def test_when_no_words_find_anything_the_video_is_held(world: Make) -> None:
+    here = world()
+    here.writer.answers["search_words"] = [{"phrases": ["one"]}, {"phrases": ["two"]}, {"phrases": ["three"]}]
+    with pytest.raises(Held, match=r"Shot 1 \(A a thing\) could not be made. Stand-in shot: It has nothing"):
+        await shoot(await here.begin(), "a")
+    assert len(here.footage.planned) == 3
+
+
+async def test_a_source_that_is_busy_is_trouble_and_not_the_end(world: Make) -> None:
+    here = world()
+
+    async def busy(order: Order, out_dir: Path) -> Plan:
+        return Plan(why_not="It is busy.", ask_again=True)
+
+    here.footage.plan = busy  # type: ignore[method-assign]
+    with pytest.raises(Trouble, match="It is busy."):
+        await shoot(await here.begin(), "a")
+
+
+async def test_footage_with_a_warning_about_a_person_is_left_out(world: Make) -> None:
+    here = world("red")
+    here.footage.source = {"warnings": ("People in it may have rights of their own, such as to their likeness.",)}
+    with pytest.raises(Held):
+        await shoot(await here.begin(), "a")
+    assert here.footage.orders == []
+
+
+# --- Several shots
+
+
+async def test_two_shots_never_show_the_same_footage(world: Make) -> None:
+    here = world("red", "green", "blue")
+    at = await here.begin()
+    takes = await asyncio.gather(shoot(at, "a"), shoot(at, "b"))
+    takes.append(await shoot(at, "c"))
+    assert {item(take) for take in takes} == {"red", "green", "blue"}
+
+
+async def test_of_two_workers_that_pick_the_same_footage_the_later_one_yields(world: Make, tmp_path: Path) -> None:
+    here = world("red", "green")
+    at = await here.begin()
+    other = step(bench(tmp_path / "2", [here.footage, here.eye, here.writer], store=at.store), await at.video())
+    takes = await asyncio.gather(shoot(at, "a"), shoot(other, "b"))
+    assert {item(take) for take in takes} == {"red", "green"}
+    yielded = [take for take in await at.takes() if take.state == "refused"]
+    assert [take.reason for take in yielded] == ["Another shot of this video already shows this footage."]
+
+
+async def test_a_person_may_choose_the_same_footage_twice(world: Make, clips: dict[str, Path]) -> None:
+    here = world("red", "green")
+    at = await here.begin()
+    first = await shoot(at, "a")
+    video = await at.store.change(
+        first.production_id, expected_revision=1, changes=[ChooseTake(take_id=first.take_id)], changed_by="owner"
+    )
+    assert video.shots[0].chosen == first.take_id
+    assert item(await shoot(at, "b")) == "green"
+
+
+async def test_a_redone_shot_gets_other_footage_and_leaves_the_rest(world: Make) -> None:
+    here = world("red", "green", "blue")
+    at = await here.begin()
+    before = [await shoot(at, name) for name in "abc"]
+    await at.store.change(
+        at.production_id, expected_revision=1, changes=[RedoShot(shot_id="b", note="closer")], changed_by="owner"
+    )
+    assert await shots_to_make(at) == ("b",)
+    here.footage.clips.append(here.footage.clips[0].with_name("long.mp4"))
+    again = await shoot(at, "b")
+    assert (item(again), again.order.style) == ("long", "documentary. closer")
+    takes = await at.takes()
+    assert [take.file_sha256 for take in takes[:3]] == [take.file_sha256 for take in before]
+    assert len(takes) == 4
+
+
+async def test_a_take_that_became_too_short_is_made_again(world: Make) -> None:
+    here = world("red", "long")
+    at = await here.begin()
+    await shoot(at, "a")
+    video = await at.video()
+    # With one shot instead of three it has to last all of the 12 seconds.
+    await at.store.save(video.model_copy(update={"shots": video.shots[:1]}))
+    assert await shots_to_make(at) == ("a",)
+    assert item(await shoot(at, "a")) == "long"
+
+
+# --- Paid clips
+
+
+class PaidClips(Footage):
+    """A maker that asks a dollar tenth for each clip."""
+
+    def __init__(self, clips: Sequence[Path]) -> None:
+        super().__init__(clips, "paid-maker", name="Paid maker", origin="generated", charge=PAID, cancel="any_time")
+
+    async def plan(self, order: Order, out_dir: Path) -> Plan:
+        clip = self.clips[len(self.orders) % len(self.clips)]
+        return Plan(options=(Option(settings={"clip": str(clip)}, price_micros=DOLLAR // 10),))
+
+    async def make(self, order: Any, option: Option, key: str, out_dir: Path) -> Job:
+        job = await super().make(order, option, key, out_dir)
+        return job.model_copy(update={"charged_micros": option.price_micros})
+
+
+def paid(**tools: tuple[str, ...]) -> VideoSettings:
+    return VideoSettings(music="none", tools=tools or {"shot": ("paid-maker",)}, item_limit_micros=DOLLAR)
+
+
+async def test_a_second_paid_take_leaves_enough_for_the_other_shots(tmp_path: Path, clips: dict[str, Path]) -> None:
+    maker = PaidClips([clips["still"], clips["red"]])
+    here = World(tmp_path, [maker])
+    # Enough for four clips: one for each shot and one more.
+    at = await here.begin(4 * DOLLAR // 10, settings=paid())
+    assert (await shoot(at, "a")).state == "ready"
+    assert maker.orders[1].avoid == "a still picture"
+    # Now the first clip for b does not turn out, and only the money for c is left.
+    maker.clips = [clips["still"]]
+    with pytest.raises(Held, match="It would cost \\$0.10, and there is no money left."):
+        await shoot(at, "b")
+    assert await at.store.left_micros(at.production_id) == DOLLAR // 10
+
+
+async def test_a_paid_clip_that_nobody_could_check_is_not_bought_again(tmp_path: Path, clips: dict[str, Path]) -> None:
+    maker = PaidClips([clips["red"]])
+    here = World(tmp_path, [maker])
+    here.eye.by_itself = None
+    at = await here.begin(DOLLAR, settings=paid())
+    with pytest.raises(Held, match="was made but could not be checked"):
+        await shoot(at, "a")
+    assert len(maker.orders) == 1
+
+
+async def test_an_eye_that_is_out_leaves_the_paid_clip_to_be_checked_later(
+    tmp_path: Path, clips: dict[str, Path]
+) -> None:
+    maker = PaidClips([clips["red"]])
+    here = World(tmp_path, [maker])
+    make = here.eye.make
+
+    async def out(*_: Any) -> Job:
+        return Job(job_id="x", state="failed", reason="The eye is busy.", again="later")
+
+    here.eye.make = out  # type: ignore[method-assign]
+    at = await here.begin(DOLLAR, settings=paid())
+    with pytest.raises(Trouble, match="The eye is busy."):
+        await shoot(at, "a")
+    assert [take.state for take in await at.takes()] == ["working"]
+    here.eye.make = make  # type: ignore[method-assign]
+    assert (await shoot(at, "a")).state == "ready"
+    assert (len(maker.orders), len(await at.takes())) == (1, 1)
+
+
+async def test_a_paid_maker_is_the_next_choice_when_footage_does_not_show_it(
+    tmp_path: Path, clips: dict[str, Path]
+) -> None:
+    maker = PaidClips([clips["red"]])
+    here = World(tmp_path, [Footage([clips["green"]]), maker])
+    here.eye.sees = lambda wanted, picture: wanted != HARM and not picture.name.startswith("preview")
+    at = await here.begin(DOLLAR, settings=paid(shot=("stand-in-shot", "paid-maker")))
+    assert (await shoot(at, "a")).tool_id == "paid-maker"
+    assert here.footage.orders == []
+
+
+async def test_a_wrong_file_from_a_maker_is_no_clip(world: Make) -> None:
+    here = world("red")
+
+    async def text(order: Any, option: Option, key: str, out_dir: Path) -> Job:
+        (out_dir / "clip.mp4").write_text("not a clip")
+        return Job(job_id=key, state="done", files=(MadeFile(path=out_dir / "clip.mp4", media_type="video/mp4"),))
+
+    here.footage.make = text  # type: ignore[method-assign]
+    at = await here.begin()
+    with pytest.raises(Held):
+        await shoot(at, "a")
+    assert [names(take) for take in await at.takes()] == [{"plays": "fail"}]
+
