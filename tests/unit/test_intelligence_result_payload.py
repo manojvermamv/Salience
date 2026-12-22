@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import builtins
 import json
 from collections.abc import Awaitable, Callable
 from datetime import timedelta
@@ -15,7 +16,9 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+from temporalio.api.failure.v1 import Failure
 from temporalio.client import WorkflowHistory
+from temporalio.converter import DataConverter
 from temporalio.exceptions import ActivityError, ApplicationError, RetryState, TimeoutError, TimeoutType
 from temporalio.testing import ActivityEnvironment
 from temporalio.worker import Replayer
@@ -44,9 +47,11 @@ RELEVANCE: dict[str, Any] = {
     ],
 }
 NONE_ABOUT: dict[str, Any] = {**RELEVANCE, "outcome": "none_about_topic", "about": 0, "not_about": 2}
-NOT_CHECKED: dict[str, Any] = {
-    **RELEVANCE, "outcome": "not_checked", "found": 2, "about": 0, "not_about": 0, "unchecked": 2, "left_out": [],
+UNDECIDED: dict[str, Any] = {
+    **RELEVANCE, "outcome": "undecided", "about": 0, "not_about": 0, "unchecked": 2, "left_out": [],
 }
+CHECK_UNAVAILABLE: dict[str, Any] = {**UNDECIDED, "outcome": "check_unavailable", "judge_id": "", "topic_meaning": ""}
+NO_TEXT: dict[str, Any] = {**CHECK_UNAVAILABLE, "outcome": "no_text"}
 
 
 def test_result_payload_always_has_claim_ids() -> None:
@@ -205,11 +210,55 @@ def test_failure_reason_skips_an_inner_error_without_words() -> None:
     assert _failure_reason(error) == "structured RSS search exceeded its total time budget"
 
 
-def test_failure_reason_without_an_application_error_is_the_innermost_type() -> None:
-    timeout = TimeoutError("activity StartToClose timeout", type=TimeoutType.START_TO_CLOSE, last_heartbeat_details=[])
-    error = _activity_error(timeout)
+@pytest.mark.parametrize("kind", [TimeoutType.START_TO_CLOSE, TimeoutType.HEARTBEAT])
+def test_failure_reason_of_a_stage_temporal_gave_up_waiting_for_is_plain(kind: TimeoutType) -> None:
+    error = _activity_error(TimeoutError("activity timeout", type=kind, last_heartbeat_details=[]))
 
-    assert _failure_reason(error) == "TimeoutError"
+    assert _failure_reason(error) == "it took too long"
+
+
+def test_failure_reason_without_an_application_error_is_the_innermost_type() -> None:
+    assert _failure_reason(_activity_error()) == "ActivityError"
+
+
+async def _run_out_of_time() -> None:
+    """Fail as an agent that uses up its own time does."""
+    async with asyncio.timeout(0):
+        await asyncio.sleep(1)
+
+
+async def _run_out_of_time_with_words() -> None:
+    try:
+        await _run_out_of_time()
+    except builtins.TimeoutError as error:
+        raise RuntimeError("structured RSS search exceeded its total time budget") from error
+
+
+async def _fail_without_words() -> None:
+    raise AssertionError
+
+
+@pytest.mark.parametrize(
+    ("fail", "reason"),
+    [
+        (_run_out_of_time, "it took too long"),
+        (_run_out_of_time_with_words, "structured RSS search exceeded its total time budget"),
+        (_fail_without_words, "AssertionError"),
+    ],
+)
+def test_failure_reason_of_what_an_activity_raised_as_temporal_hands_it_over(
+    fail: Callable[[], Awaitable[None]], reason: str
+) -> None:
+    # Temporal's SDK gives a failure that had no message one of its own, "Application error".
+    converter = DataConverter.default
+    failure = Failure()
+    try:
+        asyncio.run(fail())  # type: ignore[arg-type]
+    except Exception as raised:
+        converter.failure_converter.to_failure(raised, converter.payload_converter, failure)
+    handed_over = converter.failure_converter.from_failure(failure, converter.payload_converter)
+
+    assert _failure_reason(_activity_error(handed_over)) == reason
 
 
 def test_failure_reason_without_any_words_is_the_raised_types_name() -> None:
@@ -363,12 +412,14 @@ class _Stages:
         self.options: dict[str, dict[str, Any]] = {}
         self.completed_with: dict[str, Any] = {}
         self.patches: list[str] = []
+        # Patches a run being replayed was recorded without.
+        self.recorded_without: set[str] = set()
         monkeypatch.setattr(intelligence.workflow, "execute_activity", self._execute)
         monkeypatch.setattr(intelligence.workflow, "patched", self._patched)
 
     def _patched(self, patch: str) -> bool:
         self.patches.append(patch)
-        return True
+        return patch not in self.recorded_without
 
     async def _execute(self, name: str, argument: Any = None, **options: Any) -> Any:
         stage = name.removeprefix("salience.intelligence.")
@@ -385,14 +436,21 @@ class _Stages:
         asyncio.run(IntelligenceLoopWorkflow().run(_request(video)))
 
 
+FETCH_TIME_BUDGET = "structured-rss-fetch-time-budget-v1"
+RELEVANCE_REFUSAL = "research-relevance-refusal-v1"
 ALL_STAGES = ["fetch", "normalize", "rank", "strategy", "queue", "packages", "claims", "brief", "complete"]
 
 
 @pytest.mark.parametrize("video", [False, True], ids=["standard", "video"])
 @pytest.mark.parametrize(
     ("relevance", "reason"),
-    [(NONE_ABOUT, "research_none_about_topic"), (NOT_CHECKED, "research_relevance_not_checked")],
-    ids=["none-about", "not-checked"],
+    [
+        (NONE_ABOUT, "research_none_about_topic"),
+        (UNDECIDED, "research_relevance_not_checked"),
+        (CHECK_UNAVAILABLE, "research_relevance_not_checked"),
+        (NO_TEXT, "research_relevance_not_checked"),
+    ],
+    ids=["none-about", "undecided", "check-unavailable", "no-text"],
 )
 def test_a_run_with_nothing_on_topic_is_refused_after_its_fetch(
     monkeypatch: pytest.MonkeyPatch, video: bool, relevance: dict[str, Any], reason: str
@@ -403,6 +461,18 @@ def test_a_run_with_nothing_on_topic_is_refused_after_its_fetch(
     assert stages.scheduled == ["fetch", "complete"]
     assert stages.completed_with["denial_reason"] == reason
     assert stages.completed_with["research_relevance"] == relevance
+    # Older code refused such a video run too, so only a standard run needs a marker to replay as it was recorded.
+    assert stages.patches == [FETCH_TIME_BUDGET if video else RELEVANCE_REFUSAL]
+
+
+def test_a_standard_run_recorded_without_the_refusal_goes_on_as_it_did(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Older code handled the workflow while newer code ran its fetch, as in an upgrade one worker at a time.
+    stages = _Stages(monkeypatch, {"research_relevance": NONE_ABOUT})
+    stages.recorded_without = {RELEVANCE_REFUSAL}
+    stages.run()
+
+    assert stages.scheduled == ALL_STAGES
+    assert "denial_reason" not in stages.completed_with
 
 
 @pytest.mark.parametrize("video", [False, True], ids=["standard", "video"])
@@ -418,13 +488,14 @@ def test_an_unreadable_relevance_record_with_no_sources_counts_as_not_checked(
 
 @pytest.mark.parametrize("video", [False, True], ids=["standard", "video"])
 def test_a_run_with_a_source_goes_on_whatever_was_left_out(monkeypatch: pytest.MonkeyPatch, video: bool) -> None:
-    # A source without any text is not judged, so it can remain when no judged one was about the topic.
+    # The refusal is only for a run left with no source, whatever its record says.
     for relevance in (RELEVANCE, NONE_ABOUT):
         stages = _Stages(monkeypatch, {"observations": [{"evidence_id": "e"}], "research_relevance": relevance})
         stages.run(video=video)
 
         assert stages.scheduled == ALL_STAGES
         assert "denial_reason" not in stages.completed_with
+        assert RELEVANCE_REFUSAL not in stages.patches
 
 
 def test_a_run_without_a_relevance_record_takes_the_old_path(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -437,6 +508,7 @@ def test_a_run_without_a_relevance_record_takes_the_old_path(monkeypatch: pytest
     standard.run()
     assert standard.scheduled == ALL_STAGES
     assert "denial_reason" not in standard.completed_with
+    assert RELEVANCE_REFUSAL not in video.patches + standard.patches
 
 
 @pytest.mark.parametrize("video", [False, True], ids=["standard", "video"])
@@ -456,9 +528,6 @@ def test_fetch_may_take_two_minutes_but_never_goes_quiet_for_ten_seconds(
         assert stages.options[stage].get("heartbeat_timeout") is None
 
 
-FETCH_TIME_BUDGET = "structured-rss-fetch-time-budget-v1"
-
-
 def _payloads(*values: Any) -> dict[str, Any]:
     encoding = base64.b64encode(b"json/plain").decode()
     return {
@@ -469,10 +538,14 @@ def _payloads(*values: Any) -> dict[str, Any]:
     }
 
 
-def _recorded_history(
-    request: IntelligenceLoopRequest, stages: list[tuple[str, Any]], *, patches: tuple[str, ...] = ()
-) -> WorkflowHistory:
-    """A finished research run's history as Temporal keeps it: each stage it scheduled, with that stage's result."""
+PATCHED = "patched"
+
+
+def _recorded_history(request: IntelligenceLoopRequest, steps: list[tuple[str, Any]]) -> WorkflowHistory:
+    """A finished research run's history as Temporal keeps it: each stage it scheduled, with that stage's result.
+
+    A `(PATCHED, name)` step is the marker the workflow left there for that patch.
+    """
     events: list[dict[str, Any]] = []
 
     def add(kind: str, attributes: dict[str, Any]) -> str:
@@ -509,15 +582,21 @@ def _recorded_history(
         },
     )
     turn = workflow_turn()
-    for patch in patches:
-        marker = {"patch-data": _payloads({"id": patch, "deprecated": False})}
-        add("MARKER_RECORDED", {"markerName": "core_patch", "details": marker, "workflowTaskCompletedEventId": turn})
-        add("UPSERT_WORKFLOW_SEARCH_ATTRIBUTES", {"workflowTaskCompletedEventId": turn, "searchAttributes": {}})
-    for number, (stage, result) in enumerate(stages, start=1):
+    scheduled_stages = 0
+    for stage, result in steps:
+        if stage == PATCHED:
+            marker = {"patch-data": _payloads({"id": result, "deprecated": False})}
+            add(
+                "MARKER_RECORDED",
+                {"markerName": "core_patch", "details": marker, "workflowTaskCompletedEventId": turn},
+            )
+            add("UPSERT_WORKFLOW_SEARCH_ATTRIBUTES", {"workflowTaskCompletedEventId": turn, "searchAttributes": {}})
+            continue
+        scheduled_stages += 1
         scheduled = add(
             "ACTIVITY_TASK_SCHEDULED",
             {
-                "activityId": str(number),
+                "activityId": str(scheduled_stages),
                 "activityType": {"name": f"salience.intelligence.{stage}"},
                 "taskQueue": {"name": "q"},
                 "startToCloseTimeout": "10s",
@@ -530,7 +609,7 @@ def _recorded_history(
             {"scheduledEventId": scheduled, "startedEventId": started, "result": _payloads(result)},
         )
         turn = workflow_turn()
-    add("WORKFLOW_EXECUTION_COMPLETED", {"result": _payloads(stages[-1][1]), "workflowTaskCompletedEventId": turn})
+    add("WORKFLOW_EXECUTION_COMPLETED", {"result": _payloads(steps[-1][1]), "workflowTaskCompletedEventId": turn})
     return WorkflowHistory.from_json("recorded", {"events": events})
 
 
@@ -539,10 +618,10 @@ OLD_RESULT = {"state": "completed", "job_id": "j", "trace_id": "t"}
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("patches", [(), (FETCH_TIME_BUDGET,)], ids=["before-time-budget", "with-time-budget"])
-async def test_a_refused_video_run_from_before_this_record_still_replays(patches: tuple[str, ...]) -> None:
+@pytest.mark.parametrize("patches", [[], [(PATCHED, FETCH_TIME_BUDGET)]], ids=["before-time-budget", "with-time-budget"])
+async def test_a_refused_video_run_from_before_this_record_still_replays(patches: list[tuple[str, Any]]) -> None:
     history = _recorded_history(
-        _request(video=True), [("fetch", {"observations": []}), ("complete", OLD_RESULT)], patches=patches
+        _request(video=True), [*patches, ("fetch", {"observations": []}), ("complete", OLD_RESULT)]
     )
 
     await Replayer(workflows=[IntelligenceLoopWorkflow]).replay_workflow(history)
@@ -554,5 +633,27 @@ async def test_a_standard_run_from_before_this_record_still_replays(observations
     # Such a run went through every stage whatever its fetch found.
     stages = [(stage, {"observations": observations}) for stage in ALL_STAGES[:-1]]
     history = _recorded_history(_request(), [*stages, ("complete", OLD_RESULT)])
+
+    await Replayer(workflows=[IntelligenceLoopWorkflow]).replay_workflow(history)
+
+
+FETCHED_NONE_ABOUT = {"observations": [], "research_relevance": NONE_ABOUT}
+
+
+@pytest.mark.asyncio
+async def test_a_standard_run_that_went_on_with_nothing_on_topic_still_replays() -> None:
+    # Recorded without the refusal's marker: newer code ran the fetch, older code went on after it.
+    stages = [(stage, FETCHED_NONE_ABOUT) for stage in ALL_STAGES[:-1]]
+    history = _recorded_history(_request(), [*stages, ("complete", OLD_RESULT)])
+
+    await Replayer(workflows=[IntelligenceLoopWorkflow]).replay_workflow(history)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("video", [False, True], ids=["standard", "video"])
+async def test_a_run_refused_with_nothing_on_topic_replays(video: bool) -> None:
+    fetched = ("fetch", FETCHED_NONE_ABOUT)
+    steps = [(PATCHED, FETCH_TIME_BUDGET), fetched] if video else [fetched, (PATCHED, RELEVANCE_REFUSAL)]
+    history = _recorded_history(_request(video=video), [*steps, ("complete", OLD_RESULT)])
 
     await Replayer(workflows=[IntelligenceLoopWorkflow]).replay_workflow(history)

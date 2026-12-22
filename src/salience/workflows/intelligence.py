@@ -20,6 +20,7 @@ from uuid import NAMESPACE_URL, uuid5
 from temporalio import activity, workflow
 from temporalio.common import RetryPolicy
 from temporalio.exceptions import ActivityError, ApplicationError, is_cancelled_exception
+from temporalio.exceptions import TimeoutError as StageTimeoutError
 from temporalio.worker import Worker
 
 from salience.agents.execution import AgentInvocation, AgentService
@@ -40,11 +41,16 @@ INTELLIGENCE_WORKFLOW_TYPE = "IntelligenceLoopWorkflow"
 MAX_INTELLIGENCE_ATTEMPTS = 3
 # Runs started before this patch end a failed stage by failing the workflow, and replay that way.
 FAILURE_RECORDED_PATCH = "intelligence-failure-recorded-v1"
+# Standard runs that older code took past a fetch with nothing on topic went on, and replay that way.
+RELEVANCE_REFUSAL_PATCH = "research-relevance-refusal-v1"
 # Fetching reads the sources and has them judged, which takes a while; the heartbeats show it is still going, so a
 # worker that died is noticed long before the time is up.
 FETCH_TIMEOUT_SECONDS = 120
 FETCH_HEARTBEAT_TIMEOUT_SECONDS = 10
 FETCH_HEARTBEAT_SECONDS = 3
+TOOK_TOO_LONG = "it took too long"
+# What Temporal's SDK gives as the message of a failure that had none.
+_NO_MESSAGE = "Application error"
 
 
 @dataclass(frozen=True)
@@ -712,7 +718,10 @@ class IntelligenceLoopWorkflow:
                     )
                     if not payload["observations"] and not self._cancellation_requested:
                         denial_reason = _nothing_fetched_reason(request, payload)
-                        if denial_reason is not None:
+                        # A video run left with no source was always refused, so only a standard run asks.
+                        if denial_reason is not None and (
+                            request.video_intent is not None or workflow.patched(RELEVANCE_REFUSAL_PATCH)
+                        ):
                             payload["denial_reason"] = denial_reason
                             break
                 else:
@@ -940,20 +949,29 @@ def _result_payload(result: IntelligenceLoopResult) -> dict[str, object]:
 
 
 def _failure_reason(error: BaseException) -> str:
-    """Why a stage failed, in the failure's own words: the innermost application error with a message (the
-    exception an activity raised, or what it wrapped), else the type the innermost one says was raised, else
-    the innermost error's type name."""
+    """Why a stage failed, to follow "did not finish:". A stage Temporal gave up waiting for took too long.
+    Otherwise the failure's own words: the innermost application error with a message (the exception an activity
+    raised, or what it wrapped). Without words, a time limit of the activity's own that ran out took too long, and
+    anything else is named by the type the innermost error says was raised, or by its own type."""
     reason = ""
-    raised_type = ""
+    raised_types: list[str] = []
     innermost = error
     cause: BaseException | None = error
     while cause is not None:
         innermost = cause
+        if isinstance(cause, StageTimeoutError):
+            return TOOK_TOO_LONG
         if isinstance(cause, ApplicationError):
-            reason = cause.message or reason
-            raised_type = cause.type or raised_type
+            if cause.message != _NO_MESSAGE:
+                reason = cause.message or reason
+            if cause.type:
+                raised_types.append(cause.type)
         cause = cause.__cause__
-    return without_url_secrets(reason) or raised_type or type(innermost).__name__
+    if reason:
+        return without_url_secrets(reason)
+    if "TimeoutError" in raised_types:
+        return TOOK_TOO_LONG
+    return raised_types[-1] if raised_types else type(innermost).__name__
 
 
 def _research_plan_status(payload: dict[str, Any]) -> str | None:
