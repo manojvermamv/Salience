@@ -6,6 +6,7 @@ from uuid import uuid4
 import pytest
 from temporalio import activity, workflow
 from temporalio.client import Client, WorkflowFailureError
+from temporalio.exceptions import ActivityError
 from temporalio.worker import Replayer, Worker
 
 from salience.agents.fixtures import fixture_agent_service
@@ -148,6 +149,42 @@ async def test_research_run_whose_fetch_fails_is_recorded_failed_with_its_cause(
     snapshot = await store.job_snapshot(str(run.job_id))
     assert snapshot is not None
     assert (snapshot.state, snapshot.output_payload) == ("failed", {"denial_reason": REFUSED})
+    await Replayer(workflows=[IntelligenceLoopWorkflow]).replay_workflow(await handle.fetch_history())
+
+
+@pytest.mark.asyncio
+async def test_research_run_that_cannot_be_recorded_failed_still_ends() -> None:
+    database_url = os.environ["TEST_DATABASE_URL"]
+    client = await Client.connect(os.environ["TEST_TEMPORAL_TARGET"])
+    queue = f"salience-no-job-{uuid4()}"
+    worker = build_intelligence_worker(
+        client,
+        task_queue=queue,
+        state=IntelligenceWorkflowState(
+            store=CanonicalJobStore(database_url),
+            repository=IntelligenceRepository(database_url),
+            agents=fixture_agent_service(),
+        ),
+    )
+    async with worker:
+        # No job row: the stage fails for want of one, and so would every attempt to record the failure.
+        handle = await client.start_workflow(
+            IntelligenceLoopWorkflow.run,
+            IntelligenceLoopRequest(workspace_id="w", content_program_id="p", niche="n", idempotency_key="k"),
+            id=f"no-job-{uuid4()}",
+            task_queue=queue,
+        )
+        try:
+            with pytest.raises(WorkflowFailureError) as failed:
+                await asyncio.wait_for(handle.result(), timeout=20)
+        except TimeoutError:
+            await handle.terminate("the test run did not end")
+            raise
+
+    # It ends with the stage's own failure.
+    cause = failed.value.cause
+    assert isinstance(cause, ActivityError)
+    assert cause.activity_type == "salience.intelligence.fetch"
     await Replayer(workflows=[IntelligenceLoopWorkflow]).replay_workflow(await handle.fetch_history())
 
 

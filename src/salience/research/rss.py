@@ -21,6 +21,7 @@ from salience.research.contracts import (
     SourceFetchError,
     SourceFetchRequest,
     VideoResearchRequest,
+    without_url_secrets,
 )
 from salience.research.http import bounded_get, rate_limit_metadata
 
@@ -143,7 +144,7 @@ class ConfiguredRssResearchConnector:
                 except (SourceFetchError, httpx.HTTPError, NetworkScopeDenied) as error:
                     # One URL that cannot be read (refused, unreachable, or redirected off the list) is one failed
                     # source; the others are still read.
-                    failures.append(str(error) or type(error).__name__)
+                    failures.append(without_url_secrets(str(error)) or type(error).__name__)
                     continue
                 succeeded = True
                 findings.extend(_research_finding(item, niche) for item in items)

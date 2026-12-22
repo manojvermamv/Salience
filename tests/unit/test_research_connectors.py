@@ -346,6 +346,30 @@ async def test_every_feed_failing_names_each_cause() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("location", "quoted"),
+    [
+        ("https://consent.example/agree?key=secret", "https://consent.example/agree"),
+        ("https://consent.example/agree#secret", "https://consent.example/agree"),
+        # A redirect header is not necessarily encoded.
+        ("https://consent.example/agree?q=two words&key=secret", "https://consent.example/agree"),
+        ("https://name:secret@consent.example/agree?key=secret", "https://consent.example/agree"),
+    ],
+    ids=["query", "fragment", "query-with-spaces", "user-info"],
+)
+async def test_a_refused_redirect_is_quoted_without_what_could_be_a_credential(location: str, quoted: str) -> None:
+    connector = _feeds(lambda request: httpx.Response(302, headers={"location": location}))
+    connector._feed_urls = ("https://bad.example/rss.xml", "https://bad.example/other.xml")
+
+    with pytest.raises(SourceFetchError) as failed:
+        await connector.research("garden")
+
+    # Each failed URL is still named.
+    refusal = f"research URL is outside the configured network scope: {quoted}"
+    assert str(failed.value) == f"{refusal}; {refusal}"
+
+
+@pytest.mark.asyncio
 async def test_a_transport_error_without_a_message_is_named_by_its_type() -> None:
     def route(request: httpx.Request) -> httpx.Response:
         raise httpx.ReadTimeout("", request=request)

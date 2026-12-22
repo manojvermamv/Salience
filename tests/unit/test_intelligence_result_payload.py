@@ -164,3 +164,27 @@ def test_failure_reason_without_an_application_error_is_the_innermost_type() -> 
     error = _activity_error(timeout)
 
     assert _failure_reason(error) == "TimeoutError"
+
+
+def test_failure_reason_without_any_words_is_the_raised_types_name() -> None:
+    # A bare assert reaches the workflow as an ApplicationError with no message and the raised type's name.
+    error = _activity_error(
+        ApplicationError("", type="RuntimeError"),
+        ApplicationError("", type="AssertionError"),
+    )
+
+    assert _failure_reason(error) == "AssertionError"
+
+
+def test_failure_reason_quotes_a_url_without_its_query_or_fragment() -> None:
+    error = _activity_error(
+        ApplicationError(
+            "research URL is outside the configured network scope: "
+            "https://user:secret@consent.example/agree?key=secret#secret",
+            type="NetworkScopeDenied",
+        )
+    )
+
+    assert _failure_reason(error) == (
+        "research URL is outside the configured network scope: https://consent.example/agree"
+    )

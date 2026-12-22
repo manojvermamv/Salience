@@ -1,3 +1,4 @@
+import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Protocol, runtime_checkable
@@ -9,6 +10,15 @@ class NetworkScopeDenied(PermissionError):
 
 class SourceFetchError(RuntimeError):
     """A bounded source failure that cannot be converted into a signal."""
+
+
+_QUOTED_URL = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)(?:[^/\s?#]*@)?([^\s?#]*)(?:[?#].*)?", re.DOTALL)
+
+
+def without_url_secrets(failure: str) -> str:
+    """A failure's text fit to record: a URL it quotes keeps its scheme, host and path, not what may be a
+    credential (user info, query, fragment). A query ends the text with it, since it may hold spaces."""
+    return _QUOTED_URL.sub(r"\1\2", failure)
 
 
 @dataclass(frozen=True)

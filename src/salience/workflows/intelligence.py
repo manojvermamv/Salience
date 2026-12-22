@@ -30,7 +30,7 @@ from salience.intelligence.repository import IntelligenceRepository
 from salience.intelligence.scoring import OpportunityRanker
 from salience.intelligence.video_intent import VideoIntent
 from salience.intelligence.signals import CanonicalSignal, SignalDeduplicator, SignalSupport, normalize_fetched_source
-from salience.research.contracts import FetchedSource
+from salience.research.contracts import FetchedSource, without_url_secrets
 from salience.workflows.persistence import CanonicalJobStore, CanonicalRun
 
 
@@ -707,9 +707,12 @@ class IntelligenceLoopWorkflow:
                     "salience.intelligence.fail",
                     _failure_reason(error),
                     start_to_close_timeout=timedelta(seconds=10),
+                    # No job row: there is nothing to record on, however often it is tried.
+                    retry_policy=RetryPolicy(non_retryable_error_types=["KeyError"]),
                 )
             except ActivityError:
-                # A worker that records no failed runs (the legacy lane) refuses; the run fails as it did before.
+                # The failure cannot be recorded (the legacy lane refuses; a run may have no job row), so the run
+                # fails as it did before.
                 raise error
         if self._cancellation_requested:
             return await workflow.execute_activity(
@@ -890,16 +893,19 @@ def _result_payload(result: IntelligenceLoopResult) -> dict[str, object]:
 
 def _failure_reason(error: BaseException) -> str:
     """Why a stage failed, in the failure's own words: the innermost application error with a message (the
-    exception an activity raised, or what it wrapped), else the innermost error's type name."""
+    exception an activity raised, or what it wrapped), else the type the innermost one says was raised, else
+    the innermost error's type name."""
     reason = ""
+    raised_type = ""
     innermost = error
     cause: BaseException | None = error
     while cause is not None:
         innermost = cause
-        if isinstance(cause, ApplicationError) and cause.message:
-            reason = cause.message
+        if isinstance(cause, ApplicationError):
+            reason = cause.message or reason
+            raised_type = cause.type or raised_type
         cause = cause.__cause__
-    return reason or type(innermost).__name__
+    return without_url_secrets(reason) or raised_type or type(innermost).__name__
 
 
 def _research_plan_status(payload: dict[str, Any]) -> str | None:
