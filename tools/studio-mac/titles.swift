@@ -72,7 +72,7 @@ struct Lettering {
   init(_ card: Titles.Order.Card, _ order: Titles.Order) throws {
     (width, height) = (order.width, order.height)
     safe = safeArea(width: Double(width), height: Double(height))
-    // Fonts that come with macOS and may be used in what one publishes, unlike the system's own.
+    // Avenir Next comes with every Mac. The system's own font is meant for the screens of apps.
     style =
       switch card.role {
       case .caption: Style(size: 0.056, tallest: 0.45, font: "AvenirNext-Heavy", place: 0)

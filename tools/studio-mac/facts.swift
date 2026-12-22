@@ -157,7 +157,7 @@ private let whole: [String: Double] = ["half": 0.5, "twice": 2, "double": 2, "tr
 
 /// Every number by its value, so that "2,000", "2000" and "two thousand" are the same. "One" alone is left out, since
 /// it mostly stands for a thing: "a faulty one".
-private func numbers(in text: String) -> [String] {
+func numbers(in text: String) -> [String] {
   var found: [Double] = []
   var closed = 0.0  // the "two thousand" of "two thousand and twenty five"
   var open: Double?  // the "twenty" of it, that a "five" can still join

@@ -128,10 +128,18 @@ private func look(at image: CGImage, for wanted: String) async throws -> (shows:
         to: "Does the picture clearly show this: \(oneLine(wanted))?", generating: Match.self, options: steady(40)
       ).content.matches
     }
-    return (shows, matches)
+    return (shows, matches && !isAnotherCount(shows, than: wanted))
   } catch let refusal as Refusal where refusal.again == .never {
     return (shows.isEmpty ? refusal.sentence : shows, false)
   }
+}
+
+/// Whether the model counted something else than what is wanted: it said "three blue eggs", and then yes to two eggs.
+private func isAnotherCount(_ shows: String, than wanted: String) -> Bool {
+  let asked = Set(numbers(in: wanted)).intersection((2...20).map(String.init))
+  let alone = shows.range(of: #"\b(?:one|single|alone)\b"#, options: [.regularExpression, .caseInsensitive]) != nil
+  let counted = Set(numbers(in: shows) + (alone ? ["1"] : []))
+  return !asked.isEmpty && !counted.isEmpty && asked.isDisjoint(with: counted)
 }
 
 // --- Whether it is the same one

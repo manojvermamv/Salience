@@ -197,6 +197,8 @@ private let strictly = """
 private func added(by line: String, to facts: [String]) async throws -> String? {
   let line = oneLine(line)
   let facts = facts.map(oneLine)
+  let known = Set(facts.flatMap(sentences))
+  if sentences(in: line).allSatisfy(known.contains) { return nil }  // the claim's own words
   let new = newNumbersAndNames(in: line, facts: facts)
   if !new.isEmpty { return new.joined(separator: ", ") }
   if let unlike = otherwiseCareful(line, facts: facts) { return unlike }

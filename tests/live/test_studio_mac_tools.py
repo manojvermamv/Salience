@@ -494,6 +494,7 @@ def eye(pictures: list[Path], wanted: str, clip: Path | None = None, same_as: li
         ("Piano", "hands playing a piano", False),
         ("Nest", "blue eggs in a nest", True),
         ("Nest", "five white eggs in a nest", False),
+        ("Nest", "two eggs in a nest", False),
         ("Guitar", "a violin", False),
         ("Chalk", "a teacher writing on a blackboard", False),
     ],
