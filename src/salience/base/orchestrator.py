@@ -14,6 +14,7 @@ from salience.api.dependencies import (
     ControlCreativeRun,
     ControlPlane,
     ControlPublicationRun,
+    research_claim_ids,
 )
 from salience.base import policy
 from salience.base.approvals import ApprovalService, apply_claim_decision
@@ -765,10 +766,9 @@ class Orchestrator:
         run = await self._control.get_intelligence(job_id) if job_id else None
         if run is None:
             return RESEARCH_RUN_NOT_FOUND
-        listed = run.output.get("claim_ids")
-        if not isinstance(listed, list):
+        claim_ids = research_claim_ids(run.output)
+        if claim_ids is None:
             return PRE_UPDATE_RESEARCH
-        claim_ids = [str(claim_id) for claim_id in listed]
         if not claim_ids:
             return []
         found = await self._evidence.claims_for(spec.workspace_id, spec.content_program_id, claim_ids)

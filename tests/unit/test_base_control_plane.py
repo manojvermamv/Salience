@@ -11,6 +11,7 @@ from salience.api.dependencies import (
     ControlIntelligenceRun,
     InMemoryControlPlane,
     TemporalControlPlane,
+    research_claim_ids,
 )
 from salience.base.store import InMemoryEvidence
 from salience.intelligence.checked_brief import CheckedBriefUnavailable
@@ -141,10 +142,35 @@ async def test_unknown_research_run_is_a_key_error(plane_for: Any) -> None:
         await plane_for(None).issue_checked_brief(research_job_id="job-1")
 
 
+@pytest.mark.parametrize(
+    ("output", "expected"),
+    [
+        ({}, None),
+        ({"claim_ids": None}, None),
+        ({"claim_ids": "c1"}, None),
+        ({"claim_ids": [1]}, None),
+        ({"claim_ids": ["c1", None]}, None),
+        ({"claim_ids": []}, []),
+        ({"claim_ids": ["c1", "c2"]}, ["c1", "c2"]),
+    ],
+)
+def test_research_claim_ids_reads_only_a_list_of_strings(
+    output: dict[str, object], expected: list[str] | None
+) -> None:
+    assert research_claim_ids(output) == expected
+
+
+# Each output the evidence gate reads as a pre-update run is one the brief step refuses the same way.
+PRE_UPDATE_OUTPUTS = pytest.mark.parametrize(
+    "claim_ids", [{}, {"claim_ids": None}, {"claim_ids": "c1"}, {"claim_ids": [1]}], ids=["missing", "none", "text", "ints"]
+)
+
+
 @PLANES
+@PRE_UPDATE_OUTPUTS
 @pytest.mark.asyncio
-async def test_pre_update_research_run_is_refused(plane_for: Any) -> None:
-    plane = plane_for(_research_run({"content_brief_id": "brief-1"}))
+async def test_pre_update_research_run_is_refused(plane_for: Any, claim_ids: dict[str, object]) -> None:
+    plane = plane_for(_research_run({"content_brief_id": "brief-1", **claim_ids}))
     with pytest.raises(ValueError) as error:
         await plane.issue_checked_brief(research_job_id="job-1")
     assert str(error.value) == PRE_UPDATE

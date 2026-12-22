@@ -1799,10 +1799,18 @@ async def _research_stalled(env: Env) -> tuple[Cycle, str]:
     return cycle, cycle.data["research_job_id"]
 
 
-def _finish_research(env: Env, job_id: str, *, drop: str | None = None) -> None:
+def _finish_research(env: Env, job_id: str, *, drop: str | None = None, **output_changes: object) -> None:
     run = env.pipeline._intelligence_runs[job_id]
-    output = {key: value for key, value in run.output.items() if key != drop}
+    output = {key: value for key, value in run.output.items() if key != drop} | output_changes
     env.pipeline._intelligence_runs[job_id] = replace(run, state="succeeded", output=output)
+
+
+# The ways a research run's output can fail to list its claim ids; the gate and the brief step read them alike.
+UNLISTED_CLAIMS = pytest.mark.parametrize(
+    "unlisted",
+    [{"drop": "claim_ids"}, {"claim_ids": None}, {"claim_ids": "c1"}, {"claim_ids": [1]}],
+    ids=["missing", "none", "text", "ints"],
+)
 
 
 @pytest.mark.asyncio
@@ -1844,11 +1852,12 @@ async def test_brief_uses_research_claims_as_checked() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["approval", "autonomous"])
-async def test_pre_update_research_run_holds_at_the_evidence_gate(mode: str) -> None:
+@UNLISTED_CLAIMS
+async def test_pre_update_research_run_holds_at_the_evidence_gate(mode: str, unlisted: dict[str, object]) -> None:
     env = await build(mode)
     cycle, job_id = await _research_stalled(env)
     # A run recorded before research runs listed their claim ids.
-    _finish_research(env, job_id, drop="claim_ids")
+    _finish_research(env, job_id, **unlisted)
     cycle = await env.orch.run_until_blocked(cycle.cycle_id)
     assert (cycle.state, cycle.stage) == ("held", "evidence_gate")
     assert await env.last_summary(cycle.cycle_id) == PRE_UPDATE
@@ -1875,7 +1884,8 @@ async def test_research_run_gone_at_the_evidence_gate_holds_without_a_request() 
 
 
 @pytest.mark.asyncio
-async def test_pre_update_research_run_holds_at_the_brief_stage() -> None:
+@UNLISTED_CLAIMS
+async def test_pre_update_research_run_holds_at_the_brief_stage(unlisted: dict[str, object]) -> None:
     # A cycle that passed the evidence gate before the update reaches the brief stage with such a run.
     env = await build("autonomous")
     cycle = await env.orch.start_cycle(env.goal_id, OWNER)
@@ -1883,7 +1893,7 @@ async def test_pre_update_research_run_holds_at_the_brief_stage() -> None:
         cycle = await env.orch.advance(cycle.cycle_id)
     assert (cycle.state, cycle.stage) == ("running", "brief")
     job_id = cycle.data["research_job_id"]
-    _finish_research(env, job_id, drop="claim_ids")
+    _finish_research(env, job_id, **unlisted)
     cycle = await env.orch.run_until_blocked(cycle.cycle_id)
     assert (cycle.state, cycle.stage) == ("held", "brief")
     assert await env.last_summary(cycle.cycle_id) == PRE_UPDATE

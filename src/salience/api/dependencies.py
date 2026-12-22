@@ -1,5 +1,6 @@
 import hashlib
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from secrets import token_hex
@@ -125,19 +126,31 @@ class ControlContentBrief:
 PRE_UPDATE_RESEARCH = "This cycle's research ran before an update; end the cycle and start a new one."
 
 
+def research_claim_ids(output: Mapping[str, object]) -> list[str] | None:
+    """The claim ids a research run's output lists; None when it lists none (a run recorded before the update).
+
+    An empty list is a run that proposed no claims. Anything other than a list of strings counts as unlisted, so
+    the evidence gate and the brief step, which both read the list here, never disagree about a run.
+    """
+    listed = output.get("claim_ids")
+    if not isinstance(listed, list) or not all(isinstance(claim_id, str) for claim_id in listed):
+        return None
+    return list(listed)
+
+
 def _research_brief_and_claims(
     run: ControlIntelligenceRun | None, research_job_id: str
 ) -> tuple[str, list[str]]:
     """What a checked brief is made from: the research run's first brief and its claim ids."""
     if run is None:
         raise KeyError(research_job_id)
-    # Only a missing key means an old run; an empty list is a run that proposed no claims.
-    if "claim_ids" not in run.output:
+    claim_ids = research_claim_ids(run.output)
+    if claim_ids is None:
         raise ValueError(PRE_UPDATE_RESEARCH)
     brief_id = run.output.get("content_brief_id")
     if not brief_id:
         raise CheckedBriefUnavailable("The research run wrote no brief.")
-    return str(brief_id), [str(claim_id) for claim_id in run.output["claim_ids"]]
+    return str(brief_id), claim_ids
 
 
 class ControlPlane(Protocol):
