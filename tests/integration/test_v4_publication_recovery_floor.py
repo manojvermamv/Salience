@@ -1058,8 +1058,8 @@ def test_worker_floor_rejects_unknown_pre_floor_and_ambiguous_lineages_before_re
     "case,database_revision",
     (
         ("exact-0043", "0043_complete_publication_recovery_liabilities"),
-        ("base-only-head", "0068_base_safety"),
-        ("qualified-descendant", "0069_qualified_descendant"),
+        ("base-only-head", "0069_base_studio"),
+        ("qualified-descendant", "0070_qualified_descendant"),
     ),
     ids=("exact-0043", "base-only-head", "qualified-descendant"),
 )
@@ -1070,10 +1070,10 @@ def test_worker_floor_accepts_0043_and_qualified_descendant(
     if case == "qualified-descendant":
         lock = _add_migration_source(
             lock,
-            "0069_qualified_descendant.py",
+            "0070_qualified_descendant.py",
             {
-                "revision": "0069_qualified_descendant",
-                "down_revision": "0068_base_safety",
+                "revision": "0070_qualified_descendant",
+                "down_revision": "0069_base_studio",
             },
         )
     register_worker, database_reads, registered = _compatibility_registration_probe(
@@ -1249,8 +1249,8 @@ def test_launcher_v2_lock_builder_refuses_non_base_migration_after_base_only_hea
         tmp_path,
         extra_migrations=(
             (
-                "0069_publication_change.py",
-                {"revision": "0069_publication_change", "down_revision": "0068_base_safety"},
+                "0070_publication_change.py",
+                {"revision": "0070_publication_change", "down_revision": "0069_base_studio"},
             ),
         ),
     )
@@ -1772,10 +1772,10 @@ def test_publication_worker_launch_lock_builder_accepts_real_synthetic_head_desc
         tmp_path,
         extra_migrations=(
             (
-                "0069_qualified_builder_descendant.py",
+                "0070_qualified_builder_descendant.py",
                 {
-                    "revision": "0069_qualified_builder_descendant",
-                    "down_revision": "0068_base_safety",
+                    "revision": "0070_qualified_builder_descendant",
+                    "down_revision": "0069_base_studio",
                 },
             ),
         ),
@@ -1790,7 +1790,7 @@ def test_publication_worker_launch_lock_builder_accepts_real_synthetic_head_desc
 
     assert lock.pin.application_commit == application_commit
     assert any(
-        item.path == "migrations/versions/0069_qualified_builder_descendant.py"
+        item.path == "migrations/versions/0070_qualified_builder_descendant.py"
         for item in lock.pin.source_files
     )
 
@@ -5958,9 +5958,9 @@ def test_authenticated_migration_graph_resolves_inside_site_packages(tmp_path, m
     revisions, heads = compatibility._migration_graph(verified_source_files)
 
     assert "0046_production_policy_approval_id_immutability" in revisions
-    assert heads == {"0068_base_safety"}
+    assert heads == {"0069_base_studio"}
     # The base-only head is read as the frozen v14 head.
-    assert compatibility._frozen_head("0068_base_safety", revisions) == "0067_base_contract"
+    assert compatibility._frozen_head("0069_base_studio", revisions) == "0067_base_contract"
     assert (
         runtime_root
         / "migrations/versions/0046_production_policy_approval_id_immutability.py"
@@ -8655,7 +8655,13 @@ def _write_v2_route_lock(
 
 @pytest.mark.parametrize(
     "cycle_database",
-    ["0065_p1_claimed_successor_send", "0066_avatar_inventory", "0067_base_contract", "0068_base_safety"],
+    [
+        "0065_p1_claimed_successor_send",
+        "0066_avatar_inventory",
+        "0067_base_contract",
+        "0068_base_safety",
+        "0069_base_studio",
+    ],
     indirect=True,
 )
 @pytest.mark.parametrize("deployment_wiring", [False, True])
@@ -8675,7 +8681,7 @@ def test_v2_launcher_carries_independent_trust_to_isolated_preflight(
 
     database_head = request.node.callspec.params["cycle_database"]
     # A database at a base-only head runs under the frozen v14 lock head.
-    lock_head = {"0068_base_safety": "0067_base_contract"}.get(database_head, database_head)
+    lock_head = "0067_base_contract" if "_base_" in database_head else database_head
     lock, wheel_path, route = _write_v2_route_lock(
         tmp_path, monkeypatch, migration_head=lock_head, migration_ceiling=int(database_head[:4]),
         temporal_endpoint_id=os.environ["TEST_TEMPORAL_TARGET"], namespace="default",
@@ -9034,18 +9040,18 @@ def test_v2_launch_lock_authenticates_route_allowlists_and_exact_head(tmp_path, 
 
 
 def _v14_lock_over_base_only_head(tmp_path, monkeypatch):
-    """A v2 lock that records the frozen v14 head over a tree that ends at 0068_base_safety."""
+    """A v2 lock that records the frozen v14 head over a tree that ends at 0069_base_studio."""
     from salience.cycles import publication_recovery_compatibility as compatibility
 
     lock, _, route = _write_v2_route_lock(
-        tmp_path, monkeypatch, migration_head="0067_base_contract", migration_ceiling=68,
+        tmp_path, monkeypatch, migration_head="0067_base_contract", migration_ceiling=69,
     )
-    assert any(item.path == "migrations/versions/0068_base_safety.py" for item in lock.pin.source_files)
+    assert any(item.path == "migrations/versions/0069_base_studio.py" for item in lock.pin.source_files)
     assert lock.production.rollback_verifier_abi == compatibility.ROLLBACK_VERIFIER_ABI_V14
     return lock, route
 
 
-@pytest.mark.parametrize("database_head", ["0067_base_contract", "0068_base_safety"])
+@pytest.mark.parametrize("database_head", ["0067_base_contract", "0068_base_safety", "0069_base_studio"])
 def test_v2_lock_accepts_base_only_database_head_as_v14(tmp_path, monkeypatch, database_head):
     from salience.cycles import publication_recovery_compatibility as compatibility
 
@@ -9089,15 +9095,15 @@ def test_v2_lock_refuses_non_base_migration_after_base_only_head(tmp_path, monke
     if case == "pinned-non-base-migration":
         lock = _add_migration_source(
             lock,
-            "0069_publication_change.py",
-            {"revision": "0069_publication_change", "down_revision": "0068_base_safety"},
+            "0070_publication_change.py",
+            {"revision": "0070_publication_change", "down_revision": "0069_base_studio"},
         )
     digest = _sha256(compatibility._canonical_lock_bytes(lock))
     database_reads = []
     monkeypatch.setattr(
         compatibility,
         "_database_revision",
-        lambda url: database_reads.append(url) or "0069_publication_change",
+        lambda url: database_reads.append(url) or "0070_publication_change",
     )
     monkeypatch.setattr(
         compatibility,
