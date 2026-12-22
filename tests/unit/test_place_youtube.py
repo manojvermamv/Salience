@@ -518,6 +518,44 @@ async def test_another_channel_does_not_make_a_post_disappear(
 
 
 @pytest.mark.asyncio
+async def test_the_owner_can_point_at_a_video_by_its_address(
+    service: YouTubeStandIn, place: YouTube, post: Post
+) -> None:
+    own = service.add_video("Anything")
+    for address in (
+        f"https://www.youtube.com/watch?v={own}",
+        f"https://m.youtube.com/watch?app=desktop&v={own}&t=10s",
+        f"http://youtube.com/shorts/{own}?feature=share",
+        f"https://youtu.be/{own}?si=abc",
+        f"https://studio.youtube.com/video/{own}/edit",
+    ):
+        handle = place.handle_at(address)
+        assert handle is not None, address
+        standing = await place.look(post, "one", KeptNotes(), handle, SINCE)
+        # Its channel is known from here on.
+        assert (standing.state, standing.handle) == ("live", f"UCown/{own}")
+    assert (await place.remove(handle)).state == "removed"
+    assert (await place.look(post, "one", KeptNotes(), handle, SINCE)).state == "not_there"
+    foreign = place.handle_at(f"https://youtu.be/{service.add_video('Anything', channel='UCother', privacy='public')}")
+    assert foreign is not None
+    for other in (await place.look(post, "one", KeptNotes(), foreign, SINCE), await place.remove(foreign)):
+        assert (other.state, other.reason) == (
+            "unknown", "The video is on another YouTube channel than the one connected now."
+        )
+
+
+@pytest.mark.parametrize(
+    "address",
+    ["", "nonsense", "abcdefghijk", "https://www.youtube.com/", "https://www.youtube.com/watch", "https://youtu.be/",
+     "https://www.youtube.com/watch?v=a,b", "https://www.youtube.com/@skyfacts", "https://youtu.be/a/b",
+     "https://studio.youtube.com/channel/UCown", "https://evil.example/watch?v=abcdefghijk", "ftp://youtu.be/abcdefghijk",
+     "https://youtube.com.evil.example/watch?v=abcdefghijk", "https://[/watch?v=abcdefghijk"],
+)
+def test_other_addresses_are_not_videos(place: YouTube, address: str) -> None:
+    assert place.handle_at(address) is None
+
+
+@pytest.mark.asyncio
 async def test_removal_is_said_only_when_it_is_gone(service: YouTubeStandIn, place: YouTube, post: Post) -> None:
     handle = await sent(place, post)
     service.slow_to_delete = True
@@ -525,7 +563,12 @@ async def test_removal_is_said_only_when_it_is_gone(service: YouTubeStandIn, pla
     assert (still.state, still.reason) == ("delivered", "YouTube still has the video.")
     service.slow_to_delete = False
     service.upset("DELETE", "/videos", youtube_error(403, "forbidden"))
-    assert (await place.remove(handle)).state == "delivered"
+    forbidden = await place.remove(handle)  # asking again would only use up the day's questions
+    assert (forbidden.state, forbidden.again) == ("refused", "never")
+    assert forbidden.reason == "YouTube does not let the connected channel take this video down."
+    service.upset("DELETE", "/videos", youtube_error(403, "quotaExceeded"))
+    with pytest.raises(PlaceBroken):
+        await place.remove(handle)
     assert (await place.remove(handle)).state == "removed"
     assert service.videos == {}
     assert (await place.remove(handle)).state == "removed"  # safe to repeat

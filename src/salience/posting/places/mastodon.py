@@ -319,14 +319,14 @@ class Mastodon:
         return _prefix(name), answer.data
 
     async def _where_it_stands(self, handle: str) -> Standing:
-        account, _, number = handle.rpartition("/")
-        status = await self._status(handle)
-        if status is not None:
-            return _standing(handle, status)
-        # Another account, or another server, does not see this post, which does not mean that it is gone.
-        if account != _prefix((await self._account())[1]):
+        if not await self._is_own(handle):
+            # Another account or another server may not see this post, which does not mean that it is gone.
             return Standing(state="unknown", reason=_OTHER_ACCOUNT)
-        return Standing(state="not_there")
+        status = await self._status(handle)
+        return Standing(state="not_there") if status is None else _standing(handle, status)
+
+    async def _is_own(self, handle: str) -> bool:
+        return handle.rpartition("/")[0].lower() == _prefix((await self._account())[1]).lower()
 
     async def _status(self, handle: str) -> object:
         """A post as the server describes it, or None when this account sees none."""
@@ -339,10 +339,19 @@ class Mastodon:
             raise self._web.unreadable()
         return answer.data
 
+    def handle_at(self, address: str) -> str | None:
+        """The post at an address of the configured server. One that it only shows for another server is not its own."""
+        post = re.fullmatch(
+            r"https://([^/?#]+)/(?:@(\w+)|users/(\w+)/statuses)/(\d+)/?(?:[?#].*)?", address, re.ASCII
+        )
+        if post is None or self._host is None or post[1].lower() != self._host:
+            return None
+        return f"{self._host}/@{post[2] or post[3]}/{post[4]}"
+
     async def remove(self, handle: str) -> Standing:
-        account, _, number = handle.rpartition("/")
-        if account != _prefix((await self._account())[1]):
+        if not await self._is_own(handle):
             return Standing(state="unknown", reason=_OTHER_ACCOUNT)
+        number = handle.rpartition("/")[2]
         answer = await self._signed("DELETE", f"/api/v1/statuses/{number}", params={"delete_media": "true"})
         if answer.status not in (200, 404):
             raise self._web.unreadable()

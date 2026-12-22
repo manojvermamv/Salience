@@ -182,6 +182,14 @@ class OwnPage:
     async def look(self, post: Post, key: str, notes: Notes, handle: str | None, since: datetime) -> Standing:
         return await asyncio.to_thread(self._look, post, key, handle, since)
 
+    def handle_at(self, address: str) -> str | None:
+        start, slug = address.partition("/watch/")[::2]
+        slug = re.split("[?#]", slug, maxsplit=1)[0].removesuffix("/")
+        # Two names for this machine, and a browser may show either.
+        mine = self._address.removesuffix("/watch")
+        same = start.replace("//localhost", "//127.0.0.1", 1) == mine.replace("//localhost", "//127.0.0.1", 1)
+        return slug if same and _SLUG.fullmatch(slug) else None
+
     async def remove(self, handle: str) -> Standing:
         return await asyncio.to_thread(self._remove, handle)
 

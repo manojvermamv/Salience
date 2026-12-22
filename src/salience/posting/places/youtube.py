@@ -15,6 +15,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, timedelta
 from secrets import token_hex
 from typing import NamedTuple
+from urllib.parse import parse_qs, urlsplit
 
 from salience.posting.contracts import (
     Limit,
@@ -376,18 +377,19 @@ class YouTube:
 
     async def _where_it_stands(self, handle: str, post: Post | None = None, notes: Notes | None = None) -> Standing:
         channel, _, video = handle.rpartition("/")
-        shown = await self._video(video, "status")
+        shown = await self._video(video, "snippet,status")
+        owner = word(shown, "snippet", "channelId") or channel
+        # A private video of another channel looks like none at all, and an address from the owner names no channel.
+        if owner and (shown is None or not channel) and owner != (await self._channel()).channel_id:
+            return Standing(
+                state="unknown", reason="The video is on another YouTube channel than the one connected now."
+            )
         if shown is None:
-            # A private video of another channel looks like none at all, so ask which channel this is.
-            if channel and channel != (await self._channel()).channel_id:
-                return Standing(
-                    state="unknown", reason="The video is on another YouTube channel than the one connected now."
-                )
             return Standing(state="not_there")
         status = found(shown, "status")
         uploaded = word(status, "uploadStatus")
         here = {
-            "handle": handle,
+            "handle": f"{owner}/{video}",
             "address": _watch(video),
             "who_can_see": _WHO.get(word(status, "privacyStatus") or ""),
         }
@@ -428,16 +430,44 @@ class YouTube:
                 addresses.append(_watch(video))
         return tuple(addresses[:5])
 
+    def handle_at(self, address: str) -> str | None:
+        """The video at an address, without its channel, which only YouTube can tell."""
+        try:
+            parts = urlsplit(address)
+            host = (parts.hostname or "").removeprefix("www.").removeprefix("m.")
+        except ValueError:
+            return None
+        if parts.scheme not in ("https", "http"):
+            return None
+        way = parts.path.strip("/").split("/")
+        video = None
+        if host == "youtu.be" and len(way) == 1:
+            video = way[0]
+        elif host == "youtube.com" and way == ["watch"]:
+            video = parse_qs(parts.query).get("v", [""])[0]
+        elif (host == "youtube.com" and way[0] == "shorts") or (host == "studio.youtube.com" and way[0] == "video"):
+            video = way[1] if len(way) > 1 else None
+        return video if video and re.fullmatch(r"[A-Za-z0-9_-]{6,32}", video) else None
+
     async def remove(self, handle: str) -> Standing:
         answer = await self._api("DELETE", "/youtube/v3/videos", {"id": handle.rpartition("/")[2]})
-        if _reason(answer) in _LATER and _reason(answer) != "forbidden":
-            self._readable(answer)  # raises
+        forbidden = _reason(answer) == "forbidden"
+        if answer.status == 403 and not forbidden:
+            self._readable(answer)  # says what is in the way, by raising
         standing = await self._where_it_stands(handle)
         if standing.state == "not_there":
             return Standing(state="removed")
-        if standing.state in ("delivered", "live"):
-            return standing.model_copy(update={"reason": "YouTube still has the video."})
-        return standing
+        if standing.state not in ("delivered", "live"):
+            return standing
+        if forbidden:
+            return standing.model_copy(
+                update={
+                    "state": "refused",
+                    "reason": "YouTube does not let the connected channel take this video down.",
+                    "again": "never",
+                }
+            )
+        return standing.model_copy(update={"reason": "YouTube still has the video."})
 
     async def numbers(self, handle: str) -> Numbers:
         shown = await self._video(handle.rpartition("/")[2], "statistics")

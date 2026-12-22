@@ -514,6 +514,39 @@ async def test_another_account_or_server_does_not_make_a_post_disappear(
 
 
 @pytest.mark.asyncio
+async def test_the_owner_can_point_at_a_post_by_its_address(
+    service: MastodonStandIn, place: Mastodon, post: Post
+) -> None:
+    own = service.add_post("Anything")
+    for address in (
+        f"https://sky.example/@skyfacts/{own}",
+        f"https://Sky.Example/@SkyFacts/{own}/?x#y",
+        f"https://sky.example/users/skyfacts/statuses/{own}",
+    ):
+        handle = place.handle_at(address)
+        assert handle is not None, address
+        assert (await place.look(post, "one", KeptNotes(), handle, SINCE)).state == "live"
+    foreign = place.handle_at(f"https://sky.example/@somebody/{service.add_post('Anything', username='somebody')}")
+    assert foreign is not None
+    assert (await place.look(post, "one", KeptNotes(), foreign, SINCE)).state == "unknown"
+
+
+@pytest.mark.parametrize(
+    "address",
+    ["", "nonsense", "https://sky.example/", "https://sky.example/@skyfacts", "https://other.example/@skyfacts/109001",
+     "http://sky.example/@skyfacts/109001", "https://sky.example:8443/@skyfacts/109001",
+     "https://sky.example/@friend@other.example/109001",  # another server's post, only shown by this one
+     "https://sky.example/@skyfacts/109001/embed/x", "https://sky.example/@skyfacts/words", "https://[/@skyfacts/1"],
+)
+def test_other_addresses_are_not_posts_of_this_server(place: Mastodon, address: str) -> None:
+    assert place.handle_at(address) is None
+
+
+def test_without_a_server_no_address_is_a_post(service: MastodonStandIn) -> None:
+    assert a_place(service, MASTODON_SERVER="").handle_at("https://sky.example/@skyfacts/109001") is None
+
+
+@pytest.mark.asyncio
 async def test_removal_is_said_only_when_it_is_gone(service: MastodonStandIn, place: Mastodon, post: Post) -> None:
     handle = await sent(place, post)
     service.keep_deleted = True

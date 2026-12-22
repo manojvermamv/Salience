@@ -248,6 +248,28 @@ async def test_a_handle_never_leads_out_of_the_folder(place: OwnPage, tmp_path: 
 
 
 @pytest.mark.asyncio
+async def test_an_address_of_a_page_gives_its_handle(place: OwnPage, tmp_path: Path) -> None:
+    post = a_post(tmp_path / "made")
+    sent = await place.send(post, "one", KeptNotes())
+    assert sent.address is not None
+    for address in (sent.address, sent.address + "/", sent.address + "?x#y", sent.address.replace("127.0.0.1", "localhost")):
+        handle = place.handle_at(address)
+        assert handle == sent.handle
+        assert await place.look(post, "two", KeptNotes(), handle, SINCE) == sent
+
+
+@pytest.mark.parametrize(
+    "address",
+    ["", "nonsense", "http://127.0.0.1:8000/watch", "http://127.0.0.1:8000/watch/", "http://127.0.0.1:8000/watch/a/b",
+     "http://127.0.0.1:8000/watch/../x", "http://127.0.0.1:8000/other/a-page", "http://127.0.0.1:9000/watch/a-page",
+     "https://127.0.0.1:8000/watch/a-page", "http://elsewhere.example/watch/a-page", "http://127.0.0.1:x/watch/a-page",
+     "http://[::1/watch/a-page", "http://127.0.0.1:8000/watch/feed.xml"],
+)
+def test_other_addresses_are_not_pages_of_this_place(place: OwnPage, address: str) -> None:
+    assert place.handle_at(address) is None
+
+
+@pytest.mark.asyncio
 async def test_only_a_public_page_has_a_readable_address(place: OwnPage, tmp_path: Path) -> None:
     public = await put(place, tmp_path, "one", title="Why is the Sky BLUE? Ça va!")
     hidden = [
