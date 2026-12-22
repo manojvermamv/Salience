@@ -1055,14 +1055,21 @@ def _no_source_used_sentence(relevance: ResearchRelevance | None) -> str | None:
             f"Research found {found} sources but could not tell whether any was about the topic, "
             f"so it used none of them.{unread}"
         )
-    if relevance.outcome == "check_unavailable":
+    if relevance.outcome == "no_judge":
         if one:
             return (
-                "Research found one source, but the check that it is about the topic could not run, "
+                "Research found one source, but no program is set to check that it is about the topic, "
                 "so it was not used."
             )
         return (
-            f"Research found {found} sources, but the check that they are about the topic could not run, "
+            f"Research found {found} sources, but no program is set to check that they are about the topic, "
+            "so it used none of them."
+        )
+    if relevance.outcome == "check_unavailable":
+        if one:
+            return "Research found one source, but the check that it is about the topic failed, so it was not used."
+        return (
+            f"Research found {found} sources, but the check that they are about the topic failed, "
             "so it used none of them."
         )
     if one:

@@ -32,6 +32,9 @@ logger = logging.getLogger(__name__)
 _MAX_JUDGED = 20
 _MAX_LEFT_OUT = 20
 _MAX_RECORDED_TEXT = 200
+_MAX_RECORDED_ADDRESS = 500
+# Unicode's Bidi_Control characters, which make text read in another order than it is written.
+_DIRECTION = frozenset("\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
 
 
 class ResearchAgentRuntime:
@@ -128,6 +131,8 @@ class ResearchAgentRuntime:
             outcome = "none_about_topic"
         elif not texts:
             outcome = "no_text"
+        elif self._relevance_judge is None:
+            outcome = "no_judge"
         elif report is None:
             outcome = "check_unavailable"
         else:
@@ -182,20 +187,22 @@ def _usable(report: RelevanceReport, count: int) -> RelevanceReport:
 
 
 def _recorded_text(value: object) -> str:
-    """Outside text fit for the record, which is stored as jsonb: no NUL or other control characters."""
+    """Outside text fit for the record, which is stored as jsonb and shown to a person: no NUL or other control
+    characters, and none that changes its direction."""
     if not isinstance(value, str):
         return ""
     return "".join(
         " " if char.isspace() else char
         for char in value.strip()
-        if char.isspace() or unicodedata.category(char) not in ("Cc", "Cs")
+        if char.isspace() or not (unicodedata.category(char) in ("Cc", "Cs") or char in _DIRECTION)
     )
 
 
 def _recorded_address(uri: str) -> str:
-    """A source's address without user info, query or fragment, whether or not it has a scheme."""
-    address = re.split(r"[?#]", without_url_secrets(uri), maxsplit=1)[0]
-    return re.sub(r"^//[^/]*@", "//", address)
+    """A source's address without user info, query or fragment, whether or not it has a scheme, cut short."""
+    # Unseen characters go first, so that they cannot hide what else must.
+    address = re.split(r"[?#]", without_url_secrets(_recorded_text(uri)), maxsplit=1)[0]
+    return re.sub(r"^//[^/]*@", "//", address)[:_MAX_RECORDED_ADDRESS]
 
 
 def _source_text(finding: ResearchFinding) -> SourceText | None:

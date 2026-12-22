@@ -7,6 +7,8 @@ import os
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime
+from email.utils import format_datetime
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -16,13 +18,15 @@ import psycopg
 import pytest
 from temporalio.client import Client
 
+from salience.agents.execution import AgentExecutionContext, AgentInvocation
 from salience.agents.fixtures import fixture_agent_service
+from salience.agents.intelligence import ResearchAgentRuntime
 from salience.api.app import create_app
 from salience.api.dependencies import TemporalControlPlane
 from salience.base.runtime import BaseRuntime, postgres_runtime
 from salience.creative.repository import CreativeRepository
 from salience.intelligence.repository import IntelligenceRepository
-from salience.research.contracts import ResearchConnector, ResearchFinding, SourceFetchError, VideoResearchRequest
+from salience.research.contracts import ResearchConnector, ResearchFinding, VideoResearchRequest
 from salience.research.relevance import CommandRelevanceJudge, RelevanceJudge, RelevanceTopic
 from salience.research.rss import ConfiguredRssResearchConnector
 from salience.workflows.creative import CreativeWorkflowState
@@ -239,19 +243,25 @@ async def test_video_run_whose_research_finds_nothing_says_so() -> None:
         assert research["output"]["research_plan_status"] == "no_findings"
 
 
-class _RefusingVideoSource:
-    """A video research source whose search is refused, as a feed that answers 403 is."""
+def _refused_search() -> ConfiguredRssResearchConnector:
+    """A search that answers 403, next to a fixed feed that answers with nothing in it."""
 
-    async def research(self, niche: str) -> list[ResearchFinding]:
-        raise AssertionError("video research should search with its plan")
+    def answer(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(403) if request.url.path == "/search" else _rss("")
 
-    async def research_video(self, request: VideoResearchRequest) -> list[ResearchFinding]:
-        raise SourceFetchError("source request failed with HTTP 403")
+    return ConfiguredRssResearchConnector(
+        feed_urls=("https://feeds.example/rss.xml",),
+        search_urls=("https://feeds.example/search?q={topic}",),
+        allowed_domains=frozenset({"feeds.example"}),
+        timeout_seconds=2,
+        max_response_bytes=10_000,
+        client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(answer)),
+    )
 
 
 @pytest.mark.asyncio
 async def test_video_run_whose_research_fetch_fails_is_held_at_once_with_the_cause() -> None:
-    async with base_stack("Desk Plant Care", _RefusingVideoSource()) as stack:
+    async with base_stack("Desk Plant Care", _refused_search()) as stack:
         cycle_id = await _start_run(
             stack, "Desk Plant Care", mode="draft", max_cycle_spend_micros=0, video_intent=VIDEO_INTENT
         )
@@ -293,32 +303,46 @@ PLAN_READY = (
 )
 USED_ONE_OF_TWO = "Research finished. It used 1 of the 2 sources it found: 1 was about something else."
 NONE_ABOUT_TOPIC = "Research found 2 sources but could use none of them: 2 were about something else."
-CHECK_COULD_NOT_RUN = (
-    "Research found 2 sources, but the check that they are about the topic could not run, so it used none of them."
+COULD_NOT_TELL = (
+    "Research found 2 sources but could not tell whether any was about the topic, so it used none of them."
 )
+NO_JUDGE = (
+    "Research found 2 sources, but no program is set to check that they are about the topic, so it used none of them."
+)
+CHECK_FAILED = "Research found 2 sources, but the check that they are about the topic failed, so it used none of them."
+NO_TEXT = "Research found 2 sources, but none had text to check, so it used none of them."
 
 
 def _address(title: str) -> str:
     return "https://feeds.example/" + title.lower().replace(" ", "-")
 
 
-def _fixed_feed(*titles: str) -> ConfiguredRssResearchConnector:
-    """A configured feed, which serves every goal, holding these articles."""
-    items = "".join(
-        f"<item><title>{title}</title><link>{_address(title)}</link><guid>{_address(title)}</guid>"
-        f"<description>{ARTICLES[title]}</description></item>"
-        for title in titles
-    )
-    feed = httpx.Response(
+def _rss(items: str) -> httpx.Response:
+    return httpx.Response(
         200, text=f"<rss><channel>{items}</channel></rss>", headers={"content-type": "application/rss+xml"}
     )
+
+
+def _feed_of(items: str) -> ConfiguredRssResearchConnector:
+    """A configured feed, which serves every goal, holding these items."""
     return ConfiguredRssResearchConnector(
         feed_urls=("https://feeds.example/rss.xml",),
         allowed_domains=frozenset({"feeds.example"}),
         timeout_seconds=2,
         max_response_bytes=10_000,
-        client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(lambda request: feed)),
+        client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(lambda request: _rss(items))),
     )
+
+
+def _fixed_feed(*titles: str, newest: str | None = None) -> ConfiguredRssResearchConnector:
+    """A feed holding these articles. Only the newest has a date, which makes it the best opportunity."""
+    now = format_datetime(datetime.now(UTC))
+    return _feed_of("".join(
+        f"<item><title>{title}</title><link>{_address(title)}</link><guid>{_address(title)}</guid>"
+        f"<description>{ARTICLES[title]}</description>"
+        f"{f'<pubDate>{now}</pubDate>' if title == newest else ''}</item>"
+        for title in titles
+    ))
 
 
 def _scripted_judge(directory: Path) -> RelevanceJudge:
@@ -339,6 +363,17 @@ def _program_judge(directory: Path) -> RelevanceJudge:
                 }
                 for source in request["sources"]
             ],
+        }
+    """))
+
+
+def _unsure_judge(directory: Path) -> RelevanceJudge:
+    return CommandRelevanceJudge(judge_program(directory, """
+        result = {
+            "contract_version": "RelevanceResult@v1",
+            "judge_id": "test-program",
+            "topic_meaning": "The program's meaning of " + request["topic"],
+            "verdicts": [{"verdict": "unchecked"} for source in request["sources"]],
         }
     """))
 
@@ -420,66 +455,84 @@ async def test_only_a_source_about_the_topic_becomes_evidence_and_a_claim(
         )
 
 
+# One source about the topic and one not, for when nobody can say which is which.
+UNCHECKED = [_left_out(COMPUTING, "unchecked", ""), _left_out(ADVANTAGE, "unchecked", "")]
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("titles", "judge", "sentence", "detail"),
+    ("feed", "judge", "sentence", "outcome", "judged_by", "left_out"),
     [
         (
-            (ADVANTAGE, KNIFE),
+            _fixed_feed(ADVANTAGE, KNIFE),
             _scripted_judge,
             NONE_ABOUT_TOPIC,
-            {
-                "reason": "research_none_about_topic",
-                "outcome": "none_about_topic",
-                "judge_id": "scripted",
-                "topic_meaning": "The scripted meaning of Edge AI",
-                "not_about": 2,
-                "unchecked": 0,
-                "left_out": [
-                    _left_out(ADVANTAGE, "not_about", f"Subject of {ADVANTAGE}"),
-                    _left_out(KNIFE, "not_about", f"Subject of {KNIFE}"),
-                ],
-            },
+            "none_about_topic",
+            ("scripted", "The scripted meaning of Edge AI"),
+            [
+                _left_out(ADVANTAGE, "not_about", f"Subject of {ADVANTAGE}"),
+                _left_out(KNIFE, "not_about", f"Subject of {KNIFE}"),
+            ],
         ),
-        # The other two have a source about the topic, which is not used either: nobody could check it.
-        *(
-            (
-                (COMPUTING, ADVANTAGE),
-                judge,
-                CHECK_COULD_NOT_RUN,
-                {
-                    "reason": "research_relevance_not_checked",
-                    "outcome": "check_unavailable",
-                    "judge_id": "",
-                    "topic_meaning": "",
-                    "not_about": 0,
-                    "unchecked": 2,
-                    "left_out": [_left_out(COMPUTING, "unchecked", ""), _left_out(ADVANTAGE, "unchecked", "")],
-                },
-            )
-            for judge in (_no_judge, _crashing_judge)
+        (
+            _fixed_feed(COMPUTING, ADVANTAGE),
+            _unsure_judge,
+            COULD_NOT_TELL,
+            "undecided",
+            ("test-program", "The program's meaning of Edge AI"),
+            UNCHECKED,
+        ),
+        (_fixed_feed(COMPUTING, ADVANTAGE), _no_judge, NO_JUDGE, "no_judge", ("", ""), UNCHECKED),
+        (_fixed_feed(COMPUTING, ADVANTAGE), _crashing_judge, CHECK_FAILED, "check_unavailable", ("", ""), UNCHECKED),
+        (
+            _feed_of("".join(
+                f"<item><link>https://feeds.example/bare-{n}</link><guid>bare-{n}</guid></item>" for n in (1, 2)
+            )),
+            _scripted_judge,
+            NO_TEXT,
+            "no_text",
+            ("", ""),
+            [
+                {"title": "", "source_uri": f"https://feeds.example/bare-{n}", "verdict": "unchecked", "subject": ""}
+                for n in (1, 2)
+            ],
         ),
     ],
-    ids=["all-off-topic", "no-judge", "judge-crashes"],
+    ids=["all-off-topic", "undecided", "no-judge", "judge-crashes", "no-text"],
 )
 async def test_research_with_no_source_to_use_is_held_and_stores_nothing(
-    titles: tuple[str, ...],
+    feed: ConfiguredRssResearchConnector,
     judge: Callable[[Path], RelevanceJudge | None],
     sentence: str,
-    detail: dict[str, Any],
+    outcome: str,
+    judged_by: tuple[str, str],
+    left_out: list[dict[str, str]],
     tmp_path: Path,
 ) -> None:
-    async with base_stack(NICHE, _fixed_feed(*titles), judge(tmp_path)) as stack:
+    off_topic = outcome == "none_about_topic"
+    code = "research_none_about_topic" if off_topic else "research_relevance_not_checked"
+    async with base_stack(NICHE, feed, judge(tmp_path)) as stack:
         cycle = await _edge_cycle(stack)
 
         assert (cycle["state"], cycle["stage"]) == ("held", "research"), cycle["timeline"][-1]["summary"]
         assert cycle["timeline"][-1]["summary"] == sentence
         assert cycle["timeline"][-1]["detail"] == {
-            "state": "held", "stage": "research", "found": 2, "about": 0, "not_considered": 0, **detail
+            "state": "held",
+            "stage": "research",
+            "reason": code,
+            "outcome": outcome,
+            "judge_id": judged_by[0],
+            "topic_meaning": judged_by[1],
+            "found": 2,
+            "about": 0,
+            "not_about": 2 if off_topic else 0,
+            "unchecked": 0 if off_topic else 2,
+            "not_considered": 0,
+            "left_out": left_out,
         }
         first = cycle["outputs"]["research_job_id"]
         research = (await stack.http.get(f"/v1/intelligence/runs/{first}")).json()
-        assert (research["state"], research["output"]["denial_reason"]) == ("denied", detail["reason"])
+        assert (research["state"], research["output"]["denial_reason"]) == ("denied", code)
 
         # The refused run has ended, so a resume researches again; nothing has changed, so neither does the answer.
         resumed = await stack.http.post(f"/v1/base/cycles/{cycle['cycle_id']}/resume")
@@ -519,6 +572,66 @@ async def test_a_goal_without_a_video_intent_is_held_when_no_source_is_about_its
         assert cycle["timeline"][-1]["summary"] == NONE_ABOUT_TOPIC
         assert cycle["timeline"][-1]["detail"]["reason"] == "research_none_about_topic"
         assert await asyncio.to_thread(_stored, stack.program_id) == ([], [])
+
+
+def _brief_rests_on(brief_id: str) -> tuple[list[str], list[str]]:
+    """The addresses behind a brief's claims, and those of the evidence its script was given; synchronous, so
+    async tests call it in a thread."""
+    with psycopg.connect(os.environ["TEST_DATABASE_URL"]) as connection:
+        claims = connection.execute(
+            "SELECT DISTINCT e.source_uri FROM content_brief_versions b"
+            " JOIN claim_evidence link ON b.claim_ids ? link.claim_id::text"
+            " JOIN research_evidence e ON e.id = link.research_evidence_id WHERE b.id = %s ORDER BY 1",
+            (brief_id,),
+        ).fetchall()
+        script = connection.execute(
+            "SELECT DISTINCT e.source_uri FROM script_versions s"
+            " JOIN research_evidence e ON s.evidence_ids ? e.id::text WHERE s.content_brief_id = %s ORDER BY 1",
+            (brief_id,),
+        ).fetchall()
+    return [uri for (uri,) in claims], [uri for (uri,) in script]
+
+
+@pytest.mark.asyncio
+async def test_a_judged_claim_does_not_rest_on_evidence_from_before_sources_were_judged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    upgraded = False
+    judge = ScriptedJudge(lambda source: not upgraded or "sensors" in source.text)
+    invoke = ResearchAgentRuntime.invoke
+
+    async def as_of_then(
+        self: ResearchAgentRuntime, invocation: AgentInvocation, context: AgentExecutionContext
+    ) -> dict[str, Any]:
+        """Before the upgrade research used every item, and recorded no check of them."""
+        output = await invoke(self, invocation, context)
+        if not upgraded:
+            del output["relevance"]
+        return output
+
+    monkeypatch.setattr(ResearchAgentRuntime, "invoke", as_of_then)
+    feed = _fixed_feed(ADVANTAGE, COMPUTING, KNIFE, newest=COMPUTING)
+    everything = sorted(map(_address, ARTICLES))
+    async with base_stack(NICHE, feed, judge) as stack:
+        old = await _edge_cycle(stack, video=False)
+        assert old["state"] == "completed", old["timeline"][-1]["summary"]
+        assert await asyncio.to_thread(_brief_rests_on, old["outputs"]["brief_id"]) == (everything, everything)
+
+        # The same headline comes first again, which on an ordinary topic proposes the same claim again.
+        upgraded = True
+        new = await _edge_cycle(stack, video=False)
+        summaries = [entry["summary"] for entry in new["timeline"]]
+        assert new["state"] == "completed", summaries[-1]
+        assert (
+            "Research finished. It used 1 of the 3 sources it found: 2 were about something else." in summaries
+        )
+        assert await asyncio.to_thread(_brief_rests_on, new["outputs"]["brief_id"]) == (
+            [_address(COMPUTING)], [_address(COMPUTING)],
+        )
+        # The earlier check of the claim rested on those articles, so the new claim is checked for itself.
+        assert "The research claims were already checked by ai:fixture-approver." not in summaries
+        _, claims = await asyncio.to_thread(_stored, stack.program_id)
+        assert sorted(uris for _, uris in claims) == sorted([everything, [_address(COMPUTING)]])
 
 
 async def _approve_through(stack: BaseStack, cycle_id: str, gates: tuple[str, ...]) -> dict[str, Any]:

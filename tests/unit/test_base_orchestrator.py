@@ -2375,17 +2375,25 @@ async def test_finished_research_says_how_many_sources_it_used_and_why_not_the_o
         ),
         (
             _relevance("check_unavailable", unchecked=12),
-            "Research found 12 sources, but the check that they are about the topic could not run, "
-            "so it used none of them.",
+            "Research found 12 sources, but the check that they are about the topic failed, so it used none of them.",
         ),
         (
             _relevance("check_unavailable", unchecked=20, not_considered=40),
-            "Research found 60 sources, but the check that they are about the topic could not run, "
-            "so it used none of them.",
+            "Research found 60 sources, but the check that they are about the topic failed, so it used none of them.",
         ),
         (
             _relevance("check_unavailable", unchecked=1),
-            "Research found one source, but the check that it is about the topic could not run, so it was not used.",
+            "Research found one source, but the check that it is about the topic failed, so it was not used.",
+        ),
+        (
+            _relevance("no_judge", unchecked=20, not_considered=40),
+            "Research found 60 sources, but no program is set to check that they are about the topic, "
+            "so it used none of them.",
+        ),
+        (
+            _relevance("no_judge", unchecked=1),
+            "Research found one source, but no program is set to check that it is about the topic, "
+            "so it was not used.",
         ),
         (
             _relevance("no_text", unchecked=3),

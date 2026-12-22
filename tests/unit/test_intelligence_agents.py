@@ -1,4 +1,5 @@
 import asyncio
+import inspect
 
 import httpx
 import pytest
@@ -14,7 +15,9 @@ from salience.browser.contracts import BrowserResearchRequest, BrowserResearchRe
 from salience.config import Settings
 from salience.observability.tracing import TraceContext
 from salience.research.contracts import ResearchFinding
+from salience.research import relevance, rss
 from salience.research.relevance import (
+    CommandRelevanceJudge,
     RelevanceJudgeUnavailable,
     RelevanceReport,
     RelevanceTopic,
@@ -23,6 +26,7 @@ from salience.research.relevance import (
 )
 from salience.research.rss import ConfiguredRssResearchConnector
 from salience.workflows import worker
+from salience.workflows.intelligence import FETCH_TIMEOUT_SECONDS
 
 
 @pytest.mark.asyncio
@@ -245,18 +249,23 @@ async def test_no_source_about_the_topic_leaves_no_finding() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "judge",
-    [None, _Judge(failure=RelevanceJudgeUnavailable("no model")), _Judge("about"), _Judge("about", "about", "about")],
+    ("judge", "outcome"),
+    [
+        (None, "no_judge"),
+        (_Judge(failure=RelevanceJudgeUnavailable("no model")), "check_unavailable"),
+        (_Judge("about"), "check_unavailable"),
+        (_Judge("about", "about", "about"), "check_unavailable"),
+    ],
     ids=["no-judge", "unavailable", "too-few-verdicts", "too-many-verdicts"],
 )
-async def test_a_check_that_could_not_run_uses_no_source(judge) -> None:
+async def test_a_check_that_is_missing_or_failed_uses_no_source(judge, outcome: str) -> None:
     output = await _research(_Feed(COMPUTING, ADVANTAGE), judge)
 
     assert output["findings"] == []
     assert output["research_plan"]["status"] == "no_findings"
     relevance = output["relevance"]
     assert {key: value for key, value in relevance.items() if key != "left_out"} == {
-        "outcome": "check_unavailable",
+        "outcome": outcome,
         "judge_id": "",
         "topic_meaning": "",
         "found": 2,
@@ -388,11 +397,6 @@ class _LongSubjectJudge:
         return RelevanceReport("fixed", "a meaning", tuple(SourceVerdict("not_about", "y" * 300) for _ in sources))
 
 
-def test_research_has_time_to_search_and_judge() -> None:
-    # A video search may take 60 seconds and the command judge 28; the default agent limit is 30.
-    assert fixture_agent_service().describe_agent("research_agent").timeout_seconds == 110
-
-
 def test_the_longer_limit_is_a_new_research_agent_version() -> None:
     # Stored versions are immutable: databases hold 1.0.0 with the 30 second limit.
     assert fixture_agent_service().describe_agent("research_agent").version == "1.1.0"
@@ -433,9 +437,10 @@ async def test_an_outside_source_without_text_is_never_kept(video: bool) -> None
         (_Judge("about"), "kept", (2, 1, 0, 1, 0)),
         (_Judge("not_about"), "none_about_topic", (2, 0, 1, 1, 0)),
         (_Judge("unchecked"), "undecided", (2, 0, 0, 2, 0)),
-        (None, "check_unavailable", (2, 0, 0, 2, 0)),
+        (None, "no_judge", (2, 0, 0, 2, 0)),
+        (_Judge(failure=RelevanceJudgeUnavailable("no model")), "check_unavailable", (2, 0, 0, 2, 0)),
     ],
-    ids=["kept", "none-about", "undecided", "unavailable"],
+    ids=["kept", "none-about", "undecided", "no-judge", "failed"],
 )
 async def test_a_source_without_text_is_counted_next_to_judged_ones(judge, outcome: str, counts) -> None:
     output = await _research(_Feed(_finding("unread"), COMPUTING), judge)
@@ -498,6 +503,23 @@ async def test_recorded_text_has_no_control_characters() -> None:
     assert (relevance["judge_id"], relevance["topic_meaning"]) == ("fixed", "a meaning")
 
 
+@pytest.mark.asyncio
+async def test_recorded_text_has_no_characters_that_change_its_direction() -> None:
+    # Every character Unicode has for it. They make text read in another order than it is written.
+    turning = "\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
+    feed = _Feed(_finding("one", f"Edge{turning} AI", uri=f"https://feeds.example/{turning}a"))
+
+    output = await _research(feed, _Reports(RelevanceReport(
+        f"fixed{turning}", f"a{turning} meaning", (SourceVerdict("not_about", f"a{turning} subject"),),
+    )))
+
+    relevance = output["relevance"]
+    assert relevance["left_out"] == [{
+        "title": "Edge AI", "source_uri": "https://feeds.example/a", "verdict": "not_about", "subject": "a subject",
+    }]
+    assert (relevance["judge_id"], relevance["topic_meaning"]) == ("fixed", "a meaning")
+
+
 class _Reports:
     """A judge that returns whatever it was given, usable or not."""
 
@@ -555,8 +577,11 @@ async def test_cancelling_the_judge_is_not_swallowed() -> None:
         ("//name:secret@feeds.example/a?key=x", "//feeds.example/a"),
         ("https://feeds.example/a b?token=x", "https://feeds.example/a b"),
         ("https://name:secret@feeds.example/a#part", "https://feeds.example/a"),
+        # Taken out first, so that they cannot hide what must go.
+        ("https:\u202e//name:secret@feeds.example/a\x07?key=x", "https://feeds.example/a"),
+        ("https://feeds.example/" + "a" * 40_000, "https://feeds.example/" + "a" * 478),
     ],
-    ids=["relative-query", "relative-fragment", "no-scheme", "space", "full"],
+    ids=["relative-query", "relative-fragment", "no-scheme", "space", "full", "hidden", "long"],
 )
 async def test_a_recorded_address_stops_before_its_query_or_fragment(uri: str, recorded: str) -> None:
     output = await _research(_Feed(_finding("one", "A title", uri=uri)), ScriptedJudge(lambda source: False))
@@ -637,8 +662,33 @@ async def test_the_worker_asks_the_program_its_setting_names(judge_set: bool, tm
     if judge_set:
         assert _kept(output) == ["computing"]
         assert (relevance["outcome"], relevance["judge_id"]) == ("kept", "the-set-program")
+        assert _warnings(caplog) == []
     else:
         assert _kept(output) == []
-        assert (relevance["outcome"], relevance["judge_id"]) == ("check_unavailable", "")
-        # No judge was asked, so none failed.
-        assert not [record for record in caplog.records if record.name.startswith("salience.")]
+        assert (relevance["outcome"], relevance["judge_id"]) == ("no_judge", "")
+        # Said once, when the worker starts, not on every run.
+        assert _warnings(caplog) == [
+            "RELEVANCE_JUDGE_COMMAND is not set, so research will use nothing from the RSS feeds: no program checks "
+            "that their sources are about the topic"
+        ]
+
+
+def test_a_worker_without_feeds_needs_no_judge(caplog) -> None:
+    worker._intelligence_agent_service(Settings.from_mapping({"CONTROL_PLANE_TOKEN": "development-token"}))
+
+    assert _warnings(caplog) == []
+
+
+def _warnings(caplog) -> list[str]:
+    return [record.getMessage() for record in caplog.records if record.name.startswith("salience.")]
+
+
+def test_the_time_limits_of_a_fetch_fit_inside_each_other() -> None:
+    judge = inspect.signature(CommandRelevanceJudge).parameters
+    judging = judge["time_budget_seconds"].default + judge["grace_seconds"].default
+    agent = fixture_agent_service().describe_agent("research_agent").timeout_seconds
+
+    assert judge["time_budget_seconds"].default == 40
+    # Reading the feeds, judging, and ending the judge's program; then the stage still has to store what was found.
+    assert rss._TOTAL_FETCH_SECONDS + judging + 2 * relevance._REAP_SECONDS < agent
+    assert agent + 5 < FETCH_TIMEOUT_SECONDS

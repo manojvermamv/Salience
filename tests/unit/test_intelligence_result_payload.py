@@ -51,6 +51,7 @@ UNDECIDED: dict[str, Any] = {
     **RELEVANCE, "outcome": "undecided", "about": 0, "not_about": 0, "unchecked": 2, "left_out": [],
 }
 CHECK_UNAVAILABLE: dict[str, Any] = {**UNDECIDED, "outcome": "check_unavailable", "judge_id": "", "topic_meaning": ""}
+NO_JUDGE: dict[str, Any] = {**CHECK_UNAVAILABLE, "outcome": "no_judge"}
 NO_TEXT: dict[str, Any] = {**CHECK_UNAVAILABLE, "outcome": "no_text"}
 
 
@@ -458,10 +459,11 @@ ALL_STAGES = ["fetch", "normalize", "rank", "strategy", "queue", "packages", "cl
     [
         (NONE_ABOUT, "research_none_about_topic"),
         (UNDECIDED, "research_relevance_not_checked"),
+        (NO_JUDGE, "research_relevance_not_checked"),
         (CHECK_UNAVAILABLE, "research_relevance_not_checked"),
         (NO_TEXT, "research_relevance_not_checked"),
     ],
-    ids=["none-about", "undecided", "check-unavailable", "no-text"],
+    ids=["none-about", "undecided", "no-judge", "check-unavailable", "no-text"],
 )
 def test_a_run_with_nothing_on_topic_is_refused_after_its_fetch(
     monkeypatch: pytest.MonkeyPatch, video: bool, relevance: dict[str, Any], reason: str

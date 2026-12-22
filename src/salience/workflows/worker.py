@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from hashlib import sha256
 import inspect
 import json
+import logging
 import os
 import subprocess
 import time
@@ -77,6 +78,8 @@ from salience.workflows.temporal_readback import (
     WorkerDrainReceipt,
     WorkerReadback,
 )
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -801,9 +804,14 @@ def transfer_routed_worker(
 def _intelligence_agent_service(settings: Settings):
     if not (settings.research_rss_feed_urls or settings.research_rss_search_urls):
         return fixture_agent_service()
-    relevance_judge = None
     if settings.relevance_judge_command is not None:
         relevance_judge = CommandRelevanceJudge(settings.relevance_judge_command)
+    else:
+        relevance_judge = None
+        logger.warning(
+            "RELEVANCE_JUDGE_COMMAND is not set, so research will use nothing from the RSS feeds: no program checks "
+            "that their sources are about the topic"
+        )
     return fixture_agent_service(
         relevance_judge=relevance_judge,
         research_connector=ConfiguredRssResearchConnector(

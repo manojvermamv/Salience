@@ -170,7 +170,7 @@ class ResearchRelevance(BaseModel):
 
     model_config = ConfigDict(frozen=True, strict=True)
 
-    outcome: Literal["kept", "none_about_topic", "undecided", "check_unavailable", "no_text"]
+    outcome: Literal["kept", "none_about_topic", "undecided", "no_judge", "check_unavailable", "no_text"]
     judge_id: str
     topic_meaning: str
     # Every source that needed checking: the sum of the four counts below.
@@ -191,7 +191,7 @@ class ResearchRelevance(BaseModel):
         elif self.not_about:
             fits = self.outcome == "none_about_topic"
         else:
-            fits = self.outcome in ("undecided", "check_unavailable", "no_text") and self.unchecked > 0
+            fits = self.outcome in ("undecided", "no_judge", "check_unavailable", "no_text") and self.unchecked > 0
         if not fits or self.found != self.about + self.not_about + self.unchecked + self.not_considered:
             raise ValueError("the counts do not agree")
         return self

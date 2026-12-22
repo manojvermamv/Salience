@@ -13,14 +13,7 @@ from salience.api.dependencies import (
 )
 from salience.base.store import InMemoryEvidence
 from salience.intelligence.checked_brief import CLAIM_NOT_FOUND, CheckedBriefUnavailable
-
-# How the research workflow refuses a run that used none of its sources, by the outcome of checking them.
-_RELEVANCE_REFUSALS = {
-    "none_about_topic": "research_none_about_topic",
-    "undecided": "research_relevance_not_checked",
-    "check_unavailable": "research_relevance_not_checked",
-    "no_text": "research_relevance_not_checked",
-}
+from salience.workflows.intelligence import relevance_refusal
 
 
 class FakePipeline(InMemoryControlPlane):
@@ -131,9 +124,9 @@ class FakePipeline(InMemoryControlPlane):
             done = "succeeded"
         if self.research_relevance is not None:
             output["research_relevance"] = self.research_relevance
-            refusal = _RELEVANCE_REFUSALS.get(str(self.research_relevance["outcome"]))
-            if refusal is not None:
+            if not self.research_relevance["about"]:
                 # Like the workflow: a run that used none of its sources is refused before it drafts a claim.
+                refusal = relevance_refusal(self.research_relevance["outcome"])
                 output.update(claim_ids=[], opportunity_ids=[], content_brief_id=None, denial_reason=refusal)
                 if video_intent is not None:
                     output["research_plan_status"] = "no_findings"

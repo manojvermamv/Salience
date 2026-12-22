@@ -44,15 +44,17 @@ With both URL lists empty, research uses offline fixtures. Only the API containe
 
 ### The topic check
 
-**Research on live feeds uses no source until `RELEVANCE_JUDGE_COMMAND` is set.** A source counts only when a judge that reads for meaning says it is about the goal's topic; sharing words with the topic is not enough, and nothing falls back to that. With no judge, or one that fails, the cycle is held at research with "Research found 12 sources, but the check that they are about the topic could not run, so it used none of them." The worker's log says how a judge failed. After fixing it, resume the cycle. All the timeline lines are in the [base contract](base-contract.md#gates).
+**Research on live feeds uses no source until `RELEVANCE_JUDGE_COMMAND` is set.** A source counts only when a judge that reads for meaning says it is about the goal's topic; sharing words with the topic is not enough, and nothing falls back to that. With none set, the worker logs a warning when it starts, and a cycle is held at research with "Research found 12 sources, but no program is set to check that they are about the topic, so it used none of them." When the judge fails, the line says that the check failed, and the worker's log says how. All the timeline lines are in the [base contract](base-contract.md#gates).
 
 The path must exist and be executable inside the worker container, not only on the host. The image contains no judge and `self-host.sh` adds none, so you have to put one there, in an image or a mount of your own. This has not been tried on this stack. The judge built for the Docker-free Mac stack does not run in a Linux container.
+
+To set or change it on a running deployment, edit `RELEVANCE_JUDGE_COMMAND` in the state directory's `deployment.env` and run `up` again; a value exported in the shell is ignored after the first `up`. Then resume the held cycle. A cycle can be resumed at a step three times, so set the judge first.
 
 Any model can sit behind the program. The worker runs it for each research run, without a shell or arguments, and gives it only `HOME`, `PATH`, `TMPDIR` and `LANG` from its environment. It reads one JSON object on stdin:
 
 ```json
 {"contract_version": "RelevanceRequest@v1", "topic": "Edge AI", "objective": "Explain AI that runs on devices",
- "language": "en", "time_budget_seconds": 25,
+ "language": "en", "time_budget_seconds": 40,
  "sources": [{"title": "Edge AI spots faults on the factory floor", "text": "Small models run on cameras."},
              {"title": "AI skills are the new hiring edge", "text": "Recruiters look for AI skills."}]}
 ```

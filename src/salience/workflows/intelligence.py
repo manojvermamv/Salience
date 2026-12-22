@@ -539,7 +539,13 @@ class IntelligenceActivities:
             return {**payload, "claims": claims}
         claim = ClaimVerifier().link(
             ClaimInput(
-                fingerprint=_hash({"topic": payload["selected_opportunity"]["topic"], "kind": "research"}),
+                fingerprint=_hash({
+                    "topic": payload["selected_opportunity"]["topic"],
+                    "kind": "research",
+                    # An ordinary topic's claim gathers the evidence of every run that proposes it. A run whose
+                    # sources were judged has its own, so that none of it is from before sources were judged.
+                    **({"sources": "judged"} if payload.get("research_relevance") else {}),
+                }),
                 text=(
                     f"External evidence may support the selected topic "
                     f"{payload['selected_opportunity']['topic']}."
@@ -991,7 +997,10 @@ def _nothing_fetched_reason(request: IntelligenceLoopRequest, payload: dict[str,
     relevance = payload.get("research_relevance")
     if relevance is None:
         return "video_research_no_findings" if request.video_intent is not None else None
-    # A record that cannot be read shows no source was checked.
-    if relevance.get("outcome") == "none_about_topic":
-        return "research_none_about_topic"
-    return "research_relevance_not_checked"
+    return relevance_refusal(relevance.get("outcome"))
+
+
+def relevance_refusal(outcome: object) -> str:
+    """The code a run left with no source is refused with, by the outcome of checking them. An outcome that cannot
+    be read shows no source was checked."""
+    return "research_none_about_topic" if outcome == "none_about_topic" else "research_relevance_not_checked"

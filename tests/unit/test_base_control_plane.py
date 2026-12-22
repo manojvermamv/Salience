@@ -264,12 +264,16 @@ def test_research_relevance_reads_the_whole_record() -> None:
             "unchecked": 12,
         },
         {
+            "outcome": "no_judge", "judge_id": "", "topic_meaning": "", "about": 0, "not_about": 0,
+            "unchecked": 12,
+        },
+        {
             "outcome": "no_text", "judge_id": "", "topic_meaning": "", "about": 0, "not_about": 0, "unchecked": 15,
             "not_considered": 0,
         },
         {"a_later_field": 1},
     ],
-    ids=["none-about", "undecided", "check-unavailable", "no-text", "later-field"],
+    ids=["none-about", "undecided", "check-unavailable", "no-judge", "no-text", "later-field"],
 )
 def test_research_relevance_reads_every_outcome(change: dict[str, object]) -> None:
     relevance = research_relevance({"research_relevance": {**RELEVANCE, **change}})
@@ -301,7 +305,7 @@ def test_research_relevance_reads_every_outcome(change: dict[str, object]) -> No
         {**RELEVANCE, "outcome": "none_about_topic", "about": 0, "not_about": 0, "unchecked": 12},
         *(
             {**RELEVANCE, "outcome": outcome, **counts}
-            for outcome in ("undecided", "check_unavailable", "no_text")
+            for outcome in ("undecided", "no_judge", "check_unavailable", "no_text")
             for counts in (
                 {},
                 {"about": 0, "not_about": 10},
