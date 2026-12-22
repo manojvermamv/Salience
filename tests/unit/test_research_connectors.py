@@ -236,3 +236,52 @@ async def test_structured_search_accepts_valid_empty_feed():
     assert await connector.research_video(VideoResearchRequest(
         topic="Bicycle chain", audience="beginners", language="en", region="GB", questions=(),
     )) == []
+
+
+async def _video_research_ids(topic: str, items: str) -> list[str]:
+    from salience.research.contracts import VideoResearchRequest
+
+    feed = f"<rss><channel>{items}</channel></rss>".encode()
+    connector = ConfiguredRssResearchConnector(
+        feed_urls=("https://feeds.example/rss.xml",),
+        allowed_domains=frozenset({"feeds.example"}),
+        timeout_seconds=2,
+        max_response_bytes=10_000,
+        client_factory=lambda: httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda request: httpx.Response(
+                200, content=feed, headers={"content-type": "application/rss+xml"},
+            )),
+        ),
+    )
+    findings = await connector.research_video(VideoResearchRequest(
+        topic=topic, audience="beginners", language="en", region="GB", questions=(),
+    ))
+    return [finding.source_identity for finding in findings]
+
+
+@pytest.mark.asyncio
+async def test_video_research_ignores_connecting_words():
+    items = """<item><title>Skill stacking becomes new hiring edge in the AI era</title>
+      <description>Employers want technology skills.</description>
+      <guid>hiring</guid><link>https://feeds.example/1</link></item>"""
+
+    assert await _video_research_ids("Edge AI and AI-Era Technology", items) == ["hiring"]
+
+
+@pytest.mark.asyncio
+async def test_video_research_still_requires_every_main_word():
+    items = """<item><title>Skill stacking becomes new hiring edge for AI</title>
+      <description>Employers want technology skills.</description>
+      <guid>no-era</guid><link>https://feeds.example/1</link></item>"""
+
+    assert await _video_research_ids("Edge AI and AI-Era Technology", items) == []
+
+
+@pytest.mark.asyncio
+async def test_video_research_topic_of_only_connecting_words_requires_them():
+    items = """<item><title>Gardens and patios</title>
+      <guid>no-the</guid><link>https://feeds.example/1</link></item>
+      <item><title>The garden and patio</title>
+      <guid>both</guid><link>https://feeds.example/2</link></item>"""
+
+    assert await _video_research_ids("The And", items) == ["both"]

@@ -24,6 +24,11 @@ from salience.research.contracts import (
 from salience.research.http import bounded_get, rate_limit_metadata
 
 
+CONNECTING_WORDS: frozenset[str] = frozenset(
+    {"a", "an", "and", "or", "the", "of", "for", "in", "on", "to", "with", "at", "by", "from"}
+)
+
+
 class RssAtomConnector:
     def __init__(self, *, client: httpx.AsyncClient) -> None:
         self._client = client
@@ -82,8 +87,11 @@ class ConfiguredRssResearchConnector:
 
     async def research_video(self, request: VideoResearchRequest) -> list[ResearchFinding]:
         # Match topic terms against the source, before adding request metadata.
-        # This is lexical relevance over configured feeds, not a language verifier.
-        terms = set(re.findall(r"[^\W_]+", request.topic.casefold()))
+        # Connecting words are not required unless the topic has no other words.
+        # This is lexical relevance over configured feeds, not a language verifier:
+        # a word can match in another sense.
+        words = set(re.findall(r"[^\W_]+", request.topic.casefold()))
+        terms = words - CONNECTING_WORDS or words
         urls = self._feed_urls + tuple(
             url.format(
                 topic=quote(request.topic, safe=""),
