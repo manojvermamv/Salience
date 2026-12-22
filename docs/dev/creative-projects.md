@@ -200,7 +200,7 @@ creative_job=$(content base cycle show "$cycle" | jq -r '.outputs.creative_job_i
 
 With RSS sources configured ([self-hosting](self-hosting.md)), research proposes claims from source excerpts, the evidence gate checks them, and the brief requires the verified ones. The creative step then returns a `production_plan` with `video_intent_production_unavailable` before any script, budget or provider call, and the cycle is held with "The creative step was refused: video_intent_production_unavailable." Read that plan from the creative run (`content creative inspect "$creative_job"` or `GET /v1/creative/runs/{job_id}`) and save the `production_plan` object as `production-plan.json`.
 
-Offline fixture sources (both RSS settings empty) propose no claims for a video intent, so the cycle is held at the brief with "The brief has no verified claims, so nothing can be written." and `$creative_job` is empty. The [Docker-free stack](base-contract.md#run-it-on-a-mac-without-docker) is always offline.
+Offline fixture sources (both RSS settings empty) propose no claims for a video intent, so the evidence gate has nothing of this cycle's to check ("Research produced no new claims to check.", whatever other claims the program has) and the cycle is held at the brief with "The brief has no verified claims, so nothing can be written." `$creative_job` is empty. The [Docker-free stack](base-contract.md#run-it-on-a-mac-without-docker) is always offline.
 
 Render it on a host with Python 3.13 and `ffprobe`. The renderer is a trusted executable taking the plan and an output MP4 path:
 

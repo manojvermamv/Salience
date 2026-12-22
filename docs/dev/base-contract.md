@@ -22,30 +22,32 @@ A goal can force a person onto any single gate with `overrides`, for example `{"
 
 | Gate | Asked when | Approves |
 | --- | --- | --- |
-| `evidence` | research proposed claims nobody has checked | marking those claims verified |
+| `evidence` | this cycle's research proposed claims nobody has checked | marking those claims verified |
 | `create` | a brief with verified claims exists | creative work for that brief |
 | `publish` | a ready package and a publish target exist | publishing that package to that account |
 
-Evidence belongs to the claim, not the cycle. When a later cycle on the same program finds no unchecked claims, a goal whose evidence gate is answered by a person still asks a person to re-check any verified claim that only an automated reviewer (or the research step) approved. Such claims are also added to any evidence request a person answers, next to the new claims, and a request an automated reviewer decided is never reused for a person gate. Otherwise the cycle goes on to the brief, and the timeline names who checked the claims, for example "The research claims were already checked by owner."
+The gate looks only at the claims this cycle's research run proposed, the same claims its brief is written from. Other claims of the program (another cycle's, another goal's) are never asked about, re-checked or counted here. Evidence belongs to the claim, not the cycle: research on an ordinary topic proposes the same claim (same row) each time, so a claim checked in an earlier cycle stays checked when it comes back. When this cycle's research claims include no unchecked one, a goal whose evidence gate is answered by a person still asks a person to re-check any of them that only an automated reviewer (or the research step) verified. Such claims are also added to any evidence request a person answers, next to the new claims, and a request an automated reviewer decided is never reused for a person gate. Otherwise the cycle goes on to the brief, and the timeline names who checked the claims, for example "The research claims were already checked by owner." When the research run proposed no claims, it says "Research produced no new claims to check." and the brief step then holds (see below).
+
+A cycle whose research ran before the update that records each run's claim ids is held at the evidence gate with "This cycle's research ran before an update; end the cycle and start a new one." Nothing is asked: the gate cannot tell which claims are this cycle's.
 
 ### Turning down single claims
 
 A person answering an evidence request may add `rejected_claim_ids`. Each id must be a claim in that request, and only evidence requests take them; otherwise the decision is refused with 422.
 
 - `approve` with ids: those claims are turned down, the rest approved. Turning every claim down this way is refused ("Approve at least one claim, or reject the request.").
-- `reject` with ids: those claims are turned down; the others go back to unchecked and are asked again next cycle. The cycle ends `rejected`.
-- `reject` without ids: the cycle ends `rejected` and nothing is marked ("Nothing was marked; the same claims will be asked again.").
+- `reject` with ids: those claims are turned down; the others go back to unchecked. The cycle ends `rejected`. The kept claims are asked again only when a later research run proposes them again: research on an ordinary topic does; a video intent's excerpt claims are usually new claims each run.
+- `reject` without ids: the cycle ends `rejected` and nothing is marked ("Nothing was marked; the same claims will be asked again."). As above, they are asked again when a later research run proposes them again.
 
-A turned-down claim is final. Nobody is asked about it again, and no rule, AI reviewer or later research run can verify it. Only a person's rejection marks claims. Claims are marked when the person decides, not when the cycle next moves, so ending or stopping the cycle first, or a cycle parked and resumed in between, loses nothing. The timeline names the claims kept and turned down by their text. When every claim of the program has been turned down, the cycle is held with "Every claim for this program was turned down."
+A turned-down claim is final. Nobody is asked about it again, and no rule, AI reviewer or later research run can verify it. Only a person's rejection marks claims. Claims are marked when the person decides, not when the cycle next moves, so ending or stopping the cycle first, or a cycle parked and resumed in between, loses nothing. The timeline names the claims kept and turned down by their text. When every claim this cycle's research found has been turned down (none is unchecked or verified), the cycle is held at the evidence gate with "Every claim this cycle's research found was turned down."
 
 ## The brief step
 
-A cycle has one research run; the brief step fetches nothing again. It writes the brief from the claims that run proposed, each with its status as it is now: verified claims are required, and rejected or unchecked claims never are. It runs in place, so there is no brief run to wait for or stop, and running it again (after a lost save or a resume) gives the same brief.
+A cycle has one research run; the brief step fetches nothing again. It writes the brief from the claims that run proposed, each with its status as it is now: verified claims are required, and rejected or unchecked claims never are. It runs in place, so there is no brief run to wait for or stop, and running it again (after a lost save or a resume) gives the same brief while the claims' statuses are unchanged.
 
 - When the verified claims are the same as when research wrote its own brief, `brief_id` equals `research_brief_id`.
 - Only the required claims are guaranteed current. A reused brief keeps the rest as first written, including its prohibited claims and claim review queue.
 - With no verified claim, the cycle is held with "The brief has no verified claims, so nothing can be written."
-- A cycle whose research ran before the update that records claim ids is held with "This cycle's research ran before an update; end the cycle and start a new one."
+- A cycle that passed the evidence gate before the update that records claim ids is held here with the same sentence as at the gate: "This cycle's research ran before an update; end the cycle and start a new one."
 
 ## What no mode can switch off
 
@@ -241,7 +243,7 @@ An `approval` goal, with the owner approving each request:
 11:58:54  The script passed its checks. Nothing was produced because this goal's spending limit is zero.
 ```
 
-Then an `autonomous` goal on the same program, with nobody involved:
+Then an `autonomous` goal on the same program, with nobody involved. Its research proposes the same claim again, which the owner already checked:
 
 ```text
 11:58:56  A new cycle started.
