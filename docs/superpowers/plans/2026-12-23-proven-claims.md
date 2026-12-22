@@ -49,7 +49,7 @@
   - `proof.find(quote, text) -> tuple[int, int] | None`: exact, after treating every kind of space as one and every kind of quotation mark and hyphen as its plain form.
   - `proof.closest(claim, text, *, count=3) -> tuple[str, ...]`: passages of up to 3 sentences that share the most main words with the claim.
 
-- [ ] Steps: for each module, failing tests, run, implement, run, commit. `robots.txt`: unreachable by a 5xx or timeout means do not read; 404 means read; our name is `SalienceResearch`. Redirects: at most 3, each checked as a new address, `robots.txt` again for a new host.
+- [ ] Steps: for each module, failing tests, run, implement, run, commit. `robots.txt`: unreachable by a 5xx or timeout means do not read; 404 means read; our name is `NewsReader`, never this project's name. Redirects: at most 3, each checked as a new address, `robots.txt` again for a new host.
 - [ ] A small script in the report, not in the repository: read 10 real news articles from different publishers and list state, length, first and last 80 characters, and what was wrong. Fix general causes, not single sites.
 
 ### Task 2: The claim judge
