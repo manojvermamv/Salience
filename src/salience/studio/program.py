@@ -116,7 +116,8 @@ class ProgramTool:
     async def check(self) -> str | None:
         missing = [name for name in self.card.secrets if name not in self._secrets]
         if missing:
-            return f"It needs a setting that is missing: {', '.join(missing)}."
+            logger.warning("tool %s: check: these settings are missing: %s", self._id, ", ".join(missing))
+            return f"There is no key for {self.card.name}."
         return (await self._ask(_CheckAnswer, "check", limit=_SHORT_ANSWER)).why_not
 
     async def plan(self, order: Order, out_dir: Path) -> Plan:

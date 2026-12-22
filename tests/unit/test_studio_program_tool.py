@@ -176,11 +176,13 @@ def test_every_setting_the_worker_reads_is_kept_from_tools() -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("environment", [{}, {"MAKER_KEY": ""}])
 async def test_a_missing_secret_is_said_without_running_the_program(
-    tmp_path: Path, environment: dict[str, str]
+    tmp_path: Path, environment: dict[str, str], caplog: pytest.LogCaptureFixture
 ) -> None:
     tool = await opened(answering(tmp_path, {"card": {**CARD, "secrets": ["MAKER_KEY"]}}), environment)
 
-    assert await tool.check() == "It needs a setting that is missing: MAKER_KEY."
+    assert await tool.check() == "There is no key for Test shots."
+    # The setting's name is for the operator, not for a person reading why a tool was passed over.
+    assert "MAKER_KEY" in caplog.text
     assert [entry["call"] for entry in asked(tmp_path)] == ["card"]
 
 
