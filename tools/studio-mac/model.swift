@@ -3,13 +3,13 @@ import Foundation
 import FoundationModels
 
 /// Why the model cannot be used on this Mac now, or nil when it can.
-func modelObstacle() -> String? {
+func modelObstacle() -> Refusal? {
   switch SystemLanguageModel.default.availability {
   case .available: nil
-  case .unavailable(.deviceNotEligible): "This Mac cannot run Apple's on-device model."
-  case .unavailable(.appleIntelligenceNotEnabled): "Apple Intelligence is turned off in System Settings."
-  case .unavailable(.modelNotReady): "Apple's on-device model is still being downloaded."
-  case .unavailable: "Apple's on-device model is not available."
+  case .unavailable(.deviceNotEligible): Refusal("This Mac cannot run Apple's on-device model.")
+  case .unavailable(.appleIntelligenceNotEnabled): Refusal("Apple Intelligence is turned off in System Settings.")
+  case .unavailable(.modelNotReady): Refusal("Apple's on-device model is still being downloaded.", again: .later)
+  case .unavailable: Refusal("Apple's on-device model is not available.")
   }
 }
 

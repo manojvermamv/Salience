@@ -6,9 +6,9 @@ import NaturalLanguage
 
 /// The numbers and names in a sentence that are in none of its facts, as "the number 40" or "the name Siemens".
 func newNumbersAndNames(in sentence: String, facts: [String]) -> [String] {
-  let numbers = Set(facts.flatMap(numbers(in:)))
+  let known = Set(facts.flatMap(numbers))
   let words = Set(facts.flatMap(wordsOnly).map(plain))
-  var found = numbersInOrder(sentence).filter { !numbers.contains($0) }.map { "the number \($0)" }
+  var found = numbers(in: sentence).filter { !known.contains($0) }.map { "the number \($0)" }
   found += names(in: sentence).filter { !words.contains(plain($0)) }.map { "the name \($0)" }
   return found
 }
@@ -22,7 +22,7 @@ func plain(_ word: String) -> String {
   word.replacing(/['’]s?$/, with: "").lowercased()
 }
 
-func names(says speaker: String, in sentence: String) -> Bool {
+func isNamed(_ speaker: String, in sentence: String) -> Bool {
   let words = Set(wordsOnly(sentence).map(plain))
   return wordsOnly(speaker).allSatisfy { words.contains(plain($0)) }
 }
@@ -34,7 +34,8 @@ private func names(in text: String) -> [String] {
   for match in text.matches(of: /[^\W_]+(?:['’.\-][^\W_]+)*/) {
     let word = String(match.output).replacing(/['’][^\W_]*$/, with: "")
     let gap = text[end..<match.range.lowerBound]
-    let opens = last.isEmpty || gap.contains(/[.!?…:;]/) && last.wholeMatch(of: /Mrs?|Ms|Dr|Prof|St|vs|e\.g|i\.e|[A-Z]/) == nil
+    let opens =
+      last.isEmpty || gap.contains(/[.!?…:;]/) && last.wholeMatch(of: /Mrs?|Ms|Dr|Prof|St|vs|e\.g|i\.e|[A-Z]/) == nil
     if word != "I", (opens ? word.dropFirst() : word[...]).contains(where: \.isUppercase) { found.append(word) }
     (end, last) = (match.range.upperBound, String(match.output))
   }
@@ -69,7 +70,7 @@ private let careful: [(words: String, alsoWhenNew: Bool)] = [
   ("about|around|roughly|nearly|almost|approximately|close to|some", false),
   ("plans?|planned|planning|expects?|expected|aims?|hopes?|hoped|intends?|wants?|proposes?|proposed|set to", false),
   (
-    "says?|said|according|reports?|reported|estimates?|estimated|finds?|found|claims?|suggests?|suggested|believes?|thinks?",
+    "says?|said|according|reports?|reported|estimates?|estimated|finds?|found|claims?|suggests?|suggested|believes?",
     false
   ),
 ]
@@ -100,7 +101,8 @@ struct Told {
 
   /// Whether it is another form of the same word: slow and slowly, adjust and adjustment.
   func isForm(of other: Told) -> Bool {
-    let mine = [plain(word), lemma], theirs = [plain(other.word), other.lemma]
+    let mine = [plain(word), lemma]
+    let theirs = [plain(other.word), other.lemma]
     return mine.contains { one in
       theirs.contains { another in
         let (short, long) = one.count < another.count ? (one, another) : (another, one)
@@ -153,11 +155,9 @@ private let scales: [String: Double] = [
 ]
 private let whole: [String: Double] = ["half": 0.5, "twice": 2, "double": 2, "triple": 3]
 
-func numbers(in text: String) -> [String] { numbersInOrder(text) }
-
 /// Every number by its value, so that "2,000", "2000" and "two thousand" are the same. "One" alone is left out, since
 /// it mostly stands for a thing: "a faulty one".
-private func numbersInOrder(_ text: String) -> [String] {
+private func numbers(in text: String) -> [String] {
   var found: [Double] = []
   var closed = 0.0  // the "two thousand" of "two thousand and twenty five"
   var open: Double?  // the "twenty" of it, that a "five" can still join
@@ -172,7 +172,8 @@ private func numbersInOrder(_ text: String) -> [String] {
     return part > 0 && (rest == 0 || more < 10 && rest.truncatingRemainder(dividingBy: 10) == 0 && rest >= 20)
   }
 
-  let parts = /(?<figure>\d{1,3}(?:[,\x{A0}\x{202F} ]\d{3})+(?!\d)(?:\.\d+)?|\d+(?:\.\d+)?)|(?<word>[^\W\d_]+)|(?<gap>[\s\-]+)|./
+  let parts =
+    /(?<figure>\d{1,3}(?:[,\x{A0}\x{202F} ]\d{3})+(?!\d)(?:\.\d+)?|\d+(?:\.\d+)?)|(?<word>[^\W\d_]+)|(?<gap>[\s\-]+)|./
   for match in text.matches(of: parts.dotMatchesNewlines()) {
     if match.output.gap != nil { continue }
     let word = match.output.word?.lowercased() ?? ""

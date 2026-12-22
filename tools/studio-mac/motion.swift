@@ -20,7 +20,8 @@ struct Clip {
   init(_ path: String) async throws {
     let asset = AVURLAsset(url: URL(fileURLWithPath: path))
     guard let track = try? await asset.loadTracks(withMediaType: .video).first,
-      (try? await track.load(.isDecodable)) == true, let length = try? await asset.load(.duration).seconds, length.isFinite
+      (try? await track.load(.isDecodable)) == true, let length = try? await asset.load(.duration).seconds,
+      length.isFinite
     else { throw Refusal("This Mac cannot open the clip. It reads H.264 and HEVC in MP4 or MOV files.") }
     guard length >= 2 * Self.apart else {
       throw Refusal("The clip is too short to see whether anything in it moves.")
@@ -137,9 +138,11 @@ struct Gray {
 
   func moved(by move: matrix_float3x3) -> Gray {
     var result = self
-    for row in 0..<height { for column in 0..<width {
-      result.pixels[row * width + column] = value(column, row, move) ?? 0
-    } }
+    for row in 0..<height {
+      for column in 0..<width {
+        result.pixels[row * width + column] = value(column, row, move) ?? 0
+      }
+    }
     return result
   }
 
@@ -148,16 +151,18 @@ struct Gray {
   func share(notIn other: Gray, at move: matrix_float3x3) -> Double {
     var there = [Float](repeating: .nan, count: pixels.count)
     var (count, mine, theirs, theirsSquared, both) = (Float(0), Float(0), Float(0), Float(0), Float(0))
-    for row in 0..<height { for column in 0..<width {
-      guard let value = other.value(column, row, move) else { continue }
-      let at = row * width + column
-      there[at] = value
-      count += 1
-      mine += pixels[at]
-      theirs += value
-      theirsSquared += value * value
-      both += pixels[at] * value
-    } }
+    for row in 0..<height {
+      for column in 0..<width {
+        guard let value = other.value(column, row, move) else { continue }
+        let at = row * width + column
+        there[at] = value
+        count += 1
+        mine += pixels[at]
+        theirs += value
+        theirsSquared += value * value
+        both += pixels[at] * value
+      }
+    }
     guard count > Float(pixels.count) / 4 else { return 1 }
     let spread = theirsSquared / count - (theirs / count) * (theirs / count)
     let slope = spread > 0.0001 ? (both / count - (mine / count) * (theirs / count)) / spread : 1
@@ -167,28 +172,35 @@ struct Gray {
     let around = [-width - 1, -width, -width + 1, -1, 0, 1, width - 1, width, width + 1]
     var gone = [Bool](repeating: false, count: pixels.count)
     var looked = 0
-    for row in 1..<height - 1 { for column in 1..<width - 1 {
-      let at = row * width + column
-      var (least, most) = (Float.infinity, -Float.infinity)
-      for step in around {
-        // A place outside the other picture is not a number, and neither is then the least or the most.
-        let value = there[at + step]
-        if value.isNaN { least = .nan; break }
-        least = min(least, value)
-        most = max(most, value)
+    for row in 1..<height - 1 {
+      for column in 1..<width - 1 {
+        let at = row * width + column
+        var (least, most) = (Float.infinity, -Float.infinity)
+        for step in around {
+          // A place outside the other picture is not a number, and neither is then the least or the most.
+          let value = there[at + step]
+          if value.isNaN {
+            least = .nan
+            break
+          }
+          least = min(least, value)
+          most = max(most, value)
+        }
+        if least.isNaN { continue }
+        looked += 1
+        let slack = Self.slack * max(1, gain)
+        gone[at] = pixels[at] < gain * least + lift - slack || pixels[at] > gain * most + lift + slack
       }
-      if least.isNaN { continue }
-      looked += 1
-      let slack = Self.slack * max(1, gain)
-      gone[at] = pixels[at] < gain * least + lift - slack || pixels[at] > gain * most + lift + slack
-    } }
+    }
     guard looked > 0 else { return 1 }
     // A pixel almost alone is grain and not a thing that moved.
     var moved = 0
-    for row in 1..<height - 1 { for column in 1..<width - 1 {
-      let at = row * width + column
-      if gone[at], around.count(where: { gone[at + $0] }) >= 4 { moved += 1 }
-    } }
+    for row in 1..<height - 1 {
+      for column in 1..<width - 1 {
+        let at = row * width + column
+        if gone[at], around.count(where: { gone[at + $0] }) >= 4 { moved += 1 }
+      }
+    }
     return Double(moved) / Double(looked)
   }
 

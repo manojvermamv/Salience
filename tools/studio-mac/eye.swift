@@ -47,7 +47,7 @@ struct Eye: StudioTool {
     ToolCard(tool_id: "mac-eye", version: "1", name: "The Mac's own eye", ability: "eye")
   }
 
-  func obstacle() async -> String? { modelObstacle() }
+  func obstacle() async -> Refusal? { modelObstacle() }
 
   func plan(_ order: Order) async throws -> Option<Settings> {
     // Two about what is there, and one more for each picture it is compared with.

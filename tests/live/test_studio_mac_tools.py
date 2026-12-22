@@ -14,7 +14,21 @@ from uuid import uuid4
 
 import pytest
 
-from salience.studio.contracts import Cancelled, Job, Plan, ToolCard
+from salience.studio.contracts import (
+    Cancelled,
+    EarOrder,
+    EyeOrder,
+    Job,
+    Order,
+    PictureFile,
+    Plan,
+    TitleCard,
+    TitlesOrder,
+    ToolCard,
+    VoiceOrder,
+    WriterOrder,
+)
+from salience.studio.program import ProgramTool
 from salience.studio.writing import (
     SameMeaningAnswer,
     ScriptAnswer,
@@ -23,6 +37,8 @@ from salience.studio.writing import (
     ShortenAnswer,
     check_script,
 )
+
+from support.tool_contract import ToolCases, check_tool
 
 pytestmark = pytest.mark.live
 
@@ -101,6 +117,12 @@ def ffmpeg() -> str:
     return found
 
 
+def silence(ffmpeg: str, path: Path, seconds: float) -> Path:
+    source = ["-f", "lavfi", "-i", "anullsrc=r=8000:cl=mono", "-t", str(seconds)]
+    subprocess.run([ffmpeg, "-v", "error", *source, path], check=True, timeout=60)
+    return path
+
+
 def picture_file(path: Path) -> dict:
     return {"sha256": sha256(path.read_bytes()).hexdigest(), "path": str(path)}
 
@@ -119,6 +141,38 @@ def test_each_tool_says_what_it_is(programs, tmp_path, name, ability):
     assert program.card() == card
     why_not = program.ask("check")["why_not"]
     assert why_not is None or why_not.endswith(".")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["voice", "eye", "ear", "writer", "titles"])
+async def test_each_tool_keeps_to_the_contract(program, pictures, ffmpeg, tmp_path, name):
+    tool = program(name)
+    order: Order
+    beyond: list[Order] = []
+    match name:
+        case "voice":
+            order = VoiceOrder(text="Hello there. How are you today?", language="en")
+        case "eye":
+            order = EyeOrder(pictures=(PictureFile.model_validate(picture_file(pictures["Zebra"])),), wanted="a zebra")
+        case "ear":
+            order = EarOrder(sound=program("voice").make(voice("Hello there.")).files[0].path, language="en")
+            hours = tmp_path / "too-long.wav"
+            beyond = [EarOrder(sound=silence(ffmpeg, tmp_path / "long.wav", 905), language="en")]
+        case "writer":
+            order = WriterOrder(task="shorten", given={"line": "It fits.", "max_characters": 50}, language="en")
+        case _:
+            order = TitlesOrder(cards=(TitleCard(text="Hello", role="caption"),), width=1080, height=1920)
+    jobs = tmp_path / "jobs"
+    jobs.mkdir()
+    # A tool writes each job that it finished down in its folder.
+    cases = ToolCases(
+        order=order,
+        out_dir=jobs,
+        started=lambda: len(list(jobs.rglob("*.job.json"))),
+        beyond=beyond,
+        wait_seconds=60,
+    )
+    await check_tool(lambda: ProgramTool.open(tool.path, environment={}), cases)
 
 
 def test_a_tool_says_that_an_order_for_another_kind_of_work_is_not_for_it(program):
@@ -196,7 +250,7 @@ DIFFICULT = {
     "Arabic": "تراقب الكاميرا الصغيرة كل قطعة 24 مرة على الخط 🙂",
     "Hebrew": "מצלמה קטנה בודקת כל חלק ליד הקו",
     "Japanese": "小さなコンピューターが部品を一つずつ検査します。工場の中で完結します。",
-    "200 letters": ("Small computers beside the machines look at every part, and a faulty one is gone at once. " * 3)[:200],
+    "200 letters": ("Small computers look at every part, and a faulty one is gone at once. " * 3)[:200],
     "one long word": "Donaudampfschifffahrtselektrizitätenhauptbetriebswerkbauunterbeamtengesellschaft",
     "a web address": "https://commons.wikimedia.org/wiki/File:" + "x" * 200 + ".webm",
     "piled up marks": "Z̸̡̛̘a̷̢̛͇l̴̨̛͙g̵̢̛͖ơ̶̡͓ jgpqy ÅÉ",
@@ -380,9 +434,8 @@ def word_errors(said: list[str], heard: list[str]) -> int:
 
 
 def test_silence_has_no_words(program, ffmpeg, tmp_path):
-    silence = tmp_path / "silence.wav"
-    subprocess.run([ffmpeg, "-v", "error", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono", "-t", "3", silence], check=True)
-    assert program("ear").make({"ability": "ear", "sound": str(silence), "language": "en"}).answer["text"] == ""
+    order = {"ability": "ear", "sound": str(silence(ffmpeg, tmp_path / "silence.wav", 3)), "language": "en"}
+    assert program("ear").make(order).answer["text"] == ""
 
 
 def test_the_ear_refuses_what_it_cannot_hear(program, tmp_path):
@@ -404,7 +457,8 @@ def pictures(tmp_path_factory) -> dict[str, Path]:
     found = {}
     for path in sorted(PICTURES.glob("*/*.heic")):
         found[path.stem] = folder / f"{path.stem}.png"
-        subprocess.run(["sips", "-s", "format", "png", path, "--out", found[path.stem]], capture_output=True, check=True)
+        convert = ["sips", "-s", "format", "png", path, "--out", found[path.stem]]
+        subprocess.run(convert, capture_output=True, check=True, timeout=60)
     if "Zebra" not in found:
         pytest.skip("this Mac has no pictures for accounts")
     return found
@@ -493,35 +547,42 @@ def clip(ffmpeg, tmp_path):
     return made
 
 
+def still(picture: Path, seconds: float | None = None) -> list[str]:
+    """FFmpeg's input for one picture shown again and again."""
+    return ["-loop", "1", "-framerate", "30", *(["-t", str(seconds)] if seconds else []), "-i", str(picture)]
+
+
 @pytest.mark.parametrize("move", STILL)
 def test_a_still_does_not_move_by_itself_whatever_the_camera_does(program, pictures, clip, move):
-    source = ["-loop", "1", "-framerate", "30", "-i", str(pictures["Nest"]), "-vf", STILL[move]]
-    motion = program("eye").make(eye([pictures["Nest"]], "a nest", clip(*source))).answer["motion"]
+    moving = clip(*still(pictures["Nest"]), "-vf", STILL[move])
+    motion = program("eye").make(eye([pictures["Nest"]], "a nest", moving)).answer["motion"]
     assert motion["by_itself"] < 0.005  # the promise is under 0.02
     assert (motion["camera"] > 0.01) == (move != "nothing")
 
 
 def test_stills_that_follow_one_another_do_not_move(program, pictures, clip):
-    names = ("Zebra", "Nest", "Owl")
-    inputs = [part for name in names for part in ("-loop", "1", "-framerate", "30", "-t", "2", "-i", str(pictures[name]))]
-    joined = "[0]scale=720:720[a];[1]scale=720:720[b];[2]scale=720:720[c];[a][b]xfade=duration=0.5:offset=1.5[d];[d][c]concat"
+    inputs = [part for name in ("Zebra", "Nest", "Owl") for part in still(pictures[name], seconds=2)]
+    same_size = "[0]scale=720:720[a];[1]scale=720:720[b];[2]scale=720:720[c]"
+    joined = f"{same_size};[a][b]xfade=duration=0.5:offset=1.5[d];[d][c]concat"
     slides = clip(*inputs, "-filter_complex", joined, seconds=5)
     assert program("eye").make(eye([pictures["Zebra"]], "a zebra", slides)).answer["motion"]["by_itself"] < 0.005
 
 
 def test_things_that_move_are_told_from_the_camera(program, pictures, clip):
     # A picture slides over another, while the camera pans.
-    walk = "[0]scale=1800:-1,crop=1280:720:'100*t':200[a];[1]scale=240:-1[b];[a][b]overlay=x='200+90*t':y=300"
-    inputs = [part for name in ("Nest", "Zebra") for part in ("-loop", "1", "-framerate", "30", "-i", str(pictures[name]))]
-    motion = program("eye").make(eye([pictures["Zebra"]], "a zebra", clip(*inputs, "-filter_complex", walk))).answer["motion"]
+    tool = program("eye")
+    slide = "[0]scale=1800:-1,crop=1280:720:'100*t':200[a];[1]scale=240:-1[b];[a][b]overlay=x='200+90*t':y=300"
+    walk = clip(*still(pictures["Nest"]), *still(pictures["Zebra"]), "-filter_complex", slide)
+    motion = tool.make(eye([pictures["Zebra"]], "a zebra", walk)).answer["motion"]
     assert motion["by_itself"] > 0.02
     assert motion["camera"] == pytest.approx(100 / 1280, rel=0.1)
     test_picture = clip("-f", "lavfi", "-i", "testsrc2=s=1280x720:r=30", name="test.mp4")
-    assert program("eye").make(eye([pictures["Zebra"]], "a zebra", test_picture)).answer["motion"]["by_itself"] > 0.02
+    assert tool.make(eye([pictures["Zebra"]], "a zebra", test_picture)).answer["motion"]["by_itself"] > 0.02
 
 
 def test_the_eye_knows_another_one_but_never_swears_to_the_same(program, pictures):
-    answer = program("eye").make(eye([pictures["Zebra"], pictures["Parrot"]], "an animal", same_as=[pictures["Parrot"]])).answer
+    order = eye([pictures["Zebra"], pictures["Parrot"]], "an animal", same_as=[pictures["Parrot"]])
+    answer = program("eye").make(order).answer
     assert [seen["same"] for seen in answer["pictures"]] == [False, None]
 
 
@@ -556,8 +617,8 @@ FACTORY = ScriptGiven.model_validate(
         "audience": "People who run small workshops",
         "actions": ["A camera looks at parts on a moving line", "A worker takes a faulty part off the line"],
         "claims": [
-            {"claim_id": "a", "text": "Inspection systems on the line can reject a faulty part within 20 milliseconds."},
-            {"claim_id": "b", "text": "Its plant checks 2,000 brake parts an hour with AI cameras.", "said_by": "Bosch"},
+            {"claim_id": "a", "text": "Systems on the line can reject a faulty part within 20 milliseconds."},
+            {"claim_id": "b", "text": "Its plant checks 2,000 brake parts an hour with cameras.", "said_by": "Bosch"},
             {"claim_id": "c", "text": "Keeping images on site means production data does not leave the factory."},
         ],
         "seconds": 25,
@@ -565,11 +626,20 @@ FACTORY = ScriptGiven.model_validate(
 )
 
 
+def script(program, given: ScriptGiven) -> ScriptAnswer:
+    job = program("writer").make(writer("script", given.model_dump(mode="json")))
+    print(json.dumps(job.answer, indent=1, ensure_ascii=False))
+    return ScriptAnswer.model_validate(job.answer)
+
+
 def test_a_script_says_its_claims_and_nothing_else(program):
-    answer = ScriptAnswer.model_validate(program("writer").make(writer("script", FACTORY.model_dump(mode="json"))).answer)
-    print(answer.model_dump_json(indent=1))
+    answer = script(program, FACTORY)
     assert check_script(FACTORY, answer) == ()
-    assert sorted(claim for line in answer.lines for claim in line.claims) == [1, 2, 3]
+    assert [(line.text, line.claims) for line in answer.lines] == [
+        ("Systems on the line can reject a faulty part within 20 milliseconds.", (1,)),
+        ("Bosch says that its plant checks 2,000 brake parts an hour with cameras.", (2,)),
+        ("Keeping images on site means production data does not leave the factory.", (3,)),
+    ]
     assert {line.shot for line in answer.lines} == {1, 2}
     assert [shot.wanted for shot in answer.shots] == list(FACTORY.actions)
     assert all(len(shot.search) >= 2 for shot in answer.shots)
@@ -577,9 +647,25 @@ def test_a_script_says_its_claims_and_nothing_else(program):
 
 def test_a_script_leaves_claims_out_when_there_is_no_time(program):
     given = FACTORY.model_copy(update={"seconds": 8})
-    answer = ScriptAnswer.model_validate(program("writer").make(writer("script", given.model_dump(mode="json"))).answer)
+    answer = script(program, given)
     assert check_script(given, answer) == ()
-    assert 1 <= len(answer.lines) < 3
+    assert [line.claims for line in answer.lines] == [(1,)]
+
+
+def test_with_fewer_claims_than_shots_no_shot_has_two_lines(program):
+    given = FACTORY.model_copy(update={"actions": (*FACTORY.actions, "A van drives away", "A light goes out")})
+    answer = script(program, given)
+    assert check_script(given, answer) == ()
+    assert len({line.shot for line in answer.lines}) == len(answer.lines) == 3
+
+
+def test_a_claim_is_not_cut_where_its_next_sentence_takes_something_back(program):
+    claims = (
+        {"claim_id": "a", "text": "The battery charges in six minutes. However, that was only shown in a laboratory."},
+        {"claim_id": "b", "text": "Most phones need an hour. A few need two."},
+    )
+    given = ScriptGiven.model_validate(FACTORY.model_dump() | {"claims": claims, "seconds": 5})
+    assert [line.text for line in script(program, given).lines] == ["Most phones need an hour. A few need two."]
 
 
 @pytest.mark.parametrize(

@@ -15,7 +15,7 @@ from salience.studio.writing import (
 
 CLAIMS = (
     ScriptClaim(claim_id="c-1", text="Bosch checks 2,000 brake parts an hour with small computers beside the line."),
-    ScriptClaim(claim_id="c-2", text="A faulty part is found in 20 milliseconds, twenty-five times faster than before."),
+    ScriptClaim(claim_id="c-2", text="A faulty part is found in 20 milliseconds, twenty-five times faster than ever."),
     ScriptClaim(claim_id="c-3", text="The pictures never leave the factory.", said_by="Hannover Messe"),
 )
 GIVEN = ScriptGiven(
@@ -33,7 +33,7 @@ SHOTS = (
 GOOD = ScriptAnswer(
     headline="Small computers that catch bad parts",
     lines=(
-        ScriptLine(text="Beside the line at Bosch, small computers check 2000 brake parts an hour.", claims=(1,), shot=1),
+        ScriptLine(text="Beside the line at Bosch, computers check 2000 brake parts an hour.", claims=(1,), shot=1),
         ScriptLine(text="They find a faulty one in twenty milliseconds.", claims=(2,), shot=2),
         ScriptLine(text="And Hannover Messe says the pictures never leave the factory.", claims=(3,), shot=2),
     ),
@@ -195,7 +195,9 @@ def test_the_headline_may_not_state_a_new_number_or_name():
         return check_script(GIVEN, GOOD.model_copy(update={"headline": text}))
 
     assert headline("5 ways Bosch finds bad parts") == ("The headline has the number 5, which is in no claim.",)
-    assert headline("How they find bad parts at Siemens") == ("The headline has the name Siemens, which is in no claim.",)
+    assert headline("How they find bad parts at Siemens") == (
+        "The headline has the name Siemens, which is in no claim.",
+    )
     # In a title every word may have a capital, so names cannot be told apart.
     assert headline("Small Computers That Catch Bad Parts") == ()
 

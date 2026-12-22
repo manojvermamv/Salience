@@ -44,6 +44,7 @@ struct Option<Settings: Codable>: Codable {
 struct Plan<Settings: Codable>: Encodable {
   var options: [Option<Settings>] = []
   var why_not: String?
+  var ask_again = false
 }
 
 struct WordTime: Codable, Sendable {
@@ -82,7 +83,7 @@ struct PictureFile: Decodable {
   let path: String
 }
 
-/// Why something was not done, as a sentence for a person.
+/// Why something was not done, as a sentence for a person, and whether trying it again could go better.
 struct Refusal: Error {
   enum Again: String { case now, later, never }
   let sentence: String
@@ -101,7 +102,7 @@ protocol StudioTool {
   associatedtype Answer: Codable & Sendable
   func card() async -> ToolCard
   /// Why it cannot be used on this Mac now, or nil when it can.
-  func obstacle() async -> String?
+  func obstacle() async -> Refusal?
   func plan(_ order: Order) async throws -> Option<Settings>
   func make(_ order: Order, _ settings: Settings, in folder: URL) async throws -> Made<Answer>
 }

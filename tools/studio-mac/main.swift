@@ -38,7 +38,7 @@ func serve<Tool: StudioTool>(_ tool: Tool, _ call: String) async {
   switch call {
   case "card": return show(card)
   // Written out, because an encoder leaves an empty value away.
-  case "check": return show(["why_not": await tool.obstacle()] as [String: String?])
+  case "check": return show(["why_not": await tool.obstacle()?.sentence] as [String: String?])
   // Every job has ended by the time that anyone knows its name.
   case "cancel": return show(["result": "too_late"])
   default: break
@@ -61,9 +61,12 @@ func serve<Tool: StudioTool>(_ tool: Tool, _ call: String) async {
   case "plan":
     guard let order = request.order else { fail("The request has no order.") }
     do {
-      if let sentence = await tool.obstacle() { throw Refusal(sentence) }
+      if let obstacle = await tool.obstacle() { throw obstacle }
       show(Plan(options: [try await tool.plan(order)]))
-    } catch { show(Plan<Tool.Settings>(why_not: refusal(error).sentence)) }
+    } catch {
+      let why = refusal(error)
+      show(Plan<Tool.Settings>(why_not: why.sentence, ask_again: why.again != .never))
+    }
 
   case "start":
     guard let order = request.order, let settings = request.option?.settings, let key = request.key else {
@@ -73,7 +76,7 @@ func serve<Tool: StudioTool>(_ tool: Tool, _ call: String) async {
     let job_id = "\(card.tool_id)-\(fingerprint(key))"
     if let done: Job<Tool.Answer> = finished(job_id, in: folder) { return show(done) }
     do {
-      if let sentence = await tool.obstacle() { throw Refusal(sentence, again: .later) }
+      if let obstacle = await tool.obstacle() { throw obstacle }
       let made = try await tool.make(order, settings, in: folder)
       let job = Job(job_id: job_id, state: "done", files: made.files, words: made.words, answer: made.answer)
       // Last, so that a job that is written down has all its files.

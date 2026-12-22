@@ -22,9 +22,9 @@ struct Ear: StudioTool {
       limits: Limits(max_seconds: Self.longest, languages: baseLanguages(await installed())))
   }
 
-  func obstacle() async -> String? {
-    if !SpeechTranscriber.isAvailable { return "This Mac cannot write down speech by itself." }
-    return await installed().isEmpty ? "No language for writing down speech is installed on this Mac." : nil
+  func obstacle() async -> Refusal? {
+    if !SpeechTranscriber.isAvailable { return Refusal("This Mac cannot write down speech by itself.") }
+    return await installed().isEmpty ? Refusal("No language for writing down speech is installed on this Mac.") : nil
   }
 
   func plan(_ order: Order) async throws -> Option<Settings> {

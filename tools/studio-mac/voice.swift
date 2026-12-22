@@ -31,8 +31,8 @@ struct Voice: StudioTool {
         word_times: true))
   }
 
-  func obstacle() async -> String? {
-    installed.isEmpty ? "No voice is installed on this Mac." : nil
+  func obstacle() async -> Refusal? {
+    installed.isEmpty ? Refusal("No voice is installed on this Mac.") : nil
   }
 
   func plan(_ order: Order) async throws -> Option<Settings> {
@@ -73,7 +73,7 @@ struct Voice: StudioTool {
   }
 
   /// The voice with this identifier, never another one. macOS keeps a voice in one of several sizes, each with an
-  /// identifier of its own, and changes the size by itself soon after the voice was first used. That is still the voice.
+  /// identifier of its own, and changes the size by itself soon after the voice was first used. It is still the voice.
   private func installed(_ identifier: String) throws -> AVSpeechSynthesisVoice {
     func withoutSize(_ identifier: String) -> String {
       identifier.replacing(/^com\.apple\.voice\.[a-z-]+\./, with: "com.apple.voice.")
@@ -95,7 +95,8 @@ struct Voice: StudioTool {
       throw Refusal("The voice \(voice.name) gave no sound for this text.")
     }
     let words = wordTimes(of: spoken, in: order.text)
-    let sound = try resampled(stretched(spoken.samples, by: settings.speed, spoken.rate), from: spoken.rate, to: Self.rate)
+    let sound = try resampled(
+      stretched(spoken.samples, by: settings.speed, spoken.rate), from: spoken.rate, to: Self.rate)
     let file = folder.appending(path: "speech.wav")
     try save(wav(sound, rate: Int(Self.rate)), to: file)
     func milliseconds(_ sample: Int) -> Int {
@@ -301,7 +302,8 @@ func stretched(_ sound: [Float], by speed: Double, _ rate: Double) -> [Float] {
   guard abs(speed - 1) > 0.0005 else { return sound }
   let half = Int(rate * 0.015)  // a piece is 30 milliseconds, two of a deep voice's waves
   let reach = Int(rate * 0.008)
-  let window = vDSP.window(ofType: Float.self, usingSequence: .hanningDenormalized, count: 2 * half, isHalfWindow: false)
+  let window = vDSP.window(
+    ofType: Float.self, usingSequence: .hanningDenormalized, count: 2 * half, isHalfWindow: false)
   let margin = half + reach
   let source = [Float](repeating: 0, count: margin) + sound + [Float](repeating: 0, count: margin + 2 * half)
   let length = Int((Double(sound.count) / speed).rounded())
@@ -320,7 +322,9 @@ func stretched(_ sound: [Float], by speed: Double, _ rate: Double) -> [Float] {
       place = wanted
     }
     let piece = vDSP.multiply(source[place..<place + 2 * half], window)
-    vDSP.add(result[start..<min(start + 2 * half, result.count)], piece.prefix(result.count - start), result: &result[start..<min(start + 2 * half, result.count)])
+    vDSP.add(
+      result[start..<min(start + 2 * half, result.count)], piece.prefix(result.count - start),
+      result: &result[start..<min(start + 2 * half, result.count)])
   }
   return Array(result[half..<half + length])
 }
@@ -332,7 +336,8 @@ func resampled(_ sound: [Float], from: Double, to: Double) throws -> [Float] {
     let output = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: to, channels: 1, interleaved: false),
     let converter = AVAudioConverter(from: input, to: output),
     let given = AVAudioPCMBuffer(pcmFormat: input, frameCapacity: AVAudioFrameCount(sound.count)),
-    let made = AVAudioPCMBuffer(pcmFormat: output, frameCapacity: AVAudioFrameCount(Double(sound.count) * to / from) + 4096)
+    let made = AVAudioPCMBuffer(
+      pcmFormat: output, frameCapacity: AVAudioFrameCount(Double(sound.count) * to / from) + 4096)
   else { throw broken }
   sound.withUnsafeBufferPointer { given.floatChannelData![0].update(from: $0.baseAddress!, count: sound.count) }
   given.frameLength = AVAudioFrameCount(sound.count)
@@ -353,7 +358,9 @@ func resampled(_ sound: [Float], from: Double, to: Double) throws -> [Float] {
 func wav(_ sound: [Float], rate: Int) -> Data {
   let samples = sound.map { Int16((max(-1, min(1, $0)) * 32_767).rounded()).littleEndian }
   let bytes = samples.withUnsafeBytes { Data($0) }
-  func number<Number: FixedWidthInteger>(_ value: Number) -> Data { withUnsafeBytes(of: value.littleEndian) { Data($0) } }
+  func number<Number: FixedWidthInteger>(_ value: Number) -> Data {
+    withUnsafeBytes(of: value.littleEndian) { Data($0) }
+  }
   var file = Data("RIFF".utf8) + number(UInt32(36 + bytes.count)) + Data("WAVEfmt ".utf8)
   file += number(UInt32(16)) + number(UInt16(1)) + number(UInt16(1))  // plain samples, one channel
   file += number(UInt32(rate)) + number(UInt32(rate * 2)) + number(UInt16(2)) + number(UInt16(16))

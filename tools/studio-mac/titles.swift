@@ -23,7 +23,7 @@ struct Titles: StudioTool {
     ToolCard(tool_id: "mac-titles", version: "1", name: "The Mac's own lettering", ability: "titles")
   }
 
-  func obstacle() async -> String? { nil }
+  func obstacle() async -> Refusal? { nil }
 
   func plan(_ order: Order) async throws -> Option<Settings> {
     for card in order.cards { _ = try Lettering(card, order) }
@@ -116,7 +116,9 @@ struct Lettering {
     let words = whole.split(separator: " ").filter { word in
       word.count <= 30 && !word.unicodeScalars.contains(where: isWrittenWithoutSpaces)
     }
-    if words.contains(where: { extent(CTLineCreateWithAttributedString(lettered(String($0), font, size))).width > room.width }) {
+    if words.contains(where: {
+      extent(CTLineCreateWithAttributedString(lettered(String($0), font, size))).width > room.width
+    }) {
       return nil
     }
     let typesetter = CTTypesetterCreateWithAttributedString(lettered(whole, font, size))
@@ -126,7 +128,11 @@ struct Lettering {
     while wide - narrow > size / 8 {
       let middle = (narrow + wide) / 2
       let lines = broken(typesetter, whole, middle)
-      if lines.count == fewest.count, lines.allSatisfy({ extent($0).width <= middle }) { wide = middle } else { narrow = middle }
+      if lines.count == fewest.count, lines.allSatisfy({ extent($0).width <= middle }) {
+        wide = middle
+      } else {
+        narrow = middle
+      }
     }
     return broken(typesetter, whole, wide)
   }

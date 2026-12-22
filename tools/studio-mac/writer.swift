@@ -1,7 +1,7 @@
 // Writes a video's script, checks that a line says no more than its claims, shortens a line, and finds words to search
-// footage with. The model on this Mac is small, and changes what a sentence says when it puts it in other words. So the
-// claims are told in their own words. The model is asked for a headline, for which line goes with which shot, for search
-// phrases, and as a second look at a line that code found nothing wrong with.
+// footage with. The model on this Mac is small, and changes what a sentence says when it puts it in other words. So
+// the claims are told in their own words. The model is asked for a headline, for which line goes with which shot, for
+// search phrases, and as a second look at a line that code found nothing wrong with.
 import Foundation
 import FoundationModels
 import NaturalLanguage
@@ -100,10 +100,15 @@ struct Writer: StudioTool {
     }
 
     init(from decoder: any Decoder) throws {
-      if let answer = try? Script(from: decoder) { self = .script(answer) }
-      else if let answer = try? SameMeaning(from: decoder) { self = .sameMeaning(answer) }
-      else if let answer = try? SearchWords(from: decoder) { self = .searchWords(answer) }
-      else { self = .shorten(try Shorten(from: decoder)) }
+      if let answer = try? Script(from: decoder) {
+        self = .script(answer)
+      } else if let answer = try? SameMeaning(from: decoder) {
+        self = .sameMeaning(answer)
+      } else if let answer = try? SearchWords(from: decoder) {
+        self = .searchWords(answer)
+      } else {
+        self = .shorten(try Shorten(from: decoder))
+      }
     }
   }
 
@@ -117,7 +122,7 @@ struct Writer: StudioTool {
       limits: Limits(languages: ["en"]))
   }
 
-  func obstacle() async -> String? { modelObstacle() }
+  func obstacle() async -> Refusal? { modelObstacle() }
 
   func plan(_ order: Order) async throws -> Option<Settings> {
     guard closest(to: order.language, among: ["en"]) != nil else {
@@ -147,7 +152,8 @@ struct Writer: StudioTool {
       let added = try await added(by: given.line, to: given.claims)
       return Made(answer: .sameMeaning(.init(adds_nothing: added == nil, added: added ?? "")))
     case .searchWords(let given):
-      return Made(answer: .searchWords(.init(phrases: try await searchPhrases(for: given.wanted, tried: given.tried ?? []))))
+      return Made(
+        answer: .searchWords(.init(phrases: try await searchPhrases(for: given.wanted, tried: given.tried ?? []))))
     case .shorten(let given):
       guard let line = shortened(given.line, to: given.max_characters) else {
         throw Refusal("It cannot say this line in \(given.max_characters) characters without changing what it says.")
@@ -170,9 +176,10 @@ private func ask<Answer: Generable & Sendable>(
 // --- Whether a line adds something
 
 private let strictly = """
-  You are a strict fact checker for a news desk. You compare a sentence with the facts it was written from. Other words \
-  for the same thing are fine, and so is leaving something out. It is not fine to add a reason, a result, a comparison, \
-  a number, a name or a praise, to turn "can", "often" or "up to" into always, or a plan into something done.
+  You are a strict fact checker for a news desk. You compare a sentence with the facts it was written from. Other \
+  words for the same thing are fine, and so is leaving something out. It is not fine to add a reason, a result, a \
+  comparison, a number, a name or a praise, to turn "can", "often" or "up to" into always, or a plan into something \
+  done.
   """
 
 @Generable private struct Comparison {
@@ -275,9 +282,11 @@ private func sentences(in text: String) -> [String] {
 private func asIs(_ claim: Writer.Script.Claim) -> String {
   let fact = oneLine(claim.text)
   let speaker = oneLine(claim.said_by ?? "")
-  if speaker.isEmpty || names(says: speaker, in: fact) { return fact }
+  if speaker.isEmpty || isNamed(speaker, in: fact) { return fact }
   // Only a word that is surely no name loses its capital.
-  let plainOpenings: Set = ["the", "a", "an", "its", "their", "this", "these", "most", "some", "in", "at", "on", "there"]
+  let plainOpenings: Set = [
+    "the", "a", "an", "its", "their", "this", "these", "most", "some", "in", "at", "on", "there",
+  ]
   let opening = fact.prefix { !$0.isWhitespace }.lowercased()
   return plainOpenings.contains(opening)
     ? "\(speaker) says that \(opening)\(fact.dropFirst(opening.count))" : "\(speaker) says: \(fact)"
@@ -296,7 +305,10 @@ private func places(of lines: [String], over actions: [String]) async -> [Int] {
   let evenly = lines.indices.map { $0 * count / lines.count + 1 }
   guard count > 1, lines.count > 1 else { return evenly }
   let fit: Places? = try? await ask(
-    "You match the lines of a video's narrator with its shots. Pick for each line the shot that shows best what it is about.",
+    """
+    You match the lines of a video's narrator with its shots. Pick for each line the shot that shows best what it is \
+    about.
+    """,
     "Shots:\n\(list(actions))\n\nLines:\n\(list(lines))")
   guard let fit, fit.shots.count == lines.count else { return evenly }
   return inOrder(fit.shots, shots: count)
@@ -346,8 +358,8 @@ private func headline(for given: Writer.Script) async -> String {
 
 private let searching = """
   You choose search phrases for a library of stock video. You are told what a shot must show. Name what a film crew \
-  would have pointed the camera at: the person at work, the thing, the place. Use the common names that people type. No \
-  names of companies.
+  would have pointed the camera at: the person at work, the thing, the place. Use the common names that people type. \
+  No names of companies.
   """
 private let searchesBefore = """
 
@@ -379,8 +391,11 @@ private func searchPhrases(for wanted: String, tried: [String]) async throws -> 
   // With the examples it finds better phrases, but now and then it takes a harmless shot for something unsafe.
   for (attempt, instructions) in [searching + searchesBefore, searching].enumerated() where phrases.count < 4 {
     // Asked the same again it would say the same, so then it may also choose less likely words.
-    let options = attempt == 0 && tried.isEmpty ? steady(200) : GenerationOptions(
-      samplingMode: .random(top: 40, seed: UInt64(tried.count + attempt)), maximumResponseTokens: 200)
+    let options =
+      attempt == 0 && tried.isEmpty
+      ? steady(200)
+      : GenerationOptions(
+        samplingMode: .random(top: 40, seed: UInt64(tried.count + attempt)), maximumResponseTokens: 200)
     let made: Phrases? = try? await ask(instructions, "The shot must show: \(wanted)", options)
     for phrase in made?.phrases ?? [] { take(phrase, most: 5) }
   }
@@ -396,7 +411,8 @@ private func plainPhrase(_ text: String) -> String { String(things(in: text).joi
 /// Two of the things at a time, then each by itself.
 private func broader(_ text: String) -> [String] {
   let things = things(in: text)
-  let pairs = things.indices.flatMap { one in things.indices.filter { $0 > one }.map { "\(things[one]) \(things[$0])" } }
+  let pairs = things.indices.flatMap { one in things.indices.filter { $0 > one }.map { "\(things[one]) \(things[$0])" }
+  }
   return pairs + things
 }
 
@@ -458,7 +474,8 @@ private func isAside(_ pieces: [Piece], _ index: Int) -> Bool {
   if index == 0 { return false }
   if piece.text.hasPrefix(" (") { return true }
   let needed: Set = [
-    "although", "though", "but", "except", "unless", "if", "when", "while", "only", "not", "however", "according", "until",
+    "although", "though", "but", "except", "unless", "if", "when", "while", "only", "not", "however", "according",
+    "until",
     "despite", "without", "say", "says", "said", "reports", "reported", "estimates", "estimated", "found", "at", "as",
   ]
   let hangs: [NLTag] = [.verb, .preposition, .adverb, .particle]
