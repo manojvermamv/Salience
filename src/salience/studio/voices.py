@@ -28,7 +28,7 @@ async def speak(step: Step) -> Production:
         await speak_line(step, video, number)
     laid = laid_out(video, await step.takes())
     if laid.places.why_not is not None:
-        raise Held(_does_not_fit(laid.places))
+        raise Held(does_not_fit(laid.places))
     return video
 
 
@@ -161,7 +161,7 @@ def _faster(take: Take, speed: float) -> Take:
     return take.model_copy(update={"seconds": seconds, "words": words})
 
 
-def _does_not_fit(places: Timeline) -> str:
+def does_not_fit(places: Timeline) -> str:
     if places.speed_to_fit is None:
         return str(places.why_not)
     percent = round((FASTEST - 1) * 100)

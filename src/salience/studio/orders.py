@@ -21,6 +21,7 @@ from salience.studio.production import (
     Line,
     Production,
     Shot,
+    Take,
     VideoSettings,
     current_take,
     line_part,
@@ -95,6 +96,21 @@ async def shot_order(
         licences=video.settings.licences,
         already_refused=tuple(refused),
     )
+
+
+def items_of_others(video: Production, part: str, takes: Sequence[Take]) -> tuple[str, ...]:
+    """The recorded footage that other shots have or are getting, which this one must not show again."""
+    items = []
+    for shot in video.shots:
+        other = shot_part(shot.shot_id)
+        if other != part:
+            there = current_take(video, other, takes)
+            items += [
+                take.source.item
+                for take in takes
+                if take.part == other and take.source is not None and (take == there or take.unfinished)
+            ]
+    return tuple(dict.fromkeys(items))
 
 
 def music_order(video: Production, refused: Sequence[str] = ()) -> MusicOrder:

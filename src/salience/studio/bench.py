@@ -35,7 +35,7 @@ _LEFT_OVER_SECONDS = 86_400
 _ASKED_AT_MOST = 2
 # How long to wait for a tool that is busy or resting, and how often.
 _BUSY_PAUSES = (15.0, 30.0, 60.0, 60.0, 60.0)
-_CAN: dict[Ability, str] = {
+CAN: dict[Ability, str] = {
     "shot": "make shots",
     "voice": "speak",
     "music": "find or make music",
@@ -227,7 +227,7 @@ class Step:
         free = tuple(tool_id for tool_id in listed if tool_id not in paid)
         if not free:
             raise Held(
-                f"The goal names only tools that cost money to {_CAN[ability]}. "
+                f"The goal names only tools that cost money to {CAN[ability]}. "
                 "Only shots, speech and music can be paid for, so name a free one."
             )
         return ToolRules({ability: free})
@@ -257,9 +257,9 @@ async def within(card: ToolCard, call: Awaitable[Job]) -> Job:
 def nobody_can(ability: Ability, passed_over: Sequence[PassedOver]) -> Held | Trouble:
     """Why no tool was chosen. A Trouble when it could go differently later with nothing changed."""
     if not passed_over:
-        return Held(f"This installation has no tool that can {_CAN[ability]}.")
+        return Held(f"This installation has no tool that can {CAN[ability]}.")
     why = " ".join(f"{tool.name}: {tool.why}" for tool in passed_over[:3])
-    sentence = f"No tool could {_CAN[ability]}. {why}"
+    sentence = f"No tool could {CAN[ability]}. {why}"
     return Trouble(sentence) if any(tool.ask_again for tool in passed_over) else Held(sentence)
 
 

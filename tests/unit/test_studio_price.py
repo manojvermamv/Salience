@@ -1,0 +1,216 @@
+"""The plan that a person says yes to: words that fit, tools that can, and the whole price."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+import support.studio_writing  # noqa: F401
+from salience.studio.bench import Held, Step, Trouble
+from salience.studio.contracts import Order, Plan
+from salience.studio.maker import Maker
+from salience.studio.production import Production, SetLine, VideoSettings
+from salience.studio.writing import ScriptClaim
+from support.studio_bench import bench
+from support.studio_clips import needs_ffmpeg
+from support.studio_productions import DOLLAR
+from support.studio_standins import Tunes, Voice
+from support.studio_tools import PAID
+from support.studio_whole import CLAIMS, SCRIPT, Studio, wanted
+
+pytestmark = [pytest.mark.asyncio, needs_ffmpeg]
+
+
+class World:
+    def __init__(self, folder: Path, **changes: Any) -> None:
+        self.studio = Studio([folder / "one.mp4", folder / "two.mp4"])
+        for name, tool in changes.items():
+            setattr(self.studio, name, tool)
+        self.folder = folder
+
+    async def written(
+        self, limit: int | None = None, claims: tuple[ScriptClaim, ...] = CLAIMS, **changes: Any
+    ) -> tuple[Maker, Step]:
+        on = bench(self.folder, self.studio.tools, claims=claims)
+        if limit is not None:
+            on.store.money.limits["budget"] = limit  # type: ignore[attr-defined]
+            changes["budget_id"] = "budget"
+        maker = Maker(on)
+        step = maker.step((await on.store.create(wanted(**changes))).production_id, run_job_id="run")
+        await maker.write(step)
+        return maker, step
+
+
+def said(video: Production) -> list[str]:
+    return [line.text for line in video.lines]
+
+
+async def test_the_plan_says_who_makes_what_and_that_it_is_free(tmp_path: Path) -> None:
+    maker, step = await World(tmp_path).written()
+    plan = await maker.price(step)
+    video = await step.video()
+    assert (plan["price_micros"], plan["limit_micros"], plan["revision"]) == (0, 0, video.revision)
+    assert [(shot["wanted"], shot["tool"], shot["seconds"]) for shot in plan["shots"]] == [
+        ("A robot arm welds a car door", "Stand-in shot", 6.0),
+        ("A person checks the weld", "Stand-in shot", 6.0),
+    ]
+    assert [(line["text"], line["claim_ids"], line["tool"]) for line in plan["lines"]] == [
+        (SCRIPT["lines"][0]["text"], ["c1"], "Stand-in voice"),  # type: ignore[index]
+        (SCRIPT["lines"][1]["text"], ["c2"], "Stand-in voice"),  # type: ignore[index]
+    ]
+    assert plan["lines"][1]["start_ms"] == 6000
+    assert (plan["music"]["tool"], plan["headline"]) == ("Stand-in music", "Robots that weld")
+    # Free lines were spoken to measure them, and no footage was fetched.
+    assert {take.part for take in await step.takes()} == {"line:line-1", "line:line-2"}
+    assert video.settings.voices == {"stand-in-voice": "Daniel"}
+
+
+async def test_planning_again_gives_the_same_plan(tmp_path: Path) -> None:
+    maker, step = await World(tmp_path).written()
+    assert await maker.price(step) == await maker.price(step)
+
+
+def paid(limit: int) -> dict[str, Any]:
+    tools: Any = {"voice": ("paid-voice",)}
+    return {"settings": VideoSettings(tools=tools, item_limit_micros=DOLLAR), "limit": limit}
+
+
+LETTERS = sum(len(line["text"]) for line in SCRIPT["lines"])  # type: ignore[attr-defined,index]
+
+
+async def test_a_paid_voice_is_priced_and_not_used(tmp_path: Path) -> None:
+    world = World(tmp_path, voice=Voice("paid-voice", charge=PAID))
+    maker, step = await world.written(**paid(100 * LETTERS))
+    plan = await maker.price(step)
+    assert plan["price_micros"] == plan["limit_micros"] == 100 * LETTERS
+    assert [line["price_micros"] for line in plan["lines"]] == [3700, 5100]
+    assert await step.takes() == ()
+
+
+async def test_a_plan_above_the_limit_is_refused_with_both_amounts(tmp_path: Path) -> None:
+    world = World(tmp_path, voice=Voice("paid-voice", charge=PAID))
+    maker, step = await world.written(**paid(100 * LETTERS - 1))
+    with pytest.raises(Held) as held:
+        await maker.price(step)
+    assert str(held.value) == (
+        "One take of everything would cost up to $0.0088, but only $0.008799 may be spent on this video."
+    )
+
+
+async def test_other_search_words_found_while_planning_belong_to_the_plan(tmp_path: Path) -> None:
+    world = World(tmp_path)
+    world.studio.footage.finds = lambda order: [] if order.search == ("robot welding",) else [tmp_path / "one.mp4"]
+    maker, step = await world.written()
+    plan = await maker.price(step)
+    video = await step.video()
+    assert [shot.search for shot in video.shots] == [("robot arm",), ("weld inspection",)]
+    assert plan["revision"] == video.revision
+
+
+async def test_a_shot_that_nothing_can_make_is_named(tmp_path: Path) -> None:
+    world = World(tmp_path)
+    world.studio.footage.finds = lambda order: []
+    maker, step = await world.written()
+    with pytest.raises(Held, match=r"Shot 1 \(A robot arm welds a car door\) cannot be made. No tool could make shots."):
+        await maker.price(step)
+
+
+async def test_missing_music_is_told_and_does_not_stop_the_plan(tmp_path: Path) -> None:
+    tunes = Tunes()
+    tunes.nothing = True
+    maker, step = await World(tmp_path, tunes=tunes).written()
+    assert (await maker.price(step))["music"]["differs"] == ["No music was found, so the video will have none."]
+
+
+@pytest.mark.parametrize(
+    ("missing", "what"),
+    [("eye", "look at pictures"), ("ear", "write down what is said"), ("titles", "letter captions")],
+)
+async def test_without_a_tool_to_check_or_finish_it_nothing_is_planned(
+    tmp_path: Path, missing: str, what: str
+) -> None:
+    world = World(tmp_path)
+
+    async def out() -> str:
+        return "It is not installed."
+
+    getattr(world.studio, missing).check = out
+    maker, step = await world.written()
+    with pytest.raises(Held, match=f"no tool can {what}. Stand-in {missing}: It is not installed."):
+        await maker.price(step)
+
+
+async def test_only_free_tools_look_listen_and_write(tmp_path: Path) -> None:
+    maker, step = await World(tmp_path).written()
+    video = await step.video()
+    tools: Any = {"eye": ("paid-eye",)}
+    await step.store.save(video.model_copy(update={"settings": VideoSettings(tools=tools)}))
+    with pytest.raises(Held, match="no tool can look at pictures"):
+        await maker.price(step)
+
+
+# --- Words that are too long
+
+
+def long_script(words: int) -> dict[str, Any]:
+    """Two lines of so many words, which are all in the claims."""
+    lines = [{"text": " ".join(["The arm welds"] * (words // 3)), "claims": [n], "shot": n} for n in (1, 2)]
+    return {**SCRIPT, "lines": lines}
+
+
+async def long(folder: Path, words: int, shorten: Any = None) -> tuple[Maker, Step]:
+    world = World(folder)
+    world.studio.writer.answers |= {"script": long_script(words), "shorten": shorten}
+    return await world.written(claims=tuple(ScriptClaim(claim_id=f"c{n}", text="The arm welds.") for n in (1, 2)))
+
+
+async def test_words_that_are_too_long_are_shortened_before_anyone_says_yes(tmp_path: Path) -> None:
+    def half(given: dict[str, Any]) -> dict[str, str]:
+        kept = given["line"][: given["max_characters"]].rsplit(" ", 1)[0]
+        return {"line": kept}
+
+    maker, step = await long(tmp_path, 18, half)  # 15 seconds
+    plan = await maker.price(step)
+    video = await step.video()
+    assert len(video.lines) == 2 and all(len(line.text.split()) <= 14 for line in video.lines)
+    assert max(line["end_ms"] for line in plan["lines"]) <= 12_000
+
+
+async def test_a_little_too_long_is_left_to_faster_speech(tmp_path: Path) -> None:
+    maker, step = await long(tmp_path, 15)  # 12.5 seconds, and the writer cannot shorten it
+    before = said(await step.video())
+    await maker.price(step)
+    assert said(await step.video()) == before
+
+
+async def test_whole_lines_are_left_out_rather_than_words(tmp_path: Path) -> None:
+    maker, step = await long(tmp_path, 18)
+    before = said(await step.video())
+    await maker.price(step)
+    assert said(await step.video()) == before[:1]
+
+
+async def test_words_of_a_person_are_neither_shortened_nor_left_out(tmp_path: Path) -> None:
+    maker, step = await long(tmp_path, 18)
+    video = await step.video()
+    changes = [SetLine(line_id=line.line_id, text=f"{line.text} now") for line in video.lines]
+    await step.store.change(
+        video.production_id, expected_revision=video.revision, changes=changes, changed_by="owner"
+    )
+    with pytest.raises(Held, match="no words are cut off"):
+        await maker.price(step)
+    assert said(await step.video()) == [change.text for change in changes]
+
+
+async def test_a_busy_source_does_not_make_a_plan_impossible_for_good(tmp_path: Path) -> None:
+    world = World(tmp_path)
+
+    async def busy(order: Order, out_dir: Path) -> Plan:
+        return Plan(why_not="It is busy.", ask_again=True)
+
+    world.studio.footage.plan = busy  # type: ignore[method-assign]
+    maker, step = await world.written()
+    with pytest.raises(Trouble, match="It is busy."):
+        await maker.price(step)

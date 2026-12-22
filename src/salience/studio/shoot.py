@@ -11,7 +11,7 @@ from salience.studio.clips import judge_clip
 from salience.studio.contracts import Option, ShotOrder, Tool
 from salience.studio.eyes import look_at
 from salience.studio.jobs import part_name
-from salience.studio.orders import rules_of, shot_order, still_to_pay
+from salience.studio.orders import items_of_others, rules_of, shot_order, still_to_pay
 from salience.studio.production import Production, Shot, Take, current_take, shot_part
 from salience.studio.rights import why_not_usable
 from salience.studio.router import ToolRules
@@ -20,7 +20,7 @@ from salience.studio.takes import make_take, part_made
 from salience.studio.voices import Laid, laid_out
 
 _PREVIEWED = 6  # finds whose small pictures are looked at
-_NEW_WORDS = 2  # further sets of search words for one take
+NEW_WORDS = 2  # further sets of search words for one take
 # A take may be so much shorter than its place, which is less than the last picture is held for.
 TOLERANCE_SECONDS = 0.1
 # What to keep out of the next clip, by the check that the last one failed.
@@ -141,7 +141,7 @@ class _Crew:
                 second_best = second_best or pick
             elif any(one.ask_again for one in choice.passed_over) and second_best is None:
                 raise nobody_can("shot", choice.passed_over)
-            if new_words < _NEW_WORDS and (words := await self._new_words(tried, folder)):
+            if new_words < NEW_WORDS and (words := await self._new_words(tried, folder)):
                 new_words += 1
                 search, tried = words, tried | set(words)
                 continue
@@ -163,14 +163,8 @@ class _Crew:
     def _not_again(self, takes: Sequence[Take], reserved: dict[str, str]) -> tuple[str, ...]:
         """Footage that this shot had already, and footage of the other shots."""
         mine = [take for take in takes if take.part == self._part and take.state != "cancelled"]
-        others = []
-        for shot in self._video.shots:
-            part = shot_part(shot.shot_id)
-            if part != self._part:
-                there = current_take(self._video, part, takes)
-                others += [take for take in takes if take.part == part and (take == there or take.unfinished)]
-        # One that only lost to another shot is no worse than before, but that shot has it now.
-        items = [take.source.item for take in (*mine, *others) if take.source is not None]
+        items = [take.source.item for take in mine if take.source is not None]
+        items += items_of_others(self._video, self._part, takes)
         items += [item for item, part in reserved.items() if part != self._part]
         return tuple(dict.fromkeys(items))
 
