@@ -103,6 +103,24 @@ def test_lines_are_not_joined_into_a_sentence_that_is_not_on_the_page() -> None:
     assert parts == ["It has 36 offices.", "The judges meet again in May."]
 
 
+def test_a_part_right_after_a_full_stop_is_a_line_of_its_own() -> None:
+    assert after_body(f"<p>The plant is the result of research.<span>{CLAIM}</span></p>") == [
+        "The plant is the result of research.", CLAIM,
+    ]  # fmt: skip
+    # The stop may belong to a short form.
+    assert after_body("<p>It is false that the U.S.<b>Senate has banned the chips of Acme.</b></p>") == []
+
+
+@pytest.mark.parametrize("short", ["the U.S.", "Beta Inc.", "Maj. Gen."])
+def test_the_first_half_before_a_break_after_a_short_form_is_left_out_too(short: str) -> None:
+    for html in ("<p>Nobody knew of the plan of {}<br>Senate offices were closed in May.</p>", "<div>Nobody knew of the plan of {}<div>Ad</div>Senate</div>"):
+        assert after_body(html.format(short)) == []
+    # At the end of a paragraph it can end the sentence.
+    assert after_body(f"<p>Nobody knew of the plan of the U.S.</p><p>{CLAIM}</p>") == [
+        "Nobody knew of the plan of the U.S.", CLAIM,
+    ]  # fmt: skip
+
+
 def test_marked_words_in_a_sentence_stay_in_it() -> None:
     whole = "Acme Corp sold Beta Ltd to Ana Ruiz in May."
     assert after_body("<p>Acme <b>Corp</b> sold <i>Beta</i> <b>Ltd</b> to <a href=x>Ana</a> <a href=y>Ruiz</a> in May.</p>") == [whole]
@@ -170,6 +188,7 @@ def test_a_box_for_other_stories_or_readers_is_not_the_article(name: str) -> Non
     [
         "Related stories", "Related", "Most read", "Comments", "3 comments", "Comments (12)", "Read more", "More from Acme News",
         "You may also like", "About the author", "Mehr zum Thema", "Lesen Sie auch", "Kommentare", "À lire aussi",
+        "References", "Journal References", "Cite This Page", "Story Source", "Quellen", "Sources",
         "Sur le même sujet", "Más noticias", "Te puede interesar", "Leia também", "Leggi anche", "Articoli correlati",
     ],
 )  # fmt: skip

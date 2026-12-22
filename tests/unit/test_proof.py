@@ -34,6 +34,8 @@ def split(text: str) -> list[str]:
         ["“We will ship it. It is ready,” she said on Monday.", "Rivals waited."],
         ["‘We’ll ship it. It is ready,’ she said on Monday.", "Rivals’ chips waited."],
         ["“It works.”", "The company sold more."],
+        ["(It works.)", "The company sold more."],
+        ["“It works.”", "Smith said that the company sold more."],
         ["“It works!” Smith said.", "The company sold more."],
         ["“Will it work?” asked nobody.", "It did."],
         ["The 6.1\" screen is new.", "The 5\" one is not."],
@@ -64,6 +66,9 @@ WHOLE = [
     "No one believes the claim of Supt. John Wood that the school bought the software for nothing.",
     "Nobody believes that Miss. Gov. Tate Reeves bought the chips.",
     "It is not true that Asst. Sec. Jo Doe or Vice Pres. Ruiz bought the chips.",
+    "Funding for the research came from the (U.S.) Defense Agency and the army of Canada.",
+    "The plant of Acme (Beta Inc.) Limited was sold, and the “Gen.” Smith of the film was not there.",
+    "“We regret the measures.” European Commission President Ursula von der Leyen wrote on Monday.",
     "Der Entwurf verbietet laut Art. 5 Abs. 2 der KI-Verordnung den Einsatz von Kameras in Schulen.",
     "Der Preis liegt bei 999 Euro inkl. Mehrwertsteuer und soll im Januar um zehn Prozent steigen.",
     "Falsch ist, dass sog. Deepfakes seit dem Sommer in Deutschland verboten sind und bestraft werden.",
@@ -138,6 +143,8 @@ def test_nothing_gives_no_sentences() -> None:
         "Revenue rose 12% to $3.4 billion in the quarter.",
         "Phones that run models locally keep the data on the device.",
         "There are 5 million phones with the chip in Japan.",
+        "“The chip is ready,” Ruiz said, “and the phones are too.”",
+        "The firm called the plan “a danger to all of us.”",
         "One of the phones was sold for 5 million dollars.",
         "The same chip was sold in Japan for 5 dollars.",
         "The European Union fined Acme 20 million euros on Tuesday.",
@@ -191,9 +198,16 @@ def test_a_full_statement_stands_alone(sentence: str) -> None:
         "The chip was ready for the new phones and...",
         "The chip was ready for the new phones and",  # no end
         "The chip was ready for the new phones, said",
+        "The army said nothing of the plan of Maj. Gen.",
         "chips were ready for the new phones by Monday.",  # begins in the middle
         "“The chip was ready for the new phones by Monday.",  # nobody is named as saying it
         "The chip was ready for the new phones,” she said.",
+        "Avec Beta, the plant can build more chips for the phones ».",
+        "“The chip was ready for the new phones. Nobody was surprised by that.”",
+        "\"The chip was ready for the new phones in May.\"",
+        "They've sold 5 million chips in the third quarter.",
+        "The plant is the result of research.Acme builds chips.",  # two, with nothing between them
+        "It'll sell 5 million chips in the third quarter.",
         "",
     ],
 )

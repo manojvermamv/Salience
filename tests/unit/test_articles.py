@@ -321,6 +321,7 @@ def test_a_cookie_notice_beside_an_article_is_left_out() -> None:
         "We use cookies to make this site better. Read our privacy policy to learn more.",
         "Get the most important news about technology in your inbox each week.",
         "Don’t miss what you need to know. Sign up for the Daily Brief.",
+        "Mit Ihrer Zustimmung wird hier ein externes Video geladen.",
         "© 2026 News. All rights reserved.",
     ],
 )

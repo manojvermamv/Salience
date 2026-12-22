@@ -60,6 +60,11 @@ _STARTERS = frozenset(
 )
 _SPEAKING = re.compile(r"\s+(?:\S{1,30}\s+){1,4}?(?:said|says|asked|asks|added|adds|told|wrote|writes)\b")
 
+# What only says who spoke: "Ruiz wrote on Monday." It belongs to the quotation before it, also after a full stop.
+_ONLY_SPEAKING = re.compile(
+    r"\s+(?:[^\s.,;:]{1,30}\s+){1,9}?(?:said|says|wrote|writes|added|explained|replied|concluded)"
+    r"(?:\s+(?:to|on|in|at|via|during|late|last|earlier)\s[^.,;:]{1,40})?\.(?=\s|$)"
+)
 _NEXT_WORD = re.compile(r"\s*(\S{1,30})")
 
 _FEWEST_WORDS = 6
@@ -183,7 +188,15 @@ def sentences(text: str) -> tuple[str, ...]:
 def ends_in_a_short_form(text: str) -> bool:
     """Whether the last stop may belong to a word such as "Gen." or "Inc.", and not end a sentence."""
     word = re.split(r"[\s(/'’-]", text[-20:].rstrip())[-1]
-    return word.endswith(".") and word[:-1] in _TITLES | _SHORT_FORMS
+    short = word.removesuffix(".")
+    return short != word and (short in _TITLES | _SHORT_FORMS or _is_dotted(short))
+
+
+def _is_dotted(word: str) -> bool:
+    """Whether a word, without its last stop, is an initial or like "U.S"."""
+    return re.fullmatch(r"(?:[^\W\d_]{1,3}\.)*[^\W\d_]", word) is not None or (
+        re.fullmatch(r"(?:[^\W\d_]{1,3}\.)+[^\W\d_]{1,3}", word) is not None
+    )
 
 
 def after_first_sentence(text: str) -> str:
@@ -205,7 +218,10 @@ def stands_alone(sentence: str, language: str = "en") -> bool:
     bare = [re.sub(r"^\W+|\W+$", "", word) for word in words]
     if bare[0].islower() or _points_back(words, bare, _POINTS_BACK.get(language, frozenset())):
         return False
-    return _is_finished(sentence) and _quotations_are_closed(sentence) and (language != "en" or _has_verb(bare))
+    is_whole = _is_finished(sentence) and _is_one(sentence) and _quotations_are_closed(sentence)
+    if not is_whole or not _names_a_speaker(sentence):
+        return False
+    return language != "en" or _has_verb(bare)
 
 
 def find(quote: str, text: str) -> tuple[int, int] | None:
@@ -342,10 +358,14 @@ def _kind_of_end(paragraph: str, mark: re.Match[str], words: frozenset[str]) -> 
     next_word = following.group(1)
     if next_word[0].islower():
         return "none"
-    stop = mark.group()
-    if stop[0] in "!?" and len(stop) > 1 and stop[-1] in "\"'”’»“":
+    stop = mark.group().rstrip("\"'”’»“)]」』）")
+    if stop[0] in "!?." and mark.group()[-1] in "\"'”’»“":
         # “It works!” Smith said.
-        return "none" if _SPEAKING.match(paragraph, end) else "end"
+        says_who = _SPEAKING if stop[0] in "!?" else _ONLY_SPEAKING
+        if says_who.match(paragraph, end):
+            return "none"
+        if stop[0] in "!?":
+            return "end"
     # The word before the stop. No short form is long, so only a little of the paragraph is looked at.
     word = re.split(r"[\s(\[“\"«„]", paragraph[max(0, mark.start() - 30) : mark.start()])[-1].lstrip("'‘’")
     # "Gen" of "Lt.-Gen", but "Covid-19" and "didn't" are words of their own.
@@ -361,8 +381,7 @@ def _kind_of_end(paragraph: str, mark: re.Match[str], words: frozenset[str]) -> 
         return "none"
     may_be_short = (
         last_part in _SHORT_FORMS
-        or (len(word) == 1 and word.isalpha())
-        or re.fullmatch(r"(?:[^\W\d_]{1,3}\.)+[^\W\d_]{1,3}", word) is not None
+        or _is_dotted(word)
         # A day in "23. Dezember", or a number in a list.
         or (word.isdigit() and len(word) <= 2)
     )
@@ -378,17 +397,36 @@ def _points_back(words: list[str], bare: list[str], pointing: frozenset[str]) ->
     first, second, third = (word.lower() for word in bare[:3])
     # "C'est" begins with a word that lost its last letter. "There," is a place, "There are" is not.
     shortened, with_comma = first.split("'", 1)[0] + "'", words[0].lower().lstrip("\"'(")
-    return not pointing.isdisjoint((first, shortened, with_comma, f"{first} {second}", f"{first} {second} {third}"))
+    # "They" of "they've".
+    alone = re.sub(r"'(?:ll|ve|d|s|re|m)$", "", first)
+    return not pointing.isdisjoint((first, alone, shortened, with_comma, f"{first} {second}", f"{first} {second} {third}"))
 
 
 def _is_finished(sentence: str) -> bool:
     end = sentence.rstrip().rstrip("\"'”’»“)]」』）")
+    if re.split(r"[\s(/'’-]", end)[-1].removesuffix(".") in _TITLES:
+        return False
     return end.endswith((".", "!", "?", "。", "！", "？")) and not end.endswith("..")
+
+
+def _is_one(sentence: str) -> bool:
+    """Whether no other sentence begins right after a stop, without a space: "of research.Acme builds"."""
+    return re.search(r"[^\W\d_]{3}[.!?][^\W\d_a-zß-ÿ][^\W\d_]", sentence) is None
+
+
+def _names_a_speaker(sentence: str) -> bool:
+    """Whether there are words outside the quotation, if the sentence begins with one: they say who speaks."""
+    if sentence[0] not in "\"“„«":
+        return True
+    outside = re.sub(r"“[^“”]*”|\"[^\"]*\"|„[^“”]*[“”]|«[^«»]*»", " ", sentence)
+    return len(re.findall(r"[^\W\d_]+", outside)) > 1
 
 
 def _quotations_are_closed(sentence: str) -> bool:
     # A straight mark after a number is taken for inches.
     if len(re.findall(r'(?<!\d)"', sentence)) % 2:
+        return False
+    if sentence.count("«") != sentence.count("»"):
         return False
     low, high, closing = (sentence.count(mark) for mark in "„“”")
     # After a low mark, as in German, the high one closes.

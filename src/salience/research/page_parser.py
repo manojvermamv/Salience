@@ -13,7 +13,7 @@ from html.parser import HTMLParser
 from typing import Literal
 
 from salience.research.page_notices import ends_a_sentence, is_for_other_stories
-from salience.research.proof import after_first_sentence
+from salience.research.proof import after_first_sentence, ends_in_a_short_form
 
 # Stands for a letter or a word that could not be read. A paragraph with one is left out.
 BROKEN = "\ufffd"
@@ -138,6 +138,8 @@ class PageParser(HTMLParser):
         self._after_tag = False
         # The elements whose last line did not end its sentence.
         self._unfinished: set[int] = set()
+        # By element, a last line that ends in "U.S.": if more follows, it may be the first half of a sentence.
+        self._maybe_cut: dict[int, Block] = {}
         # Where the last line stood, if it ended in the middle of a sentence: its element and the one around. Kept once
         # for the lines of the text and once for those that stand apart: an advertisement between the two halves does
         # not end the sentence.
@@ -241,6 +243,9 @@ class PageParser(HTMLParser):
             before = self._text[-1][-1:]
             if self._after_picture and before.isalnum() and text[0].isalnum():
                 self._text.append(" ")
+            elif before in ".!?" and text[0].isupper():
+                # "research.Acme": two parts of the page, which its style shows apart.
+                self._text.append(_LINE_BREAK)
             elif before.islower() and text[0].isupper():
                 # "trueNvidia": the style of the page parts them, and it is not known how.
                 self._text.append(BROKEN)
@@ -351,6 +356,7 @@ class PageParser(HTMLParser):
             if breaks.count(_LINE_BREAK) > 1:
                 # An empty line is seen as the end of a paragraph.
                 self._unfinished.discard(element)
+                self._maybe_cut.pop(element, None)
         self._text, self._link_ends = [], []
         self._link_characters = 0
 
@@ -361,6 +367,8 @@ class PageParser(HTMLParser):
         place = {element, around} | ({_ANY_PARAGRAPH} if is_paragraph else set())
         in_doubt = element in self._unfinished or not place.isdisjoint(self._goes_on[apart])
         is_finished = ends_a_sentence(text)
+        if cut := self._maybe_cut.pop(element, None):
+            cut.in_doubt = True
         if is_finished:
             self._unfinished.discard(element)
         else:
@@ -371,6 +379,8 @@ class PageParser(HTMLParser):
             text = rest
         if text:
             self.blocks.append(Block(text, element, link_characters, has_own_ends, in_doubt and not is_finished))
+            if ends_in_a_short_form(text):
+                self._maybe_cut[element] = self.blocks[-1]
         if is_finished or self.elements[element].tag in HEADINGS:
             self._goes_on[apart] = set()
         elif len(text.split()) >= _FEWEST_WORDS_THAT_GO_ON and _GOES_ON.search(text):

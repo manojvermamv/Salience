@@ -18,7 +18,7 @@ _NOTICE = _any_of(
     r"cookies?|consent|personal data|privacy (?:policy|settings|notice|cent(?:er|re)|choices)|accept all|reject all",
     r"newsletters?|sign up for|(?:in|to) your inbox|subscri(?:be|ption|bers?)|terms of (?:use|service)|ad ?blocker",
     r"javascript|all rights reserved",
-    r"personenbezogene[nr]? daten|datenschutz\w*|einwilligung|abos?|abonnement|nutzungsbedingungen",
+    r"personenbezogene[nr]? daten|datenschutz\w*|einwilligung|zustimmung|abos?|abonnement|nutzungsbedingungen",
     r"données (?:personnelles|à caractère personnel)|consentement|confidentialité|abonnements?",
     r"datos personales|consentimiento|privacidad|suscripción|dados pessoais|consentimento|privacidade|assinatura",
     r"dati personali|consenso|informativa|abbonamento",
@@ -214,6 +214,7 @@ _FOR_OTHERS = re.compile(
             r"more (?:stories|news|articles|posts|coverage)(?: X)?|more (?:from|on|about|in) X",
             r"you (?:may|might) (?:also )?(?:like|be interested in)(?: X)?|share this(?: \w+)?|tags|topics",
             r"(?:leave|post|add|write) a (?:comment|reply)|(?:join|start) the (?:discussion|conversation)",
+            r"(?:journal |story )?(?:references?|sources?)|cite this (?:page|article)|quellen|bibliography",
             r"comments?|replies|responses|discussion|about the (?:authors?|writers?)|(?:our )?newsletters?",
             # German
             r"mehr (?:zum thema|aus|von|zu|über|lesen)(?: X)?|(?:auch )?zum thema|lesen sie (?:auch|mehr"
