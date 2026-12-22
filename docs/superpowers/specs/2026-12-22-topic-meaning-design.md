@@ -33,8 +33,8 @@ It refuses some harmless articles as "sensitive" (6 of 29). It takes about 0.8 s
 1. **Contract.** `salience.research.relevance.RelevanceJudge` takes a topic (label, objective, language) and source texts, and returns one verdict each: `about`, `not_about` or `unchecked`. It also returns what each source is about and the meaning it gave the topic.
 2. **Swappable by setting.** `RELEVANCE_JUDGE_COMMAND` is the absolute path of a program that reads one JSON request on stdin and writes one JSON result on stdout. Any model can sit behind it. It runs without a shell, and it gets none of the worker's secrets.
 3. **Fail closed.** Only `about` counts. With no judge, or a judge that fails, no source is used, and the person is told the check could not run. There is no fallback to words.
-4. **Words only pick candidates.** `research_video` keeps an item that has any main word of the topic, to save judging. That is never the decision. At most 20 candidates are judged, those with the most main words first. The number not looked at is recorded.
-5. **Every goal.** Goals without a video intent are checked too, against their niche. A finding without any text (the offline fixture source) is not judged; it cannot give a claim, and those runs behave as before.
+4. **Words never decide.** At most 20 sources are judged. Words only decide which are judged first when there are more: those with the most main words of the topic. The rest are recorded as not looked at.
+5. **Every goal.** Goals without a video intent are checked too, against their niche. The offline fixture source gives findings without text; they pass as before. An outside source without readable text cannot be checked, so it is never used.
 6. **One record.** The job output carries `research_relevance`. The base builds its sentences from it, and the left-out sources go in the event's detail.
 7. **Liveness.** Judging takes longer than today's fetch limit. The fetch activity sends heartbeats, so a dead worker is still noticed within 10 seconds while a live one gets 120.
 8. **Local stack.** Live research needs a judge. `up` builds the on-device one when the setting is empty, and refuses with a plain reason if this Mac cannot run it.
@@ -42,28 +42,33 @@ It refuses some harmless articles as "sensitive" (6 of 29). It takes about 0.8 s
 ### `research_relevance`
 
 ```json
-{"outcome": "kept | none_about_topic | not_checked",
+{"outcome": "kept | none_about_topic | undecided | check_unavailable | no_text",
  "judge_id": "…", "topic_meaning": "…",
- "found": 12, "about": 5, "not_about": 5, "unchecked": 2, "not_considered": 0,
+ "found": 60, "about": 5, "not_about": 13, "unchecked": 2, "not_considered": 40,
  "left_out": [{"title": "…", "source_uri": "…", "verdict": "not_about", "subject": "…"}]}
 ```
 
-- `found` is the number of candidates judged.
-- `kept`: at least one is `about`. `none_about_topic`: none is, and at least one is `not_about`. `not_checked`: no judge ran, or every candidate is `unchecked`.
-- `left_out` holds at most 20 entries. Titles and subjects are cut to 200 characters. URLs lose user info, query and fragment.
+- `found` is every source that needed checking, and always equals `about + not_about + unchecked + not_considered`.
+- `unchecked`: the judge could not tell, the check did not run, or an outside source had no readable text. `not_considered`: beyond the 20 judged.
+- `outcome`, first match: `kept` when any is `about`; `none_about_topic` when any is `not_about`; `no_text` when no source had text; `check_unavailable` when the judge did not run; else `undecided`.
+- `left_out` holds at most 20 entries, never the ones not looked at. Titles and subjects are cut to 200 characters. Addresses lose user info, query and fragment.
+- The refusal code is `research_none_about_topic` for that outcome and `research_relevance_not_checked` for the last three.
 
 ### Sentences (verbatim)
 
-| Case | Held or finished | Sentence |
+"Reasons" joins the parts that are above zero, in this order, with commas and a final "and": `13 were about something else`, `2 could not be checked`, `40 were not looked at`. One is singular: `1 was about something else`, `1 could not be checked`, `1 was not looked at`.
+
+| Case | Sentence | With one source found |
 |---|---|---|
-| All kept | finished | `Research finished. All 5 sources were about the topic.` (one: `Research finished. The one source was about the topic.`) |
-| Some left out | finished | `Research finished. 5 of 12 sources were about the topic; the other 7 were left out.` (one left out: `the other one was left out.`) |
-| None about it | held at research | `Research found 11 sources, but none was about the topic, so there was nothing to draft claims from.` (one: `Research found one source, but it was not about the topic, so there was nothing to draft claims from.`) |
-| Not checked | held at research | `Research could not check whether its sources are about the topic, so it used none of them.` |
+| All used | `Research finished. All 5 sources it found were about the topic.` | `Research finished. The one source it found was about the topic.` |
+| Some used | `Research finished. It used 5 of the 60 sources it found: 13 were about something else, 2 could not be checked and 40 were not looked at.` | |
+| `none_about_topic` | `Research found 11 sources but could use none of them: 8 were about something else and 3 could not be checked.` | `Research found one source but could not use it: it was about something else.` |
+| `undecided` | `Research found 3 sources but could not tell whether any was about the topic, so it used none of them.` | `Research found one source but could not tell whether it was about the topic, so it was not used.` |
+| `check_unavailable` | `Research found 12 sources, but the check that they are about the topic could not run, so it used none of them.` | `Research found one source, but the check that it is about the topic could not run, so it was not used.` |
+| `no_text` | `Research found 3 sources, but none had text to check, so it used none of them.` | `Research found one source, but it had no text to check, so it was not used.` |
+| Nothing found (`no_findings`) | `Research found nothing for this topic, so there were no claims to check.` | |
 
-"was"/"were" follow the number: `1 of 12 sources was about the topic; the other 11 were left out.`
-
-If some sources could not be checked, the finished and none-about sentences are followed by ` 2 could not be checked.` (one: ` One could not be checked.`)
+The first two finish the step; the others hold the cycle at research. When `undecided` leaves some not looked at, add ` 40 were not looked at.`
 
 ## Non-goals
 

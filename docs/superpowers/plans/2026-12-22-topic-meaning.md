@@ -27,6 +27,8 @@ Result, on stdout, exit 0:
 
 There is one verdict per source, in order. A source not reached within the time budget is `unchecked`. If the program cannot judge at all, it exits non-zero with one plain line on stderr. With the single argument `--check` it reads nothing, prints one plain line, and exits 0 if it could judge now or 1 if not.
 
+> **Changed after review:** the spec's record shape, outcomes and sentences were rewritten, and the word filter was removed. Where a task below differs from the spec, the spec wins.
+
 ## Review Focus
 
 1. A judge that hangs, dies, prints rubbish, prints too much, or returns the wrong number of verdicts: "not checked", never a crash and never a guess.
