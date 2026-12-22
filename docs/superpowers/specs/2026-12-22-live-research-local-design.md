@@ -72,6 +72,8 @@ If removing them would leave nothing, every word stays required. The match is ot
 
 ### 3. The no-claims hold names its cause (Claude's call)
 
+Superseded in part: the findings_unreviewed sentence was reworded in the final fix wave.
+
 - The research run's job output carries `research_plan_status` when the run had a video intent. Its value is the research plan's own status: `topic_only`, `no_findings` or `findings_unreviewed`.
 - `salience.api.dependencies.research_plan_status(output) -> str | None` reads it. It returns None for anything that is not one of those three strings.
 - When research proposed no claims, the evidence gate's sentence follows the status. It replaces "Research produced no new claims to check.":

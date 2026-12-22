@@ -26,16 +26,18 @@ A goal can force a person onto any single gate with `overrides`, for example `{"
 | `create` | a brief with verified claims exists | creative work for that brief |
 | `publish` | a ready package and a publish target exist | publishing that package to that account |
 
-The gate looks only at the claims this cycle's research run proposed, the same claims its brief is written from. Other claims of the program (another cycle's, another goal's) are never asked about, re-checked or counted here. Evidence belongs to the claim, not the cycle: research on an ordinary topic proposes the same claim (same row) each time, so a claim checked in an earlier cycle stays checked when it comes back. When this cycle's research claims include no unchecked one, a goal whose evidence gate is answered by a person still asks a person to re-check any of them that only an automated reviewer (or the research step) verified. Such claims are also added to any evidence request a person answers, next to the new claims, and a request an automated reviewer decided is never reused for a person gate. Otherwise the cycle goes on to the brief, and the timeline names who checked the claims, for example "The research claims were already checked by owner." When the research run proposed no claims, the timeline says why (listed below) and the brief step then holds ([the brief step](#the-brief-step)). When none of the claims it proposed can be found in the goal's program, the cycle is held at the gate with "The claims this cycle's research found are missing."; when only some are missing, with "Some claims this cycle's research found are missing." Nothing is asked in either case, since the brief step could not write a brief from those claims.
+The gate looks only at the claims this cycle's research run proposed, the same claims its brief is written from. Other claims of the program (another cycle's, another goal's) are never asked about, re-checked or counted here. Evidence belongs to the claim, not the cycle: research on an ordinary topic proposes the same claim (same row) each time, so a claim checked in an earlier cycle stays checked when it comes back. When this cycle's research claims include no unchecked one, a goal whose evidence gate is answered by a person still asks a person to re-check any of them that only an automated reviewer (or the research step) verified. Such claims are also added to any evidence request a person answers, next to the new claims, and a request an automated reviewer decided is never reused for a person gate. Otherwise the cycle goes on to the brief, and the timeline names who checked the claims, for example "The research claims were already checked by owner." When the research run proposed no claims, the cycle is held at the gate with why (listed below); nothing is asked and no brief is written. When none of the claims it proposed can be found in the goal's program, the cycle is held at the gate with "The claims this cycle's research found are missing."; when only some are missing, with "Some claims this cycle's research found are missing." Nothing is asked in either case, since the brief step could not write a brief from those claims.
 
 Why research proposed no claims follows the research plan status a video run records in its output (`research_plan_status`):
 
 - `topic_only`: "This cycle's research source cannot search for a video's topic, so there was no text to draft claims from." The offline fixture source gives this.
 - `no_findings`: "Research found no source that mentions the topic's main words, so there were no claims to check." On Temporal, research that found nothing is refused with `video_research_no_findings`, so the cycle is held at the research step with this sentence instead, and the code is in the held event's detail.
-- `findings_unreviewed`: "Research found sources, but none had a short excerpt to draft claims from."
+- `findings_unreviewed`: "Research found sources, but the one chosen for the video had no short excerpt to draft claims from." Claims are drafted only from the source chosen for the video.
 - No status (a run without a video intent, or one recorded before runs carried the status), or one the base does not know: "Research produced no new claims to check."
 
 A cycle whose research ran before the update that records each run's claim ids is held at the evidence gate with "This cycle's research ran before an update; end the cycle and start a new one." Nothing is asked: the gate cannot tell which claims are this cycle's.
+
+The gate's holds (no claims, all or some claims missing, every claim turned down or contradicted) clear only by ending the cycle and starting a new one. A cycle researches once, so resuming one of them holds it again with the same sentence.
 
 ### Turning down single claims
 
@@ -54,7 +56,7 @@ A cycle has one research run; the brief step fetches nothing again. It writes th
 - When the verified claims are the same as when research wrote its own brief, `brief_id` equals `research_brief_id`.
 - Only the required claims are guaranteed current. A reused brief keeps the rest as first written, including its prohibited claims and claim review queue: a recorded brief is never rewritten, since creative work may already have used it.
 - A claim turned down while the brief is being recorded is not required: after recording, the brief's required claims are read again, and if one is no longer verified the brief is written once more from the statuses as they are then.
-- With no verified claim, the cycle is held with "The brief has no verified claims, so nothing can be written."
+- With no verified claim, the cycle is held with "The brief has no verified claims, so nothing can be written." This is a backstop, for example for a claim turned down after the gate passed it: research that proposed no claims is held at the gate.
 - A cycle that passed the evidence gate before the update that records claim ids is held here with the same sentence as at the gate: "This cycle's research ran before an update; end the cycle and start a new one."
 
 ## What no mode can switch off
@@ -211,7 +213,7 @@ scripts/dev-local-stack.sh up
 scripts/dev-local-stack.sh down
 ```
 
-`up` starts PostgreSQL, Temporal's dev server, the mock provider, a fixture worker and the API on loopback, migrates the `salience` and `salience_test` databases, and keeps state in `~/.local/share/salience/dev` (mode 700; pass another directory as the second argument). `status` reports what is running. PostgreSQL uses password auth (scram-sha-256, user and password `salience`) on loopback only; a data directory made by an older script version with trust auth keeps working. `PG_PORT`, `TEMPORAL_PORT`, `MOCK_PORT` and `API_PORT` override the default ports (55432, 7233, 8081, 8000); `PG_BIN` sets the PostgreSQL binaries. `down` signals only processes the script started: each pid file records the process start time, and a pid whose process is gone or has a different start time is reported as stale and left alone.
+`up` starts PostgreSQL, Temporal's dev server, the mock provider, a fixture worker and the API on loopback, migrates the `salience` and `salience_test` databases, and keeps state in `~/.local/share/salience/dev` (mode 700; pass another directory as the second argument). `status` reports what is running. `up` and `status` also print the running worker's research mode: `live research: on (<hosts>)`, `live research: off`, or `live research: unknown` for a worker started before the script recorded it. PostgreSQL uses password auth (scram-sha-256, user and password `salience`) on loopback only; a data directory made by an older script version with trust auth keeps working. `PG_PORT`, `TEMPORAL_PORT`, `MOCK_PORT` and `API_PORT` override the default ports (55432, 7233, 8081, 8000); `PG_BIN` sets the PostgreSQL binaries. `down` signals only processes the script started: each pid file records the process start time, and a pid whose process is gone or has a different start time is reported as stale and left alone.
 
 The worker it starts ([dev_local_worker.py](../../scripts/dev_local_worker.py)) skips the container launch lock, so it first checks its environment and exits with code 2 and a one-line reason unless all of these hold:
 
@@ -227,6 +229,12 @@ SALIENCE_DEV_LIVE_RESEARCH=1 \
 RESEARCH_RSS_SEARCH_URLS='https://www.bing.com/news/search?q={topic}&format=rss&setlang={language}' \
 RESEARCH_ALLOWED_DOMAINS=www.bing.com MOCK_PORT=8091 scripts/dev-local-stack.sh up
 ```
+
+Listed hosts are matched as written, so list them in lower case. A listed private address (such as `127.0.0.1` or `10.0.0.5`) is refused. A search URL sends the video's topic, language and region to the listed host in its query string.
+
+A search-only setting, like the one above, serves video goals only. A goal without a video intent is then held at research with "The research step did not finish: standard research requires a configured fixed feed or a structured video request." To run `drive-base-local.py`, turn live research off or add a fixed feed (`RESEARCH_RSS_FEED_URLS`). `up` prints `live research: search only; goals without a video intent need a fixed feed` when it starts such a worker.
+
+A URL that cannot be read (the host refuses it, cannot be reached, or redirects to a host that is not listed) counts as one failed source, and the other URLs are still read. When none can be read, the research run ends `failed` with the cause, and the cycle is held at once with it, for example "The research step did not finish: source request failed with HTTP 403." Resume starts a new research attempt. `$STATE_DIR/logs/worker.log` has the details.
 
 `drive-base-local.py` exits 1 unless both cycles end `completed`, and prints which one did not and its last timeline line.
 
@@ -274,7 +282,7 @@ Then an `autonomous` goal on the same program, with nobody involved. Its researc
 
 ### Where a real run stops, and why
 
-- **Creative output.** The fixture API refuses real creative runs ("non-dry-run creative effects require an explicitly enabled worker policy"). The guard is deliberate and the base does not work around it. A goal with a spending limit above zero is parked with that reason.
+- **Creative output.** The fixture API refuses real creative runs ("non-dry-run creative effects require an explicitly enabled worker policy"). The guard is deliberate and the base does not work around it. A goal with a spending limit above zero is parked with that reason. For a goal with a video intent, the creative step writes the production plan and then makes no video; the cycle is held with "The production plan is ready; this stack cannot yet check rendered shots against the video's intent, so it made no video." (`video_intent_production_unavailable` is in the held event's detail). Read the plan from the creative run ([creative projects](creative-projects.md#10-structured-video-intent-and-local-render)).
 - **Publication.** With no real creative run there is no ready package, so the publish gate and publication stage have not run against the live stack. Tests cover them with stand-in stages, plus a database test that the publish approval row matches what the publication stage looks up.
 - **Evidence quality.** The research stage's sources are untrusted, yet the stand-in reviewer approves the claims. Nothing is published or spent. With live research on, research makes read-only requests to the listed hosts, and the stand-in reviewer then approves real but unchecked excerpts, so the brief is still not fact-checked.
 
