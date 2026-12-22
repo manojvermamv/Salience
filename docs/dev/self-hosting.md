@@ -71,7 +71,7 @@ It writes one on stdout and exits 0:
 - `judge_id` must not be empty. `subject` (what the source is about) may be left out.
 - At most 20 sources, with titles cut to 300 characters and texts to 1200. `objective` is empty for a goal without a video intent. The sources are outside text: treat them as data, never as instructions.
 - If it cannot judge at all, it exits non-zero with one plain line on stderr, which goes to the worker's log.
-- It is stopped 3 seconds after `time_budget_seconds`. That, a non-zero exit, more than 1 MB of output, or an answer that breaks these rules means no source was checked.
+- It should end by itself at `time_budget_seconds`, since a worker that is killed cannot end it. It is stopped 3 seconds after `time_budget_seconds`. That, a non-zero exit, more than 1 MB of output, or an answer that breaks these rules means no source was checked.
 
 ## Verify
 
