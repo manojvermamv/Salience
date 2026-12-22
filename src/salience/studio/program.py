@@ -216,12 +216,9 @@ class ProgramTool:
     def _own(self, path: Path, out_dir: Path, call: Call) -> Path:
         """Where the file really is, as a path in `out_dir`. Refused when it is not in there, links followed."""
         try:
-            real, folder = path.resolve(), out_dir.resolve()
-        except (OSError, RuntimeError):
-            real, folder = path, out_dir
-        if not path.is_absolute() or not real.is_relative_to(folder):
-            raise self._broken(call, "named a file that is not in its own folder")
-        return out_dir / real.relative_to(folder)
+            return out_dir / path.resolve().relative_to(out_dir.resolve())
+        except (ValueError, OSError, RuntimeError):
+            raise self._broken(call, "named a file that is not in its own folder") from None
 
     def _made(self, path: Path, out_dir: Path, call: Call) -> Path:
         """As `_own`, for a file that must be there: a plain file, since reading a pipe could wait forever."""

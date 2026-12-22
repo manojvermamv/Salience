@@ -245,7 +245,7 @@ async def test_a_file_outside_the_tools_folder_is_refused(tmp_path: Path, out: P
     secret_file.write_bytes(b"private")
     (out / "link.mp4").symlink_to(secret_file)
     (out / "folder").symlink_to(outside)
-    named = {
+    named: Path | str = {
         "elsewhere": secret_file,
         "dots": f"{out}/../out-other/private.mp4",
         "link": out / "link.mp4",
@@ -461,3 +461,25 @@ async def test_a_flood_of_output_is_cut_off(tmp_path: Path, out: Path, caplog: p
 
     with pytest.raises(ToolBroken, match="^Test shots gave far too long an answer.$"):
         await tool.plan(ORDER, out)
+
+
+@pytest.mark.asyncio
+async def test_a_short_answer_has_a_lower_limit_than_a_plan(tmp_path: Path, out: Path) -> None:
+    words = "w" * 100_000
+    option = {"settings": {"prompt": words}, "price_micros": 0}
+    tool = await opened(answering(tmp_path, {"check": {"why_not": words}, "plan": {"options": [option]}}))
+
+    assert (await tool.plan(ORDER, out)).options[0].settings == {"prompt": words}
+    with pytest.raises(ToolBroken, match="far too long an answer"):
+        await tool.check()
+
+
+@pytest.mark.asyncio
+async def test_starting_and_looking_have_longer_than_planning(tmp_path: Path, out: Path) -> None:
+    command = answering(tmp_path, {"start": WORKING, "look": WORKING}, first="if call != 'card': time.sleep(1.5)")
+    tool = await opened(command, plan_seconds=1, start_seconds=20)
+
+    with pytest.raises(ToolBroken, match="took too long to answer"):
+        await tool.plan(ORDER, out)
+    assert (await tool.start(ORDER, OPTION, "key-1", out)).state == "working"
+    assert (await tool.look("job-1", out)).state == "working"

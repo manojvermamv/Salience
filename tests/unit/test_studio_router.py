@@ -84,11 +84,11 @@ async def test_the_goals_order_is_kept() -> None:
 @pytest.mark.asyncio
 async def test_a_paid_tool_is_used_only_when_the_goal_names_it() -> None:
     paid, free = ScriptedTool("paid", charge=PAID, plan=costing(1)), ScriptedTool("free")
-    money = {"item_limit": DOLLAR, "left": DOLLAR}
+    named: dict[Ability, tuple[str, ...]] = {"shot": ("paid", "free")}
 
-    assert (await choose(paid, free, **money)).tool is free
+    assert (await choose(paid, free, item_limit=DOLLAR, left=DOLLAR)).tool is free
     assert paid.calls == []
-    assert (await choose(paid, free, allowed={"shot": ("paid", "free")}, **money)).tool is paid
+    assert (await choose(paid, free, allowed=named, item_limit=DOLLAR, left=DOLLAR)).tool is paid
 
 
 @pytest.mark.asyncio
@@ -128,7 +128,7 @@ async def test_an_empty_list_allows_nothing() -> None:
 async def test_a_listed_tool_that_is_not_there_or_does_something_else_is_passed_over() -> None:
     voice, free = ScriptedTool("voice", ability="voice"), ScriptedTool("free")
 
-    choice = await choose(voice, free, allowed={"shot": ("gone", "voice", "free", "free")})
+    choice = await choose(voice, free, allowed={"shot": ("gone", "voice", "gone", "free")})
 
     assert choice.tool is free
     assert choice.passed_over == (

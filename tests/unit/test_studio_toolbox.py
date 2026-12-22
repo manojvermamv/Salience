@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import sys
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from types import ModuleType
 
@@ -23,7 +23,7 @@ def built_in(monkeypatch: pytest.MonkeyPatch) -> list[tuple[ScriptedTool, Mappin
     """Two built-in tools, and what was made of them."""
     made: list[tuple[ScriptedTool, Mapping[str, str]]] = []
 
-    def maker(tool_id: str):
+    def maker(tool_id: str) -> Callable[[Mapping[str, str]], Tool]:
         def make(environment: Mapping[str, str]) -> Tool:
             made.append((ScriptedTool(tool_id), environment))
             return made[-1][0]
