@@ -139,6 +139,9 @@ _VIA = re.compile(r"\(?(?:via|Via|VIA) (?P<name>[\w&'. -]{2,40}?)\)?")
 # More names in one text are not an article's.
 _MOST_NAMES = 300
 
+# Who speaks or owns something in the text. "Goldman said" is also of "Goldman Sachs", and "Ruiz's" of "Ana Ruiz".
+_ACTS = re.compile(r"(?<![\w&-])([\w&-]{1,40})(?: (?:said|says|added)\b|'s\b)")
+
 # Words that end or begin the names of newspapers and broadcasters.
 _OUTLET_WORDS = frozenset(
     "times post journal news herald tribune gazette telegraph guardian press magazine chronicle observer courier "
@@ -209,12 +212,16 @@ def outlets_named(text: str, *, title: str = "", credit: str = "") -> frozenset[
     found.update(_key(match["name"]) for match in _all(_SURELY, text) if not _is_person(_bare(match["name"])))
     likely = list(_all(_LIKELY, text))
     as_source = Counter(_bare(match["name"]) for match in (*likely, *_all(_SURELY, text)))
+    # Counted once for the whole text, which can hold very many names.
+    words = Counter(re.findall(r"[\w&-]+", text))
+    acting = frozenset(_ACTS.findall(text))
     checked: dict[str, bool] = {}
     for match in likely:
         name = _bare(match["name"])
         if name not in checked:
-            is_of_story = _is_office(name) or _is_person(name) or _is_subject(name, text, title, as_source)
-            checked[name] = not is_of_story
+            mentions = text.count(name) if " " in name else words[name]
+            is_subject = mentions > as_source[name] or name in title or not acting.isdisjoint(name.split())
+            checked[name] = bool(name) and not (is_subject or _is_office(name) or _is_person(name))
         if checked[name] or _is_outlets(match):
             found.add(_key(name))
     found.update(_key(match["name"]) for match in _all(_OF_ANYBODY, text) if _is_outlets(match))
@@ -323,15 +330,3 @@ def _is_office(name: str) -> bool:
 def _is_person(name: str) -> bool:
     words = name.lower().split()
     return not _PERSONS.isdisjoint(words) or (len(words) > 1 and words[0] in _GIVEN_NAMES)
-
-
-def _is_subject(name: str, text: str, title: str, as_source: Counter[str]) -> bool:
-    """Whether the article is about the name, as it also speaks of it in other ways."""
-    if not name:
-        return True
-    pattern = re.compile(rf"(?<!\w){re.escape(name)}(?!\w)")
-    if pattern.search(title) or len(pattern.findall(text)) > as_source[name]:
-        return True
-    # "Goldman Sachs" is also "Goldman", and "Ana Ruiz" is also "Ruiz".
-    parts = name.split() if " " in name else []
-    return any(re.search(rf"(?<!\w){re.escape(part)}(?: (?:said|says|added)\b|'s\b)", text) for part in parts)

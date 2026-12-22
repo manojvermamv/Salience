@@ -216,3 +216,10 @@ def test_a_huge_text_is_searched_quickly(piece: str) -> None:
     started = time.monotonic()
     outlets_named(piece * (200_000 // len(piece)))
     assert time.monotonic() - started < 10
+
+
+def test_a_text_of_very_many_names_is_searched_quickly() -> None:
+    text = " ".join(f"Word{n % 977} of Apple{n} reported on Monday, he told Name{n}." for n in range(3500))
+    started = time.monotonic()
+    outlets_named(text)
+    assert time.monotonic() - started < 3
