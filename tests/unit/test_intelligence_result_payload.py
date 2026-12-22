@@ -1,5 +1,5 @@
 """A research run's output records the ids of the claims it proposed and, for a video run, its research plan's
-status."""
+status. A run whose stage fails is recorded failed, with the failure's own words as its reason."""
 
 from __future__ import annotations
 
@@ -7,9 +7,12 @@ import asyncio
 from types import SimpleNamespace
 from typing import Any
 
+from temporalio.exceptions import ActivityError, ApplicationError, RetryState, TimeoutError, TimeoutType
+
 from salience.workflows.intelligence import (
     IntelligenceActivities,
     IntelligenceLoopResult,
+    _failure_reason,
     _result_payload,
 )
 
@@ -90,3 +93,74 @@ def test_complete_of_a_standard_run_records_no_research_plan_status() -> None:
 
     assert result.research_plan_status is None
     assert "research_plan_status" not in output
+
+
+def test_fail_records_the_run_failed_with_its_cause() -> None:
+    stored: list[tuple[str, dict[str, object]]] = []
+
+    class Store:
+        async def complete_with_output(self, run: object, *, status: str, output: dict[str, object]) -> None:
+            stored.append((status, output))
+
+    activities = IntelligenceActivities(SimpleNamespace(store=Store()))  # type: ignore[arg-type]
+
+    async def run() -> SimpleNamespace:
+        return SimpleNamespace(job_id="j", trace_context=SimpleNamespace(trace_id="t"))
+
+    activities._run = run  # type: ignore[assignment, method-assign]
+    result = asyncio.run(activities.fail("source request failed with HTTP 403"))
+
+    assert stored == [("failed", {"denial_reason": "source request failed with HTTP 403"})]
+    assert result == IntelligenceLoopResult(
+        state="failed", job_id="j", trace_id="t", denial_reason="source request failed with HTTP 403"
+    )
+
+
+def _activity_error(*causes: BaseException) -> ActivityError:
+    """An activity failure as the workflow sees it: each cause wraps the next."""
+    error = ActivityError(
+        "Activity task failed",
+        scheduled_event_id=1,
+        started_event_id=2,
+        identity="worker",
+        activity_type="salience.intelligence.fetch",
+        activity_id="1",
+        retry_state=RetryState.MAXIMUM_ATTEMPTS_REACHED,
+    )
+    outer: BaseException = error
+    for cause in causes:
+        outer.__cause__ = cause
+        outer = cause
+    return error
+
+
+def test_failure_reason_is_the_activity_errors_own_words() -> None:
+    error = _activity_error(ApplicationError("source request failed with HTTP 403", type="SourceFetchError"))
+
+    assert _failure_reason(error) == "source request failed with HTTP 403"
+
+
+def test_failure_reason_is_the_innermost_application_error() -> None:
+    error = _activity_error(
+        ApplicationError("research failed", type="RuntimeError"),
+        ApplicationError("source request failed with HTTP 429", type="SourceFetchError"),
+    )
+
+    assert _failure_reason(error) == "source request failed with HTTP 429"
+
+
+def test_failure_reason_skips_an_inner_error_without_words() -> None:
+    # A time budget that ran out wraps Python's TimeoutError, which has no message.
+    error = _activity_error(
+        ApplicationError("structured RSS search exceeded its total time budget", type="SourceFetchError"),
+        ApplicationError("", type="TimeoutError"),
+    )
+
+    assert _failure_reason(error) == "structured RSS search exceeded its total time budget"
+
+
+def test_failure_reason_without_an_application_error_is_the_innermost_type() -> None:
+    timeout = TimeoutError("activity StartToClose timeout", type=TimeoutType.START_TO_CLOSE, last_heartbeat_details=[])
+    error = _activity_error(timeout)
+
+    assert _failure_reason(error) == "TimeoutError"

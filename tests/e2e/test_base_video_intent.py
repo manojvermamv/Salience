@@ -20,7 +20,7 @@ from salience.api.dependencies import TemporalControlPlane
 from salience.base.runtime import BaseRuntime, postgres_runtime
 from salience.creative.repository import CreativeRepository
 from salience.intelligence.repository import IntelligenceRepository
-from salience.research.contracts import ResearchConnector, ResearchFinding, VideoResearchRequest
+from salience.research.contracts import ResearchConnector, ResearchFinding, SourceFetchError, VideoResearchRequest
 from salience.workflows.creative import CreativeWorkflowState
 from salience.workflows.intelligence import IntelligenceWorkflowState
 from salience.workflows.jobs import WorkflowScenarioState
@@ -32,6 +32,7 @@ TOKEN = "base-video-test"
 NO_VERIFIED = "The brief has no verified claims, so nothing can be written."
 TOPIC_ONLY = "This cycle's research source cannot search for a video's topic, so there was no text to draft claims from."
 NO_FINDINGS = "Research found no source that mentions the topic's main words, so there were no claims to check."
+FETCH_REFUSED = "The research step did not finish: source request failed with HTTP 403."
 HEADERS = {"Authorization": f"Bearer {TOKEN}", "X-Salience-Scopes": "control:read,control:write"}
 
 
@@ -218,6 +219,44 @@ async def test_video_run_whose_research_finds_nothing_says_so() -> None:
         assert research["state"] == "denied"
         assert research["output"]["denial_reason"] == "video_research_no_findings"
         assert research["output"]["research_plan_status"] == "no_findings"
+
+
+class _RefusingVideoSource:
+    """A video research source whose search is refused, as a feed that answers 403 is."""
+
+    async def research(self, niche: str) -> list[ResearchFinding]:
+        raise AssertionError("video research should search with its plan")
+
+    async def research_video(self, request: VideoResearchRequest) -> list[ResearchFinding]:
+        raise SourceFetchError("source request failed with HTTP 403")
+
+
+@pytest.mark.asyncio
+async def test_video_run_whose_research_fetch_fails_is_held_at_once_with_the_cause() -> None:
+    async with base_stack("Desk Plant Care", _RefusingVideoSource()) as stack:
+        cycle_id = await _start_run(
+            stack, "Desk Plant Care", mode="draft", max_cycle_spend_micros=0, video_intent=VIDEO_INTENT
+        )
+        # Held as soon as the run fails, not after the 15-minute deadline.
+        await _drive(stack.runtime, cycle_id, timeout=30)
+        cycle = (await stack.http.get(f"/v1/base/cycles/{cycle_id}")).json()
+        summaries = [entry["summary"] for entry in cycle["timeline"]]
+        assert (cycle["state"], cycle["stage"]) == ("held", "research"), summaries[-1]
+        assert summaries[-1] == FETCH_REFUSED
+        first = cycle["outputs"]["research_job_id"]
+        research = (await stack.http.get(f"/v1/intelligence/runs/{first}")).json()
+        assert research["state"] == "failed"
+        assert research["output"] == {"denial_reason": "source request failed with HTTP 403"}
+
+        # The failed run has ended, so resume starts a new research attempt.
+        resumed = await stack.http.post(f"/v1/base/cycles/{cycle_id}/resume")
+        assert resumed.status_code == 200, resumed.text
+        await _drive(stack.runtime, cycle_id, timeout=30)
+        cycle = (await stack.http.get(f"/v1/base/cycles/{cycle_id}")).json()
+        assert (cycle["state"], cycle["stage"]) == ("held", "research")
+        assert cycle["timeline"][-1]["summary"] == FETCH_REFUSED
+        assert cycle["outputs"]["research_job_id"] != first
+        assert await asyncio.to_thread(_intelligence_jobs, stack.program_id) == 2
 
 
 async def _approve_through(stack: BaseStack, cycle_id: str, gates: tuple[str, ...]) -> dict[str, Any]:

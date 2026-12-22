@@ -17,6 +17,7 @@ from uuid import NAMESPACE_URL, uuid5
 
 from temporalio import activity, workflow
 from temporalio.common import RetryPolicy
+from temporalio.exceptions import ActivityError, ApplicationError, is_cancelled_exception
 from temporalio.worker import Worker
 
 from salience.agents.execution import AgentInvocation, AgentService
@@ -35,6 +36,8 @@ from salience.workflows.persistence import CanonicalJobStore, CanonicalRun
 
 INTELLIGENCE_WORKFLOW_TYPE = "IntelligenceLoopWorkflow"
 MAX_INTELLIGENCE_ATTEMPTS = 3
+# Runs started before this patch end a failed stage by failing the workflow, and replay that way.
+FAILURE_RECORDED_PATCH = "intelligence-failure-recorded-v1"
 
 
 @dataclass(frozen=True)
@@ -643,6 +646,15 @@ class IntelligenceActivities:
             state="cancelled", job_id=str(run.job_id), trace_id=run.trace_context.trace_id
         )
 
+    @activity.defn(name="salience.intelligence.fail")
+    async def fail(self, reason: str) -> IntelligenceLoopResult:
+        """Record the run failed, with why, after a stage failed for good."""
+        run = await self._run()
+        await self._state.store.complete_with_output(run, status="failed", output={"denial_reason": reason})
+        return IntelligenceLoopResult(
+            state="failed", job_id=str(run.job_id), trace_id=run.trace_context.trace_id, denial_reason=reason
+        )
+
 
 @workflow.defn(name=INTELLIGENCE_WORKFLOW_TYPE)
 class IntelligenceLoopWorkflow:
@@ -656,37 +668,49 @@ class IntelligenceLoopWorkflow:
     @workflow.run
     async def run(self, request: IntelligenceLoopRequest) -> IntelligenceLoopResult:
         payload: dict[str, Any] = {"niche": request.niche}
-        for activity_name, argument in (
-            ("salience.intelligence.fetch", request),
-            ("salience.intelligence.normalize", payload),
-            ("salience.intelligence.rank", payload),
-            ("salience.intelligence.strategy", payload),
-            ("salience.intelligence.queue", payload),
-            ("salience.intelligence.packages", payload),
-            ("salience.intelligence.claims", payload),
-            ("salience.intelligence.brief", payload),
-        ):
-            if self._cancellation_requested:
+        try:
+            for activity_name, argument in (
+                ("salience.intelligence.fetch", request),
+                ("salience.intelligence.normalize", payload),
+                ("salience.intelligence.rank", payload),
+                ("salience.intelligence.strategy", payload),
+                ("salience.intelligence.queue", payload),
+                ("salience.intelligence.packages", payload),
+                ("salience.intelligence.claims", payload),
+                ("salience.intelligence.brief", payload),
+            ):
+                if self._cancellation_requested:
+                    # Cancelled below, as when the last stage has run.
+                    break
+                if activity_name == "salience.intelligence.fetch":
+                    fetch_timeout = 10
+                    if request.video_intent is not None and workflow.patched("structured-rss-fetch-time-budget-v1"):
+                        fetch_timeout = 90
+                    payload = await _execute_stage(activity_name, argument, timeout_seconds=fetch_timeout)
+                    if (
+                        request.video_intent is not None
+                        and not payload["observations"]
+                        and not self._cancellation_requested
+                    ):
+                        payload["denial_reason"] = "video_research_no_findings"
+                        break
+                else:
+                    payload = await _execute_stage(activity_name, payload)
+                    if activity_name in {"salience.intelligence.queue", "salience.intelligence.packages"} and payload.get("denial_reason"):
+                        break
+        except ActivityError as error:
+            if is_cancelled_exception(error) or not workflow.patched(FAILURE_RECORDED_PATCH):
+                raise
+            # A stage failed for good: the run ends failed, saying why, instead of staying "running".
+            try:
                 return await workflow.execute_activity(
-                    "salience.intelligence.cancel",
-                    start_to_close_timeout=timedelta(seconds=5),
+                    "salience.intelligence.fail",
+                    _failure_reason(error),
+                    start_to_close_timeout=timedelta(seconds=10),
                 )
-            if activity_name == "salience.intelligence.fetch":
-                fetch_timeout = 10
-                if request.video_intent is not None and workflow.patched("structured-rss-fetch-time-budget-v1"):
-                    fetch_timeout = 90
-                payload = await _execute_stage(activity_name, argument, timeout_seconds=fetch_timeout)
-                if (
-                    request.video_intent is not None
-                    and not payload["observations"]
-                    and not self._cancellation_requested
-                ):
-                    payload["denial_reason"] = "video_research_no_findings"
-                    break
-            else:
-                payload = await _execute_stage(activity_name, payload)
-                if activity_name in {"salience.intelligence.queue", "salience.intelligence.packages"} and payload.get("denial_reason"):
-                    break
+            except ActivityError:
+                # A worker that records no failed runs (the legacy lane) refuses; the run fails as it did before.
+                raise error
         if self._cancellation_requested:
             return await workflow.execute_activity(
                 "salience.intelligence.cancel",
@@ -730,6 +754,7 @@ def build_intelligence_worker(
             activities.queue,
             activities.complete,
             activities.cancel,
+            activities.fail,
             activities.packages,
             activities.claims,
             activities.brief,
@@ -861,6 +886,20 @@ def _result_payload(result: IntelligenceLoopResult) -> dict[str, object]:
             else {}
         ),
     }
+
+
+def _failure_reason(error: BaseException) -> str:
+    """Why a stage failed, in the failure's own words: the innermost application error with a message (the
+    exception an activity raised, or what it wrapped), else the innermost error's type name."""
+    reason = ""
+    innermost = error
+    cause: BaseException | None = error
+    while cause is not None:
+        innermost = cause
+        if isinstance(cause, ApplicationError) and cause.message:
+            reason = cause.message
+        cause = cause.__cause__
+    return reason or type(innermost).__name__
 
 
 def _research_plan_status(payload: dict[str, Any]) -> str | None:

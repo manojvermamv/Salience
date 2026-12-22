@@ -204,6 +204,7 @@ def build_deployable_worker(
         intelligence.queue,
         intelligence.complete,
         intelligence.cancel,
+        intelligence.fail,
         intelligence.packages,
         intelligence.claims,
         intelligence.brief,

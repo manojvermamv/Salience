@@ -7,7 +7,7 @@ import os
 from temporalio import activity
 from temporalio.client import Client
 from temporalio.common import WorkflowIDReusePolicy
-from temporalio.exceptions import WorkflowAlreadyStartedError
+from temporalio.exceptions import ApplicationError, WorkflowAlreadyStartedError
 from temporalio.worker import Worker
 
 from salience.agents.fixtures import fixture_agent_service
@@ -21,7 +21,7 @@ from salience.cycles.workflow import LocalCycleWorkflow
 from salience.cycles.schedule_cutover import FixtureSchedulePoller
 from salience.intelligence.repository import IntelligenceRepository
 from salience.workflows.intelligence import (
-    IntelligenceActivities, IntelligenceLoopRequest, IntelligenceLoopWorkflow,
+    IntelligenceActivities, IntelligenceLoopRequest, IntelligenceLoopResult, IntelligenceLoopWorkflow,
     IntelligenceWorkflowState, INTELLIGENCE_WORKFLOW_TYPE,
 )
 from salience.workflows.jobs import DurableDummyWorkflow, DummyWorkflowRequest, DummyActivities, WorkflowScenarioState
@@ -279,6 +279,12 @@ class GuardedIntelligenceActivities(IntelligenceActivities):
         if request != legacy_execution(binding)[2]:
             raise PermissionError("original fixed no-send intelligence payload required")
         return await super().fetch(request)
+
+    @activity.defn(name="salience.intelligence.fail")
+    async def fail(self, reason: str) -> IntelligenceLoopResult:
+        # The legacy lane records no failed run: a refused stage (a forged request included) still fails the
+        # workflow with its own cause, and never writes the canonical job.
+        raise ApplicationError("the legacy lane does not record failed research runs", non_retryable=True)
 
 
 class LegacyNoSendProvider:
@@ -548,7 +554,7 @@ def build_legacy_worker(client, *, task_queue, outbox):
         activities=[cycles.consume,cycles.runtime_binding,cycles.runtime_hold,
                     schedule.admit, dummy.checkpoint, dummy.external_effect, dummy.terminal, dummy.dead_letter,
                     intelligence.fetch,intelligence.normalize,intelligence.rank,intelligence.strategy,
-                    intelligence.queue,intelligence.complete,intelligence.cancel,intelligence.packages,
+                    intelligence.queue,intelligence.complete,intelligence.cancel,intelligence.fail,intelligence.packages,
                     intelligence.claims,intelligence.brief,
                     creative.load_brief,creative.script,creative.verify_script,creative.direction,creative.authorize,
                     creative.submit_or_reconcile,creative.await_provider,creative.import_validate,creative.distribute,

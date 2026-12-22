@@ -2197,6 +2197,40 @@ async def test_refused_video_research_that_found_nothing_is_held_saying_so() -> 
     await env.assert_clean_summaries(cycle.cycle_id)
 
 
+# A research run whose stage failed (a feed refused, unreachable, or off the host list) is recorded failed with
+# the failure's own words.
+FETCH_REFUSED = "The research step did not finish: source request failed with HTTP 403."
+
+
+@pytest.mark.asyncio
+async def test_failed_research_is_held_at_once_with_its_cause() -> None:
+    env = await build("autonomous", claims=0)
+    cycle, job_id = await _research_stalled(env)
+    _finish_research(env, job_id, state="failed", denial_reason="source request failed with HTTP 403")
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    assert (cycle.state, cycle.stage) == ("held", "research")
+    events = await env.store.list_events(cycle.cycle_id)
+    assert events[-1].summary == FETCH_REFUSED
+    assert cycle.data["held_reason"] == FETCH_REFUSED
+    assert events[-1].detail["reason"] == "source request failed with HTTP 403"
+    await env.assert_clean_summaries(cycle.cycle_id)
+
+
+@pytest.mark.asyncio
+async def test_resume_after_failed_research_starts_a_new_attempt() -> None:
+    env = await build("autonomous", claims=0)
+    cycle, job_id = await _research_stalled(env)
+    _finish_research(env, job_id, state="failed", denial_reason="source request failed with HTTP 403")
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    assert cycle.state == "held"
+    cycle = await env.orch.resume(cycle.cycle_id, OWNER)
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    keys = [key for method, key in env.pipeline.calls if method == "start_intelligence"]
+    assert keys == [f"base:{cycle.cycle_id}:research:0", f"base:{cycle.cycle_id}:research:1"]
+    assert cycle.data["research_job_id"] != job_id
+    assert cycle.data["attempts"]["research"] == 1
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("reason", "plan_status"),
