@@ -181,6 +181,9 @@ async def line_fault(
         return found[0].replace("Line 1 ", "It ", 1)
     if any(line.text in (own_words(claim), claim.text) for claim in mine):
         return None
+    if any(step.bench.drops_reserve(claim.text, line.text) for claim in mine):
+        # A small model takes an accusation or a plan for the deed itself, so its own yes is not enough.
+        return "It gives as a fact what its claim only accuses, expects, plans, denies or makes depend on something."
     given = SameMeaningGiven(line=line.text, claims=tuple(claim.text for claim in mine))
     try:
         answer = await _ask(step, video, "same_meaning", given, SameMeaningAnswer, folder)

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,6 +13,7 @@ from salience.studio.eyes import look_at
 from salience.studio.jobs import part_name
 from salience.studio.orders import rules_of, shot_order, still_to_pay
 from salience.studio.production import Production, Shot, Take, current_take, shot_part
+from salience.studio.rights import why_not_usable
 from salience.studio.router import ToolRules
 from salience.studio.script import search_words
 from salience.studio.takes import make_take, part_made
@@ -22,8 +22,7 @@ from salience.studio.voices import Laid, laid_out
 _PREVIEWED = 6  # finds whose small pictures are looked at
 _NEW_WORDS = 2  # further sets of search words for one take
 # A take may be so much shorter than its place, which is less than the last picture is held for.
-_TOLERANCE_SECONDS = 0.1
-_PERSONS_RIGHTS = re.compile(r"\b(?:people|persons?|personality|likeness|privacy)\b", re.IGNORECASE)
+TOLERANCE_SECONDS = 0.1
 # What to keep out of the next clip, by the check that the last one failed.
 _AVOID = {
     "not_frozen": "a still picture",
@@ -67,7 +66,7 @@ def seconds_of(laid: Laid) -> dict[str, float]:
 
 
 def _least(laid: Laid, shot_id: str) -> float:
-    return seconds_of(laid)[shot_id] - _TOLERANCE_SECONDS
+    return seconds_of(laid)[shot_id] - TOLERANCE_SECONDS
 
 
 @dataclass(frozen=True)
@@ -200,7 +199,10 @@ class _Crew:
         self, tool: Tool, options: Sequence[Option], order: ShotOrder, folder: Path
     ) -> _Pick | None:
         """The first option that shows what is wanted in its small picture, or else the first that may be used."""
-        allowed = [option for option in options if not _is_about_a_person(option)]
+        licences = self._video.settings.licences
+        allowed = [
+            option for option in options if option.source is None or why_not_usable(option.source, licences) is None
+        ]
         if not allowed:
             return None
         if tool.card.origin != "recorded":
@@ -228,9 +230,3 @@ class _Crew:
 def _avoid(failed: Sequence[Take]) -> str:
     names = [check.name for take in failed for check in take.checks if check.status == "fail"]
     return ", ".join(dict.fromkeys(_AVOID[name] for name in names if name in _AVOID))
-
-
-def _is_about_a_person(option: Option) -> bool:
-    """Whether its source warns that someone in it may have rights of their own."""
-    return option.source is not None and any(_PERSONS_RIGHTS.search(one) for one in option.source.warnings)
-

@@ -30,6 +30,11 @@ class GivenClaims:
         return self.claims
 
 
+def drops_reserve(said: str, stated: str) -> bool:
+    """A small stand-in for the real rule: it knows accusing and expecting."""
+    return any(word in said.casefold() and word not in stated.casefold() for word in ("accuse", "expects"))
+
+
 def media() -> Media:
     where = shutil.which
     return Media(Path(where("ffmpeg") or "/missing"), Path(where("ffprobe") or "/missing"))
@@ -59,6 +64,7 @@ def bench(
         folder=folder / "work",
         clock=clock,
         waits=waits,
+        drops_reserve=drops_reserve,
     )
 
 

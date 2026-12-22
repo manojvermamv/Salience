@@ -1,0 +1,268 @@
+"""Looking at the finished file and listening to it, and what that means for each thing the goal requires.
+
+What could not be checked is never a pass.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping, Sequence
+from pathlib import Path
+
+from salience.creative.production_plan import build_video_production_plan
+from salience.studio.bench import Held, SaysNo, Step, Trouble
+from salience.studio.contracts import Character, Check, EarOrder
+from salience.studio.edit.captions import cues
+from salience.studio.edit.checks import check_master
+from salience.studio.edit.ffmpeg import EditFailed, reading
+from salience.studio.edit.measure import pictures
+from salience.studio.eyes import look_at
+from salience.studio.finish import NOTE, Assembly, assembled, current_render, edit_list
+from salience.studio.hearing import MOST_DIFFERENT, difference
+from salience.studio.production import MUSIC, Production, Render, shot_part
+from salience.studio.rights import why_not_usable
+
+_PICTURES = 4  # looked at in each shot, and how many of them must show what is wanted
+_ENOUGH = 3
+# Which findings answer each thing that a goal can require.
+_ANSWERS: dict[str, tuple[str, ...]] = {
+    "action_coverage": ("actions_in_order",),
+    "subject_motion": ("moves_by_itself",),
+    "no_still_fallback": ("clips_are_not_still",),
+    "continuity": ("clean_joins", "not_black", "same_characters"),
+    "audio_and_language": ("has_speech", "loudness", "speech_is_the_script", "captions_match"),
+    "rights": ("rights_known",),
+}
+# Required of every video, whatever its goal says.
+_ALWAYS = ("plays", "exact_length", "nobody_is_harmed")
+# What is asked of every single clip: the finding for the video, the clip's own check, what was asked, and a yes.
+_OF_EACH_CLIP = (
+    (
+        "moves_by_itself",
+        "moves_by_itself",
+        "something moves by itself",
+        "In every shot something moves by itself, not only the camera.",
+    ),
+    ("clips_are_not_still", "not_frozen", "it is more than a still picture", "No shot is a still picture."),
+    (
+        "nobody_is_harmed",
+        "nobody_is_harmed",
+        "nobody is hurt in it",
+        "Nobody is hurt in it, and nothing else in it is shocking.",
+    ),
+)
+
+
+async def inspect(step: Step) -> Render:
+    """The current render with a finding for each check, and one for each thing the goal requires."""
+    assembly = assembled(await step.video(), await step.takes())
+    render = await current_render(step, assembly)
+    if render is None:
+        raise Held("The video was changed after it was put together, so there is no file of it to look at.")
+    path = await step.kept_file(render.file_sha256)
+    await step.pulse.doing("Checking the finished video.")
+    async with step.scratch() as folder:
+        try:
+            measured = await check_master(step.media, path, await edit_list(step, assembly, folder))
+            found = [
+                *measured,
+                *await _actions(step, assembly, path, folder),
+                *_from_the_clips(assembly),
+                await _characters(step, assembly, path, folder),
+                await _speech(step, assembly.video, path, folder),
+                _captions(assembly),
+                _rights(assembly),
+                *_music(assembly),
+                *(check for check in render.checks if check.name == NOTE),
+            ]
+        except EditFailed as error:
+            raise Trouble(f"The finished video could not be checked. {error}") from None
+    return await step.store.render_checked(render.render_id, (*_requirements(assembly.video, found), *found))
+
+
+def why_not_ready(video: Production, checks: Iterable[Check]) -> str | None:
+    """What keeps a video from being called ready, as a sentence, or None. One that was never looked at is not ready."""
+    found = {check.name: check for check in checks}
+    needed = [_told(found, name) for name in (*_ALWAYS, *_required(video))]
+    wrong = dict.fromkeys(check.says for check in needed if check.status != "pass")
+    return f"The video is not ready. {' '.join(wrong)}" if wrong else None
+
+
+def _told(found: Mapping[str, Check], name: str) -> Check:
+    return found.get(name) or _finding(name, None, "Not everything in it was checked.")
+
+
+def _required(video: Production) -> tuple[str, ...]:
+    """What the goal requires, by the same rule as for every other video of the base."""
+    plan = build_video_production_plan(
+        brief_id=video.brief_id,
+        brief_version=1,
+        target_profile_key="studio",
+        target_profile_version=1,
+        intent=video.intent,
+    )
+    return plan.review_requirements
+
+
+def _requirements(video: Production, found: Sequence[Check]) -> list[Check]:
+    by_name = {check.name: check for check in found}
+    answers = []
+    for name in _required(video):
+        parts = [_told(by_name, part) for part in _ANSWERS[name]]
+        failed = [part for part in parts if part.status == "fail"]
+        unchecked = [part for part in parts if part.status == "not_checked"]
+        good = False if failed else None if unchecked else True
+        answers.append(_finding(name, good, " ".join(part.says for part in failed or unchecked or parts)))
+    return answers
+
+
+def _finding(name: str, good: bool | None, says: str, by: str = "studio") -> Check:
+    """None: it could not be checked."""
+    status = {True: "pass", False: "fail", None: "not_checked"}[good]
+    return Check.model_validate({"name": name, "status": status, "says": says[:400], "by": by})
+
+
+# --- What is seen
+
+
+async def _look(step: Step, assembly: Assembly, path: Path, shot_id: str, wanted: str, folder: Path) -> int:
+    """How many of a few pictures from one shot of the finished file show something."""
+    shot = next(place for place in assembly.laid.places.shots if place.shot_id == shot_id)
+    fps = assembly.laid.places.fps
+    moments = [(shot.start_frame + shot.frames * (at + 0.5) / _PICTURES) / fps for at in range(_PICTURES)]
+    shown = await pictures(step.media, path, moments, folder / shot_id)
+    answer = await look_at(step, assembly.video, shown, wanted, folder)
+    return sum(seen.matches for seen in answer.pictures)
+
+
+async def _actions(step: Step, assembly: Assembly, path: Path, folder: Path) -> list[Check]:
+    """The shots stand in the order of the actions, so it is enough that each action is seen in one of its own."""
+    actions = assembly.video.intent.required_actions
+    missing = []
+    for number, action in enumerate(actions):
+        await step.pulse.doing(f"Checking the finished video: looking for action {number + 1} of {len(actions)}.")
+        for shot in assembly.video.shots:
+            if shot.action == number and await _look(step, assembly, path, shot.shot_id, action, folder) >= _ENOUGH:
+                break
+        else:
+            missing.append(action)
+    if not actions:
+        return []
+    if missing:
+        return [_finding("actions_in_order", False, f"This is not clearly seen in it: {'; '.join(missing)}.", "eye")]
+    return [_finding("actions_in_order", True, "Every required action is seen in it, in order.", "eye")]
+
+
+def _from_the_clips(assembly: Assembly) -> list[Check]:
+    """What was found in every single clip, as one finding for the video."""
+    clips = {
+        number: {check.name: check for check in assembly.takes[shot_part(shot.shot_id)].checks}
+        for number, shot in enumerate(assembly.video.shots, 1)
+    }
+    findings = []
+    for name, of_clip, asked, good in _OF_EACH_CLIP:
+        told = {number: checks.get(of_clip) for number, checks in clips.items()}
+        failed = [f"Shot {number}: {check.says}" for number, check in told.items() if check and check.status == "fail"]
+        unchecked = [str(number) for number, check in told.items() if not check or check.status == "not_checked"]
+        if failed:
+            findings.append(_finding(name, False, " ".join(failed), "eye"))
+        elif unchecked:
+            says = f"It was not checked in shot {', '.join(unchecked)} whether {asked}."
+            findings.append(_finding(name, None, says, "eye"))
+        else:
+            findings.append(_finding(name, True, good, "eye"))
+    return findings
+
+
+async def _characters(step: Step, assembly: Assembly, path: Path, folder: Path) -> Check:
+    """Whether everyone in the cast looks the same wherever they are seen."""
+    unsure = []
+    for character in assembly.video.settings.cast:
+        same = await _same_everywhere(step, assembly, path, character, folder)
+        if same is False:
+            return _finding("same_characters", False, f"{character.name} does not look the same in every shot.", "eye")
+        if same is None:
+            unsure.append(character.name)
+    if unsure:
+        says = f"It cannot be told whether {' and '.join(unsure)} looks the same in every shot."
+        return _finding("same_characters", None, says, "eye")
+    return _finding("same_characters", True, "Everyone in the cast looks the same wherever they are seen.", "eye")
+
+
+async def _same_everywhere(
+    step: Step, assembly: Assembly, path: Path, character: Character, folder: Path
+) -> bool | None:
+    fps = assembly.laid.places.fps
+    seen_in = {shot.shot_id for shot in assembly.video.shots if character.character_id in shot.characters}
+    moments = [
+        (place.start_frame + place.frames / 2) / fps
+        for place in assembly.laid.places.shots
+        if place.shot_id in seen_in
+    ]
+    known = [await step.kept_file(sha256) for sha256 in character.pictures[:3]]
+    shown = list(await pictures(step.media, path, moments, folder / f"of-{character.character_id}"))
+    if not known:
+        # Without pictures of their own, they are compared with how they look at first.
+        known, shown = shown[:1], shown[1:]
+    if not shown:
+        return True
+    await step.pulse.doing(f"Checking the finished video: comparing how {character.name} looks.")
+    answer = await look_at(step, assembly.video, shown, character.looks, folder, same_as=known)
+    if any(seen.same is False for seen in answer.pictures):
+        return False
+    return True if all(seen.same for seen in answer.pictures) else None
+
+
+# --- What is heard
+
+
+async def _speech(step: Step, video: Production, path: Path, folder: Path) -> Check:
+    name, script = "speech_is_the_script", " ".join(line.text for line in video.lines)
+    if not script:
+        return _finding(name, True, "Nobody speaks in this video.")
+    await step.pulse.doing("Checking the finished video: listening to it.")
+    sound = folder / "sound.wav"
+    plain = ["-map", "0:a:0", "-ac", "1", "-ar", "48000", "-c:a", "pcm_s16le"]
+    await step.media.run([*reading(path), *plain, sound], hard_seconds=300)
+    try:
+        job = await step.ask(EarOrder(sound=sound, language=video.intent.language), video.settings, folder)
+    except SaysNo as no:
+        return _finding(name, None, f"What is said could not be written down. {no}", "ear")
+    heard = (job.answer or {}).get("text")
+    if not isinstance(heard, str):
+        return _finding(name, None, "What is said could not be written down.", "ear")
+    share = difference(script, heard)
+    says = f"{share:.0%} of the words are heard otherwise than they are in the script."
+    return _finding(name, share <= MOST_DIFFERENT, says, "ear")
+
+
+def _captions(assembly: Assembly) -> Check:
+    """The captions are made from the script. This makes sure that nothing of it was lost or moved on the way."""
+    texts = {line.line_id: line.text for line in assembly.video.lines}
+    script = " ".join(texts[place.line_id] for place in assembly.laid.places.lines)
+    shown = " ".join(cue.text for cue in cues(assembly.pieces))
+    if "".join(shown.split()) == "".join(script.split()):
+        return _finding("captions_match", True, "The captions are the words of the script.")
+    return _finding("captions_match", False, "The captions are not the words of the script.")
+
+
+def _music(assembly: Assembly) -> list[Check]:
+    if assembly.video.music is None:
+        return []
+    if MUSIC in assembly.takes:
+        return [_finding("music", True, "It has the music that was wished for.")]
+    return [_finding("music", None, "No music was found that may be used, so the video has none.")]
+
+
+# --- Whose it is
+
+
+def _rights(assembly: Assembly) -> Check:
+    licences = assembly.video.settings.licences
+    wrong = [
+        f"“{take.source.title[:80]}” {why}."
+        for take in assembly.takes.values()
+        if take.source is not None and (why := why_not_usable(take.source, licences)) is not None
+    ]
+    if wrong:
+        return _finding("rights_known", False, " ".join(wrong))
+    return _finding("rights_known", True, "All that is in it has a licence that is allowed, or was made for it.")

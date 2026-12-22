@@ -78,6 +78,13 @@ class Waits:
     busy: tuple[float, ...] = _BUSY_PAUSES
 
 
+def drops_reserve(said: str, stated: str) -> bool:
+    """Whether a text only accuses, expects, denies or the like, and a statement gives that as plain fact."""
+    from salience.research import reserve
+
+    return bool(reserve.drops_reserve(said, stated))
+
+
 @dataclass(frozen=True)
 class Bench:
     """One for as long as the worker runs, since it knows which starts this process has under way."""
@@ -92,6 +99,7 @@ class Bench:
     folder: Path  # for work in progress and kept cuts; never for the only copy of anything
     clock: Callable[[], datetime] = utcnow  # wall time, as the store's times are
     waits: Waits = Waits()
+    drops_reserve: Callable[[str, str], bool] = drops_reserve
     starts: dict[str, asyncio.Task[Job]] = field(default_factory=dict)  # by take
     # Footage that a shot has picked and not claimed yet: by production, which part has which item.
     picked: dict[str, dict[str, str]] = field(default_factory=dict)

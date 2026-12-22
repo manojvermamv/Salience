@@ -96,6 +96,19 @@ async def test_a_line_that_says_more_than_its_claims_fails(tmp_path: Path) -> No
     assert said(await write(await world.begin())) == [CLAIMS[0].text, SECOND[0]]
 
 
+async def test_an_accusation_is_never_told_as_a_fact(tmp_path: Path) -> None:
+    """A small model takes the one for the other, so its yes alone is not enough."""
+    accused = ScriptClaim(claim_id="c1", text="Inspectors accuse the plant of skipping 40 checks.")
+    told = ("The plant skipped 40 checks.", [1, 2], 1)
+    world = World(tmp_path, script(told), claims=(accused, ScriptClaim(claim_id="c2", text="The plant is in Leeds.")))
+    video = await write(await world.begin())
+    assert said(video) == [accused.text]
+    assert len(world.writer.asked("script")) == 2
+    assert world.writer.asked("same_meaning") == []
+    again = World(tmp_path, script(("Inspectors accuse it of skipping 40 checks.", [1], 1)), claims=(accused,))
+    assert said(await write(await again.begin())) == ["Inspectors accuse it of skipping 40 checks."]
+
+
 async def test_a_line_that_cannot_be_checked_fails(tmp_path: Path) -> None:
     world = World(tmp_path, GOOD)
     world.writer.answers["same_meaning"] = None
