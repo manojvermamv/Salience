@@ -63,23 +63,34 @@ _SUFFIXES = {
 _LICENCES: tuple[tuple[str, Licence], ...] = (
     (r"public domain|public domain mark( 1\.0)?|cc pdm( 1\.0)?|pd", "public-domain"),
     (r"cc0|cc0 1\.0|cc[- ]zero", "cc0"),
-    (r"cc by( \d\.\d)?( [a-z]{2,3})?", "cc-by"),
-    (r"cc by-sa( \d\.\d)?( [a-z]{2,3})?", "cc-by-sa"),
+    # The last part is a country. "nc", "nd" and "sa" there are conditions in an odd spelling.
+    (r"cc by( \d\.\d)?( (?!(?:nc|nd|sa)\b)[a-z]{2,3})?", "cc-by"),
+    (r"cc by-sa( \d\.\d)?( (?!(?:nc|nd)\b)[a-z]{2,3})?", "cc-by-sa"),
 )
 
-# A find that names any of these in its title, description or categories is left out. English only.
+# A find is left out when its title, description, categories or keywords have any of these words. The list is in
+# English only, and it would rather lose an ordinary clip than offer one that shows people being hurt.
 _HARM = re.compile(
     r"\b(?:"
     # death and injury
     r"deaths?|dead|died|dies (?:in|of|from|after)|fatal(?:ly|ity|ities)?|kill(?:s|ed|ers?|ings?)?|suicid\w+|corpses?"
-    r"|autops\w+|funerals?|injur(?:y|ies|ed|es|ing)|wounded|mangled|maimed|accidents?|victims?"
+    r"|autops\w+|cadavers?|funerals?|injur(?:y|ies|ed|es|ing)|wound(?:s|ed)?|mangled|maimed|bloody|bloodshed"
+    r"|accidents?|victims?|crash(?:es|ed)?|derail\w*|disasters?|electrocut\w+|drown(?:s|ed|ing)?|overdoses?"
+    r"|lethal|famine"
+    # medicine that opens bodies
+    r"|surger(?:y|ies)|surgical\w*|surgeons?|lobotom\w+|amputat\w+|dissect\w+|ca?esarean|childbirth"
+    r"|giving birth|circumcis\w+"
     # crime and violence
     r"|murder\w*|homicides?|crimes?|criminals?|robber\w*|burglar\w*|arrest(?:s|ed|ing)?|suspects?|body ?cam(?:era)?s?"
-    r"|(?:police|mass|school) shooting|shootings|shoot-?outs?|shooting (?:in|at|death|spree)|assault(?:s|ed)?"
-    r"|stabb(?:ed|ings?)|rap(?:es?|ed|ists?)|terroris\w+|hostages?|kidnap\w*|tortur\w+|abus(?:e|ed|ive)|trafficking"
-    r"|prison(?:s|ers?)?|inmates?|jail\w*|riots?"
-    # war casualties
-    r"|casualt(?:y|ies)|massacres?|genocide|holocaust|lynch(?:ed|ings?)|air ?strikes?"
+    r"|shootings?|shoot-?outs?|shot (?:by|dead)|gun(?:s|fire|shots?|m[ae]n|point)?|assault(?:s|ed)?"
+    r"|attack(?:s|ed|ers?|ing)?|(?:dog|bull|cock) ?fight(?:s|ing)?"
+    r"|stabb(?:ed|ings?)|rap(?:es?|ed|ists?)|violen(?:t|ce)|terror\w*|hostages?|kidnap\w*|tortur\w+|abus(?:es?|ed|ive)"
+    r"|trafficking|prison(?:s|ers?)?|inmates?|jail\w*|riots?|slaughter\w*|behead\w*|decapitat\w*|executions?|executed"
+    # weapons and war
+    r"|weapon(?:s|ry)?|rifles?|pistols?|firearms?|ammunition|missiles?|warheads?|grenades?|bomb\w*|landmines?|artillery"
+    r"|howitzers?|mortars?|shelling|strikes?|air ?strikes?|combat|warfare|wars?|battlefields?|invasions?"
+    r"|casualt(?:y|ies)|massacres?|genocides?|holocaust|lynch(?:ed|ings?)|concentration camps?"
+    r"|nazis?|hitler|swastikas?|klan|propaganda|isis|taliban|al[- ]qaeda|hamas|hezbollah"
     # courts
     r"|courtrooms?|courts? of appeals?|(?:supreme|district|circuit|criminal|federal|high) court"
     r"|court (?:case|hearing|trial)s?|lawsuits?|plaintiffs?|defendants?|on trial|(?-i:v\. (?!Chr)[A-Z]\w+)"
@@ -87,6 +98,18 @@ _HARM = re.compile(
     r"|nud(?:e|es|ity|ists?)|naked|topless|porn\w*|erotic\w*|sex(?:ual|ually)?|genital\w*|penis|vagina\w*"
     r"|masturbat\w+|striptease"
     r")\b",
+    re.IGNORECASE,
+)
+# How categories begin that stand for harm as a whole, though their words alone do not.
+_HARM_LABELS = re.compile(
+    r"(?:military operations|(?:naval |air )?battles? (?:of|in)|armed conflicts?|human rights abuses"
+    r"|(?:mass|school|police) shootings|(?:[\w-]+ )?invasion of|riots and civil|deaths? (?:in|of|by)|execution)\b",
+    re.IGNORECASE,
+)
+# What sounds like harm and is not.
+_HARMLESS = re.compile(
+    r"\b(?:killer whales?|dead (?:sea|reckoning|time|zone)|(?:accident|injury) prevention|shooting stars?"
+    r"|kill(?:s|ing)? (?:weeds?|germs|bacteria|viruses|mold|mould)|naked (?:eye|mole[- ]rats?)|lightning strikes?)\b",
     re.IGNORECASE,
 )
 
@@ -103,8 +126,11 @@ def licence_of(said: str) -> Licence | None:
     return next((licence for pattern, licence in _LICENCES if re.fullmatch(pattern, name)), None)
 
 
-def names_harm(text: str) -> bool:
-    return _HARM.search(text) is not None
+def names_harm(text: str, labels: Iterable[str] = ()) -> bool:
+    """Whether a text, or any of the categories or keywords beside it, speaks of what must not be shown."""
+    labels = tuple(labels)
+    whole = _HARMLESS.sub(" ", "\n".join([text, *labels]))
+    return _HARM.search(whole) is not None or any(_HARM_LABELS.match(label) for label in labels)
 
 
 def significant(text: str) -> list[str]:
@@ -141,11 +167,13 @@ class Words:
 
 @dataclass(frozen=True)
 class Rendition:
-    """One file of a find. `lines` is its shorter side, since a portrait clip is only as sharp as it is wide."""
+    """One file of a find. `lines` is its shorter side, since a portrait clip is only as sharp as it is wide. `size` in
+    bytes is an estimate unless `size_known`."""
 
     url: str
     lines: int = 0
     size: int | None = None
+    size_known: bool = False
 
 
 @dataclass(frozen=True)
@@ -156,11 +184,16 @@ class Candidate:
     author: str
     licence: Licence
     licence_url: str | None
-    text: str  # description and categories, to find words in
+    text: str  # the description
+    labels: tuple[str, ...] = ()  # categories or keywords
     warnings: tuple[str, ...] = ()
     seconds: float = 0.0
     renditions: tuple[Rendition, ...] = ()  # best first
     stills: tuple[str, ...] = ()  # addresses of up to three pictures, in the order of time
+
+    @property
+    def all_text(self) -> str:
+        return "\n".join([self.title, self.text, *self.labels])
 
 
 def best_first(renditions: Iterable[Rendition]) -> tuple[Rendition, ...]:
@@ -344,9 +377,9 @@ class RecordedTool(ABC):
         problem: WebProblem | None = None
         # A name of its own, in case another worker is fetching the same file.
         part = out_dir / f"fetched-{uuid4().hex}"
-        for url in _addresses(note):
+        for url, size in _files(note):
             try:
-                await self._web.fetch(url, part, limit=MOST_BYTES)
+                await self._web.fetch(url, part, limit=MOST_BYTES, size=size)
             except WebProblem as raised:
                 problem = raised
                 if raised.kind in ("status", "too_big", "not_allowed"):
@@ -394,12 +427,11 @@ def _differs(order: ShotOrder | MusicOrder) -> tuple[str, ...]:
 
 
 def _may_be_used(candidate: Candidate, order: ShotOrder | MusicOrder, words: Words) -> bool:
-    text = f"{candidate.title}\n{candidate.text}"
     return (
         candidate.licence in order.licences
         and candidate.item not in order.already_refused
-        and words.found_in(text) > 0
-        and not names_harm(text)
+        and words.found_in(candidate.all_text) > 0
+        and not names_harm(f"{candidate.title}\n{candidate.text}", candidate.labels)
     )
 
 
@@ -415,7 +447,7 @@ def _place(candidate: Candidate, words: Words) -> tuple[bool, int, bool, int]:
     in_title = words.found_in(candidate.title)
     return (
         bool(candidate.warnings),
-        -words.found_in(f"{candidate.title}\n{candidate.text}"),
+        -words.found_in(candidate.all_text),
         not good_shape,
         -in_title,
     )
@@ -425,7 +457,10 @@ def _option(candidate: Candidate, differs: tuple[str, ...], previews: tuple[Path
     return Option(
         settings={
             "item": candidate.item,
-            "files": [{"url": r.url, "lines": r.lines, "bytes": r.size} for r in candidate.renditions],
+            "files": [
+                {"url": r.url, "lines": r.lines, "bytes": r.size, "bytes_known": r.size_known}
+                for r in candidate.renditions
+            ],
         },
         price_micros=0,
         differs=differs,
@@ -448,11 +483,15 @@ def _option(candidate: Candidate, differs: tuple[str, ...], previews: tuple[Path
 
 
 
-def _addresses(note: bytes) -> list[str]:
+def _files(note: bytes) -> list[tuple[str, int | None]]:
+    """The addresses of a job's files, best first, with the size of each where it is known for sure."""
     files = json.loads(note).get("files")
-    if not isinstance(files, list):
-        return []
-    return [file["url"] for file in files if isinstance(file, dict) and isinstance(file.get("url"), str)]
+    listed: list[tuple[str, int | None]] = []
+    for file in files if isinstance(files, list) else []:
+        if isinstance(file, dict) and isinstance(file.get("url"), str):
+            size = file.get("bytes") if file.get("bytes_known") is True else None
+            listed.append((file["url"], size if isinstance(size, int) else None))
+    return listed
 
 
 def _done(key: str, path: Path, media_type: str) -> Job:

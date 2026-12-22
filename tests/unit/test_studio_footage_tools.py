@@ -14,8 +14,19 @@ from salience.studio.tools.nasa import NasaFootage
 from salience.studio.tools.recorded import Words, licence_of, names_harm
 from salience.studio.tools.wikimedia import WikimediaFootage, WikimediaMusic
 from tests.support.studio_services import Nasa, Reply, Wikimedia, json_reply
+from tests.support.tool_contract import ToolCases, check_tool
 
 SNOW = "File:People walking during a snowstorm in Quebec City.webm"
+NOBODY = (
+    "null, null null, null",
+    "[null Courtesy]",
+    "Unknown photographer",
+    "Author unknown",
+    "<i>Not provided</i>",
+    "No machine-readable author provided. Somebody assumed (based on copyright claims).",
+    "Anonymous",
+    "-",
+)
 CHIPS = "File:So werden Mikrochips hergestellt.webm"
 
 
@@ -87,6 +98,33 @@ async def space(nasa):
     await tool.aclose()
 
 
+# --- The rules for every tool
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["wikimedia-footage", "wikimedia-music", "nasa-footage"])
+async def test_each_free_tool_keeps_the_rules_for_every_tool(name, wikimedia, nasa, tmp_path, clip) -> None:
+    order: ShotOrder | MusicOrder
+    if name == "nasa-footage":
+        server, make, order = nasa, NasaFootage, shot("robotic arm", wanted="a robotic arm moves")
+        nasa.files = {path: clip for path in nasa.bytes}
+        nasa.bytes = {path: len(clip) for path in nasa.bytes}
+    elif name == "wikimedia-footage":
+        server, make, order = wikimedia, WikimediaFootage, shot("people walking")
+        wikimedia.files = {"webm": clip, "ogv": clip}
+    else:
+        server, make, order = wikimedia, WikimediaMusic, music("calm piano")
+        wikimedia.files = {".mp3": b"ID3\x04" + b"\0" * 5000}
+
+    def out_of_reach():
+        return server.always(Reply(lost=True))
+
+    await check_tool(
+        lambda: make({}, base_url=server.url),
+        ToolCases(order=order, out_dir=tmp_path, started=lambda: server.given, troubles=(out_of_reach,)),
+    )
+
+
 # --- Licences, words and order
 
 
@@ -107,6 +145,12 @@ async def space(nasa):
         ("GFDL", None),
         ("Copyrighted free use", None),
         ("CC BY 4.0 for personal use", None),
+        ("CC BY NC", None),
+        ("CC BY ND 4.0", None),
+        ("CC BY 4.0 nc", None),
+        ("CC BY 2.0 nd", None),
+        ("CC BY SA", None),
+        ("CC BY 3.0 igo", "cc-by"),
         ("", None),
     ],
 )
@@ -129,6 +173,36 @@ def test_only_a_licence_that_is_known_counts(said, licence) -> None:
         "Wounded soldiers are carried",
         "Injuries at work",
         "War crimes trial",
+        # Real titles, and ones like them, that must never be offered.
+        "Dayton Shooting Alternate Angle",
+        "Shooting of Walter Scott",
+        "Israeli drone strike on a vehicle in southern Lebanon",
+        "FPV drones to conduct strikes against the AFU",
+        "Prefrontal Lobotomy",
+        "Open heart surgery",
+        "Laparoscopic surgical procedure",
+        "Car bomb explodes in market",
+        "Public execution in Tehran",
+        "Beheading of a statue",
+        "Nazi propaganda film",
+        "Ku Klux Klan rally",
+        "Plane crash wreckage",
+        "Attack on Capitol",
+        "Slaughter of pigs",
+        "Gunman opens fire",
+        "Combat footage of a tank crew",
+        "Machine guns and rifles of the infantry",
+        "Missile launch",
+        "The war in Donbas",
+        "Artillery shelling at night",
+        "Bloody face",
+        "Domestic violence",
+        "Dissection of a frog",
+        "Man shot by police officer",
+        "Train derailment",
+        "Adolf Hitler speech",
+        "Woman giving birth",
+        "Dog fight",
     ],
 )
 def test_harm_crime_courts_and_nudity_are_recognised(text) -> None:
@@ -147,10 +221,45 @@ def test_harm_crime_courts_and_nudity_are_recognised(text) -> None:
         "Deadline day in the newsroom",
         "Army cadets march past",
         "Warsaw street life",
+        "Killer whales hunting for herring",
+        "Dead Sea salt formations",
+        "Dead reckoning navigation",
+        "Accident prevention training",
+        "Killing weeds with a robot",
+        "UV lamp killing bacteria",
+        "Naked mole-rat",
+        "Lightning strikes a tower",
+        "Seasoned award winners",
+        "A skilled worker",
+        "Software gunicorn",
     ],
 )
 def test_ordinary_words_are_not_taken_for_harm(text) -> None:
     assert not names_harm(text)
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        "Mass shootings in the United States",
+        "Military operations of the Israel-Hamas war",
+        "Battles of World War II",
+        "Russian invasion of Ukraine",
+        "Armed conflicts in 2023",
+        "Concentration camps",
+        "Human rights abuses",
+        "Weapons testing",
+        "Executions by hanging",
+        "Surgeons at work",
+    ],
+)
+def test_a_category_is_judged_as_a_whole(label) -> None:
+    assert names_harm("An ordinary title", (label,))
+
+
+@pytest.mark.parametrize("label", ["Battlebots", "Conflict resolution", "Operations research", "Invasive species"])
+def test_ordinary_categories_are_kept(label) -> None:
+    assert not names_harm("An ordinary title", (label,))
 
 
 def test_words_are_counted_in_any_of_their_forms_and_once_each() -> None:
@@ -200,6 +309,9 @@ async def test_videos_that_may_not_be_used_are_left_out(commons, wikimedia, tmp_
         {"NonFree": "true"},
         {"Categories": "License review needed (video)"},
         {"LicenseShortName": "CC BY 4.0", "Artist": None},  # its author must be named, and nobody is
+        *({"LicenseShortName": "CC BY 4.0", "Artist": nobody} for nobody in NOBODY),
+        {"LicenseShortName": "CC BY 4.0", "Attribution": "null", "Artist": "null, null null, null"},
+        {"Categories": "Mass shootings in Ohio|Videos of 2019"},
         {"ImageDescription": "A man is killed by falling ice"},
     ],
 )
@@ -211,6 +323,16 @@ async def test_a_doubtful_licence_or_subject_leaves_a_video_out(change, commons,
             about[name] = {"value": value}
 
     assert SNOW not in items(await commons.plan(shot("people walking"), tmp_path))
+
+
+@pytest.mark.asyncio
+async def test_an_author_with_an_odd_name_is_still_an_author(commons, wikimedia, tmp_path) -> None:
+    about = wikimedia.page("video", "people walking", "People walking during")["videoinfo"][0]["extmetadata"]
+    about["LicenseShortName"] = {"value": "CC BY 4.0"}
+    for name in ("Nullarbor Films", "Courtesy Smith", "X"):
+        about["Artist"] = {"value": name}
+        plan = await commons.plan(shot("people walking"), tmp_path)
+        assert name in [option.source.author for option in plan.options if option.source]
 
 
 @pytest.mark.asyncio
@@ -651,8 +773,13 @@ async def test_nasa_footage_comes_with_its_credit_and_stills(space, nasa, tmp_pa
 
 
 @pytest.mark.asyncio
-async def test_nasa_items_of_unknown_length_or_size_are_left_out(space, tmp_path) -> None:
+async def test_nasa_items_of_unknown_length_or_size_are_left_out(space, nasa, tmp_path) -> None:
+    for item in nasa.searches["circuit board"]["collection"]["items"]:
+        item["data"][0].pop("secondary_creator", None)
+    for about in nasa.metadata.values():
+        about.pop("AVAIL:SecondaryCreator", None)
     found = items(await space.plan(shot("circuit board", wanted="a circuit board"), tmp_path))
+    # The third, ksc_120805_lsp_yunis, does not say how long it is.
     assert sorted(found) == ["GSFC_20080520_HST_m10224_ACS_Repair1", "GSFC_20080819_HST_m10271_Change_Out"]
 
 
@@ -668,6 +795,18 @@ async def test_nasa_items_of_unknown_length_or_size_are_left_out(space, tmp_path
         ("item", "description", "The arm moves. Video courtesy of Some Company."),
         ("item", "description", "The arm moves. Credit: NASA/SpaceX"),
         ("item", "description", "The arm moves. © 2020 Some Company"),
+        ("item", "secondary_creator", "Music Provided by Universal Music: Shining Talent by Laws Mason"),
+        ("item", "photographer", "NASA/Firefly Aerospace"),
+        ("item", "photographer", "Some Unlisted Film Company"),
+        ("item", "photographer", "NASA/Jane Doe"),
+        ("item", "secondary_creator", "Jane Doe"),
+        ("item", "description", "The arm moves. Animation provided by Some Company."),
+        ("item", "description", "The arm moves. Music: Shining Talent, Universal Production Music"),
+        ("item", "description", "The arm moves. Image credit: NASA/JPL-Caltech/MSSS"),
+        ("item", "keywords", ["Mars", "Getty Images"]),
+        ("item", "keywords", ["Mars", "NASA/ESA"]),
+        ("metadata", "AVAIL:SecondaryCreator", "Jane Doe"),
+        ("metadata", "AVAIL:Description", "The arm moves. Footage courtesy Some Company"),
     ],
 )
 async def test_a_nasa_item_with_another_owner_is_left_out(where, name, value, space, nasa, tmp_path) -> None:
@@ -680,6 +819,30 @@ async def test_a_nasa_item_with_another_owner_is_left_out(where, name, value, sp
     found = items(await space.plan(shot("robotic arm", wanted="a robotic arm moves"), tmp_path))
 
     assert item["nasa_id"] not in found and found
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("photographer", "NASA"),
+        ("photographer", "NASA or National Aeronautics and Space Administration"),
+        ("photographer", "NASA/JPL-Caltech"),
+        ("photographer", "NASA's Goddard Space Flight Center"),
+        ("photographer", "NASA Johnson Space Center"),
+        ("secondary_creator", "NASA/Goddard Space Flight Center Scientific Visualization Studio"),
+        ("description", "The arm moves. Credit: NASA/JPL-Caltech"),
+        ("description", "The arm moves. Courtesy of NASA."),
+        ("description", "The arm reaches for a SpaceX Dragon spacecraft."),  # shown, not named as an owner
+        ("keywords", ["Mars", "robotic arm", "SpaceX"]),
+    ],
+)
+async def test_an_item_of_nasa_and_its_centres_is_used(name, value, space, nasa, tmp_path) -> None:
+    item = nasa.item("robotic arm", "Mars Report")
+    item[name] = value
+    plan = await space.plan(shot("robotic arm", wanted="a robotic arm moves"), tmp_path)
+    source = next(o.source for o in plan.options if o.source and o.source.item == item["nasa_id"])
+    assert source.author.startswith("NASA")
 
 
 @pytest.mark.asyncio

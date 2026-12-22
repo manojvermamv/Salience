@@ -46,7 +46,12 @@ _WARNINGS = {
 _OTHER_WARNING = "Its source warns that its use is restricted in some other way."
 # Categories that say the licence itself is in doubt.
 _DOUBTFUL = re.compile(r"license review needed|possibly unfree|deletion request|(?:no|missing) permission", re.I)
-_NOBODY = re.compile(r"(?:own work|unknown(?: author)?|anonymous|see description|n/?a)?", re.I)
+# What stands in the place of an author when nobody is named.
+_NO_NAME = re.compile(
+    r"\b(?:null|none|unknown|unspecified|unidentified|anonymous|uncredited|not provided|see (?:description|source)"
+    r"|own work|author|artist|photographer|creator|courtesy|n/a)\b|[\W_]+",
+    re.I,
+)
 # Commons has far more recorded speech, birds and streets than music, and its search does not tell them apart.
 _MUSIC = re.compile(
     r"\b(?:music\w*|melod\w+|soundtracks?|instrumentals?|sonatas?|symphon\w+|orchestra\w*|concertos?|waltz(?:es)?"
@@ -141,12 +146,13 @@ class _Wikimedia(RecordedTool):
         licence = licence_of(_said(about, "LicenseShortName"))
         if not isinstance(title, str) or not isinstance(page_url, str) or not 0 < len(title) <= 400 or licence is None:
             return None
-        categories = _said(about, "Categories").replace("|", "\n")
+        categories = tuple(filter(None, _said(about, "Categories").split("|")))
         restrictions = [word for word in re.split(r"[|,\s]+", _said(about, "Restrictions").lower()) if word]
-        if _said(about, "NonFree").lower() == "true" or _DOUBTFUL.search(categories) or "2257" in restrictions:
+        doubtful = any(_DOUBTFUL.search(category) for category in categories)
+        if doubtful or _said(about, "NonFree").lower() == "true" or "2257" in restrictions:
             return None
-        author = _said(about, "Attribution") or _said(about, "Artist")
-        if _NOBODY.fullmatch(author):
+        author = next((name for name in (_said(about, "Attribution"), _said(about, "Artist")) if _is_name(name)), "")
+        if not author:
             if licence not in ("public-domain", "cc0"):
                 return None  # it must be credited, and nobody is named
             author = "Unknown"
@@ -159,7 +165,8 @@ class _Wikimedia(RecordedTool):
             author=author,
             licence=licence,
             licence_url=licence_url if licence_url.startswith("http") else None,
-            text=f"{_said(about, 'ImageDescription')}\n{categories}",
+            text=_said(about, "ImageDescription"),
+            labels=categories,
             warnings=tuple(dict.fromkeys(_WARNINGS.get(word, _OTHER_WARNING) for word in restrictions)),
             seconds=seconds,
             renditions=self._renditions(info, seconds),
@@ -190,8 +197,7 @@ class WikimediaMusic(_Wikimedia):
         found = super()._candidate(page)
         if found is None:
             return None
-        text = f"{found.title}\n{found.text}"
-        return found if _MUSIC.search(text) and not _NOT_MUSIC.search(text) else None
+        return found if _MUSIC.search(found.all_text) and not _NOT_MUSIC.search(found.all_text) else None
 
     def _renditions(self, info: dict[str, Any], seconds: float) -> tuple[Rendition, ...]:
         if "midi" in str(info.get("mime")):
@@ -204,7 +210,7 @@ class WikimediaMusic(_Wikimedia):
 
 def _original(info: dict[str, Any]) -> Rendition:
     lines = min(_number(info.get("width")), _number(info.get("height")))
-    return Rendition(_plain(info.get("url")), int(lines), int(_number(info.get("size"))))
+    return Rendition(_plain(info.get("url")), int(lines), int(_number(info.get("size"))), size_known=True)
 
 
 def _converted(info: dict[str, Any], seconds: float) -> list[Rendition]:
@@ -220,6 +226,10 @@ def _converted(info: dict[str, Any], seconds: float) -> list[Rendition]:
         lines = min(_number(one.get("width")), _number(one.get("height")))
         converted.append(Rendition(_plain(one.get("src")), int(lines), int(rate * seconds / 8)))
     return converted
+
+
+def _is_name(author: str) -> bool:
+    return bool(_NO_NAME.sub("", author)) and not author.lower().startswith("no machine-readable author")
 
 
 def _stills(picture: object, seconds: float) -> tuple[str, ...]:
