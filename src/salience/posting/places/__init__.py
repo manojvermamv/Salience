@@ -4,10 +4,12 @@ from collections.abc import Callable, Mapping
 
 from salience.posting.contracts import Place
 from salience.posting.places.own_page import OwnPage
+from salience.posting.places.youtube import YouTube
 
 # Each is made from the installation's settings, and takes only the ones it names.
 BUILT_IN: Mapping[str, Callable[[Mapping[str, str]], Place]] = {
     "own-page": OwnPage,
+    "youtube": YouTube,
 }
 
 __all__ = ["BUILT_IN"]
