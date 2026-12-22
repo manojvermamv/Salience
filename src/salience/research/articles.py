@@ -23,8 +23,7 @@ import httpx
 
 from salience.research.checked_client import client_to, is_public
 from salience.research.page_parser import tidy
-from salience.research.page_text import Page, read_page
-from salience.research.proof import main_words
+from salience.research.page_text import OTHER_STORY, Page, has_headline, read_page
 from salience.research.robots import Rules, may_read, rules_for
 
 __all__ = [
@@ -71,8 +70,6 @@ _MOST_REDIRECTS = 3
 _RULES_ARE_KEPT = timedelta(hours=1)
 _LONGEST_TITLE = 300
 _LONGEST_PUBLISHER = 100
-_FEWEST_HEADLINE_WORDS = 4
-_SHARE_OF_HEADLINE = 0.25
 _EARLIEST = datetime(1990, 1, 1, tzinfo=UTC)
 
 _NOT_PLAIN = "The address is not a plain, secure web address."
@@ -89,7 +86,6 @@ _REFUSED = "The site refused to show the page to a program."
 _FAULT = "The site had a fault and did not show the page."
 _TOO_BIG = "The page is too big to read."
 _PACKED = "The page was sent in a form that cannot be opened."
-_OTHER_STORY = "The page that opened is not the article with this headline."
 _HIDDEN = "The link does not say where the article is, so only its headline is known."
 _SHORT_FEED = "The feed holds only the headline or a short summary."
 
@@ -152,8 +148,8 @@ class ArticleReader:
                 page = await asyncio.to_thread(read_page, answer.body, answer.content_type)
             if not page.text:
                 raise _NotRead(page.reason)
-            if not _has_headline(title, page):
-                raise _NotRead(_OTHER_STORY)
+            if not has_headline(title, page.text):
+                raise _NotRead(OTHER_STORY)
         except _NotRead as stopped:
             return _article(target, title, Page(reason=str(stopped)), "not_read")
         return _article(str(url), title, page, "read", published_at=_believable(page.published, self._clock()))
@@ -384,14 +380,6 @@ def _host(address: str) -> str:
         return urlsplit(address).hostname or ""
     except ValueError:
         return ""
-
-
-def _has_headline(title: str, page: Page) -> bool:
-    """Whether the page is about what its headline says. Pages that ask for something first come instead of the article,
-    and in many languages; none of them speaks of the story."""
-    wanted = main_words(title)
-    found = wanted & main_words(f"{page.title} {page.text}")
-    return len(wanted) < _FEWEST_HEADLINE_WORDS or len(found) >= len(wanted) * _SHARE_OF_HEADLINE
 
 
 def _believable(date: str, now: datetime) -> datetime | None:

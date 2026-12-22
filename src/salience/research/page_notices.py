@@ -5,26 +5,67 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 
-# English, like most of what follows: in other languages a notice is only known by its class or its length.
-_NOTICE = re.compile(
-    r"\b(?:cookies?|consent|legitimate interest|privacy (?:policy|settings|notice|cent(?:er|re)|choices)|personal data|"
-    r"accept all|reject all|newsletters?|sign up for|(?:in|to) your inbox|subscri(?:be|ption|bers?)|"
-    r"terms of (?:use|service)|ad ?blocker|javascript|all rights reserved)\b",
-    re.IGNORECASE,
+
+
+def _any_of(*shapes: str) -> re.Pattern[str]:
+    return re.compile(rf"(?<!\w)(?:{'|'.join(shapes)})(?!\w)", re.IGNORECASE)
+
+
+# What a paragraph about cookies, personal data or a subscription speaks of. In six languages, like all of this file.
+_NOTICE = _any_of(
+    r"cookies?|consent|personal data|privacy (?:policy|settings|notice|cent(?:er|re)|choices)|accept all|reject all",
+    r"newsletters?|sign up for|(?:in|to) your inbox|subscri(?:be|ption|bers?)|terms of (?:use|service)|ad ?blocker",
+    r"javascript|all rights reserved",
+    r"personenbezogene[nr]? daten|datenschutz\w*|einwilligung|abos?|abonnement|nutzungsbedingungen",
+    r"données (?:personnelles|à caractère personnel)|consentement|confidentialité|abonnements?",
+    r"datos personales|consentimiento|privacidad|suscripción|dados pessoais|consentimento|privacidade|assinatura",
+    r"dati personali|consenso|informativa|abbonamento",
 )
-_SPEAKS_TO_THE_READER = re.compile(
-    r"\b(?:you|your)\b|\bwe (?:and our|use|value|may)\b|\ball rights reserved\b", re.IGNORECASE
+# Only what surely does: German "ihre", Spanish "puede" and Portuguese "seu" are also said of others.
+_SPEAKS_TO_THE_READER = _any_of(
+    r"you|your|we (?:and our|use|value|may)|all rights reserved",
+    r"(?-i:(?<=[a-zäöüß,] )(?:Sie|Ihre?[mnrs]?|Ihnen))|du|deine?[mnrs]?|dir|wir und unsere",
+    r"vous|votre|vos|nous utilisons|et nous|puedes|tus?|usted|nosotros y|você|nós e|puoi|tuo|tua|tuoi|noi e",
+)
+# What is said nowhere but in a notice about data. Two of these are enough, whoever they speak to.
+_DATA_USE = _any_of(
+    r"(?:our|unsere[nr]?|notre|nuestra|nossa|nostra) (?:privacy|datenschutz|politique de|política de|informativa)\w*",
+    r"(?:withdraw|retirer|retirar|revocar|revocare|revogar) .{0,20}\bconsen\w+|einwilligung widerrufen",
+    r"(?:our|and) (?:\d+ )?(?:partners|vendors)|(?:partners|vendors) (?:is|are|do|and)|with (?:the help of )?vendors",
+    r"(?:access|store) information on a device|precise geolocation(?: data)?|device characteristics|link different devices",
+    r"identify devices|personali[sz]ed (?:advertising|ads)(?: and content)?|content measurement|audience research",
+    r"legitimate (?:business )?interest|combine data",
+    r"unsere (?:\d+ )?partner|(?:auf|von) (?:ihrem|einem|deinem) gerät|genaue standortdaten|geräteeigenschaften",
+    r"(?:anzeigen|werbung) und inhalte|personalisierte (?:anzeigen|werbung)|berechtigte[nsm]? interesses?|wir verarbeiten daten",
+    r"nos (?:\d+ )?partenaires|publicités? et (?:du )?contenus? personnalisés?|intérêt légitime|mesure de performance",
+    r"études d['’]audience|géolocalisation précises?|sur un (?:appareil|terminal)|développement de services",
+    r"nuestros (?:\d+ )?socios|(?:publicidad|anuncios) y contenido personalizados|interés legítimo|localización geográfica",
+    r"(?:medición|investigación) de (?:publicidad|audiencia|contenido)|en un dispositivo|desarrollo de servicios",
+    r"nossos (?:\d+ )?parceiros|(?:publicidade|anúncios) e conteúdo personalizados|interesse legítimo|pesquisa de público",
+    r"medição de publicidade|em um dispositivo|geolocalização precis[oa]s?|desenvolvimento de serviços",
+    r"nostri (?:\d+ )?partner|(?:annunci|pubblicità) e contenuti personalizzati|interesse legittimo|su un dispositivo",
+    r"misurazione delle prestazioni|ricerche sul pubblico|geolocalizzazione precis[ai]|sviluppo di servizi",
 )
 _QUOTED = re.compile(r"“[^“”]*”|\"[^\"]*\"")
-_WALL = re.compile(
-    r"\b(?:subscribe|sign[ -]?(?:in|up)|log[ -]?in|register|create (?:an?|your) (?:free )?account|"
-    r"become an? (?:member|subscriber))\b.{0,40}\b(?:to|and) (?:continue|keep|read|finish|unlock|access|view)\b"
-    r"|\bto (?:continue|keep) reading\b"
-    r"|\b(?:for|to) (?:our |paid |premium )*(?:subscribers|members) only\b|\b(?:subscribers?|members?)[ -]only\b"
-    r"|\b(?:only|exclusively?) (?:for|to|available to) (?:our |paid |premium )*(?:subscribers|members)\b"
-    r"|\b(?:reached|used|hit) (?:your|the|all) .{0,30}\b(?:limit|free articles?)\b"
-    r"|\bfree articles? (?:left|remaining)\b|\balready an? (?:subscriber|member)\b",
-    re.IGNORECASE,
+# Said only where the rest of a text is kept from the reader.
+_STORY = r"(?:article|story|report|content|post)"
+_WALL = _any_of(
+    r"(?:subscribe|sign[ -]?(?:in|up)|log[ -]?in|register|create (?:an?|your) (?:free )?account|become an? (?:member|subscriber))"
+    r"\b.{0,40}\b(?:to|and) (?:continue|keep|read|finish|unlock|access|view)",
+    r"to (?:continue|keep) reading|continue reading (?:with|for|in|by)|(?:want|like) to read more\?",
+    rf"(?:read|get|see|unlock|finish) the (?:full|whole|complete|entire|rest of (?:the|this)) {_STORY}",
+    rf"(?:rest|remainder) of (?:this|the) {_STORY}|\d+ ?% of (?:this|the) {_STORY}",
+    rf"this is an? (?:premium|exclusive|paid|members?|subscribers?)(?:[ -]only)? {_STORY}",
+    rf"this {_STORY} is (?:only |exclusively |exclusive |reserved |available |just )*(?:for|to) (?:\w+ ){{0,2}}(?:subscribers|members)",
+    r"(?:for|to) (?:our |paid |premium )*(?:subscribers|members) only|(?:subscribers?|members?)[ -]only",
+    r"(?:only|exclusively?) (?:for|to|available to) (?:our |paid |premium )*(?:subscribers|members)",
+    r"(?:reached|used|hit) (?:your|the|all) .{0,30}\b(?:limit|free articles?)|last free (?:article|story)",
+    r"free articles? (?:left|remaining)|already an? (?:subscriber|member)",
+    r"nur für (?:unsere )?(?:abonnent\w+|mitglieder|registrierte)|weiterlesen (?:mit|nach|und)|(?:und|jetzt) weiterlesen",
+    r"(?:il vous )?reste \d+ ?%|réservée?s? (?:à|aux) (?:nos )?(?:abonnés|membres)|pour lire la suite|la suite (?:est|de cet)",
+    r"(?:contenido|artículo|noticia) (?:exclusiv[oa]|reservad[oa]) para|para (?:seguir|continuar) leyendo",
+    r"(?:conteúdo|matéria|reportagem|artigo) (?:exclusiv[oa]|restrit[oa]) (?:para|a)|para (?:continuar|seguir) lendo",
+    r"(?:contenuto|articolo) (?:riservato|esclusivo) (?:agli|ai|per)|per continuare a leggere",
 )
 _BLOCK = re.compile(
     r"\b(?:verify|confirm|make sure|check)(?: that)? you(?: are|['’]re) (?:an? |not an? )?(?:human|robot|bot)\b"
@@ -35,7 +76,32 @@ _BLOCK = re.compile(
     re.IGNORECASE,
 )
 # These words can also be the story's own, so they count only outside it.
-_OFFER = re.compile(r"\b(?:full|quick|unlimited|instant) access\b", re.IGNORECASE)
+_OFFER = _any_of(
+    r"(?:full|quick|unlimited|instant) access|subscribe|subscriptions?|(?:free|paid|week|month) trial|free trial|paywall",
+    r"become a member|membership|(?:exclusive to|for) (?:paying |registered )?(?:members|subscribers)|premium (?:article|content)",
+    r"(?:free|your|an) account (?:to|and|now)|choose a plan",
+    r"abos?|abonnements?|abonnent\w*|abonnieren|probe(?:abo|monat|woche)\w*|mitglied werden|(?:jetzt|bitte) (?:anmelden|testen)",
+    r"abonnez-vous|abonnés?|abonnements?|essai gratuit|devenez membre|créez (?:un|votre) compte",
+    r"suscr[ií]be\w*|suscripci(?:ón|ones)|suscriptor\w*|inicia sesión|prueba gratis|crea (?:una|tu) cuenta",
+    r"assine|assinaturas?|assinantes?|faça login|cadastre-se|teste grátis|crie (?:uma|sua) conta",
+    r"abbonati|abbonamenti?|abbonarsi|prova gratuita|crea un account",
+    r"(?:[$€£] ?\d+(?:[.,]\d+)?|\d+(?:[.,]\d+)? ?(?:€|euros?|dollars?)) ?(?:/|an?|per|pro|im|par|al|por|all?a?|le) ?"
+    r"(?:week|month|year|woche|monat|jahr|mois|semaine|mes|semana|año|mês|ano|mese|settimana|anno)",
+)
+_ASKS = re.compile(
+    r"(?:^|[.!?] )(?:Subscribe|Join|Start|Unlock|Get|Try|Become|Jetzt|Testen|Lesen|Abonnez|Profitez|Suscr[ií]b|Prueb|Assin|Abbon"
+    r"|Prova)"
+)
+# An offer of something else than the rest of the story.
+_OF_OTHER_THINGS = _any_of(r"newsletters?|podcasts?|youtube|whatsapp|telegram|rss|alerts?|briefing|channels?|kanal|cana(?:l|le|is)")
+_FEWEST_WORDS_IN_AN_OFFER = 4
+# About the writer or the house, at the end of a story.
+_HOUSE_NOTE = _any_of(
+    r"(?:is|was|has (?:been|worked as)) (?:an? |the )?(?:[\w-]+ ){0,4}(?:reporter|editor|writer|journalist|correspondent|columnist)"
+    r" (?:at|for|with|covering|based)",
+    r"earns? an? (?:small |affiliate )?commission|subject to copyright|may not be reproduced",
+    r"(?:contact|reach|email) \w+ (?:at|by|via) .{0,40}(?:@|e-?mail).*",
+)
 _LONGEST_NOTICE = 300
 
 NO_ARTICLE = "No article text was found on the page."
@@ -48,7 +114,14 @@ def is_notice(text: str) -> bool:
     """Whether a paragraph speaks of cookies, privacy or a subscription to its reader."""
     # Someone quoted in a story also says "you" and "we".
     said = _QUOTED.sub("", text)
-    return _NOTICE.search(text) is not None and _SPEAKS_TO_THE_READER.search(said) is not None
+    return (_NOTICE.search(text) is not None and _SPEAKS_TO_THE_READER.search(said) is not None) or (
+        len({found.lower() for found in _DATA_USE.findall(said)}) > 1
+    )
+
+
+def is_house_note(text: str) -> bool:
+    """Whether a paragraph is about the writer or the house. It is one only at the end: a story can be about a reporter."""
+    return _HOUSE_NOTE.search(_QUOTED.sub("", text)) is not None
 
 
 _STOP = r"[.!?…。！？؟।۔]"
@@ -81,7 +154,8 @@ def reads_as_text(text: str) -> bool:
 
 def why_nothing(shown: Sequence[str]) -> str:
     """The likeliest reason why a page that shows these lines holds no article."""
-    notices = [text for text in shown if len(text) <= _LONGEST_NOTICE]
+    # A person in the story can also say these things.
+    notices = [_QUOTED.sub("", text) for text in shown if len(text) <= _LONGEST_NOTICE]
     if any(map(_BLOCK.search, notices)):
         return BLOCKED
     if any(map(_WALL.search, notices)):
@@ -91,9 +165,24 @@ def why_nothing(shown: Sequence[str]) -> str:
     return NOTICE_ONLY if in_notices * 2 > sum(map(len, texts)) else NO_ARTICLE
 
 
-def offers_more(outside: Sequence[str]) -> bool:
-    """Whether a line outside the story offers access to more than the page shows."""
-    return any(len(text) <= _LONGEST_NOTICE and _OFFER.search(text) for text in outside)
+def offers_more(outside: Sequence[str], last: Sequence[str]) -> bool:
+    """Whether a line speaks of a subscription, a trial or an account to its reader: then there is more to read.
+
+    Outside the story any such line does. `last` are the story's last paragraphs: they can also report on an offer.
+    """
+    return any(map(_is_offer, outside)) or any(
+        _is_offer(said) and (_ASKS.search(said) or _SPEAKS_TO_THE_READER.search(said))
+        for said in (_QUOTED.sub("", text) for text in last)
+    )
+
+
+def _is_offer(text: str) -> bool:
+    return (
+        _FEWEST_WORDS_IN_AN_OFFER <= len(text.split())
+        and len(text) <= _LONGEST_NOTICE
+        and _OFFER.search(text) is not None
+        and _OF_OTHER_THINGS.search(text) is None
+    )
 
 
 # Headings of boxes for other stories, for readers' comments and about the author. "X" stands for anything short.

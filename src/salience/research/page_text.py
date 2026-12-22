@@ -12,8 +12,9 @@ from dataclasses import dataclass, replace
 
 from salience.research.origins import credit_of
 from salience.research.page_layout import FEWEST_CHARACTERS, Layout, within
-from salience.research.page_notices import BLOCKED, NO_ARTICLE, PAID, is_notice, offers_more, why_nothing
+from salience.research.page_notices import BLOCKED, NO_ARTICLE, PAID, is_house_note, is_notice, offers_more, why_nothing
 from salience.research.page_parser import BROKEN, PageParser, tidy
+from salience.research.proof import main_words
 
 logger = logging.getLogger(__name__)
 
@@ -24,6 +25,12 @@ _SURELY_WHOLE = 1500
 # A list of other stories has a heading for every few lines.
 _FEWEST_CHARACTERS_A_HEADING = 250
 
+_FEWEST_HEADLINE_WORDS = 4
+_SHARE_OF_HEADLINE = 0.25
+_MOST_HOUSE_NOTES = 6
+_MOST_LAST_LINES = 2
+
+OTHER_STORY = "The page that opened is not the article with this headline."
 _TOO_LONG = "The page is too long to be one article."
 _UNKNOWN_LETTERS = "The page's text could not be read, because its character set is not clear."
 _WRONG_KIND = "The address does not lead to a page of text."
@@ -63,7 +70,7 @@ def _taken_apart(body: bytes, content_type: str) -> Page:
         shown = [part for part in parts if part]
         paragraphs = [part for part in shown if not is_notice(part) and BROKEN not in part]
         notices = [part for part in shown if is_notice(part)]
-        text, reason = _whole_text(paragraphs, notices, notices)
+        text, reason = _whole_text(paragraphs, notices, notices, notices)
         return Page(text=text, reason=reason, credit=_credit_among(paragraphs, shown, ()) if text else "")
     parser = PageParser()
     try:
@@ -94,9 +101,14 @@ def _article_of(parser: PageParser) -> Page:
         return replace(about, reason=why_nothing([block.text for block in shown]))
     paragraphs = layout.of_story(story, layout.paragraphs)
     own = {id(block) for block in paragraphs}
-    texts = [block.text for block in paragraphs]
+    texts = _without_house_notes([block.text for block in paragraphs])
     notices = [block.text for block in layout.of_story(story, layout.notices)]
-    text, reason = _whole_text(texts, notices, [block.text for block in shown if id(block) not in own])
+    outside = [block for block in shown if id(block) not in own]
+    # A list of links offers other pages, not the rest of this one.
+    offers = [block.text for block in outside if block.link_characters * 2 <= len(block.text)]
+    text, reason = _whole_text(texts, notices, [block.text for block in outside], offers)
+    if text and not has_headline(about.title, text):
+        text, reason = "", OTHER_STORY
     if text and facts.is_paid:
         text, reason = "", PAID
     if text and len(text) < layout.headings_in(story) * _FEWEST_CHARACTERS_A_HEADING:
@@ -117,10 +129,27 @@ def _credit_among(paragraphs: Sequence[str], lines: Sequence[str], authors: Sequ
     return credit_of(paragraphs, before=before, among=among, after=after, authors=authors)
 
 
-def _whole_text(paragraphs: Sequence[str], notices: Sequence[str], outside: Sequence[str]) -> tuple[str, str]:
+def has_headline(title: str, text: str) -> bool:
+    """Whether the text is about what its headline says. A page that asks for something first can keep the headline, but
+    what it asks speaks of something else, in any language."""
+    # Most titles name the site after a bar or a dash.
+    headline = max(re.split(r"\s[|–—-]\s", title), key=len)
+    wanted = main_words(headline)
+    found = wanted & main_words(" ".join(part for part in text.split("\n\n") if tidy(part).rstrip(".") not in title))
+    return len(wanted) < _FEWEST_HEADLINE_WORDS or len(found) >= len(wanted) * _SHARE_OF_HEADLINE
+
+
+def _without_house_notes(paragraphs: Sequence[str]) -> list[str]:
+    first_at_the_end = max(1, len(paragraphs) - _MOST_HOUSE_NOTES)
+    return [text for number, text in enumerate(paragraphs) if number < first_at_the_end or not is_house_note(text)]
+
+
+def _whole_text(
+    paragraphs: Sequence[str], notices: Sequence[str], outside: Sequence[str], offers: Sequence[str]
+) -> tuple[str, str]:
     """The paragraphs as one text, or nothing and the reason when they are not a whole article.
 
-    `outside` are the other lines that the page shows.
+    `outside` are the other lines that the page shows, `offers` those of them that may offer the rest of the text.
     """
     text = "\n\n".join(paragraphs)
     if len(text) > _MOST_CHARACTERS:
@@ -133,7 +162,7 @@ def _whole_text(paragraphs: Sequence[str], notices: Sequence[str], outside: Sequ
         reason = why_nothing(shown)
         if reason in (BLOCKED, PAID):
             return "", reason
-        if offers_more(outside):
+        if offers_more(offers, paragraphs[-_MOST_LAST_LINES:]):
             return "", PAID
     return text, ""
 
