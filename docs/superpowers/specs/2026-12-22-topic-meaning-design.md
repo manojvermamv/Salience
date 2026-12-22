@@ -20,7 +20,7 @@ The owner's requirement:
 | On-device model, given only the niche label | Accepted the job-skills article |
 | On-device model, given a definition it wrote from the goal, then asked whether each article informs that topic | No wrong yes on three topics (edge AI, jaguars, Python); 11 of 12 on-topic articles it judged were right |
 
-It refuses some harmless articles as "sensitive" (6 of 29). It takes about 0.8 s per article, one at a time.
+It declines some articles (6 of 29). The error text calls them "sensitive", but the model's own explanation is that it is unsure how to compare the two. It takes about 1 s per article, one at a time.
 
 ## Approaches
 
@@ -37,12 +37,15 @@ It refuses some harmless articles as "sensitive" (6 of 29). It takes about 0.8 s
 5. **Every goal.** Goals without a video intent are checked too, against their niche. The offline fixture source gives findings without text; they pass as before. An outside source without readable text cannot be checked, so it is never used.
 6. **One record.** The job output carries `research_relevance`. The base builds its sentences from it, and the left-out sources go in the event's detail.
 7. **Liveness.** Judging takes longer than today's fetch limit. The fetch activity sends heartbeats, so a dead worker is still noticed within 10 seconds while a live one gets 120.
-8. **Local stack.** Live research needs a judge. `up` builds the on-device one when the setting is empty, and refuses with a plain reason if this Mac cannot run it.
+8. **A stop stops research.** Stopping a goal, ending a cycle and stop-all ask a running research step to stop, as they do for creative work. The workflow cancels the reading in progress, which ends the judge program, and nothing from it is stored. Until the run has ended, the status lists it and is not quiet.
+9. **Old evidence does not count.** A claim from a judged run rests only on sources that were judged. It does not reuse a claim recorded before sources were judged.
+10. **A failed feed is not an empty one.** When nothing was found and any feed failed, the step ends with the feed's error. When other feeds gave sources, the failure is logged.
+11. **Local stack.** Live research needs a judge. `up` builds the on-device one when the setting is empty, and refuses with a plain reason if this Mac cannot run it.
 
 ### `research_relevance`
 
 ```json
-{"outcome": "kept | none_about_topic | undecided | check_unavailable | no_text",
+{"outcome": "kept | none_about_topic | undecided | no_judge | check_unavailable | no_text",
  "judge_id": "…", "topic_meaning": "…",
  "found": 60, "about": 5, "not_about": 13, "unchecked": 2, "not_considered": 40,
  "left_out": [{"title": "…", "source_uri": "…", "verdict": "not_about", "subject": "…"}]}
@@ -50,9 +53,9 @@ It refuses some harmless articles as "sensitive" (6 of 29). It takes about 0.8 s
 
 - `found` is every source that needed checking, and always equals `about + not_about + unchecked + not_considered`.
 - `unchecked`: the judge could not tell, the check did not run, or an outside source had no readable text. `not_considered`: beyond the 20 judged.
-- `outcome`, first match: `kept` when any is `about`; `none_about_topic` when any is `not_about`; `no_text` when no source had text; `check_unavailable` when the judge did not run; else `undecided`.
-- `left_out` holds at most 20 entries, never the ones not looked at. Titles and subjects are cut to 200 characters. Addresses lose user info, query and fragment.
-- The refusal code is `research_none_about_topic` for that outcome and `research_relevance_not_checked` for the last three.
+- `outcome`, first match: `kept` when any is `about`; `none_about_topic` when any is `not_about`; `no_text` when no source had text; `no_judge` when none is set; `check_unavailable` when the judge failed; else `undecided`.
+- `left_out` holds at most 20 entries, never the ones not looked at. Titles and subjects are cut to 200 characters. Addresses lose user info, query and fragment, and are cut to 500. None keeps control or direction-changing characters.
+- The refusal code is `research_none_about_topic` for that outcome and `research_relevance_not_checked` for the last four.
 
 ### Sentences (verbatim)
 
@@ -64,11 +67,14 @@ It refuses some harmless articles as "sensitive" (6 of 29). It takes about 0.8 s
 | Some used | `Research finished. It used 5 of the 60 sources it found: 13 were about something else, 2 could not be checked and 40 were not looked at.` | |
 | `none_about_topic` | `Research found 11 sources but could use none of them: 8 were about something else and 3 could not be checked.` | `Research found one source but could not use it: it was about something else.` |
 | `undecided` | `Research found 3 sources but could not tell whether any was about the topic, so it used none of them.` | `Research found one source but could not tell whether it was about the topic, so it was not used.` |
-| `check_unavailable` | `Research found 12 sources, but the check that they are about the topic could not run, so it used none of them.` | `Research found one source, but the check that it is about the topic could not run, so it was not used.` |
+| `no_judge` | `Research found 12 sources, but no program is set to check that they are about the topic, so it used none of them.` | `Research found one source, but no program is set to check that it is about the topic, so it was not used.` |
+| `check_unavailable` | `Research found 12 sources, but the check that they are about the topic failed, so it used none of them.` | `Research found one source, but the check that it is about the topic failed, so it was not used.` |
 | `no_text` | `Research found 3 sources, but none had text to check, so it used none of them.` | `Research found one source, but it had no text to check, so it was not used.` |
 | Nothing found (`no_findings`) | `Research found nothing for this topic, so there were no claims to check.` | |
 
 The first two finish the step; the others hold the cycle at research. When `undecided` leaves some not looked at, add ` 40 were not looked at.`
+
+The judge's time budget is 40 s: 60 s for feeds and 43 s for judging fit the agent's 110 s and the activity's 120 s.
 
 ## Non-goals
 
