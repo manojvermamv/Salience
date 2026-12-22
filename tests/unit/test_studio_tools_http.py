@@ -2,6 +2,7 @@
 
 import asyncio
 import errno
+import gzip
 import os
 import socket
 import ssl
@@ -386,6 +387,14 @@ async def test_a_file_that_does_not_say_how_long_it_is_must_have_its_known_size(
         assert list(tmp_path.iterdir()) == []
     await fetch(len(clip), len(clip))
     assert target.read_bytes() == clip
+
+
+@pytest.mark.asyncio
+async def test_a_packed_file_that_says_how_long_it_is_is_whole(server, web, tmp_path) -> None:
+    clip = b"\0\0\0\x18ftypmp42" + b"m" * 5000
+    server.instead(Reply(200, gzip.compress(clip), headers={"Content-Encoding": "gzip"}))
+    await web.fetch(server.url + "/clip", tmp_path / "clip.mp4", limit=100_000)
+    assert (tmp_path / "clip.mp4").read_bytes() == clip
 
 
 @pytest.mark.asyncio

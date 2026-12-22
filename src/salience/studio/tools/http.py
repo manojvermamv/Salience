@@ -261,7 +261,7 @@ class Web:
                     room_for(to.parent, length or limit)
                     got = await self._save(response, part, limit, self.manners.get(target.host))
                     marked = "chunked" in response.headers.get("Transfer-Encoding", "").lower()
-                    if length is None and not marked and got != size:
+                    if "Content-Length" not in response.headers and not marked and got != size:
                         raise self._cut_short()
             os.replace(part, to)
         except TimeoutError:
