@@ -186,6 +186,21 @@ async def test_the_cut_out_part_follows_what_matters(
 
 
 @pytest.mark.asyncio
+async def test_a_clip_that_changes_its_size_on_the_way_is_cut_exactly(tmp_path: Path) -> None:
+    # As a recorded call does when the line gets worse.
+    vp9 = ("-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8", "-b:v", "1M")
+    for name, size in (("a", "320x240"), ("b", "160x120")):
+        numbered(tmp_path / f"{name}.webm", size=size, frames=30, codec=vp9)
+    (tmp_path / "list.txt").write_text("file a.webm\nfile b.webm\n")
+    clip = tmp_path / "clip.webm"
+    ffmpeg("-f", "concat", "-i", tmp_path / "list.txt", "-c", "copy", clip)
+
+    await render(tmp_path, shot(clip, 0.5, 30))
+
+    assert numbers(tmp_path / "out.mp4") == [*range(15, 30), *range(15)]
+
+
+@pytest.mark.asyncio
 async def test_a_fault_after_the_part_that_is_used_does_no_harm(tmp_path: Path) -> None:
     whole = numbered(tmp_path / "whole.mp4", frames=89, codec=(*H264, "-g", "10", "-movflags", "+faststart"))
     broken = int(ffprobe(whole, "packet=pos")[81])
@@ -251,6 +266,19 @@ async def test_a_crossfade_uses_the_side_that_has_extra_picture(tmp_path: Path) 
     assert seen[:30] == list(range(30))
     assert set(seen[33:37]) == {MIXED}
     assert seen[40:] == list(range(10, 60))
+
+
+@pytest.mark.asyncio
+async def test_a_crossfade_can_end_at_the_join_when_only_the_next_clip_has_extra_picture(tmp_path: Path) -> None:
+    one, two = numbered(tmp_path / "one.mp4", frames=30), numbered(tmp_path / "two.mp4", frames=100)
+
+    made = await render(tmp_path, shot(one, 0, 30), shot(two, 2.0, 40, join="crossfade", join_frames=10))
+
+    seen = numbers(tmp_path / "out.mp4")
+    assert made.notes == ()
+    assert seen[:20] == list(range(20))
+    assert set(seen[23:27]) == {MIXED}
+    assert seen[30:] == list(range(60, 100))
 
 
 @pytest.mark.asyncio

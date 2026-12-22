@@ -44,7 +44,7 @@ class Cut:
 async def cut_shot(
     media: Media, shot: CutShot, frame: Frame, cache: Path, on_progress: Callable[[float], None] | None = None
 ) -> Cut:
-    """The shot at the video's size and rate, from `cache` when it is there. Raises FileRefused when the clip is unfit."""
+    """The shot at the video's size and rate, from `cache` when it is there. Raises FileRefused for an unfit clip."""
     decides = [_MADE_AS, shot.clip_sha256, round(shot.start_seconds * 1e6), shot.frames, shot.focus]
     recipe = hashlib.sha256(json.dumps([*decides, frame.width, frame.height, frame.fps]).encode()).hexdigest()
     kept = await asyncio.to_thread(_kept, cache, recipe)

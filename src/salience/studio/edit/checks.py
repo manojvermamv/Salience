@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 import tempfile
 from array import array
 from collections.abc import Iterator, Sequence

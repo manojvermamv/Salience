@@ -103,8 +103,9 @@ async def test_the_music_level_can_be_chosen(tmp_path: Path) -> None:
     assert levels[0] - levels[1] == pytest.approx(10, abs=1.5)
 
 
-async def test_music_that_is_too_short_goes_on(tmp_path: Path) -> None:
-    made = await build(tmp_path, (), Music(sound(tmp_path / "music.mp3", 1.3, hz=LOW)))
+@pytest.mark.parametrize("kind", ["mp3", "opus", "flac", "m4a", "wav"])
+async def test_music_that_is_too_short_goes_on(tmp_path: Path, kind: str) -> None:
+    made = await build(tmp_path, (), Music(sound(tmp_path / f"music.{kind}", 1.3, hz=LOW)))
 
     assert min(level(made, at / 2, at / 2 + 0.5) for at in range(9)) > -30
 

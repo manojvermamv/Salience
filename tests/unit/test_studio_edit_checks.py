@@ -108,7 +108,9 @@ async def test_a_missing_picture_is_found(good: Good, tmp_path: Path) -> None:
 async def test_sound_that_ends_early_is_found(good: Good, tmp_path: Path) -> None:
     video = spoiled(good, tmp_path, "-af", "atrim=end=3.5")
 
-    assert failed(await check(video, good.edit)) == {"exact_length": "Its sound is 3.5 seconds long and its picture 4.0."}
+    assert failed(await check(video, good.edit)) == {
+        "exact_length": "Its sound is 3.5 seconds long and its picture 4.0."
+    }
 
 
 async def test_the_wrong_shape_or_rate_is_found(good: Good, tmp_path: Path) -> None:
@@ -137,7 +139,9 @@ async def test_black_in_the_middle_is_found(good: Good, tmp_path: Path) -> None:
     black = "drawbox=c=black:t=fill:enable='between(n,30,34)'"
     video = spoiled(good, tmp_path, "-vf", black)
 
-    assert failed(await check(video, good.edit)) == {"not_black": "It is black for 0.2 seconds, first after 1.0 seconds."}
+    assert failed(await check(video, good.edit)) == {
+        "not_black": "It is black for 0.2 seconds, first after 1.0 seconds."
+    }
 
 
 @pytest.mark.parametrize("colour", ["black", "white", "green"])

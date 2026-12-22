@@ -37,7 +37,7 @@ __all__ = [
 ]
 
 _ENCODE = (
-    f"-c:v libx264 -preset veryfast -crf 19 -maxrate 16M -bufsize 32M -profile:v high -pix_fmt yuv420p "
+    "-c:v libx264 -preset veryfast -crf 19 -maxrate 16M -bufsize 32M -profile:v high -pix_fmt yuv420p "
     f"-threads {THREADS} -c:a aac -b:a 192k -movflags +faststart -map_metadata -1 -bitexact"
 ).split()
 # Room on the disk, on the safe side: kept cuts by their size in pixels, the rest by the second.
@@ -168,7 +168,8 @@ def _joins(shots: Sequence[CutShot], cuts: Sequence[Cut], fps: int) -> tuple[lis
         # Pictures of the shot before that the join before has not used.
         free = shots[number - 1].frames - joins[-1].late
         if shot.join == "crossfade":
-            # The next shot can show early only what it has before its start, and this one stay on only while it has more.
+            # The new shot can come early only with what it has before its start, and the old one stay only while it
+            # has more after its end.
             least = max(0, wanted - cuts[number - 1].after, wanted - shot.frames)
             most = min(wanted, cuts[number].before, free)
             early = min(max(wanted // 2, least), most)

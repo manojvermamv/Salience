@@ -57,6 +57,7 @@ class Track:
     # Whether a jump into the file lands on the asked picture. In other kinds of file it can land seconds away.
     jumps: bool
     colours: str  # options for the scale filter that read its colours rightly
+    stored: tuple[int, int]  # width and height before its pixels are made square, but turned as its tag says
 
 
 async def facts(media: Media, path: Path) -> ClipFacts:
@@ -83,7 +84,7 @@ async def track(media: Media, path: Path) -> Track:
         counted_seconds, counted_fps = await _counted(media, path, picture["index"], began)
         seconds, fps = seconds or counted_seconds, fps or counted_fps
 
-    width, height = _shown_size(picture)
+    stored, (width, height) = _sizes(picture)
     return Track(
         facts=ClipFacts(
             seconds=seconds,
@@ -95,6 +96,7 @@ async def track(media: Media, path: Path) -> Track:
         ),
         jumps=bool({"mov", "matroska"} & set(container.get("format_name", "").split(","))),
         colours=_colours(picture, min(width, height)),
+        stored=stored,
     )
 
 
@@ -104,10 +106,12 @@ def stretch(clip: Track, path: Path, start_seconds: float, frames: int, fps: int
     There are fewer than `frames` only where the clip's picture ends sooner.
     """
     start, length = f"{start_seconds:.6f}", f"{frames / fps + 1:.6f}"
-    rate = f"fps={fps}:start_time=0,trim=end_frame={frames}"
+    # A clip can change its size on the way. FFmpeg would then start the filters, and their counting, all over.
+    whole = ["-reinit_filter", "0", *reading(path)]
+    rate = f"scale={clip.stored[0]}:{clip.stored[1]},fps={fps}:start_time=0,trim=end_frame={frames}"
     if clip.jumps:
-        return ["-ss", start, "-t", length, *reading(path)], rate
-    return reading(path), f"trim=start={start}:duration={length},setpts=PTS-{start}/TB,{rate}"
+        return ["-ss", start, "-t", length, *whole], rate
+    return whole, f"trim=start={start}:duration={length},setpts=PTS-{start}/TB,{rate}"
 
 
 async def check_clip(
@@ -140,7 +144,7 @@ async def check_clip(
     try:
         said, small = await small_pictures(media, inputs, f"{stretched},{SCENES}", hard)
     except FileRefused as refused:
-        return _unplayable(f"It does not play to the end. {refused}", size)
+        return _unplayable(f"The part that is needed does not play to its end. {refused}", size)
 
     long_enough = verdict(
         "long_enough",
@@ -148,7 +152,7 @@ async def check_clip(
         f"It has all of the {seconds:.1f} seconds that are needed.",
         f"It has {len(small) / _FPS:.1f} of the {seconds:.1f} seconds that are needed.",
     )
-    plays = verdict("plays", True, "It plays to the end without a fault.", "")
+    plays = verdict("plays", True, "The part that is needed plays without a fault.", "")
     if not small:
         rest = ("not_black", "not_frozen", "no_cut_inside")
         return (plays, long_enough, size, *(_unchecked(name, "It has no picture there.") for name in rest))
@@ -331,13 +335,17 @@ async def _counted(media: Media, path: Path, index: int, began: float) -> tuple[
     return moments[-1] - began + (lasts or 1 / fps), fps
 
 
-def _shown_size(picture: dict[str, Any]) -> tuple[int, int]:
+def _sizes(picture: dict[str, Any]) -> tuple[tuple[int, int], tuple[int, int]]:
+    """The picture's size as it is stored and as it is shown, both turned as its tag says."""
     width, height = int(picture["width"]), int(picture["height"])
     across, _, down = picture.get("sample_aspect_ratio", "1:1").partition(":")
+    shown = width
     if across.isdigit() and down.isdigit() and int(across) and int(down):
-        width = max(1, round(width * int(across) / int(down)))
+        shown = max(1, round(width * int(across) / int(down)))
     turned = next((data["rotation"] for data in picture.get("side_data_list", []) if "rotation" in data), 0)
-    return (height, width) if round(float(turned) / 90) % 2 else (width, height)
+    if round(float(turned) / 90) % 2:
+        return (height, width), (height, shown)
+    return (width, height), (shown, height)
 
 
 def _colours(picture: dict[str, Any], smaller_side: int) -> str:

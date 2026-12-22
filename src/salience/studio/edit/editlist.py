@@ -36,7 +36,7 @@ class CutShot:
 
     def __post_init__(self) -> None:
         if self.start_seconds < 0 or self.frames < 1 or self.join_frames < 0:
-            raise ValueError("a shot starts inside its clip, has at least one picture and cannot join for less than none")
+            raise ValueError("a shot starts inside its clip, has a picture or more, and joins for none or more")
 
 
 @dataclass(frozen=True)
