@@ -62,6 +62,7 @@ module = [
   "salience.base_cli",
   "salience.intelligence.checked_brief",
   "salience.research.relevance",
+  "salience.research.claim_judge",
   "salience.programs",
   "salience.studio.*",
   "salience.posting.*",

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import sys
 import textwrap
@@ -311,6 +312,40 @@ async def test_a_failing_program_keeps_what_it_said_out_of_the_error(
         await ask(CommandClaimJudge(command))
 
     assert str(raised.value) == "the claim judge failed with exit status 3"
+
+
+@pytest.mark.asyncio
+@both
+async def test_the_operators_log_says_which_judge_failed_and_why(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, ask: Ask, good: dict[str, object]
+) -> None:
+    command = program(
+        tmp_path,
+        """
+        sys.stdin.read()
+        sys.stderr.write("the model is away\\n\\x1b[2J" + "x" * 900)
+        sys.exit(3)
+        """,
+    )
+
+    with pytest.raises(ClaimJudgeUnavailable):
+        await ask(CommandClaimJudge(command))
+
+    (record,) = caplog.records
+    assert (record.name, record.levelno) == ("salience.research.claim_judge", logging.WARNING)
+    message = record.getMessage()
+    assert message.startswith("the claim judge exited with status 3 and said 'the model is away")
+    # Quoted and cut, so that a program cannot forge log lines, drive the operator's terminal or fill the log.
+    assert "\x1b" not in message and "\n" not in message
+    assert len(message) < 400
+
+
+@pytest.mark.asyncio
+async def test_a_program_that_uses_its_whole_budget_is_still_heard(tmp_path: Path) -> None:
+    # It is told its budget and stops by itself, so its answer comes a moment after that.
+    command = program(tmp_path, f"sys.stdin.read()\ntime.sleep(1)\nsys.stdout.write({json.dumps(PICKED)!r})\n")
+
+    assert (await pick(CommandClaimJudge(command, pick_seconds=0))).numbers == (1, 4)
 
 
 @pytest.mark.asyncio

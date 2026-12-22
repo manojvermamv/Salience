@@ -8,6 +8,7 @@ nobody could judge is "unchecked", which is not support.
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,7 +16,8 @@ from typing import Literal, Protocol
 
 from pydantic import BaseModel, StrictInt, ValidationError
 
-from salience.research.relevance import CommandRelevanceJudge, RelevanceJudgeUnavailable, RelevanceTopic
+from salience.programs import ProgramFailed, run_program
+from salience.research.relevance import RelevanceTopic
 
 ClaimVerdict = Literal["supports", "contradicts", "neither", "unchecked"]
 
@@ -57,6 +59,12 @@ _MOST_PICKED = 3
 _SENTENCE_LIMIT = 600
 _PASSAGE_LIMIT = 1200
 _JUDGE_ID_LIMIT = 200
+_OUTPUT_LIMIT = 1_000_000
+_SAID_LIMIT = 300
+# The program is told its budget and stops by itself. This is what it may take on top to say what it has.
+_GRACE_SECONDS = 3
+
+logger = logging.getLogger(__name__)
 
 
 class _Result(BaseModel):
@@ -145,11 +153,19 @@ class CommandClaimJudge(ClaimJudge):
 
 
 async def _run(command: Path, request: bytes, seconds: int) -> bytes:
-    """Runs the program by the topic judge's rules: no shell, no secrets, a time limit, and nothing left running.
-
-    The only place that knows how a program is run, so that a shared runner can take over here.
-    """
     try:
-        return await CommandRelevanceJudge(command, time_budget_seconds=seconds)._run(request)
-    except RelevanceJudgeUnavailable as error:
-        raise ClaimJudgeUnavailable(str(error).replace("the relevance judge", "the claim judge")) from None
+        return await run_program(command, (), request, seconds=seconds + _GRACE_SECONDS, output_limit=_OUTPUT_LIMIT)
+    except ProgramFailed as failure:
+        raise ClaimJudgeUnavailable(_why(failure)) from None
+
+
+def _why(failure: ProgramFailed) -> str:
+    if failure.kind == "not_runnable":
+        return f"the claim judge {failure.said}"
+    if failure.kind == "too_slow":
+        return "the claim judge took too long"
+    if failure.kind == "too_much_output":
+        return "the claim judge printed more than 1 MB"
+    # For the operator's log only. It is the program's own text, so it is quoted and goes nowhere else.
+    logger.warning("the claim judge exited with status %s and said %r", failure.status, failure.said[:_SAID_LIMIT])
+    return f"the claim judge failed with exit status {failure.status}"
