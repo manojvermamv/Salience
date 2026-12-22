@@ -77,3 +77,57 @@ def png(
         b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
     )
     return path
+
+
+H264 = ("-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p")
+
+
+def moving(
+    path: Path, *, size: str = "640x480", fps: str = "30", seconds: float = 2, codec: tuple[str, ...] = H264
+) -> Path:
+    """A clip in which something always moves."""
+    ffmpeg("-f", "lavfi", "-i", f"testsrc2=s={size}:r={fps}:d={seconds}", *codec, path)
+    return path
+
+
+def numbered(
+    path: Path, *, size: str = "64x64", fps: str = "30", frames: int = 60, codec: tuple[str, ...] = H264
+) -> Path:
+    """A clip whose pictures can be told apart: `numbers` reads back which ones are in a video."""
+    level = "40+2*mod(N\\,90)"
+    source = f"nullsrc=s=16x16:r={fps},geq=lum={level}:cb=128:cr=128,scale={size.replace('x', ':')}:flags=neighbor"
+    ffmpeg("-f", "lavfi", "-i", source, "-frames:v", frames, *codec, path)
+    return path
+
+
+def grey_levels(path: Path, *more: object) -> bytes:
+    """The average brightness of each picture, 0 to 255."""
+    # In two steps, because the scaler loses half the brightness when it shrinks more than 200 times at once.
+    shrink = "scale=32:32:flags=area,scale=1:1:flags=area,format=gray"
+    done = subprocess.run(
+        [str(FFMPEG), "-v", "error", "-nostdin", "-i", f"file:{path}", *map(str, more), "-map", "0:V:0"]
+        + ["-fps_mode", "passthrough", "-vf", shrink, "-f", "rawvideo", "-"],
+        capture_output=True,
+        timeout=60,
+    )
+    assert done.returncode == 0, done.stderr
+    return done.stdout
+
+
+def numbers(path: Path, *more: object) -> list[int]:
+    """Which pictures of a `numbered` clip a video shows, one by one."""
+    return [round((level * 219 / 255 + 16 - 40) / 2) for level in grey_levels(path, *more)]
+
+
+def colour_at(path: Path, x: float, y: float, seconds: float = 0) -> tuple[int, int, int]:
+    """The red, green and blue at one place of one picture. `x` and `y` run from 0 to 1."""
+    done = subprocess.run(
+        [str(FFMPEG), "-v", "error", "-nostdin", "-ss", str(seconds), "-i", f"file:{path}", "-map", "0:V:0"]
+        + ["-frames:v", "1", "-vf", f"crop=8:8:(iw-8)*{x}:(ih-8)*{y},scale=1:1:flags=area", "-pix_fmt", "rgb24"]
+        + ["-f", "rawvideo", "-"],
+        capture_output=True,
+        timeout=60,
+    )
+    assert done.returncode == 0 and len(done.stdout) == 3, done.stderr
+    red, green, blue = done.stdout
+    return red, green, blue

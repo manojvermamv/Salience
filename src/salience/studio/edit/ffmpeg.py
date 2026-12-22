@@ -37,6 +37,14 @@ class EditFailed(RuntimeError):
     """A step of the edit did not work, and left no file. `str()` is a sentence for a person."""
 
 
+class FileRefused(EditFailed):
+    """FFmpeg started but could not work with what it was given, so the fault is likely the file's."""
+
+
+class NothingMade(FileRefused):
+    """FFmpeg ended well, but there was nothing to write."""
+
+
 @dataclass(frozen=True)
 class Ran:
     """What one run of FFmpeg did: pictures and seconds of the result, and all it said, line by line."""
@@ -73,7 +81,7 @@ class Media:
         try:
             ran = await self._run([*given, part], hard_seconds, idle_seconds, on_progress)
             if not part.is_file() or part.stat().st_size == 0:
-                raise EditFailed("FFmpeg ended well but made no file.")
+                raise NothingMade("FFmpeg ended well but made no file.")
             part.replace(last)
             return ran
         finally:
@@ -110,7 +118,7 @@ class Media:
             except TimeoutError:
                 if not idle.expired():
                     raise
-                raise EditFailed(
+                raise FileRefused(
                     f"FFmpeg made no progress for {idle_seconds:g} seconds, so it was stopped."
                 ) from None
 
@@ -180,7 +188,7 @@ async def _run_program[Answer](
     except TimeoutError:
         if not hard.expired():
             raise
-        raise EditFailed(
+        raise FileRefused(
             f"FFmpeg took longer than the {hard_seconds:g} seconds it was given, so it was stopped."
         ) from None
     finally:
@@ -191,7 +199,7 @@ async def _run_program[Answer](
         logger.warning("%s exited with status %s and said %r", program.name, process.returncode, said[-_LOGGED:])
         if "No space left on device" in said:
             raise EditFailed("The disk is full, so the file could not be finished.")
-        raise EditFailed("FFmpeg could not finish this step.")
+        raise FileRefused("FFmpeg could not finish this step.")
     return answer, said
 
 
@@ -235,7 +243,7 @@ async def _read(stream: asyncio.StreamReader | None, limit: int) -> bytes:
 def _whole(said: bytes, limit: int) -> bytes:
     if len(said) > limit:
         # What was cut off could be the one line that matters.
-        raise EditFailed("FFmpeg said too much about this file to be followed, so it was not used.")
+        raise FileRefused("FFmpeg said too much about this file to be followed, so it was not used.")
     return said
 
 

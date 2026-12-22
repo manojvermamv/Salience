@@ -1,0 +1,368 @@
+"""What a clip is and whether a stretch of it can be used, measured from its pictures and not from what it claims.
+
+Times are in the clip's own time: 0 is where the file starts, whatever its inner clock says.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import tempfile
+from collections.abc import Sequence
+from contextlib import suppress
+from dataclasses import dataclass
+from math import isfinite
+from operator import sub
+from pathlib import Path
+from typing import Any
+
+from salience.studio.contracts import Check
+from salience.studio.edit.ffmpeg import FileRefused, Media, NothingMade, reading
+
+# How far a clip's picture may end before its shot does. That little is covered by holding the last picture.
+SHORT_SECONDS = 0.2
+BLACK_SECONDS = 0.1
+STILL_SECONDS = 0.7
+_STILL_SHARE = 0.15
+_FPS = 30  # clips are judged at the rate a video has, so that what is counted is what will be seen
+# Pictures are compared as 48 by 48 greys. Averaging that far removes the shimmer that coding adds to a still
+# picture, while a small thing that moves still changes the squares it is in.
+SMALL = 48
+_SHIMMER = 2  # of 255
+_SHORTEST_STILL = 6  # pictures; fewer are a slow rate, not a stop
+_DARK = bytes(level <= 25 for level in range(256))
+_BLACK_SHARE = 0.98
+SCENES = "scdet=t=10"
+_SCENE_CHANGE = re.compile(r"^\[Parsed_scdet_\d+ @ .*lavfi\.scd\.time: *([0-9.]+)")
+_BY = "ffmpeg"
+
+
+@dataclass(frozen=True)
+class ClipFacts:
+    """A clip as it is shown: turned as its tag says, with square pixels. `seconds` is how long its picture runs."""
+
+    seconds: float
+    width: int
+    height: int
+    fps: float
+    has_sound: bool
+    codec: str
+
+
+@dataclass(frozen=True)
+class Track:
+    """A clip's picture, with what is needed to cut from it exactly."""
+
+    facts: ClipFacts
+    # Whether a jump into the file lands on the asked picture. In other kinds of file it can land seconds away.
+    jumps: bool
+    colours: str  # options for the scale filter that read its colours rightly
+
+
+async def facts(media: Media, path: Path) -> ClipFacts:
+    """What the clip is. Raises EditFailed when it is not one."""
+    return (await track(media, path)).facts
+
+
+async def track(media: Media, path: Path) -> Track:
+    try:
+        found = json.loads(await media.probe([*reading(path), "-show_format", "-show_streams", "-of", "json"]))
+    except (FileRefused, ValueError):
+        raise FileRefused("This file could not be read as a video.") from None
+    streams: list[dict[str, Any]] = found.get("streams", [])
+    container: dict[str, Any] = found.get("format", {})
+    real = [stream for stream in streams if not _is_cover(stream)]
+    picture = next((stream for stream in real if stream.get("codec_type") == "video"), None)
+    if picture is None or not picture.get("width") or not picture.get("height"):
+        raise FileRefused("There is no moving picture in this file.")
+
+    began = _number(container.get("start_time")) or 0.0
+    seconds = _said_length(picture, container, began, alone=len(real) == 1)
+    fps = next(filter(None, (_rate(picture.get(name)) for name in ("avg_frame_rate", "r_frame_rate"))), None)
+    if seconds is None or fps is None:
+        counted_seconds, counted_fps = await _counted(media, path, picture["index"], began)
+        seconds, fps = seconds or counted_seconds, fps or counted_fps
+
+    width, height = _shown_size(picture)
+    return Track(
+        facts=ClipFacts(
+            seconds=seconds,
+            width=width,
+            height=height,
+            fps=fps,
+            has_sound=any(stream.get("codec_type") == "audio" for stream in streams),
+            codec=picture.get("codec_name", "unknown"),
+        ),
+        jumps=bool({"mov", "matroska"} & set(container.get("format_name", "").split(","))),
+        colours=_colours(picture, min(width, height)),
+    )
+
+
+def stretch(clip: Track, path: Path, start_seconds: float, frames: int, fps: int) -> tuple[list[str | Path], str]:
+    """The arguments and the filters that give exactly the pictures of one stretch, at `fps`, counted from 0.
+
+    There are fewer than `frames` only where the clip's picture ends sooner.
+    """
+    start, length = f"{start_seconds:.6f}", f"{frames / fps + 1:.6f}"
+    rate = f"fps={fps}:start_time=0,trim=end_frame={frames}"
+    if clip.jumps:
+        return ["-ss", start, "-t", length, *reading(path)], rate
+    return reading(path), f"trim=start={start}:duration={length},setpts=PTS-{start}/TB,{rate}"
+
+
+async def check_clip(
+    media: Media,
+    path: Path,
+    *,
+    start_seconds: float,
+    seconds: float,
+    needs_motion: bool,
+    min_height: int = 480,
+) -> tuple[Check, ...]:
+    """Judge the stretch of a clip that a shot would use. `min_height` counts its shorter side.
+
+    Raises EditFailed only for what is not the clip's fault, such as a full disk.
+    """
+    try:
+        clip = await track(media, path)
+    except FileRefused as refused:
+        return _unplayable(str(refused))
+    smaller = min(clip.facts.width, clip.facts.height)
+    size = _check(
+        "large_enough",
+        smaller >= min_height,
+        f"It is {clip.facts.width} by {clip.facts.height}.",
+        f"It is {clip.facts.width} by {clip.facts.height}, and its shorter side must be at least {min_height}.",
+    )
+    wanted = max(1, round(seconds * _FPS))
+    inputs, stretched = stretch(clip, path, start_seconds, wanted, _FPS)
+    hard = 60 + 20 * seconds + clip.facts.seconds
+    try:
+        said, small = await small_pictures(media, inputs, f"{stretched},{SCENES}", hard)
+    except FileRefused as refused:
+        return _unplayable(f"It does not play to the end. {refused}", size)
+
+    long_enough = _check(
+        "long_enough",
+        len(small) >= wanted - round(SHORT_SECONDS * _FPS),
+        f"It has all of the {seconds:.1f} seconds that are needed.",
+        f"It has {len(small) / _FPS:.1f} of the {seconds:.1f} seconds that are needed.",
+    )
+    plays = _check("plays", True, "It plays to the end without a fault.", "")
+    if not small:
+        rest = ("not_black", "not_frozen", "no_cut_inside")
+        return (plays, long_enough, size, *(_unchecked(name, "It has no picture there.") for name in rest))
+    return (plays, long_enough, size, _not_black(small), _not_frozen(small, needs_motion), _no_cut(said))
+
+
+async def cuts(media: Media, path: Path) -> tuple[float, ...]:
+    """When the scene changes, in seconds from the start of the clip."""
+    clip = await track(media, path)
+    # Sudden change shows as well in a small picture, and is found much sooner.
+    look = ["-map", "0:V:0", "-vf", f"scale=320:-2,{SCENES}", "-f", "null", "-"]
+    ran = await media.run([*reading(path), *look], hard_seconds=120 + 10 * clip.facts.seconds)
+    return scene_changes(ran.said)
+
+
+async def pictures(
+    media: Media, path: Path, at_seconds: Sequence[float], out_dir: Path, *, width: int = 512
+) -> tuple[Path, ...]:
+    """One JPEG for each asked moment, in the same order. A moment past the end gives the last picture."""
+    clip = await track(media, path)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    # Whole pairs of lines, as JPEG stores colour for two at a time.
+    height = max(2, 2 * round(width * clip.facts.height / clip.facts.width / 2))
+    last = max(0.0, clip.facts.seconds - 1.5 / clip.facts.fps)
+    look = f"scale={width}:{height}{clip.colours}:out_color_matrix=bt601:out_range=pc,format=yuvj420p"
+    made = []
+    for moment in at_seconds:
+        moment = min(max(0.0, moment), last)
+        inputs, stretched = stretch(clip, path, moment, 1, _FPS)
+        out = out_dir / f"at-{round(moment * 1000):07d}.jpg"
+        save = ["-map", "0:V:0", "-vf", f"{stretched},{look}", "-frames:v", "1", "-q:v", "3", "-f", "image2"]
+        await media.run([*inputs, *save, "-update", "1", out], hard_seconds=120 + clip.facts.seconds)
+        made.append(out)
+    return tuple(made)
+
+
+async def small_pictures(
+    media: Media, inputs: Sequence[str | Path], filters: str, hard_seconds: float
+) -> tuple[tuple[str, ...], list[bytes]]:
+    """What the filters said, and every picture as a small grey one. Any fault on the way is a refusal."""
+    with tempfile.TemporaryDirectory(prefix="look-") as folder:
+        out = Path(folder) / "small.raw"
+        look = f"{filters},scale={SMALL}:{SMALL}:flags=area,format=gray"
+        save = ["-map", "0:V:0", "-vf", look, "-fps_mode", "passthrough", "-f", "rawvideo"]
+        try:
+            ran = await media.run(["-xerror", *inputs, *save, out], hard_seconds=hard_seconds)
+        except NothingMade:
+            return (), []
+        data = out.read_bytes()
+    size = SMALL * SMALL
+    return ran.said, [data[at : at + size] for at in range(0, len(data) - size + 1, size)]
+
+
+def scene_changes(said: Sequence[str]) -> tuple[float, ...]:
+    return tuple(float(found[1]) for line in said if (found := _SCENE_CHANGE.match(line)))
+
+
+def is_black(picture: bytes) -> bool:
+    return sum(picture.translate(_DARK)) >= _BLACK_SHARE * len(picture)
+
+
+def difference(one: bytes, other: bytes) -> int:
+    """How much the square that changed most has changed, from 0 to 255."""
+    most: int = max(map(abs, map(sub, one, other)))
+    return most
+
+
+def _not_black(small: Sequence[bytes]) -> Check:
+    dark = [is_black(picture) for picture in small]
+    longest = max(_runs(dark), default=0)
+    return _check(
+        "not_black",
+        longest < BLACK_SECONDS * _FPS,
+        "It is never black.",
+        f"It is black for {sum(dark) / _FPS:.1f} of its {len(small) / _FPS:.1f} seconds.",
+    )
+
+
+def _not_frozen(small: Sequence[bytes], needs_motion: bool) -> Check:
+    stops = _stills(small)
+    longest, share = max(stops, default=0) / _FPS, sum(stops) / len(small)
+    return _check(
+        "not_frozen",
+        longest <= STILL_SECONDS and (share <= _STILL_SHARE or not needs_motion),
+        f"It is never still for longer than {max(longest, _SHORTEST_STILL / _FPS):.1f} seconds.",
+        f"It is still for {sum(stops) / _FPS:.1f} of its {len(small) / _FPS:.1f} seconds.",
+    )
+
+
+def _no_cut(said: Sequence[str]) -> Check:
+    changes = scene_changes(said)
+    when = ", ".join(f"{moment:.1f}" for moment in changes[:5])
+    return _check(
+        "no_cut_inside",
+        not changes,
+        "It is one scene all through.",
+        f"The scene changes inside it, after {when} seconds.",
+    )
+
+
+def _stills(small: Sequence[bytes]) -> list[int]:
+    """How many pictures each stop lasts. Each is compared with the stop's first, so that slow motion adds up."""
+    stops = []
+    first = 0
+    for at in range(1, len(small) + 1):
+        if at == len(small) or difference(small[first], small[at]) > _SHIMMER:
+            if at - first >= _SHORTEST_STILL:
+                stops.append(at - first)
+            first = at
+    return stops
+
+
+def _runs(flags: Sequence[bool]) -> list[int]:
+    """How long each unbroken row of True is."""
+    runs = [0]
+    for flag in flags:
+        if flag:
+            runs[-1] += 1
+        elif runs[-1]:
+            runs.append(0)
+    return runs
+
+
+def _check(name: str, passes: bool, good: str, bad: str) -> Check:
+    return Check(name=name, status="pass" if passes else "fail", says=good if passes else bad, by=_BY)
+
+
+def _unchecked(name: str, why: str) -> Check:
+    return Check(name=name, status="not_checked", says=why, by=_BY)
+
+
+def _unplayable(why: str, size: Check | None = None) -> tuple[Check, ...]:
+    def unchecked(name: str) -> Check:
+        return _unchecked(name, "This could not be looked at, because the clip does not play.")
+
+    return (
+        _check("plays", False, "", why),
+        unchecked("long_enough"),
+        size or unchecked("large_enough"),
+        *(unchecked(name) for name in ("not_black", "not_frozen", "no_cut_inside")),
+    )
+
+
+# --- Reading what FFprobe says
+
+
+def _is_cover(stream: dict[str, Any]) -> bool:
+    kind = stream.get("disposition", {})
+    return bool(kind.get("attached_pic") or kind.get("timed_thumbnails"))
+
+
+def _said_length(picture: dict[str, Any], container: dict[str, Any], began: float, *, alone: bool) -> float | None:
+    """When the picture ends as the file says it, or None when it says nothing about the picture itself.
+
+    The length of the whole file will not do when there is sound too: the sound may be the longer one.
+    """
+    own = _number(picture.get("duration"))
+    if own:
+        return (_number(picture.get("start_time")) or began) - began + own
+    ends = re.fullmatch(r"(\d+):(\d\d):(\d\d(?:\.\d+)?)", picture.get("tags", {}).get("DURATION", ""))
+    if ends:
+        return (int(ends[1]) * 3600 + int(ends[2]) * 60 + float(ends[3]) - began) or None
+    return _number(container.get("duration")) if alone else None
+
+
+async def _counted(media: Media, path: Path, index: int, began: float) -> tuple[float, float]:
+    """The length and the rate, from the pictures themselves."""
+    entries = ["-show_entries", "frame=best_effort_timestamp_time,duration_time", "-of", "csv=p=0"]
+    printed = await media.probe([*reading(path), "-select_streams", str(index), *entries], hard_seconds=300)
+    moments = []
+    lasts = 0.0
+    for line in printed.decode("ascii", "replace").splitlines():
+        moment, _, rest = line.partition(",")
+        with suppress(ValueError):
+            moments.append(float(moment))
+            lasts = _number(rest.partition(",")[0]) or lasts
+    if len(moments) < 2 or moments[-1] <= moments[0]:
+        raise FileRefused("There is no moving picture in this file.")
+    fps = (len(moments) - 1) / (moments[-1] - moments[0])
+    return moments[-1] - began + (lasts or 1 / fps), fps
+
+
+def _shown_size(picture: dict[str, Any]) -> tuple[int, int]:
+    width, height = int(picture["width"]), int(picture["height"])
+    across, _, down = picture.get("sample_aspect_ratio", "1:1").partition(":")
+    if across.isdigit() and down.isdigit() and int(across) and int(down):
+        width = max(1, round(width * int(across) / int(down)))
+    turned = next((data["rotation"] for data in picture.get("side_data_list", []) if "rotation" in data), 0)
+    return (height, width) if round(float(turned) / 90) % 2 else (width, height)
+
+
+def _colours(picture: dict[str, Any], smaller_side: int) -> str:
+    options = ""
+    if picture.get("color_space", "unknown") == "unknown" and smaller_side >= 720:
+        # Large clips without a mark are made in the colours of HD, but FFmpeg would take them for old television.
+        options += ":in_color_matrix=bt709"
+    if picture.get("color_transfer") in ("smpte2084", "arib-std-b67"):
+        # High dynamic range looks grey and flat unless it is brought to ordinary colours.
+        options += ":out_primaries=bt709:out_transfer=bt709"
+    return options
+
+
+def _rate(value: object) -> float | None:
+    above, _, below = str(value or "").partition("/")
+    top, bottom = _number(above), _number(below or 1)
+    rate = top / bottom if top and bottom else None
+    # A file without a steady rate can claim thousands a second.
+    return rate if rate is not None and 1 <= rate <= 480 else None
+
+
+def _number(value: object) -> float | None:
+    try:
+        number = float(str(value))
+    except ValueError:
+        return None
+    return number if isfinite(number) else None
+
