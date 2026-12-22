@@ -1,0 +1,99 @@
+"""The edit list: everything that decides what a finished video looks and sounds like."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
+
+from salience.studio.contracts import Aspect
+
+
+@dataclass(frozen=True)
+class Frame:
+    width: int
+    height: int
+    fps: int = 30
+
+    def __post_init__(self) -> None:
+        if min(self.width, self.height) < 2 or self.width % 2 or self.height % 2 or self.fps < 1:
+            raise ValueError("a frame has an even width and height, and at least one picture a second")
+
+
+@dataclass(frozen=True)
+class CutShot:
+    """A stretch of a clip as one shot. `frames` counts pictures of the video, and `focus` is what matters in the
+    clip's picture, from (0, 0) at the top left to (1, 1). `join` is how the shot follows the one before.
+    """
+
+    clip: Path
+    clip_sha256: str
+    start_seconds: float
+    frames: int
+    focus: tuple[float, float] = (0.5, 0.5)
+    join: Literal["cut", "crossfade", "dip"] = "cut"
+    join_frames: int = 0
+
+    def __post_init__(self) -> None:
+        if self.start_seconds < 0 or self.frames < 1 or self.join_frames < 0:
+            raise ValueError("a shot starts inside its clip, has a picture or more, and joins for none or more")
+
+
+@dataclass(frozen=True)
+class Speech:
+    """One spoken file and when it starts in the video."""
+
+    sound: Path
+    start_ms: int
+
+
+@dataclass(frozen=True)
+class Music:
+    """`level_db` is its loudness where nobody speaks, on the same scale as the loudness of the whole video."""
+
+    sound: Path
+    level_db: float = -20.0
+
+
+@dataclass(frozen=True)
+class Lettering:
+    """A see-through PNG of the video's size, and when it is shown. One that is named later lies on top."""
+
+    picture: Path
+    start_ms: int
+    end_ms: int
+
+    def __post_init__(self) -> None:
+        if not 0 <= self.start_ms < self.end_ms:
+            raise ValueError("lettering is shown from one moment to a later one")
+
+
+@dataclass(frozen=True)
+class EditList:
+    frame: Frame
+    shots: tuple[CutShot, ...]
+    speech: tuple[Speech, ...] = ()
+    music: Music | None = None
+    lettering: tuple[Lettering, ...] = ()
+    loudness: float = -14.0  # LUFS
+    peak: float = -1.0  # dB
+
+    def __post_init__(self) -> None:
+        if not self.shots or any(piece.start_ms < 0 for piece in self.speech):
+            raise ValueError("a video has at least one shot, and nobody speaks before it starts")
+
+    @property
+    def frames(self) -> int:
+        return sum(shot.frames for shot in self.shots)
+
+
+_FRAMES: dict[Aspect, Frame] = {
+    "9:16": Frame(1080, 1920),
+    "16:9": Frame(1920, 1080),
+    "1:1": Frame(1080, 1080),
+    "4:5": Frame(1080, 1350),
+}
+
+
+def frame_for(aspect: Aspect) -> Frame:
+    return _FRAMES[aspect]

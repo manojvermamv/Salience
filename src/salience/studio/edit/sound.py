@@ -1,0 +1,182 @@
+"""The video's sound, built once and by itself: speech at its moments, and music that steps back while someone speaks.
+
+It is made as plain samples, exactly as many as the picture needs, so sound and picture cannot drift apart however
+long the files are that it is made from.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+from salience.studio.edit.editlist import Music, Speech
+from salience.studio.edit.ffmpeg import EditFailed, FileRefused, Media, reading
+
+RATE = 48_000
+DUCK_DB = 12.0
+RAMP_SECONDS = 0.25
+_FADE_OUT_SECONDS = 1.0
+_LATE_SECONDS = 0.1  # how far speech may run past the end of the video: the breath after the last word
+_SILENT_DB = -60.0
+_NEAR_ENOUGH = 0.2  # LU
+_ROUNDS = 4
+# Coding the sound can raise a peak a little, so peaks are held this much lower before it.
+_PEAK_ROOM_DB = 1.0
+# What FFmpeg says when a sound is too quiet or too short for its loudness to be measured.
+_UNMEASURED = -69.9
+
+_STEREO = f"aresample={RATE},aformat=sample_fmts=fltp:channel_layouts=stereo,asetpts=N/SR/TB"
+_SAMPLES = ["-c:a", "pcm_f32le"]
+_LOUDNESS = re.compile(r"^\s+I: +(\S+) LUFS")
+_PEAK = re.compile(r"^\s+Peak: +(\S+) dBFS")
+
+
+@dataclass(frozen=True)
+class Heard:
+    """A sound as it will be in the video. `loudness` is in LUFS and `peak` in dB; None means it is silent."""
+
+    seconds: float
+    loudness: float | None
+    peak: float | None
+
+
+async def measure_sound(media: Media, path: Path, *, seconds: float | None = None, strict: bool = False) -> Heard:
+    """Measure a sound, or only its first `seconds`. When `strict`, any fault in the file is a refusal."""
+    part = ["-xerror"] if strict else []
+    if seconds is not None:
+        part += ["-t", f"{seconds:.6f}"]
+    look = ["-map", "0:a:0", "-af", f"{_STEREO},ebur128=peak=true:framelog=quiet", "-f", "null", "-"]
+    ran = await media.run([*part, *reading(path), *look], hard_seconds=300)
+    loudness, peak = _last(_LOUDNESS, ran.said), _last(_PEAK, ran.said)
+    if peak is None or peak < _SILENT_DB:
+        return Heard(ran.seconds, None, None)
+    if loudness is None or loudness <= _UNMEASURED:
+        # Loudness needs almost half a second. A single short word has it when it is heard over and over.
+        again = await media.run(["-stream_loop", "20", *reading(path), *look], hard_seconds=300)
+        loudness = _last(_LOUDNESS, again.said)
+    if loudness is None or loudness <= _UNMEASURED:
+        return Heard(ran.seconds, None, None)
+    return Heard(ran.seconds, loudness, peak)
+
+
+async def build_sound(
+    media: Media,
+    *,
+    speech: Sequence[Speech],
+    music: Music | None,
+    frames: int,
+    fps: int,
+    loudness: float,
+    peak: float,
+    work: Path,
+) -> Path:
+    """Write the whole sound into `work`, as many samples as `frames` pictures last."""
+    samples = round(frames * RATE / fps)
+    mixed = await _mix(media, speech, music, samples, loudness, work)
+    if not speech and music is None:
+        return mixed
+    return await _bring_to(media, mixed, samples, loudness, peak, work)
+
+
+async def _mix(
+    media: Media, speech: Sequence[Speech], music: Music | None, samples: int, loudness: float, work: Path
+) -> Path:
+    length = samples / RATE
+    inputs: list[str | Path] = []
+    chains: list[str] = []
+    spoken: list[tuple[float, float]] = []
+    for at, piece in enumerate(speech):
+        start = piece.start_ms / 1000
+        what = f"The speech at {start:.1f} seconds"
+        heard = await _measured(media, piece.sound, what)
+        late = start + heard.seconds - length
+        if late > _LATE_SECONDS:
+            raise EditFailed(f"{what} goes on {late:.1f} seconds after the video has ended.")
+        inputs += reading(piece.sound)
+        # Each line is levelled by itself, because one voice can speak every line at another level.
+        gain = loudness - (heard.loudness or 0)
+        delay = f"adelay={round(piece.start_ms * RATE / 1000)}S:all=1"
+        chains.append(f"[{at}:a:0]{_STEREO},volume={gain:.2f}dB,{delay}[part{at}]")
+        spoken.append((start, start + heard.seconds))
+    if music is not None:
+        heard = await _measured(media, music.sound, "The music", seconds=length)
+        inputs += ["-stream_loop", "-1", *reading(music.sound)]
+        gain = music.level_db - (heard.loudness or 0)
+        fade = min(_FADE_OUT_SECONDS, length)
+        chains.append(
+            f"[{len(speech)}:a:0]{_STEREO},atrim=end_sample={samples},volume={gain:.2f}dB,{_ducking(spoken)}"
+            f"afade=t=out:st={length - fade:.6f}:d={fade:.6f}[part{len(speech)}]"
+        )
+    # The silence decides the length and keeps the graph the same when there is nothing else.
+    chains.append(f"anullsrc=r={RATE}:cl=stereo,aformat=sample_fmts=fltp,atrim=end_sample={samples}[quiet]")
+    parts = "".join(f"[part{at}]" for at in range(len(chains) - 1))
+    mix = f"[quiet]{parts}amix=inputs={len(chains)}:normalize=0:duration=first,atrim=end_sample={samples}[mixed]"
+    out = work / "mixed.wav"
+    graph = ["-filter_complex", ";".join([*chains, mix]), "-map", "[mixed]"]
+    await media.run([*inputs, *graph, *_SAMPLES, out], hard_seconds=120 + 5 * length)
+    return out
+
+
+async def _measured(media: Media, path: Path, what: str, *, seconds: float | None = None) -> Heard:
+    try:
+        heard = await measure_sound(media, path, seconds=seconds)
+    except FileRefused:
+        raise EditFailed(f"{what} could not be read as sound.") from None
+    if heard.loudness is None:
+        raise EditFailed(f"{what} is silent.")
+    return heard
+
+
+def _ducking(spoken: Sequence[tuple[float, float]]) -> str:
+    """Filters that lower the music while someone speaks, and have it down when the first word comes."""
+    joined: list[tuple[float, float]] = []
+    for start, end in sorted(spoken):
+        # Where the music has no time to come up and go down again, it stays down.
+        if joined and start - joined[-1][1] < 2 * RAMP_SECONDS:
+            joined[-1] = (joined[-1][0], max(joined[-1][1], end))
+        else:
+            joined.append((start, end))
+    if not joined:
+        return ""
+    down = "+".join(
+        f"clip(min(t-{start - RAMP_SECONDS:.3f},{end + RAMP_SECONDS:.3f}-t)/{RAMP_SECONDS},0,1)"
+        for start, end in joined
+    )
+    # The level is worked out once for each piece of sound, so the pieces are made too short to hear the steps.
+    return f"asetnsamples=n=240,volume=volume='pow(10,-{DUCK_DB / 20}*({down}))':eval=frame,"
+
+
+async def _bring_to(media: Media, mixed: Path, samples: int, loudness: float, peak: float, work: Path) -> Path:
+    """Measure, change the level, and measure again, so that the result is known and not hoped for.
+
+    One gain for the whole sound is enough, unless that would push its peaks too high. Then they are held down,
+    which takes a little loudness away, and the next round puts it back.
+    """
+    out = work / "sound.wav"
+    before = await measure_sound(media, mixed)
+    if before.loudness is None or before.peak is None:
+        raise EditFailed("The sound of the video came out silent.")
+    ceiling = peak - _PEAK_ROOM_DB
+    gain = loudness - before.loudness
+    for _ in range(_ROUNDS):
+        change = f"volume={gain:.2f}dB"
+        if before.peak + gain > ceiling:
+            # Peaks between two samples count as well, so they are looked for at four times the rate.
+            limit = f"alimiter=limit={10 ** (ceiling / 20):.5f}:attack=1:release=60:level=0:latency=1"
+            change += f",aresample={4 * RATE},{limit},aresample={RATE}"
+        exact = f"apad,atrim=end_sample={samples}"
+        hard = 120 + 5 * samples / RATE
+        await media.run([*reading(mixed), "-af", f"{change},{exact}", *_SAMPLES, out], hard_seconds=hard)
+        after = await measure_sound(media, out)
+        missing = loudness - (after.loudness if after.loudness is not None else before.loudness)
+        if abs(missing) <= _NEAR_ENOUGH:
+            break
+        gain += missing
+    return out
+
+
+def _last(pattern: re.Pattern[str], said: Sequence[str]) -> float | None:
+    found = [match[1] for line in said if (match := pattern.match(line))]
+    return float(found[-1]) if found else None
