@@ -491,6 +491,9 @@ class MastodonStandIn(StandIn):
             if media not in used:
                 del self.media[media]
 
+    def forget_keys(self) -> None:
+        self._keys.clear()
+
     def add_post(self, text: str, *, username: str = "skyfacts", visibility: str = "public") -> str:
         """A post that somebody else, or the owner by hand, put there."""
         file = {"id": self._new_id(), "type": "video"}

@@ -23,13 +23,13 @@ from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.concurrency import run_in_threadpool
 
+from salience.posting.places.files import picture_type
 from salience.posting.places.own_page import (
     AI_LABEL,
     CREDITS,
     SHORTEST_PLAY_SECONDS,
     Page,
     Pages,
-    picture_type,
 )
 
 _HEADERS = {
@@ -78,9 +78,8 @@ def watch_router(folder: Path) -> APIRouter:
             raise HTTPException(404, "There is no such page.")
         if page.who_can_see == "only_me" and not _is_owner(request):
             # Basic as well as a bearer token, because that is how a browser can ask its user without a cookie.
-            raise HTTPException(
-                401, "Only the owner can see this.", {"WWW-Authenticate": 'Basic realm="Your own page", charset="UTF-8"'}
-            )
+            how = {"WWW-Authenticate": 'Basic realm="Your own page", charset="UTF-8"'}
+            raise HTTPException(401, "Only the owner can see this.", how)
         return page
 
     async def file(slug: str, name: str, request: Request, kind: str | None = None) -> Response:

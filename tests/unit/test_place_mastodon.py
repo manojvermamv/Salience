@@ -131,6 +131,15 @@ async def test_a_missing_right_needs_setup(service: MastodonStandIn, place: Mast
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("reply", [Reply(403), Reply(404), Reply(200, b'{"name": "An app"}')])
+async def test_an_older_server_need_not_say_the_rights(
+    service: MastodonStandIn, place: Mastodon, reply: Reply
+) -> None:
+    service.upset("GET", "/api/v1/apps/verify_credentials", reply)
+    assert (await place.check()).account == "@skyfacts@sky.example"
+
+
+@pytest.mark.asyncio
 async def test_an_outage_is_passing(service: MastodonStandIn, place: Mastodon) -> None:
     service.upset("GET", "/verify_credentials", Reply(503))
     assert (await place.check()).cause == "passing"
@@ -439,6 +448,20 @@ async def test_what_the_server_refuses_is_never_sent_again(
     # It said no before it made anything, so later looks do not have to wonder.
     assert (await place.look(post, "three", notes, None, SINCE)).state == "not_there"
     assert service.posts == {}
+
+
+@pytest.mark.asyncio
+async def test_a_key_the_server_forgot_early_does_not_hide_the_post(
+    service: MastodonStandIn, place: Mastodon, post: Post
+) -> None:
+    notes = KeptNotes()
+    service.upset("POST", "/api/v1/statuses", handled=True)
+    with pytest.raises(PlaceBroken):
+        await place.send(post, "one", notes)
+    service.forget_keys()  # it promises to keep them "up to" an hour
+    (status,) = service.posts
+    assert await sent(place, post, notes) == f"sky.example/@skyfacts/{status}"
+    assert len(service.posts) == 1
 
 
 @pytest.mark.asyncio

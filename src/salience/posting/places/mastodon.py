@@ -30,13 +30,13 @@ from salience.posting.contracts import (
     Usable,
     WhoCanSee,
 )
+from salience.posting.places.files import picture_type, unreadable
 from salience.posting.places.mastodon_text import characters, hashtag, mentions
 from salience.posting.places.outside import (
     Answer,
     Trouble,
     Web,
     entries,
-    file_unreadable,
     found,
     paragraphs,
     secret,
@@ -111,12 +111,10 @@ class Mastodon:
     async def check(self) -> Usable:
         try:
             _, name = await self._account()
-            app = await self._signed("GET", "/api/v1/apps/verify_credentials")
+            rights = await self._rights()
         except Trouble as trouble:
             return trouble.usable()
-        scopes = found(app.data, "scopes")
-        # Servers before 4.3 do not say. The rights are then found out by using them.
-        if isinstance(scopes, list) and not all({right, right.split(":")[0]} & set(map(str, scopes)) for right in _RIGHTS):
+        if rights is not None and not all({right, right.split(":")[0]} & rights for right in _RIGHTS):
             return Usable(
                 problem="The connection to Mastodon lacks a right it needs: to read posts, to upload media and to "
                 "write posts.",
@@ -148,7 +146,7 @@ class Mastodon:
         try:
             size = post.video.stat().st_size
         except OSError:
-            raise file_unreadable("video") from None
+            raise unreadable("video") from None
         largest = whole(limits, "media_attachments", "video_size_limit")
         if largest is not None and size > largest:
             said.append(f"The video file has {size:,} bytes; this Mastodon server allows {largest:,}.")
@@ -205,7 +203,11 @@ class Mastodon:
                 await notes.write("sent", "")
             raise
         if answer.status == 422:
-            # The server looks for the key before it looks at the post, so an earlier call made none either.
+            if not first:
+                # It may be the earlier post that is in the way, when the server forgot the key early.
+                standing = await self._search(post, media, notes, None)
+                if standing.state != "not_there":
+                    return standing
             await notes.write("sent", "")
             return _never("The Mastodon server did not accept the post.")
         status, name = word(answer.data, "id"), word(answer.data, "account", "username")
@@ -238,20 +240,16 @@ class Mastodon:
 
     async def _upload(self, post: Post) -> str | Standing:
         opened: list[IO[bytes]] = []
-        files: dict[str, tuple[str, IO[bytes], str]] = {}
         try:
-            for part, path, kind in (("file", post.video, "video"), ("thumbnail", post.picture, "picture")):
-                if path is None:
-                    continue
+            for path, kind in ((post.video, "video"), (post.picture, "picture")):
                 try:
-                    opened.append(path.open("rb"))
+                    opened += [] if path is None else [path.open("rb")]
                 except OSError:
-                    raise file_unreadable(kind) from None
-                is_png = kind == "picture" and opened[-1].read(4) == b"\x89PNG"
-                opened[-1].seek(0)
-                names = {"video": ("video.mp4", "video/mp4"), "picture": ("picture.jpg", "image/jpeg")}
-                name, media_type = ("picture.png", "image/png") if is_png else names[kind]
-                files[part] = (name, opened[-1], media_type)
+                    raise unreadable(kind) from None
+            files = {"file": ("video.mp4", opened[0], "video/mp4")}
+            if post.picture is not None:
+                kept_as = picture_type(post.picture) or "image/jpeg"
+                files["thumbnail"] = (f"picture.{kept_as.rpartition('/')[2]}", opened[1], kept_as)
             # There are no captions on Mastodon. The description is what a screen reader says instead of the video.
             answer = await self._signed("POST", "/api/v2/media", form={"description": post.title}, files=files)
         finally:
@@ -368,6 +366,17 @@ class Mastodon:
             comments=whole(status, "replies_count"),
             shares=whole(status, "reblogs_count"),
         )
+
+    async def _rights(self) -> set[str] | None:
+        """What the connection may do, or None where a server does not say, as before version 4.3."""
+        try:
+            answer = await self._signed("GET", "/api/v1/apps/verify_credentials")
+        except Trouble as trouble:
+            if trouble.cause == "needs_setup":  # the question itself needed a right then
+                return None
+            raise
+        scopes = found(answer.data, "scopes")
+        return {scope for scope in scopes if isinstance(scope, str)} if isinstance(scopes, list) else None
 
     async def _account(self) -> tuple[str, str]:
         """The connected account's number and its full name, such as `@name@example.social`."""

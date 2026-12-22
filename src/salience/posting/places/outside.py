@@ -194,10 +194,6 @@ def secret(settings: Mapping[str, str], name: str) -> str:
     return value if value.isascii() and value.isprintable() else ""
 
 
-def file_unreadable(kind: str) -> PlaceBroken:
-    return PlaceBroken(f"The {kind} file could not be read.")
-
-
 def read_part(path: Path, start: int, size: int) -> bytes:
     with path.open("rb") as file:
         file.seek(start)

@@ -37,6 +37,7 @@ from salience.posting.contracts import (
     Usable,
     WhoCanSee,
 )
+from salience.posting.places.files import picture_type, start_of, unreadable
 from salience.studio.contracts import Aspect
 
 AI_LABEL = "Made with AI"
@@ -120,7 +121,8 @@ class Pages:
         with closing(_open(self.file(slug, "plays.sqlite3"))) as database, database:
             # The page tells again when the same view goes on, so the longest time is the one that is kept.
             database.execute(
-                "INSERT INTO plays VALUES (?, ?) ON CONFLICT (number) DO UPDATE SET seconds = max(seconds, excluded.seconds)",
+                "INSERT INTO plays VALUES (?, ?) "
+                "ON CONFLICT (number) DO UPDATE SET seconds = max(seconds, excluded.seconds)",
                 (chance, min(seconds, page.seconds)),
             )
         return True
@@ -170,7 +172,8 @@ class OwnPage:
 
     async def problems(self, post: Post) -> tuple[str, ...]:
         found = []
-        if post.captions is not None and not _start(post.captions).removeprefix(b"\xef\xbb\xbf").startswith(b"WEBVTT"):
+        # A file may begin with a mark that says how it is encoded.
+        if post.captions and not start_of(post.captions).removeprefix(b"\xef\xbb\xbf").startswith(b"WEBVTT"):
             found.append("The captions are not a WebVTT file, so browsers would not show them.")
         if post.picture is not None and picture_type(post.picture) is None:
             found.append("The picture is not a JPEG or PNG file.")
@@ -249,15 +252,18 @@ class OwnPage:
     def _make(self, post: Post, making: Path) -> Standing | None:
         """Make all of a page in a folder nobody sees yet, or say why this post is refused."""
         making.mkdir(mode=0o700)
-        parts = {"video.mp4": post.video, "captions.vtt": post.captions, "picture.jpg": post.picture}
-        for name, source in parts.items():
+        parts = {
+            "video.mp4": ("video", post.video),
+            "captions.vtt": ("captions", post.captions),
+            "picture.jpg": ("picture", post.picture),
+        }
+        for name, (kind, source) in parts.items():
             if source is None:
                 continue
             try:
                 source.open("rb").close()
             except OSError:
-                kind = {"video.mp4": "video", "captions.vtt": "captions", "picture.jpg": "picture"}[name]
-                raise PlaceBroken(f"The {kind} file could not be read.") from None
+                raise unreadable(kind) from None
             shutil.copyfile(source, making / name)
             _sync(making / name)
         with (making / "video.mp4").open("rb") as video:
@@ -347,22 +353,6 @@ class OwnPage:
             raise PlaceBroken("The plays of this page could not be read just now.") from None
         share = min(1.0, plays.seconds / (plays.views * page.seconds)) if plays.views else None
         return Numbers(read_at=now, counted_until=now, views=plays.views, watched_share=share)
-
-
-def picture_type(path: Path) -> str | None:
-    """What a picture really is, told from its first bytes, because its name may be wrong."""
-    start = _start(path)
-    if start.startswith(b"\xff\xd8\xff"):
-        return "image/jpeg"
-    return "image/png" if start.startswith(b"\x89PNG\r\n\x1a\n") else None
-
-
-def _start(path: Path) -> bytes:
-    try:
-        with path.open("rb") as file:
-            return file.read(16)
-    except OSError:
-        return b""
 
 
 def _new_slug(post: Post) -> str:

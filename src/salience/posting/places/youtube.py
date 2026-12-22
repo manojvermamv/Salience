@@ -29,12 +29,12 @@ from salience.posting.contracts import (
     Usable,
     WhoCanSee,
 )
+from salience.posting.places.files import picture_type, unreadable
 from salience.posting.places.outside import (
     Answer,
     Trouble,
     Web,
     entries,
-    file_unreadable,
     found,
     paragraphs,
     read_part,
@@ -171,7 +171,7 @@ class YouTube:
             said.append("YouTube does not allow the signs < and > in a tag.")
         tags = _length(" ".join(f'"{tag}"' if " " in tag else tag for tag in post.tags))
         if tags > _TAGS_LIMIT:
-            said.append(f"The tags are {tags} characters long together; YouTube allows {_TAGS_LIMIT}.")
+            said.append(f"The tags are {tags:,} characters long together; YouTube allows {_TAGS_LIMIT}.")
         if post.seconds > _LONG_VIDEO_SECONDS:
             allowed = (await self._channel()).long_uploads
             if allowed == "eligible":
@@ -223,7 +223,7 @@ class YouTube:
         try:
             size = post.video.stat().st_size
         except OSError:
-            raise file_unreadable("video") from None
+            raise unreadable("video") from None
         if address is None:
             started = await self._start(post, size)
             if isinstance(started, Standing):
@@ -235,7 +235,7 @@ class YouTube:
             try:
                 part = await asyncio.to_thread(read_part, post.video, begun, self._part_bytes)
             except OSError:
-                raise file_unreadable("video") from None
+                raise unreadable("video") from None
             if begun + len(part) >= size:
                 await notes.write("finishing", "yes")  # from here on there can be a video
             answer = await self._put(address, part, f"bytes {begun}-{begun + len(part) - 1}/{size}")
@@ -300,6 +300,8 @@ class YouTube:
         return handle
 
     def _refusal(self, answer: Answer) -> Standing:
+        if not 400 <= answer.status < 500:
+            raise self._web.unreadable()
         reason = _reason(answer)
         if reason in _LATER:
             wait = self._until_a_new_day() if reason == "quotaExceeded" else None
@@ -346,7 +348,7 @@ class YouTube:
                 "POST",
                 "/upload/youtube/v3/thumbnails/set",
                 {"videoId": video},
-                headers={"Content-Type": "image/png" if picture.startswith(b"\x89PNG") else "image/jpeg"},
+                headers={"Content-Type": picture_type(post.picture) or "application/octet-stream"},
                 content=picture,
             )
         except (OSError, Trouble):

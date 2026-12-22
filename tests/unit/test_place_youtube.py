@@ -451,8 +451,11 @@ async def test_a_refusal_at_the_very_end_is_a_refusal(service: YouTubeStandIn, p
 
 
 @pytest.mark.asyncio
-async def test_an_outage_before_the_upload_sent_nothing(service: YouTubeStandIn, place: YouTube, post: Post) -> None:
-    service.upset("POST", "/upload/youtube/v3/videos", Reply(503))
+@pytest.mark.parametrize("status", [503, 302, 204])
+async def test_an_odd_answer_before_the_upload_sent_nothing_and_is_no_refusal(
+    service: YouTubeStandIn, place: YouTube, post: Post, status: int
+) -> None:
+    service.upset("POST", "/upload/youtube/v3/videos", Reply(status))
     with pytest.raises(PlaceBroken) as broken:
         await place.send(post, "one", KeptNotes())
     assert not broken.value.may_have_sent
