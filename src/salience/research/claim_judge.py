@@ -3,6 +3,9 @@
 A judge is pluggable: anything that satisfies `ClaimJudge` can decide. It only points at a numbered sentence or a
 passage, so no words of its own can end up in a claim. Nothing here falls back to comparing words: a passage that
 nobody could judge is "unchecked", which is not support.
+
+Two rules hold whatever judge decides. A sentence that names nobody is never a claim, and a passage that only alleges,
+fears, plans or passes on what a claim states as a fact is never support.
 """
 
 from __future__ import annotations
@@ -17,7 +20,9 @@ from typing import Literal, Protocol
 from pydantic import BaseModel, StrictInt, ValidationError
 
 from salience.programs import ProgramFailed, run_program
+from salience.research.naming import names_someone
 from salience.research.relevance import RelevanceTopic
+from salience.research.reserve import drops_reserve
 
 ClaimVerdict = Literal["supports", "contradicts", "neither", "unchecked"]
 
@@ -34,7 +39,8 @@ class Picked:
 class Compared:
     # Empty when there was nothing that could be shown, so no judge ran.
     judge_id: str
-    # One verdict per passage, in the order the passages were given.
+    # One verdict per passage, in the order the passages were given. Judges miss contradictions, so that there is none
+    # does not prove that the sources agree.
     verdicts: tuple[ClaimVerdict, ...]
 
 
@@ -92,26 +98,30 @@ class CommandClaimJudge(ClaimJudge):
         self._compare_seconds = compare_seconds
 
     async def pick(self, topic: RelevanceTopic, sentences: Sequence[str]) -> Picked:
-        if not sentences:
+        # Only what can be a claim is offered: it names someone, and is short enough to be compared later.
+        offered = [
+            number
+            for number, sentence in enumerate(sentences, 1)
+            if len(sentence) <= _SENTENCE_LIMIT and names_someone(sentence, sentences, topic.language)
+        ]
+        if not offered:
             return Picked(judge_id="", numbers=())
         result, judge_id = await self._ask(
             _PickResult,
             "pick",
             self._pick_seconds,
             {
-                "topic": topic.topic,
-                "objective": topic.objective,
+                "topic": _whole(topic.topic),
+                "objective": _whole(topic.objective),
                 "language": topic.language,
-                # Cutting is safe here: the claim's words are taken from the stored text, not from what is sent.
-                "sentences": [sentence[:_SENTENCE_LIMIT] for sentence in sentences],
+                "sentences": [_whole(sentences[number - 1]) for number in offered],
             },
         )
-        numbers = tuple(result.numbers)
-        if any(not 1 <= number <= len(sentences) for number in numbers):
+        if any(not 1 <= place <= len(offered) for place in result.numbers):
             raise ClaimJudgeUnavailable("the claim judge gave a number that no sentence has")
-        if len(numbers) > _MOST_PICKED or len(set(numbers)) < len(numbers):
+        if len(result.numbers) > _MOST_PICKED or len(set(result.numbers)) < len(result.numbers):
             raise ClaimJudgeUnavailable(f"the claim judge must pick at most {_MOST_PICKED} different sentences")
-        return Picked(judge_id=judge_id, numbers=numbers)
+        return Picked(judge_id=judge_id, numbers=tuple(offered[place - 1] for place in result.numbers))
 
     async def compare(self, claim: str, passages: Sequence[str]) -> Compared:
         verdicts: list[ClaimVerdict] = ["unchecked"] * len(passages)
@@ -123,14 +133,15 @@ class CommandClaimJudge(ClaimJudge):
             _CompareResult,
             "compare",
             self._compare_seconds,
-            {"claim": claim, "passages": [passages[place] for place in fits]},
+            {"claim": _whole(claim), "passages": [_whole(passages[place]) for place in fits]},
         )
         if len(result.verdicts) != len(fits):
             raise ClaimJudgeUnavailable(
                 f"the claim judge gave {len(result.verdicts)} verdicts for {len(fits)} passages"
             )
         for place, verdict in zip(fits, result.verdicts, strict=True):
-            verdicts[place] = verdict
+            is_reserved = verdict == "supports" and drops_reserve(passages[place], claim)
+            verdicts[place] = "neither" if is_reserved else verdict
         return Compared(judge_id=judge_id, verdicts=tuple(verdicts))
 
     async def _ask[Answer: _Result](
@@ -144,12 +155,18 @@ class CommandClaimJudge(ClaimJudge):
         except ValidationError:
             # The error quotes the program's output, so it is not chained.
             raise ClaimJudgeUnavailable(f"the claim judge's answer was not a {_RESULT_VERSION}") from None
-        # The database cannot store a NUL character.
-        judge_id = result.judge_id.replace("\0", "")[:_JUDGE_ID_LIMIT]
+        # On one line and without codes, since it is stored and shown.
+        printable = "".join(letter if letter.isprintable() else " " for letter in result.judge_id)
+        judge_id = " ".join(printable.split())[:_JUDGE_ID_LIMIT]
         if not judge_id:
             # An empty id means that no judge ran.
             raise ClaimJudgeUnavailable(f"the claim judge's answer was not a {_RESULT_VERSION}")
         return result, judge_id
+
+
+def _whole(text: str) -> str:
+    """The text with half characters replaced, since a program may refuse a request that holds one."""
+    return text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
 
 
 async def _run(command: Path, request: bytes, seconds: int) -> bytes:

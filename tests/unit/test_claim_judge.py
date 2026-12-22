@@ -22,7 +22,12 @@ from salience.research.claim_judge import (
 from salience.research.relevance import RelevanceTopic
 
 TOPIC = RelevanceTopic(topic="Edge AI", objective="Explain AI that runs on devices", language="en")
-SENTENCES = ("The chip runs the model itself.", "Read more below.", "It went on sale in May.", "Phones use it too.")
+SENTENCES = (
+    "The Bramble chip runs the model itself.",
+    "Bramble Semiconductor sells it for 38 dollars.",
+    "Last year Oakfield bought 600 of them.",
+    "Phones by Kestrel use the chip too.",
+)
 CLAIM = "The chip runs the model itself."
 PASSAGES = ("No network is needed, as the model is on the chip.", "The chip sends every question to a server.")
 PICKED = {"contract_version": "ClaimResult@v1", "judge_id": "test-judge", "numbers": [1, 4]}
@@ -142,11 +147,53 @@ async def test_no_sentences_or_passages_start_nothing(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_long_sentence_is_cut_and_keeps_its_number(tmp_path: Path) -> None:
-    judge = CommandClaimJudge(answering(tmp_path, PICKED | {"numbers": [2]}))
+async def test_a_sentence_too_long_to_be_a_claim_is_not_offered(tmp_path: Path) -> None:
+    # It could never be compared, and a claim that nothing can be compared with is of no use.
+    judge = CommandClaimJudge(answering(tmp_path, PICKED | {"numbers": [1]}))
 
-    assert (await judge.pick(TOPIC, ["w" * 5000, "The chip is small."])).numbers == (2,)
-    assert request(tmp_path)["sentences"] == ["w" * 600, "The chip is small."]
+    assert (await judge.pick(TOPIC, ["The Bramble chip " + "w" * 600, SENTENCES[1]])).numbers == (2,)
+    assert request(tmp_path)["sentences"] == [SENTENCES[1]]
+
+
+@pytest.mark.asyncio
+async def test_a_sentence_that_names_nobody_is_not_offered_and_the_others_keep_their_numbers(tmp_path: Path) -> None:
+    judge = CommandClaimJudge(answering(tmp_path, PICKED | {"numbers": [2, 1]}))
+
+    picked = await judge.pick(TOPIC, ["The company said profits rose.", SENTENCES[0], "It fell in May.", SENTENCES[1]])
+
+    assert picked.numbers == (4, 2)
+    assert request(tmp_path)["sentences"] == [SENTENCES[0], SENTENCES[1]]
+
+
+@pytest.mark.asyncio
+async def test_an_article_that_names_nobody_starts_nothing(tmp_path: Path) -> None:
+    judge = CommandClaimJudge(answering(tmp_path, PICKED))
+
+    assert await judge.pick(TOPIC, ["The company said profits rose."]) == Picked(judge_id="", numbers=())
+    assert not (tmp_path / "request.json").exists()
+
+
+@pytest.mark.asyncio
+async def test_support_that_drops_a_reserve_is_none(tmp_path: Path) -> None:
+    # Whatever judge sits behind the program, an accusation is not the deed.
+    claim = "The mayor of Tarnow took bribes from a builder."
+    accused = "Prosecutors accuse the mayor of Tarnow of taking bribes from a builder."
+    plain = "The mayor of Tarnow took 3,000 euros in bribes from a builder."
+    judge = CommandClaimJudge(answering(tmp_path, COMPARED | {"verdicts": ["supports", "supports", "contradicts"]}))
+
+    assert (await judge.compare(claim, [accused, plain, accused])).verdicts == ("neither", "supports", "contradicts")
+    assert (await judge.compare(accused, [accused, plain, accused])).verdicts == ("supports", "supports", "contradicts")
+
+
+@pytest.mark.asyncio
+async def test_a_broken_character_does_not_cost_the_whole_article(tmp_path: Path) -> None:
+    # Half of a pair is not text, and a program may refuse all of a request that holds one.
+    judge = CommandClaimJudge(answering(tmp_path, PICKED | {"numbers": [1]}))
+
+    await judge.pick(RelevanceTopic("Edge\ud83d AI", "", "en"), [SENTENCES[0] + "\ud83d"])
+
+    assert request(tmp_path)["topic"] == "Edge\ufffd AI"
+    assert request(tmp_path)["sentences"] == [SENTENCES[0] + "\ufffd"]
 
 
 @pytest.mark.asyncio
@@ -170,10 +217,10 @@ async def test_a_claim_too_long_to_show_whole_is_unchecked_against_everything(tm
 
 @pytest.mark.asyncio
 async def test_the_judges_name_is_cut_and_cleaned(tmp_path: Path) -> None:
-    # A NUL cannot be stored in the run record.
-    picked = await pick(CommandClaimJudge(answering(tmp_path, PICKED | {"judge_id": "j\0" * 900})))
+    # It is stored and shown: a NUL cannot be stored, and codes for a terminal are no name.
+    picked = await pick(CommandClaimJudge(answering(tmp_path, PICKED | {"judge_id": " a\0 \x1b[2J\n judge " + "j" * 900})))
 
-    assert picked.judge_id == "j" * 200
+    assert picked.judge_id == ("a [2J judge " + "j" * 900)[:200]
 
 
 @pytest.mark.asyncio
@@ -211,14 +258,14 @@ async def test_the_program_sees_none_of_the_workers_secrets(
         {"contract_version": "ClaimResult@v2"},
         {"judge_id": None},
         {"judge_id": ""},
-        {"judge_id": "\0"},
+        {"judge_id": " \0\n"},
         {"numbers": "1", "verdicts": "supports"},
         {"numbers": None, "verdicts": None},
         {"numbers": ["1"], "verdicts": ["maybe", "supports"]},
         {"numbers": [1.5], "verdicts": [True, "supports"]},
         {"numbers": [True], "verdicts": [None, "supports"]},
     ],
-    ids=["rubbish", "version", "no id", "empty id", "NUL id", "shape", "missing", "item", "type", "kind"],
+    ids=["rubbish", "version", "no id", "empty id", "blank id", "shape", "missing", "item", "type", "kind"],
 )
 async def test_an_answer_that_is_not_the_contract(
     tmp_path: Path, ask: Ask, good: dict[str, object], change: dict[str, object] | None
