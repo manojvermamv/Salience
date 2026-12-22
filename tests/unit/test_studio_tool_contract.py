@@ -6,9 +6,10 @@ import asyncio
 import base64
 import logging
 import sys
-from collections.abc import Callable, Mapping
-from contextlib import nullcontext
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager, nullcontext
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +19,7 @@ from salience.studio.contracts import (
     Cancelled,
     EyeOrder,
     Job,
+    Licence,
     MadeFile,
     MusicOrder,
     Option,
@@ -25,6 +27,7 @@ from salience.studio.contracts import (
     PictureFile,
     Plan,
     ShotOrder,
+    Source,
     TitleCard,
     TitlesOrder,
     ToolBroken,
@@ -115,6 +118,56 @@ class Eye(FreeVoice):
         return Job(job_id=job_id, state="done", answer={"shows": "a robot"})
 
 
+class Footage(FreeVoice):
+    """Finds clips that others filmed. Each is under its own licence."""
+
+    CARD = Letterer.CARD.model_copy(
+        update={"tool_id": "footage", "name": "Footage", "ability": "shot", "origin": "recorded"}
+    )
+    CLIPS: Mapping[str, Licence] = {"weld-1": "cc-by", "weld-2": "public-domain"}
+
+    def may_offer(self, item: str, order: ShotOrder) -> bool:
+        return self.CLIPS[item] in order.licences and item not in order.already_refused
+
+    async def plan(self, order: Order, out_dir: Path) -> Plan:
+        assert isinstance(order, ShotOrder)
+        if order.characters or order.first_frame or order.last_frame:
+            return Plan(why_not="Recorded footage cannot follow a cast or a given picture.")
+        differs = ("It cannot follow a camera move.",) if order.camera.move else ()
+        options = tuple(
+            Option(settings={"item": item}, price_micros=0, differs=differs, source=self.source(item))
+            for item in self.CLIPS
+            if self.may_offer(item, order)
+        )
+        return Plan(options=options) if options else Plan(why_not="It has nothing that may be used.")
+
+    def source(self, item: str) -> Source | None:
+        return Source(
+            item=item,
+            page_url=f"https://footage.example/{item}",
+            title="Welding",
+            author="A. Person",
+            licence=self.CLIPS[item],
+            read_at=datetime(2026, 12, 23, tzinfo=UTC),
+        )
+
+    async def start(self, order: Order, option: Option, key: str, out_dir: Path) -> Job:
+        if not (out_dir / "clip.mp4").exists():
+            self.spoken.append(key)
+            (out_dir / "clip.mp4").write_bytes(b"moving picture")
+        return await self.look(key, out_dir)
+
+    async def look(self, job_id: str, out_dir: Path) -> Job:
+        if not (out_dir / "clip.mp4").exists():
+            return Job(job_id=job_id, state="unknown")
+        files = (MadeFile(path=out_dir / "clip.mp4", media_type="video/mp4"),)
+        return Job(job_id=job_id, state="done", files=files)
+
+
+def filming(cases: ToolCases) -> ToolCases:
+    return replace(cases, order=ShotOrder(wanted="A robot arm welds a car door", seconds=4, aspect="9:16"))
+
+
 def lettering(cases: ToolCases) -> ToolCases:
     cards = (TitleCard(text="Robots", role="headline"), TitleCard(text="weld", role="caption"))
     return replace(cases, order=TitlesOrder(cards=cards, width=1080, height=1920))
@@ -129,6 +182,7 @@ def looking(cases: ToolCases) -> ToolCases:
 async def test_good_tools_of_other_kinds_pass(tmp_path: Path) -> None:
     await try_voice(Letterer, tmp_path / "titles", lettering)
     await try_voice(Eye, tmp_path / "eye", looking)
+    await try_voice(Footage, tmp_path / "footage", filming)
 
 
 @pytest.mark.asyncio
@@ -539,6 +593,61 @@ async def test_a_result_of_the_wrong_kind_is_caught(tool: type[FreeVoice], order
     assert caught.value.rule == "result", caught.value
 
 
+class FootageOfNobody(Footage):
+    def source(self, item: str) -> Source | None:
+        return None
+
+
+class FootageUnderAnyLicence(Footage):
+    def may_offer(self, item: str, order: ShotOrder) -> bool:
+        return item not in order.already_refused
+
+
+class FootageOfferedAgain(Footage):
+    def may_offer(self, item: str, order: ShotOrder) -> bool:
+        return self.CLIPS[item] in order.licences
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool", [FootageOfNobody, FootageUnderAnyLicence, FootageOfferedAgain])
+async def test_footage_that_may_not_be_used_or_credited_is_caught(tool: type[Footage], tmp_path: Path) -> None:
+    with pytest.raises(RuleBroken) as caught:
+        await try_voice(tool, tmp_path, filming)
+
+    assert caught.value.rule == "source", caught.value
+
+
+class OnlineVoice(FreeVoice):
+    """Speaks through a service that asks for no key, and lets that service's own error out."""
+
+    CARD = FreeVoice.CARD.model_copy(update={"hosts": ("voice.example",)})
+    down = False
+
+    async def plan(self, order: Order, out_dir: Path) -> Plan:
+        if self.down:
+            raise ConnectionError("no route to voice.example")
+        return await super().plan(order, out_dir)
+
+    @classmethod
+    @contextmanager
+    def out_of_reach(cls) -> Iterator[None]:
+        cls.down = True
+        try:
+            yield
+        finally:
+            cls.down = False
+
+
+@pytest.mark.asyncio
+async def test_a_tool_with_a_service_but_no_key_is_tried_while_the_service_fails(tmp_path: Path) -> None:
+    with pytest.raises(RuleBroken, match="troubles") as untested:
+        await try_voice(OnlineVoice, tmp_path / "untested")
+    with pytest.raises(RuleBroken) as caught:
+        await try_voice(OnlineVoice, tmp_path / "tested", without(troubles=(OnlineVoice.out_of_reach,)))
+
+    assert (untested.value.rule, caught.value.rule) == ("cases", "errors")
+
+
 # --- Bad makers: a paid tool with a queue, a key and a service that can fail
 
 
@@ -564,6 +673,51 @@ class ChargesMoreThanItSaid(PaidMaker):
     async def look(self, job_id: str, out_dir: Path) -> Job:
         job = await super().look(job_id, out_dir)
         return job.model_copy(update={"charged_micros": 200_001}) if job.state == "done" else job
+
+
+class SaysAThousandthOfItsPrice(PaidMaker):
+    """Its card says $0.05 a second, and for 4 seconds it says 200 millionths. It never says what it took."""
+
+    async def plan(self, order: Order, out_dir: Path) -> Plan:
+        return _with_options(await super().plan(order, out_dir), price_micros=200)
+
+    async def look(self, job_id: str, out_dir: Path) -> Job:
+        job = await super().look(job_id, out_dir)
+        return job.model_copy(update={"charged_micros": None}) if job.state == "done" else job
+
+
+class NamesASourceForWhatItMade(PaidMaker):
+    async def plan(self, order: Order, out_dir: Path) -> Plan:
+        return _with_options(await super().plan(order, out_dir), source=Footage([]).source("weld-1"))
+
+
+class KnowsItsOwnJobs(PaidMaker):
+    """Remembers what it started for as long as it is not made anew."""
+
+    def __init__(self, service: PretendService, secret: str) -> None:
+        super().__init__(service, secret)
+        self.mine: set[str] = set()
+
+    async def start(self, order: Order, option: Option, key: str, out_dir: Path) -> Job:
+        job = await super().start(order, option, key, out_dir)
+        self.mine.add(job.job_id)
+        return job
+
+
+class ForgetsRunningJobs(KnowsItsOwnJobs):
+    """After a restart it knows a finished job by its file, and a running one not at all."""
+
+    async def look(self, job_id: str, out_dir: Path) -> Job:
+        if job_id in self.mine or (out_dir / "clip.mp4").exists():
+            return await super().look(job_id, out_dir)
+        return Job(job_id=job_id, state="unknown", reason="It does not know this job.")
+
+
+class CannotStopAfterRestart(KnowsItsOwnJobs):
+    """After a restart it says of every job that it is too late to stop it, while it runs on and is charged."""
+
+    async def cancel(self, job_id: str) -> Cancelled:
+        return await super().cancel(job_id) if job_id in self.mine else Cancelled(result="too_late")
 
 
 class IgnoresTheKey(PaidMaker):
@@ -788,6 +942,10 @@ class IgnoresLastFrame(IgnoresPart):
     part = "last_frame"
 
 
+class IgnoresSeed(IgnoresPart):
+    part = "seed"
+
+
 class IgnoresOnlyTheShortest(PaidMaker):
     async def plan(self, order: Order, out_dir: Path) -> Plan:
         assert isinstance(order, ShotOrder)
@@ -880,6 +1038,10 @@ class SecretKeptInAnotherSpelling(PaidMaker):
         ("price", NamesNoPrice),
         ("price", SaysItCostsNothing),
         ("price", ChargesMoreThanItSaid),
+        ("price", SaysAThousandthOfItsPrice),
+        ("source", NamesASourceForWhatItMade),
+        ("look", ForgetsRunningJobs),
+        ("cancel", CannotStopAfterRestart),
         ("same key", IgnoresTheKey),
         ("same key", KnowsKeysOnlyUntilItIsRestarted),
         ("same key", KnowsKeysOnlyOnceAnswered),
@@ -913,6 +1075,7 @@ class SecretKeptInAnotherSpelling(PaidMaker):
         ("limits", IgnoresCamera),
         ("limits", IgnoresFirstFrame),
         ("limits", IgnoresLastFrame),
+        ("limits", IgnoresSeed),
         ("errors", LetsAnyErrorOut),
         ("secrets", SecretInSettings),
         ("secrets", SecretInAnError),

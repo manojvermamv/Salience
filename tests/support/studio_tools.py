@@ -293,6 +293,8 @@ class PaidMaker:
             differs.append("It cannot follow a camera move, so that is left out.")
         if order.first_frame or order.last_frame:
             differs.append("It cannot begin or end with a given picture, so that is left out.")
+        if order.seed is not None:
+            differs.append("It takes no seed, so making it again gives another clip.")
         price = round(order.seconds * 50_000)
         settings = {"prompt": order.wanted, "seconds": order.seconds}
         return Plan(options=(Option(settings=settings, price_micros=price, differs=tuple(differs)),))
