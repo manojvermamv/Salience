@@ -33,7 +33,7 @@ from salience.research.articles import (
 def no_page_breaks_the_reader(caplog: pytest.LogCaptureFixture) -> Iterator[None]:
     """The reader survives a page that breaks it, and says so in the log. No page in these tests may do that."""
     yield
-    assert [record.message for record in caplog.records if record.name == "salience.research.articles"] == []
+    assert [record.message for record in caplog.records if record.name.startswith("salience.research")] == []
 
 
 HTML = "text/html; charset=utf-8"
