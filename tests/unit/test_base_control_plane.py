@@ -13,6 +13,7 @@ from salience.api.dependencies import (
     TemporalControlPlane,
     research_claim_ids,
     research_plan_status,
+    research_relevance,
 )
 from salience.base.store import InMemoryEvidence
 from salience.intelligence.checked_brief import CLAIM_NOT_FOUND, CheckedBriefUnavailable
@@ -217,6 +218,97 @@ def test_research_claim_ids_reads_only_a_list_of_strings(
 )
 def test_research_plan_status_reads_only_a_known_status(output: dict[str, object], expected: str | None) -> None:
     assert research_plan_status(output) == expected
+
+
+LEFT_OUT = {
+    "title": "The new hiring edge",
+    "source_uri": "https://news.example/hiring",
+    "verdict": "not_about",
+    "subject": "job skills",
+}
+RELEVANCE: dict[str, object] = {
+    "outcome": "kept",
+    "judge_id": "test-judge",
+    "topic_meaning": "Running AI models on devices near where data is made.",
+    "found": 12,
+    "about": 5,
+    "not_about": 5,
+    "unchecked": 2,
+    "not_considered": 3,
+    "left_out": [LEFT_OUT, {**LEFT_OUT, "verdict": "unchecked", "subject": ""}],
+}
+
+
+def test_research_relevance_reads_the_whole_record() -> None:
+    relevance = research_relevance({"research_relevance": RELEVANCE})
+    assert relevance is not None
+    assert (relevance.outcome, relevance.judge_id) == ("kept", "test-judge")
+    assert relevance.topic_meaning == "Running AI models on devices near where data is made."
+    assert (relevance.found, relevance.about, relevance.not_about, relevance.unchecked) == (12, 5, 5, 2)
+    assert relevance.not_considered == 3
+    first, second = relevance.left_out
+    assert (first.title, first.source_uri) == ("The new hiring edge", "https://news.example/hiring")
+    assert (first.verdict, first.subject) == ("not_about", "job skills")
+    assert (second.verdict, second.subject) == ("unchecked", "")
+    with pytest.raises((AttributeError, ValueError)):
+        relevance.found = 1  # type: ignore[misc]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"outcome": "none_about_topic", "found": 7, "about": 0, "not_about": 5},
+        {"outcome": "not_checked", "found": 2, "about": 0, "not_about": 0},
+        # No judge ran: nothing was judged, or every candidate counts as unchecked.
+        {"outcome": "not_checked", "found": 0, "about": 0, "not_about": 0, "unchecked": 0, "left_out": []},
+        {"outcome": "not_checked", "judge_id": "", "topic_meaning": "", "about": 0, "not_about": 0, "unchecked": 0},
+        {"a_later_field": 1},
+    ],
+    ids=["none-about", "not-checked", "nothing-judged", "no-judge", "later-field"],
+)
+def test_research_relevance_reads_every_outcome(change: dict[str, object]) -> None:
+    relevance = research_relevance({"research_relevance": {**RELEVANCE, **change}})
+    assert relevance is not None
+    assert relevance.outcome == change.get("outcome", "kept")
+
+
+@pytest.mark.parametrize(
+    "recorded",
+    [
+        None,
+        "kept",
+        [RELEVANCE],
+        {},
+        *({key: value for key, value in RELEVANCE.items() if key != missing} for missing in RELEVANCE),
+        {**RELEVANCE, "outcome": "other"},
+        {**RELEVANCE, "outcome": ["kept"]},
+        {**RELEVANCE, "judge_id": 3},
+        {**RELEVANCE, "topic_meaning": None},
+        {**RELEVANCE, "found": "12"},
+        {**RELEVANCE, "found": 12.0},
+        {**RELEVANCE, "not_considered": True},
+        {**RELEVANCE, "not_considered": -1},
+        # Counts that contradict one another or the outcome would make an untrue sentence.
+        {**RELEVANCE, "found": 13},
+        {**RELEVANCE, "about": 0, "not_about": 10},
+        {**RELEVANCE, "outcome": "none_about_topic"},
+        {**RELEVANCE, "outcome": "none_about_topic", "about": 0, "not_about": 0, "unchecked": 12},
+        {**RELEVANCE, "outcome": "not_checked"},
+        {**RELEVANCE, "outcome": "not_checked", "about": 0, "not_about": 10},
+        {**RELEVANCE, "left_out": None},
+        {**RELEVANCE, "left_out": "The new hiring edge"},
+        {**RELEVANCE, "left_out": ["The new hiring edge"]},
+        *({**RELEVANCE, "left_out": [{k: v for k, v in LEFT_OUT.items() if k != missing}]} for missing in LEFT_OUT),
+        {**RELEVANCE, "left_out": [{**LEFT_OUT, "verdict": "about"}]},
+        {**RELEVANCE, "left_out": [{**LEFT_OUT, "subject": 3}]},
+    ],
+)
+def test_research_relevance_reads_nothing_from_a_malformed_record(recorded: object) -> None:
+    assert research_relevance({"research_relevance": recorded}) is None
+
+
+def test_research_relevance_of_a_run_recorded_without_it_is_none() -> None:
+    assert research_relevance({"claim_ids": [], "research_plan_status": "no_findings"}) is None
 
 
 # Each output the evidence gate reads as a pre-update run is one the brief step refuses the same way.

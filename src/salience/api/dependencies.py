@@ -4,10 +4,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from secrets import token_hex
-from typing import Protocol
+from typing import Annotated, Literal, Protocol, Self
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from fastapi import HTTPException, Request, status
+from pydantic import BaseModel, ConfigDict, Field, NonNegativeInt, ValidationError, model_validator
 from temporalio.client import Client
 from temporalio.common import WorkflowIDReusePolicy
 from temporalio.exceptions import WorkflowAlreadyStartedError
@@ -151,6 +152,60 @@ def research_plan_status(output: Mapping[str, object]) -> str | None:
     """
     status = output.get("research_plan_status")
     return status if isinstance(status, str) and status in _RESEARCH_PLAN_STATUSES else None
+
+
+class LeftOutSource(BaseModel):
+    """A source research did not use. Its title and subject are outside text, never put in a summary."""
+
+    model_config = ConfigDict(frozen=True, strict=True)
+
+    title: str
+    source_uri: str
+    verdict: Literal["not_about", "unchecked"]
+    subject: str
+
+
+class ResearchRelevance(BaseModel):
+    """Which of a research run's sources were about its topic (`research_relevance` in the run's output)."""
+
+    model_config = ConfigDict(frozen=True, strict=True)
+
+    outcome: Literal["kept", "none_about_topic", "not_checked"]
+    judge_id: str
+    topic_meaning: str
+    found: NonNegativeInt
+    about: NonNegativeInt
+    not_about: NonNegativeInt
+    unchecked: NonNegativeInt
+    not_considered: NonNegativeInt
+    # A JSON list, so not strictly a tuple; its entries are still read strictly.
+    left_out: Annotated[tuple[LeftOutSource, ...], Field(strict=False)]
+
+    @model_validator(mode="after")
+    def _counts_agree(self) -> Self:
+        """The base says these counts to a person, so they must agree with one another and the outcome."""
+        if self.outcome == "not_checked":
+            # Its sentence gives no count: with no judge at all, there may be nothing to count.
+            agree = self.about == self.not_about == 0
+        else:
+            agree = self.found == self.about + self.not_about + self.unchecked and (
+                self.about > 0 if self.outcome == "kept" else self.about == 0 and self.not_about > 0
+            )
+        if not agree:
+            raise ValueError("the counts do not agree")
+        return self
+
+
+def research_relevance(output: Mapping[str, object]) -> ResearchRelevance | None:
+    """Which sources a research run's output says were about its topic; None when it does not say.
+
+    A run whose sources had no text to judge (the offline source) and one recorded before sources were checked
+    have none. A malformed record counts as none too, so the base never says something it cannot read.
+    """
+    try:
+        return ResearchRelevance.model_validate(output.get("research_relevance"))
+    except ValidationError:
+        return None
 
 
 def _research_brief_and_claims(
