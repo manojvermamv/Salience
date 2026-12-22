@@ -7,14 +7,13 @@ from array import array
 from collections.abc import Iterator, Sequence
 from itertools import pairwise
 from math import sqrt, sumprod
-from operator import sub
 from pathlib import Path
 from statistics import median
 
 from salience.studio.contracts import Check
 from salience.studio.edit.editlist import EditList, Speech
 from salience.studio.edit.ffmpeg import FileRefused, Media, reading
-from salience.studio.edit.measure import BLACK_SECONDS, ClipFacts, facts, is_black, small_pictures, verdict
+from salience.studio.edit.measure import BLACK_SECONDS, ClipFacts, change, facts, is_black, small_pictures, verdict
 from salience.studio.edit.sound import Heard, measure_sound
 
 _NAMES = ("plays", "exact_length", "loudness", "not_black", "clean_joins", "has_speech")
@@ -139,7 +138,7 @@ def _clean_joins(small: Sequence[bytes], joins: Sequence[tuple[int, int, bool]],
 
     A stray picture of another scene, or a black one, makes it change a second time a moment earlier or later.
     """
-    steps = [0.0, *(_change(one, other) for one, other in pairwise(small))]
+    steps = [0.0, *(change(one, other) for one, other in pairwise(small))]
     ends = [0, *(join for join, _, _ in joins), len(small)]
     flashes = []
     for number, (join, reach, _) in enumerate(joins, 1):
@@ -153,11 +152,6 @@ def _clean_joins(small: Sequence[bytes], joins: Sequence[tuple[int, int, bool]],
         "Every shot follows the one before without a flash.",
         f"The picture flashes {'; '.join(flashes[:5])}.",
     )
-
-
-def _change(one: bytes, other: bytes) -> float:
-    total: int = sum(map(abs, map(sub, one, other)))
-    return total / len(one)
 
 
 def _jumps(steps: Sequence[float], side: range, near: range) -> bool:

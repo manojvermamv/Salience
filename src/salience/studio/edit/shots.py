@@ -16,10 +16,19 @@ from secrets import token_hex
 
 from salience.studio.edit.editlist import CutShot, Frame
 from salience.studio.edit.ffmpeg import THREADS, FileRefused, Media
-from salience.studio.edit.measure import SCENES, SHORT_SECONDS, ClipFacts, Track, scene_changes, stretch, track
+from salience.studio.edit.measure import (
+    SCENES,
+    SHORT_SECONDS,
+    ClipFacts,
+    Track,
+    mend_lines,
+    scene_changes,
+    stretch,
+    track,
+)
 
 # What a kept cut looks like. Another value makes every cut anew.
-_MADE_AS = "cut-1 libx264 veryfast crf14"
+_MADE_AS = "cut-2 libx264 veryfast crf14"
 _ENCODE = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "14", "-bf", "0", "-threads", str(THREADS)]
 _KEPT = re.compile(r"[0-9a-f]{64}-(\d+)-(\d+)-(\d+)-(\d+)-([0-9a-f]{64})\.mp4")
 # How a video's colours are marked, so that every player shows them alike.
@@ -88,8 +97,9 @@ async def _cut(
     """Make the file. Gives how many spare pictures it starts with, how many it has in all, and what was said."""
     before = min(spare, int(shot.start_seconds * frame.fps + 1e-3))
     wanted = before + shot.frames + spare
-    begins = shot.start_seconds - before / frame.fps
-    inputs, stretched = stretch(clip, shot.clip, max(0.0, begins), wanted, frame.fps)
+    begins = max(0.0, shot.start_seconds - before / frame.fps)
+    lines = await mend_lines(media, clip, shot.clip, begins, wanted / frame.fps)
+    inputs, stretched = stretch(clip, shot.clip, begins, wanted, frame.fps, first=lines)
     size = f"scale={frame.width}:{frame.height}:flags=lanczos{clip.colours}:out_color_matrix=bt709:out_range=tv"
     look = f"{stretched},{_crop(clip.facts, frame, shot.focus)},{size},format=yuv420p,{HD_COLOURS},{SCENES}"
     hard = 120 + clip.facts.seconds + 30 * wanted / frame.fps

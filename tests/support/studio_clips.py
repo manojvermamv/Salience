@@ -141,6 +141,33 @@ def numbers(path: Path, *more: object) -> list[int]:
     return found
 
 
+def moving_bar(path: Path, *, fields: str | None, codec: tuple[str, ...] = H264, tag: str = "prog") -> Path:
+    """Two seconds of a white bar that moves over grey, 30 a second. With `fields`, "tff" or "bff", the even and the
+    odd lines of each picture show different moments, as in old television. `tag` is what the file says about that.
+    """
+    bar = "color=white:s=40x160:r=60[bar];[0][bar]overlay=x='mod(n*5,280)':y=40:shortest=1"
+    fold = f"interlace=scan={fields}:lowpass=0" if fields else "fps=30"
+    grey = ("-f", "lavfi", "-i", "color=0x505050:s=320x240:r=60:d=2")
+    ffmpeg(*grey, "-filter_complex", f"{bar},{fold},setfield={tag},format=yuv420p", *codec, path)
+    return path
+
+
+def combs(path: Path) -> float:
+    """How much neighbouring lines differ where every second line is alike: 0 for whole pictures."""
+    done = subprocess.run(
+        [str(FFMPEG), "-v", "error", "-nostdin", "-ss", "0.5", "-i", f"file:{path}", "-map", "0:V:0"]
+        + ["-frames:v", "5", "-vf", "format=gray", "-f", "rawvideo", "-"],
+        capture_output=True,
+        timeout=60,
+    )
+    width = int(ffprobe(path, "stream=width", "-select_streams", "v")[0])
+    lines = [done.stdout[at : at + width] for at in range(0, len(done.stdout), width)]
+    apart = 0
+    for one, two, three in zip(lines, lines[1:], lines[2:], strict=False):
+        apart += sum(max(0, abs(a - b) - abs(a - c)) for a, b, c in zip(one, two, three, strict=True))
+    return apart / len(done.stdout)
+
+
 def colour_at(path: Path, x: float, y: float, seconds: float = 0) -> tuple[int, int, int]:
     """The red, green and blue at one place of one picture. `x` and `y` run from 0 to 1."""
     done = subprocess.run(

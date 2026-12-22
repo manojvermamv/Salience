@@ -27,11 +27,13 @@ from support.studio_clips import (
     H264,
     MIXED,
     colour_at,
+    combs,
     ffmpeg,
     ffprobe,
     grey_levels,
     level,
     moving,
+    moving_bar,
     needs_ffmpeg,
     numbered,
     numbers,
@@ -234,6 +236,34 @@ async def test_a_transport_stream_is_cut_at_the_asked_picture(tmp_path: Path) ->
     await render(tmp_path, shot(clip, 1.0, 40))
 
     assert numbers(tmp_path / "out.mp4") == list(range(30, 70))
+
+
+INTERLACED = (*H264, "-flags", "+ildct+ilme", "-x264opts")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kind", "fields", "codec", "tag"),
+    [
+        ("mp4", "tff", (*INTERLACED, "tff=1"), "tff"),
+        ("mp4", "bff", (*INTERLACED, "bff=1"), "bff"),
+        ("ts", "tff", ("-c:v", "mpeg2video", "-flags", "+ildct+ilme", "-b:v", "8M"), "tff"),
+        ("mp4", "tff", H264, "prog"),
+        ("mp4", "bff", (*INTERLACED, "tff=1"), "tff"),
+    ],
+    ids=["even lines first", "odd lines first", "broadcast", "not marked", "marked the wrong way round"],
+)
+async def test_old_television_pictures_come_out_whole(
+    tmp_path: Path, kind: str, fields: str, codec: tuple[str, ...], tag: str
+) -> None:
+    clip = moving_bar(tmp_path / f"clip.{kind}", fields=fields, codec=codec, tag=tag)
+    assert combs(clip) > 1
+
+    edit = EditList(Frame(320, 240), (shot(clip, 0.2, 45),))
+    await render_master(MEDIA, edit, tmp_path / "out.mp4", tmp_path / "cache", on_progress=None)
+
+    assert combs(tmp_path / "out.mp4") < 0.1
+    assert len(grey_levels(tmp_path / "out.mp4")) == 45
 
 
 # --- Joins

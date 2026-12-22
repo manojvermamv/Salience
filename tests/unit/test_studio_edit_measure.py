@@ -6,7 +6,7 @@ import pytest
 
 from salience.studio.contracts import Check
 from salience.studio.edit.ffmpeg import EditFailed, Media
-from salience.studio.edit.measure import check_clip, cuts, facts, pictures
+from salience.studio.edit.measure import check_clip, cuts, facts, mend_lines, pictures, track
 from support.studio_clips import (
     FFMPEG,
     FFPROBE,
@@ -15,6 +15,7 @@ from support.studio_clips import (
     ffmpeg,
     ffprobe,
     moving,
+    moving_bar,
     needs_ffmpeg,
     numbered,
     numbers,
@@ -267,6 +268,32 @@ async def test_a_full_disk_is_not_the_clips_fault(tmp_path: Path) -> None:
 
     with pytest.raises(EditFailed, match="disk"):
         await check_clip(full, clip, start_seconds=0, seconds=1, needs_motion=True)
+
+
+# --- Old television
+
+MARKED = (*H264, "-flags", "+ildct+ilme", "-x264opts", "tff=1")
+
+
+@pytest.mark.parametrize("source", ["testsrc2=s=720x480:r=30", "mandelbrot=s=720x480:r=30", "life=s=720x480:r=30"])
+async def test_whole_pictures_marked_as_old_television_are_left_alone(tmp_path: Path, source: str) -> None:
+    # In the first of these, thin lines move up and down, which looks much like two moments in one picture.
+    clip = tmp_path / "clip.mp4"
+    ffmpeg("-f", "lavfi", "-i", source, "-t", "1.5", *MARKED, clip)
+    assert ffprobe(clip, "stream=field_order") == ["tt"]
+
+    assert await mend_lines(MEDIA, await track(MEDIA, clip), clip, 0, 1.2) == ""
+
+
+@pytest.mark.parametrize("fields", ["tff", "bff"])
+@pytest.mark.parametrize("grain", [0, 12])
+async def test_two_moments_in_one_picture_are_found_without_a_mark(tmp_path: Path, fields: str, grain: int) -> None:
+    whole = moving_bar(tmp_path / "whole.mp4", fields=fields)
+    ffmpeg("-i", whole, "-vf", f"noise=alls={grain}:allf=t", *H264, tmp_path / "clip.mp4")
+
+    mend = await mend_lines(MEDIA, await track(MEDIA, tmp_path / "clip.mp4"), tmp_path / "clip.mp4", 0.2, 1.2)
+
+    assert f"parity={fields}" in mend
 
 
 # --- Scenes and pictures

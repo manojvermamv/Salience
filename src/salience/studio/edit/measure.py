@@ -11,6 +11,7 @@ import tempfile
 from collections.abc import Sequence
 from contextlib import suppress
 from dataclasses import dataclass
+from itertools import pairwise
 from math import isfinite
 from operator import sub
 from pathlib import Path
@@ -34,6 +35,8 @@ _DARK = bytes(level <= 25 for level in range(256))
 _BLACK_SHARE = 0.98
 SCENES = "scdet=t=10"
 _SCENE_CHANGE = re.compile(r"^\[Parsed_scdet_\d+ @ .*lavfi\.scd\.time: *([0-9.]+)")
+_LINES = re.compile(r"^\[Parsed_idet_\d+ @ .*Single frame detection: *TFF: *(\d+) *BFF: *(\d+) *Progressive: *(\d+)")
+_TWO_MOMENTS = 0.3
 _BY = "ffmpeg"
 
 
@@ -100,18 +103,52 @@ async def track(media: Media, path: Path) -> Track:
     )
 
 
-def stretch(clip: Track, path: Path, start_seconds: float, frames: int, fps: int) -> tuple[list[str | Path], str]:
+def stretch(
+    clip: Track, path: Path, start_seconds: float, frames: int, fps: int, *, first: str = ""
+) -> tuple[list[str | Path], str]:
     """The arguments and the filters that give exactly the pictures of one stretch, at `fps`, counted from 0.
 
-    There are fewer than `frames` only where the clip's picture ends sooner.
+    There are fewer than `frames` only where the clip's picture ends sooner. `first` is a filter for the clip's own
+    pictures, before their rate or anything else is changed.
     """
-    start, length = f"{start_seconds:.6f}", f"{frames / fps + 1:.6f}"
+    inputs, own = _own_pictures(clip, path, start_seconds, frames / fps + 1)
+    return inputs, f"{own},{first + ',' if first else ''}fps={fps}:start_time=0,trim=end_frame={frames}"
+
+
+def _own_pictures(clip: Track, path: Path, start_seconds: float, seconds: float) -> tuple[list[str | Path], str]:
+    """The arguments and the filters that give a part of the clip as it is, counted from 0."""
+    start, length = f"{start_seconds:.6f}", f"{seconds:.6f}"
     # A clip can change its size on the way. FFmpeg would then start the filters, and their counting, all over.
     whole = ["-reinit_filter", "0", *reading(path)]
-    rate = f"scale={clip.stored[0]}:{clip.stored[1]},fps={fps}:start_time=0,trim=end_frame={frames}"
+    size = f"scale={clip.stored[0]}:{clip.stored[1]}"
     if clip.jumps:
-        return ["-ss", start, "-t", length, *whole], rate
-    return whole, f"trim=start={start}:duration={length},setpts=PTS-{start}/TB,{rate}"
+        return ["-ss", start, "-t", length, *whole], size
+    return whole, f"trim=start={start}:duration={length},setpts=PTS-{start}/TB,{size}"
+
+
+async def mend_lines(media: Media, clip: Track, path: Path, start_seconds: float, seconds: float) -> str:
+    """The filter that a part of old television needs, in which every second line shows a later moment. Else "".
+
+    It is the pictures that tell. The file's own mark is often lost when film is stored anew, and sometimes wrong.
+    """
+    inputs, own = _own_pictures(clip, path, start_seconds, seconds)
+    hard = 120 + clip.facts.seconds + 20 * seconds
+    # Sideways, a smaller picture has less grain and just as many lines.
+    look = ["-map", "0:V:0", "-vf", f"{own},scale=iw/4:ih:flags=area,idet", "-f", "null", "-"]
+    ran = await media.run([*inputs, *look], hard_seconds=hard)
+    found = [counts for line in ran.said if (counts := _LINES.match(line))]
+    if not found:
+        return ""
+    even, odd, whole = map(int, found[-1].groups())
+    if max(even, odd) < max(5, 4 * min(even, odd), 0.2 * (even + odd + whole)):
+        return ""
+    parity = f"parity={'tff' if even > odd else 'bff'}:deint=all"
+    # A thin line that moves up or down can look the same. So take each picture apart into its two halves: only in old
+    # television does as much move between the halves of one picture as from there to the next.
+    _, halves = await small_pictures(media, inputs, f"{own},bwdif=mode=send_field:{parity}", hard)
+    steps = [change(one, other) for one, other in pairwise(halves)]
+    inside, between = sum(steps[2:-2:2]), sum(steps[3:-2:2])
+    return f"bwdif=mode=send_frame:{parity}" if inside > _TWO_MOMENTS * between else ""
 
 
 async def check_clip(
@@ -218,6 +255,12 @@ def difference(one: bytes, other: bytes) -> int:
     """How much the square that changed most has changed, from 0 to 255."""
     most: int = max(map(abs, map(sub, one, other)))
     return most
+
+
+def change(one: bytes, other: bytes) -> float:
+    """How much the picture as a whole has changed, from 0 to 255."""
+    total: int = sum(map(abs, map(sub, one, other)))
+    return total / len(one)
 
 
 def _not_black(small: Sequence[bytes]) -> Check:
