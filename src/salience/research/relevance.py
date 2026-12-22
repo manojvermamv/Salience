@@ -56,7 +56,7 @@ class RelevanceReport:
 
 
 class RelevanceJudgeUnavailable(RuntimeError):
-    """The judge could not run at all, so no source was judged."""
+    """The judge could not run or gave no usable answer, so no source was judged."""
 
 
 class RelevanceJudge(Protocol):
@@ -100,7 +100,7 @@ class CommandRelevanceJudge(RelevanceJudge):
     Any model can sit behind the program. It is run without a shell and is not trusted to behave.
     """
 
-    def __init__(self, command: Path, *, time_budget_seconds: int = 25, grace_seconds: int = 3) -> None:
+    def __init__(self, command: Path, *, time_budget_seconds: int = 40, grace_seconds: int = 3) -> None:
         self._command = command
         self._time_budget_seconds = time_budget_seconds
         self._grace_seconds = grace_seconds

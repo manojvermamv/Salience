@@ -20,7 +20,7 @@
 ## Program contract (Tasks 1 and 2)
 
 Request, on stdin:
-`{"contract_version": "RelevanceRequest@v1", "topic": "…", "objective": "…", "language": "en", "time_budget_seconds": 25, "sources": [{"title": "…", "text": "…"}]}`
+`{"contract_version": "RelevanceRequest@v1", "topic": "…", "objective": "…", "language": "en", "time_budget_seconds": 40, "sources": [{"title": "…", "text": "…"}]}`
 
 Result, on stdout, exit 0:
 `{"contract_version": "RelevanceResult@v1", "judge_id": "…", "topic_meaning": "…", "verdicts": [{"verdict": "about", "subject": "…"}]}`
@@ -41,7 +41,7 @@ There is one verdict per source, in order. A source not reached within the time 
 
 **Files:** modify `src/salience/research/relevance.py` (keep the contract as it is); create `tests/unit/test_relevance.py`; modify `pyproject.toml` (strict list) and `tests/unit/test_base_typing.py`.
 
-**Produces:** `class CommandRelevanceJudge(RelevanceJudge)` with `__init__(self, command: Path, *, time_budget_seconds: int = 25, grace_seconds: int = 3)`.
+**Produces:** `class CommandRelevanceJudge(RelevanceJudge)` with `__init__(self, command: Path, *, time_budget_seconds: int = 40, grace_seconds: int = 3)`.
 
 - Runs the absolute path directly with `asyncio.create_subprocess_exec` and no shell. Its environment holds only `HOME`, `PATH`, `TMPDIR` and `LANG`, when set.
 - Raises `RelevanceJudgeUnavailable` with a short plain message for: not absolute or not executable, cannot start, non-zero exit, over budget plus grace, over 1 MB of output, bad JSON, wrong version, wrong count, unknown verdict. Pydantic models validate the result. Stderr is never put in the message.

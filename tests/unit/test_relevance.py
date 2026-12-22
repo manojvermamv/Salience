@@ -100,7 +100,7 @@ async def test_sends_the_request_and_returns_the_report(tmp_path: Path) -> None:
         "topic": "Edge AI",
         "objective": "Explain AI that runs on devices",
         "language": "en",
-        "time_budget_seconds": 25,
+        "time_budget_seconds": 40,
         "sources": [
             {"title": "On-device models", "text": "Chips now run models locally."},
             {"title": "A hiring edge", "text": "Job skills."},

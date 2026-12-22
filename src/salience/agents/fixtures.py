@@ -49,7 +49,7 @@ def fixture_agent_service(
             effect_classification="read",
             supports_sync=True,
             supports_async=True,
-            # A video search may take 60 seconds and judging its sources about 30 more.
+            # Reading the feeds may take 60 seconds and judging their sources 43 more.
             timeout_seconds=110,
         )
     )
