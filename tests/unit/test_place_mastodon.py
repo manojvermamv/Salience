@@ -506,6 +506,11 @@ async def test_another_account_or_server_does_not_make_a_post_disappear(
             assert (standing.state, standing.reason) == ("unknown", said)
         assert (await other.numbers(handle)).likes is None
     assert len(service.posts) == 1 and not any("DELETE" in each for each in writes(service))
+    # The same number on another server is somebody else's post.
+    service.username = "skyfacts"
+    foreign = handle.replace("sky.example", "other.example")
+    assert (await place.look(post, "one", KeptNotes(), foreign, SINCE)).state == "unknown"
+    assert (await place.numbers(foreign)).likes is None
 
 
 @pytest.mark.asyncio

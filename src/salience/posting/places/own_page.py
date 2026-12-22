@@ -382,6 +382,8 @@ def _claimed(path: Path, key: str) -> str | None:
     if not path.exists():
         return None
     with closing(_open(path)) as database:
+        if database.execute("SELECT 1 FROM sqlite_master WHERE name = 'keys'").fetchone() is None:
+            return None  # another worker is just beginning to keep keys
         row = database.execute("SELECT slug FROM keys WHERE key = ?", (_key_name(key),)).fetchone()
     return None if row is None else str(row[0])
 

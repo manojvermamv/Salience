@@ -113,6 +113,17 @@ async def test_the_same_key_makes_one_page_even_at_the_same_moment(
 
 
 @pytest.mark.asyncio
+async def test_keys_that_another_worker_is_just_beginning_to_keep(
+    place: OwnPage, folder: Path, tmp_path: Path
+) -> None:
+    folder.mkdir()
+    (folder / "keys.sqlite3").touch()  # made, but with nothing in it yet
+    post = a_post(tmp_path / "made")
+    assert (await place.look(post, "one", KeptNotes(), None, SINCE)).state == "not_there"
+    assert (await place.send(post, "one", KeptNotes())).state == "live"
+
+
+@pytest.mark.asyncio
 async def test_a_page_that_only_looks_alike_is_shown_but_never_taken(place: OwnPage, tmp_path: Path) -> None:
     post = a_post(tmp_path / "made")
     other = await place.send(post, "another key", KeptNotes())
