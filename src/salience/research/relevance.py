@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import signal
 from collections.abc import Sequence
@@ -74,7 +75,11 @@ _JUDGE_ID_LIMIT = 200
 _SUBJECT_LIMIT = 200
 _MEANING_LIMIT = 400
 _OUTPUT_LIMIT = 1_000_000
+_SAID_LIMIT = 300
 _REAP_SECONDS = 1.0
+_EXIT_POLL_SECONDS = 0.01
+
+logger = logging.getLogger(__name__)
 
 
 class _ResultVerdict(BaseModel):
@@ -119,12 +124,16 @@ class CommandRelevanceJudge(RelevanceJudge):
         except ValidationError:
             # The error quotes the program's output, so it is not chained.
             raise RelevanceJudgeUnavailable(f"the relevance judge's answer was not a {_RESULT_VERSION}") from None
+        judge_id = _cut(result.judge_id, _JUDGE_ID_LIMIT)
+        if not judge_id:
+            # An empty id means that no judge ran.
+            raise RelevanceJudgeUnavailable(f"the relevance judge's answer was not a {_RESULT_VERSION}")
         if len(result.verdicts) != len(sources):
             raise RelevanceJudgeUnavailable(
                 f"the relevance judge gave {len(result.verdicts)} verdicts for {len(sources)} sources"
             )
         return RelevanceReport(
-            judge_id=_cut(result.judge_id, _JUDGE_ID_LIMIT),
+            judge_id=judge_id,
             topic_meaning=_cut(result.topic_meaning, _MEANING_LIMIT),
             verdicts=tuple(
                 SourceVerdict(item.verdict, _cut(item.subject, _SUBJECT_LIMIT)) for item in result.verdicts
@@ -133,14 +142,14 @@ class CommandRelevanceJudge(RelevanceJudge):
 
     async def _run(self, request: bytes) -> bytes:
         command = self._command
-        if not (command.is_absolute() and command.is_file() and os.access(command, os.X_OK)):
+        if not (command.is_absolute() and os.path.isfile(command) and os.access(command, os.X_OK)):
             raise RelevanceJudgeUnavailable("the relevance judge must be an absolute path to an executable file")
         try:
             process = await asyncio.create_subprocess_exec(
                 command,
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.PIPE,
                 env={name: os.environ[name] for name in _PASSED_ENVIRONMENT if name in os.environ},
                 # Its own process group, so that whatever it starts can be killed with it.
                 start_new_session=True,
@@ -148,18 +157,25 @@ class CommandRelevanceJudge(RelevanceJudge):
         except OSError:
             raise RelevanceJudgeUnavailable("the relevance judge could not be started") from None
 
-        finished = False
+        said = asyncio.create_task(_first_bytes(process))
         try:
             async with asyncio.timeout(self._time_budget_seconds + self._grace_seconds):
                 output = await _exchange(process, request)
+                # Waiting would also wait for stderr to close, which something the program started can hold
+                # open. So watch for the exit itself, then end the group, which closes it.
+                while process.returncode is None:
+                    await asyncio.sleep(_EXIT_POLL_SECONDS)
+                _kill_group(process)
+                reason = await said
                 status = await process.wait()
-            finished = True
         except TimeoutError:
             raise RelevanceJudgeUnavailable("the relevance judge took too long") from None
         finally:
-            if not finished:
-                await _kill(process)
+            said.cancel()
+            await _kill(process)
         if status != 0:
+            # For the operator's log only. It is the program's own text, so it is quoted and goes nowhere else.
+            logger.warning("the relevance judge exited with status %s and said %r", status, reason)
             raise RelevanceJudgeUnavailable(f"the relevance judge failed with exit status {status}")
         return output
 
@@ -178,9 +194,22 @@ async def _exchange(process: asyncio.subprocess.Process, request: bytes) -> byte
     return bytes(output)
 
 
-async def _kill(process: asyncio.subprocess.Process) -> None:
+async def _first_bytes(process: asyncio.subprocess.Process) -> bytes:
+    """Reads all the program says on stderr, so that it is never blocked, and keeps only the start."""
+    assert process.stderr is not None
+    kept = b""
+    while chunk := await process.stderr.read(65_536):
+        kept += chunk[: _SAID_LIMIT - len(kept)]
+    return kept
+
+
+def _kill_group(process: asyncio.subprocess.Process) -> None:
     with suppress(ProcessLookupError, PermissionError):
         os.killpg(process.pid, signal.SIGKILL)
+
+
+async def _kill(process: asyncio.subprocess.Process) -> None:
+    _kill_group(process)
     # Waiting also waits for the pipes to close. A process that left the group can hold one open, so
     # the wait is bounded: the program itself is already dead and the loop reaps it regardless.
     with suppress(TimeoutError):

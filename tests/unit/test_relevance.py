@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import signal
 import sys
 import textwrap
 import time
+import tracemalloc
 from pathlib import Path
 
 import pytest
@@ -346,3 +348,117 @@ async def test_a_process_out_of_reach_cannot_hold_up_the_judgement(tmp_path: Pat
     finally:
         os.kill(await pid_from(pid_file), signal.SIGKILL)
     await asyncio.sleep(0.05)
+
+
+@pytest.mark.asyncio
+async def test_a_command_in_a_folder_the_worker_cannot_enter(tmp_path: Path) -> None:
+    folder = tmp_path / "private"
+    folder.mkdir()
+    command = answering(folder, GOOD)
+    folder.chmod(0)
+    try:
+        with pytest.raises(RelevanceJudgeUnavailable, match="absolute path to an executable file"):
+            await judge(command)
+    finally:
+        folder.chmod(0o755)
+
+
+@pytest.mark.asyncio
+async def test_a_command_path_that_is_too_long(tmp_path: Path) -> None:
+    with pytest.raises(RelevanceJudgeUnavailable, match="absolute path to an executable file"):
+        await judge(tmp_path / ("j" * 5000))
+
+
+@pytest.mark.asyncio
+async def test_the_start_of_what_a_failing_program_said_is_logged(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    command = program(
+        tmp_path,
+        """
+        sys.stdin.read()
+        sys.stderr.write("the model is away\\n\\x1b[2J" + "x" * 900)
+        sys.exit(3)
+        """,
+    )
+
+    with pytest.raises(RelevanceJudgeUnavailable) as raised:
+        await judge(command)
+
+    assert str(raised.value) == "the relevance judge failed with exit status 3"
+    (record,) = [entry for entry in caplog.records if entry.name == "salience.research.relevance"]
+    assert record.levelno == logging.WARNING
+    said = (b"the model is away\n\x1b[2J" + b"x" * 900)[:300]
+    assert record.args == (3, said)
+    # Quoted, so that a program cannot forge log lines or drive the operator's terminal.
+    assert repr(said) in record.getMessage()
+    assert "\x1b" not in record.getMessage() and "\n" not in record.getMessage()
+
+
+@pytest.mark.asyncio
+async def test_a_flood_on_stderr_neither_hangs_nor_grows_memory(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    command = program(
+        tmp_path,
+        """
+        sys.stdin.read()
+        for _ in range(500):
+            sys.stderr.write("y" * 65536)
+        sys.exit(1)
+        """,
+    )
+    tracemalloc.start()
+    try:
+        with pytest.raises(RelevanceJudgeUnavailable, match="exit status 1"):
+            await judge(command)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert peak < 4_000_000
+    assert [entry.args for entry in caplog.records if entry.name == "salience.research.relevance"] == [
+        (1, b"y" * 300)
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [0, 1])
+@pytest.mark.parametrize("keeps_stderr", [False, True])
+async def test_nothing_the_program_started_outlives_its_exit(tmp_path: Path, status: int, keeps_stderr: bool) -> None:
+    pid_file = tmp_path / "pid"
+    command = program(
+        tmp_path,
+        f"""
+        sys.stdin.read()
+        child = subprocess.Popen(
+            ["/bin/sleep", "30"], stdout=subprocess.DEVNULL, stderr=None if {keeps_stderr} else subprocess.DEVNULL
+        )
+        open({str(pid_file)!r}, "w").write(str(child.pid))
+        sys.stdout.write({json.dumps(GOOD)!r})
+        sys.exit({status})
+        """,
+    )
+    started = time.monotonic()
+
+    try:
+        if status:
+            with pytest.raises(RelevanceJudgeUnavailable, match="exit status 1"):
+                await judge(command)
+        else:
+            assert (await judge(command)).judge_id == "test-judge"
+        assert time.monotonic() - started < 3
+        assert await gone(await pid_from(pid_file))
+    finally:
+        pid = await pid_from(pid_file)
+        if alive(pid):
+            os.kill(pid, signal.SIGKILL)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("judge_id", ["", "\0"])
+async def test_a_result_must_name_its_judge(tmp_path: Path, judge_id: str) -> None:
+    command = answering(tmp_path, {**GOOD, "judge_id": judge_id})
+
+    with pytest.raises(RelevanceJudgeUnavailable, match="not a RelevanceResult@v1"):
+        await judge(command)
