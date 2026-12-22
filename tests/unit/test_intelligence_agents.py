@@ -1,11 +1,22 @@
 import pytest
+from datetime import UTC, datetime
 from uuid import uuid4
+
+from support.video_fixtures import VIDEO_INTENT, ScriptedJudge
 
 from salience.agents.execution import AgentExecutionContext, AgentInvocation
 from salience.agents.fixtures import fixture_agent_service
 from salience.agents.intelligence import BrowserResearchAgentRuntime
 from salience.browser.contracts import BrowserResearchRequest, BrowserResearchResult
 from salience.observability.tracing import TraceContext
+from salience.research.contracts import ResearchFinding
+from salience.research.relevance import (
+    RelevanceJudgeUnavailable,
+    RelevanceReport,
+    RelevanceTopic,
+    SourceText,
+    SourceVerdict,
+)
 
 
 @pytest.mark.asyncio
@@ -109,3 +120,230 @@ async def test_normalize_links_shared_item_ids_to_their_own_source():
     assert {(call.kwargs["source_id"], call.kwargs["evidence_id"]) for call in links} == {
         ("a", "evidence-a"), ("b", "evidence-b"),
     }
+
+
+def _finding(key: str, title: str | None = None, summary: str | None = None, uri: str | None = None) -> ResearchFinding:
+    return ResearchFinding(
+        source_uri=uri or f"https://feeds.example/{key}",
+        fetched_at=datetime(2026, 12, 22, tzinfo=UTC),
+        content={"title": title, "summary": summary},
+        source_identity=key,
+    )
+
+
+class _Feed:
+    def __init__(self, *findings: ResearchFinding) -> None:
+        self._findings = list(findings)
+
+    async def research(self, niche):
+        return self._findings
+
+    async def research_video(self, request):
+        return self._findings
+
+
+class _Judge:
+    """Returns the given verdicts whatever it is asked, or raises the given failure."""
+
+    def __init__(self, *verdicts: str, failure: Exception | None = None) -> None:
+        self._verdicts, self._failure = verdicts, failure
+
+    async def judge(self, topic, sources):
+        if self._failure is not None:
+            raise self._failure
+        return RelevanceReport("fixed", "a meaning", tuple(SourceVerdict(v) for v in self._verdicts))
+
+
+async def _research(connector, judge, niche="Edge AI", video=True):
+    service = fixture_agent_service(research_connector=connector, relevance_judge=judge)
+    invocation = {"niche": niche, **({"video_intent": VIDEO_INTENT} if video else {})}
+    return (await service.invoke(AgentInvocation("research_agent", invocation))).output
+
+
+def _kept(output) -> list[str]:
+    return [finding["source_identity"] for finding in output["findings"]]
+
+
+COMPUTING = _finding("computing", "Edge AI deployments rise", "Models now run on devices near the sensors.")
+ADVANTAGE = _finding("advantage", "Skill stacking is the new hiring edge", "AI skills give applicants an advantage.")
+
+
+@pytest.mark.asyncio
+async def test_only_sources_about_the_topic_are_used() -> None:
+    judge = ScriptedJudge(lambda source: "devices" in source.text)
+
+    output = await _research(_Feed(ADVANTAGE, COMPUTING), judge)
+
+    assert _kept(output) == ["computing"]
+    assert output["research_plan"]["status"] == "findings_unreviewed"
+    assert output["relevance"] == {
+        "outcome": "kept",
+        "judge_id": "scripted",
+        "topic_meaning": "The scripted meaning of Edge AI",
+        "found": 2,
+        "about": 1,
+        "not_about": 1,
+        "unchecked": 0,
+        "not_considered": 0,
+        "left_out": [{
+            "title": "Skill stacking is the new hiring edge",
+            "source_uri": "https://feeds.example/advantage",
+            "verdict": "not_about",
+            "subject": "Subject of Skill stacking is the new hiring edge",
+        }],
+    }
+    assert judge.asked == [(
+        RelevanceTopic("Edge AI", VIDEO_INTENT["objective"], "en"),
+        (
+            SourceText("Skill stacking is the new hiring edge", "AI skills give applicants an advantage."),
+            SourceText("Edge AI deployments rise", "Models now run on devices near the sensors."),
+        ),
+    )]
+
+
+@pytest.mark.asyncio
+async def test_the_judge_is_given_the_intent_language() -> None:
+    judge = ScriptedJudge(lambda source: True)
+    service = fixture_agent_service(research_connector=_Feed(COMPUTING), relevance_judge=judge)
+
+    await service.invoke(AgentInvocation(
+        "research_agent", {"niche": "Edge AI", "video_intent": {**VIDEO_INTENT, "language": "pt-BR"}},
+    ))
+
+    assert judge.asked[0][0].language == "pt-BR"
+
+
+@pytest.mark.asyncio
+async def test_a_goal_without_a_video_intent_is_checked_against_its_niche() -> None:
+    judge = ScriptedJudge(lambda source: "devices" in source.text)
+
+    output = await _research(_Feed(ADVANTAGE, COMPUTING), judge, video=False)
+
+    assert _kept(output) == ["computing"]
+    assert output["relevance"]["outcome"] == "kept"
+    assert judge.asked[0][0] == RelevanceTopic("Edge AI", "", "en")
+
+
+@pytest.mark.asyncio
+async def test_no_source_about_the_topic_leaves_no_finding() -> None:
+    output = await _research(_Feed(ADVANTAGE), ScriptedJudge(lambda source: False))
+
+    assert output["findings"] == []
+    assert output["research_plan"]["status"] == "no_findings"
+    assert output["relevance"]["outcome"] == "none_about_topic"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "judge",
+    [None, _Judge(failure=RelevanceJudgeUnavailable("no model")), _Judge("about"), _Judge("about", "about", "about")],
+    ids=["no-judge", "unavailable", "too-few-verdicts", "too-many-verdicts"],
+)
+async def test_a_check_that_could_not_run_uses_no_source(judge) -> None:
+    output = await _research(_Feed(COMPUTING, ADVANTAGE), judge)
+
+    assert output["findings"] == []
+    assert output["research_plan"]["status"] == "no_findings"
+    relevance = output["relevance"]
+    assert {key: value for key, value in relevance.items() if key != "left_out"} == {
+        "outcome": "not_checked",
+        "judge_id": "",
+        "topic_meaning": "",
+        "found": 2,
+        "about": 0,
+        "not_about": 0,
+        "unchecked": 2,
+        "not_considered": 0,
+    }
+    assert [(item["verdict"], item["subject"]) for item in relevance["left_out"]] == [("unchecked", "")] * 2
+
+
+@pytest.mark.asyncio
+async def test_a_judge_that_could_check_no_source_is_not_a_check() -> None:
+    output = await _research(_Feed(COMPUTING, ADVANTAGE), _Judge("unchecked", "unchecked"))
+
+    assert output["findings"] == []
+    assert output["relevance"]["outcome"] == "not_checked"
+    assert output["relevance"]["judge_id"] == "fixed"
+
+
+@pytest.mark.asyncio
+async def test_sources_that_could_not_be_checked_are_left_out_and_counted() -> None:
+    output = await _research(_Feed(COMPUTING, ADVANTAGE), _Judge("about", "unchecked"))
+
+    assert _kept(output) == ["computing"]
+    assert (output["relevance"]["outcome"], output["relevance"]["unchecked"]) == ("kept", 1)
+    assert [item["verdict"] for item in output["relevance"]["left_out"]] == ["unchecked"]
+
+
+@pytest.mark.asyncio
+async def test_a_finding_without_text_is_not_judged() -> None:
+    judge = ScriptedJudge(lambda source: False)
+
+    output = await _research(_Feed(_finding("bare", " ", None)), judge)
+
+    assert _kept(output) == ["bare"]
+    assert "relevance" not in output
+    assert judge.asked == []
+
+
+@pytest.mark.asyncio
+async def test_findings_without_text_pass_next_to_judged_ones() -> None:
+    judge = ScriptedJudge(lambda source: True)
+    feed = _Feed(_finding("title-only", title="Edge AI"), _finding("bare"), _finding("summary-only", summary="Edge AI"))
+
+    output = await _research(feed, judge)
+
+    assert _kept(output) == ["title-only", "bare", "summary-only"]
+    assert output["relevance"]["found"] == 2
+    assert judge.asked[0][1] == (SourceText("Edge AI", ""), SourceText("", "Edge AI"))
+
+
+@pytest.mark.asyncio
+async def test_twenty_candidates_are_judged_those_with_most_main_words_first() -> None:
+    # One main word each, then two sources with both, late in the feed.
+    feed = _Feed(
+        *[_finding(f"one-{index}", "An edge story") for index in range(22)],
+        _finding("both-a", "Edge", "AI"),
+        _finding("both-b", "AI at the edge"),
+    )
+    judge = ScriptedJudge(lambda source: True)
+
+    output = await _research(feed, judge)
+
+    # The cap picks by main words, ties in feed order; what is kept stays in feed order.
+    assert _kept(output) == [f"one-{index}" for index in range(18)] + ["both-a", "both-b"]
+    assert [source.title for source in judge.asked[0][1]][:2] == ["Edge", "AI at the edge"]
+    assert output["relevance"]["found"] == 20
+    assert output["relevance"]["not_considered"] == 4
+    assert output["relevance"]["left_out"] == []
+
+
+@pytest.mark.asyncio
+async def test_left_out_holds_only_judged_sources_cut_short_and_without_url_secrets() -> None:
+    long = "Edge " + "x" * 300
+    feed = _Feed(*[
+        _finding(f"s{index}", long, uri=f"https://name:secret@feeds.example/{index}?key=secret#part")
+        for index in range(21)
+    ])
+
+    output = await _research(feed, _LongSubjectJudge())
+
+    left_out = output["relevance"]["left_out"]
+    assert len(left_out) == 20
+    assert left_out[0] == {
+        "title": long[:200],
+        "source_uri": "https://feeds.example/0",
+        "verdict": "not_about",
+        "subject": "y" * 200,
+    }
+
+
+class _LongSubjectJudge:
+    async def judge(self, topic, sources):
+        return RelevanceReport("fixed", "a meaning", tuple(SourceVerdict("not_about", "y" * 300) for _ in sources))
+
+
+def test_research_has_time_to_search_and_judge() -> None:
+    # A video search may take 60 seconds and the command judge 28; the default agent limit is 30.
+    assert fixture_agent_service().describe_agent("research_agent").timeout_seconds == 110

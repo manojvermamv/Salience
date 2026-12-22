@@ -260,31 +260,25 @@ async def _video_research_ids(topic: str, items: str) -> list[str]:
 
 
 @pytest.mark.asyncio
-async def test_video_research_ignores_connecting_words():
-    items = """<item><title>Skill stacking becomes new hiring edge in the AI era</title>
-      <description>Employers want technology skills.</description>
-      <guid>hiring</guid><link>https://feeds.example/1</link></item>"""
+async def test_video_research_keeps_an_item_with_any_main_word():
+    items = """<item><title>Skill stacking becomes new hiring edge</title>
+      <guid>one-word</guid><link>https://feeds.example/1</link></item>
+      <item><title>Gardens</title><description>Patios and the technology of an era.</description>
+      <guid>in-summary</guid><link>https://feeds.example/2</link></item>
+      <item><title>Gardens and patios</title>
+      <guid>connecting-only</guid><link>https://feeds.example/3</link></item>"""
 
-    assert await _video_research_ids("Edge AI and AI-Era Technology", items) == ["hiring"]
-
-
-@pytest.mark.asyncio
-async def test_video_research_still_requires_every_main_word():
-    items = """<item><title>Skill stacking becomes new hiring edge for AI</title>
-      <description>Employers want technology skills.</description>
-      <guid>no-era</guid><link>https://feeds.example/1</link></item>"""
-
-    assert await _video_research_ids("Edge AI and AI-Era Technology", items) == []
+    assert await _video_research_ids("Edge AI and AI-Era Technology", items) == ["one-word", "in-summary"]
 
 
 @pytest.mark.asyncio
-async def test_video_research_topic_of_only_connecting_words_requires_them():
-    items = """<item><title>Gardens and patios</title>
-      <guid>no-the</guid><link>https://feeds.example/1</link></item>
-      <item><title>The garden and patio</title>
-      <guid>both</guid><link>https://feeds.example/2</link></item>"""
+async def test_video_research_topic_of_only_connecting_words_matches_them():
+    items = """<item><title>Gardens or patios</title>
+      <guid>neither</guid><link>https://feeds.example/1</link></item>
+      <item><title>The garden</title>
+      <guid>one</guid><link>https://feeds.example/2</link></item>"""
 
-    assert await _video_research_ids("The And", items) == ["both"]
+    assert await _video_research_ids("The And", items) == ["one"]
 
 
 FEED_WITH_ONE_ITEM = b"""<rss><channel><item><title>Garden trends</title>

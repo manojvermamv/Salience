@@ -9,6 +9,7 @@ from salience.agents.intelligence import (
 )
 from salience.research.fixtures import FixtureResearchConnector
 from salience.research.contracts import ResearchConnector
+from salience.research.relevance import RelevanceJudge
 
 
 class FixtureLeadRuntime:
@@ -19,12 +20,17 @@ class FixtureLeadRuntime:
 
 
 def fixture_specialist_runtimes(
-    *, research_connector: ResearchConnector | None = None, source_label: str = "fixture"
+    *,
+    research_connector: ResearchConnector | None = None,
+    source_label: str = "fixture",
+    relevance_judge: RelevanceJudge | None = None,
 ) -> dict[str, AgentRuntime]:
     return {
         "lead_content_agent": FixtureLeadRuntime(),
         "research_agent": ResearchAgentRuntime(
-            connector=research_connector or FixtureResearchConnector(), source_label=source_label
+            connector=research_connector or FixtureResearchConnector(),
+            source_label=source_label,
+            relevance_judge=relevance_judge,
         ),
         "strategy_agent": StrategyAgentRuntime(source_label="fixture"),
         "browser_research_agent": BrowserResearchAgentRuntime(),

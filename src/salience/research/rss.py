@@ -31,6 +31,16 @@ CONNECTING_WORDS: frozenset[str] = frozenset(
 )
 
 
+def words(text: str) -> set[str]:
+    return set(re.findall(r"[^\W_]+", text.casefold()))
+
+
+def main_words(topic: str) -> set[str]:
+    """A topic's words without the connecting ones, unless it has no others."""
+    found = words(topic)
+    return found - CONNECTING_WORDS or found
+
+
 class RssAtomConnector:
     def __init__(self, *, client: httpx.AsyncClient) -> None:
         self._client = client
@@ -88,12 +98,9 @@ class ConfiguredRssResearchConnector:
         self._client_factory = client_factory
 
     async def research_video(self, request: VideoResearchRequest) -> list[ResearchFinding]:
-        # Match topic terms against the source, before adding request metadata.
-        # Connecting words are not required unless the topic has no other words.
-        # This is lexical relevance over configured feeds, not a language verifier:
-        # a word can match in another sense.
-        words = set(re.findall(r"[^\W_]+", request.topic.casefold()))
-        terms = words - CONNECTING_WORDS or words
+        # Words only pick candidates, to save judging: any main word of the topic will do.
+        # Whether a candidate is about the topic is the relevance judge's decision.
+        terms = main_words(request.topic)
         urls = self._feed_urls + tuple(
             url.format(
                 topic=quote(request.topic, safe=""),
@@ -109,10 +116,7 @@ class ConfiguredRssResearchConnector:
             raise SourceFetchError("structured RSS search exceeded its total time budget") from error
         return [
             finding for finding in findings
-            if terms and terms <= set(re.findall(
-                r"[^\W_]+",
-                f"{finding.content.get('title') or ''} {finding.content.get('summary') or ''}".casefold(),
-            ))
+            if terms & words(f"{finding.content.get('title') or ''} {finding.content.get('summary') or ''}")
         ]
 
     async def research(self, niche: str) -> list[ResearchFinding]:

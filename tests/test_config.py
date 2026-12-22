@@ -99,3 +99,26 @@ def test_worker_settings_do_not_require_or_retain_preview_credentials(monkeypatc
     assert Settings.for_worker().worker_task_queue == "isolated-fixture"
     monkeypatch.setenv("CONTROL_PLANE_TOKEN", "unused-fixture")
     assert Settings.for_worker().control_plane_token is None
+
+
+@pytest.mark.parametrize(
+    ("values", "expected"),
+    [
+        ({}, None),
+        ({"RELEVANCE_JUDGE_COMMAND": "  "}, None),
+        ({"RELEVANCE_JUDGE_COMMAND": " /opt/salience/judge "}, Path("/opt/salience/judge")),
+    ],
+)
+def test_settings_read_the_relevance_judge_command(values: dict[str, str], expected: Path | None) -> None:
+    from salience.config import Settings
+
+    settings = Settings.from_mapping({"CONTROL_PLANE_TOKEN": "development-token", **values})
+
+    assert settings.relevance_judge_command == expected
+
+
+def test_settings_reject_a_relative_relevance_judge_command() -> None:
+    from salience.config import ConfigurationError, Settings
+
+    with pytest.raises(ConfigurationError, match="RELEVANCE_JUDGE_COMMAND must be an absolute path"):
+        Settings.from_mapping({"CONTROL_PLANE_TOKEN": "development-token", "RELEVANCE_JUDGE_COMMAND": "bin/judge"})

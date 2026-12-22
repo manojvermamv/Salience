@@ -800,7 +800,13 @@ def transfer_routed_worker(
 def _intelligence_agent_service(settings: Settings):
     if not (settings.research_rss_feed_urls or settings.research_rss_search_urls):
         return fixture_agent_service()
+    relevance_judge = None
+    if settings.relevance_judge_command is not None:
+        from salience.research.relevance import CommandRelevanceJudge
+
+        relevance_judge = CommandRelevanceJudge(settings.relevance_judge_command)
     return fixture_agent_service(
+        relevance_judge=relevance_judge,
         research_connector=ConfiguredRssResearchConnector(
             feed_urls=settings.research_rss_feed_urls,
             search_urls=settings.research_rss_search_urls,

@@ -1,7 +1,10 @@
 """A structured video intent and an offline RSS research source that finds evidence for it."""
 
+from collections.abc import Callable, Sequence
+
 import httpx
 
+from salience.research.relevance import RelevanceReport, RelevanceTopic, SourceText, SourceVerdict
 from salience.research.rss import ConfiguredRssResearchConnector
 
 VIDEO_INTENT: dict[str, object] = {
@@ -41,3 +44,22 @@ def desk_plant_rss_connector() -> ConfiguredRssResearchConnector:
         max_response_bytes=10_000,
         client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(research_response)),
     )
+
+
+class ScriptedJudge:
+    """A relevance judge that answers as a test scripts it, and records what it was asked."""
+
+    def __init__(self, about: Callable[[SourceText], bool]) -> None:
+        self._about = about
+        self.asked: list[tuple[RelevanceTopic, tuple[SourceText, ...]]] = []
+
+    async def judge(self, topic: RelevanceTopic, sources: Sequence[SourceText]) -> RelevanceReport:
+        self.asked.append((topic, tuple(sources)))
+        return RelevanceReport(
+            judge_id="scripted",
+            topic_meaning=f"The scripted meaning of {topic.topic}",
+            verdicts=tuple(
+                SourceVerdict("about" if self._about(source) else "not_about", f"Subject of {source.title}")
+                for source in sources
+            ),
+        )
