@@ -144,8 +144,8 @@ class CommandRelevanceJudge(RelevanceJudge):
         command = self._command
         if not (command.is_absolute() and os.path.isfile(command) and os.access(command, os.X_OK)):
             raise RelevanceJudgeUnavailable("the relevance judge must be an absolute path to an executable file")
-        try:
-            process = await asyncio.create_subprocess_exec(
+        starting = asyncio.create_task(
+            asyncio.create_subprocess_exec(
                 command,
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
@@ -154,10 +154,18 @@ class CommandRelevanceJudge(RelevanceJudge):
                 # Its own process group, so that whatever it starts can be killed with it.
                 start_new_session=True,
             )
+        )
+        try:
+            process = await asyncio.shield(starting)
+        except asyncio.CancelledError:
+            # Cancelled here, asyncio would kill the program alone and then wait for its children to let go.
+            await _kill_when_started(starting)
+            raise
         except OSError:
             raise RelevanceJudgeUnavailable("the relevance judge could not be started") from None
 
-        said = asyncio.create_task(_first_bytes(process))
+        reason = bytearray()
+        said = asyncio.create_task(_read_start(process, reason))
         try:
             async with asyncio.timeout(self._time_budget_seconds + self._grace_seconds):
                 output = await _exchange(process, request)
@@ -166,8 +174,9 @@ class CommandRelevanceJudge(RelevanceJudge):
                 while process.returncode is None:
                     await asyncio.sleep(_EXIT_POLL_SECONDS)
                 _kill_group(process)
-                reason = await said
-                status = await process.wait()
+                # A process that left the group can hold stderr open. The answer does not wait for it.
+                await asyncio.wait({said}, timeout=_REAP_SECONDS)
+                status = process.returncode
         except TimeoutError:
             raise RelevanceJudgeUnavailable("the relevance judge took too long") from None
         finally:
@@ -175,7 +184,7 @@ class CommandRelevanceJudge(RelevanceJudge):
             await _kill(process)
         if status != 0:
             # For the operator's log only. It is the program's own text, so it is quoted and goes nowhere else.
-            logger.warning("the relevance judge exited with status %s and said %r", status, reason)
+            logger.warning("the relevance judge exited with status %s and said %r", status, bytes(reason))
             raise RelevanceJudgeUnavailable(f"the relevance judge failed with exit status {status}")
         return output
 
@@ -194,13 +203,11 @@ async def _exchange(process: asyncio.subprocess.Process, request: bytes) -> byte
     return bytes(output)
 
 
-async def _first_bytes(process: asyncio.subprocess.Process) -> bytes:
+async def _read_start(process: asyncio.subprocess.Process, kept: bytearray) -> None:
     """Reads all the program says on stderr, so that it is never blocked, and keeps only the start."""
     assert process.stderr is not None
-    kept = b""
     while chunk := await process.stderr.read(65_536):
         kept += chunk[: _SAID_LIMIT - len(kept)]
-    return kept
 
 
 def _kill_group(process: asyncio.subprocess.Process) -> None:
@@ -210,11 +217,24 @@ def _kill_group(process: asyncio.subprocess.Process) -> None:
 
 async def _kill(process: asyncio.subprocess.Process) -> None:
     _kill_group(process)
-    # Waiting also waits for the pipes to close. A process that left the group can hold one open, so
-    # the wait is bounded: the program itself is already dead and the loop reaps it regardless.
+    # Both waits are bounded. Waiting on the process also waits for its pipes to close, and one that left
+    # the group can hold them open; the program itself is already dead and the loop reaps it regardless.
     with suppress(TimeoutError):
         async with asyncio.timeout(_REAP_SECONDS):
+            while process.returncode is None:
+                await asyncio.sleep(_EXIT_POLL_SECONDS)
+            # Again, for a child that was being started while the first signal was sent.
+            _kill_group(process)
             await process.wait()
+
+
+async def _kill_when_started(starting: asyncio.Task[asyncio.subprocess.Process]) -> None:
+    # asyncio.wait, unlike awaiting the task, does not pass a further cancellation on to it.
+    while not starting.done():
+        with suppress(asyncio.CancelledError):
+            await asyncio.wait({starting})
+    if starting.exception() is None:
+        await _kill(starting.result())
 
 
 def _cut(value: str, limit: int) -> str:

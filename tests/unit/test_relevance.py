@@ -9,6 +9,7 @@ import sys
 import textwrap
 import time
 import tracemalloc
+from contextlib import suppress
 from pathlib import Path
 
 import pytest
@@ -23,6 +24,7 @@ from salience.research.relevance import (
 )
 
 TOPIC = RelevanceTopic(topic="Edge AI", objective="Explain AI that runs on devices", language="en")
+ATTEMPTS = 60
 SOURCES = (SourceText("On-device models", "Chips now run models locally."), SourceText("A hiring edge", "Job skills."))
 GOOD = {
     "contract_version": "RelevanceResult@v1",
@@ -462,3 +464,120 @@ async def test_a_result_must_name_its_judge(tmp_path: Path, judge_id: str) -> No
 
     with pytest.raises(RelevanceJudgeUnavailable, match="not a RelevanceResult@v1"):
         await judge(command)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [0, 1])
+async def test_a_process_out_of_reach_holding_stderr_costs_neither_answer_nor_reason(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, status: int
+) -> None:
+    pid_file = tmp_path / "pid"
+    command = program(
+        tmp_path,
+        f"""
+        sys.stdin.read()
+        child = subprocess.Popen(["/bin/sleep", "20"], stdout=subprocess.DEVNULL, start_new_session=True)
+        open({str(pid_file)!r}, "w").write(str(child.pid))
+        sys.stdout.write({json.dumps(GOOD)!r})
+        sys.stderr.write("the reason")
+        sys.exit({status})
+        """,
+    )
+    started = time.monotonic()
+
+    try:
+        if status:
+            with pytest.raises(RelevanceJudgeUnavailable, match="exit status 1"):
+                await judge(command)
+            assert [entry.args for entry in caplog.records if entry.name == "salience.research.relevance"] == [
+                (1, b"the reason")
+            ]
+        else:
+            assert (await judge(command)).judge_id == "test-judge"
+        assert time.monotonic() - started < 4
+    finally:
+        os.kill(await pid_from(pid_file), signal.SIGKILL)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancels", [1, 2])
+@pytest.mark.parametrize("turns", [1, 2, 3, 4])
+async def test_cancelling_while_the_program_is_created_neither_hangs_nor_leaves_anything(
+    tmp_path: Path, turns: int, cancels: int
+) -> None:
+    pid_file = tmp_path / "pid"
+    command = program(
+        tmp_path,
+        f"""
+        child = subprocess.Popen(["/bin/sleep", "6"])
+        open({str(pid_file)!r}, "w").write(str(child.pid))
+        time.sleep(6)
+        """,
+    )
+    task = asyncio.create_task(judge(command))
+    for _ in range(turns):
+        await asyncio.sleep(0)
+    # A busy loop: if the program has been started, it starts its child before the creation is seen to finish.
+    for _ in range(50):
+        if pid_file.exists() and pid_file.read_text():
+            break
+        time.sleep(0.01)
+
+    try:
+        for _ in range(cancels):
+            task.cancel()
+            await asyncio.sleep(0)
+        done, _ = await asyncio.wait({task}, timeout=3)
+        assert done, "the cancelled judgement was still waiting after 3 s"
+        assert task.cancelled()
+        await asyncio.sleep(0.2)
+        if pid_file.exists() and pid_file.read_text():
+            assert await gone(int(pid_file.read_text()))
+    finally:
+        if pid_file.exists() and pid_file.read_text() and alive(int(pid_file.read_text())):
+            os.kill(int(pid_file.read_text()), signal.SIGKILL)
+        await asyncio.wait({task})
+
+
+def group_left(group: int) -> bool:
+    try:
+        os.killpg(group, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        # Only the dead, not yet reaped.
+        return True
+    return True
+
+
+@pytest.mark.asyncio
+async def test_a_child_being_started_at_the_moment_of_the_kill_does_not_survive(tmp_path: Path) -> None:
+    pid_file = tmp_path / "pid"
+    command = tmp_path / "judge"
+    # A shell that is starting children for as long as it lives, but never more than 200 of them.
+    command.write_text(
+        f"#!/bin/sh\necho $$ > '{pid_file}'\ni=0\n"
+        "while [ $i -lt 200 ]; do /bin/sleep 5 >/dev/null 2>&1 & i=$((i+1)); done\nwait\n",
+        encoding="utf-8",
+    )
+    command.chmod(0o755)
+    survived = 0
+
+    for attempt in range(ATTEMPTS):
+        pid_file.unlink(missing_ok=True)
+        task = asyncio.create_task(judge(command))
+        group = await pid_from(pid_file)
+        await asyncio.sleep(0.001 * (attempt % 8))
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        for _ in range(50):
+            if not group_left(group):
+                break
+            await asyncio.sleep(0.01)
+        else:
+            survived += 1
+            with suppress(ProcessLookupError, PermissionError):
+                os.killpg(group, signal.SIGKILL)
+
+    assert survived == 0, f"{survived} of {ATTEMPTS} kills left a child running"
