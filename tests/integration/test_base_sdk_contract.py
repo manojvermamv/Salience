@@ -105,11 +105,13 @@ def test_every_base_operation_parses_with_the_sdk_models(setup: tuple[sdk.BaseCl
     assert_all_sent(client.set_mode(goal.goal_id, "approval", {"publish": "person"}))
     assert client.get_goal(goal.goal_id).spec["overrides"] == {"publish": "person"}
 
-    # A held cycle resumes; then the owner ends it.
+    # A held cycle resumes; then the owner ends it. Its research proposes the claim the owner kept, so it reaches
+    # the creative step, which cannot start.
     held_goal = client.create_goal({"workspace_id": WS, "content_program_id": PROG, "niche": "tea"})
+    pipeline.propose_next(next(c["claim_id"] for c in current.subject["claims"] if c["text"] == "a supported claim"))
     pipeline.start_errors["start_creative"] = ValueError("the renderer is offline")
     held = client.start_cycle(held_goal.goal_id)
-    assert held.state == "held"
+    assert (held.state, held.stage) == ("held", "creative")
     pipeline.start_errors.clear()
     pipeline.stall.add("creative")
     resumed = client.resume_cycle(held.cycle_id)
