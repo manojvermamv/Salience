@@ -48,6 +48,9 @@ def _database_problems(url: str) -> list[str]:
 
 
 def _research_problems(environ: Mapping[str, str]) -> list[str]:
+    from salience.research.contracts import NetworkScopeDenied
+    from salience.research.http import assert_network_scope
+
     problems = []
     flag = environ.get("SALIENCE_DEV_LIVE_RESEARCH")
     if flag not in (None, "0", "1"):
@@ -64,8 +67,9 @@ def _research_problems(environ: Mapping[str, str]) -> list[str]:
             if environ.get(name, "").strip()
         )
         return problems
+    # Matched as written, as the fetcher does; the URL host arrives lowercased.
     allowed = {
-        domain.strip().lower()
+        domain.strip()
         for domain in environ.get("RESEARCH_ALLOWED_DOMAINS", "").split(",")
         if domain.strip()
     }
@@ -81,6 +85,11 @@ def _research_problems(environ: Mapping[str, str]) -> list[str]:
                     problems.append(
                         f"{name} host {host or 'empty'} is not in RESEARCH_ALLOWED_DOMAINS"
                     )
+                elif url.startswith("https://"):  # Settings refuses any other scheme.
+                    try:
+                        assert_network_scope(url, frozenset(allowed))
+                    except NetworkScopeDenied:
+                        problems.append(f"{name} host {host} is a private network address")
     return problems
 
 

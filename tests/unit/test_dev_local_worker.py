@@ -77,3 +77,21 @@ def test_live_research_keeps_the_other_loopback_rules():
         RESEARCH_ALLOWED_DOMAINS="www.bing.com",
         TEMPORAL_TARGET="temporal.example.com:7233",
     ) == ["TEMPORAL_TARGET must point at a loopback host (host is 'temporal.example.com')"]
+
+
+def test_host_list_is_matched_as_written_like_the_fetcher():
+    assert live(
+        RESEARCH_RSS_SEARCH_URLS=SEARCH, RESEARCH_ALLOWED_DOMAINS="WWW.Bing.com"
+    ) == ["RESEARCH_RSS_SEARCH_URLS host www.bing.com is not in RESEARCH_ALLOWED_DOMAINS"]
+
+
+@pytest.mark.parametrize("name", FEED_SETTINGS)
+@pytest.mark.parametrize(
+    "netloc, host",
+    [("127.0.0.1", "127.0.0.1"), ("10.0.0.5", "10.0.0.5"), ("[::1]", "::1")],
+)
+def test_listed_private_addresses_are_refused(name, netloc, host):
+    url = f"https://{netloc}/rss?q={{topic}}"
+    assert live(**{name: url, "RESEARCH_ALLOWED_DOMAINS": host}) == [
+        f"{name} host {host} is a private network address"
+    ]

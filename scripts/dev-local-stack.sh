@@ -206,6 +206,9 @@ up() {
   # Worker
   if owned_pid worker >/dev/null; then
     echo "worker already running"
+    if [ "${SALIENCE_DEV_LIVE_RESEARCH:-}" = 1 ]; then
+      echo "worker already running; it keeps its research settings until down"
+    fi
   else
     drop_stale worker
     app_env start_proc worker "$PY" "$REPO/scripts/dev_local_worker.py"
@@ -228,7 +231,8 @@ up() {
     wait_for api 60 curl -fsS "http://127.0.0.1:$API_PORT/health/ready"
     echo "api ready on $API_PORT"
   fi
-  if [ "${SALIENCE_DEV_LIVE_RESEARCH:-}" = 1 ]; then
+  if [ "${SALIENCE_DEV_LIVE_RESEARCH:-}" = 1 ] &&
+    [ -n "${RESEARCH_RSS_FEED_URLS:-}${RESEARCH_RSS_SEARCH_URLS:-}" ]; then
     echo "live research: on (${RESEARCH_ALLOWED_DOMAINS:-})"
   fi
   echo "token file: $TOKEN_FILE"
