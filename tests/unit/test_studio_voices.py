@@ -7,7 +7,6 @@ from typing import Any
 
 import pytest
 
-import support.studio_writing  # noqa: F401
 from salience.studio.bench import Held, Step
 from salience.studio.contracts import Character, Job, VoiceOrder
 from salience.studio.production import Line, Production, SetVoice, VideoSettings

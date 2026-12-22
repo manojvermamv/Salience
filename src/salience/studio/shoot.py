@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Collection, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -15,12 +16,12 @@ from salience.studio.orders import items_of_others, rules_of, shot_order, still_
 from salience.studio.production import Production, Shot, Take, current_take, shot_part
 from salience.studio.rights import why_not_usable
 from salience.studio.router import ToolRules
-from salience.studio.script import search_words
+from salience.studio.script import search_words, without_last_words
 from salience.studio.takes import make_take, part_made
 from salience.studio.voices import Laid, laid_out
 
 _PREVIEWED = 6  # finds whose small pictures are looked at
-NEW_WORDS = 2  # further sets of search words for one take
+_NEW_WORDS = 2  # further sets of search words for one take
 # A take may be so much shorter than its place, which is less than the last picture is held for.
 TOLERANCE_SECONDS = 0.1
 # What to keep out of the next clip, by the check that the last one failed.
@@ -77,6 +78,48 @@ class _Pick:
     shows_it: bool  # whether the eye saw it in a small picture, or there was none to look at
 
 
+class Words:
+    """The words to search footage with for one shot, one set after another.
+
+    When nothing is found at all, the same phrases are tried without their last word. After that, and when what is
+    found does not show the shot, the writer is asked for other ones.
+    """
+
+    def __init__(self, step: Step, video: Production, shot: Shot, taken: Sequence[Take] = ()) -> None:
+        self._step, self._video, self._shot = step, video, shot
+        searches = [take.order.search for take in taken if take.order.ability == "shot"]
+        self.now = searches[-1] if searches else shot.search
+        self._tried = {*shot.search, *(phrase for words in searches for phrase in words)}
+        self._is_wider = False
+        self._asked = 0
+
+    async def turn(self, folder: Path, *, found: bool) -> bool:
+        """Go on to the next set. False when there is none."""
+        wider = () if found or self._is_wider else without_last_words(self.now, self._tried)
+        self._is_wider = bool(wider)
+        words = wider
+        if not words and self._asked < _NEW_WORDS and _searches(self._step, self._video):
+            self._asked += 1
+            words = await search_words(self._step, self._video, self._shot.wanted, sorted(self._tried), folder)
+        if words:
+            self.now, self._tried = words, self._tried | set(words)
+        return bool(words)
+
+
+def allowed_tools(step: Step, video: Production) -> tuple[str, ...]:
+    """The tools that may make shots, in the goal's order."""
+    listed = video.settings.tools.get("shot")
+    if listed is not None:
+        return listed
+    return tuple(tool.card.tool_id for tool in step.bench.toolbox.with_ability("shot") if tool.card.free)
+
+
+def _searches(step: Step, video: Production) -> bool:
+    """Whether any allowed tool looks for footage. The others have no use for search words."""
+    origins = {tool.card.tool_id: tool.card.origin for tool in step.bench.toolbox.with_ability("shot")}
+    return any(origins.get(tool_id) == "recorded" for tool_id in allowed_tools(step, video))
+
+
 class _Crew:
     """Makes the takes of one shot."""
 
@@ -84,18 +127,24 @@ class _Crew:
         self._step, self._video, self._shot, self._seconds = step, video, shot, seconds
         self._part = shot_part(shot.shot_id)
         self._number = video.shots.index(shot) + 1
+        self._shown: dict[str, bool] = {}  # what the eye said of each find's small picture
 
     async def attempt(self, takes: Sequence[Take], failed: Sequence[Take]) -> None:
         step, video = self._step, self._video
         reserved = step.bench.picked.setdefault(video.production_id, {})
         async with step.scratch() as folder:
-            pick = await self._pick(takes, failed, folder, reserved)
-            item = pick.option.source.item if pick.option.source else None
+            while True:
+                pick = await self._pick(takes, failed, folder, reserved)
+                item = pick.option.source.item if pick.option.source else None
+                takes = await step.takes()
+                # Choosing takes minutes, so another shot may have picked the same meanwhile. From this look on to the
+                # claim nothing can come between in this process.
+                if item is None or item not in self._not_again(takes, reserved):
+                    break
             if item is not None:
-                # No other shot of this process can pick it between here and the claim.
                 reserved[item] = self._part
             try:
-                await self._doing("making it" if pick.option.source is None else "fetching a clip")
+                await self._doing("making it" if item is None else "fetching a clip")
                 await make_take(step, video, self._part, pick.tool, pick.order, pick.option, judge_clip)
             finally:
                 if item is not None:
@@ -115,25 +164,22 @@ class _Crew:
         if failed:
             self._hold_unless_it_can_get_better(failed[-1])
             left -= await still_to_pay(step, video, self._part, self._seconds, folder)
-        searches = [take.order.search for take in failed if take.order.ability == "shot"]
-        search = searches[-1] if searches else shot.search
-        tried = {*shot.search, *(phrase for words in searches for phrase in words)}
+        words = Words(step, video, shot, failed)
         second_best: _Pick | None = None
         without: set[str] = set()
-        new_words = 0
         while True:
-            await self._doing("looking for footage" if not without else "asking the next tool")
+            await self._doing("asking the next tool" if without else "looking for footage")
             order = await shot_order(
                 step,
                 video,
                 shot,
                 self._seconds[shot.shot_id],
-                search=search,
+                search=words.now,
                 refused=self._not_again(takes, reserved),
                 avoid=_avoid(failed),
             )
-            rules = self._rules_without(without)
-            choice = await step.choose(order, rules, folder, left_micros=left)
+            choice = await step.choose(order, self._rules_without(without), folder, left_micros=left)
+            pick = None
             if choice.tool is not None and choice.plan is not None:
                 pick = await self._best_of(choice.tool, choice.plan.options, order, folder)
                 if pick is not None and pick.shows_it:
@@ -141,11 +187,9 @@ class _Crew:
                 second_best = second_best or pick
             elif any(one.ask_again for one in choice.passed_over) and second_best is None:
                 raise nobody_can("shot", choice.passed_over)
-            if new_words < NEW_WORDS and (words := await self._new_words(tried, folder)):
-                new_words += 1
-                search, tried = words, tried | set(words)
+            if await words.turn(folder, found=pick is not None):
                 continue
-            if choice.tool is not None and len(self._allowed()) > len(without) + 1:
+            if choice.tool is not None and len(allowed_tools(step, video)) > len(without) + 1:
                 without.add(choice.tool.card.tool_id)
                 continue
             if second_best is not None:
@@ -168,26 +212,12 @@ class _Crew:
         items += [item for item, part in reserved.items() if part != self._part]
         return tuple(dict.fromkeys(items))
 
-    def _allowed(self) -> tuple[str, ...]:
-        listed = self._video.settings.tools.get("shot")
-        if listed is not None:
-            return listed
-        return tuple(tool.card.tool_id for tool in self._step.bench.toolbox.with_ability("shot") if tool.card.free)
-
     def _rules_without(self, tools: Collection[str]) -> ToolRules:
         rules = rules_of(self._video.settings)
         if not tools:
             return rules
-        rest = tuple(tool_id for tool_id in self._allowed() if tool_id not in tools)
+        rest = tuple(tool_id for tool_id in allowed_tools(self._step, self._video) if tool_id not in tools)
         return ToolRules({**rules.allowed, "shot": rest}, rules.item_limit_micros)
-
-    async def _new_words(self, tried: Collection[str], folder: Path) -> tuple[str, ...]:
-        """Other words to search with, or none when nothing that is allowed searches."""
-        tools = {tool.card.tool_id: tool.card for tool in self._step.bench.toolbox.with_ability("shot")}
-        if not any(tools[name].origin == "recorded" for name in self._allowed() if name in tools):
-            return ()
-        await self._doing("looking for other words to search with")
-        return await search_words(self._step, self._video, self._shot.wanted, sorted(tried), folder)
 
     async def _best_of(
         self, tool: Tool, options: Sequence[Option], order: ShotOrder, folder: Path
@@ -201,24 +231,29 @@ class _Crew:
             return None
         if tool.card.origin != "recorded":
             return _Pick(tool, allowed[0], order, True)
-        looked_at = [option for option in allowed if option.previews][:_PREVIEWED]
-        if looked_at:
-            await self._doing(f"looking at {len(looked_at)} finds")
-        shown: list[bool] = []
-        try:
-            # The middle picture says most about a clip.
-            middles = [option.previews[len(option.previews) // 2] for option in looked_at]
-            answer = await look_at(self._step, self._video, middles, order.wanted, folder)
-            shown = [seen.matches for seen in answer.pictures]
-        except SaysNo:
-            pass  # the small pictures cannot be judged, so the clips have to be
-        for option, shows_it in zip(looked_at, shown, strict=False):
-            if shows_it:
+        with_pictures = [option for option in allowed if option.previews][:_PREVIEWED]
+        await self._look_at_previews(with_pictures, order.wanted, folder)
+        for option in with_pictures:
+            if self._shown.get(_item(option)):
                 return _Pick(tool, option, order, True)
-        unseen = next((option for option in allowed if not option.previews), None)
-        if unseen is not None or not shown:
-            return _Pick(tool, unseen or allowed[0], order, True)
-        return _Pick(tool, allowed[0], order, False)
+        unseen = [option for option in allowed if _item(option) not in self._shown]
+        return _Pick(tool, (unseen or allowed)[0], order, bool(unseen))
+
+    async def _look_at_previews(self, options: Sequence[Option], wanted: str, folder: Path) -> None:
+        """Ask the eye about the finds it has not seen yet. Without an answer, the clips themselves have to be judged."""
+        new = [option for option in options if _item(option) not in self._shown]
+        if not new:
+            return
+        await self._doing(f"looking at {len(new)} finds")
+        # The middle picture says most about a clip.
+        middles = [option.previews[len(option.previews) // 2] for option in new]
+        with suppress(SaysNo):
+            answer = await look_at(self._step, self._video, middles, wanted, folder)
+            self._shown |= {_item(option): seen.matches for option, seen in zip(new, answer.pictures, strict=True)}
+
+
+def _item(option: Option) -> str:
+    return option.source.item if option.source else ""
 
 
 def _avoid(failed: Sequence[Take]) -> str:

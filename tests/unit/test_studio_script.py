@@ -7,11 +7,10 @@ from typing import Any
 
 import pytest
 
-import support.studio_writing  # noqa: F401
 from salience.studio.bench import Held, Step
 from salience.studio.contracts import Character
 from salience.studio.production import Production, SetLine, VideoSettings
-from salience.studio.script import own_words, tidy, write
+from salience.studio.script import own_words, tidy, without_last_words, write
 from salience.studio.writing import ScriptClaim
 from support.studio_bench import bench, step
 from support.studio_productions import intent, production
@@ -69,7 +68,11 @@ async def test_a_right_script_becomes_the_lines_and_shots(tmp_path: Path) -> Non
     assert [line.shot_id for line in video.lines] == [shot.shot_id for shot in video.shots]
     assert (video.headline, video.music is not None, len(world.writer.asked("script"))) == ("Robots that weld", True, 1)
     # The writer is asked apart about each line, and only shown the claims that it rests on.
-    assert [given["claims"] for given in world.writer.asked("same_meaning")] == [[CLAIMS[0].text], [CLAIMS[1].text]]
+    # Who says it stands before the claim, or the name would count as something that the line added.
+    assert [given["claims"] for given in world.writer.asked("same_meaning")] == [
+        [CLAIMS[0].text],
+        [f"Weld News says: {CLAIMS[1].text}"],
+    ]
 
 
 async def test_a_line_that_fails_once_is_written_again(tmp_path: Path) -> None:
@@ -246,7 +249,8 @@ async def test_who_says_it_is_said_with_it(text: str, said_by: str, line: str) -
     assert own_words(ScriptClaim(claim_id="c", text=text, said_by=said_by)) == line
 
 
-async def test_search_phrases_are_one_or_two_words_and_at_most_three() -> None:
-    long = ["small industrial robot", "Robot", "robot", "car door", "", "welding sparks", "night shift"]
-    assert tidy(long) == ("industrial robot", "Robot", "car door")
-    assert tidy(long, tried=("ROBOT", "car door")) == ("industrial robot", "welding sparks", "night shift")
+async def test_search_phrases_are_short_and_at_most_three() -> None:
+    long = ["small industrial robot arm", "Robot", "robot", "car door", "", "welding sparks", "night shift"]
+    assert tidy(long) == ("small industrial robot", "Robot", "car door")
+    assert tidy(long, tried=("ROBOT", "car door")) == ("small industrial robot", "welding sparks", "night shift")
+    assert without_last_words(("small industrial robot", "car door", "robot")) == ("small industrial", "car")

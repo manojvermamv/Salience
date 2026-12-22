@@ -10,7 +10,7 @@ from salience.base.store import Conflict
 from salience.studio.bench import Held, Step, Trouble
 from salience.studio.contracts import Check, Job, Option, Order, Tool, WordTime
 from salience.studio.files import FileTrouble, NoRoom
-from salience.studio.jobs import clear, cut_to_a_sentence, part_name, until_it_ends
+from salience.studio.jobs import alone_with, clear, cut_to_a_sentence, part_name, until_it_ends
 from salience.studio.money import NotEnoughLeft
 from salience.studio.production import Production, Take, current_take, recipe
 from salience.studio.store import Ending
@@ -90,8 +90,9 @@ async def part_made(
 
 async def finish(step: Step, video: Production, take: Take, judge: Judge, *, claimed_now: bool = False) -> Take:
     """Bring a take that was claimed, now or by a worker before, to its end."""
-    take, job = await until_it_ends(step, video, take, claimed_now=claimed_now)
-    return take if job is None else await keep(step, video, take, job, judge)
+    async with alone_with(step, take):
+        take, job = await until_it_ends(step, video, take, claimed_now=claimed_now)
+        return take if job is None else await keep(step, video, take, job, judge)
 
 
 # --- Keeping what was made

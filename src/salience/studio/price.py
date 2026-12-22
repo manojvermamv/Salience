@@ -21,8 +21,8 @@ from salience.studio.production import (
     timeline,
 )
 from salience.studio.router import Choice, _dollars
-from salience.studio.script import check_lines, persons_lines, save, search_words, shorter
-from salience.studio.shoot import NEW_WORDS, seconds_of
+from salience.studio.script import check_lines, persons_lines, save, shorter
+from salience.studio.shoot import Words, seconds_of
 from salience.studio.voices import choose_voices, does_not_fit, laid_out, speak_line
 from salience.studio.writing import ScriptClaim
 
@@ -206,20 +206,15 @@ async def _choose_for_shot(
 ) -> tuple[Shot, Choice]:
     """A tool for a shot, with other search words when nothing is found with the first ones."""
     others = items_of_others(video, shot_part(shot.shot_id), await step.takes())
-    tried = set(shot.search)
-    asked = shot
-    for _ in range(NEW_WORDS + 1):
-        order = await shot_order(step, video, asked, seconds, refused=others)
+    words = Words(step, video, shot)
+    while True:
+        order = await shot_order(step, video, shot, seconds, search=words.now, refused=others)
         choice = await _choose(step, video, order, folder)
         if choice.tool is not None:
-            return asked, choice
-        words = await search_words(step, video, shot.wanted, sorted(tried), folder)
-        if not words:
-            break
-        tried |= set(words)
-        asked = shot.model_copy(update={"search": words})
-    why = nobody_can("shot", choice.passed_over)
-    raise type(why)(f"{part_name(video, shot_part(shot.shot_id))} cannot be made. {why}")
+            return shot.model_copy(update={"search": words.now}), choice
+        if not await words.turn(folder, found=False):
+            why = nobody_can("shot", choice.passed_over)
+            raise type(why)(f"{part_name(video, shot_part(shot.shot_id))} cannot be made. {why}")
 
 
 async def _planned_music(step: Step, video: Production, folder: Path) -> dict[str, Any] | None:

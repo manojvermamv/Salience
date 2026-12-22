@@ -7,7 +7,6 @@ from typing import Any
 
 import pytest
 
-import support.studio_writing  # noqa: F401
 from salience.studio.bench import Held, Step, Trouble
 from salience.studio.contracts import Order, Plan
 from salience.studio.maker import Maker

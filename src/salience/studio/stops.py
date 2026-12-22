@@ -11,6 +11,7 @@ from salience.base.store import Conflict
 from salience.studio.bench import Held, Step, Trouble
 from salience.studio.contracts import Check, Job
 from salience.studio.jobs import (
+    alone_with,
     cancel,
     clear,
     cut_to_a_sentence,
@@ -86,6 +87,12 @@ async def stop(step: Step, video: Production, take: Take) -> Stopped:
 
 async def follow_up(step: Step, video: Production, take: Take, judge: Judge) -> bool:
     """Look once more at a paid take of a video that was stopped. Whether it still goes on."""
+    async with alone_with(step, take):
+        take = await newest(step, take)
+        return take.unfinished and await _follow_up(step, video, take, judge)
+
+
+async def _follow_up(step: Step, video: Production, take: Take, judge: Judge) -> bool:
     age = (step.bench.clock() - take.made_at).total_seconds()
     try:
         tool = tool_of(step, take)

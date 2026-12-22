@@ -6,7 +6,6 @@ import shutil
 from collections.abc import Sequence
 from pathlib import Path
 
-import support.studio_writing  # noqa: F401  (stands in for a module that is not joined yet)
 from salience.studio.bench import Bench, Step, Waits
 from salience.studio.contracts import Tool
 from salience.studio.edit.ffmpeg import Media

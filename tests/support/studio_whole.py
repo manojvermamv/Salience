@@ -5,7 +5,6 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-import support.studio_writing  # noqa: F401
 from salience.studio.contracts import Tool
 from salience.studio.maker import Maker
 from salience.studio.production import Production, VideoSettings

@@ -9,7 +9,6 @@ from typing import Any
 
 import pytest
 
-import support.studio_writing  # noqa: F401
 from salience.studio.bench import Held, Step, Trouble
 from salience.studio.contracts import Job, MadeFile, Option, Order, Plan
 from salience.studio.eyes import HARM
@@ -173,7 +172,7 @@ async def test_a_clip_that_shows_harm_is_refused(world: Make) -> None:
     assert names((await at.takes())[0])["nobody_is_harmed"] == "fail"
 
 
-@pytest.mark.parametrize(("by_itself", "status"), [(0.01, "fail"), (None, "not_checked")])
+@pytest.mark.parametrize(("by_itself", "status"), [(0.004, "fail"), (None, "not_checked")])
 async def test_what_does_not_move_by_itself_is_never_passed(world: Make, by_itself: Any, status: str) -> None:
     here = world("red")
     here.eye.by_itself = by_itself
@@ -188,7 +187,7 @@ async def test_after_three_takes_a_person_is_told_why(world: Make) -> None:
     here = world("red", "green", "blue", "long")
     here.eye.by_itself = 0.0
     at = await here.begin()
-    with pytest.raises(Held, match=r"Shot 1 \(A a thing\) could not be made in 3 tries. 0% of the picture moves"):
+    with pytest.raises(Held, match=r"Shot 1 \(A a thing\) could not be made in 3 tries. 0.0% of the picture moves"):
         await shoot(at, "a")
     assert [item(take) for take in await at.takes()] == ["red", "green", "blue"]
 
@@ -202,10 +201,18 @@ async def test_other_words_are_searched_for_when_nothing_is_found(world: Make, c
     here.footage.finds = lambda order: [clips["red"]] if order.search == ("factory",) else []
     at = await here.begin()
     assert (await shoot(at, "a")).order.search == ("factory",)
-    assert [order.search for order in here.footage.planned] == [("a",), ("welding robot",), ("factory",)]
-    assert here.writer.asked("search_words")[1]["tried"] == ["a", "welding robot"]
+    # A phrase that finds nothing is first tried without its last word, since a source wants all words to match.
+    assert [order.search for order in here.footage.planned] == [("a",), ("welding robot",), ("welding",), ("factory",)]
+    assert here.writer.asked("search_words")[1]["tried"] == ["a", "welding", "welding robot"]
     # The wish itself is as it was, so the approved video has not changed.
     assert (await at.video()).revision == 1
+
+
+async def test_a_small_picture_is_looked_at_once(world: Make, clips: dict[str, Path]) -> None:
+    here = world("still", "short", "red")
+    await shoot(await here.begin(), "a")
+    previews = [picture for order in here.eye.orders for picture in order.pictures if "preview" in picture.path.name]
+    assert len(previews) == 3
 
 
 async def test_other_words_are_searched_for_when_no_find_shows_it(world: Make, clips: dict[str, Path]) -> None:
@@ -248,12 +255,18 @@ async def test_footage_with_a_warning_about_a_person_is_left_out(world: Make) ->
 async def test_two_shots_never_show_the_same_footage(world: Make) -> None:
     here = world("red", "green", "blue")
     at = await here.begin()
-    takes = await asyncio.gather(shoot(at, "a"), shoot(at, "b"))
-    takes.append(await shoot(at, "c"))
-    assert {item(take) for take in takes} == {"red", "green", "blue"}
+    made = await asyncio.gather(shoot(at, "a"), shoot(at, "b"))
+    made.append(await shoot(at, "c"))
+    assert {item(take) for take in made} == {"red", "green", "blue"}
+    # Both picked at the same moment, and still nothing was fetched for nothing.
+    assert len(await at.takes()) == 3
 
 
-async def test_of_two_workers_that_pick_the_same_footage_the_later_one_yields(world: Make, tmp_path: Path) -> None:
+async def test_of_two_workers_that_pick_the_same_footage_the_later_one_yields(
+    world: Make, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # As when both claim before either can see the other's claim.
+    monkeypatch.setattr("salience.studio.shoot.items_of_others", lambda *_: ())
     here = world("red", "green")
     at = await here.begin()
     other = step(bench(tmp_path / "2", [here.footage, here.eye, here.writer], store=at.store), await at.video())

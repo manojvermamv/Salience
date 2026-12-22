@@ -16,7 +16,6 @@ from temporalio.client import Client, WorkflowExecutionStatus, WorkflowHandle
 from temporalio.service import RPCError
 from temporalio.worker import Worker
 
-import support.studio_writing  # noqa: F401
 from salience.studio.bench import Bench
 from salience.studio.contracts import Cancelled, Job, Option, Order, ToolBroken
 from salience.studio.edit.master import check_master

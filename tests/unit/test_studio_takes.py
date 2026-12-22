@@ -9,7 +9,6 @@ from typing import Any
 
 import pytest
 
-import support.studio_writing  # noqa: F401
 from salience.studio.bench import Bench, Held, Step, Trouble
 from salience.studio.contracts import Check, Job, MadeFile, Option, Order, ToolBroken
 from salience.studio.money import InMemoryTakeMoney, spent_micros
@@ -399,6 +398,28 @@ async def test_one_process_never_starts_a_take_twice_at_once(world: Worlds) -> N
     wake.set()
     assert {(await first).state, (await second).state} == {"ready"}
     assert (len(here.maker.starts), here.jobs, await here.cost()) == (1, 1, PRICE)
+
+
+async def test_one_process_looks_at_and_keeps_a_take_once_at_a_time(world: Worlds) -> None:
+    """A tool may write its file in place, so a second look would empty what the first one is reading."""
+    here = await world()
+    take = await here.claim()
+    await here.store.start_begun(take.take_id)
+    job = await PaidMaker.start(here.maker, ORDER, OPTION, take.take_id, here.folder)
+    await here.store.job_started(take.take_id, job.job_id)
+    at_once: list[int] = []
+
+    async def slow(job_id: str, out_dir: Path) -> Job | None:
+        at_once.append(1)
+        await asyncio.sleep(0.02)
+        assert len(at_once) == 1
+        at_once.clear()
+        return None
+
+    here.maker.on_look = slow
+    ended = await asyncio.gather(*(here.finish() for _ in range(4)))
+    assert {take.state for take in ended} == {"ready"}
+    assert (here.maker.looks, await here.cost()) == (1, PRICE)
 
 
 # --- Stops

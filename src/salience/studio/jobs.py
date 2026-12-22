@@ -14,8 +14,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import shutil
-from collections.abc import Awaitable, Callable, Coroutine
-from contextlib import suppress
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
+from contextlib import asynccontextmanager, suppress
 from typing import Any
 
 from salience.base.store import Conflict
@@ -30,8 +30,23 @@ _ROOM_SECONDS = 30.0
 # A free tool costs nothing, so its start is given up much sooner when its worker seems to be gone.
 _FREE_START_SECONDS = 60.0
 _SAVES = 5
+_LONGEST_WAIT_SECONDS = 7200.0
 
 logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def alone_with(step: Step, take: Take) -> AsyncIterator[None]:
+    """One at a time in this process. A tool may write its file in place, so two that look at a job at once can find
+    it half written."""
+    lock = step.bench.locks.setdefault(take.take_id, asyncio.Lock())
+    # Whoever holds it is watched by a pulse of its own.
+    with step.pulse.patience(_LONGEST_WAIT_SECONDS):
+        await lock.acquire()
+    try:
+        yield
+    finally:
+        lock.release()
 
 
 async def until_it_ends(

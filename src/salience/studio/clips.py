@@ -19,7 +19,7 @@ ELSEWHERE = "Another shot of this video already shows this footage."
 _MOMENTS = 8  # pictures that a clip is searched with
 _PROOF = 4  # pictures that a stretch is judged by, and how many of them must show what is wanted
 _ENOUGH_PROOF = 3
-_MOVES = 0.02  # the share of the picture that must move by itself
+_MOVES = 0.005  # the share of the picture that must move by itself; stills were measured at up to 0.0021
 # A little more than the shot needs, so that a small change of the timeline does not ask for another take.
 _SPARE_SECONDS = 0.5
 _EDGE_SECONDS = 0.1  # kept away from a cut, whose moment is only known to the picture
@@ -157,7 +157,7 @@ def _moves(shown: EyeAnswer, needed: bool) -> Check:
         says = "It could not be measured whether something in it moves by itself."
         return Check(name="moves_by_itself", status="not_checked", says=says, by="eye")
     share = shown.motion.by_itself
-    says = f"{share:.0%} of the picture moves by itself, apart from the camera."
+    says = f"{share:.1%} of the picture moves by itself, apart from the camera."
     return _by_eye("moves_by_itself", share >= _MOVES or not needed, says)
 
 

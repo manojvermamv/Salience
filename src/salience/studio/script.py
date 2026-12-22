@@ -48,7 +48,7 @@ from salience.studio.writing import (
 _MOST = 12  # actions and claims that a writer takes at once
 _LONGEST_LINE = 600
 _LONGEST_SHOT_SECONDS = 10.0  # footage without a cut is rarely longer
-_PHRASES = 3
+_PHRASES, _PHRASE_WORDS = 3, 3
 # How an English sentence can begin with a word that is no name, so that it loses its capital after "According to".
 _PLAIN_OPENING = re.compile(r"(?:The|A|An|It|Its|This|These|Those|That|In|On|At|By|For|From|More|Most|Many|Some)\b")
 _SMALL_WORDS = frozenset(
@@ -184,7 +184,7 @@ async def line_fault(
     if any(step.bench.drops_reserve(claim.text, line.text) for claim in mine):
         # A small model takes an accusation or a plan for the deed itself, so its own yes is not enough.
         return "It gives as a fact what its claim only accuses, expects, plans, denies or makes depend on something."
-    given = SameMeaningGiven(line=line.text, claims=tuple(claim.text for claim in mine))
+    given = SameMeaningGiven(line=line.text, claims=tuple(_as_said(claim) for claim in mine))
     try:
         answer = await _ask(step, video, "same_meaning", given, SameMeaningAnswer, folder)
     except SaysNo:
@@ -251,6 +251,13 @@ def own_words(claim: ScriptClaim) -> str:
     if _PLAIN_OPENING.match(text):
         text = text[0].lower() + text[1:]
     return f"According to {claim.said_by}, {text}"
+
+
+def _as_said(claim: ScriptClaim) -> str:
+    """A claim with who says it before it, so that the name in a line does not count as something it added."""
+    if not claim.said_by or claim.said_by.casefold() in claim.text.casefold():
+        return claim.text
+    return f"{claim.said_by} says: {claim.text}"[:_LONGEST_LINE]
 
 
 def _in_the_claims_words(given: ScriptGiven) -> ScriptAnswer:
@@ -383,15 +390,19 @@ async def search_words(
 
 
 def tidy(phrases: Iterable[str], tried: Collection[str] = ()) -> tuple[str, ...]:
-    """At most three phrases of one or two words. All words of a phrase must match, so a long one finds nothing."""
+    """At most three phrases of at most three words. A source wants all words to match, so a long one finds nothing."""
     known = {phrase.casefold() for phrase in tried}
     kept: dict[str, str] = {}
     for phrase in phrases:
-        # In English the last words say what a thing is: "small industrial robot".
-        short = " ".join(phrase.split()[-2:])[:80].strip()
+        short = " ".join(phrase.split()[:_PHRASE_WORDS])[:80].strip()
         if short and short.casefold() not in known:
             kept.setdefault(short.casefold(), short)
     return tuple(kept.values())[:_PHRASES]
+
+
+def without_last_words(phrases: Iterable[str], tried: Collection[str] = ()) -> tuple[str, ...]:
+    """The same phrases, each with its last word left out. Phrases of one word cannot be made any wider."""
+    return tidy([phrase.rsplit(" ", 1)[0] for phrase in phrases if " " in phrase], tried)
 
 
 def _pairs(wanted: str) -> list[str]:
