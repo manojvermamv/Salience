@@ -1,8 +1,8 @@
 """The brief run keeps the goal's video intent; a checked brief is re-issued from a research run."""
 
-from dataclasses import replace
 from typing import Any
 from unittest.mock import AsyncMock
+from uuid import uuid4
 
 import pytest
 
@@ -14,7 +14,7 @@ from salience.api.dependencies import (
     research_claim_ids,
 )
 from salience.base.store import InMemoryEvidence
-from salience.intelligence.checked_brief import CheckedBriefUnavailable
+from salience.intelligence.checked_brief import CLAIM_NOT_FOUND, CheckedBriefUnavailable
 from support.base_fakes import FakePipeline
 
 INTENT: dict[str, object] = {"contract_version": "VideoIntent@v1", "objective": "o"}
@@ -76,7 +76,7 @@ def _research_run(output: dict[str, object]) -> ControlIntelligenceRun:
 
 
 @pytest.mark.asyncio
-async def test_in_memory_checked_brief_copies_the_research_brief() -> None:
+async def test_in_memory_checked_brief_is_the_research_brief() -> None:
     plane = InMemoryControlPlane()
     research = ControlContentBrief(
         brief_id="brief-1", content_program_id="p1", opportunity_id="opp-1", package_id="pkg-1",
@@ -87,11 +87,11 @@ async def test_in_memory_checked_brief_copies_the_research_brief() -> None:
 
     checked = await plane.issue_checked_brief(research_job_id="job-1")
 
-    assert checked.brief_id != research.brief_id
-    assert replace(checked, brief_id=research.brief_id) == research
-    assert await plane.get_content_brief(checked.brief_id) == checked
+    # No claim statuses here, so the claims are unchanged and, as on the real plane, the research brief is returned.
+    assert checked == research
+    assert plane._briefs == {research.brief_id: research}
     # Issuing again (a re-run after a lost save) gives the same brief.
-    assert await plane.issue_checked_brief(research_job_id="job-1") == checked
+    assert await plane.issue_checked_brief(research_job_id="job-1") == research
 
 
 @pytest.mark.asyncio
@@ -241,6 +241,46 @@ async def test_fake_checked_brief_uses_the_research_claims_as_checked_now() -> N
     assert await plane.get_content_brief(checked.brief_id) == checked
     assert await plane.issue_checked_brief(research_job_id=run.job_id) == checked
     assert plane.calls[-1] == ("issue_checked_brief", run.job_id)
+    # One brief row for the run: the re-run with the same claims recorded none.
+    assert plane.checked_brief_rows == {run.job_id: 1}
+
+
+@pytest.mark.asyncio
+async def test_fake_checked_brief_with_unchanged_verified_claims_is_the_research_brief() -> None:
+    evidence = InMemoryEvidence()
+    plane = FakePipeline(evidence)
+    keep = evidence.add("w1", "p1", "checked before research")
+    evidence.add("w1", "p1", "unchecked")
+    await evidence.verify_claims("w1", "p1", [keep], "owner")
+    run = await _fake_research(plane)
+    research = await plane.get_content_brief(str(run.output["content_brief_id"]))
+    assert research is not None and research.claim_ids == [keep]
+
+    checked = await plane.issue_checked_brief(research_job_id=run.job_id)
+
+    assert checked == research
+    assert set(plane._briefs) == {research.brief_id}
+    assert plane.checked_brief_rows == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("foreign", ["other-program", "unknown"])
+async def test_fake_checked_brief_refuses_a_claim_outside_the_program(foreign: str) -> None:
+    evidence = InMemoryEvidence()
+    plane = FakePipeline(evidence)
+    mine = evidence.add("w1", "p1", "this program's")
+    theirs = evidence.add("w1", "other", "another program's") if foreign == "other-program" else str(uuid4())
+    await evidence.verify_claims("w1", "p1", [mine], "owner")
+    await evidence.verify_claims("w1", "other", [theirs], "owner")
+    plane.propose_next(mine, theirs)
+    run = await _fake_research(plane)
+    before = dict(plane._briefs)
+
+    with pytest.raises(CheckedBriefUnavailable) as error:
+        await plane.issue_checked_brief(research_job_id=run.job_id)
+
+    assert str(error.value) == CLAIM_NOT_FOUND
+    assert plane._briefs == before
 
 
 @pytest.mark.asyncio

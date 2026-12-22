@@ -12,6 +12,7 @@ from salience.api.dependencies import (
     InMemoryControlPlane,
 )
 from salience.base.store import InMemoryEvidence
+from salience.intelligence.checked_brief import CLAIM_NOT_FOUND, CheckedBriefUnavailable
 
 
 class FakePipeline(InMemoryControlPlane):
@@ -39,6 +40,9 @@ class FakePipeline(InMemoryControlPlane):
         self.stable_claims: set[str] = set()
         self.research_claims: list[list[str]] = []
         self._seen_claims: set[str] = set()
+        # How many brief rows the brief step recorded for each research run. Like the real insert, a checked brief
+        # with the same claims as one already recorded (or as the research brief) records none.
+        self.checked_brief_rows: dict[str, int] = {}
 
     def propose_next(self, *claim_ids: str) -> None:
         """The next research run proposes exactly these claims."""
@@ -167,8 +171,15 @@ class FakePipeline(InMemoryControlPlane):
             p for p in self._content_programs.values() if p.content_program_id == research.content_program_id
         )
         claims = await self.evidence.claims_for(program.workspace_id, program.content_program_id, claim_ids)
+        if {c["claim_id"] for c in claims} != set(claim_ids):
+            # Like the real checked brief: a claim id of another program (or none at all) is refused, never dropped.
+            raise CheckedBriefUnavailable(CLAIM_NOT_FOUND)
         verified = {c["claim_id"] for c in claims if c["verification_status"] == "verified"}
-        return self._store_checked_brief(research, [i for i in claim_ids if i in verified])
+        recorded = set(self._briefs)
+        brief = self._store_checked_brief(research, [i for i in claim_ids if i in verified])
+        if brief.brief_id not in recorded:
+            self.checked_brief_rows[research_job_id] = self.checked_brief_rows.get(research_job_id, 0) + 1
+        return brief
 
     async def start_creative(self, **kwargs) -> ControlCreativeRun:
         key = kwargs["idempotency_key"]

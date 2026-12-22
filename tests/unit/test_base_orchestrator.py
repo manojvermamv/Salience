@@ -2139,11 +2139,13 @@ async def test_lost_save_reissues_the_same_brief() -> None:
     env = await build("draft", store_cls=LosingStore)
     env.store.lose_when = lambda c: "brief_id" in c.data
     issued: list[str] = []
+    rows: list[int] = []
     issue = env.pipeline.issue_checked_brief
 
     async def spy(*, research_job_id: str):
         brief = await issue(research_job_id=research_job_id)
         issued.append(brief.brief_id)
+        rows.append(env.pipeline.checked_brief_rows[research_job_id])
         return brief
 
     env.pipeline.issue_checked_brief = spy
@@ -2156,7 +2158,9 @@ async def test_lost_save_reissues_the_same_brief() -> None:
     assert cycle.data["brief_id"] == issued[0]
     research = await env.pipeline.get_intelligence(cycle.data["research_job_id"])
     assert research is not None
-    # No second brief row: only the research run's brief and the checked one (which may be the same).
+    # No second brief row: the brief step recorded one for this research run, and the re-run recorded none.
+    assert rows == [1, 1]
+    assert env.pipeline.checked_brief_rows == {research.job_id: 1}
     assert set(env.pipeline._briefs) == {research.output["content_brief_id"], issued[0]}
 
 

@@ -411,7 +411,7 @@ class InMemoryControlPlane:
         return run
 
     async def issue_checked_brief(self, *, research_job_id: str) -> ControlContentBrief:
-        # No claim statuses here, so the research brief's claims are kept.
+        # No claim statuses here, so the research brief's claims are kept and the research brief itself comes back.
         research, _ = self._research_records(research_job_id)
         return self._store_checked_brief(research, research.claim_ids)
 
@@ -427,10 +427,16 @@ class InMemoryControlPlane:
     def _store_checked_brief(
         self, research: ControlContentBrief, claim_ids: list[str]
     ) -> ControlContentBrief:
-        # Keyed like the real brief, so a re-run with the same claims gives the same brief.
-        key = json.dumps([research.brief_id, sorted(claim_ids)])
-        brief = replace(research, brief_id=str(uuid5(NAMESPACE_URL, key)), claim_ids=list(claim_ids))
-        self._briefs[brief.brief_id] = brief
+        """The research brief when its claims are `claim_ids` (the real plane returns the research run's own brief
+        when the verified claims are unchanged); otherwise a brief keyed by them, so a re-run gives the same one."""
+        if sorted(claim_ids) == sorted(research.claim_ids):
+            return research
+        brief_id = str(uuid5(NAMESPACE_URL, json.dumps([research.brief_id, sorted(claim_ids)])))
+        existing = self._briefs.get(brief_id)
+        if existing is not None:
+            return existing
+        brief = replace(research, brief_id=brief_id, claim_ids=list(claim_ids))
+        self._briefs[brief_id] = brief
         return brief
 
     async def get_content_brief(self, brief_id: str) -> ControlContentBrief | None:
