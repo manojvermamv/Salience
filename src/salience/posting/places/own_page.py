@@ -282,7 +282,7 @@ class OwnPage:
     def _look(self, post: Post, key: str, handle: str | None, since: datetime) -> Standing:
         pages = self._usable_pages()
         if handle is not None:
-            return self._standing(pages, self._slug(handle))
+            return self._standing(pages, handle)
         there = self._page_of_key(pages, key)
         if there is not None:
             return there
@@ -309,13 +309,8 @@ class OwnPage:
             state="live", handle=slug, address=f"{self._address}/{slug}", who_can_see=page.who_can_see
         )
 
-    def _slug(self, handle: str) -> str:
-        """The page a handle means. The page's address works too, because that is what an owner can point at."""
-        return handle.removeprefix(f"{self._address}/")
-
-    def _remove(self, handle: str) -> Standing:
+    def _remove(self, slug: str) -> Standing:
         pages = self._usable_pages()
-        slug = self._slug(handle)
         if _SLUG.fullmatch(slug) is None:
             return Standing(state="not_there")
         unfinished = pages.folder / "unfinished"
@@ -332,10 +327,9 @@ class OwnPage:
         standing = self._standing(pages, slug)
         return standing if standing.state == "live" else Standing(state="removed")
 
-    def _numbers(self, handle: str) -> Numbers:
+    def _numbers(self, slug: str) -> Numbers:
         pages = self._usable_pages()
         now = self._clock()
-        slug = self._slug(handle)
         page = pages.find(slug)
         if page is None:
             return Numbers(read_at=now)

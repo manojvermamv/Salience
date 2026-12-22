@@ -12,9 +12,10 @@ import re
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from email.message import Message
 from email.parser import BytesParser
+from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import TracebackType
@@ -441,3 +442,171 @@ class YouTubeStandIn(StandIn):
 
 def _only(values: dict[str, Any], *names: str) -> dict[str, Any]:
     return {name: values[name] for name in names if name in values}
+
+
+# --- Mastodon 4.5, read on 2026-12-23: docs.joinmastodon.org/methods/statuses, /methods/media, /methods/instance,
+# /methods/accounts, /methods/apps, /entities/Status, /api/rate-limits, /user/posting, and for the order in which
+# a post is checked github.com/mastodon/mastodon app/services/post_status_service.rb
+
+
+def mastodon_error(status: int, message: str) -> Reply:
+    return answer({"error": message}, status)
+
+
+class MastodonStandIn(StandIn):
+    settings = {"MASTODON_SERVER": "https://sky.example", "MASTODON_TOKEN": "mastodon-token-hush"}
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.username = "skyfacts"
+        self.scopes = ["profile", "read:statuses", "write:media", "write:statuses"]
+        self.limits: dict[str, Any] = {
+            "statuses": {"max_characters": 500, "max_media_attachments": 4, "characters_reserved_per_url": 23},
+            "media_attachments": {
+                "supported_mime_types": ["image/jpeg", "video/mp4"],
+                "video_size_limit": 103_809_024,
+            },
+        }
+        self.looks_until_ready = 0  # how often a new video is still being worked on when it is asked about
+        self.unreadable_video = False
+        self.keep_deleted = False
+        self.media: dict[str, dict[str, Any]] = {}
+        self.posts: dict[str, dict[str, Any]] = {}
+        self._keys: dict[tuple[str, str], tuple[str, datetime]] = {}
+        self._last_id = 109_000
+
+    def _new_id(self) -> str:
+        self._last_id += 1
+        return str(self._last_id)
+
+    def pass_time(self, seconds: float) -> None:
+        """Keys are kept for an hour, and media that no post uses for about a day."""
+        self.now += timedelta(seconds=seconds)
+        self._keys = {key: kept for key, kept in self._keys.items() if self.now - kept[1] < timedelta(hours=1)}
+        used = {file["id"] for post in self.posts.values() for file in post["media_attachments"]}
+        for media in [each for each, file in self.media.items() if self.now - file["at"] > timedelta(days=1)]:
+            if media not in used:
+                del self.media[media]
+
+    def add_post(self, text: str, *, username: str = "skyfacts", visibility: str = "public") -> str:
+        """A post that somebody else, or the owner by hand, put there."""
+        file = {"id": self._new_id(), "type": "video"}
+        return str(self._new_post(username, f"<p>{text}</p>", visibility, [file])["id"])
+
+    def _new_post(self, username: str, content: str, visibility: str, files: list[dict[str, Any]]) -> dict[str, Any]:
+        post = self._new_id()
+        self.posts[post] = {
+            "id": post,
+            "created_at": self.now.isoformat(),
+            "visibility": visibility,
+            "uri": f"https://sky.example/users/{username}/statuses/{post}",
+            "url": f"https://sky.example/@{username}/{post}",
+            "content": content,
+            "replies_count": 0,
+            "reblogs_count": 0,
+            "favourites_count": 0,
+            "account": {"id": "id-" + username, "username": username, "acct": username},
+            "media_attachments": files,
+        }
+        return self.posts[post]
+
+    def reply(self, asked: Asked) -> Reply:
+        if (asked.method, asked.path) == ("GET", "/api/v2/instance"):
+            return answer({"domain": "sky.example", "version": "4.5.0", "configuration": self.limits})
+        if asked.headers.get("authorization") != "Bearer " + self.settings["MASTODON_TOKEN"]:
+            return mastodon_error(401, "The access token is invalid")
+        kind, _, one = asked.path.removeprefix("/api/").partition("/")[2].partition("/")
+        routes: dict[tuple[str, str], tuple[str, Callable[[Asked, str], Reply]]] = {
+            ("GET", "accounts"): ("read:statuses", self._account),
+            ("GET", "apps"): ("", lambda *_: answer({"name": "An app", "scopes": self.scopes})),
+            ("POST", "media"): ("write:media", self._upload),
+            ("GET", "media"): ("write:media", self._media),
+            ("POST", "statuses"): ("write:statuses", self._post),
+            ("GET", "statuses"): ("read:statuses", self._status),
+            ("DELETE", "statuses"): ("write:statuses", self._delete),
+        }
+        route = routes.get((asked.method, kind))
+        if route is None:
+            return mastodon_error(404, "Record not found")
+        if route[0] and one != "verify_credentials" and not {route[0], route[0].split(":")[0]} & set(self.scopes):
+            return mastodon_error(403, "This action is outside the authorized scopes")
+        return route[1](asked, one)
+
+    def _account(self, asked: Asked, one: str) -> Reply:
+        if one == "verify_credentials":
+            return answer({"id": "id-" + self.username, "username": self.username, "acct": self.username})
+        assert one == f"id-{self.username}/statuses" and int(asked.query["limit"]) <= 40
+        own = [post for post in self.posts.values() if post["account"]["username"] == self.username]
+        return answer(list(reversed(own))[: int(asked.query["limit"])])
+
+    def _upload(self, asked: Asked, _: str) -> Reply:
+        assert asked.path == "/api/v2/media"
+        parts = {str(part.get_param("name", header="content-disposition")): part for part in _multipart(asked)}
+        assert set(parts) <= {"file", "thumbnail", "description", "focus"}
+        file = parts["file"]
+        if file.get_content_type() not in self.limits["media_attachments"]["supported_mime_types"]:
+            return mastodon_error(422, "Validation failed: File content type is invalid, File is invalid")
+        media = self._new_id()
+        self.media[media] = {
+            "id": media,
+            "at": self.now,
+            "content": _payload(file),
+            "thumbnail": _payload(parts["thumbnail"]) if "thumbnail" in parts else None,
+            "description": _payload(parts["description"]).decode() if "description" in parts else None,
+            "looks_left": self.looks_until_ready,
+            "used": False,
+        }
+        return answer({"id": media, "type": "video", "url": None}, 202)
+
+    def _media(self, asked: Asked, one: str) -> Reply:
+        media = self.media.get(one)
+        if media is None or media["used"]:  # one that a post uses is no longer found here
+            return mastodon_error(404, "Record not found")
+        if self.unreadable_video:
+            return mastodon_error(422, "Error processing thumbnail for uploaded media")
+        if media["looks_left"] > 0:
+            media["looks_left"] -= 1
+            return answer({"id": one, "type": "video", "url": None}, 206)
+        return answer({"id": one, "type": "video", "url": f"https://files.sky.example/{one}.mp4"})
+
+    def _post(self, asked: Asked, _: str) -> Reply:
+        form = parse_qs(asked.body.decode(), strict_parsing=True)
+        assert set(form) <= {"status", "media_ids[]", "visibility", "language", "sensitive", "spoiler_text"}
+        key = (self.username, asked.headers.get("idempotency-key", ""))
+        if key[1] and key in self._keys:  # looked at before anything else
+            return answer(self.posts[self._keys[key][0]])
+        files = [self.media.get(media) for media in form.get("media_ids[]", [])]
+        if any(file is None or file["used"] for file in files):
+            return mastodon_error(422, "Validation failed: Media not found or already attached to another post")
+        if any(file["looks_left"] > 0 for file in files if file is not None):
+            return mastodon_error(422, "Cannot attach files that have not finished processing.")
+        text = form["status"][0]
+        if self.length(text) > self.limits["statuses"]["max_characters"]:
+            return mastodon_error(422, "Validation failed: Text character limit of 500 exceeded")
+        for file in files:
+            assert file is not None
+            file["used"] = True
+        used = [{"id": file["id"], "type": "video"} for file in files if file is not None]
+        content = "".join(f"<p>{escape(part)}</p>" for part in text.split("\n\n")).replace("\n", "<br />")
+        post = self._new_post(self.username, content, form.get("visibility", ["public"])[0], used)
+        self._keys[key] = (post["id"], self.now)
+        return answer(post)
+
+    @staticmethod
+    def length(text: str) -> int:
+        """Links are 23 whatever their length, and only the first half of a full mention counts."""
+        return len(re.sub(r"(@\w+)@[\w.-]+", r"\1", re.sub(r"https?://\S+", "x" * 23, text)))
+
+    def _status(self, asked: Asked, one: str) -> Reply:
+        post = self.posts.get(one)
+        if post is None or (post["visibility"] in ("private", "direct") and post["account"]["username"] != self.username):
+            return mastodon_error(404, "Record not found")
+        return answer(post)
+
+    def _delete(self, asked: Asked, one: str) -> Reply:
+        post = self.posts.get(one)
+        if post is None or post["account"]["username"] != self.username:
+            return mastodon_error(404, "Record not found")
+        if not self.keep_deleted:
+            del self.posts[one]
+        return answer({**post, "text": "the words of the post"})

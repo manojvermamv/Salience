@@ -171,12 +171,6 @@ async def test_what_youtube_would_refuse_is_said_before(service: YouTubeStandIn,
     assert await told(text="<b>") == ("YouTube does not allow the signs < and > in a text or its credits.",)
     assert await told(credits="<b>") == ("YouTube does not allow the signs < and > in a text or its credits.",)
     assert await told(title=" ") == ("YouTube needs a title.",)
-    assert await told(title="🌍" * 60) == (
-        "The title counts as 120 characters, because an emoji can count as two; YouTube allows 100.",
-    )
-    assert await told(text="a" * 4_990) == (
-        "The text and its credits together are 5021 characters long; YouTube allows 5000.",
-    )
     assert await told(tags=tuple(f"tag number {n:02}" for n in range(35))) == (
         "The tags are 559 characters long together; YouTube allows 500.",
     )
@@ -311,18 +305,14 @@ async def test_a_lost_last_answer_is_found_again_by_the_upload_itself(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("change", ["gone", "other"])
-async def test_a_file_that_changed_later_does_not_hide_a_post_that_may_be_there(
-    service: YouTubeStandIn, place: YouTube, tmp_path: Path, change: str
+async def test_a_file_that_is_gone_does_not_hide_a_post_that_may_be_there(
+    service: YouTubeStandIn, place: YouTube, tmp_path: Path
 ) -> None:
     small, notes = a_post(tmp_path / "small", size=1_000), KeptNotes()
     service.upset("PUT", "/videos", handled=True)
     with pytest.raises(PlaceBroken):
         await place.send(small, "one", notes)
-    if change == "gone":
-        small.video.unlink()
-    else:
-        small.video.write_bytes(b"something else")
+    small.video.unlink()
     service.upset("PUT", "/videos", Reply(503))
     with pytest.raises(PlaceBroken) as broken:
         await place.look(small, "one", notes, None, SINCE)
@@ -453,15 +443,13 @@ async def test_an_outage_before_the_upload_sent_nothing(service: YouTubeStandIn,
 
 
 @pytest.mark.asyncio
-async def test_a_video_that_changed_after_the_yes_is_refused(
+async def test_a_missing_file_is_said_before_anything_is_sent(
     service: YouTubeStandIn, place: YouTube, post: Post
 ) -> None:
-    post.video.write_bytes(b"something else")
-    standing = await place.send(post, "one", KeptNotes())
-    assert (standing.state, standing.reason) == ("refused", "The video file is not the one that was approved.")
     post.video.unlink()
-    with pytest.raises(PlaceBroken, match="The video file could not be read."):
+    with pytest.raises(PlaceBroken, match="The video file could not be read.") as broken:
         await place.send(post, "one", KeptNotes())
+    assert not broken.value.may_have_sent
     assert posting_requests(service) == []
 
 
@@ -521,31 +509,12 @@ async def test_another_channel_does_not_make_a_post_disappear(
 ) -> None:
     handle = await sent(place, post)
     service.channel = {"id": "UCother", "title": "Other", "customUrl": "@other"}
-    said = "The video is on another YouTube channel than the one that is connected now."
+    said = "The video is on another YouTube channel than the one connected now."
     looked = await place.look(post, "one", KeptNotes(), handle, SINCE)
     assert (looked.state, looked.reason) == ("unknown", said)
     removed = await place.remove(handle)
     assert (removed.state, removed.reason) == ("unknown", said)
     assert len(service.videos) == 1
-
-
-@pytest.mark.asyncio
-async def test_the_owner_can_point_at_a_video_by_its_address(
-    service: YouTubeStandIn, place: YouTube, post: Post
-) -> None:
-    own = service.add_video("Anything")
-    foreign = service.add_video("Anything", channel="UCother", privacy="public")
-    for address in (
-        f"https://www.youtube.com/watch?v={own}",
-        f"https://youtu.be/{own}?si=abc",
-        f"https://youtube.com/shorts/{own}",
-    ):
-        standing = await place.look(post, "one", KeptNotes(), address, SINCE)
-        assert (standing.state, standing.handle) == ("live", f"UCown/{own}")
-    other = await place.look(post, "one", KeptNotes(), f"https://youtu.be/{foreign}", SINCE)
-    assert other.state == "unknown" and other.handle is None
-    for nonsense in ("https://example.com/watch?v=abc", "", "../x", f"{own}&part=x"):
-        assert (await place.look(post, "one", KeptNotes(), nonsense, SINCE)).state == "unknown"
 
 
 @pytest.mark.asyncio

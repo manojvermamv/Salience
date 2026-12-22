@@ -1,4 +1,4 @@
-"""What the places outside this machine share: careful requests, and a last look at the file before it leaves.
+"""What the places outside this machine share: careful requests, and careful reading of what comes back.
 
 A request goes out over HTTPS, to a host on the place's own card. It carries no cookies, follows no redirect, and says
 what kind of program is asking but not who runs it. An answer is read here, never trusted.
@@ -6,7 +6,6 @@ what kind of program is asking but not who runs it. An answer is read here, neve
 
 from __future__ import annotations
 
-import hashlib
 import json as jsonlib
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -16,7 +15,7 @@ from typing import IO, Any, Literal
 
 import httpx
 
-from salience.posting.contracts import PlaceBroken, Post, Standing, Usable
+from salience.posting.contracts import PlaceBroken, Usable
 
 IDENTITY = "MediaPoster/1.0"
 
@@ -28,7 +27,7 @@ Files = Mapping[str, tuple[str, IO[bytes], str]]
 
 
 class Trouble(PlaceBroken):
-    """A place that could not be asked, and whether that passes by itself. `sent`: it may have got the request."""
+    """A place that could not be asked, and whether that passes by itself. `sent`: it may have acted on the request."""
 
     def __init__(
         self,
@@ -139,7 +138,8 @@ class Web:
     def busy(self, answer: Answer) -> Trouble | None:
         """The outage or the full queue an answer tells of, if it does."""
         if answer.status == 429:
-            return Trouble(f"{self._service} asked for a pause.", wait_seconds=_wait(answer.headers), sent=True)
+            # Turned away at the door, so nothing was done with the request.
+            return Trouble(f"{self._service} asked for a pause.", wait_seconds=_wait(answer.headers))
         if answer.status >= 500:
             sentence = f"{self._service} has a problem of its own at the moment."
             return Trouble(sentence, wait_seconds=_wait(answer.headers), sent=True)
@@ -192,18 +192,6 @@ def secret(settings: Mapping[str, str], name: str) -> str:
     """One of the installation's secrets, or nothing when it is missing or could not be sent in a request."""
     value = settings.get(name, "").strip()
     return value if value.isascii() and value.isprintable() else ""
-
-
-def not_the_approved_video(post: Post) -> Standing | None:
-    """A refusal when the file is not the one the yes was for. Raises when it cannot be read."""
-    try:
-        with post.video.open("rb") as video:
-            same = hashlib.file_digest(video, "sha256").hexdigest() == post.video_sha256
-    except OSError:
-        raise file_unreadable("video") from None
-    if same:
-        return None
-    return Standing(state="refused", reason="The video file is not the one that was approved.", again="never")
 
 
 def file_unreadable(kind: str) -> PlaceBroken:

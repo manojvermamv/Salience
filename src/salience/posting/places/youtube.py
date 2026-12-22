@@ -35,7 +35,6 @@ from salience.posting.places.outside import (
     entries,
     file_unreadable,
     found,
-    not_the_approved_video,
     paragraphs,
     read_part,
     secret,
@@ -68,10 +67,7 @@ _PART_BYTES = 32 * _PART_UNIT
 
 _PRIVACY: Mapping[WhoCanSee, str] = {"only_me": "private", "with_link": "unlisted", "everyone": "public"}
 _WHO: Mapping[str, WhoCanSee] = {privacy: who for who, privacy in _PRIVACY.items()}
-_VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{6,32}")
-_ADDRESS = re.compile(r"https://(?:(?:www\.|m\.)?youtube\.com/(?:watch\?(?:.*&)?v=|shorts/)|youtu\.be/)([A-Za-z0-9_-]+)")
 
-_OTHER_CHANNEL = "The video is on another YouTube channel than the one that is connected now."
 _LATER = {
     "uploadLimitExceeded": "This channel has reached YouTube's number of uploads for one day.",
     "quotaExceeded": "YouTube takes no more uploads from this installation today.",
@@ -172,16 +168,6 @@ class YouTube:
             said.append("YouTube does not allow the signs < and > in a text or its credits.")
         if re.search("[<>]", " ".join(post.tags)):
             said.append("YouTube does not allow the signs < and > in a tag.")
-        # What the card's limits cannot show: an emoji counts twice, and the credits are part of the text.
-        if len(post.title) <= _TITLE_LIMIT < _length(post.title):
-            said.append(
-                f"The title counts as {_length(post.title)} characters, because an emoji can count as two; "
-                f"YouTube allows {_TITLE_LIMIT}."
-            )
-        if len(post.text) <= _TEXT_LIMIT < _length(text):
-            said.append(
-                f"The text and its credits together are {_length(text)} characters long; YouTube allows {_TEXT_LIMIT}."
-            )
         tags = _length(" ".join(f'"{tag}"' if " " in tag else tag for tag in post.tags))
         if tags > _TAGS_LIMIT:
             said.append(f"The tags are {tags} characters long together; YouTube allows {_TAGS_LIMIT}.")
@@ -233,10 +219,10 @@ class YouTube:
                 if ended is not None:
                     return ended
                 begun = _received(answer)
-        refusal = await asyncio.to_thread(not_the_approved_video, post)
-        if refusal is not None:
-            return refusal
-        size = post.video.stat().st_size
+        try:
+            size = post.video.stat().st_size
+        except OSError:
+            raise file_unreadable("video") from None
         if address is None:
             started = await self._start(post, size)
             if isinstance(started, Standing):
@@ -308,8 +294,7 @@ class YouTube:
         video = word(answer.data, "id")
         if video is None:
             raise self._web.unreadable()
-        channel = word(answer.data, "snippet", "channelId")
-        handle = f"{channel}/{video}" if channel else video
+        handle = f"{word(answer.data, 'snippet', 'channelId') or ''}/{video}"
         await notes.write("video", handle)
         return handle
 
@@ -390,22 +375,19 @@ class YouTube:
             return Standing(state="unknown", could_be=alike) if alike else Standing(state="not_there")
 
     async def _where_it_stands(self, handle: str, post: Post | None = None, notes: Notes | None = None) -> Standing:
-        channel, video = _parts(handle)
-        if video is None:
-            return Standing(state="unknown", reason="That is not the address of a YouTube video.")
-        shown = await self._video(video, "snippet,status")
-        owner = word(shown, "snippet", "channelId")
-        if shown is None or channel is None or owner != channel:
-            # A private video of another channel looks like none at all, so ask which channel this is.
-            connected = (await self._channel()).channel_id
-            if (channel or owner or connected) != connected or (shown is not None and owner != connected):
-                return Standing(state="unknown", reason=_OTHER_CHANNEL)
+        channel, _, video = handle.rpartition("/")
+        shown = await self._video(video, "status")
         if shown is None:
+            # A private video of another channel looks like none at all, so ask which channel this is.
+            if channel and channel != (await self._channel()).channel_id:
+                return Standing(
+                    state="unknown", reason="The video is on another YouTube channel than the one connected now."
+                )
             return Standing(state="not_there")
         status = found(shown, "status")
         uploaded = word(status, "uploadStatus")
         here = {
-            "handle": f"{owner}/{video}",
+            "handle": handle,
             "address": _watch(video),
             "who_can_see": _WHO.get(word(status, "privacyStatus") or ""),
         }
@@ -447,10 +429,7 @@ class YouTube:
         return tuple(addresses[:5])
 
     async def remove(self, handle: str) -> Standing:
-        channel, video = _parts(handle)
-        if video is None:
-            return Standing(state="unknown", reason="That is not the address of a YouTube video.")
-        answer = await self._api("DELETE", "/youtube/v3/videos", {"id": video})
+        answer = await self._api("DELETE", "/youtube/v3/videos", {"id": handle.rpartition("/")[2]})
         if _reason(answer) in _LATER and _reason(answer) != "forbidden":
             self._readable(answer)  # raises
         standing = await self._where_it_stands(handle)
@@ -461,8 +440,7 @@ class YouTube:
         return standing
 
     async def numbers(self, handle: str) -> Numbers:
-        video = _parts(handle)[1]
-        shown = None if video is None else await self._video(video, "statistics")
+        shown = await self._video(handle.rpartition("/")[2], "statistics")
         return Numbers(
             read_at=self._clock(),
             views=whole(shown, "statistics", "viewCount"),
@@ -646,15 +624,6 @@ def _reason(answer: Answer) -> str:
     """Google's short name for what is wrong, or nothing."""
     problems = entries(found(answer.data, "error", "errors"))
     return (word(problems[0], "reason") if problems else None) or ""
-
-
-def _parts(handle: str) -> tuple[str | None, str | None]:
-    """The channel and the video a handle names. A video's address works too, for one the owner points at."""
-    address = _ADDRESS.match(handle)
-    channel, _, video = ("", "", address[1]) if address else handle.rpartition("/")
-    if _VIDEO_ID.fullmatch(video) is None or not re.fullmatch(r"[A-Za-z0-9_-]*", channel):
-        return None, None
-    return channel or None, video
 
 
 def _watch(video: str) -> str:

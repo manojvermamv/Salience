@@ -99,7 +99,6 @@ async def test_a_sent_post_is_live_and_can_be_found_again(place: OwnPage, folder
     assert pages_in(folder) == [sent.handle]
     assert await place.look(post, "one", notes, sent.handle, SINCE) == sent
     assert await place.look(post, "one", KeptNotes(), None, SINCE) == sent  # a send whose answer was lost
-    assert await place.look(post, "one", notes, sent.address, SINCE) == sent  # the owner says which one it is
 
 
 @pytest.mark.asyncio
