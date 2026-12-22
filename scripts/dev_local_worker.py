@@ -5,7 +5,8 @@ Mirrors salience.workflows.worker.run_worker (same states, same
 build_deployable_worker) but skips the publication launch-lock check, and refuses to
 start unless everything it would touch is a loopback fixture service. The one
 exception is opt-in: with SALIENCE_DEV_LIVE_RESEARCH=1 it also accepts RSS research
-feeds whose hosts are listed in RESEARCH_ALLOWED_DOMAINS.
+feeds whose hosts are listed in RESEARCH_ALLOWED_DOMAINS, given a program in
+RELEVANCE_JUDGE_COMMAND that checks sources are about the topic.
 Exit code 2 means a refused configuration.
 """
 import asyncio
@@ -90,6 +91,16 @@ def _research_problems(environ: Mapping[str, str]) -> list[str]:
                         assert_network_scope(url, frozenset(allowed))
                     except NetworkScopeDenied:
                         problems.append(f"{name} host {host} is a private network address")
+    judge = environ.get("RELEVANCE_JUDGE_COMMAND", "")
+    if any(feeds.values()) and not judge:
+        problems.append(
+            "RELEVANCE_JUDGE_COMMAND must name the program that checks sources are about the topic "
+            "when SALIENCE_DEV_LIVE_RESEARCH=1"
+        )
+    elif judge and not (
+        os.path.isabs(judge) and os.path.isfile(judge) and os.access(judge, os.X_OK)
+    ):
+        problems.append("RELEVANCE_JUDGE_COMMAND must be an absolute path to an executable file")
     return problems
 
 
