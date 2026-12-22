@@ -18,7 +18,7 @@ from salience.studio.edit.measure import pictures
 from salience.studio.eyes import look_at
 from salience.studio.finish import NOTE, Assembly, assembled, current_render, edit_list
 from salience.studio.hearing import MOST_DIFFERENT, difference
-from salience.studio.production import MUSIC, Production, Render, shot_part
+from salience.studio.production import MUSIC, ConfirmCharacters, Production, Render, shot_part
 from salience.studio.rights import why_not_usable
 
 _PICTURES = 4  # looked at in each shot, and how many of them must show what is wanted
@@ -183,9 +183,25 @@ async def _characters(step: Step, assembly: Assembly, path: Path, folder: Path) 
         if same is None:
             unsure.append(character.name)
     if unsure:
-        says = f"It cannot be told whether {' and '.join(unsure)} looks the same in every shot."
+        person = await _confirmed_by(step, assembly)
+        if person is not None:
+            says = "A person looked at it and confirmed that everyone in the cast is the same in every shot."
+            return _finding("same_characters", True, says, person)
+        says = f"No tool can tell whether {' and '.join(unsure)} is the same in every shot, so a person has to look."
         return _finding("same_characters", None, says, "eye")
     return _finding("same_characters", True, "Everyone in the cast looks the same wherever they are seen.", "eye")
+
+
+async def _confirmed_by(step: Step, assembly: Assembly) -> str | None:
+    """Who said that the cast is the same everywhere, of a file with these very clips of them."""
+    renders = {render.file_sha256: render for render in await step.store.renders(step.production_id)}
+    theirs = [shot_part(shot.shot_id) for shot in assembly.video.shots if shot.characters]
+    for record in reversed(await step.store.changes(step.production_id)):
+        if isinstance(record.change, ConfirmCharacters):
+            seen = renders.get(record.change.file_sha256)
+            if seen is not None and all(seen.takes.get(part) == assembly.ids[part] for part in theirs):
+                return record.changed_by[:120] or "a person"
+    return None
 
 
 async def _same_everywhere(

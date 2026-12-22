@@ -618,7 +618,67 @@ async def test_a_failed_check_is_kept_with_its_reason(world: Worlds) -> None:
     assert (take.state, take.reason, take.checks, take.charged_micros) == ("refused", found.says, (found,), PRICE)
 
 
-async def test_an_empty_file_is_a_failure_and_a_wrong_kind_too(world: Worlds) -> None:
+async def test_a_file_that_is_still_being_written_is_looked_at_again(world: Worlds) -> None:
+    """A tool may write its clip in place while another worker looks. What was paid for must not be called failed."""
+    here = await world()
+
+    async def not_yet(job_id: str, out_dir: Path) -> Job | None:
+        if here.maker.looks > 3:
+            return None
+        (out_dir / "clip.mp4").write_bytes(b"")
+        return Job(job_id=job_id, state="done", files=(MadeFile(path=out_dir / "clip.mp4", media_type="video/mp4"),))
+
+    here.maker.on_look = not_yet
+    take = await here.make()
+    assert (take.state, take.charged_micros, here.maker.looks) == ("ready", PRICE, 4)
+
+
+async def test_a_file_that_changes_while_it_is_copied_is_not_kept_half(world: Worlds) -> None:
+    here = await world()
+    keep, copies = here.bench.files.keep, 0
+
+    async def slow_copy(path: Path) -> str:
+        nonlocal copies
+        copies += 1
+        if copies == 1:
+            path.write_bytes(b"moving")  # as another worker's tool leaves it for a moment
+            sha256 = await keep(path)
+            path.write_bytes(b"moving picture")
+            return sha256
+        return await keep(path)
+
+    here.bench.files.keep = slow_copy  # type: ignore[method-assign]
+    take = await here.make()
+    assert take.file_sha256 is not None
+    assert here.bench.files.path(take.file_sha256).read_bytes() == b"moving picture"
+
+
+async def test_a_paid_clip_without_a_usable_file_is_never_called_failed(world: Worlds) -> None:
+    here = await world()
+
+    async def empty(job_id: str, out_dir: Path) -> Job | None:
+        (out_dir / "clip.mp4").write_bytes(b"")
+        return Job(job_id=job_id, state="done", files=(MadeFile(path=out_dir / "clip.mp4", media_type="video/mp4"),))
+
+    here.maker.on_look = empty
+    with pytest.raises(Trouble, match="there is nothing in it"):
+        await here.make()
+    assert [take.state for take in await here.takes()] == ["working"]
+    here.maker.on_look = None  # later it is there after all
+    assert ((await here.finish()).state, len(here.maker.starts), await here.cost()) == ("ready", 1, PRICE)
+
+
+async def test_two_processes_that_keep_one_take_end_it_well(world: Worlds) -> None:
+    here = await world()
+    take = await here.claim()
+    await here.store.start_begun(take.take_id)
+    job = await PaidMaker.start(here.maker, ORDER, OPTION, take.take_id, here.folder)
+    await here.store.job_started(take.take_id, job.job_id)
+    ended = await asyncio.gather(*(here.finish(here.another_worker()) for _ in range(4)))
+    assert {one.state for one in ended} == {"ready"} and await here.cost() == PRICE
+
+
+async def test_a_free_tool_that_makes_the_wrong_kind_of_file_has_failed(world: Worlds) -> None:
     here = await world(Maker(free=True))
 
     async def sound(job_id: str, out_dir: Path) -> Job | None:

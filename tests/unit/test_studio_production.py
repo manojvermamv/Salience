@@ -14,6 +14,7 @@ from salience.studio.production import (
     Change,
     ChangeRefused,
     ChooseTake,
+    ConfirmCharacters,
     Line,
     LockShot,
     MoveShot,
@@ -736,3 +737,12 @@ def test_a_take_says_how_it_ended() -> None:
     for state, charged in (("ready", None), ("failed", None), ("working", 5), ("unknown", 0)):
         with pytest.raises(ValidationError, match="charge"):
             ready(production(), ARM, state=state, charged_micros=charged)
+
+
+def test_confirming_the_cast_changes_nothing_that_is_wanted() -> None:
+    video = production()
+    assert apply(video, ConfirmCharacters(file_sha256="f" * 64)) == video
+    alone = production(shots=(), lines=(), settings=VideoSettings())
+    assert refusal(alone, ConfirmCharacters(file_sha256="f" * 64)) == (
+        "This video has no cast, so there is nobody to confirm."
+    )

@@ -18,7 +18,7 @@ from salience.studio.toolbox import Toolbox
 from salience.studio.writing import ScriptClaim
 from support.studio_worlds import Clock
 
-NO_WAITS = Waits(look_first=0.001, look_at_most=0.005, start_again=(0.0, 0.0, 0.0), busy=(0.0,))
+NO_WAITS = Waits(look_first=0.001, look_at_most=0.005, start_again=(0.0, 0.0, 0.0), busy=(0.0,), file=(0.0, 0.01, 0.02, 0.05))
 
 
 class GivenClaims:

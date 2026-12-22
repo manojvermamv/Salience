@@ -77,6 +77,7 @@ class Waits:
     # Before each further start with the same key, after an answer was lost.
     start_again: tuple[float, ...] = (20.0, 60.0, 120.0)
     busy: tuple[float, ...] = _BUSY_PAUSES
+    file: tuple[float, ...] = (0.2, 1.0, 3.0, 10.0)  # for a file that another worker's tool is still writing
 
 
 def drops_reserve(said: str, stated: str) -> bool:

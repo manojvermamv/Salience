@@ -16,6 +16,7 @@ from salience.studio.inspect import why_not_ready
 from salience.studio.maker import Maker
 from salience.studio.production import (
     MUSIC,
+    ConfirmCharacters,
     RedoShot,
     Render,
     SetLook,
@@ -331,6 +332,18 @@ def test_a_cast_is_compared_across_its_shots(tmp_path: Path, same: bool | None, 
         intent=intent(duration_seconds=4, required_actions=()),
     )
 
+    async def confirm(production_id: str, file_sha256: str) -> dict[str, Check]:
+        """A person looked at a file and says that she is the same in it."""
+        store = maker.bench.store
+        await store.change(
+            production_id,
+            expected_revision=(await store.get(production_id)).revision,
+            changes=[ConfirmCharacters(file_sha256=file_sha256)],
+            changed_by="owner",
+        )
+        await make_all(maker, production_id)
+        return by_name((await store.renders(production_id))[-1].checks)
+
     async def look() -> None:
         made = await maker.bench.store.create(video)
         await make_all(maker, made.production_id)
@@ -339,8 +352,14 @@ def test_a_cast_is_compared_across_its_shots(tmp_path: Path, same: bool | None, 
         assert (checks["same_characters"].status, checks["continuity"].status) == (status, status)
         assert checks["speech_is_the_script"].says == "Nobody speaks in this video."
         assert (why_not_ready(made, render.checks) is None) == (same is True)
+        if same is not True:
+            assert "Maya" in str(why_not_ready(made, render.checks))
+            # A person's word counts for what no tool can tell, for the clips they saw, and not against what is seen.
+            assert (await confirm(made.production_id, "f" * 64))["same_characters"].status == status
+            told = (await confirm(made.production_id, render.file_sha256))["same_characters"]
+            assert (told.status, told.by) == (("pass", "owner") if same is None else ("fail", "eye"))
         # The first shot is what the others are compared with, since she has no picture of her own.
-        (compared,) = [order for order in studio.eye.orders if order.same_as]
+        compared = next(order for order in studio.eye.orders if order.same_as)
         assert (len(compared.pictures), len(compared.same_as)) == (1, 1)
 
     asyncio.run(look())

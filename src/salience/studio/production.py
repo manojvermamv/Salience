@@ -447,6 +447,14 @@ class SettleUnknown(_Model):
     charged_micros: Micros | None
 
 
+class ConfirmCharacters(_Model):
+    """A person looked at a finished file, and everyone in the cast is the same in each of their shots. It counts for
+    the clips in that file, and only where no tool can tell."""
+
+    kind: Literal["confirm_characters"] = "confirm_characters"
+    file_sha256: Sha256
+
+
 Change = Annotated[
     SetLine
     | SetShot
@@ -458,7 +466,8 @@ Change = Annotated[
     | SetVoice
     | SetCharacter
     | SetMusic
-    | SettleUnknown,
+    | SettleUnknown
+    | ConfirmCharacters,
     Field(discriminator="kind"),
 ]
 
@@ -538,6 +547,10 @@ def _changed(production: Production, change: Change, takes: Sequence[Take]) -> P
         case SettleUnknown():
             if _take(takes, change.take_id).state != "unknown":
                 raise ChangeRefused("What became of that take is already known.")
+            return production
+        case ConfirmCharacters():
+            if not production.settings.cast:
+                raise ChangeRefused("This video has no cast, so there is nobody to confirm.")
             return production
 
 

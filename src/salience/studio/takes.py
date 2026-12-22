@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -10,7 +11,16 @@ from salience.base.store import Conflict
 from salience.studio.bench import Held, Step, Trouble
 from salience.studio.contracts import Check, Job, Option, Order, Tool, WordTime
 from salience.studio.files import FileTrouble, NoRoom
-from salience.studio.jobs import alone_with, clear, cut_to_a_sentence, part_name, until_it_ends
+from salience.studio.jobs import (
+    alone_with,
+    clear,
+    cut_to_a_sentence,
+    look_once,
+    newest,
+    part_name,
+    tool_of,
+    until_it_ends,
+)
 from salience.studio.money import NotEnoughLeft
 from salience.studio.production import Production, Take, current_take, recipe
 from salience.studio.store import Ending
@@ -100,24 +110,26 @@ async def finish(step: Step, video: Production, take: Take, judge: Judge, *, cla
 
 async def keep(step: Step, video: Production, take: Take, job: Job, judge: Judge) -> Take:
     """Keep the file first and judge it then, so that what was paid for is there whatever comes next."""
-    kind = "video/" if take.part.startswith("shot:") else "audio/"
-    made = next((file.path for file in job.files if file.media_type.startswith(kind)), None)
     charged = job.charged_micros if take.paid else 0
     try:
-        if made is None:
-            raise FileTrouble(f"{take.tool_name} made nothing that can be used here.")
-        sha256 = await step.bench.files.keep(made)
-        path = await step.kept_file(sha256)
+        found_file = await _whole_file(step, take, job)
     except NoRoom as error:
         raise Trouble(str(error)) from None
     except FileTrouble as error:
-        ending = Ending(state="failed", charged_micros=charged, reason=str(error))
+        take = await newest(step, take)
+        if not take.unfinished:
+            return take  # another worker kept it, and tidied up
+        if take.paid and not isinstance(error, _WrongKind):
+            # It was made and paid for. So it is looked at again another time, and never called failed.
+            raise Trouble(f"What {take.tool_name} made could not be kept yet. {error}") from None
+        ending = Ending(state="failed", charged_micros=charged, reason=cut_to_a_sentence(str(error)))
     else:
+        path = await step.kept_file(found_file)
         found = await judge(step, video, take, path, job)
         ending = Ending(
             state="ready" if found.good else "refused",
             charged_micros=charged,
-            file_sha256=sha256,
+            file_sha256=found_file,
             seconds=found.seconds,
             start_seconds=found.start_seconds,
             focus=found.focus,
@@ -129,3 +141,44 @@ async def keep(step: Step, video: Production, take: Take, job: Job, judge: Judge
     await step.bench.rests.worked(take.tool_id)
     clear(step, take)
     return ended
+
+
+class _WrongKind(FileTrouble):
+    """The job ended without any file of the kind that was ordered."""
+
+
+async def _whole_file(step: Step, take: Take, job: Job) -> str:
+    """The hash of the kept copy of what a job made.
+
+    Another worker's tool may be writing the same file in place just now. So one that is empty, gone, or changed while
+    it was copied is looked at again, a little later each time.
+    """
+    kind = "video/" if take.part.startswith("shot:") else "audio/"
+    pauses = iter(step.bench.waits.file)
+    while True:
+        made = next((file.path for file in job.files if file.media_type.startswith(kind)), None)
+        if made is None:
+            raise _WrongKind(f"{take.tool_name} made nothing that can be used here.")
+        try:
+            before = _written(made)
+            sha256 = await step.bench.files.keep(made)
+            if _written(made) != before:
+                raise FileTrouble("Its file was still being written.")
+            return sha256
+        except NoRoom:
+            raise
+        except (FileTrouble, FileNotFoundError) as error:
+            pause = next(pauses, None)
+            if pause is None:
+                raise error if isinstance(error, FileTrouble) else FileTrouble("Its file is gone.") from None
+        await asyncio.sleep(pause)
+        if not (await newest(step, take)).unfinished:
+            raise FileTrouble("Another worker has kept it.")
+        again = await look_once(step, take, tool_of(step, take))
+        if again is not None and again.state == "done":
+            job = again
+
+
+def _written(path: Path) -> tuple[int, int, int]:
+    facts = path.stat()
+    return facts.st_ino, facts.st_size, facts.st_mtime_ns
