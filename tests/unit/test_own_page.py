@@ -304,7 +304,7 @@ async def test_files_a_browser_could_not_use_are_problems(place: OwnPage, tmp_pa
     post.captions.write_text("1\n00:00:00,000 --> 00:00:02,000\nSubRip, not WebVTT\n")
     post.picture.write_bytes(b"GIF89a")
     assert await place.problems(post) == (
-        "The captions are not a WebVTT file, so browsers would not show them.",
+        "The captions are not a WebVTT file.",
         "The picture is not a JPEG or PNG file.",
     )
 
@@ -388,7 +388,7 @@ async def test_words_in_a_post_are_never_code(place: OwnPage, folder: Path, tmp_
 
 @pytest.mark.asyncio
 async def test_the_feed_is_valid_for_any_title(place: OwnPage, folder: Path, tmp_path: Path) -> None:
-    path = await put(place, tmp_path, title=NASTY + "\x0b", text=NASTY)
+    path = await put(place, tmp_path, title=NASTY + "\x0b", text=NASTY, credits="Footage: NASA & others.")
     async with browser(folder) as client:
         answer = await client.get("/watch/feed.xml")
     assert answer.headers["content-type"] == "application/atom+xml; charset=utf-8"
@@ -396,7 +396,7 @@ async def test_the_feed_is_valid_for_any_title(place: OwnPage, folder: Path, tmp
     entry = feed.find(f"{ATOM}entry")
     assert entry is not None
     assert entry.findtext(f"{ATOM}title") == NASTY
-    assert entry.findtext(f"{ATOM}summary") == NASTY + "\n\nMade with AI"
+    assert entry.findtext(f"{ATOM}summary") == NASTY + "\n\nMade with AI\n\nCredits\nFootage: NASA & others."
     links = {link.get("rel"): link for link in entry.findall(f"{ATOM}link")}
     assert links["alternate"].get("href") == ADDRESS + path
     assert links["enclosure"].get("href") == f"{ADDRESS}{path}/video.mp4"

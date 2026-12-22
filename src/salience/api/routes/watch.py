@@ -1,7 +1,8 @@
 """The owner's own page as people see it: one page for each video, a list, a feed, and a count of plays.
 
 Everything is made from the files that `posting/places/own_page.py` keeps. A page brings nothing from anywhere else,
-sets no cookies, and nothing about a visitor is written down: a play is a one-time number and the seconds watched.
+sets no cookies, and nothing about a visitor is written down: a play is a one-time number and the seconds watched. The
+API has to be started without an access log for that, because one would hold visitors' and pages' addresses.
 """
 
 from __future__ import annotations
@@ -30,6 +31,7 @@ from salience.posting.places.own_page import (
     SHORTEST_PLAY_SECONDS,
     Page,
     Pages,
+    words,
 )
 
 _HEADERS = {
@@ -241,7 +243,7 @@ def _video(slug: str, page: Page, number: str) -> Response:
         else ""
     )
     label = f' <span class="label">{AI_LABEL}</span>' if page.made_with_ai else ""
-    words = f'<div class="words" dir="auto" lang="{language}">{escape(page.text)}</div>\n' if page.text else ""
+    text = f'<div class="words" dir="auto" lang="{language}">{escape(page.text)}</div>\n' if page.text else ""
     thanks = (
         f'<section class="credits">\n<h2>{CREDITS}</h2>\n<div class="words" dir="auto">{escape(page.credits)}</div>\n'
         "</section>\n"
@@ -257,7 +259,7 @@ data-plays="{slug}/plays" data-number="{number}">
 </video>
 <h1 dir="auto" lang="{language}">{escape(page.title)}</h1>
 <p class="facts">{_date(page.posted_at)}{label}</p>
-{words}{thanks}</article>"""
+{text}{thanks}</article>"""
     hidden = "" if page.who_can_see == "everyone" else '<meta name="robots" content="noindex">\n'
     return _html(page.title, body, head=hidden, script=_SCRIPT)
 
@@ -311,7 +313,7 @@ def _feed(shown: list[tuple[str, Page]], address: str) -> Response:
         add(entry, "title", page.title)
         add(entry, "updated", page.posted_at.isoformat())
         add(entry, "published", page.posted_at.isoformat())
-        add(entry, "summary", "\n\n".join(part for part in (page.text, AI_LABEL if page.made_with_ai else "") if part))
+        add(entry, "summary", words(page))
         add(entry, "link", rel="alternate", type="text/html", href=f"{address}/{slug}")
         add(
             entry, "link", rel="enclosure", type="video/mp4", href=f"{address}/{slug}/video.mp4",

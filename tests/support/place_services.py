@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from email.message import Message
 from email.parser import BytesParser
-from html import escape
+from html import escape, unescape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import TracebackType
@@ -257,6 +257,7 @@ class YouTubeStandIn(StandIn):
         self.captions: dict[str, list[tuple[str, bytes]]] = {}
         self.pictures: dict[str, bytes] = {}
         self.slow_to_delete = False
+        self.refuses_videos: Reply | None = None  # said when the last part of an upload has come
         self._tokens: set[str] = set()
         self._parts = {
             "snippet": ("title", "description", "tags", "defaultLanguage", "defaultAudioLanguage", "categoryId"),
@@ -350,6 +351,7 @@ class YouTubeStandIn(StandIn):
             return Reply(session["ended"].status, session["ended"].body, session["ended"].headers)
         told = re.fullmatch(r"bytes (?:\*|(\d+)-(\d+))/(\d+)", asked.headers["content-range"])
         assert told is not None and int(told[3]) == session["size"]
+        assert told[1] is None or int(told[1]) <= int(told[2]) < session["size"]
         if told[1] is not None:
             announced = int(told[2]) - int(told[1]) + 1
             assert announced == int(asked.headers["content-length"])
@@ -361,9 +363,13 @@ class YouTubeStandIn(StandIn):
         elif asked.body:
             return youtube_error(400, "badRequest")
         if told[1] is not None and len(session["content"]) == session["size"]:
-            assert self.channel is not None
-            video = self._new_video(session["told"], session["content"], self.channel["id"], "uploaded")
-            session["ended"] = answer(self.videos[video], 201)
+            # From now on every question gets this answer again, "regardless of whether it succeeded or failed".
+            if self.refuses_videos is not None:
+                session["ended"] = self.refuses_videos
+            else:
+                assert self.channel is not None
+                video = self._new_video(session["told"], session["content"], self.channel["id"], "uploaded")
+                session["ended"] = answer(self.videos[video], 201)
             return self._part(asked)
         received = len(session["content"])
         return Reply(308, headers={"Range": f"bytes=0-{received - 1}"} if received else {})
@@ -448,8 +454,22 @@ def _only(values: dict[str, Any], *names: str) -> dict[str, Any]:
 
 
 # --- Mastodon 4.5, read on 2026-12-23: docs.joinmastodon.org/methods/statuses, /methods/media, /methods/instance,
-# /methods/accounts, /methods/apps, /entities/Status, /api/rate-limits, /user/posting, and for the order in which
-# a post is checked github.com/mastodon/mastodon app/services/post_status_service.rb
+# /methods/accounts, /methods/apps, /entities/Status, /api/rate-limits, /user/posting. For what those leave open, the
+# server's own code, github.com/mastodon/mastodon: app/services/post_status_service.rb (the order of checks),
+# app/services/process_mentions_service.rb and app/models/account.rb (who is named), and, as in versions 4.3 to 4.5,
+# app/validators/status_length_validator.rb with config/initializers/twitter_regex.rb (how long a text is).
+
+_PATH = r"[^\s<>()?]"
+_IN_BRACKETS = rf"\((?:{_PATH}+|{_PATH}*\({_PATH}+\){_PATH}*)\)"
+_PATH_END = rf"(?:[^\s()?!*\"'「」<>;:=,.$%\[\]~&|]|{_IN_BRACKETS})"
+_LABEL = r"[^\W_](?:[\w-]*[^\W_])?\."
+_OFFICIAL_LINK = re.compile(
+    rf"(?<![A-Za-z0-9@＠$#＃])https?://(?:{_LABEL})+(?:com|org|net|gov|social|de|jp)(?=[^0-9A-Za-z@+-]|$)"
+    rf"(?::\d+)?(?:/(?:{_PATH}*(?:{_IN_BRACKETS}{_PATH}*)*{_PATH_END}|{_PATH}+/)*)?"
+    r"(?:\?[^\s<>\"`{}\\]*[A-Za-z0-9_&=#/\-\u00a0-\U0010fffd])?",
+    re.IGNORECASE,
+)
+_OFFICIAL_MENTION = re.compile(r"(?<![=/\w])@([A-Za-z0-9_]+(?:[.-]+[A-Za-z0-9_]+)*)(@\w+(?:[.-]+\w+)*)?")
 
 
 def mastodon_error(status: int, message: str) -> Reply:
@@ -473,6 +493,7 @@ class MastodonStandIn(StandIn):
         self.looks_until_ready = 0  # how often a new video is still being worked on when it is asked about
         self.unreadable_video = False
         self.keep_deleted = False
+        self.closed = False  # shows nothing at all without signing in
         self.media: dict[str, dict[str, Any]] = {}
         self.posts: dict[str, dict[str, Any]] = {}
         self._keys: dict[tuple[str, str], tuple[str, datetime]] = {}
@@ -516,10 +537,18 @@ class MastodonStandIn(StandIn):
         }
         return self.posts[post]
 
+    def sent_to(self, post: str) -> list[str]:
+        """Everyone the text of a post names, who are shown it whoever else can see it."""
+        words = unescape(re.sub(r"<[^>]*>", " ", self.posts[post]["content"]))
+        return [found[0] for found in _OFFICIAL_MENTION.finditer(words)]
+
     def reply(self, asked: Asked) -> Reply:
+        signed = asked.headers.get("authorization") == "Bearer " + self.settings["MASTODON_TOKEN"]
+        if self.closed and not signed:
+            return mastodon_error(401, "This method requires an authenticated user")
         if (asked.method, asked.path) == ("GET", "/api/v2/instance"):
             return answer({"domain": "sky.example", "version": "4.5.0", "configuration": self.limits})
-        if asked.headers.get("authorization") != "Bearer " + self.settings["MASTODON_TOKEN"]:
+        if not signed:
             return mastodon_error(401, "The access token is invalid")
         kind, _, one = asked.path.removeprefix("/api/").partition("/")[2].partition("/")
         routes: dict[tuple[str, str], tuple[str, Callable[[Asked, str], Reply]]] = {
@@ -580,7 +609,8 @@ class MastodonStandIn(StandIn):
         assert set(form) <= {"status", "media_ids[]", "visibility", "language", "sensitive", "spoiler_text"}
         key = (self.username, asked.headers.get("idempotency-key", ""))
         if key[1] and key in self._keys:  # looked at before anything else
-            return answer(self.posts[self._keys[key][0]])
+            earlier = self.posts.get(self._keys[key][0])
+            return answer(earlier) if earlier is not None else mastodon_error(404, "Record not found")
         files = [self.media.get(media) for media in form.get("media_ids[]", [])]
         if any(file is None or file["used"] for file in files):
             return mastodon_error(422, "Validation failed: Media not found or already attached to another post")
@@ -600,8 +630,12 @@ class MastodonStandIn(StandIn):
 
     @staticmethod
     def length(text: str) -> int:
-        """Links are 23 whatever their length, and only the first half of a full mention counts."""
-        return len(re.sub(r"(@\w+)@[\w.-]+", r"\1", re.sub(r"https?://\S+", "x" * 23, text)))
+        """Links are 23 whatever their length, and of a full mention only the name counts."""
+        counted, end = [], 0
+        for link in _OFFICIAL_LINK.finditer(text):
+            counted += [_OFFICIAL_MENTION.sub(r"@\1", text[end : link.start()]), "x" * 23]
+            end = link.end()
+        return len("".join(counted) + _OFFICIAL_MENTION.sub(r"@\1", text[end:]))
 
     def _status(self, asked: Asked, one: str) -> Reply:
         post = self.posts.get(one)

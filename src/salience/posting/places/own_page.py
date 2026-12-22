@@ -37,7 +37,7 @@ from salience.posting.contracts import (
     Usable,
     WhoCanSee,
 )
-from salience.posting.places.files import picture_type, start_of, unreadable
+from salience.posting.places.files import captions_problem, picture_problem, unreadable
 from salience.studio.contracts import Aspect
 
 AI_LABEL = "Made with AI"
@@ -166,18 +166,11 @@ class OwnPage:
         return Usable(account=f"Your own page at {self._address}")
 
     def shown(self, post: Post) -> Shown:
-        credits = f"{CREDITS}\n{post.credits}" if post.credits else ""
-        text = "\n\n".join(part for part in (post.text, AI_LABEL if post.made_with_ai else "", credits) if part)
+        text = words(post)
         return Shown(title=post.title, text=text, title_length=len(post.title), text_length=len(text))
 
     async def problems(self, post: Post) -> tuple[str, ...]:
-        found = []
-        # A file may begin with a mark that says how it is encoded.
-        if post.captions and not start_of(post.captions).removeprefix(b"\xef\xbb\xbf").startswith(b"WEBVTT"):
-            found.append("The captions are not a WebVTT file, so browsers would not show them.")
-        if post.picture is not None and picture_type(post.picture) is None:
-            found.append("The picture is not a JPEG or PNG file.")
-        return tuple(found)
+        return (*captions_problem(post), *picture_problem(post))
 
     async def send(self, post: Post, key: str, notes: Notes) -> Standing:
         return await asyncio.to_thread(self._put, post, key)
@@ -353,6 +346,12 @@ class OwnPage:
             raise PlaceBroken("The plays of this page could not be read just now.") from None
         share = min(1.0, plays.seconds / (plays.views * page.seconds)) if plays.views else None
         return Numbers(read_at=now, counted_until=now, views=plays.views, watched_share=share)
+
+
+def words(post: Post | Page) -> str:
+    """Everything a page says below its title."""
+    credits = f"{CREDITS}\n{post.credits}" if post.credits else ""
+    return "\n\n".join(part for part in (post.text, AI_LABEL if post.made_with_ai else "", credits) if part)
 
 
 def _new_slug(post: Post) -> str:

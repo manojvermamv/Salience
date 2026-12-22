@@ -30,8 +30,8 @@ from salience.posting.contracts import (
     Usable,
     WhoCanSee,
 )
-from salience.posting.places.files import picture_type, unreadable
-from salience.posting.places.mastodon_text import characters, hashtag, mentions
+from salience.posting.places.files import picture_problem, picture_type, unreadable
+from salience.posting.places.mastodon_text import characters, hashtag, names_someone
 from salience.posting.places.outside import (
     Answer,
     Trouble,
@@ -127,10 +127,8 @@ class Mastodon:
         return Shown(title=None, text=text, title_length=0, text_length=characters(text))
 
     async def problems(self, post: Post) -> tuple[str, ...]:
-        answer = await self._web.ask("GET", self._web.address(self._connected(), "/api/v2/instance"))
-        busy = self._web.busy(answer)
-        if busy is not None:
-            raise busy
+        # Signed, because some servers show nothing at all to others.
+        answer = await self._signed("GET", "/api/v2/instance")
         limits = found(answer.data, "configuration")
         most = whole(limits, "statuses", "max_characters")
         if answer.status != 200 or most is None:
@@ -153,10 +151,9 @@ class Mastodon:
         kinds = entries(found(limits, "media_attachments", "supported_mime_types"))
         if kinds and "video/mp4" not in kinds:
             said.append("This Mastodon server does not take MP4 videos.")
-        named = mentions(text)
-        if post.who_can_see == "only_me" and named:
-            said.append(f"The text names {' and '.join(named)}, and Mastodon would show this post to them as well.")
-        return tuple(said)
+        if post.who_can_see != "everyone" and names_someone(text):
+            said.append("The text names someone with @, and Mastodon would send it to them.")
+        return (*said, *picture_problem(post))
 
     # --- Sending
 
@@ -455,7 +452,9 @@ def _prefix(name: str) -> str:
 
 def _text(post: Post) -> str:
     tags = dict.fromkeys(tag for tag in map(hashtag, post.tags) if tag is not None)
-    return paragraphs(post.title, post.text, " ".join(tags), post.credits)
+    # Mastodon has no label for this, so the text says it.
+    label = "Made with AI." if post.made_with_ai else ""
+    return paragraphs(post.title, post.text, " ".join(tags), label, post.credits)
 
 
 def _never(sentence: str) -> Standing:

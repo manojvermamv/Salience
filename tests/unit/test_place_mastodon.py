@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import random
 from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -161,10 +162,12 @@ def test_all_words_become_one_text(place: Mastodon, post: Post) -> None:
     assert (shown.title, shown.title_length) == (None, 0)
     assert shown.text == (
         "Why the sky is blue\n\nShort light waves scatter more than long ones.\n\n#science #BlueSky\n\n"
-        "Footage: NASA, public domain."
+        "Made with AI.\n\nFootage: NASA, public domain."
     )
     assert shown.text_length == len(shown.text)
-    bare = post.model_copy(update={"text": "", "tags": (), "credits": ""})
+    plain = place.shown(post.model_copy(update={"made_with_ai": False}))
+    assert "Made with AI" not in plain.text and plain.text_length == shown.text_length - len("Made with AI.\n\n")
+    bare = post.model_copy(update={"text": "", "tags": (), "credits": "", "made_with_ai": False})
     assert place.shown(bare).text == "Why the sky is blue"
 
 
@@ -178,7 +181,7 @@ def test_all_words_become_one_text(place: Mastodon, post: Post) -> None:
     ],
 )
 def test_a_tag_becomes_one_the_server_understands(place: Mastodon, post: Post, tags: tuple[str, ...], text: str) -> None:
-    shown = place.shown(post.model_copy(update={"title": "T", "tags": tags, "text": "", "credits": ""}))
+    shown = place.shown(post.model_copy(update={"title": "T", "tags": tags, "text": "", "credits": "", "made_with_ai": False}))
     assert shown.text == f"T\n\n{text}"
 
 
@@ -218,15 +221,32 @@ def test_characters_are_counted_as_the_server_counts_them(text: str, count: int)
     ("text", "count"),
     [
         ("https://example.org/" + "a" * 200, 23),
-        ("http://a.example", 23),  # shorter ones count as much
+        ("http://a.org", 23),  # shorter ones count as much
         ("See https://example.org/moon_(satellite), and (https://example.org/x).", 4 + 23 + 7 + 23 + 2),
+        ("https://example.org/?q=moon&page=2#top", 23),
         ("https://localhost and http://", 29),  # no links there, so every sign counts
         ("@friend@far.away.example hello", 7 + 6),
         ("write to me@example.org", 23),  # an email address is no mention
+        # Texts without spaces: the link ends with the name of the server, and the rest counts.
+        ("出典：https://example.com。" + "あ" * 600, 3 + 23 + 1 + 600),
+        ("詳しくはhttps://example.com/" + "a" * 100 + "、または本で", 4 + 23),  # a path goes on
+        ("見て@friend@far.example", 2 + 19),  # after a letter it names nobody, so all of it counts
     ],
 )
 def test_links_and_mentions_count_as_the_server_says(text: str, count: int) -> None:
     assert characters(text) == count
+
+
+def test_when_in_doubt_more_is_counted_than_by_the_servers_own_rule() -> None:
+    parts = [
+        "https://example.com", "https://example.com/watch?v=1", "http://example.org/a_(b)", "https://例え.jp/x", "。", "、",
+        "「", "」", "(", ")", "[", "]", " ", "\n", "あいう", "word", ".", ",", ":", "/", "?", "#", "@", "=", "&", "@bob",
+        "@bob@example.org", "é", "https://", "www.example.net/" + "p" * 30, "-", "_", "'", "*", "1", "HTTPS://EXAMPLE.COM/" + "Q" * 30,
+    ]
+    dice = random.Random(20261223)
+    for _ in range(20_000):
+        text = "".join(dice.choices(parts, k=dice.randint(1, 7)))
+        assert characters(text) >= MastodonStandIn.length(text), text
 
 
 @pytest.mark.asyncio
@@ -252,14 +272,48 @@ async def test_the_servers_own_limits_are_asked_for(service: MastodonStandIn, pl
 
 
 @pytest.mark.asyncio
-async def test_a_post_for_the_owner_alone_must_not_name_anyone(place: Mastodon, post: Post) -> None:
-    named = post.model_copy(update={"credits": "Filmed by @maria@far.example.", "who_can_see": "only_me"})
-    assert await place.problems(named) == (
-        "The text names @maria@far.example, and Mastodon would show this post to them as well.",
-    )
+@pytest.mark.parametrize(
+    "credits",
+    [
+        "Filmed by @maria@far.example.",
+        "出典：https://example.com。@maria@far.example",
+        "https://example.com/?u=x,@bob@far.example",
+        "Thanks,@maria",
+    ],
+)
+async def test_a_post_for_the_owner_alone_must_not_name_anyone(
+    service: MastodonStandIn, place: Mastodon, post: Post, credits: str
+) -> None:
+    named = post.model_copy(update={"credits": credits, "who_can_see": "only_me"})
+    said = ("The text names someone with @, and Mastodon would send it to them.",)
+    assert await place.problems(named) == said
+    assert await place.problems(named.model_copy(update={"who_can_see": "with_link"})) == said
     assert await place.problems(named.model_copy(update={"who_can_see": "everyone"})) == ()
-    link = post.model_copy(update={"credits": "https://sky.example/@maria/12", "who_can_see": "only_me"})
-    assert await place.problems(link) == ()
+    # And that is what would happen: the server sends it to whoever is named.
+    await place.send(named, "one", KeptNotes())
+    (status,) = service.posts
+    assert service.sent_to(status)
+
+
+@pytest.mark.asyncio
+async def test_an_at_sign_that_names_nobody_is_no_problem(place: Mastodon, post: Post) -> None:
+    plain = post.model_copy(update={"credits": "Seen @ night, 5 @ 2.", "who_can_see": "only_me"})
+    assert await place.problems(plain) == ()
+
+
+@pytest.mark.asyncio
+async def test_a_picture_the_server_could_not_use_is_a_problem(place: Mastodon, post: Post) -> None:
+    assert post.picture is not None
+    post.picture.write_bytes(b"GIF89a")
+    assert await place.problems(post) == ("The picture is not a JPEG or PNG file.",)
+
+
+@pytest.mark.asyncio
+async def test_a_server_that_shows_nothing_without_signing_in(
+    service: MastodonStandIn, place: Mastodon, post: Post
+) -> None:
+    service.closed = True
+    assert await place.problems(post) == ()
 
 
 @pytest.mark.asyncio
@@ -628,4 +682,3 @@ async def test_requests_say_nothing_about_who_runs_this(service: MastodonStandIn
         assert asked.headers["user-agent"] == "MediaPoster/1.0"
         assert "cookie" not in asked.headers
         assert b"salience" not in (str(asked.headers) + str(asked.query)).lower().encode() + asked.body.lower()
-        assert ("authorization" in asked.headers) == (asked.path != "/api/v2/instance")

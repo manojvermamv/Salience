@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from salience.posting.contracts import PlaceBroken
+from salience.posting.contracts import PlaceBroken, Post
 
 
 def start_of(path: Path) -> bytes:
@@ -22,6 +22,19 @@ def picture_type(path: Path) -> str | None:
     if start.startswith(b"\xff\xd8\xff"):
         return "image/jpeg"
     return "image/png" if start.startswith(b"\x89PNG\r\n\x1a\n") else None
+
+
+def captions_problem(post: Post) -> tuple[str, ...]:
+    # A file may begin with a mark that says how it is encoded.
+    if not post.captions or start_of(post.captions).removeprefix(b"\xef\xbb\xbf").startswith(b"WEBVTT"):
+        return ()
+    return ("The captions are not a WebVTT file.",)
+
+
+def picture_problem(post: Post) -> tuple[str, ...]:
+    if post.picture is None or picture_type(post.picture) is not None:
+        return ()
+    return ("The picture is not a JPEG or PNG file.",)
 
 
 def unreadable(kind: str) -> PlaceBroken:
