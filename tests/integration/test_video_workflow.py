@@ -16,6 +16,7 @@ from temporalio.client import Client, WorkflowExecutionStatus, WorkflowHandle
 from temporalio.service import RPCError
 from temporalio.worker import Worker
 
+from salience.base.store import utcnow
 from salience.studio.bench import Bench
 from salience.studio.contracts import Cancelled, Job, Option, Order, ToolBroken
 from salience.studio.edit.master import check_master
@@ -23,6 +24,7 @@ from salience.studio.finish import assembled, edit_list
 from salience.studio.maker import Maker
 from salience.studio.postgres import PostgresStudioStore
 from salience.studio.production import Production, RedoShot, VideoSettings
+from salience.workflows.intelligence import HEARTBEAT_THROTTLE
 from salience.workflows.persistence import CanonicalJobStore, CanonicalRun
 from salience.workflows.video import (
     VideoActivities,
@@ -93,7 +95,8 @@ class World:
         self.handles: list[WorkflowHandle[Any, Any]] = []
 
     def new_bench(self) -> Bench:
-        return bench(self.folder, self.studio.tools, store=self.rows.store, claims=CLAIMS)
+        # The database's times are real, so the maker's clock has to be too.
+        return bench(self.folder, self.studio.tools, store=self.rows.store, claims=CLAIMS, clock=utcnow)
 
     @asynccontextmanager
     async def worker(self) -> AsyncIterator[Maker]:
@@ -106,6 +109,7 @@ class World:
             task_queue=self.queue,
             workflows=[VideoWorkflow, VideoFollowUpWorkflow],
             activities=[getattr(activities, name) for name in names],
+            max_heartbeat_throttle_interval=HEARTBEAT_THROTTLE,
         ):
             yield maker
 
@@ -373,7 +377,7 @@ async def test_a_failure_says_why_and_ends_the_other_shot(world: World) -> None:
         world.studio.eye.by_itself = 0.0
         output = await world.run(video, "make")
     assert output["state"] == "denied" and ended.is_set()
-    assert output["denial_reason"].startswith("Shot 1 (A robot arm welds a car door) could not be made in 3 tries.")
+    assert output["denial_reason"].startswith("Shot 1 (A robot arm welds a car door) could not be made.")
     assert output["video_sha256"] is None
 
 

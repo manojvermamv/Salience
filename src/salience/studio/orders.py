@@ -30,6 +30,8 @@ from salience.studio.production import (
 )
 from salience.studio.router import ToolRules
 
+# Asked for beyond a shot's place, since a clip often comes back a little shorter than ordered.
+SPARE_SECONDS = 0.25
 DEFAULT_VOICE = "default"  # kept in the place of a voice whose tool names none
 _MOODS = {
     "quiet": ("calm, quiet background music", ("calm piano", "ambient", "soft guitar")),
@@ -71,8 +73,8 @@ async def shot_order(
     search: Sequence[str] = (),
     refused: Sequence[str] = (),
     avoid: str = "",
-    seed: int | None = None,
 ) -> ShotOrder:
+    """`seconds` is how long the shot's place is."""
     cast = {character.character_id: character for character in video.settings.cast}
     characters = tuple(cast[name] for name in shot.characters)
     pictures = [
@@ -87,15 +89,20 @@ async def shot_order(
         search=tuple(search or shot.search),
         # What a person asked for comes last, and is what must not be cut off.
         style=". ".join(style)[-400:],
-        seconds=seconds,
+        seconds=round(seconds + SPARE_SECONDS, 3),
         aspect=video.settings.aspect,
         camera=shot.camera,
         characters=characters,
         pictures=tuple(pictures),
-        seed=seed,
         licences=video.settings.licences,
         already_refused=tuple(refused),
     )
+
+
+def items_had(takes: Sequence[Take], part: str) -> tuple[str, ...]:
+    """What was already found for a part. One whose take was only stopped before it was made can be taken again."""
+    mine = [take for take in takes if take.part == part and take.state != "cancelled"]
+    return tuple(dict.fromkeys(take.source.item for take in mine if take.source is not None))
 
 
 def items_of_others(video: Production, part: str, takes: Sequence[Take]) -> tuple[str, ...]:

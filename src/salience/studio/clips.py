@@ -12,6 +12,7 @@ from salience.studio.edit.ffmpeg import FileRefused
 from salience.studio.edit.measure import check_clip, cuts, facts, pictures, stretch, track
 from salience.studio.eyes import HARM, EyeAnswer, Seen, look_at
 from salience.studio.jobs import part_name
+from salience.studio.orders import SPARE_SECONDS
 from salience.studio.production import Production, Take, current_take, recipe, shot_part
 from salience.studio.takes import Verdict
 
@@ -20,8 +21,8 @@ _MOMENTS = 8  # pictures that a clip is searched with
 _PROOF = 4  # pictures that a stretch is judged by, and how many of them must show what is wanted
 _ENOUGH_PROOF = 3
 _MOVES = 0.005  # the share of the picture that must move by itself; stills were measured at up to 0.0021
-# A little more than the shot needs, so that a small change of the timeline does not ask for another take.
-_SPARE_SECONDS = 0.5
+# Kept beyond what the shot needs, so that a small change of the timeline does not ask for another take.
+_KEPT_SECONDS = 0.5
 _EDGE_SECONDS = 0.1  # kept away from a cut, whose moment is only known to the picture
 _FPS = 30
 
@@ -43,21 +44,22 @@ async def judge_clip(step: Step, video: Production, take: Take, path: Path, job:
 
 
 async def _judged(step: Step, video: Production, take: Take, path: Path, folder: Path) -> Verdict:
-    order, needs_motion = take.order, video.intent.requires_subject_motion
+    # A photograph that the camera moves over passes every other check, so where stills are not allowed this one counts.
+    order, needs_motion = take.order, video.intent.requires_subject_motion or not video.intent.allow_still_fallback
     assert order.ability == "shot"
-    needed, wanted = order.seconds, order.wanted
+    needed, wanted = order.seconds - SPARE_SECONDS, order.wanted
     scenes = _scenes(await cuts(step.media, path), (await facts(step.media, path)).seconds, needed)
     if not scenes:
         return _bad("long_enough", f"It has no scene that lasts the {needed:.1f} seconds that are needed.")
     start, end = scenes[0]
-    if sum(b - a for a, b in scenes) > needed + 2 * _SPARE_SECONDS:
+    if sum(b - a for a, b in scenes) > needed + 2 * _KEPT_SECONDS:
         moments = _spread(scenes, _MOMENTS)
         shown = await look_at(step, video, await pictures(step.media, path, moments, folder), wanted, folder)
         matches = [seen.matches for seen in shown.pictures]
         if not any(matches):
             return _bad("shows_what_was_asked", _does_not_show(shown.pictures))
         start, end = _best(scenes, moments, matches, needed)
-    length = min(end - start, needed + _SPARE_SECONDS)
+    length = min(end - start, needed + _KEPT_SECONDS)
     checks = await check_clip(step.media, path, start_seconds=start, seconds=length, needs_motion=needs_motion)
     if any(check.status != "pass" for check in checks):
         return _verdict(checks)

@@ -11,7 +11,6 @@ from pathlib import Path
 from salience.creative.production_plan import build_video_production_plan
 from salience.studio.bench import Held, SaysNo, Step, Trouble
 from salience.studio.contracts import Character, Check, EarOrder
-from salience.studio.edit.captions import cues
 from salience.studio.edit.checks import check_master
 from salience.studio.edit.ffmpeg import EditFailed, reading
 from salience.studio.edit.measure import pictures
@@ -27,7 +26,8 @@ _ENOUGH = 3
 _ANSWERS: dict[str, tuple[str, ...]] = {
     "action_coverage": ("actions_in_order",),
     "subject_motion": ("moves_by_itself",),
-    "no_still_fallback": ("clips_are_not_still",),
+    # A slow pan over a photograph is not still. Only the measure of what moves by itself tells it from a scene.
+    "no_still_fallback": ("clips_are_not_still", "moves_by_itself"),
     "continuity": ("clean_joins", "not_black", "same_characters"),
     "audio_and_language": ("has_speech", "loudness", "speech_is_the_script", "captions_match"),
     "rights": ("rights_known",),
@@ -255,7 +255,7 @@ def _captions(assembly: Assembly) -> Check:
     """The captions are made from the script. This makes sure that nothing of it was lost or moved on the way."""
     texts = {line.line_id: line.text for line in assembly.video.lines}
     script = " ".join(texts[place.line_id] for place in assembly.laid.places.lines)
-    shown = " ".join(cue.text for cue in cues(assembly.pieces))
+    shown = " ".join(cue.text for cue in assembly.captions)
     if "".join(shown.split()) == "".join(script.split()):
         return _finding("captions_match", True, "The captions are the words of the script.")
     return _finding("captions_match", False, "The captions are not the words of the script.")

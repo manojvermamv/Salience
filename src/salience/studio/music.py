@@ -10,7 +10,7 @@ from salience.studio.bench import Held, Step, Trouble, nobody_can
 from salience.studio.contracts import Check, Job
 from salience.studio.edit.ffmpeg import FileRefused
 from salience.studio.edit.sound import measure_sound
-from salience.studio.orders import music_order, rules_of, still_to_pay
+from salience.studio.orders import items_had, music_order, rules_of, still_to_pay
 from salience.studio.production import MUSIC, Production, Take
 from salience.studio.rights import why_not_usable
 from salience.studio.takes import Verdict, make_take, part_made
@@ -27,8 +27,7 @@ async def find_music(step: Step) -> bool:
     async def attempt(takes: Sequence[Take], failed: Sequence[Take]) -> None:
         await step.pulse.doing("Looking for music.")
         async with step.scratch() as folder:
-            refused = [take.source.item for take in takes if take.part == MUSIC and take.source is not None]
-            order = music_order(video, tuple(dict.fromkeys(refused)))
+            order = music_order(video, items_had(takes, MUSIC))
             left = await step.store.left_micros(video.production_id)
             if failed:
                 left -= await still_to_pay(step, video, MUSIC, {}, folder)

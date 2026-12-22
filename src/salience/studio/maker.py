@@ -38,6 +38,7 @@ class Maker:
     # --- After it
 
     async def speak(self, step: Step) -> Production:
+        await finish.clear_old_cuts(step)
         return await voices.speak(step)
 
     async def shots_to_make(self, step: Step) -> tuple[str, ...]:

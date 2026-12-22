@@ -12,7 +12,7 @@ from salience.studio.clips import judge_clip
 from salience.studio.contracts import Option, ShotOrder, Tool
 from salience.studio.eyes import look_at
 from salience.studio.jobs import part_name
-from salience.studio.orders import items_of_others, rules_of, shot_order, still_to_pay
+from salience.studio.orders import items_had, items_of_others, rules_of, shot_order, still_to_pay
 from salience.studio.production import Production, Shot, Take, current_take, shot_part
 from salience.studio.rights import why_not_usable
 from salience.studio.router import ToolRules
@@ -206,10 +206,8 @@ class _Crew:
 
     def _not_again(self, takes: Sequence[Take], reserved: dict[str, str]) -> tuple[str, ...]:
         """Footage that this shot had already, and footage of the other shots."""
-        mine = [take for take in takes if take.part == self._part and take.state != "cancelled"]
-        items = [take.source.item for take in mine if take.source is not None]
-        items += items_of_others(self._video, self._part, takes)
-        items += [item for item, part in reserved.items() if part != self._part]
+        picked = [item for item, part in reserved.items() if part != self._part]
+        items = (*items_had(takes, self._part), *items_of_others(self._video, self._part, takes), *picked)
         return tuple(dict.fromkeys(items))
 
     def _rules_without(self, tools: Collection[str]) -> ToolRules:

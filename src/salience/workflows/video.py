@@ -469,10 +469,10 @@ class VideoWorkflow:
         tasks = [asyncio.create_task(one(name, argument)) for name, argument in work]
         try:
             await workflow.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
-        finally:
-            for task in tasks:
-                task.cancel()
-            await workflow.wait(tasks)
+        except asyncio.CancelledError:
+            await _end_all(tasks)
+            raise
+        await _end_all(tasks)
         errors = [error for task in tasks if not task.cancelled() and (error := task.exception()) is not None]
         # One that was only stopped because of another one says nothing.
         real = [error for error in errors if not is_cancelled_exception(error)]
@@ -494,6 +494,12 @@ class VideoWorkflow:
                 parent_close_policy=workflow.ParentClosePolicy.ABANDON,
             )
         return stopped
+
+
+async def _end_all(tasks: list[asyncio.Task[None]]) -> None:
+    for task in tasks:
+        task.cancel()
+    await workflow.wait(tasks)
 
 
 def _how_it_ended(steps: asyncio.Task[str | None], *, stop_asked: bool, out_of_time: bool) -> tuple[str, str | None]:

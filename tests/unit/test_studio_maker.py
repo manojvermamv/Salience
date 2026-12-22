@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -66,7 +67,7 @@ class World:
         return (await self.step.store.renders(self.production_id))[-1]
 
     def cuts(self) -> dict[str, float]:
-        folder = self.maker.bench.folder / "cuts" / self.production_id
+        folder = self.maker.bench.folder / "cuts"
         return {path.name: path.stat().st_mtime for path in folder.glob("*.mp4")}
 
 
@@ -209,6 +210,22 @@ def test_one_changed_shot_leaves_the_others_takes_and_cuts_untouched(finished: W
         assert files[again.takes["shot:shot-1"]] == files[first.takes["shot:shot-1"]]
 
     asyncio.run(redo())
+
+
+def test_old_cuts_are_cleared_at_most_once_a_day(finished: World) -> None:
+    folder = finished.maker.bench.folder / "cuts"
+    old = folder / f"{'a' * 64}-0-0-60-0-{'b' * 64}.mp4"
+
+    def is_there_after_speaking() -> bool:
+        old.write_bytes(b"cut")
+        os.utime(old, (0, 0))
+        asyncio.run(finished.maker.speak(finished.step))
+        return old.exists()
+
+    assert is_there_after_speaking()  # it was looked at today already, when the video was made
+    os.utime(folder / ".cleared", (0, 0))
+    assert not is_there_after_speaking()
+    assert finished.cuts()
 
 
 def test_a_new_place_or_join_makes_no_new_take(finished: World) -> None:

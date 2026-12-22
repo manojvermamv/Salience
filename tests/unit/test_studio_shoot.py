@@ -87,7 +87,7 @@ async def test_the_find_that_shows_it_is_fetched_checked_and_cut(world: Make) ->
     assert set(names(take).values()) == {"pass"}
     assert {"plays", "not_frozen", "shows_what_was_asked", "moves_by_itself", "nobody_is_harmed"} <= names(take).keys()
     assert take.seconds == pytest.approx(4.5) and take.focus == (0.4, 0.5)
-    assert here.footage.planned[0].search == ("a",) and here.footage.planned[0].seconds == 4
+    assert here.footage.planned[0].search == ("a",) and here.footage.planned[0].seconds == 4.25
 
 
 async def test_shooting_again_makes_nothing_new(world: Make) -> None:
@@ -206,6 +206,16 @@ async def test_other_words_are_searched_for_when_nothing_is_found(world: Make, c
     assert here.writer.asked("search_words")[1]["tried"] == ["a", "welding", "welding robot"]
     # The wish itself is as it was, so the approved video has not changed.
     assert (await at.video()).revision == 1
+
+
+async def test_a_clip_that_comes_back_a_little_short_is_long_enough(world: Make, clips: dict[str, Path]) -> None:
+    """Makers round, so one that was asked for 4.25 seconds may send 4.1. The shot needs 4."""
+    ffmpeg("-i", clips["red"], "-t", "4.1", *H264, clips["red"].with_name("rounded.mp4"))
+    here = world("red")
+    here.footage.clips = [clips["red"].with_name("rounded.mp4")]
+    at = await here.begin()
+    assert (await shoot(at, "a")).state == "ready"
+    assert "a" not in await shots_to_make(at)
 
 
 async def test_a_small_picture_is_looked_at_once(world: Make, clips: dict[str, Path]) -> None:

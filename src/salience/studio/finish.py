@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import shutil
 import time
 from collections.abc import Mapping, Sequence
 from contextlib import suppress
@@ -15,7 +14,7 @@ from salience.studio.contracts import Check, TitleCard, TitlesOrder
 from salience.studio.edit.captions import Cue, SpokenPiece, cues, webvtt
 from salience.studio.edit.editlist import CutShot, EditList, Frame, Lettering, Music, Speech, frame_for
 from salience.studio.edit.ffmpeg import EditFailed, reading
-from salience.studio.edit.master import render_master
+from salience.studio.edit.master import clear_unused, render_master
 from salience.studio.files import FileLost, NoRoom
 from salience.studio.jobs import part_name
 from salience.studio.production import MUSIC, Production, Render, Take, current_take, line_part, shot_part
@@ -28,7 +27,7 @@ _JOIN_FRAMES = {"cut": 0, "crossfade": 15, "dip": 16}
 _MUSIC_DB = {"quiet": -20.0, "lively": -16.0}
 _HEADLINE_MS = 2500
 _CARDS_AT_ONCE = 100
-_KEPT_CUTS_SECONDS = 7 * 86_400
+_CLEAR_EVERY_SECONDS = 86_400
 
 
 @dataclass(frozen=True)
@@ -57,6 +56,10 @@ class Assembly:
             )
             for place in self.laid.places.lines
         )
+
+    @property
+    def captions(self) -> tuple[Cue, ...]:
+        return cues(self.pieces, end_ms=self.video.intent.duration_seconds * 1000)
 
 
 def assembled(video: Production, takes: Sequence[Take]) -> Assembly:
@@ -95,11 +98,11 @@ async def edit(step: Step) -> Render:
         return there
     video = assembly.video
     await step.pulse.doing("Putting the video together.")
-    kept_cuts = await asyncio.to_thread(_cuts_folder, step.bench.folder / "cuts", video.production_id)
+    kept_cuts = _cuts(step)
     async with step.scratch() as folder:
         try:
             plain = await edit_list(step, assembly, folder)
-            captions = cues(assembly.pieces)
+            captions = assembly.captions
             lettering = await _lettering(step, video, captions, plain.frame, folder)
             whole = EditList(plain.frame, plain.shots, plain.speech, plain.music, lettering)
             out = folder / "video.mp4"
@@ -198,14 +201,19 @@ async def _lettering(
 # --- Kept cuts
 
 
-def _cuts_folder(root: Path, production_id: str) -> Path:
-    """The folder of one video's cuts. Those of videos that nobody touched for a week are removed: they can be cut
-    again from the kept clips."""
-    folder = root / production_id
+def _cuts(step: Step) -> Path:
+    """The cuts of all videos. Each is named by what decides it, so a change elsewhere finds the old ones again."""
+    folder = step.bench.folder / "cuts"
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    folder.touch()
-    for other in root.iterdir():
-        with suppress(OSError):
-            if time.time() - other.stat().st_mtime > _KEPT_CUTS_SECONDS:
-                shutil.rmtree(other)
     return folder
+
+
+async def clear_old_cuts(step: Step) -> None:
+    """At most once a day, remove the cuts that no video has used for a month. They can be cut again."""
+    folder = _cuts(step)
+    told = folder / ".cleared"
+    with suppress(FileNotFoundError):
+        if time.time() - told.stat().st_mtime < _CLEAR_EVERY_SECONDS:
+            return
+    told.touch()
+    await asyncio.to_thread(clear_unused, folder)

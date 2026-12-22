@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import shutil
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from datetime import datetime
 from pathlib import Path
 
 from salience.studio.bench import Bench, Step, Waits
@@ -44,7 +45,7 @@ def bench(
     tools: Sequence[Tool],
     *,
     store: StudioStore | None = None,
-    clock: Clock | None = None,
+    clock: Callable[[], datetime] | None = None,
     claims: Sequence[ScriptClaim] = (),
     rests: ToolRests | None = None,
     waits: Waits = NO_WAITS,
