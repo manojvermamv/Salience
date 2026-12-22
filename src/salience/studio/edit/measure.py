@@ -5,6 +5,7 @@ Times are in the clip's own time: 0 is where the file starts, whatever its inner
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import tempfile
@@ -12,13 +13,14 @@ from collections.abc import Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from itertools import pairwise
-from math import isfinite
+from math import ceil, isfinite
 from operator import sub
 from pathlib import Path
 from typing import Any
 
 from salience.studio.contracts import Check
 from salience.studio.edit.ffmpeg import FileRefused, Media, NothingMade, reading
+from salience.studio.edit.motion import PICTURE_BYTES, Stops, as_it_is, small_shifted, stops
 
 # How far a clip's picture may end before its shot does. That little is covered by holding the last picture.
 SHORT_SECONDS = 0.2
@@ -26,11 +28,7 @@ BLACK_SECONDS = 0.1
 STILL_SECONDS = 0.7
 _STILL_SHARE = 0.15
 _FPS = 30  # clips are judged at the rate a video has, so that what is counted is what will be seen
-# Pictures are compared as 48 by 48 greys. Averaging that far removes the shimmer that coding adds to a still
-# picture, while a small thing that moves still changes the squares it is in.
-SMALL = 48
-_SHIMMER = 2  # of 255
-_SHORTEST_STILL = 6  # pictures; fewer are a slow rate, not a stop
+SMALL = 48  # pictures are compared as 48 by 48 greys
 _DARK = bytes(level <= 25 for level in range(256))
 _BLACK_SHARE = 0.98
 SCENES = "scdet=t=10"
@@ -179,10 +177,13 @@ async def check_clip(
     inputs, stretched = stretch(clip, path, start_seconds, wanted, _FPS)
     hard = 60 + 20 * seconds + clip.facts.seconds
     try:
-        said, small = await small_pictures(media, inputs, f"{stretched},{SCENES}", hard)
+        said, shifted = await small_pictures(
+            media, inputs, f"{stretched},{SCENES}", hard, small=small_shifted(), size=PICTURE_BYTES
+        )
     except FileRefused as refused:
         return _unplayable(f"The part that is needed does not play to its end. {refused}", size)
 
+    small = [as_it_is(picture) for picture in shifted]
     long_enough = verdict(
         "long_enough",
         len(small) >= wanted - round(SHORT_SECONDS * _FPS),
@@ -193,7 +194,9 @@ async def check_clip(
     if not small:
         rest = ("not_black", "not_frozen", "no_cut_inside")
         return (plays, long_enough, size, *(_unchecked(name, "It has no picture there.") for name in rest))
-    return (plays, long_enough, size, _not_black(small), _not_frozen(small, needs_motion), _no_cut(said))
+    # In a thread, because it can take a second or two in which other work must go on.
+    found = await asyncio.to_thread(stops, shifted, clip.stored[0])
+    return (plays, long_enough, size, _not_black(small), _not_frozen(found, len(small), needs_motion), _no_cut(said))
 
 
 async def cuts(media: Media, path: Path) -> tuple[float, ...]:
@@ -227,19 +230,26 @@ async def pictures(
 
 
 async def small_pictures(
-    media: Media, inputs: Sequence[str | Path], filters: str, hard_seconds: float
+    media: Media,
+    inputs: Sequence[str | Path],
+    filters: str,
+    hard_seconds: float,
+    *,
+    small: str = f"scale={SMALL}:{SMALL}:flags=area,format=gray",
+    size: int = SMALL * SMALL,
 ) -> tuple[tuple[str, ...], list[bytes]]:
-    """What the filters said, and every picture as a small grey one. Any fault on the way is a refusal."""
+    """What the filters said, and every picture as a small grey one of `size` bytes, as the filter `small` makes it.
+
+    Any fault on the way is a refusal.
+    """
     with tempfile.TemporaryDirectory(prefix="look-") as folder:
         out = Path(folder) / "small.raw"
-        look = f"{filters},scale={SMALL}:{SMALL}:flags=area,format=gray"
-        save = ["-map", "0:V:0", "-vf", look, "-fps_mode", "passthrough", "-f", "rawvideo"]
+        save = ["-map", "0:V:0", "-vf", f"{filters},{small}", "-fps_mode", "passthrough", "-f", "rawvideo"]
         try:
             ran = await media.run(["-xerror", *inputs, *save, out], hard_seconds=hard_seconds)
         except NothingMade:
             return (), []
         data = out.read_bytes()
-    size = SMALL * SMALL
     return ran.said, [data[at : at + size] for at in range(0, len(data) - size + 1, size)]
 
 
@@ -249,12 +259,6 @@ def scene_changes(said: Sequence[str]) -> tuple[float, ...]:
 
 def is_black(picture: bytes) -> bool:
     return sum(picture.translate(_DARK)) >= _BLACK_SHARE * len(picture)
-
-
-def difference(one: bytes, other: bytes) -> int:
-    """How much the square that changed most has changed, from 0 to 255."""
-    most: int = max(map(abs, map(sub, one, other)))
-    return most
 
 
 def change(one: bytes, other: bytes) -> float:
@@ -274,14 +278,13 @@ def _not_black(small: Sequence[bytes]) -> Check:
     )
 
 
-def _not_frozen(small: Sequence[bytes], needs_motion: bool) -> Check:
-    stops = _stills(small)
-    longest, share = max(stops, default=0) / _FPS, sum(stops) / len(small)
+def _not_frozen(found: Stops, count: int, needs_motion: bool) -> Check:
     return verdict(
         "not_frozen",
-        longest <= STILL_SECONDS and (share <= _STILL_SHARE or not needs_motion),
-        f"It is never still for longer than {max(longest, _SHORTEST_STILL / _FPS):.1f} seconds.",
-        f"It is still for {sum(stops) / _FPS:.1f} of its {len(small) / _FPS:.1f} seconds.",
+        found.longest <= STILL_SECONDS * _FPS and (found.total <= _STILL_SHARE * count or not needs_motion),
+        f"It is never still for longer than {max(found.longest / _FPS, 0.3):.1f} seconds.",
+        f"It is still for {found.total / _FPS:.1f} of its {count / _FPS:.1f} seconds. "
+        f"No part of it changes by more than {ceil(found.change)} of 255 in that time.",
     )
 
 
@@ -294,18 +297,6 @@ def _no_cut(said: Sequence[str]) -> Check:
         "It is one scene all through.",
         f"The scene changes inside it, after {when} seconds.",
     )
-
-
-def _stills(small: Sequence[bytes]) -> list[int]:
-    """How many pictures each stop lasts. Each is compared with the stop's first, so that slow motion adds up."""
-    stops = []
-    first = 0
-    for at in range(1, len(small) + 1):
-        if at == len(small) or difference(small[first], small[at]) > _SHIMMER:
-            if at - first >= _SHORTEST_STILL:
-                stops.append(at - first)
-            first = at
-    return stops
 
 
 def _runs(flags: Sequence[bool]) -> list[int]:
