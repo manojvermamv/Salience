@@ -27,6 +27,10 @@ PRE_UPDATE = "This cycle's research ran before an update; end the cycle and star
 NO_VERIFIED = "The brief has no verified claims, so nothing can be written."
 BRIEF_WRITTEN = "The brief is written from the checked claims."
 NO_NEW_CLAIMS = "Research produced no new claims to check."
+TOPIC_ONLY = "This cycle's research source cannot search for a video's topic, so there was no text to draft claims from."
+NO_FINDINGS = "Research found no source that mentions the topic's main words, so there were no claims to check."
+FINDINGS_UNREVIEWED = "Research found sources, but none had a short excerpt to draft claims from."
+NO_CLAIMS_SENTENCES = (NO_NEW_CLAIMS, TOPIC_ONLY, NO_FINDINGS, FINDINGS_UNREVIEWED)
 EVERY_CLAIM_TURNED_DOWN = "Every claim this cycle's research found was turned down."
 EVERY_CLAIM_CONTRADICTED = "Every claim this cycle's research found was contradicted by its sources."
 EVERY_CLAIM_TURNED_DOWN_OR_CONTRADICTED = (
@@ -2137,6 +2141,47 @@ async def test_no_new_claims_sentence_only_for_research_that_proposed_none() -> 
     summaries = [e.summary for e in await env.store.list_events(cycle.cycle_id)]
     assert NO_NEW_CLAIMS in summaries
     assert (cycle.state, cycle.stage) == ("held", "brief")
+
+
+# When research proposed no claims, the gate says why, from the research plan status a video run records.
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["approval", "autonomous"])
+@pytest.mark.parametrize(
+    ("plan_status", "sentence"),
+    [
+        ({"research_plan_status": "topic_only"}, TOPIC_ONLY),
+        ({"research_plan_status": "no_findings"}, NO_FINDINGS),
+        ({"research_plan_status": "findings_unreviewed"}, FINDINGS_UNREVIEWED),
+        # A standard run, or one recorded before runs carried the status.
+        ({"drop": "research_plan_status"}, NO_NEW_CLAIMS),
+        ({"research_plan_status": "other"}, NO_NEW_CLAIMS),
+        ({"research_plan_status": 3}, NO_NEW_CLAIMS),
+        ({"research_plan_status": None}, NO_NEW_CLAIMS),
+    ],
+    ids=["topic-only", "no-findings", "findings-unreviewed", "absent", "other", "number", "none"],
+)
+async def test_research_without_claims_says_why(mode: str, plan_status: dict[str, object], sentence: str) -> None:
+    env = await build(mode, claims=0)
+    cycle, job_id = await _research_stalled(env)
+    _finish_research(env, job_id, claim_ids=[], **plan_status)
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    assert (cycle.state, cycle.stage) == ("held", "brief")
+    summaries = [e.summary for e in await env.store.list_events(cycle.cycle_id)]
+    assert [s for s in summaries if s in NO_CLAIMS_SENTENCES] == [sentence]
+    assert summaries[-1] == NO_VERIFIED
+    assert await env.store.list_approvals(cycle_id=cycle.cycle_id) == []
+    await env.assert_clean_summaries(cycle.cycle_id)
+
+
+@pytest.mark.asyncio
+async def test_video_research_that_found_no_source_says_so() -> None:
+    # The in-memory plane's video run records that it found no source, which is why it lists no claims.
+    env = await build("autonomous", claims=0, video_intent=INTENT)
+    cycle = await _run_cycle(env)
+    assert (cycle.state, cycle.stage) == ("held", "brief")
+    summaries = [e.summary for e in await env.store.list_events(cycle.cycle_id)]
+    assert [s for s in summaries if s in NO_CLAIMS_SENTENCES] == [NO_FINDINGS]
+    assert summaries[-1] == NO_VERIFIED
 
 
 @pytest.mark.asyncio

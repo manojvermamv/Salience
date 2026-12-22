@@ -139,6 +139,20 @@ def research_claim_ids(output: Mapping[str, object]) -> list[str] | None:
     return list(listed)
 
 
+# The research plan statuses a video research run records (set by salience.agents.intelligence).
+_RESEARCH_PLAN_STATUSES = frozenset({"topic_only", "no_findings", "findings_unreviewed"})
+
+
+def research_plan_status(output: Mapping[str, object]) -> str | None:
+    """The research plan status a video research run's output records; None when it records none.
+
+    A standard run and a run recorded before runs carried the status have none. Anything other than a known
+    status counts as none, so the base falls back to its plain sentence instead of guessing.
+    """
+    status = output.get("research_plan_status")
+    return status if isinstance(status, str) and status in _RESEARCH_PLAN_STATUSES else None
+
+
 def _research_brief_and_claims(
     run: ControlIntelligenceRun | None, research_job_id: str
 ) -> tuple[str, list[str]]:
@@ -327,7 +341,12 @@ class InMemoryControlPlane:
                 "idempotency_key": idempotency_key,
                 "selected_opportunity_id": selected_opportunity_id,
                 "claim_ids": [],
-                **({"video_intent": video_intent} if video_intent is not None else {}),
+                # A video run lists no claims here, as a run whose research found no source does.
+                **(
+                    {"video_intent": video_intent, "research_plan_status": "no_findings"}
+                    if video_intent is not None
+                    else {}
+                ),
             },
         )
         self._intelligence_runs[run.job_id] = run

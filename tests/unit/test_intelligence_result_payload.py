@@ -1,4 +1,5 @@
-"""A research run's output records the ids of the claims it proposed."""
+"""A research run's output records the ids of the claims it proposed and, for a video run, its research plan's
+status."""
 
 from __future__ import annotations
 
@@ -54,3 +55,38 @@ def test_complete_of_a_denied_run_without_claims_records_an_empty_list() -> None
 
     assert result.claim_ids == ()
     assert output["claim_ids"] == []
+
+
+def test_result_payload_has_the_research_plan_status_of_a_video_run() -> None:
+    result = IntelligenceLoopResult(state="completed", job_id="j", trace_id="t", research_plan_status="topic_only")
+
+    assert _result_payload(result)["research_plan_status"] == "topic_only"
+
+
+def test_result_payload_of_a_standard_run_has_no_research_plan_status() -> None:
+    result = IntelligenceLoopResult(state="completed", job_id="j", trace_id="t")
+
+    assert "research_plan_status" not in _result_payload(result)
+
+
+def test_complete_records_the_research_plan_status() -> None:
+    plan = {"topic": "tea", "status": "findings_unreviewed"}
+    result, output = _complete({"research_plan": plan, "claims": [{"id": "c1"}]})
+
+    assert result.research_plan_status == "findings_unreviewed"
+    assert output["research_plan_status"] == "findings_unreviewed"
+
+
+def test_complete_of_a_denied_video_run_records_that_it_found_nothing() -> None:
+    _, output = _complete(
+        {"denial_reason": "video_research_no_findings", "research_plan": {"topic": "tea", "status": "no_findings"}}
+    )
+
+    assert (output["claim_ids"], output["research_plan_status"]) == ([], "no_findings")
+
+
+def test_complete_of_a_standard_run_records_no_research_plan_status() -> None:
+    result, output = _complete({"claims": [{"id": "c1"}]})
+
+    assert result.research_plan_status is None
+    assert "research_plan_status" not in output

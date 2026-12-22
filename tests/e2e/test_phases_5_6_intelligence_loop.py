@@ -76,6 +76,8 @@ async def test_niche_to_selected_content_brief_has_complete_lineage() -> None:
     assert lineage["opportunity_id"] in result.opportunity_ids
     assert lineage["package_id"] == result.selected_package_id
     assert result.lead_agent_run_id
+    # Only a video run records its research plan's status.
+    assert result.research_plan_status is None
 
 
 @pytest.mark.asyncio
@@ -161,6 +163,7 @@ async def test_video_intake_api_persists_intent_and_creative_holds_without_rende
         if source == "empty":
             assert retrieved["state"] == "denied"
             assert retrieved["output"]["denial_reason"] == "video_research_no_findings"
+            assert retrieved["output"]["research_plan_status"] == "no_findings"
             assert not retrieved["output"].get("content_brief_id")
             return
         assert retrieved["state"] == "succeeded"
@@ -170,6 +173,7 @@ async def test_video_intake_api_persists_intent_and_creative_holds_without_rende
         assert brief["research_plan"]["status"] == (
             "findings_unreviewed" if source == "rss" else "topic_only"
         )
+        assert retrieved["output"]["research_plan_status"] == brief["research_plan"]["status"]
         if source == "rss":
             package = brief["strategic_package"]
             assert package["research_focus"] in {

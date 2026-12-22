@@ -4,8 +4,8 @@ import asyncio
 import copy
 import logging
 import re
-from collections.abc import Awaitable, Callable
-from dataclasses import replace
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
@@ -15,6 +15,7 @@ from salience.api.dependencies import (
     ControlPlane,
     ControlPublicationRun,
     research_claim_ids,
+    research_plan_status,
 )
 from salience.base import policy
 from salience.base.approvals import ApprovalService, apply_claim_decision
@@ -67,6 +68,20 @@ EVERY_RESEARCH_CLAIM_TURNED_DOWN_OR_CONTRADICTED = (
 RESEARCH_CLAIMS_MISSING = "The claims this cycle's research found are missing."
 SOME_RESEARCH_CLAIMS_MISSING = "Some claims this cycle's research found are missing."
 NO_NEW_CLAIMS_SENTENCE = "Research produced no new claims to check."
+RESEARCH_SOURCE_CANNOT_SEARCH_TOPIC = (
+    "This cycle's research source cannot search for a video's topic, so there was no text to draft claims from."
+)
+RESEARCH_FOUND_NO_SOURCE = (
+    "Research found no source that mentions the topic's main words, so there were no claims to check."
+)
+RESEARCH_FOUND_NO_EXCERPT = "Research found sources, but none had a short excerpt to draft claims from."
+# Why research proposed no claims, by the research plan status a video run records. Other runs get
+# NO_NEW_CLAIMS_SENTENCE.
+_NO_CLAIMS_SENTENCES = {
+    "topic_only": RESEARCH_SOURCE_CANNOT_SEARCH_TOPIC,
+    "no_findings": RESEARCH_FOUND_NO_SOURCE,
+    "findings_unreviewed": RESEARCH_FOUND_NO_EXCERPT,
+}
 RESEARCH_RUN_NOT_FOUND = "The research step could not be found."
 NOTHING_MARKED_SENTENCE = "Nothing was marked; these claims are asked again only if later research finds them again."
 PARKED_SENTENCE = "This cycle hit an internal error and was parked."
@@ -152,6 +167,13 @@ class _StartFailed(Exception):
     def __init__(self, message: str) -> None:
         super().__init__(message)
         self.message = message
+
+
+@dataclass(frozen=True)
+class _NoClaims:
+    """This cycle's research proposed no claims; `sentence` says why, as far as its run recorded."""
+
+    sentence: str
 
 
 class Orchestrator:
@@ -673,6 +695,9 @@ class Orchestrator:
             found = await self._research_claims(spec, data)
             if isinstance(found, str):
                 return self._held(cycle, data, found)
+            if isinstance(found, _NoClaims):
+                # Nothing to check; the brief step then holds, since the brief has no verified claim.
+                return self._to(cycle, data, stage="brief", kind="stage_finished", summary=found.sentence)
             claims = [_view(c) for c in found if c["verification_status"] == "unverified"]
             verified = [c for c in found if c["verification_status"] == "verified"]
             if found and not claims and not verified:
@@ -759,13 +784,13 @@ class Orchestrator:
             await self._budgets.close_finished()
             return await self._budgets.open_cycle_budget(goal=goal, cycle_id=cycle_id)
 
-    async def _research_claims(self, spec: GoalSpec, data: CycleData) -> list[ClaimRecord] | str:
+    async def _research_claims(self, spec: GoalSpec, data: CycleData) -> list[ClaimRecord] | _NoClaims | str:
         """The claims this cycle's research run proposed, as stored now, oldest first.
 
         A sentence to hold the cycle with instead when they cannot be known: the run is gone, it was recorded
         before runs listed their claims, or some or all of the claims it listed are not in the goal's program.
         The brief step would refuse such a run, so nobody is asked about the claims that are there. There is no
-        fallback to the program's other claims. An empty list means the run proposed no claims.
+        fallback to the program's other claims. `_NoClaims` when the run proposed none, saying why.
         """
         job_id = data.get("research_job_id")
         run = await self._control.get_intelligence(job_id) if job_id else None
@@ -775,7 +800,7 @@ class Orchestrator:
         if claim_ids is None:
             return PRE_UPDATE_RESEARCH
         if not claim_ids:
-            return []
+            return _NoClaims(_no_claims_sentence(run.output))
         found = await self._evidence.claims_for(spec.workspace_id, spec.content_program_id, claim_ids)
         if not found:
             return RESEARCH_CLAIMS_MISSING
@@ -784,13 +809,11 @@ class Orchestrator:
         return found
 
     def _continue_to_brief(self, cycle: Cycle, data: CycleData, verified: list[ClaimRecord]) -> Step:
-        """No claim needs a check here. The brief stage still holds when the brief carries no verified claim.
+        """No claim needs a check here, and `verified` is never empty.
 
-        Without verified claims, research proposed none (the gate holds on claims that are all turned down or
-        contradicted).
+        Research that proposed no claims goes on to the brief before this, and the gate holds on claims that are
+        all turned down or contradicted.
         """
-        if not verified:
-            return self._to(cycle, data, stage="brief", kind="stage_finished", summary=NO_NEW_CLAIMS_SENTENCE)
         reviewers = list(dict.fromkeys(c["reviewed_by"] for c in verified))
         names = ", ".join(r or "the research step" for r in reviewers)
         return self._to(
@@ -957,6 +980,14 @@ def _automated(verified: list[ClaimRecord]) -> list[ClaimView]:
         for c in verified
         if not _checked_by_person(c["reviewed_by"])
     ]
+
+
+def _no_claims_sentence(output: Mapping[str, object]) -> str:
+    """Why the research run proposed no claims, from the research plan status a video run records."""
+    status = research_plan_status(output)
+    if status is None:
+        return NO_NEW_CLAIMS_SENTENCE
+    return _NO_CLAIMS_SENTENCES.get(status, NO_NEW_CLAIMS_SENTENCE)
 
 
 def _none_usable_sentence(found: list[ClaimRecord]) -> str:

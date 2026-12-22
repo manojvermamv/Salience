@@ -72,6 +72,8 @@ class IntelligenceLoopResult:
     content_brief_id: str | None = None
     denial_reason: str | None = None
     claim_ids: tuple[str, ...] = ()
+    # A video run's research plan status (`topic_only`, `no_findings` or `findings_unreviewed`); None otherwise.
+    research_plan_status: str | None = None
 
 
 @dataclass
@@ -625,6 +627,7 @@ class IntelligenceActivities:
             selected_package_id=payload.get("selected_package_id"),
             content_brief_id=payload.get("content_brief_id"),
             claim_ids=tuple(item["id"] for item in payload.get("claims", ())),
+            research_plan_status=_research_plan_status(payload),
         )
         await self._state.store.complete_with_output(
             run, status="denied" if denial_reason else "succeeded", output=_result_payload(result)
@@ -852,4 +855,16 @@ def _result_payload(result: IntelligenceLoopResult) -> dict[str, object]:
         "selected_package_id": result.selected_package_id,
         "content_brief_id": result.content_brief_id,
         "claim_ids": list(result.claim_ids),
+        **(
+            {"research_plan_status": result.research_plan_status}
+            if result.research_plan_status is not None
+            else {}
+        ),
     }
+
+
+def _research_plan_status(payload: dict[str, Any]) -> str | None:
+    """The status of the research plan a video run's fetch recorded; None for a standard run."""
+    plan = payload.get("research_plan")
+    status = plan.get("status") if isinstance(plan, dict) else None
+    return status if isinstance(status, str) else None

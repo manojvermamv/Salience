@@ -29,6 +29,8 @@ from salience.workflows.worker import build_deployable_worker
 from support.video_fixtures import VIDEO_INTENT, desk_plant_rss_connector
 
 TOKEN = "base-video-test"
+NO_VERIFIED = "The brief has no verified claims, so nothing can be written."
+TOPIC_ONLY = "This cycle's research source cannot search for a video's topic, so there was no text to draft claims from."
 HEADERS = {"Authorization": f"Bearer {TOKEN}", "X-Salience-Scopes": "control:read,control:write"}
 
 
@@ -170,6 +172,23 @@ async def test_video_intent_run_reaches_creative_and_holds_with_a_production_pla
         # The same plan is reachable through the control plane the base drives.
         creative_run = await run.plane.get_creative(outputs["creative_job_id"])
         assert creative_run is not None and creative_run.output["production_plan"] == plan
+
+
+@pytest.mark.asyncio
+async def test_offline_video_run_says_its_source_cannot_search_the_topic() -> None:
+    # The offline fixture source has no structured video search, so research has no excerpt to draft claims from.
+    async with base_stack("Desk Plant Care") as stack:
+        cycle_id = await _start_run(
+            stack, "Desk Plant Care", mode="draft", max_cycle_spend_micros=0, video_intent=VIDEO_INTENT
+        )
+        await _drive(stack.runtime, cycle_id)
+        cycle = (await stack.http.get(f"/v1/base/cycles/{cycle_id}")).json()
+        summaries = [entry["summary"] for entry in cycle["timeline"]]
+        assert (cycle["state"], cycle["stage"]) == ("held", "brief"), summaries[-1]
+        assert TOPIC_ONLY in summaries
+        assert summaries[-1] == NO_VERIFIED
+        research = (await stack.http.get(f"/v1/intelligence/runs/{cycle['outputs']['research_job_id']}")).json()
+        assert (research["output"]["claim_ids"], research["output"]["research_plan_status"]) == ([], "topic_only")
 
 
 async def _approve_through(stack: BaseStack, cycle_id: str, gates: tuple[str, ...]) -> dict[str, Any]:

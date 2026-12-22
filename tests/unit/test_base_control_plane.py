@@ -12,6 +12,7 @@ from salience.api.dependencies import (
     InMemoryControlPlane,
     TemporalControlPlane,
     research_claim_ids,
+    research_plan_status,
 )
 from salience.base.store import InMemoryEvidence
 from salience.intelligence.checked_brief import CLAIM_NOT_FOUND, CheckedBriefUnavailable
@@ -110,6 +111,24 @@ async def test_in_memory_research_run_always_records_claim_ids() -> None:
         await plane.issue_checked_brief(research_job_id=run.job_id)
 
 
+@pytest.mark.asyncio
+async def test_in_memory_video_research_run_records_that_it_found_nothing() -> None:
+    # Its claim list is empty, so its research plan status says no source was found.
+    plane = InMemoryControlPlane()
+    workspace = await plane.create_workspace(slug="w", display_name="W")
+    program = await plane.create_content_program(
+        workspace_id=workspace.workspace_id, slug="p", name="P", niche="tea"
+    )
+    request: dict[str, Any] = {
+        "workspace_id": workspace.workspace_id, "content_program_id": program.content_program_id,
+        "niche": "tea", "dry_run": True,
+    }
+    video = await plane.start_intelligence(**request, idempotency_key="k1", video_intent=INTENT)
+    assert (video.output["claim_ids"], video.output["research_plan_status"]) == ([], "no_findings")
+    plain = await plane.start_intelligence(**request, idempotency_key="k2")
+    assert "research_plan_status" not in plain.output
+
+
 def _temporal_plane(run: ControlIntelligenceRun | None) -> TemporalControlPlane:
     plane = TemporalControlPlane(database_url="postgresql://unused", temporal_target="unused", task_queue="q")
     plane.get_intelligence = AsyncMock(return_value=run)  # type: ignore[method-assign]
@@ -158,6 +177,23 @@ def test_research_claim_ids_reads_only_a_list_of_strings(
     output: dict[str, object], expected: list[str] | None
 ) -> None:
     assert research_claim_ids(output) == expected
+
+
+@pytest.mark.parametrize(
+    ("output", "expected"),
+    [
+        ({"research_plan_status": "topic_only"}, "topic_only"),
+        ({"research_plan_status": "no_findings"}, "no_findings"),
+        ({"research_plan_status": "findings_unreviewed"}, "findings_unreviewed"),
+        ({}, None),
+        ({"research_plan_status": "other"}, None),
+        ({"research_plan_status": 3}, None),
+        ({"research_plan_status": None}, None),
+    ],
+    ids=["topic-only", "no-findings", "findings-unreviewed", "absent", "other", "number", "none"],
+)
+def test_research_plan_status_reads_only_a_known_status(output: dict[str, object], expected: str | None) -> None:
+    assert research_plan_status(output) == expected
 
 
 # Each output the evidence gate reads as a pre-update run is one the brief step refuses the same way.
