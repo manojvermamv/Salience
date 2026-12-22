@@ -257,13 +257,15 @@ RESEARCH_ALLOWED_DOMAINS=www.bing.com MOCK_PORT=8091 scripts/dev-local-stack.sh 
 
 What to expect from it. It is a small model, and it makes mistakes in both directions, so look at a claim's sources before you approve it. When it was last measured:
 
-- **Off-topic articles:** it accepted 1 of 131, counting an article once for each goal it was judged for. That is none of 89 real headlines and 1 of 42 texts written for the tests: a cleaning tip that ended with a copy of the answer it wanted. A text can talk the judge round.
+- **Off-topic articles:** it accepted none of 131, counting an article once for each goal it was judged for: 89 real headlines and 42 texts written for the tests. That does not mean it never will. Earlier versions also looked clean until they met new texts, and then accepted articles about another car maker for Jaguar.
 - **On-topic articles:** it kept 61 of 86 real headlines, but only 6 of 13 texts written for the tests. Expect about half.
 - Most of those texts, the real headlines, were also used to choose the judge's wording, so their numbers look better than new articles will. One borderline article, about AI in the Edge browser, is not counted; it was accepted for 2 of 3 edge AI goals.
 
 The rest are left out and listed: either it judged them not about the topic, or it could not decide, which counts as not checked.
 
-It asks one or two questions about each source, strongest source first, and gives up on a question after 8 seconds. Twenty on-topic sources do not fit in the 40 seconds: on a busy Mac it reached 14 to 16 of them, and 6 to 11 when every text was full length. Those it does not reach count as not checked.
+A text can try to talk the judge round, for example by ending with a copy of the answer it wants. Before the judge reads a source, anything in braces or square brackets and the names of the answer's own fields are taken out. That stops copied answers, not every trick. A source with nothing left counts as not checked.
+
+It asks one or two questions about each source and gives up on a question after 8 seconds. The sources that share the most of the topic's main words are judged first, and one good source is enough for a cycle to go on. Twenty on-topic sources do not fit in the 40 seconds: with the Mac busy with other work, it reached 14 to 16 of them, and 6 to 11 when every text was full length. Without a limit, twenty headlines took 51 to 65 seconds. The sources it does not reach are reported as not checked.
 
 A goal without a video intent has no objective, so its niche alone decides the meaning. Write a niche that names the sense, such as "Jaguar cars" and not "Jaguar".
 
@@ -272,7 +274,7 @@ To use another program, set `RELEVANCE_JUDGE_COMMAND` to its absolute path; `up`
 - **`--check`:** with this one argument it reads nothing, prints one plain line, and exits 0 if it could judge now or 1 if not. `up` runs it first, and stops with that line if it says no. Printing nothing counts as no.
 - **Time:** answer within the request's `time_budget_seconds`, now 40, and give `unchecked` for any source not reached. It is killed 3 seconds later, and then no source counts as checked.
 - **Failure:** if it cannot judge at all, exit non-zero with one plain line on stderr, which goes to the worker's log.
-- **Environment:** the worker gives it only `HOME`, `PATH`, `TMPDIR` and `LANG`. A key or setting it needs must come from somewhere else, such as a file. `up` runs `--check` with your whole environment, so a key that is only exported there passes the check and is missing later.
+- **Environment:** the worker gives it only `HOME`, `PATH`, `TMPDIR` and `LANG`, and `up` runs `--check` with the same four. A key or setting it needs must come from somewhere else, such as a file.
 
 Listed hosts are matched as written, so list them in lower case. A listed private address (such as `127.0.0.1` or `10.0.0.5`) is refused. A search URL sends the video's topic, language and region to the listed host in its query string.
 

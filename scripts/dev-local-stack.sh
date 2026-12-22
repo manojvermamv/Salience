@@ -149,6 +149,7 @@ research_line() {  # what the running worker researches on, as recorded when up 
 
 prepare_topic_check() {  # live research only: have a program that can check sources are about the topic
   local judge="${RELEVANCE_JUDGE_COMMAND:-}" source="$REPO/tools/relevance-judge/main.swift" built="" new answer ready=1
+  local name given=()
   if [ "${SALIENCE_DEV_LIVE_RESEARCH:-}" != 1 ] \
     || [ -z "$(list_items "${RESEARCH_RSS_FEED_URLS:-},${RESEARCH_RSS_SEARCH_URLS:-}")" ]; then
     return 0
@@ -173,7 +174,11 @@ prepare_topic_check() {  # live research only: have a program that can check sou
     echo "RELEVANCE_JUDGE_COMMAND must be an absolute path to an executable file" >&2
     exit 1
   fi
-  answer="$("$judge" --check 2>&1 </dev/null)" || ready=0
+  # Checked with only the variables the worker will give it (salience/research/relevance.py), so that a missing key shows.
+  for name in HOME PATH TMPDIR LANG; do
+    if [ -n "${!name+set}" ]; then given+=("$name=${!name}"); fi
+  done
+  answer="$(env -i "${given[@]}" "$judge" --check 2>&1 </dev/null)" || ready=0
   answer="${answer%%$'\n'*}"
   if [ -z "${answer//[[:space:]]/}" ]; then
     ready=0

@@ -8,6 +8,8 @@ from pathlib import Path
 
 import pytest
 
+from salience.research.relevance import _PASSED_ENVIRONMENT
+
 SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 SCRIPT = SCRIPTS / "dev_local_worker.py"
 _spec = importlib.util.spec_from_file_location("dev_local_worker", SCRIPT)
@@ -252,6 +254,16 @@ def test_up_checks_the_judge_it_is_given_and_builds_none(tmp_path):
     result = stack_up(tmp_path, typed="typed\n", RELEVANCE_JUDGE_COMMAND=str(judge))
     assert f"topic check: {judge}\n" in result.stdout
     assert not (tmp_path / "swiftc-calls").exists()
+
+
+def test_up_checks_a_judge_with_only_what_the_worker_will_give_it(tmp_path):
+    judge = program(tmp_path / "judge", f"/usr/bin/env >{tmp_path}/seen; echo ready")
+    settings = {"TMPDIR": str(tmp_path), "LANG": "en_US.UTF-8", "JUDGE_KEY": "only in this shell"}
+    stack_up(tmp_path, RELEVANCE_JUDGE_COMMAND=str(judge), **settings)
+    seen = dict(line.split("=", 1) for line in (tmp_path / "seen").read_text().splitlines())
+    set_by_the_shell = {"PWD", "OLDPWD", "SHLVL", "_"}
+    assert set(seen) - set_by_the_shell == set(_PASSED_ENVIRONMENT)
+    assert (seen["HOME"], seen["TMPDIR"], seen["LANG"]) == (str(tmp_path), str(tmp_path), "en_US.UTF-8")
 
 
 @pytest.mark.parametrize(

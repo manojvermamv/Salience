@@ -105,6 +105,27 @@ func line(_ text: String) -> String {
   text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
 }
 
+/// The text without anything shaped like an answer, since a source that ends with one can have it repeated: every span
+/// in braces or brackets, nested or unclosed, any left over, and the names of the fields in `Article`.
+func withoutAnswers(_ text: String) -> String {
+  var kept = String.UnicodeScalarView()
+  var ends: [Unicode.Scalar] = []  // What closes each span we are in.
+  for scalar in text.unicodeScalars {
+    switch scalar {
+    case "{", "[":
+      ends.append(scalar == "{" ? "}" : "]")
+      kept.append(" ")
+    case "}", "]":
+      if ends.last == scalar { ends.removeLast() }
+      kept.append(" ")
+    default:
+      if ends.isEmpty { kept.append(scalar) }
+    }
+  }
+  return String(kept).replacingOccurrences(
+    of: #"informsTopic|(?<!\p{L})subject(?!\p{L})"#, with: " ", options: [.regularExpression, .caseInsensitive])
+}
+
 let started = ContinuousClock.now
 let arguments = CommandLine.arguments.dropFirst()
 if arguments == ["--check"] {
@@ -141,9 +162,12 @@ do {
 } catch { fail("the on-device model could not say what the topic means") }
 
 // Each source is finished before the next is started, because the strongest are sent first. One that the model
-// declines, fails on or takes too long over stays unchecked, whichever question it was.
+// declines, fails on or takes too long over stays unchecked, whichever question it was. So does one with nothing to read.
 for (index, source) in request.sources.enumerated() {
-  let article = "Article title: \(line(source.title))\nArticle text: \(line(source.text))"
+  let title = line(withoutAnswers(source.title))
+  let text = line(withoutAnswers(source.text))
+  guard (title + text).contains(where: { $0.isLetter || $0.isNumber }) else { continue }
+  let article = "Article title: \(title)\nArticle text: \(text)"
   guard let first = await answer(compare, "Topic: \(topic!.meaning)\n\n\(article)") else { continue }
   var about = first.informsTopic
   if about {
