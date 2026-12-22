@@ -334,6 +334,51 @@ async def test_missing_first_brief_is_refused(brief_id: str) -> None:
         await issue_checked_brief(IntelligenceRepository(DATABASE_URL), research_brief_id=brief_id, claim_ids=[])
 
 
+def edit_first_brief(run: ResearchRun, assignment: str, *values: object) -> None:
+    """Change the stored first brief's content, as a damaged or hand-edited row would be."""
+    with psycopg.connect(DATABASE_URL) as connection:
+        connection.execute(
+            f"UPDATE content_brief_versions SET content = {assignment} WHERE id = %s", (*values, run.brief_id)
+        )
+
+
+@pytest.mark.asyncio
+async def test_unreadable_video_intent_is_refused_plainly() -> None:
+    run = await research_records("Allow excess water to drain.", video_intent=VIDEO_INTENT)
+    edit_first_brief(run, "jsonb_set(content, '{video_intent,objective}', '42'::jsonb)")
+    rows = brief_rows(run.program_id)
+
+    with pytest.raises(CheckedBriefUnavailable) as error:
+        await checked(run)
+
+    assert str(error.value) == "the research run's video intent could not be read"
+    assert brief_rows(run.program_id) == rows
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "assignment",
+    [
+        "content - 'topic'",
+        "content - 'source_references'",
+        "content - 'strategic_package'",
+        "jsonb_set(content, '{source_references}', 'null'::jsonb)",
+        "content #- '{strategic_package,promise}'",
+    ],
+    ids=["no-topic", "no-sources", "no-package", "null-sources", "package-without-promise"],
+)
+async def test_incomplete_first_brief_is_refused_plainly(assignment: str) -> None:
+    run = await research_records("Drainage stops root rot.")
+    edit_first_brief(run, assignment)
+    rows = brief_rows(run.program_id)
+
+    with pytest.raises(CheckedBriefUnavailable) as error:
+        await checked(run)
+
+    assert str(error.value) == "the research run's brief is incomplete"
+    assert brief_rows(run.program_id) == rows
+
+
 async def real_research_run(*, video: bool) -> ResearchRun:
     """Run the intelligence workflow itself, so the first brief is exactly what research writes."""
     niche = "Desk Plant Care" if video else "Urban gardening"
@@ -421,7 +466,23 @@ async def test_job_store_reads_the_program_a_job_was_for() -> None:
     run = await real_research_run(video=False)
     store = CanonicalJobStore(DATABASE_URL)
     assert await store.content_program_id_for_job(run.job_id) == run.program_id
-    assert await store.content_program_id_for_job(str(uuid4())) is None
+    with pytest.raises(KeyError):
+        await store.content_program_id_for_job(str(uuid4()))
+
+
+@pytest.mark.asyncio
+async def test_job_store_tells_a_job_without_a_program_from_an_unknown_job() -> None:
+    workspace_id, program_id = await new_program()
+    store = CanonicalJobStore(DATABASE_URL)
+    key = f"no-program-{uuid4()}"
+    job = await store.create_intelligence_run(
+        workflow_run_id=key, task_queue="unused", workspace_id=workspace_id, content_program_id=program_id,
+        niche="Desk plants", idempotency_key=key, dry_run=True,
+    )
+    with psycopg.connect(DATABASE_URL) as connection:
+        connection.execute("UPDATE jobs SET content_program_id = NULL WHERE id = %s", (str(job.job_id),))
+
+    assert await store.content_program_id_for_job(str(job.job_id)) is None
 
 
 @pytest.mark.asyncio

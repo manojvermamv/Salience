@@ -185,6 +185,34 @@ async def test_research_run_without_a_brief_is_refused(plane_for: Any, output: d
     assert str(error.value) == "The research run wrote no brief."
 
 
+def _temporal_plane_with_job_program(lookup: AsyncMock) -> TemporalControlPlane:
+    """A plane whose research run and brief are found; `lookup` answers which program the run's job was for."""
+    plane = _temporal_plane(_research_run({"content_brief_id": "brief-1", "claim_ids": []}))
+    brief = ControlContentBrief(
+        brief_id="brief-1", content_program_id="p1", opportunity_id="opp-1", package_id="pkg-1",
+        content={}, claim_ids=[],
+    )
+    plane.get_content_brief = AsyncMock(return_value=brief)  # type: ignore[method-assign]
+    plane._store = AsyncMock()  # type: ignore[assignment]
+    plane._store.content_program_id_for_job = lookup
+    return plane
+
+
+@pytest.mark.asyncio
+async def test_temporal_research_job_without_a_program_is_refused_plainly() -> None:
+    plane = _temporal_plane_with_job_program(AsyncMock(return_value=None))
+    with pytest.raises(CheckedBriefUnavailable) as error:
+        await plane.issue_checked_brief(research_job_id="job-1")
+    assert str(error.value) == "the research run has no program"
+
+
+@pytest.mark.asyncio
+async def test_temporal_research_job_gone_before_its_program_is_read_is_a_key_error() -> None:
+    plane = _temporal_plane_with_job_program(AsyncMock(side_effect=KeyError("job-1")))
+    with pytest.raises(KeyError, match="job-1"):
+        await plane.issue_checked_brief(research_job_id="job-1")
+
+
 async def _fake_research(plane: FakePipeline) -> ControlIntelligenceRun:
     plane.register("w1", "p1")
     return await plane.start_intelligence(

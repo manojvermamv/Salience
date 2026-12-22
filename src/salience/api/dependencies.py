@@ -35,6 +35,7 @@ from salience.workflows.schedules import ScheduleRequest, TemporalScheduleServic
 from salience.creative.repository import CreativeRepository
 from salience.intelligence.checked_brief import (
     BRIEF_NOT_FOUND,
+    NO_PROGRAM,
     CheckedBriefUnavailable,
     issue_checked_brief as reissue_research_brief,
 )
@@ -192,8 +193,8 @@ class ControlPlane(Protocol):
 
         Raises KeyError for an unknown research run; ValueError with PRE_UPDATE_RESEARCH for a run recorded
         before runs listed their claim ids; CheckedBriefUnavailable (a ValueError) when the run's records cannot
-        give a checked brief (no brief, a missing record, or a record of another program). The base's brief
-        step holds the cycle on each of these.
+        give a checked brief (no brief, a job without a program, a missing, incomplete or unreadable record, or a
+        record of another program). The base's brief step holds the cycle on each of these.
         """
         ...
 
@@ -849,10 +850,11 @@ class TemporalControlPlane:
         research_brief = await self.get_content_brief(brief_id)
         if research_brief is None:
             raise CheckedBriefUnavailable(BRIEF_NOT_FOUND)
-        # The run's output names the brief; its job row says which program the run was for.
+        # The run's output names the brief; its job row says which program the run was for. An unknown job is a
+        # KeyError; a job row that names no program cannot give a checked brief.
         program_id = await self._store.content_program_id_for_job(research_job_id)
         if program_id is None:
-            raise KeyError(research_job_id)
+            raise CheckedBriefUnavailable(NO_PROGRAM)
         if research_brief.content_program_id != program_id:
             raise CheckedBriefUnavailable("The research run's brief belongs to another program.")
         checked_id = await reissue_research_brief(

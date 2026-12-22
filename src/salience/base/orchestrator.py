@@ -130,12 +130,13 @@ def plain_sentence(prefix: str, reason: Any) -> str:
 
 
 def _refusal_sentence(prefix: str, reason: str) -> str:
-    """A refusal that is already a sentence (capitalised, ending in ".") as it stands; a fragment after `prefix`.
+    """A refusal that is already a sentence (capitalised, ending in ".", "!" or "?") as it stands; a fragment
+    after `prefix`.
 
     Ids are replaced either way, so summaries never carry them.
     """
     text = _UUID.sub("a record", reason).strip()
-    if text[:1].isupper() and text.endswith("."):
+    if text[:1].isupper() and text.endswith((".", "!", "?")):
         return text
     return plain_sentence(prefix, text)
 
@@ -533,7 +534,9 @@ class Orchestrator:
         try:
             brief = await self._control.issue_checked_brief(research_job_id=data["research_job_id"])
         except KeyError:
-            # A KeyError's message is the missing key, usually an id; summaries never carry ids.
+            # Only a missing record (such as an unknown research run) is a KeyError; an incomplete or unreadable
+            # one is a CheckedBriefUnavailable with its own reason. Its message is the missing key, usually an id,
+            # and summaries never carry ids.
             return self._brief_refused(cycle, data, RECORD_NOT_FOUND_REASON)
         except (PermissionError, ValueError) as exc:
             return self._brief_refused(cycle, data, str(exc))

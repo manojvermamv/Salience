@@ -29,6 +29,8 @@ from collections.abc import Sequence
 from typing import Any
 from uuid import UUID
 
+from pydantic import ValidationError
+
 from salience.intelligence.briefs import ContentBriefAssembler
 from salience.intelligence.contracts import ClaimInput, OpportunityInput, PackageInput
 from salience.intelligence.repository import IntelligenceRepository
@@ -40,6 +42,9 @@ OPPORTUNITY_RISKS = ("untrusted_external_support",)
 
 # Plain lower-case reasons: the base shows them after "The brief step could not start:".
 BRIEF_NOT_FOUND = "the research run's brief was not found"
+BRIEF_INCOMPLETE = "the research run's brief is incomplete"
+VIDEO_INTENT_UNREADABLE = "the research run's video intent could not be read"
+NO_PROGRAM = "the research run has no program"
 OPPORTUNITY_NOT_FOUND = "the research run's opportunity was not found in its program"
 PACKAGE_NOT_FOUND = "the research run's package was not found in its program"
 CLAIM_NOT_FOUND = "a claim of the research run was not found in its program"
@@ -60,6 +65,9 @@ async def issue_checked_brief(
     workspace_id: str = first["workspace_id"]
     program_id: str = first["content_program_id"]
     opportunity_id: str = first["opportunity_id"]
+    topic, signal_ids, strategic_package = _first_brief_content(first["content"])
+    content: dict[str, Any] = first["content"]
+    video_intent = _video_intent(content)
     try:
         opportunity = await repository.opportunity_details(
             opportunity_id=opportunity_id, program_id=program_id
@@ -70,30 +78,32 @@ async def issue_checked_brief(
     if package is None:
         raise CheckedBriefUnavailable(PACKAGE_NOT_FOUND)
     claims = await _current_claims(repository, workspace_id, program_id, claim_ids)
-    content: dict[str, Any] = first["content"]
-    intent = content.get("video_intent")
-    brief = ContentBriefAssembler().create(
-        program_id=program_id,
-        opportunity_id=opportunity_id,
-        opportunity=OpportunityInput(
-            fingerprint=_opportunity_fingerprint(opportunity_id),
-            topic=content["topic"],
-            score=opportunity["score"],
-            signal_ids=list(content["source_references"]),
-            explanation=OPPORTUNITY_EXPLANATION,
-            risks=list(OPPORTUNITY_RISKS),
-        ),
-        package_id=first["package_id"],
-        package=PackageInput(
-            diversity_fingerprint=package["diversity_fingerprint"],
-            content=content["strategic_package"],
-            status="selected",
-        ),
-        strategy_version_id=first["strategy_version_id"],
-        claims=claims,
-        video_intent=VideoIntent.model_validate(intent) if intent is not None else None,
-        research_plan=content.get("research_plan"),
-    )
+    try:
+        brief = ContentBriefAssembler().create(
+            program_id=program_id,
+            opportunity_id=opportunity_id,
+            opportunity=OpportunityInput(
+                fingerprint=_opportunity_fingerprint(opportunity_id),
+                topic=topic,
+                score=opportunity["score"],
+                signal_ids=signal_ids,
+                explanation=OPPORTUNITY_EXPLANATION,
+                risks=list(OPPORTUNITY_RISKS),
+            ),
+            package_id=first["package_id"],
+            package=PackageInput(
+                diversity_fingerprint=package["diversity_fingerprint"],
+                content=strategic_package,
+                status="selected",
+            ),
+            strategy_version_id=first["strategy_version_id"],
+            claims=claims,
+            video_intent=video_intent,
+            research_plan=content.get("research_plan"),
+        )
+    except (KeyError, TypeError):
+        # The stored strategic package lacks a field (or has one of the wrong kind) the brief is made from.
+        raise CheckedBriefUnavailable(BRIEF_INCOMPLETE) from None
     return await repository.record_content_brief(
         workspace_id=workspace_id,
         program_id=program_id,
@@ -130,6 +140,29 @@ async def _current_claims(
         )
         for claim_id in ids
     ]
+
+
+def _first_brief_content(content: object) -> tuple[str, list[str], dict[str, Any]]:
+    """The first brief's topic, signal ids and strategic package; refused plainly when one is missing."""
+    if not isinstance(content, dict):
+        raise CheckedBriefUnavailable(BRIEF_INCOMPLETE)
+    topic = content.get("topic")
+    signal_ids = content.get("source_references")
+    strategic_package = content.get("strategic_package")
+    if not isinstance(topic, str) or not isinstance(signal_ids, list) or not isinstance(strategic_package, dict):
+        raise CheckedBriefUnavailable(BRIEF_INCOMPLETE)
+    return topic, list(signal_ids), strategic_package
+
+
+def _video_intent(content: dict[str, Any]) -> VideoIntent | None:
+    """The first brief's video intent, if it has one; refused plainly when it no longer validates."""
+    intent = content.get("video_intent")
+    if intent is None:
+        return None
+    try:
+        return VideoIntent.model_validate(intent)
+    except ValidationError:
+        raise CheckedBriefUnavailable(VIDEO_INTENT_UNREADABLE) from None
 
 
 def _opportunity_fingerprint(opportunity_id: str) -> str:

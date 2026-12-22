@@ -14,7 +14,7 @@ from salience.base.contracts import Actor, Cycle, GoalSpec, PublishTarget
 from salience.base.orchestrator import Orchestrator
 from salience.base.panic import PanicService
 from salience.base.store import Conflict, CycleLimitReached, InMemoryBaseStore, InMemoryEvidence
-from salience.intelligence.checked_brief import BRIEF_NOT_FOUND, CheckedBriefUnavailable
+from salience.intelligence.checked_brief import BRIEF_NOT_FOUND, CheckedBriefUnavailable, issue_checked_brief
 from salience.intelligence.video_intent import VideoIntent
 from support.base_fakes import FakePipeline
 
@@ -70,7 +70,7 @@ class Env:
         events = await self.store.list_events(cycle_id)
         assert events
         for event in events:
-            assert event.summary.endswith("."), event.summary
+            assert event.summary.endswith((".", "!", "?")), event.summary
             assert not UUID.search(event.summary), event.summary
 
 
@@ -452,6 +452,8 @@ async def test_missing_record_start_error_holds_without_leaking_id() -> None:
         (ValueError(PRE_UPDATE), PRE_UPDATE),
         (CheckedBriefUnavailable("The research run wrote no brief."), "The research run wrote no brief."),
         (ValueError(f"Run {RECORD} is gone."), "Run a record is gone."),
+        (CheckedBriefUnavailable("Was the research run removed?"), "Was the research run removed?"),
+        (ValueError("The research run is gone!"), "The research run is gone!"),
         # A fragment follows the step's prefix.
         (CheckedBriefUnavailable(BRIEF_NOT_FOUND), f"The brief step could not start: {BRIEF_NOT_FOUND}."),
         (PermissionError("only dry runs write briefs"), "The brief step could not start: only dry runs write briefs."),
@@ -467,6 +469,42 @@ async def test_brief_refusal_holds_with_a_plain_sentence(error: Exception, summa
     assert cycle.data["held_reason"] == summary
     assert (await env.store.list_events(cycle.cycle_id))[-1].detail["reason"] == str(error)
     assert "brief_id" not in cycle.data
+    await env.assert_clean_summaries(cycle.cycle_id)
+
+
+class _RecordsWithoutTopic:
+    """The records the checked brief reads, for a research run whose stored first brief lost its topic."""
+
+    async def content_brief_record(self, brief_id: str) -> dict[str, object]:
+        return {
+            "brief_id": brief_id, "workspace_id": WS, "content_program_id": PROG, "opportunity_id": RECORD,
+            "package_id": RECORD, "strategy_version_id": None, "trace_id": "trace",
+            "content": {"source_references": [], "strategic_package": {}},
+        }
+
+    async def opportunity_details(self, *, opportunity_id: str, program_id: str) -> dict[str, object]:
+        return {"id": opportunity_id, "score": 1.0}
+
+    async def package_details(self, *, package_id: str, program_id: str) -> dict[str, object]:
+        return {"id": package_id, "diversity_fingerprint": "fingerprint"}
+
+    async def claims_by_ids(self, *, workspace_id: str, program_id: str, claim_ids: list[str]) -> list[dict]:
+        return []
+
+
+@pytest.mark.asyncio
+async def test_incomplete_research_brief_is_not_read_as_a_missing_record() -> None:
+    env = await build("autonomous")
+
+    async def issue(*, research_job_id: str):
+        await issue_checked_brief(_RecordsWithoutTopic(), research_brief_id=RECORD, claim_ids=[])
+        raise AssertionError("an incomplete research brief gives no checked brief")
+
+    env.pipeline.issue_checked_brief = issue
+    cycle = await _run_cycle(env)
+    assert (cycle.state, cycle.stage) == ("held", "brief")
+    summary = "The brief step could not start: the research run's brief is incomplete."
+    assert await env.last_summary(cycle.cycle_id) == summary
     await env.assert_clean_summaries(cycle.cycle_id)
 
 
