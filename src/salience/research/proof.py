@@ -27,7 +27,9 @@ _APOSTROPHES = "'’"
 _SHORT_FORMS = frozenset(
     "Mr Mrs Ms Mx Dr Prof Sr Jr St Gen Sen Rep Gov Lt Col Sgt Capt Cmdr Rev Hon Pres Mt Ft Inc Corp Co Cos Ltd Bros "
     "Jan Feb Mar Apr Jun Jul Aug Sep Sept Oct Nov Dec Mon Tue Tues Wed Thu Thurs Fri Sat Sun "
-    "Fig Figs Vol Dept Univ Ave Blvd Rd vs etc approx pp ca cf Nos".split()
+    "Fig Figs Vol Dept Univ Ave Blvd Rd vs etc approx pp ca cf Nos "
+    # Of the other languages here. "EE. UU." is the United States.
+    "EE UU Sra Srta Dra Mme Nr Mio Mrd bzw usw Dott Sig Avv Ing".split()
 )
 # After a short form, only one of these surely begins a new sentence: "Acme Inc. The price" but not "Dr. Ruiz".
 _STARTERS = frozenset(
@@ -40,12 +42,41 @@ _NEXT_WORD = re.compile(r"\s*(\S{1,30})")
 
 _FEWEST_WORDS = 6
 _MOST_WORDS = 45
-_POINTS_BACK = frozenset(
-    "it its it's this that that's these those he he's his she she's her hers they they're their theirs them such "
-    "i we we're our ours us my you your both another others and or but nor so yet also then thus hence therefore "
-    "however meanwhile instead still moreover furthermore additionally besides otherwise nevertheless nonetheless "
-    "similarly likewise consequently accordingly here".split()
-)
+# By language, first words (or first two, joined by "_") that need the sentence before them, or one who speaks.
+_POINTS_BACK = {
+    language: frozenset(words.replace("_", " ") for words in listed.split())
+    for language, listed in {
+        "en": "it its it's this that that's these those he he's his she she's her hers they they're their theirs them "
+        "such i we we're our ours us my you your both another others and or but nor so yet also then thus hence "
+        "therefore however meanwhile instead still moreover furthermore additionally besides otherwise nevertheless "
+        "nonetheless similarly likewise consequently accordingly here",
+        "es": "él ella ello ellos ellas esto esta este estos estas eso esa ese esos esas aquel aquella aquello aquellos "
+        "aquellas su sus suyo le les yo nosotros nosotras nuestro nuestra nuestros nuestras mi mis tú usted ustedes "
+        "ambos ambas otro otra otros otras tal tales dicho dicha dichos dichas y e o u ni pero sino también tampoco "
+        "además entonces así asimismo pues aquí allí por_eso por_ello por_tanto por_lo sin_embargo no_obstante "
+        "en_cambio mientras_tanto es son era eran fue fueron",
+        "fr": "il ils elle elles lui eux ce c' cet cette ces cela ceci ça celui celle ceux celles son sa ses leur leurs "
+        "je j' nous notre nos mon ma mes tu vous votre vos autre autres d'autres tel telle tels telles et ou mais donc "
+        "or ni car cependant toutefois pourtant néanmoins ainsi aussi alors ensuite puis également d'ailleurs ici là "
+        "en_revanche en_effet en_outre de_plus du_coup par_ailleurs par_conséquent au_contraire",
+        "de": "er sie es ihm ihn ihr ihre ihrem ihren ihrer ihnen sein seine seinem seinen seiner dies diese diesem "
+        "diesen dieser dieses jene jener jenes solche solcher solches beide andere ich wir unser unsere unseren mein "
+        "meine du und oder aber doch jedoch sondern denn auch so somit dann danach außerdem zudem dabei dadurch dafür "
+        "dagegen daher damit darum davon dazu deshalb deswegen trotzdem dennoch allerdings hingegen stattdessen "
+        "ebenso gleichzeitig hier dort "
+        # "Das" alone is also "the".
+        "das_ist das_sind das_war das_waren das_wird das_hat das_hatte das_kann das_soll das_sei das_bedeutet das_heißt "
+        "das_zeigt das_macht das_gilt das_liegt das_sagte das_teilte",
+        "pt": "ele ela eles elas isto isso aquilo este esta estes estas esse essa esses essas aquele aquela aqueles "
+        "aquelas seu sua seus suas dele dela eu nós nosso nossa nossos nossas meu minha você vocês ambos ambas outro "
+        "outra outros outras tal tais e ou nem mas porém contudo todavia entretanto também então assim portanto pois "
+        "aqui ali além_disso no_entanto por_isso enquanto_isso é são era eram foi foram",
+        "it": "lui lei egli ella esso essa essi esse loro questo questa questi queste quest' quello quella quelli quelle "
+        "quell' ciò suo sua suoi sue io noi nostro nostra nostri nostre mio mia voi entrambi entrambe altro altra altri "
+        "altre tale tali e ed o oppure né ma però tuttavia anche inoltre quindi dunque così allora poi infatti perciò "
+        "pertanto qui lì è sono era erano",
+    }.items()
+}
 
 # English only. Words that are a sentence's verb wherever they stand.
 _VERBS = frozenset(
@@ -110,16 +141,20 @@ def sentences(text: str) -> tuple[str, ...]:
     return tuple(text[start:end] for start, end in _places(text))
 
 
-def stands_alone(sentence: str) -> bool:
-    """Whether the sentence is whole and can be understood without the one before it."""
+def stands_alone(sentence: str, language: str = "en") -> bool:
+    """Whether the sentence is whole and can be understood without the one before it.
+
+    `language` is a code such as "en" or "pt-BR". Only in English is a verb looked for. First words that point back are
+    known for the languages in `_POINTS_BACK`; in any other, only the length and the end of a sentence can tell.
+    """
+    language = re.split(r"[-_]", language)[0].lower() or "en"
     words = [word for word in sentence.translate(_PLAIN).split() if any(map(str.isalnum, word))]
     if not _FEWEST_WORDS <= len(words) <= _MOST_WORDS:
         return False
     bare = [re.sub(r"^\W+|\W+$", "", word) for word in words]
-    first = bare[0]
-    if first.islower() or first.lower() in _POINTS_BACK:
+    if bare[0].islower() or _points_back(bare, _POINTS_BACK.get(language, frozenset())):
         return False
-    return _is_finished(sentence) and _quotations_are_closed(sentence) and _has_verb(bare)
+    return _is_finished(sentence) and _quotations_are_closed(sentence) and (language != "en" or _has_verb(bare))
 
 
 def find(quote: str, text: str) -> tuple[int, int] | None:
@@ -265,6 +300,13 @@ def _ends_sentence(paragraph: str, mark: re.Match[str]) -> bool:
         or (word.isdigit() and len(word) <= 2)
     )
     return not is_short or next_word in _STARTERS
+
+
+def _points_back(words: list[str], pointing: frozenset[str]) -> bool:
+    first = words[0].lower()
+    # "C'est" begins with a word that lost its last letter.
+    shortened = first.split("'", 1)[0] + "'"
+    return not pointing.isdisjoint((first, shortened, f"{first} {words[1].lower()}"))
 
 
 def _is_finished(sentence: str) -> bool:

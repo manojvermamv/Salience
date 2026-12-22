@@ -124,6 +124,91 @@ def test_a_fragment_or_a_sentence_that_points_back_does_not_stand_alone(sentence
     assert not stands_alone(sentence)
 
 
+@pytest.mark.parametrize(
+    ("language", "sentence"),
+    [
+        ("es", "Acme vendió 5 millones de chips en el tercer trimestre."),
+        ("es", "El nuevo modelo funciona en un teléfono sin conexión."),
+        ("es", "Sin conexión, el modelo funciona igual de rápido."),
+        ("es", "Por primera vez, Acme vende sus chips en Japón."),
+        ("fr", "Acme a vendu 5 millions de puces au troisième trimestre."),
+        ("fr", "L’entreprise construit une deuxième usine dans l’Ohio."),
+        ("fr", "En 2026, Acme ouvrira une usine près de Lyon."),
+        ("de", "Acme verkaufte im dritten Quartal 5 Millionen Chips."),
+        ("de", "Das neue Modell läuft ohne Verbindung auf dem Telefon."),
+        ("de", "Die Firma baut ein zweites Werk in Ohio."),
+        ("pt", "A Acme vendeu 5 milhões de chips no terceiro trimestre."),
+        ("pt-BR", "O novo modelo funciona no telefone sem conexão."),
+        ("it", "Acme ha venduto 5 milioni di chip nel terzo trimestre."),
+        ("IT", "La nuova fabbrica apre in Ohio a maggio."),
+        # No first words are known for this one, and no verb is asked for.
+        ("nl", "Acme verkocht 5 miljoen chips in het derde kwartaal."),
+    ],
+)
+def test_a_full_statement_in_another_language_stands_alone(language: str, sentence: str) -> None:
+    assert stands_alone(sentence, language=language)
+    assert not stands_alone(sentence)
+
+
+@pytest.mark.parametrize(
+    ("language", "sentence"),
+    [
+        ("es", "Ella dijo que el chip estaba listo para los teléfonos."),
+        ("es", "Esto hace que el chip sea más rápido que otros."),
+        ("es", "Pero el chip no estaba listo para los teléfonos."),
+        ("es", "Sin embargo, el chip no estaba listo para los teléfonos."),
+        ("es", "¿Su chip estaba listo para los nuevos teléfonos?"),
+        ("es", "Por eso el chip no estaba listo para los teléfonos."),
+        ("fr", "Il a dit que la puce était prête pour les téléphones."),
+        ("fr", "C’est la puce la plus rapide du marché cette année."),
+        ("fr", "Cette puce est la plus rapide du marché cette année."),
+        ("fr", "Mais la puce n’était pas prête pour les téléphones."),
+        ("fr", "« Nous avons vendu 5 millions de puces », dit Ana Ruiz."),
+        ("fr", "En revanche, la puce n’était pas prête pour les téléphones."),
+        ("de", "Sie sagte, der Chip sei bereit für die Telefone."),
+        ("de", "Das ist der schnellste Chip auf dem Markt."),
+        ("de", "Aber der Chip war nicht bereit für die Telefone."),
+        ("de", "„Wir haben 5 Millionen Chips verkauft“, sagte Ana Ruiz."),
+        ("de", "Dieser Chip ist der schnellste auf dem Markt."),
+        ("pt", "Ela disse que o chip estava pronto para os telefones."),
+        ("pt", "Mas o chip não estava pronto para os telefones."),
+        ("pt", "No entanto, o chip não estava pronto para os telefones."),
+        ("pt", "Isso torna o chip mais rápido do que os outros."),
+        ("it", "Questo rende il chip più veloce di tutti gli altri."),
+        ("it", "Ma il chip non era pronto per i telefoni."),
+        ("it", "Tuttavia, il chip non era pronto per i telefoni."),
+        # The other rules are the same in every language.
+        ("es", "Acme vendió más chips."),
+        ("fr", "Acme a vendu " + "très " * 45 + "peu de puces."),
+        ("de", "Acme verkaufte im dritten Quartal 5 Millionen Chips und"),
+        ("de", "Acme verkaufte im dritten Quartal 5 Millionen Chips…"),
+        ("it", "chip erano pronti per i nuovi telefoni a maggio."),
+        ("es", "“Acme vendió 5 millones de chips en el trimestre."),
+    ],
+)
+def test_a_fragment_or_a_sentence_that_points_back_does_not_stand_alone_in_other_languages(
+    language: str, sentence: str
+) -> None:
+    assert not stands_alone(sentence, language=language)
+
+
+@pytest.mark.parametrize("language", ["en", "EN", "en-US", "en_GB", ""])
+def test_english_is_known_by_its_code_and_taken_when_none_is_given(language: str) -> None:
+    assert stands_alone("Acme sold 5 million chips in 2025.", language=language)
+    assert not stands_alone("New chips for phones, laptops and cars in 2026.", language=language)
+
+
+def test_short_forms_of_other_languages_do_not_end_a_sentence() -> None:
+    for text in (
+        "Acme vende chips en EE. UU. desde mayo.",
+        "La Sra. Ruiz dirige la firma.",
+        "Der Umsatz stieg auf 5 Mio. Euro am 23. Dezember.",
+        "Die Nr. 2 am Markt ist z. B. Beta.",
+        "Il Sig. Rossi vende i chip.",
+    ):
+        assert sentences(text) == (text,)
+
+
 def test_the_limits_are_6_and_45_words() -> None:
     assert stands_alone("Acme sold " + "many " * 3 + "chips.")
     assert not stands_alone("Acme sold " + "many " * 2 + "chips.")
