@@ -1,0 +1,155 @@
+"""Which sentences of an article state a fact, and whether other passages bear one out.
+
+A judge is pluggable: anything that satisfies `ClaimJudge` can decide. It only points at a numbered sentence or a
+passage, so no words of its own can end up in a claim. Nothing here falls back to comparing words: a passage that
+nobody could judge is "unchecked", which is not support.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal, Protocol
+
+from pydantic import BaseModel, StrictInt, ValidationError
+
+from salience.research.relevance import CommandRelevanceJudge, RelevanceJudgeUnavailable, RelevanceTopic
+
+ClaimVerdict = Literal["supports", "contradicts", "neither", "unchecked"]
+
+
+@dataclass(frozen=True)
+class Picked:
+    # Empty when there was nothing to show, so no judge ran.
+    judge_id: str
+    # Which sentences to use, counted from 1, at most 3. None is a usable answer.
+    numbers: tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class Compared:
+    # Empty when there was nothing that could be shown, so no judge ran.
+    judge_id: str
+    # One verdict per passage, in the order the passages were given.
+    verdicts: tuple[ClaimVerdict, ...]
+
+
+class ClaimJudgeUnavailable(RuntimeError):
+    """The judge could not run or gave no usable answer, so nothing was judged."""
+
+
+class ClaimJudge(Protocol):
+    async def pick(self, topic: RelevanceTopic, sentences: Sequence[str]) -> Picked:
+        """Point at up to 3 sentences that state a fact about the topic, or raise ClaimJudgeUnavailable."""
+        ...
+
+    async def compare(self, claim: str, passages: Sequence[str]) -> Compared:
+        """Say what each passage does to the claim, or raise ClaimJudgeUnavailable."""
+        ...
+
+
+_REQUEST_VERSION = "ClaimRequest@v1"
+_RESULT_VERSION = "ClaimResult@v1"
+_MOST_PICKED = 3
+# A claim is one of these sentences, so both have the same limit.
+_SENTENCE_LIMIT = 600
+_PASSAGE_LIMIT = 1200
+_JUDGE_ID_LIMIT = 200
+
+
+class _Result(BaseModel):
+    contract_version: Literal["ClaimResult@v1"]
+    judge_id: str
+
+
+class _PickResult(_Result):
+    numbers: list[StrictInt]
+
+
+class _CompareResult(_Result):
+    verdicts: list[ClaimVerdict]
+
+
+class CommandClaimJudge(ClaimJudge):
+    """Asks an external program: one JSON request on its stdin, one JSON result on its stdout.
+
+    Any model can sit behind the program. It is run without a shell and is not trusted to behave.
+    """
+
+    def __init__(self, command: Path, *, pick_seconds: int = 30, compare_seconds: int = 40) -> None:
+        self._command = command
+        self._pick_seconds = pick_seconds
+        self._compare_seconds = compare_seconds
+
+    async def pick(self, topic: RelevanceTopic, sentences: Sequence[str]) -> Picked:
+        if not sentences:
+            return Picked(judge_id="", numbers=())
+        result, judge_id = await self._ask(
+            _PickResult,
+            "pick",
+            self._pick_seconds,
+            {
+                "topic": topic.topic,
+                "objective": topic.objective,
+                "language": topic.language,
+                # Cutting is safe here: the claim's words are taken from the stored text, not from what is sent.
+                "sentences": [sentence[:_SENTENCE_LIMIT] for sentence in sentences],
+            },
+        )
+        numbers = tuple(result.numbers)
+        if any(not 1 <= number <= len(sentences) for number in numbers):
+            raise ClaimJudgeUnavailable("the claim judge gave a number that no sentence has")
+        if len(numbers) > _MOST_PICKED or len(set(numbers)) < len(numbers):
+            raise ClaimJudgeUnavailable(f"the claim judge must pick at most {_MOST_PICKED} different sentences")
+        return Picked(judge_id=judge_id, numbers=numbers)
+
+    async def compare(self, claim: str, passages: Sequence[str]) -> Compared:
+        verdicts: list[ClaimVerdict] = ["unchecked"] * len(passages)
+        # Cut short, a claim or a passage could seem to say the opposite of what it says, so neither is ever cut.
+        fits = [place for place, passage in enumerate(passages) if len(passage) <= _PASSAGE_LIMIT]
+        if not fits or len(claim) > _SENTENCE_LIMIT:
+            return Compared(judge_id="", verdicts=tuple(verdicts))
+        result, judge_id = await self._ask(
+            _CompareResult,
+            "compare",
+            self._compare_seconds,
+            {"claim": claim, "passages": [passages[place] for place in fits]},
+        )
+        if len(result.verdicts) != len(fits):
+            raise ClaimJudgeUnavailable(
+                f"the claim judge gave {len(result.verdicts)} verdicts for {len(fits)} passages"
+            )
+        for place, verdict in zip(fits, result.verdicts, strict=True):
+            verdicts[place] = verdict
+        return Compared(judge_id=judge_id, verdicts=tuple(verdicts))
+
+    async def _ask[Answer: _Result](
+        self, kind: type[Answer], task: str, seconds: int, question: dict[str, object]
+    ) -> tuple[Answer, str]:
+        """The program's answer and the judge's name, fit to be stored."""
+        request = {"contract_version": _REQUEST_VERSION, "task": task, "time_budget_seconds": seconds, **question}
+        output = await _run(self._command, json.dumps(request).encode("ascii"), seconds)
+        try:
+            result = kind.model_validate_json(output)
+        except ValidationError:
+            # The error quotes the program's output, so it is not chained.
+            raise ClaimJudgeUnavailable(f"the claim judge's answer was not a {_RESULT_VERSION}") from None
+        # The database cannot store a NUL character.
+        judge_id = result.judge_id.replace("\0", "")[:_JUDGE_ID_LIMIT]
+        if not judge_id:
+            # An empty id means that no judge ran.
+            raise ClaimJudgeUnavailable(f"the claim judge's answer was not a {_RESULT_VERSION}")
+        return result, judge_id
+
+
+async def _run(command: Path, request: bytes, seconds: int) -> bytes:
+    """Runs the program by the topic judge's rules: no shell, no secrets, a time limit, and nothing left running.
+
+    The only place that knows how a program is run, so that a shared runner can take over here.
+    """
+    try:
+        return await CommandRelevanceJudge(command, time_budget_seconds=seconds)._run(request)
+    except RelevanceJudgeUnavailable as error:
+        raise ClaimJudgeUnavailable(str(error).replace("the relevance judge", "the claim judge")) from None
