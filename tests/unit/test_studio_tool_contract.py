@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import base64
 import logging
+import os
+import subprocess
 import sys
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager, nullcontext
@@ -21,7 +23,6 @@ from salience.studio.contracts import (
     Job,
     Licence,
     MadeFile,
-    MusicOrder,
     Option,
     Order,
     PictureFile,
@@ -34,7 +35,6 @@ from salience.studio.contracts import (
     ToolCard,
     VoiceOrder,
 )
-from salience.studio.program import ProgramTool
 from support.studio_tools import (
     FREE,
     FreeVoice,
@@ -195,23 +195,27 @@ async def test_a_tool_can_be_made_asynchronously(tmp_path: Path) -> None:
     await check_tool(make, free_voice_cases(tmp_path, spoken))
 
 
-@pytest.mark.asyncio
-async def test_the_program_in_the_guide_passes(tmp_path: Path) -> None:
-    guide = (Path(__file__).parents[2] / "docs" / "dev" / "studio-tools.md").read_text(encoding="utf-8")
-    program = guide.split("```python\n")[1].split("```")[0]
+def test_the_guides_program_and_test_work_as_they_are_written(tmp_path: Path) -> None:
+    root = Path(__file__).parents[2]
+    guide = (root / "docs" / "dev" / "studio-tools.md").read_text(encoding="utf-8")
+    program, test = (part.split("```")[0] for part in guide.split("```python\n")[1:])
     command = tmp_path / "drone"
     command.write_text(program.replace("/usr/bin/env python3", f"{sys.executable} -IS"), encoding="utf-8")
     command.chmod(0o755)
-    out_dir = tmp_path / "out"
+    assert "/full/path/to/drone" in test
+    (tmp_path / "test_drone.py").write_text(test.replace("/full/path/to/drone", str(command)), encoding="utf-8")
 
-    await check_tool(
-        lambda: ProgramTool.open(command, environment={}),
-        ToolCases(
-            order=MusicOrder(mood="calm", seconds=2),
-            out_dir=out_dir,
-            started=lambda: len(list(out_dir.rglob("*.wav"))),
-        ),
+    run = subprocess.run(
+        # The guide keeps the file in tests/unit, where pytest finds `support` by itself.
+        [sys.executable, "-m", "pytest", "-q", "-c", root / "pyproject.toml", tmp_path / "test_drone.py"],
+        env=os.environ | {"PYTHONPATH": str(root / "tests")},
+        cwd=root,
+        capture_output=True,
+        text=True,
+        timeout=60,
     )
+
+    assert "1 passed" in run.stdout, run.stdout
 
 
 # --- Bad voices: a free tool that has finished when `start` answers
