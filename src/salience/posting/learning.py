@@ -1,14 +1,305 @@
-"""What to try in a goal's next video, and what its results have shown so far, without being fooled by chance."""
+"""What to try in a goal's next video, and what its results have shown so far, without being fooled by chance.
+
+Two things vary, one at a time: first how a video opens, at a steady pace, and then its pace, with the best opening.
+The choices of a kind take turns in shuffled rounds, so that a good week or a busy hour falls on all of them alike.
+
+They are compared only when each has 10, 20, 40 and 80 results, and always by those first results of each. Looking
+after every video would sooner or later take a lucky run for a real difference. The limits below keep the chance of
+that to at most 1 in 20 for all comparisons of a goal together.
+"""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import random
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime
 from functools import lru_cache
-from itertools import groupby
+from itertools import combinations, groupby
 from math import comb, erfc, sqrt
-from typing import NamedTuple
+from statistics import median
+from typing import Literal, NamedTuple
 
+from pydantic import BaseModel, ConfigDict
+
+from salience.studio.contracts import Sentence
+
+Opening = Literal["question", "fact", "scene"]
+Pace = Literal["calm", "steady", "brisk"]
+
+RESULTS_OF_EACH = (10, 20, 40, 80)  # when the choices of a kind are compared; after the last, comparing stops
+FALSE_ALARMS = 0.05  # how often a goal with no real difference may ever be told that there is one
+_COMPARISONS = 6  # three pairs of openings and three of paces
+_TRY_ANOTHER_EVERY = 5
 _COUNTED_UP_TO = 20
+_SHUFFLE = "salience posting"
+_OPENINGS: tuple[Opening, ...] = ("question", "fact", "scene")
+_PACES: tuple[Pace, ...] = ("calm", "steady", "brisk")
+_USUAL_PACE: Pace = "steady"
+_NAMES = {"question": "a question", "fact": "a fact", "scene": "the scene"}
+_DOES = {"question": "opens with a question", "fact": "opens with a fact", "scene": "goes straight into the scene"}
+
+
+@dataclass(frozen=True, slots=True)
+class Tried:
+    """One video that was made. It counts as tried from that day, long before its result is known.
+
+    `standing` is its result against the goal's usual (see `results.standing`), set once and then kept. It is None
+    while the post is younger than 72 hours, and stays None when there was nothing fair to compare it with.
+    """
+
+    number: int
+    opening: Opening
+    pace: Pace
+    standing: float | None
+    made_at: datetime
+
+
+class _Model(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+
+class Choice(_Model):
+    opening: Opening
+    pace: Pace
+    why: Sentence
+
+
+class Lesson(_Model):
+    """What the results say about one kind of choice; mostly that they do not say much yet."""
+
+    kind: Literal["opening", "pace"]
+    winner: Opening | Pace | None  # None as long as no choice did better than both others
+    says: Sentence
+
+
+def choose(history: Sequence[Tried], *, number: int) -> Choice:
+    """The opening and pace for video `number` of a goal, and why.
+
+    Only videos with a lower number count, so asking again gives the same answer even when this video or later ones
+    were written down since. A result that came in between can change it, so the choice is to be kept once made.
+    """
+    before = _in_order(tried for tried in history if tried.number < number)
+    openings, paces = _review(before)
+    # Seeded with a text, which gives the same order in every process.
+    shuffle = random.Random(f"{_SHUFFLE} {len(before)}")
+    if openings.best is None:
+        opening = _least_tried(openings.tried, shuffle)
+        why = f"{_because_least_tried(openings, opening)} {_unclear(openings)} The pace stays steady until then."
+        return Choice(opening=opening, pace=_USUAL_PACE, why=why)
+
+    if number % _TRY_ANOTHER_EVERY == 0 and (another := _another(openings, paces, shuffle)) is not None:
+        return another
+    if paces.winner is not None:
+        return Choice(
+            opening=openings.best,
+            pace=paces.winner,
+            why=f"This video {_does(paces.winner)}, which {_did_better(paces)}. {_why_opening(openings)}",
+        )
+    # Trying paces starts with one that is not steady, which marks where it began (see `_review`).
+    turns = paces.tried if any(paces.tried.values()) else {one: 0 for one in _PACES if one != _USUAL_PACE}
+    pace = _least_tried(turns, shuffle)
+    why = f"{_because_least_tried(paces, pace)} {_unclear(paces)} {_why_opening(openings)}"
+    return Choice(opening=openings.best, pace=pace, why=why)
+
+
+def _another(openings: _Known[Opening], paces: _Known[Pace], shuffle: random.Random) -> Choice | None:
+    """What was tried least beside the winners, changing one thing only. None while there is no winner."""
+    assert openings.best is not None
+    pace = paces.best or _USUAL_PACE
+    others: list[tuple[int, Choice]] = []
+    for opening in openings.others:
+        why = _why_another(_does(opening), openings.best, _did_better(openings))
+        others.append((openings.tried[opening], Choice(opening=opening, pace=pace, why=why)))
+    for other in paces.others:
+        why = _why_another(_does(other), pace, _did_better(paces))
+        others.append((paces.tried[other], Choice(opening=openings.best, pace=other, why=why)))
+    shuffle.shuffle(others)
+    return min(others, key=lambda other: other[0])[1] if others else None
+
+
+def learned(history: Sequence[Tried]) -> tuple[Lesson, ...]:
+    """What a goal's results say so far: one lesson about openings and one about pace."""
+    openings, paces = _review(_in_order(history))
+    about_pace = _lesson(paces) if openings.best is not None else (
+        "The pace has not been varied yet. Only one thing changes at a time, and the opening comes first."
+    )
+    return (
+        Lesson(kind="opening", winner=openings.winner, says=_lesson(openings)),
+        Lesson(kind="pace", winner=paces.winner, says=about_pace),
+    )
+
+
+@dataclass(frozen=True)
+class _Known[K: str]:
+    """What is known about the choices of one kind."""
+
+    kind: Literal["opening", "pace"]
+    tried: Mapping[K, int]
+    results: Mapping[K, Sequence[float]]
+    each: int  # how many results of each the last comparison had; 0 before the first
+    found: Mapping[tuple[K, K], int]  # what did better than what, and how many results of each showed it
+    winner: K | None  # the one that did better than both others
+
+    @property
+    def middles(self) -> dict[K, float]:
+        return {one: median(values[: self.each]) for one, values in self.results.items()}
+
+    @property
+    def best(self) -> K | None:
+        """What to go on with: the winner, or after the last comparison the highest middle result. None until then."""
+        if self.winner is not None or self.each < RESULTS_OF_EACH[-1]:
+            return self.winner
+        middles = self.middles
+        return max(middles, key=lambda one: middles[one])
+
+    @property
+    def others(self) -> list[K]:
+        """What is still tried now and then beside a winner."""
+        return [one for one in self.tried if one != self.winner] if self.winner is not None else []
+
+
+def _review(before: Sequence[Tried]) -> tuple[_Known[Opening], _Known[Pace]]:
+    """What is known about openings, from steady videos, and about paces, from those with the best opening.
+
+    Steady videos from before the pace was varied are left out of the second: they had their own time and company.
+    """
+    openings = _compare(
+        "opening",
+        _OPENINGS,
+        ((tried.opening, tried.standing if tried.pace == _USUAL_PACE else None) for tried in before),
+    )
+    best = openings.best
+    first = next((place for place, tried in enumerate(before) if tried.pace != _USUAL_PACE), len(before))
+    paces = _compare(
+        "pace", _PACES, ((tried.pace, tried.standing) for tried in before[first:] if tried.opening == best)
+    )
+    return openings, paces
+
+
+def _compare[K: str](
+    kind: Literal["opening", "pace"], choices: Sequence[K], tries: Iterable[tuple[K, float | None]]
+) -> _Known[K]:
+    tried = dict.fromkeys(choices, 0)
+    results: dict[K, list[float]] = {one: [] for one in choices}
+    for choice, standing in tries:
+        tried[choice] += 1
+        if standing is not None:
+            results[choice].append(standing)
+    each = 0
+    found: dict[tuple[K, K], int] = {}
+    winner: K | None = None
+    for look, wanted in enumerate(RESULTS_OF_EACH, start=1):
+        if winner is not None or min(map(len, results.values())) < wanted:
+            break
+        each = wanted
+        for one, other in combinations(choices, 2):
+            if (one, other) in found or (other, one) in found:
+                continue
+            ahead, chance = rank_test(results[one][:each], results[other][:each])
+            # Halved at each look and shared among the comparisons, so that all of them together stay below the limit.
+            if chance <= FALSE_ALARMS / 2**look / _COMPARISONS:
+                found[(one, other) if ahead > 0.5 else (other, one)] = each
+        winner = next((one for one in choices if sum(better == one for better, _ in found) == len(choices) - 1), None)
+    return _Known(kind, tried, results, each, found, winner)
+
+
+def _in_order(history: Iterable[Tried]) -> list[Tried]:
+    return sorted(history, key=lambda tried: tried.number)
+
+
+def _least_tried[K: str](tried: Mapping[K, int], shuffle: random.Random) -> K:
+    choices = list(tried)
+    shuffle.shuffle(choices)
+    return min(choices, key=lambda one: tried[one])
+
+
+def _because_least_tried[K: str](known: _Known[K], choice: K) -> str:
+    videos = sum(known.tried.values())
+    if len(set(known.tried.values())) == 1:
+        return f"This video {_does(choice)}, as the first of a new round in which every {known.kind} gets a turn."
+    return (
+        f"This video {_does(choice)}, because that has been tried least "
+        f"({known.tried[choice]} of {_count(videos, 'video')})."
+    )
+
+
+def _unclear[K: str](known: _Known[K]) -> str:
+    if known.each == 0:
+        fewest = min(map(len, known.results.values()))
+        return (
+            f"Not enough results yet to say which {known.kind} works: each needs {RESULTS_OF_EACH[0]}, and the fewest "
+            f"so far is {fewest}."
+        )
+    still = "still not clear" if known.each == RESULTS_OF_EACH[-1] else "not clear yet"
+    return f"After {known.each} results of each it is {still} which {known.kind} works."
+
+
+def _did_better[K: str](known: _Known[K]) -> str:
+    return f"did better than the other {known.kind}s after {known.each} results of each"
+
+
+def _why_opening(openings: _Known[Opening]) -> str:
+    assert openings.best is not None
+    if openings.winner is not None:
+        return f"It {_does(openings.winner)}, which {_did_better(openings)}."
+    return (
+        f"It {_does(openings.best)}, which had the highest middle result of the openings, but after "
+        f"{openings.each} results of each that may be chance."
+    )
+
+
+def _why_another(does: str, winner: str, did_better: str) -> str:
+    return (
+        f"This video {does} to keep testing. {_name(winner).capitalize()} {did_better}, but one video in "
+        f"{_TRY_ANOTHER_EVERY} still tries something else, the least tried first."
+    )
+
+
+def _lesson[K: str](known: _Known[K]) -> str:
+    kind = known.kind
+    if known.each == 0:
+        first, second, third = ((_name(one), len(values)) for one, values in known.results.items())
+        return (
+            f"Not enough results yet to say which {kind} works: {first[0]} has {first[1]}, {second[0]} {second[1]} and "
+            f"{third[0]} {third[1]}, and each needs {RESULTS_OF_EACH[0]}."
+        )
+    if known.winner is not None:
+        middles = known.middles
+        one, other = known.others
+        return (
+            f"{_name(known.winner).capitalize()} did better than {_name(one)} and {_name(other)} after {known.each} "
+            f"results of each {kind}: its middle result was {middles[known.winner]:.1f} times the goal's usual, "
+            f"against {middles[one]:.1f} and {middles[other]:.1f}. The real difference may be smaller."
+        )
+    found = " ".join(
+        f"{_name(better).capitalize()} did better than {_name(worse)} ({each} results of each {kind})."
+        for (better, worse), each in known.found.items()
+    )
+    if known.each < RESULTS_OF_EACH[-1]:
+        again = next(wanted for wanted in RESULTS_OF_EACH if wanted > known.each)
+        so_far = f"{found} The rest is not clear yet, and they" if found else (
+            f"After {known.each} results of each {kind}, none stands out. They"
+        )
+        return f"{so_far} are compared again at {again} results of each."
+    if found:
+        return f"{found} The rest is still not clear after {known.each} results of each, and comparing has stopped."
+    return (
+        f"After {known.each} results of each {kind}, none stands out. There may be a small difference that this cannot "
+        "show. Comparing has stopped."
+    )
+
+
+def _name(choice: str) -> str:
+    return _NAMES.get(choice, choice)
+
+
+def _does(choice: str) -> str:
+    return _DOES.get(choice, f"has a {choice} pace")
+
+
+def _count(many: int, thing: str) -> str:
+    return f"{many} {thing}" if many == 1 else f"{many} {thing}s"
 
 
 class Ranked(NamedTuple):
@@ -40,8 +331,8 @@ def rank_test(ones: Sequence[float], others: Sequence[float]) -> Ranked:
     off = abs(total - middle)
     if max(len(ones), len(others)) <= _COUNTED_UP_TO:
         ways = _ways(tuple(doubled), len(ones))
-        as_far = sum(many for reached, many in enumerate(ways) if abs(reached - middle) >= off)
-        return Ranked(ahead, as_far / sum(ways))
+        all_ways, nearer = comb(size, len(ones)), sum(ways[middle - off + 1 : middle + off])
+        return Ranked(ahead, (all_ways - nearer) / all_ways)
     spread = 2 * sqrt(pairs / 12 * (size + 1 - ties / (size * (size - 1))))
     # Half a rank is taken off, because sums of ranks go in steps and the curve does not.
     return Ranked(ahead, erfc((off - 1) / spread / sqrt(2)) if off > 1 else 1.0)
