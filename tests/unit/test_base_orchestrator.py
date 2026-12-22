@@ -28,6 +28,12 @@ NO_VERIFIED = "The brief has no verified claims, so nothing can be written."
 BRIEF_WRITTEN = "The brief is written from the checked claims."
 NO_NEW_CLAIMS = "Research produced no new claims to check."
 EVERY_CLAIM_TURNED_DOWN = "Every claim this cycle's research found was turned down."
+EVERY_CLAIM_CONTRADICTED = "Every claim this cycle's research found was contradicted by its sources."
+EVERY_CLAIM_TURNED_DOWN_OR_CONTRADICTED = (
+    "Every claim this cycle's research found was turned down or contradicted by its sources."
+)
+RESEARCH_CLAIMS_MISSING = "The claims this cycle's research found are missing."
+NOTHING_MARKED = "Nothing was marked; these claims are asked again only if later research finds them again."
 WS = "00000000-0000-4000-8000-000000000001"
 PROG = "00000000-0000-4000-8000-000000000002"
 BUDGET = "00000000-0000-4000-8000-000000000003"
@@ -1285,7 +1291,7 @@ async def test_reject_without_ids_marks_nothing() -> None:
     cycle = await env.orch.run_until_blocked(cycle.cycle_id)
     assert cycle.state == "rejected"
     assert env.evidence.rejected == set()
-    assert await env.last_summary(cycle.cycle_id) == "Nothing was marked; the same claims will be asked again."
+    assert await env.last_summary(cycle.cycle_id) == NOTHING_MARKED
     await env.assert_clean_summaries(cycle.cycle_id)
 
 
@@ -1996,6 +2002,72 @@ async def test_every_claim_this_run_found_turned_down_holds_at_the_gate() -> Non
     assert await env.last_summary(cycle.cycle_id) == EVERY_CLAIM_TURNED_DOWN
     assert await env.store.list_approvals(cycle_id=cycle.cycle_id) == []
     await env.assert_clean_summaries(cycle.cycle_id)
+
+
+async def _mark(env: Env, claim_id: str, status: str) -> None:
+    if status == "rejected":
+        await env.evidence.reject_claims(WS, PROG, [claim_id])
+    else:
+        env.evidence.contradicted.add(claim_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["approval", "autonomous"])
+@pytest.mark.parametrize(
+    ("statuses", "summary"),
+    [
+        (("rejected",), EVERY_CLAIM_TURNED_DOWN),
+        (("contradicted",), EVERY_CLAIM_CONTRADICTED),
+        (("contradicted", "contradicted"), EVERY_CLAIM_CONTRADICTED),
+        (("rejected", "contradicted"), EVERY_CLAIM_TURNED_DOWN_OR_CONTRADICTED),
+    ],
+)
+async def test_research_claims_none_usable_hold_at_the_gate(mode: str, statuses: tuple[str, ...], summary: str) -> None:
+    env = await build(mode, claims=0)
+    for index, status in enumerate(statuses):
+        await _mark(env, env.evidence.add(WS, PROG, f"claim {index}"), status)
+    cycle = await _run_cycle(env)
+    assert (cycle.state, cycle.stage) == ("held", "evidence_gate")
+    assert await env.last_summary(cycle.cycle_id) == summary
+    assert cycle.data["held_reason"] == summary
+    # Nothing is asked and no brief is written.
+    assert await env.store.list_approvals(cycle_id=cycle.cycle_id) == []
+    assert _checked_briefs(env) == []
+    assert NO_NEW_CLAIMS not in [e.summary for e in await env.store.list_events(cycle.cycle_id)]
+    await env.assert_clean_summaries(cycle.cycle_id)
+
+
+@pytest.mark.asyncio
+async def test_contradicted_claim_is_not_asked_about_next_to_a_pending_one() -> None:
+    env = await build("approval", claims=0)
+    await _mark(env, env.evidence.add(WS, PROG, "a contradicted claim"), "contradicted")
+    pending = env.evidence.add(WS, PROG, "an unchecked claim")
+    cycle, approval = await _waiting_evidence(env)
+    assert [c["claim_id"] for c in approval.subject["claims"]] == [pending]
+    await env.assert_clean_summaries(cycle.cycle_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["approval", "autonomous"])
+async def test_research_claims_missing_from_the_program_hold_at_the_gate(mode: str) -> None:
+    env = await build(mode, claims=0)
+    env.pipeline.propose_next(RECORD)
+    cycle = await _run_cycle(env)
+    assert (cycle.state, cycle.stage) == ("held", "evidence_gate")
+    assert await env.last_summary(cycle.cycle_id) == RESEARCH_CLAIMS_MISSING
+    assert await env.store.list_approvals(cycle_id=cycle.cycle_id) == []
+    assert _checked_briefs(env) == []
+    await env.assert_clean_summaries(cycle.cycle_id)
+
+
+@pytest.mark.asyncio
+async def test_no_new_claims_sentence_only_for_research_that_proposed_none() -> None:
+    env = await build("autonomous", claims=0)
+    env.pipeline.propose_next()
+    cycle = await _run_cycle(env)
+    summaries = [e.summary for e in await env.store.list_events(cycle.cycle_id)]
+    assert NO_NEW_CLAIMS in summaries
+    assert (cycle.state, cycle.stage) == ("held", "brief")
 
 
 @pytest.mark.asyncio

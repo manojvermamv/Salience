@@ -371,6 +371,8 @@ class InMemoryEvidence:
         self.verified: set[str] = set()
         self.reviewed_by: dict[str, str] = {}
         self.rejected: set[str] = set()
+        # Claims research found its sources contradict. Like a rejection it sticks: nothing verifies them.
+        self.contradicted: set[str] = set()
 
     def add(
         self, workspace_id: str, program_id: str, text: str, supporting: int = 1, contradicting: int = 0
@@ -414,6 +416,8 @@ class InMemoryEvidence:
     def _status(self, claim_id: str) -> str:
         if claim_id in self.rejected:
             return "rejected"
+        if claim_id in self.contradicted:
+            return "contradicted"
         return "verified" if claim_id in self.verified else "unverified"
 
     async def verify_claims(
@@ -427,6 +431,7 @@ class InMemoryEvidence:
                 and claim["workspace_id"] == workspace_id
                 and claim["program_id"] == content_program_id
                 and claim_id not in self.rejected
+                and claim_id not in self.contradicted
             ):
                 # Re-verifying an already verified claim records the newer reviewer.
                 self.verified.add(claim_id)

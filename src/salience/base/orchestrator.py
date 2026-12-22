@@ -59,8 +59,14 @@ MAX_TICK_FAILURES = 3
 STAGE_DEADLINE_SECONDS = 900
 MODE_GONE_SENTENCE = "This goal's mode no longer includes this step."
 EVERY_RESEARCH_CLAIM_TURNED_DOWN = "Every claim this cycle's research found was turned down."
+EVERY_RESEARCH_CLAIM_CONTRADICTED = "Every claim this cycle's research found was contradicted by its sources."
+EVERY_RESEARCH_CLAIM_TURNED_DOWN_OR_CONTRADICTED = (
+    "Every claim this cycle's research found was turned down or contradicted by its sources."
+)
+RESEARCH_CLAIMS_MISSING = "The claims this cycle's research found are missing."
+NO_NEW_CLAIMS_SENTENCE = "Research produced no new claims to check."
 RESEARCH_RUN_NOT_FOUND = "The research step could not be found."
-NOTHING_MARKED_SENTENCE = "Nothing was marked; the same claims will be asked again."
+NOTHING_MARKED_SENTENCE = "Nothing was marked; these claims are asked again only if later research finds them again."
 PARKED_SENTENCE = "This cycle hit an internal error and was parked."
 ENDED_SENTENCE = "The owner ended this cycle."
 GOAL_STOPPED_SENTENCE = "The goal was stopped, so this cycle stopped."
@@ -664,8 +670,9 @@ class Orchestrator:
                 return self._held(cycle, data, found)
             claims = [_view(c) for c in found if c["verification_status"] == "unverified"]
             verified = [c for c in found if c["verification_status"] == "verified"]
-            if not claims and not verified and any(c["verification_status"] == "rejected" for c in found):
-                return self._held(cycle, data, EVERY_RESEARCH_CLAIM_TURNED_DOWN)
+            if found and not claims and not verified:
+                # Research found claims, but none can be checked or used: nothing to ask, nothing to write.
+                return self._held(cycle, data, _none_usable_sentence(found))
             if approver == "person":
                 automated = _automated(verified)
                 if not claims and not automated:
@@ -750,8 +757,9 @@ class Orchestrator:
     async def _research_claims(self, spec: GoalSpec, data: CycleData) -> list[ClaimRecord] | str:
         """The claims this cycle's research run proposed, as stored now, oldest first.
 
-        A sentence to hold the cycle with instead when they cannot be known: the run is gone, or it was recorded
-        before runs listed their claims. There is no fallback to the program's other claims.
+        A sentence to hold the cycle with instead when they cannot be known: the run is gone, it was recorded
+        before runs listed their claims, or none of the claims it listed is in its program. There is no fallback
+        to the program's other claims. An empty list means the run proposed no claims.
         """
         job_id = data.get("research_job_id")
         run = await self._control.get_intelligence(job_id) if job_id else None
@@ -763,14 +771,17 @@ class Orchestrator:
         claim_ids = [str(claim_id) for claim_id in listed]
         if not claim_ids:
             return []
-        return await self._evidence.claims_for(spec.workspace_id, spec.content_program_id, claim_ids)
+        found = await self._evidence.claims_for(spec.workspace_id, spec.content_program_id, claim_ids)
+        return found or RESEARCH_CLAIMS_MISSING
 
     def _continue_to_brief(self, cycle: Cycle, data: CycleData, verified: list[ClaimRecord]) -> Step:
-        """No claim needs a check here. The brief stage still holds when the brief carries no verified claim."""
+        """No claim needs a check here. The brief stage still holds when the brief carries no verified claim.
+
+        Without verified claims, research proposed none (the gate holds on claims that are all turned down or
+        contradicted).
+        """
         if not verified:
-            return self._to(
-                cycle, data, stage="brief", kind="stage_finished", summary="Research produced no new claims to check."
-            )
+            return self._to(cycle, data, stage="brief", kind="stage_finished", summary=NO_NEW_CLAIMS_SENTENCE)
         reviewers = list(dict.fromkeys(c["reviewed_by"] for c in verified))
         names = ", ".join(r or "the research step" for r in reviewers)
         return self._to(
@@ -937,6 +948,16 @@ def _automated(verified: list[ClaimRecord]) -> list[ClaimView]:
         for c in verified
         if not _checked_by_person(c["reviewed_by"])
     ]
+
+
+def _none_usable_sentence(found: list[ClaimRecord]) -> str:
+    """Why none of the research run's claims (none unchecked or verified) can be checked or used."""
+    statuses = {c["verification_status"] for c in found}
+    if "contradicted" not in statuses:
+        return EVERY_RESEARCH_CLAIM_TURNED_DOWN
+    if "rejected" not in statuses:
+        return EVERY_RESEARCH_CLAIM_CONTRADICTED
+    return EVERY_RESEARCH_CLAIM_TURNED_DOWN_OR_CONTRADICTED
 
 
 def _person_evidence_summary(pending: int, automated: int) -> str:
