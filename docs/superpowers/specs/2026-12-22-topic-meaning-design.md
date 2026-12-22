@@ -22,6 +22,8 @@ The owner's requirement:
 
 It declines some articles (6 of 29). The error text calls them "sensitive", but the model's own explanation is that it is unsure how to compare the two. It takes about 1 s per article, one at a time.
 
+**Corrected after review, 2026-12-22.** The off-topic articles above used the other meaning of a word, or had nothing to do with the topic. An independent reviewer then tried another thing of the same kind, and the single question accepted 13 of 70 off-topic texts (BMW for Jaguar, Go for Rust). The judge now asks a second, stricter question about every source the first one accepts, and both must say yes.
+
 ## Approaches
 
 - **Better word rules (phrases, synonyms, sense lists).** Rejected. They still match words, and every new ambiguous word needs a new rule.
@@ -32,13 +34,13 @@ It declines some articles (6 of 29). The error text calls them "sensitive", but 
 
 1. **Contract.** `salience.research.relevance.RelevanceJudge` takes a topic (label, objective, language) and source texts, and returns one verdict each: `about`, `not_about` or `unchecked`. It also returns what each source is about and the meaning it gave the topic.
 2. **Swappable by setting.** `RELEVANCE_JUDGE_COMMAND` is the absolute path of a program that reads one JSON request on stdin and writes one JSON result on stdout. Any model can sit behind it. It runs without a shell, and it gets none of the worker's secrets.
-3. **Fail closed.** Only `about` counts. With no judge, or a judge that fails, no source is used, and the person is told the check could not run. There is no fallback to words.
+3. **Fail closed.** Only `about` counts. With no judge, or a judge that fails, no source is used, and the person is told which it was. There is no fallback to words.
 4. **Words never decide.** At most 20 sources are judged. Words only decide which are judged first when there are more: those with the most main words of the topic. The rest are recorded as not looked at.
 5. **Every goal.** Goals without a video intent are checked too, against their niche. The offline fixture source gives findings without text; they pass as before. An outside source without readable text cannot be checked, so it is never used.
 6. **One record.** The job output carries `research_relevance`. The base builds its sentences from it, and the left-out sources go in the event's detail.
 7. **Liveness.** Judging takes longer than today's fetch limit. The fetch activity sends heartbeats, so a dead worker is still noticed within 10 seconds while a live one gets 120.
-8. **A stop stops research.** Stopping a goal, ending a cycle and stop-all ask a running research step to stop, as they do for creative work. The workflow cancels the reading in progress, which ends the judge program, and nothing from it is stored. Until the run has ended, the status lists it and is not quiet.
-9. **Old evidence does not count.** A claim from a judged run rests only on sources that were judged. It does not reuse a claim recorded before sources were judged.
+8. **A stop stops research.** Stopping a goal, ending a cycle and stop-all ask a running research step to stop, as they do for creative work. The workflow cancels the reading in progress, which ends the judge program, and nothing from it is stored. Until the run has ended, the status lists it and is not quiet. When the request fails to go out, stopping again asks again.
+9. **Old evidence does not count.** A claim from a judged run rests only on sources that were judged. It does not reuse a claim recorded before sources were judged, with one exception: a claim turned down then stays turned down, so nobody is asked again.
 10. **A failed feed is not an empty one.** When nothing was found and any feed failed, the step ends with the feed's error. When other feeds gave sources, the failure is logged.
 11. **Local stack.** Live research needs a judge. `up` builds the on-device one when the setting is empty, and refuses with a plain reason if this Mac cannot run it.
 
