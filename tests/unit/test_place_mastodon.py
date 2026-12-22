@@ -296,6 +296,15 @@ async def test_a_post_for_the_owner_alone_must_not_name_anyone(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("credits", ["maria@far.example", "監督@maria", "＠maria", "https://far.example/@maria/12", "@ñandú"])
+async def test_an_at_sign_before_a_letter_is_a_problem_even_when_it_may_name_nobody(
+    place: Mastodon, post: Post, credits: str
+) -> None:
+    doubtful = post.model_copy(update={"credits": credits, "who_can_see": "only_me"})
+    assert len(await place.problems(doubtful)) == 1
+
+
+@pytest.mark.asyncio
 async def test_an_at_sign_that_names_nobody_is_no_problem(place: Mastodon, post: Post) -> None:
     plain = post.model_copy(update={"credits": "Seen @ night, 5 @ 2.", "who_can_see": "only_me"})
     assert await place.problems(plain) == ()
