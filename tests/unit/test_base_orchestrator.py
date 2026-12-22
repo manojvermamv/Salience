@@ -33,6 +33,7 @@ EVERY_CLAIM_TURNED_DOWN_OR_CONTRADICTED = (
     "Every claim this cycle's research found was turned down or contradicted by its sources."
 )
 RESEARCH_CLAIMS_MISSING = "The claims this cycle's research found are missing."
+SOME_RESEARCH_CLAIMS_MISSING = "Some claims this cycle's research found are missing."
 NOTHING_MARKED = "Nothing was marked; these claims are asked again only if later research finds them again."
 WS = "00000000-0000-4000-8000-000000000001"
 PROG = "00000000-0000-4000-8000-000000000002"
@@ -2103,8 +2104,28 @@ async def test_research_claims_missing_from_the_program_hold_at_the_gate(mode: s
     cycle = await _run_cycle(env)
     assert (cycle.state, cycle.stage) == ("held", "evidence_gate")
     assert await env.last_summary(cycle.cycle_id) == RESEARCH_CLAIMS_MISSING
+    assert cycle.data["held_reason"] == RESEARCH_CLAIMS_MISSING
     assert await env.store.list_approvals(cycle_id=cycle.cycle_id) == []
     assert _checked_briefs(env) == []
+    await env.assert_clean_summaries(cycle.cycle_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["approval", "autonomous"])
+@pytest.mark.parametrize("missing", ["unknown", "other-program"])
+async def test_research_claims_partly_missing_hold_at_the_gate(mode: str, missing: str) -> None:
+    # The brief step would refuse such a run, so nobody is asked about the claims that are there.
+    env = await build(mode, claims=0)
+    mine = env.evidence.add(WS, PROG, "this run's claim")
+    gone = RECORD if missing == "unknown" else env.evidence.add(WS, "another program", "another program's claim")
+    env.pipeline.propose_next(mine, gone)
+    cycle = await _run_cycle(env)
+    assert (cycle.state, cycle.stage) == ("held", "evidence_gate")
+    assert await env.last_summary(cycle.cycle_id) == SOME_RESEARCH_CLAIMS_MISSING
+    assert cycle.data["held_reason"] == SOME_RESEARCH_CLAIMS_MISSING
+    assert await env.store.list_approvals(cycle_id=cycle.cycle_id) == []
+    assert _checked_briefs(env) == []
+    assert (env.evidence.verified, env.evidence.rejected) == (set(), set())
     await env.assert_clean_summaries(cycle.cycle_id)
 
 

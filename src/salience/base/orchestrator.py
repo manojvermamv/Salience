@@ -65,6 +65,7 @@ EVERY_RESEARCH_CLAIM_TURNED_DOWN_OR_CONTRADICTED = (
     "Every claim this cycle's research found was turned down or contradicted by its sources."
 )
 RESEARCH_CLAIMS_MISSING = "The claims this cycle's research found are missing."
+SOME_RESEARCH_CLAIMS_MISSING = "Some claims this cycle's research found are missing."
 NO_NEW_CLAIMS_SENTENCE = "Research produced no new claims to check."
 RESEARCH_RUN_NOT_FOUND = "The research step could not be found."
 NOTHING_MARKED_SENTENCE = "Nothing was marked; these claims are asked again only if later research finds them again."
@@ -762,8 +763,9 @@ class Orchestrator:
         """The claims this cycle's research run proposed, as stored now, oldest first.
 
         A sentence to hold the cycle with instead when they cannot be known: the run is gone, it was recorded
-        before runs listed their claims, or none of the claims it listed is in its program. There is no fallback
-        to the program's other claims. An empty list means the run proposed no claims.
+        before runs listed their claims, or some or all of the claims it listed are not in the goal's program.
+        The brief step would refuse such a run, so nobody is asked about the claims that are there. There is no
+        fallback to the program's other claims. An empty list means the run proposed no claims.
         """
         job_id = data.get("research_job_id")
         run = await self._control.get_intelligence(job_id) if job_id else None
@@ -775,7 +777,11 @@ class Orchestrator:
         if not claim_ids:
             return []
         found = await self._evidence.claims_for(spec.workspace_id, spec.content_program_id, claim_ids)
-        return found or RESEARCH_CLAIMS_MISSING
+        if not found:
+            return RESEARCH_CLAIMS_MISSING
+        if len(found) < len(set(claim_ids)):
+            return SOME_RESEARCH_CLAIMS_MISSING
+        return found
 
     def _continue_to_brief(self, cycle: Cycle, data: CycleData, verified: list[ClaimRecord]) -> Step:
         """No claim needs a check here. The brief stage still holds when the brief carries no verified claim.
