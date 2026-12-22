@@ -161,6 +161,8 @@ def _problem(production: Production) -> str | None:
     for what, ids in (("shots", shots), ("lines", [line.line_id for line in production.lines]), ("characters", cast)):
         if len(set(ids)) < len(ids):
             return f"Two {what} have the same name."
+    if production.settings.music == "none" and production.music is not None:
+        return "The video has music although it should have none."
     if NARRATOR in cast:
         return "A character cannot be called the narrator."
     for number, line in enumerate(production.lines, 1):
@@ -729,25 +731,31 @@ def timeline(production: Production, takes: Sequence[Take], *, fps: int = 30) ->
         needed = (sum(speech[line.line_id][0] * 100 + pause * percent for line in over[s.shot_id]) for s in shots)
         return [max(shortest, _ceil_divide(ms * fps, 1000 * percent)) for ms in needed]
 
-    pause = next((ms for ms in range(_PAUSE_MS[production.settings.pace], -1, -10) if sum(least(ms)) <= total), None)
-    if pause is None:
-        needs = _ceil_divide(sum(least(0)) * 10, fps) / 10
+    if sum(least(0)) > total:
         faster = (percent for percent in range(101, _FASTEST_SPEECH_PERCENT + 1) if sum(least(0, percent)) <= total)
         speed = next(faster, None)
         return Timeline(
             fps,
-            why_not=f"With at least {SHORTEST_SHOT_SECONDS} seconds for each shot, what is said needs {needs} seconds, "
-            f"but the video lasts {lasts} seconds.",
+            why_not=f"With at least {SHORTEST_SHOT_SECONDS} seconds for each shot, what is said needs "
+            f"{_at_least(sum(least(0)), fps)} seconds, but the video lasts {lasts} seconds.",
             speed_to_fit=speed / 100 if speed is not None else None,
         )
-    needed = least(pause)
     kept = [current_take(production, shot_part(shot.shot_id), takes) for shot in shots]
-    # A take holds its shot to its own length, unless what is said needs more anyway.
     lengths = [None if take is None or take.seconds is None else int(round(take.seconds * fps, 6)) for take in kept]
     too_short = _choice_too_short(production, lengths, least(0), fps)
     if too_short is not None:
         return Timeline(fps, why_not=too_short)
+    chosen = [length if shot.chosen is not None else None for shot, length in zip(shots, lengths)]
+
+    def fits(pause: int) -> bool:
+        needed = least(pause)
+        return sum(needed) <= total and all(end is None or need <= end for need, end in zip(needed, chosen))
+
+    # Without any pause it fits, as was just checked.
+    pause = next(ms for ms in range(_PAUSE_MS[production.settings.pace], -1, -10) if fits(ms))
+    needed = least(pause)
     wishes = [Fraction(shot.seconds) for shot in shots]
+    # A take holds its shot to its own length, unless what is said needs more anyway.
     most = [total if length is None or length < need else length for length, need in zip(lengths, needed)]
     if sum(most) < total:
         most = [limit if shot.chosen is not None else total for shot, limit in zip(shots, most)]
@@ -781,13 +789,14 @@ def _choice_too_short(
     for number, (length, need) in enumerate(zip(chosen, needed), 1):
         if length is not None and length < need:
             return (
-                f"The take chosen for shot {number} lasts {length / fps:.1f} seconds, "
-                f"but what is said over it needs {need / fps:.1f} seconds."
+                f"The take chosen for shot {number} lasts {_at_most(length, fps)} seconds, "
+                f"but what is said over it needs {_at_least(need, fps)} seconds."
             )
     known = [length for length in chosen if length is not None]
     lasts = production.intent.duration_seconds
     if len(known) == len(chosen) and sum(known) < lasts * fps:
-        return f"The chosen takes last {sum(known) / fps:.1f} seconds together, but the video lasts {lasts} seconds."
+        together = _at_most(sum(known), fps)
+        return f"The chosen takes last {together} seconds together, but the video lasts {lasts} seconds."
     return None
 
 
@@ -823,6 +832,15 @@ def _speech_ms(production: Production, line: Line, takes: Sequence[Take]) -> tup
     wide = sum(unicodedata.east_asian_width(letter) in "WF" for letter in line.text)
     words = len("".join(" " if unicodedata.east_asian_width(c) in "WF" else c for c in line.text).split())
     return math.ceil(1000 * (words / _WORDS_A_SECOND + wide / _WIDE_LETTERS_A_SECOND)), False
+
+
+def _at_most(frames: int, fps: int) -> float:
+    """Seconds to show to a person, rounded so that too short never looks long enough."""
+    return frames * 10 // fps / 10
+
+
+def _at_least(frames: int, fps: int) -> float:
+    return _ceil_divide(frames * 10, fps) / 10
 
 
 def _ceil_divide(number: int, by: int) -> int:

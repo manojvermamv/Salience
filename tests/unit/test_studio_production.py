@@ -91,6 +91,7 @@ def test_a_goal_can_leave_every_video_setting_out() -> None:
         ({"shots": (Shot(shot_id="arm", wanted="x", seconds=4, characters=("bob",)),), "lines": ()}, "not in the cast"),
         ({"shots": (Shot(shot_id="arm", wanted="x", seconds=4),) * 2, "lines": ()}, "Two shots"),
         ({"shots": (Shot(shot_id="arm", wanted="x", seconds=4, action=2),), "lines": ()}, "action"),
+        ({"settings": VideoSettings(music="none"), "lines": (), "shots": ()}, "music"),
     ],
 )
 def test_a_production_that_does_not_hang_together_cannot_exist(broken: dict[str, Any], says: str) -> None:
@@ -509,9 +510,14 @@ def test_any_video_that_fits_is_placed_without_a_gap_an_overlap_or_a_needless_ne
         video = production(intent=intent(duration_seconds=seconds), shots=shots, lines=lines)
         speech = spoken(video, **{line.line_id: dice.uniform(0.2, 4) for line in lines})
         clips = tuple(ready(video, shot_part(shot.shot_id), seconds=dice.uniform(1, 20)) for shot in shots)
+        chosen = [clip for clip in clips if dice.random() < 0.2]
+        for clip in chosen:
+            video = apply(video, ChooseTake(take_id=clip.take_id), clips)
         placed = timeline(video, (*speech, *clips), fps=fps)
         if placed.why_not is not None:
             continue
+        kept = {shot_part(shot.shot_id): shot.frames for shot in placed.shots}
+        assert all(kept[clip.part] <= (clip.seconds or 0) * fps for clip in chosen)
         placed_videos += 1
         assert sum(shot.frames for shot in placed.shots) == seconds * fps
         ends = {shot.shot_id: (shot.start_frame + shot.frames) * 1000 / fps for shot in placed.shots}
@@ -580,6 +586,34 @@ def test_a_chosen_take_that_cannot_cover_its_shot_is_for_a_person_to_decide() ->
         video = apply(video, ChooseTake(take_id=clip.take_id), clips)
     placed = timeline(video, (*spoken(video, one=1, two=1, three=1, four=1), *clips))
     assert placed.why_not == "The chosen takes last 9.0 seconds together, but the video lasts 12 seconds."
+
+
+def test_pauses_give_way_to_a_chosen_take_that_is_long_enough_for_the_words() -> None:
+    video = production()
+    short = ready(video, ARM, seconds=3)
+    video = apply(video, ChooseTake(take_id=short.take_id), (short,))
+    # 2.8 seconds of words and two pauses of 300 ms would need 3.4 seconds.
+    placed = timeline(video, (*spoken(video, one=1.4, two=1.4, three=1, four=1), short))
+    assert placed.why_not is None
+    assert placed.shots[0].frames <= 90
+    assert 0 < placed.lines[1].start_ms - placed.lines[0].end_ms <= 100
+
+
+def test_a_refusal_never_says_the_same_length_twice() -> None:
+    video = production()
+    chosen = ready(video, ARM, seconds=3.04)
+    chose = apply(video, ChooseTake(take_id=chosen.take_id), (chosen,))
+    speech = spoken(video, one=1.54, two=1.54, three=1, four=1)
+    assert timeline(chose, (*speech, chosen)).why_not == (
+        "The take chosen for shot 1 lasts 3.0 seconds, but what is said over it needs 3.1 seconds."
+    )
+
+    clips = [ready(video, part, seconds=length) for part, length in zip(SHOTS, (4, 4, 3.97))]
+    for clip in clips:
+        video = apply(video, ChooseTake(take_id=clip.take_id), clips)
+    assert timeline(video, (*speech, *clips)).why_not == (
+        "The chosen takes last 11.9 seconds together, but the video lasts 12 seconds."
+    )
 
 
 # --- Takes
