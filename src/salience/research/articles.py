@@ -24,7 +24,7 @@ import httpx
 from salience.research.checked_client import client_to, is_public
 from salience.research.page_parser import tidy
 from salience.research.page_text import OTHER_STORY, Page, has_headline, read_page
-from salience.research.robots import Rules, may_read, rules_for
+from salience.research.robots import MOST_BYTES, Rules, RulesTooLong, may_read, refuses_input, rules_for
 
 __all__ = [
     "READER_NAME",
@@ -70,6 +70,8 @@ _MOST_REDIRECTS = 3
 _RULES_ARE_KEPT = timedelta(hours=1)
 _LONGEST_TITLE = 300
 _LONGEST_PUBLISHER = 100
+_LONGEST_ADDRESS = 4_000
+_MOST_LINKS_IN_LINKS = 3
 _EARLIEST = datetime(1990, 1, 1, tzinfo=UTC)
 
 _NOT_PLAIN = "The address is not a plain, secure web address."
@@ -78,6 +80,7 @@ _UNREACHABLE = "The site could not be reached."
 _SLOW = "The page did not answer in time."
 _FORBIDDEN = "The page asks programs not to read it."
 _NO_RULES = "The site did not say whether programs may read it."
+_LONG_RULES = "The site's rules for programs are too long to read."
 _SENT_ON = "The address sends its readers on too many times."
 _FRONT_PAGE = "The address now leads to the site's front page."
 _GONE = "The page is no longer there."
@@ -157,13 +160,19 @@ class ArticleReader:
     async def _open(self, url: httpx.URL, visit: _Visit, *, ask_rules: bool) -> tuple[httpx.URL, _Answer]:
         """The answer at the end of the redirects, and its address."""
         for _ in range(_MOST_REDIRECTS + 1):
-            if ask_rules and not may_read(await self._rules_of(url, visit), url.raw_path.decode("ascii")):
+            if ask_rules and not await self._may_read(url, visit):
                 raise _NotRead(_FORBIDDEN)
-            answer = await self._ask(url, visit)
+            answer = await self._ask(url, visit, self._page_bytes if ask_rules else MOST_BYTES)
             if not answer.moved_to:
                 return url, answer
             url = _plain_address(answer.moved_to, base=url)
         raise _NotRead(_SENT_ON)
+
+    async def _may_read(self, url: httpx.URL, visit: _Visit) -> bool:
+        rules = await self._rules_of(url, visit)
+        async with visit.time():
+            # Away from the event loop, like all work whose length another decides.
+            return await asyncio.to_thread(may_read, rules, url.raw_path.decode("ascii"))
 
     async def _rules_of(self, url: httpx.URL, visit: _Visit) -> Rules:
         """The site's robots.txt. A site that cannot show it is not read; one that has none may be."""
@@ -174,18 +183,22 @@ class ArticleReader:
         try:
             _, answer = await self._open(url.copy_with(raw_path=b"/robots.txt"), visit, ask_rules=False)
         except _NotRead as stopped:
-            if str(stopped) in (_SENT_ON, _NOT_PLAIN, _PACKED, _TOO_BIG):
+            if str(stopped) in (_SENT_ON, _NOT_PLAIN, _PACKED):
                 raise _NotRead(_NO_RULES) from None
-            raise
+            raise _NotRead(_LONG_RULES if str(stopped) == _TOO_BIG else str(stopped)) from None
         # "Not found" means no rules. A refusal is not that, and says that programs are not welcome.
         if answer.status != 200 and (not 400 <= answer.status < 500 or answer.status in (401, 403, 429)):
             raise _NotRead(_NO_RULES)
-        rules = rules_for(self._name_in_rules, answer.body.decode("utf-8", "replace")) if answer.status == 200 else ()
+        try:
+            async with visit.time():
+                rules = await asyncio.to_thread(rules_for, self._name_in_rules, answer.body)
+        except RulesTooLong:
+            raise _NotRead(_LONG_RULES) from None
         self._rules = {host: known for host, known in self._rules.items() if now < known[0]}
         self._rules[url.host] = (now + _RULES_ARE_KEPT, rules)
         return rules
 
-    async def _ask(self, url: httpx.URL, visit: _Visit) -> _Answer:
+    async def _ask(self, url: httpx.URL, visit: _Visit, most_bytes: int) -> _Answer:
         """One request. Its host is looked up once in a visit, and only checked addresses are connected to."""
         async with self._turns.setdefault(url.host, asyncio.Lock()):
             try:
@@ -194,23 +207,14 @@ class ArticleReader:
                         visit.addresses[url.host] = _checked(await self._resolve(url.host))
                     async with self._connect_client(visit.addresses[url.host]) as client:
                         async with client.stream("GET", url, headers=self._headers, follow_redirects=False) as response:
-                            return await self._answer(response)
+                            return await _answer_of(response, most_bytes)
             except httpx.TimeoutException:
                 raise _NotRead(_SLOW) from None
+            except httpx.InvalidURL:
+                # The client looks at where a redirect leads, also when it is not to follow it.
+                raise _NotRead(_NOT_PLAIN) from None
             except (httpx.HTTPError, httpx.StreamError, OSError, UnicodeError):
                 raise _NotRead(_UNREACHABLE) from None
-
-    async def _answer(self, response: httpx.Response) -> _Answer:
-        if response.is_redirect:
-            return _Answer(response.status_code, moved_to=response.headers.get("location", ""))
-        if response.status_code != 200:
-            return _Answer(response.status_code)
-        body = bytearray()
-        async for piece in _unpacked(response, self._page_bytes + 1):
-            body += piece
-            if len(body) > self._page_bytes:
-                raise _NotRead(_TOO_BIG)
-        return _Answer(200, content_type=response.headers.get("content-type", ""), body=bytes(body))
 
 
 def feed_article(address: str, *, title: str, feed_text: str) -> Article:
@@ -228,23 +232,26 @@ def feed_article(address: str, *, title: str, feed_text: str) -> Article:
 
 def publisher_address(address: str) -> str | None:
     """The article's own address, taken out of a news search's link; None when the link hides it."""
-    try:
-        parts = urlsplit(address.strip())
-        host = parts.hostname or ""
-    except ValueError:
-        # Not an address at all, which the reader says when it is asked to read it.
-        return address
-    for name, path, fields in _SEARCHES:
-        if name.fullmatch(host):
-            break
-    else:
-        return address
-    found = path.fullmatch(parts.path)
-    if found is None:
-        return None
-    given = parse_qs(parts.query)
-    inner = unquote(found.group(1)) if found.groups() else next((given[one][0] for one in fields if one in given), "")
-    return publisher_address(inner) if re.match(r"https?://[^/]", inner, re.IGNORECASE) else None
+    for _ in range(_MOST_LINKS_IN_LINKS):
+        try:
+            parts = urlsplit(address.strip())
+            host = parts.hostname or ""
+        except ValueError:
+            # Not an address at all, which the reader says when it is asked to read it.
+            return address
+        search = next((search for search in _SEARCHES if search[0].fullmatch(host)), None)
+        if search is None:
+            return address
+        _, path, fields = search
+        found = path.fullmatch(parts.path)
+        if found is None:
+            return None
+        given = parse_qs(parts.query)
+        inner = next((given[one][0] for one in fields if one in given), "")
+        address = unquote(found.group(1)) if found.groups() else inner
+        if not re.match(r"https?://[^/]", address, re.IGNORECASE):
+            return None
+    return None
 
 
 def main_text(html: bytes, content_type: str) -> tuple[str, str]:
@@ -300,6 +307,8 @@ class _Answer:
 
 
 def _plain_address(address: str, *, base: httpx.URL | None = None) -> httpx.URL:
+    if len(address) > _LONGEST_ADDRESS:
+        raise _NotRead(_NOT_PLAIN)
     try:
         url = base.join(address) if base else httpx.URL(address)
         host = url.raw_host.decode("ascii")
@@ -327,6 +336,21 @@ def _refusal(status: int) -> str:
     return _REFUSED if 400 <= status < 500 else _FAULT
 
 
+async def _answer_of(response: httpx.Response, most_bytes: int) -> _Answer:
+    if refuses_input(response.headers.get("content-signal", "")):
+        raise _NotRead(_FORBIDDEN)
+    if response.is_redirect:
+        return _Answer(response.status_code, moved_to=response.headers.get("location", ""))
+    if response.status_code != 200:
+        return _Answer(response.status_code)
+    body = bytearray()
+    async for piece in _unpacked(response, most_bytes + 1):
+        body += piece
+        if len(body) > most_bytes:
+            raise _NotRead(_TOO_BIG)
+    return _Answer(200, content_type=response.headers.get("content-type", ""), body=bytes(body))
+
+
 async def _unpacked(response: httpx.Response, most: int) -> AsyncIterator[bytes]:
     """The body in pieces. A packed one is opened here only as far as `most`: 1 MB can hold 1 GB."""
     packing = response.headers.get("content-encoding", "").strip().lower()
@@ -342,7 +366,8 @@ async def _unpacked(response: httpx.Response, most: int) -> AsyncIterator[bytes]
             yield unpacker.decompress(piece, most)
     except zlib.error:
         raise _NotRead(_PACKED) from None
-    if not unpacker.eof:
+    # Some servers fill up the end with zeros. Anything else is a second part, which would be missing.
+    if not unpacker.eof or unpacker.unused_data.strip(b"\0"):
         raise _NotRead(_PACKED)
 
 

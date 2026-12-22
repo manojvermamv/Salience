@@ -788,6 +788,35 @@ async def test_a_redirect_to_a_private_or_an_open_address_is_not_followed(locati
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("asked", ["page", "rules"])
+@pytest.mark.parametrize(
+    "location",
+    [b"javascript:alert(1)", b"mailto:a@b.example", b"about:blank", b"intent:x", b"https:article", b"https:/x", b"http:x",
+     b"app://open/x", b"tel:1", b"https://site.example:abc/", b"https://site.example:99999/", b"https://[::1", b"https://[zz]/",
+     b"/caf\xe9", b"https://\xff\xfe/", b"https://a..b/", b"https://*.example/", b"/\x01", b"\\\\evil\\x", b"?", b"#",
+     b"https://xn--a/", b"https://a.example\\@b/", b"/" + b"a" * 5000],
+)  # fmt: skip
+async def test_no_redirect_makes_the_reader_fail(location: bytes, asked: str) -> None:
+    def answer(request: httpx.Request) -> httpx.Response:
+        if (request.url.path == "/robots.txt") == (asked == "rules"):
+            return httpx.Response(302, headers=[(b"location", location)])
+        return httpx.Response(404)
+
+    reader = ArticleReader(
+        resolve=Web({}).resolve, connect_client=lambda _: httpx.AsyncClient(transport=httpx.MockTransport(answer))
+    )
+    article = await reader.read(NEWS, title=TITLE, feed_text="")
+    assert article.state == "not_read" and article.reason.endswith(".")
+
+
+@pytest.mark.asyncio
+async def test_a_very_long_address_is_not_asked_for() -> None:
+    web = Web({})
+    assert_not_read(await web.read(f"{SITE}/" + "a" * 4000), "The address is not a plain, secure web address.")
+    assert web.requests == []
+
+
+@pytest.mark.asyncio
 async def test_at_most_three_redirects_are_followed() -> None:
     chain = {f"{SITE}/{n}": moved(f"/{n + 1}") for n in range(1, 5)} | {f"{SITE}/5": html()}
     assert (await Web(chain).read(f"{SITE}/2")).state == "read"
@@ -853,16 +882,91 @@ async def test_the_sites_rules_for_programs_are_kept(text: str, path: str, may_r
 @pytest.mark.parametrize(
     "text",
     [
-        "User-agent: *\nDisallow: /" + "*a" * 200_000 + "b",
-        "User-agent: *\n" + "Disallow: /*a*a*a*b\n" * 50_000,
-        "User-agent: *\n" * 50_000 + "Disallow: /b\n" * 50_000,
+        "User-agent: *\n" + "Disallow: /*a*a*a*b\n" * 1000,
+        "User-agent: *\nDisallow: /" + "*a" * 900 + "b",
+        "User-agent: *\n" * 20_000 + "Disallow: /b\n" * 900,
+        "User-agent: other\n" * 10_000 + "Disallow: /b\n" * 10_000,
+        "User-agent: other\nDisallow: /" + "*a" * 200_000,
     ],
 )
 async def test_rules_written_to_be_slow_are_not(text: str) -> None:
+    address = f"{SITE}/" + "a" * 3900
+    web, reading, longest = Web({ROBOTS: rules(text), address: html()}), True, 0.0
+
+    async def heartbeat() -> None:
+        nonlocal longest
+        while reading:
+            started = time.monotonic()
+            await asyncio.sleep(0.001)
+            longest = max(longest, time.monotonic() - started)
+
+    beating = asyncio.create_task(heartbeat())
     started = time.monotonic()
-    address = f"{SITE}/" + "a" * 2000
-    assert (await Web({ROBOTS: rules(text), address: html()}).read(address)).state == "read"
+    article = await web.read(address)
+    reading = False
+    await beating
+    assert article.state == "read"
     assert time.monotonic() - started < 5
+    # The rest of the program goes on meanwhile.
+    assert longest < 0.5
+
+
+@pytest.mark.asyncio
+async def test_long_rules_with_a_long_address_cannot_stop_the_program() -> None:
+    far = "/" + "a" * 60_000
+    web = Web({ROBOTS: rules("User-agent: *\n" + "Disallow: /*ab\n" * 120_000), NEWS: moved(far), SITE + far: html()})
+    started = time.monotonic()
+    assert (await web.read()).state == "not_read"
+    assert time.monotonic() - started < 5
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "text",
+    [
+        "User-agent: *\nAllow: /\n" + "# nothing\n" * 60_000,
+        "User-agent: *\n" + "Disallow: /b\n" * 1001,
+        "User-agent: *\nDisallow: /b" + "c" * 2000,
+    ],
+)
+async def test_a_site_whose_rules_are_too_long_is_not_read(text: str) -> None:
+    # What was left out could be the rule that closes the page.
+    web = Web({ROBOTS: rules(text), NEWS: html()})
+    assert_not_read(await web.read(), "The site's rules for programs are too long to read.")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("text", "may_read"),
+    [
+        ("User-agent: *\nContent-Signal: ai-input=no\nAllow: /", False),
+        ("User-agent: *\nContent-Signal: search=no, ai-input=no\nAllow: /", False),
+        ("User-agent: *\nAllow: /\ncontent-signal: search=yes,ai-train=no,AI-Input = NO", False),
+        ("User-agent: NewsReader\nContent-Signal: ai-input=no\nAllow: /", False),
+        # For everyone counts too, when there is a group for us.
+        ("User-agent: *\nContent-Signal: ai-input=no\n\nUser-agent: NewsReader\nAllow: /", False),
+        # Before any name it is for everyone.
+        ("Content-Signal: ai-input=no\nUser-agent: OtherBot\nAllow: /", False),
+        ("User-agent: *\nContent-Signal: search=yes, ai-train=no\nAllow: /", True),
+        ("User-agent: *\nContent-Signal: ai-input=yes\nAllow: /", True),
+        ("User-agent: OtherBot\nContent-Signal: ai-input=no\n\nUser-agent: *\nAllow: /", True),
+        ("# Content-Signal: ai-input=no\nUser-agent: *\nAllow: /", True),
+    ],
+)
+async def test_a_wish_not_to_be_used_by_programs_that_answer_is_kept(text: str, may_read: bool) -> None:
+    web = Web({ROBOTS: rules(text), NEWS: html()})
+    article = await web.read()
+    if may_read:
+        assert article.state == "read"
+    else:
+        assert_not_read(article, FORBIDDEN)
+        assert web.asked == [ROBOTS]
+
+
+@pytest.mark.asyncio
+async def test_the_same_wish_sent_with_the_page_is_kept() -> None:
+    answer = html(WHOLE, **{"content-signal": "search=yes, ai-input=no"})
+    assert_not_read(await Web({NEWS: answer}).read(), FORBIDDEN)
 
 
 @pytest.mark.asyncio
@@ -1065,6 +1169,10 @@ async def test_a_packed_page_is_opened_only_as_far_as_the_limit() -> None:
     cannot_open = "The page was sent in a form that cannot be opened."
     assert_not_read((await read(gzip.compress(WHOLE)[:-20]))[0], cannot_open)
     assert_not_read((await read(b"not packed at all"))[0], cannot_open)
+    # In two parts, of which only the first would be read.
+    half = len(WHOLE) // 2
+    assert_not_read((await read(gzip.compress(WHOLE[:half]) + gzip.compress(WHOLE[half:])))[0], cannot_open)
+    assert (await read(gzip.compress(WHOLE) + bytes(8)))[0].state == "read"
     assert_not_read((await read(gzip.compress(gzip.compress(WHOLE)), "gzip, gzip"))[0], cannot_open)
 
 
@@ -1120,6 +1228,14 @@ HIDDEN = "https://news.google.com/rss/articles/CBMiW2h0dHBz?oc=5"
 )
 def test_the_publishers_address_is_taken_out_of_a_searchs_link(address: str, expected: str | None) -> None:
     assert publisher_address(address) == expected
+
+
+@pytest.mark.asyncio
+async def test_a_link_inside_a_link_inside_a_link_is_followed_only_so_far() -> None:
+    link = "https://www.google.com/url?url="
+    assert publisher_address(link * 2 + NEWS) == NEWS
+    assert publisher_address(link * 2000 + NEWS) is None
+    assert (await Web({}).read(link * 2000 + NEWS)).state == "headline_only"
 
 
 @pytest.mark.asyncio
