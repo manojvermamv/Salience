@@ -185,8 +185,12 @@ async def test_text_the_database_cannot_hold_does_not_lose_a_result(world: Postg
     # A service that cuts its message in the middle of an emoji leaves half a letter.
     lost = await world.store.take_outcome_unknown(take.take_id, "It\x00 broke \ud83d")
     assert lost.reason == "It broke ?"
-    done = await world.store.take_ended(take.take_id, ready(reason="It\x00ended."))
-    assert done.reason == "Itended."
+    # A number that cannot be kept as it is still names the same job every time.
+    number = "job\x00-\ud83d"
+    working = await world.store.job_started(take.take_id, number)
+    assert await world.store.job_started(take.take_id, number) == working
+    done = await world.store.take_ended(take.take_id, ready(reason="It\x00ended."), job_id=number)
+    assert (done.state, done.reason) == ("ready", "Itended.")
 
 
 @pytest.mark.asyncio

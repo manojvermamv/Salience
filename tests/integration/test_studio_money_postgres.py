@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import random
+from contextlib import suppress
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -16,6 +17,7 @@ pytest.register_assert_rewrite("support.studio_store_cases")
 from salience.base.contracts import GoalSpec  # noqa: E402
 from salience.base.postgres import PostgresBaseStore  # noqa: E402
 from salience.base.postgres_budgets import PostgresBudgets  # noqa: E402
+from salience.base.store import Conflict  # noqa: E402
 from salience.governance.cost_repository import CostReservationRepository  # noqa: E402
 from salience.observability.tracing import TraceContext  # noqa: E402
 from salience.studio import postgres  # noqa: E402
@@ -41,7 +43,7 @@ from support.studio_postgres import (  # noqa: E402
     wait_until_idle,
 )
 from support.studio_productions import DOLLAR  # noqa: E402
-from support.studio_store_cases import ARM, CHECK, MoneyCases, claim, failed, ready  # noqa: E402
+from support.studio_store_cases import ARM, CHECK, MoneyCases, claim, end, failed, ready  # noqa: E402
 
 
 @pytest_asyncio.fixture
@@ -64,10 +66,10 @@ async def test_the_ledger_tells_the_same_story_as_the_take(world: PostgresWorld)
     assert ledger(take) == held | {"effect": "submitting", "reference": None}
 
     await world.store.job_started(take.take_id, "job-1")
-    await world.store.take_outcome_unknown(take.take_id, "The service forgot it.")
+    await world.store.take_outcome_unknown(take.take_id, "The service forgot it.", job_id="job-1")
     assert ledger(take) == held | {"effect": "unknown", "reference": None}
 
-    done = await world.store.take_ended(take.take_id, ready(120_000))
+    done = await world.store.take_ended(take.take_id, ready(120_000), job_id="job-1")
     assert ledger(done) == held | {
         "status": "settled",
         "entries": [("estimated", None), ("settlement", 120_000)],
@@ -82,7 +84,7 @@ async def test_a_hold_that_is_given_back_is_released_and_an_overage_waits_for_ap
     unused, _ = await claim(world, video, ARM, micros=300_000)
     dear, _ = await claim(world, video, CHECK, micros=300_000)
     unused = await world.store.take_not_started(unused.take_id, "The service refused it.")
-    dear = await world.store.take_ended(dear.take_id, ready(900_000))
+    dear = await end(world, dear, ready(900_000))
 
     row = ledger(unused)
     assert (row["status"], row["entries"], row["effect"]) == (
@@ -99,8 +101,7 @@ async def test_a_very_long_job_number_does_not_lose_a_charge(world: PostgresWorl
     video = await world.video(limit_micros=DOLLAR)
     take, _ = await claim(world, video, micros=300_000)
     number = "j" * 1000
-    await world.store.job_started(take.take_id, number)
-    done = await world.store.take_ended(take.take_id, ready(1))
+    done = await end(world, take, ready(1), job_id=number)
     assert done.job_id == number
     assert len(ledger(done)["reference"]) <= 255
 
@@ -134,7 +135,8 @@ async def test_the_base_counts_what_a_video_holds_and_spends(world: PostgresWorl
         await claim(world, video, CHECK, micros=300_001)
     await world.store.take_outcome_unknown(take.take_id, "No answer.")
     assert await counted() == 700_000
-    await world.store.take_ended(take.take_id, ready(450_000))
+    await world.store.job_started(take.take_id, "job-1")
+    await world.store.take_ended(take.take_id, ready(450_000), job_id="job-1")
     assert await counted() == 450_000
 
 
@@ -261,6 +263,7 @@ async def test_a_crash_while_settling_leaves_the_take_unfinished_and_its_money_h
 ) -> None:
     video = await world.video(limit_micros=DOLLAR)
     take, _ = await claim(world, video, micros=300_000)
+    take = await world.store.job_started(take.take_id, "job-1")
     real = CostReservationRepository.settle_in_transaction
 
     def crash(*given: Any, **named: Any) -> Any:
@@ -270,11 +273,11 @@ async def test_a_crash_while_settling_leaves_the_take_unfinished_and_its_money_h
     with monkeypatch.context() as broken:
         broken.setattr(CostReservationRepository, "settle_in_transaction", staticmethod(crash))
         with pytest.raises(ConnectionAbortedError):
-            await world.store.take_ended(take.take_id, ready(120_000))
+            await world.store.take_ended(take.take_id, ready(120_000), job_id="job-1")
 
     assert await world.store.takes(video.production_id) == (take,)
     assert await world.committed(video) == 300_000
-    await world.store.take_ended(take.take_id, ready(120_000))
+    await world.store.take_ended(take.take_id, ready(120_000), job_id="job-1")
     assert await world.committed(video) == 120_000
 
 
@@ -314,10 +317,12 @@ async def test_two_connections_that_claim_one_paid_part_hold_its_price_once(worl
 async def test_a_take_that_two_connections_end_at_once_is_settled_once(world: PostgresWorld, micros: int) -> None:
     video = await world.video(limit_micros=DOLLAR)
     take, _ = await claim(world, video, micros=micros)
+    await world.store.job_started(take.take_id, "job-1")
     with psycopg.connect(DATABASE_URL) as blocker:
         blocker.execute("SELECT 1 FROM base_takes WHERE id = %s FOR UPDATE", (take.take_id,))
         endings = [
-            asyncio.create_task(world.store.take_ended(take.take_id, ending)) for ending in (ready(120_000), failed(0))
+            asyncio.create_task(world.store.take_ended(take.take_id, ending, job_id="job-1"))
+            for ending in (ready(120_000), failed(0))
         ]
         await asyncio.to_thread(wait_until_blocked, 2)
     one, other = await asyncio.gather(*endings)
@@ -371,8 +376,10 @@ async def test_ending_one_try_while_the_next_is_claimed_does_not_deadlock(
     for number in range(8):
         video = await world.video(limit_micros=10 * DOLLAR)
         take, _ = await claim(world, video, micros=300_000)
+        await world.store.job_started(take.take_id, "job-1")
         done, claimed = await asyncio.gather(
-            world.store.take_ended(take.take_id, failed(number)), claim(world, video, micros=300_000, try_number=2)
+            world.store.take_ended(take.take_id, failed(number), job_id="job-1"),
+            claim(world, video, micros=300_000, try_number=2),
         )
         assert done.charged_micros == number
         assert claimed[1] == (claimed[0].take_id != take.take_id)
@@ -390,10 +397,11 @@ async def test_many_workers_on_one_video_leave_the_books_right(world: PostgresWo
                 take, mine = await claim(world, video, part, micros=100_000, try_number=try_number)
             except NotEnoughLeft:
                 return
-            if mine:
-                await world.store.job_started(take.take_id, f"{part}-{try_number}")
+            # Whoever is faster notes the number, and both end the same job.
             await world.store.progress(video.production_id, f"Making try {try_number}.")
-            await world.store.take_ended(take.take_id, failed(seed * 1000))
+            with suppress(Conflict):
+                await world.store.job_started(take.take_id, f"{part}-{try_number}")
+            await world.store.take_ended(take.take_id, failed(seed * 1000), job_id=f"{part}-{try_number}")
 
     await asyncio.gather(*(worker(part, dice.randint(0, 90)) for part in parts for _ in range(3)))
 
@@ -462,7 +470,7 @@ async def start_and_end(world: PostgresWorld, video: Production, part: str, trie
         take, mine = await claim(world, video, part, micros=10, try_number=number)
         assert mine
         if number % 3:
-            await world.store.take_ended(take.take_id, failed(0))
+            await end(world, take, failed(0))
         else:
             await world.store.take_not_started(take.take_id, "It was not needed.")
 
@@ -476,7 +484,8 @@ async def test_settling_two_takes_while_one_of_them_ends_does_not_deadlock(
     lost = []
     for part in (ARM, CHECK):
         take, _ = await claim(world, video, part, micros=300_000)
-        lost.append(await world.store.take_outcome_unknown(take.take_id, "No answer."))
+        await world.store.job_started(take.take_id, f"job-of-{part}")
+        lost.append(await world.store.take_outcome_unknown(take.take_id, "No answer.", job_id=f"job-of-{part}"))
     told = tuple(SettleUnknown(take_id=take.take_id, charged_micros=None) for take in lost)
 
     with psycopg.connect(DATABASE_URL) as blocker:
@@ -486,7 +495,7 @@ async def test_settling_two_takes_while_one_of_them_ends_does_not_deadlock(
             world.store.change(video.production_id, expected_revision=1, changes=told, changed_by="owner")
         )
         await asyncio.to_thread(wait_until_blocked, 1)
-        ending = asyncio.create_task(world.store.take_ended(lost[1].take_id, ready(5)))
+        ending = asyncio.create_task(world.store.take_ended(lost[1].take_id, ready(5), job_id=lost[1].job_id))
         await asyncio.to_thread(wait_until_blocked, 2)
     await changing
     assert (await ending).reason == "It did not run."
@@ -562,5 +571,5 @@ async def test_a_later_run_can_end_what_an_earlier_one_started(world: PostgresWo
     again = PostgresWorld(PostgresStudioStore(DATABASE_URL), world.workspace_id, world.program_id, second_run)
     found, mine = await claim(again, video, micros=300_000)
     assert (found, mine, found.run_job_id) == (take, False, world.run_job_id)
-    done = await again.store.take_ended(take.take_id, ready(5))
+    done = await end(again, take, ready(5))
     assert ledger(done)["entries"][-1] == ("settlement", 5)

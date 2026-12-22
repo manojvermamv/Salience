@@ -36,6 +36,7 @@ from salience.studio.store import (
     new_take,
     read_as,
     settle_unknown,
+    storable,
 )
 
 T = TypeVar("T")
@@ -100,10 +101,8 @@ def _document(record: BaseModel, columns: Mapping[str, str]) -> Jsonb:
 
 
 def _storable(value: Any) -> Any:
-    """The same value without what PostgreSQL cannot keep in a text: a zero character, and half of a letter, which is
-    what is left when a service cuts its message in the middle of an emoji."""
     if isinstance(value, str):
-        return value.replace("\x00", "").encode("utf-8", "replace").decode()
+        return storable(value)
     if isinstance(value, dict):
         return {_storable(key): _storable(item) for key, item in value.items()}
     if isinstance(value, list):
@@ -577,7 +576,7 @@ class PostgresStudioStore(_OneByOne, TakeSteps):
             """,
             (
                 after.state,
-                _storable(after.job_id),
+                after.job_id,
                 after.charged_micros,
                 after.charge_is_estimate,
                 _document(after, _TAKE),
