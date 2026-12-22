@@ -105,7 +105,7 @@ class ResearchAgentRuntime:
         if len(passed) == len(findings):
             return findings, None
         terms = main_words(topic.topic)
-        # A stable sort: sources with as many of the topic's main words stay in the feed's order.
+        # A stable sort: sources with as many of the topic's main words stay in the order the connector gave.
         ranked = sorted(texts, key=lambda i: -len(terms & words(f"{texts[i].title} {texts[i].text}")))
         # Sent strongest first, so a judge that runs out of time has read those.
         considered = ranked[:_MAX_JUDGED]

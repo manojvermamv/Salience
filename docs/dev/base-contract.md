@@ -104,7 +104,7 @@ A goal with `max_cycle_spend_micros` above zero needs a `creative_budget_id`; th
 The cycle is parked as `held` with the reason, and the owner is notified. The owner can resume it (up to three times per stage) or end it.
 
 - A stage still running 15 minutes after it started is held with "The <step> step has not finished after 15 minutes." A creative or publication run that overruns is asked to stop first, and the timeline says so as it does for a stop. A step whose earlier run is still going cannot be resumed; if it never stops, end the cycle and start a new one. If the earlier run has succeeded by then, resuming uses its result; otherwise it starts the step again under a new attempt.
-- A research run that ran out of time is held with "The research step did not finish: it took too long."
+- A research run that ran out of time is held with "The research step did not finish: it took too long." When its worker died or hung on the last of its three tries, the line is "The research step did not finish: its worker stopped responding."
 - If moving a cycle forward fails with an internal error three times in a row, the background runner parks it as `held` ("This cycle hit an internal error and was parked.", error in the event detail). One failing cycle never stops the runner moving the others.
 - If the goal's mode is changed so it no longer reaches the next stage or gate, the cycle ends at the ceiling with "This goal's mode no longer includes this step." before that gate or stage. A stage already running is left to finish.
 - A request the rules and AI reviewer had not answered when the process stopped is reviewed again by them on the next step, rather than left waiting. A person is asked only if the reviewer errors or is unsure, as usual.

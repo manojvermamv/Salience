@@ -222,6 +222,43 @@ async def test_structured_rss_search_uses_encoded_topic_and_locale():
 
 
 @pytest.mark.asyncio
+async def test_video_search_results_come_before_fixed_feed_items_and_keep_their_source_numbers() -> None:
+    from salience.research.contracts import VideoResearchRequest
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        name = request.url.path.strip("/")
+        items = "".join(
+            f"<item><title>{name} {n}</title><guid>{name}-{n}</guid><link>https://feeds.example/{name}/{n}</link></item>"
+            for n in (1, 2)
+        )
+        return httpx.Response(
+            200, text=f"<rss><channel>{items}</channel></rss>", headers={"content-type": "application/rss+xml"},
+        )
+
+    connector = ConfiguredRssResearchConnector(
+        feed_urls=("https://feeds.example/fixed-a", "https://feeds.example/fixed-b"),
+        search_urls=("https://feeds.example/search-a?q={topic}", "https://feeds.example/search-b?q={topic}"),
+        allowed_domains=frozenset({"feeds.example"}),
+        timeout_seconds=2,
+        max_response_bytes=10_000,
+        client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(serve)),
+    )
+
+    findings = await connector.research_video(VideoResearchRequest(
+        topic="Bicycle chain", audience="beginners", language="en", region="GB", questions=(),
+    ))
+
+    # At most 20 sources are judged and ties keep this order, so a big feed must not come before the search. A
+    # stored source is found again by its number, which is its URL's place in the settings: feeds, then searches.
+    assert [(finding.source_identity, finding.provenance["source_id"]) for finding in findings] == [
+        ("search-a-1", "configured-rss-3"), ("search-a-2", "configured-rss-3"),
+        ("search-b-1", "configured-rss-4"), ("search-b-2", "configured-rss-4"),
+        ("fixed-a-1", "configured-rss-1"), ("fixed-a-2", "configured-rss-1"),
+        ("fixed-b-1", "configured-rss-2"), ("fixed-b-2", "configured-rss-2"),
+    ]
+
+
+@pytest.mark.asyncio
 async def test_structured_search_accepts_valid_empty_feed():
     from salience.research.contracts import VideoResearchRequest
 

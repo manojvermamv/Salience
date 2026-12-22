@@ -20,7 +20,7 @@ from uuid import NAMESPACE_URL, uuid5
 from temporalio import activity, workflow
 from temporalio.common import RetryPolicy
 from temporalio.exceptions import ActivityError, ApplicationError, is_cancelled_exception
-from temporalio.exceptions import TimeoutError as StageTimeoutError
+from temporalio.exceptions import TimeoutError as StageTimeoutError, TimeoutType
 from temporalio.worker import Worker
 
 from salience.agents.execution import AgentInvocation, AgentService
@@ -49,6 +49,7 @@ FETCH_TIMEOUT_SECONDS = 120
 FETCH_HEARTBEAT_TIMEOUT_SECONDS = 10
 FETCH_HEARTBEAT_SECONDS = 3
 TOOK_TOO_LONG = "it took too long"
+STOPPED_RESPONDING = "its worker stopped responding"
 # What Temporal's SDK gives as the message of a failure that had none.
 _NO_MESSAGE = "Application error"
 
@@ -949,7 +950,8 @@ def _result_payload(result: IntelligenceLoopResult) -> dict[str, object]:
 
 
 def _failure_reason(error: BaseException) -> str:
-    """Why a stage failed, to follow "did not finish:". A stage Temporal gave up waiting for took too long.
+    """Why a stage failed, to follow "did not finish:". A stage Temporal gave up waiting for took too long, unless
+    it was the heartbeats that stopped: then its worker is gone or stuck, however little time had passed.
     Otherwise the failure's own words: the innermost application error with a message (the exception an activity
     raised, or what it wrapped). Without words, a time limit of the activity's own that ran out took too long, and
     anything else is named by the type the innermost error says was raised, or by its own type."""
@@ -960,7 +962,7 @@ def _failure_reason(error: BaseException) -> str:
     while cause is not None:
         innermost = cause
         if isinstance(cause, StageTimeoutError):
-            return TOOK_TOO_LONG
+            return STOPPED_RESPONDING if cause.type == TimeoutType.HEARTBEAT else TOOK_TOO_LONG
         if isinstance(cause, ApplicationError):
             if cause.message != _NO_MESSAGE:
                 reason = cause.message or reason

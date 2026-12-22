@@ -103,7 +103,7 @@ class ConfiguredRssResearchConnector:
 
     async def research_video(self, request: VideoResearchRequest) -> list[ResearchFinding]:
         # Every item is returned: whether one is about the topic is the relevance judge's decision.
-        urls = self._feed_urls + tuple(
+        searches = tuple(
             url.format(
                 topic=quote(request.topic, safe=""),
                 language=quote(request.language, safe=""),
@@ -111,9 +111,13 @@ class ConfiguredRssResearchConnector:
             )
             for url in self._search_urls
         )
+        numbered = _numbered(self._feed_urls + searches)
+        feeds = len(self._feed_urls)
+        # Search results first: only so many sources are judged, and a big feed must not crowd out the search.
+        sources = numbered[feeds:] + numbered[:feeds]
         try:
             async with asyncio.timeout(_TOTAL_FETCH_SECONDS):
-                return await self._research(request.topic, urls, allow_empty=True)
+                return await self._research(request.topic, sources, allow_empty=True)
         except TimeoutError as error:
             raise SourceFetchError("structured RSS search exceeded its total time budget") from error
 
@@ -122,20 +126,20 @@ class ConfiguredRssResearchConnector:
             raise SourceFetchError("standard research requires a configured fixed feed or a structured video request")
         try:
             async with asyncio.timeout(_TOTAL_FETCH_SECONDS):
-                return await self._research(niche, self._feed_urls)
+                return await self._research(niche, _numbered(self._feed_urls))
         except TimeoutError as error:
             raise SourceFetchError("RSS research exceeded its total time budget") from error
 
     async def _research(
-        self, niche: str, urls: tuple[str, ...], *, allow_empty: bool = False,
+        self, niche: str, sources: list[tuple[int, str]], *, allow_empty: bool = False,
     ) -> list[ResearchFinding]:
         findings: list[ResearchFinding] = []
         failures: list[str] = []
         succeeded = False
         async with self._client_factory() as client:
             connector = RssAtomConnector(client=client)
-            for index, url in enumerate(urls):
-                source_id = f"configured-rss-{index + 1}"
+            for number, url in sources:
+                source_id = f"configured-rss-{number}"
                 try:
                     items = await connector.fetch(
                         SourceFetchRequest(
@@ -158,6 +162,12 @@ class ConfiguredRssResearchConnector:
             detail = "; ".join(failures) or "configured feeds produced no items"
             raise SourceFetchError(detail)
         return findings
+
+
+def _numbered(urls: tuple[str, ...]) -> list[tuple[int, str]]:
+    """Each URL with its place in the settings, feeds before searches. Stored source ids depend on the number, so
+    it does not change with the order the URLs are read in."""
+    return list(enumerate(urls, start=1))
 
 
 def _rss_item(

@@ -51,6 +51,7 @@ from salience.agents.fixtures import fixture_agent_service
 from salience.creative.repository import CreativeRepository
 from salience.governance.cost_repository import CostReservationRepository
 from salience.intelligence.repository import IntelligenceRepository
+from salience.research.relevance import CommandRelevanceJudge
 from salience.research.rss import ConfiguredRssResearchConnector
 from salience.workflows.persistence import CanonicalJobStore
 from temporalio.worker import ActivityInboundInterceptor, ExecuteActivityInput, Interceptor, Worker
@@ -802,8 +803,6 @@ def _intelligence_agent_service(settings: Settings):
         return fixture_agent_service()
     relevance_judge = None
     if settings.relevance_judge_command is not None:
-        from salience.research.relevance import CommandRelevanceJudge
-
         relevance_judge = CommandRelevanceJudge(settings.relevance_judge_command)
     return fixture_agent_service(
         relevance_judge=relevance_judge,

@@ -1,6 +1,9 @@
-"""A structured video intent and an offline RSS research source that finds evidence for it."""
+"""A structured video intent, offline RSS research sources, and judges that read what those sources say."""
 
+import sys
+import textwrap
 from collections.abc import Callable, Sequence
+from pathlib import Path
 
 import httpx
 
@@ -26,11 +29,15 @@ DESK_PLANT_FEED = b"""<rss><channel><item><title>Desk plant care and drainage</t
         </item><item><title>Desk plant care and lighting</title>
         <link>https://feeds.example/light</link><guid>light</guid>
         <description>Observe how much light reaches the desk.</description>
+        </item><item><title>Car plant opens a care desk</title>
+        <link>https://feeds.example/car-plant</link><guid>car-plant</guid>
+        <description>Night staff can now ring the factory for help.</description>
         </item></channel></rss>"""
 
 
 def desk_plant_rss_connector() -> ConfiguredRssResearchConnector:
-    """An RSS search source for the topic "Desk Plant Care" in GB English, served from memory."""
+    """An RSS search source for the topic "Desk Plant Care" in GB English, served from memory. Two of its three
+    items are about the topic; the third only shares its words."""
 
     def research_response(request: httpx.Request) -> httpx.Response:
         assert dict(request.url.params) == {"q": "Desk Plant Care", "lang": "en", "region": "GB"}
@@ -63,3 +70,20 @@ class ScriptedJudge:
                 for source in sources
             ),
         )
+
+
+def desk_plant_judge() -> ScriptedJudge:
+    """Reads what a source says: caring for a desk plant is about its water or its light."""
+    return ScriptedJudge(lambda source: any(word in source.text.split() for word in ("water", "light")))
+
+
+def judge_program(directory: Path, body: str) -> Path:
+    """An executable relevance judge: Python that reads the `request` and makes the `result`."""
+    path = directory / "judge"
+    path.write_text(
+        f"#!{sys.executable} -IS\nimport json, os, signal, sys\nrequest = json.load(sys.stdin)\n"
+        f"{textwrap.dedent(body)}\njson.dump(result, sys.stdout)\n",
+        encoding="utf-8",
+    )
+    path.chmod(0o755)
+    return path

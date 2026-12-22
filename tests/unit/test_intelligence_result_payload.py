@@ -210,11 +210,22 @@ def test_failure_reason_skips_an_inner_error_without_words() -> None:
     assert _failure_reason(error) == "structured RSS search exceeded its total time budget"
 
 
-@pytest.mark.parametrize("kind", [TimeoutType.START_TO_CLOSE, TimeoutType.HEARTBEAT])
-def test_failure_reason_of_a_stage_temporal_gave_up_waiting_for_is_plain(kind: TimeoutType) -> None:
+@pytest.mark.parametrize(
+    ("kind", "reason"),
+    [
+        (TimeoutType.START_TO_CLOSE, "it took too long"),
+        (TimeoutType.SCHEDULE_TO_CLOSE, "it took too long"),
+        # Only a worker that is gone or stuck stops sending heartbeats, however long the stage may take.
+        (TimeoutType.HEARTBEAT, "its worker stopped responding"),
+        (None, "it took too long"),
+    ],
+)
+def test_failure_reason_of_a_stage_temporal_gave_up_waiting_for_is_plain(
+    kind: TimeoutType | None, reason: str
+) -> None:
     error = _activity_error(TimeoutError("activity timeout", type=kind, last_heartbeat_details=[]))
 
-    assert _failure_reason(error) == "it took too long"
+    assert _failure_reason(error) == reason
 
 
 def test_failure_reason_without_an_application_error_is_the_innermost_type() -> None:

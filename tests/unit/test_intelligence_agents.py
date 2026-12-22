@@ -5,12 +5,13 @@ import pytest
 from datetime import UTC, datetime
 from uuid import uuid4
 
-from support.video_fixtures import VIDEO_INTENT, ScriptedJudge
+from support.video_fixtures import VIDEO_INTENT, ScriptedJudge, judge_program
 
 from salience.agents.execution import AgentExecutionContext, AgentInvocation
 from salience.agents.fixtures import fixture_agent_service
 from salience.agents.intelligence import BrowserResearchAgentRuntime
 from salience.browser.contracts import BrowserResearchRequest, BrowserResearchResult
+from salience.config import Settings
 from salience.observability.tracing import TraceContext
 from salience.research.contracts import ResearchFinding
 from salience.research.relevance import (
@@ -21,6 +22,7 @@ from salience.research.relevance import (
     SourceVerdict,
 )
 from salience.research.rss import ConfiguredRssResearchConnector
+from salience.workflows import worker
 
 
 @pytest.mark.asyncio
@@ -333,6 +335,35 @@ async def test_twenty_candidates_are_judged_those_with_most_main_words_first() -
 
 
 @pytest.mark.asyncio
+async def test_a_big_fixed_feed_does_not_crowd_the_search_out_of_what_is_judged() -> None:
+    def serve(request: httpx.Request) -> httpx.Response:
+        name, count = ("search", 1) if request.url.path == "/search" else ("feed", 30)
+        items = "".join(
+            f"<item><title>Edge AI from the {name}, {n}</title><guid>{name}-{n}</guid>"
+            f"<link>https://feeds.example/{name}/{n}</link></item>"
+            for n in range(count)
+        )
+        return httpx.Response(
+            200, text=f"<rss><channel>{items}</channel></rss>", headers={"content-type": "application/rss+xml"},
+        )
+
+    connector = ConfiguredRssResearchConnector(
+        feed_urls=("https://feeds.example/rss.xml",),
+        search_urls=("https://feeds.example/search?q={topic}",),
+        allowed_domains=frozenset({"feeds.example"}),
+        timeout_seconds=2,
+        max_response_bytes=10_000,
+        client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(serve)),
+    )
+
+    # Every item has both main words, so words alone would not put the search result among the 20.
+    output = await _research(connector, ScriptedJudge(lambda source: "search" in source.title))
+
+    assert _kept(output) == ["search-0"]
+    assert (output["relevance"]["not_about"], output["relevance"]["not_considered"]) == (19, 11)
+
+
+@pytest.mark.asyncio
 async def test_left_out_holds_only_judged_sources_cut_short_and_without_url_secrets() -> None:
     long = "Edge " + "x" * 300
     feed = _Feed(*[
@@ -576,3 +607,38 @@ async def test_an_unavailable_judge_is_logged_with_its_own_message(caplog) -> No
         ("WARNING", "relevance judge unavailable: the on-device model is switched off"),
     ]
     assert "switched off" not in str(output)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("judge_set", [True, False], ids=["set", "empty"])
+async def test_the_worker_asks_the_program_its_setting_names(judge_set: bool, tmp_path, monkeypatch, caplog) -> None:
+    program = judge_program(tmp_path, """
+        result = {
+            "contract_version": "RelevanceResult@v1",
+            "judge_id": "the-set-program",
+            "topic_meaning": "AI that runs on devices",
+            "verdicts": [{"verdict": "about" if "devices" in source["text"] else "not_about"}
+                         for source in request["sources"]],
+        }
+    """)
+    # The worker's own feed connector, answered from memory.
+    monkeypatch.setattr(worker, "ConfiguredRssResearchConnector", lambda **settings: _Feed(ADVANTAGE, COMPUTING))
+    settings = Settings.from_mapping({
+        "CONTROL_PLANE_TOKEN": "development-token",
+        "RESEARCH_RSS_FEED_URLS": "https://feeds.example/rss.xml",
+        "RESEARCH_ALLOWED_DOMAINS": "feeds.example",
+        "RELEVANCE_JUDGE_COMMAND": str(program) if judge_set else "",
+    })
+
+    service = worker._intelligence_agent_service(settings)
+    output = (await service.invoke(AgentInvocation("research_agent", {"niche": "Edge AI"}))).output
+
+    relevance = output["relevance"]
+    if judge_set:
+        assert _kept(output) == ["computing"]
+        assert (relevance["outcome"], relevance["judge_id"]) == ("kept", "the-set-program")
+    else:
+        assert _kept(output) == []
+        assert (relevance["outcome"], relevance["judge_id"]) == ("check_unavailable", "")
+        # No judge was asked, so none failed.
+        assert not [record for record in caplog.records if record.name.startswith("salience.")]
