@@ -100,7 +100,7 @@ class Bench:
     clock: Callable[[], datetime] = utcnow  # wall time, as the store's times are
     waits: Waits = Waits()
     drops_reserve: Callable[[str, str], bool] = drops_reserve
-    starts: dict[str, asyncio.Task[Job]] = field(default_factory=dict)  # by take
+    starts: dict[str, asyncio.Task[Job | None]] = field(default_factory=dict)  # by take
     # Footage that a shot has picked and not claimed yet: by production, which part has which item.
     picked: dict[str, dict[str, str]] = field(default_factory=dict)
 

@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
+from salience.base.store import Conflict
 from salience.studio.bench import Held, Step, Trouble
 from salience.studio.contracts import Check, Job
 from salience.studio.jobs import (
@@ -65,7 +66,12 @@ async def stop(step: Step, video: Production, take: Take) -> Stopped:
     if take.state == "starting":
         if not take.paid:
             return await cancelled("it was stopped.")
-        return told("not_known", f"it is not known yet whether {take.tool_name} began it.")
+        try:
+            # After this no worker can begin it any more.
+            await step.store.take_not_started(take.take_id, "The video was stopped before this was ordered.")
+        except Conflict:
+            return told("not_known", f"it is not known yet whether {take.tool_name} began it.")
+        return told("cancelled", "it had not been ordered yet, and costs nothing.")
     result = await cancel(take, tool)
     if result == "cancelled" or not take.paid:
         return await cancelled("it was cancelled, and costs nothing.")

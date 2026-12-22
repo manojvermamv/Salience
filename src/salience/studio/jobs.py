@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import shutil
-from collections.abc import Coroutine
+from collections.abc import Awaitable, Callable, Coroutine
 from contextlib import suppress
 from typing import Any
 
@@ -32,10 +32,6 @@ _FREE_START_SECONDS = 60.0
 _SAVES = 5
 
 logger = logging.getLogger(__name__)
-
-
-class _NotStarted(Exception):
-    """The tool certainly did not start it."""
 
 
 async def until_it_ends(
@@ -98,30 +94,22 @@ async def _start(step: Step, take: Take, tool: Tool, *, claimed_now: bool) -> Jo
     under_way = step.bench.starts.get(take.take_id)
     if under_way is not None:
         return await _wait_for(step, take, tool, under_way)
-    age = (step.bench.clock() - take.made_at).total_seconds()
-    limit = start_seconds(tool.card)
-    if claimed_now:
-        if age > limit and take.paid and not tool.card.same_key_same_job:
-            # This process slept between the claim and the start. Another worker may be asking a person by now.
-            # Nobody but the one who claimed it starts such a take, so it is certain that nothing was ordered.
-            with suppress(Conflict):
-                await step.store.take_not_started(take.take_id, "It was not started in time, so nothing was ordered.")
+    if not claimed_now:
+        age = (step.bench.clock() - take.made_at).total_seconds()
+        believed = start_seconds(tool.card) + _ROOM_SECONDS if take.paid else _FREE_START_SECONDS
+        if age <= believed:
+            with step.pulse.patience(believed + 60):
+                await asyncio.sleep(min(step.bench.waits.look_at_most, max(believed - age, 0) + 0.05))
             return None
-        return await _wait_for(step, take, tool, _call_start(step, take, tool, first=True))
-    believed = limit + _ROOM_SECONDS if take.paid else _FREE_START_SECONDS
-    if age <= believed:
-        with step.pulse.patience(believed + 60):
-            await asyncio.sleep(min(step.bench.waits.look_at_most, max(believed - age, 0) + 0.05))
-        return None
-    if not take.paid:
-        # Its worker is gone, or hangs. A new try has a folder of its own, so the two cannot get in each other's way.
-        await step.store.take_ended(
-            take.take_id, Ending(state="cancelled", charged_micros=0, reason="What began it was gone before it ended.")
-        )
-        return None
-    if tool.card.same_key_same_job:
-        return await start_again(step, take, tool)
-    return Job(job_id="", state="unknown", reason=f"It is not known whether {tool.card.name} was reached.")
+        if not take.paid:
+            # Its worker is gone, or hangs. A new try has a folder of its own, so the two cannot get in each other's
+            # way.
+            reason = "What began it was gone before it ended."
+            await step.store.take_ended(
+                take.take_id, Ending(state="cancelled", charged_micros=0, reason=reason)
+            )
+            return None
+    return await _wait_for(step, take, tool, _call_start(step, take, tool))
 
 
 async def start_again(step: Step, take: Take, tool: Tool) -> Job | None:
@@ -129,17 +117,17 @@ async def start_again(step: Step, take: Take, tool: Tool) -> Job | None:
     take = await newest(step, take)
     if not take.unfinished or take.state == "unknown":
         return None
-    under_way = step.bench.starts.get(take.take_id) or _call_start(step, take, tool, first=False)
+    under_way = step.bench.starts.get(take.take_id) or _call_start(step, take, tool)
     return await _wait_for(step, take, tool, under_way)
 
 
-def _call_start(step: Step, take: Take, tool: Tool, *, first: bool) -> asyncio.Task[Job]:
+def _call_start(step: Step, take: Take, tool: Tool) -> asyncio.Task[Job | None]:
     """The start as a task of its own, which goes on when the step is stopped, and is known to the whole process."""
     starts = step.bench.starts
-    task = asyncio.create_task(_started(step, take, tool, first=first))
+    task = asyncio.create_task(_started(step, take, tool))
     starts[take.take_id] = task
 
-    def forget(done: asyncio.Task[Job]) -> None:
+    def forget(done: asyncio.Task[Job | None]) -> None:
         starts.pop(take.take_id, None)
         if not done.cancelled():
             done.exception()  # whoever waits for it hears of it; nobody may be waiting
@@ -148,47 +136,59 @@ def _call_start(step: Step, take: Take, tool: Tool, *, first: bool) -> asyncio.T
     return task
 
 
-async def _started(step: Step, take: Take, tool: Tool, *, first: bool) -> Job:
+async def _started(step: Step, take: Take, tool: Tool) -> Job | None:
+    try:
+        # The store says whether the tool may be called, in the last moment before it is. Of all workers only one is
+        # ever let through to a paid tool that could make a second job.
+        begun = await step.store.start_begun(take.take_id)
+    except Conflict:
+        if (await newest(step, take)).state != "starting":
+            return None
+        return Job(job_id="", state="unknown", reason=f"It is not known whether {tool.card.name} was reached.")
+    is_first = begun.starts_begun == 1 and begun.job_id is None
     try:
         call = tool.start(take.order, take.option, take.take_id, step.take_folder(take.take_id))
         job = await within(tool.card, call)
     except ToolBroken as error:
-        if _never_began(first, may_have_started=error.may_have_started):
-            raise _NotStarted(str(error)) from None
+        if is_first and not error.may_have_started:
+            await _saved(lambda: step.store.take_start_refused(take.take_id, _sentence(error)))
+            await step.bench.rests.failed(tool.card.tool_id, None)
+            return None
         return Job(job_id="", state="unknown", reason=_sentence(error))
-    if job.state in ("failed", "cancelled") and take.paid and not first:
+    if job.state in ("failed", "cancelled") and take.paid and not is_first:
+        # A later no says nothing of an earlier try, which may have been accepted.
         return Job(job_id="", state="unknown", reason=job.reason or f"{tool.card.name} did not begin it again.")
     if job.state != "unknown":
         await _note_job(step, take, tool, job)
     return job
 
 
-def _never_began(first: bool, *, may_have_started: bool) -> bool:
-    """Whether a refused start proves that nothing runs and nothing is charged. Only the very first start of a take
-    can: a later no says nothing of an earlier try, which may have been accepted."""
-    return first and not may_have_started
-
-
 async def _note_job(step: Step, take: Take, tool: Tool, job: Job) -> None:
-    """Save the job's number. Without it nobody would ever look at the job again, so this is tried hard."""
-    for attempt in range(1, _SAVES + 1):
+    """Save the job's number. Without it nobody would ever look at the job again."""
+    try:
+        await _saved(lambda: step.store.job_started(take.take_id, job.job_id or take.take_id))
+    except Conflict:
+        # The take has ended, or another job makes it. So nobody follows this one.
+        logger.error("a job of tool %s belongs to no take any more, so it is cancelled", tool.card.tool_id)
+        if job.state == "working":
+            with suppress(ToolBroken):
+                await tool.cancel(job.job_id)
+
+
+async def _saved(write: Callable[[], Awaitable[Take]]) -> Take:
+    """Write what became of a start, and try hard: what is lost here has to be asked of a person."""
+    for attempt in range(1, _SAVES):
         try:
-            await step.store.job_started(take.take_id, job.job_id or take.take_id)
-            return
+            return await write()
         except Conflict:
-            # The take has ended, or another job makes it. So nobody follows this one.
-            logger.error("a job of tool %s belongs to no take any more, so it is cancelled", tool.card.tool_id)
-            if job.state == "working":
-                with suppress(ToolBroken):
-                    await tool.cancel(job.job_id)
-            return
-        except Exception:
-            if attempt == _SAVES:
-                raise
+            raise
+        except Exception as error:
+            logger.warning("what became of a start could not be saved yet: %s", type(error).__name__)
             await asyncio.sleep(attempt)
+    return await write()
 
 
-async def _wait_for(step: Step, take: Take, tool: Tool, start: asyncio.Task[Job]) -> Job | None:
+async def _wait_for(step: Step, take: Take, tool: Tool, start: asyncio.Task[Job | None]) -> Job | None:
     """The answer of a start under way. When the step is stopped, a paid one is waited for all the same."""
     try:
         with step.pulse.patience(start_seconds(tool.card) + 60):
@@ -200,13 +200,8 @@ async def _wait_for(step: Step, take: Take, tool: Tool, start: asyncio.Task[Job]
         if not take.paid:
             await _through_a_stop(_give_up(step, take))
         raise
-    except _NotStarted as not_started:
-        with suppress(Conflict):
-            await step.store.take_not_started(take.take_id, str(not_started))
-        await step.bench.rests.failed(tool.card.tool_id, None)
-        return None
     # The store is asked again unless this answer says how it ended.
-    return None if job.state == "working" else job
+    return None if job is None or job.state == "working" else job
 
 
 async def _give_up(step: Step, take: Take) -> None:
