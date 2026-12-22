@@ -64,11 +64,11 @@ class _Word:
     end_ms: float = 0
 
 
-def cues(pieces: Sequence[SpokenPiece]) -> tuple[Cue, ...]:
+def cues(pieces: Sequence[SpokenPiece], *, end_ms: int | None = None) -> tuple[Cue, ...]:
     """Captions of at most 2 lines of 32 characters, 1 to 6 seconds long, that never overlap.
 
     A cue breaks at the end of a sentence if it can, then at a comma or pause, and only then in between. The last
-    one may stay a little after the last word.
+    one may stay a little after the last word. Where the video ends at `end_ms`, it comes a little sooner instead.
     """
     words = [word for piece in pieces for word in _timed(piece)]
     made: list[Cue] = []
@@ -80,7 +80,20 @@ def cues(pieces: Sequence[SpokenPiece]) -> tuple[Cue, ...]:
         if at + 1 < len(groups) and 0 < starts[at + 1] - end < _BLINK_MS:
             end = starts[at + 1]
         made.append(Cue(round(start), round(min(end, start + LONGEST_MS)), "\n".join(_lines(group) or ())))
-    return tuple(made)
+    return tuple(made if end_ms is None else _ended_by(end_ms, made))
+
+
+def _ended_by(end_ms: int, made: Sequence[Cue]) -> list[Cue]:
+    """Move the last cues forward as far as it takes, each as long as it has to be to be read."""
+    moved: list[Cue] = []
+    latest = end_ms
+    for left, cue in zip(range(len(made), 0, -1), reversed(made), strict=True):
+        end = min(cue.end_ms, latest)
+        # When there are too many for the time, they share what there is.
+        start = min(cue.start_ms, max(0, end - min(SHORTEST_MS, end // left)))
+        moved.append(Cue(start, end, cue.text))
+        latest = start
+    return moved[::-1]
 
 
 def webvtt(cues: Sequence[Cue]) -> str:

@@ -20,7 +20,7 @@ from typing import Literal
 from salience.studio.edit.checks import check_master
 from salience.studio.edit.editlist import CutShot, EditList, Frame, Lettering, Music, Speech, frame_for
 from salience.studio.edit.ffmpeg import THREADS, EditFailed, FileRefused, Media
-from salience.studio.edit.shots import HD_COLOURS, Cut, cut_shot, file_sha256
+from salience.studio.edit.shots import HD_COLOURS, Cut, clear_unused, cut_shot, file_sha256
 from salience.studio.edit.sound import build_sound
 
 __all__ = [
@@ -32,6 +32,7 @@ __all__ = [
     "Music",
     "Speech",
     "check_master",
+    "clear_unused",
     "frame_for",
     "render_master",
 ]
@@ -44,7 +45,7 @@ _ENCODE = (
 _CUT_BYTES_PER_PIXEL_SECOND = 3
 _BYTES_PER_SECOND = 4_000_000
 _LEFT_OVER_SECONDS = 24 * 3600
-_HALF_DONE = (".work-", ".cut-", ".part-")
+_HALF_DONE = (".work-", ".cut-", ".part-", ".master-")
 
 
 @dataclass(frozen=True)
@@ -82,7 +83,8 @@ async def render_master(
     cards, notes = _cards(edit)
     cache.mkdir(parents=True, exist_ok=True)
     out.parent.mkdir(parents=True, exist_ok=True)
-    _clear_left_overs(cache)
+    for folder in {cache, out.parent}:
+        _clear_left_overs(folder)
     pixels = edit.frame.width * edit.frame.height
     media.require_space(cache, round(frames / fps * (pixels * _CUT_BYTES_PER_PIXEL_SECOND + _BYTES_PER_SECOND)))
     seconds = frames / fps
@@ -91,8 +93,8 @@ async def render_master(
     progress = _Progress(on_progress, seconds + last_pass + playing)
 
     unproved = out.with_name(f".master-{token_hex(8)}.mp4")
-    with tempfile.TemporaryDirectory(prefix=".work-", dir=cache) as folder:
-        work = Path(folder)
+    with tempfile.TemporaryDirectory(prefix=".work-", dir=cache) as made_in:
+        work = Path(made_in)
         sound = await build_sound(
             media,
             speech=edit.speech,
@@ -238,8 +240,7 @@ def _cards(edit: EditList) -> tuple[list[_Card], list[str]]:
             )
         if not see_through:
             raise EditFailed(f"Lettering {number} is not see-through, so it would hide the video.")
-        first = round(item.start_ms * edit.frame.fps / 1000)
-        end = min(edit.frames, max(first + 1, round(item.end_ms * edit.frame.fps / 1000)))
+        first, end = edit.shown(item)
         if first < end:
             cards.append(_Card(item.picture, first, end))
         else:
@@ -343,9 +344,9 @@ class _Progress:
             self._hear(share)
 
 
-def _clear_left_overs(cache: Path) -> None:
+def _clear_left_overs(folder: Path) -> None:
     """Remove what a worker that was killed left behind. Another worker's own files are never that old."""
-    for path in cache.glob(".*"):
+    for path in folder.glob(".*"):
         with suppress(OSError):
             if not path.name.startswith(_HALF_DONE) or time.time() - path.stat().st_mtime < _LEFT_OVER_SECONDS:
                 continue

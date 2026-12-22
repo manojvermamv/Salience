@@ -140,6 +140,25 @@ def test_slow_speech_never_stays_longer_than_six_seconds() -> None:
     assert " ".join(shown(made)) == "These words are spoken very slowly indeed"
 
 
+def test_captions_can_be_kept_inside_the_video() -> None:
+    pieces = [said("The line stops at once.", 1000, ms_per_word=200), said("Done.", 2700, ms_per_word=250)]
+
+    assert cues(pieces)[-1].end_ms > 3000
+    made = cues(pieces, end_ms=3000)
+
+    # The last one comes a little sooner instead, as it still has to be read.
+    assert (made[-1].start_ms, made[-1].end_ms) == (2000, 3000)
+    assert_well_formed(made)
+
+
+def test_captions_that_cannot_all_be_read_in_time_still_do_not_overlap() -> None:
+    made = cues([said("One. Two. Three. Four.", ms_per_word=900)], end_ms=2500)
+
+    assert made[-1].end_ms <= 2500
+    assert all(one.end_ms <= other.start_ms and one.start_ms < one.end_ms for one, other in pairwise(made))
+    assert " ".join(shown(made)) == "One. Two. Three. Four."
+
+
 def test_one_word_held_for_ten_seconds() -> None:
     assert_well_formed(cues([said("Ooooh", ms_per_word=10_000)]))
 

@@ -110,6 +110,11 @@ def numbered(
     return path
 
 
+def seen_as(at: int) -> int:
+    """The number that `numbers` reads from picture `at` of a `numbered` clip of any length: it counts up and down."""
+    return min(at % 256, 255 - at % 256)
+
+
 def small_greys(path: Path, width: int, height: int, *more: object) -> list[bytes]:
     # In two steps, because the scaler loses half the brightness when it shrinks more than 200 times at once.
     shrink = f"scale={32 * width}:{16 * height}:flags=area,scale={width}:{height}:flags=area,format=gray"

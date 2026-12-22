@@ -86,6 +86,11 @@ class EditList:
     def frames(self) -> int:
         return sum(shot.frames for shot in self.shots)
 
+    def shown(self, item: Lettering) -> tuple[int, int]:
+        """The picture of the video that a lettering is first on, and the one that it is gone from."""
+        first = round(item.start_ms * self.frame.fps / 1000)
+        return first, min(self.frames, max(first + 1, round(item.end_ms * self.frame.fps / 1000)))
+
 
 _FRAMES: dict[Aspect, Frame] = {
     "9:16": Frame(1080, 1920),

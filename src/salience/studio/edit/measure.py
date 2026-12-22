@@ -27,6 +27,7 @@ SHORT_SECONDS = 0.2
 BLACK_SECONDS = 0.1
 STILL_SECONDS = 0.7
 _STILL_SHARE = 0.15
+_JUMP_EARLY_SECONDS = 20.0
 _FPS = 30  # clips are judged at the rate a video has, so that what is counted is what will be seen
 SMALL = 48  # pictures are compared as 48 by 48 greys
 _DARK = bytes(level <= 25 for level in range(256))
@@ -121,7 +122,14 @@ def _own_pictures(clip: Track, path: Path, start_seconds: float, seconds: float)
     size = f"scale={clip.stored[0]}:{clip.stored[1]}"
     if clip.jumps:
         return ["-ss", start, "-t", length, *whole], size
-    return whole, f"trim=start={start}:duration={length},setpts=PTS-{start}/TB,{size}"
+    part = f"trim=start={start}:duration={length},setpts=PTS-{start}/TB,{size}"
+    early = start_seconds - _JUMP_EARLY_SECONDS
+    if early <= 0:
+        return whole, part
+    # Land somewhere well before the part, and find it by the file's own clock. Playing a long file from its start
+    # would take so long without a sign of life that it would be given up.
+    clock = ["-copyts", "-start_at_zero", "-noaccurate_seek", "-ss", f"{early:.6f}"]
+    return [*clock, *whole], part
 
 
 async def mend_lines(media: Media, clip: Track, path: Path, start_seconds: float, seconds: float) -> str:

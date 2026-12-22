@@ -7,7 +7,7 @@ import pytest
 
 from salience.studio.contracts import Check
 from salience.studio.edit.ffmpeg import EditFailed, Media
-from salience.studio.edit.measure import check_clip, cuts, facts, mend_lines, pictures, track
+from salience.studio.edit.measure import check_clip, cuts, facts, mend_lines, pictures, stretch, track
 from support.studio_clips import (
     FFMPEG,
     FFPROBE,
@@ -20,6 +20,7 @@ from support.studio_clips import (
     needs_ffmpeg,
     numbered,
     numbers,
+    seen_as,
 )
 
 pytestmark = [needs_ffmpeg, pytest.mark.asyncio]
@@ -380,6 +381,18 @@ async def test_pictures_show_the_asked_moments(tmp_path: Path, kind: str) -> Non
 
     assert [picture.suffix for picture in made] == [".jpg"] * 3
     assert [numbers(picture)[0] for picture in made] == [60, 0, 39]
+
+
+@pytest.mark.parametrize("kind", ["ts", "mpg", "ogv"])
+async def test_a_late_part_of_a_long_file_is_reached_without_playing_all_before_it(tmp_path: Path, kind: str) -> None:
+    codec = {"mpg": ("-c:v", "mpeg2video", "-q:v", "2"), "ogv": ("-c:v", "libvpx", "-b:v", "1M", "-g", "100")}
+    long = numbered(tmp_path / f"long.{kind}", frames=1700, codec=codec.get(kind, (*H264, "-g", "250")))
+
+    inputs, stretched = stretch(await track(MEDIA, long), long, 50.0, 40, 30)
+    await MEDIA.run([*inputs, "-vf", stretched, *H264, tmp_path / "part.mp4"], hard_seconds=30)
+
+    assert "-ss" in inputs
+    assert numbers(tmp_path / "part.mp4") == [seen_as(at) for at in range(1500, 1540)]
 
 
 async def test_pictures_have_the_asked_width_and_the_clips_shape(tmp_path: Path) -> None:
