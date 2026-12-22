@@ -16,6 +16,7 @@ import httpx
 
 from salience.research.contracts import (
     FetchedSource,
+    NetworkScopeDenied,
     ResearchFinding,
     SourceFetchError,
     SourceFetchRequest,
@@ -139,8 +140,10 @@ class ConfiguredRssResearchConnector:
                             max_response_bytes=self._max_response_bytes,
                         )
                     )
-                except SourceFetchError as error:
-                    failures.append(str(error))
+                except (SourceFetchError, httpx.HTTPError, NetworkScopeDenied) as error:
+                    # One URL that cannot be read (refused, unreachable, or redirected off the list) is one failed
+                    # source; the others are still read.
+                    failures.append(str(error) or type(error).__name__)
                     continue
                 succeeded = True
                 findings.extend(_research_finding(item, niche) for item in items)

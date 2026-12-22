@@ -285,3 +285,101 @@ async def test_video_research_topic_of_only_connecting_words_requires_them():
       <guid>both</guid><link>https://feeds.example/2</link></item>"""
 
     assert await _video_research_ids("The And", items) == ["both"]
+
+
+FEED_WITH_ONE_ITEM = b"""<rss><channel><item><title>Garden trends</title>
+<link>https://good.example/posts/1</link><guid>good-1</guid></item></channel></rss>"""
+
+
+def _feeds(serve) -> ConfiguredRssResearchConnector:
+    """A connector over a feed on bad.example, served by `serve`, then a good feed on good.example."""
+    def route(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "bad.example":
+            return serve(request)
+        return httpx.Response(200, content=FEED_WITH_ONE_ITEM, headers={"content-type": "application/rss+xml"})
+
+    return ConfiguredRssResearchConnector(
+        feed_urls=("https://bad.example/rss.xml", "https://good.example/rss.xml"),
+        allowed_domains=frozenset({"bad.example", "good.example"}),
+        timeout_seconds=2,
+        max_response_bytes=10_000,
+        client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(route)),
+    )
+
+
+def _unreachable(request: httpx.Request) -> httpx.Response:
+    raise httpx.ConnectError("connection refused", request=request)
+
+
+def _redirected_off_the_list(request: httpx.Request) -> httpx.Response:
+    return httpx.Response(302, headers={"location": "https://consent.example/agree"})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("serve", [_unreachable, _redirected_off_the_list], ids=["unreachable", "redirect-off-list"])
+async def test_one_feed_that_fails_does_not_hide_the_others(serve) -> None:
+    findings = await _feeds(serve).research("garden")
+
+    assert [finding.source_identity for finding in findings] == ["good-1"]
+
+
+@pytest.mark.asyncio
+async def test_every_feed_failing_names_each_cause() -> None:
+    def route(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "bad.example":
+            raise httpx.ConnectError("connection refused", request=request)
+        return httpx.Response(302, headers={"location": "https://consent.example/agree"})
+
+    connector = ConfiguredRssResearchConnector(
+        feed_urls=("https://bad.example/rss.xml", "https://good.example/rss.xml"),
+        allowed_domains=frozenset({"bad.example", "good.example"}),
+        timeout_seconds=2,
+        max_response_bytes=10_000,
+        client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(route)),
+    )
+
+    with pytest.raises(SourceFetchError) as failed:
+        await connector.research("garden")
+    assert str(failed.value) == (
+        "connection refused; research URL is outside the configured network scope: https://consent.example/agree"
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_transport_error_without_a_message_is_named_by_its_type() -> None:
+    def route(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("", request=request)
+
+    connector = ConfiguredRssResearchConnector(
+        feed_urls=("https://bad.example/rss.xml",),
+        allowed_domains=frozenset({"bad.example"}),
+        timeout_seconds=2,
+        max_response_bytes=10_000,
+        client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(route)),
+    )
+
+    with pytest.raises(SourceFetchError, match="^ReadTimeout$"):
+        await connector.research("garden")
+
+
+@pytest.mark.asyncio
+async def test_video_search_that_cannot_be_reached_next_to_a_feed_that_answers_finds_nothing() -> None:
+    from salience.research.contracts import VideoResearchRequest
+
+    def route(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "search.example":
+            raise httpx.ConnectError("connection refused", request=request)
+        return httpx.Response(200, content=b"<rss><channel/></rss>", headers={"content-type": "application/rss+xml"})
+
+    connector = ConfiguredRssResearchConnector(
+        feed_urls=("https://feeds.example/rss.xml",),
+        search_urls=("https://search.example/rss?q={topic}",),
+        allowed_domains=frozenset({"feeds.example", "search.example"}),
+        timeout_seconds=2,
+        max_response_bytes=10_000,
+        client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(route)),
+    )
+
+    assert await connector.research_video(VideoResearchRequest(
+        topic="Bicycle chain", audience="beginners", language="en", region="GB", questions=(),
+    )) == []
