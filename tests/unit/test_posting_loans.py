@@ -101,19 +101,28 @@ async def test_a_call_that_goes_on_after_waking_is_ended_at_once(tmp_path: Path)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("how", ["read", "write"])
+@pytest.mark.parametrize("how", ["read", "write", "write, and sleep while it is kept"])
 async def test_a_place_that_turns_to_its_notes_before_it_posts_cannot_post_after_waking(tmp_path: Path, how: str) -> None:
     posts = 0
 
     class Careful(ScriptedPlace):
         async def send(self, post: Post, key: str, notes: Notes) -> Standing:
             nonlocal posts
-            desk.clock.forward(hours=1)
+            if "while" not in how:
+                desk.clock.forward(hours=1)
             await (notes.read() if how == "read" else notes.write("posting", "now"))
             posts += 1
             return LIVE
 
     desk = Desk(tmp_path, Careful(look=NOT_THERE))
+    keep = desk.ledger.note
+
+    async def note(row: Any, name: str, value: str) -> None:
+        await keep(row, name, value)
+        if "while" in how:
+            desk.clock.forward(hours=1)
+
+    desk.ledger.note = note  # type: ignore[method-assign]
     await desk.plan()
     assert ((await desk.after()).state, posts) == ("sending", 0)
 

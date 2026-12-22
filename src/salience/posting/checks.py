@@ -12,7 +12,7 @@ from typing import Literal, NamedTuple
 from salience.posting import rules
 from salience.posting.contracts import Place, PlaceBroken, PlaceCard, Post
 from salience.posting.ledger import Ledger, Row, file_digest, post_digest
-from salience.posting.loans import Ask, ask
+from salience.posting.loans import Ask, Asking
 
 logger = logging.getLogger(__name__)
 
@@ -42,11 +42,13 @@ class Checks:
         places: Mapping[str, Place],
         ledger: Ledger,
         clock: Callable[[], datetime],
+        asking: Asking,
         call_seconds: float,
     ) -> None:
         self._places = places
         self._ledger = ledger
         self._clock = clock
+        self._asking = asking
         self._call_seconds = call_seconds
 
     async def problems(self, post: Post, place_ids: Iterable[str]) -> tuple[Problem, ...]:
@@ -58,7 +60,7 @@ class Checks:
         if place is None:
             return [Problem(place_id, NOT_SET_UP)]
         try:
-            found = await self.obstacles(place, post, ask)
+            found = await self.obstacles(place, post, self._asking.ask)
         except Exception as error:
             logger.error("Checking a place had a fault of its own (%s).", type(error).__name__)
             return [Problem(place_id, f"{place.card.name} could not be checked because of a fault in this system.")]
@@ -80,7 +82,7 @@ class Checks:
             if sentence not in broken:
                 found.append(Obstacle(sentence, "passing", self._until_room(card, sent)))
         try:
-            usable = await ask(card.name, place.check, self._call_seconds)
+            usable = await ask(card, place.check, self._call_seconds)
             if usable.problem is not None:
                 kind: Literal["setup", "passing"] = "setup" if usable.cause == "needs_setup" else "passing"
                 found.append(Obstacle(usable.problem, kind, usable.wait_seconds))
@@ -88,10 +90,10 @@ class Checks:
                 sentence = f"{card.name} is connected as {usable.account} now, but the yes was for {row.account}."
                 found.append(Obstacle(sentence, "final"))
             else:
-                says = await ask(card.name, lambda: place.problems(post), self._call_seconds)
+                says = await ask(card, lambda: place.problems(post), self._call_seconds)
                 found += [Obstacle(sentence, "final") for sentence in says]
         except PlaceBroken as broken_place:
-            found.append(Obstacle(str(broken_place), "passing"))
+            found.append(Obstacle(str(broken_place), "passing", broken_place.wait_seconds))
         return found
 
     async def _sent_lately(self, card: PlaceCard, row: Row | None) -> list[datetime]:

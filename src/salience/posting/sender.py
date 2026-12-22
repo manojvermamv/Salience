@@ -24,7 +24,7 @@ from salience.posting import outcomes
 from salience.posting.checks import NOT_SET_UP, Checks, Obstacle, Problem
 from salience.posting.contracts import Notes, Place, PlaceBroken, PlaceCard, Post, Standing
 from salience.posting.ledger import ACTIVE, STOPPED, InTheWay, Ledger, LoanLost, Purpose, Row, cancelled, with_new_key
-from salience.posting.loans import Ask, Loan, LoanNotes, ask, lent, once
+from salience.posting.loans import Ask, Asking, Loan, LoanNotes, lent, once
 from salience.posting.outcomes import SOME_PLACE, Written
 
 __all__ = ["Problem", "Sender"]
@@ -36,14 +36,6 @@ GONE = ("not_there", "removed")
 # Rows for which this program has a call of `send` open, whichever sender made it. After a long sleep the loan of such
 # a row may be over while its call still goes on.
 _SENDING: set[str] = set()
-
-
-class _Unanswered(PlaceBroken):
-    """The place could not be asked, and may have said when to try again."""
-
-    def __init__(self, sentence: str, wait_seconds: float | None = None) -> None:
-        super().__init__(sentence)
-        self.wait_seconds = wait_seconds
 
 
 class Sender:
@@ -71,7 +63,8 @@ class Sender:
         self._call_seconds = call_seconds
         self._loan_seconds = loan_seconds
         self._at_once = at_once
-        self._checks = Checks(places, ledger, clock, call_seconds)
+        self._asking = Asking(clock)
+        self._checks = Checks(places, ledger, clock, self._asking, call_seconds)
         self._sending = _SENDING
         # Posts to one place are counted and begun one after the other, so that a day's limit holds among them.
         self._begin_in: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
@@ -171,7 +164,7 @@ class Sender:
         if handle is None:
             raise ValueError(f"This is not the address of a post on {name}.")
         try:
-            standing = await self._where(place, replace(row, handle=handle), ask, _NoNotes())
+            standing = await self._where(place, replace(row, handle=handle), self._asking.ask, _NoNotes())
         except PlaceBroken:
             standing = Standing(state="unknown")
         if standing.state in GONE:
@@ -203,7 +196,9 @@ class Sender:
         if purpose == "send" and row_id in self._sending:
             return False
         try:
-            async with lent(self._ledger, row_id, purpose, self._loan_seconds, self._clock) as loan:
+            async with lent(
+                self._ledger, row_id, purpose, self._loan_seconds, self._clock, self._asking
+            ) as loan:
                 if loan is None:
                     return False
                 row = loan.row
@@ -237,15 +232,15 @@ class Sender:
     async def _where(self, place: Place, row: Row, ask: Ask, notes: Notes) -> Standing:
         """Where the row's post stands. Raises PlaceBroken when the place cannot say."""
         name = place.card.name
-        usable = await ask(name, place.check, self._call_seconds)
+        usable = await ask(place.card, place.check, self._call_seconds)
         if usable.problem is not None:
-            raise _Unanswered(usable.problem, usable.wait_seconds)
+            raise PlaceBroken(usable.problem, wait_seconds=usable.wait_seconds)
         if usable.account != row.account:
             # Another account does not see the post, so "not there" would prove nothing.
-            raise _Unanswered(f"{name} is connected as {usable.account} now, but the video was sent as {row.account}.")
+            raise PlaceBroken(f"{name} is connected as {usable.account} now, but the video was sent as {row.account}.")
         since = row.sent_at or row.planned_at
         return await ask(
-            name, lambda: place.look(row.post, row.key, notes, row.handle, since), self._call_seconds
+            place.card, lambda: place.look(row.post, row.key, notes, row.handle, since), self._call_seconds
         )
 
     # --- Sending
@@ -311,7 +306,7 @@ class Sender:
         if by_key:
             return row
         if broken is not None:
-            return outcomes.unanswered(row, name, now, str(broken), _wait_of(broken))
+            return outcomes.unanswered(row, name, now, str(broken), broken.wait_seconds)
         return outcomes.owner_asked(row, name, now, standing.reason, standing.could_be)
 
     def _begin(self, row: Row, card: PlaceCard, *, new_try: bool) -> Row | Written:
@@ -337,14 +332,14 @@ class Sender:
             # Past this time the key no longer protects from a second post, so the call must be over by then.
             seconds = min(seconds, self._key_left(row, place.card))
         standing = Standing(state="unknown")
-        sentence = f"{name} did not say whether it has the video."
+        sentence, wait_seconds = f"{name} did not say whether it has the video.", None
         self._sending.add(row.row_id)
         try:
-            standing = await loan.ask(name, lambda: place.send(row.post, row.key, LoanNotes(loan)), seconds)
+            standing = await loan.ask(place.card, lambda: place.send(row.post, row.key, LoanNotes(loan)), seconds)
         except PlaceBroken as broken:
-            sentence = str(broken)
+            sentence, wait_seconds = str(broken), broken.wait_seconds
             if certain and not broken.may_have_sent and not loan.over:
-                return await loan.save(*self._unsent(row, before, name, sentence))
+                return await loan.save(*self._unsent(row, before, name, broken))
         finally:
             self._sending.discard(row.row_id)
         now = self._clock()
@@ -354,17 +349,17 @@ class Sender:
             row = outcomes.known(row, standing)
             return await loan.give_back(outcomes.later(replace(row, looks=0), now, row.reason)[0])
         if standing.state in ("unknown", "not_there"):
-            return await loan.save(*outcomes.later(row, now, sentence))
+            return await loan.save(*outcomes.later(row, now, sentence, wait_seconds))
         if standing.state == "refused" and not certain:
             # It says no to this call. The one before may still have put the video there.
             return await loan.save(*outcomes.owner_asked(row, name, now, standing.reason))
         await loan.save(*outcomes.recorded(row, name, now, standing))
 
-    def _unsent(self, row: Row, before: Row, name: str, sentence: str) -> Written:
+    def _unsent(self, row: Row, before: Row, name: str, broken: PlaceBroken) -> Written:
         """Nothing got there, so this does not count as a try, and the waits go on growing."""
         row = replace(row, state="planned", tries=row.tries - 1, looks=before.looks, sent_at=before.sent_at)
         row = replace(row, key_since=before.key_since if row.key == before.key else None)
-        return outcomes.waiting(row, name, self._clock(), Obstacle(sentence, "passing"))
+        return outcomes.waiting(row, name, self._clock(), Obstacle(str(broken), "passing", broken.wait_seconds))
 
     def _key_left(self, row: Row, card: PlaceCard) -> float:
         """For how many seconds from now the row's key still makes a repeated send safe."""
@@ -377,7 +372,7 @@ class Sender:
         row = loan.row
         place = self._places.get(row.place_id)
         if place is None:
-            return await loan.save(*self._not_told(row, SOME_PLACE, _Unanswered(NOT_SET_UP)))
+            return await loan.save(*self._not_told(row, SOME_PLACE, PlaceBroken(NOT_SET_UP)))
         name = place.card.name
         if row.state == "removing":
             return await loan.save(*await self._take_down_turn(loan, place))
@@ -396,15 +391,16 @@ class Sender:
         """The place could not be asked, or it cannot tell."""
         now = self._clock()
         broken = answer if isinstance(answer, PlaceBroken) else None
+        wait_seconds = broken.wait_seconds if broken is not None else None
         if row.state == "live":
-            return row, None
+            return outcomes.live(row, name, now, wait_seconds) if row.remark else (row, None)
         if row.state == "delivered":
-            return outcomes.delivered(row, name, now, _wait_of(broken), str(broken) if broken else None)
+            return outcomes.delivered(row, name, now, wait_seconds, str(broken) if broken else None)
         if isinstance(answer, Standing):
             return outcomes.owner_asked(row, name, now, answer.reason, answer.could_be)
         if row.state == "sending":
-            return outcomes.unanswered(row, name, now, str(broken), _wait_of(broken))
-        return outcomes.later(row, now, row.reason, _wait_of(broken))
+            return outcomes.unanswered(row, name, now, str(broken), wait_seconds)
+        return outcomes.later(row, now, row.reason, wait_seconds)
 
     async def _gone(self, row: Row, name: str) -> Written:
         """The place says that it has no such post."""
@@ -427,10 +423,10 @@ class Sender:
         try:
             if (await self._where(place, row, loan.ask, LoanNotes(loan))).state in GONE:
                 return outcomes.removed(row)
-            answer = await loan.ask(name, lambda: place.remove(handle), self._call_seconds)
+            answer = await loan.ask(place.card, lambda: place.remove(handle), self._call_seconds)
             after = await self._where(place, row, loan.ask, LoanNotes(loan))
         except PlaceBroken as broken:
-            return outcomes.later(row, self._clock(), str(broken), _wait_of(broken))
+            return outcomes.later(row, self._clock(), str(broken), broken.wait_seconds)
         if after.state in GONE:
             return outcomes.removed(row)
         return outcomes.still_there(row, name, self._clock(), answer, after)
@@ -444,10 +440,6 @@ class _NoNotes:
 
     async def write(self, name: str, value: str) -> None:
         return None
-
-
-def _wait_of(broken: PlaceBroken | None) -> float | None:
-    return broken.wait_seconds if isinstance(broken, _Unanswered) else None
 
 
 def _is_address(text: str) -> bool:

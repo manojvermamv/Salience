@@ -75,7 +75,8 @@ async def test_a_place_can_say_when_to_look_again(tmp_path: Path) -> None:
     assert row.next_look_at == desk.clock() + timedelta(seconds=40)
     forever = Standing(state="delivered", handle="1", wait_seconds=float("inf"))
     desk, row = await sent(tmp_path, ScriptedPlace(send=forever))
-    assert (row.state, row.next_look_at) == ("delivered", desk.clock() + timedelta(days=1))
+    # Never later than when the owner is to be told that it takes long.
+    assert (row.state, row.next_look_at) == ("delivered", desk.clock() + timedelta(hours=6))
 
 
 @pytest.mark.asyncio
@@ -85,6 +86,46 @@ async def test_a_place_that_cannot_be_asked_can_say_when_to_ask_again(tmp_path: 
         desk.place.usable = Usable(problem="Paper is busy.", cause="passing", wait_seconds=3600)
         row = await desk.after(seconds=5)
         assert row.next_look_at == desk.clock() + timedelta(hours=1)
+
+
+@pytest.mark.asyncio
+async def test_a_place_that_asked_to_be_left_alone_gets_no_call_until_then(tmp_path: Path) -> None:
+    """Not about another post either, nor from the publish gate."""
+    busy = PlaceBroken("Paper is asked too often.", wait_seconds=1800)
+    place = ScriptedPlace(send=[DELIVERED, LIVE], look=[busy, LIVE])
+    desk, first = await sent(tmp_path, place)
+    row = await desk.after(seconds=5)
+    assert (row.state, row.next_look_at) == ("delivered", desk.clock() + timedelta(seconds=1800))
+    calls = len(place.calls)
+    second = await desk.plan(cycle_id=await desk.new_cycle())
+    row = await desk.after(minutes=10)
+    assert (row.state, row.reason, row.next_look_at) == (
+        "planned", "Paper is asked too often.", desk.clock() + timedelta(minutes=20)
+    )
+    assert await desk.sender.preflight(row.post, ["paper"]) == (
+        Problem("paper", "Paper is asked too often.", passing=True),
+    )
+    assert (await desk.sender.take_down(first.row_id)).state == "removing"
+    await desk.after(minutes=19)
+    assert len(place.calls) == calls
+    place.now_look([LIVE, NOT_THERE])
+    await desk.after(minutes=1)
+    states = [(await desk.ledger.get(each.row_id)).state for each in (first, second)]
+    assert states == ["removed", "live"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sent_already", [False, True])
+async def test_a_send_that_broke_with_a_wait_is_taken_up_after_it(tmp_path: Path, sent_already: bool) -> None:
+    broken = PlaceBroken("Paper is asked too often.", may_have_sent=sent_already, wait_seconds=2 * 86_400)
+    desk, row = await sent(tmp_path, ScriptedPlace(send=[broken, LIVE], look=LIVE, same_key_seconds=10**7))
+    assert (row.state, row.next_look_at) == (
+        "sending" if sent_already else "planned", desk.clock() + timedelta(days=2)
+    )
+    calls = len(desk.place.calls)
+    await desk.after(days=2, seconds=-1)
+    assert len(desk.place.calls) == calls
+    assert (await desk.after(seconds=1)).state == "live"
 
 
 @pytest.mark.asyncio
@@ -157,29 +198,61 @@ async def test_the_owner_is_told_when_others_can_see_a_post_than_was_asked(tmp_p
     assert await desk.notices() == [("post_seen_by", sentence)]
 
 
-@pytest.mark.asyncio
-async def test_what_a_place_adds_to_its_yes_is_kept_and_told_once(tmp_path: Path) -> None:
-    says = "The captions could not be added."
-    delivered = Standing(state="delivered", handle="1", reason=says)
-    live = Standing(state="live", handle="1", reason=says)
-    desk, row = await sent(tmp_path, ScriptedPlace(send=delivered, look=[delivered, live, LIVE]))
-    assert (row.state, row.reason) == ("delivered", says)
-    assert await desk.notices() == [("post_remark", says)]
-    for state in ("delivered", "live"):
-        row = await desk.after(minutes=5)
-        assert (row.state, row.reason) == (state, says)
-    assert (await desk.sender.look(desk.row_id)).reason == says
-    assert len(await desk.notices()) == 1
+SAYS = "The captions could not be added yet."
+LIVE_BUT = Standing(state="live", handle="1", reason=SAYS)
 
 
 @pytest.mark.asyncio
-async def test_a_remark_and_a_different_audience_are_told_together(tmp_path: Path) -> None:
-    live = Standing(state="live", handle="1", reason="The captions could not be added.", who_can_see="only_me")
-    desk, row = await sent(tmp_path, ScriptedPlace(send=live))
-    sentence = (
-        "The captions could not be added. The video is on Paper, but only you can see it. It was meant for everyone."
-    )
-    assert row.reason == sentence and [says for _, says in await desk.notices()] == [sentence]
+async def test_what_a_place_could_not_do_yet_is_looked_at_for_a_day_and_then_told_once(tmp_path: Path) -> None:
+    """After 5, 15 and 60 minutes, then every 6 hours, and a last time when the day is over."""
+    delivered = Standing(state="delivered", handle="1", reason=SAYS)
+    desk, row = await sent(tmp_path, ScriptedPlace(send=delivered, look=LIVE_BUT))
+    assert (row.state, row.reason) == ("delivered", SAYS)
+    row = await desk.after(seconds=5)
+    assert (row.state, row.reason) == ("live", SAYS)
+    waits = [timedelta(minutes=5), timedelta(minutes=15), timedelta(minutes=60), *[timedelta(hours=6)] * 3]
+    waits.append(timedelta(days=1) - sum(waits, timedelta()))
+    for wait in waits:
+        assert await desk.notices() == [] and row.next_look_at == desk.clock() + wait
+        looks = desk.place.count("look")
+        row = await desk.after(seconds=wait.total_seconds())
+        assert (row.state, row.reason, desk.place.count("look")) == ("live", SAYS, looks + 1)
+    assert (row.next_look_at, await desk.notices()) == (None, [("post_remark", SAYS)])
+    assert (await desk.sender.look(desk.row_id)).reason == SAYS
+    assert (row.next_look_at, len(await desk.notices())) == (None, 1)
+
+
+@pytest.mark.asyncio
+async def test_a_place_that_mended_it_has_nothing_more_to_say(tmp_path: Path) -> None:
+    desk, row = await sent(tmp_path, ScriptedPlace(send=LIVE_BUT, look=[LIVE_BUT, NOT_SENT, LIVE]))
+    for minutes in (5, 15):
+        row = await desk.after(minutes=minutes)
+        assert (row.state, row.reason) == ("live", SAYS)
+    row = await desk.after(minutes=60)
+    assert (row.state, row.reason, row.next_look_at) == ("live", None, None)
+    await desk.after(days=2)
+    assert desk.place.count("look") == 3 and await desk.notices() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("look", [NOT_SENT, UNKNOWN, KeyError("x")])
+async def test_when_it_cannot_be_asked_for_a_day_the_owner_is_told_all_the_same(tmp_path: Path, look: Any) -> None:
+    desk, _ = await sent(tmp_path, ScriptedPlace(send=LIVE_BUT, look=look))
+    for _ in range(26):
+        row = await desk.after(hours=1)
+    assert (row.state, row.reason, row.next_look_at) == ("live", SAYS, None)
+    assert await desk.notices() == [("post_remark", SAYS)]
+
+
+@pytest.mark.asyncio
+async def test_a_different_audience_is_told_at_once_and_what_may_be_mended_only_later(tmp_path: Path) -> None:
+    live = Standing(state="live", handle="1", reason=SAYS, who_can_see="only_me")
+    desk, row = await sent(tmp_path, ScriptedPlace(send=live, look=live))
+    seen = "The video is on Paper, but only you can see it. It was meant for everyone."
+    assert row.reason == f"{SAYS} {seen}"
+    for _ in range(26):
+        await desk.after(hours=1)
+    assert await desk.notices() == [("post_seen_by", seen), ("post_remark", SAYS)]
 
 
 @pytest.mark.asyncio

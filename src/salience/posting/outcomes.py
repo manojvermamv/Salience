@@ -12,6 +12,7 @@ from datetime import datetime, timedelta
 from salience.posting.checks import DAY, Obstacle
 from salience.posting.contracts import Standing
 from salience.posting.ledger import LATEST, Notice, Row, with_new_key
+from salience.posting.loans import LONGEST_WAIT
 from salience.posting.rules import SEEN_BY
 
 Written = tuple[Row, Notice | None]
@@ -20,6 +21,9 @@ FIRST_WAITS = (5.0, 15.0, 60.0)  # seconds between looks that change nothing
 EVERY = 300.0  # and from then on
 SELDOM = 3600.0  # once the owner was asked to do it by hand
 TRY_AGAIN_AFTER = (3600.0, 7200.0, 14400.0)
+MEND_AFTER = (300.0, 900.0, 3600.0)  # between looks at a live post that lacks something, which a look may mend
+MEND_EVERY = 6 * 3600.0
+MEND_FOR = timedelta(days=1)
 SLOW = timedelta(hours=6)
 # About an hour of tries or looks. Nothing is given up after less, also when the system was off for days before.
 MANY = 15
@@ -34,10 +38,10 @@ _CONTROL = {**dict.fromkeys(range(32)), ord("\t"): " ", ord("\n"): " "}
 
 
 def next_time(now: datetime, looks: int, wait_seconds: float | None = None) -> datetime:
-    """When to do something again. A place's own wish is followed up to a day, so no answer can lose a row."""
+    """When to do something again. A place's own wish is followed up to a week, so no answer can lose a row."""
     if wait_seconds is None:
         wait_seconds = FIRST_WAITS[looks] if looks < len(FIRST_WAITS) else EVERY
-    return now + timedelta(seconds=min(wait_seconds, DAY.total_seconds()))
+    return now + timedelta(seconds=min(wait_seconds, LONGEST_WAIT))
 
 
 def too_late(row: Row, at: datetime) -> bool:
@@ -159,7 +163,12 @@ def owner_asked(
 def faulty(row: Row, name: str, now: datetime) -> Written:
     """An error of our own came up while the row was worked on. The third in a row is told."""
     faults = row.faults + 1
-    row = replace(row, faults=faults, next_look_at=None if row.state == "live" else next_time(now, MANY))
+    if row.state == "live":
+        # It is there. All that can be missing is something that a look may mend.
+        if faults >= FAULTS or row.next_look_at is None:
+            return replace(row, faults=faults, next_look_at=None), _lacks(row)
+        return replace(row, faults=faults, next_look_at=next_time(now, MANY)), None
+    row = replace(row, faults=faults, next_look_at=next_time(now, MANY))
     if faults != FAULTS:
         return row, None
     begin = f"Something unexpected went wrong {FAULTS} times in a row"
@@ -182,7 +191,7 @@ def recorded(row: Row, name: str, now: datetime, standing: Standing) -> Written:
     if standing.state == "delivered":
         return delivered(row, name, now, standing.wait_seconds)
     if standing.state == "live":
-        return live(row, name, now)
+        return live(row, name, now, standing.wait_seconds)
     if standing.state == "removed":
         return replace(
             row, state="removed", reason=f"{name} says that the video was taken down.", next_look_at=None
@@ -193,14 +202,14 @@ def recorded(row: Row, name: str, now: datetime, standing: Standing) -> Written:
 
 
 def known(row: Row, standing: Standing) -> Row:
-    """The row with what the place told beside the state. What it no longer mentions stays as it was."""
+    """The row with what the place told beside the state. A handle or address that it leaves out stays as it was."""
     there = standing.state in ("delivered", "live")
     return replace(
         row,
         handle=standing.handle or row.handle,
         address=standing.address or row.address,
         who_can_see=standing.who_can_see or row.who_can_see,
-        remark=plain(standing.reason) if there and standing.reason else row.remark,
+        remark=(plain(standing.reason) if standing.reason else None) if there else row.remark,
     )
 
 
@@ -210,18 +219,21 @@ def delivered(
     new = row.state != "delivered"
     looks = 0 if new else row.looks
     since = now if new or row.delivered_at is None else row.delivered_at
-    reason = row.remark
-    notice = Notice("post_remark", reason) if reason and new else None
+    reason, notice = row.remark, None
     if now - since >= SLOW:
         slow = f"{capital(name)} has had the video for more than 6 hours and "
         reason = slow + (f"cannot be asked about it. {not_asked}" if not_asked else "is not done with it yet.")
         told = row.told is not None and row.told.startswith(slow)
         notice = None if told else Notice("post_slow", reason)
+    at = next_time(now, looks, wait_seconds)
+    if now - since < SLOW:
+        at = min(at, since + SLOW)  # However long the place wants to take, the owner is told in time.
     row = replace(row, state="delivered", delivered_at=since, reason=reason, looks=looks + 1)
-    return replace(row, next_look_at=next_time(now, looks, wait_seconds)), notice
+    return replace(row, next_look_at=at), notice
 
 
-def live(row: Row, name: str, now: datetime) -> Written:
+def live(row: Row, name: str, now: datetime, wait_seconds: float | None = None) -> Written:
+    """There. What the place could not do yet is looked at for a day, because a look may mend it, and then told."""
     asked = row.post.who_can_see
     seen = None
     if row.who_can_see not in (None, asked):
@@ -230,12 +242,23 @@ def live(row: Row, name: str, now: datetime) -> Written:
             f"It was meant for {SEEN_BY[asked]}."
         )
     reason = " ".join(part for part in (row.remark, seen) if part) or None
-    notice = None
-    if reason is not None and reason != row.reason:
-        notice = Notice("post_seen_by" if seen else "post_remark", reason)
-    return replace(
-        row, state="live", live_at=row.live_at or now, reason=reason, looks=0, next_look_at=None
-    ), notice
+    notice = Notice("post_seen_by", seen) if seen and seen not in (row.reason or "") else None
+    looks = 0 if row.state != "live" else row.looks
+    since = row.live_at or now
+    at = None
+    if row.remark and now - since < MEND_FOR:
+        wait = MEND_AFTER[looks] if looks < len(MEND_AFTER) else MEND_EVERY
+        at = min(now + timedelta(seconds=wait), since + MEND_FOR)
+        if wait_seconds is not None:
+            at = max(at, next_time(now, 0, wait_seconds))
+    elif row.remark:
+        notice = notice or _lacks(row)
+    row = replace(row, state="live", live_at=since, reason=reason, looks=looks + 1, next_look_at=at)
+    return row, notice
+
+
+def _lacks(row: Row) -> Notice | None:
+    return Notice("post_remark", row.remark) if row.remark else None
 
 
 # --- Taking down

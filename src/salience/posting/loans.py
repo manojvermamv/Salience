@@ -16,40 +16,78 @@ from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Protocol, TypeVar
 
-from salience.posting.contracts import PlaceBroken
+from salience.posting.contracts import PlaceBroken, PlaceCard, Usable
 from salience.posting.ledger import Ledger, LoanLost, Notice, Purpose, Row
 
 T = TypeVar("T")
+LONGEST_WAIT = 7 * 86_400.0  # seconds; what a place asks for beyond that is not believed
 
 
 class Ask(Protocol):
     """Call a place, for a limited time. Whatever takes too long ends as PlaceBroken."""
 
-    def __call__(self, name: str, call: Callable[[], Awaitable[T]], seconds: float) -> Awaitable[T]: ...
+    def __call__(self, card: PlaceCard, call: Callable[[], Awaitable[T]], seconds: float) -> Awaitable[T]: ...
 
 
-async def ask(name: str, call: Callable[[], Awaitable[T]], seconds: float) -> T:
-    """Call a place about no row in particular."""
-    async with _limited(name, seconds):
-        return await call()
+class Asking:
+    """Calls to places, about a row or not. A place that asked to be left alone is not called until then."""
 
+    def __init__(self, clock: Callable[[], datetime]) -> None:
+        self._clock = clock
+        self._rests: dict[str, tuple[datetime, float, str]] = {}  # until when, how long that was, and its words
 
-@asynccontextmanager
-async def _limited(name: str, seconds: float) -> AsyncIterator[asyncio.Timeout]:
-    try:
-        async with asyncio.timeout(seconds) as limit:
-            yield limit
-    except TimeoutError:
-        raise PlaceBroken(f"{name} did not answer in time.", may_have_sent=True) from None
+    async def ask(self, card: PlaceCard, call: Callable[[], Awaitable[T]], seconds: float) -> T:
+        """Call a place about no row in particular."""
+        async with self.limited(card, seconds):
+            return self.heard(card, await call())
+
+    @asynccontextmanager
+    async def limited(self, card: PlaceCard, seconds: float) -> AsyncIterator[asyncio.Timeout]:
+        self._leave_alone(card)
+        try:
+            async with asyncio.timeout(seconds) as limit:
+                yield limit
+        except TimeoutError:
+            raise PlaceBroken(f"{card.name} did not answer in time.", may_have_sent=True) from None
+        except PlaceBroken as broken:
+            self._rest(card, broken.wait_seconds, str(broken))
+            raise
+
+    def heard(self, card: PlaceCard, answer: T) -> T:
+        """An answer, after taking note of a wish to be left alone in it."""
+        if isinstance(answer, Usable) and answer.problem is not None:
+            self._rest(card, answer.wait_seconds, answer.problem)
+        return answer
+
+    def _rest(self, card: PlaceCard, seconds: float | None, sentence: str) -> None:
+        if seconds:
+            seconds = min(seconds, LONGEST_WAIT)
+            self._rests[card.place_id] = (self._clock() + timedelta(seconds=seconds), seconds, sentence)
+
+    def _leave_alone(self, card: PlaceCard) -> None:
+        until, asked, sentence = self._rests.get(card.place_id, (None, 0.0, ""))
+        if until is None:
+            return
+        left = (until - self._clock()).total_seconds()
+        if 0 < left <= asked:  # More than it asked for means that the clock was set back.
+            raise PlaceBroken(sentence, wait_seconds=left)
+        del self._rests[card.place_id]
 
 
 class Loan:
     """A row that this worker has for now. `row` is the row as it was lent, or as its send began."""
 
     def __init__(
-        self, ledger: Ledger, row: Row, seconds: float, clock: Callable[[], datetime], since: tuple[datetime, float]
+        self,
+        ledger: Ledger,
+        row: Row,
+        seconds: float,
+        clock: Callable[[], datetime],
+        asking: Asking,
+        since: tuple[datetime, float],
     ) -> None:
         self.row = row
+        self._asking = asking
         self._ledger = ledger
         self._seconds = seconds
         self._clock = clock
@@ -61,13 +99,13 @@ class Loan:
     def over(self) -> bool:
         return self._lost or self._clock() >= self._wall_end or time.monotonic() >= self._steady_end
 
-    async def ask(self, name: str, call: Callable[[], Awaitable[T]], seconds: float) -> T:
+    async def ask(self, card: PlaceCard, call: Callable[[], Awaitable[T]], seconds: float) -> T:
         """Call a place about the row. Raises LoanLost instead of calling when the loan no longer holds."""
         await self.check()
-        async with _limited(name, seconds) as limit:
+        async with self._asking.limited(card, seconds) as limit:
             self._limit = limit
             try:
-                return await call()
+                return self._asking.heard(card, await call())
             finally:
                 self._limit = None
 
@@ -82,6 +120,8 @@ class Loan:
             self._lost = True
             raise
         self._count_from(since)
+        if self.over:  # It may have slept while it asked.
+            raise LoanLost
 
     async def start(self, row: Row) -> Row | None:
         """Put on record that the row is being sent. None when its cycle may not send it."""
@@ -98,6 +138,8 @@ class Loan:
         if self.over:
             raise LoanLost
         await self._ledger.note(self.row, name, value)
+        if self.over:
+            raise LoanLost
 
     async def save(self, row: Row, notice: Notice | None = None) -> None:
         """Write down what was found out, and give the row back."""
@@ -139,7 +181,7 @@ def once(row: Row, notice: Notice | None) -> tuple[Row, Notice | None]:
 
 @asynccontextmanager
 async def lent(
-    ledger: Ledger, row_id: str, purpose: Purpose, seconds: float, clock: Callable[[], datetime]
+    ledger: Ledger, row_id: str, purpose: Purpose, seconds: float, clock: Callable[[], datetime], asking: Asking
 ) -> AsyncIterator[Loan | None]:
     """The row for as long as the block runs, or None when it is not to be had."""
     since = _now(clock)  # Before it is asked for, so that our end of the loan is never later than the ledger's.
@@ -147,7 +189,7 @@ async def lent(
     if row is None:
         yield None
         return
-    loan = Loan(ledger, row, seconds, clock, since)
+    loan = Loan(ledger, row, seconds, clock, asking, since)
     keeper = asyncio.create_task(loan.keep())
     try:
         yield loan
