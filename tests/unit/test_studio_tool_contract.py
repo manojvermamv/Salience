@@ -502,6 +502,21 @@ async def test_a_bad_free_tool_is_caught_by_the_rule_it_breaks(
     assert caught.value.rule == rule, caught.value
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("tool", "says"),
+    [
+        (CheckSpeaks, "`check` started a job"),
+        (PlanSpeaks, "`plan` started a job"),
+        (LookSpeaksAgain, "`look` started a job"),
+        (CheckBreaks, "`check` broke: It does not know how it is."),
+    ],
+)
+async def test_the_call_at_fault_is_named(tool: type[FreeVoice], says: str, tmp_path: Path) -> None:
+    with pytest.raises(RuleBroken, match=says):
+        await try_voice(tool, tmp_path)
+
+
 class OneCardShort(Letterer):
     async def look(self, job_id: str, out_dir: Path) -> Job:
         job = await super().look(job_id, out_dir)
