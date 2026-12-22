@@ -463,6 +463,47 @@ async def test_incomplete_first_brief_is_refused_plainly(assignment: str) -> Non
     assert brief_rows(run.program_id) == rows
 
 
+# Each strategic-package field the brief is assembled from, with a value of the wrong kind.
+PACKAGE_FIELDS = {
+    "target_audience": "42",
+    "audience_problem_or_desire": "42",
+    "promise": "42",
+    "format": "null",
+    "opening_visual_concept": "[]",
+    "risk_notes": '"a note, not a list"',
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", sorted(PACKAGE_FIELDS))
+@pytest.mark.parametrize("damage", ["missing", "wrong-kind"])
+async def test_strategic_package_field_missing_or_of_the_wrong_kind_is_refused(field: str, damage: str) -> None:
+    run = await research_records("Drainage stops root rot.")
+    if damage == "missing":
+        edit_first_brief(run, "content #- %s::text[]", ["strategic_package", field])
+    else:
+        edit_first_brief(
+            run, "jsonb_set(content, %s::text[], %s::jsonb)", ["strategic_package", field], PACKAGE_FIELDS[field]
+        )
+    rows = brief_rows(run.program_id)
+
+    with pytest.raises(CheckedBriefUnavailable) as error:
+        await checked(run)
+
+    assert str(error.value) == "the research run's brief is incomplete"
+    assert brief_rows(run.program_id) == rows
+
+
+@pytest.mark.asyncio
+async def test_damaged_claim_data_is_a_real_error_not_an_incomplete_brief() -> None:
+    run = await research_records("Drainage stops root rot.")
+    with psycopg.connect(DATABASE_URL) as connection:
+        connection.execute("UPDATE claims SET provenance = '42'::jsonb WHERE id = %s", (run.claim_ids[0],))
+
+    with pytest.raises(TypeError):
+        await checked(run)
+
+
 async def real_research_run(*, video: bool) -> ResearchRun:
     """Run the intelligence workflow itself, so the first brief is exactly what research writes."""
     niche = "Desk Plant Care" if video else "Urban gardening"

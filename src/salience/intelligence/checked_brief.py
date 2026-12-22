@@ -94,21 +94,19 @@ class _ResearchBrief:
     research_plan: dict[str, object] | None
 
     def assemble(self, claims: list[tuple[str, ClaimInput]]) -> ContentBriefInput:
-        try:
-            return ContentBriefAssembler().create(
-                program_id=self.program_id,
-                opportunity_id=self.opportunity_id,
-                opportunity=self.opportunity,
-                package_id=self.package_id,
-                package=self.package,
-                strategy_version_id=self.strategy_version_id,
-                claims=claims,
-                video_intent=self.video_intent,
-                research_plan=self.research_plan,
-            )
-        except (KeyError, TypeError):
-            # The stored strategic package lacks a field (or has one of the wrong kind) the brief is made from.
-            raise CheckedBriefUnavailable(BRIEF_INCOMPLETE) from None
+        # The package fields the assembler reads were checked when the first brief was read, so an error here is
+        # a code or claim-data problem and is raised as it is.
+        return ContentBriefAssembler().create(
+            program_id=self.program_id,
+            opportunity_id=self.opportunity_id,
+            opportunity=self.opportunity,
+            package_id=self.package_id,
+            package=self.package,
+            strategy_version_id=self.strategy_version_id,
+            claims=claims,
+            video_intent=self.video_intent,
+            research_plan=self.research_plan,
+        )
 
 
 async def _research_brief(repository: IntelligenceRepository, research_brief_id: str) -> _ResearchBrief:
@@ -213,8 +211,13 @@ async def _current_claims(
     ]
 
 
+# The strategic-package fields the brief assembler reads: text fields it copies, and the package's risk notes.
+PACKAGE_TEXT_FIELDS = ("target_audience", "audience_problem_or_desire", "promise", "format", "opening_visual_concept")
+
+
 def _first_brief_content(content: object) -> tuple[str, list[str], dict[str, Any]]:
-    """The first brief's topic, signal ids and strategic package; refused plainly when one is missing."""
+    """The first brief's topic, signal ids and strategic package; refused plainly when one is missing or a
+    package field the brief is assembled from is missing or of the wrong kind."""
     if not isinstance(content, dict):
         raise CheckedBriefUnavailable(BRIEF_INCOMPLETE)
     topic = content.get("topic")
@@ -222,7 +225,19 @@ def _first_brief_content(content: object) -> tuple[str, list[str], dict[str, Any
     strategic_package = content.get("strategic_package")
     if not isinstance(topic, str) or not isinstance(signal_ids, list) or not isinstance(strategic_package, dict):
         raise CheckedBriefUnavailable(BRIEF_INCOMPLETE)
+    if not _complete_package(strategic_package):
+        raise CheckedBriefUnavailable(BRIEF_INCOMPLETE)
     return topic, list(signal_ids), strategic_package
+
+
+def _complete_package(package: dict[str, Any]) -> bool:
+    """Whether the package has every field the brief assembler reads, each of the kind it reads."""
+    risk_notes = package.get("risk_notes")
+    return (
+        all(isinstance(package.get(field), str) for field in PACKAGE_TEXT_FIELDS)
+        and isinstance(risk_notes, list)
+        and all(isinstance(note, str) for note in risk_notes)
+    )
 
 
 def _video_intent(content: dict[str, Any]) -> VideoIntent | None:
