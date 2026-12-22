@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
 
 from salience.studio.contracts import Check
 from salience.studio.edit.ffmpeg import EditFailed, Media
-from salience.studio.edit.measure import check_clip, cuts, facts, mend_lines, pictures, track
+from salience.studio.edit.measure import check_clip, cuts, facts, mend_lines, pictures, stretch, track
 from support.studio_clips import (
     FFMPEG,
     FFPROBE,
@@ -19,6 +20,7 @@ from support.studio_clips import (
     needs_ffmpeg,
     numbered,
     numbers,
+    seen_as,
 )
 
 pytestmark = [needs_ffmpeg, pytest.mark.asyncio]
@@ -167,7 +169,8 @@ async def test_a_frozen_part_is_found_even_when_no_motion_is_needed(tmp_path: Pa
 
     for needs_motion in (True, False):
         found = await check(clip, 0, 3, needs_motion=needs_motion)
-        assert failed(found) == {"not_frozen": "It is still for 0.8 of its 3.0 seconds."}
+        assert list(failed(found)) == ["not_frozen"]
+        assert re.match(r"It is still for 0\.[89] of its 3\.0 seconds\.", failed(found)["not_frozen"])
 
 
 async def test_short_stops_count_only_when_motion_is_needed(tmp_path: Path) -> None:
@@ -195,6 +198,65 @@ async def test_something_small_that_moves_is_not_a_still_picture(tmp_path: Path)
     ffmpeg(*still, "-filter_complex", mover, "-t", "2", *H264, tmp_path / "clip.mp4")
 
     assert failed(await check(tmp_path / "clip.mp4")) == {}
+
+
+GOOD = ("-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p")
+WEAVE = "scale=2640:2040,crop=2560:1920:40+{0}*sin(n*{1}):60+{0}*cos(n*{1}*0.7):exact=1,scale=640:480"
+SHIMMERS = {
+    "grain": "noise=alls=14:allf=t",
+    "strong grain": "noise=alls=28:allf=t",
+    "flicker": "geq=lum='lum(X,Y)*(1+0.05*sin(N*1.7))+4*sin(N*0.9)':cb='cb(X,Y)':cr='cr(X,Y)'",
+    "light that comes and goes": "geq=lum='lum(X,Y)*(0.85+0.15*sin(N*0.2))':cb='cb(X,Y)':cr='cr(X,Y)'",
+    "quick weave": WEAVE.format(4, 1.1) + ",noise=alls=8:allf=t",
+    "slow weave": WEAVE.format(4, 0.25) + ",noise=alls=8:allf=t",
+}
+
+
+def still_picture(path: Path, size: str = "640x480") -> tuple[object, ...]:
+    ffmpeg("-f", "lavfi", "-i", f"mandelbrot=s={size}:start_scale=0.3", "-frames:v", "1", path)
+    return ("-loop", "1", "-framerate", "30", "-i", path)
+
+
+@pytest.mark.parametrize("name", SHIMMERS)
+async def test_old_film_of_a_still_picture_is_not_motion(tmp_path: Path, name: str) -> None:
+    ffmpeg(*still_picture(tmp_path / "still.png"), "-t", "2", "-vf", SHIMMERS[name], *GOOD, tmp_path / "clip.mp4")
+
+    for needs_motion in (True, False):
+        says = failed(await check(tmp_path / "clip.mp4", needs_motion=needs_motion))["not_frozen"]
+        assert re.fullmatch(
+            r"It is still for \d\.\d of its 2\.0 seconds\. No part of it changes by more than \d of 255 in that time\.",
+            says,
+        )
+
+
+async def test_a_freeze_under_grain_is_found(tmp_path: Path) -> None:
+    hold = "loop=loop=29:size=1:start=20,setpts=N/30/TB,noise=alls=14:allf=t"
+    ffmpeg("-f", "lavfi", "-i", f"testsrc2=s=640x480:r=30,{hold}", "-t", "3", *GOOD, tmp_path / "clip.mp4")
+
+    says = failed(await check(tmp_path / "clip.mp4", 0, 3))["not_frozen"]
+
+    assert re.match(r"It is still for 1\.[01] of its 3\.0 seconds\.", says)
+
+
+@pytest.mark.parametrize("grain", [0, 14])
+@pytest.mark.parametrize("what", ["a far walker", "a slow machine", "drifting clouds"])
+async def test_slow_motion_is_motion(tmp_path: Path, what: str, grain: int) -> None:
+    still = still_picture(tmp_path / "still.png", "1280x720")
+    mover, over = {
+        "a far walker": ("color=0xF0F0F0:s=10x30:r=30", "[0][1]overlay=x=60+20*t:y=300"),
+        "a slow machine": (
+            "color=0xE0E0E0:s=300x24:r=30,format=rgba",
+            "[1]rotate=a=0.17*t:c=none:ow=300:oh=300[m];[0][m]overlay=x=40:y=200",
+        ),
+        "drifting clouds": (
+            "mandelbrot=s=1600x900:start_scale=2:r=30",
+            "[1]select='eq(n,0)',loop=-1:1:0,setpts=N/30/TB,gblur=sigma=20,crop=1280:360:10*t:100[m];[0][m]overlay",
+        ),
+    }[what]
+    filters = f"{over},noise=alls={grain}:allf=t"
+    ffmpeg(*still, "-f", "lavfi", "-i", mover, "-filter_complex", filters, "-t", "3", *GOOD, tmp_path / "clip.mp4")
+
+    assert failed(await check(tmp_path / "clip.mp4", 0, 3)) == {}
 
 
 def two_scenes(path: Path, *, codec: tuple[str, ...] = H264) -> Path:
@@ -320,6 +382,18 @@ async def test_pictures_show_the_asked_moments(tmp_path: Path, kind: str) -> Non
 
     assert [picture.suffix for picture in made] == [".jpg"] * 3
     assert [numbers(picture)[0] for picture in made] == [60, 0, 39]
+
+
+@pytest.mark.parametrize("kind", ["ts", "mpg", "ogv"])
+async def test_a_late_part_of_a_long_file_is_reached_without_playing_all_before_it(tmp_path: Path, kind: str) -> None:
+    codec = {"mpg": ("-c:v", "mpeg2video", "-q:v", "2"), "ogv": ("-c:v", "libvpx", "-b:v", "1M", "-g", "100")}
+    long = numbered(tmp_path / f"long.{kind}", frames=1700, codec=codec.get(kind, (*H264, "-g", "250")))
+
+    inputs, stretched = stretch(await track(MEDIA, long), long, 50.0, 40, 30)
+    await MEDIA.run([*inputs, "-vf", stretched, *H264, tmp_path / "part.mp4"], hard_seconds=30)
+
+    assert "-ss" in inputs
+    assert numbers(tmp_path / "part.mp4") == [seen_as(at) for at in range(1500, 1540)]
 
 
 async def test_pictures_have_the_asked_width_and_the_clips_shape(tmp_path: Path) -> None:

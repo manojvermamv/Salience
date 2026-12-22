@@ -18,6 +18,7 @@ from salience.studio.edit.master import (
     Music,
     Speech,
     _Progress,
+    clear_unused,
     frame_for,
     render_master,
 )
@@ -32,6 +33,7 @@ from support.studio_clips import (
     ffprobe,
     grey_levels,
     level,
+    loud,
     moving,
     moving_bar,
     needs_ffmpeg,
@@ -58,7 +60,7 @@ async def render(tmp_path: Path, *shots: CutShot, media: Media = MEDIA, **more: 
 
 
 def cache_of(tmp_path: Path) -> dict[str, tuple[str, int]]:
-    """Every file kept for later, with its hash and when it was written."""
+    """Every file kept for later, with its hash and when it was made."""
     return {path.name: (sha256(path), path.stat().st_mtime_ns) for path in (tmp_path / "cache").iterdir()}
 
 
@@ -524,22 +526,71 @@ async def test_a_disk_that_fills_up_half_way_keeps_what_is_finished(tmp_path: Pa
     assert nothing_half_done(tmp_path)
 
 
+def make_old(path: Path, days: float) -> None:
+    then = time.time() - days * 24 * 3600
+    os.utime(path, (then, then))
+
+
+@pytest.mark.asyncio
+async def test_cuts_that_nobody_used_for_a_month_can_be_cleared(tmp_path: Path) -> None:
+    used, unused = (shot(moving(tmp_path / f"{fps}.mp4", size="320x240", fps=fps)) for fps in ("30", "25"))
+    await render(tmp_path, used, unused)
+    for kept in (tmp_path / "cache").iterdir():
+        make_old(kept, 40)
+    notes = tmp_path / "cache" / "notes.txt"
+    notes.write_text("not a cut")
+    make_old(notes, 40)
+    await render(tmp_path, used)
+    fresh = await render(tmp_path, used, shot(numbered(tmp_path / "new.mp4")))
+
+    assert clear_unused(tmp_path / "cache") == 1
+
+    assert (fresh.reused_shots, notes.exists()) == (1, True)
+    assert (await render(tmp_path, used, unused)).reused_shots == 1
+
+
+@pytest.mark.asyncio
+async def test_a_cut_is_kept_as_long_as_was_asked(tmp_path: Path) -> None:
+    await render(tmp_path, shot(moving(tmp_path / "clip.mp4", size="320x240")))
+    (kept,) = (tmp_path / "cache").iterdir()
+    make_old(kept, 5)
+
+    assert clear_unused(tmp_path / "cache", older_than_days=6) == 0
+    assert clear_unused(tmp_path / "cache", older_than_days=4) == 1
+    assert clear_unused(tmp_path / "never-made") == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("one", "same"), [((0, 1), (0.0, 1.0)), ((0.3, 0.5), (0.1 + 0.2, 0.5))], ids=["whole numbers", "rounding"]
+)
+async def test_the_same_focus_written_in_two_ways_is_one_cut(
+    tmp_path: Path, one: tuple[float, float], same: tuple[float, float]
+) -> None:
+    clip = moving(tmp_path / "clip.mp4", size="320x240")
+    await render(tmp_path, shot(clip, focus=one))
+
+    assert (await render(tmp_path, shot(clip, focus=same))).reused_shots == 1
+
+
 @pytest.mark.asyncio
 async def test_what_a_killed_worker_left_is_removed_after_a_day(tmp_path: Path) -> None:
-    cache = tmp_path / "cache"
-    for name in (".work-old", ".work-new"):
-        (cache / name).mkdir(parents=True)
-        (cache / name / "mixed.wav").write_bytes(b"half")
-    for name in (".cut-old.mp4", ".part-old.mp4", ".cut-new.mp4", "someone-elses.txt"):
-        (cache / name).write_bytes(b"half")
-    two_days_ago = time.time() - 2 * 24 * 3600
-    for name in (".work-old", ".cut-old.mp4", ".part-old.mp4", "someone-elses.txt"):
-        os.utime(cache / name, (two_days_ago, two_days_ago))
+    cache, out = tmp_path / "cache", tmp_path / "out"
+    old, new, others = "0123456789abcdef", "fedcba9876543210", "someone-elses"
+    ours = [cache / f".cut-{old}.mp4", cache / f".part-{old}.wav", out / f".master-{old}.mp4", out / f".part-{old}.mp4"]
+    kept = [cache / f".cut-{new}.mp4", cache / f".cut-{others}.mp4"]
+    kept += [out / f".part-{others}", out / ".work-plan" / "a.txt"]
+    for path in [*ours, *kept, cache / ".work-old" / "mixed.wav", cache / ".work-new" / "mixed.wav"]:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"half")
+    for path in [*ours, *kept[1:], out / ".work-plan", cache / ".work-old"]:
+        make_old(path, 2)
+    edit = EditList(SMALL, (shot(moving(tmp_path / "clip.mp4", size="320x240")),))
 
-    await render(tmp_path, shot(moving(tmp_path / "clip.mp4", size="320x240")))
+    await render_master(MEDIA, edit, out / "out.mp4", cache, on_progress=None)
 
-    left = {path.name for path in cache.iterdir() if not path.name.endswith(".mp4") or path.name.startswith(".")}
-    assert left == {".work-new", ".cut-new.mp4", "someone-elses.txt"}
+    assert not [path for path in [*ours, cache / ".work-old"] if path.exists()]
+    assert not [path for path in [*kept, cache / ".work-new"] if not path.exists()]
 
 
 @pytest.mark.asyncio
@@ -691,6 +742,30 @@ async def test_sound_and_picture_meet_at_the_same_moment(tmp_path: Path) -> None
     assert [level > 128 for level in grey_levels(out)].index(True) == 75
     assert level(out, 2.4, 2.49) < -50
     assert level(out, 2.51, 2.6) > -25
+
+
+SNARE = "0.7*(random(0)-0.5)*exp(-18*mod(t+0.5,1))"
+HAT = "0.25*(random(1)-0.5)*exp(-60*mod(t,0.125))"
+PAD = "0.04*(sin(2*PI*330*t)+sin(2*PI*415*t)+sin(2*PI*494*t))"
+KICK = "0.8*sin(2*PI*(50+60*exp(-30*mod(t,0.5)))*mod(t,0.5))*exp(-7*mod(t,0.5))"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "tune",
+    [SNARE, f"{SNARE}+{HAT}", f"{SNARE}*1.3+{PAD}", f"{KICK}+{SNARE}+{HAT}"],
+    ids=["snare", "snare and hat", "clap over pad", "drums"],
+)
+async def test_music_with_hard_beats_keeps_to_the_limits_in_the_finished_file(tmp_path: Path, tune: str) -> None:
+    # Coding the sound makes such beats higher than they were.
+    ffmpeg("-f", "lavfi", "-i", f"aevalsrc='{tune}':d=8:s=44100", "-ac", "2", tmp_path / "tune.wav")
+    clip = moving(tmp_path / "clip.mp4", size="128x128", seconds=8)
+
+    await render(tmp_path, shot(clip, 0, 240), music=Music(tmp_path / "tune.wav"))
+
+    loudness, peak = loud(tmp_path / "out.mp4")
+    assert peak <= -1
+    assert loudness == pytest.approx(-14, abs=1)
 
 
 @pytest.mark.asyncio

@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import tempfile
 from array import array
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Sequence, Set
+from dataclasses import dataclass
 from itertools import pairwise
 from math import sqrt, sumprod
 from pathlib import Path
@@ -27,6 +28,7 @@ _JUMP = 15.0
 _TIMES_USUAL = 4.0
 _SPEECH_RATE = 8000
 _ALIKE = 0.5
+_PAUSE_SHARE = 0.05  # of the power of the loudest second
 
 
 async def check_master(media: Media, path: Path, edit: EditList) -> tuple[Check, ...]:
@@ -54,7 +56,7 @@ async def check_master(media: Media, path: Path, edit: EditList) -> tuple[Check,
         _exact_length(len(small), heard.seconds if heard else 0.0, edit),
         loudness,
         _not_black(small, planned, edit.frame.fps),
-        _clean_joins(small, planned, edit.frame.fps),
+        _clean_joins(small, planned, {at for item in edit.lettering for at in edit.shown(item)}, edit.frame.fps),
         speech,
     )
 
@@ -103,16 +105,30 @@ def _loudness(heard: Heard, edit: EditList) -> Check:
 # --- The picture
 
 
-def _planned_joins(edit: EditList) -> Iterator[tuple[int, int, bool]]:
-    """For each join its picture, how far a change that takes time may reach on each side, and whether it is a dip."""
+@dataclass(frozen=True)
+class _Planned:
+    """A join: its picture, and how many pictures a change that takes time may reach before and after it."""
+
+    at: int
+    early: int = 0
+    late: int = 0
+    dip: bool = False
+
+
+def _planned_joins(edit: EditList) -> Iterator[_Planned]:
     at = 0
     for before, after in pairwise(edit.shots):
         at += before.frames
-        yield at, 0 if after.join == "cut" else after.join_frames, after.join == "dip"
+        if after.join == "cut":
+            yield _Planned(at)
+        elif after.join == "dip":
+            yield _Planned(at, after.join_frames // 2, after.join_frames - after.join_frames // 2, dip=True)
+        else:  # a crossfade lies wherever the clips have pictures for it
+            yield _Planned(at, after.join_frames, after.join_frames)
 
 
-def _not_black(small: Sequence[bytes], joins: Sequence[tuple[int, int, bool]], fps: int) -> Check:
-    wanted = {at for join, reach, dip in joins if dip for at in range(join - reach, join + reach)}
+def _not_black(small: Sequence[bytes], joins: Sequence[_Planned], fps: int) -> Check:
+    wanted = {at for join in joins if join.dip for at in range(join.at - join.early, join.at + join.late)}
     dark = [at not in wanted and is_black(picture) for at, picture in enumerate(small)]
     total = 0
     first = None
@@ -133,19 +149,24 @@ def _not_black(small: Sequence[bytes], joins: Sequence[tuple[int, int, bool]], f
     )
 
 
-def _clean_joins(small: Sequence[bytes], joins: Sequence[tuple[int, int, bool]], fps: int) -> Check:
+def _clean_joins(small: Sequence[bytes], joins: Sequence[_Planned], lettered: Set[int], fps: int) -> Check:
     """Whether the picture changes only once at each join, at the very picture that was planned.
 
-    A stray picture of another scene, or a black one, makes it change a second time a moment earlier or later.
+    A stray picture of another scene, or a black one, makes it change a second time a moment earlier or later. On the
+    pictures in `lettered`, lettering comes or goes, which is a sudden change as well.
     """
     steps = [0.0, *(change(one, other) for one, other in pairwise(small))]
-    ends = [0, *(join for join, _, _ in joins), len(small)]
+    ends = [0, *(join.at for join in joins), len(small)]
     flashes = []
-    for number, (join, reach, _) in enumerate(joins, 1):
-        before = range(max(ends[number - 1] + 1, join - reach - _USUAL), max(0, join - reach))
-        after = range(join + reach + 1, min(ends[number + 1], join + reach + 1 + _USUAL))
-        if _jumps(steps, before, before[-_NEAR:]) or _jumps(steps, after, after[:_NEAR]):
-            flashes.append(f"where shot {number + 1} begins, after {join / fps:.1f} seconds")
+    for number, join in enumerate(joins, 1):
+        first, last = join.at - join.early, join.at + join.late
+        before = range(max(ends[number - 1] + 1, first - _USUAL), max(0, first))
+        after = range(last + 1, min(ends[number + 1], last + 1 + _USUAL))
+        if any(
+            _jumps([steps[at] for at in side if at not in lettered], [steps[at] for at in near if at not in lettered])
+            for side, near in ((before, before[-_NEAR:]), (after, after[:_NEAR]))
+        ):
+            flashes.append(f"where shot {number + 1} begins, after {join.at / fps:.1f} seconds")
     return verdict(
         "clean_joins",
         not flashes,
@@ -154,18 +175,19 @@ def _clean_joins(small: Sequence[bytes], joins: Sequence[tuple[int, int, bool]],
     )
 
 
-def _jumps(steps: Sequence[float], side: range, near: range) -> bool:
-    usual = median(steps[at] for at in side) if side else 0.0
-    return any(steps[at] > max(_JUMP, _TIMES_USUAL * usual) for at in near)
+def _jumps(side: Sequence[float], near: Sequence[float]) -> bool:
+    usual = median(side) if side else 0.0
+    return any(step > max(_JUMP, _TIMES_USUAL * usual) for step in near)
 
 
 # --- The speech
 
 
 async def _has_speech(media: Media, path: Path, speech: Sequence[Speech]) -> Check:
-    """Whether each spoken file can be found in the video's sound, at its moment.
+    """Whether each spoken file can be found in the video's sound, at its moment and to its end.
 
     The samples themselves are compared, because loud music would pass for speech if only the level were looked at.
+    It is done second by second, so that a line that breaks off is noticed.
     """
     if not speech:
         return verdict("has_speech", True, "No speech is planned.", "")
@@ -174,14 +196,25 @@ async def _has_speech(media: Media, path: Path, speech: Sequence[Speech]) -> Che
     for piece in speech:
         spoken = await _samples(media, piece.sound)
         start = round(piece.start_ms * _SPEECH_RATE / 1000)
-        if _likeness(spoken, whole[start : start + len(spoken)]) < _ALIKE:
-            missing.append(f"{piece.start_ms / 1000:.1f}")
+        there = whole[start : start + len(spoken)]
+        for at in _spoken_seconds(spoken):
+            second = slice(at, at + _SPEECH_RATE)
+            if _likeness(spoken[second], there[second]) < _ALIKE:
+                missing.append(f"{(start + at) / _SPEECH_RATE:.1f}")
+                break
     return verdict(
         "has_speech",
         not missing,
         "Speech is heard everywhere it is planned.",
         f"Nobody is heard after {', '.join(missing[:8])} seconds, where speech is planned.",
     )
+
+
+def _spoken_seconds(spoken: Sequence[int]) -> list[int]:
+    """Where the seconds begin in which someone speaks. Pauses are left out, as there is nothing to compare in them."""
+    begins = range(0, max(1, len(spoken) - _SPEECH_RATE // 2), _SPEECH_RATE)
+    power = [sumprod(part, part) for part in (spoken[at : at + _SPEECH_RATE] for at in begins)]
+    return [at for at, loud in zip(begins, power, strict=True) if loud >= _PAUSE_SHARE * max(power)]
 
 
 async def _samples(media: Media, path: Path) -> array[int]:

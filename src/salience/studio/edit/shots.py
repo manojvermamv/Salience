@@ -8,8 +8,11 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
 import re
+import time
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from secrets import token_hex
@@ -27,7 +30,8 @@ from salience.studio.edit.measure import (
     track,
 )
 
-# What a kept cut looks like. Another value makes every cut anew.
+# What a kept cut looks like. Another value makes every cut anew. The version of FFmpeg is left out on purpose: a newer
+# one would otherwise change every shot that nobody asked to change.
 _MADE_AS = "cut-2 libx264 veryfast crf14"
 _ENCODE = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "14", "-bf", "0", "-threads", str(THREADS)]
 _KEPT = re.compile(r"[0-9a-f]{64}-(\d+)-(\d+)-(\d+)-(\d+)-([0-9a-f]{64})\.mp4")
@@ -54,7 +58,8 @@ async def cut_shot(
     media: Media, shot: CutShot, frame: Frame, cache: Path, on_progress: Callable[[float], None] | None = None
 ) -> Cut:
     """The shot at the video's size and rate, from `cache` when it is there. Raises FileRefused for an unfit clip."""
-    decides = [_MADE_AS, shot.clip_sha256, round(shot.start_seconds * 1e6), shot.frames, shot.focus]
+    decides = [_MADE_AS, shot.clip_sha256, round(shot.start_seconds * 1e6), shot.frames]
+    decides += [round(place * 1e6) for place in shot.focus]
     recipe = hashlib.sha256(json.dumps([*decides, frame.width, frame.height, frame.fps]).encode()).hexdigest()
     kept = await asyncio.to_thread(_kept, cache, recipe)
     if kept is not None:
@@ -121,11 +126,27 @@ def _crop(clip: ClipFacts, frame: Frame, focus: tuple[float, float]) -> str:
 def _kept(cache: Path, recipe: str) -> Cut | None:
     for path in sorted(cache.glob(f"{recipe}-*.mp4")):
         name = _KEPT.fullmatch(path.name)
+        with suppress(OSError):
+            # When it was last used, for `clear_unused`. When it was made stays as it is.
+            os.utime(path, ns=(time.time_ns(), path.stat().st_mtime_ns))
         if name and file_sha256(path) == name[5]:
             skip, before, own, after = map(int, name.groups()[:4])
             return Cut(path, skip, before, own, after, reused=True)
         path.unlink(missing_ok=True)  # damaged since it was made
     return None
+
+
+def clear_unused(cache: Path, older_than_days: float = 30) -> int:
+    """Remove the cuts that no video has used for that long, and nothing else. Gives how many."""
+    removed = 0
+    for path in cache.glob("*.mp4"):
+        with suppress(OSError):
+            known = path.stat()
+            used = max(known.st_atime, known.st_mtime)
+            if _KEPT.fullmatch(path.name) and time.time() - used > older_than_days * 24 * 3600:
+                path.unlink()
+                removed += 1
+    return removed
 
 
 def file_sha256(path: Path) -> str:

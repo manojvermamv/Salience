@@ -13,12 +13,13 @@ from salience.studio.edit.master import (
     CutShot,
     EditList,
     Frame,
+    Lettering,
     Music,
     Speech,
     check_master,
     render_master,
 )
-from support.studio_clips import FFMPEG, FFPROBE, H264, ffmpeg, moving, needs_ffmpeg, sha256, sound
+from support.studio_clips import FFMPEG, FFPROBE, H264, ffmpeg, moving, needs_ffmpeg, png, sha256, sound
 
 pytestmark = [needs_ffmpeg, pytest.mark.asyncio]
 MEDIA = Media(Path(str(FFMPEG)), Path(str(FFPROBE)))
@@ -97,6 +98,28 @@ async def test_a_long_dip_to_black_is_not_a_fault(tmp_path: Path) -> None:
     edit = replace(edit, shots=(edit.shots[0], replace(edit.shots[1], join="dip", join_frames=50)))
 
     assert failed(await check(await made(tmp_path, edit), edit)) == {}
+
+
+async def test_more_black_than_the_dip_needs_is_found(tmp_path: Path) -> None:
+    edit = an_edit(tmp_path)
+    edit = replace(edit, shots=(edit.shots[0], replace(edit.shots[1], join="dip", join_frames=20)))
+    video = await made(tmp_path, edit)
+    longer = "drawbox=c=black:t=fill:enable='between(n,42,78)'"
+    ffmpeg("-i", video, "-vf", longer, *MASTER, tmp_path / "longer.mp4")
+
+    assert "not_black" in failed(await check(tmp_path / "longer.mp4", edit))
+
+
+async def test_lettering_near_a_join_is_not_a_flash(tmp_path: Path) -> None:
+    card = png(tmp_path / "card.png", 216, 384, (255, 255, 255, 255), box=(8, 60, 208, 320))
+    edit = an_edit(tmp_path, lettering=(Lettering(card, 2100, 3000),))
+
+    video = await made(tmp_path, edit)
+    assert failed(await check(video, edit)) == {}
+
+    flash = "drawbox=c=green:t=fill:enable='eq(n,61)'"
+    ffmpeg("-i", video, "-vf", flash, *MASTER, tmp_path / "flash.mp4")
+    assert "clean_joins" in failed(await check(tmp_path / "flash.mp4", edit))
 
 
 async def test_a_missing_picture_is_found(good: Good, tmp_path: Path) -> None:
@@ -179,6 +202,22 @@ async def test_each_missing_line_is_named(tmp_path: Path) -> None:
     assert failed(await check(video, edit))["has_speech"] == (
         "Nobody is heard after 1.5 seconds, where speech is planned."
     )
+
+
+async def test_a_line_that_breaks_off_is_found(good: Good, tmp_path: Path) -> None:
+    video = spoiled(good, tmp_path, "-af", "volume=0:enable='between(t,1.9,3)'")
+
+    assert failed(await check(video, good.edit))["has_speech"] == (
+        "Nobody is heard after 2.0 seconds, where speech is planned."
+    )
+
+
+async def test_a_pause_in_a_line_is_not_a_fault(tmp_path: Path) -> None:
+    pause = "volume=0:enable='between(t,0.8,2.2)'"
+    ffmpeg("-f", "lavfi", "-i", "sine=f=900:d=3", "-af", f"volume=6dB,{pause}", tmp_path / "speech.wav")
+    edit = an_edit(tmp_path, speech=(Speech(tmp_path / "speech.wav", 500),))
+
+    assert failed(await check(await made(tmp_path, edit), edit)) == {}
 
 
 async def test_a_video_planned_without_sound(tmp_path: Path) -> None:
