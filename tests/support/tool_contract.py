@@ -142,10 +142,6 @@ class _Suite:
         folder = self._folder("first")
         first = await self._start_new(tool, option, "first")
         await self._same_key(card, option, first, "first")
-        if first.state == "working":
-            still = await self._look(await self._new_tool(), first.job_id, folder)
-            if still.state not in ("working", "done"):
-                raise RuleBroken("look", f"after a restart it said that a running job is {still.state}")
         done = await self._ended(tool, first, folder)
         self._check_result(done, option, card, folder)
         await self._same_key(card, option, first, "first")
@@ -451,7 +447,8 @@ class _Suite:
         if run is None and card.cancel == "before_it_runs":
             raise RuleBroken("cases", "by its card only a waiting job can be cancelled, so `run` is needed too")
         await self._cancel_one(tool, tool, option, "cancelled", stops=card.cancel != "never")
-        # The studio cancels what an earlier run of the worker started, so the rest is asked of a tool made anew.
+        # The studio looks at and cancels what an earlier run of the worker started, so the rest is asked of a tool
+        # made anew.
         anew = await self._new_tool()
         await self._cancel_one(tool, anew, option, "cancelled-after-a-restart", stops=card.cancel != "never")
         if run is not None:
@@ -474,6 +471,9 @@ class _Suite:
         job = await self._start_new(starter, option, name)
         if run is not None:
             run(job.job_id)
+        seen = await self._look(tool, job.job_id, self._folder(name))
+        if seen.state not in ("working", "done"):
+            raise RuleBroken("look", f"it said that {when} is {seen.state}")
         result = await self._cancel(tool, job.job_id)
         if result == "too_late" and (await self._look(tool, job.job_id, self._folder(name))).state == "done":
             raise RuleBroken("cases", f"{when} had ended before it could be cancelled; give an order that takes longer")

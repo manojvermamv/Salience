@@ -730,6 +730,15 @@ class ForgetsRunningJobs(KnowsItsOwnJobs):
         return Job(job_id=job_id, state="unknown", reason="It does not know this job.")
 
 
+class ForgetsJobsThatAreBeingMade(KnowsItsOwnJobs):
+    """After a restart it knows what waits and what has finished, but nothing in between."""
+
+    async def look(self, job_id: str, out_dir: Path) -> Job:
+        if job_id not in self.mine and job_id in self.service.jobs and self.service.jobs[job_id].state == "running":
+            return Job(job_id=job_id, state="unknown", reason="It does not know this job.")
+        return await super().look(job_id, out_dir)
+
+
 class CannotStopAfterRestart(KnowsItsOwnJobs):
     """After a restart it says of every job that it is too late to stop it, while it runs on and is charged."""
 
@@ -1058,6 +1067,7 @@ class SecretKeptInAnotherSpelling(PaidMaker):
         ("price", SaysAThousandthOfItsPrice),
         ("source", NamesASourceForWhatItMade),
         ("look", ForgetsRunningJobs),
+        ("look", ForgetsJobsThatAreBeingMade),
         ("cancel", CannotStopAfterRestart),
         ("same key", IgnoresTheKey),
         ("same key", KnowsKeysOnlyUntilItIsRestarted),
