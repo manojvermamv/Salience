@@ -1,16 +1,18 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
-from salience.studio.contracts import Ability, Option, Plan, ShotOrder, ToolBroken
+from salience.studio.contracts import Ability, Option, Order, Plan, ShotOrder, ToolBroken
+from salience.studio.program import ProgramTool
 from salience.studio.router import Choice, InMemoryRests, PassedOver, Router, ToolRules
 from salience.studio.toolbox import Toolbox
-from support.studio_tools import PAID, ScriptedTool
+from support.studio_tools import PAID, ScriptedTool, write_program
 
 ORDER = ShotOrder(wanted="A robot arm welds a car door", seconds=4, aspect="9:16")
 DOLLAR = 1_000_000
@@ -44,10 +46,9 @@ async def choose(
     only: str | None = None,
     rests: InMemoryRests | None = None,
     clock: Clock | None = None,
-    answer_seconds: float = 5,
 ) -> Choice:
     clock = clock or Clock()
-    router = Router(Toolbox(tools), rests or InMemoryRests(clock), clock, answer_seconds=answer_seconds)
+    router = Router(Toolbox(tools), rests or InMemoryRests(clock), clock)
     rules = ToolRules(allowed=allowed or {}, item_limit_micros=item_limit)
     choice = await router.choose(ORDER, rules, left_micros=left, out_dir=Path("/studio/job"), only=only)
     assert not any("start" in tool.calls or "look" in tool.calls for tool in tools)
@@ -167,7 +168,7 @@ async def test_none_left_returns_every_reason_and_whether_to_ask_again() -> None
 
     assert (choice.tool, choice.plan) == (None, None)
     assert choice.passed_over == (
-        PassedOver("not-ready", "Not ready", "Its model is not installed.", True),
+        PassedOver("not-ready", "Not ready", "Its model is not installed.", False),
         PassedOver("unable", "Unable", "It cannot make a square picture.", False),
         PassedOver("busy", "Busy", "Its service is busy.", True),
     )
@@ -181,23 +182,149 @@ async def test_none_left_returns_every_reason_and_whether_to_ask_again() -> None
     [
         (ToolBroken("Broken took too long to answer."), "Broken took too long to answer."),
         (ConnectionError("10.0.0.7 refused key sk-1"), "It stopped with an error."),
-        (30.0, "It took too long to answer."),
+        # Its own time-out, not ours.
+        (TimeoutError(), "It stopped with an error."),
     ],
-    ids=["broken", "any other error", "hanging"],
+    ids=["broken", "any other error", "its own time-out"],
 )
 async def test_a_tool_that_breaks_is_passed_over_and_counted(
-    call: str, trouble: Exception | float, why: str, clock: Clock, caplog: pytest.LogCaptureFixture
+    call: str, trouble: Exception, why: str, clock: Clock, caplog: pytest.LogCaptureFixture
 ) -> None:
     broken = ScriptedTool("broken", **{call: trouble})  # type: ignore[arg-type]
     free, rests = ScriptedTool("free"), InMemoryRests(clock)
 
     for _ in range(3):
-        choice = await choose(broken, free, rests=rests, clock=clock, answer_seconds=0.05)
+        choice = await choose(broken, free, rests=rests, clock=clock)
         assert choice.tool is free
         assert choice.passed_over == (PassedOver("broken", "Broken", why, True),)
 
     assert await rests.resting_until("broken") == clock.now + timedelta(minutes=1)
     assert "sk-1" not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("call", ["check", "plan"])
+async def test_an_answer_that_is_not_the_contracts_counts_as_broken(call: str, clock: Clock) -> None:
+    class Odd(ScriptedTool):
+        async def check(self) -> str | None:
+            return False if call == "check" else None  # type: ignore[return-value]
+
+        async def plan(self, order: Order, out_dir: Path) -> Plan:
+            plan = await super().plan(order, out_dir)
+            return plan if call == "check" else plan.model_dump()  # type: ignore[return-value]
+
+    rests = InMemoryRests(clock)
+    for _ in range(3):
+        choice = await choose(Odd("odd"), rests=rests, clock=clock)
+        assert choice.passed_over == (
+            PassedOver("odd", "Odd", "It gave an answer that could not be understood.", True),
+        )
+
+    assert await rests.resting_until("odd") is not None
+
+
+def test_a_plan_has_longer_than_the_slowest_built_in_tool_allows_itself() -> None:
+    # The footage tools search for up to 75 s, ask for details for 75 s and fetch pictures for 45 s.
+    assert inspect.signature(Router.choose).parameters["plan_seconds"].default == 200
+
+
+class Patience:
+    """One router over many choices, for a tool that is slow whenever it is told to be."""
+
+    def __init__(self, clock: Clock, call: str = "plan") -> None:
+        self.tool = ScriptedTool("slow")
+        self.rests = InMemoryRests(clock)
+        self._router = Router(Toolbox([self.tool]), self.rests, clock)
+        self._call = f"_{call}"
+
+    async def choose(self, answer: Plan | Exception | str | float | None) -> Choice:
+        setattr(self.tool, self._call, answer)
+        return await self._router.choose(
+            ORDER, ToolRules(), left_micros=0, out_dir=Path("/studio/job"), plan_seconds=0.05
+        )
+
+    async def failures(self) -> int:
+        record = self.rests._records.get("slow")
+        return record.failures if record else 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("call", ["check", "plan"])
+async def test_a_tool_cut_off_by_our_limit_counts_only_from_the_third_time_in_a_row(call: str, clock: Clock) -> None:
+    slow = Patience(clock, call)
+    counted = []
+
+    for _ in range(5):
+        choice = await slow.choose(30.0)
+        assert choice.passed_over == (PassedOver("slow", "Slow", "It took too long to answer.", True),)
+        counted.append(await slow.failures())
+
+    assert counted == [0, 0, 1, 2, 3]
+    assert await slow.rests.resting_until("slow") == clock.now + timedelta(minutes=1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("call", "answer"),
+    [
+        ("plan", None),
+        ("plan", Plan(why_not="It has nothing like it.")),
+        ("plan", ToolBroken("It broke.")),
+        ("check", "It is busy."),
+    ],
+)
+async def test_any_answer_in_time_ends_the_row(call: str, answer: Plan | Exception | str | None, clock: Clock) -> None:
+    slow = Patience(clock, call)
+
+    for next_answer in (30.0, 30.0, answer, 30.0, 30.0):
+        await slow.choose(next_answer)
+
+    assert await slow.failures() == (1 if isinstance(answer, ToolBroken) else 0)
+
+
+@pytest.mark.asyncio
+async def test_a_program_ended_for_taking_too_long_is_slow_and_not_broken(clock: Clock, tmp_path: Path) -> None:
+    card = ScriptedTool("slow-program").card.model_dump_json()
+    command = write_program(tmp_path, f"print({card!r}) if sys.argv[1] == 'card' else time.sleep(30)")
+    tool = await ProgramTool.open(command, environment={}, plan_seconds=0.5)
+    rests = InMemoryRests(clock)
+
+    choice = await Router(Toolbox([tool]), rests, clock).choose(ORDER, ToolRules(), left_micros=0, out_dir=tmp_path)
+
+    assert choice.passed_over == (
+        PassedOver("slow-program", "Slow program", "Slow program took too long to answer.", True),
+    )
+    assert rests._records == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("plan", "ask_again"),
+    [
+        (Plan(why_not="Its service is busy.", ask_again=True), True),
+        (Plan(why_not="The key was refused."), False),
+        (costing(None), True),
+    ],
+    ids=["busy", "a refused key", "back again by now"],
+)
+@pytest.mark.asyncio
+async def test_a_service_that_cannot_be_used_now_says_in_its_plan_whether_that_may_pass(
+    plan: Plan, ask_again: bool
+) -> None:
+    tool = ScriptedTool(
+        "tool", check="It cannot be used now.", plan=plan, secrets=("MAKER_KEY",), hosts=("maker.example",)
+    )
+
+    choice = await choose(tool)
+
+    assert choice.passed_over == (PassedOver("tool", "Tool", "It cannot be used now.", ask_again),)
+
+
+@pytest.mark.asyncio
+async def test_a_tool_on_this_machine_that_cannot_be_used_is_not_worth_asking_again() -> None:
+    choice = await choose(ScriptedTool("tool", check="It is not installed."))
+
+    assert choice.passed_over == (PassedOver("tool", "Tool", "It is not installed.", False),)
 
 
 @pytest.mark.asyncio
@@ -308,11 +435,21 @@ async def test_too_dear_is_said_with_both_amounts(plan: Plan, item_limit: int, l
 
 @pytest.mark.asyncio
 async def test_a_free_tool_ignores_both_limits() -> None:
-    plan = costing(0, None)
+    choice = await choose(ScriptedTool("free", plan=costing(0)), item_limit=0, left=-5)
 
-    choice = await choose(ScriptedTool("free", plan=plan), item_limit=0, left=-5)
+    assert choice.plan == costing(0)
 
-    assert choice.plan == plan
+
+@pytest.mark.asyncio
+async def test_an_option_without_a_price_is_left_out_of_a_free_tools_plan_too() -> None:
+    plan = costing(None, 0)
+
+    some = await choose(ScriptedTool("free", plan=plan))
+    none = await choose(ScriptedTool("free", plan=costing(None)))
+
+    assert some.plan is not None
+    assert some.plan.options == plan.options[1:]
+    assert none.passed_over == (PassedOver("free", "Free", "It could not say what this would cost.", False),)
 
 
 @pytest.mark.asyncio
