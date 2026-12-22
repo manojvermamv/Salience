@@ -1,11 +1,13 @@
-"""The base on Temporal: a one-off video run carries its intent to the creative step (RSS fixture), and an
-ordinary cycle researches once, writing its brief from the research run's checked claims."""
+"""The base on Temporal: a one-off video run carries its intent to the creative step (RSS fixture), an ordinary
+cycle researches once, writing its brief from the research run's checked claims, and only sources about the goal's
+topic become evidence."""
 
 import asyncio
 import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
@@ -21,16 +23,24 @@ from salience.base.runtime import BaseRuntime, postgres_runtime
 from salience.creative.repository import CreativeRepository
 from salience.intelligence.repository import IntelligenceRepository
 from salience.research.contracts import ResearchConnector, ResearchFinding, SourceFetchError, VideoResearchRequest
+from salience.research.relevance import CommandRelevanceJudge, RelevanceJudge, RelevanceTopic
+from salience.research.rss import ConfiguredRssResearchConnector
 from salience.workflows.creative import CreativeWorkflowState
 from salience.workflows.intelligence import IntelligenceWorkflowState
 from salience.workflows.jobs import WorkflowScenarioState
 from salience.workflows.persistence import CanonicalJobStore
 from salience.workflows.worker import build_deployable_worker
-from support.video_fixtures import VIDEO_INTENT, desk_plant_rss_connector
+from support.video_fixtures import (
+    VIDEO_INTENT,
+    ScriptedJudge,
+    desk_plant_judge,
+    desk_plant_rss_connector,
+    judge_program,
+)
 
 TOKEN = "base-video-test"
 TOPIC_ONLY = "This cycle's research source cannot search for a video's topic, so there was no text to draft claims from."
-NO_FINDINGS = "Research found no source that mentions the topic's main words, so there were no claims to check."
+NO_FINDINGS = "Research found nothing for this topic, so there were no claims to check."
 FETCH_REFUSED = "The research step did not finish: source request failed with HTTP 403."
 HEADERS = {"Authorization": f"Bearer {TOKEN}", "X-Salience-Scopes": "control:read,control:write"}
 
@@ -64,7 +74,11 @@ async def _drive(runtime: BaseRuntime, cycle_id: str, timeout: float = 120.0) ->
 
 
 @asynccontextmanager
-async def base_stack(niche: str, research_connector: ResearchConnector | None = None) -> AsyncIterator[BaseStack]:
+async def base_stack(
+    niche: str,
+    research_connector: ResearchConnector | None = None,
+    relevance_judge: RelevanceJudge | None = None,
+) -> AsyncIterator[BaseStack]:
     """The API with the base on Postgres and Temporal, a worker, and a fresh workspace with one program."""
     database_url = os.environ["TEST_DATABASE_URL"]
     target = os.environ["TEST_TEMPORAL_TARGET"]
@@ -81,7 +95,9 @@ async def base_stack(niche: str, research_connector: ResearchConnector | None = 
         task_queue=queue,
         dummy_state=WorkflowScenarioState(),
         intelligence_state=IntelligenceWorkflowState(
-            store=store, repository=repository, agents=fixture_agent_service(research_connector=research_connector)
+            store=store,
+            repository=repository,
+            agents=fixture_agent_service(research_connector=research_connector, relevance_judge=relevance_judge),
         ),
         creative_state=CreativeWorkflowState(
             store=store,
@@ -116,7 +132,7 @@ async def _start_run(stack: BaseStack, niche: str, **body: Any) -> str:
 @asynccontextmanager
 async def video_run() -> AsyncIterator[VideoRun]:
     """A draft, zero-spend one-off run with a video intent, started through POST /v1/base/runs and driven."""
-    async with base_stack("Desk Plant Care", desk_plant_rss_connector()) as stack:
+    async with base_stack("Desk Plant Care", desk_plant_rss_connector(), desk_plant_judge()) as stack:
         cycle_id = await _start_run(
             stack, "Desk Plant Care", mode="draft", max_cycle_spend_micros=0, video_intent=VIDEO_INTENT
         )
@@ -259,6 +275,250 @@ async def test_video_run_whose_research_fetch_fails_is_held_at_once_with_the_cau
         assert cycle["timeline"][-1]["summary"] == FETCH_REFUSED
         assert cycle["outputs"]["research_job_id"] != first
         assert await asyncio.to_thread(_intelligence_jobs, stack.program_id) == 2
+
+
+NICHE = "Edge AI"
+COMPUTING = "Edge AI spots faults on the factory floor"
+ADVANTAGE = "AI skills are the new hiring edge"
+KNIFE = "An AI coach for a sharper knife edge"
+# Three senses of "edge". All share the topic's words, so only their meaning tells them apart.
+ARTICLES = {
+    COMPUTING: "Small models run on cameras and sensors, so nothing is sent to a data centre.",
+    ADVANTAGE: "Recruiters say applicants who can use AI have an advantage over those who cannot.",
+    KNIFE: "A phone app listens to the blade on the stone and suggests a better angle.",
+}
+PLAN_READY = (
+    "The production plan is ready; this stack cannot yet check rendered shots against the video's intent, "
+    "so it made no video."
+)
+USED_ONE_OF_TWO = "Research finished. It used 1 of the 2 sources it found: 1 was about something else."
+NONE_ABOUT_TOPIC = "Research found 2 sources but could use none of them: 2 were about something else."
+CHECK_COULD_NOT_RUN = (
+    "Research found 2 sources, but the check that they are about the topic could not run, so it used none of them."
+)
+
+
+def _address(title: str) -> str:
+    return "https://feeds.example/" + title.lower().replace(" ", "-")
+
+
+def _fixed_feed(*titles: str) -> ConfiguredRssResearchConnector:
+    """A configured feed, which serves every goal, holding these articles."""
+    items = "".join(
+        f"<item><title>{title}</title><link>{_address(title)}</link><guid>{_address(title)}</guid>"
+        f"<description>{ARTICLES[title]}</description></item>"
+        for title in titles
+    )
+    feed = httpx.Response(
+        200, text=f"<rss><channel>{items}</channel></rss>", headers={"content-type": "application/rss+xml"}
+    )
+    return ConfiguredRssResearchConnector(
+        feed_urls=("https://feeds.example/rss.xml",),
+        allowed_domains=frozenset({"feeds.example"}),
+        timeout_seconds=2,
+        max_response_bytes=10_000,
+        client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(lambda request: feed)),
+    )
+
+
+def _scripted_judge(directory: Path) -> RelevanceJudge:
+    return ScriptedJudge(lambda source: "sensors" in source.text)
+
+
+def _program_judge(directory: Path) -> RelevanceJudge:
+    """The same reading as the scripted judge's, by a real program."""
+    return CommandRelevanceJudge(judge_program(directory, """
+        result = {
+            "contract_version": "RelevanceResult@v1",
+            "judge_id": "test-program",
+            "topic_meaning": "The program's meaning of " + request["topic"],
+            "verdicts": [
+                {
+                    "verdict": "about" if "sensors" in source["text"] else "not_about",
+                    "subject": "Subject of " + source["title"],
+                }
+                for source in request["sources"]
+            ],
+        }
+    """))
+
+
+def _crashing_judge(directory: Path) -> RelevanceJudge:
+    """A program that has read the sources and dies before it answers."""
+    return CommandRelevanceJudge(judge_program(directory, "os.kill(os.getpid(), signal.SIGSEGV)"))
+
+
+def _no_judge(directory: Path) -> None:
+    return None
+
+
+def _left_out(title: str, verdict: str, subject: str) -> dict[str, str]:
+    return {"title": title, "source_uri": _address(title), "verdict": verdict, "subject": subject}
+
+
+def _stored(program_id: str) -> tuple[list[str], list[tuple[str, list[str]]]]:
+    """The addresses of all the program's evidence, and each of its claims with the addresses it rests on;
+    synchronous, so async tests call it in a thread."""
+    with psycopg.connect(os.environ["TEST_DATABASE_URL"]) as connection:
+        evidence = connection.execute(
+            "SELECT source_uri FROM research_evidence WHERE content_program_id = %s ORDER BY source_uri", (program_id,)
+        ).fetchall()
+        claims = connection.execute(
+            "SELECT c.claim_text, array_remove(array_agg(e.source_uri ORDER BY e.source_uri), NULL) FROM claims c"
+            " LEFT JOIN claim_evidence link ON link.claim_id = c.id"
+            " LEFT JOIN research_evidence e ON e.id = link.research_evidence_id"
+            " WHERE c.content_program_id = %s GROUP BY c.id ORDER BY c.claim_text",
+            (program_id,),
+        ).fetchall()
+    return [uri for (uri,) in evidence], [(text, uris) for text, uris in claims]
+
+
+async def _edge_cycle(stack: BaseStack, *, video: bool = True) -> dict[str, Any]:
+    """Start a one-off draft run on the topic, drive it until it stops, and return its cycle."""
+    cycle_id = await _start_run(
+        stack, NICHE, mode="draft", max_cycle_spend_micros=0, **({"video_intent": VIDEO_INTENT} if video else {})
+    )
+    await _drive(stack.runtime, cycle_id)
+    return dict((await stack.http.get(f"/v1/base/cycles/{cycle_id}")).json())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("judge", "judge_id", "meaning"),
+    [
+        (_scripted_judge, "scripted", "The scripted meaning of Edge AI"),
+        (_program_judge, "test-program", "The program's meaning of Edge AI"),
+    ],
+    ids=["scripted", "program"],
+)
+async def test_only_a_source_about_the_topic_becomes_evidence_and_a_claim(
+    judge: Callable[[Path], RelevanceJudge], judge_id: str, meaning: str, tmp_path: Path
+) -> None:
+    async with base_stack(NICHE, _fixed_feed(ADVANTAGE, COMPUTING), judge(tmp_path)) as stack:
+        cycle = await _edge_cycle(stack)
+
+        # The cycle went on past research, to where a video run stops on this stack.
+        assert (cycle["state"], cycle["stage"]) == ("held", "creative"), cycle["timeline"][-1]["summary"]
+        assert cycle["timeline"][-1]["summary"] == PLAN_READY
+        finished = [entry for entry in cycle["timeline"] if entry["summary"].startswith("Research finished")]
+        assert [entry["summary"] for entry in finished] == [USED_ONE_OF_TWO]
+        assert finished[0]["detail"] == {
+            "state": "running",
+            "stage": "evidence_gate",
+            "outcome": "kept",
+            "judge_id": judge_id,
+            "topic_meaning": meaning,
+            "found": 2,
+            "about": 1,
+            "not_about": 1,
+            "unchecked": 0,
+            "not_considered": 0,
+            "left_out": [_left_out(ADVANTAGE, "not_about", f"Subject of {ADVANTAGE}")],
+        }
+        assert await asyncio.to_thread(_stored, stack.program_id) == (
+            [_address(COMPUTING)], [(ARTICLES[COMPUTING], [_address(COMPUTING)])],
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("titles", "judge", "sentence", "detail"),
+    [
+        (
+            (ADVANTAGE, KNIFE),
+            _scripted_judge,
+            NONE_ABOUT_TOPIC,
+            {
+                "reason": "research_none_about_topic",
+                "outcome": "none_about_topic",
+                "judge_id": "scripted",
+                "topic_meaning": "The scripted meaning of Edge AI",
+                "not_about": 2,
+                "unchecked": 0,
+                "left_out": [
+                    _left_out(ADVANTAGE, "not_about", f"Subject of {ADVANTAGE}"),
+                    _left_out(KNIFE, "not_about", f"Subject of {KNIFE}"),
+                ],
+            },
+        ),
+        # The other two have a source about the topic, which is not used either: nobody could check it.
+        *(
+            (
+                (COMPUTING, ADVANTAGE),
+                judge,
+                CHECK_COULD_NOT_RUN,
+                {
+                    "reason": "research_relevance_not_checked",
+                    "outcome": "check_unavailable",
+                    "judge_id": "",
+                    "topic_meaning": "",
+                    "not_about": 0,
+                    "unchecked": 2,
+                    "left_out": [_left_out(COMPUTING, "unchecked", ""), _left_out(ADVANTAGE, "unchecked", "")],
+                },
+            )
+            for judge in (_no_judge, _crashing_judge)
+        ),
+    ],
+    ids=["all-off-topic", "no-judge", "judge-crashes"],
+)
+async def test_research_with_no_source_to_use_is_held_and_stores_nothing(
+    titles: tuple[str, ...],
+    judge: Callable[[Path], RelevanceJudge | None],
+    sentence: str,
+    detail: dict[str, Any],
+    tmp_path: Path,
+) -> None:
+    async with base_stack(NICHE, _fixed_feed(*titles), judge(tmp_path)) as stack:
+        cycle = await _edge_cycle(stack)
+
+        assert (cycle["state"], cycle["stage"]) == ("held", "research"), cycle["timeline"][-1]["summary"]
+        assert cycle["timeline"][-1]["summary"] == sentence
+        assert cycle["timeline"][-1]["detail"] == {
+            "state": "held", "stage": "research", "found": 2, "about": 0, "not_considered": 0, **detail
+        }
+        first = cycle["outputs"]["research_job_id"]
+        research = (await stack.http.get(f"/v1/intelligence/runs/{first}")).json()
+        assert (research["state"], research["output"]["denial_reason"]) == ("denied", detail["reason"])
+
+        # The refused run has ended, so a resume researches again; nothing has changed, so neither does the answer.
+        resumed = await stack.http.post(f"/v1/base/cycles/{cycle['cycle_id']}/resume")
+        assert resumed.status_code == 200, resumed.text
+        await _drive(stack.runtime, cycle["cycle_id"])
+        cycle = (await stack.http.get(f"/v1/base/cycles/{cycle['cycle_id']}")).json()
+        assert (cycle["state"], cycle["stage"]) == ("held", "research")
+        assert cycle["timeline"][-1]["summary"] == sentence
+        assert cycle["outputs"]["research_job_id"] != first
+        assert await asyncio.to_thread(_intelligence_jobs, stack.program_id) == 2
+        assert await asyncio.to_thread(_stored, stack.program_id) == ([], [])
+
+
+@pytest.mark.asyncio
+async def test_a_goal_without_a_video_intent_uses_only_sources_about_its_topic() -> None:
+    judge = ScriptedJudge(lambda source: "sensors" in source.text)
+    async with base_stack(NICHE, _fixed_feed(ADVANTAGE, COMPUTING), judge) as stack:
+        cycle = await _edge_cycle(stack, video=False)
+
+        summaries = [entry["summary"] for entry in cycle["timeline"]]
+        assert cycle["state"] == "completed", summaries[-1]
+        finished = next(entry for entry in cycle["timeline"] if entry["summary"] == USED_ONE_OF_TWO)
+        assert finished["detail"]["left_out"] == [_left_out(ADVANTAGE, "not_about", f"Subject of {ADVANTAGE}")]
+        evidence, claims = await asyncio.to_thread(_stored, stack.program_id)
+        assert evidence == [_address(COMPUTING)]
+        assert [uris for _, uris in claims] == [[_address(COMPUTING)]]
+        # Without an intent there is no objective to go by, only the niche.
+        assert [topic for topic, _ in judge.asked] == [RelevanceTopic(NICHE, "", "en")]
+
+
+@pytest.mark.asyncio
+async def test_a_goal_without_a_video_intent_is_held_when_no_source_is_about_its_topic(tmp_path: Path) -> None:
+    async with base_stack(NICHE, _fixed_feed(ADVANTAGE, KNIFE), _scripted_judge(tmp_path)) as stack:
+        cycle = await _edge_cycle(stack, video=False)
+
+        assert (cycle["state"], cycle["stage"]) == ("held", "research"), cycle["timeline"][-1]["summary"]
+        assert cycle["timeline"][-1]["summary"] == NONE_ABOUT_TOPIC
+        assert cycle["timeline"][-1]["detail"]["reason"] == "research_none_about_topic"
+        assert await asyncio.to_thread(_stored, stack.program_id) == ([], [])
 
 
 async def _approve_through(stack: BaseStack, cycle_id: str, gates: tuple[str, ...]) -> dict[str, Any]:

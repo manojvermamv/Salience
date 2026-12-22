@@ -35,7 +35,7 @@ from salience.workflows.intelligence import (
     build_intelligence_worker,
 )
 from salience.workflows.persistence import CanonicalJobStore
-from support.video_fixtures import VIDEO_INTENT, desk_plant_rss_connector
+from support.video_fixtures import VIDEO_INTENT, desk_plant_judge, desk_plant_rss_connector
 
 DATABASE_URL = os.environ.get("TEST_DATABASE_URL", "")
 CLAIM_FIELDS = {"required_claims", "prohibited_claims", "claim_review_queue"}
@@ -518,7 +518,10 @@ async def real_research_run(*, video: bool) -> ResearchRun:
         content_program_id=program_id, niche=niche, idempotency_key=workflow_id, dry_run=True,
         video_intent=intent,
     )
-    agents = fixture_agent_service(research_connector=desk_plant_rss_connector() if video else None)
+    agents = fixture_agent_service(
+        research_connector=desk_plant_rss_connector() if video else None,
+        relevance_judge=desk_plant_judge() if video else None,
+    )
     worker = build_intelligence_worker(
         client, task_queue=queue,
         state=IntelligenceWorkflowState(store=store, repository=IntelligenceRepository(DATABASE_URL), agents=agents),

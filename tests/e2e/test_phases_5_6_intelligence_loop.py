@@ -233,7 +233,7 @@ async def test_video_intake_api_persists_intent_and_creative_holds_without_rende
     from salience.creative.repository import CreativeRepository
     from salience.intelligence.video_intent import VideoIntent
     from salience.workflows.creative import CreativeWorkflowState, build_creative_worker
-    from support.video_fixtures import VIDEO_INTENT, desk_plant_rss_connector
+    from support.video_fixtures import VIDEO_INTENT, desk_plant_judge, desk_plant_rss_connector
 
     database_url = os.environ["TEST_DATABASE_URL"]
     target = os.environ["TEST_TEMPORAL_TARGET"]
@@ -254,18 +254,18 @@ async def test_video_intake_api_persists_intent_and_creative_holds_without_rende
             assert request.region == "GB"
             return []
 
-    connector = None
+    connector = judge = None
     if source == "empty":
         connector = EmptyVideoConnector()
     elif source == "rss":
-        connector = desk_plant_rss_connector()
+        connector, judge = desk_plant_rss_connector(), desk_plant_judge()
 
     intel_worker = build_intelligence_worker(
         temporal, task_queue=queue,
         state=IntelligenceWorkflowState(
             store=store,
             repository=repository,
-            agents=fixture_agent_service(research_connector=connector),
+            agents=fixture_agent_service(research_connector=connector, relevance_judge=judge),
         ),
     )
     creative_queue = f"{queue}-creative"
