@@ -457,6 +457,38 @@ async def test_a_refusal_is_no_zero_while_another_worker_may_have_a_clip(answer,
 
 
 @pytest.mark.asyncio
+async def test_a_full_disk_does_not_turn_another_workers_clip_into_a_zero(
+    video, higgsfield, tmp_path, monkeypatch
+) -> None:
+    option = await first_option(video, shot(), tmp_path)
+    busy = json_reply({"detail": "x"}, 429)
+    higgsfield.instead(Reply(busy.status, busy.body, busy.headers, wait_seconds=0.3), header="idempotency-key")
+    first = asyncio.create_task(video.start(shot(), option, "take-1", tmp_path))
+    while higgsfield.starts() < 1:
+        await asyncio.sleep(0.01)
+    higgsfield.instead(Reply(lost=True, wait_seconds=1.0), header="idempotency-key", after_handling=True)
+    second = asyncio.create_task(video.start(shot(), option, "take-1", tmp_path))
+    while higgsfield.starts() < 2:
+        await asyncio.sleep(0.01)
+
+    def full(*_: object) -> bool:
+        raise no_room()
+
+    with monkeypatch.context() as disk:
+        disk.setattr("salience.studio.tools.higgsfield.save_first", full)
+        refused = await first
+        with pytest.raises(ToolBroken):
+            await second
+
+    assert (refused.state, refused.charged_micros) == ("unknown", None)
+    # The kept request is gone, and by now the service asks for more than was agreed.
+    dearer = option.model_copy(update={"price_micros": 1})
+    later = await video.start(shot(), dearer, "take-1", tmp_path)
+    assert (later.state, later.charged_micros) == ("unknown", None)
+    assert len(higgsfield.jobs) == 1
+
+
+@pytest.mark.asyncio
 async def test_a_kept_request_that_vanishes_is_prepared_afresh(video, higgsfield, tmp_path, monkeypatch) -> None:
     option = await first_option(video, shot(), tmp_path)
     higgsfield.instead(Reply(lost=True), header="idempotency-key")
