@@ -10,6 +10,8 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -18,6 +20,7 @@ from uuid import NAMESPACE_URL, uuid5
 from temporalio import activity, workflow
 from temporalio.common import RetryPolicy
 from temporalio.exceptions import ActivityError, ApplicationError, is_cancelled_exception
+from temporalio.exceptions import TimeoutError as StageTimeoutError
 from temporalio.worker import Worker
 
 from salience.agents.execution import AgentInvocation, AgentService
@@ -38,6 +41,16 @@ INTELLIGENCE_WORKFLOW_TYPE = "IntelligenceLoopWorkflow"
 MAX_INTELLIGENCE_ATTEMPTS = 3
 # Runs started before this patch end a failed stage by failing the workflow, and replay that way.
 FAILURE_RECORDED_PATCH = "intelligence-failure-recorded-v1"
+# Standard runs that older code took past a fetch with nothing on topic went on, and replay that way.
+RELEVANCE_REFUSAL_PATCH = "research-relevance-refusal-v1"
+# Fetching reads the sources and has them judged, which takes a while; the heartbeats show it is still going, so a
+# worker that died is noticed long before the time is up.
+FETCH_TIMEOUT_SECONDS = 120
+FETCH_HEARTBEAT_TIMEOUT_SECONDS = 10
+FETCH_HEARTBEAT_SECONDS = 3
+TOOK_TOO_LONG = "it took too long"
+# What Temporal's SDK gives as the message of a failure that had none.
+_NO_MESSAGE = "Application error"
 
 
 @dataclass(frozen=True)
@@ -77,6 +90,8 @@ class IntelligenceLoopResult:
     claim_ids: tuple[str, ...] = ()
     # A video run's research plan status (`topic_only`, `no_findings` or `findings_unreviewed`); None otherwise.
     research_plan_status: str | None = None
+    # Which sources were about the topic, as the research agent recorded it; None when none was judged.
+    research_relevance: dict[str, Any] | None = None
 
 
 @dataclass
@@ -103,6 +118,10 @@ class IntelligenceActivities:
     async def fetch(self, request: IntelligenceLoopRequest) -> dict[str, Any]:
         """Call the native Research specialist then persist one idempotent source chain."""
 
+        with _heartbeating():
+            return await self._fetch(request)
+
+    async def _fetch(self, request: IntelligenceLoopRequest) -> dict[str, Any]:
         run = await self._run()
         lead_run = await self._state.agents.invoke(
             AgentInvocation(agent_id="lead_content_agent", input={"niche": request.niche})
@@ -230,6 +249,9 @@ class IntelligenceActivities:
         if request.video_intent is not None:
             result["video_intent"] = request.video_intent
             result["research_plan"] = research_run.output.get("research_plan")
+        relevance = research_run.output.get("relevance")
+        if isinstance(relevance, dict):
+            result["research_relevance"] = relevance
         return result
 
     @activity.defn(name="salience.intelligence.normalize")
@@ -631,6 +653,7 @@ class IntelligenceActivities:
             content_brief_id=payload.get("content_brief_id"),
             claim_ids=tuple(item["id"] for item in payload.get("claims", ())),
             research_plan_status=_research_plan_status(payload),
+            research_relevance=payload.get("research_relevance"),
         )
         await self._state.store.complete_with_output(
             run, status="denied" if denial_reason else "succeeded", output=_result_payload(result)
@@ -683,17 +706,24 @@ class IntelligenceLoopWorkflow:
                     # Cancelled below, as when the last stage has run.
                     break
                 if activity_name == "salience.intelligence.fetch":
-                    fetch_timeout = 10
-                    if request.video_intent is not None and workflow.patched("structured-rss-fetch-time-budget-v1"):
-                        fetch_timeout = 90
-                    payload = await _execute_stage(activity_name, argument, timeout_seconds=fetch_timeout)
-                    if (
-                        request.video_intent is not None
-                        and not payload["observations"]
-                        and not self._cancellation_requested
-                    ):
-                        payload["denial_reason"] = "video_research_no_findings"
-                        break
+                    if request.video_intent is not None:
+                        # It chose a longer time for a video's fetch. Every fetch has that now, but earlier runs
+                        # recorded this call, and replaying them needs it.
+                        workflow.patched("structured-rss-fetch-time-budget-v1")
+                    payload = await _execute_stage(
+                        activity_name,
+                        argument,
+                        timeout_seconds=FETCH_TIMEOUT_SECONDS,
+                        heartbeat_timeout_seconds=FETCH_HEARTBEAT_TIMEOUT_SECONDS,
+                    )
+                    if not payload["observations"] and not self._cancellation_requested:
+                        denial_reason = _nothing_fetched_reason(request, payload)
+                        # A video run left with no source was always refused, so only a standard run asks.
+                        if denial_reason is not None and (
+                            request.video_intent is not None or workflow.patched(RELEVANCE_REFUSAL_PATCH)
+                        ):
+                            payload["denial_reason"] = denial_reason
+                            break
                 else:
                     payload = await _execute_stage(activity_name, payload)
                     if activity_name in {"salience.intelligence.queue", "salience.intelligence.packages"} and payload.get("denial_reason"):
@@ -727,18 +757,44 @@ class IntelligenceLoopWorkflow:
 
 
 async def _execute_stage(
-    name: str, argument: Any, *, timeout_seconds: int = 10,
+    name: str, argument: Any, *, timeout_seconds: int = 10, heartbeat_timeout_seconds: int | None = None,
 ) -> dict[str, Any]:
     return await workflow.execute_activity(
         name,
         argument,
         start_to_close_timeout=timedelta(seconds=timeout_seconds),
+        heartbeat_timeout=(
+            timedelta(seconds=heartbeat_timeout_seconds) if heartbeat_timeout_seconds is not None else None
+        ),
         retry_policy=RetryPolicy(
             initial_interval=timedelta(milliseconds=100),
             maximum_interval=timedelta(seconds=1),
             maximum_attempts=MAX_INTELLIGENCE_ATTEMPTS,
         ),
     )
+
+
+@contextmanager
+def _heartbeating() -> Iterator[None]:
+    """Tell Temporal every few seconds that this activity is still going, until the block ends in any way.
+
+    The beats come from the worker's own event loop, so they stop with a worker that dies or hangs, and the
+    activity is then retried on another. Outside an activity there is nobody to tell.
+    """
+    if not activity.in_activity():
+        yield
+        return
+
+    async def beat() -> None:
+        while True:
+            activity.heartbeat()
+            await asyncio.sleep(FETCH_HEARTBEAT_SECONDS)
+
+    beating = asyncio.create_task(beat())
+    try:
+        yield
+    finally:
+        beating.cancel()
 
 
 def build_intelligence_worker(
@@ -888,24 +944,34 @@ def _result_payload(result: IntelligenceLoopResult) -> dict[str, object]:
             if result.research_plan_status is not None
             else {}
         ),
+        **({"research_relevance": result.research_relevance} if result.research_relevance is not None else {}),
     }
 
 
 def _failure_reason(error: BaseException) -> str:
-    """Why a stage failed, in the failure's own words: the innermost application error with a message (the
-    exception an activity raised, or what it wrapped), else the type the innermost one says was raised, else
-    the innermost error's type name."""
+    """Why a stage failed, to follow "did not finish:". A stage Temporal gave up waiting for took too long.
+    Otherwise the failure's own words: the innermost application error with a message (the exception an activity
+    raised, or what it wrapped). Without words, a time limit of the activity's own that ran out took too long, and
+    anything else is named by the type the innermost error says was raised, or by its own type."""
     reason = ""
-    raised_type = ""
+    raised_types: list[str] = []
     innermost = error
     cause: BaseException | None = error
     while cause is not None:
         innermost = cause
+        if isinstance(cause, StageTimeoutError):
+            return TOOK_TOO_LONG
         if isinstance(cause, ApplicationError):
-            reason = cause.message or reason
-            raised_type = cause.type or raised_type
+            if cause.message != _NO_MESSAGE:
+                reason = cause.message or reason
+            if cause.type:
+                raised_types.append(cause.type)
         cause = cause.__cause__
-    return without_url_secrets(reason) or raised_type or type(innermost).__name__
+    if reason:
+        return without_url_secrets(reason)
+    if "TimeoutError" in raised_types:
+        return TOOK_TOO_LONG
+    return raised_types[-1] if raised_types else type(innermost).__name__
 
 
 def _research_plan_status(payload: dict[str, Any]) -> str | None:
@@ -913,3 +979,17 @@ def _research_plan_status(payload: dict[str, Any]) -> str | None:
     plan = payload.get("research_plan")
     status = plan.get("status") if isinstance(plan, dict) else None
     return status if isinstance(status, str) else None
+
+
+def _nothing_fetched_reason(request: IntelligenceLoopRequest, payload: dict[str, Any]) -> str | None:
+    """Why a run whose fetch kept no source is refused; None when a standard run goes on as it always has.
+
+    A payload recorded before sources were checked has no `research_relevance`, and gets the reason it had then.
+    """
+    relevance = payload.get("research_relevance")
+    if relevance is None:
+        return "video_research_no_findings" if request.video_intent is not None else None
+    # A record that cannot be read shows no source was checked.
+    if relevance.get("outcome") == "none_about_topic":
+        return "research_none_about_topic"
+    return "research_relevance_not_checked"

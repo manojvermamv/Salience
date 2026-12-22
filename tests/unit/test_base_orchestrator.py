@@ -16,6 +16,7 @@ from salience.base.panic import PanicService
 from salience.base.store import Conflict, CycleLimitReached, InMemoryBaseStore, InMemoryEvidence
 from salience.intelligence.checked_brief import BRIEF_NOT_FOUND, CheckedBriefUnavailable, issue_checked_brief
 from salience.intelligence.video_intent import VideoIntent
+from salience.workflows.intelligence import TOOK_TOO_LONG
 from support.base_fakes import FakePipeline
 
 OWNER = Actor("owner")
@@ -28,7 +29,7 @@ NO_VERIFIED = "The brief has no verified claims, so nothing can be written."
 BRIEF_WRITTEN = "The brief is written from the checked claims."
 NO_NEW_CLAIMS = "Research produced no new claims to check."
 TOPIC_ONLY = "This cycle's research source cannot search for a video's topic, so there was no text to draft claims from."
-NO_FINDINGS = "Research found no source that mentions the topic's main words, so there were no claims to check."
+NO_FINDINGS = "Research found nothing for this topic, so there were no claims to check."
 FINDINGS_UNREVIEWED = (
     "Research found sources, but the one chosen for the video had no short excerpt to draft claims from."
 )
@@ -2247,6 +2248,283 @@ async def test_refused_video_research_that_found_nothing_is_held_saying_so() -> 
     assert cycle.data["held_reason"] == NO_FINDINGS
     assert events[-1].detail["reason"] == "video_research_no_findings"
     await env.assert_clean_summaries(cycle.cycle_id)
+
+
+# Which of the research run's sources were about the goal's topic. The titles and subjects are outside text.
+OUTSIDE_TITLE = "The new hiring edge"
+OUTSIDE_SUBJECT = "job skills"
+TOPIC_MEANING = "Running AI models on devices near where data is made."
+LEFT_OUT = {
+    "title": OUTSIDE_TITLE,
+    "source_uri": "https://news.example/hiring",
+    "verdict": "not_about",
+    "subject": OUTSIDE_SUBJECT,
+}
+UNREADABLE = "Research could not use any of its sources, and the record of why could not be read."
+TIMED_OUT = "The research step did not finish: it took too long."
+
+
+def _relevance(
+    outcome: str, *, about: int = 0, not_about: int = 0, unchecked: int = 0, not_considered: int = 0
+) -> dict[str, object]:
+    return {
+        "outcome": outcome,
+        "judge_id": "test-judge",
+        "topic_meaning": TOPIC_MEANING,
+        "found": about + not_about + unchecked + not_considered,
+        "about": about,
+        "not_about": not_about,
+        "unchecked": unchecked,
+        "not_considered": not_considered,
+        "left_out": [LEFT_OUT],
+    }
+
+
+async def _assert_no_outside_text(env: Env, cycle_id: str) -> None:
+    """Outside text is only in the event detail, never in a line a person is told as the base's own words."""
+    told = [e.summary for e in await env.store.list_events(cycle_id)]
+    told += [n.summary for n in await env.store.list_notifications()]
+    for summary in told:
+        assert OUTSIDE_TITLE not in summary and OUTSIDE_SUBJECT not in summary and TOPIC_MEANING not in summary
+    await env.assert_clean_summaries(cycle_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("about", "not_about", "unchecked", "not_considered", "sentence"),
+    [
+        (5, 0, 0, 0, "Research finished. All 5 sources it found were about the topic."),
+        (1, 0, 0, 0, "Research finished. The one source it found was about the topic."),
+        (
+            5, 13, 2, 40,
+            "Research finished. It used 5 of the 60 sources it found: 13 were about something else, "
+            "2 could not be checked and 40 were not looked at.",
+        ),
+        (
+            1, 1, 1, 1,
+            "Research finished. It used 1 of the 4 sources it found: 1 was about something else, "
+            "1 could not be checked and 1 was not looked at.",
+        ),
+        (5, 7, 0, 0, "Research finished. It used 5 of the 12 sources it found: 7 were about something else."),
+        (
+            5, 0, 2, 3,
+            "Research finished. It used 5 of the 10 sources it found: 2 could not be checked and "
+            "3 were not looked at.",
+        ),
+        # Every source that was read is about the topic, but not every source was read.
+        (20, 0, 0, 40, "Research finished. It used 20 of the 60 sources it found: 40 were not looked at."),
+    ],
+)
+async def test_finished_research_says_how_many_sources_it_used_and_why_not_the_others(
+    about: int, not_about: int, unchecked: int, not_considered: int, sentence: str
+) -> None:
+    env = await build("approval")
+    env.pipeline.research_relevance = relevance = _relevance(
+        "kept", about=about, not_about=not_about, unchecked=unchecked, not_considered=not_considered
+    )
+    cycle = await _run_cycle(env)
+    assert (cycle.state, cycle.stage) == ("waiting", "evidence_gate")
+    finished, = [e for e in await env.store.list_events(cycle.cycle_id) if e.kind == "stage_finished"]
+    assert finished.summary == sentence
+    # The whole record: the counts, the outcome, what the topic was taken to mean and what was left out.
+    assert finished.detail == {"stage": "evidence_gate", "state": "running", **relevance}
+    await _assert_no_outside_text(env, cycle.cycle_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("video_intent", [None, INTENT], ids=["standard", "video"])
+@pytest.mark.parametrize(
+    ("relevance", "sentence"),
+    [
+        (
+            _relevance("none_about_topic", not_about=8, unchecked=3),
+            "Research found 11 sources but could use none of them: 8 were about something else and "
+            "3 could not be checked.",
+        ),
+        (
+            _relevance("none_about_topic", not_about=20, not_considered=40),
+            "Research found 60 sources but could use none of them: 20 were about something else and "
+            "40 were not looked at.",
+        ),
+        (
+            _relevance("none_about_topic", not_about=1, unchecked=19, not_considered=1),
+            "Research found 21 sources but could use none of them: 1 was about something else, "
+            "19 could not be checked and 1 was not looked at.",
+        ),
+        (
+            _relevance("none_about_topic", not_about=1),
+            "Research found one source but could not use it: it was about something else.",
+        ),
+        (
+            _relevance("undecided", unchecked=3),
+            "Research found 3 sources but could not tell whether any was about the topic, so it used none of them.",
+        ),
+        (
+            _relevance("undecided", unchecked=20, not_considered=40),
+            "Research found 60 sources but could not tell whether any was about the topic, so it used none of them. "
+            "40 were not looked at.",
+        ),
+        (
+            _relevance("undecided", unchecked=20, not_considered=1),
+            "Research found 21 sources but could not tell whether any was about the topic, so it used none of them. "
+            "1 was not looked at.",
+        ),
+        (
+            _relevance("undecided", unchecked=1),
+            "Research found one source but could not tell whether it was about the topic, so it was not used.",
+        ),
+        (
+            _relevance("check_unavailable", unchecked=12),
+            "Research found 12 sources, but the check that they are about the topic could not run, "
+            "so it used none of them.",
+        ),
+        (
+            _relevance("check_unavailable", unchecked=20, not_considered=40),
+            "Research found 60 sources, but the check that they are about the topic could not run, "
+            "so it used none of them.",
+        ),
+        (
+            _relevance("check_unavailable", unchecked=1),
+            "Research found one source, but the check that it is about the topic could not run, so it was not used.",
+        ),
+        (
+            _relevance("no_text", unchecked=3),
+            "Research found 3 sources, but none had text to check, so it used none of them.",
+        ),
+        (
+            _relevance("no_text", unchecked=1),
+            "Research found one source, but it had no text to check, so it was not used.",
+        ),
+    ],
+)
+async def test_research_that_could_use_no_source_is_held_saying_why(
+    relevance: dict[str, object], sentence: str, video_intent: VideoIntent | None
+) -> None:
+    env = await build("autonomous", video_intent=video_intent)
+    env.pipeline.research_relevance = relevance
+    cycle = await _run_cycle(env)
+    assert (cycle.state, cycle.stage) == ("held", "research")
+    held = (await env.store.list_events(cycle.cycle_id))[-1]
+    assert held.summary == cycle.data["held_reason"] == sentence
+    none_about = relevance["outcome"] == "none_about_topic"
+    code = "research_none_about_topic" if none_about else "research_relevance_not_checked"
+    assert held.detail == {"stage": "research", "state": "held", "reason": code, **relevance}
+    assert await env.store.list_approvals(cycle_id=cycle.cycle_id) == []
+    assert _checked_briefs(env) == []
+    await _assert_no_outside_text(env, cycle.cycle_id)
+
+
+@pytest.mark.asyncio
+async def test_goal_that_ends_after_research_keeps_its_sentence_and_lists_what_was_left_out() -> None:
+    env = await build("research_only")
+    env.pipeline.research_relevance = relevance = _relevance("kept", about=5, not_about=7)
+    cycle = await _run_cycle(env)
+    assert cycle.state == "ended_at_ceiling"
+    ended = (await env.store.list_events(cycle.cycle_id))[-1]
+    assert ended.summary == "Research finished, and this goal's mode stops after research."
+    assert ended.detail == {"stage": "research", "state": "ended_at_ceiling", **relevance}
+    await _assert_no_outside_text(env, cycle.cycle_id)
+
+
+@pytest.mark.asyncio
+async def test_the_gate_reads_the_relevance_record_before_the_plan_status() -> None:
+    # The workflow refuses a run that used no source, so the gate should not see one. If it does, it must not say
+    # that nothing was found.
+    env = await build("autonomous", claims=0)
+    cycle, job_id = await _research_stalled(env)
+    _finish_research(
+        env,
+        job_id,
+        claim_ids=[],
+        research_plan_status="no_findings",
+        research_relevance=_relevance("none_about_topic", not_about=11),
+    )
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    assert (cycle.state, cycle.stage) == ("held", "evidence_gate")
+    *_, finished, held = await env.store.list_events(cycle.cycle_id)
+    assert (finished.summary, finished.detail["left_out"]) == ("Research finished.", [LEFT_OUT])
+    assert held.summary == "Research found 11 sources but could use none of them: 11 were about something else."
+    await _assert_no_outside_text(env, cycle.cycle_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("changes", "summary", "reason"),
+    [
+        (
+            {"state": "denied", "denial_reason": "video_research_no_supporting_observations"},
+            "The research step was refused: video_research_no_supporting_observations.",
+            {"reason": "video_research_no_supporting_observations"},
+        ),
+        ({"opportunity_ids": []}, "Research found nothing worth making.", {}),
+    ],
+    ids=["refused-later", "nothing-worth-making"],
+)
+async def test_a_later_hold_at_research_still_lists_what_was_left_out(
+    changes: dict[str, object], summary: str, reason: dict[str, object]
+) -> None:
+    env = await build("autonomous", claims=0)
+    cycle, job_id = await _research_stalled(env)
+    relevance = _relevance("kept", about=1, not_about=11)
+    _finish_research(env, job_id, claim_ids=[], research_relevance=relevance, **changes)
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    held = (await env.store.list_events(cycle.cycle_id))[-1]
+    assert held.summary == summary
+    assert held.detail == {"stage": "research", "state": "held", **reason, **relevance}
+    await _assert_no_outside_text(env, cycle.cycle_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("relevance", [{"drop": "research_relevance"}, {"research_relevance": {"outcome": "kept"}}])
+async def test_finished_research_without_a_readable_relevance_record_says_only_that(
+    relevance: dict[str, object],
+) -> None:
+    # A run recorded before sources were checked, or one whose record cannot be read.
+    env = await build("approval")
+    cycle, job_id = await _research_stalled(env)
+    _finish_research(env, job_id, **relevance)
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    finished, = [e for e in await env.store.list_events(cycle.cycle_id) if e.kind == "stage_finished"]
+    assert finished.summary == "Research finished."
+    assert finished.detail == {"stage": "evidence_gate", "state": "running"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["research_none_about_topic", "research_relevance_not_checked"])
+@pytest.mark.parametrize(
+    "relevance",
+    [
+        {"drop": "research_relevance"},
+        {"research_relevance": {"outcome": "none_about_topic"}},
+        # Counts that do not add up.
+        {"research_relevance": {**_relevance("none_about_topic", not_about=8), "found": 9}},
+        # A record that says a source was used explains no refusal.
+        {"research_relevance": _relevance("kept", about=1)},
+    ],
+    ids=["missing", "incomplete", "wrong-total", "contradicts"],
+)
+async def test_a_refusal_whose_record_cannot_be_read_says_so(reason: str, relevance: dict[str, object]) -> None:
+    env = await build("autonomous", claims=0)
+    cycle, job_id = await _research_stalled(env)
+    _finish_research(
+        env, job_id, state="denied", denial_reason=reason, claim_ids=[], research_plan_status="no_findings",
+        **relevance,
+    )
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    assert (cycle.state, cycle.stage) == ("held", "research")
+    held = (await env.store.list_events(cycle.cycle_id))[-1]
+    assert held.summary == cycle.data["held_reason"] == UNREADABLE
+    assert held.detail["reason"] == reason
+    await env.assert_clean_summaries(cycle.cycle_id)
+
+
+@pytest.mark.asyncio
+async def test_research_that_ran_out_of_time_is_held_saying_so_in_plain_words() -> None:
+    env = await build("autonomous", claims=0)
+    cycle, job_id = await _research_stalled(env)
+    _finish_research(env, job_id, state="failed", denial_reason=TOOK_TOO_LONG)
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    assert (cycle.state, await env.last_summary(cycle.cycle_id)) == ("held", TIMED_OUT)
 
 
 # A research run whose stage failed (a feed refused, unreachable, or off the host list) is recorded failed with

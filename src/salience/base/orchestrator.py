@@ -14,8 +14,10 @@ from salience.api.dependencies import (
     ControlCreativeRun,
     ControlPlane,
     ControlPublicationRun,
+    ResearchRelevance,
     research_claim_ids,
     research_plan_status,
+    research_relevance,
 )
 from salience.base import policy
 from salience.base.approvals import ApprovalService, apply_claim_decision
@@ -71,19 +73,23 @@ NO_NEW_CLAIMS_SENTENCE = "Research produced no new claims to check."
 RESEARCH_SOURCE_CANNOT_SEARCH_TOPIC = (
     "This cycle's research source cannot search for a video's topic, so there was no text to draft claims from."
 )
-RESEARCH_FOUND_NO_SOURCE = (
-    "Research found no source that mentions the topic's main words, so there were no claims to check."
-)
+RESEARCH_FOUND_NOTHING = "Research found nothing for this topic, so there were no claims to check."
 RESEARCH_FOUND_NO_EXCERPT = (
     "Research found sources, but the one chosen for the video had no short excerpt to draft claims from."
 )
+# How the workflow refuses video research that found no source.
+NO_FINDINGS_REASON = "video_research_no_findings"
 # Why research proposed no claims, by the research plan status a video run records. Other runs, which record
 # none (None), get NO_NEW_CLAIMS_SENTENCE.
 _NO_CLAIMS_SENTENCES: dict[str | None, str] = {
     "topic_only": RESEARCH_SOURCE_CANNOT_SEARCH_TOPIC,
-    "no_findings": RESEARCH_FOUND_NO_SOURCE,
+    "no_findings": RESEARCH_FOUND_NOTHING,
     "findings_unreviewed": RESEARCH_FOUND_NO_EXCERPT,
 }
+# How the workflow refuses research that could use none of its sources, and what to say when the run's record of
+# why is missing or cannot be read.
+_NO_SOURCE_USED_REASONS = frozenset({"research_none_about_topic", "research_relevance_not_checked"})
+NO_SOURCE_USED_UNEXPLAINED = "Research could not use any of its sources, and the record of why could not be read."
 RESEARCH_RUN_NOT_FOUND = "The research step could not be found."
 NOTHING_MARKED_SENTENCE = "Nothing was marked; these claims are asked again only if later research finds them again."
 PARKED_SENTENCE = "This cycle hit an internal error and was parked."
@@ -504,8 +510,13 @@ class Orchestrator:
         elapsed = self._clock() - datetime.fromisoformat(started_at)
         return elapsed > timedelta(seconds=STAGE_DEADLINE_SECONDS)
 
-    async def _pending_or_failed(self, cycle: Cycle, data: CycleData, run: Any, started: bool) -> Step | None:
-        """Handle a run that has not succeeded. Returns None when nothing changed."""
+    async def _pending_or_failed(
+        self, cycle: Cycle, data: CycleData, run: Any, started: bool, detail: Detail | None = None
+    ) -> Step | None:
+        """Handle a run that has not succeeded. Returns None when nothing changed.
+
+        `detail` is what else the event of a refused or failed run should carry.
+        """
         word = _STEP_WORDS[cycle.stage]
         if run is not None and run.state in _IN_FLIGHT:
             if started:
@@ -521,7 +532,7 @@ class Orchestrator:
             return self._held(cycle, data, f"The {word} step could not be found.")
         reason = run.output.get("denial_reason")
         prefix = f"The {word} step was refused" if run.state == "denied" else f"The {word} step did not finish"
-        return self._held(cycle, data, plain_sentence(prefix, reason), {"reason": reason})
+        return self._held(cycle, data, plain_sentence(prefix, reason), {"reason": reason, **(detail or {})})
 
     async def _research(self, cycle: Cycle, goal: Goal, data: CycleData) -> Step | None:
         spec = goal.spec
@@ -538,14 +549,19 @@ class Orchestrator:
             ),
             self._control.get_intelligence,
         )
-        if run is not None and run.state == "denied" and research_plan_status(run.output) == "no_findings":
-            # The workflow refuses video research that found nothing; say why, and keep the code in the detail.
-            return self._held(cycle, data, RESEARCH_FOUND_NO_SOURCE, {"reason": run.output.get("denial_reason")})
+        relevance = research_relevance(run.output) if run is not None else None
+        # The whole record goes in the detail. What was left out is outside text, so no sentence quotes it.
+        checked: Detail = relevance.model_dump(mode="json") if relevance is not None else {}
+        if run is not None and run.state == "denied":
+            sentence = _no_source_refusal_sentence(run.output, relevance)
+            if sentence is not None:
+                # Say what the refusal means, and keep the code in the detail.
+                return self._held(cycle, data, sentence, {"reason": run.output.get("denial_reason"), **checked})
         if run is None or run.state != "succeeded":
-            return await self._pending_or_failed(cycle, data, run, started)
+            return await self._pending_or_failed(cycle, data, run, started, checked)
         opportunities = run.output.get("opportunity_ids") or []
         if not opportunities:
-            return self._held(cycle, data, "Research found nothing worth making.")
+            return self._held(cycle, data, "Research found nothing worth making.", checked)
         data["opportunity_id"] = opportunities[0]
         data["first_brief_id"] = run.output.get("content_brief_id")
         if policy.last_stage(spec.mode) == "research":
@@ -556,8 +572,16 @@ class Orchestrator:
                 kind="ended_at_ceiling",
                 summary="Research finished, and this goal's mode stops after research.",
                 notify=True,
+                detail=checked,
             )
-        return self._to(cycle, data, stage="evidence_gate", kind="stage_finished", summary="Research finished.")
+        return self._to(
+            cycle,
+            data,
+            stage="evidence_gate",
+            kind="stage_finished",
+            summary=_research_finished_sentence(relevance),
+            detail=checked,
+        )
 
     async def _brief(self, cycle: Cycle, data: CycleData) -> Step:
         """Write the brief from the research run's own claims as they were checked; nothing is researched again.
@@ -1000,9 +1024,86 @@ def _automated(verified: list[ClaimRecord]) -> list[ClaimView]:
     ]
 
 
+def _research_finished_sentence(relevance: ResearchRelevance | None) -> str:
+    """That research finished, with how many of the sources it found it used and why not the others."""
+    if relevance is None or relevance.outcome != "kept":
+        return "Research finished."
+    if relevance.found == 1:
+        return "Research finished. The one source it found was about the topic."
+    if relevance.about == relevance.found:
+        return f"Research finished. All {relevance.found} sources it found were about the topic."
+    return (
+        f"Research finished. It used {relevance.about} of the {relevance.found} sources it found: "
+        f"{_why_not_used(relevance)}."
+    )
+
+
+def _no_source_used_sentence(relevance: ResearchRelevance | None) -> str | None:
+    """Why research used none of the sources it found; None when it used one, or has no record of them."""
+    if relevance is None or relevance.outcome == "kept":
+        return None
+    found, one = relevance.found, relevance.found == 1
+    if relevance.outcome == "none_about_topic":
+        if one:
+            return "Research found one source but could not use it: it was about something else."
+        return f"Research found {found} sources but could use none of them: {_why_not_used(relevance)}."
+    if relevance.outcome == "undecided":
+        if one:
+            return "Research found one source but could not tell whether it was about the topic, so it was not used."
+        unread = f" {_were(relevance.not_considered)} not looked at." if relevance.not_considered else ""
+        return (
+            f"Research found {found} sources but could not tell whether any was about the topic, "
+            f"so it used none of them.{unread}"
+        )
+    if relevance.outcome == "check_unavailable":
+        if one:
+            return (
+                "Research found one source, but the check that it is about the topic could not run, "
+                "so it was not used."
+            )
+        return (
+            f"Research found {found} sources, but the check that they are about the topic could not run, "
+            "so it used none of them."
+        )
+    if one:
+        return "Research found one source, but it had no text to check, so it was not used."
+    return f"Research found {found} sources, but none had text to check, so it used none of them."
+
+
+def _why_not_used(relevance: ResearchRelevance) -> str:
+    """The reasons sources were not used, with how many each: "13 were about something else and 2 could not ..."."""
+    reasons = []
+    if relevance.not_about:
+        reasons.append(f"{_were(relevance.not_about)} about something else")
+    if relevance.unchecked:
+        reasons.append(f"{relevance.unchecked} could not be checked")
+    if relevance.not_considered:
+        reasons.append(f"{_were(relevance.not_considered)} not looked at")
+    *others, last = reasons
+    return f"{', '.join(others)} and {last}" if others else last
+
+
+def _were(count: int) -> str:
+    return f"{count} was" if count == 1 else f"{count} were"
+
+
+def _no_source_refusal_sentence(output: Mapping[str, object], relevance: ResearchRelevance | None) -> str | None:
+    """What a refused research run's lack of a source means; None when it was refused for another reason."""
+    reason = output.get("denial_reason")
+    unused = _no_source_used_sentence(relevance)
+    if unused is not None:
+        return unused
+    if reason in _NO_SOURCE_USED_REASONS:
+        return NO_SOURCE_USED_UNEXPLAINED
+    if reason == NO_FINDINGS_REASON and research_plan_status(output) == "no_findings":
+        return RESEARCH_FOUND_NOTHING
+    return None
+
+
 def _no_claims_sentence(output: Mapping[str, object]) -> str:
-    """Why the research run proposed no claims, from the research plan status a video run records."""
-    return _NO_CLAIMS_SENTENCES.get(research_plan_status(output), NO_NEW_CLAIMS_SENTENCE)
+    """Why the research run proposed no claims: it used no source it found, or what its research plan status says."""
+    unused = _no_source_used_sentence(research_relevance(output))
+    return unused or _NO_CLAIMS_SENTENCES.get(research_plan_status(output), NO_NEW_CLAIMS_SENTENCE)
 
 
 def _none_usable_sentence(found: list[ClaimRecord]) -> str:

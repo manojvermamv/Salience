@@ -14,6 +14,14 @@ from salience.api.dependencies import (
 from salience.base.store import InMemoryEvidence
 from salience.intelligence.checked_brief import CLAIM_NOT_FOUND, CheckedBriefUnavailable
 
+# How the research workflow refuses a run that used none of its sources, by the outcome of checking them.
+_RELEVANCE_REFUSALS = {
+    "none_about_topic": "research_none_about_topic",
+    "undecided": "research_relevance_not_checked",
+    "check_unavailable": "research_relevance_not_checked",
+    "no_text": "research_relevance_not_checked",
+}
+
 
 class FakePipeline(InMemoryControlPlane):
     """In-memory control plane whose runs carry what the base orchestrator reads."""
@@ -43,6 +51,9 @@ class FakePipeline(InMemoryControlPlane):
         # How many brief rows the brief step recorded for each research run. Like the real insert, a checked brief
         # with the same claims as one already recorded (or as the research brief) records none.
         self.checked_brief_rows: dict[str, int] = {}
+        # What a research run records about which of its sources were about the topic (`research_relevance`); None
+        # for the offline source, which has no text to judge.
+        self.research_relevance: dict[str, object] | None = None
 
     def propose_next(self, *claim_ids: str) -> None:
         """The next research run proposes exactly these claims."""
@@ -118,6 +129,16 @@ class FakePipeline(InMemoryControlPlane):
             done = "denied"
         else:
             done = "succeeded"
+        if self.research_relevance is not None:
+            output["research_relevance"] = self.research_relevance
+            refusal = _RELEVANCE_REFUSALS.get(str(self.research_relevance["outcome"]))
+            if refusal is not None:
+                # Like the workflow: a run that used none of its sources is refused before it drafts a claim.
+                output.update(claim_ids=[], opportunity_ids=[], content_brief_id=None, denial_reason=refusal)
+                if video_intent is not None:
+                    output["research_plan_status"] = "no_findings"
+                self._briefs.pop(brief_id, None)
+                done = "denied"
         run = replace(run, state=self._state(stage, done), output=output)
         self._intelligence_runs[run.job_id] = run
         return run

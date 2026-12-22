@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import unicodedata
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -17,8 +19,10 @@ def _goal(goal_id: str = "g1", stopped: bool = False) -> sdk.GoalView:
     return sdk.GoalView(goal_id=goal_id, spec={"niche": "tea"}, stopped=stopped)
 
 
-def _cycle(cycle_id: str = "c1") -> sdk.CycleView:
-    return sdk.CycleView(cycle_id=cycle_id, goal_id="g1", state="running", stage="research")
+def _cycle(cycle_id: str = "c1", timeline: Sequence[sdk.TimelineEntry] = ()) -> sdk.CycleView:
+    return sdk.CycleView(
+        cycle_id=cycle_id, goal_id="g1", state="running", stage="research", timeline=list(timeline)
+    )
 
 
 def _approval(digest: str = "d1") -> sdk.ApprovalView:
@@ -33,6 +37,7 @@ class FakeClient:
         self.calls: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
         self.digest = "d1"
         self.error: BaseApiError | None = None
+        self.timeline: list[sdk.TimelineEntry] = []
 
     def _record(self, name: str, *args: Any, **kwargs: Any) -> None:
         self.calls.append((name, args, kwargs))
@@ -44,11 +49,11 @@ class FakeClient:
     def set_mode(self, goal_id, mode, overrides=None): self._record("set_mode", goal_id, mode); return _goal(goal_id)
     def stop_goal(self, goal_id): self._record("stop_goal", goal_id); return _goal(goal_id, True)
     def start_goal(self, goal_id): self._record("start_goal", goal_id); return _goal(goal_id)
-    def start_cycle(self, goal_id): self._record("start_cycle", goal_id); return _cycle()
-    def get_cycle(self, cycle_id): self._record("get_cycle", cycle_id); return _cycle(cycle_id)
-    def resume_cycle(self, cycle_id): self._record("resume_cycle", cycle_id); return _cycle(cycle_id)
-    def end_cycle(self, cycle_id): self._record("end_cycle", cycle_id); return _cycle(cycle_id)
-    def run(self, spec): self._record("run", spec); return sdk.RunView(goal=_goal(), cycle=_cycle())
+    def start_cycle(self, goal_id): self._record("start_cycle", goal_id); return _cycle(timeline=self.timeline)
+    def get_cycle(self, cycle_id): self._record("get_cycle", cycle_id); return _cycle(cycle_id, self.timeline)
+    def resume_cycle(self, cycle_id): self._record("resume_cycle", cycle_id); return _cycle(cycle_id, self.timeline)
+    def end_cycle(self, cycle_id): self._record("end_cycle", cycle_id); return _cycle(cycle_id, self.timeline)
+    def run(self, spec): self._record("run", spec); return sdk.RunView(goal=_goal(), cycle=_cycle(timeline=self.timeline))
     def list_approvals(self, status=None): self._record("list_approvals", status); return [_approval()]
     def get_approval(self, approval_id): self._record("get_approval", approval_id); return _approval(self.digest)
 
@@ -267,6 +272,99 @@ def test_goal_cycles_prints_no_timeline(monkeypatch, capsys) -> None:
     cli.main(["base", "goal", "cycles", "g1"])
     (item,) = json.loads(capsys.readouterr().out)
     assert "timeline" not in item and item["outputs"] == {"research_job_id": "j1"}
+
+
+# Titles and subjects are outside text: an escape sequence in one could rewrite the terminal it is shown in, and a
+# direction override could make it read as something else.
+COUNTS = {
+    "outcome": "kept", "found": 7, "about": 5, "not_about": 1, "unchecked": 1, "not_considered": 0,
+}
+HOSTILE_DETAIL = {
+    "stage": "evidence_gate",
+    "state": "running",
+    **COUNTS,
+    "topic_meaning": "Running AI models\non devices.\x00",
+    "judge_id": "test-judge\x07",
+    "left_out": [
+        {
+            "title": "\x1b[2J\x1b[31mThe new\r\nhiring edge\x9b1m",
+            "source_uri": "https://news.example/hiring",
+            "verdict": "not_about",
+            "subject": "job\tskills \u202eslliks\u2069\u2028",
+        },
+        {"title": "Caf\u00e9 \u2014 na\u00efve \u65e5\u672c \U0001f469\u200d\U0001f33e", "source_uri": "https://b.example/",
+         "verdict": "unchecked", "subject": ""},
+    ],
+}
+SHOWN_DETAIL = {
+    "stage": "evidence_gate",
+    "state": "running",
+    **COUNTS,
+    "topic_meaning": "Running AI models on devices.",
+    "judge_id": "test-judge",
+    "left_out": [
+        {
+            "title": "[2J[31mThe new hiring edge1m",
+            "source_uri": "https://news.example/hiring",
+            "verdict": "not_about",
+            "subject": "job skills slliks",
+        },
+        {"title": "Caf\u00e9 \u2014 na\u00efve \u65e5\u672c \U0001f469\u200d\U0001f33e", "source_uri": "https://b.example/",
+         "verdict": "unchecked", "subject": ""},
+    ],
+}
+LEFT_OUT_LINE = (
+    "Research finished. It used 5 of the 7 sources it found: 1 was about something else and 1 could not be checked."
+)
+
+
+def _client_with_left_out_sources() -> FakeClient:
+    client = FakeClient()
+    client.timeline = [
+        sdk.TimelineEntry(at="t0", kind="cycle_started", summary="A new cycle started."),
+        sdk.TimelineEntry(at="t1", kind="stage_finished", summary=LEFT_OUT_LINE, detail=HOSTILE_DETAIL),
+    ]
+    return client
+
+
+@pytest.mark.parametrize("sub", ["start", "show", "resume", "end"])
+def test_cycle_shows_what_was_left_out_under_its_line(sub: str) -> None:
+    out = _run(["cycle", sub, "g1" if sub == "start" else "c1"], _client_with_left_out_sources())
+    first, second = out["timeline"]
+    assert first["detail"] == {}
+    assert second["summary"] == LEFT_OUT_LINE
+    assert second["detail"] == SHOWN_DETAIL
+
+
+def test_one_off_run_shows_what_was_left_out_under_its_line() -> None:
+    out = _run(["run", *GOAL_FLAGS], _client_with_left_out_sources())
+    assert out["cycle"]["timeline"][1]["detail"] == SHOWN_DETAIL
+
+
+def test_printed_timeline_has_no_control_characters_even_once_decoded(monkeypatch, capsys) -> None:
+    # A reader such as `jq -r` decodes the JSON escapes before the terminal sees them.
+    monkeypatch.setenv("CONTROL_PLANE_TOKEN", "tok")
+    monkeypatch.setattr("salience.base_cli.BaseClient", lambda url, token: _client_with_left_out_sources())
+    cli.main(["base", "cycle", "show", "c1"])
+    detail = json.loads(capsys.readouterr().out)["timeline"][1]["detail"]
+    shown = [detail["topic_meaning"], detail["judge_id"], *(v for source in detail["left_out"] for v in source.values())]
+    assert "job skills slliks" in shown
+    assert [c for text in shown for c in text if unicodedata.category(c) in ("Cc", "Zl", "Zp")] == []
+
+
+@pytest.mark.parametrize(
+    "detail",
+    [
+        {"decided_by": "owner", "kept": ["claim 1"], "spent_micros": 5},
+        {"left_out": None, "topic_meaning": 3},
+        {"left_out": ["odd", 1, None], "judge_id": None},
+    ],
+    ids=["another-line", "not-a-list", "odd-entries"],
+)
+def test_other_timeline_detail_is_shown_as_it_is(detail: dict[str, Any]) -> None:
+    client = FakeClient()
+    client.timeline = [sdk.TimelineEntry(at="t", kind="held", summary="Held.", detail=detail)]
+    assert _run(["cycle", "show", "c1"], client)["timeline"][0]["detail"] == detail
 
 
 PUBLISH = {
