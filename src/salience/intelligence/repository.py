@@ -496,6 +496,21 @@ class IntelligenceRepository:
     async def brief_details(self, brief_id: str) -> dict[str, Any] | None:
         return await asyncio.to_thread(self._brief_details, brief_id)
 
+    async def content_brief_record(self, brief_id: str) -> dict[str, Any] | None:
+        """The brief row with what it was assembled from: scope, opportunity, package, strategy, content."""
+        return await asyncio.to_thread(self._content_brief_record, brief_id)
+
+    async def package_details(self, *, package_id: str, program_id: str) -> dict[str, Any] | None:
+        return await asyncio.to_thread(self._package_details, package_id, program_id)
+
+    async def claims_by_ids(
+        self, *, workspace_id: str, program_id: str, claim_ids: list[str]
+    ) -> list[dict[str, Any]]:
+        """The listed claims that belong to this program, with their current status."""
+        if not claim_ids:
+            return []
+        return await asyncio.to_thread(self._claims_by_ids, workspace_id, program_id, claim_ids)
+
     async def exact_content_brief(
         self, *, brief_id: str, workspace_id: str, program_id: str
     ) -> dict[str, Any]:
@@ -678,6 +693,65 @@ class IntelligenceRepository:
                 "claim_ids",
             )
             return dict(zip(keys, row, strict=True))
+
+    def _content_brief_record(self, brief_id: str) -> dict[str, Any] | None:
+        with self._connect() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT id::text, workspace_id::text, content_program_id::text,
+                       topic_opportunity_id::text, strategic_package_id::text,
+                       strategy_version_id::text, content, trace_id
+                FROM content_brief_versions WHERE id = %s
+                """,
+                (brief_id,),
+            )
+            row = cursor.fetchone()
+            if row is None:
+                return None
+            keys = (
+                "brief_id",
+                "workspace_id",
+                "content_program_id",
+                "opportunity_id",
+                "package_id",
+                "strategy_version_id",
+                "content",
+                "trace_id",
+            )
+            return dict(zip(keys, row, strict=True))
+
+    def _package_details(self, package_id: str, program_id: str) -> dict[str, Any] | None:
+        with self._connect() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT id::text, diversity_fingerprint, package
+                FROM strategic_packages WHERE id = %s AND content_program_id = %s
+                """,
+                (package_id, program_id),
+            )
+            row = cursor.fetchone()
+            if row is None:
+                return None
+            return dict(zip(("id", "diversity_fingerprint", "content"), row, strict=True))
+
+    def _claims_by_ids(
+        self, workspace_id: str, program_id: str, claim_ids: list[str]
+    ) -> list[dict[str, Any]]:
+        with self._connect() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT id::text, fingerprint, claim_text, verification_status, confidence, provenance
+                FROM claims
+                WHERE id = ANY(%s::uuid[]) AND workspace_id = %s AND content_program_id = %s
+                """,
+                (claim_ids, workspace_id, program_id),
+            )
+            keys = ("id", "fingerprint", "text", "verification_status", "confidence", "provenance")
+            claims = [dict(zip(keys, row, strict=True)) for row in cursor.fetchall()]
+        for claim in claims:
+            # NUMERIC is returned as Decimal by psycopg; claim confidence is a float.
+            claim["confidence"] = float(claim["confidence"])
+        return claims
 
     def _exact_content_brief(
         self, brief_id: str, workspace_id: str, program_id: str

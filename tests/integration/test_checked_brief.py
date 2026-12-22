@@ -1,0 +1,390 @@
+"""A brief re-issued from a research run's own claims, with their status as checked at the evidence gate."""
+
+import hashlib
+import json
+import os
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from uuid import uuid4
+
+import psycopg
+import pytest
+from temporalio.client import Client
+
+from salience.agents.fixtures import fixture_agent_service
+from salience.base.postgres import PostgresEvidence
+from salience.intelligence.briefs import ContentBriefAssembler
+from salience.intelligence.checked_brief import CheckedBriefUnavailable, issue_checked_brief
+from salience.intelligence.contracts import (
+    ClaimInput,
+    FetchInput,
+    OpportunityInput,
+    PackageInput,
+    SignalInput,
+    SourceInput,
+)
+from salience.intelligence.packages import StrategicPackageGenerator
+from salience.intelligence.repository import IntelligenceRepository
+from salience.intelligence.video_intent import VideoIntent
+from salience.workflows.intelligence import (
+    IntelligenceLoopRequest,
+    IntelligenceLoopWorkflow,
+    IntelligenceWorkflowState,
+    build_intelligence_worker,
+)
+from salience.workflows.persistence import CanonicalJobStore
+from support.video_fixtures import VIDEO_INTENT, desk_plant_rss_connector
+
+DATABASE_URL = os.environ.get("TEST_DATABASE_URL", "")
+CLAIM_FIELDS = {"required_claims", "prohibited_claims", "claim_review_queue"}
+
+
+@dataclass(frozen=True)
+class ResearchRun:
+    workspace_id: str
+    program_id: str
+    brief_id: str
+    claim_ids: list[str]
+
+
+async def new_program(niche: str = "Desk plants") -> tuple[str, str]:
+    store = CanonicalJobStore(DATABASE_URL)
+    workspace = await store.create_workspace(slug=f"checked-{uuid4().hex}", display_name="Checked brief")
+    program = await store.create_content_program(
+        workspace_id=workspace.workspace_id, slug="loop", name="Loop", niche=niche
+    )
+    return workspace.workspace_id, program.content_program_id
+
+
+async def second_program(workspace_id: str) -> tuple[str, str]:
+    program = await CanonicalJobStore(DATABASE_URL).create_content_program(
+        workspace_id=workspace_id, slug=f"other-{uuid4().hex[:8]}", name="Other", niche="Other"
+    )
+    return workspace_id, program.content_program_id
+
+
+async def research_records(
+    *texts: str,
+    video_intent: dict[str, object] | None = None,
+    research_plan: dict[str, object] | None = None,
+    program: tuple[str, str] | None = None,
+) -> ResearchRun:
+    """Persist what a research run persists, and write its first brief the way its brief step does."""
+    workspace_id, program_id = program or await new_program()
+    repository = IntelligenceRepository(DATABASE_URL)
+    source_id = await repository.record_source(
+        workspace_id=workspace_id, program_id=program_id,
+        source=SourceInput(
+            source_key="rss", version="v1", connector="rss_atom", trust_level="untrusted_external",
+            configuration={"url": "https://feeds.example/plants.xml"},
+        ),
+        trace_id="trace-research",
+    )
+    fetch_id = await repository.record_fetch(
+        workspace_id=workspace_id, program_id=program_id,
+        fetch=FetchInput(
+            source_id=source_id, resource_identity="guid-1", window_key="2026-12-22",
+            request_fingerprint="fp", canonical_url="https://feeds.example/plants/1", raw_hash="a" * 64,
+        ),
+        trace_id="trace-research",
+    )
+    evidence_id = await repository.record_evidence(
+        workspace_id=workspace_id, program_id=program_id, source_id=source_id, fetch_id=fetch_id,
+        source_uri="https://feeds.example/plants/1", content={"title": "Desk plant care"},
+        content_hash="a" * 64, idempotency_key="evidence-1", trace_id="trace-research",
+        source_identity="guid-1", fetched_at=datetime(2026, 12, 22, tzinfo=UTC),
+    )
+    signal_id = await repository.record_signal(
+        workspace_id=workspace_id, program_id=program_id,
+        signal=SignalInput(
+            fingerprint="desk-plant-care", topic="Desk plant care",
+            features={"freshness": 0.8}, availability={"present": ["freshness"], "missing": []},
+        ),
+        trace_id="trace-research",
+    )
+    await repository.link_signal_support(
+        signal_id=signal_id, evidence_id=evidence_id, fetch_id=fetch_id, source_id=source_id,
+        trace_id="trace-research",
+    )
+    other_signal_id = await repository.record_signal(
+        workspace_id=workspace_id, program_id=program_id,
+        signal=SignalInput(
+            fingerprint="office-light", topic="Office light",
+            features={"freshness": 0.4}, availability={"present": ["freshness"], "missing": []},
+        ),
+        trace_id="trace-research",
+    )
+    opportunity_id = await repository.record_opportunity(
+        workspace_id=workspace_id, program_id=program_id,
+        opportunity=OpportunityInput(
+            fingerprint="desk-plant-care-opportunity", topic="Desk plant care", score=72.5,
+            signal_ids=[signal_id], explanation="Ranked from fresh desk plant interest.",
+        ),
+        trace_id="trace-research",
+    )
+    strategy_version_id = await repository.record_strategy(
+        workspace_id=workspace_id, program_id=program_id, strategy={"positioning": "evidence-grounded"},
+        evidence_ids=[evidence_id], idempotency_key=f"{uuid4()}:strategy", trace_id="trace-research",
+    )
+    # The research run's view of the opportunity: the ranked output carries no fingerprint, and
+    # only a video run's carries the opportunity's own signals; an ordinary run cites all of its signals.
+    opportunity = OpportunityInput(
+        fingerprint=hashlib.sha256(
+            json.dumps({"opportunity_id": opportunity_id}, sort_keys=True).encode()
+        ).hexdigest(),
+        topic="Desk plant care",
+        score=72.5,
+        signal_ids=[signal_id] if video_intent is not None else [signal_id, other_signal_id],
+        explanation="Selected from the deterministic source-grounded opportunity ranking.",
+        risks=["untrusted_external_support"],
+    )
+    package = StrategicPackageGenerator().generate(
+        opportunity, {"positioning": "evidence-grounded guidance"}, count=3
+    )[0]
+    package_id = await repository.record_package(
+        workspace_id=workspace_id, program_id=program_id, opportunity_id=opportunity_id,
+        package=package, trace_id="trace-research",
+    )
+    await repository.select_package(package_id=package_id, reason="best", trace_id="trace-research")
+    proposed: list[tuple[str, ClaimInput]] = []
+    for index, text in enumerate(texts):
+        claim = ClaimInput(
+            fingerprint=f"claim-{index}-{uuid4().hex}",
+            text=text,
+            provenance=(
+                {"source_excerpts": [{"evidence_id": evidence_id, "field": "summary", "text": text}]}
+                if video_intent is not None else {}
+            ),
+        )
+        claim_id = await repository.record_claim(
+            workspace_id=workspace_id, program_id=program_id, claim=claim, trace_id="trace-research",
+        )
+        await repository.link_claim_evidence(
+            claim_id=claim_id, evidence_id=evidence_id, relation="supporting", trace_id="trace-research",
+        )
+        proposed.append((claim_id, claim))
+    brief = ContentBriefAssembler().create(
+        program_id=program_id,
+        opportunity_id=opportunity_id,
+        opportunity=opportunity,
+        package_id=package_id,
+        package=PackageInput(
+            diversity_fingerprint=package.diversity_fingerprint, content=package.content, status="selected"
+        ),
+        strategy_version_id=strategy_version_id,
+        claims=proposed,
+        video_intent=VideoIntent.model_validate(video_intent) if video_intent is not None else None,
+        research_plan=research_plan,
+    )
+    brief_id = await repository.record_content_brief(
+        workspace_id=workspace_id, program_id=program_id, brief=brief, trace_id="trace-research",
+    )
+    return ResearchRun(workspace_id, program_id, brief_id, [claim_id for claim_id, _ in proposed])
+
+
+async def read_brief(run: ResearchRun, brief_id: str) -> dict[str, object]:
+    return await IntelligenceRepository(DATABASE_URL).exact_content_brief(
+        brief_id=brief_id, workspace_id=run.workspace_id, program_id=run.program_id
+    )
+
+
+async def checked(run: ResearchRun, claim_ids: list[str] | None = None) -> dict[str, object]:
+    brief_id = await issue_checked_brief(
+        IntelligenceRepository(DATABASE_URL),
+        research_brief_id=run.brief_id,
+        claim_ids=run.claim_ids if claim_ids is None else claim_ids,
+    )
+    return await read_brief(run, brief_id)
+
+
+def brief_rows(program_id: str) -> int:
+    with psycopg.connect(DATABASE_URL) as connection:
+        row = connection.execute(
+            "SELECT count(*) FROM content_brief_versions WHERE content_program_id = %s", (program_id,)
+        ).fetchone()
+    assert row is not None
+    return int(row[0])
+
+
+@pytest.mark.asyncio
+async def test_verified_claims_become_required() -> None:
+    run = await research_records("Drainage stops root rot.", "Light decides watering.")
+    await PostgresEvidence(DATABASE_URL).verify_claims(run.workspace_id, run.program_id, run.claim_ids, "owner")
+
+    brief = await checked(run)
+
+    content = brief["content"]
+    assert content["required_claims"] == ["Drainage stops root rot.", "Light decides watering."]
+    assert content["prohibited_claims"] == []
+    assert brief["claim_ids"] == run.claim_ids
+
+
+@pytest.mark.asyncio
+async def test_rejected_claim_is_never_required() -> None:
+    run = await research_records("Drainage stops root rot.", "Plants never need light.")
+    keep, drop = run.claim_ids
+    evidence = PostgresEvidence(DATABASE_URL)
+    # An automated reviewer verified both; then a person rejected one, and that decision is final.
+    await evidence.verify_claims(run.workspace_id, run.program_id, [keep, drop], "fixture-ai")
+    await evidence.reject_claims(run.workspace_id, run.program_id, [drop])
+
+    brief = await checked(run)
+
+    content = brief["content"]
+    assert content["required_claims"] == ["Drainage stops root rot."]
+    assert content["prohibited_claims"] == ["Plants never need light."]
+    assert brief["claim_ids"] == [keep]
+
+
+@pytest.mark.asyncio
+async def test_unverified_claims_are_prohibited() -> None:
+    run = await research_records("Drainage stops root rot.", "Light decides watering.")
+
+    brief = await checked(run)
+
+    content = brief["content"]
+    assert content["required_claims"] == []
+    assert content["prohibited_claims"] == ["Drainage stops root rot.", "Light decides watering."]
+    assert brief["claim_ids"] == []
+
+
+@pytest.mark.asyncio
+async def test_source_references_are_the_research_brief_s() -> None:
+    run = await research_records("Drainage stops root rot.")
+    research = await read_brief(run, run.brief_id)
+    await PostgresEvidence(DATABASE_URL).verify_claims(run.workspace_id, run.program_id, run.claim_ids, "owner")
+
+    brief = await checked(run)
+
+    # Every signal of the run, as the research brief cites them, not only the opportunity's own.
+    assert len(research["content"]["source_references"]) == 2
+    assert brief["content"]["source_references"] == research["content"]["source_references"]
+
+
+@pytest.mark.asyncio
+async def test_issue_checked_brief_is_idempotent() -> None:
+    run = await research_records("Drainage stops root rot.", "Light decides watering.")
+    await PostgresEvidence(DATABASE_URL).verify_claims(
+        run.workspace_id, run.program_id, run.claim_ids[:1], "owner"
+    )
+    repository = IntelligenceRepository(DATABASE_URL)
+
+    first = await issue_checked_brief(repository, research_brief_id=run.brief_id, claim_ids=run.claim_ids)
+    rows = brief_rows(run.program_id)
+    again = await issue_checked_brief(repository, research_brief_id=run.brief_id, claim_ids=run.claim_ids)
+
+    assert again == first
+    assert brief_rows(run.program_id) == rows == 2  # the research brief and the checked brief
+
+
+@pytest.mark.asyncio
+async def test_video_intent_and_research_plan_carry_over() -> None:
+    plan = {"topic": "Desk plant care", "questions": ["Which sources disagree?"]}
+    run = await research_records(
+        "Allow excess water to drain.", "Observe the light.", video_intent=VIDEO_INTENT, research_plan=plan
+    )
+    keep, pending = run.claim_ids
+    await PostgresEvidence(DATABASE_URL).verify_claims(run.workspace_id, run.program_id, [keep], "owner")
+
+    content = (await checked(run))["content"]
+
+    assert content["video_intent"] == VideoIntent.model_validate(VIDEO_INTENT).model_dump(mode="json")
+    assert content["research_plan"] == plan
+    assert content["required_claims"] == ["Allow excess water to drain."]
+    assert [item["claim_id"] for item in content["claim_review_queue"]] == [pending]
+    assert content["claim_review_queue"][0]["source_excerpts"][0]["text"] == "Observe the light."
+
+
+@pytest.mark.asyncio
+async def test_foreign_claim_id_is_refused() -> None:
+    run = await research_records("Drainage stops root rot.")
+    other = await research_records("Another program's claim.", program=await second_program(run.workspace_id))
+    evidence = PostgresEvidence(DATABASE_URL)
+    await evidence.verify_claims(other.workspace_id, other.program_id, other.claim_ids, "owner")
+    before = (brief_rows(run.program_id), brief_rows(other.program_id))
+
+    with pytest.raises(CheckedBriefUnavailable):
+        await checked(run, [*run.claim_ids, *other.claim_ids])
+
+    assert (brief_rows(run.program_id), brief_rows(other.program_id)) == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("column", ["topic_opportunity_id", "strategic_package_id"])
+async def test_first_brief_pointing_outside_its_program_is_refused(column: str) -> None:
+    run = await research_records("Drainage stops root rot.")
+    other = await research_records("Another program's claim.", program=await second_program(run.workspace_id))
+    with psycopg.connect(DATABASE_URL) as connection:
+        connection.execute(
+            f"UPDATE content_brief_versions SET {column} = (SELECT {column} FROM content_brief_versions WHERE id = %s)"
+            " WHERE id = %s",
+            (other.brief_id, run.brief_id),
+        )
+
+    with pytest.raises(CheckedBriefUnavailable):
+        await checked(run)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("brief_id", [str(uuid4()), "not-a-uuid"])
+async def test_missing_first_brief_is_refused(brief_id: str) -> None:
+    with pytest.raises(CheckedBriefUnavailable):
+        await issue_checked_brief(IntelligenceRepository(DATABASE_URL), research_brief_id=brief_id, claim_ids=[])
+
+
+async def real_research_run(*, video: bool) -> ResearchRun:
+    """Run the intelligence workflow itself, so the first brief is exactly what research writes."""
+    niche = "Desk Plant Care" if video else "Urban gardening"
+    workspace_id, program_id = await new_program(niche)
+    store = CanonicalJobStore(DATABASE_URL)
+    client = await Client.connect(os.environ["TEST_TEMPORAL_TARGET"])
+    queue = f"checked-brief-{uuid4()}"
+    workflow_id = f"checked-brief-{uuid4()}"
+    intent = dict(VIDEO_INTENT) if video else None
+    await store.create_intelligence_run(
+        workflow_run_id=workflow_id, task_queue=queue, workspace_id=workspace_id,
+        content_program_id=program_id, niche=niche, idempotency_key=workflow_id, dry_run=True,
+        video_intent=intent,
+    )
+    agents = fixture_agent_service(research_connector=desk_plant_rss_connector() if video else None)
+    worker = build_intelligence_worker(
+        client, task_queue=queue,
+        state=IntelligenceWorkflowState(store=store, repository=IntelligenceRepository(DATABASE_URL), agents=agents),
+    )
+    async with worker:
+        result = await client.execute_workflow(
+            IntelligenceLoopWorkflow.run,
+            IntelligenceLoopRequest(
+                workspace_id=workspace_id, content_program_id=program_id, niche=niche,
+                idempotency_key=workflow_id, dry_run=True, video_intent=intent,
+            ),
+            id=workflow_id, task_queue=queue,
+        )
+    assert result.state == "completed" and result.content_brief_id and result.claim_ids
+    return ResearchRun(workspace_id, program_id, result.content_brief_id, list(result.claim_ids))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("video", [False, True], ids=["ordinary", "video"])
+async def test_only_claim_fields_differ_from_a_real_research_brief(video: bool) -> None:
+    run = await real_research_run(video=video)
+    research = await read_brief(run, run.brief_id)
+
+    # Nothing checked yet: the checked brief is the research brief itself.
+    unchanged = await issue_checked_brief(
+        IntelligenceRepository(DATABASE_URL), research_brief_id=run.brief_id, claim_ids=run.claim_ids
+    )
+    assert unchanged == run.brief_id
+
+    await PostgresEvidence(DATABASE_URL).verify_claims(run.workspace_id, run.program_id, run.claim_ids, "owner")
+    brief = await checked(run)
+
+    assert brief["brief_id"] != run.brief_id
+    assert brief["claim_ids"] == run.claim_ids
+    assert brief["content"]["required_claims"] == research["content"]["prohibited_claims"]
+    assert {k: v for k, v in brief["content"].items() if k not in CLAIM_FIELDS} == {
+        k: v for k, v in research["content"].items() if k not in CLAIM_FIELDS
+    }
+    assert brief["provenance"]["package_fingerprint"] == research["provenance"]["package_fingerprint"]
+    assert brief["provenance"]["supersedes_brief_key"] == research["brief_key"]
+    assert brief["trace_id"] == research["trace_id"]

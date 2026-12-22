@@ -1,0 +1,149 @@
+"""Re-issue a research run's brief with its claims as they stand after the evidence gate.
+
+A research run persists the opportunity, the selected package, the strategy version and a
+first brief written while its claims were still unchecked. Since then only the claims' statuses
+have changed, so the checked brief is the same assembly with each claim's current status:
+verified claims become required; rejected, contradicted or unchecked claims become prohibited.
+Nothing is fetched again.
+
+Inputs are taken so the checked brief's content matches the first brief's except for the
+claim-derived fields (`required_claims`, `prohibited_claims`, `claim_review_queue`):
+
+- topic, `source_references` (the signal ids) and the strategic package content come from the
+  first brief's content, which holds exactly what the research run used;
+- the package's diversity fingerprint comes from the package row (it is the row's unique key, so
+  it equals what the research run used);
+- the opportunity fingerprint is derived the way the research run's brief step derives it;
+- explanation and risks are the research run's brief step's constants;
+- `video_intent` and `research_plan` come from the first brief's content.
+
+The assembler keys a brief by its verified claim ids and the insert is idempotent, so a re-run
+returns the same brief, and an unchanged verified set returns the research run's own brief.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Sequence
+from typing import Any
+from uuid import UUID
+
+from salience.intelligence.briefs import ContentBriefAssembler
+from salience.intelligence.contracts import ClaimInput, OpportunityInput, PackageInput
+from salience.intelligence.repository import IntelligenceRepository
+from salience.intelligence.video_intent import VideoIntent
+
+# What the research run's brief step states for the opportunity it selected.
+OPPORTUNITY_EXPLANATION = "Selected from the deterministic source-grounded opportunity ranking."
+OPPORTUNITY_RISKS = ("untrusted_external_support",)
+
+# Plain lower-case reasons: the base shows them after "The brief step could not start:".
+BRIEF_NOT_FOUND = "the research run's brief was not found"
+OPPORTUNITY_NOT_FOUND = "the research run's opportunity was not found in its program"
+PACKAGE_NOT_FOUND = "the research run's package was not found in its program"
+CLAIM_NOT_FOUND = "a claim of the research run was not found in its program"
+
+
+class CheckedBriefUnavailable(ValueError):
+    """The research run's records cannot give a checked brief."""
+
+
+async def issue_checked_brief(
+    repository: IntelligenceRepository, *, research_brief_id: str, claim_ids: Sequence[str]
+) -> str:
+    """Record the research run's brief again with its claims' current statuses; return its id."""
+    brief_id = _uuid(research_brief_id, BRIEF_NOT_FOUND)
+    first = await repository.content_brief_record(brief_id)
+    if first is None:
+        raise CheckedBriefUnavailable(BRIEF_NOT_FOUND)
+    workspace_id: str = first["workspace_id"]
+    program_id: str = first["content_program_id"]
+    opportunity_id: str = first["opportunity_id"]
+    try:
+        opportunity = await repository.opportunity_details(
+            opportunity_id=opportunity_id, program_id=program_id
+        )
+    except KeyError:
+        raise CheckedBriefUnavailable(OPPORTUNITY_NOT_FOUND) from None
+    package = await repository.package_details(package_id=first["package_id"], program_id=program_id)
+    if package is None:
+        raise CheckedBriefUnavailable(PACKAGE_NOT_FOUND)
+    claims = await _current_claims(repository, workspace_id, program_id, claim_ids)
+    content: dict[str, Any] = first["content"]
+    intent = content.get("video_intent")
+    brief = ContentBriefAssembler().create(
+        program_id=program_id,
+        opportunity_id=opportunity_id,
+        opportunity=OpportunityInput(
+            fingerprint=_opportunity_fingerprint(opportunity_id),
+            topic=content["topic"],
+            score=opportunity["score"],
+            signal_ids=list(content["source_references"]),
+            explanation=OPPORTUNITY_EXPLANATION,
+            risks=list(OPPORTUNITY_RISKS),
+        ),
+        package_id=first["package_id"],
+        package=PackageInput(
+            diversity_fingerprint=package["diversity_fingerprint"],
+            content=content["strategic_package"],
+            status="selected",
+        ),
+        strategy_version_id=first["strategy_version_id"],
+        claims=claims,
+        video_intent=VideoIntent.model_validate(intent) if intent is not None else None,
+        research_plan=content.get("research_plan"),
+    )
+    return await repository.record_content_brief(
+        workspace_id=workspace_id,
+        program_id=program_id,
+        brief=brief,
+        # The checked brief stays on the research run's trace.
+        trace_id=first["trace_id"],
+    )
+
+
+async def _current_claims(
+    repository: IntelligenceRepository, workspace_id: str, program_id: str, claim_ids: Sequence[str]
+) -> list[tuple[str, ClaimInput]]:
+    """The listed claims, in the research run's proposal order, with their current status."""
+    ids = [_uuid(claim_id, CLAIM_NOT_FOUND) for claim_id in claim_ids]
+    rows = {
+        row["id"]: row
+        for row in await repository.claims_by_ids(
+            workspace_id=workspace_id, program_id=program_id, claim_ids=ids
+        )
+    }
+    if any(claim_id not in rows for claim_id in ids):
+        # A claim id from another program (or none at all) is never pulled into this brief.
+        raise CheckedBriefUnavailable(CLAIM_NOT_FOUND)
+    return [
+        (
+            claim_id,
+            ClaimInput(
+                fingerprint=rows[claim_id]["fingerprint"],
+                text=rows[claim_id]["text"],
+                verification_status=rows[claim_id]["verification_status"],
+                confidence=rows[claim_id]["confidence"],
+                provenance=rows[claim_id]["provenance"],
+            ),
+        )
+        for claim_id in ids
+    ]
+
+
+def _opportunity_fingerprint(opportunity_id: str) -> str:
+    """As the research run's brief step derives it: its ranked opportunity carries only an id.
+
+    The assembler does not read this fingerprint; it is kept equal for a faithful reproduction.
+    """
+    return hashlib.sha256(
+        json.dumps({"opportunity_id": opportunity_id}, sort_keys=True).encode()
+    ).hexdigest()
+
+
+def _uuid(value: str, reason: str) -> str:
+    try:
+        return str(UUID(value))
+    except (TypeError, ValueError):
+        raise CheckedBriefUnavailable(reason) from None
