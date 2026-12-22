@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+import re
 from dataclasses import asdict
 from typing import Any
 
@@ -23,6 +25,8 @@ from salience.research.relevance import (
     SourceVerdict,
 )
 from salience.research.rss import main_words, words
+
+logger = logging.getLogger(__name__)
 
 _MAX_JUDGED = 20
 _MAX_LEFT_OUT = 20
@@ -84,36 +88,39 @@ class ResearchAgentRuntime:
     async def _about_topic(
         self, topic: RelevanceTopic, findings: list[ResearchFinding]
     ) -> tuple[list[ResearchFinding], dict[str, Any] | None]:
-        """Drop every finding with text that is not judged "about" the topic, and record what was dropped.
+        """Drop every finding not judged "about" the topic, and record what was dropped.
 
-        A finding without a title or summary has nothing to judge and passes; with no text at all there is
-        no record. Fails closed: when the judge cannot run, no judged finding is kept.
+        A finding without a title or summary has nothing to judge. One from outside is dropped unread; only
+        the offline source's passes. When nothing came from outside and nothing has text, there is no record.
+        Fails closed: when the judge cannot run, no judged finding is kept.
         """
-        texts = {
-            index: text
-            for index, finding in enumerate(findings)
-            if (text := _source_text(finding)) is not None
-        }
-        if not texts:
+        texts: dict[int, SourceText] = {}
+        passed: set[int] = set()
+        for index, finding in enumerate(findings):
+            if (text := _source_text(finding)) is not None:
+                texts[index] = text
+            elif finding.trust_level != "untrusted_external":
+                passed.add(index)
+        if len(passed) == len(findings):
             return findings, None
         terms = main_words(topic.topic)
         # A stable sort: sources with as many of the topic's main words stay in the feed's order.
         ranked = sorted(texts, key=lambda i: -len(terms & words(f"{texts[i].title} {texts[i].text}")))
         # Sent strongest first, so a judge that runs out of time has read those.
         considered = ranked[:_MAX_JUDGED]
-        report = await self._judge(topic, [texts[index] for index in considered])
+        report = await self._judge(topic, [texts[index] for index in considered]) if considered else None
         verdicts = report.verdicts if report else (SourceVerdict("unchecked"),) * len(considered)
         judged = dict(zip(considered, verdicts, strict=True))
         counts = {name: sum(v.verdict == name for v in verdicts) for name in ("about", "not_about", "unchecked")}
         kept = [
             finding
             for index, finding in enumerate(findings)
-            if index not in texts or (index in judged and judged[index].verdict == "about")
+            if index in passed or (index in judged and judged[index].verdict == "about")
         ]
         left_out = [
             {
                 "title": texts[index].title[:_MAX_RECORDED_TEXT],
-                "source_uri": without_url_secrets(findings[index].source_uri),
+                "source_uri": _recorded_address(findings[index].source_uri),
                 "verdict": verdict.verdict,
                 "subject": verdict.subject[:_MAX_RECORDED_TEXT],
             }
@@ -127,7 +134,8 @@ class ResearchAgentRuntime:
             "topic_meaning": report.topic_meaning if report else "",
             "found": len(considered),
             **counts,
-            "not_considered": len(texts) - len(considered),
+            # Sources over the cap, and outside ones with no text to judge.
+            "not_considered": len(findings) - len(passed) - len(considered),
             "left_out": left_out[:_MAX_LEFT_OUT],
         }
 
@@ -136,11 +144,34 @@ class ResearchAgentRuntime:
         if self._relevance_judge is None:
             return None
         try:
-            report = await self._relevance_judge.judge(topic, sources)
-        except RelevanceJudgeUnavailable:
-            return None
-        # Verdicts that cannot be matched to their sources decide nothing.
-        return report if len(report.verdicts) == len(sources) else None
+            return _usable(await self._relevance_judge.judge(topic, sources), len(sources))
+        except RelevanceJudgeUnavailable as error:
+            # Our own adapter writes this text, and it is what an operator needs.
+            logger.warning("relevance judge unavailable: %s", error)
+        except Exception as error:
+            # Another failure's message may quote a source, so only its type is logged.
+            logger.warning("relevance judge failed: %s", type(error).__name__)
+        return None
+
+
+def _usable(report: RelevanceReport, count: int) -> RelevanceReport:
+    """The report as it can be recorded, or an exception when it cannot be matched to its sources."""
+    verdicts = tuple(
+        SourceVerdict(
+            item.verdict if item.verdict in ("about", "not_about") else "unchecked", item.subject
+        )
+        for item in report.verdicts
+    )
+    texts = (report.judge_id, report.topic_meaning, *(item.subject for item in verdicts))
+    if len(verdicts) != count or not all(isinstance(text, str) for text in texts):
+        raise ValueError("unusable relevance report")
+    return RelevanceReport(report.judge_id, report.topic_meaning, verdicts)
+
+
+def _recorded_address(uri: str) -> str:
+    """A source's address without user info, query or fragment, whether or not it has a scheme."""
+    address = re.split(r"[?#]", without_url_secrets(uri), maxsplit=1)[0]
+    return re.sub(r"^//[^/]*@", "//", address)
 
 
 def _source_text(finding: ResearchFinding) -> SourceText | None:

@@ -1,3 +1,6 @@
+import asyncio
+
+import httpx
 import pytest
 from datetime import UTC, datetime
 from uuid import uuid4
@@ -17,6 +20,7 @@ from salience.research.relevance import (
     SourceText,
     SourceVerdict,
 )
+from salience.research.rss import ConfiguredRssResearchConnector
 
 
 @pytest.mark.asyncio
@@ -122,8 +126,12 @@ async def test_normalize_links_shared_item_ids_to_their_own_source():
     }
 
 
-def _finding(key: str, title: str | None = None, summary: str | None = None, uri: str | None = None) -> ResearchFinding:
+def _finding(
+    key: str, title: str | None = None, summary: str | None = None, uri: str | None = None,
+    trust: str = "untrusted_external",
+) -> ResearchFinding:
     return ResearchFinding(
+        trust_level=trust,
         source_uri=uri or f"https://feeds.example/{key}",
         fetched_at=datetime(2026, 12, 22, tzinfo=UTC),
         content={"title": title, "summary": summary},
@@ -280,7 +288,7 @@ async def test_sources_that_could_not_be_checked_are_left_out_and_counted() -> N
 async def test_a_finding_without_text_is_not_judged() -> None:
     judge = ScriptedJudge(lambda source: False)
 
-    output = await _research(_Feed(_finding("bare", " ", None)), judge)
+    output = await _research(_Feed(_finding("bare", " ", None, trust="fixture")), judge)
 
     assert _kept(output) == ["bare"]
     assert "relevance" not in output
@@ -290,7 +298,11 @@ async def test_a_finding_without_text_is_not_judged() -> None:
 @pytest.mark.asyncio
 async def test_findings_without_text_pass_next_to_judged_ones() -> None:
     judge = ScriptedJudge(lambda source: True)
-    feed = _Feed(_finding("title-only", title="Edge AI"), _finding("bare"), _finding("summary-only", summary="Edge AI"))
+    feed = _Feed(
+        _finding("title-only", title="Edge AI"),
+        _finding("bare", trust="fixture"),
+        _finding("summary-only", summary="Edge AI"),
+    )
 
     output = await _research(feed, judge)
 
@@ -347,3 +359,149 @@ class _LongSubjectJudge:
 def test_research_has_time_to_search_and_judge() -> None:
     # A video search may take 60 seconds and the command judge 28; the default agent limit is 30.
     assert fixture_agent_service().describe_agent("research_agent").timeout_seconds == 110
+
+
+def test_the_longer_limit_is_a_new_research_agent_version() -> None:
+    # Stored versions are immutable: databases hold 1.0.0 with the 30 second limit.
+    assert fixture_agent_service().describe_agent("research_agent").version == "1.1.0"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("video", [True, False], ids=["video", "ordinary"])
+async def test_an_outside_source_without_text_is_never_kept(video: bool) -> None:
+    judge = ScriptedJudge(lambda source: True)
+
+    output = await _research(_Feed(_finding("unread")), judge, video=video)
+
+    assert output["findings"] == []
+    assert judge.asked == []
+    assert output["relevance"] == {
+        "outcome": "not_checked",
+        "judge_id": "",
+        "topic_meaning": "",
+        "found": 0,
+        "about": 0,
+        "not_about": 0,
+        "unchecked": 0,
+        "not_considered": 1,
+        "left_out": [],
+    }
+
+
+@pytest.mark.asyncio
+async def test_an_outside_source_without_text_is_counted_next_to_judged_ones() -> None:
+    output = await _research(_Feed(_finding("unread"), COMPUTING), ScriptedJudge(lambda source: True))
+
+    assert _kept(output) == ["computing"]
+    assert (output["relevance"]["found"], output["relevance"]["not_considered"]) == (1, 1)
+
+
+class _Reports:
+    """A judge that returns whatever it was given, usable or not."""
+
+    def __init__(self, report) -> None:
+        self._report = report
+
+    async def judge(self, topic, sources):
+        return self._report
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "judge",
+    [
+        _Judge(failure=ValueError("quotes a source: Edge AI deployments rise")),
+        _Judge(failure=OSError("broken pipe")),
+        _Judge(failure=TimeoutError()),
+        _Reports(None),
+        _Reports(RelevanceReport("fixed", "a meaning", None)),
+        _Reports(RelevanceReport("fixed", "a meaning", ("about",))),
+        _Reports(RelevanceReport("fixed", None, (SourceVerdict("about"),))),
+        _Reports(RelevanceReport("fixed", "a meaning", (SourceVerdict("about", None),))),
+    ],
+    ids=["value-error", "os-error", "timeout", "no-report", "no-verdicts", "bare-words", "no-meaning", "no-subject"],
+)
+async def test_any_judge_failure_or_unusable_report_is_not_a_check(judge, caplog) -> None:
+    output = await _research(_Feed(COMPUTING), judge)
+
+    assert output["findings"] == []
+    assert output["relevance"]["outcome"] == "not_checked"
+    assert output["relevance"]["judge_id"] == ""
+    assert "Edge AI deployments" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_judge_failure_is_logged_by_its_type_only(caplog) -> None:
+    await _research(_Feed(COMPUTING), _Judge(failure=ValueError("secret source text")))
+
+    assert "ValueError" in caplog.text
+    assert "secret source text" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_cancelling_the_judge_is_not_swallowed() -> None:
+    with pytest.raises(asyncio.CancelledError):
+        await _research(_Feed(COMPUTING), _Judge(failure=asyncio.CancelledError()))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("uri", "recorded"),
+    [
+        ("/a?token=x", "/a"),
+        ("a/b#token", "a/b"),
+        ("//name:secret@feeds.example/a?key=x", "//feeds.example/a"),
+        ("https://feeds.example/a b?token=x", "https://feeds.example/a b"),
+        ("https://name:secret@feeds.example/a#part", "https://feeds.example/a"),
+    ],
+    ids=["relative-query", "relative-fragment", "no-scheme", "space", "full"],
+)
+async def test_a_recorded_address_stops_before_its_query_or_fragment(uri: str, recorded: str) -> None:
+    output = await _research(_Feed(_finding("one", "A title", uri=uri)), ScriptedJudge(lambda source: False))
+
+    assert output["relevance"]["left_out"][0]["source_uri"] == recorded
+
+
+@pytest.mark.asyncio
+async def test_a_verdict_outside_the_known_words_counts_as_unchecked() -> None:
+    output = await _research(_Feed(COMPUTING, ADVANTAGE), _Judge("about", "About"))
+
+    relevance = output["relevance"]
+    assert (relevance["found"], relevance["about"], relevance["not_about"], relevance["unchecked"]) == (2, 1, 0, 1)
+    assert [item["verdict"] for item in relevance["left_out"]] == ["unchecked"]
+
+
+@pytest.mark.asyncio
+async def test_a_feed_article_sharing_no_word_with_the_topic_is_judged_and_kept() -> None:
+    feed = b"""<rss><channel><item><title>Models that run on the sensor itself</title>
+      <description>Inference moves next to where readings are taken.</description>
+      <guid>no-shared-word</guid><link>https://feeds.example/1</link></item></channel></rss>"""
+    connector = ConfiguredRssResearchConnector(
+        feed_urls=("https://feeds.example/rss.xml",),
+        allowed_domains=frozenset({"feeds.example"}),
+        timeout_seconds=2,
+        max_response_bytes=10_000,
+        client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(
+            lambda _: httpx.Response(200, content=feed, headers={"content-type": "application/rss+xml"}),
+        )),
+    )
+    judge = ScriptedJudge(lambda source: True)
+
+    output = await _research(connector, judge)
+
+    assert [source.title for source in judge.asked[0][1]] == ["Models that run on the sensor itself"]
+    assert _kept(output) == ["no-shared-word"]
+
+
+@pytest.mark.asyncio
+async def test_an_unavailable_judge_is_logged_with_its_own_message(caplog) -> None:
+    # Our adapter writes this text, and it is what an operator needs. It is not recorded in the output.
+    failure = RelevanceJudgeUnavailable("the on-device model is switched off")
+
+    output = await _research(_Feed(COMPUTING), _Judge(failure=failure))
+
+    assert [(record.levelname, record.getMessage()) for record in caplog.records
+            if record.name == "salience.agents.intelligence"] == [
+        ("WARNING", "relevance judge unavailable: the on-device model is switched off"),
+    ]
+    assert "switched off" not in str(output)

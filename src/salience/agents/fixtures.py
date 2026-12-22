@@ -31,7 +31,7 @@ def fixture_agent_service(
     registry.register(
         AgentManifest(
             agent_id="research_agent",
-            version="1.0.0",
+            version="1.1.0",
             input_schema={"type": "object", "required": ["niche"]},
             output_schema={
                 "type": "object",
