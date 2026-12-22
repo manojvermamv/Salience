@@ -170,7 +170,9 @@ async def test_a_claim_too_long_to_show_whole_is_unchecked_against_everything(tm
 @pytest.mark.asyncio
 async def test_the_judges_name_is_cut_and_cleaned(tmp_path: Path) -> None:
     # A NUL cannot be stored in the run record.
-    assert (await pick(CommandClaimJudge(answering(tmp_path, PICKED | {"judge_id": "j\0" * 900})))).judge_id == "j" * 200
+    picked = await pick(CommandClaimJudge(answering(tmp_path, PICKED | {"judge_id": "j\0" * 900})))
+
+    assert picked.judge_id == "j" * 200
 
 
 @pytest.mark.asyncio

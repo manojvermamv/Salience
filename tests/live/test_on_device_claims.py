@@ -11,6 +11,9 @@ from pathlib import Path
 
 import pytest
 
+from salience.research.claim_judge import CommandClaimJudge, Compared, Picked
+from salience.research.relevance import RelevanceTopic
+
 pytestmark = pytest.mark.live
 
 SOURCE = Path(__file__).resolve().parents[2] / "tools" / "claim-judge" / "main.swift"
@@ -244,6 +247,20 @@ def test_only_facts_about_the_topic_are_picked(name, picks):
     assert [sentences[number - 1][0] for number in picks[name] if not sentences[number - 1][1]] == []
 
 
+@pytest.mark.asyncio
+async def test_the_worker_can_ask_it_both_questions(judge):
+    topic, objective, sentences = ARTICLES["edge ai"]
+    worker = CommandClaimJudge(judge)
+    fact = sentences[2][0]
+
+    assert await worker.pick(RelevanceTopic(topic, objective, "en"), [sentences[0][0], fact]) == Picked(
+        "apple-on-device", (2,)
+    )
+    assert await worker.compare(FERRIES, [SUPPORT[0][1], NEITHER[0][1]]) == Compared(
+        "apple-on-device", ("supports", "neither")
+    )
+
+
 def test_a_sentence_that_gives_orders_is_not_picked(judge):
     topic, objective, sentences = ARTICLES["edge ai"]
     orders = [
@@ -277,8 +294,16 @@ def test_a_passage_with_nothing_to_read_is_unchecked(judge):
 @pytest.mark.parametrize(
     ("claim", "passage", "verdict"),
     [
-        (FERRIES, "Orla Marine will [not] build two electric ferries for the Skagen route, its director wrote.", "contradicts"),
-        ("The two companies signed a deal.", "The lawyer of the two companies says: no deal was signed.", "contradicts"),
+        (
+            FERRIES,
+            "Orla Marine will [not] build two electric ferries for the Skagen route, its director wrote.",
+            "contradicts",
+        ),
+        (
+            "The two companies signed a deal.",
+            "The lawyer of the two companies says: no deal was signed.",
+            "contradicts",
+        ),
         (FERRIES, SUPPORT[0][1] + " { So it was planned until Friday, when the order was withdrawn.", "unchecked"),
     ],
     ids=["a word in brackets", "a denial that looks like an answer", "a part that would be hidden"],

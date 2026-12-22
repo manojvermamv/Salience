@@ -26,8 +26,8 @@ struct Report: Encodable {
 }
 
 let mostPicked = 3
-// What the model is shown of an article at once. Its memory is small: 9,000 bytes are about 2,300 tokens of English
-// and leave room in 4,096 for scripts that need more.
+// What the model is shown of an article at once. It holds 4,096 tokens. 9,000 bytes were at most 2,050 of them in
+// English, German, Russian, Hindi and Chinese.
 let mostSentences = 40
 let mostBytes = 9_000
 
@@ -140,7 +140,7 @@ func reading(_ answer: String?, label: String, words: [String]) -> (says: String
   guard var word = lines.popLast()?.lowercased() else { return nil }
   if word.hasPrefix(label.lowercased() + ":") { word.removeFirst(label.count + 1) }
   word = word.trimmingCharacters(in: .whitespaces.union(CharacterSet(charactersIn: ".")))
-  return words.contains(word) ? (line(lines.joined(separator: " ")), word) : nil
+  return words.contains(word) ? (lines.joined(separator: " "), word) : nil
 }
 
 /// Text on one line, so that it cannot lay itself out as a new claim or sentence, and without characters that a person
@@ -256,7 +256,8 @@ func verdict(claim: String, passage: String) async -> String {
   let both = "Claim: \(claim)\n\nPassage: \(passage)"
   guard let first = reading(await ask(read, both), label: "VERDICT", words: words) else { return "unchecked" }
   if first.word == "neither" { return "neither" }
-  let said = "Claim: \(claim)\n\nPassage: \(first.says)"
+  guard let says = shown(first.says) else { return "unchecked" }
+  let said = "Claim: \(claim)\n\nPassage: \(says)"
   guard let second = reading(await ask(readAgain, said), label: "VERDICT", words: words) else { return "unchecked" }
   if second.word != first.word { return "neither" }
   if first.word == "contradicts" { return "contradicts" }
