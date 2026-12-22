@@ -1,5 +1,6 @@
 """Clips, sounds and pretend programs for the edit room's tests. Everything is made on the spot, nothing is stored."""
 
+import hashlib
 import os
 import shutil
 import struct
@@ -90,20 +91,28 @@ def moving(
     return path
 
 
+BANDS = 7
+MIXED = -1
+
+
 def numbered(
     path: Path, *, size: str = "64x64", fps: str = "30", frames: int = 60, codec: tuple[str, ...] = H264
 ) -> Path:
-    """A clip whose pictures can be told apart: `numbers` reads back which ones are in a video."""
-    level = "40+2*mod(N\\,90)"
-    source = f"nullsrc=s=16x16:r={fps},geq=lum={level}:cb=128:cr=128,scale={size.replace('x', ':')}:flags=neighbor"
-    ffmpeg("-f", "lavfi", "-i", source, "-frames:v", frames, *codec, path)
+    """A clip whose pictures, up to 128, can be told apart: `numbers` reads back which ones are in a video.
+
+    Each picture's number is written as light and dark bands from top to bottom, in Gray code. So only one band
+    changes from one picture to the next, and that never looks like another scene.
+    """
+    number = "mod(floor((N+pow(2,floor(Y/2)))/pow(2,floor(Y/2)+1)),2)"
+    source = f"nullsrc=s=16x{2 * BANDS}:r={fps},geq=lum='60+130*{number}':cb=128:cr=128"
+    grown = f"{source},scale={size.replace('x', ':')}:flags=neighbor"
+    ffmpeg("-f", "lavfi", "-i", grown, "-frames:v", frames, *codec, path)
     return path
 
 
-def grey_levels(path: Path, *more: object) -> bytes:
-    """The average brightness of each picture, 0 to 255."""
+def small_greys(path: Path, width: int, height: int, *more: object) -> list[bytes]:
     # In two steps, because the scaler loses half the brightness when it shrinks more than 200 times at once.
-    shrink = "scale=32:32:flags=area,scale=1:1:flags=area,format=gray"
+    shrink = f"scale={32 * width}:{16 * height}:flags=area,scale={width}:{height}:flags=area,format=gray"
     done = subprocess.run(
         [str(FFMPEG), "-v", "error", "-nostdin", "-i", f"file:{path}", *map(str, more), "-map", "0:V:0"]
         + ["-fps_mode", "passthrough", "-vf", shrink, "-f", "rawvideo", "-"],
@@ -111,12 +120,25 @@ def grey_levels(path: Path, *more: object) -> bytes:
         timeout=60,
     )
     assert done.returncode == 0, done.stderr
-    return done.stdout
+    size = width * height
+    return [done.stdout[at : at + size] for at in range(0, len(done.stdout), size)]
+
+
+def grey_levels(path: Path, *more: object) -> list[int]:
+    """The average brightness of each picture, 0 to 255."""
+    return [picture[0] for picture in small_greys(path, 1, 1, *more)]
 
 
 def numbers(path: Path, *more: object) -> list[int]:
-    """Which pictures of a `numbered` clip a video shows, one by one."""
-    return [round((level * 219 / 255 + 16 - 40) / 2) for level in grey_levels(path, *more)]
+    """Which pictures of a `numbered` clip a video shows, one by one, or MIXED where one shines through another."""
+    found = []
+    for bands in small_greys(path, 1, BANDS, *more):
+        number = 0
+        for at in reversed(range(BANDS)):
+            number |= ((bands[at] > 126) ^ (number >> (at + 1) & 1)) << at
+        clear = all(abs(level - (202 if level > 126 else 51)) < 14 for level in bands)
+        found.append(number if clear else MIXED)
+    return found
 
 
 def colour_at(path: Path, x: float, y: float, seconds: float = 0) -> tuple[int, int, int]:
@@ -151,3 +173,14 @@ def loud(path: Path) -> tuple[float, float]:
     said = ffmpeg("-i", path, "-map", "0:a:0", "-af", "ebur128=peak=true:framelog=quiet", "-f", "null", "-")
     summary = said.split("Integrated loudness:")[1]
     return float(summary.split("I:")[1].split("LUFS")[0]), float(summary.split("Peak:")[1].split("dBFS")[0])
+
+
+def sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def two_colours(path: Path, *, size: str = "640x360", stacked: bool = False, seconds: float = 1) -> Path:
+    """Red on the left and blue on the right, or red above blue."""
+    half = "drawbox=x=0:y=ih/2:w=iw:h=ih/2" if stacked else "drawbox=x=iw/2:y=0:w=iw/2:h=ih"
+    ffmpeg("-f", "lavfi", "-i", f"color=red:s={size}:r=30:d={seconds},{half}:c=blue:t=fill", *H264, path)
+    return path

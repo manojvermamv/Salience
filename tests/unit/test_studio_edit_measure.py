@@ -292,7 +292,7 @@ async def test_pictures_show_the_asked_moments(tmp_path: Path, kind: str) -> Non
     made = await pictures(MEDIA, clip, [2.0, 0.0, 1.3], tmp_path / "out")
 
     assert [picture.suffix for picture in made] == [".jpg"] * 3
-    assert [numbers(picture)[0] for picture in made] == pytest.approx([60, 0, 39], abs=1)
+    assert [numbers(picture)[0] for picture in made] == [60, 0, 39]
 
 
 async def test_pictures_have_the_asked_width_and_the_clips_shape(tmp_path: Path) -> None:
@@ -308,7 +308,7 @@ async def test_a_moment_past_the_end_shows_the_last_picture(tmp_path: Path) -> N
 
     made = await pictures(MEDIA, clip, [1.5, 9.0], tmp_path / "out")
 
-    assert [numbers(picture)[0] for picture in made] == pytest.approx([44, 44], abs=1)
+    assert [numbers(picture)[0] for picture in made] == [44, 44]
 
 
 async def test_colours_of_an_unmarked_hd_clip_stay_what_they_are(tmp_path: Path) -> None:
