@@ -13,8 +13,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from secrets import token_hex
-from typing import Literal
 
+from salience.studio.edit.editlist import CutShot, Frame
 from salience.studio.edit.ffmpeg import THREADS, FileRefused, Media
 from salience.studio.edit.measure import SCENES, SHORT_SECONDS, ClipFacts, Track, scene_changes, stretch, track
 
@@ -24,36 +24,6 @@ _ENCODE = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "14", "-bf", "0", "
 _KEPT = re.compile(r"[0-9a-f]{64}-(\d+)-(\d+)-(\d+)-(\d+)-([0-9a-f]{64})\.mp4")
 # How a video's colours are marked, so that every player shows them alike.
 HD_COLOURS = "setsar=1,setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709"
-
-
-@dataclass(frozen=True)
-class Frame:
-    width: int
-    height: int
-    fps: int = 30
-
-    def __post_init__(self) -> None:
-        if min(self.width, self.height) < 2 or self.width % 2 or self.height % 2 or self.fps < 1:
-            raise ValueError("a frame has an even width and height, and at least one picture a second")
-
-
-@dataclass(frozen=True)
-class CutShot:
-    """A stretch of a clip as one shot. `frames` counts pictures of the video, and `focus` is what matters in the
-    clip's picture, from (0, 0) at the top left to (1, 1). `join` is how the shot follows the one before.
-    """
-
-    clip: Path
-    clip_sha256: str
-    start_seconds: float
-    frames: int
-    focus: tuple[float, float] = (0.5, 0.5)
-    join: Literal["cut", "crossfade", "dip"] = "cut"
-    join_frames: int = 0
-
-    def __post_init__(self) -> None:
-        if self.start_seconds < 0 or self.frames < 1 or self.join_frames < 0:
-            raise ValueError("a shot starts inside its clip, has at least one picture and cannot join for less than none")
 
 
 @dataclass(frozen=True)

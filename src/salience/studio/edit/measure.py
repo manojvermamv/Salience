@@ -128,7 +128,7 @@ async def check_clip(
     except FileRefused as refused:
         return _unplayable(str(refused))
     smaller = min(clip.facts.width, clip.facts.height)
-    size = _check(
+    size = verdict(
         "large_enough",
         smaller >= min_height,
         f"It is {clip.facts.width} by {clip.facts.height}.",
@@ -142,13 +142,13 @@ async def check_clip(
     except FileRefused as refused:
         return _unplayable(f"It does not play to the end. {refused}", size)
 
-    long_enough = _check(
+    long_enough = verdict(
         "long_enough",
         len(small) >= wanted - round(SHORT_SECONDS * _FPS),
         f"It has all of the {seconds:.1f} seconds that are needed.",
         f"It has {len(small) / _FPS:.1f} of the {seconds:.1f} seconds that are needed.",
     )
-    plays = _check("plays", True, "It plays to the end without a fault.", "")
+    plays = verdict("plays", True, "It plays to the end without a fault.", "")
     if not small:
         rest = ("not_black", "not_frozen", "no_cut_inside")
         return (plays, long_enough, size, *(_unchecked(name, "It has no picture there.") for name in rest))
@@ -219,7 +219,7 @@ def difference(one: bytes, other: bytes) -> int:
 def _not_black(small: Sequence[bytes]) -> Check:
     dark = [is_black(picture) for picture in small]
     longest = max(_runs(dark), default=0)
-    return _check(
+    return verdict(
         "not_black",
         longest < BLACK_SECONDS * _FPS,
         "It is never black.",
@@ -230,7 +230,7 @@ def _not_black(small: Sequence[bytes]) -> Check:
 def _not_frozen(small: Sequence[bytes], needs_motion: bool) -> Check:
     stops = _stills(small)
     longest, share = max(stops, default=0) / _FPS, sum(stops) / len(small)
-    return _check(
+    return verdict(
         "not_frozen",
         longest <= STILL_SECONDS and (share <= _STILL_SHARE or not needs_motion),
         f"It is never still for longer than {max(longest, _SHORTEST_STILL / _FPS):.1f} seconds.",
@@ -241,7 +241,7 @@ def _not_frozen(small: Sequence[bytes], needs_motion: bool) -> Check:
 def _no_cut(said: Sequence[str]) -> Check:
     changes = scene_changes(said)
     when = ", ".join(f"{moment:.1f}" for moment in changes[:5])
-    return _check(
+    return verdict(
         "no_cut_inside",
         not changes,
         "It is one scene all through.",
@@ -272,7 +272,7 @@ def _runs(flags: Sequence[bool]) -> list[int]:
     return runs
 
 
-def _check(name: str, passes: bool, good: str, bad: str) -> Check:
+def verdict(name: str, passes: bool, good: str, bad: str) -> Check:
     return Check(name=name, status="pass" if passes else "fail", says=good if passes else bad, by=_BY)
 
 
@@ -285,7 +285,7 @@ def _unplayable(why: str, size: Check | None = None) -> tuple[Check, ...]:
         return _unchecked(name, "This could not be looked at, because the clip does not play.")
 
     return (
-        _check("plays", False, "", why),
+        verdict("plays", False, "", why),
         unchecked("long_enough"),
         size or unchecked("large_enough"),
         *(unchecked(name) for name in ("not_black", "not_frozen", "no_cut_inside")),

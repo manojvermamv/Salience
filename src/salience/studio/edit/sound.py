@@ -11,6 +11,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from salience.studio.edit.editlist import Music, Speech
 from salience.studio.edit.ffmpeg import EditFailed, FileRefused, Media, reading
 
 RATE = 48_000
@@ -33,22 +34,6 @@ _PEAK = re.compile(r"^\s+Peak: +(\S+) dBFS")
 
 
 @dataclass(frozen=True)
-class Speech:
-    """One spoken file and when it starts in the video."""
-
-    sound: Path
-    start_ms: int
-
-
-@dataclass(frozen=True)
-class Music:
-    """`level_db` is its loudness where nobody speaks, on the same scale as the loudness of the whole video."""
-
-    sound: Path
-    level_db: float = -20.0
-
-
-@dataclass(frozen=True)
 class Heard:
     """A sound as it will be in the video. `loudness` is in LUFS and `peak` in dB; None means it is silent."""
 
@@ -57,9 +42,11 @@ class Heard:
     peak: float | None
 
 
-async def measure_sound(media: Media, path: Path, *, seconds: float | None = None) -> Heard:
-    """Measure a sound, or only its first `seconds`."""
-    part = ["-t", f"{seconds:.6f}"] if seconds is not None else []
+async def measure_sound(media: Media, path: Path, *, seconds: float | None = None, strict: bool = False) -> Heard:
+    """Measure a sound, or only its first `seconds`. When `strict`, any fault in the file is a refusal."""
+    part = ["-xerror"] if strict else []
+    if seconds is not None:
+        part += ["-t", f"{seconds:.6f}"]
     look = ["-map", "0:a:0", "-af", f"{_STEREO},ebur128=peak=true:framelog=quiet", "-f", "null", "-"]
     ran = await media.run([*part, *reading(path), *look], hard_seconds=300)
     loudness, peak = _last(_LOUDNESS, ran.said), _last(_PEAK, ran.said)

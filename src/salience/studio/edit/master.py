@@ -1,4 +1,4 @@
-"""Turns an edit list into the finished video, and checks the file that came out.
+"""Turns an edit list into the finished video.
 
 Each shot is cut once and kept. Joining, lettering and coding happen in one last pass, with sound that was built to
 the length of the picture. The file gets its name only after it has been played to its end.
@@ -15,10 +15,11 @@ from pathlib import Path
 from secrets import token_hex
 from typing import Literal
 
-from salience.studio.contracts import Aspect
+from salience.studio.edit.checks import check_master
+from salience.studio.edit.editlist import CutShot, EditList, Frame, Lettering, Music, Speech, frame_for
 from salience.studio.edit.ffmpeg import THREADS, EditFailed, FileRefused, Media
-from salience.studio.edit.shots import HD_COLOURS, Cut, CutShot, Frame, cut_shot, file_sha256
-from salience.studio.edit.sound import Music, Speech, build_sound
+from salience.studio.edit.shots import HD_COLOURS, Cut, cut_shot, file_sha256
+from salience.studio.edit.sound import build_sound
 
 __all__ = [
     "CutShot",
@@ -28,16 +29,11 @@ __all__ = [
     "MasterFacts",
     "Music",
     "Speech",
+    "check_master",
     "frame_for",
     "render_master",
 ]
 
-_FRAMES: dict[Aspect, Frame] = {
-    "9:16": Frame(1080, 1920),
-    "16:9": Frame(1920, 1080),
-    "1:1": Frame(1080, 1080),
-    "4:5": Frame(1080, 1350),
-}
 _ENCODE = (
     f"-c:v libx264 -preset veryfast -crf 19 -maxrate 16M -bufsize 32M -profile:v high -pix_fmt yuv420p "
     f"-threads {THREADS} -c:a aac -b:a 192k -movflags +faststart -map_metadata -1 -bitexact"
@@ -46,38 +42,6 @@ _ENCODE = (
 _CUT_BYTES_PER_PIXEL_SECOND = 3
 _BYTES_PER_SECOND = 4_000_000
 _LEFT_OVER_SECONDS = 24 * 3600
-
-
-@dataclass(frozen=True)
-class Lettering:
-    """A see-through PNG of the video's size, and when it is shown. One that is named later lies on top."""
-
-    picture: Path
-    start_ms: int
-    end_ms: int
-
-    def __post_init__(self) -> None:
-        if not 0 <= self.start_ms < self.end_ms:
-            raise ValueError("lettering is shown from one moment to a later one")
-
-
-@dataclass(frozen=True)
-class EditList:
-    frame: Frame
-    shots: tuple[CutShot, ...]
-    speech: tuple[Speech, ...] = ()
-    music: Music | None = None
-    lettering: tuple[Lettering, ...] = ()
-    loudness: float = -14.0  # LUFS
-    peak: float = -1.0  # dB
-
-    def __post_init__(self) -> None:
-        if not self.shots or any(piece.start_ms < 0 for piece in self.speech):
-            raise ValueError("a video has at least one shot, and nobody speaks before it starts")
-
-    @property
-    def frames(self) -> int:
-        return sum(shot.frames for shot in self.shots)
 
 
 @dataclass(frozen=True)
@@ -102,10 +66,6 @@ class _Card:
     picture: Path
     first: int  # the picture of the video it is first shown on
     end: int  # and the one it is gone on
-
-
-def frame_for(aspect: Aspect) -> Frame:
-    return _FRAMES[aspect]
 
 
 async def render_master(
