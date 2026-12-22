@@ -417,6 +417,14 @@ async def test_control_plane_issues_the_checked_brief_of_a_research_job() -> Non
 
 
 @pytest.mark.asyncio
+async def test_job_store_reads_the_program_a_job_was_for() -> None:
+    run = await real_research_run(video=False)
+    store = CanonicalJobStore(DATABASE_URL)
+    assert await store.content_program_id_for_job(run.job_id) == run.program_id
+    assert await store.content_program_id_for_job(str(uuid4())) is None
+
+
+@pytest.mark.asyncio
 async def test_control_plane_refuses_a_brief_of_another_program() -> None:
     run = await real_research_run(video=False)
     other = await research_records("Another program's claim.", program=await second_program(run.workspace_id))

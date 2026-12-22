@@ -241,6 +241,10 @@ class CanonicalJobStore:
     async def workflow_run_id_for_job(self, job_id: str) -> str | None:
         return await asyncio.to_thread(self._workflow_run_id_for_job, job_id)
 
+    async def content_program_id_for_job(self, job_id: str) -> str | None:
+        """The program a job was for, read from its own row; None for an unknown job."""
+        return await asyncio.to_thread(self._content_program_id_for_job, job_id)
+
     async def effect_was_reconciled(
         self, run: CanonicalRun, idempotency_key: str
     ) -> bool:
@@ -975,6 +979,12 @@ class CanonicalJobStore:
     def _workflow_run_id_for_job(self, job_id: str) -> str | None:
         with self._connect() as connection, connection.cursor() as cursor:
             cursor.execute("SELECT workflow_run_id FROM jobs WHERE id = %s", (job_id,))
+            row = cursor.fetchone()
+            return row[0] if row is not None else None
+
+    def _content_program_id_for_job(self, job_id: str) -> str | None:
+        with self._connect() as connection, connection.cursor() as cursor:
+            cursor.execute("SELECT content_program_id::text FROM jobs WHERE id = %s", (job_id,))
             row = cursor.fetchone()
             return row[0] if row is not None else None
 

@@ -175,7 +175,13 @@ class ControlPlane(Protocol):
     ) -> ControlIntelligenceRun: ...
 
     async def issue_checked_brief(self, *, research_job_id: str) -> ControlContentBrief:
-        """The research run's brief again, with its claims as checked now; no research is repeated."""
+        """The research run's brief again, with its claims as checked now; no research is repeated.
+
+        Raises KeyError for an unknown research run; ValueError with PRE_UPDATE_RESEARCH for a run recorded
+        before runs listed their claim ids; CheckedBriefUnavailable (a ValueError) when the run's records cannot
+        give a checked brief (no brief, a missing record, or a record of another program). The base's brief
+        step holds the cycle on each of these.
+        """
         ...
 
     async def get_content_brief(self, brief_id: str) -> ControlContentBrief | None: ...
@@ -831,11 +837,10 @@ class TemporalControlPlane:
         if research_brief is None:
             raise CheckedBriefUnavailable(BRIEF_NOT_FOUND)
         # The run's output names the brief; its job row says which program the run was for.
-        workflow_run_id = await self._store.workflow_run_id_for_job(research_job_id)
-        if workflow_run_id is None:
+        program_id = await self._store.content_program_id_for_job(research_job_id)
+        if program_id is None:
             raise KeyError(research_job_id)
-        research_run = await self._store.run_for_workflow(workflow_run_id)
-        if research_brief.content_program_id != str(research_run.content_program_id):
+        if research_brief.content_program_id != program_id:
             raise CheckedBriefUnavailable("The research run's brief belongs to another program.")
         checked_id = await reissue_research_brief(
             self._intelligence, research_brief_id=brief_id, claim_ids=claim_ids
