@@ -123,6 +123,7 @@ async def video_run() -> AsyncIterator[VideoRun]:
 
 
 def _intelligence_jobs(program_id: str) -> int:
+    """Count the program's intelligence jobs; synchronous, so async tests call it in a thread."""
     with psycopg.connect(os.environ["TEST_DATABASE_URL"]) as connection:
         row = connection.execute(
             "SELECT count(*) FROM jobs WHERE content_program_id = %s AND job_type LIKE 'intelligence%%'",
@@ -197,7 +198,7 @@ async def test_ordinary_cycle_runs_research_once() -> None:
         summaries = [entry["summary"] for entry in cycle["timeline"]]
         assert cycle["state"] == "completed", summaries[-1]
         # One research run per cycle: the brief step fetched nothing again.
-        assert _intelligence_jobs(stack.program_id) == 1
+        assert await asyncio.to_thread(_intelligence_jobs, stack.program_id) == 1
         assert "The brief is written from the checked claims." in summaries
         assert "brief_job_id" not in cycle["outputs"]
         brief = (await stack.http.get(f"/v1/intelligence/briefs/{cycle['outputs']['brief_id']}")).json()
@@ -219,7 +220,7 @@ async def test_second_ordinary_cycle_finds_its_claim_already_checked_by_owner() 
         summaries = [entry["summary"] for entry in second["timeline"]]
         assert second["state"] == "completed", summaries[-1]
         assert "The research claims were already checked by owner." in summaries
-        assert _intelligence_jobs(stack.program_id) == 2
+        assert await asyncio.to_thread(_intelligence_jobs, stack.program_id) == 2
         outputs = second["outputs"]
         research = (await stack.http.get(f"/v1/intelligence/runs/{outputs['research_job_id']}")).json()
         brief = (await stack.http.get(f"/v1/intelligence/briefs/{outputs['brief_id']}")).json()

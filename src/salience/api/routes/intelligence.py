@@ -1,4 +1,7 @@
-"""Read routes for intelligence runs and content briefs; research and briefs start through the base."""
+"""Read routes for intelligence runs and content briefs.
+
+Research is started only by the base, and briefs are written only by the base's brief step; these routes only read.
+"""
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 

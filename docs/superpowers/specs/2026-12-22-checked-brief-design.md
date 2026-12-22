@@ -1,5 +1,7 @@
 # The brief uses the claims that were checked
 
+Superseded in part: the evidence gate now checks only the claims of the cycle's own research run; see docs/dev/base-contract.md.
+
 Branch: `feat/base-contract`. Third design. Follows the base-only entry work, whose final review found that the base's brief step re-runs research.
 
 ## Why

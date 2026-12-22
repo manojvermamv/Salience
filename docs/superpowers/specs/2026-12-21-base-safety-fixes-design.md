@@ -66,6 +66,8 @@ The workflow only checks its cancel flag between stages. A running provider call
 
 ### 3. Rejected claims stay rejected (per claim)
 
+Superseded in part: the evidence gate now checks only the claims of the cycle's own research run; see docs/dev/base-contract.md.
+
 - `DecisionRequest` on `POST /v1/base/approvals/{id}/decision` gains optional `rejected_claim_ids: list[str]`. It is only allowed on an evidence approval. Every id must appear in that approval's subject; otherwise the request gets 422.
 - Evidence gate, person decision:
   - `approve` with no `rejected_claim_ids`: unchanged (all listed claims approved).
