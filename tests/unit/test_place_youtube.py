@@ -447,7 +447,6 @@ async def test_a_connection_that_was_taken_away_stops_the_send(
         (403, "somethingNew", "later", "YouTube does not let this channel upload at the moment."),
         (403, "forbiddenPrivacySetting", "never", "YouTube did not accept who can see the video."),
         (403, "dailyLimitExceeded", "later", "YouTube takes no more uploads from this installation today."),
-        (403, "userRateLimitExceeded", "later", "YouTube asked for a pause between uploads."),
     ],
 )
 async def test_a_refusal_says_why_and_whether_later_could_work(
@@ -491,8 +490,13 @@ async def test_a_quota_refusal_of_the_last_part_begins_anew_later(
 ) -> None:
     small, notes = a_post(tmp_path / "small", size=1_000), KeptNotes()
     service.refuses_videos = youtube_error(403, reason)
-    refused = await place.send(small, "one", notes)
-    assert (refused.state, refused.again) == ("refused", "later") and refused.wait_seconds
+    if reason == "quotaExceeded":
+        refused = await place.send(small, "one", notes)
+        assert (refused.state, refused.again) == ("refused", "later") and refused.wait_seconds
+    else:  # a pause of minutes is no refusal
+        with pytest.raises(PlaceBroken) as broken:
+            await place.send(small, "one", notes)
+        assert (broken.value.wait_seconds, broken.value.may_have_sent) == (60, False)
     assert (await place.look(small, "one", notes, None, SINCE)).state == "not_there"
     service.refuses_videos = None
     await sent(place, small, notes)
@@ -653,7 +657,8 @@ async def test_captions_and_a_picture_that_get_no_answer_are_counted_and_do_not_
     service: YouTubeStandIn, post: Post
 ) -> None:
     now = datetime.now(UTC)
-    place = YouTube(service.settings, test_url=service.url, clock=lambda: now, extra_seconds=0.05)
+    short = {"extra_seconds": 0.05, "extra_seconds_in_a_send": 0.05}
+    place = YouTube(service.settings, test_url=service.url, clock=lambda: now, **short)
     notes, began = KeptNotes(), now
     service.hangs_at = ("/captions", "/thumbnails/set")
     handle = await sent(place, post, notes)
@@ -896,6 +901,39 @@ async def test_how_long_youtube_wants_to_be_left_alone_is_passed_on(
         with pytest.raises(PlaceBroken) as broken:
             await call(handle)
         assert broken.value.wait_seconds == wait
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["rateLimitExceeded", "userRateLimitExceeded"])
+async def test_a_pause_of_minutes_is_no_refusal_and_ends_no_upload(
+    service: YouTubeStandIn, place: YouTube, post: Post, reason: str
+) -> None:
+    notes = KeptNotes()
+    for _ in range(6):  # more often than a post may be refused
+        service.upset("POST", "/upload/youtube/v3/videos", youtube_error(403, reason))
+        with pytest.raises(PlaceBroken) as broken:
+            await place.send(post, "one", notes)
+        assert (broken.value.wait_seconds, broken.value.may_have_sent) == (60, False)
+    for _ in range(6):
+        service.upset("PUT", "/videos", youtube_error(403, reason))
+        with pytest.raises(PlaceBroken) as broken:
+            await place.send(post, "one", notes)
+        assert (broken.value.wait_seconds, broken.value.may_have_sent) == (60, False)
+        assert "ended" not in notes.kept
+    await sent(place, post, notes)
+    assert [service.files[video] for video in service.videos] == [post.video.read_bytes()]
+    begun = [asked for asked in service.asked if asked.method == "POST" and asked.path == "/upload/youtube/v3/videos"]
+    assert len(begun) == 6 + 1
+
+
+@pytest.mark.asyncio
+async def test_a_send_has_time_for_a_slow_picture_that_a_look_has_not(
+    service: YouTubeStandIn, post: Post
+) -> None:
+    place = YouTube(service.settings, test_url=service.url, extra_seconds=0.0)
+    notes = KeptNotes()
+    standing = await place.send(post, "one", notes)
+    assert (standing.reason, notes.kept["captions"]) == (None, "added")
 
 
 @pytest.mark.asyncio

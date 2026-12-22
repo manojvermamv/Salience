@@ -61,8 +61,10 @@ _LONG_VIDEO_SECONDS = 900  # https://support.google.com/youtube/answer/71673
 _SHORT_SECONDS = 180  # https://support.google.com/youtube/answer/15424877
 
 _EXTRAS_FOR = timedelta(hours=24)  # for how long captions and a picture are tried again
-# How long one of them may take. Posting ends a look after a minute, and then nobody would learn that the video is live.
+# How long one of them may take within a look. Posting ends a look after a minute, and then nobody would learn that the
+# video is live. A send has half an hour.
 _EXTRA_SECONDS = 12.0
+_EXTRA_SECONDS_IN_A_SEND = 240.0
 
 # The one right that covers sending, looking, taking down and captions.
 _RIGHT = "https://www.googleapis.com/auth/youtube.force-ssl"
@@ -81,6 +83,7 @@ _PAUSES = {
     "rateLimitExceeded": "YouTube asked for a pause between uploads.",
     "userRateLimitExceeded": "YouTube asked for a pause between uploads.",
 }
+_A_DAY_IS_USED_UP = frozenset({"quotaExceeded", "dailyLimitExceeded"})
 _CHANNEL_IS_FULL = "uploadLimitExceeded"
 _NEVER = {
     "invalidTitle": "YouTube did not accept the title.",
@@ -127,6 +130,7 @@ class YouTube:
         test_url: str | None = None,
         part_bytes: int = _PART_BYTES,
         extra_seconds: float = _EXTRA_SECONDS,
+        extra_seconds_in_a_send: float = _EXTRA_SECONDS_IN_A_SEND,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         if part_bytes <= 0 or part_bytes % _PART_UNIT:
@@ -135,6 +139,7 @@ class YouTube:
         self._web = Web("YouTube", self.card.hosts, test_url=test_url)
         self._part_bytes = part_bytes
         self._extra_seconds = extra_seconds
+        self._extra_seconds_in_a_send = extra_seconds_in_a_send
         self._clock = clock
         self._token: tuple[str, datetime] | None = None
 
@@ -223,7 +228,7 @@ class YouTube:
                 standing = taken.model_copy(update={"wait_seconds": trouble.wait_seconds})
             if taken_now and standing.state in ("not_there", "unknown"):
                 standing = taken
-            return await self._complete(standing, post, notes, self._clock())
+            return await self._complete(standing, post, notes, self._clock(), self._extra_seconds_in_a_send)
 
     async def _upload(self, post: Post, notes: Notes) -> str | Standing:
         """Put the file there, going on where an earlier try stopped. Gives the video's handle, or why there is none."""
@@ -253,13 +258,14 @@ class YouTube:
                 part = await asyncio.to_thread(read_part, post.video, begun, self._part_bytes)
             except OSError:
                 raise unreadable("video") from None
-            if begun + len(part) >= size:
+            last = begun + len(part) >= size
+            if last:
                 await notes.write("finishing", upload.address)  # from here on there can be a video
             answer = await self._put(upload.address, part, f"bytes {begun}-{begun + len(part) - 1}/{size}")
             if answer.status in (200, 201):
                 return await self._taken(answer, notes)
             if answer.status != 308:
-                return await self._refused_part(answer, upload, post, notes)
+                return await self._refused_part(answer, upload, post, notes, last=last)
             self._pause(answer)
             received = _received(answer)
             if received >= size:
@@ -268,7 +274,9 @@ class YouTube:
                 raise Trouble("YouTube did not take the next part of the video.")
             begun = received
 
-    async def _refused_part(self, answer: Answer, upload: _Upload, post: Post, notes: Notes) -> Standing:
+    async def _refused_part(
+        self, answer: Answer, upload: _Upload, post: Post, notes: Notes, *, last: bool
+    ) -> Standing:
         """A part was sent and turned down. That ends this upload, and it certainly made no video, unless its last part
         was sent before and only the answer was lost."""
         if not 400 <= answer.status < 500:
@@ -276,6 +284,8 @@ class YouTube:
         if upload.finishing:
             self._pause(answer)
             return await self._verdict(answer, upload, post, notes, None)
+        if not last:
+            self._pause_a_little(answer)  # the upload can go on after it
         # Asked again, it would only say the same. The next try begins a new one.
         await notes.write("ended", upload.address)
         if answer.status in (404, 410):
@@ -331,8 +341,14 @@ class YouTube:
         if answer.status == 308 and asked_wait(answer):  # an upload that is to go on, but not yet
             raise Trouble("YouTube asked for a pause.", wait_seconds=asked_wait(answer))
 
+    def _pause_a_little(self, answer: Answer) -> None:
+        """Raise when YouTube asks for minutes, not for the rest of the day. What was begun can go on after them, and
+        they are not a refusal, of which there can be only a few."""
+        if _reason(answer) not in _A_DAY_IS_USED_UP:
+            self._pause(answer)
+
     def _pause_seconds(self, reason: str) -> float:
-        return self._until_a_new_day() if reason in ("quotaExceeded", "dailyLimitExceeded") else 60.0
+        return self._until_a_new_day() if reason in _A_DAY_IS_USED_UP else 60.0
 
     async def _start(self, post: Post, size: int) -> str | Standing:
         """Open an upload. It is not a video yet, and is forgotten when nothing follows."""
@@ -371,6 +387,7 @@ class YouTube:
     def _refusal(self, answer: Answer) -> Standing:
         if not 400 <= answer.status < 500:
             raise self._web.unreadable()
+        self._pause_a_little(answer)
         reason = _reason(answer)
         if reason in _PAUSES:
             return _later(_PAUSES[reason], self._pause_seconds(reason))
@@ -385,7 +402,9 @@ class YouTube:
 
     # --- Captions and the picture
 
-    async def _complete(self, standing: Standing, post: Post, notes: Notes, since: datetime) -> Standing:
+    async def _complete(
+        self, standing: Standing, post: Post, notes: Notes, since: datetime, seconds: float
+    ) -> Standing:
         """Add what is still missing of a video that this place sent, and say what is.
 
         `look` does this too, though it sends nothing else: one short fault would lose the captions for good otherwise.
@@ -404,7 +423,7 @@ class YouTube:
         for name, add in extras.items():
             noted = kept.get(name, "")
             if noted != "added" and in_time and _is_due(noted, now):
-                noted = await self._try(name, partial(add, post, video), noted, now, notes)
+                noted = await self._try(name, partial(add, post, video), noted, now, notes, seconds)
             if noted != "added":
                 missing.append(name)
         if not missing:
@@ -413,7 +432,7 @@ class YouTube:
         return standing.model_copy(update={"reason": sentence})
 
     async def _try(
-        self, name: str, add: Callable[[], Awaitable[bool]], noted: str, now: datetime, notes: Notes
+        self, name: str, add: Callable[[], Awaitable[bool]], noted: str, now: datetime, notes: Notes, seconds: float
     ) -> str:
         """Try once more, and note it: "added", or how many tries there were and when the next one is due.
 
@@ -433,7 +452,7 @@ class YouTube:
         # Counted before it is made, because this can end while YouTube is still silent.
         tried = await note(next_after(gap))
         try:
-            async with asyncio.timeout(self._extra_seconds):
+            async with asyncio.timeout(seconds):
                 return await note("added") if await add() else tried
         except Trouble as trouble:
             wait = trouble.wait_seconds or 0.0
@@ -490,7 +509,8 @@ class YouTube:
                     return told
                 handle = told if isinstance(told, str) else None
             if handle is not None:
-                return await self._complete(await self._where_it_stands(handle, notes), post, notes, since)
+                standing = await self._where_it_stands(handle, notes)
+                return await self._complete(standing, post, notes, since, self._extra_seconds)
             # The notes say that there is no video, and the channel's own list has to agree.
             alike = await self._alike(post, since)
             return Standing(state="unknown", could_be=alike) if alike else Standing(state="not_there")
