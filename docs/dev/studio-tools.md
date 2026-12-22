@@ -19,7 +19,7 @@ A program is run anew for each call, as `<command> <call>`. It reads one JSON ob
 - Everything you started ends with your answer, background work too. Finish the work inside `start`, or hand it to a service: `start` answers `{"job_id": "<its number>", "state": "working"}`, and `look` asks the service and fetches the file.
 - `start` and `look` have 3 minutes, the others one.
 - In `plan`, refuse an order beyond your card, and name in `differs` what you would leave out. Free means a price of 0.
-- Leave files only in `out_dir`, and name them by full path.
+- Leave files only in `out_dir`, named by full path. Use a temporary name until a file is whole.
 - If you cannot work, print a sentence on stderr and exit with 1. After such a `start` a job may exist; if none does, print a failed job.
 - You get `HOME`, `PATH`, `TMPDIR`, `LANG` and the secrets on your card. Never print or store a secret.
 

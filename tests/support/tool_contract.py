@@ -5,6 +5,9 @@
 It starts several real jobs, so give it a stand-in service and made-up keys, never a real account. It raises
 RuleBroken, which names the rule. A rule that it could not check does not count as kept: it then says what the cases
 lack, under the rule "cases".
+
+A job must outlive the tool that started it: a tool made again after a restart is asked about it. So work that takes
+long belongs in a service or a program of its own, never in the worker's process.
 """
 
 from __future__ import annotations

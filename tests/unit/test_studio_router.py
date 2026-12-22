@@ -299,18 +299,32 @@ async def test_a_program_ended_for_taking_too_long_is_slow_and_not_broken(clock:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("secrets", "hosts", "ask_again"),
-    [((), ("footage.example",), True), (("MAKER_KEY",), ("maker.example",), False), ((), (), False)],
-    ids=["its service may come back", "a key may be missing", "something may not be installed"],
+    ("plan", "ask_again"),
+    [
+        (Plan(why_not="Its service is busy.", ask_again=True), True),
+        (Plan(why_not="The key was refused."), False),
+        (costing(None), True),
+    ],
+    ids=["busy", "a refused key", "back again by now"],
 )
-async def test_a_failed_check_is_worth_asking_again_only_when_it_can_mend_itself(
-    secrets: tuple[str, ...], hosts: tuple[str, ...], ask_again: bool
+@pytest.mark.asyncio
+async def test_a_service_that_cannot_be_used_now_says_in_its_plan_whether_that_may_pass(
+    plan: Plan, ask_again: bool
 ) -> None:
-    tool = ScriptedTool("tool", check="It cannot be used now.", secrets=secrets, hosts=hosts)
+    tool = ScriptedTool(
+        "tool", check="It cannot be used now.", plan=plan, secrets=("MAKER_KEY",), hosts=("maker.example",)
+    )
 
     choice = await choose(tool)
 
     assert choice.passed_over == (PassedOver("tool", "Tool", "It cannot be used now.", ask_again),)
+
+
+@pytest.mark.asyncio
+async def test_a_tool_on_this_machine_that_cannot_be_used_is_not_worth_asking_again() -> None:
+    choice = await choose(ScriptedTool("tool", check="It is not installed."))
+
+    assert choice.passed_over == (PassedOver("tool", "Tool", "It is not installed.", False),)
 
 
 @pytest.mark.asyncio

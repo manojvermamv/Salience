@@ -187,11 +187,17 @@ class Router:
         from the third time in a row."""
         tool_id = tool.card.tool_id
         answer: object = None
+        may_pass = False
         why = "It gave an answer that could not be understood."
         try:
             answer = await _within(question.seconds, tool.check())
-            if answer is None:
-                answer = await _within(question.seconds, tool.plan(question.order, question.out_dir))
+            if answer is None or tool.card.hosts:
+                # Asked of a service that cannot be used now too: only a plan can say whether that may pass.
+                plan = await _within(question.seconds, tool.plan(question.order, question.out_dir))
+                if answer is None:
+                    answer = plan
+                else:
+                    may_pass = plan.ask_again or plan.why_not is None
         except ToolTooSlow as error:
             self._cut_offs[tool_id] = self._cut_offs.get(tool_id, 0) + 1
             if self._cut_offs[tool_id] >= _CUT_OFFS_BEFORE_THEY_COUNT:
@@ -205,7 +211,7 @@ class Router:
             why = "It stopped with an error."
         self._cut_offs.pop(tool_id, None)
         if isinstance(answer, str):
-            return _passed(tool, answer, ask_again=_can_mend_itself(tool))
+            return _passed(tool, answer, ask_again=may_pass)
         if isinstance(answer, Plan):
             return _priced(tool, answer, question.rules.item_limit_micros, question.left_micros)
         await self._rests.failed(tool_id, None)
@@ -221,12 +227,6 @@ async def _within[Answer](seconds: float, asked: Awaitable[Answer]) -> Answer:
         if limit.expired():
             raise ToolTooSlow("It took too long to answer.") from None
         raise
-
-
-def _can_mend_itself(tool: Tool) -> bool:
-    """Whether a tool that cannot be used now may work later with nothing changed. A check gives only a sentence, so
-    this goes by the card: a service comes back, but a key or an installed model that is missing stays missing."""
-    return bool(tool.card.hosts) and not tool.card.secrets
 
 
 def _passed(tool: Tool, why: str, *, ask_again: bool = False) -> PassedOver:
