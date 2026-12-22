@@ -71,7 +71,7 @@ def test_the_words_shown_are_the_scripts_and_the_times_are_the_voices() -> None:
         ("SLOW", 1600, 2100), ("it", 2900, 3000), ("checks", 3000, 3300), ("thirty", 3300, 3700),
         ("parts", 3700, 4000), ("a", 4000, 4100), ("second", 4100, 4600), ("day", 4700, 4900), ("and", 4900, 5000),
         ("night", 5000, 5400),
-    ]  # fmt: skip
+    ]
     words = tuple(WordTime(text=text, start_ms=start, end_ms=end) for text, start, end in heard)
 
     made = cues([SpokenPiece(script, 10_000, 15_400, words)])

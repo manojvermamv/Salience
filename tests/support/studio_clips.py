@@ -131,3 +131,23 @@ def colour_at(path: Path, x: float, y: float, seconds: float = 0) -> tuple[int, 
     assert done.returncode == 0 and len(done.stdout) == 3, done.stderr
     red, green, blue = done.stdout
     return red, green, blue
+
+
+def sound(path: Path, seconds: float, *, hz: int = 1000, db: float = -12, rate: int = 48_000) -> Path:
+    """One steady tone."""
+    ffmpeg("-f", "lavfi", "-i", f"sine=f={hz}:d={seconds}:r={rate}", "-af", f"volume={db + 18}dB", path)
+    return path
+
+
+def level(path: Path, start: float, end: float, *, below_hz: int | None = None) -> float:
+    """The average level in dB between two moments, of all sound or only of what lies well below a pitch."""
+    low = f",lowpass=f={below_hz},lowpass=f={below_hz},lowpass=f={below_hz}" if below_hz else ""
+    said = ffmpeg("-i", path, "-map", "0:a:0", "-af", f"atrim={start}:{end}{low},volumedetect", "-f", "null", "-")
+    return float(said.split("mean_volume: ")[1].split(" dB")[0])
+
+
+def loud(path: Path) -> tuple[float, float]:
+    """The loudness in LUFS and the true peak in dB, as FFmpeg measures them."""
+    said = ffmpeg("-i", path, "-map", "0:a:0", "-af", "ebur128=peak=true:framelog=quiet", "-f", "null", "-")
+    summary = said.split("Integrated loudness:")[1]
+    return float(summary.split("I:")[1].split("LUFS")[0]), float(summary.split("Peak:")[1].split("dBFS")[0])
