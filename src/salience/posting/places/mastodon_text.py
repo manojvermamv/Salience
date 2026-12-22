@@ -63,9 +63,16 @@ def characters(text: str, link_characters: int = LINK_CHARACTERS) -> int:
     return _as_a_person_counts("".join(counted))
 
 
-def names_someone(text: str) -> bool:
-    """Whether the server could send the text to somebody. It looks for names everywhere, inside links too."""
-    return re.search(r"[@＠]\w", text) is not None
+def may_name_someone(text: str) -> bool:
+    """Whether the server could send the text to somebody it names, wherever the name stands, in a link too.
+
+    By the server's own rule no name begins after a letter, a "/" or a "=", so an email address or the address of a
+    channel is none. A name in letters it may not know, or after a wide "＠", is taken for one all the same.
+    """
+    return any(
+        not (found.start() and (_is_wordy(text[found.start() - 1]) or text[found.start() - 1] in "/="))
+        for found in re.finditer(r"[@＠]\w", text)
+    )
 
 
 def hashtag(tag: str) -> str | None:

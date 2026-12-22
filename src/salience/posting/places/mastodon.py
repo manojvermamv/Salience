@@ -31,7 +31,7 @@ from salience.posting.contracts import (
     WhoCanSee,
 )
 from salience.posting.places.files import picture_problem, picture_type, unreadable
-from salience.posting.places.mastodon_text import characters, hashtag, names_someone
+from salience.posting.places.mastodon_text import characters, hashtag, may_name_someone
 from salience.posting.places.outside import (
     Answer,
     Trouble,
@@ -151,8 +151,8 @@ class Mastodon:
         kinds = entries(found(limits, "media_attachments", "supported_mime_types"))
         if kinds and "video/mp4" not in kinds:
             said.append("This Mastodon server does not take MP4 videos.")
-        if post.who_can_see != "everyone" and names_someone(text):
-            said.append("The text names someone with @, and Mastodon would send it to them.")
+        if post.who_can_see != "everyone" and may_name_someone(text):
+            said.append("The text may name someone with @, and Mastodon could send it to them.")
         return (*said, *picture_problem(post))
 
     # --- Sending

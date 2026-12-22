@@ -13,7 +13,7 @@ import pytest
 from salience.posting.contracts import PlaceBroken, Post, Standing
 from salience.posting.places import BUILT_IN
 from salience.posting.places.mastodon import Mastodon
-from salience.posting.places.mastodon_text import characters
+from salience.posting.places.mastodon_text import characters, may_name_someone
 from tests.support.place_services import (
     JPEG,
     CutOff,
@@ -247,6 +247,7 @@ def test_when_in_doubt_more_is_counted_than_by_the_servers_own_rule() -> None:
     for _ in range(20_000):
         text = "".join(dice.choices(parts, k=dice.randint(1, 7)))
         assert characters(text) >= MastodonStandIn.length(text), text
+        assert may_name_someone(text) or not MastodonStandIn.names(text), text
 
 
 @pytest.mark.asyncio
@@ -285,7 +286,7 @@ async def test_a_post_for_the_owner_alone_must_not_name_anyone(
     service: MastodonStandIn, place: Mastodon, post: Post, credits: str
 ) -> None:
     named = post.model_copy(update={"credits": credits, "who_can_see": "only_me"})
-    said = ("The text names someone with @, and Mastodon would send it to them.",)
+    said = ("The text may name someone with @, and Mastodon could send it to them.",)
     assert await place.problems(named) == said
     assert await place.problems(named.model_copy(update={"who_can_see": "with_link"})) == said
     assert await place.problems(named.model_copy(update={"who_can_see": "everyone"})) == ()
@@ -296,8 +297,8 @@ async def test_a_post_for_the_owner_alone_must_not_name_anyone(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("credits", ["maria@far.example", "監督@maria", "＠maria", "https://far.example/@maria/12", "@ñandú"])
-async def test_an_at_sign_before_a_letter_is_a_problem_even_when_it_may_name_nobody(
+@pytest.mark.parametrize("credits", ["＠maria", "@ñandú", "x.@maria", "(@maria)"])
+async def test_an_at_sign_that_could_name_someone_stops_a_private_post(
     place: Mastodon, post: Post, credits: str
 ) -> None:
     doubtful = post.model_copy(update={"credits": credits, "who_can_see": "only_me"})
@@ -305,9 +306,26 @@ async def test_an_at_sign_before_a_letter_is_a_problem_even_when_it_may_name_nob
 
 
 @pytest.mark.asyncio
-async def test_an_at_sign_that_names_nobody_is_no_problem(place: Mastodon, post: Post) -> None:
-    plain = post.model_copy(update={"credits": "Seen @ night, 5 @ 2.", "who_can_see": "only_me"})
+@pytest.mark.parametrize(
+    "credits",
+    [
+        "Footage: https://www.youtube.com/@NASA",
+        "Music: https://www.tiktok.com/@maker/video/1",
+        "https://example.com/?by=@maker",
+        "Contact: press@nasa.gov",
+        "監督@maria",
+        "हिंदी@maria",
+        "Seen @ night, 5 @ 2.",
+    ],
+)
+async def test_an_at_sign_that_names_nobody_is_no_problem(
+    service: MastodonStandIn, place: Mastodon, post: Post, credits: str
+) -> None:
+    plain = post.model_copy(update={"credits": credits, "who_can_see": "only_me"})
     assert await place.problems(plain) == ()
+    await place.send(plain, "one", KeptNotes())
+    (status,) = service.posts
+    assert service.sent_to(status) == []
 
 
 @pytest.mark.asyncio
