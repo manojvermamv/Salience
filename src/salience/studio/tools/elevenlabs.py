@@ -13,6 +13,7 @@ import math
 import re
 from collections.abc import Mapping
 from datetime import date
+from decimal import ROUND_CEILING, Decimal
 from pathlib import Path
 from typing import Any, Literal
 
@@ -221,36 +222,31 @@ class ElevenLabsVoice(_ElevenLabs):
             return Plan(why_not=f"{_SERVICE} does not speak this language with the model used here.")
         voice = order.voice or _NARRATOR
         try:
-            why_not = await self._why_not_this(voice)
+            about = await self._about(voice)
         except _Refused as refused:
             return Plan(why_not=str(refused), ask_again=refused.passing)
-        if why_not is not None:
-            return Plan(why_not=why_not)
+        if about is None:
+            return Plan(why_not=f"{_SERVICE} does not have the voice that was asked for.")
+        if not _is_nobodys_copy(about):
+            only = f"Only voices that {_SERVICE} made itself, or that this account designed, may be used."
+            return Plan(why_not=only)
         left_out = ("It cannot be told how to speak, so that wish is left out.",) if order.manner else ()
         option = Option(
             settings={"model": _SPEECH_MODEL, "voice": voice},
-            price_micros=math.ceil(len(order.text) * _SPEECH_MICROS / 1000),
+            price_micros=_speech_price(len(order.text), _rate(about)),
             differs=left_out,
         )
         return Plan(options=(option,))
 
-    async def _why_not_this(self, voice: str) -> str | None:
-        unknown = f"{_SERVICE} does not have the voice that was asked for."
+    async def _about(self, voice: str) -> dict[str, Any] | None:
+        """What the service says of a voice, or None when it has no such voice."""
         if not _is_voice(voice):
-            return unknown
+            return None
         try:
             about = (await self._ask_free(f"/v1/voices/{voice}")).json()
-        except _Refused as refused:
-            if isinstance(refused, _NotFound):
-                return unknown
-            raise
-        about = about if isinstance(about, dict) else {}
-        # A person's own copied voice is "cloned", or "professional" and theirs. The library's professional voices
-        # are licensed to the service by those who spoke them.
-        kind, own = about.get("category"), about.get("is_owner") is True
-        if kind in ("cloned", "famous") or (kind == "professional" and own):
-            return "This voice is a copy of a real person's voice, which is not allowed here."
-        return None
+        except _NotAccepted:
+            return None
+        return about if isinstance(about, dict) else {}
 
     async def start(self, order: Order, option: Option, key: str, out_dir: Path) -> Job:
         voice = option.settings.get("voice")
@@ -276,7 +272,7 @@ class ElevenLabsVoice(_ElevenLabs):
         except (binascii.Error, TypeError, ValueError):
             sound = b""
         cost = answer.headers.get("character-cost", "")
-        charged = math.ceil(int(cost) * _SPEECH_MICROS / 1000) if cost.isascii() and cost.isdigit() else None
+        charged = _speech_price(int(cost)) if cost.isascii() and cost.isdigit() else None
         return _finished(key, sound, out_dir, words=_words(said.get("alignment")), charged=charged)
 
 
@@ -317,7 +313,7 @@ class ElevenLabsMusic(_ElevenLabs):
                 "prompt": f"{wishes}. Instrumental background music that leaves room for a speaking voice.",
                 "milliseconds": length,
             },
-            price_micros=math.ceil(length * _MUSIC_MICROS / 1000),
+            price_micros=-(-length * _MUSIC_MICROS // 1000),
             differs=(longer,) if order.seconds < shortest else (),
             seconds=length / 1000,
         )
@@ -334,12 +330,13 @@ class ElevenLabsMusic(_ElevenLabs):
         return _finished(key, answer.body, out_dir)
 
 
-class _NotFound(_Refused):
-    pass
+class _NotAccepted(_Refused):
+    """What was asked for does not exist, or cannot be."""
 
 
 def _refusal(answer: Answer) -> _Refused | None:
-    """The clear no in an answer, or None when the work may have been done all the same."""
+    """The clear no in an answer: those that the documentation gives for a request that was not accepted. None for any
+    other, server errors above all, since the work may have been done and charged."""
     status = answer.status
     if status == 401:
         return _Refused(f"The key for {_SERVICE} was refused.", "never")
@@ -347,14 +344,9 @@ def _refusal(answer: Answer) -> _Refused | None:
         return _Refused(f"There is not enough credit in the {_SERVICE} account.", "later")
     if status == 403:
         return _Refused(f"The {_SERVICE} account may not use this.", "never")
-    if status == 404:
-        return _NotFound(f"{_SERVICE} did not accept this order.", "never")
-    if status in (400, 422):
-        return _Refused(f"{_SERVICE} did not accept this order.", "never")
-    said = answer.json()
-    detail = said.get("detail") if isinstance(said, dict) else None
-    code = detail.get("code") if isinstance(detail, dict) else None
-    if status == 429 or (status == 503 and code in ("service_unavailable", "maintenance")):
+    if status in (400, 404, 422):
+        return _NotAccepted(f"{_SERVICE} did not accept this order.", "never")
+    if status == 429:
         wait = retry_after(answer.headers)
         return _Refused(str(busy(_SERVICE, wait)), "later", passing=True, wait=wait)
     return None
@@ -368,6 +360,46 @@ def _not_reached(problem: WebProblem) -> _Refused:
 
 def _is_voice(voice: str) -> bool:
     return re.fullmatch(r"[A-Za-z0-9]{1,64}", voice) is not None
+
+
+def _is_nobodys_copy(about: dict[str, Any]) -> bool:
+    """Whether a voice is one of the service's ready-made ones, or was designed in this account from a description.
+
+    Every other kind can be the copy of a real person's voice, or is shared by somebody who does not say so.
+    """
+    sharing = about.get("sharing")
+    if isinstance(sharing, dict) and (
+        str(sharing.get("status", "")).startswith("copied")
+        or sharing.get("category") not in (None, "premade", "generated")
+    ):
+        return False
+    kind = about.get("category")
+    return kind == "premade" or (kind == "generated" and about.get("is_owner") is True)
+
+
+def _rate(about: dict[str, Any]) -> Decimal | None:
+    """How many times the listed price a voice costs, or None when that cannot be told.
+
+    An owner could once set a rate for a shared voice. One in dollars turns into a multiplier that depends on the
+    account's plan, which the service does not explain.
+    """
+    sharing = about.get("sharing")
+    if sharing is None:
+        return Decimal(1)
+    if not isinstance(sharing, dict) or sharing.get("fiat_rate") is not None:
+        return None
+    rate = sharing.get("rate")
+    if rate is None:
+        return Decimal(1)
+    if isinstance(rate, bool) or not isinstance(rate, int | float) or not 1 <= rate <= 1000:
+        return None
+    return Decimal(str(rate))
+
+
+def _speech_price(characters: int, rate: Decimal | None = Decimal(1)) -> int | None:
+    if rate is None:
+        return None
+    return int((characters * _SPEECH_MICROS * rate / 1000).to_integral_value(ROUND_CEILING))
 
 
 def _words(alignment: object) -> tuple[WordTime, ...]:
@@ -403,8 +435,8 @@ def _finished(
     kind = kind_of(path)
     if kind != "audio/mpeg":
         path.unlink()
-        reason = f"{_SERVICE} sent no usable sound."
-        return Job(job_id=key, state="failed", reason=reason, again="now", charged_micros=charged)
+        # It answered yes, so this was most likely paid for.
+        raise ToolBroken(f"{_SERVICE} sent no usable sound.", may_have_started=True)
     files = (MadeFile(path=path, media_type=kind),)
     return Job(job_id=key, state="done", files=files, words=words, charged_micros=charged)
 

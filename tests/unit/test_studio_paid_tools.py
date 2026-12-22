@@ -26,6 +26,7 @@ from salience.studio.tools.elevenlabs import ElevenLabsMusic, ElevenLabsVoice
 from salience.studio.tools.higgsfield import HiggsfieldVideo
 from salience.studio.tools.http import no_room
 from tests.support.studio_services import ElevenLabs, Higgsfield, Reply, json_reply
+from tests.support.tool_contract import ToolCases, check_tool
 
 CLIP = b"\0\0\0\x18ftypmp42" + b"m" * 5000
 PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 40
@@ -39,6 +40,11 @@ def picture(folder: Path, name: str) -> PictureFile:
     file = folder / f"{name}.png"
     file.write_bytes(PNG + name.encode())
     return PictureFile(sha256=name.encode().hex().ljust(64, "0")[:64], path=file)
+
+
+@pytest.fixture(autouse=True)
+def no_pauses(monkeypatch) -> None:
+    monkeypatch.setattr("salience.studio.tools.higgsfield._CANCEL_PAUSES", (0.0, 0.0, 0.0))
 
 
 @pytest.fixture
@@ -109,6 +115,54 @@ def test_the_built_in_tools_are_known_by_their_names() -> None:
         assert card == make({}).card
         assert card.free == (not card.secrets)
         assert card.hosts
+
+
+@pytest.mark.asyncio
+async def test_higgsfield_keeps_the_rules_for_every_tool(higgsfield, tmp_path) -> None:
+    secrets = {"HIGGSFIELD_KEY_ID": Higgsfield.KEY_ID, "HIGGSFIELD_KEY_SECRET": Higgsfield.KEY_SECRET}
+    await check_tool(
+        lambda: HiggsfieldVideo(secrets, base_url=higgsfield.url),
+        ToolCases(
+            order=shot(),
+            out_dir=tmp_path,
+            started=lambda: len(higgsfield.jobs),
+            secrets=secrets,
+            run=lambda job_id: higgsfield.move("in_progress", json.loads(job_id)["request_id"]),
+            finish=lambda job_id: higgsfield.move("completed", json.loads(job_id)["request_id"]),
+            troubles=troubles(higgsfield),
+        ),
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("make", [ElevenLabsVoice, ElevenLabsMusic])
+async def test_elevenlabs_keeps_the_rules_for_every_tool(make, elevenlabs, tmp_path) -> None:
+    secrets = {"ELEVENLABS_API_KEY": ElevenLabs.KEY}
+    order = LINE if make is ElevenLabsVoice else MusicOrder(mood="calm", seconds=20)
+    await check_tool(
+        lambda: make(secrets, base_url=elevenlabs.url),
+        ToolCases(
+            order=order,
+            out_dir=tmp_path,
+            started=lambda: len(elevenlabs.paid),
+            secrets=secrets,
+            troubles=troubles(elevenlabs),
+        ),
+    )
+
+
+def troubles(server):
+    """Ways a paid service can fail: gone, refusing the key, and doing the work without saying so."""
+    refused = json_reply({"detail": "Invalid credentials"}, 401)
+    down = json_reply({"detail": "Service temporarily unavailable"}, 503)
+    return (
+        lambda: server.always(Reply(lost=True)),
+        lambda: server.always(refused),
+        lambda: server.always(down),
+        lambda: server.always(Reply(lost=True), only="starts", after_handling=True),
+        lambda: server.always(down, only="starts", after_handling=True),
+        lambda: server.always(Reply(200, b"<html>"), only="starts", after_handling=True),
+    )
 
 
 @pytest.mark.asyncio
@@ -196,14 +250,14 @@ async def test_a_clip_is_planned_at_the_price_the_service_gives(video, higgsfiel
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("usd", "micros"), [("0.0940001", 94_001), ("1", 1_000_000), ("0", 0)])
+@pytest.mark.parametrize(("usd", "micros"), [("0.0940001", 94_001), ("1", 1_000_000), ("0.0000001", 1)])
 async def test_a_price_is_never_rounded_down(usd, micros, video, higgsfield, tmp_path) -> None:
     higgsfield.usd = usd
     assert (await first_option(video, shot(), tmp_path)).price_micros == micros
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("usd", ["", "about 2", "NaN", "Infinity", "-1"])
+@pytest.mark.parametrize("usd", ["", "about 2", "NaN", "Infinity", "-1", "0", "0.00"])
 async def test_an_unreadable_price_is_unknown_and_not_zero(usd, video, higgsfield, tmp_path) -> None:
     higgsfield.usd = usd
     assert (await first_option(video, shot(), tmp_path)).price_micros is None
@@ -342,7 +396,7 @@ async def test_a_refusal_after_a_lost_answer_says_nothing_about_the_first_try(
     higgsfield.instead(Reply(lost=True), header="idempotency-key", after_handling=True)
     with pytest.raises(ToolBroken):
         await video.start(shot(), option, "take-1", tmp_path)
-    higgsfield.instead(json_reply({"detail": "x"}, status), header="idempotency-key")
+    higgsfield.instead(json_reply({"detail": [{"msg": "x"}]}, status), header="idempotency-key")
 
     with pytest.raises(ToolBroken) as unclear:
         await video.start(shot(), option, "take-1", tmp_path)
@@ -390,19 +444,14 @@ async def test_a_clip_that_became_dearer_is_not_started(video, higgsfield, tmp_p
     ("reply", "again", "wait", "reason"),
     [
         (json_reply({"detail": "x"}, 403), "later", None, "There is not enough money in the Higgsfield account."),
-        (json_reply({"detail": "x"}, 422), "never", None, "Higgsfield did not accept this order."),
+        (json_reply({"detail": [{"msg": "x"}]}, 422), "never", None, "Higgsfield did not accept this order."),
+        (json_reply({"detail": "x"}, 400), "never", None, "Higgsfield did not accept this order."),
         (json_reply({"detail": "x"}, 423), "later", None, "Higgsfield has switched this model off for now."),
         (
             json_reply({"detail": {"code": "account_queue_full"}}, 429, {"Retry-After": "30"}),
             "later",
             30,
             "Higgsfield is busy and asks to be left alone for 30 seconds.",
-        ),
-        (
-            json_reply({"detail": {"code": "admission_control_unavailable", "retryable": True}}, 503),
-            "later",
-            None,
-            "Higgsfield is busy.",
         ),
     ],
 )
@@ -421,13 +470,46 @@ async def test_a_refused_start_costs_nothing_and_may_be_tried_afresh(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("reply", [Reply(500), Reply(503), Reply(200, b"<html>"), json_reply({"status": "queued"})])
+@pytest.mark.parametrize(
+    "reply",
+    [
+        Reply(500),
+        Reply(503),
+        json_reply({"detail": "Service temporarily unavailable"}, 503),
+        json_reply({"detail": {"code": "admission_control_unavailable", "retryable": True}}, 503),
+        json_reply({"detail": "Bad gateway"}, 502),
+        Reply(302, headers={"Location": "/elsewhere"}),
+        Reply(200, b"<html>"),
+        json_reply({"status": "queued"}),
+        Reply(200, b'{"status": "queued", "request_id"', stop_after=10),
+    ],
+)
 async def test_an_unclear_answer_to_a_start_is_not_taken_for_a_no(reply, video, higgsfield, tmp_path) -> None:
-    option = await first_option(video, shot(), tmp_path)
-    higgsfield.instead(reply, header="idempotency-key")
+    order = shot(first_frame=picture(tmp_path, "first"))
+    option = await first_option(video, order, tmp_path)
+    higgsfield.instead(reply, header="idempotency-key", after_handling=True)
     with pytest.raises(ToolBroken) as unclear:
-        await video.start(shot(), option, "take-1", tmp_path)
+        await video.start(order, option, "take-1", tmp_path)
     assert unclear.value.may_have_started
+
+    # The kept request brings the first clip back, and no second one.
+    assert (await video.start(order, option, "take-1", tmp_path)).state == "working"
+    assert len(higgsfield.jobs) == 1 and len(higgsfield.uploads) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_key_that_was_used_before_means_that_there_is_a_clip(video, higgsfield, tmp_path) -> None:
+    order = shot(first_frame=picture(tmp_path, "first"))
+    option = await first_option(video, order, tmp_path)
+    await video.start(order, option, "take-1", tmp_path)
+    lost = tmp_path / "another folder"
+    lost.mkdir()
+
+    for _ in range(2):  # the picture has a new address, so the service takes it for another request
+        job = await video.start(order, option, "take-1", lost)
+        assert (job.state, job.charged_micros) == ("unknown", None)
+        assert (await video.look(job.job_id, lost)).state == "unknown"
+    assert len(higgsfield.jobs) == 1
 
 
 @pytest.mark.asyncio
@@ -595,6 +677,33 @@ async def test_a_cancel_says_what_really_happened(status, result, video, higgsfi
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "reply", [Reply(500), Reply(502), Reply(lost=True), json_reply({"detail": "x"}, 429, {"Retry-After": "0"})]
+)
+async def test_a_cancel_without_a_clear_answer_is_tried_again(reply, video, higgsfield, tmp_path) -> None:
+    job = await begun(video, tmp_path)
+    higgsfield.instead(reply, path="/cancel")
+    assert (await video.cancel(job.job_id)).result == "cancelled"
+    assert [one.status for one in higgsfield.jobs.values()] == ["canceled"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reply", [Reply(500), Reply(lost=True), json_reply({"detail": "x"}, 429), Reply(200)])
+async def test_a_cancel_that_stays_unclear_can_be_asked_for_again(reply, video, higgsfield, tmp_path) -> None:
+    job = await begun(video, tmp_path)
+    for _ in range(3):
+        higgsfield.instead(reply, path="/cancel")
+    if reply.status == 200 and not reply.lost:  # not the documented answer, but the service says yes
+        assert (await video.cancel(job.job_id)).result == "cancelled"
+        return
+    with pytest.raises(ToolBroken) as unclear:
+        await video.cancel(job.job_id)
+    assert str(unclear.value) == "It is not known whether Higgsfield stopped this clip."
+    assert unclear.value.may_have_started
+    assert (await video.cancel(job.job_id)).result == "cancelled"
+
+
+@pytest.mark.asyncio
 async def test_a_cancel_whose_answer_is_lost_is_looked_up(video, higgsfield, tmp_path) -> None:
     job = await begun(video, tmp_path)
     higgsfield.instead(Reply(lost=True), path="/cancel", after_handling=True)
@@ -631,11 +740,39 @@ async def test_a_line_is_planned_for_free_with_a_pinned_voice(voice, elevenlabs,
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    ("sharing", "price"),
+    [
+        (None, 80_000),
+        ({}, 80_000),
+        ({"rate": None, "fiat_rate": None}, 80_000),
+        ({"rate": 1}, 80_000),
+        ({"rate": 2.0}, 160_000),
+        ({"rate": 1.1}, 88_000),
+        # What it comes to depends on the account's plan, or cannot be told.
+        ({"rate": 2.0, "fiat_rate": 0.12}, None),
+        ({"rate": 0.05}, None),
+        ({"rate": 0}, None),
+        ({"rate": "2x"}, None),
+        ({"rate": True}, None),
+        ("custom", None),
+    ],
+)
+async def test_a_voice_that_costs_more_is_planned_at_its_own_rate(sharing, price, voice, elevenlabs, tmp_path) -> None:
+    elevenlabs.voices["OwnDesign1"]["sharing"] = sharing
+    order = VoiceOrder(text="x" * 1000, language="en", voice="OwnDesign1")
+    assert (await first_option(voice, order, tmp_path)).price_micros == price
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     ("change", "sentence"),
     [
         ({"voice": "Nobody1"}, "ElevenLabs does not have the voice that was asked for."),
         ({"voice": "../models"}, "ElevenLabs does not have the voice that was asked for."),
-        ({"voice": "SomeoneReal1"}, "This voice is a copy of a real person's voice, which is not allowed here."),
+        *(
+            ({"voice": voice}, "Only voices that ElevenLabs made itself, or that this account designed, may be used.")
+            for voice in ("Copied1", "Studio1", "Library1", "Colleague1", "TheirDesign1", "Taken1", "Unsaid1", "Odd1")
+        ),
         ({"language": "sw"}, "ElevenLabs does not speak this language with the model used here."),
         ({"speed": 1.5}, "ElevenLabs speaks between 0.7 and 1.2 times the normal speed."),
         ({"speed": 0.5}, "ElevenLabs speaks between 0.7 and 1.2 times the normal speed."),
@@ -645,6 +782,13 @@ async def test_what_the_voice_cannot_do_is_refused(change, sentence, voice, elev
     plan = await voice.plan(LINE.model_copy(update=change), tmp_path)
     assert (plan.why_not, plan.ask_again) == (sentence, False)
     assert elevenlabs.paid == []
+
+
+@pytest.mark.asyncio
+async def test_a_malformed_voice_number_is_a_voice_it_does_not_have(voice, elevenlabs, tmp_path) -> None:
+    elevenlabs.instead(json_reply({"detail": {"code": "invalid_voice_id"}}, 400), path="/v1/voices/")
+    plan = await voice.plan(LINE, tmp_path)
+    assert plan.why_not == "ElevenLabs does not have the voice that was asked for."
 
 
 @pytest.mark.asyncio
@@ -684,7 +828,21 @@ async def test_one_key_never_pays_for_a_line_twice(voice, elevenlabs, tmp_path) 
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("reply", [Reply(lost=True), Reply(500), Reply(503), Reply(504)])
+@pytest.mark.parametrize(
+    "reply",
+    [
+        Reply(lost=True),
+        Reply(500),
+        Reply(503),
+        json_reply({"detail": {"code": "maintenance"}}, 503),
+        json_reply({"detail": {"code": "already_processing"}}, 409),
+        Reply(302, headers={"Location": "/elsewhere"}),
+        Reply(200, b"<html>"),
+        json_reply({"audio_base64": ""}),
+        json_reply({"audio_base64": "PGh0bWw+"}),
+        json_reply([]),
+    ],
+)
 async def test_a_line_that_may_have_been_paid_for_is_never_sent_again(reply, voice, elevenlabs, tmp_path) -> None:
     option = await first_option(voice, LINE, tmp_path)
     elevenlabs.instead(reply, method="POST", after_handling=True)
@@ -739,7 +897,6 @@ async def test_a_start_that_is_stopped_halfway_is_known_to_be_unclear(voice, ele
             7,
             "ElevenLabs is busy and asks to be left alone for 7 seconds.",
         ),
-        (503, "maintenance", {}, "later", None, "ElevenLabs is busy."),
     ],
 )
 async def test_a_refused_line_costs_nothing_and_may_be_sent_later(
@@ -764,16 +921,6 @@ async def test_a_service_that_cannot_be_reached_was_not_paid(voice, elevenlabs, 
     assert job.reason == "ElevenLabs could not be reached."
     await away.aclose()
     assert (await voice.start(LINE, option, "line-1", tmp_path)).state == "done"
-
-
-@pytest.mark.asyncio
-async def test_an_answer_without_sound_is_a_failure_that_may_have_cost(voice, elevenlabs, tmp_path) -> None:
-    option = await first_option(voice, LINE, tmp_path)
-    for number, body in enumerate(({"audio_base64": ""}, {"audio_base64": "PGh0bWw+"}, {}, [])):
-        elevenlabs.instead(json_reply(body), method="POST")
-        job = await voice.start(LINE, option, f"line-{number}", tmp_path)
-        assert (job.state, job.again, job.charged_micros) == ("failed", "now", None)
-        assert job.reason == "ElevenLabs sent no usable sound."
 
 
 @pytest.mark.asyncio
@@ -848,9 +995,11 @@ async def test_a_composer_that_is_down_may_be_asked_again(composer, elevenlabs, 
 async def test_a_tune_that_may_have_been_paid_for_is_never_sent_again(composer, elevenlabs, tmp_path) -> None:
     order = MusicOrder(mood="calm", seconds=20)
     option = await first_option(composer, order, tmp_path)
-    elevenlabs.instead(Reply(200, elevenlabs.sound, stop_after=100), method="POST", after_handling=True)
-    for _ in range(2):
-        with pytest.raises(ToolBroken) as lost:
-            await composer.start(order, option, "music-1", tmp_path)
-        assert lost.value.may_have_started
-    assert len(elevenlabs.paid) == 1
+    for number, reply in enumerate((Reply(200, elevenlabs.sound, stop_after=100), Reply(200, b"<html>"), Reply(503))):
+        elevenlabs.instead(reply, method="POST", after_handling=True)
+        for _ in range(2):
+            with pytest.raises(ToolBroken) as lost:
+                await composer.start(order, option, f"music-{number}", tmp_path)
+            assert lost.value.may_have_started
+        assert (await composer.look(f"music-{number}", tmp_path)).state == "unknown"
+        assert len(elevenlabs.paid) == number + 1

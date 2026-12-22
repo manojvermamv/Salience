@@ -10,6 +10,7 @@ What it does is described at https://docs.higgsfield.ai/docs. Three of its rules
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -67,6 +68,7 @@ _FILE_HOSTS = (
 )
 _CLIP_BYTES = 500_000_000
 _PICTURE_BYTES = 30_000_000
+_CANCEL_PAUSES = (0.0, 0.5, 1.5)
 _LOOK_AGAIN_SECONDS = 5.0  # it asks for two seconds at first, and up to ten later
 
 Way = Literal["text", "picture", "characters"]
@@ -134,6 +136,10 @@ class _Refused(Exception):
         self.again = again
         self.passing = passing  # it is busy or down, and nobody has to change anything
         self.wait_seconds = wait_seconds
+
+
+class _KeyUsed(_Refused):
+    """The key belongs to an earlier request, which was accepted."""
 
 
 class HiggsfieldVideo:
@@ -258,7 +264,8 @@ class HiggsfieldVideo:
             dollars = Decimal(said["usd"]) if isinstance(said, dict) and isinstance(said.get("usd"), str) else None
         except InvalidOperation:
             return None
-        if dollars is None or not dollars.is_finite() or not 0 <= dollars < 1_000_000:
+        # Nothing here is free, so a price of 0 is no price. Taken as one, it would pass a spending limit of 0.
+        if dollars is None or not dollars.is_finite() or not 0 < dollars < 1_000_000:
             return None
         return int((dollars * 1_000_000).to_integral_value(ROUND_CEILING))
 
@@ -275,6 +282,9 @@ class HiggsfieldVideo:
                 first = save_first(kept, json.dumps(request).encode())
             request = json.loads(kept.read_bytes())
             answer = await self._ask_api(request["path"], request["body"], start_key=_usable_key(key))
+        except _KeyUsed:
+            # There is a clip under this key, from a request that is not the kept one, and nothing says how it stands.
+            return self._unknown(key)
         except _Refused as refused:
             if kept.is_file() and not first:
                 # An earlier try sent this request, and it may have been accepted. This refusal says nothing of that.
@@ -344,7 +354,13 @@ class HiggsfieldVideo:
             raise _Refused(f"{_SERVICE} did not take one of the given pictures.", "later", passing=True)
         return address
 
+    def _unknown(self, key: str) -> Job:
+        reason = f"{_SERVICE} already had an order under this name, and does not say what became of it."
+        return Job(job_id=key, state="unknown", reason=reason)
+
     async def look(self, job_id: str, out_dir: Path) -> Job:
+        if (out_dir / f"request-{file_tag(job_id)}.json").is_file():
+            return self._unknown(job_id)  # the service never gave this one a number, so it goes by its key
         ticket = self._ticket(job_id)
         clip = out_dir / f"clip-{file_tag(ticket['request_id'])}.mp4"
         if clip.is_file():
@@ -391,21 +407,26 @@ class HiggsfieldVideo:
 
     async def cancel(self, job_id: str) -> Cancelled:
         ticket = self._ticket(job_id)
-        lost = False
-        try:
-            answer = await self._web.ask("POST", ticket["cancel_url"], headers=self._key)
-            if answer.status in (200, 202):
+        for pause in _CANCEL_PAUSES:
+            await asyncio.sleep(pause)
+            try:
+                answer = await self._web.ask("POST", ticket["cancel_url"], headers=self._key, seconds=10)
+                if answer.status in (200, 202):
+                    return Cancelled(result="cancelled")
+            except WebProblem:
+                pass
+            # Refused, or no clear answer. Only the job's own state says what became of it, and one that still waits
+            # can still be cancelled.
+            try:
+                status = (await self._state(ticket) or {}).get("status")
+            except ToolBroken:
+                continue
+            if status == "canceled":
                 return Cancelled(result="cancelled")
-        except WebProblem:
-            lost = True
-        # Refused, or its answer was lost. The job's own state says what became of it.
-        status = (await self._state(ticket) or {}).get("status")
-        if status == "canceled":
-            return Cancelled(result="cancelled")
-        if status in ("completed", "failed", "nsfw"):
-            return Cancelled(result="too_late")
-        if status == "in_progress" or (status == "queued" and not lost):
-            return Cancelled(result="still_running")
+            if status in ("completed", "failed", "nsfw"):
+                return Cancelled(result="too_late")
+            if status == "in_progress":
+                return Cancelled(result="still_running")
         raise ToolBroken(f"It is not known whether {_SERVICE} stopped this clip.", may_have_started=True)
 
     def _own_address(self, given: object, number: str, what: str) -> str:
@@ -432,7 +453,7 @@ class HiggsfieldVideo:
     async def _state(self, ticket: dict[str, str]) -> dict[str, Any] | None:
         """What the service says of a job, or None when it does not know it."""
         try:
-            answer = await self._web.ask("GET", ticket["status_url"], headers=self._key)
+            answer = await self._web.ask("GET", ticket["status_url"], headers=self._key, seconds=10)
         except WebProblem as problem:
             raise ToolBroken(str(problem), may_have_started=True) from None
         if answer.status == 404:
@@ -466,15 +487,27 @@ class HiggsfieldVideo:
             sentence = f"{_SERVICE} did not give a usable answer."
             if starts:
                 raise ToolBroken(sentence, may_have_started=True)
+            if answer.status == 503:
+                wait = retry_after(answer.headers)
+                raise _Refused(str(busy(_SERVICE, wait)), "later", passing=True, wait_seconds=wait)
             raise _Refused(sentence, "later", passing=True)
+        if starts and answer.status == 422 and not _lists_problems(answer):
+            raise _KeyUsed(str(refused), "never")
         raise refused
 
 
 # --- What an answer means
 
 
+def _lists_problems(answer: Answer) -> bool:
+    """Whether a 422 is about the fields of a request. The other kind, that its key was used before, is one sentence."""
+    said = answer.json()
+    return isinstance(said, dict) and isinstance(said.get("detail"), list)
+
+
 def _refusal(answer: Answer) -> _Refused | None:
-    """The clear no in an answer, or None when it may also have been a yes, as after a server error."""
+    """The clear no in an answer: those that the documentation gives for a request that was not accepted. None for any
+    other, server errors above all, since the work may be under way."""
     status = answer.status
     if status == 401 or (status == 403 and "no-store" in answer.headers.get("Cache-Control", "")):
         return _Refused(f"The key for {_SERVICE} was refused.", "never")
@@ -486,8 +519,7 @@ def _refusal(answer: Answer) -> _Refused | None:
         return _Refused(f"{_SERVICE} did not accept this order.", "never")
     if status == 423:
         return _Refused(f"{_SERVICE} has switched this model off for now.", "later", passing=True)
-    said = answer.json()
-    if status == 429 or (status == 503 and isinstance(said, dict) and "detail" in said):
+    if status == 429:
         wait = retry_after(answer.headers)
         return _Refused(str(busy(_SERVICE, wait)), "later", passing=True, wait_seconds=wait)
     return None
