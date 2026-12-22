@@ -405,6 +405,12 @@ def test_a_block_page_is_not_an_article() -> None:
         (f"{PARAGRAPHS}<div>With Agence France-Presse and the Associated Press</div>", "AFP, Associated Press"),
         (f"{PARAGRAPHS}<div>jd/rc (AFP, dpa, Reuters)</div>", "AFP, dpa, Reuters"),
         (f"{PARAGRAPHS}<div>Additional reporting by Reuters</div>", "Reuters"),
+        # After the lines that sum up the story.
+        (f"<p>The chip was shown in Tokyo.</p><div>Reuters</div><div>Updated on Monday</div>{PARAGRAPHS}", "Reuters"),
+        # After a contact with many lines.
+        (f"{PARAGRAPHS}<p>Media contact:<br>Jo Doe<br>Acme<br>555 01<br>jo@acme.example</p><p>SOURCE Acme Corp</p>", "Acme Corp"),
+        # The source of a picture or a drawing among the paragraphs.
+        (f"<p>{ONE}</p><div>Source: Beta</div>{PARAGRAPHS}", ""),
         # A headline, a picture, and a talk with one.
         (f"{PARAGRAPHS}<div>Acme partners with Reuters</div>", ""),
         (f"{PARAGRAPHS}<div>Photo by Reuters</div>", ""),

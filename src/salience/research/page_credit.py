@@ -32,6 +32,7 @@ _MOST_WORDS_IN_A_NAME = 8
 _LONGEST_BYLINE = 120
 _LINES_BEFORE = 12
 _LINES_AFTER = 4
+_LINES_OF_A_CONTACT = 20
 
 
 def source_line(text: str) -> str:
@@ -52,7 +53,9 @@ def credit_of(
 
     `before`, `among` and `after` are the page's lines from before the first paragraph to after the last.
     """
-    for line in reversed((*among, *after[:_LINES_AFTER])):
+    # "SOURCE Acme" ends a release, often after a contact. "Source: Acme" elsewhere is of a picture or a drawing.
+    end = (*among[-_LINES_AFTER:], *after[:_LINES_AFTER])
+    for line in (*reversed(end), *(line for line in (*after[:_LINES_OF_A_CONTACT], *among) if line.startswith("SOURCE"))):
         if source := source_line(line):
             return AGENCIES.get(source.lower(), source)
     for text in paragraphs[:3]:
@@ -65,8 +68,9 @@ def credit_of(
             names = [AGENCIES.get(part.removeprefix("the "), "") for part in parts if part]
             if names and all(names):
                 return ", ".join(dict.fromkeys(names))
-    # "AP" alone is also the label of an Indian state.
-    for text in (*(line for line in before[-_LINES_BEFORE:] if line != "AP"), *authors):
+    # The writer can stand after the lines that sum up the story. "AP" alone is also the label of an Indian state.
+    beginning = (*before[-_LINES_BEFORE:], *among[:_LINES_BEFORE])
+    for text in (*(line for line in beginning if line != "AP" and line not in paragraphs), *authors):
         if len(text) <= _LONGEST_BYLINE and (byline := _BYLINE.fullmatch(text)):
             return AGENCIES[byline.group(1).lower()]
     return ""
