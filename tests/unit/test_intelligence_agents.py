@@ -254,7 +254,7 @@ async def test_a_check_that_could_not_run_uses_no_source(judge) -> None:
     assert output["research_plan"]["status"] == "no_findings"
     relevance = output["relevance"]
     assert {key: value for key, value in relevance.items() if key != "left_out"} == {
-        "outcome": "not_checked",
+        "outcome": "check_unavailable",
         "judge_id": "",
         "topic_meaning": "",
         "found": 2,
@@ -267,11 +267,11 @@ async def test_a_check_that_could_not_run_uses_no_source(judge) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_judge_that_could_check_no_source_is_not_a_check() -> None:
+async def test_a_judge_that_could_tell_nothing_leaves_it_undecided() -> None:
     output = await _research(_Feed(COMPUTING, ADVANTAGE), _Judge("unchecked", "unchecked"))
 
     assert output["findings"] == []
-    assert output["relevance"]["outcome"] == "not_checked"
+    assert output["relevance"]["outcome"] == "undecided"
     assert output["relevance"]["judge_id"] == "fixed"
 
 
@@ -326,7 +326,8 @@ async def test_twenty_candidates_are_judged_those_with_most_main_words_first() -
     # The cap picks by main words, ties in feed order; what is kept stays in feed order.
     assert _kept(output) == [f"one-{index}" for index in range(18)] + ["both-a", "both-b"]
     assert [source.title for source in judge.asked[0][1]][:2] == ["Edge", "AI at the edge"]
-    assert output["relevance"]["found"] == 20
+    assert output["relevance"]["found"] == 24
+    assert output["relevance"]["about"] == 20
     assert output["relevance"]["not_considered"] == 4
     assert output["relevance"]["left_out"] == []
 
@@ -366,6 +367,10 @@ def test_the_longer_limit_is_a_new_research_agent_version() -> None:
     assert fixture_agent_service().describe_agent("research_agent").version == "1.1.0"
 
 
+def _counts(relevance) -> tuple[int, int, int, int, int]:
+    return tuple(relevance[key] for key in ("found", "about", "not_about", "unchecked", "not_considered"))
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("video", [True, False], ids=["video", "ordinary"])
 async def test_an_outside_source_without_text_is_never_kept(video: bool) -> None:
@@ -376,24 +381,90 @@ async def test_an_outside_source_without_text_is_never_kept(video: bool) -> None
     assert output["findings"] == []
     assert judge.asked == []
     assert output["relevance"] == {
-        "outcome": "not_checked",
+        "outcome": "no_text",
         "judge_id": "",
         "topic_meaning": "",
-        "found": 0,
+        "found": 1,
         "about": 0,
         "not_about": 0,
-        "unchecked": 0,
-        "not_considered": 1,
-        "left_out": [],
+        "unchecked": 1,
+        "not_considered": 0,
+        "left_out": [{
+            "title": "", "source_uri": "https://feeds.example/unread", "verdict": "unchecked", "subject": "",
+        }],
     }
 
 
 @pytest.mark.asyncio
-async def test_an_outside_source_without_text_is_counted_next_to_judged_ones() -> None:
-    output = await _research(_Feed(_finding("unread"), COMPUTING), ScriptedJudge(lambda source: True))
+@pytest.mark.parametrize(
+    ("judge", "outcome", "counts"),
+    [
+        (_Judge("about"), "kept", (2, 1, 0, 1, 0)),
+        (_Judge("not_about"), "none_about_topic", (2, 0, 1, 1, 0)),
+        (_Judge("unchecked"), "undecided", (2, 0, 0, 2, 0)),
+        (None, "check_unavailable", (2, 0, 0, 2, 0)),
+    ],
+    ids=["kept", "none-about", "undecided", "unavailable"],
+)
+async def test_a_source_without_text_is_counted_next_to_judged_ones(judge, outcome: str, counts) -> None:
+    output = await _research(_Feed(_finding("unread"), COMPUTING), judge)
 
-    assert _kept(output) == ["computing"]
-    assert (output["relevance"]["found"], output["relevance"]["not_considered"]) == (1, 1)
+    assert output["relevance"]["outcome"] == outcome
+    assert _counts(output["relevance"]) == counts
+    assert "unread" not in _kept(output)
+
+
+@pytest.mark.asyncio
+async def test_the_counts_add_up_when_every_kind_of_source_is_there() -> None:
+    feed = _Feed(
+        _finding("bare", trust="fixture"),
+        _finding("unread"),
+        *[_finding(f"s{index}", "Edge AI") for index in range(23)],
+    )
+
+    output = await _research(feed, _Judge(*["about"] * 5, *["not_about"] * 13, *["unchecked"] * 2))
+
+    # The offline source's finding needed no check.
+    assert _counts(output["relevance"]) == (24, 5, 13, 3, 3)
+
+
+@pytest.mark.asyncio
+async def test_judged_sources_are_listed_before_ones_without_text() -> None:
+    feed = _Feed(_finding("unread"), ADVANTAGE, COMPUTING)
+
+    output = await _research(feed, _Judge("not_about", "unchecked"))
+
+    assert [item["source_uri"].rsplit("/", 1)[1] for item in output["relevance"]["left_out"]] == [
+        "advantage", "computing", "unread",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_the_list_of_left_out_sources_is_cut_to_twenty() -> None:
+    feed = _Feed(
+        *[_finding(f"unread-{index}") for index in range(5)],
+        *[_finding(f"s{index}", "Edge AI") for index in range(18)],
+    )
+
+    output = await _research(feed, ScriptedJudge(lambda source: False))
+
+    left_out = [item["source_uri"].rsplit("/", 1)[1] for item in output["relevance"]["left_out"]]
+    assert left_out == [f"s{index}" for index in range(18)] + ["unread-0", "unread-1"]
+
+
+@pytest.mark.asyncio
+async def test_recorded_text_has_no_control_characters() -> None:
+    # The record is stored as jsonb, which refuses NUL.
+    feed = _Feed(_finding("one", "Edge\x00 AI\ndevices\x07\x9f" + "x" * 300))
+
+    output = await _research(feed, _Reports(RelevanceReport(
+        "fix\x00ed", "a\x00 meaning", (SourceVerdict("not_about", "a\x00 subject"),),
+    )))
+
+    relevance = output["relevance"]
+    assert relevance["left_out"][0]["title"] == ("Edge AI devices" + "x" * 300)[:200]
+    assert relevance["left_out"][0]["subject"] == "a subject"
+    assert (relevance["judge_id"], relevance["topic_meaning"]) == ("fixed", "a meaning")
 
 
 class _Reports:
@@ -425,7 +496,7 @@ async def test_any_judge_failure_or_unusable_report_is_not_a_check(judge, caplog
     output = await _research(_Feed(COMPUTING), judge)
 
     assert output["findings"] == []
-    assert output["relevance"]["outcome"] == "not_checked"
+    assert output["relevance"]["outcome"] == "check_unavailable"
     assert output["relevance"]["judge_id"] == ""
     assert "Edge AI deployments" not in caplog.text
 

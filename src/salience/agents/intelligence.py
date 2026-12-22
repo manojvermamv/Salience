@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+import unicodedata
 from dataclasses import asdict
 from typing import Any
 
@@ -90,9 +91,9 @@ class ResearchAgentRuntime:
     ) -> tuple[list[ResearchFinding], dict[str, Any] | None]:
         """Drop every finding not judged "about" the topic, and record what was dropped.
 
-        A finding without a title or summary has nothing to judge. One from outside is dropped unread; only
-        the offline source's passes. When nothing came from outside and nothing has text, there is no record.
-        Fails closed: when the judge cannot run, no judged finding is kept.
+        A finding without a title or summary has nothing to judge. One from outside is never used and counts
+        as unchecked; the offline source's passes, needing no check. When every finding passes there is no
+        record. Fails closed: when the judge cannot run, no judged finding is kept.
         """
         texts: dict[int, SourceText] = {}
         passed: set[int] = set()
@@ -111,32 +112,44 @@ class ResearchAgentRuntime:
         report = await self._judge(topic, [texts[index] for index in considered]) if considered else None
         verdicts = report.verdicts if report else (SourceVerdict("unchecked"),) * len(considered)
         judged = dict(zip(considered, verdicts, strict=True))
-        counts = {name: sum(v.verdict == name for v in verdicts) for name in ("about", "not_about", "unchecked")}
+        unread = [index for index in range(len(findings)) if index not in passed and index not in texts]
+        about, not_about = (sum(v.verdict == name for v in verdicts) for name in ("about", "not_about"))
         kept = [
             finding
             for index, finding in enumerate(findings)
             if index in passed or (index in judged and judged[index].verdict == "about")
         ]
-        left_out = [
-            {
-                "title": texts[index].title[:_MAX_RECORDED_TEXT],
-                "source_uri": _recorded_address(findings[index].source_uri),
-                "verdict": verdict.verdict,
-                "subject": verdict.subject[:_MAX_RECORDED_TEXT],
-            }
-            for index, verdict in sorted(judged.items())
-            if verdict.verdict != "about"
-        ]
-        outcome = "kept" if counts["about"] else "none_about_topic" if counts["not_about"] else "not_checked"
+        # Judged sources first, then the ones without text; those not looked at are not listed.
+        left_out = [(index, verdict) for index, verdict in sorted(judged.items()) if verdict.verdict != "about"]
+        left_out += [(index, SourceVerdict("unchecked")) for index in unread]
+        if about:
+            outcome = "kept"
+        elif not_about:
+            outcome = "none_about_topic"
+        elif not texts:
+            outcome = "no_text"
+        elif report is None:
+            outcome = "check_unavailable"
+        else:
+            outcome = "undecided"
         return kept, {
             "outcome": outcome,
-            "judge_id": report.judge_id if report else "",
-            "topic_meaning": report.topic_meaning if report else "",
-            "found": len(considered),
-            **counts,
-            # Sources over the cap, and outside ones with no text to judge.
-            "not_considered": len(findings) - len(passed) - len(considered),
-            "left_out": left_out[:_MAX_LEFT_OUT],
+            "judge_id": _recorded_text(report.judge_id) if report else "",
+            "topic_meaning": _recorded_text(report.topic_meaning) if report else "",
+            "found": len(findings) - len(passed),
+            "about": about,
+            "not_about": not_about,
+            "unchecked": len(considered) - about - not_about + len(unread),
+            "not_considered": len(texts) - len(considered),
+            "left_out": [
+                {
+                    "title": _recorded_text(findings[index].content.get("title"))[:_MAX_RECORDED_TEXT],
+                    "source_uri": _recorded_address(findings[index].source_uri),
+                    "verdict": verdict.verdict,
+                    "subject": _recorded_text(verdict.subject)[:_MAX_RECORDED_TEXT],
+                }
+                for index, verdict in left_out[:_MAX_LEFT_OUT]
+            ],
         }
 
     async def _judge(self, topic: RelevanceTopic, sources: list[SourceText]) -> RelevanceReport | None:
@@ -166,6 +179,17 @@ def _usable(report: RelevanceReport, count: int) -> RelevanceReport:
     if len(verdicts) != count or not all(isinstance(text, str) for text in texts):
         raise ValueError("unusable relevance report")
     return RelevanceReport(report.judge_id, report.topic_meaning, verdicts)
+
+
+def _recorded_text(value: object) -> str:
+    """Outside text fit for the record, which is stored as jsonb: no NUL or other control characters."""
+    if not isinstance(value, str):
+        return ""
+    return "".join(
+        " " if char.isspace() else char
+        for char in value.strip()
+        if char.isspace() or unicodedata.category(char) not in ("Cc", "Cs")
+    )
 
 
 def _recorded_address(uri: str) -> str:
