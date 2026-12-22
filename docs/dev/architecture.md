@@ -26,7 +26,7 @@ The Docker stack ([compose.yaml](../../compose.yaml) plus [the single-host overl
 
 Research, creative and publication are runs: Temporal workflows started through the control plane. The brief stage is not.
 
-1. Research (intelligence): `IntelligenceLoopWorkflow` ([intelligence.py](../../src/salience/workflows/intelligence.py)) collects signals, scores opportunities, proposes claims and writes a first content brief. Sources are offline fixtures unless RSS feeds are configured.
+1. Research (intelligence): `IntelligenceLoopWorkflow` ([intelligence.py](../../src/salience/workflows/intelligence.py)) collects signals, scores opportunities, proposes claims and writes a first content brief. Sources are offline fixtures unless RSS feeds are configured. What feeds return is used only when a relevance judge ([relevance.py](../../src/salience/research/relevance.py)) says it is about the goal's topic. The judge is a program named by `RELEVANCE_JUDGE_COMMAND`, so any model can do it; with none set, no feed source is used ([the topic check](self-hosting.md#the-topic-check)).
 2. Brief: the base re-issues the research run's brief with its claims as checked, in place and with no workflow ([the brief step](base-contract.md#the-brief-step)).
 3. Creative: `CreativeProductionWorkflow` ([creative.py](../../src/salience/workflows/creative.py)) records a script and direction. The fixture API refuses non-dry-run creative runs, so a default run ends at a dry-run step.
 4. Publication: `GovernedPublicationWorkflow` ([publication.py](../../src/salience/workflows/publication.py)) takes an existing ready package, account, approval and budget. The fixture worker supplies an in-process fixture publisher.

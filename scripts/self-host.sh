@@ -120,6 +120,7 @@ initialize() (
     write_env_value RESEARCH_ALLOWED_DOMAINS "${RESEARCH_ALLOWED_DOMAINS:-}"
     write_env_value RESEARCH_REQUEST_TIMEOUT_SECONDS "${RESEARCH_REQUEST_TIMEOUT_SECONDS:-}"
     write_env_value RESEARCH_MAX_RESPONSE_BYTES "${RESEARCH_MAX_RESPONSE_BYTES:-}"
+    write_env_value RELEVANCE_JUDGE_COMMAND "${RELEVANCE_JUDGE_COMMAND:-}"
   } > "$build_dir/deployment.env"
   mv -- "$build_dir/deployment.env" "$deployment_env"
   printf 'Built source %s as image %s\n' "$commit" "$image_id"
@@ -141,7 +142,7 @@ compose() {
   env -u CONTROL_PLANE_TOKEN -u SELF_HOST_IMAGE -u SELF_HOST_POSTGRES_PASSWORD \
     -u SELF_HOST_API_PORT -u SELF_HOST_ROOT_PATH -u WORKER_TASK_QUEUE -u COMPOSE_PROFILES \
     -u RESEARCH_RSS_FEED_URLS -u RESEARCH_RSS_SEARCH_URLS -u RESEARCH_ALLOWED_DOMAINS \
-    -u RESEARCH_REQUEST_TIMEOUT_SECONDS -u RESEARCH_MAX_RESPONSE_BYTES \
+    -u RESEARCH_REQUEST_TIMEOUT_SECONDS -u RESEARCH_MAX_RESPONSE_BYTES -u RELEVANCE_JUDGE_COMMAND \
     SELF_HOST_CONTROL_DIR="$state_dir/control" \
     docker compose --project-name "$project" --env-file "$deployment_env" \
     -f "$state_dir/$base" -f "$state_dir/$overlay" --profile application "$@"

@@ -64,6 +64,8 @@ Supporting changes:
 
 ### 2. Topic filter ignores connecting words (Claude's call)
 
+Superseded: topic matching is now by meaning; see 2026-12-22-topic-meaning-design.md.
+
 In `research_video`, the required terms are the topic's words minus this fixed set:
 
 `a, an, and, or, the, of, for, in, on, to, with, at, by, from`

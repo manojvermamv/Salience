@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -223,6 +224,7 @@ def test_saved_wrapper_keeps_preview_separate_from_shell_credentials(
         f"CONTROL_PLANE_TOKEN={CONTROL_TOKEN}\nSELF_HOST_API_PORT={port}\n"
         "WORKER_TASK_QUEUE=saved-queue\n"
         "RESEARCH_ALLOWED_DOMAINS=feed.example.invalid\n"
+        "RELEVANCE_JUDGE_COMMAND=/opt/saved/judge\n"
     )
     shell = compose_environment | {
         "CONTROL_PLANE_TOKEN": "other-fixture",
@@ -231,6 +233,7 @@ def test_saved_wrapper_keeps_preview_separate_from_shell_credentials(
         "SALIENCE_PROJECT_OWNER_TOKEN": "private-owner",
         "SALIENCE_PROJECT_REGISTRY": "/unrelated/registry",
         "RESEARCH_ALLOWED_DOMAINS": "other.example.invalid",
+        "RELEVANCE_JUDGE_COMMAND": "/opt/other/judge",
         "COMPOSE_PROFILES": "storage",
     }
     command = ["scripts/self-host.sh", "compose", str(state)]
@@ -244,6 +247,7 @@ def test_saved_wrapper_keeps_preview_separate_from_shell_credentials(
     assert services["api"]["environment"]["CONTROL_PLANE_TOKEN"] == CONTROL_TOKEN
     assert services["worker"]["environment"]["WORKER_TASK_QUEUE"] == "saved-queue"
     assert services["worker"]["environment"]["RESEARCH_ALLOWED_DOMAINS"] == "feed.example.invalid"
+    assert services["worker"]["environment"]["RELEVANCE_JUDGE_COMMAND"] == "/opt/saved/judge"
     assert all(not key.startswith("SALIENCE_PROJECT_") for service in services.values()
                for key in service.get("environment", {}))
     assert compose_config([*command, "--project-name", "other", "config"], shell).returncode != 0
@@ -294,3 +298,18 @@ def test_research_limits_come_from_saved_compose_defaults(compose_command, compo
             assert example[key] == default
             assert worker["environment"][key] == (overrides.get(key) or default)
             assert f"{key}:-{default}" not in wrapper
+
+
+def test_every_research_setting_of_the_worker_is_saved_and_kept_from_the_shell():
+    # Read as text, so it also runs without Docker. A setting missed in one of these places is silently lost.
+    worker = (ROOT / "compose.yaml").read_text().split("\n  worker:\n")[1].split("\n  migrate:\n")[0]
+    names = re.findall(r"^ {6}((?:RESEARCH|RELEVANCE)_\w+): \$\{\1:-", worker, re.MULTILINE)
+    assert "RELEVANCE_JUDGE_COMMAND" in names and len(names) == 6
+    wrapper = (ROOT / "scripts/self-host.sh").read_text()
+    smoke = (ROOT / "scripts/smoke-single-host.sh").read_text()
+    for name in names:
+        assert f'write_env_value {name} "${{{name}:-}}"' in wrapper
+        assert f"-u {name} " in wrapper
+        # Read back from the worker, after being set to one value and then to another that must be ignored.
+        assert f'"{name}"' in smoke
+        assert len(re.findall(rf"^export (?:.* )?{name}=", smoke, re.MULTILINE)) == 2

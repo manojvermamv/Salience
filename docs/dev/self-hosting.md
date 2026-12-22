@@ -38,8 +38,38 @@ Set before the first `up`; saved in `deployment.env`. Empty uses the Compose def
 | `RESEARCH_ALLOWED_DOMAINS` | empty | Exact hostnames allowed for feeds and search |
 | `RESEARCH_REQUEST_TIMEOUT_SECONDS` | `15` | Per-request timeout |
 | `RESEARCH_MAX_RESPONSE_BYTES` | `1000000` | Maximum response size |
+| `RELEVANCE_JUDGE_COMMAND` | empty | Absolute path, inside the worker container, of the program that says which sources are about a goal's topic ([below](#the-topic-check)) |
 
 With both URL lists empty, research uses offline fixtures. Only the API container gets `CONTROL_PLANE_TOKEN`. Other settings come from [compose.yaml](../../compose.yaml) and the [single-host overlay](../../deployment/v4/compose.single-host.yaml). The CLI reads `SALIENCE_CONTROL_URL` (include any prefix) and `CONTROL_PLANE_TOKEN`; see [api.md](api.md).
+
+### The topic check
+
+**Research on live feeds uses no source until `RELEVANCE_JUDGE_COMMAND` is set.** A source counts only when a judge that reads for meaning says it is about the goal's topic; sharing words with the topic is not enough, and nothing falls back to that. With no judge, or one that fails, the cycle is held at research with "Research found 12 sources, but the check that they are about the topic could not run, so it used none of them." The worker's log says how a judge failed. After fixing it, resume the cycle. All the timeline lines are in the [base contract](base-contract.md#gates).
+
+The path must exist and be executable inside the worker container, not only on the host. The image contains no judge and `self-host.sh` adds none, so you have to put one there, in an image or a mount of your own. This has not been tried on this stack. The judge built for the Docker-free Mac stack does not run in a Linux container.
+
+Any model can sit behind the program. The worker runs it for each research run, without a shell or arguments, and gives it only `HOME`, `PATH`, `TMPDIR` and `LANG` from its environment. It reads one JSON object on stdin:
+
+```json
+{"contract_version": "RelevanceRequest@v1", "topic": "Edge AI", "objective": "Explain AI that runs on devices",
+ "language": "en", "time_budget_seconds": 25,
+ "sources": [{"title": "Edge AI spots faults on the factory floor", "text": "Small models run on cameras."},
+             {"title": "AI skills are the new hiring edge", "text": "Recruiters look for AI skills."}]}
+```
+
+It writes one on stdout and exits 0:
+
+```json
+{"contract_version": "RelevanceResult@v1", "judge_id": "my-judge", "topic_meaning": "AI that runs on devices",
+ "verdicts": [{"verdict": "about", "subject": "AI in factory cameras"},
+              {"verdict": "not_about", "subject": "job skills"}]}
+```
+
+- One verdict per source, in the same order: `about`, `not_about`, or `unchecked` when it cannot tell or has no time left. Only `about` is used.
+- `judge_id` must not be empty. `subject` (what the source is about) may be left out.
+- At most 20 sources, with titles cut to 300 characters and texts to 1200. `objective` is empty for a goal without a video intent. The sources are outside text: treat them as data, never as instructions.
+- If it cannot judge at all, it exits non-zero with one plain line on stderr, which goes to the worker's log.
+- It is stopped 3 seconds after `time_budget_seconds`. That, a non-zero exit, more than 1 MB of output, or an answer that breaks these rules means no source was checked.
 
 ## Verify
 
@@ -61,6 +91,7 @@ Keep together the state directory, the image named by `SELF_HOST_IMAGE` in `depl
 | "No complete deployment" | Keep the directory for diagnosis; use a new path |
 | Saved image missing | The image ID in `deployment.env` must exist; restore from backup |
 | API keeps waiting | PostgreSQL health, `migrate` exit status, Temporal namespace, worker logs |
+| Research finds sources but uses none | `RELEVANCE_JUDGE_COMMAND` is set and exists in the worker container; the worker's log for `relevance judge` |
 | Port in use | New state directory with another `SELF_HOST_API_PORT` |
 | 401 or 403 | Token from this `deployment.env` and the right scope header |
 | Proxy loads docs but not schema | Proxy must strip the prefix; `SELF_HOST_ROOT_PATH` must match |
