@@ -159,8 +159,10 @@ async def test_video_intent_run_reaches_creative_and_holds_with_a_production_pla
         cycle = run.cycle
         assert (cycle["state"], cycle["stage"]) == ("held", "creative"), cycle["timeline"][-1]["summary"]
         assert cycle["timeline"][-1]["summary"] == (
-            "The creative step was refused: video_intent_production_unavailable."
+            "The production plan is ready; this stack cannot yet check rendered shots against the video's intent, "
+            "so it made no video."
         )
+        assert cycle["timeline"][-1]["detail"]["reason"] == "video_intent_production_unavailable"
         outputs = cycle["outputs"]
         creative = (await run.http.get(f"/v1/creative/runs/{outputs['creative_job_id']}")).json()
         assert creative["state"] == "denied"

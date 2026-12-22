@@ -103,6 +103,12 @@ NO_VERIFIED_CLAIMS_SENTENCE = "The brief has no verified claims, so nothing can 
 ZERO_SPEND_SENTENCE = (
     "The script passed its checks. Nothing was produced because this goal's spending limit is zero."
 )
+# The creative workflow refuses to make a video for a video intent, after writing its production plan.
+VIDEO_INTENT_PRODUCTION_UNAVAILABLE = "video_intent_production_unavailable"
+VIDEO_PLAN_READY_SENTENCE = (
+    "The production plan is ready; this stack cannot yet check rendered shots against the video's intent, "
+    "so it made no video."
+)
 
 _GATES: dict[Stage, Gate] = {"evidence_gate": "evidence", "create_gate": "create", "publish_gate": "publish"}
 # The stages that start a run, and the cycle data key its job id is kept under. The brief stage starts none:
@@ -599,6 +605,13 @@ class Orchestrator:
             ),
             self._control.get_creative,
         )
+        if (
+            run is not None
+            and run.state == "denied"
+            and run.output.get("denial_reason") == VIDEO_INTENT_PRODUCTION_UNAVAILABLE
+        ):
+            # Say what the refusal means, and keep the code in the detail.
+            return self._held(cycle, data, VIDEO_PLAN_READY_SENTENCE, {"reason": VIDEO_INTENT_PRODUCTION_UNAVAILABLE})
         if run is None or run.state != "succeeded":
             return await self._pending_or_failed(cycle, data, run, started)
         spent, spend_detail = await self._spend_line(cycle, data)

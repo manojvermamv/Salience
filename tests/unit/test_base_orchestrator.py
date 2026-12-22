@@ -1791,6 +1791,26 @@ INTENT = VideoIntent(
 )
 
 
+VIDEO_PLAN_READY = (
+    "The production plan is ready; this stack cannot yet check rendered shots against the video's intent, "
+    "so it made no video."
+)
+
+
+@pytest.mark.asyncio
+async def test_creative_refusal_of_a_video_intent_says_the_plan_is_ready() -> None:
+    env = await build("draft", video_intent=INTENT)
+    env.pipeline.creative_state = "denied"
+    env.pipeline.creative_denial = "video_intent_production_unavailable"
+    cycle = await _run_cycle(env)
+    assert (cycle.state, cycle.stage) == ("held", "creative")
+    events = await env.store.list_events(cycle.cycle_id)
+    assert events[-1].summary == VIDEO_PLAN_READY
+    assert cycle.data["held_reason"] == VIDEO_PLAN_READY
+    assert events[-1].detail["reason"] == "video_intent_production_unavailable"
+    await env.assert_clean_summaries(cycle.cycle_id)
+
+
 @pytest.mark.asyncio
 async def test_max_cycles_refuses_extra_cycle() -> None:
     env = await build("research_only", max_cycles=1)
