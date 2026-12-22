@@ -18,8 +18,14 @@ from typing import Any
 from uuid import NAMESPACE_URL, uuid5
 
 from temporalio import activity, workflow
+from temporalio.api.enums.v1 import PendingActivityState
 from temporalio.common import RetryPolicy
-from temporalio.exceptions import ActivityError, ApplicationError, is_cancelled_exception
+from temporalio.exceptions import (
+    ActivityError,
+    ApplicationError,
+    ApplicationErrorCategory,
+    is_cancelled_exception,
+)
 from temporalio.exceptions import TimeoutError as StageTimeoutError, TimeoutType
 from temporalio.worker import Worker
 
@@ -43,11 +49,15 @@ MAX_INTELLIGENCE_ATTEMPTS = 3
 FAILURE_RECORDED_PATCH = "intelligence-failure-recorded-v1"
 # Standard runs that older code took past a fetch with nothing on topic went on, and replay that way.
 RELEVANCE_REFUSAL_PATCH = "research-relevance-refusal-v1"
+# Runs started before this patch let the stage in progress finish when they are asked to stop, and replay that way.
+RESEARCH_STOP_PATCH = "research-stop-v1"
 # Fetching reads the sources and has them judged, which takes a while; the heartbeats show it is still going, so a
 # worker that died is noticed long before the time is up.
 FETCH_TIMEOUT_SECONDS = 120
 FETCH_HEARTBEAT_TIMEOUT_SECONDS = 10
 FETCH_HEARTBEAT_SECONDS = 3
+# A stop reaches a fetch in the answer to a heartbeat, so a worker sends each one instead of saving them up.
+HEARTBEAT_THROTTLE = timedelta(seconds=FETCH_HEARTBEAT_SECONDS)
 TOOK_TOO_LONG = "it took too long"
 STOPPED_RESPONDING = "its worker stopped responding"
 # What Temporal's SDK gives as the message of a failure that had none.
@@ -134,6 +144,7 @@ class IntelligenceActivities:
             "lead_content_agent",
             AgentInvocation(agent_id="research_agent", input=research_input),
         )
+        await _end_if_asked_to_stop()
         lead_id = _stage_run_id(run, "lead")
         research_id = _stage_run_id(run, "research")
         await self._state.repository.record_agent_run(
@@ -684,14 +695,37 @@ class IntelligenceActivities:
 class IntelligenceLoopWorkflow:
     def __init__(self) -> None:
         self._cancellation_requested = False
+        self._stops_stage_in_progress = False
+        self._stage: asyncio.Task[dict[str, Any]] | None = None
 
     @workflow.signal
     def request_cancellation(self) -> None:
+        if self._cancellation_requested:
+            return
         self._cancellation_requested = True
+        if self._stops_stage_in_progress and self._stage is not None:
+            self._stage.cancel()
+
+    async def _run_stage(self, name: str, argument: Any, **timeouts: int) -> dict[str, Any]:
+        """Run one stage. Raises _Stopped if it did not finish because the run was asked to stop."""
+        # A stopped stage is waited for until it has really ended, so the run is not over while it still works.
+        stage = asyncio.create_task(
+            _execute_stage(name, argument, wait_until_cancelled=self._stops_stage_in_progress, **timeouts)
+        )
+        self._stage = stage
+        try:
+            return await stage
+        except (ActivityError, asyncio.CancelledError) as error:
+            if self._stops_stage_in_progress and self._cancellation_requested:
+                raise _Stopped from error
+            raise
+        finally:
+            self._stage = None
 
     @workflow.run
     async def run(self, request: IntelligenceLoopRequest) -> IntelligenceLoopResult:
         payload: dict[str, Any] = {"niche": request.niche}
+        self._stops_stage_in_progress = workflow.patched(RESEARCH_STOP_PATCH)
         try:
             for activity_name, argument in (
                 ("salience.intelligence.fetch", request),
@@ -711,7 +745,7 @@ class IntelligenceLoopWorkflow:
                         # It chose a longer time for a video's fetch. Every fetch has that now, but earlier runs
                         # recorded this call, and replaying them needs it.
                         workflow.patched("structured-rss-fetch-time-budget-v1")
-                    payload = await _execute_stage(
+                    payload = await self._run_stage(
                         activity_name,
                         argument,
                         timeout_seconds=FETCH_TIMEOUT_SECONDS,
@@ -726,9 +760,11 @@ class IntelligenceLoopWorkflow:
                             payload["denial_reason"] = denial_reason
                             break
                 else:
-                    payload = await _execute_stage(activity_name, payload)
+                    payload = await self._run_stage(activity_name, payload)
                     if activity_name in {"salience.intelligence.queue", "salience.intelligence.packages"} and payload.get("denial_reason"):
                         break
+        except _Stopped:
+            pass  # Cancelled below, as when it is asked between two stages.
         except ActivityError as error:
             if is_cancelled_exception(error) or not workflow.patched(FAILURE_RECORDED_PATCH):
                 raise
@@ -757,8 +793,17 @@ class IntelligenceLoopWorkflow:
         )
 
 
+class _Stopped(Exception):
+    """The run was asked to stop, and the stage in progress ended without a result."""
+
+
 async def _execute_stage(
-    name: str, argument: Any, *, timeout_seconds: int = 10, heartbeat_timeout_seconds: int | None = None,
+    name: str,
+    argument: Any,
+    *,
+    timeout_seconds: int = 10,
+    heartbeat_timeout_seconds: int | None = None,
+    wait_until_cancelled: bool = False,
 ) -> dict[str, Any]:
     return await workflow.execute_activity(
         name,
@@ -772,7 +817,32 @@ async def _execute_stage(
             maximum_interval=timedelta(seconds=1),
             maximum_attempts=MAX_INTELLIGENCE_ATTEMPTS,
         ),
+        cancellation_type=(
+            workflow.ActivityCancellationType.WAIT_CANCELLATION_COMPLETED
+            if wait_until_cancelled
+            else workflow.ActivityCancellationType.TRY_CANCEL
+        ),
     )
+
+
+async def _end_if_asked_to_stop() -> None:
+    """End this activity if its run was asked to stop.
+
+    That reaches a working activity only with a later heartbeat, so one that is about to store something asks.
+    Outside an activity there is nobody to ask.
+    """
+    if not activity.in_activity():
+        return
+    info = activity.info()
+    run = activity.client().get_workflow_handle(info.workflow_id, run_id=info.workflow_run_id)
+    for pending in (await run.describe()).raw_description.pending_activities:
+        if (
+            pending.activity_id == info.activity_id
+            and pending.state == PendingActivityState.PENDING_ACTIVITY_STATE_CANCEL_REQUESTED
+        ):
+            raise ApplicationError(
+                "the run was asked to stop", non_retryable=True, category=ApplicationErrorCategory.BENIGN
+            )
 
 
 @contextmanager
@@ -805,6 +875,7 @@ def build_intelligence_worker(
     return Worker(
         client,
         task_queue=task_queue,
+        max_heartbeat_throttle_interval=HEARTBEAT_THROTTLE,
         workflows=[IntelligenceLoopWorkflow],
         activities=[
             activities.fetch,
