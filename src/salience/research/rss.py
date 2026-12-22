@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime
+import logging
 import re
 from email.utils import parsedate_to_datetime
 from hashlib import sha256
@@ -25,6 +26,7 @@ from salience.research.contracts import (
 )
 from salience.research.http import bounded_get, rate_limit_metadata
 
+logger = logging.getLogger(__name__)
 
 CONNECTING_WORDS: frozenset[str] = frozenset(
     {"a", "an", "and", "or", "the", "of", "for", "in", "on", "to", "with", "at", "by", "from"}
@@ -134,8 +136,7 @@ class ConfiguredRssResearchConnector:
         self, niche: str, sources: list[tuple[int, str]], *, allow_empty: bool = False,
     ) -> list[ResearchFinding]:
         findings: list[ResearchFinding] = []
-        failures: list[str] = []
-        succeeded = False
+        failures: list[tuple[str, str]] = []
         async with self._client_factory() as client:
             connector = RssAtomConnector(client=client)
             for number, url in sources:
@@ -154,13 +155,15 @@ class ConfiguredRssResearchConnector:
                 except (SourceFetchError, httpx.HTTPError, NetworkScopeDenied) as error:
                     # One URL that cannot be read (refused, unreachable, or redirected off the list) is one failed
                     # source; the others are still read.
-                    failures.append(without_url_secrets(str(error)) or type(error).__name__)
+                    failures.append((without_url_secrets(url), without_url_secrets(str(error)) or type(error).__name__))
                     continue
-                succeeded = True
                 findings.extend(_research_finding(item, niche) for item in items)
-        if not findings and not (allow_empty and succeeded):
-            detail = "; ".join(failures) or "configured feeds produced no items"
+        if not findings and (failures or not allow_empty):
+            # A URL that failed may have had something, so this is not the same as finding nothing.
+            detail = "; ".join(reason for _, reason in failures) or "configured feeds produced no items"
             raise SourceFetchError(detail)
+        for address, reason in failures:
+            logger.warning("research went on without %s: %s", address, reason)
         return findings
 
 

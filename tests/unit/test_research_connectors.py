@@ -377,7 +377,7 @@ async def test_a_transport_error_without_a_message_is_named_by_its_type() -> Non
 
 
 @pytest.mark.asyncio
-async def test_video_search_that_cannot_be_reached_next_to_a_feed_that_answers_finds_nothing() -> None:
+async def test_a_video_search_that_failed_next_to_an_empty_feed_is_not_nothing_found() -> None:
     from salience.research.contracts import VideoResearchRequest
 
     def route(request: httpx.Request) -> httpx.Response:
@@ -394,9 +394,44 @@ async def test_video_search_that_cannot_be_reached_next_to_a_feed_that_answers_f
         client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(route)),
     )
 
-    assert await connector.research_video(VideoResearchRequest(
-        topic="Bicycle chain", audience="beginners", language="en", region="GB", questions=(),
-    )) == []
+    with pytest.raises(SourceFetchError, match="^connection refused$"):
+        await connector.research_video(VideoResearchRequest(
+            topic="Bicycle chain", audience="beginners", language="en", region="GB", questions=(),
+        ))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("video", [True, False], ids=["video", "standard"])
+async def test_a_feed_that_failed_next_to_one_with_sources_is_logged_without_secrets(video: bool, caplog) -> None:
+    from salience.research.contracts import VideoResearchRequest
+
+    def route(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/bad":
+            return httpx.Response(302, headers={"location": "https://name:secret@consent.example/agree?key=secret"})
+        return httpx.Response(200, content=FEED_WITH_ONE_ITEM, headers={"content-type": "application/rss+xml"})
+
+    connector = ConfiguredRssResearchConnector(
+        feed_urls=("https://feeds.example/bad?key=secret", "https://feeds.example/good"),
+        allowed_domains=frozenset({"feeds.example"}),
+        timeout_seconds=2,
+        max_response_bytes=10_000,
+        client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(route)),
+    )
+
+    if video:
+        findings = await connector.research_video(VideoResearchRequest(
+            topic="Garden", audience="beginners", language="en", region="GB", questions=(),
+        ))
+    else:
+        findings = await connector.research("garden")
+
+    assert [finding.source_identity for finding in findings] == ["good-1"]
+    assert [(record.levelname, record.getMessage()) for record in caplog.records
+            if record.name.startswith("salience.")] == [(
+        "WARNING",
+        "research went on without https://feeds.example/bad: research URL is outside the configured network scope: "
+        "https://consent.example/agree",
+    )]
 
 
 @pytest.mark.asyncio
