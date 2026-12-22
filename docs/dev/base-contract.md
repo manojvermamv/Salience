@@ -78,9 +78,9 @@ A cycle has one research run; the brief step fetches nothing again. It writes th
 ## What no mode can switch off
 
 - Stopping a goal or ending a cycle cancels open requests, starts no further stage, and asks a running research, creative or publication run to stop. A creative or publication run checks for that between its own stages, so a provider call already under way finishes its current stage first; unused reservations are then released. The timeline says "The creative step was asked to stop." and never claims the run stopped. `GET /status` lists it until it has.
-- If the request to stop cannot be sent, the cycle still stops, the error is logged, and the timeline says "The creative step could not be asked to stop; it may still be running." (or "The research step ...", "The publishing step ..."). `GET /status` lists it the same way until the run reads as ended.
+- If the request to stop cannot be sent, the cycle still stops, the error is logged, and the timeline says "The creative step could not be asked to stop; it may still be running." (or "The research step ...", "The publishing step ..."). `GET /status` lists it the same way until the run reads as ended. Stopping again (ending the cycle, stopping its goal or stop-all) asks again, and the timeline gets a line for each try. A request that went out is not repeated, so pressing more often adds nothing.
 - Stopping a goal ends every unfinished cycle of it, held ones included, and closes their budgets at once.
-- A research run asked to stop gives up what it is reading: the program that checks the sources is ended, usually within a few seconds, nothing it was given is stored, and the run ends as `cancelled`. When the reading is already done, the research stage in progress finishes, which takes moments, and no other starts, so evidence or a claim it was recording stays. What the checking program costs, if anything, is in no budget.
+- A research run asked to stop gives up what it is reading: the program that checks the sources is ended, usually within a few seconds, nothing it was given is stored, and the run ends as `cancelled`. When the reading is already done, the research stage in progress finishes, which takes moments, and no other starts, so evidence or a claim it was recording stays. A worker that is killed outright cannot end that program. The run still ends as `cancelled`, about 10 seconds later or once a worker is back, and the status goes quiet, but the program goes on until it ends by itself; its answer is not used. What the checking program costs, if anything, is in no budget.
 - Stopping relies on one API process running the background runner. Steps on a cycle are serialised by a lock inside that process, so a stop waits for a step already under way; a runner in a second process could start a step the stop never waits for.
 - Creative work never starts from a brief without a verified claim.
 - A spending limit of zero means dry runs only. A real run needs a budget, and spends only from its cycle's own budget (see below).
@@ -120,7 +120,7 @@ The cycle is parked as `held` with the reason, and the owner is notified. The ow
 3. closes those cycles' budgets at once;
 4. sends one notification: "Everything in this workspace was stopped by owner: <reason>."
 
-Each goal is handled on its own, so one failure does not leave the rest running; failures are listed as plain sentences. A second call changes nothing and reports zeros. A workspace id with no goals (for example a program or goal id pasted by mistake) is refused with 404 "This workspace has no goals. Check the workspace id." by both this route and `/status`, so a wrong id never reads as all quiet. Each ended cycle's timeline says "The owner stopped everything in this workspace: <reason>."
+Each goal is handled on its own, so one failure does not leave the rest running; failures are listed as plain sentences. A second call stops nothing more and reports zeros; it only asks again the runs that could not be asked to stop before. A workspace id with no goals (for example a program or goal id pasted by mistake) is refused with 404 "This workspace has no goals. Check the workspace id." by both this route and `/status`, so a wrong id never reads as all quiet. Each ended cycle's timeline says "The owner stopped everything in this workspace: <reason>."
 
 The response is `{"stopped": {"goals_stopped", "cycles_stopped", "failures"}, "status": ...}`. The `status` part is what `GET /v1/base/status?workspace_id=...` (owner or reviewer) returns:
 
@@ -205,6 +205,8 @@ If a command reports "No answer from the Salience API ... the request may have b
 Research on live feeds now needs a program that checks what sources are about. Until `RELEVANCE_JUDGE_COMMAND` names one, it uses none of them ([the topic check](self-hosting.md#the-topic-check)).
 
 A cycle whose research ran before the upgrade keeps sources nobody judged: end it and start a new one. New research on an ordinary topic proposes a claim of its own, which rests only on sources that were judged. So a claim approved before the upgrade is asked about once more; one turned down stays turned down, and nobody is asked again.
+
+A research run already going at the upgrade is not cut short by a stop. It first finishes reading its sources, which can include running the checking program, and then ends as `cancelled`; that evidence stays, but it proposes no claim. The status lists it until then.
 
 Earlier versions could create research and publication schedules through routes that no longer exist. Removing the routes does not delete the Temporal schedules already made. They keep starting runs that stop-all and status cannot see. Once per machine, list them and delete each:
 

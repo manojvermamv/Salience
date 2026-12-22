@@ -1126,10 +1126,12 @@ async def test_escalated_approval_still_waits_for_person() -> None:
 
 
 ASKED_CREATIVE = "The creative step was asked to stop."
-# The steps whose run can be asked to stop. Publishing has its own tests above.
-STOPPABLE = pytest.mark.parametrize("stage", ["research", "creative"])
+# The steps whose run can be asked to stop.
+STOPPABLE = pytest.mark.parametrize("stage", ["research", "creative", "publication"])
 STARTS = {"research": "start_intelligence", "creative": "start_creative"}
-CANCELS = {"research": "cancel_intelligence", "creative": "cancel_creative"}
+GETS = {"research": "get_intelligence", "creative": "get_creative", "publication": "get_publication"}
+CANCELS = {"research": "cancel_intelligence", "creative": "cancel_creative", "publication": "cancel_publication"}
+STEP_WORDS = {"research": "research", "creative": "creative", "publication": "publishing"}
 
 
 async def _spending_env() -> Env:
@@ -1138,20 +1140,24 @@ async def _spending_env() -> Env:
 
 def _runs(env: Env, stage: str) -> dict[str, Any]:
     """The fake pipeline's runs of this stage, by job id."""
-    runs: dict[str, Any] = env.pipeline._intelligence_runs if stage == "research" else env.pipeline._creative_runs
-    return runs
+    runs: dict[str, dict[str, Any]] = {
+        "research": env.pipeline._intelligence_runs,
+        "creative": env.pipeline._creative_runs,
+        "publication": env.pipeline._publication_runs,
+    }
+    return runs[stage]
 
 
 def _job_id(cycle: Cycle, stage: str) -> str:
-    return cycle.data["research_job_id" if stage == "research" else "creative_job_id"]
+    return cycle.data[f"{stage}_job_id"]
 
 
 def _asked(stage: str) -> str:
-    return f"The {stage} step was asked to stop."
+    return f"The {STEP_WORDS[stage]} step was asked to stop."
 
 
 def _not_asked(stage: str) -> str:
-    return f"The {stage} step could not be asked to stop; it may still be running."
+    return f"The {STEP_WORDS[stage]} step could not be asked to stop; it may still be running."
 
 
 async def _in_flight(env: Env, stage: str) -> Cycle:
@@ -1194,19 +1200,108 @@ async def test_stop_goal_cancels_its_run(stage: str) -> None:
     assert _asked(stage) in [e.summary for e in await env.store.list_events(cycle.cycle_id)]
 
 
+def _unreachable(env: Env, stage: str) -> Callable[[], None]:
+    """Make asking this stage's run to stop fail, until the returned function is called."""
+    working = getattr(env.pipeline, CANCELS[stage])
+
+    async def unreachable(job_id):
+        raise RPCError("workflow service unavailable", RPCStatusCode.UNAVAILABLE, b"")
+
+    setattr(env.pipeline, CANCELS[stage], unreachable)
+    return lambda: setattr(env.pipeline, CANCELS[stage], working)
+
+
+async def _stop_lines(env: Env, cycle_id: str) -> list[str]:
+    return [e.summary for e in await env.store.list_events(cycle_id) if e.kind in ("stop_requested", "stop_failed")]
+
+
 @STOPPABLE
 @pytest.mark.asyncio
-async def test_end_held_cycle_cancels_its_run(stage: str) -> None:
+async def test_ending_a_held_cycle_does_not_ask_its_run_twice(stage: str) -> None:
     env = await _spending_env()
+    env.pipeline.slow_cancel = True
+    held = await _held_past_deadline(env, stage)
+    assert (held.state, await _stop_lines(env, held.cycle_id)) == ("held", [_asked(stage)])
+    env.clock.now += timedelta(minutes=2)
+    cycle = await env.orch.end(held.cycle_id, OWNER)
+    assert cycle.state == "stopped"
+    assert env.methods().count(CANCELS[stage]) == 1
+    assert await _stop_lines(env, cycle.cycle_id) == [_asked(stage)]
+    # The run is still stopping, since when it was asked.
+    assert cycle.data["halt_requested_at"] == held.data["halt_requested_at"]
+
+
+@STOPPABLE
+@pytest.mark.asyncio
+async def test_ending_a_held_cycle_asks_its_run_again_when_that_failed(stage: str) -> None:
+    env = await _spending_env()
+    restore = _unreachable(env, stage)
     cycle = await _held_past_deadline(env, stage)
-    assert cycle.state == "held"
-    job_id = _job_id(cycle, stage)
-    _runs(env, stage)[job_id] = replace(_runs(env, stage)[job_id], state="running")
-    before = env.methods().count(CANCELS[stage])
+    assert (cycle.state, cycle.data["halt_failed"]) == ("held", True)
+    restore()
     cycle = await env.orch.end(cycle.cycle_id, OWNER)
     assert cycle.state == "stopped"
-    assert env.methods().count(CANCELS[stage]) == before + 1
-    assert _runs(env, stage)[job_id].state == "cancelled"
+    assert _runs(env, stage)[_job_id(cycle, stage)].state == "cancelled"
+    assert await _stop_lines(env, cycle.cycle_id) == [_not_asked(stage), _asked(stage)]
+
+
+@STOPPABLE
+@pytest.mark.asyncio
+async def test_ending_a_stopped_cycle_again_asks_its_run_again_until_a_request_goes_out(stage: str) -> None:
+    env = await _spending_env()
+    env.pipeline.slow_cancel = True
+    cycle = await _in_flight(env, stage)
+    restore = _unreachable(env, stage)
+    cycle = await env.orch.end(cycle.cycle_id, OWNER)
+    assert (cycle.state, cycle.data["halt_failed"]) == ("stopped", True)
+
+    # Each try says how it went, also when it fails again.
+    env.clock.now += timedelta(minutes=1)
+    cycle = await env.orch.end(cycle.cycle_id, OWNER)
+    assert await _stop_lines(env, cycle.cycle_id) == [_not_asked(stage)] * 2
+    assert cycle.data["halt_requested_at"] == env.clock.now.isoformat()
+
+    restore()
+    env.clock.now += timedelta(minutes=1)
+    cycle = await env.orch.end(cycle.cycle_id, OWNER)
+    assert (cycle.state, "halt_failed" in cycle.data) == ("stopped", False)
+    assert cycle.data["halt_requested_at"] == env.clock.now.isoformat()
+    assert await _stop_lines(env, cycle.cycle_id) == [_not_asked(stage), _not_asked(stage), _asked(stage)]
+
+    # The request is on its way: pressing again adds nothing, and the cycle stopped only once.
+    before = await env.store.list_events(cycle.cycle_id)
+    for _ in range(3):
+        assert await env.orch.end(cycle.cycle_id, OWNER) == cycle
+    assert await env.store.list_events(cycle.cycle_id) == before
+    assert env.methods().count(CANCELS[stage]) == 1
+    assert [e.kind for e in before].count("stopped") == 1
+    await env.assert_clean_summaries(cycle.cycle_id)
+
+
+@STOPPABLE
+@pytest.mark.parametrize("ended", ["succeeded", "gone"])
+@pytest.mark.asyncio
+async def test_ending_again_asks_nothing_of_a_run_that_is_over(stage: str, ended: str) -> None:
+    env = await _spending_env()
+    cycle = await _in_flight(env, stage)
+    restore = _unreachable(env, stage)
+    cycle = await env.orch.end(cycle.cycle_id, OWNER)
+    restore()
+    job_id = _job_id(cycle, stage)
+    if ended == "succeeded":
+        _runs(env, stage)[job_id] = replace(_runs(env, stage)[job_id], state="succeeded")
+    else:
+        async def nothing_to_signal(job):
+            return None
+
+        # Its job row says it runs, but Temporal knows no such workflow.
+        setattr(env.pipeline, CANCELS[stage], nothing_to_signal)
+    before = await env.store.list_events(cycle.cycle_id)
+    cycle = await env.orch.end(cycle.cycle_id, OWNER)
+    assert await env.store.list_events(cycle.cycle_id) == before
+    assert CANCELS[stage] not in env.methods()
+    # Nothing is left to stop, so the failed request no longer describes the cycle.
+    assert not {"halt_requested_at", "halted_stage", "halt_failed"} & set(cycle.data)
 
 
 @STOPPABLE
@@ -1220,7 +1315,7 @@ async def test_a_stage_past_its_deadline_is_asked_to_stop(stage: str) -> None:
     assert _runs(env, stage)[job_id].state == "cancelled"
     assert cycle.data["halted_stage"] == stage
     # The timeline says so, the same way an end or a stop does.
-    late = f"The {stage} step has not finished after 15 minutes."
+    late = f"The {STEP_WORDS[stage]} step has not finished after 15 minutes."
     summaries = [e.summary for e in await env.store.list_events(cycle.cycle_id)]
     assert summaries[-2:] == [late, _asked(stage)]
     assert cycle.data["held_reason"] == late
@@ -1279,13 +1374,14 @@ async def test_stopped_goal_stops_the_cycle_even_when_asking_its_run_to_stop_fai
 @pytest.mark.asyncio
 async def test_unreadable_run_is_still_asked_to_stop(stage: str) -> None:
     env = await _spending_env()
+    env.pipeline.slow_cancel = True
     cycle = await _in_flight(env, stage)
     job_id = _job_id(cycle, stage)
 
     async def unreadable(job):
         raise RuntimeError("database down")
 
-    setattr(env.pipeline, "get_intelligence" if stage == "research" else "get_creative", unreadable)
+    setattr(env.pipeline, GETS[stage], unreadable)
     cycle = await env.orch.end(cycle.cycle_id, OWNER)
     assert cycle.state == "stopped"
     assert (CANCELS[stage], job_id) in env.pipeline.calls
