@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import shutil
-from collections.abc import Awaitable, Callable, Coroutine
+from collections.abc import Awaitable, Callable, Coroutine, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -25,7 +25,7 @@ from salience.studio.bench import Held, Step, Trouble, start_seconds, within
 from salience.studio.contracts import Check, Job, Option, Order, Tool, ToolBroken, WordTime
 from salience.studio.files import FileTrouble, NoRoom
 from salience.studio.money import NotEnoughLeft
-from salience.studio.production import MUSIC, Production, Take, recipe
+from salience.studio.production import MUSIC, Production, Take, current_take, recipe
 from salience.studio.router import _dollars
 from salience.studio.store import Ending
 
@@ -36,6 +36,7 @@ _FREE_START_SECONDS = 60.0
 # A job that its service says nothing of for so long is a person's question.
 _LONGEST_FOLLOWED_SECONDS = 86_400.0
 _SAVES = 5
+TRIES = 3  # takes for one wish, before a person is asked
 CHANGED = "The video was changed while it was being made, so this was stopped. Start it again to make what is wanted now."
 
 logger = logging.getLogger(__name__)
@@ -97,6 +98,35 @@ async def make_take(
     except NotEnoughLeft as error:
         raise Held(f"{part_name(video, part)} was not ordered. {error}") from None
     return await finish(step, video, take, judge, claimed_now=mine)
+
+
+Attempt = Callable[[Sequence[Take], Sequence[Take]], Awaitable[None]]
+
+
+async def part_made(
+    step: Step, video: Production, part: str, judge: Judge, attempt: Attempt, *, at_least: float = 0
+) -> Take:
+    """The take that counts for a part, made now when there is none that lasts `at_least` so many seconds.
+
+    What a worker before left unfinished is brought to its end first. `attempt` makes one more take. It hears of all
+    takes of the video, and of those for this very wish that did not turn out well.
+    """
+    wanted = recipe(video, part)
+    while True:
+        takes = await step.takes()
+        made = current_take(video, part, takes, at_least=at_least)
+        if made is not None:
+            return made
+        mine = [take for take in takes if (take.part, take.recipe) == (part, wanted)]
+        unfinished = next((take for take in mine if take.unfinished), None)
+        if unfinished is not None:
+            await finish(step, video, unfinished, judge)
+            continue
+        failed = [take for take in mine if take.state != "cancelled"]
+        if len(failed) >= TRIES:
+            why = failed[-1].reason or "None of them is long enough."
+            raise Held(f"{part_name(video, part)} could not be made in {TRIES} tries. {why}")
+        await attempt(takes, failed)
 
 
 async def finish(step: Step, video: Production, take: Take, judge: Judge, *, claimed_now: bool = False) -> Take:

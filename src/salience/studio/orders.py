@@ -1,0 +1,156 @@
+"""What is asked of a tool for each part of a video, and what one more take of it could cost."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from pathlib import Path
+
+from salience.studio.bench import Step
+from salience.studio.contracts import (
+    Ability,
+    Licence,
+    MusicOrder,
+    Order,
+    PictureFile,
+    ShotOrder,
+    VoiceOrder,
+)
+from salience.studio.production import (
+    MUSIC,
+    NARRATOR,
+    Line,
+    Production,
+    Shot,
+    VideoSettings,
+    current_take,
+    line_part,
+    parts,
+    shot_part,
+)
+from salience.studio.router import ToolRules
+
+DEFAULT_VOICE = "default"  # kept in the place of a voice whose tool names none
+_MOODS = {
+    "quiet": ("calm, quiet background music", ("calm piano", "ambient", "soft guitar")),
+    "lively": ("lively, bright background music", ("upbeat", "happy", "energetic")),
+}
+_MUSIC_LICENCES: tuple[Licence, ...] = ("public-domain", "cc0", "cc-by", "cc-by-sa")
+
+
+def rules_of(settings: VideoSettings) -> ToolRules:
+    return ToolRules(settings.tools, settings.item_limit_micros)
+
+
+# --- One order for each kind of part
+
+
+def voices_of(video: Production, speaker: str) -> dict[str, str]:
+    """A speaker's voices by tool id."""
+    if speaker == NARRATOR:
+        return video.settings.voices
+    return next(one.voices for one in video.settings.cast if one.character_id == speaker)
+
+
+def voice_order(video: Production, line: Line, voice: str | None) -> VoiceOrder:
+    """What is said before and after is left out: it would decide how the line sounds, but not whether it is current."""
+    return VoiceOrder(
+        text=line.text,
+        language=video.intent.language,
+        voice=None if voice == DEFAULT_VOICE else voice,
+        manner=video.settings.voice_manner,
+    )
+
+
+async def shot_order(
+    step: Step,
+    video: Production,
+    shot: Shot,
+    seconds: float,
+    *,
+    search: Sequence[str] = (),
+    refused: Sequence[str] = (),
+    avoid: str = "",
+    seed: int | None = None,
+) -> ShotOrder:
+    cast = {character.character_id: character for character in video.settings.cast}
+    characters = tuple(cast[name] for name in shot.characters)
+    pictures = [
+        PictureFile(sha256=sha256, path=await step.kept_file(sha256))
+        for character in characters
+        for sha256 in character.pictures
+    ]
+    style = filter(None, [video.intent.visual_style.replace("_", " "), video.settings.look, shot.note])
+    return ShotOrder(
+        wanted=shot.wanted,
+        avoid=avoid[:400],
+        search=tuple(search or shot.search),
+        # What a person asked for comes last, and is what must not be cut off.
+        style=". ".join(style)[-400:],
+        seconds=seconds,
+        aspect=video.settings.aspect,
+        camera=shot.camera,
+        characters=characters,
+        pictures=tuple(pictures),
+        seed=seed,
+        licences=video.settings.licences,
+        already_refused=tuple(refused),
+    )
+
+
+def music_order(video: Production, refused: Sequence[str] = ()) -> MusicOrder:
+    music = video.music
+    assert music is not None
+    mood, search = _MOODS["lively" if video.settings.music == "lively" else "quiet"]
+    return MusicOrder(
+        mood=music.mood or mood,
+        search=music.search or (() if music.mood else search),
+        seconds=video.intent.duration_seconds if video.intent.duration_seconds <= 600 else 600,
+        licences=tuple(licence for licence in _MUSIC_LICENCES if licence in video.settings.licences),
+        already_refused=tuple(refused),
+    )
+
+
+# --- What is still to be paid for
+
+
+async def still_to_pay(step: Step, video: Production, but_for: str, seconds: dict[str, float], folder: Path) -> int:
+    """The most that one take of every other part could cost, of the parts that have none yet.
+
+    A part that is being made is left out, since its price is held already.
+    """
+    takes = await step.takes()
+    under_way = {take.part for take in takes if take.unfinished}
+    needed = 0
+    for part in parts(video):
+        if part != but_for and part not in under_way and current_take(video, part, takes) is None:
+            needed += await _paid_price(step, video, part, seconds, folder)
+    return needed
+
+
+async def _paid_price(step: Step, video: Production, part: str, seconds: dict[str, float], folder: Path) -> int:
+    """What a paid tool of the goal would take for a part, or 0 when only free ones may make it. Free tools are not
+    asked: whether they find something is not known before, and looking takes them minutes."""
+    order = await _any_order(step, video, part, seconds)
+    paid = _paid_tools(step, video.settings, order.ability)
+    if not paid:
+        return 0
+    limit = video.settings.item_limit_micros
+    choice = await step.choose(order, ToolRules({order.ability: paid}, limit), folder, left_micros=limit)
+    prices = [option.price_micros for option in choice.plan.options] if choice.plan else []
+    return max((price for price in prices[:1] if price is not None), default=limit)
+
+
+def _paid_tools(step: Step, settings: VideoSettings, ability: Ability) -> tuple[str, ...]:
+    paid = {tool.card.tool_id for tool in step.bench.toolbox.with_ability(ability) if not tool.card.free}
+    return tuple(tool_id for tool_id in settings.tools.get(ability, ()) if tool_id in paid)
+
+
+async def _any_order(step: Step, video: Production, part: str, seconds: dict[str, float]) -> Order:
+    if part == MUSIC:
+        return music_order(video)
+    for line in video.lines:
+        if line_part(line.line_id) == part:
+            voices = voices_of(video, line.speaker)
+            return voice_order(video, line, next(iter(voices.values()), None))
+    shot = next(shot for shot in video.shots if shot_part(shot.shot_id) == part)
+    return await shot_order(step, video, shot, seconds.get(shot.shot_id, shot.seconds))
