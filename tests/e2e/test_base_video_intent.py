@@ -20,7 +20,7 @@ from salience.api.dependencies import TemporalControlPlane
 from salience.base.runtime import BaseRuntime, postgres_runtime
 from salience.creative.repository import CreativeRepository
 from salience.intelligence.repository import IntelligenceRepository
-from salience.research.contracts import ResearchConnector
+from salience.research.contracts import ResearchConnector, ResearchFinding, VideoResearchRequest
 from salience.workflows.creative import CreativeWorkflowState
 from salience.workflows.intelligence import IntelligenceWorkflowState
 from salience.workflows.jobs import WorkflowScenarioState
@@ -31,6 +31,7 @@ from support.video_fixtures import VIDEO_INTENT, desk_plant_rss_connector
 TOKEN = "base-video-test"
 NO_VERIFIED = "The brief has no verified claims, so nothing can be written."
 TOPIC_ONLY = "This cycle's research source cannot search for a video's topic, so there was no text to draft claims from."
+NO_FINDINGS = "Research found no source that mentions the topic's main words, so there were no claims to check."
 HEADERS = {"Authorization": f"Bearer {TOKEN}", "X-Salience-Scopes": "control:read,control:write"}
 
 
@@ -189,6 +190,34 @@ async def test_offline_video_run_says_its_source_cannot_search_the_topic() -> No
         assert summaries[-1] == NO_VERIFIED
         research = (await stack.http.get(f"/v1/intelligence/runs/{cycle['outputs']['research_job_id']}")).json()
         assert (research["output"]["claim_ids"], research["output"]["research_plan_status"]) == ([], "topic_only")
+
+
+class _EmptyVideoConnector:
+    """A video research source whose search finds nothing for the topic."""
+
+    async def research(self, niche: str) -> list[ResearchFinding]:
+        raise AssertionError("video research should search with its plan")
+
+    async def research_video(self, request: VideoResearchRequest) -> list[ResearchFinding]:
+        return []
+
+
+@pytest.mark.asyncio
+async def test_video_run_whose_research_finds_nothing_says_so() -> None:
+    # The workflow refuses research that found nothing; the hold says so instead of the refusal code.
+    async with base_stack("Desk Plant Care", _EmptyVideoConnector()) as stack:
+        cycle_id = await _start_run(
+            stack, "Desk Plant Care", mode="draft", max_cycle_spend_micros=0, video_intent=VIDEO_INTENT
+        )
+        await _drive(stack.runtime, cycle_id)
+        cycle = (await stack.http.get(f"/v1/base/cycles/{cycle_id}")).json()
+        summaries = [entry["summary"] for entry in cycle["timeline"]]
+        assert (cycle["state"], cycle["stage"]) == ("held", "research"), summaries[-1]
+        assert summaries[-1] == NO_FINDINGS
+        research = (await stack.http.get(f"/v1/intelligence/runs/{cycle['outputs']['research_job_id']}")).json()
+        assert research["state"] == "denied"
+        assert research["output"]["denial_reason"] == "video_research_no_findings"
+        assert research["output"]["research_plan_status"] == "no_findings"
 
 
 async def _approve_through(stack: BaseStack, cycle_id: str, gates: tuple[str, ...]) -> dict[str, Any]:

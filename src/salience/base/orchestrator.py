@@ -75,9 +75,9 @@ RESEARCH_FOUND_NO_SOURCE = (
     "Research found no source that mentions the topic's main words, so there were no claims to check."
 )
 RESEARCH_FOUND_NO_EXCERPT = "Research found sources, but none had a short excerpt to draft claims from."
-# Why research proposed no claims, by the research plan status a video run records. Other runs get
-# NO_NEW_CLAIMS_SENTENCE.
-_NO_CLAIMS_SENTENCES = {
+# Why research proposed no claims, by the research plan status a video run records. Other runs, which record
+# none (None), get NO_NEW_CLAIMS_SENTENCE.
+_NO_CLAIMS_SENTENCES: dict[str | None, str] = {
     "topic_only": RESEARCH_SOURCE_CANNOT_SEARCH_TOPIC,
     "no_findings": RESEARCH_FOUND_NO_SOURCE,
     "findings_unreviewed": RESEARCH_FOUND_NO_EXCERPT,
@@ -530,6 +530,9 @@ class Orchestrator:
             ),
             self._control.get_intelligence,
         )
+        if run is not None and run.state == "denied" and research_plan_status(run.output) == "no_findings":
+            # The workflow refuses video research that found nothing; say why, and keep the code in the detail.
+            return self._held(cycle, data, RESEARCH_FOUND_NO_SOURCE, {"reason": run.output.get("denial_reason")})
         if run is None or run.state != "succeeded":
             return await self._pending_or_failed(cycle, data, run, started)
         opportunities = run.output.get("opportunity_ids") or []
@@ -984,10 +987,7 @@ def _automated(verified: list[ClaimRecord]) -> list[ClaimView]:
 
 def _no_claims_sentence(output: Mapping[str, object]) -> str:
     """Why the research run proposed no claims, from the research plan status a video run records."""
-    status = research_plan_status(output)
-    if status is None:
-        return NO_NEW_CLAIMS_SENTENCE
-    return _NO_CLAIMS_SENTENCES.get(status, NO_NEW_CLAIMS_SENTENCE)
+    return _NO_CLAIMS_SENTENCES.get(research_plan_status(output), NO_NEW_CLAIMS_SENTENCE)
 
 
 def _none_usable_sentence(found: list[ClaimRecord]) -> str:

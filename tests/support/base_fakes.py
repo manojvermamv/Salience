@@ -108,6 +108,8 @@ class FakePipeline(InMemoryControlPlane):
                 "opportunity_ids": ["opp-1"],
                 "content_brief_id": brief_id,
                 "claim_ids": claim_ids,
+                # Like the real plane, a video run that proposes claims found sources to draft them from.
+                **({"research_plan_status": "findings_unreviewed"} if video_intent is not None and claim_ids else {}),
             },
         )
         self._intelligence_runs[run.job_id] = run

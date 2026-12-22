@@ -129,6 +129,24 @@ async def test_in_memory_video_research_run_records_that_it_found_nothing() -> N
     assert "research_plan_status" not in plain.output
 
 
+@pytest.mark.asyncio
+async def test_fake_video_research_status_matches_its_claims() -> None:
+    # Like the real plane: a video run that proposes claims found sources; one that proposes none found no source.
+    evidence = InMemoryEvidence()
+    plane = FakePipeline(evidence)
+    plane.register("w", "p", "tea")
+    request: dict[str, Any] = {"workspace_id": "w", "content_program_id": "p", "niche": "tea", "dry_run": True}
+    plane.propose_next(evidence.add("w", "p", "a claim"))
+    found = await plane.start_intelligence(**request, idempotency_key="k1", video_intent=INTENT)
+    assert found.output["research_plan_status"] == "findings_unreviewed"
+    plane.propose_next()
+    empty = await plane.start_intelligence(**request, idempotency_key="k2", video_intent=INTENT)
+    assert empty.output["research_plan_status"] == "no_findings"
+    plane.propose_next(evidence.add("w", "p", "another claim"))
+    plain = await plane.start_intelligence(**request, idempotency_key="k3")
+    assert "research_plan_status" not in plain.output
+
+
 def _temporal_plane(run: ControlIntelligenceRun | None) -> TemporalControlPlane:
     plane = TemporalControlPlane(database_url="postgresql://unused", temporal_target="unused", task_queue="q")
     plane.get_intelligence = AsyncMock(return_value=run)  # type: ignore[method-assign]

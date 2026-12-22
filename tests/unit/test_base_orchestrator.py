@@ -1842,10 +1842,12 @@ async def _research_stalled(env: Env) -> tuple[Cycle, str]:
     return cycle, cycle.data["research_job_id"]
 
 
-def _finish_research(env: Env, job_id: str, *, drop: str | None = None, **output_changes: object) -> None:
+def _finish_research(
+    env: Env, job_id: str, *, drop: str | None = None, state: str = "succeeded", **output_changes: object
+) -> None:
     run = env.pipeline._intelligence_runs[job_id]
     output = {key: value for key, value in run.output.items() if key != drop} | output_changes
-    env.pipeline._intelligence_runs[job_id] = replace(run, state="succeeded", output=output)
+    env.pipeline._intelligence_runs[job_id] = replace(run, state=state, output=output)
 
 
 # The ways a research run's output can fail to list its claim ids; the gate and the brief step read them alike.
@@ -2171,6 +2173,50 @@ async def test_research_without_claims_says_why(mode: str, plan_status: dict[str
     assert summaries[-1] == NO_VERIFIED
     assert await env.store.list_approvals(cycle_id=cycle.cycle_id) == []
     await env.assert_clean_summaries(cycle.cycle_id)
+
+
+# The workflow refuses video research that found nothing; the hold says so instead of the refusal code.
+@pytest.mark.asyncio
+async def test_refused_video_research_that_found_nothing_is_held_saying_so() -> None:
+    env = await build("autonomous", claims=0)
+    cycle, job_id = await _research_stalled(env)
+    _finish_research(
+        env,
+        job_id,
+        state="denied",
+        denial_reason="video_research_no_findings",
+        research_plan_status="no_findings",
+        claim_ids=[],
+    )
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    assert (cycle.state, cycle.stage) == ("held", "research")
+    events = await env.store.list_events(cycle.cycle_id)
+    assert events[-1].summary == NO_FINDINGS
+    assert cycle.data["held_reason"] == NO_FINDINGS
+    assert events[-1].detail["reason"] == "video_research_no_findings"
+    await env.assert_clean_summaries(cycle.cycle_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("reason", "plan_status"),
+    [
+        # A refused run recorded before runs carried the status.
+        ("video_research_no_findings", {"drop": "research_plan_status"}),
+        ("video_research_no_supporting_observations", {"research_plan_status": "findings_unreviewed"}),
+        ("policy", {"research_plan_status": "topic_only"}),
+    ],
+    ids=["no-status", "findings-unreviewed", "topic-only"],
+)
+async def test_other_refused_research_keeps_its_refusal_sentence(reason: str, plan_status: dict[str, object]) -> None:
+    env = await build("autonomous", claims=0)
+    cycle, job_id = await _research_stalled(env)
+    _finish_research(env, job_id, state="denied", denial_reason=reason, claim_ids=[], **plan_status)
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    assert (cycle.state, cycle.stage) == ("held", "research")
+    events = await env.store.list_events(cycle.cycle_id)
+    assert events[-1].summary == f"The research step was refused: {reason}."
+    assert events[-1].detail["reason"] == reason
 
 
 @pytest.mark.asyncio
