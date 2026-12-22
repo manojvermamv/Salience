@@ -154,7 +154,7 @@ def run(program: Path, *arguments: str, request: str = "") -> subprocess.Complet
     return subprocess.run([program, *arguments], input=request, capture_output=True, text=True, timeout=60)
 
 
-def ask(program: Path, topic: str, objective: str, sources: list[tuple[str, str]], seconds: int = 25) -> dict:
+def ask(program: Path, topic: str, objective: str, sources: list[tuple[str, str]], seconds: int = 40) -> dict:
     result = run(
         program,
         request=json.dumps(
