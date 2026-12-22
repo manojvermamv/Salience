@@ -1,0 +1,199 @@
+"""What posting and a place to post say to each other.
+
+A place is one platform or page where a video can be put. It answers the same calls as every other place, so adding
+one changes nothing else. `check` and `problems` never post or cost anything. Posting owns the order of steps, the
+record and the decision to send; a place only talks to its own service.
+"""
+
+from __future__ import annotations
+
+from datetime import date, datetime
+from pathlib import Path
+from typing import Annotated, Literal, Protocol
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+
+from salience.studio.contracts import Aspect, Name, Sentence, Sha256
+
+WhoCanSee = Literal["only_me", "with_link", "everyone"]
+
+
+class _Model(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+
+class Limit(_Model):
+    """One rule of a place, as a dated fact. `value` is a number, or the allowed values."""
+
+    name: Literal[
+        "title_characters", "text_characters", "tags", "min_seconds", "max_seconds", "max_bytes", "aspects",
+        "posts_a_day", "who_can_see",
+    ]
+    value: int | tuple[str, ...]
+    source_url: str = Field(min_length=1, max_length=2000)
+    checked_on: date
+
+
+class PlaceCard(_Model):
+    contract_version: Literal["PlaceCard@v1"] = "PlaceCard@v1"
+    place_id: Name
+    version: Annotated[str, StringConstraints(min_length=1, max_length=64)]
+    name: Annotated[str, StringConstraints(min_length=1, max_length=80)]
+    limits: tuple[Limit, ...] = ()
+    # For how long after a first send the same key and notes give that post back instead of a second one. 0: never.
+    same_key_seconds: int = Field(ge=0)
+    can_take_down: bool
+    gives_numbers: bool
+    # The number that says how well a post did here; None when the place has none that is fair to compare.
+    judged_by: Literal["views", "watched_share", "likes"] | None = None
+    has_ai_label: bool
+    price_micros: int | None = Field(ge=0)  # the most one post costs; None when unknown, which means it is not used
+    outside: bool = True  # False only for a place on the owner's own machine
+    secrets: tuple[Annotated[str, StringConstraints(pattern=r"^[A-Z][A-Z0-9_]{2,63}$")], ...] = ()
+    hosts: tuple[str, ...] = ()
+
+    @model_validator(mode="after")
+    def one_of_each(self) -> PlaceCard:
+        if len({limit.name for limit in self.limits}) != len(self.limits):
+            raise ValueError("a place has each limit once")
+        return self
+
+    def limit(self, name: str) -> int | tuple[str, ...] | None:
+        return next((limit.value for limit in self.limits if limit.name == name), None)
+
+
+class Post(_Model):
+    """Exactly what is put in one place. The owner's yes covers all of it."""
+
+    video: Path
+    video_sha256: Sha256
+    seconds: float = Field(gt=0)
+    aspect: Aspect
+    captions: Path | None = None  # WebVTT
+    picture: Path | None = None  # shown before it plays
+    title: str = Field(min_length=1, max_length=300)
+    text: str = Field(default="", max_length=10_000)
+    tags: tuple[Annotated[str, StringConstraints(min_length=1, max_length=60)], ...] = ()
+    credits: str = Field(default="", max_length=10_000)
+    language: str = Field(min_length=2, max_length=35)
+    made_with_ai: bool
+    who_can_see: WhoCanSee
+
+
+class Shown(_Model):
+    """How a post will read in a place, word for word, credits included, and how long the place counts it to be."""
+
+    title: str | None
+    text: str
+    title_length: int = Field(ge=0)
+    text_length: int = Field(ge=0)
+
+
+class Usable(_Model):
+    """Whether a place can be used now, and as whom. The account is part of what the owner says yes to."""
+
+    account: str | None = Field(default=None, max_length=300)  # as the place shows it; None when it cannot be asked
+    problem: Sentence | None = None
+    # `passing`: down or busy. `needs_setup`: a missing or refused key, or a right the account does not have.
+    cause: Literal["passing", "needs_setup"] | None = None
+    wait_seconds: float | None = Field(default=None, ge=0)
+
+    @model_validator(mode="after")
+    def one_answer(self) -> Usable:
+        if (self.problem is None) != (self.cause is None):
+            raise ValueError("a problem has a cause")
+        if self.problem is None and not self.account:
+            raise ValueError("a place that can be used names the account")
+        return self
+
+
+class Standing(_Model):
+    """Where a post stands, as the place itself says.
+
+    `delivered`: the place has it and is not done with it. `unknown`: it may or may not be there. `not_there`: the
+    place was asked, could answer, and has no such post.
+    """
+
+    state: Literal["delivered", "live", "refused", "unknown", "not_there", "removed"]
+    handle: str | None = Field(default=None, max_length=2000)  # what the place needs to find it again
+    address: str | None = Field(default=None, max_length=2000)  # where a person can see it
+    who_can_see: WhoCanSee | None = None  # as the place has it now, which can differ from what was asked
+    # Posts that could be this one but cannot be told for sure, as addresses for the owner to look at.
+    could_be: tuple[str, ...] = Field(default=(), max_length=5)
+    reason: Sentence | None = None
+    again: Literal["later", "never"] | None = None  # after a refusal: whether sending it later could work
+    wait_seconds: float | None = Field(default=None, ge=0)
+
+    @model_validator(mode="after")
+    def says_enough(self) -> Standing:
+        if self.state in ("delivered", "live") and not self.handle:
+            raise ValueError("a post that is there has a handle")
+        if self.state == "refused" and (self.reason is None or self.again is None):
+            raise ValueError("a refusal says why, and whether later could work")
+        return self
+
+
+class Numbers(_Model):
+    """What a place counted by `read_at`. None means that the place does not say, never zero."""
+
+    read_at: datetime
+    counted_until: datetime | None = None  # places count late; None when they do not say how late
+    views: int | None = Field(default=None, ge=0)
+    likes: int | None = Field(default=None, ge=0)
+    comments: int | None = Field(default=None, ge=0)
+    shares: int | None = Field(default=None, ge=0)
+    watched_share: float | None = Field(default=None, ge=0, le=1)  # of the video, on average
+
+
+class Notes(Protocol):
+    """What a place wants to remember about one send. Kept safe as soon as `write` returns."""
+
+    async def read(self) -> dict[str, str]: ...
+
+    async def write(self, name: str, value: str) -> None: ...
+
+
+class PlaceBroken(RuntimeError):
+    """A place could not be asked. `str()` is a sentence for a person.
+
+    `may_have_sent` is True when a post could be there all the same, so it must not be sent again blindly.
+    """
+
+    def __init__(self, sentence: str, *, may_have_sent: bool = False) -> None:
+        super().__init__(sentence)
+        self.may_have_sent = may_have_sent
+
+
+class Place(Protocol):
+    @property
+    def card(self) -> PlaceCard: ...
+
+    async def check(self) -> Usable:
+        """Whether it can be used now, as whom, and whether that account still has the rights it needs. Free."""
+        ...
+
+    def shown(self, post: Post) -> Shown:
+        """How the post will read here. The same post always reads the same."""
+        ...
+
+    async def problems(self, post: Post) -> tuple[str, ...]:
+        """What this place would refuse beyond the limits on its card, each as a sentence. Free."""
+        ...
+
+    async def send(self, post: Post, key: str, notes: Notes) -> Standing:
+        """Put the post there once. `key` is the same for the same post; `notes` holds what earlier tries wrote."""
+        ...
+
+    async def look(self, post: Post, key: str, notes: Notes, handle: str | None, since: datetime) -> Standing:
+        """Find out where a post stands: by its handle, or when a send was cut off by its key and notes. Never sends.
+
+        `since` is when it was first sent. A post found only by a like title or length is not taken for this one: the
+        answer is `unknown`, with its address in `could_be`.
+        """
+        ...
+
+    async def remove(self, handle: str) -> Standing: ...
+
+    async def numbers(self, handle: str) -> Numbers: ...
+
+    async def aclose(self) -> None: ...
