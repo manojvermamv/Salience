@@ -855,29 +855,26 @@ class _Layout:
         paragraphs = [block for block in self.blocks if not beside[block.element] and self._is_paragraph(block)]
         self.notices = [block for block in paragraphs if _is_notice(block)]
         self.paragraphs = [block for block in paragraphs if not _is_notice(block)]
-        self.length, self.count = self._sums()
+        self.length = self._lengths()
         self.dropped = self._dropped(beside)
         self.notices = [block for block in self.notices if not self.dropped[block.element]]
         self.paragraphs = [block for block in self.paragraphs if not self.dropped[block.element]]
-        self.length, self.count = self._sums()
+        self.length = self._lengths()
 
     def _is_paragraph(self, block: _Block) -> bool:
         if self.elements[block.element].tag in _HEADINGS or block.link_characters * 2 > len(block.text):
             return False
         return _reads_as_text(block.text)
 
-    def _sums(self) -> tuple[list[int], list[int]]:
-        """The characters of paragraphs inside each element, and how many paragraphs they are."""
+    def _lengths(self) -> list[int]:
+        """The characters of paragraphs inside each element."""
         length = [0] * len(self.elements)
-        count = [0] * len(self.elements)
         for block in self.paragraphs:
             length[block.element] += len(block.text)
-            count[block.element] += 1
         # An element always comes after the one it is in.
         for number in range(len(self.elements) - 1, 0, -1):
             length[self.elements[number].parent] += length[number]
-            count[self.elements[number].parent] += count[number]
-        return length, count
+        return length
 
     def _dropped(self, beside: list[bool]) -> list[bool]:
         """Elements that are not the article by their name, unless what they hold says otherwise."""
@@ -920,24 +917,37 @@ class _Layout:
                 return number
         start = 0
         for number, element in enumerate(self.elements):
-            if element.tag == "main" and self.length[number] >= _FEWEST_CHARACTERS:
+            is_story = element.tag == "article" and not self.home[number] and self.length[number] * 2 > self.length[0]
+            if is_story and self.length[number] >= _FEWEST_CHARACTERS:
+                return number
+            if element.tag == "main" and not start and self.length[number] >= _FEWEST_CHARACTERS:
                 start = number
-                break
         return self._smallest_with_most(start)
 
     def _smallest_with_most(self, start: int) -> int | None:
-        """The smallest element that has more than half of the text, going down from `start`."""
+        """The smallest element that has most of the text, going down from `start`.
+
+        It stops at one that has paragraphs of its own beside its parts: they are often how the story begins.
+        """
         if self.length[start] < _FEWEST_CHARACTERS:
             return None
+        beside_parts = [0] * len(self.elements)
+        for block in self.paragraphs:
+            beside_parts[block.element] += len(block.text)
+            beside_parts[self._around(block.element)] += len(block.text)
         found = start
         # An element always comes after the one it is in, so one pass goes all the way down.
         for number in range(start + 1, len(self.elements)):
-            element = self.elements[number]
-            is_next = element.block == number and self.elements[element.parent].block == found
-            # One long paragraph is not a story whose other paragraphs stand elsewhere.
-            if is_next and self.count[number] > 1 and self.length[number] * 2 > self.length[found]:
+            if beside_parts[found] >= _LONG_ENOUGH:
+                break
+            is_part = self.elements[number].block == number and self._around(number) == found
+            if is_part and self.length[number] * 3 > self.length[found] * 2:
                 found = number
         return found
+
+    def _around(self, number: int) -> int:
+        """The nearest element around this one that starts a new line."""
+        return self.elements[self.elements[number].parent].block
 
     def of_story(self, story: int, blocks: Sequence[_Block]) -> list[_Block]:
         """The blocks that belong to the story. One that is there twice, as for small and large screens, is taken once."""
@@ -992,8 +1002,10 @@ def _article_of(parser: _PageParser) -> _Page:
         text, reason = "", _NO_ARTICLE
     if not text:
         return replace(about, reason=reason)
+    # The name under a picture is the photographer's agency, not the text's.
     in_picture = _within(parser.elements, {"figure", "figcaption"})
-    lines = [block for block in parser.blocks if not in_picture[block.element]]
+    own = {id(block) for block in paragraphs}
+    lines = [block for block in parser.blocks if id(block) in own or not in_picture[block.element]]
     authors = (*facts.authors, _tidy(named.get("author", "")))
     return replace(about, text=text, credit=_credit(paragraphs, lines, authors))
 
@@ -1031,6 +1043,7 @@ _BLOCK = re.compile(
     r"\b(?:verify|confirm|make sure|check)(?: that)? you(?: are|['’]re) (?:an? |not an? )?(?:human|robot|bot)\b"
     r"|\bnot a robot\b|\byou were a bot\b|\bunusual (?:traffic|activity) from\b|\bchecking your browser\b"
     r"|\baccess(?: to this page)?(?: has been| is)? denied\b"
+    r"|\brequired part of this (?:site|page) could(?: not|n['’]t) load\b"
     r"|\benable (?:javascript|cookies)\b|\b(?:cookies|javascript)(?: and \w+)? (?:is|are|to be) (?:enabled|disabled)\b",
     re.IGNORECASE,
 )

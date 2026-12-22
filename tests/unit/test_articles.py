@@ -110,10 +110,28 @@ def test_one_long_paragraph_does_not_push_out_the_others() -> None:
     assert text_of(f"<main><div><p>{ONE}</p><p>{long}</p><p>{TWO}</p></div></main>") == f"{ONE}\n\n{long}\n\n{TWO}"
 
 
+def test_the_beginning_is_read_when_most_of_the_story_is_in_an_inner_part() -> None:
+    inner = f"<p>{TWO}</p><p>{THREE}</p><p>{FOUR}</p>"
+    other = "<div><p>Another story of today is told here. It has nothing to do with chips.</p></div>"
+    assert text_of(f"<section><div><p>{ONE}</p><div>{inner}</div></div>{other}</section>") == ARTICLE
+
+
+def test_a_story_in_two_parts_is_read_whole() -> None:
+    parts = f"<div><p>{ONE}</p></div><div><p>{TWO}</p><p>{THREE}</p><p>{FOUR}</p></div>"
+    assert text_of(f"<article>{parts}</article>") == ARTICLE
+
+
+def test_an_article_element_with_only_the_beginning_is_not_the_whole_story() -> None:
+    rest = "".join(f"<p>In {year} the firm sold {year * 7} chips to makers of phones.</p>" for year in range(1996, 2010))
+    text = text_of(f"<main><article>{PARAGRAPHS}</article><div>{rest}</div></main>")
+    assert text.startswith(ARTICLE) and "In 2009" in text
+
+
 def test_text_in_a_figure_without_a_picture_is_read() -> None:
     picture = "<figure><picture><img src='a.jpg'></picture><div>A chip. The photo is from 2025.</div></figure>"
     body = f"<p>{ONE}</p>{picture}<figure><h2>What is new?</h2><div><p>{TWO}</p></div></figure><p>{THREE}</p><p>{FOUR}</p>"
     assert text_of(f"<article>{body}</article>") == ARTICLE
+    assert text_of(f"<article><p>{ONE}</p><p>{TWO}</p><p>{THREE}</p><figure><p>{FOUR}</p></figure></article>") == ARTICLE
 
 
 def test_cards_for_other_stories_are_not_the_article() -> None:
@@ -914,6 +932,8 @@ async def test_stopping_the_reader_is_not_taken_for_a_pages_fault() -> None:
         (html(page("<p>Short.</p>")), "No article text was found on the page."),
         (html(page("<p>One line of the story, which goes on in a script that we do not run, with much more to say.</p>"
                    "<p>Enter your address. You agree to our terms of use.</p>")), "No article text was found on the page."),
+        (html(page("<p>A required part of this site couldn’t load. Check your network and try again.</p>")),
+         "The page asked for a check that only a person can pass."),
         (html(page(COOKIES)), "The page showed a notice about cookies or privacy instead of the article."),
         (html(page(f"{PARAGRAPHS}<p>Subscribe to continue reading.</p>")),
          "The page shows the whole article only to subscribers."),
@@ -997,6 +1017,7 @@ async def test_a_page_about_something_else_than_its_headline_is_not_the_article(
      b'<script type="application/ld+json">{"@type": ["NewsArticle", 1], "author": [[]], "publisher": 5}</script>'],
 )  # fmt: skip
 async def test_no_page_makes_the_reader_fail(body: bytes) -> None:
+    assert main_text(body, HTML) == ("", "")
     article = await Web({NEWS: html(body)}).read()
     assert article.state == "not_read" and article.reason
 
