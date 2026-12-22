@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
 from hashlib import sha256
 import inspect
@@ -14,14 +14,14 @@ import subprocess
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 from uuid import UUID, uuid4
 
 import httpx
 from temporalio.client import Client
 from temporalio.exceptions import ApplicationError
 
-from salience.config import Settings, resolve_worker_queue
+from salience.config import ConfigurationError, Settings, resolve_worker_queue
 from salience.fixtures.mock_effect_provider import HttpMockEffectProvider
 from salience.workflows.jobs import (
     TASK_QUEUE_PREFIX,
@@ -79,6 +79,9 @@ from salience.workflows.temporal_readback import (
     WorkerDrainReceipt,
     WorkerReadback,
 )
+
+if TYPE_CHECKING:
+    from salience.workflows.video import VideoWorkflowState
 
 logger = logging.getLogger(__name__)
 
@@ -168,16 +171,63 @@ async def run_worker() -> None:
     )
     from salience.creative.project_host import ProjectHost
 
-    worker = build_deployable_worker(
-        client,
-        project_host=ProjectHost.configured(),
-        task_queue=settings.worker_task_queue,
-        dummy_state=state,
-        intelligence_state=intelligence_state,
-        creative_state=creative_state,
-        publication_state=publication_state,
+    video_state = await open_studio(settings, os.environ)
+    try:
+        worker = build_deployable_worker(
+            client,
+            project_host=ProjectHost.configured(),
+            task_queue=settings.worker_task_queue,
+            dummy_state=state,
+            intelligence_state=intelligence_state,
+            creative_state=creative_state,
+            publication_state=publication_state,
+            video_state=video_state,
+        )
+        await worker.run()
+    finally:
+        if video_state is not None:
+            await video_state.maker.bench.toolbox.aclose()
+
+
+async def open_studio(settings: Settings, environment: Mapping[str, str]) -> "VideoWorkflowState | None":
+    """The studio with every tool in STUDIO_TOOLS, or None when there are none.
+
+    A tool that cannot be loaded, or a missing FFmpeg, stops the worker's start with a sentence, so that it is seen at
+    once and not when a video needs it. Tools find their keys in the environment, by the names on their cards.
+    """
+    if not settings.studio_tools or settings.studio_files_dir is None:
+        return None
+    # Only here, so that a worker without a studio loads nothing of it.
+    from salience.base.store import utcnow
+    from salience.studio.bench import Bench
+    from salience.studio.claims import StoredClaims
+    from salience.studio.contracts import ToolBroken
+    from salience.studio.edit.ffmpeg import MediaMissing, find_media
+    from salience.studio.files import StudioFiles
+    from salience.studio.maker import Maker
+    from salience.studio.postgres import PostgresRests, PostgresStudioStore
+    from salience.studio.router import Router
+    from salience.studio.toolbox import load_toolbox
+    from salience.workflows.video import VideoWorkflowState
+
+    try:
+        media = find_media(environment)
+        toolbox = await load_toolbox(settings.studio_tools, environment)
+    except (MediaMissing, ToolBroken, ValueError) as error:
+        raise ConfigurationError(f"The studio could not be opened. {error}") from None
+    store = PostgresStudioStore(settings.database_url)
+    rests = PostgresRests(settings.database_url)
+    bench = Bench(
+        store=store,
+        files=StudioFiles(settings.studio_files_dir / "files"),
+        toolbox=toolbox,
+        router=Router(toolbox, rests, utcnow),
+        rests=rests,
+        media=media,
+        claims=StoredClaims(IntelligenceRepository(settings.database_url)),
+        folder=settings.studio_files_dir / "work",
     )
-    await worker.run()
+    return VideoWorkflowState(store=CanonicalJobStore(settings.database_url), maker=Maker(bench))
 
 
 def build_deployable_worker(
@@ -189,6 +239,7 @@ def build_deployable_worker(
     creative_state: CreativeWorkflowState | None = None,
     publication_state: PublicationWorkflowState | None = None,
     project_host=None,
+    video_state: "VideoWorkflowState | None" = None,
 ) -> Worker:
     """Register every owned workflow on one task queue without split ownership."""
 
@@ -251,6 +302,27 @@ def build_deployable_worker(
                 publication.denied,
                 publication.cancel,
                 publication.dead_letter,
+            ]
+        )
+    if video_state is not None:
+        from salience.workflows.video import VideoActivities, VideoFollowUpWorkflow, VideoWorkflow
+
+        video = VideoActivities(video_state)
+        workflows.extend([VideoWorkflow, VideoFollowUpWorkflow])
+        activities.extend(
+            [
+                video.begin,
+                video.write,
+                video.price,
+                video.speak,
+                video.shots,
+                video.shoot,
+                video.music,
+                video.edit,
+                video.inspect,
+                video.stop,
+                video.follow_up,
+                video.complete,
             ]
         )
     return Worker(

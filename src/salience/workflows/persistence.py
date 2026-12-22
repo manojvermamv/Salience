@@ -138,6 +138,36 @@ class CanonicalJobStore:
             dry_run,
         )
 
+    async def create_video_run(
+        self,
+        *,
+        workflow_run_id: str,
+        task_queue: str,
+        workspace_id: str,
+        content_program_id: str,
+        production_id: str,
+        phase: str,
+        revision: int | None,
+        idempotency_key: str,
+        dry_run: bool,
+    ) -> CanonicalRun:
+        """The job of one run that plans or makes a video. The same key gives the same job again.
+
+        Raises KeyError for a video that is not in this program, and ValueError when the key belongs to another run.
+        """
+        return await asyncio.to_thread(
+            self._create_video_run,
+            workflow_run_id,
+            task_queue,
+            workspace_id,
+            content_program_id,
+            production_id,
+            phase,
+            revision,
+            idempotency_key,
+            dry_run,
+        )
+
     async def create_publication_run(
         self,
         *,
@@ -567,6 +597,105 @@ class CanonicalJobStore:
                 "creative_run.started",
                 "allowed",
                 {"task_queue": task_queue, "dry_run": dry_run, "brief_id": brief_id},
+            )
+        return run
+
+    def _create_video_run(
+        self,
+        workflow_run_id: str,
+        task_queue: str,
+        workspace_id: str,
+        content_program_id: str,
+        production_id: str,
+        phase: str,
+        revision: int | None,
+        idempotency_key: str,
+        dry_run: bool,
+    ) -> CanonicalRun:
+        input_payload = {
+            "contract_version": "VideoRunRequest@v1",
+            "production_id": production_id,
+            "phase": phase,
+            "revision": revision,
+        }
+        trace_context = TraceContext.new_root()
+        with self._connect() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT 1 FROM base_productions WHERE id = %s AND workspace_id = %s AND content_program_id = %s",
+                (production_id, workspace_id, content_program_id),
+            )
+            if cursor.fetchone() is None:
+                raise KeyError("video is outside the requested workspace/program")
+            cursor.execute(
+                """
+                INSERT INTO jobs (
+                    workspace_id, content_program_id, job_type, state, workflow_run_id,
+                    task_queue, idempotency_key, input_payload, retry_policy, trace_id, span_id,
+                    dry_run, started_at
+                ) VALUES (
+                    %s, %s, 'video_production', 'running', %s,
+                    %s, %s, %s::jsonb, %s::jsonb, %s, %s, %s, CURRENT_TIMESTAMP
+                )
+                ON CONFLICT (workspace_id, idempotency_key) DO NOTHING
+                RETURNING id
+                """,
+                (
+                    workspace_id,
+                    content_program_id,
+                    workflow_run_id,
+                    task_queue,
+                    idempotency_key,
+                    json.dumps(input_payload),
+                    json.dumps({"maximum_attempts": 5, "initial_backoff_ms": 2000}),
+                    trace_context.trace_id,
+                    trace_context.span_id,
+                    dry_run,
+                ),
+            )
+            inserted = cursor.fetchone()
+            if inserted is None:
+                cursor.execute(
+                    """
+                    SELECT id, workflow_run_id, trace_id, span_id, content_program_id, job_type, input_payload,
+                           dry_run, task_queue
+                    FROM jobs
+                    WHERE workspace_id = %s AND idempotency_key = %s
+                    """,
+                    (workspace_id, idempotency_key),
+                )
+                (
+                    job_id, existing_workflow_id, trace_id, span_id, existing_program, job_type, stored_input,
+                    existing_dry_run, existing_queue,
+                ) = cursor.fetchone()
+                if (existing_program, job_type, stored_input, existing_dry_run) != (
+                    UUID(content_program_id), "video_production", input_payload, dry_run,
+                ):
+                    raise ValueError("idempotency key already binds a different video request")
+                return CanonicalRun(
+                    workspace_id=UUID(workspace_id),
+                    content_program_id=UUID(content_program_id),
+                    job_id=job_id,
+                    workflow_run_id=existing_workflow_id,
+                    task_queue=existing_queue,
+                    trace_context=TraceContext(trace_id=trace_id, span_id=span_id),
+                )
+            run = CanonicalRun(
+                workspace_id=UUID(workspace_id),
+                content_program_id=UUID(content_program_id),
+                job_id=inserted[0],
+                workflow_run_id=workflow_run_id,
+                task_queue=task_queue,
+                trace_context=trace_context,
+            )
+            self._insert_audit(
+                cursor,
+                run.workspace_id,
+                run.job_id,
+                run.workflow_run_id,
+                run.trace_context,
+                "video_run.started",
+                "allowed",
+                {"task_queue": task_queue, "dry_run": dry_run, "production_id": production_id, "phase": phase},
             )
         return run
 

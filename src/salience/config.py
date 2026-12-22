@@ -60,6 +60,8 @@ class Settings:
     creative_synthesia_secret_ref: SecretReference | None
     research_rss_search_urls: tuple[str, ...] = ()
     relevance_judge_command: Path | None = None
+    studio_tools: tuple[str, ...] = ()
+    studio_files_dir: Path | None = None
 
     @classmethod
     def from_environment(cls) -> "Settings":
@@ -98,6 +100,8 @@ class Settings:
             research_rss_feed_urls=_url_list(values, "RESEARCH_RSS_FEED_URLS"),
             research_rss_search_urls=_url_list(values, "RESEARCH_RSS_SEARCH_URLS"),
             relevance_judge_command=_optional_absolute_path(values, "RELEVANCE_JUDGE_COMMAND"),
+            studio_tools=_studio_tools(values),
+            studio_files_dir=_optional_absolute_path(values, "STUDIO_FILES_DIR"),
             research_request_timeout_seconds=_positive_integer(
                 values, "RESEARCH_REQUEST_TIMEOUT_SECONDS", default=15
             ),
@@ -144,6 +148,14 @@ def _optional_absolute_path(values: Mapping[str, str], name: str) -> Path | None
     if not (path := Path(value)).is_absolute():
         raise ConfigurationError(f"{name} must be an absolute path")
     return path
+
+
+def _studio_tools(values: Mapping[str, str]) -> tuple[str, ...]:
+    """The tools that make videos, by built-in name or full path. None of them means that no videos are made."""
+    tools = tuple(tool for value in values.get("STUDIO_TOOLS", "").split(",") if (tool := value.strip()))
+    if tools and _optional_value(values, "STUDIO_FILES_DIR") is None:
+        raise ConfigurationError("STUDIO_FILES_DIR must name the folder for videos when STUDIO_TOOLS is set")
+    return tools
 
 
 def _optional_secret_reference(
