@@ -220,13 +220,20 @@ async def _started(step: Step, take: Take, tool: Tool, *, first: bool) -> Job:
         call = tool.start(take.order, take.option, take.take_id, step.take_folder(take.take_id))
         job = await within(tool.card, call)
     except ToolBroken as error:
-        if error.may_have_started or not first:
-            # After an earlier try, a clear no says nothing about what that one did.
-            return Job(job_id="", state="unknown", reason=_sentence(error))
-        raise _NotStarted(str(error)) from None
+        if _never_began(first, may_have_started=error.may_have_started):
+            raise _NotStarted(str(error)) from None
+        return Job(job_id="", state="unknown", reason=_sentence(error))
+    if job.state in ("failed", "cancelled") and take.paid and not first:
+        return Job(job_id="", state="unknown", reason=job.reason or f"{tool.card.name} did not begin it again.")
     if job.state != "unknown":
         await _note_job(step, take, tool, job)
     return job
+
+
+def _never_began(first: bool, *, may_have_started: bool) -> bool:
+    """Whether a refused start proves that nothing runs and nothing is charged. Only the very first start of a take
+    can: a later no says nothing of an earlier try, which may have been accepted."""
+    return first and not may_have_started
 
 
 async def _note_job(step: Step, take: Take, tool: Tool, job: Job) -> None:

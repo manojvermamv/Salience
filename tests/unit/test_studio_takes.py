@@ -261,21 +261,44 @@ async def test_a_job_that_its_service_forgot_is_brought_back_by_its_key(world: W
     assert (here.jobs, await here.cost()) == (1, PRICE)
 
 
-async def test_a_clear_no_after_a_lost_answer_is_not_believed(world: Worlds) -> None:
+@pytest.mark.parametrize("says", ["raises", "failed", "cancelled"])
+async def test_a_clear_no_after_a_lost_answer_is_not_believed(world: Worlds, says: Any) -> None:
+    """The first start may have been accepted and paid for, whatever a later one is told."""
     here = await world(Maker(same_key=True))
+    begin = here.maker.start
 
-    async def lost() -> None:
-        raise ToolBroken("It did not answer.", may_have_started=True)
-
-    async def refuses() -> None:
-        if len(here.maker.starts) > 1:
+    async def start(order: Order, option: Option, key: str, out_dir: Path) -> Job:
+        if not here.maker.starts:
+            await begin(order, option, key, out_dir)
+            raise ToolBroken("It did not answer.", may_have_started=True)
+        here.maker.starts.append(key)
+        if says == "raises":
             raise ToolBroken("It is busy.", may_have_started=False)
+        return Job(job_id=key, state=says, charged_micros=0, reason="It is busy.", again="later")
 
-    here.maker.after_start, here.maker.before_start = lost, refuses
+    here.maker.start = start  # type: ignore[method-assign]
     with pytest.raises(Held):
         await here.make()
     (take,) = await here.takes()
-    assert (take.state, await here.cost()) == ("unknown", PRICE)
+    assert (take.state, len(here.maker.starts), await here.cost()) == ("unknown", 4, PRICE)
+
+
+@pytest.mark.parametrize("says", ["raises", "failed"])
+async def test_a_no_to_the_worker_that_comes_after_a_crash_is_not_believed(world: Worlds, says: Any) -> None:
+    here = await world(Maker(same_key=True))
+    take = await here.claim()
+    await PaidMaker.start(here.maker, ORDER, OPTION, take.take_id, here.folder)  # and then its worker died
+    here.clock.pass_by(minutes=20)
+
+    async def refuses(order: Order, option: Option, key: str, out_dir: Path) -> Job:
+        if says == "raises":
+            raise ToolBroken("It is busy.", may_have_started=False)
+        return Job(job_id=key, state="failed", charged_micros=0, reason="It is busy.", again="later")
+
+    here.maker.start = refuses  # type: ignore[method-assign]
+    with pytest.raises(Held):
+        await here.finish()
+    assert ([one.state for one in await here.takes()], await here.cost()) == (["unknown"], PRICE)
 
 
 async def test_what_certainly_did_not_start_gives_its_money_back(world: Worlds) -> None:
