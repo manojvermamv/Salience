@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build the five tools into a folder: tools/studio-mac/build.sh <out_dir>. It needs macOS 26 or later and Xcode's Swift.
+# Build the five tools into a folder: tools/studio-mac/build.sh <out_dir>. It needs macOS 27 or later and Xcode's Swift.
 set -euo pipefail
 [ $# -eq 1 ] || { echo "usage: $0 <out_dir>" >&2; exit 2; }
 here=$(cd "$(dirname "$0")" && pwd)
