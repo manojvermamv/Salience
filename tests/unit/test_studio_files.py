@@ -182,6 +182,23 @@ async def test_only_a_file_with_something_in_it_is_kept(kept: StudioFiles, tmp_p
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("free", [10**12, 0], ids=["room", "no room"])
+async def test_a_file_that_is_taken_away_meanwhile_is_told_like_one_that_never_was(
+    tmp_path: Path, made: Path, free: int
+) -> None:
+    """Another worker finished the same take, and tidied up what the tool had left."""
+
+    def tidied(folder: Path) -> tuple[int, int, int]:
+        made.unlink()
+        return 10**12, 0, free
+
+    kept = StudioFiles(tmp_path / "files", disk_usage=tidied)
+    with pytest.raises(FileTrouble, match="nothing in it"):
+        await kept.keep(made)
+    assert everything_in(kept.root) == []
+
+
+@pytest.mark.asyncio
 async def test_what_a_killed_worker_left_half_written_is_never_taken_for_a_file_and_goes_after_a_day(
     kept: StudioFiles, made: Path
 ) -> None:

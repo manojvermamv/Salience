@@ -79,8 +79,16 @@ class StudioFiles:
         return self.root / sha256[:2] / sha256
 
     def _keep(self, path: Path) -> str:
-        if not path.is_file() or path.stat().st_size == 0:
-            raise FileTrouble("A tool said that it made a file, but there is nothing in it.")
+        try:
+            if path.is_file() and path.stat().st_size > 0:
+                return self._keep_found(path)
+        except FileNotFoundError:
+            if path.exists():
+                raise
+            # Another worker ended the same take meanwhile, and removed what the tool had left.
+        raise FileTrouble("A tool said that it made a file, but there is nothing in it.")
+
+    def _keep_found(self, path: Path) -> str:
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.root.chmod(0o700)
         self._clear_left_overs()
