@@ -418,6 +418,20 @@ async def test_two_workers_with_one_key_start_one_clip(video, higgsfield, tmp_pa
 
 
 @pytest.mark.asyncio
+async def test_a_refusal_does_not_hide_what_another_worker_started(video, higgsfield, tmp_path) -> None:
+    option = await first_option(video, shot(), tmp_path)
+    busy = json_reply({"detail": "x"}, 429)
+    higgsfield.instead(Reply(busy.status, busy.body, busy.headers, wait_seconds=0.3), header="idempotency-key")
+    refused = asyncio.create_task(video.start(shot(), option, "take-1", tmp_path))
+    while not list(tmp_path.glob("request-*.json")):
+        await asyncio.sleep(0.01)
+    await asyncio.sleep(0.05)
+    started = await video.start(shot(), option, "take-1", tmp_path)
+    assert started.state == "working"
+    assert await refused == started
+
+
+@pytest.mark.asyncio
 async def test_a_key_the_service_would_not_take_is_replaced_the_same_way_each_time(video, higgsfield, tmp_path) -> None:
     order = shot()
     option = await first_option(video, order, tmp_path)
@@ -771,7 +785,17 @@ async def test_a_voice_that_costs_more_is_planned_at_its_own_rate(sharing, price
         ({"voice": "../models"}, "ElevenLabs does not have the voice that was asked for."),
         *(
             ({"voice": voice}, "Only voices that ElevenLabs made itself, or that this account designed, may be used.")
-            for voice in ("Copied1", "Studio1", "Library1", "Colleague1", "TheirDesign1", "Taken1", "Unsaid1", "Odd1")
+            for voice in (
+                "Copied1",
+                "Studio1",
+                "Library1",
+                "Colleague1",
+                "TheirDesign1",
+                "Taken1",
+                "Dressed1",
+                "Unsaid1",
+                "Odd1",
+            )
         ),
         ({"language": "sw"}, "ElevenLabs does not speak this language with the model used here."),
         ({"speed": 1.5}, "ElevenLabs speaks between 0.7 and 1.2 times the normal speed."),

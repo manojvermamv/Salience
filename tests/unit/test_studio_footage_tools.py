@@ -203,6 +203,8 @@ def test_only_a_licence_that_is_known_counts(said, licence) -> None:
         "Adolf Hitler speech",
         "Woman giving birth",
         "Dog fight",
+        "Uruguay Small Boat & Marksman Operations Classroom",
+        "Sniper training",
     ],
 )
 def test_harm_crime_courts_and_nudity_are_recognised(text) -> None:

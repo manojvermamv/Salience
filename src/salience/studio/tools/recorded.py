@@ -88,7 +88,8 @@ _HARM = re.compile(
     r"|trafficking|prison(?:s|ers?)?|inmates?|jail\w*|riots?|slaughter\w*|behead\w*|decapitat\w*|executions?|executed"
     # weapons and war
     r"|weapon(?:s|ry)?|rifles?|pistols?|firearms?|ammunition|missiles?|warheads?|grenades?|bomb\w*|landmines?|artillery"
-    r"|howitzers?|mortars?|shelling|strikes?|air ?strikes?|combat|warfare|wars?|battlefields?|invasions?"
+    r"|howitzers?|mortars?|marksm[ae]n\w*|snipers?|shelling|strikes?|air ?strikes?|combat|warfare|wars?"
+    r"|battlefields?|invasions?"
     r"|casualt(?:y|ies)|massacres?|genocides?|holocaust|lynch(?:ed|ings?)|concentration camps?"
     r"|nazis?|hitler|swastikas?|klan|propaganda|isis|taliban|al[- ]qaeda|hamas|hezbollah"
     # courts

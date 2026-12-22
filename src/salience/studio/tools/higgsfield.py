@@ -286,6 +286,8 @@ class HiggsfieldVideo:
             # There is a clip under this key, from a request that is not the kept one, and nothing says how it stands.
             return self._unknown(key)
         except _Refused as refused:
+            if ticket.is_file():
+                return _working(ticket.read_text("utf-8"))  # another worker had more luck in the meantime
             if kept.is_file() and not first:
                 # An earlier try sent this request, and it may have been accepted. This refusal says nothing of that.
                 raise ToolBroken(str(refused), may_have_started=True) from None

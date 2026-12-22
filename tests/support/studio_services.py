@@ -445,7 +445,8 @@ class ElevenLabs(StandIn):
             "Library1": {"category": "professional", "is_owner": False, "sharing": shared},
             "Colleague1": {"category": "professional", "is_owner": False, "sharing": None},
             "TheirDesign1": {"category": "generated", "is_owner": False},
-            "Taken1": {"category": "premade", "is_owner": False, "sharing": shared},
+            "Taken1": {"category": "premade", "is_owner": False, "sharing": {"status": "copied"}},
+            "Dressed1": {"category": "generated", "is_owner": True, "sharing": {"category": "cloned"}},
             "Unsaid1": {"name": "Nothing is said of this one"},
             "Odd1": {"category": "brand_new_kind", "is_owner": True},
         }
