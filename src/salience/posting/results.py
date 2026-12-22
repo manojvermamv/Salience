@@ -24,19 +24,24 @@ def reading_times(live_at: datetime) -> tuple[datetime, ...]:
     return tuple(live + timedelta(hours=hours) for hours in READING_HOURS)
 
 
-def next_reading(live_at: datetime, read: Sequence[datetime], failures: int, now: datetime) -> datetime | None:
+def next_reading(
+    live_at: datetime, read: Sequence[datetime], failures: int, last_failed_at: datetime | None, now: datetime
+) -> datetime | None:
     """When to read the numbers next, which is now or earlier when a reading is due. None when no reading is left.
 
-    `read` is when the numbers were read, `failures` how often the reading that is due now has failed: it starts from
-    0 again for each reading. Tries come after 1, 3, 7, 15 and 31 minutes, and then about once an hour. They are
-    counted from when the reading was due and not from `now`, so asking again does not put the next try off.
+    `read` is when the numbers were read, `failures` how many tries in a row have failed since then, and
+    `last_failed_at` when the last of them did. After a failure the next try waits 1, 2, 4, 8, 16 and 32 minutes, and
+    then an hour each time, always from that failure, so a place that is down is not asked over and over.
     """
+    waited: datetime | None = None
+    if failures > 0:
+        if last_failed_at is None:
+            raise ValueError("a failed reading needs the time when it failed")
+        waited = _utc(last_failed_at) + _wait(failures)
     for hours, due in zip(READING_HOURS, reading_times(live_at), strict=True):
         if any(_off(time, due) <= _allowed(hours) for time in read):
             continue
-        if _utc(now) < due:
-            return due
-        try_at = due + _waited(failures)
+        try_at = due if waited is None else max(due, waited)
         if max(try_at, _utc(now)) <= due + _allowed(hours):
             return try_at
     return None
@@ -64,8 +69,8 @@ def standing(value: float, earlier: Sequence[float]) -> float | None:
     return value / usual if usual > 0 else None
 
 
-def _waited(failures: int) -> timedelta:
-    return timedelta(minutes=sum(min(2**tries, _LONGEST_WAIT_MINUTES) for tries in range(failures)))
+def _wait(failures: int) -> timedelta:
+    return timedelta(minutes=min(2 ** (failures - 1), _LONGEST_WAIT_MINUTES))
 
 
 def _allowed(hours: float) -> timedelta:
