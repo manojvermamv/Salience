@@ -156,6 +156,9 @@ class ScriptedPlace:
 # --- A small service, and two good places that use it in the two ways real services allow
 
 
+REMEMBERED = 3600  # for how many seconds after its first use the service knows a key again
+
+
 class PaperDown(Exception):
     """The connection to the service broke. Whether it did what was asked is not known."""
 
@@ -168,7 +171,8 @@ class PaperService:
     account: str = ACCOUNT
     posts: dict[str, dict[str, Any]] = field(default_factory=dict)
     drafts: dict[str, str | None] = field(default_factory=dict)  # draft -> the post made of it
-    keys: dict[str, str] = field(default_factory=dict)
+    keys: dict[str, tuple[str, float]] = field(default_factory=dict)  # key -> its post, and when it was first used
+    now: float = 0  # seconds on the service's own clock
     writes: int = 0
     down: bool = False
     lose_answer: bool = False
@@ -199,14 +203,14 @@ class PaperService:
     def publish(self, token: str, title: str, *, draft: str | None = None, key: str | None = None) -> str:
         self._open(token)
         self.writes += 1
-        if key is not None and key in self.keys:
-            return self.keys[key]
+        if key is not None and key in self.keys and self.now - self.keys[key][1] < REMEMBERED:
+            return self.keys[key][0]
         post = f"post-{uuid4().hex}"
         self.posts[post] = {"title": title, "live": False}
         if draft is not None:
             self.drafts[draft] = post
         if key is not None:
-            self.keys[key] = post
+            self.keys[key] = (post, self.now)
         if self.lose_answer:
             self.lose_answer = False
             raise PaperDown(f"no answer to the call with {token}")
@@ -299,7 +303,11 @@ class PaperPlace:
             raise PlaceBroken("Paper cannot be reached.") from None
 
     async def numbers(self, handle: str) -> Numbers:
-        return Numbers(read_at=datetime.now(UTC), likes=3 if self.service.counts else None)
+        try:
+            found = self.service.read(self.token, handle)
+        except PaperDown:
+            raise PlaceBroken("Paper cannot be reached.") from None
+        return Numbers(read_at=datetime.now(UTC), likes=3 if found and self.service.counts else None)
 
     async def aclose(self) -> None:
         return None
@@ -342,9 +350,11 @@ class PaperCase(Case):
         for post in self.service.posts.values():
             post["live"] = True
 
+    def is_live(self) -> bool:
+        return all(post["live"] for post in self.service.posts.values())
+
     async def pass_time(self, seconds: float) -> None:
-        if seconds > 3600:
-            self.service.keys.clear()
+        self.service.now += seconds
 
     async def lose_answer(self) -> None:
         self.service.lose_answer = True

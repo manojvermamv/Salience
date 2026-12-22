@@ -1,7 +1,8 @@
 """The shared suite for places passes good places and catches each way a place can be wrong."""
 
+import asyncio
 import logging
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +18,7 @@ from support.places import (
     PaperDown,
     PaperPlace,
     PaperService,
+    refused,
 )
 
 log = logging.getLogger("paper")
@@ -37,12 +39,32 @@ async def test_what_a_service_cannot_stage_is_named(tmp_path: Path) -> None:
         async def other_account(self) -> None:
             raise CannotStage
 
-    left_out = await check_place(lambda case: PaperPlace(case.service), lambda: Plain(tmp_path))
-    assert left_out == ("a post that only looks alike", "another account")
+        async def pass_time(self, seconds: float) -> None:
+            raise CannotStage
+
+        def is_live(self) -> bool:
+            raise CannotStage
+
+    left_out = await check_place(lambda case: KeyedPaperPlace(case.service), lambda: Plain(tmp_path))
+    assert left_out == (
+        "the time a key is safe", "live only when it is", "a post that only looks alike", "another account"
+    )
     left_out = await check_place(
         lambda case: PaperPlace(case.service, can_take_down=False, gives_numbers=False), lambda: PaperCase(tmp_path)
     )
     assert left_out == ("taking down", "taking down in vain", "numbers")
+
+
+@pytest.mark.asyncio
+async def test_notes_that_were_not_cut_are_named(tmp_path: Path) -> None:
+    class ManyParts(PaperPlace):
+        async def send(self, post: Post, key: str, notes: Notes) -> Standing:
+            for part in range(25):
+                await notes.write(f"part-{part}", "there")
+            return await super().send(post, key, notes)
+
+    left_out = await check_place(lambda case: ManyParts(case.service), lambda: PaperCase(tmp_path))
+    assert left_out == ("dying at a note after the 20th",)
 
 
 class SendsWhenChecked(PaperPlace):
@@ -86,7 +108,10 @@ class NotesTooLate(PaperPlace):
     async def send(self, post: Post, key: str, notes: Notes) -> Standing:
         if "draft" in await notes.read():
             return await super().send(post, key, notes)
-        draft = self.service.draft(self.token)
+        try:
+            draft = self.service.draft(self.token)
+        except PaperDown:
+            raise PlaceBroken("Paper cannot be reached.") from None
         try:
             return self._standing(self.service.publish(self.token, post.title, draft=draft))
         except PaperDown:
@@ -164,6 +189,72 @@ class TellsInALog(PaperPlace):
         return await super().send(post, key, notes)
 
 
+class NamesItsKeyTooLong(KeyedPaperPlace):
+    """The service forgets a key after an hour; the card says a day."""
+
+    def __init__(self, service: PaperService) -> None:
+        super().__init__(service, same_key_seconds=86_400)
+
+
+class AdoptsOnceItHasBegun(PaperPlace):
+    """Takes any post with the same title for its own, but only after a send that was cut off."""
+
+    async def send(self, post: Post, key: str, notes: Notes) -> Standing:
+        alike = self.service.titled(self.token, post.title) if "begun" in await notes.read() else []
+        await notes.write("begun", "yes")
+        try:
+            return self._standing(alike[0] if alike else self.service.publish(self.token, post.title))
+        except PaperDown:
+            raise PlaceBroken("Paper stopped answering.", may_have_sent=True) from None
+
+    async def _search(self, post: Post, key: str, notes: Notes) -> Standing:
+        alike = self.service.titled(self.token, post.title) if "begun" in await notes.read() else []
+        return self._standing(alike[0]) if alike else NOT_THERE
+
+
+class SaysLiveTooSoon(PaperPlace):
+    def _standing(self, handle: str) -> Standing:
+        standing = super()._standing(handle)
+        return standing.model_copy(update={"state": "live"}) if standing.state == "delivered" else standing
+
+
+class IgnoresItsEnd(PaperPlace):
+    async def send(self, post: Post, key: str, notes: Notes) -> Standing:
+        try:
+            await asyncio.sleep(0)
+        except asyncio.CancelledError:
+            pass
+        return await super().send(post, key, notes)
+
+
+class LetsErrorsOutOfSend(PaperPlace):
+    async def send(self, post: Post, key: str, notes: Notes) -> Standing:
+        self.service.who(self.token)
+        return await super().send(post, key, notes)
+
+
+class CallsAnOutageARefusal(PaperPlace):
+    async def send(self, post: Post, key: str, notes: Notes) -> Standing:
+        return refused("Paper said no.") if self.service.down else await super().send(post, key, notes)
+
+
+class CountsZeroInAnOutage(PaperPlace):
+    async def numbers(self, handle: str) -> Numbers:
+        if self.service.down:
+            return Numbers(read_at=datetime.now(UTC), views=0, likes=0)
+        return await super().numbers(handle)
+
+
+class KnowsEveryAddress(PaperPlace):
+    def handle_at(self, address: str) -> str | None:
+        return address.rpartition("/")[2]
+
+
+class KnowsNoAddress(PaperPlace):
+    def handle_at(self, address: str) -> str | None:
+        return None
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("place", "complaint"),
@@ -181,6 +272,15 @@ class TellsInALog(PaperPlace):
         (LetsErrorsOut, "PaperDown"),
         (BelievesItRemoved, "still there"),
         (CallsUnknownNumbersZero, "views"),
+        (NamesItsKeyTooLong, "second post within the time the card names"),
+        (AdoptsOnceItHasBegun, "that was there before"),
+        (SaysLiveTooSoon, "still working on it"),
+        (IgnoresItsEnd, "told to end"),
+        (LetsErrorsOutOfSend, "send raised PaperDown"),
+        (CallsAnOutageARefusal, "refused for good"),
+        (CountsZeroInAnOutage, "could not be asked"),
+        (KnowsEveryAddress, "elsewhere"),
+        (KnowsNoAddress, "its own address"),
         (TellsInAnAnswer, "secret"),
         (TellsInANote, "secret"),
         (TellsInAnError, "secret"),

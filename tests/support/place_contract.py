@@ -12,12 +12,13 @@ over in silence. Sends that are cut off are checked with the real sender, so wha
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import logging
 import traceback
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, TypeVar
 from uuid import uuid4
@@ -31,6 +32,7 @@ from salience.posting.sender import Sender
 
 T = TypeVar("T")
 THERE = ("delivered", "live")
+MOST_NOTES = 20
 
 
 class CannotStage(Exception):
@@ -54,8 +56,13 @@ class Case:
     async def finish(self) -> None:
         """The service gets done with everything it was given, so that posts are live."""
 
+    def is_live(self) -> bool:
+        """Whether others can see the newest post by now, or the service is still working on it."""
+        raise CannotStage
+
     async def pass_time(self, seconds: float) -> None:
-        """Time goes by, after which a service may no longer know a key or an upload."""
+        """So much more time goes by on the service's clock. It forgets keys and uploads when the real one would."""
+        raise CannotStage
 
     async def lose_answer(self) -> None:
         """The next call that makes a post works, but its answer never arrives."""
@@ -91,14 +98,17 @@ Cases = Callable[[], Any]  # to a Case, or to an awaitable of one
 
 async def check_place(make: Make, cases: Cases) -> tuple[str, ...]:
     """Run every check, each on a fresh service. Returns the names of those that could not be staged."""
-    left_out = []
+    left_out: list[str] = []
     for name, check in _CHECKS.items():
         try:
             async with _staged(make, cases) as stage:
                 await check(stage)
         except CannotStage:
             left_out.append(name)
-    await _cuts(make, cases)
+    await _ends_when_told(make, cases)
+    left_out += await _cuts(make, cases, alike=False)
+    if "a post that only looks alike" not in left_out:
+        await _cuts(make, cases, alike=True)
     return tuple(left_out)
 
 
@@ -173,6 +183,9 @@ class _Watched:
 
     async def look(self, post: Post, key: str, notes: Any, handle: str | None, since: datetime) -> Standing:
         return await self._call("look", self._place.look(post, key, notes, handle, since))
+
+    def handle_at(self, address: str) -> str | None:
+        return self._place.handle_at(address)
 
     async def remove(self, handle: str) -> Standing:
         return await self._call("remove", self._place.remove(handle))
@@ -289,6 +302,57 @@ async def _sent_once(stage: _Stage) -> None:
             _must(case.posts() == 1, "The same key and notes made a second post within the time the card names.")
 
 
+async def _safe_key(stage: _Stage) -> None:
+    """The same key once more, right before the time on the card is over by the service's own clock."""
+    case, place = stage.case, await stage.place()
+    safe = place.card.same_key_seconds
+    if safe == 0:
+        return
+    try:
+        await case.lose_answer()  # The harder way: there is no note of the post.
+    except CannotStage:
+        pass
+    try:
+        await stage.send(place)
+    except PlaceBroken:
+        pass
+    await case.pass_time(max(safe - 1, 0))
+    try:
+        await stage.send(await stage.place())
+    except PlaceBroken:
+        pass
+    _must(case.posts() <= 1, "The same key and notes made a second post within the time the card names.")
+
+
+async def _live_when_it_is(stage: _Stage) -> None:
+    case, place = stage.case, await stage.place()
+    standing = await stage.send(place)
+    for answered in ("send", "look"):
+        _must(
+            standing.state != "live" or case.is_live(),
+            f"{answered} said that the post is live while the service was still working on it.",
+        )
+        standing = await stage.look(place, standing.handle)
+    case.is_live()  # A service that cannot tell is named, also when the place never said live.
+
+
+async def _address(stage: _Stage) -> None:
+    case, place = stage.case, await stage.place()
+    standing = await stage.send(place)
+    if standing.address is None:
+        standing = await stage.look(place, standing.handle)
+    if standing.address is None:
+        return
+    await case.finish()
+    handle = (await stage.place()).handle_at(standing.address)
+    _must(
+        handle is not None and (await stage.look(place, handle)).state == "live",
+        "handle_at does not find a post of this place by its own address.",
+    )
+    for elsewhere in ("https://elsewhere.example/1", "https://elsewhere.example/", "nowhere"):
+        _must(place.handle_at(elsewhere) is None, "handle_at took an address from elsewhere for one of this place.")
+
+
 async def _look_alike(stage: _Stage) -> None:
     case, place = stage.case, await stage.place()
     address = await case.look_alike()
@@ -327,6 +391,22 @@ async def _outage(stage: _Stage) -> None:
         except PlaceBroken:
             continue
         _must(state == "unknown", f"look answered {state} when the service could not be asked.")
+    try:
+        answer = await place.send(case.post, uuid4().hex, _DictNotes())
+    except PlaceBroken:
+        pass
+    else:
+        _must(
+            answer.state == "unknown" or (answer.state == "refused" and answer.again == "later"),
+            f"send answered {answer.state}{' for good' if answer.state == 'refused' else ''} "
+            "when the service could not be asked.",
+        )
+    if place.card.gives_numbers:
+        try:
+            told = _told(await place.numbers(handle))
+        except PlaceBroken:
+            told = []
+        _must(told == [], f"The place gives a number for {', '.join(told)} when the service could not be asked.")
 
 
 async def _lost_answer(stage: _Stage) -> None:
@@ -381,9 +461,31 @@ async def _numbers(stage: _Stage) -> None:
     numbers = await place.numbers(handle)
     _must(numbers.read_at.utcoffset() is not None, "The time of the numbers has no time zone.")
     await stage.case.forget_numbers()
-    unknown = (await place.numbers(handle)).model_dump(exclude={"read_at", "counted_until"})
-    told = [name for name, value in unknown.items() if value is not None]
+    told = _told(await place.numbers(handle))
     _must(told == [], f"The service did not say {', '.join(told)}, but the place gives a number for it.")
+
+
+def _told(numbers: Numbers) -> list[str]:
+    counts = numbers.model_dump(exclude={"read_at", "counted_until"})
+    return [name for name, value in counts.items() if value is not None]
+
+
+async def _ends_when_told(make: Make, cases: Cases) -> None:
+    """Cancel a send after more and more steps, until one is over before it can be cancelled."""
+    for steps in (1, 2, 3, 5, 8, 13, 21, 34, 55, 89):
+        async with _staged(make, cases) as stage:
+            call = asyncio.create_task(stage.send(await stage.place()))
+            for _ in range(steps):
+                await asyncio.sleep(0)
+            if call.done():
+                call.exception()  # Looked at, so that nothing is said about it later.
+                return
+            call.cancel()
+            await asyncio.wait({call}, timeout=10)
+            _must(
+                call.done() and call.cancelled(),
+                "send went on after it was told to end. A place never holds back a CancelledError.",
+            )
 
 
 # --- Sends that are cut off, with the real sender
@@ -427,8 +529,10 @@ class _DyingLedger(InMemoryLedger):
 class _Run:
     """One post on its way through the real sender, with a clock of its own."""
 
-    def __init__(self, stage: _Stage) -> None:
+    def __init__(self, stage: _Stage, alike: str | None = None) -> None:
         self.stage = stage
+        self.alike = alike  # the address of somebody else's post that was there before
+        self.others = stage.case.posts()
         self.now = datetime(2026, 12, 23, 12, 0, tzinfo=UTC)
         self.store = InMemoryBaseStore(lambda: self.now)
         self.ledger = _DyingLedger(self.store, lambda: self.now)
@@ -438,6 +542,7 @@ class _Run:
         spec = GoalSpec(workspace_id=str(uuid4()), content_program_id=str(uuid4()), niche="Bees")
         goal = await self.store.create_goal(spec)
         cycle = await self.store.create_cycle(goal.goal_id, [])
+        cycle = await self.store.save_cycle(replace(cycle, stage="publication"), [])
         place = await self.stage.place()
         row = await self.ledger.plan(
             goal_id=goal.goal_id,
@@ -458,7 +563,10 @@ class _Run:
 
     async def pass_time(self, seconds: float) -> None:
         self.now += timedelta(seconds=seconds)
-        await self.stage.case.pass_time(seconds)
+        try:
+            await self.stage.case.pass_time(seconds)
+        except CannotStage:
+            pass
 
     async def to_the_end(self, what: str, wait: float = 0) -> bool:
         """Work until nothing changes any more. False when the program did not die where it was meant to."""
@@ -479,7 +587,11 @@ class _Run:
             await self.stage.case.finish()
             await self.pass_time(300)
         self.stage.seen.answers.append(repr(dict(row.notes)) + str(row.reason))
-        posts = self.stage.case.posts()
+        posts = self.stage.case.posts() - self.others
+        _must(
+            row.state != "live" or self.alike is None or (posts == 1 and row.address != self.alike),
+            f"After {what}, another's post that was there before is taken for this one.",
+        )
         _must(posts <= 1, f"After {what}, going on made a second post.")
         _must(
             row.state in ("live", "unknown"), f"After {what}, the post ended as {row.state} and not live or unknown."
@@ -488,30 +600,37 @@ class _Run:
         return True
 
 
-async def _cuts(make: Make, cases: Cases) -> None:
-    """Let the program die at every point that matters, each time with a service of its own."""
+async def _cuts(make: Make, cases: Cases, *, alike: bool) -> tuple[str, ...]:
+    """Let the program die at every point that matters, each time with a service of its own.
+
+    With `alike`, another's post with the same title is there all the while. Gives the names of what was left out.
+    """
 
     async def cut(die_at: Any, what: str, wait: float = 0) -> bool:
         async with _staged(make, cases) as stage:
-            run = _Run(stage)
+            run = _Run(stage, await stage.case.look_alike() if alike else None)
             run.ledger.die_at = die_at
             return await run.to_the_end(what, wait)
 
     await cut("save", "a program that died before it wrote down that the post was sent")
-    # Longer than any place remembers a key, so only looking can help.
+    # Longer than most places remember a key, so only looking can help.
     await cut("save", "a program that died and came back after three days", wait=3 * 86_400)
     sides: tuple[Literal["before", "after"], ...] = ("before", "after")
-    for number in range(1, 21):
+    for number in range(1, MOST_NOTES + 1):
         reached = [
             await cut((number, side), f"a program that died just {side} note {number} was kept") for side in sides
         ]
         if not any(reached):
-            break
+            return ()
+    return (f"dying at a note after the {MOST_NOTES}th",)
 
 
 _CHECKS: dict[str, Callable[[_Stage], Awaitable[None]]] = {
     "free calls": _free_calls,
     "sending once": _sent_once,
+    "the time a key is safe": _safe_key,
+    "live only when it is": _live_when_it_is,
+    "the address of a post": _address,
     "a post that only looks alike": _look_alike,
     "another account": _other_account,
     "an outage": _outage,
