@@ -459,7 +459,9 @@ def _article(
     published_at: datetime | None = None,
 ) -> Article:
     if publisher is None:
-        publisher = page.publisher or _host(address).removeprefix("www.")
+        # Some pages give an address as their name.
+        named = "" if "://" in page.publisher else page.publisher
+        publisher = named or _host(address).removeprefix("www.")
     return Article(
         address=address,
         title=(_tidy(title) or page.title)[:_LONGEST_TITLE],
@@ -597,7 +599,9 @@ _UNSEEN = frozenset(
     "audio canvas del iframe math noembed noframes noscript object option s script select strike style svg template "
     "textarea video".split()
 )
-_BESIDE = frozenset("aside dialog figcaption figure footer header menu nav".split())
+_BESIDE = frozenset("aside dialog figcaption footer header menu nav".split())
+# A <figure> with one of these is a picture with its caption. Without, it can be a part of the text.
+_PICTURES = frozenset("canvas iframe img picture svg table video".split())
 _HEADINGS = frozenset("h1 h2 h3 h4 h5 h6".split())
 # An unclosed one of these ends where the next one begins, unless a new list or table has begun.
 _ENDS_AT_NEXT = {
@@ -617,7 +621,7 @@ _MAYBE_ASIDE = frozenset(
     "ad ads advert advertisement advertising adslot sponsor sponsored promo promos promotion related recommended "
     "recommendations recirc recirculation outbrain taboola trending popular share sharing social sidebar breadcrumb "
     "breadcrumbs menu nav navigation navbar footer caption credit credits byline modal popup overlay banner toolbar "
-    "subscribe subscription subscriptions signup paywall tweet twitter instagram copyright".split()
+    "subscribe subscription subscriptions signup tweet twitter instagram copyright".split()
 )
 
 _LINE_BREAK = "\x1f"
@@ -651,6 +655,8 @@ class _PageParser(HTMLParser):
             self.named.append((name.lower(), attributes.get("content", "")))
         if tag == "hr":
             self._end_block()
+        if tag in _PICTURES and self._open_tags["figure"]:
+            self._mark_picture()
         if tag in _VOID:
             return
         # Elements of a page's own making are inline unless its style says otherwise.
@@ -767,6 +773,12 @@ class _PageParser(HTMLParser):
                     self._pop()
                 return
 
+    def _mark_picture(self) -> None:
+        for number in reversed(self._open[-_FURTHEST_SEARCH:]):
+            if self.elements[number].tag == "figure":
+                self.elements[number].aside = "surely"
+                return
+
     def _end_block(self) -> None:
         if not self._text:
             return
@@ -807,8 +819,23 @@ def _is_aside(tag: str, attributes: dict[str, str]) -> Literal["no", "maybe", "s
     return "maybe" if words & _MAYBE_ASIDE or tag == "form" else "no"
 
 
-_SENTENCE_ENDS = re.compile(r"[.!?…:。！？؟।۔][\"'”’»“)\]]*$")
+_STOP = r"[.!?…。！？؟।۔]"
+_ENDS_WITH_STOP = re.compile(_STOP + r"[\"'”’»“)\]]*$")
+_ENDS_OPEN = re.compile(r"(?::|…|\.\.)$")
 _LONG_ENOUGH = 100
+_MOST_WORDS_IN_A_LABEL = 4
+
+
+def _reads_as_text(text: str) -> bool:
+    """Whether a line is made of sentences. A label, a menu, a name or a headline is not."""
+    if _ENDS_OPEN.search(text):
+        # "He said on Monday:", but not "Read also:" or "Loading comments...".
+        return len(text.split()) > _MOST_WORDS_IN_A_LABEL
+    if _ENDS_WITH_STOP.search(text):
+        return True
+    # Something may follow the last full stop. Some languages have none; they have no small letters either.
+    has_sentence = re.search(_STOP + r"\s", text) or not any(map(str.islower, text))
+    return len(text) >= _LONG_ENOUGH and bool(has_sentence)
 
 
 class _Layout:
@@ -828,27 +855,29 @@ class _Layout:
         paragraphs = [block for block in self.blocks if not beside[block.element] and self._is_paragraph(block)]
         self.notices = [block for block in paragraphs if _is_notice(block)]
         self.paragraphs = [block for block in paragraphs if not _is_notice(block)]
-        self.length = self._lengths()
+        self.length, self.count = self._sums()
         self.dropped = self._dropped(beside)
         self.notices = [block for block in self.notices if not self.dropped[block.element]]
         self.paragraphs = [block for block in self.paragraphs if not self.dropped[block.element]]
-        self.length = self._lengths()
+        self.length, self.count = self._sums()
 
     def _is_paragraph(self, block: _Block) -> bool:
         if self.elements[block.element].tag in _HEADINGS or block.link_characters * 2 > len(block.text):
             return False
-        # A label, a menu or a name has no full stop.
-        return len(block.text) >= _LONG_ENOUGH or _SENTENCE_ENDS.search(block.text) is not None
+        return _reads_as_text(block.text)
 
-    def _lengths(self) -> list[int]:
-        """The characters of paragraphs inside each element."""
+    def _sums(self) -> tuple[list[int], list[int]]:
+        """The characters of paragraphs inside each element, and how many paragraphs they are."""
         length = [0] * len(self.elements)
+        count = [0] * len(self.elements)
         for block in self.paragraphs:
             length[block.element] += len(block.text)
+            count[block.element] += 1
         # An element always comes after the one it is in.
         for number in range(len(self.elements) - 1, 0, -1):
             length[self.elements[number].parent] += length[number]
-        return length
+            count[self.elements[number].parent] += count[number]
+        return length, count
 
     def _dropped(self, beside: list[bool]) -> list[bool]:
         """Elements that are not the article by their name, unless what they hold says otherwise."""
@@ -865,7 +894,7 @@ class _Layout:
         dropped = list(beside)
         for number, element in enumerate(self.elements[1:], start=1):
             is_aside = element.aside == "surely" or (
-                # "Paywall" or "modal" around most of a story's text is around the story.
+                # "Share" or "banner" around most of a story's text is around the story.
                 element.aside == "maybe" and self.length[number] * 2 <= own[self.home[number]]
             )
             is_story = holds_story[number] and self.length[number] >= _FEWEST_CHARACTERS
@@ -905,7 +934,8 @@ class _Layout:
         for number in range(start + 1, len(self.elements)):
             element = self.elements[number]
             is_next = element.block == number and self.elements[element.parent].block == found
-            if is_next and self.length[number] * 2 > self.length[found]:
+            # One long paragraph is not a story whose other paragraphs stand elsewhere.
+            if is_next and self.count[number] > 1 and self.length[number] * 2 > self.length[found]:
                 found = number
         return found
 
@@ -981,7 +1011,7 @@ def _within(elements: Sequence[_Element], tags: set[str]) -> list[bool]:
 # English, like most of what follows: in other languages a notice is only known by its class or its length.
 _NOTICE = re.compile(
     r"\b(?:cookies?|consent|legitimate interest|privacy (?:policy|settings|notice|cent(?:er|re)|choices)|personal data|"
-    r"accept all|reject all|newsletters?|subscri(?:be|ption|bers?)|terms of (?:use|service)|ad ?blocker|javascript|"
+    r"accept all|reject all|newsletters?|sign up for|inbox|subscri(?:be|ption|bers?)|terms of (?:use|service)|ad ?blocker|javascript|"
     r"all rights reserved)\b",
     re.IGNORECASE,
 )
@@ -1004,6 +1034,8 @@ _BLOCK = re.compile(
     r"|\benable (?:javascript|cookies)\b|\b(?:cookies|javascript)(?: and \w+)? (?:is|are|to be) (?:enabled|disabled)\b",
     re.IGNORECASE,
 )
+# These words can also be the story's own, so they count only outside it.
+_OFFER = re.compile(r"\b(?:full|quick|unlimited|instant) access\b", re.IGNORECASE)
 _LONGEST_NOTICE = 300
 
 
@@ -1026,6 +1058,9 @@ def _whole_text(
         reason = _why_nothing(shown)
         if reason in (_BLOCKED, _PAID):
             return "", reason
+        own = {id(block) for block in paragraphs}
+        if any(len(block.text) <= _LONGEST_NOTICE and _OFFER.search(block.text) for block in shown if id(block) not in own):
+            return "", _PAID
     return text, ""
 
 
@@ -1035,7 +1070,9 @@ def _why_nothing(shown: Sequence[_Block]) -> str:
         return _BLOCKED
     if any(map(_WALL.search, notices)):
         return _PAID
-    return _NOTICE_ONLY if any(map(_is_notice, shown)) else _NO_ARTICLE
+    texts = [block for block in shown if _reads_as_text(block.text)]
+    in_notices = sum(len(block.text) for block in texts if _is_notice(block))
+    return _NOTICE_ONLY if in_notices * 2 > sum(len(block.text) for block in texts) else _NO_ARTICLE
 
 
 # --- Who the words come from -----------------------------------------------------------------------------------------
@@ -1056,6 +1093,7 @@ _AGENCY = "|".join(re.escape(name) for name in sorted(_AGENCIES, key=len, revers
 _DATELINE = re.compile(rf".{{0,120}}?[/(]\s?({_AGENCY})(?:[-/][^/)]{{1,30}})?\s?[/)]\s*[-–—]", re.IGNORECASE)
 _BYLINE = re.compile(rf"(?:(?:by|from|via)\b\W*(?:.{{0,80}}[,/|&]\s*)?)?(?:the )?({_AGENCY})", re.IGNORECASE)
 _SOURCE_LINE = re.compile(r"(?:SOURCE:?|[Ss]ource:) (?:[Tt]he )?(\S.{0,80})")
+_MOST_WORDS_IN_A_NAME = 8
 _LONGEST_BYLINE = 120
 _LINES_BEFORE = 12
 _LINES_AFTER = 4
@@ -1064,7 +1102,7 @@ _LINES_AFTER = 4
 def _source_line(text: str) -> str:
     """Who a line such as "SOURCE Acme Corp" names, or nothing."""
     found = _SOURCE_LINE.fullmatch(text)
-    return found.group(1) if found else ""
+    return found.group(1) if found and len(found.group(1).split()) <= _MOST_WORDS_IN_A_NAME else ""
 
 
 def _credit(paragraphs: Sequence[_Block], lines: Sequence[_Block], authors: Sequence[str]) -> str:

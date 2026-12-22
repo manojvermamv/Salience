@@ -100,6 +100,22 @@ def test_the_article_is_found_however_the_page_is_built(wrapped: str) -> None:
     assert text_of(menu + wrapped.format(PARAGRAPHS) + teasers) == ARTICLE
 
 
+def test_paragraphs_marked_as_paid_are_read_when_the_page_shows_them() -> None:
+    # Publishers mark each paragraph so, also on pages that are free.
+    assert text_of("<main>" + PARAGRAPHS.replace("<p>", '<p class="paywall">') + "</main>") == ARTICLE
+
+
+def test_one_long_paragraph_does_not_push_out_the_others() -> None:
+    long = " ".join(f"In {year} the firm sold {year * 7} chips to makers of phones." for year in range(1990, 2010))
+    assert text_of(f"<main><div><p>{ONE}</p><p>{long}</p><p>{TWO}</p></div></main>") == f"{ONE}\n\n{long}\n\n{TWO}"
+
+
+def test_text_in_a_figure_without_a_picture_is_read() -> None:
+    picture = "<figure><picture><img src='a.jpg'></picture><div>A chip. The photo is from 2025.</div></figure>"
+    body = f"<p>{ONE}</p>{picture}<figure><h2>What is new?</h2><div><p>{TWO}</p></div></figure><p>{THREE}</p><p>{FOUR}</p>"
+    assert text_of(f"<article>{body}</article>") == ARTICLE
+
+
 def test_cards_for_other_stories_are_not_the_article() -> None:
     card = "<article><h3>Other</h3><p>{} happened on Monday, and people were surprised by it for a while.</p></article>"
     cards = "".join(card.format(name) for name in ("One thing", "A flood", "The vote", "A match", "Rain", "A show"))
@@ -162,6 +178,30 @@ def test_a_list_in_the_article_is_kept() -> None:
     items = "<ul><li>The chip has eight cores, and four of them are small.</li><li>Small</li></ul>"
     assert "eight cores" in text_of(f"<article>{PARAGRAPHS}{items}</article>")
     assert "Small" not in text_of(f"<article>{PARAGRAPHS}{items}</article>").split("\n\n")
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        "Curated By:", "ALSO READ:", "Location :", "Loading comments...", "Read more…",
+        "News tech Gujarat Launches Semiconductor Policy 2.0, Offers Up To 75% Land Subsidy And 30% Capital Support To Firms",
+    ],
+)  # fmt: skip
+def test_labels_and_headlines_among_the_paragraphs_are_left_out(label: str) -> None:
+    assert text_of(f"<article><p>{label}</p>{PARAGRAPHS}<div>{label}</div></article>") == ARTICLE
+
+
+@pytest.mark.parametrize(
+    "paragraph",
+    [
+        "Ruiz said in a statement on Monday:",
+        "Nobody knew how it would all end…",
+        "The firm has sold chips since 1990. It is now the third largest of its kind in the country. [Tech Daily, in Chinese]",
+        "ชิปใหม่ของบริษัทสามารถประมวลผลแบบจำลองภาษาบนโทรศัพท์ได้โดยไม่ต้องเชื่อมต่ออินเทอร์เน็ต และใช้พลังงานเพียงสามวัตต์ครึ่ง",
+    ],
+)
+def test_a_paragraph_that_ends_without_a_full_stop_is_kept(paragraph: str) -> None:
+    assert text_of(f"<article>{PARAGRAPHS}<p>{paragraph}</p></article>") == f"{ARTICLE}\n\n{paragraph}"
 
 
 @pytest.mark.parametrize("encoding", ["utf-8", "windows-1252", "utf-16", "utf-8-sig"])
@@ -234,8 +274,19 @@ def test_a_cookie_notice_is_not_an_article() -> None:
 def test_a_cookie_notice_beside_an_article_is_left_out() -> None:
     assert text_of(f"<div>{COOKIES}</div><article>{PARAGRAPHS}</article>") == ARTICLE
     assert text_of(f"<div class='cookie-consent'>{COOKIES}</div><div>{PARAGRAPHS}</div>") == ARTICLE
-    notice = "<p>We use cookies to make this site better. Read our privacy policy to learn more.</p>"
-    assert text_of(f"<div>{PARAGRAPHS}{notice}</div>") == ARTICLE
+
+
+@pytest.mark.parametrize(
+    "notice",
+    [
+        "We use cookies to make this site better. Read our privacy policy to learn more.",
+        "Get the most important news about technology in your inbox each week.",
+        "Don’t miss what you need to know. Sign up for the Daily Brief.",
+        "© 2026 News. All rights reserved.",
+    ],
+)
+def test_a_notice_among_the_paragraphs_is_left_out(notice: str) -> None:
+    assert text_of(f"<div>{PARAGRAPHS}<p>{notice}</p></div>") == ARTICLE
 
 
 def test_an_article_about_cookies_is_an_article() -> None:
@@ -261,6 +312,14 @@ def test_an_article_about_cookies_is_an_article() -> None:
 )
 def test_the_first_lines_before_a_subscribe_notice_are_not_the_article(wall: str) -> None:
     assert text_of(f"<article>{PARAGRAPHS}{wall}</article>") == ""
+
+
+def test_an_offer_of_access_beside_a_short_text_means_there_is_more() -> None:
+    offer = "<div class='join'><h2>Join for quick access</h2><p>Enter your address below.</p></div>"
+    assert text_of(f"<div><section>{PARAGRAPHS}</section>{offer}</div>") == ""
+    # The same words in the story are the story's.
+    said = "<p>The deal gives phone makers full access to the drawings of the chip.</p>"
+    assert text_of(f"<article>{PARAGRAPHS}{said}</article>").startswith(ARTICLE)
 
 
 def test_a_whole_article_is_read_although_the_page_holds_a_subscribe_notice() -> None:
@@ -299,6 +358,8 @@ def test_a_block_page_is_not_an_article() -> None:
         (f"<div class='byline'>By <a href='/r'>Reuters</a></div>{PARAGRAPHS}", "Reuters"),
         (f"<header><span class='author'>By Jo Doe, The Associated Press</span></header>{PARAGRAPHS}", "Associated Press"),
         (f"{PARAGRAPHS}<p>Source: Acme Corp</p>", "Acme Corp"),
+        (f"{PARAGRAPHS}<p>Source: Acme data as of Dec. 22, 2026. Not advice.</p>", ""),
+        (f"{PARAGRAPHS}<p>SOURCE J. P. Ruiz Inc.</p>", "J. P. Ruiz Inc."),
         (f"{PARAGRAPHS}<p>Beta told Reuters (AP was not there) that it saw a source: Acme.</p>", ""),
         (f"{PARAGRAPHS}<p>The head of Reuters spoke, and by Reuters he meant the firm.</p>", ""),
         (PARAGRAPHS, ""),
@@ -442,6 +503,8 @@ async def test_an_article_is_read_with_what_the_page_says_about_it() -> None:
 async def test_a_page_that_says_nothing_about_itself_is_known_by_its_host() -> None:
     article = await Web({"https://www.news.example/a": html()}).read("https://www.news.example/a", title="")
     assert (article.state, article.title, article.publisher, article.published_at) == ("read", "A5", "news.example", None)
+    named_by_address = html(page(PARAGRAPHS, '<meta property="og:site_name" content="https://www.news.example/">'))
+    assert (await Web({NEWS: named_by_address}).read()).publisher == "news.example"
 
 
 @pytest.mark.asyncio
@@ -849,6 +912,8 @@ async def test_stopping_the_reader_is_not_taken_for_a_pages_fault() -> None:
         (httpx.Response(200, content=b"%PDF-1.7", headers={"content-type": "application/pdf"}),
          "The address does not lead to a page of text."),
         (html(page("<p>Short.</p>")), "No article text was found on the page."),
+        (html(page("<p>One line of the story, which goes on in a script that we do not run, with much more to say.</p>"
+                   "<p>Enter your address. You agree to our terms of use.</p>")), "No article text was found on the page."),
         (html(page(COOKIES)), "The page showed a notice about cookies or privacy instead of the article."),
         (html(page(f"{PARAGRAPHS}<p>Subscribe to continue reading.</p>")),
          "The page shows the whole article only to subscribers."),
