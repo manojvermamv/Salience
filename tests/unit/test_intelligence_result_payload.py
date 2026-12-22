@@ -1,20 +1,52 @@
-"""A research run's output records the ids of the claims it proposed and, for a video run, its research plan's
-status. A run whose stage fails is recorded failed, with the failure's own words as its reason."""
+"""A research run's output records the ids of the claims it proposed, which of its sources were about its topic
+and, for a video run, its research plan's status. A run with nothing on topic is refused after its fetch; one
+whose stage fails is recorded failed, with the failure's own words as its reason. The fetch stage says it is alive
+while it works, and runs recorded before that replay."""
 
 from __future__ import annotations
 
 import asyncio
+import base64
+import json
+from collections.abc import Awaitable, Callable
+from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
+import pytest
+from temporalio.client import WorkflowHistory
 from temporalio.exceptions import ActivityError, ApplicationError, RetryState, TimeoutError, TimeoutType
+from temporalio.testing import ActivityEnvironment
+from temporalio.worker import Replayer
 
+from salience.workflows import intelligence
 from salience.workflows.intelligence import (
     IntelligenceActivities,
+    IntelligenceLoopRequest,
     IntelligenceLoopResult,
+    IntelligenceLoopWorkflow,
     _failure_reason,
     _result_payload,
 )
+
+RELEVANCE: dict[str, Any] = {
+    "outcome": "kept",
+    "judge_id": "test-judge",
+    "topic_meaning": "Growing plants on a desk.",
+    "found": 2,
+    "about": 1,
+    "not_about": 1,
+    "unchecked": 0,
+    "not_considered": 0,
+    "left_out": [
+        {"title": "Desk jobs", "source_uri": "https://news.example/jobs", "verdict": "not_about", "subject": "hiring"}
+    ],
+}
+NONE_ABOUT: dict[str, Any] = {**RELEVANCE, "outcome": "none_about_topic", "about": 0, "not_about": 2}
+NOT_CHECKED: dict[str, Any] = {
+    **RELEVANCE, "outcome": "not_checked", "found": 2, "about": 0, "not_about": 0, "unchecked": 2, "left_out": [],
+}
 
 
 def test_result_payload_always_has_claim_ids() -> None:
@@ -93,6 +125,20 @@ def test_complete_of_a_standard_run_records_no_research_plan_status() -> None:
 
     assert result.research_plan_status is None
     assert "research_plan_status" not in output
+
+
+def test_complete_records_which_sources_were_about_the_topic() -> None:
+    result, output = _complete({"research_relevance": RELEVANCE, "claims": [{"id": "c1"}]})
+
+    assert result.research_relevance == RELEVANCE
+    assert output["research_relevance"] == RELEVANCE
+
+
+def test_complete_of_a_run_whose_sources_were_not_judged_records_nothing_about_them() -> None:
+    result, output = _complete({"claims": [{"id": "c1"}]})
+
+    assert result.research_relevance is None
+    assert "research_relevance" not in output
 
 
 def test_fail_records_the_run_failed_with_its_cause() -> None:
@@ -188,3 +234,325 @@ def test_failure_reason_quotes_a_url_without_its_query_or_fragment() -> None:
     assert _failure_reason(error) == (
         "research URL is outside the configured network scope: https://consent.example/agree"
     )
+
+
+FINDING: dict[str, Any] = {
+    "source_uri": "https://news.example/plants",
+    "content": {"title": "Desk plants", "summary": "Water less in winter."},
+}
+
+
+def _request(video: bool = False) -> IntelligenceLoopRequest:
+    return IntelligenceLoopRequest(
+        workspace_id="w",
+        content_program_id="p",
+        niche="Desk plants",
+        idempotency_key="k",
+        video_intent={"objective": "o"} if video else None,
+    )
+
+
+def _fetching(research: Callable[[], Awaitable[dict[str, Any]]]) -> IntelligenceActivities:
+    """The activities over stand-in stores, whose research agent answers with `research`."""
+
+    async def invoke_from_parent(parent: str, invocation: object) -> SimpleNamespace:
+        return SimpleNamespace(output=await research())
+
+    agents = SimpleNamespace(
+        invoke=AsyncMock(return_value=SimpleNamespace(output={})),
+        invoke_from_parent=invoke_from_parent,
+        describe_agent=lambda agent_id: {"agent_id": agent_id},
+    )
+    repository = AsyncMock()
+    repository.record_source.return_value = "source-1"
+    repository.record_fetch.return_value = "fetch-1"
+    repository.record_evidence.return_value = "evidence-1"
+    activities = IntelligenceActivities(
+        SimpleNamespace(store=AsyncMock(), repository=repository, agents=agents, crash_at=None)  # type: ignore[arg-type]
+    )
+    activities._run = AsyncMock(  # type: ignore[method-assign]
+        return_value=SimpleNamespace(job_id="j", trace_context=SimpleNamespace(trace_id="t", span_id="s"))
+    )
+    return activities
+
+
+def _fetch(output: dict[str, Any]) -> dict[str, Any]:
+    async def research() -> dict[str, Any]:
+        return output
+
+    # Outside a Temporal activity, as tests and tools may call it.
+    return asyncio.run(_fetching(research).fetch(_request()))
+
+
+def test_fetch_copies_which_sources_were_about_the_topic() -> None:
+    payload = _fetch({"findings": [FINDING], "relevance": RELEVANCE})
+
+    assert payload["research_relevance"] == RELEVANCE
+    assert [item["evidence_id"] for item in payload["observations"]] == ["evidence-1"]
+
+
+@pytest.mark.parametrize("output", [{}, {"relevance": None}, {"relevance": "kept"}], ids=["absent", "none", "text"])
+def test_fetch_without_a_relevance_record_adds_no_key(output: dict[str, Any]) -> None:
+    assert "research_relevance" not in _fetch({"findings": [FINDING], **output})
+
+
+async def _wait_for(condition: Callable[[], bool]) -> None:
+    async with asyncio.timeout(5):
+        while not condition():
+            await asyncio.sleep(0.001)
+
+
+async def _no_more(beats: list[int]) -> bool:
+    before = len(beats)
+    await asyncio.sleep(0.05)
+    return len(beats) == before
+
+
+@pytest.mark.asyncio
+async def test_fetch_says_it_is_alive_until_it_returns(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(intelligence, "FETCH_HEARTBEAT_SECONDS", 0.001)
+    beats: list[int] = []
+    answer = asyncio.Event()
+
+    async def research() -> dict[str, Any]:
+        await answer.wait()
+        return {"findings": []}
+
+    environment = ActivityEnvironment()
+    environment.on_heartbeat = lambda *details: beats.append(1)
+    running = asyncio.ensure_future(environment.run(_fetching(research).fetch, _request()))
+    await _wait_for(lambda: len(beats) >= 3)
+    answer.set()
+
+    assert (await running)["observations"] == []
+    assert await _no_more(beats)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ending", ["cancelled", "failed"])
+async def test_fetch_goes_quiet_when_it_is_cancelled_or_fails(monkeypatch: pytest.MonkeyPatch, ending: str) -> None:
+    # A worker that shuts down cancels its activities; a heartbeat left behind would hide that it is gone.
+    monkeypatch.setattr(intelligence, "FETCH_HEARTBEAT_SECONDS", 0.001)
+    beats: list[int] = []
+    fail = asyncio.Event()
+
+    async def research() -> dict[str, Any]:
+        await fail.wait()
+        raise RuntimeError("refused")
+
+    environment = ActivityEnvironment()
+    environment.on_heartbeat = lambda *details: beats.append(1)
+    running = asyncio.ensure_future(environment.run(_fetching(research).fetch, _request()))
+    await _wait_for(lambda: len(beats) >= 3)
+    if ending == "cancelled":
+        environment.cancel()
+    else:
+        fail.set()
+
+    with pytest.raises(asyncio.CancelledError if ending == "cancelled" else RuntimeError):
+        await running
+    assert await _no_more(beats)
+
+
+class _Stages:
+    """Runs the workflow's own code with stand-in activities, recording each stage it schedules."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, fetched: dict[str, Any]) -> None:
+        self.fetched = {"niche": "Desk plants", "observations": [], **fetched}
+        self.scheduled: list[str] = []
+        self.options: dict[str, dict[str, Any]] = {}
+        self.completed_with: dict[str, Any] = {}
+        self.patches: list[str] = []
+        monkeypatch.setattr(intelligence.workflow, "execute_activity", self._execute)
+        monkeypatch.setattr(intelligence.workflow, "patched", self._patched)
+
+    def _patched(self, patch: str) -> bool:
+        self.patches.append(patch)
+        return True
+
+    async def _execute(self, name: str, argument: Any = None, **options: Any) -> Any:
+        stage = name.removeprefix("salience.intelligence.")
+        self.scheduled.append(stage)
+        self.options[stage] = options
+        if stage == "fetch":
+            return dict(self.fetched)
+        if stage == "complete":
+            self.completed_with = argument
+            return IntelligenceLoopResult(state="completed", job_id="j", trace_id="t")
+        return argument
+
+    def run(self, *, video: bool = False) -> None:
+        asyncio.run(IntelligenceLoopWorkflow().run(_request(video)))
+
+
+ALL_STAGES = ["fetch", "normalize", "rank", "strategy", "queue", "packages", "claims", "brief", "complete"]
+
+
+@pytest.mark.parametrize("video", [False, True], ids=["standard", "video"])
+@pytest.mark.parametrize(
+    ("relevance", "reason"),
+    [(NONE_ABOUT, "research_none_about_topic"), (NOT_CHECKED, "research_relevance_not_checked")],
+    ids=["none-about", "not-checked"],
+)
+def test_a_run_with_nothing_on_topic_is_refused_after_its_fetch(
+    monkeypatch: pytest.MonkeyPatch, video: bool, relevance: dict[str, Any], reason: str
+) -> None:
+    stages = _Stages(monkeypatch, {"research_relevance": relevance})
+    stages.run(video=video)
+
+    assert stages.scheduled == ["fetch", "complete"]
+    assert stages.completed_with["denial_reason"] == reason
+    assert stages.completed_with["research_relevance"] == relevance
+
+
+@pytest.mark.parametrize("video", [False, True], ids=["standard", "video"])
+def test_an_unreadable_relevance_record_with_no_sources_counts_as_not_checked(
+    monkeypatch: pytest.MonkeyPatch, video: bool
+) -> None:
+    stages = _Stages(monkeypatch, {"research_relevance": {"outcome": ["none_about_topic"]}})
+    stages.run(video=video)
+
+    assert stages.scheduled == ["fetch", "complete"]
+    assert stages.completed_with["denial_reason"] == "research_relevance_not_checked"
+
+
+@pytest.mark.parametrize("video", [False, True], ids=["standard", "video"])
+def test_a_run_with_a_source_goes_on_whatever_was_left_out(monkeypatch: pytest.MonkeyPatch, video: bool) -> None:
+    # A source without any text is not judged, so it can remain when no judged one was about the topic.
+    for relevance in (RELEVANCE, NONE_ABOUT):
+        stages = _Stages(monkeypatch, {"observations": [{"evidence_id": "e"}], "research_relevance": relevance})
+        stages.run(video=video)
+
+        assert stages.scheduled == ALL_STAGES
+        assert "denial_reason" not in stages.completed_with
+
+
+def test_a_run_without_a_relevance_record_takes_the_old_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    video = _Stages(monkeypatch, {})
+    video.run(video=True)
+    assert video.scheduled == ["fetch", "complete"]
+    assert video.completed_with["denial_reason"] == "video_research_no_findings"
+
+    standard = _Stages(monkeypatch, {})
+    standard.run()
+    assert standard.scheduled == ALL_STAGES
+    assert "denial_reason" not in standard.completed_with
+
+
+@pytest.mark.parametrize("video", [False, True], ids=["standard", "video"])
+def test_fetch_may_take_two_minutes_but_never_goes_quiet_for_ten_seconds(
+    monkeypatch: pytest.MonkeyPatch, video: bool
+) -> None:
+    stages = _Stages(monkeypatch, {"observations": [{"evidence_id": "e"}]})
+    stages.run(video=video)
+
+    fetch = stages.options["fetch"]
+    assert fetch["start_to_close_timeout"] == timedelta(seconds=120)
+    assert fetch["heartbeat_timeout"] == timedelta(seconds=10)
+    assert intelligence.FETCH_HEARTBEAT_SECONDS == 3
+    # The other stages do not send heartbeats, so none is expected of them.
+    for stage in ("normalize", "rank", "strategy", "queue", "packages", "claims", "brief"):
+        assert stages.options[stage]["start_to_close_timeout"] == timedelta(seconds=10)
+        assert stages.options[stage].get("heartbeat_timeout") is None
+
+
+FETCH_TIME_BUDGET = "structured-rss-fetch-time-budget-v1"
+
+
+def _payloads(*values: Any) -> dict[str, Any]:
+    encoding = base64.b64encode(b"json/plain").decode()
+    return {
+        "payloads": [
+            {"metadata": {"encoding": encoding}, "data": base64.b64encode(json.dumps(value).encode()).decode()}
+            for value in values
+        ]
+    }
+
+
+def _recorded_history(
+    request: IntelligenceLoopRequest, stages: list[tuple[str, Any]], *, patches: tuple[str, ...] = ()
+) -> WorkflowHistory:
+    """A finished research run's history as Temporal keeps it: each stage it scheduled, with that stage's result."""
+    events: list[dict[str, Any]] = []
+
+    def add(kind: str, attributes: dict[str, Any]) -> str:
+        words = "".join(word.title() for word in kind.split("_"))
+        events.append(
+            {
+                "eventId": str(len(events) + 1),
+                "eventTime": "2026-12-01T00:00:00Z",
+                "eventType": f"EVENT_TYPE_{kind}",
+                f"{words[0].lower()}{words[1:]}EventAttributes": attributes,
+            }
+        )
+        return str(len(events))
+
+    def workflow_turn() -> str:
+        scheduled = add("WORKFLOW_TASK_SCHEDULED", {"taskQueue": {"name": "q"}, "startToCloseTimeout": "10s"})
+        started = add("WORKFLOW_TASK_STARTED", {"scheduledEventId": scheduled})
+        # The flags the SDK records: activities are compared by id and type, and a patch also sets an attribute.
+        return add(
+            "WORKFLOW_TASK_COMPLETED",
+            {"scheduledEventId": scheduled, "startedEventId": started, "sdkMetadata": {"coreUsedFlags": [1, 2, 3]}},
+        )
+
+    add(
+        "WORKFLOW_EXECUTION_STARTED",
+        {
+            "workflowType": {"name": intelligence.INTELLIGENCE_WORKFLOW_TYPE},
+            "taskQueue": {"name": "q"},
+            "input": _payloads(request.__dict__),
+            "originalExecutionRunId": "00000000-0000-4000-8000-000000000001",
+            "firstExecutionRunId": "00000000-0000-4000-8000-000000000001",
+            "attempt": 1,
+            "workflowId": "recorded",
+        },
+    )
+    turn = workflow_turn()
+    for patch in patches:
+        marker = {"patch-data": _payloads({"id": patch, "deprecated": False})}
+        add("MARKER_RECORDED", {"markerName": "core_patch", "details": marker, "workflowTaskCompletedEventId": turn})
+        add("UPSERT_WORKFLOW_SEARCH_ATTRIBUTES", {"workflowTaskCompletedEventId": turn, "searchAttributes": {}})
+    for number, (stage, result) in enumerate(stages, start=1):
+        scheduled = add(
+            "ACTIVITY_TASK_SCHEDULED",
+            {
+                "activityId": str(number),
+                "activityType": {"name": f"salience.intelligence.{stage}"},
+                "taskQueue": {"name": "q"},
+                "startToCloseTimeout": "10s",
+                "workflowTaskCompletedEventId": turn,
+            },
+        )
+        started = add("ACTIVITY_TASK_STARTED", {"scheduledEventId": scheduled, "attempt": 1})
+        add(
+            "ACTIVITY_TASK_COMPLETED",
+            {"scheduledEventId": scheduled, "startedEventId": started, "result": _payloads(result)},
+        )
+        turn = workflow_turn()
+    add("WORKFLOW_EXECUTION_COMPLETED", {"result": _payloads(stages[-1][1]), "workflowTaskCompletedEventId": turn})
+    return WorkflowHistory.from_json("recorded", {"events": events})
+
+
+# What a run recorded before sources were checked holds: no payload has `research_relevance`.
+OLD_RESULT = {"state": "completed", "job_id": "j", "trace_id": "t"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("patches", [(), (FETCH_TIME_BUDGET,)], ids=["before-time-budget", "with-time-budget"])
+async def test_a_refused_video_run_from_before_this_record_still_replays(patches: tuple[str, ...]) -> None:
+    history = _recorded_history(
+        _request(video=True), [("fetch", {"observations": []}), ("complete", OLD_RESULT)], patches=patches
+    )
+
+    await Replayer(workflows=[IntelligenceLoopWorkflow]).replay_workflow(history)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("observations", [[], [{"evidence_id": "e"}]], ids=["no-source", "a-source"])
+async def test_a_standard_run_from_before_this_record_still_replays(observations: list[dict[str, Any]]) -> None:
+    # Such a run went through every stage whatever its fetch found.
+    stages = [(stage, {"observations": observations}) for stage in ALL_STAGES[:-1]]
+    history = _recorded_history(_request(), [*stages, ("complete", OLD_RESULT)])
+
+    await Replayer(workflows=[IntelligenceLoopWorkflow]).replay_workflow(history)
