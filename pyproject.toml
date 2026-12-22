@@ -61,6 +61,7 @@ module = [
   "salience.sdk.base",
   "salience.base_cli",
   "salience.intelligence.checked_brief",
+  "salience.research.relevance",
 ]
 strict = true
 
