@@ -393,6 +393,16 @@ def test_a_block_page_is_not_an_article() -> None:
         # Also the short name of an Indian state.
         (f"<div>AP</div>{PARAGRAPHS}", ""),
         (f"<div>By AP</div>{PARAGRAPHS}", "Associated Press"),
+        (f"<div>By Thomson Reuters</div>{PARAGRAPHS}", "Reuters"),
+        # Several at once, with the writer's name or without.
+        (f"<div>Jo Doe with Reuters, AP</div>{PARAGRAPHS}", "Reuters, Associated Press"),
+        (f"{PARAGRAPHS}<div>With Agence France-Presse and the Associated Press</div>", "AFP, Associated Press"),
+        (f"{PARAGRAPHS}<div>jd/rc (AFP, dpa, Reuters)</div>", "AFP, dpa, Reuters"),
+        (f"{PARAGRAPHS}<div>Additional reporting by Reuters</div>", "Reuters"),
+        # A headline, a picture, and a talk with one.
+        (f"{PARAGRAPHS}<div>Acme partners with Reuters</div>", ""),
+        (f"{PARAGRAPHS}<div>Photo by Reuters</div>", ""),
+        (f"{PARAGRAPHS}<div>Jo Doe with Ana Ruiz, AP</div>", ""),
         (f"{PARAGRAPHS}<p>Source: Acme data as of Dec. 22, 2026. Not advice.</p>", ""),
         (f"{PARAGRAPHS}<p>SOURCE J. P. Ruiz Inc.</p>", "J. P. Ruiz Inc."),
         (f"{PARAGRAPHS}<p>Beta told Reuters (AP was not there) that it saw a source: Acme.</p>", ""),

@@ -1,4 +1,4 @@
-"""Which articles are copies of each other, so that one press release printed by many counts as one source."""
+"""Which articles are one source: one release printed by many, or one report that many retell, counts once."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from itertools import combinations
 
 from salience.research.articles import Article
+from salience.research.origins import names_of_publisher, outlets_named
 
 _WORDS_IN_A_GROUP = 5
 _COPY = 0.6
@@ -15,16 +16,24 @@ _COPY_WITH_SAME_CREDIT = 0.3
 
 
 def groups(articles: Sequence[Article]) -> tuple[int, ...]:
-    """A group number for each article: copies of each other share one. Numbers follow the articles' order.
+    """A group number for each article: those that are one source share one. Numbers follow the articles' order.
 
-    A copy of a copy is in the same group, even when the first and the last share little.
+    One source are copies of each other, pages of one publisher, and articles that rest on the same outlet's report,
+    with that outlet's own. It goes on through others: what is one with a second is one with the second's others.
     """
     word_groups = [_word_groups(article.text) for article in articles]
     credits = [" ".join(_words(article.credit)) for article in articles]
+    published_by = [names_of_publisher(article.publisher, article.address) for article in articles]
+    publishers = frozenset[str]().union(*published_by)
+    rests_on = [
+        outlets_named(article.text, title=article.title, credit=article.credit, publishers=publishers)
+        for article in articles
+    ]
     group = list(range(len(articles)))
     for first, second in combinations(range(len(articles)), 2):
         needed = _COPY_WITH_SAME_CREDIT if credits[first] and credits[first] == credits[second] else _COPY
-        if _shared(word_groups[first], word_groups[second]) >= needed:
+        has_same_origin = (published_by[first] | rests_on[first]) & (published_by[second] | rests_on[second])
+        if has_same_origin or _shared(word_groups[first], word_groups[second]) >= needed:
             joined, left = group[first], group[second]
             group = [joined if number == left else number for number in group]
     numbers: dict[int, int] = {}
