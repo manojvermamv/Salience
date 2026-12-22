@@ -107,7 +107,7 @@ class Shot(_Model):
     # How long it is wished to be. `timeline` says how long it is.
     seconds: float = Field(ge=SHORTEST_SHOT_SECONDS, le=600)
     join: Join = "cut"  # how it follows the shot before
-    note: Note = ""  # what a person asked for when they had it made again
+    note: Note = ""  # what a person asked for beyond `wanted`, mostly when they had it made again
     action: int | None = Field(default=None, ge=0)  # which of the intent's required actions it shows, from 0
     redone: int = Field(default=0, ge=0)  # how often a person asked for another take
     chosen: str | None = None  # the take a person chose, which counts whatever its recipe
@@ -365,7 +365,7 @@ class SetLine(_Model):
 
 
 class SetShot(_Model):
-    """New `wanted` words drop the old search words, unless new ones come with them."""
+    """New `wanted` words drop the old search words and the old note, unless new ones come with them."""
 
     kind: Literal["set_shot"] = "set_shot"
     shot_id: str
@@ -375,6 +375,7 @@ class SetShot(_Model):
     characters: Annotated[tuple[Name, ...], Field(max_length=9)] | None = None
     seconds: float | None = Field(default=None, gt=0, le=600)
     join: Join | None = None
+    note: Note | None = None
 
 
 class RedoShot(_Model):
@@ -410,7 +411,11 @@ class SetLook(_Model):
 
 
 class SetVoice(_Model):
-    """The narrator's voice, and the manner every line is spoken in."""
+    """The narrator's voice, and the manner every line is spoken in.
+
+    Every voice counts, whichever tool it belongs to, since it is not known here which tool will speak. So a voice for
+    one more tool also has all of the narrator's lines spoken, and maybe paid for, again.
+    """
 
     kind: Literal["set_voice"] = "set_voice"
     voices: dict[Name, Voice] | None = None
@@ -590,12 +595,13 @@ def _with_settings(production: Production, new: dict[str, Any]) -> Production:
 
 
 def _reshaped(production: Production, shot: Shot, change: SetShot) -> Shot:
-    new = _differing(shot, _given(change, "wanted", "search", "camera", "characters", "seconds", "join"))
+    new = _differing(shot, _given(change, "wanted", "search", "camera", "characters", "seconds", "join", "note"))
     if new.keys() - {"seconds", "join"}:
         _unlocked(production, shot)
         new["chosen"] = None
     if "wanted" in new:
-        new.setdefault("search", ())
+        # Both were about what was wanted before.
+        new = {"search": change.search or (), "note": change.note or ""} | new
     if change.seconds is not None:
         if change.seconds < SHORTEST_SHOT_SECONDS:
             raise ChangeRefused(f"A shot lasts at least {SHORTEST_SHOT_SECONDS} seconds.")
@@ -709,8 +715,10 @@ def timeline(production: Production, takes: Sequence[Take], *, fps: int = 30) ->
     """Where everything is, with the takes that count now. The shots together last exactly as long as the intent says.
 
     Every shot lasts at least 1.5 seconds and as long as what is said over it. The rest of the time goes to the shots
-    by their wished `seconds`, so they last exactly that when their wishes add up. No shot is made longer than its take
-    while another has room, so that a change elsewhere does not ask for new takes.
+    by their wished `seconds`, so they last exactly that when their wishes add up. The clips that are already there are
+    kept inside their lengths, so that a change elsewhere does not ask for new ones. When all of them together are too
+    short, one shot gets all that is missing. So a shot whose clip is shorter than its place here has to be made again:
+    that one, and any whose words need more than its clip has.
     """
     shots, lasts = production.shots, production.intent.duration_seconds
     if not shots:
@@ -724,51 +732,87 @@ def timeline(production: Production, takes: Sequence[Take], *, fps: int = 30) ->
             f"into {lasts} seconds.",
         )
     speech = {line.line_id: _speech_ms(production, line, takes) for line in production.lines}
-    over = {shot.shot_id: [line for line in production.lines if line.shot_id == shot.shot_id] for shot in shots}
+    over = [[speech[line.line_id][0] for line in production.lines if line.shot_id == shot.shot_id] for shot in shots]
 
-    def least(pause: int, percent: int = 100) -> list[int]:
-        """The frames each shot needs, with this pause after every line and speech at this speed."""
-        needed = (sum(speech[line.line_id][0] * 100 + pause * percent for line in over[s.shot_id]) for s in shots)
-        return [max(shortest, _ceil_divide(ms * fps, 1000 * percent)) for ms in needed]
+    def needs(spoken: Sequence[int], pause: int, percent: int = 100) -> int:
+        """The frames a shot needs, with this pause after every line and speech at this speed."""
+        return max(shortest, _ceil_divide(sum(ms * 100 + pause * percent for ms in spoken) * fps, 1000 * percent))
 
-    if sum(least(0)) > total:
-        faster = (percent for percent in range(101, _FASTEST_SPEECH_PERCENT + 1) if sum(least(0, percent)) <= total)
-        speed = next(faster, None)
+    least = [needs(spoken, 0) for spoken in over]
+    if sum(least) > total:
+        faster = range(101, _FASTEST_SPEECH_PERCENT + 1)
+        speed = next((percent for percent in faster if sum(needs(s, 0, percent) for s in over) <= total), None)
         return Timeline(
             fps,
             why_not=f"With at least {SHORTEST_SHOT_SECONDS} seconds for each shot, what is said needs "
-            f"{_at_least(sum(least(0)), fps)} seconds, but the video lasts {lasts} seconds.",
+            f"{_at_least(sum(least), fps)} seconds, but the video lasts {lasts} seconds.",
             speed_to_fit=speed / 100 if speed is not None else None,
         )
     kept = [current_take(production, shot_part(shot.shot_id), takes) for shot in shots]
     lengths = [None if take is None or take.seconds is None else int(round(take.seconds * fps, 6)) for take in kept]
-    too_short = _choice_too_short(production, lengths, least(0), fps)
+    too_short = _choice_too_short(production, lengths, least, shortest, fps)
     if too_short is not None:
         return Timeline(fps, why_not=too_short)
-    chosen = [length if shot.chosen is not None else None for shot, length in zip(shots, lengths)]
+    # A clip that cannot hold what is said over it holds its shot to nothing: it has to be made again anyway.
+    ends = [length if length is not None and length >= need else None for length, need in zip(lengths, least)]
 
-    def fits(pause: int) -> bool:
-        needed = least(pause)
-        return sum(needed) <= total and all(end is None or need <= end for need, end in zip(needed, chosen))
+    def pauses(usual: int) -> list[int]:
+        """The usual pause for each shot, closed as far as its clip asks for."""
+        shorter = range(usual, -1, -10)
+        return [
+            next(ms for ms in shorter if end is None or needs(spoken, ms) <= end) for spoken, end in zip(over, ends)
+        ]
 
-    # Without any pause it fits, as was just checked.
-    pause = next(ms for ms in range(_PAUSE_MS[production.settings.pace], -1, -10) if fits(ms))
-    needed = least(pause)
-    wishes = [Fraction(shot.seconds) for shot in shots]
-    # A take holds its shot to its own length, unless what is said needs more anyway.
-    most = [total if length is None or length < need else length for length, need in zip(lengths, needed)]
-    if sum(most) < total:
-        most = [limit if shot.chosen is not None else total for shot, limit in zip(shots, most)]
-    frames = _shared(total, wishes, needed, most)
+    # Without any pause everything fits, as was checked above.
+    each = (pauses(usual) for usual in range(_PAUSE_MS[production.settings.pace], -1, -10))
+    pause, needed = next(
+        (pause, needed)
+        for pause in each
+        if sum(needed := [needs(spoken, ms) for spoken, ms in zip(over, pause)]) <= total
+    )
+    frames = _lengths(production, total, needed, ends, kept)
     return _placed(production, frames, speech, pause, fps)
 
 
+def _lengths(
+    production: Production,
+    total: int,
+    needed: Sequence[int],
+    ends: Sequence[int | None],
+    kept: Sequence[Take | None],
+) -> list[int]:
+    """The frames of each shot, with as few clips to make again as possible. `ends` are the clips' own lengths."""
+    wishes = [Fraction(shot.seconds) for shot in production.shots]
+    wished = _shared(total, wishes, needed, [total] * len(wishes))
+    if all(end is None or frames <= end for frames, end in zip(wished, ends)):
+        return wished
+    # What is missing goes to clips that have room, while the other shots stay as long as was wished.
+    most = [frames if end is None else end for frames, end in zip(wished, ends)]
+    if sum(most) >= total:
+        return _shared(total, wishes, needed, most)
+    # Then to shots that have to be made anyway. Then to one that is made again: the one that cost least, or has least.
+    growing = [number for number, end in enumerate(ends) if end is None]
+    if not growing:
+        costs = [
+            ((take.charged_micros or 0) if take else 0, end or 0, number)
+            for number, (shot, take, end) in enumerate(zip(production.shots, kept, ends))
+            if shot.chosen is None
+        ]
+        growing = [min(costs)[2]]
+    least = [needed[n] if n in growing else most[n] for n in range(len(most))]
+    return _shared(total, wishes, least, [total if n in growing else most[n] for n in range(len(most))])
+
+
 def _placed(
-    production: Production, frames: Sequence[int], speech: dict[str, tuple[int, bool]], pause: int, fps: int
+    production: Production,
+    frames: Sequence[int],
+    speech: dict[str, tuple[int, bool]],
+    pauses: Sequence[int],
+    fps: int,
 ) -> Timeline:
     starts = list(accumulate(frames, initial=0))
     places: list[LinePlace] = []
-    for shot, start in zip(production.shots, starts):
+    for shot, start, pause in zip(production.shots, starts, pauses):
         at = start * 1000 // fps
         for line in production.lines:
             if line.shot_id == shot.shot_id:
@@ -782,12 +826,17 @@ def _placed(
 
 
 def _choice_too_short(
-    production: Production, lengths: Sequence[int | None], needed: Sequence[int], fps: int
+    production: Production, lengths: Sequence[int | None], needed: Sequence[int], shortest: int, fps: int
 ) -> str | None:
     """Why the takes a person chose cannot fill their shots. Only a person can put that right."""
     chosen = [length if shot.chosen is not None else None for shot, length in zip(production.shots, lengths)]
     for number, (length, need) in enumerate(zip(chosen, needed), 1):
         if length is not None and length < need:
+            if need == shortest:
+                return (
+                    f"The take chosen for shot {number} lasts {_at_most(length, fps)} seconds, "
+                    f"but a shot lasts at least {SHORTEST_SHOT_SECONDS} seconds."
+                )
             return (
                 f"The take chosen for shot {number} lasts {_at_most(length, fps)} seconds, "
                 f"but what is said over it needs {_at_least(need, fps)} seconds."
