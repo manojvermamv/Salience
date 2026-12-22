@@ -1,0 +1,261 @@
+"""What every step of making a video works with: the store, the tools, FFmpeg and a folder, and how to ask a tool that
+answers for free.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import shutil
+import tempfile
+import time
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from contextlib import asynccontextmanager, suppress
+from dataclasses import dataclass, field
+from datetime import datetime
+from functools import cached_property
+from pathlib import Path
+from typing import Protocol
+from uuid import uuid4
+
+from salience.base.store import utcnow
+from salience.studio.contracts import Ability, Job, Option, Order, Tool, ToolBroken, ToolCard
+from salience.studio.edit.ffmpeg import Media
+from salience.studio.files import StudioFiles
+from salience.studio.production import Production, Take, VideoSettings
+from salience.studio.pulse import Pulse, heard_by
+from salience.studio.router import Choice, PassedOver, Router, ToolRests, ToolRules
+from salience.studio.store import StudioStore
+from salience.studio.toolbox import Toolbox
+from salience.studio.writing import ScriptClaim
+
+_LONGEST_START_SECONDS = 600.0
+_START_ROOM_SECONDS = 15.0  # a tool's own limit comes first, since it can say more
+_LEFT_OVER_SECONDS = 86_400
+_ASKED_AT_MOST = 2
+# How long to wait for a tool that is busy or resting, and how often.
+_BUSY_PAUSES = (15.0, 30.0, 60.0, 60.0, 60.0)
+_CAN: dict[Ability, str] = {
+    "shot": "make shots",
+    "voice": "speak",
+    "music": "find or make music",
+    "titles": "letter captions",
+    "eye": "look at pictures",
+    "ear": "write down what is said",
+    "writer": "write",
+}
+
+logger = logging.getLogger(__name__)
+
+
+class Held(RuntimeError):
+    """The video cannot go on until somebody changes something. `str()` is a sentence for a person."""
+
+
+class Trouble(RuntimeError):
+    """Something broke on the way, and trying again may help. `str()` is a sentence for a person."""
+
+
+class SaysNo(Trouble):
+    """A tool was asked and cannot do this one thing. Asking the same again gives the same answer."""
+
+
+class BriefClaims(Protocol):
+    async def of(self, video: Production) -> tuple[ScriptClaim, ...]:
+        """The checked claims of the video's brief, in the brief's order. `said_by` is set only where a line that uses
+        the claim has to say who says it."""
+        ...
+
+
+@dataclass(frozen=True)
+class Waits:
+    """How long the maker waits for tools. Tests make it short."""
+
+    look_first: float = 1.0
+    look_at_most: float = 10.0
+    # Before each further start with the same key, after an answer was lost.
+    start_again: tuple[float, ...] = (20.0, 60.0, 120.0)
+    busy: tuple[float, ...] = _BUSY_PAUSES
+
+
+@dataclass(frozen=True)
+class Bench:
+    """One for as long as the worker runs, since it knows which starts this process has under way."""
+
+    store: StudioStore
+    files: StudioFiles
+    toolbox: Toolbox
+    router: Router
+    rests: ToolRests
+    media: Media
+    claims: BriefClaims
+    folder: Path  # for work in progress and kept cuts; never for the only copy of anything
+    clock: Callable[[], datetime] = utcnow  # wall time, as the store's times are
+    waits: Waits = Waits()
+    starts: dict[str, asyncio.Task[Job]] = field(default_factory=dict)  # by take
+
+
+@dataclass(frozen=True)
+class Step:
+    """One step of making one video."""
+
+    bench: Bench
+    production_id: str
+    pulse: Pulse = field(default_factory=Pulse)
+    run_job_id: str | None = None  # the canonical job of the run, which paid takes are booked on
+
+    @cached_property
+    def media(self) -> Media:
+        return heard_by(self.bench.media, self.pulse)
+
+    @property
+    def store(self) -> StudioStore:
+        return self.bench.store
+
+    async def video(self) -> Production:
+        return await self.store.get(self.production_id)
+
+    async def takes(self) -> tuple[Take, ...]:
+        return await self.store.takes(self.production_id)
+
+    async def kept_file(self, sha256: str) -> Path:
+        # It reads the whole file the first time, which would hold up everything else.
+        return await asyncio.to_thread(self.bench.files.path, sha256)
+
+    def take_folder(self, take_id: str) -> Path:
+        """The same for every call about one take, as the tool contract asks."""
+        folder = self.bench.folder / "takes" / take_id
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        return folder
+
+    @asynccontextmanager
+    async def scratch(self) -> AsyncIterator[Path]:
+        """A folder that is gone when the block ends."""
+        root = self.bench.folder / "scratch"
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        await asyncio.to_thread(_clear_left_overs, root)
+        folder = Path(tempfile.mkdtemp(prefix="step-", dir=root))
+        try:
+            yield folder
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+
+    # --- Choosing and asking
+
+    async def choose(
+        self, order: Order, rules: ToolRules, folder: Path, *, left_micros: int = 0, only: str | None = None
+    ) -> Choice:
+        """A tool for an order. Waits a while when the only thing in the way may pass."""
+        for pause in (*self.bench.waits.busy, None):
+            # The router limits each tool by itself: once for its check and once for its plan.
+            with self.pulse.patience(500 * max(1, len(self.bench.toolbox.with_ability(order.ability)))):
+                choice = await self.bench.router.choose(
+                    order, rules, left_micros=left_micros, out_dir=folder, only=only
+                )
+            if choice.tool is not None or pause is None or not any(tool.ask_again for tool in choice.passed_over):
+                return choice
+            with self.pulse.patience(pause + 60):
+                await asyncio.sleep(pause)
+        raise AssertionError("the last round always answers")
+
+    async def ask(self, order: Order, settings: VideoSettings, folder: Path) -> Job:
+        """The finished job of a tool that answers for free: an eye, an ear, a writer or lettering.
+
+        Nothing is recorded, since asking again costs nothing. Raises SaysNo when the tool cannot do this one thing,
+        Held when there is no tool for it, and Trouble when it may work another time.
+        """
+        rules = self._free_only(order.ability, settings)
+        why = ""
+        for _ in range(_ASKED_AT_MOST):
+            asked = folder / f"ask-{uuid4().hex}"
+            asked.mkdir(mode=0o700, parents=True)
+            choice = await self.choose(order, rules, asked)
+            if choice.tool is None or choice.plan is None:
+                raise nobody_can(order.ability, choice.passed_over)
+            tool, option = choice.tool, choice.plan.options[0]
+            try:
+                job = await self._asked(tool, order, option, asked)
+            except ToolBroken as error:
+                await self.bench.rests.failed(tool.card.tool_id, None)
+                why = str(error)
+                continue
+            if job.state == "done":
+                await self.bench.rests.worked(tool.card.tool_id)
+                return job
+            why = job.reason or f"{tool.card.name} gave no answer."
+            if job.state == "failed" and job.again == "never":
+                raise SaysNo(why)
+            await self.bench.rests.failed(tool.card.tool_id, job.wait_seconds)
+        raise Trouble(why)
+
+    async def _asked(self, tool: Tool, order: Order, option: Option, folder: Path) -> Job:
+        """What a job comes to. One that nobody waits for any more is cancelled."""
+        with self.pulse.patience(start_seconds(tool.card) + 60):
+            job = await within(tool.card, tool.start(order, option, folder.name, folder))
+        pause = self.bench.waits.look_first
+        until = time.monotonic() + tool.card.quiet_seconds
+        try:
+            with self.pulse.patience(tool.card.quiet_seconds + 60):
+                while job.state == "working":
+                    if time.monotonic() > until:
+                        raise ToolBroken(f"{tool.card.name} took too long to answer.")
+                    await asyncio.sleep(pause)
+                    pause = min(pause * 1.5, self.bench.waits.look_at_most)
+                    job = await within(tool.card, tool.look(job.job_id, folder))
+            return job
+        finally:
+            if job.state == "working":
+                with suppress(ToolBroken):
+                    await tool.cancel(job.job_id)
+
+    def _free_only(self, ability: Ability, settings: VideoSettings) -> ToolRules:
+        """The goal's tools for this, without those that cost money: only shots, speech and music are booked."""
+        listed = settings.tools.get(ability)
+        if listed is None:
+            return ToolRules()
+        paid = {tool.card.tool_id for tool in self.bench.toolbox.with_ability(ability) if not tool.card.free}
+        free = tuple(tool_id for tool_id in listed if tool_id not in paid)
+        if not free:
+            raise Held(
+                f"The goal names only tools that cost money to {_CAN[ability]}. "
+                "Only shots, speech and music can be paid for, so name a free one."
+            )
+        return ToolRules({ability: free})
+
+
+def start_seconds(card: ToolCard) -> float:
+    """How long one start may take, and one look, which may fetch the finished file."""
+    return min(card.quiet_seconds, _LONGEST_START_SECONDS) + _START_ROOM_SECONDS
+
+
+async def within(card: ToolCard, call: Awaitable[Job]) -> Job:
+    """The answer to a start or a look, or ToolBroken. A start that was cut off may have done its work all the same."""
+    limit = asyncio.timeout(start_seconds(card))
+    try:
+        async with limit:
+            return await call
+    except ToolBroken:
+        raise
+    except TimeoutError:
+        raise ToolBroken(f"{card.name} took too long to answer.", may_have_started=True) from None
+    except Exception as error:
+        # Only its kind goes to the log: the message can hold an address or a key.
+        logger.warning("tool %s broke: %s", card.tool_id, type(error).__name__)
+        raise ToolBroken(f"{card.name} stopped with an error.", may_have_started=True) from None
+
+
+def nobody_can(ability: Ability, passed_over: Sequence[PassedOver]) -> Held | Trouble:
+    """Why no tool was chosen. A Trouble when it could go differently later with nothing changed."""
+    if not passed_over:
+        return Held(f"This installation has no tool that can {_CAN[ability]}.")
+    why = " ".join(f"{tool.name}: {tool.why}" for tool in passed_over[:3])
+    sentence = f"No tool could {_CAN[ability]}. {why}"
+    return Trouble(sentence) if any(tool.ask_again for tool in passed_over) else Held(sentence)
+
+
+def _clear_left_overs(root: Path) -> None:
+    """Remove what a killed worker left. No step is ever a day long."""
+    for folder in root.iterdir():
+        with suppress(OSError):
+            if time.time() - folder.stat().st_mtime > _LEFT_OVER_SECONDS:
+                shutil.rmtree(folder)

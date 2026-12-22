@@ -1,0 +1,552 @@
+"""A take is paid for once, whatever breaks: workers that die, answers that get lost, and a Mac that sleeps."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Awaitable, Callable
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+import support.studio_writing  # noqa: F401
+from salience.studio.bench import Bench, Held, Step, Trouble
+from salience.studio.contracts import Check, Job, MadeFile, Option, Order, ToolBroken
+from salience.studio.money import InMemoryTakeMoney, spent_micros
+from salience.studio.production import Production, Take, recipe
+from salience.studio.store import InMemoryStudioStore
+from salience.studio.takes import Verdict, finish, follow_up, make_take, stop
+from support.studio_bench import bench, step
+from support.studio_productions import DOLLAR, ORDER, production
+from support.studio_tools import FREE, PaidMaker, PretendService
+from support.studio_worlds import Clock
+
+pytestmark = pytest.mark.asyncio
+
+PART = "shot:arm"
+PRICE = 200_000
+OPTION = Option(settings={"prompt": "A robot arm welds"}, price_micros=PRICE)
+
+
+class Maker(PaidMaker):
+    """A paid maker whose service finishes at once. Tests replace what `start`, `look` and `cancel` do."""
+
+    def __init__(self, *, same_key: bool = False, free: bool = False, **card: Any) -> None:
+        super().__init__(PretendService(), "a-secret-key")
+        changes: dict[str, Any] = {"same_key_same_job": same_key, **card}
+        if free:
+            changes |= {"charge": FREE, "tool_id": "free-maker", "name": "Free maker"}
+        self._own = self.CARD.model_copy(update=changes)
+        self.starts: list[str] = []
+        self.looks = 0
+        self.before_start: Callable[[], Awaitable[None]] | None = None
+        self.after_start: Callable[[], Awaitable[None]] | None = None
+        self.on_look: Callable[[str, Path], Awaitable[Job | None]] | None = None
+
+    @property
+    def card(self) -> Any:
+        return self._own
+
+    async def start(self, order: Order, option: Option, key: str, out_dir: Path) -> Job:
+        self.starts.append(key)
+        if self.before_start is not None:
+            await self.before_start()
+        job = await super().start(order, option, key, out_dir)
+        if self.after_start is not None:
+            await self.after_start()
+        return job
+
+    async def look(self, job_id: str, out_dir: Path) -> Job:
+        self.looks += 1
+        if self.on_look is not None:
+            answer = await self.on_look(job_id, out_dir)
+            if answer is not None:
+                return answer
+        self.service.finish(job_id)
+        return await super().look(job_id, out_dir)
+
+
+async def good(step: Step, video: Production, take: Take, path: Path, job: Job) -> Verdict:
+    return Verdict(True, seconds=4)
+
+
+class World:
+    def __init__(self, folder: Path, maker: Maker, limit: int | None = DOLLAR) -> None:
+        self.maker, self.clock, self.folder = maker, Clock(), folder
+        self.money = InMemoryTakeMoney({"budget": limit} if limit is not None else {})
+        self.store = InMemoryStudioStore(money=self.money, clock=self.clock)
+        self.video = production(budget_id="budget")
+        self.bench = self.another_worker()
+
+    def another_worker(self) -> Bench:
+        """The same store and folder, and nothing of what a process only remembers."""
+        return bench(self.folder, [self.maker], store=self.store, clock=self.clock)
+
+    async def begin(self) -> World:
+        self.video = await self.store.create(self.video)
+        return self
+
+    async def claim(self) -> Take:
+        take, mine = await self.store.claim_take(
+            self.video.production_id,
+            PART,
+            recipe(self.video, PART),
+            try_number=1,
+            card=self.maker.card,
+            order=ORDER,
+            option=self.option,
+            run_job_id="run",
+        )
+        assert mine
+        return take
+
+    @property
+    def option(self) -> Option:
+        return OPTION if not self.maker.card.free else OPTION.model_copy(update={"price_micros": 0})
+
+    async def make(self, on: Bench | None = None) -> Take:
+        return await make_take(
+            step(on or self.bench, self.video), self.video, PART, self.maker, ORDER, self.option, good
+        )
+
+    async def finish(self, on: Bench | None = None) -> Take:
+        (take,) = await self.takes()
+        return await finish(step(on or self.bench, self.video), self.video, take, good)
+
+    async def takes(self) -> tuple[Take, ...]:
+        return await self.store.takes(self.video.production_id)
+
+    async def cost(self) -> int:
+        return spent_micros(await self.takes())
+
+    @property
+    def jobs(self) -> int:
+        return self.maker.service.started()
+
+
+@pytest.fixture
+def world(tmp_path: Path) -> Callable[..., Awaitable[World]]:
+    async def made(maker: Maker | None = None, **kwargs: Any) -> World:
+        return await World(tmp_path, maker or Maker(), **kwargs).begin()
+
+    return made
+
+
+Worlds = Callable[..., Awaitable[World]]
+
+
+async def test_a_take_is_ordered_waited_for_kept_and_settled(world: Worlds) -> None:
+    here = await world()
+    take = await here.make()
+    assert (take.state, take.charged_micros, take.seconds, here.jobs) == ("ready", PRICE, 4, 1)
+    assert take.file_sha256 is not None and here.bench.files.path(take.file_sha256).read_bytes() == b"moving picture"
+    assert not (here.bench.folder / "takes" / take.take_id).exists()
+
+
+# --- Workers that die
+
+
+@pytest.mark.parametrize("same_key", [True, False])
+async def test_a_worker_that_dies_between_the_claim_and_the_start(world: Worlds, same_key: bool) -> None:
+    here = await world(Maker(same_key=same_key))
+    await here.claim()
+    here.clock.pass_by(minutes=20)
+    if same_key:
+        assert (await here.finish()).state == "ready"
+        assert (here.jobs, await here.cost()) == (1, PRICE)
+    else:
+        with pytest.raises(Held, match="Nobody can tell whether Paid maker made this: Shot 1"):
+            await here.finish()
+        ((take),) = await here.takes()
+        assert (take.state, here.maker.starts) == ("unknown", [])
+        assert await here.cost() == PRICE  # held until a person says
+
+
+@pytest.mark.parametrize("same_key", [True, False])
+async def test_a_worker_that_dies_before_it_saved_the_job_number(world: Worlds, same_key: bool) -> None:
+    here = await world(Maker(same_key=same_key))
+    take = await here.claim()
+    await PaidMaker.start(here.maker, ORDER, OPTION, take.take_id, here.folder)  # and then nothing is saved
+    here.clock.pass_by(minutes=20)
+    if same_key:
+        assert (await here.finish()).state == "ready"
+        assert await here.cost() == PRICE
+    else:
+        with pytest.raises(Held):
+            await here.finish()
+    assert here.jobs == 1
+
+
+async def test_a_worker_that_dies_after_the_file_was_made(world: Worlds) -> None:
+    here = await world()
+
+    async def dies(*_: Any) -> Verdict:
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        await make_take(step(here.bench, here.video), here.video, PART, here.maker, ORDER, OPTION, dies)
+    assert (await here.finish(here.another_worker())).state == "ready"
+    assert (here.jobs, await here.cost()) == (1, PRICE)
+    assert (await here.finish()).state == "ready"  # and once more changes nothing
+    assert (here.jobs, await here.cost()) == (1, PRICE)
+
+
+async def test_a_young_start_of_another_worker_is_left_alone(world: Worlds) -> None:
+    here = await world(Maker(same_key=True))
+    take = await here.claim()
+    waiting = asyncio.create_task(here.finish())
+    await asyncio.sleep(0.05)
+    assert here.maker.starts == [] and not waiting.done()
+    # The other worker was only slow.
+    job = await PaidMaker.start(here.maker, ORDER, OPTION, take.take_id, here.folder)
+    await here.store.job_started(take.take_id, job.job_id)
+    assert (await waiting).state == "ready"
+    assert here.maker.starts == []
+
+
+async def test_two_workers_at_the_same_shot_start_it_once(world: Worlds) -> None:
+    here = await world()
+    takes = await asyncio.gather(*(here.make(here.another_worker()) for _ in range(3)))
+    assert {take.take_id for take in takes} == {takes[0].take_id}
+    assert (len(here.maker.starts), await here.cost()) == (1, PRICE)
+
+
+# --- Lost answers
+
+
+async def test_an_unknown_outcome_is_never_started_again(world: Worlds) -> None:
+    here = await world()
+    with here.maker.service.losing_answers(), pytest.raises(Held, match="up to \\$0.20"):
+        await here.make()
+    for _ in range(2):
+        here.clock.pass_by(hours=1)
+        with pytest.raises(Held):
+            await here.make(here.another_worker())
+    assert (here.maker.starts, here.jobs, await here.cost()) == ([(await here.takes())[0].take_id], 1, PRICE)
+
+
+async def test_a_lost_answer_is_asked_for_again_with_the_same_key(world: Worlds) -> None:
+    here = await world(Maker(same_key=True))
+
+    async def lost_twice() -> None:
+        if len(here.maker.starts) < 3:
+            raise ToolBroken("Paid maker did not answer.", may_have_started=True)
+
+    here.maker.after_start = lost_twice
+    assert (await here.make()).state == "ready"
+    assert (len(here.maker.starts), len(set(here.maker.starts)), here.jobs) == (3, 1, 1)
+
+
+async def test_after_three_more_tries_a_person_is_asked(world: Worlds) -> None:
+    here = await world(Maker(same_key=True))
+
+    async def lost() -> None:
+        raise ToolBroken("Paid maker did not answer.", may_have_started=True)
+
+    here.maker.after_start = lost
+    with pytest.raises(Held, match="say what it cost or that it did not run"):
+        await here.make()
+    assert (len(here.maker.starts), here.jobs) == (4, 1)
+    assert [take.state for take in await here.takes()] == ["unknown"]
+
+
+async def test_a_job_that_its_service_forgot_is_brought_back_by_its_key(world: Worlds) -> None:
+    here = await world(Maker(same_key=True))
+
+    async def forgets(job_id: str, out_dir: Path) -> Job | None:
+        return Job(job_id=job_id, state="unknown", reason="It does not say.") if here.maker.looks < 3 else None
+
+    here.maker.on_look = forgets
+    assert (await here.make()).state == "ready"
+    assert (here.jobs, await here.cost()) == (1, PRICE)
+
+
+async def test_a_clear_no_after_a_lost_answer_is_not_believed(world: Worlds) -> None:
+    here = await world(Maker(same_key=True))
+
+    async def lost() -> None:
+        raise ToolBroken("It did not answer.", may_have_started=True)
+
+    async def refuses() -> None:
+        if len(here.maker.starts) > 1:
+            raise ToolBroken("It is busy.", may_have_started=False)
+
+    here.maker.after_start, here.maker.before_start = lost, refuses
+    with pytest.raises(Held):
+        await here.make()
+    (take,) = await here.takes()
+    assert (take.state, await here.cost()) == ("unknown", PRICE)
+
+
+async def test_what_certainly_did_not_start_gives_its_money_back(world: Worlds) -> None:
+    here = await world()
+
+    async def refuses() -> None:
+        raise ToolBroken("There is no room on the disk.", may_have_started=False)
+
+    here.maker.before_start = refuses
+    take = await here.make()
+    assert (take.state, take.reason, await here.cost()) == ("failed", "There is no room on the disk.", 0)
+
+
+# --- A Mac that sleeps
+
+
+@pytest.mark.parametrize("same_key", [True, False])
+async def test_an_hour_passes_inside_a_start(world: Worlds, same_key: bool) -> None:
+    """The timers of this process stood still. Another worker sees a claim that is an hour old, and must not begin a
+    second job; and this one, once awake, must not either."""
+    here = await world(Maker(same_key=same_key))
+    slept, wake = asyncio.Event(), asyncio.Event()
+
+    async def sleeps() -> None:
+        if not slept.is_set():
+            here.clock.pass_by(hours=1)
+            slept.set()
+            await wake.wait()
+
+    here.maker.after_start = sleeps
+    first = asyncio.create_task(here.make())
+    await slept.wait()
+    if same_key:
+        # The other worker asks with the same key and gets the same job.
+        other = await here.finish(here.another_worker())
+        assert other.state == "ready"
+    else:
+        with pytest.raises(Held):
+            await here.finish(here.another_worker())
+    wake.set()
+    # What the first one brings back when it wakes up is not lost.
+    assert (await first).state == "ready"
+    assert (here.jobs, await here.cost()) == (1, PRICE)
+    assert len(set(here.maker.starts)) == 1
+
+
+async def test_an_hour_passes_inside_a_start_whose_answer_is_lost(world: Worlds) -> None:
+    here = await world()
+
+    async def sleeps_and_loses() -> None:
+        here.clock.pass_by(hours=1)
+        raise ToolBroken("Paid maker did not answer.", may_have_started=True)
+
+    here.maker.after_start = sleeps_and_loses
+    with pytest.raises(Held):
+        await here.make()
+    with pytest.raises(Held):
+        await here.make()
+    assert (len(here.maker.starts), here.jobs) == (1, 1)
+
+
+async def test_an_hour_passes_between_the_claim_and_the_start(world: Worlds) -> None:
+    here = await world()
+    claim = here.store.claim_take
+
+    async def slow_claim(*args: Any, **kwargs: Any) -> tuple[Take, bool]:
+        answer = await claim(*args, **kwargs)
+        if len(await here.takes()) == 1:
+            here.clock.pass_by(hours=1)
+        return answer
+
+    here.store.claim_take = slow_claim  # type: ignore[method-assign]
+    old = await here.make()
+    # By now another worker may be asking a person about this take, so it is given back and not begun.
+    assert (old.state, here.maker.starts, await here.cost()) == ("failed", [], 0)
+    assert (await here.make()).state == "ready"
+    assert (here.jobs, await here.cost()) == (1, PRICE)
+
+
+async def test_one_process_never_starts_a_take_twice_at_once(world: Worlds) -> None:
+    here = await world(Maker(same_key=True))
+    slept, wake = asyncio.Event(), asyncio.Event()
+
+    async def sleeps() -> None:
+        here.clock.pass_by(hours=1)
+        slept.set()
+        await wake.wait()
+
+    here.maker.after_start = sleeps
+    first = asyncio.create_task(here.make())
+    await slept.wait()
+    second = asyncio.create_task(here.finish())  # the same process, as after a retry
+    await asyncio.sleep(0.05)
+    assert len(here.maker.starts) == 1
+    wake.set()
+    assert {(await first).state, (await second).state} == {"ready"}
+    assert (len(here.maker.starts), here.jobs, await here.cost()) == (1, 1, PRICE)
+
+
+# --- Stops
+
+
+async def test_a_stop_during_a_paid_start_keeps_the_job_number(world: Worlds) -> None:
+    here = await world()
+    reached, answer = asyncio.Event(), asyncio.Event()
+
+    async def slow() -> None:
+        reached.set()
+        await answer.wait()
+
+    here.maker.after_start = slow
+    making = asyncio.create_task(here.make())
+    await reached.wait()
+    making.cancel()
+    await asyncio.sleep(0.02)
+    making.cancel()  # a second stop is no reason to lose it either
+    await asyncio.sleep(0.02)
+    assert not making.done()
+    answer.set()
+    with pytest.raises(asyncio.CancelledError):
+        await making
+    (take,) = await here.takes()
+    assert (take.state, take.job_id) == ("working", "job-1")
+    told = await stop(step(here.bench, here.video), here.video, take)
+    assert (told.result, told.goes_on) == ("cancelled", False)
+    assert [(one.state, one.charged_micros) for one in await here.takes()] == [("cancelled", 0)]
+
+
+async def test_a_stop_during_a_free_start_ends_it_at_once(world: Worlds) -> None:
+    here = await world(Maker(free=True))
+    reached = asyncio.Event()
+
+    async def hangs() -> None:
+        reached.set()
+        await asyncio.sleep(60)
+
+    here.maker.before_start = hangs
+    making = asyncio.create_task(here.make())
+    await reached.wait()
+    making.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await making
+    assert [take.state for take in await here.takes()] == ["cancelled"]
+    here.maker.before_start = None
+    assert (await here.make(here.another_worker())).state == "ready"  # and nobody has to wait
+
+
+@pytest.mark.parametrize(
+    ("state", "result", "goes_on"),
+    [("queued", "cancelled", False), ("running", "still_running", True), ("done", "too_late", True)],
+)
+async def test_a_stop_says_what_became_of_each_job(world: Worlds, state: Any, result: str, goes_on: bool) -> None:
+    here = await world()
+    take = await here.claim()
+    job = await PaidMaker.start(here.maker, ORDER, OPTION, take.take_id, here.folder)
+    take = await here.store.job_started(take.take_id, job.job_id)
+    here.maker.service.jobs[job.job_id].state = state
+    told = await stop(step(here.bench, here.video), here.video, take)
+    assert (told.result, told.goes_on) == (result, goes_on)
+    assert told.says.startswith("Shot 1 (A robot arm welds a car door): ")
+    if goes_on:
+        # What cannot be stopped is watched until it ends. Then its file is kept and its cost is known.
+        assert await follow_up(step(here.bench, here.video), here.video, take, good) is False
+        assert [(one.state, one.charged_micros) for one in await here.takes()] == [("ready", PRICE)]
+
+
+async def test_after_a_stop_nothing_is_begun_even_with_the_same_key(world: Worlds) -> None:
+    here = await world(Maker(same_key=True))
+    take = await here.claim()
+    assert (await stop(step(here.bench, here.video), here.video, take)).goes_on
+    assert await follow_up(step(here.bench, here.video), here.video, take, good) is True
+    here.clock.pass_by(hours=1)
+    assert await follow_up(step(here.bench, here.video), here.video, take, good) is False
+    assert ([one.state for one in await here.takes()], here.maker.starts) == (["unknown"], [])
+
+
+async def test_what_was_paid_for_is_kept_when_nobody_can_check_it(world: Worlds) -> None:
+    here = await world()
+    take = await here.claim()
+    job = await PaidMaker.start(here.maker, ORDER, OPTION, take.take_id, here.folder)
+    take = await here.store.job_started(take.take_id, job.job_id)
+
+    async def no_eye(*_: Any) -> Verdict:
+        raise Trouble("The eye is busy.")
+
+    assert await follow_up(step(here.bench, here.video), here.video, take, no_eye) is False
+    (take,) = await here.takes()
+    assert (take.state, take.charged_micros) == ("refused", PRICE)
+    assert take.file_sha256 is not None and [check.status for check in take.checks] == ["not_checked"]
+
+
+# --- Jobs that hang, and results that come late
+
+
+async def test_a_job_that_does_not_move_is_cancelled_after_its_cards_time(world: Worlds) -> None:
+    here = await world(Maker(quiet_seconds=600))
+
+    async def waits(job_id: str, out_dir: Path) -> Job | None:
+        here.clock.pass_by(minutes=4)
+        return Job(job_id=job_id, state="working")
+
+    here.maker.on_look = waits
+    take = await here.make()
+    assert (take.state, take.charged_micros) == ("failed", 0)
+    assert take.reason == "Paid maker had not finished after 10 minutes, so it was cancelled."
+
+
+async def test_a_job_that_hangs_and_cannot_be_stopped_is_left_to_be_watched(world: Worlds) -> None:
+    here = await world()
+
+    async def runs(job_id: str, out_dir: Path) -> Job | None:
+        here.maker.service.run(job_id)
+        here.clock.pass_by(hours=1)
+        return Job(job_id=job_id, state="working")
+
+    here.maker.on_look = runs
+    with pytest.raises(Held, match="It is watched until it ends"):
+        await here.make()
+    (take,) = await here.takes()
+    assert (take.state, here.maker.starts) == ("working", [take.take_id])
+
+
+async def test_a_job_that_nobody_hears_of_for_a_day_is_a_persons_question(world: Worlds) -> None:
+    here = await world()
+    take = await here.claim()
+    take = await here.store.job_started(take.take_id, "job-1")
+
+    async def silent(job_id: str, out_dir: Path) -> Job | None:
+        return Job(job_id=job_id, state="working")
+
+    here.maker.on_look = silent
+    assert await follow_up(step(here.bench, here.video), here.video, take, good) is True
+    here.clock.pass_by(hours=25)
+    assert await follow_up(step(here.bench, here.video), here.video, take, good) is False
+    assert [one.state for one in await here.takes()] == ["unknown"]
+
+
+async def test_a_change_of_the_video_stops_what_was_meant_for_the_old_wish(world: Worlds) -> None:
+    here = await world()
+    old = here.video
+    shot = old.shots[0].model_copy(update={"wanted": "A robot arm paints a car door"})
+    here.video = await here.store.save(old.model_copy(update={"shots": (shot, *old.shots[1:])}))
+    with pytest.raises(Held, match="changed while it was being made"):
+        await make_take(step(here.bench, old), old, PART, here.maker, ORDER, OPTION, good)
+    assert (here.maker.starts, await here.takes()) == ([], ())
+
+
+async def test_more_than_is_left_is_not_ordered(world: Worlds) -> None:
+    here = await world(limit=PRICE - 1)
+    with pytest.raises(Held, match=r"Shot 1 \(A robot arm welds a car door\) was not ordered. This could cost up to"):
+        await here.make()
+    assert here.maker.starts == []
+
+
+async def test_a_failed_check_is_kept_with_its_reason(world: Worlds) -> None:
+    here = await world()
+    found = Check(name="not_frozen", status="fail", says="It is still for 4 seconds.", by="ffmpeg")
+
+    async def bad(*_: Any) -> Verdict:
+        return Verdict(False, found.says, checks=(found,))
+
+    take = await make_take(step(here.bench, here.video), here.video, PART, here.maker, ORDER, OPTION, bad)
+    assert (take.state, take.reason, take.checks, take.charged_micros) == ("refused", found.says, (found,), PRICE)
+
+
+async def test_an_empty_file_is_a_failure_and_a_wrong_kind_too(world: Worlds) -> None:
+    here = await world(Maker(free=True))
+
+    async def sound(job_id: str, out_dir: Path) -> Job | None:
+        (out_dir / "a.wav").write_bytes(b"RIFF")
+        return Job(job_id=job_id, state="done", files=(MadeFile(path=out_dir / "a.wav", media_type="audio/wav"),))
+
+    here.maker.on_look = sound
+    assert (await here.make()).reason == "Free maker made nothing that can be used here."
