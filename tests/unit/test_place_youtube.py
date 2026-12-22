@@ -265,7 +265,7 @@ async def test_a_part_that_arrived_in_pieces_is_sent_again_from_the_right_byte(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("note", ["size", "session", "finishing", "video", "captions", "picture"])
+@pytest.mark.parametrize("note", ["size", "session", "finishing", "video", "captions", "picture", "shown"])
 async def test_a_send_cut_off_at_any_note_ends_in_one_whole_post(
     service: YouTubeStandIn, place: YouTube, post: Post, note: str
 ) -> None:
@@ -331,6 +331,22 @@ async def test_a_video_youtube_just_took_is_never_said_to_be_missing(
     standing = await place.send(post, "one", KeptNotes())
     (video,) = service.videos
     assert (standing.state, standing.handle) == ("delivered", f"UCown/{video}")
+
+
+@pytest.mark.asyncio
+async def test_a_video_is_only_missing_after_youtube_has_shown_it(
+    service: YouTubeStandIn, place: YouTube, post: Post
+) -> None:
+    nothing, notes = Reply(200, b'{"items": []}'), KeptNotes()
+    service.upset("GET", "/youtube/v3/videos", nothing)
+    handle = await sent(place, post, notes)
+    for found in (handle, None):
+        service.upset("GET", "/youtube/v3/videos", nothing)
+        late = await place.look(post, "one", notes, found, SINCE)
+        assert (late.state, late.reason) == ("unknown", "YouTube took the video, but does not show it yet.")
+    assert (await place.look(post, "one", notes, handle, SINCE)).state == "delivered"
+    service.videos.clear()
+    assert (await place.look(post, "one", notes, handle, SINCE)).state == "not_there"
 
 
 @pytest.mark.asyncio

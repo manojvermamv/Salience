@@ -199,7 +199,7 @@ class YouTube:
                 standing = await self._where_it_stands(handle, post, notes)
             except Trouble:
                 standing = None
-            if standing is None or (standing.state == "not_there" and taken_now):
+            if standing is None or (taken_now and standing.state in ("not_there", "unknown")):
                 # YouTube took it a moment ago, so it is there, even when it does not show it yet or cannot be asked.
                 return Standing(state="delivered", handle=handle, address=_watch(handle.rpartition("/")[2]))
             return standing
@@ -384,8 +384,14 @@ class YouTube:
             return Standing(
                 state="unknown", reason="The video is on another YouTube channel than the one connected now."
             )
+        kept = {} if notes is None else await notes.read()
         if shown is None:
+            if kept.get("video") == handle and "shown" not in kept:
+                # Its lists may be late, so until it was in one, its absence proves nothing.
+                return Standing(state="unknown", reason="YouTube took the video, but does not show it yet.")
             return Standing(state="not_there")
+        if notes is not None and kept.get("video") == handle and "shown" not in kept:
+            await notes.write("shown", "yes")
         status = found(shown, "status")
         uploaded = word(status, "uploadStatus")
         here = {
@@ -401,7 +407,7 @@ class YouTube:
             why = _REJECTED.get(word(status, "rejectionReason") or "")
             sentence = f"YouTube rejected the video {why}." if why else "YouTube rejected the video."
             return Standing(state="refused", reason=sentence, again="never", **here)
-        left_out = None if post is None or notes is None else _left_out(post, await notes.read())
+        left_out = None if post is None or notes is None else _left_out(post, kept)
         return Standing(state="live" if uploaded == "processed" else "delivered", reason=left_out, **here)
 
     async def _cannot_tell(self, post: Post, since: datetime | None) -> Standing:

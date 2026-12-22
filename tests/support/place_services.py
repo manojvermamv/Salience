@@ -122,6 +122,7 @@ class StandIn:
     def __init__(self) -> None:
         self.asked: list[Asked] = []
         self.now = datetime.now(UTC)
+        self.down = False  # no request gets a useful answer
         self._upsets: list[_Upset] = []
         self._one_at_a_time = threading.Lock()
         stand_in = self
@@ -144,7 +145,9 @@ class StandIn:
                     )
                     stand_in.asked.append(asked)
                     reply: Reply | None = None
-                    if upset is None or upset.handled:
+                    if stand_in.down:
+                        reply = Reply(503)
+                    elif upset is None or upset.handled:
                         reply = stand_in.reply(asked)
                     if upset is not None:
                         reply = upset.reply
