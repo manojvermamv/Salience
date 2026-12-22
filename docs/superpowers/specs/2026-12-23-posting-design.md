@@ -22,6 +22,8 @@ Paid promotion, replies and comments, several accounts on one platform for one g
 ## Never
 
 - A second send while the outcome of the first is unknown.
+- Another post taken for ours because it looks alike.
+- A send after a stop.
 - A placeholder number shown as a result.
 - "Taken down" said about our record while the post is still live.
 - A post without the label that says it was made with AI, where the platform has one and AI made the picture or the voice.
@@ -45,7 +47,7 @@ Paid promotion, replies and comments, several accounts on one platform for one g
 
 ### A place
 
-`card` (name, rules, whether a post can be found again, taken down, and gives numbers; what secrets it needs; what a post costs), `check` (free: is the account usable, for whom, does it still have its permissions), `problems(post)` (free: what this place would refuse), `send(post, key, notes)`, `look(handle)`, `remove(handle)`, `numbers(handle)`.
+`card` (name, rules, for how long the same key is safe to repeat, whether a post can be taken down and gives numbers, and which number says how well it did; what secrets it needs; what a post costs), `check` (free: which account, is it usable, does it still have its rights), `shown(post)` (free: the exact text as it will read there, credits included), `problems(post)` (free: what this place would refuse), `send`, `look`, `remove`, `numbers`. A place that costs money for a post is not used until posting has a budget of its own.
 
 `notes` is where a place writes down each number a platform gives, such as an upload address, before its next call, so a send can go on after a crash instead of starting again.
 
@@ -53,19 +55,25 @@ Paid promotion, replies and comments, several accounts on one platform for one g
 
 `planned` → `sending` → `delivered` (the platform has it and is working on it) → `live`; or `refused` with the reason; or `unknown`; later `removed`.
 
-Before the first outside call the row is saved as `sending` with its key. If the answer is lost, the place is asked in the best way it offers: the same key again where that is safe; the upload's or job's own state; the account's latest posts, matched by the key's short mark or by title and length. If none can tell, the row is `unknown`, nothing is sent again by itself, and the owner is asked once: it is there (with its address), or it is not (then it may be sent again).
+There is one row for each cycle, place and exact post, so a corrected title is a new row, and no new row starts while another of the same video and place is on its way, live or unknown. A row knows its goal and cycle, and is lent to one worker for a limited time; a stop is checked in the same step that lends it.
 
-The yes at the publish gate covers the finished file, the title and text, the places, who can see it and when. Any change needs a new yes.
+Before the first outside call the row is saved as `sending` with its key. If the answer is lost, the place is asked in the best way it offers: the same key again while that is still safe; the upload's or job's own state. If neither can tell, the row is `unknown`, nothing is sent again by itself, and the owner is asked once, with the addresses of posts that could be it: it is there (which one), or it is not, which gives the row a new key and allows one new send. `delivered` stays `delivered` however long it takes, with one notice after 6 hours.
+
+Only posting retries posting. It works beside the base's own steps, so a slow upload never holds up other goals, and the base's time limits do not apply to it. The cycle ends when every place has its final state, naming each, and is held only for an `unknown`.
+
+The yes at the publish gate covers the finished file, the text as each place will show it, the places and accounts, who can see it and when. Any change needs a new yes.
 
 ### When
 
-At once, or at a time. An hour before a planned time everything is checked again, and a problem is told then. A time that passed while the system was off is not caught up silently: up to 2 hours late it is sent, later it is held and the owner is told.
+At once, or at a time of day in a time zone, the next one after the yes. An hour before a planned time everything is checked again, and a problem is told then. A time that passed while the system was off is not caught up silently: up to 2 hours late it is sent, later it is held and the owner is told.
 
 ### What the numbers are used for
 
-Numbers are read by the post's age: at 1, 6, 24 and 72 hours, 7 and 28 days; a failed reading is tried again later and never shown as zero. Every reading is kept with its time.
+Numbers are read by the post's age: at 1, 6, 24 and 72 hours, 7 and 28 days; a failed reading is tried again later and never shown as zero. Every reading is kept with its time. Before each reading the place is asked whether the post is still there and who can see it, so a post that the platform took down is not shown as live.
 
-Two things vary between videos, one at a time: how a video opens (a question, a fact, or straight into the scene) and its pace. After each post reaches 72 hours, its result is its views, or watched share where known, against the middle value of the goal's last 10 posts in the same place. A choice is called better only with at least 10 posts each and a clear difference that a rank test finds no more than 1 time in 20 by chance; until then the least tried comes next. After that, 1 video in 5 still tries another. Every choice is written down with the numbers behind it: "Opened with a question, because that has been tried least (3 of 10). Not enough results yet to say what works."
+Two things vary between videos, one at a time: how a video opens (a question, a fact, or straight into the scene) and its pace. One place of each goal decides, by the number its card names. After each post reaches 72 hours, its result is that number against the middle value of the goal's last 10 posts there; posts that only the owner can see are left out.
+
+The choices of a kind are tried in shuffled rounds, each once a round, and a post counts as tried from the day it is made. They are compared only when each has 10, 20, 40 and then 80 results, with a rank test whose limit is halved at each look and shared among all comparisons, so that over all looks together a chance difference is called real at most 1 time in 20. After that comparing stops. Until a clear winner is found, rounds go on; after it, 1 video in 5 still tries another. Every choice is written down with the numbers behind it: "Opened with a question, because that has been tried least (3 of 10). Not enough results yet to say what works."
 
 ## In the base
 
@@ -80,7 +88,9 @@ Two things vary between videos, one at a time: how a video opens (a question, a 
 - **`own-page`** is a folder with one page per video, a list page and a feed, served by the same API at `/watch` on this machine only. It counts plays that lasted 3 seconds. It is not reachable from outside unless the owner puts it there.
 - **YouTube and Mastodon first**: one with uploads that can go on after a break, one where the same key is safe to repeat. Between them they need every part of the contract.
 - **Nothing is public by default.** YouTube posts start as private; the goal must say otherwise.
-- **Views in the first 72 hours** decide, because every place has them.
+- **The first 72 hours** decide, by views where a place has them and likes where it does not.
+- **The sandbox mode uses only places on this machine.**
+- **A post that looks like ours is never adopted by guess**; the owner is shown it.
 
 ## Done when
 
@@ -88,4 +98,5 @@ Two things vary between videos, one at a time: how a video opens (a question, a 
 2. Killing the worker at each point of sending ends in one post, or in `unknown` with one question.
 3. Against stand-in YouTube and Mastodon services: a lost answer, a broken upload, a refused token, a rule problem, a removal, and numbers all end in the right state.
 4. Taking a post down removes the page, and the record says so only after looking.
-5. Learning says "not enough results yet" with few posts, finds a real difference in made-up numbers that have one, and finds none in numbers that have none.
+5. Learning says "not enough results yet" with few posts, finds a real difference in made-up numbers that have one, and in 1,000 made-up histories with none calls something better in at most 50.
+6. A stop just before a planned or repeated send means nothing is sent.

@@ -40,10 +40,12 @@ class PlaceCard(_Model):
     version: Annotated[str, StringConstraints(min_length=1, max_length=64)]
     name: Annotated[str, StringConstraints(min_length=1, max_length=80)]
     limits: tuple[Limit, ...] = ()
-    # Whether sending again with the same key and notes gives the first post back instead of a second one.
-    same_key_same_post: bool
+    # For how long after a first send the same key and notes give that post back instead of a second one. 0: never.
+    same_key_seconds: int = Field(ge=0)
     can_take_down: bool
     gives_numbers: bool
+    # The number that says how well a post did here; None when the place has none that is fair to compare.
+    judged_by: Literal["views", "watched_share", "likes"] | None = None
     has_ai_label: bool
     price_micros: int | None = Field(ge=0)  # the most one post costs; None when unknown, which means it is not used
     outside: bool = True  # False only for a place on the owner's own machine
@@ -78,6 +80,33 @@ class Post(_Model):
     who_can_see: WhoCanSee
 
 
+class Shown(_Model):
+    """How a post will read in a place, word for word, credits included, and how long the place counts it to be."""
+
+    title: str | None
+    text: str
+    title_length: int = Field(ge=0)
+    text_length: int = Field(ge=0)
+
+
+class Usable(_Model):
+    """Whether a place can be used now, and as whom. The account is part of what the owner says yes to."""
+
+    account: str | None = Field(default=None, max_length=300)  # as the place shows it; None when it cannot be asked
+    problem: Sentence | None = None
+    # `passing`: down or busy. `needs_setup`: a missing or refused key, or a right the account does not have.
+    cause: Literal["passing", "needs_setup"] | None = None
+    wait_seconds: float | None = Field(default=None, ge=0)
+
+    @model_validator(mode="after")
+    def one_answer(self) -> Usable:
+        if (self.problem is None) != (self.cause is None):
+            raise ValueError("a problem has a cause")
+        if self.problem is None and not self.account:
+            raise ValueError("a place that can be used names the account")
+        return self
+
+
 class Standing(_Model):
     """Where a post stands, as the place itself says.
 
@@ -88,6 +117,9 @@ class Standing(_Model):
     state: Literal["delivered", "live", "refused", "unknown", "not_there", "removed"]
     handle: str | None = Field(default=None, max_length=2000)  # what the place needs to find it again
     address: str | None = Field(default=None, max_length=2000)  # where a person can see it
+    who_can_see: WhoCanSee | None = None  # as the place has it now, which can differ from what was asked
+    # Posts that could be this one but cannot be told for sure, as addresses for the owner to look at.
+    could_be: tuple[str, ...] = Field(default=(), max_length=5)
     reason: Sentence | None = None
     again: Literal["later", "never"] | None = None  # after a refusal: whether sending it later could work
     wait_seconds: float | None = Field(default=None, ge=0)
@@ -136,8 +168,12 @@ class Place(Protocol):
     @property
     def card(self) -> PlaceCard: ...
 
-    async def check(self) -> str | None:
-        """Why it cannot be used now, or None. Also asks whether the account still has the rights it needs."""
+    async def check(self) -> Usable:
+        """Whether it can be used now, as whom, and whether that account still has the rights it needs. Free."""
+        ...
+
+    def shown(self, post: Post) -> Shown:
+        """How the post will read here. The same post always reads the same."""
         ...
 
     async def problems(self, post: Post) -> tuple[str, ...]:
@@ -148,8 +184,12 @@ class Place(Protocol):
         """Put the post there once. `key` is the same for the same post; `notes` holds what earlier tries wrote."""
         ...
 
-    async def look(self, key: str, notes: Notes, handle: str | None) -> Standing:
-        """Find out where a post stands, by its handle, or by its key and notes when a send was cut off."""
+    async def look(self, post: Post, key: str, notes: Notes, handle: str | None, since: datetime) -> Standing:
+        """Find out where a post stands: by its handle, or when a send was cut off by its key and notes. Never sends.
+
+        `since` is when it was first sent. A post found only by a like title or length is not taken for this one: the
+        answer is `unknown`, with its address in `could_be`.
+        """
         ...
 
     async def remove(self, handle: str) -> Standing: ...

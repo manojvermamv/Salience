@@ -45,11 +45,11 @@ Every hold gets a cause, and the cause decides what happens next:
 | `needs_owner` | an unknown charge or post, no clip found after all tries, a request that ran out | asked once, with what was tried and the possible answers |
 | `nothing_to_do` | no source about the topic, every claim turned down | the cycle ends as `ended_empty`, with why. On a timetable the next one starts at its time |
 
-Trying again never repeats finished or paid work; steps go on from what is kept. The timeline says "Trying again at 14:20 (2 of 3)." instead of nothing. Status shows held cycles by cause, so what needs the owner is not lost among what does not.
+Trying again never repeats finished or paid work; steps go on from what is kept. Automatic tries are counted apart from the owner's own resumes. The older creative step for goals without a video intent is never tried again by itself, because each try there is a new paid run. Posting does its own trying again; the base does not add to it. The timeline says "Trying again at 14:20 (2 of 3)." instead of nothing. Status shows held cycles by cause, so what needs the owner is not lost among what does not.
 
 ### Timetable
 
-A goal can have `every` (hours or days, at least 1 hour), an optional time of day with its time zone, and `month_limit_micros`. At its time a new cycle starts if the goal is not stopped, none of its cycles is unfinished, and the month's limit still covers one cycle. If not, that time is skipped and the reason noted; missed times are never caught up. Three cycles in a row that end without a result pause the timetable and ask the owner. Holding, stopping and pausing are different words everywhere: `paused` concerns only the timetable.
+A goal can have `every` (hours or days, at least 1 hour), an optional time of day with its time zone, and `month_limit_micros`. At its time a new cycle starts if the goal is not stopped, none of its cycles is unfinished, and the month's limit still covers one cycle. If not, that time is skipped and the reason noted; missed times are never caught up. Three starts in a row that were skipped or whose cycles ended without a result pause the timetable and ask the owner, so one unanswered hold is never a silent standstill. Holding, stopping and pausing are different words everywhere: `paused` concerns only the timetable.
 
 ### The automated reviewer
 
@@ -58,6 +58,8 @@ It looks only at results in the record and says yes or gives its reason:
 - **Evidence:** each claim has its proof. `disputed` claims are dropped. No claim judge means it asks a person.
 - **Create:** the plan passed its checks, uses only allowed tools, and one take of everything fits the cycle's limit.
 - **Publish:** every required check of the finished file passed, the file is the one that was checked, rights are complete, and no place has a problem.
+
+A no caused by a failed check holds the cycle with its cause, so a finished video is kept when, say, a key has run out; only a person's no ends it. Disputed claims are taken out before the request is made, so one of them does not sink the others.
 
 It is recorded as `checks`, not as a person or a model. The stand-in that always says yes stays only for the fixture without judges, and its name says what it is.
 
