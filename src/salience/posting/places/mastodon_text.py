@@ -23,10 +23,11 @@ _SCHEME = re.compile(r"https?://", re.IGNORECASE)
 _HOST = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.){1,4}([a-z]{2,63})(?::(\d{1,5})(?!\d))?", re.IGNORECASE)
 # Every name of two letters is taken for a country's. A link with a rarer ending than these counts in full.
 _COMMON_ENDINGS = frozenset(
-    "academy agency app art biz blog cloud com company design dev digital earth edu education films foundation gallery "
-    "global gov info institute int international jobs life live media mil museum music name net network news online org "
-    "page photo photography photos press pro science services shop show site social software solutions space store "
-    "studio systems tech technology today travel tube university video website wiki work world xyz zone".split()
+    "academy agency app art biz blog cloud com company design dev digital earth edu education films foundation "
+    "gallery global gov info institute int international jobs life live media mil museum music name net network "
+    "news online org page photo photography photos press pro science services shop show site social software "
+    "solutions space store studio systems tech technology today travel tube university video website wiki work "
+    "world xyz zone".split()
 )
 _SHORTEST_LINK = len("http://a.bc")
 _WRITTEN_WITHOUT_SPACES = (

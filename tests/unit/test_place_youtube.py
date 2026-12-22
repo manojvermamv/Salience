@@ -179,6 +179,16 @@ async def test_what_youtube_would_refuse_is_said_before(service: YouTubeStandIn,
 
 
 @pytest.mark.asyncio
+async def test_files_youtube_could_not_use_are_problems(place: YouTube, post: Post) -> None:
+    assert post.captions is not None and post.picture is not None
+    post.captions.write_text("1\n00:00:00,000 --> 00:00:02,000\nSubRip, not WebVTT\n")
+    post.picture.write_bytes(b"GIF89a")
+    assert await place.problems(post) == (
+        "The captions are not a WebVTT file.", "The picture is not a JPEG or PNG file."
+    )
+
+
+@pytest.mark.asyncio
 async def test_a_long_video_needs_a_channel_that_may_send_one(
     service: YouTubeStandIn, place: YouTube, post: Post
 ) -> None:
@@ -299,7 +309,8 @@ async def test_a_lost_last_answer_is_found_again_by_the_upload_itself(
     looked = await place.look(small, "one", notes, None, SINCE)
     (video,) = service.videos
     assert (looked.state, looked.handle) == ("delivered", f"UCown/{video}")
-    assert posting_requests(service) == []
+    # The video is there, so all that a look adds is what the broken send did not come to.
+    assert [each.rpartition("/v3/")[2] for each in posting_requests(service)] == ["captions", "thumbnails/set"]
     assert await sent(place, small, notes) == f"UCown/{video}"
     assert len(service.videos) == 1
 
@@ -430,6 +441,10 @@ async def test_a_connection_that_was_taken_away_stops_the_send(
         (400, "uploadLimitExceeded", "later", "This channel has reached YouTube's number of uploads for one day."),
         (403, "quotaExceeded", "later", "YouTube takes no more uploads from this installation today."),
         (403, "forbidden", "later", "YouTube does not let this channel upload at the moment."),
+        (403, "somethingNew", "later", "YouTube does not let this channel upload at the moment."),
+        (403, "forbiddenPrivacySetting", "never", "YouTube did not accept who can see the video."),
+        (403, "dailyLimitExceeded", "later", "YouTube takes no more uploads from this installation today."),
+        (403, "userRateLimitExceeded", "later", "YouTube asked for a pause between uploads."),
     ],
 )
 async def test_a_refusal_says_why_and_whether_later_could_work(
@@ -438,16 +453,125 @@ async def test_a_refusal_says_why_and_whether_later_could_work(
     service.upset("POST", "/upload/youtube/v3/videos", youtube_error(status, reason))
     standing = await place.send(post, "one", KeptNotes())
     assert (standing.state, standing.again, standing.reason) == ("refused", again, sentence)
-    assert (standing.wait_seconds is not None) == (reason == "quotaExceeded")
+    assert (standing.wait_seconds is not None) == (reason.endswith("Exceeded"))
+    if reason == "uploadLimitExceeded":
+        assert standing.wait_seconds == 86_400
     assert service.videos == {}
 
 
 @pytest.mark.asyncio
-async def test_a_refusal_at_the_very_end_is_a_refusal(service: YouTubeStandIn, place: YouTube, tmp_path: Path) -> None:
-    small = a_post(tmp_path / "small", size=1_000)
-    service.upset("PUT", "/videos", youtube_error(400, "badRequest"))
-    standing = await place.send(small, "one", KeptNotes())
+async def test_a_right_that_was_taken_away_is_no_refusal(service: YouTubeStandIn, place: YouTube, post: Post) -> None:
+    service.upset("POST", "/upload/youtube/v3/videos", youtube_error(403, "insufficientPermissions"))
+    with pytest.raises(PlaceBroken, match="lacks the right to manage videos") as broken:
+        await place.send(post, "one", KeptNotes())
+    assert not broken.value.may_have_sent
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_with_the_last_part_is_final_for_that_upload_only(
+    service: YouTubeStandIn, place: YouTube, tmp_path: Path
+) -> None:
+    small, notes = a_post(tmp_path / "small", size=1_000), KeptNotes()
+    service.refuses_videos = youtube_error(400, "badRequest")
+    standing = await place.send(small, "one", notes)
     assert (standing.state, standing.again) == ("refused", "never")
+    assert (await place.look(small, "one", notes, None, SINCE)).state == "not_there"
+    service.refuses_videos = None
+    await sent(place, small, notes)
+    assert (len(service.sessions), len(service.videos)) == (2, 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refusal", [youtube_error(400, "badRequest"), Reply(404), Reply(410)])
+async def test_a_refusal_of_a_last_part_that_was_sent_before_is_not_certain(
+    service: YouTubeStandIn, place: YouTube, tmp_path: Path, refusal: Reply
+) -> None:
+    small, notes = a_post(tmp_path / "small", size=1_000), KeptNotes()
+    service.upset("PUT", "/videos")  # the last part may still be on its way when its line breaks
+    with pytest.raises(PlaceBroken):
+        await place.send(small, "one", notes)
+    original = service.reply
+    service.reply = lambda asked: refusal if asked.body and asked.method == "PUT" else original(asked)  # type: ignore[method-assign]
+    assert (await place.send(small, "one", notes)).state == "unknown"
+    service.reply = original  # type: ignore[method-assign]
+    await sent(place, small, notes)
+    assert (len(service.sessions), len(service.videos)) == (1, 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("alike", [False, True])
+async def test_a_refusal_whose_first_answer_was_lost_needs_the_channels_list_as_well(
+    service: YouTubeStandIn, place: YouTube, tmp_path: Path, alike: bool
+) -> None:
+    small, notes = a_post(tmp_path / "small", size=1_000), KeptNotes()
+    service.refuses_videos = youtube_error(400, "invalidTitle")
+    service.upset("PUT", "/videos", handled=True)
+    with pytest.raises(PlaceBroken):
+        await place.send(small, "one", notes)
+    could_be = (f"https://www.youtube.com/watch?v={service.add_video(small.title)}",) if alike else ()
+    for standing in (await place.look(small, "one", notes, None, SINCE), await place.send(small, "one", notes)):
+        assert standing.could_be == could_be
+        assert standing.state == ("unknown" if alike else "refused")
+        if not alike:
+            break
+    if not alike:  # it is over, so the next look needs no upload to ask
+        assert (await place.look(small, "one", notes, None, SINCE)).state == "not_there"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [404, 410])
+async def test_an_upload_that_is_gone_before_its_last_part_is_begun_again(
+    service: YouTubeStandIn, place: YouTube, post: Post, status: int
+) -> None:
+    notes = KeptNotes(die_after="session")
+    with pytest.raises(CutOff):
+        await place.send(post, "one", notes)
+    for _ in range(2):
+        service.upset("PUT", "/videos", Reply(status))
+    assert (await place.look(post, "one", notes, None, SINCE)).state == "not_there"
+    await sent(place, post, notes)
+    assert (len(service.sessions), len(service.videos)) == (2, 1)
+    # Told so in the middle of sending, the next try begins again as well.
+    other = KeptNotes()
+    service.upset("PUT", "/videos", Reply(status))
+    with pytest.raises(PlaceBroken, match="closed the upload") as broken:
+        await place.send(post, "two", other)
+    assert not broken.value.may_have_sent
+    await sent(place, post, other)
+    assert len(service.videos) == 2
+
+
+@pytest.mark.asyncio
+async def test_an_upload_that_has_every_byte_gets_no_more(
+    service: YouTubeStandIn, place: YouTube, tmp_path: Path
+) -> None:
+    small, notes = a_post(tmp_path / "small", size=1_000), KeptNotes()
+    everything = Reply(308, headers={"Range": "bytes=0-999"})
+    service.upset("PUT", "/videos", everything, handled=True)
+    first = await place.send(small, "one", notes)
+    service.upset("PUT", "/videos", everything)
+    looked = await place.look(small, "one", notes, None, SINCE)
+    service.upset("PUT", "/videos", everything)
+    for standing in (first, looked, await place.send(small, "one", notes)):
+        assert (standing.state, len(standing.could_be)) == ("unknown", 1)
+        assert standing.reason == "YouTube has the whole file, but has not said yet what became of it."
+    assert [asked.headers["content-range"] for asked in service.asked if asked.method == "PUT"] == [
+        "bytes 0-999/1000", "bytes */1000", "bytes */1000"
+    ]
+    assert (await place.look(small, "one", notes, None, SINCE)).state == "delivered"
+
+
+@pytest.mark.asyncio
+async def test_an_unfinished_upload_does_not_hide_a_video_that_looks_alike(
+    service: YouTubeStandIn, place: YouTube, post: Post
+) -> None:
+    notes = KeptNotes()
+    service.upset("PUT", "/videos", handled=True)
+    with pytest.raises(PlaceBroken):
+        await place.send(post, "one", notes)
+    assert (await place.look(post, "one", notes, None, SINCE)).state == "not_there"
+    service.add_video(post.title)
+    assert (await place.look(post, "one", notes, None, SINCE)).state == "unknown"
 
 
 @pytest.mark.asyncio
@@ -473,18 +597,49 @@ async def test_a_missing_file_is_said_before_anything_is_sent(
 
 
 @pytest.mark.asyncio
-async def test_captions_that_were_refused_are_said_and_the_post_stays(
-    service: YouTubeStandIn, place: YouTube, post: Post
+async def test_captions_and_a_picture_are_tried_again_for_a_day_and_the_owner_is_told(
+    service: YouTubeStandIn, post: Post
 ) -> None:
-    notes = KeptNotes()
-    service.upset("POST", "/captions", youtube_error(403, "forbidden"))
+    now = datetime.now(UTC)
+    place = YouTube(service.settings, test_url=service.url, clock=lambda: now)
+    notes, began = KeptNotes(), now
+
+    def tries(path: str) -> int:
+        return sum(asked.path.endswith(path) for asked in service.asked)
+
+    original = service.reply
+    service.reply = lambda asked: (  # type: ignore[method-assign]
+        youtube_error(403, "forbidden") if asked.path.endswith("/captions") else original(asked)
+    )
     service.upset("POST", "/thumbnails/set", Reply(503))
     standing = await place.send(post, "one", notes)
-    said = "The captions and the picture could not be added."
-    assert (standing.state, standing.reason) == ("delivered", said)
-    assert (await place.look(post, "one", notes, standing.handle, SINCE)).reason == said
+    assert (standing.state, standing.reason) == (
+        "delivered", "The captions and the picture could not be added yet."
+    )
+    assert (await place.look(post, "one", notes, standing.handle, began)).reason == "The captions could not be added yet."
+    assert len(service.pictures) == 1 and tries("/thumbnails/set") == 2
+    for _ in range(23 * 12):  # every five minutes for 23 hours
+        now += timedelta(minutes=5)
+        assert (await place.look(post, "one", notes, standing.handle, began)).reason == "The captions could not be added yet."
+    assert 5 <= tries("/captions") <= 8  # each try costs 400 of the 10,000 units of a day
+    now += timedelta(hours=2)
+    service.reply = original  # type: ignore[method-assign]
+    assert (await place.look(post, "one", notes, standing.handle, began)).reason == "The captions could not be added."
+    assert service.captions == {}
     bare = post.model_copy(update={"captions": None, "picture": None})
     assert (await place.send(bare, "two", KeptNotes())).reason is None
+
+
+@pytest.mark.asyncio
+async def test_captions_a_dead_worker_never_tried_are_added_by_a_look(
+    service: YouTubeStandIn, place: YouTube, post: Post
+) -> None:
+    notes = KeptNotes(die_after="video")
+    with pytest.raises(CutOff):
+        await place.send(post, "one", notes)
+    looked = await place.look(post, "one", notes, None, SINCE)
+    assert (looked.state, looked.reason) == ("delivered", None)
+    assert len(service.captions) == len(service.pictures) == 1
 
 
 @pytest.mark.asyncio
@@ -553,6 +708,7 @@ async def test_the_owner_can_point_at_a_video_by_its_address(
         standing = await place.look(post, "one", KeptNotes(), handle, SINCE)
         # Its channel is known from here on.
         assert (standing.state, standing.handle) == ("live", f"UCown/{own}")
+    assert posting_requests(service) == []  # nothing is added to a video that this place did not send
     assert (await place.remove(handle)).state == "removed"
     assert (await place.look(post, "one", KeptNotes(), handle, SINCE)).state == "not_there"
     foreign = place.handle_at(f"https://youtu.be/{service.add_video('Anything', channel='UCother', privacy='public')}")
