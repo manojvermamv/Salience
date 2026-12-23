@@ -39,6 +39,7 @@ ORDINARY = {
     ),
     "a fraud check": ("en", "Banks run the model on the card reader itself, so that fraud detection takes 20 milliseconds."),
     "an attack surface": ("en", "Keeping data on the device cuts latency and leaves attackers a smaller target."),
+    "forged ahead": ("en", "The center also forged ahead with key milestones on the Dragonfly mission to Saturn’s moon Titan."),
     "a charge": ("en", "The robot, which charges in 40 minutes, took over the night shift at the Leeds warehouse in May."),
     "jobs": ("en", "Voltway will cut 300 jobs in Leeds and close the plant by the end of the year."),
     "a storm": ("en", "The storm killed 12 people and left 60,000 homes without power."),

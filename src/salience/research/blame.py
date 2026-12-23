@@ -21,7 +21,7 @@ from salience.research.claim_judge import ClaimJudge, ClaimJudgeUnavailable
 _WRONGS = {
     "en": r"""brib\w+|fraud(?!\ (?:detection|prevention|checks?|protection))\w*|defraud\w*|embezzl\w+|theft
         |thie(?:f|ves)|st(?:ole|olen|eals?|ealing)|rob(?:bed|bery)|money\ laundering|launder(?:ed|ing)
-        |forge(?:d|r|ry)|falsif\w+|extort\w*|blackmail\w*|murder\w*|rap(?:ed|ist)|molest\w*|assaulted|lied
+        |forger(?:s|y|ies)?|falsif\w+|extort\w*|blackmail\w*|murder\w*|rap(?:ed|ist)|molest\w*|assaulted|lied
         |perjur\w+|defam\w+|plagiari\w+|corruption|sued|lawsuits?|indict\w+|convict\w+|sentenced|prosecut\w+
         |charged\ with|accus\w+|alleg\w+|arrested|jailed|imprisoned|fined|guilty""",
     "de": r"""best[eo]chen|bestach\w*|bestechung\w*|bestechlich\w*|betrug\w*|betrüg\w*|betrogen
