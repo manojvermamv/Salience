@@ -55,6 +55,15 @@ def test_a_paid_piece_is_known_by_its_label(label: str) -> None:
     assert kind(f"<article><div>{label}</div>{wire}{MORE}</article>") == "paid"
 
 
+@pytest.mark.parametrize("around", ["article", "main"])
+@pytest.mark.parametrize(("label", "expected"), [("Press Release", "release"), ("Sponsored", "paid")])
+def test_a_label_in_the_articles_own_header_counts(around: str, label: str, expected: str) -> None:
+    header = f"<header><div>{label}</div><h1>Acme opens</h1></header>"
+    # The head of the page itself says nothing of the article.
+    page_header = "<header><div>Partner Content</div></header>" if expected == "release" else ""
+    assert kind(f"{page_header}<{around}>{header}<p>{ONE}</p>{MORE}</{around}>") == expected
+
+
 def test_the_pages_own_data_can_say_that_it_is_paid_for() -> None:
     data = '<script type="application/ld+json">{"@type": "AdvertiserContentArticle"}</script>'
     assert kind(f"<article><p>{ONE}</p>{MORE}</article>", data) == "paid"
@@ -74,6 +83,8 @@ def test_the_pages_own_data_can_say_that_it_is_paid_for() -> None:
         f"<nav><ul><li><a href=/a>News</a></li><li><a href=/p>Partner Content</a></li></ul></nav>{PLAIN}",
         f"<div><ul><li><a href=/a>News</a></li><li><a href=/p>Press Release</a></li></ul></div>{PLAIN}",
         f"<header><div>Sponsored</div></header>{PLAIN}",
+        f"<header><article><div>Sponsored</div></article></header>{PLAIN}",
+        f"<article><header><nav><a href=/p>Press Release</a></nav></header><p>{ONE}</p>{MORE}</article>",
         f"{PLAIN}<footer><p>SOURCE Acme Corp</p></footer>",
         # Who a report or a picture is from.
         f"<article><p>{ONE}</p>{MORE}<p>SOURCE: Reuters</p></article>",
