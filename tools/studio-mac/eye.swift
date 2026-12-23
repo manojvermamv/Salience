@@ -17,12 +17,14 @@ struct Eye: StudioTool {
   struct Answer: Codable {
     let pictures: [Seen]
     let motion: Motion?
+    let overlay: Overlay
 
     // Written out, because an encoder leaves an empty value away.
     func encode(to encoder: any Encoder) throws {
       var container = encoder.container(keyedBy: CodingKeys.self)
       try container.encode(pictures, forKey: .pictures)
       try container.encode(motion, forKey: .motion)
+      try container.encode(overlay, forKey: .overlay)
     }
   }
   struct Seen: Codable {
@@ -67,14 +69,22 @@ struct Eye: StudioTool {
 
   func make(_ order: Order, _ settings: Settings, in folder: URL, as name: String) async throws -> Made<Answer> {
     let end = ContinuousClock.now + .seconds(160)
-    let motion: Motion? = if let clip = order.clip { try await Clip(clip).motion() } else { nil }
+    let clip: Clip? = if let path = order.clip { try await Clip(path) } else { nil }
+    let motion = try await clip?.motion()
+    let laidOver = await overlay(in: clip, or: order.pictures)
     let known = try (order.same_as ?? []).map { try load($0.path, width: settings.width) }
     var seen: [Seen] = []
     var busy = 0
     for picture in order.pictures {
       // Writing is not part of what happens in a picture, and the model believes it: under "A welder at work" it saw
       // a welder on an empty card.
-      let image = withoutWriting(try load(picture.path, width: settings.width))
+      let whole = try load(picture.path, width: settings.width)
+      guard let image = try? withoutWriting(whole) else {
+        busy += 1
+        seen.append(
+          Seen(shows: "", matches: false, judged: false, harm: .unclear, focus: focus(in: whole), same: nil))
+        continue
+      }
       var look = await look(at: image, for: order.wanted, until: end)
       if look.shows.isEmpty, !look.declined { busy += 1 }
       var same: Bool?
@@ -90,8 +100,15 @@ struct Eye: StudioTool {
     if busy == seen.count {
       throw Refusal("The model on this Mac is too busy to look at the pictures now.", again: .later)
     }
-    return Made(answer: Answer(pictures: seen, motion: motion))
+    return Made(answer: Answer(pictures: seen, motion: motion, overlay: laidOver))
   }
+}
+
+/// Looks all over the clip, or without one at the pictures from it.
+private func overlay(in clip: Clip?, or pictures: [PictureFile]) async -> Overlay {
+  let images = await clip?.pictures(8) ?? pictures.compactMap { try? load($0.path, width: 1280) }
+  let read = images.compactMap { try? Lettered($0) }
+  return read.count < images.count || read.isEmpty ? .unclear : overlay(in: read)
 }
 
 func load(_ path: String, width: Int) throws -> CGImage {
@@ -226,12 +243,8 @@ private func isAnother(
 // --- Writing in a picture
 
 /// The picture with everything that is written in it painted over, in the colour around it.
-func withoutWriting(_ image: CGImage) -> CGImage {
-  let read = VNRecognizeTextRequest()
-  read.recognitionLevel = .accurate
-  read.automaticallyDetectsLanguage = true
-  try? VNImageRequestHandler(cgImage: image).perform([read])
-  let boxes = (read.results ?? []).map(\.boundingBox)
+func withoutWriting(_ image: CGImage) throws -> CGImage {
+  let boxes = try lettering(in: image).map(\.boundingBox)
   let (width, height) = (Double(image.width), Double(image.height))
   guard !boxes.isEmpty, let space = CGColorSpace(name: CGColorSpace.sRGB),
     let context = CGContext(
