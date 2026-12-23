@@ -11,6 +11,7 @@ import re
 import unicodedata
 from bisect import bisect_left
 from collections import Counter
+from datetime import date
 from functools import cache
 from typing import NamedTuple
 
@@ -59,15 +60,31 @@ _WITHOUT_WORDS = (
 )
 
 
-def has_reserve(text: str) -> bool:
+# "By 2032" and its like, in the six languages.
+_BY_A_YEAR = re.compile(
+    r"\b(?:by|until|till|bis|d'ici|jusqu'en|hasta|para|entro|fino al|até)"
+    r"(?: (?:the|end|of|early|late|mid|zum|ende|anfang|la|fin|de|à|el|il|fine|del|o|fim|final|em)){0,4} (\d{4})\b",
+    re.IGNORECASE,
+)
+
+
+def has_reserve(text: str, *, year: int | None = None) -> bool:
     """Whether the text holds anything back: a plan, a chance, a forecast, hearsay, an accusation or a denial.
 
     For spoken lines: a claim that has a reserve is said in its own words, so nothing has to be compared. When unsure,
-    as in a language whose marks are not known, the answer is yes.
+    as in a text that is not clearly in one of the six languages, the answer is yes. A year ahead of `year`, which is
+    today's when left out, makes a forecast of "by 2032".
     """
     text = _plain(text)
     languages = _languages(text)
-    return not languages or bool(_find(_without_false_marks(text, languages), languages))
+    words = Counter(_WORD.findall(text.casefold()))
+    most = max(_hits(words, small) for small in SMALL_WORDS.values())
+    if not languages or most <= max(_hits(words, small) for small in OTHER_SMALL_WORDS.values()):
+        return True
+    now = date.today().year if year is None else year
+    if any(int(ahead) > now for ahead in _BY_A_YEAR.findall(text)):
+        return True
+    return bool(_find(_without_false_marks(text, languages), languages))
 
 
 def drops_reserve(said: str, stated: str) -> bool:

@@ -38,7 +38,7 @@ from salience.workflows.persistence import CanonicalJobStore
 from support.video_fixtures import VIDEO_INTENT, desk_plant_judge, desk_plant_rss_connector
 
 DATABASE_URL = os.environ.get("TEST_DATABASE_URL", "")
-CLAIM_FIELDS = {"required_claims", "prohibited_claims", "claim_review_queue"}
+CLAIM_FIELDS = {"required_claims", "supported_claims", "prohibited_claims", "claim_review_queue"}
 
 
 @dataclass(frozen=True)
@@ -210,6 +210,23 @@ def brief_rows(program_id: str) -> int:
 
 
 @pytest.mark.asyncio
+async def test_a_brief_from_before_topics_were_the_goals_own_loses_its_headline() -> None:
+    # Its opportunity is called what a source's headline said.
+    run = await research_records("Drainage stops root rot.", program=await new_program("Plants at work"))
+    await PostgresEvidence(DATABASE_URL).verify_claims(run.workspace_id, run.program_id, run.claim_ids, "owner")
+    old = await checked(run)
+    repository = IntelligenceRepository(DATABASE_URL)
+    arguments = {"research_brief_id": run.brief_id, "claim_ids": run.claim_ids, "sources_were_judged": True}
+    new = await read_brief(run, await issue_checked_brief(repository, **arguments))
+
+    assert "Desk plant care" in json.dumps(old["content"])
+    assert "Desk plant care" not in json.dumps(new["content"])
+    assert new["content"]["topic"] == "Plants at work"
+    assert "Plants at work" in new["content"]["strategic_package"]["hook"]
+    assert await issue_checked_brief(repository, **arguments) == new["brief_id"]
+
+
+@pytest.mark.asyncio
 async def test_verified_claims_become_required() -> None:
     run = await research_records("Drainage stops root rot.", "Light decides watering.")
     await PostgresEvidence(DATABASE_URL).verify_claims(run.workspace_id, run.program_id, run.claim_ids, "owner")
@@ -255,6 +272,25 @@ async def test_contradicted_claim_is_never_required() -> None:
     assert content["required_claims"] == ["Drainage stops root rot."]
     assert content["prohibited_claims"] == ["Plants never need light."]
     assert brief["claim_ids"] == [keep]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("kept_by", "is_used"), [("ai:reviewer", False), ("owner", True), ("reviewer:ana", True)])
+async def test_a_claim_marked_after_it_was_kept_is_used_only_when_a_person_kept_it(kept_by: str, is_used: bool) -> None:
+    run = await research_records("Drainage stops root rot.", "Plants never need light.")
+    keep, marked = run.claim_ids
+    await PostgresEvidence(DATABASE_URL).verify_claims(run.workspace_id, run.program_id, run.claim_ids, kept_by)
+    # Another cycle met it since, with an article close to it that nobody could compare.
+    proof = {
+        "label": "one_source", "sources": [], "partly_compared": True,
+        "not_compared_with": [{"publisher": "Herald", "address": "https://herald.example/a"}],
+    }
+    await IntelligenceRepository(DATABASE_URL).record_proof(marked, {"proof": proof})
+
+    brief = await checked(run)
+
+    assert brief["claim_ids"] == ([keep, marked] if is_used else [keep])
+    assert ("Plants never need light." in brief["content"]["prohibited_claims"]) is not is_used
 
 
 class RejectingWhileRecording(IntelligenceRepository):

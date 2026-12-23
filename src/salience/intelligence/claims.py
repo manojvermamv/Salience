@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Mapping
+from collections.abc import Set as AbstractSet
+from dataclasses import asdict, dataclass, replace
 import hashlib
 import json
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from salience.intelligence.contracts import ClaimInput
+from salience.research.claim_words import words_of
+
+if TYPE_CHECKING:
+    from salience.research.proving import Proven
 
 
 @dataclass(frozen=True)
@@ -26,6 +32,8 @@ class ClaimEvidence:
 class ClaimVerification:
     claim: ClaimInput
     links: tuple[tuple[str, str], ...]
+    # The addresses of the articles that this run compared with the claim.
+    compared_with: frozenset[str] = frozenset()
 
 
 class ClaimVerifier:
@@ -93,3 +101,184 @@ def propose_excerpt_claims(
             [ClaimEvidence(source_id, "supporting", "unverified", "untrusted_external") for source_id in source_ids],
         ))
     return proposals
+
+
+def claim_fingerprint(text: str) -> str:
+    """What makes a claim the same one in every run: its words only, whatever source they come from this time."""
+    return hashlib.sha256(json.dumps(["proven-claim-v1", words_of(text)]).encode()).hexdigest()
+
+
+def proven_claims(proven: Proven, evidence_ids: Mapping[int, str]) -> list[ClaimVerification]:
+    """The claims with their proof, each linked to one record of every source that says something of it.
+
+    `evidence_ids` are the stored records of the articles that were read, by their place in `proven.articles`.
+    """
+    relations = {"supports": "supporting", "contradicts": "contradicting"}
+    claims = []
+    for claim in proven.claims:
+        said = proven.articles[claim.article]
+        proof = {
+            "label": claim.label,
+            "quote": claim.quote,
+            "said_by": said.publisher,
+            "published_at": said.published_at.isoformat() if said.published_at else None,
+            "address": said.address,
+            "sources": [
+                {
+                    "publisher": proven.articles[source.article].publisher,
+                    "address": proven.articles[source.article].address,
+                    "state": proven.articles[source.article].state,
+                    "verdict": source.verdict,
+                    **({"words": source.words} if source.words else {}),
+                }
+                for source in claim.sources
+            ],
+            "judge_id": claim.judge_id,
+            "blames": claim.blames,
+            "partly_compared": claim.partly_compared,
+            "not_compared_with": [asdict(article) for article in claim.not_compared_with],
+        }
+        own, *others = claim.sources
+        if claim.blames or claim.partly_compared:
+            # That another source bears it out does not confirm such a claim, so it is not counted either.
+            others = [source for source in others if source.verdict != "supports"]
+        linked = ClaimVerifier().link(
+            ClaimInput(fingerprint=claim_fingerprint(claim.text), text=claim.text, provenance={"proof": proof}),
+            [
+                ClaimEvidence(
+                    evidence_ids[source.article], relations[source.verdict], "unverified", "untrusted_external"
+                )
+                for source in (own, *others)
+                if source.verdict in relations
+            ],
+        )
+        claims.append(replace(linked, compared_with=claim.compared_with))
+    return claims
+
+
+def joined_provenance(
+    stored: Mapping[str, Any],
+    found: Mapping[str, Any],
+    compared_with: AbstractSet[str],
+    addresses: Mapping[str, str],
+) -> dict[str, Any]:
+    """What this run found of a claim, with what the stored proof holds beside it: the articles that nobody compared
+    with the claim, and those that contradict it. Another run may have noted them after this one began.
+
+    An article that this run compared with the claim, by its address in `compared_with`, counts as this run says.
+    `addresses` are those of the stored evidence that contradicts the claim, by its id.
+    """
+    before, proof = stored.get("proof"), found.get("proof")
+    if not isinstance(before, dict) or not isinstance(proof, dict):
+        return dict(found)
+    proof, relations = dict(proof), list(found.get("evidence_relations", []))
+    if proof["label"] == "disputed":
+        # Nothing can have been missed any more. All who contradict it are named.
+        known = {source["address"] for source in proof["sources"] if source["verdict"] == "contradicts"}
+        others = [
+            source for source in before.get("sources", [])
+            if source["verdict"] == "contradicts" and source["address"] not in known | compared_with
+        ]
+        proof["sources"] = [*proof["sources"], *others]
+        named = {source["address"] for source in others}
+        relations += [
+            relation for relation in stored.get("evidence_relations", [])
+            if addresses.get(relation["evidence_id"]) in named and relation["relation"] == "contradicting"
+        ]
+        return {**found, "proof": proof, "evidence_relations": relations}
+    listed = proof.get("not_compared_with", [])
+    known = {article["address"] for article in listed} | compared_with
+    listed = [*listed, *(a for a in before.get("not_compared_with", []) if a["address"] not in known)]
+    proof["not_compared_with"] = listed
+    if listed and proof["label"] != "not_checked":
+        proof |= {"label": "one_source", "partly_compared": True}
+        # As in `proven_claims`: the claim's own source stands first, and no other support is counted.
+        relations = relations[:1] + [one for one in relations[1:] if one["relation"] != "supporting"]
+    return {**found, "proof": proof, **({"evidence_relations": relations} if relations else {})}
+
+
+def not_checked_claims(
+    observations: list[dict[str, Any]], evidence_ids: set[str], turned_down: AbstractSet[str], language: str,
+) -> tuple[list[ClaimVerification], int]:
+    """The excerpt claims of a run without a claim judge, which say that nobody compared them with other sources, and
+    how many were left out because a person turned the same words down."""
+    # Not above: workflows load this module, and must not load what asks for pages.
+    from salience.research.articles import publisher_address
+    from salience.research.blame import names_a_wrong
+    from salience.research.site_name import accuses, plain_address, site_address
+
+    claims = []
+    already = 0
+    addresses = {observation["evidence_id"]: observation["canonical_url"] for observation in observations}
+    for proposal in propose_excerpt_claims(observations, evidence_ids):
+        if words_of(proposal.claim.text) in turned_down:
+            already += 1
+            continue
+        excerpt = proposal.claim.provenance["source_excerpts"][0]
+        address = plain_address(publisher_address(addresses[excerpt["evidence_id"]]) or "")
+        said_by = site_address(address)
+        claims.append(replace(proposal, claim=replace(
+            proposal.claim,
+            fingerprint=claim_fingerprint(proposal.claim.text),
+            provenance={
+                **proposal.claim.provenance,
+                "proof": not_checked_proof(
+                    quote=excerpt["text"],
+                    said_by=said_by,
+                    address=address,
+                    # Without a judge nobody can be asked. A person has to check the claim whatever this says.
+                    blames=names_a_wrong(proposal.claim.text, language) or accuses(said_by),
+                ),
+            },
+        )))
+    return claims, already
+
+
+def not_checked_proof(
+    *, quote: str = "", said_by: str = "", address: str = "", blames: bool = False
+) -> dict[str, Any]:
+    """What is stored of a claim that nobody compared with other sources."""
+    return {
+        "label": "not_checked",
+        "quote": quote,
+        "said_by": said_by,
+        "published_at": None,
+        "address": address,
+        "sources": [],
+        "judge_id": "",
+        "blames": blames,
+        "partly_compared": False,
+        "not_compared_with": [],
+    }
+
+
+def checked_by_person(reviewed_by: str | None) -> bool:
+    return reviewed_by is not None and reviewed_by.startswith(("owner", "reviewer:"))
+
+
+def usable_status(status: str, provenance: object) -> str:
+    """The claim's status as a brief may use it. One that was kept without a person counts as unchecked once a later
+    cycle found an article close to it that nobody could compare with it."""
+    if status != "verified" or not isinstance(provenance, dict):
+        return status
+    proof = provenance.get("proof")
+    is_marked = isinstance(proof, dict) and proof.get("partly_compared") is True
+    return "unverified" if is_marked and not checked_by_person(provenance.get("reviewed_by")) else status
+
+
+def claim_source(provenance: Mapping[str, Any]) -> dict[str, str]:
+    """Who has to be named when the claim is used, how well it is supported, and where its words are.
+
+    `said_by` is empty when independent sources confirm the claim: then it can be said as a fact. For a claim that was
+    not checked it can also be empty because nobody knows who said it. Nothing at all is given for a claim without a
+    proof, from before claims had one.
+    """
+    proof = provenance.get("proof")
+    if not isinstance(proof, dict):
+        return {}
+    label = str(proof.get("label", ""))
+    return {
+        "said_by": "" if label == "confirmed" else str(proof.get("said_by", "")),
+        "label": label,
+        "address": str(proof.get("address", "")),
+    }

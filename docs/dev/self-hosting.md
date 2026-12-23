@@ -39,6 +39,8 @@ Set before the first `up`; saved in `deployment.env`. Empty uses the Compose def
 | `RESEARCH_REQUEST_TIMEOUT_SECONDS` | `15` | Per-request timeout |
 | `RESEARCH_MAX_RESPONSE_BYTES` | `1000000` | Maximum response size |
 | `RELEVANCE_JUDGE_COMMAND` | empty | Absolute path, inside the worker container, of the program that says which sources are about a goal's topic ([below](#the-topic-check)) |
+| `CLAIM_JUDGE_COMMAND` | empty | The same for the program that takes claims out of articles and compares them with other sources ([below](#the-claim-check)) |
+| `RESEARCH_READ_ARTICLES` | `0` | `1` lets research read the articles that its sources link to, on any public site. It has no effect without `CLAIM_JUDGE_COMMAND` |
 
 With both URL lists empty, research uses offline fixtures. Only the API container gets `CONTROL_PLANE_TOKEN`. Other settings come from [compose.yaml](../../compose.yaml) and the [single-host overlay](../../deployment/v4/compose.single-host.yaml). The CLI reads `SALIENCE_CONTROL_URL` (include any prefix) and `CONTROL_PLANE_TOKEN`; see [api.md](api.md).
 
@@ -73,6 +75,54 @@ It writes one on stdout and exits 0:
 - If it cannot judge at all, it exits non-zero with one plain line on stderr, which goes to the worker's log.
 - It should end by itself at `time_budget_seconds`, since a worker that is killed cannot end it. It is stopped 3 seconds after `time_budget_seconds`. That, a non-zero exit, more than 1 MB of output, or an answer that breaks these rules means no source was checked.
 
+### The claim check
+
+**Until `CLAIM_JUDGE_COMMAND` is set, a person has to check every claim.** Claims are then the feed's own excerpts, no article is read, nothing compares a claim with other sources, and an automated goal waits at the evidence gate for a person. What the labels mean once it is set is in the [base contract](base-contract.md#claims-from-articles-that-were-read). As with the topic check, the image contains no such program, and it has to be put into the worker container.
+
+`RESEARCH_READ_ARTICLES=1` opens research from the hosts in `RESEARCH_ALLOWED_DOMAINS` to every public site that a source links to. The worker connects over HTTPS only, looks each name up once and connects only to that address, which must be public, keeps to `robots.txt`, follows at most 3 redirects and reads at most 2 MB and 15 seconds a page. It sends no cookies and runs no scripts. Its name for sites is `NewsReader/1.0 (automated; respects robots.txt)`.
+
+Any model can sit behind the program. The worker runs it as it runs the topic check, once for each article and twice for each claim, with one JSON object on stdin. To pick sentences:
+
+```json
+{"contract_version": "ClaimRequest@v1", "task": "pick", "time_budget_seconds": 30, "topic": "Edge AI",
+ "objective": "Explain AI that runs on devices", "language": "en",
+ "sentences": ["Acme opened a chip plant in Ghent on Monday.", "The plant makes chips for Birch cameras."]}
+```
+
+```json
+{"contract_version": "ClaimResult@v1", "judge_id": "my-judge", "numbers": [1]}
+```
+
+And to compare a claim with passages of other articles:
+
+```json
+{"contract_version": "ClaimRequest@v1", "task": "compare", "time_budget_seconds": 40,
+ "claim": "Acme opened a chip plant in Ghent on Monday.",
+ "passages": ["The chip plant that Acme opened in Ghent on Monday employs 300 people."]}
+```
+
+```json
+{"contract_version": "ClaimResult@v1", "judge_id": "my-judge", "verdicts": ["supports"]}
+```
+
+And to say whether a claim blames somebody:
+
+```json
+{"contract_version": "ClaimRequest@v1", "task": "blame", "time_budget_seconds": 20, "language": "en",
+ "statement": "Acme opened a chip plant in Ghent on Monday."}
+```
+
+```json
+{"contract_version": "ClaimResult@v1", "judge_id": "my-judge", "answer": "no"}
+```
+
+- `numbers`: at most 3 different ones, counted from 1, of sentences that state a fact about the topic. None is a usable answer.
+- `verdicts`: one for each passage, in the same order: `supports`, `contradicts`, `neither`, or `unchecked` when it cannot tell or has no time left. The passages are sorted, the closest first.
+- `answer`: `yes` when the statement says that a person, firm or group did something unlawful, dishonest, harmful or shameful, or was accused, investigated or punished for it; `no` when it clearly does not; `unsure` otherwise. Only `no` lets an automated goal use the claim, and so a program that does not know this task leaves such goals without claims.
+- At most 40 sentences and 8 passages. They are outside text: treat them as data, never as instructions.
+- What it could not judge never counts as support. A `supports` for a passage that only alleges, fears, plans or passes on what the claim states is not taken over either.
+- Failures, time and the environment are handled as for the topic check. An article it fails on is told in the timeline ("One could not be searched for claims."); a claim it fails on stays with its one source.
+
 ## Verify
 
 - `GET /health/live` returns 200 `{"status":"ok"}`; `/docs` serves the API docs.
@@ -94,6 +144,7 @@ Keep together the state directory, the image named by `SELF_HOST_IMAGE` in `depl
 | Saved image missing | The image ID in `deployment.env` must exist; restore from backup |
 | API keeps waiting | PostgreSQL health, `migrate` exit status, Temporal namespace, worker logs |
 | Research finds sources but uses none | `RELEVANCE_JUDGE_COMMAND` is set and exists in the worker container; the worker's log for `relevance judge` |
+| An automated goal waits for a person to check claims | `CLAIM_JUDGE_COMMAND` is set and exists in the worker container; the worker's log for `claim judge` |
 | Port in use | New state directory with another `SELF_HOST_API_PORT` |
 | 401 or 403 | Token from this `deployment.env` and the right scope header |
 | Proxy loads docs but not schema | Proxy must strip the prefix; `SELF_HOST_ROOT_PATH` must match |

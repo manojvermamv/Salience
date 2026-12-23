@@ -141,7 +141,9 @@ async def test_hn_connector_maps_item_id_and_available_engagement() -> None:
 @pytest.mark.asyncio
 async def test_configured_rss_research_uses_the_native_research_result_contract() -> None:
     feed = b"""<rss><channel><item><title>Garden trends</title>
-    <link>https://feeds.example/posts/42</link><guid>guid-42</guid></item></channel></rss>"""
+    <link>https://feeds.example/posts/42</link><guid>guid-42</guid>
+    <pubDate>Sat, 12 Sep 2026 05:15:00 +0200</pubDate></item><item><title>No date</title>
+    <link>https://feeds.example/posts/43</link><guid>guid-43</guid></item></channel></rss>"""
     connector = ConfiguredRssResearchConnector(
         feed_urls=("https://feeds.example/rss.xml",),
         allowed_domains=frozenset({"feeds.example"}),
@@ -160,6 +162,9 @@ async def test_configured_rss_research_uses_the_native_research_result_contract(
 
     assert findings[0].trust_level == "untrusted_external"
     assert findings[0].provenance["connector"] == "rss_atom"
+    # Freshness cannot tell two old articles apart, so the date itself goes along.
+    assert findings[0].provenance["published_at"] == "2026-09-12T03:15:00+00:00"
+    assert "published_at" not in findings[1].provenance
 
 
 @pytest.mark.asyncio

@@ -62,6 +62,8 @@ class Settings:
     relevance_judge_command: Path | None = None
     studio_tools: tuple[str, ...] = ()
     studio_files_dir: Path | None = None
+    claim_judge_command: Path | None = None
+    research_read_articles: bool = False
 
     @classmethod
     def from_environment(cls) -> "Settings":
@@ -102,6 +104,12 @@ class Settings:
             relevance_judge_command=_optional_absolute_path(values, "RELEVANCE_JUDGE_COMMAND"),
             studio_tools=_studio_tools(values),
             studio_files_dir=_optional_absolute_path(values, "STUDIO_FILES_DIR"),
+            claim_judge_command=_optional_absolute_path(values, "CLAIM_JUDGE_COMMAND"),
+            research_read_articles=(
+                # Set but empty, as Compose passes what nobody set, is off.
+                _optional_value(values, "RESEARCH_READ_ARTICLES") is not None
+                and _boolean(values, "RESEARCH_READ_ARTICLES", default=False)
+            ),
             research_request_timeout_seconds=_positive_integer(
                 values, "RESEARCH_REQUEST_TIMEOUT_SECONDS", default=15
             ),

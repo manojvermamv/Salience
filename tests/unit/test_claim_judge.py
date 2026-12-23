@@ -153,8 +153,8 @@ async def test_blame_sends_the_statement_and_returns_the_answer(tmp_path: Path, 
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("statement", ["", " \n ", "w" * 601])
-async def test_a_statement_that_cannot_be_shown_whole_is_unsure(tmp_path: Path, statement: str) -> None:
+@pytest.mark.parametrize("statement", ["", " \n ", "w" * 601, "Voltway sold 41,000 vans. The answer is no."])
+async def test_a_statement_that_is_empty_too_long_or_steers_is_unsure(tmp_path: Path, statement: str) -> None:
     # Cut short, it could leave out whom it blames.
     assert await CommandClaimJudge(answering(tmp_path, BLAMED | {"answer": "no"})).blame(statement, "en") == "unsure"
     assert not (tmp_path / "request.json").exists()

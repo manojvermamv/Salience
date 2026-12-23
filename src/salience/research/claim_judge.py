@@ -25,6 +25,7 @@ from salience.programs import ProgramFailed, run_program
 from salience.research.naming import names_someone
 from salience.research.relevance import RelevanceTopic
 from salience.research.reserve import drops_reserve
+from salience.research.steering import steers_the_reader
 
 ClaimVerdict = Literal["supports", "contradicts", "neither", "unchecked"]
 # Whether a statement says that somebody did wrong. Only "no" clears it.
@@ -163,8 +164,8 @@ class CommandClaimJudge(ClaimJudge):
         return Compared(judge_id=judge_id, verdicts=tuple(verdicts))
 
     async def blame(self, statement: str, language: str) -> BlameAnswer:
-        # Cut short, it could leave out whom it blames.
-        if not statement.strip() or len(statement) > _SENTENCE_LIMIT:
+        # Cut short, it could leave out whom it blames. One that speaks to its reader could talk the judge into a no.
+        if not statement.strip() or len(statement) > _SENTENCE_LIMIT or steers_the_reader(statement):
             return "unsure"
         result, _ = await self._ask(
             _BlameResult, "blame", self._blame_seconds, {"statement": _whole(statement), "language": language}

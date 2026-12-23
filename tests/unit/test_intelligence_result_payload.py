@@ -10,7 +10,7 @@ import base64
 import builtins
 import json
 from collections.abc import Awaitable, Callable
-from datetime import timedelta
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -39,8 +39,10 @@ from salience.workflows.intelligence import (
     IntelligenceLoopResult,
     IntelligenceLoopWorkflow,
     _failure_reason,
+    _found_source,
     _result_payload,
 )
+from support.claim_fixtures import ScriptedClaimJudge, ScriptedReader, article
 
 RELEVANCE: dict[str, Any] = {
     "outcome": "kept",
@@ -154,6 +156,14 @@ def test_complete_of_a_run_whose_sources_were_not_judged_records_nothing_about_t
 
     assert result.research_relevance is None
     assert "research_relevance" not in output
+
+
+def test_complete_records_what_was_read_of_the_articles() -> None:
+    reading = {"read": 1, "not_read": 1}
+    result, output = _complete({"research_reading": reading})
+
+    assert result.research_reading == output["research_reading"] == reading
+    assert "research_reading" not in _complete({})[1]
 
 
 def test_fail_records_the_run_failed_with_its_cause() -> None:
@@ -361,6 +371,17 @@ def test_fetch_copies_which_sources_were_about_the_topic() -> None:
     assert [item["evidence_id"] for item in payload["observations"]] == ["evidence-1"]
 
 
+def test_fetch_passes_on_when_a_source_came_out() -> None:
+    day = "2026-09-12T03:15:00+00:00"
+    dated = {**FINDING, "provenance": {**FINDING.get("provenance", {}), "published_at": day}}
+    payload = _fetch({"findings": [dated, FINDING]})
+
+    assert [item.get("published_at") for item in payload["observations"]] == [day, None]
+    assert "published_at" not in payload["observations"][1]
+    assert _found_source(payload["observations"][0]).published_at == datetime.fromisoformat(day)
+    assert _found_source(payload["observations"][1]).published_at is None
+
+
 @pytest.mark.parametrize("output", [{}, {"relevance": None}, {"relevance": "kept"}], ids=["absent", "none", "text"])
 def test_fetch_without_a_relevance_record_adds_no_key(output: dict[str, Any]) -> None:
     assert "research_relevance" not in _fetch({"findings": [FINDING], **output})
@@ -462,6 +483,38 @@ async def test_fetch_that_was_not_asked_to_stop_stores_what_it_read() -> None:
     assert [item["evidence_id"] for item in payload["observations"]] == ["evidence-1"]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asked", [True, False], ids=["asked", "not-asked"])
+async def test_proving_that_was_asked_to_stop_stores_nothing_it_found(asked: bool) -> None:
+    async def research() -> dict[str, Any]:
+        raise AssertionError("nothing is researched again")
+
+    claim = "Acme opened a chip plant in Ghent on Monday."
+    paper = article("The Verge", claim)
+    observation = {
+        "source_id": "s", "fetch_id": "f", "evidence_id": "e", "canonical_url": paper.address, "title": "Chips",
+        "content": {}, "features": {},
+    }
+    activities = _fetching(research)
+    state = activities._state
+    state.claim_judge, state.article_reader = ScriptedClaimJudge("Ghent"), ScriptedReader(paper)
+    state.repository.turned_down_texts.return_value = []
+    state.repository.claim_status.return_value = ("unverified", 0.5)
+    state.repository.record_proof.side_effect = lambda claim_id, provenance, compared_with: ("unverified", provenance)
+    run = activities._run.return_value  # type: ignore[attr-defined]
+    run.workspace_id, run.content_program_id = "w", "p"
+
+    environment = _environment(("test", CANCEL_REQUESTED if asked else STARTED))
+    proving = environment.run(activities.prove, {"niche": "Chips", "observations": [observation]})
+    if asked:
+        with pytest.raises(ApplicationError):
+            await proving
+    else:
+        assert [stored["text"] for stored in (await proving)["claims"]] == [claim]
+    assert state.repository.record_evidence.called is not asked
+    assert state.repository.record_claim.called is not asked
+
+
 class _Stages:
     """Runs the workflow's own code with stand-in activities, recording each stage it schedules."""
 
@@ -509,7 +562,10 @@ class _Stages:
 FETCH_TIME_BUDGET = "structured-rss-fetch-time-budget-v1"
 RELEVANCE_REFUSAL = "research-relevance-refusal-v1"
 RESEARCH_STOP = "research-stop-v1"
+PROVEN_CLAIMS = "research-proven-claims-v1"
 ALL_STAGES = ["fetch", "normalize", "rank", "strategy", "queue", "packages", "claims", "brief", "complete"]
+# Those of a run whose sources were judged: its claims are proven, and not taken from the feed's excerpts.
+JUDGED_STAGES = ["prove" if stage == "claims" else stage for stage in ALL_STAGES]
 
 
 @pytest.mark.parametrize("video", [False, True], ids=["standard", "video"])
@@ -540,7 +596,7 @@ def test_a_run_with_nothing_on_topic_is_refused_after_its_fetch(
 def test_a_standard_run_recorded_without_the_refusal_goes_on_as_it_did(monkeypatch: pytest.MonkeyPatch) -> None:
     # Older code handled the workflow while newer code ran its fetch, as in an upgrade one worker at a time.
     stages = _Stages(monkeypatch, {"research_relevance": NONE_ABOUT})
-    stages.recorded_without = {RELEVANCE_REFUSAL}
+    stages.recorded_without = {RELEVANCE_REFUSAL, PROVEN_CLAIMS}
     stages.run()
 
     assert stages.scheduled == ALL_STAGES
@@ -565,9 +621,47 @@ def test_a_run_with_a_source_goes_on_whatever_was_left_out(monkeypatch: pytest.M
         stages = _Stages(monkeypatch, {"observations": [{"evidence_id": "e"}], "research_relevance": relevance})
         stages.run(video=video)
 
-        assert stages.scheduled == ALL_STAGES
+        assert stages.scheduled == JUDGED_STAGES
         assert "denial_reason" not in stages.completed_with
         assert RELEVANCE_REFUSAL not in stages.patches
+        assert stages.patches[-1] == PROVEN_CLAIMS
+
+
+def test_proving_may_take_six_minutes_but_never_goes_quiet_for_ten_seconds(monkeypatch: pytest.MonkeyPatch) -> None:
+    stages = _Stages(monkeypatch, {**A_SOURCE, "research_relevance": RELEVANCE})
+    stages.run(video=True)
+
+    assert stages.options["prove"]["start_to_close_timeout"] == timedelta(minutes=6)
+    assert stages.options["prove"]["heartbeat_timeout"] == timedelta(seconds=10)
+
+
+def test_a_judged_run_recorded_before_claims_were_proven_goes_on_as_it_did(monkeypatch: pytest.MonkeyPatch) -> None:
+    stages = _Stages(monkeypatch, {**A_SOURCE, "research_relevance": RELEVANCE})
+    stages.recorded_without = {PROVEN_CLAIMS}
+    stages.run()
+
+    assert stages.scheduled == ALL_STAGES
+
+
+def test_a_run_whose_sources_nobody_judged_asks_for_no_marker(monkeypatch: pytest.MonkeyPatch) -> None:
+    stages = _Stages(monkeypatch, A_SOURCE)
+    stages.run()
+
+    assert (stages.scheduled, stages.patches) == (ALL_STAGES, [RESEARCH_STOP])
+
+
+def test_a_run_asked_to_stop_gives_up_proving(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def stop(workflow: IntelligenceLoopWorkflow) -> None:
+        asyncio.get_running_loop().call_soon(workflow.request_cancellation)
+        async with asyncio.timeout(5):
+            await asyncio.Event().wait()
+
+    stages = _Stages(monkeypatch, {**A_SOURCE, "research_relevance": RELEVANCE})
+    stages.during = {"prove": stop}
+
+    assert stages.run().state == "cancelled"
+    assert stages.scheduled == [*JUDGED_STAGES[: JUDGED_STAGES.index("prove") + 1], "cancel"]
+    assert stages.options["prove"]["cancellation_type"] == ActivityCancellationType.WAIT_CANCELLATION_COMPLETED
 
 
 def test_a_run_without_a_relevance_record_takes_the_old_path(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -842,6 +936,30 @@ async def test_a_run_refused_with_nothing_on_topic_replays(video: bool) -> None:
     fetched = ("fetch", FETCHED_NONE_ABOUT)
     steps = [(PATCHED, FETCH_TIME_BUDGET), fetched] if video else [fetched, (PATCHED, RELEVANCE_REFUSAL)]
     history = _recorded_history(_request(video=video), [*steps, ("complete", OLD_RESULT)])
+
+    await Replayer(workflows=[IntelligenceLoopWorkflow]).replay_workflow(history)
+
+
+FETCHED_JUDGED = {**A_SOURCE, "research_relevance": RELEVANCE}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("video", [False, True], ids=["standard", "video"])
+async def test_a_judged_run_from_before_claims_were_proven_still_replays(video: bool) -> None:
+    before = [(PATCHED, RESEARCH_STOP), *([(PATCHED, FETCH_TIME_BUDGET)] if video else [])]
+    stages = [(stage, FETCHED_JUDGED) for stage in ALL_STAGES[:-1]]
+    history = _recorded_history(_request(video=video), [*before, *stages, ("complete", OLD_RESULT)])
+
+    await Replayer(workflows=[IntelligenceLoopWorkflow]).replay_workflow(history)
+
+
+@pytest.mark.asyncio
+async def test_a_run_that_proved_its_claims_replays() -> None:
+    steps: list[tuple[str, Any]] = [(PATCHED, RESEARCH_STOP)]
+    for stage in JUDGED_STAGES[:-1]:
+        steps += [(PATCHED, PROVEN_CLAIMS)] if stage == "prove" else []
+        steps.append((stage, FETCHED_JUDGED))
+    history = _recorded_history(_request(), [*steps, ("complete", OLD_RESULT)])
 
     await Replayer(workflows=[IntelligenceLoopWorkflow]).replay_workflow(history)
 

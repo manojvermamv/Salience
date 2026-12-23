@@ -167,8 +167,8 @@ class CreativeActivities:
             "content_program_id": request["content_program_id"],
             "claim_ids": brief["claim_ids"],
             "evidence_ids": brief["evidence_ids"],
-            "brief_content": brief["content"],
-            "supported_claims": brief.get("supported_claims"),
+            "brief_content": _for_writers(brief["content"]),
+            "supported_claims": _without_addresses(brief.get("supported_claims")),
             "target_format": "short_video",
             "target_duration_seconds": 30,
         }
@@ -242,7 +242,7 @@ class CreativeActivities:
         request = payload["request"]
         agent_input = {
             "brief_id": payload["brief"]["brief_id"], "script_id": payload["script_id"],
-            "brief_content": payload["brief"]["content"], "sections": payload["script"]["sections"],
+            "brief_content": _for_writers(payload["brief"]["content"]), "sections": payload["script"]["sections"],
         }
         agent_run = await self._state.agents.invoke_by_id("creative_director_agent", agent_input)
         director_run_id = _stage_run_id(run, "creative_director")
@@ -1011,6 +1011,22 @@ def _retry_after_seconds(value: str | None) -> int | None:
     except ValueError:
         return None
     return seconds if seconds >= 0 else None
+
+
+def _for_writers(content: dict[str, Any]) -> dict[str, Any]:
+    """The brief without the claims that were not kept and without addresses. They are there for a person to read; what
+    a writer is not given, it cannot say."""
+    given = {key: value for key, value in content.items() if key not in ("prohibited_claims", "claim_review_queue")}
+    if "supported_claims" in given:
+        given["supported_claims"] = _without_addresses(given["supported_claims"])
+    return given
+
+
+def _without_addresses(claims: list[dict[str, Any]] | None) -> list[dict[str, Any]] | None:
+    """An address often holds the headline. Who says a claim is in `said_by`."""
+    if claims is None:
+        return None
+    return [{key: value for key, value in claim.items() if key != "address"} for claim in claims]
 
 
 def _stage_run_id(run: CanonicalRun, stage: str) -> str:
