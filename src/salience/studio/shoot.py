@@ -6,8 +6,9 @@ from collections.abc import Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
-from salience.studio.bench import Held, SaysNo, Step, nobody_can
+from salience.studio.bench import CHANGED, Held, SaysNo, Step, nobody_can
 from salience.studio.clips import judge_clip
 from salience.studio.contracts import Licence, Option, ShotOrder, Tool
 from salience.studio.eyes import look_at
@@ -23,7 +24,16 @@ from salience.studio.orders import (
     shot_order,
     still_to_pay,
 )
-from salience.studio.production import Production, Shot, Take, shot_part
+from salience.studio.production import (
+    NOBODY_IS_HARMED,
+    Production,
+    Shot,
+    Take,
+    current_take,
+    is_only_doubtful,
+    recipe,
+    shot_part,
+)
 from salience.studio.rights import why_not_usable
 from salience.studio.search import search_words, without_last_words
 from salience.studio.takes import make_take, part_made
@@ -60,7 +70,48 @@ async def shoot(step: Step, shot_id: str) -> Take:
     shot = next(one for one in video.shots if one.shot_id == shot_id)
     crew = _Crew(step, video, shot, seconds_of(laid))
     at_least = seconds_of(laid)[shot_id] - TOLERANCE_SECONDS
-    return await part_made(step, video, shot_part(shot_id), judge_clip, crew.attempt, at_least=at_least)
+    try:
+        return await part_made(step, video, shot_part(shot_id), judge_clip, crew.attempt, at_least=at_least)
+    except Held as held:
+        doubtful = _doubtful(video, shot, await step.takes())
+        if not step.a_person_decides or not doubtful or str(held) == CHANGED:
+            raise
+        why = next(check.says for check in doubtful[0].checks if check.name == NOBODY_IS_HARMED)
+        clips = " and ".join(dict.fromkeys(f"“{_title(take)}”" for take in doubtful))
+        raise Held(
+            f"{part_name(video, shot_part(shot_id))} has no clip that may be used by itself. {why[:-1]}: {clips}. "
+            "Look at it, then take it or have the shot made again."
+        ) from None
+
+
+def _doubtful(video: Production, shot: Shot, takes: Sequence[Take]) -> list[Take]:
+    """The clips of a shot, as it is wished for now, of which only a person can say whether they may be shown."""
+    part = shot_part(shot.shot_id)
+    wanted = recipe(video, part)
+    return [take for take in takes if (take.part, take.recipe) == (part, wanted) and is_only_doubtful(take)]
+
+
+def may_be_taken(video: Production, takes: Sequence[Take]) -> list[dict[str, Any]]:
+    """For each shot without a clip those that a person may take, for whoever shows them."""
+    return [
+        {
+            "take_id": take.take_id,
+            "shot": number,
+            "title": _title(take),
+            "page_url": take.source.page_url if take.source else None,
+            "file_sha256": take.file_sha256,
+            "start_seconds": take.start_seconds,
+            "seconds": take.seconds,
+            "why": take.reason,
+        }
+        for number, shot in enumerate(video.shots, 1)
+        if current_take(video, shot_part(shot.shot_id), takes) is None
+        for take in _doubtful(video, shot, takes)
+    ]
+
+
+def _title(take: Take) -> str:
+    return take.source.title[:120] if take.source else f"a clip of {take.tool_name}"
 
 
 def _laid(video: Production, takes: Sequence[Take]) -> Laid:
@@ -251,6 +302,7 @@ class _Crew:
         await self._doing(f"looking at {len(options)} finds")
         unfit: set[str] = set()
         judged: set[str] = set()
+        doubtful: set[str] = set()
         middle = [(option, option.previews[len(option.previews) // 2]) for option in options if option.previews]
         asked = {picture for _, picture in middle}
         others = [(option, one) for option in options for one in option.previews[:3] if one not in asked]
@@ -261,7 +313,12 @@ class _Crew:
                 seen = (await look_at(self._step, self._video, picture, order.wanted, folder)).seen
                 if seen.is_harmful or seen.overlay == "seen" or seen.made == "drawn":
                     unfit.add(_item(option))
-                elif seen.judged and seen.matches:
+                elif seen.is_doubtful:
+                    # Only a person can tell. So it comes last, or not at all when nobody is there to look.
+                    (doubtful if self._step.a_person_decides else unfit).add(_item(option))
+                elif _item(option) in doubtful:
+                    continue
+                elif seen.shows_it:
                     return _Pick(tool, option, order, True)
                 elif seen.judged:
                     judged.add(_item(option))
@@ -269,8 +326,9 @@ class _Crew:
         if not left:
             why = "Every find has something in it that must not be shown, has lettering of somebody else, or is drawn"
             self._why_not[tool.card.tool_id] = f"{tool.card.name}: {why}."
-        unseen = [option for option in left if _item(option) not in judged]
-        return _Pick(tool, (unseen or left)[0], order, bool(unseen)) if left else None
+        clear = [option for option in left if _item(option) not in doubtful]
+        unseen = [option for option in clear if _item(option) not in judged]
+        return _Pick(tool, (unseen or clear or left)[0], order, bool(unseen)) if left else None
 
 
 def _why_none(options: Sequence[Option], licences: Sequence[Licence]) -> str:

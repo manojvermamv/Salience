@@ -443,6 +443,21 @@ async def test_whole_lines_are_left_out_rather_than_words(tmp_path: Path) -> Non
     assert said(await step.video()) == before[:1]
 
 
+async def test_a_writer_that_shortens_nothing_is_no_reason_to_stop(tmp_path: Path) -> None:
+    maker, step = await long(tmp_path, 18)
+    writer = step.bench.toolbox.with_ability("writer")[0]
+    plan = writer.plan
+
+    async def refuses(order: Order, out_dir: Path) -> Plan:
+        is_asked = order.ability == "writer" and order.task == "shorten"
+        return Plan(why_not="It shortens nothing.") if is_asked else await plan(order, out_dir)
+
+    writer.plan = refuses  # type: ignore[method-assign]
+    before = said(await step.video())
+    told = (await maker.price(step))["not_told"]
+    assert said(await step.video()) == before[:1] and len(told) == 1
+
+
 async def test_words_of_a_person_are_neither_shortened_nor_left_out(tmp_path: Path) -> None:
     maker, step = await long(tmp_path, 18)
     video = await step.video()

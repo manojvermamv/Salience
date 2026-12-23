@@ -60,7 +60,7 @@ async def _judged(step: Step, video: Production, take: Take, path: Path, folder:
     if not scenes:
         return _bad("long_enough", f"It has no scene that lasts the {needed:.1f} seconds that are needed.")
     start, end = scenes[0]
-    searched: tuple[Seen, ...] = ()
+    search: _Search | None = None
     if sum(b - a for a, b in scenes) > needed + 2 * _KEPT_SECONDS:
         search = _Search(step, video, path, scenes, needed, wanted, folder, must_be_filmed)
         found = await search.best()
@@ -68,25 +68,40 @@ async def _judged(step: Step, video: Production, take: Take, path: Path, folder:
         if any(one.is_harmful for one in searched):
             return _verdict([harm_check(searched)])
         if found is None:
-            return _verdict([_shows_it_nowhere(searched)])
+            return _verdict([harm_check(searched) if search.is_only_doubtful else _shows_it_nowhere(searched)])
         start, end = found
     length = min(end - start, needed + _KEPT_SECONDS)
     checks = await check_clip(step.media, path, start_seconds=start, seconds=length, needs_motion=must_move)
     if any(check.status != "pass" for check in checks):
         return _verdict(checks)
     part = await _cut_out(step, path, start, length, folder)
-    asked = {"must_move": must_move, "must_be_filmed": must_be_filmed}
-    proof = await prove(step, video, path, start, length, wanted, folder, clip=part, **asked)
-    harm, lettering, motion = harm_check((*searched, *proof.seen)), overlay_check(proof), _moves(proof)
+    before = search.inside(start, length) if search is not None else {}
+    proof = await prove(
+        step,
+        video,
+        path,
+        start,
+        length,
+        wanted,
+        folder,
+        clip=part,
+        must_move=must_move,
+        must_be_filmed=must_be_filmed,
+        may_be_doubtful=step.a_person_decides,
+        known={moment: one for moment, one in before.items() if search is not None and search.is_right(one)},
+    )
+    harm, lettering, motion = harm_check((*before.values(), *proof.seen)), overlay_check(proof), _moves(proof)
     filmed = (filmed_check(proof, take.tool_name if is_made_by_a_tool(step, take) else None),) if must_be_filmed else ()
     for ruled_out in (harm, lettering, *filmed):
         if ruled_out.status == "fail":
             return _verdict((*checks, ruled_out))
+    if harm.status != "pass" and not step.a_person_decides:
+        return _verdict((*checks, harm))  # it was not looked at any further
     # What is not asked of this clip is told as it is, and does not decide.
     needed_too = (motion,) if must_move else ()
     only_told = (*(() if must_move else (motion,)), lettering, *filmed)
     result = _verdict((*checks, _shows(proof), *needed_too, harm), told=only_told)
-    good = [seen.focus for seen in proof.seen if seen.judged and seen.matches] or [(0.5, 0.5)]
+    good = [seen.focus for seen in proof.seen if seen.shows_it] or [(0.5, 0.5)]
     focus = (sum(x for x, _ in good) / len(good), sum(y for _, y in good) / len(good))
     return replace(result, seconds=length, start_seconds=start, focus=focus)
 
@@ -151,11 +166,29 @@ class _Search:
         self._step, self._video, self._path, self._folder = step, video, path, folder
         self._scenes, self._needed, self._wanted = scenes, needed, wanted
         self._moments = _spread(scenes, _MOMENTS)
+        self._may_be_doubtful = False
         self.seen: dict[int, Seen] = {}
 
     async def best(self) -> tuple[float, float] | None:
         """Where the stretch starts, and where its scene ends. None when no picture that was judged shows it, or shows
         it without somebody else's lettering and, where that is asked for, as real footage."""
+        found = await self._best()
+        if found is None and self.is_only_doubtful and self._step.a_person_decides:
+            self._may_be_doubtful = True
+            found = await self._best()
+        return found
+
+    @property
+    def is_only_doubtful(self) -> bool:
+        """Whether a picture would do but for harm that could not be ruled out."""
+        return any(one.is_doubtful and self._would_do(one) for one in self.seen.values())
+
+    def inside(self, start: float, length: float) -> dict[float, Seen]:
+        """What was seen in a stretch, by its moment."""
+        moments = {self._moments[at]: one for at, one in sorted(self.seen.items())}
+        return {moment: one for moment, one in moments.items() if start <= moment <= start + length}
+
+    async def _best(self) -> tuple[float, float] | None:
         middle = (_MOMENTS - 1) / 2
         for at in sorted(range(_MOMENTS), key=lambda one: abs(one - middle)):
             shows = await self._shows(at)
@@ -189,9 +222,14 @@ class _Search:
         if at not in self.seen:
             (picture,) = await pictures(self._step.media, self._path, [self._moments[at]], self._folder / "search")
             self.seen[at] = (await look_at(self._step, self._video, picture, self._wanted, self._folder)).seen
-        seen = self.seen[at]
+        return self.is_right(self.seen[at])
+
+    def _would_do(self, seen: Seen) -> bool:
         is_ruled_out = seen.overlay == "seen" or (self._must_be_filmed and seen.made == "drawn")
-        return seen.judged and seen.matches and not is_ruled_out
+        return seen.shows_it and not seen.is_harmful and not is_ruled_out
+
+    def is_right(self, seen: Seen) -> bool:
+        return self._would_do(seen) and (self._may_be_doubtful or not seen.is_doubtful)
 
 
 # --- What was found

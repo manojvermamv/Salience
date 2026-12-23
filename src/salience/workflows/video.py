@@ -63,6 +63,8 @@ class VideoRequest:
     revision: int | None = None  # the only one that this run works on; None for the one that is there when it begins
     # For "make": the job of the run whose plan somebody said yes to. Without it only free tools are used.
     plan_job_id: str | None = None
+    # Whether a person looks at this video before it goes out. Then a clip that no tool can judge is offered to them.
+    a_person_decides: bool = False
     contract_version: str = "VideoRunRequest@v1"
 
     def __post_init__(self) -> None:

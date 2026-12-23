@@ -309,8 +309,8 @@ async def shorter(
         try:
             given = ShortenGiven(line=whole, max_characters=most)
             text = (await ask_writer(step, video, "shorten", given, ShortenAnswer, folder)).line.strip()
-        except SaysNo:
-            return None
+        except (SaysNo, Held):
+            return None  # not every writer can shorten, and then a line stays whole or is left out
         if not text or len(text) >= len(whole):
             continue
         if rest is not None:

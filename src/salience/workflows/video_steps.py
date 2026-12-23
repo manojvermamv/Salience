@@ -27,6 +27,7 @@ from salience.studio.files import FileTrouble
 from salience.studio.inspect import notes, why_not_ready
 from salience.studio.maker import Maker
 from salience.studio.production import Production, Render
+from salience.studio.shoot import may_be_taken
 from salience.studio.pulse import NothingMoved, Pulse, watched
 from salience.studio.store import CannotRead
 from salience.studio.voices import has_all_voices
@@ -221,7 +222,8 @@ class VideoActivities:
                 # Otherwise another run may be at work, whose status this is.
                 await store.progress(video.production_id, says)
             render = await _last_render(step, ending.revision) if ending.phase == "make" else None
-            return _output(ending, video, render, says, await self._maker.spent_micros(step))
+            offered = may_be_taken(video, await step.takes()) if ending.phase == "make" else []
+            return _output(ending, video, render, says, await self._maker.spent_micros(step), offered)
 
         try:
             output = await self._step("complete", VideoRequest(ending.production_id, ending.phase), work)
@@ -229,7 +231,7 @@ class VideoActivities:
             if error.type != "Held":
                 raise
             # There is no such video, or it cannot be read. The run ends all the same, saying so.
-            output = _output(ending, None, None, str(error), 0)
+            output = _output(ending, None, None, str(error), 0, [])
         await self._state.store.complete_with_output(run, status=str(output["state"]), output=output)
         return VideoResult(
             state=str(output["state"]), job_id=str(run.job_id), trace_id=run.trace_context.trace_id, output=output
@@ -302,6 +304,7 @@ class VideoActivities:
         """The step, with what its run may do and pay for."""
         step = self._maker.step(request.production_id, pulse)
         step.revision, step.is_planning, step.approval = request.revision, request.phase == "plan", Approval()
+        step.a_person_decides = request.a_person_decides
         if has_a_run:
             run = await self._run()
             step.run_job_id, step.is_dry = str(run.job_id), run.dry_run
@@ -368,7 +371,12 @@ async def _last_render(step: Step, revision: int | None) -> Render | None:
 
 
 def _output(
-    ending: VideoEnding, video: Production | None, render: Render | None, says: str, spent_micros: int
+    ending: VideoEnding,
+    video: Production | None,
+    render: Render | None,
+    says: str,
+    spent_micros: int,
+    offered: list[dict[str, Any]],
 ) -> dict[str, Any]:
     state = ending.state if video is not None else "failed"
     return {
@@ -384,6 +392,8 @@ def _output(
         "checks": [check.model_dump(mode="json") for check in render.checks] if render else [],
         # Whoever decides whether it is published has to be shown these.
         "notes": notes(video, render.checks) if video and render else [],
+        # Clips that a person may take with `ChooseTake`, after looking at them.
+        "may_be_taken": offered,
         "doing": says,
         "spent_micros": spent_micros,
         "took": ending.took,

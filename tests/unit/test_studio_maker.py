@@ -17,6 +17,7 @@ from salience.studio.contracts import Character, Check, Job, MadeFile, Source
 from salience.studio.edit.editlist import Frame
 from salience.studio.finish import assembled
 from salience.studio.inspect import notes, why_not_ready
+from salience.studio.shoot import may_be_taken
 from salience.studio.lettering import Shown, drawn_in, letter
 from salience.studio.maker import Maker
 from salience.studio.production import (
@@ -252,6 +253,31 @@ def test_harm_in_the_finished_file_keeps_it_from_being_ready(
     monkeypatch.undo()
     finished.forget()
     asyncio.run(finished.maker.inspect(finished.step))
+
+
+@pytest.mark.asyncio
+async def test_a_clip_that_a_person_took_does_not_stop_the_video_and_is_told(tmp_path: Path) -> None:
+    studio, maker, step = await small(tmp_path)
+    step.a_person_decides = True
+    studio.eye.harm = lambda _: "unclear"
+    for number in (1, 2):
+        with pytest.raises(Held, match="has no clip that may be used by itself"):
+            await maker.shoot(step, f"shot-{number}")
+        takes = [one for one in await step.takes() if one.part == f"shot:shot-{number}" and one.state == "refused"]
+        offered = may_be_taken(await step.video(), takes)
+        assert offered and {one["shot"] for one in offered} == {number}
+        take = next(one for one in takes if one.take_id == offered[-1]["take_id"])
+        await change(step, ChooseTake(take_id=take.take_id))
+    assert may_be_taken(await step.video(), await step.takes()) == []
+    await make_all(maker, step.production_id)
+    video, checks = await step.video(), (await maker.inspect(step)).checks
+    assert why_not_ready(video, checks) is None
+    says = "It could not be ruled out that someone is hurt in shot 1. A person looked at that clip and took it."
+    assert says in notes(video, checks)
+    # What is clearly seen is no question for anyone.
+    studio.eye.harm = lambda _: "seen"
+    shutil.rmtree(maker.bench.folder / "seen")
+    assert "may show someone being hurt" in str(why_not_ready(video, (await maker.inspect(step)).checks))
 
 
 def test_a_video_that_was_never_looked_at_is_not_ready() -> None:

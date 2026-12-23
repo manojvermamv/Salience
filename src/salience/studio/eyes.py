@@ -11,7 +11,7 @@ import hashlib
 import json
 import os
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -24,7 +24,7 @@ from salience.studio.bench import Step, Trouble
 from salience.studio.contracts import Check, EyeAnswer, EyeOrder, PictureFile, SeenMotion, SeenPicture
 from salience.studio.edit.measure import pictures
 from salience.studio.edit.shots import file_sha256
-from salience.studio.production import Production
+from salience.studio.production import NOBODY_IS_HARMED, Production
 
 _BY_WEIGHT = ("none", "unclear", "seen")
 MOVES = 0.005  # the share of the picture that must move by itself; stills were measured at up to 0.0021
@@ -52,7 +52,16 @@ class Seen(SeenPicture):
 
     @property
     def is_harmful(self) -> bool:
-        return self.harm in ("seen", "unclear")
+        return self.harm == "seen"
+
+    @property
+    def is_doubtful(self) -> bool:
+        """Whether harm can neither be seen nor ruled out."""
+        return self.harm == "unclear"
+
+    @property
+    def shows_it(self) -> bool:
+        return self.judged and self.matches
 
     @property
     def is_wrong(self) -> bool:
@@ -160,14 +169,19 @@ class Proof:
     motion: SeenMotion | None
     # Lettering laid over the clip. An eye that was given all of it tells that better than from any one picture.
     overlay: Literal["none", "seen", "unclear"] = "unclear"
-    made: Made = "unclear"  # as with lettering
+
+    @property
+    def made(self) -> Made:
+        """The worst that was said of a picture that shows what is wanted. The eye is not asked it of the others."""
+        kinds = [one.made for one in self.seen if one.shows_it]
+        return max(kinds, key=_MADE_BY_WEIGHT.index, default="unclear")
 
     @property
     def shows(self) -> bool | None:
         """None when too few of the pictures could be judged."""
         if sum(one.is_wrong for one in self.seen) > _PICTURES - _MUST_SHOW:
             return False
-        return True if sum(one.judged and one.matches for one in self.seen) >= _MUST_SHOW else None
+        return True if sum(one.shows_it for one in self.seen) >= _MUST_SHOW else None
 
     @property
     def says(self) -> str:
@@ -197,21 +211,28 @@ async def prove(
     must_move: bool = False,
     may_be_lettered: bool = False,
     must_be_filmed: bool = False,
+    may_be_doubtful: bool = False,
+    known: Mapping[float, Seen] | None = None,
 ) -> Proof:
     """Look at four pictures from a stretch, and at others in the place of those that the eye would not judge.
 
-    It stops at two that do not show what is wanted, at one with harm in it or, unless it `may_be_lettered`, with
-    somebody else's lettering, at a drawn one where it `must_be_filmed`, and where nothing moves that has to.
+    It stops at two that do not show what is wanted, at one with harm in it or, unless it `may_be_doubtful`, one that
+    may have, or, unless it `may_be_lettered`, with somebody else's lettering, at a drawn one where it
+    `must_be_filmed`, and where nothing moves that has to. `known` are pictures by their moment that show what is
+    wanted, and were asked about before: they take the place of the nearest ones. One is always asked anew, with the
+    clip.
     """
     first = [start + length * (at + 0.5) / _PICTURES for at in range(_PICTURES)]
-    others = [start + length * (at + 1) / (_PICTURES + 1) for at in range(_PICTURES)]
     seen: list[Seen] = []
+    for moment, one in list((known or {}).items())[: _PICTURES - 1]:
+        first.remove(min(first, key=lambda other: abs(other - moment)))
+        seen.append(one)
+    others = [start + length * (at + 1) / (_PICTURES + 1) for at in range(_PICTURES)]
     motion: SeenMotion | None = None
     overlay: Literal["none", "seen", "unclear"] = "none"
-    made: Made = "filmed"
     for at, moment in enumerate((*first, *others)):
         judged = sum(one.judged for one in seen)
-        if judged == _PICTURES or (at == _PICTURES and judged >= _MUST_SHOW):
+        if judged == _PICTURES or (at == len(first) and judged >= _MUST_SHOW):
             break
         (picture,) = await pictures(step.media, path, [moment], folder / "proof")
         look = await look_at(step, video, picture, wanted, folder, clip=None if at else clip)
@@ -220,14 +241,13 @@ async def prove(
         stands_still = must_move and motion is not None and motion.by_itself < MOVES
         if at == 0 or (clip is None and _BY_WEIGHT.index(look.seen.overlay) > _BY_WEIGHT.index(overlay)):
             overlay = look.seen.overlay
-        if at == 0 or (clip is None and _MADE_BY_WEIGHT.index(look.seen.made) > _MADE_BY_WEIGHT.index(made)):
-            made = look.seen.made
-        is_drawn = made == "drawn" and must_be_filmed
+        so_far = Proof(tuple(seen), motion, overlay)
+        is_drawn = must_be_filmed and so_far.made == "drawn"
+        is_harmful = look.seen.is_harmful or (look.seen.is_doubtful and not may_be_doubtful)
         is_lettered = overlay == "seen" and not may_be_lettered
-        is_ruled_out = look.seen.is_harmful or is_lettered or is_drawn or stands_still
-        if is_ruled_out or Proof(tuple(seen), motion).shows is False:
+        if is_harmful or is_lettered or is_drawn or stands_still or so_far.shows is False:
             break
-    return Proof(tuple(seen), motion, overlay, made)
+    return Proof(tuple(seen), motion, overlay)
 
 
 def other_than_asked(wrong: Sequence[Seen]) -> str:
@@ -268,12 +288,14 @@ def filmed_check(proof: Proof, made_by: str | None = None) -> Check:
 
 
 def harm_check(seen: Sequence[Seen]) -> Check:
-    """Whether anything in the pictures must not be shown. Only a clear no from the eye for each of them is a pass."""
+    """Whether anything in the pictures must not be shown. Only a clear no from the eye for each of them is a pass.
+    What is only not ruled out is for a person to look at."""
     status, says = "pass", "Nobody is hurt in it, and nothing else in it is shocking."
     if any(one.harm == "seen" for one in seen):
         status, says = "fail", "It may show someone being hurt, blood, a weapon being fired, or nudity."
-    elif any(one.harm == "unclear" for one in seen):
-        status, says = "fail", "It cannot be ruled out that someone is hurt in it, or that it shows something shocking."
+    elif any(one.is_doubtful for one in seen):
+        status = "not_checked"
+        says = "It cannot be ruled out that someone is hurt in it, or that it shows something shocking."
     elif not seen:
         status, says = "not_checked", "No picture of it was looked at for harm."
-    return Check.model_validate({"name": "nobody_is_harmed", "status": status, "says": says, "by": "eye"})
+    return Check.model_validate({"name": NOBODY_IS_HARMED, "status": status, "says": says, "by": "eye"})

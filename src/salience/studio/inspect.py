@@ -25,12 +25,15 @@ from salience.studio.line_checks import confirmed_words
 from salience.studio.orders import put_off
 from salience.studio.production import (
     MUSIC,
+    NOBODY_IS_HARMED,
+    ChooseTake,
     ConfirmCharacters,
     Line,
     Production,
     Render,
     Shot,
     Take,
+    is_only_doubtful,
     recipe,
     line_part,
     shot_part,
@@ -93,10 +96,12 @@ async def inspect(step: Step) -> Render:
         try:
             measured = await check_master(step.media, path, await edit_list(step, assembly, folder))
             shots, seen = await _shots(step, assembly, path, folder)
+            took = await _taken_by_a_person(step, assembly)
             found = [
                 *measured,
                 *shots,
-                *_from_the_clips(assembly, made, harm_check(seen) if seen else None),
+                *_from_the_clips(assembly, made, took, harm_check(_left_to_judge(seen, took))),
+                *_told_who_took(took),
                 *_made_by_tools(made),
                 await _characters(step, assembly, path, folder),
                 *await _speech(step, assembly, path, folder),
@@ -166,10 +171,10 @@ def _finding(name: str, good: bool | None, says: str, by: str = "studio") -> Che
 # --- What is seen
 
 
-async def _shots(step: Step, assembly: Assembly, path: Path, folder: Path) -> tuple[list[Check], list[Seen]]:
+async def _shots(step: Step, assembly: Assembly, path: Path, folder: Path) -> tuple[list[Check], dict[int, list[Seen]]]:
     """Whether every shot shows what was wanted for it where it is now, cropped and joined, and every required action
-    is seen. Also all that was looked at for that."""
-    fps, seen = assembly.laid.places.fps, list[Seen]()
+    is seen. Also all that was looked at for that, by the number of the shot."""
+    fps, seen = assembly.laid.places.fps, dict[int, list[Seen]]()
     places = {place.shot_id: place for place in assembly.laid.places.shots}
 
     async def shows(shot: Shot, wanted: str) -> bool | None:
@@ -177,8 +182,11 @@ async def _shots(step: Step, assembly: Assembly, path: Path, folder: Path) -> tu
         start, length = place.start_frame / fps, place.frames / fps
         to = folder / shot.shot_id
         # Its own captions are in these pictures. Foreign lettering was looked for in the clips.
-        proof = await prove(step, assembly.video, path, start, length, wanted, to, may_be_lettered=True)
-        seen.extend(proof.seen)
+        # What may be harm is told further on.
+        proof = await prove(
+            step, assembly.video, path, start, length, wanted, to, may_be_lettered=True, may_be_doubtful=True
+        )
+        seen.setdefault(assembly.video.shots.index(shot) + 1, []).extend(proof.seen)
         return proof.shows
 
     each = {}
@@ -211,6 +219,33 @@ def _seen(name: str, shown: Mapping[str, bool | None], good: str) -> Check:
     return _finding(name, True, good, "eye")
 
 
+async def _taken_by_a_person(step: Step, assembly: Assembly) -> dict[int, str]:
+    """Who took a clip after it had been refused, since harm in it could not be ruled out, by the number of its shot."""
+    takes = {number: assembly.takes[shot_part(shot.shot_id)] for number, shot in enumerate(assembly.video.shots, 1)}
+    changes = await step.store.changes(step.production_id)
+    return {
+        number: record.changed_by[:120] or "a person"
+        for number, take in takes.items()
+        if is_only_doubtful(take)
+        for record in changes
+        if isinstance(record.change, ChooseTake) and record.change.take_id == take.take_id
+    }
+
+
+def _left_to_judge(seen: Mapping[int, Sequence[Seen]], took: Mapping[int, str]) -> list[Seen]:
+    """All that was seen, without the doubt that a person has answered. What was clearly seen stays."""
+    return [
+        one.model_copy(update={"harm": "none"}) if number in took and one.is_doubtful else one
+        for number, pictures in seen.items()
+        for one in pictures
+    ]
+
+
+def _told_who_took(took: Mapping[int, str]) -> list[Check]:
+    says = "It could not be ruled out that someone is hurt in shot {}. A person looked at that clip and took it."
+    return [_finding("a_persons_word", None, says.format(number), person) for number, person in took.items()]
+
+
 def _made_by_tools(made: Mapping[int, str]) -> list[Check]:
     """A person has to know before they say yes that something was never filmed, however real it looks."""
     findings = []
@@ -222,9 +257,11 @@ def _made_by_tools(made: Mapping[int, str]) -> list[Check]:
     return findings
 
 
-def _from_the_clips(assembly: Assembly, made: Mapping[int, str], harm: Check | None) -> list[Check]:
-    """What was found in every single clip, as one finding for the video. `made` are the shots that a tool made, and
-    `harm` is what the finished file shows."""
+def _from_the_clips(
+    assembly: Assembly, made: Mapping[int, str], took: Mapping[int, str], harm: Check
+) -> list[Check]:
+    """What was found in every single clip, as one finding for the video. `made` are the shots that a tool made, `took`
+    those whose clip a person took, and `harm` is what the finished file shows."""
     clips = {
         number: {check.name: check for check in assembly.takes[shot_part(shot.shot_id)].checks}
         for number, shot in enumerate(assembly.video.shots, 1)
@@ -237,11 +274,14 @@ def _from_the_clips(assembly: Assembly, made: Mapping[int, str], harm: Check | N
             told = {number: check for number, check in told.items() if check}
             if not told:
                 continue
+        if name == NOBODY_IS_HARMED and took:
+            answered = {number: _finding(name, True, "A person looked at its clip and took it.") for number in took}
+            told, good = told | answered, "No harm was seen in it, and what could not be told a person answered."
         failed = [f"Shot {number}: {check.says}" for number, check in told.items() if check and check.status == "fail"]
         unsure = [f"Shot {number}: {check.says}" for number, check in told.items() if check and check.status != "pass"]
         unchecked = [str(number) for number, check in told.items() if not check]
-        if name == "nobody_is_harmed" and harm is not None and harm.status == "fail":
-            failed.append(harm.says)
+        if name == NOBODY_IS_HARMED and harm.status != "pass":
+            (failed if harm.status == "fail" else unsure).append(f"The finished video: {harm.says}")
         if failed:
             findings.append(_finding(name, False, " ".join(failed), "eye"))
         elif unsure or unchecked:

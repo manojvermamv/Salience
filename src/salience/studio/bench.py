@@ -123,6 +123,7 @@ class Step:
     is_planning: bool = False  # only then does the run change the video itself
     is_dry: bool = False  # nothing is paid for in a dry run
     approval: Approval | None = None  # what somebody said yes to; None for no limit but the budget
+    a_person_decides: bool = False  # whether somebody is there to look at what no tool can judge
 
     @cached_property
     def media(self) -> Media:

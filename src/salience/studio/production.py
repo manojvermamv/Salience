@@ -45,6 +45,7 @@ TakeState = Literal["starting", "working", "ready", "refused", "failed", "cancel
 Phrase = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
 Search = Annotated[tuple[Phrase, ...], Field(max_length=6)]
 Wanted = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=400)]
+NOBODY_IS_HARMED = "nobody_is_harmed"  # the check of whether a clip has anything that must not be shown
 SAYS_THE_WORDS = "says_the_words"  # the check of whether a line's take is heard as it was written
 Spoken = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=600)]
 Note = Annotated[str, StringConstraints(strip_whitespace=True, max_length=400)]
@@ -358,6 +359,15 @@ def current_take(production: Production, part: str, takes: Sequence[Take], *, at
     )
 
 
+def is_only_doubtful(take: Take) -> bool:
+    """Whether a clip was refused for nothing but that harm in it could not be ruled out. A person who looks at it can
+    tell. What the eye did see is no question for anyone."""
+    harm = next((check for check in take.checks if check.name == NOBODY_IS_HARMED), None)
+    # The reason is what weighs most, and a doubt weighs least. So nothing else can be wrong with it.
+    is_all = harm is not None and harm.status == "not_checked" and harm.says == take.reason
+    return take.state == "refused" and is_all and take.seconds is not None and take.file_sha256 is not None
+
+
 def says_other_words(line: Line, take: Take) -> bool:
     """Whether a take was spoken from other words than the line has. Then the plan and the captions would not match the
     voice."""
@@ -653,9 +663,10 @@ def _with_choice(production: Production, take: Take) -> Production:
     failed = {check.name for check in take.checks if check.status == "fail"}
     # A transcriber can mishear a good line, and a person who listened to it knows better.
     was_misheard = take.state == "refused" and failed == {SAYS_THE_WORDS}
-    if take.state == "refused" and not was_misheard:
+    a_person_may = was_misheard or is_only_doubtful(take)
+    if take.state == "refused" and not a_person_may:
         raise ChangeRefused("That take did not pass its checks, so it cannot be chosen.")
-    if take.state != "ready" and not was_misheard:
+    if take.state != "ready" and not a_person_may:
         raise ChangeRefused("That take has no finished file, so it cannot be chosen.")
     try:
         part = _find(production, take.part)

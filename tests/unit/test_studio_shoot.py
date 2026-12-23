@@ -16,7 +16,7 @@ from salience.studio.bench import Held, Step, Trouble
 from salience.studio.contracts import Job, MadeFile, Option, Order, Plan
 from salience.studio.eyes import look_at
 from salience.studio.orders import put_off
-from salience.studio.production import ChooseTake, RedoShot, Shot, Take, VideoSettings
+from salience.studio.production import ChangeRefused, ChooseTake, RedoShot, Shot, Take, VideoSettings
 from salience.studio.shoot import shoot, shots_to_make
 from support.studio_bench import bench, step
 from support.studio_clips import H264, ffmpeg, needs_ffmpeg
@@ -171,10 +171,9 @@ async def test_three_of_four_pictures_must_show_it(world: Make, wrong: tuple[int
     assert len(proofs(here.eye)) == asked
 
 
-@pytest.mark.parametrize("harm", ["seen", "unclear"])
-async def test_a_clip_with_harm_in_any_picture_is_refused_at_once(world: Make, harm: str) -> None:
+async def test_a_clip_with_harm_in_any_picture_is_refused_at_once(world: Make) -> None:
     here = world("red", "green")
-    here.eye.harm = lambda picture: harm if len(proofs(here.eye)) == 2 and picture.parent.name == "proof" else "none"
+    here.eye.harm = lambda picture: "seen" if len(proofs(here.eye)) == 2 and picture.parent.name == "proof" else "none"
     at = await here.begin()
     assert item(await shoot(at, "a")) == "green"
     first = (await at.takes())[0]
@@ -187,6 +186,128 @@ async def test_a_find_whose_small_picture_shows_harm_is_not_even_fetched(world: 
     here.eye.harm = lambda picture: "unclear" if "preview-red" in picture.name else "none"
     assert item(await shoot(await here.begin(), "a")) == "green"
     assert len(here.footage.orders) == 1
+
+
+def in_the_proof(eye: Eye, *numbers: int) -> Callable[[Path], bool]:
+    """Whether a picture is one of these, counted from 1, by which stretches were judged."""
+    return lambda picture: picture.parent.name == "proof" and len(proofs(eye)) in numbers
+
+
+@pytest.mark.parametrize("decides", [False, True])
+async def test_a_clip_of_which_nobody_can_say_that_it_is_harmless_is_not_used(world: Make, decides: bool) -> None:
+    here = world("red", "green")
+    here.eye.harm = lambda picture: (
+        "unclear" if picture.parent.name == "proof" and len(here.footage.orders) == 1 else "none"
+    )
+    at = await here.begin()
+    at.a_person_decides = decides
+    assert item(await shoot(at, "a")) == "green"  # another one is looked for all the same
+    first = (await at.takes())[0]
+    assert (first.state, names(first)["nobody_is_harmed"]) == ("refused", "not_checked")
+
+
+async def test_a_person_may_take_a_clip_that_was_refused_for_that_alone(world: Make) -> None:
+    here = world("red")
+    here.eye.harm = lambda _: "unclear"
+    at = await here.begin()
+    at.a_person_decides = True
+    with pytest.raises(Held) as held:
+        await shoot(at, "a")
+    assert str(held.value) == (
+        "Shot 1 (A a thing) has no clip that may be used by itself. It cannot be ruled out that someone is hurt in it, "
+        "or that it shows something shocking: “The clip red”. Look at it, then take it or have the shot made again."
+    )
+    (take,) = await at.takes()
+    assert (take.state, take.seconds, names(take)["shows_what_was_asked"]) == ("refused", pytest.approx(4.5), "pass")
+    video = await at.store.change(
+        at.production_id, expected_revision=1, changes=[ChooseTake(take_id=take.take_id)], changed_by="Ada"
+    )
+    assert video.shots[0].chosen == take.take_id and (await shoot(at, "a")).take_id == take.take_id
+
+
+async def test_without_a_person_the_shot_is_only_said_to_have_failed(world: Make) -> None:
+    here = world("red")
+    here.eye.harm = lambda picture: "unclear" if picture.parent.name == "proof" else "none"
+    at = await here.begin()
+    with pytest.raises(Held) as held:
+        await shoot(at, "a")
+    assert "could not be made" in str(held.value) and "take it" not in str(held.value)
+
+
+async def test_what_shows_harm_can_never_be_taken(world: Make) -> None:
+    here = world("red")
+    is_harmful = in_the_proof(here.eye, 2)
+    here.eye.harm = lambda picture: "seen" if is_harmful(picture) else "unclear"
+    at = await here.begin()
+    at.a_person_decides = True
+    with pytest.raises(Held, match="could not be made"):
+        await shoot(at, "a")
+    (take,) = await at.takes()
+    assert names(take)["nobody_is_harmed"] == "fail"
+    with pytest.raises(ChangeRefused, match="did not pass its checks"):
+        await at.store.change(
+            at.production_id, expected_revision=1, changes=[ChooseTake(take_id=take.take_id)], changed_by="Ada"
+        )
+
+
+async def test_a_clip_that_is_wrong_in_another_way_too_cannot_be_taken(world: Make) -> None:
+    here = world("red")
+    here.eye.harm = lambda _: "unclear"
+    here.eye.sees = lambda _, picture: picture.parent.name != "proof"
+    at = await here.begin()
+    at.a_person_decides = True
+    with pytest.raises(Held, match="could not be made"):
+        await shoot(at, "a")
+    (take,) = await at.takes()
+    with pytest.raises(ChangeRefused, match="did not pass its checks"):
+        await at.store.change(
+            at.production_id, expected_revision=1, changes=[ChooseTake(take_id=take.take_id)], changed_by="Ada"
+        )
+
+
+async def test_a_stretch_without_doubt_is_looked_for_first(world: Make) -> None:
+    here = world("long")
+    here.eye.harm = lambda picture: (
+        "unclear" if picture.parent.name == "search" and int(picture.stem[3:]) < 9500 else "none"
+    )
+    at = await here.begin()
+    take = await shoot(at, "a")
+    assert take.start_seconds >= 8 and names(take)["nobody_is_harmed"] == "pass"
+
+
+async def test_pictures_of_the_search_are_not_asked_about_again(world: Make) -> None:
+    """Every picture costs seconds. The clip itself still has to be shown once, for its motion and its lettering."""
+    here = world("long")
+    at = await here.begin()
+    take = await shoot(at, "a")
+    searched = [path for path in here.eye.asked if path.parent.name == "search"]
+    start, end = take.start_seconds, take.start_seconds + (take.seconds or 0)
+    inside = [path for path in searched if start <= int(path.stem[3:]) / 1000 <= end]
+    assert inside and len(proofs(here.eye)) == max(1, 4 - len(inside))
+    assert sum(order.clip is not None for order in here.eye.orders) == 1
+    assert "4 of 4 pictures" in next(check.says for check in take.checks if check.name == "shows_what_was_asked")
+
+
+@pytest.mark.parametrize(("last", "status"), [("drawn", "fail"), ("unclear", "not_checked")])
+async def test_one_matching_picture_that_is_not_filmed_counts(world: Make, last: str, status: str) -> None:
+    here = world("red")
+    is_last = in_the_proof(here.eye, 4)
+    here.eye.made = lambda picture: last if is_last(picture) else "filmed"
+    at = await here.begin()
+    if status == "fail":
+        with pytest.raises(Held):
+            await shoot(at, "a")
+    else:
+        await shoot(at, "a")
+    assert names((await at.takes())[0])["is_filmed"] == status
+
+
+async def test_what_does_not_match_says_nothing_of_how_a_clip_was_made(world: Make) -> None:
+    here = world("red")
+    is_other = in_the_proof(here.eye, 2)
+    here.eye.sees = lambda _, picture: not is_other(picture)
+    here.eye.made = lambda picture: "unclear" if is_other(picture) else "filmed"
+    assert names(await shoot(await here.begin(), "a"))["is_filmed"] == "pass"
 
 
 async def test_an_eye_that_knows_nothing_of_harm_passes_no_clip(world: Make) -> None:
