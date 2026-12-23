@@ -321,7 +321,7 @@ async def test_the_words_that_contradict_a_claim_are_kept_short_whatever_judge_i
     ("text", "kept"),
     [
         ("Short and whole.", "Short and whole."),
-        (f"The first sentence is finished. {'word ' * 400}end.", "The first sentence is finished. …"),
+        (f"The first sentence is finished. Then {'word ' * 400}end.", "The first sentence is finished. …"),
         ("word " * 400, ("word " * 239).strip() + " …"),
         ("x" * 5_000, "x" * 1_198 + " …"),
     ],
