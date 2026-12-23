@@ -1,9 +1,9 @@
 """What is said and what is seen, written from the brief's checked claims.
 
-Every line rests on claims or states no fact. A claim that holds something back is told in its own words, which code
-puts there, and no other line may speak of it. For the rest, code looks for numbers and names that a line did not get
-from its claims, and the writer is asked apart whether the line says more than they do. A line that fails twice says
-its claims' own words.
+Every line rests on claims or states no fact. Code puts who says it, and from when it is, in front of what the writer
+wrote. A claim that holds something back is told in its own words, and no other line may speak of it. For the rest,
+code looks for numbers and names that a line did not get from its claims, and the writer is asked apart whether the
+line says more than they do. A line that fails twice says its claims' own words.
 
 Words that a person wrote are checked in the same way and never replaced: then the video is held.
 """
@@ -12,10 +12,12 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
+from salience.research.blame import names_a_wrong
 from salience.studio.bench import Held, SaysNo, Step
+from salience.studio.fronts import each_in_its_own, with_fronts, without_months_said_twice
 from salience.studio.line_checks import (
     MOST_CLAIMS,
     added,
@@ -26,7 +28,17 @@ from salience.studio.line_checks import (
     persons_lines,
     told_rightly,
 )
-from salience.studio.own_words import LONGEST_LINE, BriefClaim, can_be_told_in, own_words, speaks_of, unfair_alone
+from salience.studio.own_words import (
+    LONGEST_LINE,
+    BriefClaim,
+    can_be_told_in,
+    fronted,
+    names_the_source,
+    own_words,
+    speaks_of,
+    unfair_alone,
+    without_front,
+)
 from salience.studio.production import (
     SHORTEST_SHOT_SECONDS,
     Line,
@@ -40,6 +52,7 @@ from salience.studio.timeless import is_timeless
 from salience.studio.writing import (
     WORDS_A_SECOND,
     ScriptAnswer,
+    ScriptClaim,
     ScriptGiven,
     ScriptLine,
     ScriptShot,
@@ -101,11 +114,20 @@ def _given(video: Production, claims: Sequence[BriefClaim]) -> ScriptGiven:
         objective=shortened(intent.objective, 600),
         audience=intent.audience,
         actions=actions,
-        claims=tuple(claims[:MOST_CLAIMS]),
+        claims=tuple(ScriptClaim(claim_id=one.claim_id, text=one.text) for one in claims[:MOST_CLAIMS]),
         seconds=intent.duration_seconds if intent.duration_seconds <= 600 else 600,
         style=shortened(style_of(settings, intent.visual_style), 400),
         pace=settings.pace,
     )
+
+
+def _seconds_to_write_for(given: ScriptGiven, claims: Sequence[BriefClaim], language: str) -> float:
+    """The time that is left beside the words in front, if the claims are told in turn."""
+    claims = claims[: len(given.claims)]
+    alone = sum(len(claim.text.split()) for claim in claims)
+    turns = zip(claims, [(), *([one] for one in claims)], strict=False)
+    whole = sum(len(own_words(claim, language, after).split()) for claim, after in turns)
+    return given.seconds * alone / max(whole, 1)
 
 
 def style_of(settings: VideoSettings, visual_style: str) -> str:
@@ -119,13 +141,14 @@ async def _script(
     answer: ScriptAnswer | None = None
     bad: list[bool] = []
     language = video.intent.language
+    asked = given.model_copy(update={"seconds": _seconds_to_write_for(given, claims, language)})
     for again in ("", " again"):
         await step.pulse.doing(f"Writing the script{again}.")
         try:
-            answer = await ask_writer(step, video, "script", given, ScriptAnswer, folder)
+            answer = await ask_writer(step, video, "script", asked, ScriptAnswer, folder)
         except SaysNo:
             continue
-        answer = answer.model_copy(update={"lines": _with_own_words(answer.lines, claims, language)})
+        answer = answer.model_copy(update={"lines": with_fronts(answer.lines, claims, language)})
         await step.pulse.doing("Checking every line against its claims.")
         bad = [await line_fault(step, video, line, claims, folder) is not None for line in answer.lines]
         if not any(bad) and not _shape_faults(given, answer):
@@ -140,7 +163,7 @@ async def _script(
         lines = _fair(_in_the_claims_words(whole, claims, language).lines, claims)
     if not lines:
         raise Held("None of the brief's claims can be told here: each is too long, or only fair beside one that is.")
-    lines = _without_months_said_twice(lines, claims, language)
+    lines = without_months_said_twice(lines, claims, language)
     headline = await _headline(step, video, answer.headline, claims, folder)
     return answer.model_copy(update={"lines": lines, "headline": headline})
 
@@ -158,22 +181,19 @@ def _shape_faults(given: ScriptGiven, answer: ScriptAnswer) -> bool:
 async def _headline(
     step: Step, video: Production, headline: str, claims: Sequence[BriefClaim], folder: Path
 ) -> str:
-    """The writer's headline when it says no more than the claims that may be told freely, or else the topic. None at
-    all when even that speaks of something that is held back: it is the largest lettering, and has no room for who
-    says so or when. So only a headline that could be from any month may rest on a claim with a month."""
+    """The writer's headline when it says no more than the claims that may be told freely, or else the topic. It is
+    the largest lettering, and has no room for who says so or when. So it may not speak of what is held back, and only
+    one that could be from any month may rest on a claim with a month. The topic is the owner's own wording and no
+    claim, so it is always right, unless it says that somebody did wrong: then there is no headline."""
     topic = shortened(video.topic, _LONGEST_HEADLINE)
-    held = [claim for claim in claims if claim.holds_back]
-    for text in dict.fromkeys((headline.strip(), topic)):
-        if not text or any(speaks_of(text, claim) for claim in held):
-            continue
-        if text == topic:
-            return topic
+    text = headline.strip()
+    if text and text != topic and not any(speaks_of(text, claim) for claim in claims if claim.holds_back):
         fits_any_month = is_timeless(text, video.intent.language)
         free = [claim for claim in claims if not claim.holds_back and (fits_any_month or not claim.said_when)]
         free = free[:MOST_CLAIMS]
         if free and _has_nothing_new(video, text, free) and await added(step, video, text, free, folder) is None:
             return text
-    return ""
+    return "" if names_a_wrong(topic, video.intent.language) else topic
 
 
 def _has_nothing_new(video: Production, headline: str, claims: Sequence[BriefClaim]) -> bool:
@@ -189,57 +209,12 @@ def _has_nothing_new(video: Production, headline: str, claims: Sequence[BriefCla
 # --- The claims' own words
 
 
-def _with_own_words(
-    lines: Sequence[ScriptLine], claims: Sequence[BriefClaim], language: str
-) -> tuple[ScriptLine, ...]:
-    """The lines, with one in its own words for each claim of a line that rests on something held back."""
-
-    def holds_back(line: ScriptLine) -> bool:
-        return any(claims[number - 1].is_told_as_it_is for number in line.claims if 1 <= number <= len(claims))
-
-    free = [line for line in lines if not holds_back(line)]
-    told: list[ScriptLine] = []
-    for line in lines:
-        told += _each_in_its_own(line, claims, language, (*free, *told)) if holds_back(line) else [line]
-    return tuple(told)
-
-
-def _each_in_its_own(
-    line: ScriptLine, claims: Sequence[BriefClaim], language: str, others: Iterable[ScriptLine] = ()
-) -> list[ScriptLine]:
-    """In the place of a line, one for each of its claims that no other line tells. One that is too long for a line is
-    not told."""
-    known = {number for other in others for number in other.claims}
-    left = [one for one in dict.fromkeys(line.claims) if one not in known and 1 <= one <= len(claims)]
-    texts = {number: own_words(claims[number - 1], language) for number in left}
-    return [
-        ScriptLine(text=text, claims=(number,), shot=line.shot)
-        for number, text in texts.items()
-        if len(text) <= LONGEST_LINE
-    ]
-
-
-def _without_months_said_twice(
-    lines: Sequence[ScriptLine], claims: Sequence[BriefClaim], language: str
-) -> tuple[ScriptLine, ...]:
-    """The lines, where one in a claim's own words leaves the month out when the line before has just said it."""
-    told: list[ScriptLine] = []
-    after: list[BriefClaim] = []
-    for line in lines:
-        mine = [claims[number - 1] for number in line.claims]
-        if len(mine) == 1 and line.text == own_words(mine[0], language):
-            line = line.model_copy(update={"text": own_words(mine[0], language, after)})
-        told.append(line)
-        after = mine
-    return tuple(told)
-
-
 def _in_the_claims_words(given: ScriptGiven, claims: Sequence[BriefClaim], language: str) -> ScriptAnswer:
     """A script without a writer: the actions as they were asked for, and as many claims as there is time to say."""
     room = given.seconds * WORDS_A_SECOND
     told: list[ScriptLine] = []
     everything = ScriptLine(text="", claims=tuple(range(1, len(given.claims) + 1)), shot=1)
-    for line in _each_in_its_own(everything, claims, language):
+    for line in each_in_its_own(everything, claims, language):
         needs = len(line.text.split())
         if needs <= room or not told:
             told.append(line)
@@ -277,7 +252,7 @@ def _mended(
     for line, is_bad, shot in zip(answer.lines, bad, over, strict=True):
         reached = max(reached, shot)
         line = line.model_copy(update={"shot": reached})
-        lines += _each_in_its_own(line, claims, language, (*good, *lines)) if is_bad else [line]
+        lines += each_in_its_own(line, claims, language, (*good, *lines)) if is_bad else [line]
     return answer.model_copy(update={"lines": tuple(lines), "shots": shots})
 
 
@@ -316,21 +291,32 @@ def not_told(video: Production, claims: Sequence[BriefClaim]) -> list[dict[str, 
 async def shorter(
     step: Step, video: Production, line: Line, claims: Mapping[str, BriefClaim], characters: int, folder: Path
 ) -> str | None:
-    """The line in at most so many characters and with nothing added, or None when the writer cannot do that. What is
-    held back is never put in fewer words."""
+    """The line in at most so many characters and with nothing added, or None when the writer cannot do that. The front
+    stays, and counts. What is held back is never put in fewer words."""
     mine = [claims[claim_id] for claim_id in line.claim_ids]
     if any(claim.holds_back for claim in mine):
         return None
     after = claims_before(video, claims)[line.line_id]
     numbers = {claim_id: number for number, claim_id in enumerate(claims, 1)}
+    language = video.intent.language
+    rest = without_front(line.text, mine, language)
+    before = mine[:1] if rest is not None and fronted(rest, mine[0], language) != line.text else ()
+    whole = line.text if rest is None else rest
+    most = characters - (len(line.text) - len(whole))
+    if most < 1:
+        return None
     for _ in range(2):
         try:
-            given = ShortenGiven(line=line.text, max_characters=characters)
+            given = ShortenGiven(line=whole, max_characters=most)
             text = (await ask_writer(step, video, "shorten", given, ShortenAnswer, folder)).line.strip()
         except SaysNo:
             return None
-        if not text or len(text) >= len(line.text):
+        if not text or len(text) >= len(whole):
             continue
+        if rest is not None:
+            if any(names_the_source(text, claim) for claim in mine):
+                continue
+            text = fronted(text, mine[0], language, before)
         checked = ScriptLine(text=text, claims=tuple(numbers[claim_id] for claim_id in line.claim_ids), shot=1)
         if await line_fault(step, video, checked, tuple(claims.values()), folder, after) is None:
             return text

@@ -15,7 +15,7 @@ from pydantic import Field
 from salience.research.blame import names_a_wrong
 from salience.research.reserve import has_reserve
 from salience.research.reserve_marks import SMALL_WORDS
-from salience.studio.writing import ScriptClaim, _is_said_by
+from salience.studio.writing import ScriptClaim, _is_said_by, without_month
 
 LONGEST_LINE = 600  # letters, as `Line.text`
 
@@ -66,11 +66,6 @@ class BriefClaim(ScriptClaim):
     # The month that has to be said with it, such as "March 2025", in the video's language and without "in".
     said_when: str = Field(default="", max_length=60)
 
-    @property
-    def is_told_as_it_is(self) -> bool:
-        """Whether code puts its words there, since a writer does not know what else has to be said with them."""
-        return self.holds_back or bool(self.said_when)
-
 
 def brief_claim(
     claim_id: str,
@@ -105,11 +100,16 @@ def own_words(claim: ScriptClaim, language: str, after: Sequence[ScriptClaim] = 
 
     `after` are the claims of the line that is spoken right before. Without them the words are right in any place.
     """
-    plain, text = _plain(language), claim.text
+    return fronted(claim.text, claim, language, after)
+
+
+def fronted(text: str, claim: ScriptClaim, language: str, after: Sequence[ScriptClaim] = ()) -> str:
+    """A text about the claim, with who says it and from when it is in front, where that has to be said."""
+    plain = _plain(language)
     told_by, disagree = _TOLD.get(plain, _TOLD["en"])
-    when = "" if _is_known_from(after, claim) else _month_to_say(claim, text)
+    when = "" if _is_known_from(after, claim) else _month_to_say(claim, text, language)
     follows = plain == "en" and _PLAIN_OPENING.match(text) is not None  # after a comma, with a small first letter
-    in_when = f"{_IN.get(plain, 'in')} {when}"
+    in_when = _in(when, language)
     if claim.said_by and not _is_said_by(claim.said_by, text):
         if when:
             text = told_by.format(who=f"{claim.said_by} {in_when}", text=text)
@@ -124,10 +124,64 @@ def own_words(claim: ScriptClaim, language: str, after: Sequence[ScriptClaim] = 
     return disagree.format(text=text) if isinstance(claim, BriefClaim) and claim.is_disputed else text
 
 
-def _month_to_say(claim: ScriptClaim, text: str) -> str:
+def without_front(line: str, claims: Sequence[ScriptClaim], language: str) -> str | None:
+    """What a line says behind the words that code put in front of it, with the month or without. None when its front is
+    another one. A line about claims that need no front is all of it."""
+    if not have_one_front(claims):
+        return None
+    claim = claims[0]
+    for after in ((), claims[:1]):
+        for sample in ("§", "The §"):  # the front depends on how the text begins
+            whole = fronted(sample, claim, language, after)
+            opening = sample.partition("§")[0]
+            front = whole[: whole.index("§") - len(opening)]
+            rest = line.removeprefix(front)
+            for text in (rest, rest[:1].upper() + rest[1:]):
+                if text and line.startswith(front) and fronted(text, claim, language, after) == line:
+                    return text
+    return None
+
+
+def have_one_front(claims: Sequence[ScriptClaim]) -> bool:
+    """Whether the same words can stand in front of all of them."""
+    return len({(one.said_by, one.said_when if isinstance(one, BriefClaim) else "") for one in claims}) == 1
+
+
+def names_the_source(text: str, claim: ScriptClaim) -> bool:
+    """Whether a text has the name of who says it, and not from the claim."""
+    words = _WORD.findall(re.sub(r"^the\s+", "", claim.said_by.strip(), flags=re.IGNORECASE))
+    name = re.compile(rf"(?<!\w){r'\W+'.join(map(re.escape, words))}(?!\w)", re.IGNORECASE)
+    return bool(words) and name.search(text) is not None and name.search(claim.text) is None
+
+
+def bare(claims: Iterable[BriefClaim]) -> list[BriefClaim]:
+    """The claims as a text behind the front is compared with them."""
+    return [claim.model_copy(update={"said_by": "", "said_when": ""}) for claim in claims]
+
+
+def _month_to_say(claim: ScriptClaim, text: str, language: str) -> str:
     """The month that a text about this claim has to say and does not."""
     when = claim.said_when if isinstance(claim, BriefClaim) else ""
-    return "" if when and re.search(rf"(?<!\w){re.escape(when)}(?!\w)", text) else when
+    return "" if when and _after_the_month(claim, text, language) is not None else when
+
+
+def _after_the_month(claim: ScriptClaim, text: str, language: str) -> str | None:
+    """The text without the month it was said in, or None when it does not say that."""
+    when = claim.said_when if isinstance(claim, BriefClaim) else ""
+    disagree = _TOLD.get(_plain(language), _TOLD["en"])[1].format(text="")
+    return without_month(claim.said_by, when, _in(when, language), text.removeprefix(disagree)) if when else None
+
+
+def without_months(text: str, claims: Iterable[ScriptClaim], language: str) -> str:
+    """The text without the months from which its sources' words are."""
+    for claim in claims:
+        rest = _after_the_month(claim, text, language)
+        text = text if rest is None else rest
+    return text
+
+
+def _in(when: str, language: str) -> str:
+    return f"{_IN.get(_plain(language), 'in')} {when}"
 
 
 def _is_known_from(after: Sequence[ScriptClaim], claim: ScriptClaim) -> bool:
@@ -140,10 +194,12 @@ def _is_known_from(after: Sequence[ScriptClaim], claim: ScriptClaim) -> bool:
     )
 
 
-def month_left_out(text: str, claims: Iterable[ScriptClaim], after: Sequence[ScriptClaim] = ()) -> str:
+def month_left_out(
+    text: str, claims: Iterable[ScriptClaim], language: str, after: Sequence[ScriptClaim] = ()
+) -> str:
     """The first month that a text leaves out though the line before does not say it either, or nothing."""
     needed = (claim for claim in claims if not _is_known_from(after, claim))
-    return next(filter(None, (_month_to_say(claim, text) for claim in needed)), "")
+    return next(filter(None, (_month_to_say(claim, text, language) for claim in needed)), "")
 
 
 def source_left_out(text: str, claims: Iterable[ScriptClaim]) -> str:
@@ -157,6 +213,26 @@ def speaks_of(text: str, claim: ScriptClaim) -> bool:
     about, told = _content(claim.text), _content(text)
     shared = len(about & told)
     return bool(shared) and (2 * shared >= len(about) or (shared > 1 and 2 * shared >= len(told)))
+
+
+def told_beside(
+    text: str, mine: Sequence[BriefClaim], claims: Sequence[BriefClaim]
+) -> BriefClaim | None:
+    """A claim that needs a front, that this text says too, and that is none of the text's own. The one that it says
+    most of. What its own claims have in common with that one does not count, nor does a claim with the same front."""
+    known = {one.claim_id for one in mine}
+    fronts = {(one.said_by, one.said_when) for one in mine}
+    told, own = _content(text), {word for one in mine for word in _content(one.text)}
+    found = [
+        one
+        for one in claims
+        if (one.said_by or one.said_when)
+        and one.claim_id not in known
+        and (one.said_by, one.said_when) not in fronts
+        and speaks_of(text, one)
+        and (_content(one.text) & told) - own
+    ]
+    return max(found, key=lambda one: len(_content(one.text) & told), default=None)
 
 
 def _content(text: str) -> set[str]:

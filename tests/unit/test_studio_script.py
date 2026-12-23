@@ -31,7 +31,8 @@ SHOTS: list[dict[str, Any]] = [
     {"action": 2, "wanted": "A person checks the weld", "search": ["weld inspection"]},
 ]
 FIRST = ("This arm learned to weld in 40 hours.", [1], 1)
-SECOND = ("Weld News says the plant in Leeds uses twelve arms.", [2], 2)
+SECOND = ("In Leeds the plant uses twelve arms.", [2], 2)
+SECOND_TOLD = "According to Weld News: In Leeds the plant uses twelve arms."
 
 
 def script(*lines: tuple[str, list[int], int], **changes: Any) -> dict[str, Any]:
@@ -63,7 +64,7 @@ def said(video: Production) -> list[str]:
 
 async def test_a_right_script_becomes_the_lines_and_shots(tmp_path: Path) -> None:
     video, world = await written(tmp_path, GOOD)
-    assert said(video) == [FIRST[0], SECOND[0]]
+    assert said(video) == [FIRST[0], SECOND_TOLD]
     assert [line.claim_ids for line in video.lines] == [("c1",), ("c2",)]
     assert [(shot.wanted, shot.search, shot.action, shot.seconds) for shot in video.shots] == [
         ("A robot arm welds a car door", ("robot welding",), 0, 6),
@@ -72,10 +73,10 @@ async def test_a_right_script_becomes_the_lines_and_shots(tmp_path: Path) -> Non
     assert [line.shot_id for line in video.lines] == [shot.shot_id for shot in video.shots]
     assert (video.headline, video.music is not None, len(world.writer.asked("script"))) == ("Robots that weld", True, 1)
     # The writer is asked apart about each line, and only shown the claims that it rests on.
-    # Who says it stands before the claim, or the name would count as something that the line added.
+    # Who says it is put in front by code, so the writer sees it neither there nor here.
     assert [given["claims"] for given in world.writer.asked("same_meaning")] == [
         [CLAIMS[0].text],
-        [f"Weld News says: {CLAIMS[1].text}"],
+        [CLAIMS[1].text],
     ]
 
 
@@ -87,7 +88,7 @@ async def test_a_line_that_fails_once_is_written_again(tmp_path: Path) -> None:
 
 
 async def test_after_two_failures_the_claims_own_words_are_used(tmp_path: Path) -> None:
-    bad = script(("This arm learned to weld in 14 hours.", [1], 1), ("A plant uses twelve arms.", [2], 2))
+    bad = script(("This arm learned to weld in 14 hours.", [1], 1), ("The plant uses 13 arms.", [2], 2))
     video, world = await written(tmp_path, bad)
     assert said(video) == [CLAIMS[0].text, "According to Weld News, the plant in Leeds uses twelve arms."]
     assert [line.claim_ids for line in video.lines] == [("c1",), ("c2",)]
@@ -100,7 +101,7 @@ async def test_a_line_that_says_more_than_its_claims_fails(tmp_path: Path) -> No
         "adds_nothing": "This arm" not in given["line"],
         "added": "a boast",
     }
-    assert said(await write(await world.begin())) == [CLAIMS[0].text, SECOND[0]]
+    assert said(await write(await world.begin())) == [CLAIMS[0].text, SECOND_TOLD]
 
 
 # --- What is not settled
@@ -131,8 +132,8 @@ async def told(folder: Path, *lines: tuple[str, list[int], int], **changes: Any)
     ],
 )
 async def test_what_a_claim_holds_back_is_told_in_its_own_words(tmp_path: Path, line: str) -> None:
-    video, world = await told(tmp_path, (line, [1], 1), ("Weld News says the plant in Leeds uses twelve arms.", [2], 2))
-    assert said(video) == [OWN, "Weld News says the plant in Leeds uses twelve arms."]
+    video, world = await told(tmp_path, (line, [1], 1), SECOND)
+    assert said(video) == [OWN, SECOND_TOLD]
     assert video.lines[0].claim_ids == ("c1",)
     # Code puts the words there, so the writer is neither asked again nor asked about them.
     assert len(world.writer.asked("script")) == 1
@@ -145,9 +146,8 @@ async def test_a_line_on_several_claims_becomes_one_for_each(tmp_path: Path) -> 
 
 
 async def test_a_claim_that_a_later_line_tells_is_not_told_twice(tmp_path: Path) -> None:
-    later = "Weld News says the plant in Leeds uses twelve arms."
-    video, _ = await told(tmp_path, ("Acme replaces welders in Leeds.", [1, 2], 1), (later, [2], 2))
-    assert said(video) == [OWN, later]
+    video, _ = await told(tmp_path, ("Acme replaces welders in Leeds.", [1, 2], 1), SECOND)
+    assert said(video) == [OWN, SECOND_TOLD]
 
 
 async def test_a_bad_line_on_several_plain_claims_loses_none_of_them(tmp_path: Path) -> None:
@@ -194,14 +194,14 @@ async def test_a_short_line_does_not_tell_a_long_and_careful_claim_as_a_fact(
 @pytest.mark.parametrize(
     ("headline", "shown"),
     [
-        ("Robots have replaced all welders", ""),
-        ("Robots Kill Welders At Acme", ""),
-        ("300 robots that weld", ""),
+        ("Robots have replaced all welders", "Robots that weld"),
+        ("Robots Kill Welders At Acme", "Robots that weld"),
+        ("300 robots that weld", "Robots that weld"),
         ("Twelve arms in Leeds", "Twelve arms in Leeds"),
     ],
 )
 async def test_a_headline_does_not_speak_of_it_either(tmp_path: Path, headline: str, shown: str) -> None:
-    """The topic, "Robots that weld", would be next. But both of its words are in the plan too."""
+    """The topic is in the owner's own words and claims nothing, so it may stand there also beside the plan."""
     video, _ = await told(tmp_path, (OWN, [1], 1), headline=headline)
     assert video.headline == shown
 
@@ -219,10 +219,16 @@ async def test_a_headline_that_the_judge_does_not_accept_is_not_used(tmp_path: P
     assert [len(given["claims"]) for given in asked] == [2] and len(world.writer.asked("script")) == 1
 
 
-async def test_a_topic_that_speaks_of_it_is_no_headline(tmp_path: Path) -> None:
-    topic = "Acme expects robots to replace welders"
+@pytest.mark.parametrize(
+    ("topic", "headline"),
+    [
+        ("Acme expects robots to replace 300 welders by 2030", "Acme expects robots to replace 300 welders by 2030"),
+        ("How Acme bribed officials", ""),
+    ],
+)
+async def test_only_a_topic_that_names_a_wrong_is_no_headline(tmp_path: Path, topic: str, headline: str) -> None:
     video, _ = await told(tmp_path, (OWN, [1], 1), topic=topic, headline="Acme replaces welders")
-    assert video.headline == ""
+    assert video.headline == headline
 
 
 async def test_an_accusation_and_its_denial_are_told_together_or_not_at_all(tmp_path: Path) -> None:
@@ -259,9 +265,12 @@ async def test_the_end_of_a_long_claim_is_compared_too(tmp_path: Path) -> None:
     """Its last words can say when it does not hold."""
     text = "The arm welds one door after the other in the hall. " * 11 + "In rain it stops."
     long = ScriptClaim(claim_id="c1", text=text, said_by="Weld News Daily")
-    _, world = await told(tmp_path, ("Weld News Daily says the arm welds.", [1], 1), claims=(long,))
-    (given,) = [one for one in world.writer.asked("same_meaning") if "Daily" in one["line"]]
-    assert given["claims"] == [long.text, "Weld News Daily says this."]
+    video, world = await told(tmp_path, ("The arm welds.", [1], 1), claims=(long,))
+    assert [given["claims"] for given in world.writer.asked("same_meaning")][0] == [long.text]
+    at = step(world.bench, video)
+    await persons_change(at, SetLine(line_id="line-1", text="Weld News Daily says the arm welds."))
+    await write(at)
+    assert world.writer.asked("same_meaning")[-1]["claims"] == [long.text, "Weld News Daily says this."]
 
 
 @pytest.mark.parametrize(("language", "held"), [("ja", True), ("hi-IN", True), ("pt-BR", False)])
@@ -297,7 +306,7 @@ async def test_a_line_without_claims_must_state_no_fact(tmp_path: Path) -> None:
         "adds_nothing": "tired" not in given["line"],
         "added": "that they never get tired",
     }
-    assert said(await write(await world.begin())) == ["Watch this.", FIRST[0], SECOND[0]]
+    assert said(await write(await world.begin())) == ["Watch this.", FIRST[0], SECOND_TOLD]
 
 
 async def test_a_claim_that_does_not_exist_is_not_rested_on(tmp_path: Path) -> None:
@@ -309,7 +318,7 @@ async def test_shots_out_of_order_are_put_right(tmp_path: Path) -> None:
     answer = script((FIRST[0], [1], 2), (SECOND[0], [2], 1), shots=[SHOTS[1], SHOTS[0]])
     video, _ = await written(tmp_path, answer)
     assert [shot.action for shot in video.shots] == [0, 1]
-    assert [(line.text, line.shot_id) for line in video.lines] == [(FIRST[0], "shot-1"), (SECOND[0], "shot-2")]
+    assert [(line.text, line.shot_id) for line in video.lines] == [(FIRST[0], "shot-1"), (SECOND_TOLD, "shot-2")]
 
 
 async def test_an_action_without_a_shot_gets_one(tmp_path: Path) -> None:
@@ -513,6 +522,11 @@ async def test_a_claim_that_was_turned_down_since_holds_the_video(tmp_path: Path
         ("It ships in May, Nvidia said.", "Nvidia", "According to Nvidia, it ships in May, Nvidia said."),
         ("Nvidia said on Monday that it ships.", "Nvidia", "Nvidia said on Monday that it ships."),
         ("It ships in May, according to Nvidia.", "Nvidia", "It ships in May, according to Nvidia."),
+        # A word that opens a sentence has a capital in any case.
+        ("Science shows that arms are fast.", "Science", "According to Science: Science shows that arms are fast."),
+        ("Time says little.", "Time", "According to Time: Time says little."),
+        ("Nature says no.", "nature", "According to nature: Nature says no."),
+        ("According to Science, arms are fast.", "Science", "According to Science, arms are fast."),
     ],
 )
 async def test_who_says_it_is_said_with_it(text: str, said_by: str, line: str) -> None:
@@ -527,7 +541,11 @@ async def test_who_says_it_is_said_with_it(text: str, said_by: str, line: str) -
         ("The plant opened.", "", "March 2025", "en", "In March 2025, the plant opened."),
         ("Acme sells arms.", "", "March 2025", "en", "In March 2025: Acme sells arms."),
         ("CIO says it opened.", "CIO", "March", "en", "In March: CIO says it opened."),
-        ("In March 2025 it opened.", "CIO", "March 2025", "en", "According to CIO: In March 2025 it opened."),
+        ("In May 2026 it opened.", "CIO", "May 2026", "en", "According to CIO in May 2026: In May 2026 it opened."),
+        # The date of what will happen is not the month in which it was said.
+        ("It opens in May 2026.", "CIO", "May 2026", "en", "According to CIO in May 2026: It opens in May 2026."),
+        ("It opens in May 2026.", "", "May 2026", "en", "In May 2026, it opens in May 2026."),
+        ("CIO said in May 2026 that it opens.", "CIO", "May 2026", "en", "CIO said in May 2026 that it opens."),
         ("In March 2025 the plant opened.", "", "March 2025", "en", "In March 2025 the plant opened."),
         ("Das Werk ist offen.", "CIO", "März 2025", "de", "Laut CIO im März 2025: Das Werk ist offen."),
         ("Das Werk ist offen.", "", "März", "de-AT", "Im März: Das Werk ist offen."),
@@ -559,13 +577,14 @@ OLD_TOLD = "In March 2025, the arm learned to weld in 40 hours."
 async def test_the_month_is_put_there_by_code_and_not_shortened_away(tmp_path: Path) -> None:
     fact = brief_claim("c2", FACT.text, "en", said_by=FACT.said_by)
     video, world = await told(tmp_path, FIRST, claims=(OLD, fact), headline="Welding in 40 hours")
-    assert said(video) == [OLD_TOLD]
+    assert said(video) == ["In March 2025, this arm learned to weld in 40 hours."]
     # It has a figure, and a headline has no room for the month that this figure is from.
     assert video.headline != "Welding in 40 hours"
-    world.writer.answers["shorten"] = {"line": "The arm learned to weld in 40 hours."}
+    world.writer.answers["shorten"] = {"line": "It learned to weld in 40 hours."}
     at = step(world.bench, video)
     async with at.scratch() as folder:
-        assert await shorter(at, video, video.lines[0], {"c1": OLD, "c2": fact}, 40, folder) is None
+        short = await shorter(at, video, video.lines[0], {"c1": OLD, "c2": fact}, 45, folder)
+    assert short == "In March 2025, it learned to weld in 40 hours."
 
 
 DATED = [
@@ -594,6 +613,177 @@ async def dated(folder: Path) -> Step:
     at = await world.begin()
     assert said(await write(at)) == IN_ORDER
     return at
+
+
+# --- Lines in the writer's words, with who says it in front
+
+
+FREE = [
+    ("It took the arm 40 hours to learn to weld.", [1], 1),
+    ("Twelve arms work in the plant in Leeds.", [2], 1),
+    ("One door after the other is welded by the arm.", [3], 2),
+    ("The hall stands as tall as a house.", [4], 2),
+]
+FRONTED = [
+    "According to CIO in December 2026: It took the arm 40 hours to learn to weld.",
+    "According to CIO: Twelve arms work in the plant in Leeds.",
+    "According to CIO in May 2026: One door after the other is welded by the arm.",
+    "According to Weld News in May 2026: The hall stands as tall as a house.",
+]
+
+
+async def test_code_says_who_and_when_in_front_of_the_writers_words(tmp_path: Path) -> None:
+    video, world = await told(tmp_path, *FREE, claims=tuple(DATED))
+    assert said(video) == FRONTED
+    (given,) = world.writer.asked("script")
+    assert [set(claim) for claim in given["claims"]] == [{"claim_id", "text", "said_by"}] * 4
+    assert {claim["said_by"] for claim in given["claims"]} == {""} and "never name a source" in given["rule"]
+    assert 5 < given["seconds"] < 8  # of 12, since the words in front take time too
+    # What stands in front is not the writer's, so the judge only sees the rest.
+    asked = [(one["line"], one["claims"]) for one in world.writer.asked("same_meaning")][:4]
+    assert asked == [(line[0], [claim.text]) for line, claim in zip(FREE, DATED, strict=True)]
+    # Nothing of it is changed or refused when the video is planned again.
+    assert (await write(step(world.bench, video))).lines == video.lines
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "CIO says twelve arms work in the plant in Leeds.",
+        "Twelve arms work in the plant in Leeds, says CIO.",
+        "According to CIO, twelve arms work in the plant.",
+        "In the cio report, twelve arms work in the plant.",
+    ],
+)
+async def test_a_writer_that_names_the_source_itself_is_not_used_for_that_line(tmp_path: Path, line: str) -> None:
+    video, world = await told(tmp_path, (line, [2], 1), claims=tuple(DATED))
+    assert said(video) == ["According to CIO in December 2026: The plant in Leeds uses twelve arms."]
+    assert len(world.writer.asked("script")) == 1
+
+
+# --- What another claim says
+
+
+ONE_SOURCE = brief_claim("c1", "The arms weigh less than a person.", "en", said_by="Wired", said_when="March 2025")
+KNOWN = brief_claim("c2", "The plant in Leeds uses twelve arms.", "en", said_when="May 2026")
+WEIGH = "According to Wired in March 2025: The arms weigh less than a person."
+USES = "In May 2026, the plant in Leeds uses twelve arms."
+
+
+@pytest.mark.parametrize("text", [ONE_SOURCE.text, "Arms weigh less than people."])
+async def test_a_line_under_no_claim_that_says_one_rests_on_it(tmp_path: Path, text: str) -> None:
+    video, _ = await told(tmp_path, (text, [], 1), claims=(ONE_SOURCE, KNOWN))
+    assert said(video) == [f"According to Wired in March 2025: {text}"]
+    assert video.lines[0].claim_ids == ("c1",)
+
+
+async def test_it_is_left_out_when_another_line_tells_that_claim(tmp_path: Path) -> None:
+    lines = ("Arms weigh less than people.", [], 1), (ONE_SOURCE.text, [1], 1)
+    video, _ = await told(tmp_path, *lines, claims=(ONE_SOURCE, KNOWN))
+    assert said(video) == [WEIGH]
+
+
+async def test_a_line_under_another_claim_that_says_one_is_told_in_its_own_claims_words(tmp_path: Path) -> None:
+    video, _ = await told(tmp_path, (ONE_SOURCE.text, [2], 1), claims=(ONE_SOURCE, KNOWN))
+    assert said(video) == [USES]
+
+
+async def test_words_that_both_claims_have_do_not_count(tmp_path: Path) -> None:
+    other = brief_claim("c1", "The plant in Leeds uses few arms.", "en", said_by="Wired", said_when="March 2025")
+    video, _ = await told(tmp_path, ("The Leeds plant has twelve arms in use.", [2], 1), claims=(other, KNOWN))
+    assert said(video) == ["In May 2026, the Leeds plant has twelve arms in use."]
+
+
+@pytest.mark.parametrize("claim_ids", [(), ("c2",)])
+@pytest.mark.parametrize("confirms", [False, True])
+async def test_a_person_cannot_say_it_without_its_source_either(
+    tmp_path: Path, claim_ids: tuple[str, ...], confirms: bool
+) -> None:
+    video, world = await told(tmp_path, (KNOWN.text, [2], 1), claims=(ONE_SOURCE, KNOWN))
+    at = step(world.bench, video)
+    text = f"{'In May 2026: ' if claim_ids else ''}{ONE_SOURCE.text}"
+    changes = [SetLine(line_id="line-1", text=text, claim_ids=claim_ids)]
+    await persons_change(at, *changes, *([ConfirmWords(line_id="line-1", text=text)] if confirms else []))
+    with pytest.raises(Held, match="It says what comes from Wired, so it has to rest on that claim"):
+        await write(at)
+
+
+OPENS = brief_claim("c1", "The plant opens next to a school.", "en", said_by="CIO", said_when="December 2026")
+
+
+@pytest.mark.parametrize(
+    ("text", "why"),
+    [
+        ("According to CIO, the plant opens next to a school in December 2026.", "is from December 2026"),
+        ("In December 2026 the plant opens next to a school, according to CIO.", "is from December 2026"),
+        ("According to CIO in December 2026, the plant opens in December 2026.", "the number 2026"),
+        ("CIO said in December 2026 that the plant opens next to a school in 2026.", "the number 2026"),
+        ("CIO said in December 2026 that the plant opens next to a school.", None),
+        ("In December 2026, CIO said the plant opens next to a school.", None),
+    ],
+)
+async def test_the_month_of_the_source_is_not_the_date_of_the_event(
+    tmp_path: Path, text: str, why: str | None
+) -> None:
+    video, world = await told(tmp_path, (OPENS.text, [1], 1), claims=(OPENS,))
+    at = step(world.bench, video)
+    await persons_change(at, SetLine(line_id="line-1", text=text))
+    if why is None:
+        assert said(await write(at)) == [text]
+        # The judge is not shown the month as something that the claim says.
+        assert "2026" not in str(world.writer.asked("same_meaning")[-1])
+    else:
+        with pytest.raises(Held, match=why):
+            await write(at)
+
+
+async def test_a_shorter_line_cannot_bring_the_month_in_as_a_date(tmp_path: Path) -> None:
+    video, world = await told(tmp_path, ("The plant opens right next to a school.", [1], 1), claims=(OPENS,))
+    world.writer.answers["shorten"] = {"line": "It opens in December 2026."}
+    at = step(world.bench, video)
+    async with at.scratch() as folder:
+        assert await shorter(at, video, video.lines[0], {"c1": OPENS}, 70, folder) is None
+
+
+async def test_words_that_add_something_behind_the_front_are_not_used(tmp_path: Path) -> None:
+    lines = ("The arm learned to weld in 14 hours.", [1], 1), ("Twelve arms work well in Leeds.", [2], 2)
+    world = World(tmp_path, script(*lines), claims=tuple(DATED))
+    world.writer.answers["same_meaning"] = lambda given: {"adds_nothing": "well" not in given["line"], "added": "well"}
+    video = await write(await world.begin())
+    assert said(video) == IN_ORDER[:2] and len(world.writer.asked("script")) == 2
+
+
+async def test_a_line_on_several_claims_has_one_front_or_is_told_apart(tmp_path: Path) -> None:
+    same = ("Twelve arms in Leeds learned to weld in 40 hours.", [1, 2], 1)
+    video, _ = await told(tmp_path / "1", same, claims=tuple(DATED))
+    assert said(video) == [f"According to CIO in December 2026: {same[0]}"]
+    video, _ = await told(tmp_path / "2", ("The arm welds doors in a tall hall.", [3, 4], 1), claims=tuple(DATED))
+    assert said(video) == IN_ORDER[2:]
+
+
+async def test_a_line_that_is_too_long_with_its_front_is_told_in_the_claims_words(tmp_path: Path) -> None:
+    line = f"Twelve arms work in {'Leeds ' * 95}plant."
+    assert len(line) < 600 < len(f"According to CIO in December 2026: {line}")
+    video, _ = await told(tmp_path, (line, [2], 1), claims=tuple(DATED))
+    assert said(video) == ["According to CIO in December 2026: The plant in Leeds uses twelve arms."]
+
+
+async def test_only_what_follows_the_front_is_shortened(tmp_path: Path) -> None:
+    video, world = await told(tmp_path, *FREE, claims=tuple(DATED))
+    world.writer.answers["shorten"] = {"line": "Twelve arms work in Leeds."}
+    at, known = step(world.bench, video), {claim.claim_id: claim for claim in DATED}
+    async with at.scratch() as folder:
+        short = await shorter(at, video, video.lines[1], known, 50, folder)
+        assert short == "According to CIO: Twelve arms work in Leeds."
+        assert world.writer.asked("shorten") == [{"line": FREE[1][0], "max_characters": 50 - len("According to CIO: ")}]
+        assert await shorter(at, video, video.lines[1], known, 10, folder) is None  # no room behind the front
+
+
+async def test_a_line_keeps_the_writers_words_when_it_gets_its_month_back(tmp_path: Path) -> None:
+    video, world = await told(tmp_path, *FREE, claims=tuple(DATED))
+    at = step(world.bench, video)
+    await at.save(video.model_copy(update={"lines": video.lines[1:]}))
+    assert said(await write(at)) == [f"According to CIO in December 2026: {FREE[1][0]}", *FRONTED[2:]]
 
 
 async def test_a_month_is_not_said_again_right_after_the_same_source_and_month(tmp_path: Path) -> None:
@@ -678,7 +868,7 @@ async def test_a_person_has_to_say_the_month_too(tmp_path: Path) -> None:
     await persons_change(at, SetLine(line_id="line-1", text="It took 40 hours to learn to weld."))
     with pytest.raises(Held, match="as it was changed. It does not say that this is from March 2025"):
         await write(at)
-    mine = "It took 40 hours to learn to weld, back in March 2025."
+    mine = "In March 2025 it took 40 hours to learn to weld."
     await persons_change(at, SetLine(line_id="line-1", text=mine))
     assert said(await write(at)) == [mine]
 

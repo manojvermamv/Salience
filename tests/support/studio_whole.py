@@ -21,14 +21,14 @@ SCRIPT = {
     "headline": "Robots that weld",
     "lines": [
         {"text": "This arm learned to weld in 40 hours.", "claims": [1], "shot": 1},
-        {"text": "Weld News says the plant in Leeds uses twelve arms.", "claims": [2], "shot": 2},
+        {"text": "The plant in Leeds uses twelve arms.", "claims": [2], "shot": 2},
     ],
     "shots": [
         {"action": 1, "wanted": "A robot arm welds a car door", "search": ["robot welding"]},
         {"action": 2, "wanted": "A person checks the weld", "search": ["weld inspection"]},
     ],
 }
-HEARD = "this arm learned to weld in forty hours well news says the plant in leeds uses 12 arms"
+HEARD = "this arm learned to weld in forty hours according to well news the plant in leeds uses 12 arms"
 
 
 def moving_clips(folder: Path, names: str = "red green blue") -> list[Path]:

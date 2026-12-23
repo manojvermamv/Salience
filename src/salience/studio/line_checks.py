@@ -10,10 +10,15 @@ from salience.studio.jobs import part_name
 from salience.studio.own_words import (
     LONGEST_LINE,
     BriefClaim,
+    bare,
+    fronted,
     month_left_out,
     own_words,
     source_left_out,
     speaks_of,
+    told_beside,
+    without_front,
+    without_months,
 )
 from salience.studio.production import (
     ChangeRecord,
@@ -55,11 +60,38 @@ async def line_fault(
     own = own_words_needed(line.text, mine, claims, video.intent.language, after)
     if own:
         return f"It is about something that is not settled, which may only be said in these words: {_quoted(own)}"
-    fault = code_fault(video, line, mine, after)
+    fault = _beside_fault(line.text, mine, claims, video.intent.language, after)
+    fault = fault or code_fault(video, line, mine, after)
     if fault is not None or any(is_own_words(line.text, claim, video.intent.language, after) for claim in mine):
         return fault
-    more = await added(step, video, line.text, mine, folder)
+    more = await added(step, video, *_behind_the_front(line.text, mine, video.intent.language), folder)
     return None if more is None else shortened(f"It says more than its claims do: {more}.", 300)
+
+
+def _beside_fault(
+    text: str,
+    mine: Sequence[BriefClaim],
+    claims: Sequence[BriefClaim],
+    language: str,
+    after: Sequence[BriefClaim],
+) -> str | None:
+    """Whether a line says a claim that it does not rest on, and so without its source or its month."""
+    if len(mine) == 1 and is_own_words(text, mine[0], language, after):
+        return None
+    other = told_beside(text, mine, claims)
+    if other is None:
+        return None
+    whose = f"comes from {other.said_by}" if other.said_by else f"is from {other.said_when}"
+    return f"It says what {whose}, so it has to rest on that claim: {_quoted([other.text])}"
+
+
+def _behind_the_front(
+    text: str, mine: Sequence[BriefClaim], language: str
+) -> tuple[str, Sequence[BriefClaim]]:
+    """What is left to compare, and with what. Code put the front there from the claims, so it is right by itself, and
+    a name or month in it must not excuse the same one in the rest."""
+    rest = without_front(text, mine, language)
+    return (without_months(text, mine, language), mine) if rest is None else (rest, bare(mine))
 
 
 def is_own_words(text: str, claim: BriefClaim, language: str, after: Sequence[BriefClaim] = ()) -> bool:
@@ -90,14 +122,13 @@ def code_fault(
 ) -> str | None:
     """What can be found without a model: a number or a name that no claim has, or a source or month that is not said.
     When both are missing, the source comes first."""
-    month = "" if source_left_out(line.text, mine) else month_left_out(line.text, mine, after)
+    month = "" if source_left_out(line.text, mine) else month_left_out(line.text, mine, video.intent.language, after)
     if month:
         return f"It does not say that this is from {month}."
-    # A month that has to be said is nothing that the line made up.
-    months = " ".join(claim.said_when for claim in mine)
+    text, mine = _behind_the_front(line.text, mine, video.intent.language)
     # Everything else about this script is right, so whatever is found is about the line.
     alone = ScriptGiven(
-        topic=shortened(f"{months} {video.topic}", 600),
+        topic=video.topic,
         objective="",
         audience="",
         actions=("Anything",),
@@ -106,7 +137,7 @@ def code_fault(
     )
     script = ScriptAnswer(
         headline="",
-        lines=(ScriptLine(text=line.text, claims=tuple(range(1, len(mine) + 1)), shot=1),),
+        lines=(ScriptLine(text=text, claims=tuple(range(1, len(mine) + 1)), shot=1),),
         shots=(ScriptShot(action=1, wanted="Anything", search=()),),
     )
     found = check_script(alone, script, finds_names=capitals_are_names(video))
@@ -133,12 +164,10 @@ async def added(
 def _facts(claim: ScriptClaim) -> tuple[str, ...]:
     """A claim with who says it before it, so that the name in a line does not count as something it added. A claim is
     never cut to make room for that: its end can say when it does not hold."""
-    when = f"In {claim.said_when}, " if isinstance(claim, BriefClaim) and claim.said_when else ""
-    if not claim.said_by and not when:
+    if not claim.said_by:
         return (claim.text,)
-    who = f"{claim.said_by} says" if claim.said_by else "it was said"
-    whole = f"{when}{who}: {claim.text}"
-    return (whole,) if len(whole) <= LONGEST_LINE else (claim.text, f"{when}{who} this.")
+    whole = f"{claim.said_by} says: {claim.text}"
+    return (whole,) if len(whole) <= LONGEST_LINE else (claim.text, f"{claim.said_by} says this.")
 
 
 # --- The lines of a video
@@ -166,10 +195,11 @@ async def check_lines(step: Step, video: Production, claims: Sequence[BriefClaim
             mine = [claims[one - 1] for one in script_line.claims]
             after = before[line.line_id]
             own = own_words_needed(line.text, mine, claims, video.intent.language, after)
+            beside = _beside_fault(line.text, mine, claims, video.intent.language, after)
             if line.line_id not in persons:
                 if own:
                     raise Held(f"What line {number} tells is not settled any more, so plan the video again.")
-                if _leaves_out(line.text, mine, after):
+                if beside or _leaves_out(line.text, mine, video.intent.language, after):
                     raise Held(f"What line {number} tells cannot be said like that any more, so plan the video again.")
                 continue
             await step.pulse.doing(f"Checking the changed line {number}.")
@@ -179,7 +209,7 @@ async def check_lines(step: Step, video: Production, claims: Sequence[BriefClaim
                     f"{_quoted(own)} Take them, or confirm that you answer for your own."
                 )
             # Whoever answers for their own words still cannot bring in a number or a name, or leave out the source.
-            fault = code_fault(video, script_line, mine, after) if own else await line_fault(
+            fault = (beside or code_fault(video, script_line, mine, after)) if own else await line_fault(
                 step, video, script_line, claims, folder, after
             )
             if fault is not None:
@@ -196,17 +226,16 @@ def claims_before(video: Production, claims: Mapping[str, BriefClaim]) -> dict[s
 def told_rightly(
     video: Production, claims: Mapping[str, BriefClaim], fixed: Collection[str]
 ) -> tuple[Line, ...]:
-    """The lines, with the claim's own words for each that cannot be said any more as it is: its claim holds something
-    back by now, or it leaves out its source, or a month that the line before does not say any more. Those in `fixed`
-    stay as they are."""
+    """The lines, brought up to date where one cannot be said any more as it is. One whose claim holds something back by
+    now, or that leaves out its source, gets the claim's own words. One that leaves out a month that the line before
+    does not say any more gets it back in its front. Those in `fixed` stay as they are."""
     before, language = claims_before(video, claims), video.intent.language
     lines = []
     for line in video.lines:
         mine, after = [claims[one] for one in line.claim_ids if one in claims], before[line.line_id]
-        is_ours = len(mine) == 1 and line.line_id not in fixed
-        if is_ours and not is_own_words(line.text, mine[0], language, after):
-            if mine[0].holds_back or _leaves_out(line.text, mine, after):
-                text = own_words(mine[0], language, after)
+        if line.line_id not in fixed:
+            text = _told_now(line.text, mine, language, after)
+            if text != line.text:
                 if len(text) > LONGEST_LINE:
                     raise Held(
                         f"{part_name(video, line_part(line.line_id))} is too long to be told as it has to be now."
@@ -216,17 +245,35 @@ def told_rightly(
     return tuple(lines)
 
 
+def _told_now(text: str, mine: Sequence[BriefClaim], language: str, after: Sequence[BriefClaim]) -> str:
+    holds_back = any(claim.holds_back for claim in mine)
+    if not holds_back and not _leaves_out(text, mine, language, after):
+        return text
+    if len(mine) == 1 and is_own_words(text, mine[0], language, after):
+        return text
+    rest = None if holds_back else without_front(text, mine, language)
+    told = fronted(rest, mine[0], language, after) if rest is not None else ""
+    if told and len(told) <= LONGEST_LINE:
+        return told
+    return own_words(mine[0], language, after) if len(mine) == 1 else text  # `check_lines` tells of the others
+
+
 def says_who_and_when(video: Production, claims: Mapping[str, BriefClaim]) -> bool:
     """Whether every line names its sources, and its months where they have to be said."""
     before = claims_before(video, claims)
     return not any(
-        _leaves_out(line.text, [claims[one] for one in line.claim_ids if one in claims], before[line.line_id])
+        _leaves_out(
+            line.text,
+            [claims[one] for one in line.claim_ids if one in claims],
+            video.intent.language,
+            before[line.line_id],
+        )
         for line in video.lines
     )
 
 
-def _leaves_out(text: str, mine: Sequence[BriefClaim], after: Sequence[BriefClaim]) -> bool:
-    return bool(source_left_out(text, mine) or month_left_out(text, mine, after))
+def _leaves_out(text: str, mine: Sequence[BriefClaim], language: str, after: Sequence[BriefClaim]) -> bool:
+    return bool(source_left_out(text, mine) or month_left_out(text, mine, language, after))
 
 
 def _quoted(texts: Iterable[str]) -> str:

@@ -60,8 +60,8 @@ async def test_the_plan_says_who_makes_what_and_that_it_is_free(tmp_path: Path) 
         ("A person checks the weld", "Stand-in shot", 6.0),
     ]
     assert [(line["text"], line["claim_ids"], line["tool"]) for line in plan["lines"]] == [
-        (SCRIPT["lines"][0]["text"], ["c1"], "Stand-in voice"),  # type: ignore[index]
-        (SCRIPT["lines"][1]["text"], ["c2"], "Stand-in voice"),  # type: ignore[index]
+        (TOLD[0], ["c1"], "Stand-in voice"),
+        (TOLD[1], ["c2"], "Stand-in voice"),
     ]
     assert plan["lines"][1]["start_ms"] == 6000
     assert (plan["music"]["tool"], plan["headline"]) == ("Stand-in music", "Robots that weld")
@@ -80,7 +80,8 @@ def paid(limit: int) -> dict[str, Any]:
     return {"settings": VideoSettings(tools=tools, item_limit_micros=DOLLAR), "limit": limit}
 
 
-LETTERS = sum(len(line["text"]) for line in SCRIPT["lines"])  # type: ignore[attr-defined,index]
+TOLD = ["This arm learned to weld in 40 hours.", "According to Weld News, the plant in Leeds uses twelve arms."]
+LETTERS = sum(map(len, TOLD))
 
 
 async def test_a_paid_voice_is_priced_and_not_used(tmp_path: Path) -> None:
@@ -88,7 +89,7 @@ async def test_a_paid_voice_is_priced_and_not_used(tmp_path: Path) -> None:
     maker, step = await world.written(**paid(100 * LETTERS))
     plan = await maker.price(step)
     assert plan["price_micros"] == plan["limit_micros"] == 100 * LETTERS
-    assert [line["price_micros"] for line in plan["lines"]] == [3700, 5100]
+    assert [line["price_micros"] for line in plan["lines"]] == [3700, 6000]
     assert await step.takes() == ()
 
 
@@ -138,7 +139,7 @@ async def test_a_plan_above_the_limit_is_refused_with_both_amounts(tmp_path: Pat
     with pytest.raises(Held) as held:
         await maker.price(step)
     assert str(held.value) == (
-        "One take of everything would cost up to $0.0088, but only $0.008799 may be spent on this video."
+        "One take of everything would cost up to $0.0097, but only $0.009699 may be spent on this video."
     )
 
 

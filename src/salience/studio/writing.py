@@ -33,7 +33,15 @@ class _Model(BaseModel):
 class ScriptClaim(_Model):
     claim_id: str = Field(min_length=1)
     text: Text
-    said_by: str = Field(default="", max_length=200)  # who a line must name when it uses this claim; empty for nobody
+    # Who a line must name when it uses this claim; empty for nobody. Always empty for a writer of scripts, whose lines
+    # get the name in front afterwards.
+    said_by: str = Field(default="", max_length=200)
+
+
+LEFT_TO_CODE = (
+    "Write only what is told. Who says a claim, and from which month it is, is put in front of its line afterwards, so "
+    "never name a source or a month yourself, and do not write that something was said or reported."
+)
 
 
 class ScriptGiven(_Model):
@@ -46,6 +54,7 @@ class ScriptGiven(_Model):
     seconds: float = Field(gt=0, le=600)
     style: str = Field(default="", max_length=400)
     pace: Literal["calm", "steady", "brisk"] = "steady"
+    rule: str = LEFT_TO_CODE  # for a writer that takes instructions
 
 
 class ScriptLine(_Model):
@@ -215,6 +224,17 @@ _SAYS = (
 _BY = r"according to|laut|selon|d['’]après|según|secondo|segundo"
 
 
+# Sources whose names are ordinary words too. At the start of a sentence such a word has a capital in any case, so
+# "Science shows that ..." names nobody.
+_ORDINARY = frozenset(
+    "ars atlantic billboard bild business capital conversation edge entrepreneur esquire express focus forbes fortune "
+    "guardian health hill independent information insider journal life local mail make mashable mirror money monde "
+    "mundo nature news observer outside país paper people point politico post press punch quartz science sciences "
+    "scientists slate spiegel standard stern sun technology telegraph time times tribune variety verge vogue "
+    "wallpaper week welt wire wired zeit".split()
+)
+
+
 def _is_said_by(speaker: str, text: str) -> bool:
     """Whether a text plainly gives this name as the one who says it, in one of two forms: it begins with the name and
     a word for saying, or has "according to" before the name.
@@ -222,12 +242,41 @@ def _is_said_by(speaker: str, text: str) -> bool:
     Names are compared as they are written, since "wired networks" are not Wired. Anything else that looks like it can
     be about somebody else, and to name a source twice is a small fault beside leaving it out.
     """
-    name = r"\W+".join(map(re.escape, _words(re.sub(r"^[Tt]he\s+", "", speaker.strip()))))
-    if not name:
-        return False
-    begins = rf"^\W*(?:[Tt]he\s+)?{name}\s+(?:also\s+)?(?:{_SAYS})(?!\w)"
-    by = rf"(?<!\w)(?i:{_BY})\s+(?:[Tt]he\s+)?{name}(?!\w|['’]s?\b)"
-    return re.search(f"{begins}|{by}", text) is not None
+    return any(re.search(form, text) for form in _ways_to_name(speaker))
+
+
+def _ways_to_name(speaker: str) -> tuple[str, ...]:
+    words = _words(re.sub(r"^[Tt]he\s+", "", speaker.strip()))
+    if not words:
+        return ()
+    name = rf"(?:[Tt]he\s+)?{r'\W+'.join(map(re.escape, words))}"
+    by = rf"(?<!\w)(?i:{_BY})\s+{name}(?!\w|['’]s?\b)"
+    # Letters that no ordinary word has at the start of a sentence, such as in "CIO" and "TIME", make it a name.
+    is_ordinary = len(words) == 1 and words[0].casefold() in _ORDINARY and words[0][1:].islower()
+    return (by,) if is_ordinary else (by, rf"^\W*{name}\s+(?:also\s+)?(?:{_SAYS})(?!\w)")
+
+
+def without_month(speaker: str, when: str, in_when: str, text: str) -> str | None:
+    """The text without the month from which its source's words are, or None when it does not say that: beside who says
+    it, or for a claim of nobody's at the very start. Anywhere else a month is the date of what happened.
+
+    `in_when` is the month as it is said, such as "in May 2026".
+    """
+    month = rf"(?i:{re.escape(in_when.removesuffix(when))}){re.escape(when)}(?!\w)"
+    if not speaker:
+        return _opened(text, re.match(rf"^\W*{month}\s*[,:]?\s*", text))
+    for form in _ways_to_name(speaker):
+        if beside := re.search(rf"(?:{form})(?P<month>,?\s+{month})", text):
+            return text[: beside.start("month")] + text[beside.end("month") :]
+        bare = form.removeprefix(r"^\W*")
+        if re.match(rf"^\W*{month}\s*[,:]?\s*{bare}", text):
+            return _opened(text, re.match(rf"^\W*{month}\s*[,:]?\s*", text))
+    return None
+
+
+def _opened(text: str, front: re.Match[str] | None) -> str | None:
+    """What follows the front, as a sentence of its own."""
+    return None if front is None else text[front.end() :][:1].upper() + text[front.end() + 1 :]
 
 
 def _names(text: str) -> Iterator[str]:
