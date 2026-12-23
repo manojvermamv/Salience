@@ -11,29 +11,19 @@ from datetime import UTC, datetime
 from email.utils import format_datetime
 from pathlib import Path
 from typing import Any
-from uuid import uuid4
 
 import httpx
 import psycopg
 import pytest
-from temporalio.client import Client
 
 from salience.agents.execution import AgentExecutionContext, AgentInvocation
-from salience.agents.fixtures import fixture_agent_service
 from salience.agents.intelligence import ResearchAgentRuntime
-from salience.api.app import create_app
 from salience.api.dependencies import TemporalControlPlane
-from salience.base.runtime import BaseRuntime, postgres_runtime
-from salience.creative.repository import CreativeRepository
-from salience.intelligence.repository import IntelligenceRepository
-from salience.research.contracts import ResearchConnector, ResearchFinding, VideoResearchRequest
+from salience.base.runtime import BaseRuntime
+from salience.research.contracts import ResearchFinding, VideoResearchRequest
 from salience.research.relevance import CommandRelevanceJudge, RelevanceJudge, RelevanceTopic
 from salience.research.rss import ConfiguredRssResearchConnector
-from salience.workflows.creative import CreativeWorkflowState
-from salience.workflows.intelligence import IntelligenceWorkflowState
-from salience.workflows.jobs import WorkflowScenarioState
-from salience.workflows.persistence import CanonicalJobStore
-from salience.workflows.worker import build_deployable_worker
+from support.base_stack import BaseStack, approve, base_stack, drive, start_run
 from support.video_fixtures import (
     VIDEO_INTENT,
     ScriptedJudge,
@@ -42,20 +32,9 @@ from support.video_fixtures import (
     judge_program,
 )
 
-TOKEN = "base-video-test"
 TOPIC_ONLY = "This cycle's research source cannot search for a video's topic, so there was no text to draft claims from."
 NO_FINDINGS = "Research found nothing for this topic, so there were no claims to check."
 FETCH_REFUSED = "The research step did not finish: source request failed with HTTP 403."
-HEADERS = {"Authorization": f"Bearer {TOKEN}", "X-Salience-Scopes": "control:read,control:write"}
-
-
-@dataclass
-class BaseStack:
-    http: httpx.AsyncClient
-    runtime: BaseRuntime
-    plane: TemporalControlPlane
-    workspace_id: str
-    program_id: str
 
 
 @dataclass
@@ -66,81 +45,17 @@ class VideoRun:
     cycle: dict[str, Any]
 
 
-async def _drive(runtime: BaseRuntime, cycle_id: str, timeout: float = 120.0) -> None:
-    """Advance one cycle the way the background runner does, until it stops moving on its own."""
-    deadline = asyncio.get_running_loop().time() + timeout
-    while True:
-        cycle = await runtime.orchestrator.run_until_blocked(cycle_id)
-        if cycle.state != "running":
-            return
-        assert asyncio.get_running_loop().time() < deadline, f"cycle still running at {cycle.stage}"
-        await asyncio.sleep(0.5)
-
-
-@asynccontextmanager
-async def base_stack(
-    niche: str,
-    research_connector: ResearchConnector | None = None,
-    relevance_judge: RelevanceJudge | None = None,
-) -> AsyncIterator[BaseStack]:
-    """The API with the base on Postgres and Temporal, a worker, and a fresh workspace with one program."""
-    database_url = os.environ["TEST_DATABASE_URL"]
-    target = os.environ["TEST_TEMPORAL_TARGET"]
-    queue = f"base-e2e-{uuid4()}"
-    temporal = await Client.connect(target)
-    store = CanonicalJobStore(database_url)
-    repository = IntelligenceRepository(database_url)
-    plane = TemporalControlPlane(database_url=database_url, temporal_target=target, task_queue=queue)
-    runtime = postgres_runtime(plane, database_url.replace("postgresql://", "postgresql+asyncpg://"))
-    app = create_app(control_token=TOKEN, control_plane=plane, base_runtime=runtime)
-    # One queue serves research and creative runs, as the deployable worker does.
-    worker = build_deployable_worker(
-        temporal,
-        task_queue=queue,
-        dummy_state=WorkflowScenarioState(),
-        intelligence_state=IntelligenceWorkflowState(
-            store=store,
-            repository=repository,
-            agents=fixture_agent_service(research_connector=research_connector, relevance_judge=relevance_judge),
-        ),
-        creative_state=CreativeWorkflowState(
-            store=store,
-            intelligence_repository=repository,
-            creative_repository=CreativeRepository(database_url),
-            agents=fixture_agent_service(),
-        ),
-    )
-    async with worker, httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://test", headers=HEADERS
-    ) as http:
-        workspace = (await http.post("/v1/workspaces", json={"slug": queue, "display_name": queue})).json()
-        wid = workspace["workspace_id"]
-        program = (
-            await http.post(f"/v1/workspaces/{wid}/programs", json={"slug": "loop", "niche": niche, "name": niche})
-        ).json()
-        yield BaseStack(
-            http=http, runtime=runtime, plane=plane, workspace_id=wid, program_id=program["content_program_id"]
-        )
-
-
-async def _start_run(stack: BaseStack, niche: str, **body: Any) -> str:
-    """Start a one-off run through POST /v1/base/runs; returns its cycle id."""
-    started = await stack.http.post(
-        "/v1/base/runs",
-        json={"workspace_id": stack.workspace_id, "content_program_id": stack.program_id, "niche": niche, **body},
-    )
-    assert started.status_code == 202, started.text
-    return str(started.json()["cycle"]["cycle_id"])
-
-
 @asynccontextmanager
 async def video_run() -> AsyncIterator[VideoRun]:
     """A draft, zero-spend one-off run with a video intent, started through POST /v1/base/runs and driven."""
     async with base_stack("Desk Plant Care", desk_plant_rss_connector(), desk_plant_judge()) as stack:
-        cycle_id = await _start_run(
+        cycle_id = await start_run(
             stack, "Desk Plant Care", mode="draft", max_cycle_spend_micros=0, video_intent=VIDEO_INTENT
         )
-        await _drive(stack.runtime, cycle_id)
+        await drive(stack.runtime, cycle_id)
+        # Nothing compares claims with other sources on this stack, so a person is asked, whatever the mode.
+        await approve(stack, cycle_id, "evidence")
+        await drive(stack.runtime, cycle_id)
         cycle = (await stack.http.get(f"/v1/base/cycles/{cycle_id}")).json()
         yield VideoRun(http=stack.http, runtime=stack.runtime, plane=stack.plane, cycle=cycle)
 
@@ -201,10 +116,10 @@ async def test_video_intent_run_reaches_creative_and_holds_with_a_production_pla
 async def test_offline_video_run_says_its_source_cannot_search_the_topic() -> None:
     # The offline fixture source has no structured video search, so research has no excerpt to draft claims from.
     async with base_stack("Desk Plant Care") as stack:
-        cycle_id = await _start_run(
+        cycle_id = await start_run(
             stack, "Desk Plant Care", mode="draft", max_cycle_spend_micros=0, video_intent=VIDEO_INTENT
         )
-        await _drive(stack.runtime, cycle_id)
+        await drive(stack.runtime, cycle_id)
         cycle = (await stack.http.get(f"/v1/base/cycles/{cycle_id}")).json()
         summaries = [entry["summary"] for entry in cycle["timeline"]]
         # Held at the evidence gate with why; nothing is asked and no brief is written.
@@ -229,10 +144,10 @@ class _EmptyVideoConnector:
 async def test_video_run_whose_research_finds_nothing_says_so() -> None:
     # The workflow refuses research that found nothing; the hold says so instead of the refusal code.
     async with base_stack("Desk Plant Care", _EmptyVideoConnector()) as stack:
-        cycle_id = await _start_run(
+        cycle_id = await start_run(
             stack, "Desk Plant Care", mode="draft", max_cycle_spend_micros=0, video_intent=VIDEO_INTENT
         )
-        await _drive(stack.runtime, cycle_id)
+        await drive(stack.runtime, cycle_id)
         cycle = (await stack.http.get(f"/v1/base/cycles/{cycle_id}")).json()
         summaries = [entry["summary"] for entry in cycle["timeline"]]
         assert (cycle["state"], cycle["stage"]) == ("held", "research"), summaries[-1]
@@ -262,11 +177,11 @@ def _refused_search() -> ConfiguredRssResearchConnector:
 @pytest.mark.asyncio
 async def test_video_run_whose_research_fetch_fails_is_held_at_once_with_the_cause() -> None:
     async with base_stack("Desk Plant Care", _refused_search()) as stack:
-        cycle_id = await _start_run(
+        cycle_id = await start_run(
             stack, "Desk Plant Care", mode="draft", max_cycle_spend_micros=0, video_intent=VIDEO_INTENT
         )
         # Held as soon as the run fails, not after the 15-minute deadline.
-        await _drive(stack.runtime, cycle_id, timeout=30)
+        await drive(stack.runtime, cycle_id, timeout=30)
         cycle = (await stack.http.get(f"/v1/base/cycles/{cycle_id}")).json()
         summaries = [entry["summary"] for entry in cycle["timeline"]]
         assert (cycle["state"], cycle["stage"]) == ("held", "research"), summaries[-1]
@@ -279,7 +194,7 @@ async def test_video_run_whose_research_fetch_fails_is_held_at_once_with_the_cau
         # The failed run has ended, so resume starts a new research attempt.
         resumed = await stack.http.post(f"/v1/base/cycles/{cycle_id}/resume")
         assert resumed.status_code == 200, resumed.text
-        await _drive(stack.runtime, cycle_id, timeout=30)
+        await drive(stack.runtime, cycle_id, timeout=30)
         cycle = (await stack.http.get(f"/v1/base/cycles/{cycle_id}")).json()
         assert (cycle["state"], cycle["stage"]) == ("held", "research")
         assert cycle["timeline"][-1]["summary"] == FETCH_REFUSED
@@ -408,12 +323,21 @@ def _stored(program_id: str) -> tuple[list[str], list[tuple[str, list[str]]]]:
     return [uri for (uri,) in evidence], [(text, uris) for text, uris in claims]
 
 
-async def _edge_cycle(stack: BaseStack, *, video: bool = True, mode: str = "draft") -> dict[str, Any]:
-    """Start a one-off run on the topic, drive it until it stops, and return its cycle."""
-    cycle_id = await _start_run(
+async def _edge_cycle(
+    stack: BaseStack, *, video: bool = True, mode: str = "draft", approved: bool = False
+) -> dict[str, Any]:
+    """Start a one-off run on the topic, drive it until it stops, and return its cycle.
+
+    Nothing compares claims with other sources on this stack, so an automated goal whose sources were judged asks a
+    person about its claims; with `approved` the owner says yes.
+    """
+    cycle_id = await start_run(
         stack, NICHE, mode=mode, max_cycle_spend_micros=0, **({"video_intent": VIDEO_INTENT} if video else {})
     )
-    await _drive(stack.runtime, cycle_id)
+    await drive(stack.runtime, cycle_id)
+    if approved:
+        await approve(stack, cycle_id, "evidence")
+        await drive(stack.runtime, cycle_id)
     return dict((await stack.http.get(f"/v1/base/cycles/{cycle_id}")).json())
 
 
@@ -430,7 +354,7 @@ async def test_only_a_source_about_the_topic_becomes_evidence_and_a_claim(
     judge: Callable[[Path], RelevanceJudge], judge_id: str, meaning: str, tmp_path: Path
 ) -> None:
     async with base_stack(NICHE, _fixed_feed(ADVANTAGE, COMPUTING), judge(tmp_path)) as stack:
-        cycle = await _edge_cycle(stack)
+        cycle = await _edge_cycle(stack, approved=True)
 
         # The cycle went on past research, to where a video run stops on this stack.
         assert (cycle["state"], cycle["stage"]) == ("held", "creative"), cycle["timeline"][-1]["summary"]
@@ -537,7 +461,7 @@ async def test_research_with_no_source_to_use_is_held_and_stores_nothing(
         # The refused run has ended, so a resume researches again; nothing has changed, so neither does the answer.
         resumed = await stack.http.post(f"/v1/base/cycles/{cycle['cycle_id']}/resume")
         assert resumed.status_code == 200, resumed.text
-        await _drive(stack.runtime, cycle["cycle_id"])
+        await drive(stack.runtime, cycle["cycle_id"])
         cycle = (await stack.http.get(f"/v1/base/cycles/{cycle['cycle_id']}")).json()
         assert (cycle["state"], cycle["stage"]) == ("held", "research")
         assert cycle["timeline"][-1]["summary"] == sentence
@@ -550,7 +474,7 @@ async def test_research_with_no_source_to_use_is_held_and_stores_nothing(
 async def test_a_goal_without_a_video_intent_uses_only_sources_about_its_topic() -> None:
     judge = ScriptedJudge(lambda source: "sensors" in source.text)
     async with base_stack(NICHE, _fixed_feed(ADVANTAGE, COMPUTING), judge) as stack:
-        cycle = await _edge_cycle(stack, video=False)
+        cycle = await _edge_cycle(stack, video=False, approved=True)
 
         summaries = [entry["summary"] for entry in cycle["timeline"]]
         assert cycle["state"] == "completed", summaries[-1]
@@ -629,7 +553,7 @@ async def test_a_judged_claim_does_not_rest_on_evidence_from_before_sources_were
 
         # The same headline comes first again, which on an ordinary topic proposes the same claim again.
         upgrade.done = True
-        new = await _edge_cycle(stack, video=False)
+        new = await _edge_cycle(stack, video=False, approved=True)
         summaries = [entry["summary"] for entry in new["timeline"]]
         assert new["state"] == "completed", summaries[-1]
         assert (
@@ -712,7 +636,7 @@ async def test_a_claim_approved_before_sources_were_judged_is_asked_about_once_m
 async def _approve_through(stack: BaseStack, cycle_id: str, gates: tuple[str, ...]) -> dict[str, Any]:
     """Drive the cycle, the owner approving each gate in turn as it waits there; returns the cycle at the end."""
     for gate in gates:
-        await _drive(stack.runtime, cycle_id)
+        await drive(stack.runtime, cycle_id)
         cycle = (await stack.http.get(f"/v1/base/cycles/{cycle_id}")).json()
         assert cycle["state"] == "waiting", cycle["timeline"][-1]["summary"]
         approval = (await stack.http.get(f"/v1/base/approvals/{cycle['pending_approval_id']}")).json()
@@ -722,7 +646,7 @@ async def _approve_through(stack: BaseStack, cycle_id: str, gates: tuple[str, ..
             json={"action": "approve", "reason": "Checked", "subject_sha256": approval["subject_sha256"]},
         )
         assert decided.status_code == 200, decided.text
-    await _drive(stack.runtime, cycle_id)
+    await drive(stack.runtime, cycle_id)
     return dict((await stack.http.get(f"/v1/base/cycles/{cycle_id}")).json())
 
 
@@ -730,7 +654,7 @@ async def _approve_through(stack: BaseStack, cycle_id: str, gates: tuple[str, ..
 async def test_ordinary_cycle_runs_research_once() -> None:
     niche = "Urban gardening"
     async with base_stack(niche) as stack:
-        cycle_id = await _start_run(stack, niche, mode="approval", max_cycle_spend_micros=0)
+        cycle_id = await start_run(stack, niche, mode="approval", max_cycle_spend_micros=0)
         cycle = await _approve_through(stack, cycle_id, ("evidence", "create"))
         summaries = [entry["summary"] for entry in cycle["timeline"]]
         assert cycle["state"] == "completed", summaries[-1]
@@ -747,12 +671,12 @@ async def test_ordinary_cycle_runs_research_once() -> None:
 async def test_second_ordinary_cycle_finds_its_claim_already_checked_by_owner() -> None:
     niche = "Urban gardening"
     async with base_stack(niche) as stack:
-        first_id = await _start_run(stack, niche, mode="approval", max_cycle_spend_micros=0)
+        first_id = await start_run(stack, niche, mode="approval", max_cycle_spend_micros=0)
         first = await _approve_through(stack, first_id, ("evidence", "create"))
         assert first["state"] == "completed", first["timeline"][-1]["summary"]
         # The next cycle's research proposes the same claim again (same topic, same claim row), which the
         # owner already checked: the evidence gate asks nothing and the brief requires that claim.
-        second_id = await _start_run(stack, niche, mode="approval", max_cycle_spend_micros=0)
+        second_id = await start_run(stack, niche, mode="approval", max_cycle_spend_micros=0)
         second = await _approve_through(stack, second_id, ("create",))
         summaries = [entry["summary"] for entry in second["timeline"]]
         assert second["state"] == "completed", summaries[-1]

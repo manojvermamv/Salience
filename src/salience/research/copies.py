@@ -21,8 +21,7 @@ def groups(articles: Sequence[Article]) -> tuple[int, ...]:
     One source are copies of each other, pages of one publisher, and articles that rest on the same outlet's report,
     with that outlet's own. It goes on through others: what is one with a second is one with the second's others.
     """
-    word_groups = [_word_groups(article.text) for article in articles]
-    credits = [" ".join(_words(article.credit)) for article in articles]
+    copies = word_copies(articles)
     published_by = [_publishers(article) for article in articles]
     publishers = frozenset[str]().union(*published_by)
     rests_on = [
@@ -32,18 +31,29 @@ def groups(articles: Sequence[Article]) -> tuple[int, ...]:
     companies = [frozenset({company_credited(article.credit)} - {""}) for article in articles]
     group = list(range(len(articles)))
     for first, second in combinations(range(len(articles)), 2):
-        needed = _COPY_WITH_SAME_CREDIT if credits[first] and credits[first] == credits[second] else _COPY
         has_same_origin = (
             (published_by[first] | rests_on[first]) & (published_by[second] | rests_on[second])
             # A release printed elsewhere, and its company's own page.
             or companies[first] & published_by[second]
             or companies[second] & published_by[first]
         )
-        if has_same_origin or _shared(word_groups[first], word_groups[second]) >= needed:
+        if has_same_origin or (first, second) in copies:
             joined, left = group[first], group[second]
             group = [joined if number == left else number for number in group]
     numbers: dict[int, int] = {}
     return tuple(numbers.setdefault(number, len(numbers)) for number in group)
+
+
+def word_copies(articles: Sequence[Article]) -> frozenset[tuple[int, int]]:
+    """The pairs of places, the lower one first, whose articles are mostly the same words."""
+    word_groups = [_word_groups(article.text) for article in articles]
+    credits = [" ".join(_words(article.credit)) for article in articles]
+    found = set()
+    for first, second in combinations(range(len(articles)), 2):
+        needed = _COPY_WITH_SAME_CREDIT if credits[first] and credits[first] == credits[second] else _COPY
+        if _shared(word_groups[first], word_groups[second]) >= needed:
+            found.add((first, second))
+    return frozenset(found)
 
 
 def _publishers(article: Article) -> frozenset[str]:
@@ -51,7 +61,9 @@ def _publishers(article: Article) -> frozenset[str]:
     site of a news search would be "google", which many articles are about."""
     if article.state != "read" or not article.publisher:
         return frozenset()
-    return names_of_publisher(article.publisher, article.address)
+    # By the name it gives itself. Two sites with the same one are taken for one, which can only cost support: what
+    # contradicts a claim is looked for in its own group too.
+    return names_of_publisher(article.calls_itself or article.publisher, article.address)
 
 
 def _shared(first: frozenset[tuple[str, ...]], second: frozenset[tuple[str, ...]]) -> float:

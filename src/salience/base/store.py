@@ -17,7 +17,7 @@ from salience.base.contracts import (
     Mode,
     subject_digest,
 )
-from salience.base.payloads import ClaimRecord, Detail, Subject
+from salience.base.payloads import ClaimRecord, Detail, Subject, proof_of
 
 
 def _copy_approval(approval: Approval) -> Approval:
@@ -376,7 +376,13 @@ class InMemoryEvidence:
         self.contradicted: set[str] = set()
 
     def add(
-        self, workspace_id: str, program_id: str, text: str, supporting: int = 1, contradicting: int = 0
+        self,
+        workspace_id: str,
+        program_id: str,
+        text: str,
+        supporting: int = 1,
+        contradicting: int = 0,
+        proof: dict[str, Any] | None = None,
     ) -> str:
         claim_id = str(uuid4())
         self._claims[claim_id] = {
@@ -386,6 +392,7 @@ class InMemoryEvidence:
             "text": text,
             "supporting": supporting,
             "contradicting": contradicting,
+            "proof": proof,
         }
         return claim_id
 
@@ -409,6 +416,7 @@ class InMemoryEvidence:
                 reviewed_by=self.reviewed_by.get(claim_id) if claim_id in self.verified else None,
                 supporting=c["supporting"],
                 contradicting=c["contradicting"],
+                **proof_of(c["proof"]),
             )
             for claim_id, c in self._claims.items()
             if claim_id in named and self._owned(workspace_id, content_program_id, claim_id)

@@ -1,0 +1,928 @@
+"""Claims are exact words from articles that were read, labelled by the independent sources that bear them out."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import logging
+from collections.abc import Sequence
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import pytest
+
+from salience.intelligence.briefs import ContentBriefAssembler
+from salience.intelligence.claims import (
+    ClaimVerification,
+    claim_fingerprint,
+    claim_source,
+    not_checked_claims,
+    propose_excerpt_claims,
+    proven_claims,
+)
+from salience.intelligence.contracts import ClaimInput, OpportunityInput, PackageInput
+from salience.intelligence.video_intent import VideoIntent
+from salience.research import proof, proving
+from salience.research.claim_judge import ClaimJudgeUnavailable, ClaimVerdict
+from salience.research.claim_words import words_of
+from salience.research.proving import FoundSource, KnownArticle, Proven, prove
+from salience.research.relevance import RelevanceTopic
+from support.claim_fixtures import FORBIDDEN, ScriptedClaimJudge, ScriptedReader, article, not_read
+
+TOPIC = RelevanceTopic("Edge AI chips", "Explain chips for edge AI", "en")
+PLANT = "Acme opened a chip plant in Ghent on Monday."
+SAME = "The chip plant that Acme opened in Ghent on Monday employs 300 people."
+OTHER = "The mayor of Ghent told a crowd that Acme has no chip plant there and opened none on Monday."
+CAMERAS = "Birch Optics sold 40,000 smart cameras to farms in Kenya last year."
+DAY = datetime(2026, 2, 28, tzinfo=UTC)
+SENSORS = "Dorval Systems shipped its first soil sensors to growers in Peru."
+
+
+def found(*articles: Any, **changes: Any) -> list[FoundSource]:
+    """The sources these articles are read from, the first the most recent."""
+    # Months old, as much of what a search gives is.
+    newest = datetime(2026, 3, 1, tzinfo=UTC)
+    return [
+        replace(FoundSource(a.address, a.title, "", newest - timedelta(days=place)), **changes)
+        for place, a in enumerate(articles)
+    ]
+
+
+async def proved(*articles: Any, judge: ScriptedClaimJudge, **options: Any) -> Proven:
+    return await prove(TOPIC, found(*articles), judge=judge, reader=ScriptedReader(*articles), **options)
+
+
+def says(**words: ClaimVerdict) -> Any:
+    """What a passage does to any claim, by a word that is in it."""
+    return lambda claim, passage: next((verdict for word, verdict in words.items() if word in passage), "neither")
+
+
+@pytest.mark.asyncio
+async def test_a_claim_is_the_articles_exact_words() -> None:
+    typed = "Acme\u00a0opened a “smart” chip plant in Ghent on Monday."
+    verge = article("The Verge", "Chips are small.", f"{typed} It is big.")
+    result = await proved(verge, judge=ScriptedClaimJudge("Ghent"))
+
+    (claim,) = result.claims
+    assert claim.quote == typed and claim.quote in verge.text
+    # Read by a person, so with plain spaces.
+    assert claim.text == "Acme opened a “smart” chip plant in Ghent on Monday."
+    assert (claim.label, claim.article, claim.judge_id) == ("one_source", 0, "scripted-claims")
+    assert [(result.articles[s.article].publisher, s.verdict) for s in claim.sources] == [("The Verge", "supports")]
+
+
+@pytest.mark.asyncio
+async def test_a_second_independent_source_confirms_a_claim() -> None:
+    judge = ScriptedClaimJudge("opened a chip", bears=says(employs="supports"))
+    result = await proved(article("The Verge", PLANT), article("Wired", SAME), judge=judge)
+
+    (claim,) = result.claims
+    assert claim.label == "confirmed"
+    assert [(s.article, s.verdict) for s in claim.sources] == [(0, "supports"), (1, "supports")]
+    assert judge.compared == [(PLANT, (SAME,))]
+
+
+@pytest.mark.asyncio
+async def test_five_articles_from_one_release_count_as_one_source() -> None:
+    release = [PLANT, "The plant makes chips for cameras and cars, and Acme wants to hire 300 people there by May."]
+    papers = [article(name, *release) for name in ("The Verge", "Wired", "Heise", "Engadget", "Techmeme")]
+    judge = ScriptedClaimJudge("Ghent", bears=lambda claim, passage: "supports")
+    result = await proved(*papers, judge=judge)
+
+    (claim,) = result.claims
+    assert (claim.label, result.copies) == ("one_source", 4)
+    assert judge.compared == [], "a copy says nothing about its original"
+
+
+@pytest.mark.asyncio
+async def test_one_contradiction_disputes_a_claim_however_many_support_it() -> None:
+    judge = ScriptedClaimJudge("opened a chip", bears=says(employs="supports", mayor="contradicts"))
+    papers = [article("The Verge", PLANT), article("Wired", SAME), article("Heise", OTHER)]
+    result = await proved(*papers, judge=judge)
+
+    (claim,) = result.claims
+    assert claim.label == "disputed"
+    assert [(s.article, s.verdict) for s in claim.sources] == [(0, "supports"), (1, "supports"), (2, "contradicts")]
+
+
+BRIBE = "Alan Moxley bribed two planning officers of Ghent on Monday."
+BRIBE_AGAIN = "Two officers in Ghent were bribed by Alan Moxley on Monday, and both of them lost their jobs."
+
+
+@pytest.mark.asyncio
+async def test_a_claim_that_blames_someone_is_never_confirmed_whatever_the_judge_says() -> None:
+    judge = ScriptedClaimJudge("bribed two", bears=lambda claim, passage: "supports")
+    papers = [article("The Verge", BRIBE), article("Wired", BRIBE_AGAIN)]
+    result = await proved(*papers, judge=judge)
+
+    (claim,) = result.claims
+    assert (claim.label, claim.blames) == ("one_source", True)
+    (stored,) = proven_claims(result, {0: "e0", 1: "e1"})
+    # The judge's word is kept on record, but nobody is told that a second source says it.
+    assert [s["verdict"] for s in stored.claim.provenance["proof"]["sources"]] == ["supports", "supports"]
+    assert stored.links == (("e0", "supporting"),)
+    assert stored.claim.provenance["proof"]["blames"] is True
+    assert claim_source(stored.claim.provenance)["said_by"] == "The Verge"
+
+
+@pytest.mark.asyncio
+async def test_a_disputed_claim_is_not_asked_about_since_nobody_is_offered_it() -> None:
+    judge = ScriptedClaimJudge("opened a chip", bears=lambda claim, passage: "contradicts", blame=lambda claim: "yes")
+    result = await proved(article("The Verge", PLANT), article("Wired", SAME), judge=judge)
+    assert [(claim.label, claim.blames) for claim in result.claims] == [("disputed", False)]
+    assert judge.blamed == []
+
+
+@pytest.mark.asyncio
+async def test_the_judge_is_asked_once_for_each_claim_in_the_goals_language_whether_it_blames_someone() -> None:
+    german = "Der Chiphersteller Acme aus Gent beliefert seit Montag auch Autohersteller."
+    paper = article("Heise", german)
+    judge = ScriptedClaimJudge("Gent")
+    reader = ScriptedReader(paper)
+    result = await prove(replace(TOPIC, language="de"), found(paper), judge=judge, reader=reader)
+    assert (judge.blamed, [claim.blames for claim in result.claims]) == ([(german, "de")], [False])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", ["yes", "unsure"])
+async def test_a_judge_that_is_not_sure_counts_as_blame(answer: Any) -> None:
+    judge = ScriptedClaimJudge("opened a chip", bears=lambda claim, passage: "supports", blame=lambda claim: answer)
+    result = await proved(article("The Verge", PLANT), article("Wired", SAME), judge=judge)
+    assert [(claim.label, claim.blames) for claim in result.claims] == [("one_source", True)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", [ClaimJudgeUnavailable("it broke"), RuntimeError("PAGE TEXT")])
+async def test_no_answer_counts_as_blame(fault: Exception, caplog: pytest.LogCaptureFixture) -> None:
+    def fail(statement: str) -> Any:
+        raise fault
+
+    result = await proved(article("The Verge", PLANT), judge=ScriptedClaimJudge("Ghent", blame=fail))
+    assert [claim.blames for claim in result.claims] == [True]
+    assert "PAGE TEXT" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_an_answer_that_never_comes_counts_as_blame() -> None:
+    class Hanging(ScriptedClaimJudge):
+        async def blame(self, statement: str, language: str) -> Any:
+            await asyncio.sleep(60)
+
+    result = await proved(article("The Verge", PLANT), judge=Hanging("Ghent"), seconds=0.5)
+    assert [claim.blames for claim in result.claims] == [True]
+
+
+@pytest.mark.asyncio
+async def test_comparing_leaves_time_to_ask_whether_a_claim_blames_someone(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(proving, "_BLAME_SECONDS", 0.3)
+    judge = _Slow("Ghent", slow="compare", bears=lambda claim, passage: "supports")
+    result = await proved(article("The Verge", PLANT), article("Wired", SAME), judge=judge, seconds=1.2)
+    # The second comparison never ends, and still both claims are asked about.
+    assert (len(judge.blamed), [claim.blames for claim in result.claims]) == (2, [False, False])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("verdict", ["neither", "unchecked"])
+async def test_a_source_that_says_neither_or_was_not_checked_changes_nothing(verdict: ClaimVerdict) -> None:
+    judge = ScriptedClaimJudge("opened a chip", bears=lambda claim, passage: verdict)
+    result = await proved(article("The Verge", PLANT), article("Wired", SAME), judge=judge)
+
+    (claim,) = result.claims
+    assert claim.label == "one_source"
+    assert claim.sources[1].verdict == verdict
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", [ClaimJudgeUnavailable("the claim judge took too long"), RuntimeError("PAGE TEXT")])
+async def test_a_claim_that_could_not_be_compared_stays_with_one_source(
+    fault: Exception, caplog: pytest.LogCaptureFixture
+) -> None:
+    judge = ScriptedClaimJudge("opened a chip", compare_fails=fault)
+    with caplog.at_level(logging.WARNING):
+        result = await proved(article("The Verge", PLANT), article("Wired", SAME), judge=judge)
+
+    (claim,) = result.claims
+    assert (claim.label, [s.verdict for s in claim.sources]) == ("one_source", ["supports", "unchecked"])
+    assert "PAGE TEXT" not in caplog.text and "judge" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_an_article_that_could_not_be_judged_is_counted_and_the_others_go_on() -> None:
+    judge = ScriptedClaimJudge(
+        "Ghent",
+        "Kenya",
+        pick_fails=lambda sentences: ClaimJudgeUnavailable("it broke") if PLANT in sentences else None,
+    )
+    result = await proved(article("The Verge", PLANT), article("Wired", CAMERAS), judge=judge)
+
+    assert result.not_judged == 1
+    assert [claim.text for claim in result.claims] == [CAMERAS]
+
+
+@pytest.mark.asyncio
+async def test_an_article_without_a_good_sentence_is_no_fault() -> None:
+    result = await proved(article("The Verge", PLANT), judge=ScriptedClaimJudge("nothing"))
+    assert (result.claims, result.not_judged) == ((), 0)
+
+    # With nothing to offer, the judge is not even asked.
+    judge = ScriptedClaimJudge("They")
+    result = await proved(article("The Verge", "They opened it on a Monday in May."), judge=judge)
+    assert (result.claims, result.not_judged, judge.shown) == ((), 0, [])
+
+
+@pytest.mark.asyncio
+async def test_a_page_that_was_not_read_supports_nothing_and_keeps_its_reason() -> None:
+    judge = ScriptedClaimJudge("opened a chip", bears=lambda claim, passage: "supports")
+    verge, wired = article("The Verge", PLANT), article("Wired", SAME)
+    only_headline = replace(not_read("Heise", "Only its headline is known."), state="headline_only")
+    papers = [verge, not_read("Bild"), only_headline, wired]
+    reader = ScriptedReader(verge, not_read("Bild"), only_headline)
+    result = await prove(TOPIC, found(*papers), judge=judge, reader=reader)
+
+    states = [(a.publisher, a.state, a.reason) for a in result.articles]
+    assert states == [
+        ("The Verge", "read", ""),
+        ("Bild", "not_read", FORBIDDEN),
+        ("Heise", "headline_only", "Only its headline is known."),
+        # The reader broke on this one, which is no reason to give up the others.
+        ("wired.example", "not_read", "The page could not be read."),
+    ]
+    (claim,) = result.claims
+    assert (claim.label, len(claim.sources)) == ("one_source", 1)
+
+
+@pytest.mark.asyncio
+async def test_words_a_person_turned_down_are_not_offered_again_from_any_source() -> None:
+    judge = ScriptedClaimJudge("Ghent", "Kenya")
+    retold = "ACME opened a chip\u00a0plant in Ghent on Monday."
+    papers = [article("The Verge", PLANT, CAMERAS), article("Wired", retold)]
+    result = await proved(*papers, judge=judge, turned_down=frozenset({words_of(PLANT)}))
+
+    assert [claim.text for claim in result.claims] == [CAMERAS]
+    assert result.already_turned_down == 1, "the same words twice are one claim"
+    assert all(PLANT not in shown and retold not in shown for _, shown in judge.shown)
+
+
+def test_claims_are_the_same_by_their_words_alone() -> None:
+    assert words_of("“Acme’s  plant,” she said") == words_of("\"Acme's plant,\" she said.")
+    assert words_of("It is ‘smart’ today.") == words_of("It is “smart” today.") == words_of("It is 'smart' today.")
+    assert words_of("Acme’s plant didn’t open") == words_of("Acme's plant didn't open") != words_of("Acmes plant")
+    assert words_of("It cost $5 more") != words_of("It cost €5 more")
+    assert words_of("It rose 1.5 million") != words_of("It rose 1-5 million")
+    assert words_of("It fell by 10² units") != words_of("It fell by 102 units")
+    assert words_of("Acme opened it") != words_of("Acme did not open it")
+
+
+@pytest.mark.asyncio
+async def test_the_most_recent_articles_are_read_and_the_rest_counted() -> None:
+    papers = [article(f"Paper {n}", f"Acme opened chip plant number {n} in Ghent on Monday.") for n in range(11)]
+    sources = found(*papers)
+    # Without a date it comes after those that have one.
+    sources[0] = replace(sources[0], published_at=None)
+    reader = ScriptedReader(*papers)
+    result = await prove(TOPIC, sources[::-1], judge=ScriptedClaimJudge("Ghent"), reader=reader)
+
+    assert [a.publisher for a in result.articles] == [f"Paper {n}" for n in range(1, 9)]
+    assert (len(reader.asked), result.not_considered) == (8, 3)
+
+
+@pytest.mark.asyncio
+async def test_a_date_that_cannot_be_true_counts_as_none() -> None:
+    papers = [article(f"Paper {n}", f"Acme opened plant {n} in Ghent.", published_at=None) for n in range(3)]
+    sources = found(*papers)
+    sources[2] = replace(sources[2], published_at=datetime(2099, 1, 1, tzinfo=UTC))
+    sources[1] = replace(sources[1], published_at=datetime(1901, 1, 1, tzinfo=UTC))
+    result = await prove(TOPIC, sources[::-1], judge=ScriptedClaimJudge("x"), reader=ScriptedReader(*papers))
+    assert [(a.publisher, a.published_at is None) for a in result.articles] == [
+        ("Paper 0", False), ("Paper 2", True), ("Paper 1", True),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_two_papers_that_give_themselves_the_same_name_are_still_one_source() -> None:
+    here = replace(article("times.example", PLANT), calls_itself="The Daily Times")
+    there = replace(article("dt.example", SAME), calls_itself="The Daily Times")
+    judge = ScriptedClaimJudge("opened a chip", bears=lambda claim, passage: "supports")
+    result = await proved(here, there, judge=judge)
+    assert (result.copies, [claim.label for claim in result.claims]) == (1, ["one_source"])
+
+
+DENIAL = "The mayor of Ghent told a crowd that Acme has no chip plant there and opened none on Monday."
+
+
+def _denied(claim: str, passage: str) -> ClaimVerdict:
+    return "contradicts" if "opened none" in passage else "supports"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("how", ["one name", "through a third", "through a third that cites both"])
+async def test_no_grouping_can_hide_a_contradiction(how: str) -> None:
+    claims, denies = article("Orbit", PLANT), article("Herald", DENIAL)
+    third = article("Third", "Rain fell on the coast, Orbit reported on Friday, and Herald reported it on Sunday.")
+    papers = [claims, denies]
+    if how == "one name":
+        papers[0] = replace(claims, calls_itself="Herald")
+    elif how == "through a third":
+        papers.append(replace(third, calls_itself="Herald"))
+    else:
+        papers.append(third)
+    judge = ScriptedClaimJudge("opened a chip", bears=_denied)
+    result = await proved(*papers, judge=judge)
+
+    assert result.copies == len(papers) - 1, "they are taken for one source"
+    (claim,) = result.claims
+    assert claim.label == "disputed"
+    assert (claim.sources[1].article, claim.sources[1].words) == (1, DENIAL)
+
+
+@pytest.mark.asyncio
+async def test_support_from_the_claims_own_group_still_counts_for_nothing() -> None:
+    papers = [replace(article("Orbit", PLANT), calls_itself="Herald"), article("Herald", SAME)]
+    judge = ScriptedClaimJudge("opened a chip", bears=lambda claim, passage: "supports")
+    (claim,) = (await proved(*papers, judge=judge)).claims
+    assert (claim.label, len(claim.sources), len(judge.compared)) == ("one_source", 1, 1)
+
+
+LINES = [f"Item number {n} in the report of the city council speaks about roads and schools." for n in range(8)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("how", ["one sentence turned round", "two pages of one site"])
+async def test_neither_a_copy_nor_a_page_of_the_same_site_can_hide_a_contradiction(how: str) -> None:
+    if how == "one sentence turned round":
+        papers = [article("Orbit", *LINES, PLANT), article("Herald", *LINES, DENIAL)]
+    else:
+        papers = [
+            article("Orbit", PLANT, address="https://evil.blogspot.example/a"),
+            article("Herald", DENIAL, address="https://herald.blogspot.example/a"),
+        ]
+    result = await proved(*papers, judge=ScriptedClaimJudge("opened a chip", bears=_denied))
+    assert result.copies == 1
+    assert [(claim.label, claim.sources[-1].words) for claim in result.claims] == [("disputed", DENIAL)]
+
+
+@pytest.mark.asyncio
+async def test_true_copies_cost_no_question() -> None:
+    papers = [article(f"Paper {n}", *LINES, PLANT) for n in range(6)]
+    judge = ScriptedClaimJudge("opened a chip")
+    result = await proved(*papers, judge=judge)
+    assert (judge.compared, [claim.partly_compared for claim in result.claims]) == ([], [False])
+
+
+@pytest.mark.asyncio
+async def test_the_closest_passage_of_every_article_comes_first_whatever_its_group() -> None:
+    between = "People came to look at it. They had lunch there. It was a cold day."
+    papers = [article("Orbit", PLANT)]
+    for n in range(1, 7):
+        lines = (f"{n}{n} people saw that Acme opened a plant.", between, f"Acme has chip plant {n}{n}.")
+        papers.append(article(f"Paper {n}", *lines))
+    # The closest of all, from an article that is taken for the claim's own source.
+    papers.append(replace(article("Herald", DENIAL), calls_itself="Orbit"))
+    judge = ScriptedClaimJudge("opened a chip")
+    await proved(*papers, judge=judge)
+    ((_, passages),) = judge.compared
+    assert (len(passages), passages[0]) == (8, DENIAL)
+    assert sorted(passage[:2] for passage in passages[1:7]) == ["11", "22", "33", "44", "55", "66"]
+
+
+class _Reaches(ScriptedClaimJudge):
+    """Answers only the first passages, as the Mac's program does when its time is up."""
+
+    def __init__(self, reach: int, *words: str, **options: Any) -> None:
+        super().__init__(*words, **options)
+        self._reach = reach
+
+    async def compare(self, claim: str, passages: Sequence[str]) -> Any:
+        told = await super().compare(claim, passages)
+        return replace(told, verdicts=tuple(v if n < self._reach else "unchecked" for n, v in enumerate(told.verdicts)))
+
+
+@pytest.mark.asyncio
+async def test_support_that_came_before_the_time_was_up_does_not_confirm_a_claim() -> None:
+    papers = [article("Orbit", PLANT), article("Wired", SAME), article("Herald", DENIAL)]
+    result = await proved(*papers, judge=_Reaches(1, "opened a chip", bears=_denied))
+    (claim,) = result.claims
+    assert (claim.label, claim.partly_compared) == ("one_source", True)
+    (stored,) = proven_claims(result, {0: "e0", 1: "e1", 2: "e2"})
+    assert (stored.links, stored.claim.provenance["proof"]["partly_compared"]) == ((("e0", "supporting"),), True)
+
+
+@pytest.mark.asyncio
+async def test_a_judge_that_failed_leaves_a_mark_also_inside_the_claims_own_group() -> None:
+    papers = [replace(article("Orbit", PLANT), calls_itself="Herald"), article("Herald", DENIAL)]
+    judge = ScriptedClaimJudge("opened a chip", compare_fails=RuntimeError("x"))
+    assert [claim.partly_compared for claim in (await proved(*papers, judge=judge)).claims] == [True]
+
+
+@pytest.mark.asyncio
+async def test_only_a_close_passage_without_a_verdict_leaves_a_mark_and_never_on_a_disputed_claim() -> None:
+    far = "Its owner Acme makes a chip for cars that no other firm in the whole country has ever tried to sell."
+    unanswered = ScriptedClaimJudge("opened a chip", bears=lambda claim, passage: "unchecked")
+    result = await proved(article("Orbit", PLANT), article("Wired", far), judge=unanswered)
+    assert len(unanswered.compared) == 1
+    assert [(claim.label, claim.partly_compared) for claim in result.claims] == [("one_source", False)]
+
+    papers = [article("Orbit", PLANT), article("Herald", DENIAL), article("Wired", SAME)]
+    judge = ScriptedClaimJudge("opened a chip", bears=lambda c, p: "contradicts" if p == DENIAL else "unchecked")
+    result = await proved(*papers, judge=judge)
+    assert [(claim.label, claim.partly_compared) for claim in result.claims] == [("disputed", False)]
+
+
+@pytest.mark.asyncio
+async def test_a_close_passage_beyond_the_limit_leaves_a_mark() -> None:
+    between = "People came to look at it. They had lunch there. It was a cold day."
+    papers = [article("Orbit", PLANT, *LINES)]
+    for n in range(1, 8):
+        again = f"Page {n} adds that in Ghent Acme has a chip plant."
+        papers.append(article(f"Paper {n}", f"Page {n}: Acme opened a chip plant in Ghent.", between, again))
+    result = await proved(*papers, judge=ScriptedClaimJudge("on Monday"))
+    assert [claim.partly_compared for claim in result.claims] == [True]
+
+
+def _herald(paper: Any) -> dict[str, list[KnownArticle]]:
+    return {words_of(PLANT): [KnownArticle("Herald", paper.address)]}
+
+
+@pytest.mark.asyncio
+async def test_an_article_that_got_no_verdict_is_read_before_newer_ones() -> None:
+    herald = article("Herald", DENIAL)
+    newer = [article("Orbit", PLANT), *(article(f"Paper {n}", LINES[n % len(LINES)]) for n in range(9))]
+    judge = ScriptedClaimJudge("opened a chip", bears=_denied)
+    result = await proved(*newer, herald, judge=judge, to_compare=_herald(herald))
+    assert len(result.articles) == 8 and result.not_considered == 3
+    assert [claim.label for claim in result.claims] == ["disputed"]
+    # Without the note it is too old to be read.
+    assert [claim.label for claim in (await proved(*newer, herald, judge=judge)).claims] == ["one_source"]
+
+
+@pytest.mark.asyncio
+async def test_articles_to_compare_never_take_more_than_half_of_the_places() -> None:
+    newer = [article("Orbit", PLANT), *(article(f"Paper {n}", LINES[n % len(LINES)]) for n in range(7))]
+    old = [article(f"Old {n}", CAMERAS) for n in range(8)]
+    known = {words_of(PLANT): [KnownArticle(a.publisher, a.address) for a in old]}
+    reader = ScriptedReader(*newer, *old)
+    await prove(TOPIC, found(*newer, *old), judge=ScriptedClaimJudge("x"), reader=reader, to_compare=known)
+    asked = [address for address, *_ in reader.asked]
+    assert (len(asked), len({a.address for a in old} & set(asked))) == (8, 4)
+
+
+@pytest.mark.asyncio
+async def test_an_article_is_read_by_its_address_only_when_its_claim_is_met_again() -> None:
+    orbit, herald = article("Orbit", PLANT), article("Herald", DENIAL, CAMERAS)
+    for word, asked in (("opened a chip", 2), ("nothing", 1)):
+        reader = ScriptedReader(orbit, herald)
+        judge = ScriptedClaimJudge(word, "Birch", bears=_denied)
+        result = await prove(TOPIC, found(orbit), judge=judge, reader=reader, to_compare=_herald(herald))
+        assert len(reader.asked) == asked
+        # Nobody judged whether it is about this run's topic, so no new claim is taken from it.
+        assert len(judge.shown) == 1
+        assert result.found == (0, herald.address)[:asked]
+        assert [claim.label for claim in result.claims] == ["disputed"][: asked - 1]
+    judge = ScriptedClaimJudge("opened a chip")
+    listed = found(orbit, feed_text=" ".join([PLANT, *LINES]))
+    result = await prove(TOPIC, listed, judge=judge, reader=None, to_compare=_herald(herald))
+    # With reading off no page is asked for, and the mark stays.
+    assert (len(result.articles), [claim.partly_compared for claim in result.claims]) == (1, [True])
+
+
+@pytest.mark.asyncio
+async def test_what_got_no_verdict_before_is_asked_about_first_and_the_untried_article_is_the_next_to_be_read() -> None:
+    papers = [article("Orbit", PLANT), article("Wired", SAME), article("Herald", "Acme opened no plant in Ghent.")]
+    judge = _Reaches(1, "opened a chip")
+    (claim,) = (await proved(*papers, judge=judge, to_compare=_herald(papers[2]))).claims
+    assert [known.publisher for known in claim.not_compared_with] == ["Wired"]
+
+    gone = [KnownArticle(f"Old {n}", f"https://old{n}.example/a") for n in range(5)]
+    judge = ScriptedClaimJudge("opened a chip")
+    (claim,) = (await proved(papers[0], judge=judge, to_compare={words_of(PLANT): gone})).claims
+    assert claim.not_compared_with == (gone[4], *gone[:4])
+
+
+@pytest.mark.asyncio
+async def test_an_article_stays_noted_when_the_same_words_in_another_got_no_verdict_either() -> None:
+    papers = [article("Orbit", PLANT), article("Wired", DENIAL, CAMERAS), article("Herald", DENIAL, SENSORS)]
+    judge = ScriptedClaimJudge("opened a chip", bears=lambda claim, passage: "unchecked")
+    (claim,) = (await proved(*papers, judge=judge, to_compare=_herald(papers[2]))).claims
+    assert "Herald" in [known.publisher for known in claim.not_compared_with]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("now", [CAMERAS, "Acme will have a chip for cars soon."])
+async def test_an_article_without_the_close_words_any_more_leaves_the_mark(now: str) -> None:
+    orbit, herald = article("Orbit", PLANT), article("Herald", now)
+    judge = ScriptedClaimJudge("opened a chip")
+    (claim,) = (await proved(orbit, herald, judge=judge, to_compare=_herald(herald))).claims
+    assert (claim.label, claim.not_compared_with) == ("one_source", (KnownArticle("Herald", herald.address),))
+
+
+@pytest.mark.asyncio
+async def test_every_close_passage_of_a_copy_that_got_no_verdict_is_asked_about() -> None:
+    near = "Acme opened a chip plant in Ghent on Monday, it said."
+    orbit = article("Orbit", PLANT, address="https://herald.example/other")
+    herald = article("Herald", near, DENIAL)
+    judge = ScriptedClaimJudge("opened a chip plant in Ghent on Monday.", bears=_denied)
+    (claim,) = (await proved(orbit, herald, judge=judge)).claims
+    # Only its closest passage was asked about, so this settles nothing that another run noted.
+    assert (claim.label, claim.compared_with) == ("one_source", frozenset())
+    result = await proved(orbit, herald, judge=judge, to_compare=_herald(herald))
+    assert [claim.label for claim in result.claims] == ["disputed"]
+
+
+@pytest.mark.asyncio
+async def test_a_claim_from_a_site_whose_address_accuses_somebody_counts_as_blame() -> None:
+    paper = article("voltway-steals.com", PLANT, address="https://voltway-steals.com/a")
+    judge = ScriptedClaimJudge("opened a chip")
+    (claim,) = (await proved(paper, judge=judge)).claims
+    assert (claim.blames, claim.label, judge.blamed) == (True, "one_source", [])
+
+
+@pytest.mark.asyncio
+async def test_the_words_that_contradict_a_claim_are_kept_short_whatever_judge_is_used() -> None:
+    long = OTHER.rstrip(".") + ", and so it went on" * 12_000 + "."
+    judge = ScriptedClaimJudge("opened a chip", bears=lambda claim, passage: "contradicts")
+    (claim,) = (await proved(article("The Verge", PLANT), article("Heise", long), judge=judge)).claims
+    words = claim.sources[1].words
+    assert 0 < len(words) <= 1_200 and words.removesuffix(" …") in long
+
+
+@pytest.mark.parametrize(
+    ("text", "kept"),
+    [
+        ("Short and whole.", "Short and whole."),
+        (f"The first sentence is finished. Then {'word ' * 400}end.", "The first sentence is finished. …"),
+        ("word " * 400, ("word " * 239).strip() + " …"),
+        ("x" * 5_000, "x" * 1_198 + " …"),
+    ],
+    ids=["short", "at a sentence", "at a word", "no space"],
+)
+def test_long_words_end_at_a_sentence_where_they_can(text: str, kept: str) -> None:
+    assert proving._shortened(text) == kept
+
+
+@pytest.mark.asyncio
+async def test_an_article_found_twice_is_read_once() -> None:
+    verge = article("The Verge", PLANT)
+    through_search = f"https://www.bing.com/news/apiclick.aspx?ref=x&url={verge.address.replace('/', '%2f')}&c=1"
+    reader = ScriptedReader(verge)
+    sources = [FoundSource(verge.address, "A", "", DAY), FoundSource(through_search, "B", "", None)]
+    result = await prove(TOPIC, sources, judge=ScriptedClaimJudge("Ghent"), reader=reader)
+
+    assert [asked[:2] for asked in reader.asked] == [(verge.address, "A")]
+    assert (len(result.articles), result.not_considered) == (1, 0)
+
+
+@pytest.mark.asyncio
+async def test_no_more_than_forty_sentences_are_shown_in_the_articles_order() -> None:
+    lines = [f"Acme opened chip plant number {n} in Ghent on Monday." for n in range(60)]
+    judge = ScriptedClaimJudge("Ghent")
+    result = await proved(article("The Verge", *lines), judge=judge)
+
+    ((topic, shown),) = judge.shown
+    assert (topic, list(shown)) == (TOPIC, lines[:40])
+    assert len(result.claims) == 3
+
+
+@pytest.mark.asyncio
+async def test_the_sentence_before_is_shown_but_never_becomes_a_claim() -> None:
+    before = "It is false, she told them."
+    judge = ScriptedClaimJudge("false", "Ghent")
+    result = await proved(article("The Verge", CAMERAS, f"{before} {PLANT}"), judge=judge)
+
+    ((_, shown),) = judge.shown
+    assert shown == (CAMERAS, before, PLANT)
+    assert [claim.text for claim in result.claims] == [PLANT]
+
+
+@pytest.mark.asyncio
+async def test_only_sentences_that_stand_alone_in_the_goals_language_are_offered() -> None:
+    german = "Der Chiphersteller Acme aus Gent beliefert seit Montag auch Autohersteller."
+    judge = ScriptedClaimJudge("Gent")
+    paper = article("Heise", german)
+    assert (await proved(paper, judge=judge)).claims == ()
+    german_topic = replace(TOPIC, language="de")
+    result = await prove(german_topic, found(paper), judge=judge, reader=ScriptedReader(paper))
+    assert [claim.text for claim in result.claims] == [german]
+
+
+@pytest.mark.asyncio
+async def test_a_run_takes_twelve_claims_and_the_best_supported_come_first() -> None:
+    papers = [
+        article(f"Paper {n}", *(f"{name} sold {n}{m} {goods} here in Ghent." for m in (1, 2, 3)))
+        for n, (name, goods) in enumerate([
+            ("Audi", "cars"), ("Bosch", "drills"), ("Canon", "cameras"), ("Dell", "laptops"), ("Epson", "printers"),
+        ])
+    ]
+    papers.append(article("The Verge", PLANT))
+    papers.append(article("Wired", SAME))
+    judge = ScriptedClaimJudge(
+        "Ghent", bears=lambda claim, passage: "supports" if (claim, passage) == (PLANT, SAME) else "neither"
+    )
+    result = await proved(*papers, judge=judge)
+
+    assert len(result.claims) == len(judge.compared) == 12
+    assert result.not_compared == 5
+    assert (result.claims[0].text, result.claims[0].label) == (PLANT, "confirmed")
+    assert {claim.label for claim in result.claims[1:]} == {"one_source"}
+    # Then as recent as they are.
+    rest = [claim.article for claim in result.claims[1:]]
+    assert rest == sorted(rest)
+
+
+@pytest.mark.asyncio
+async def test_the_closest_passage_of_every_other_source_is_compared_first() -> None:
+    between = "People came to look at it. They had lunch there. It was a cold day."
+    papers = [article("The Verge", PLANT)]
+    papers += [
+        article(
+            f"Paper {n}", f"{n}{n} people saw that Acme opened a plant.", between, f"Acme makes chip {n}{n} for cars."
+        )
+        for n in range(1, 6)
+    ]
+    papers.append(article("Wired", SAME))
+    judge = ScriptedClaimJudge("opened a chip")
+    await proved(*papers, judge=judge)
+
+    ((claim, passages),) = judge.compared
+    assert claim == PLANT
+    assert len(passages) == 8
+    assert passages[0] == SAME, "the closest"
+    assert sorted(p[:2] for p in passages[1:6]) == ["11", "22", "33", "44", "55"], "then one of every source"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("claim", "passage"),
+    [
+        (PLANT, "Acme sells cameras, phones and cars to farmers in Peru."),
+        # Two of its twelve main words.
+        (
+            "Acme opened a chip plant in Ghent on Monday that employs 300 people and makes radio parts for cars.",
+            "Acme people met farmers in Peru to sell them cameras.",
+        ),
+    ],
+    ids=["one word", "few of many words"],
+)
+async def test_a_passage_that_shares_little_is_not_worth_asking_about(claim: str, passage: str) -> None:
+    judge = ScriptedClaimJudge("Ghent")
+    papers = [article("The Verge", claim), article("Wired", passage)]
+    result = await proved(*papers, judge=judge)
+
+    assert judge.compared == []
+    # Nothing it says bears on the claim, so it is not listed as a source of it.
+    assert [s.article for s in result.claims[0].sources] == [0]
+
+
+@pytest.mark.asyncio
+async def test_the_same_words_in_two_articles_are_one_claim() -> None:
+    judge = ScriptedClaimJudge("Ghent")
+    long = "Birch Optics sells cameras to farms, and nobody else in Kenya does that at such a low price today."
+    result = await proved(article("The Verge", PLANT), article("Wired", PLANT, long, long), judge=judge)
+    assert [(claim.text, claim.article) for claim in result.claims] == [(PLANT, 0)]
+
+
+@pytest.mark.asyncio
+async def test_without_a_reader_only_what_the_feed_holds_is_used() -> None:
+    lines = [f"Acme opened chip plant number {n} in Ghent on Monday." for n in range(10)]
+    sources = [
+        FoundSource("https://verge.example/a", "Acme opens chip plants", "\n\n".join(lines), DAY),
+        FoundSource("https://wired.example/b", "Acme opens chip plants", "Acme opened a chip plant.", DAY - timedelta(days=1)),
+        FoundSource("https://news.google.com/rss/articles/x", "Acme opens chip plants", "\n\n".join(lines), None),
+    ]
+    judge = ScriptedClaimJudge("Ghent")
+    result = await prove(TOPIC, sources, judge=judge, reader=None)
+
+    assert [(a.publisher, a.state) for a in result.articles] == [
+        ("verge.example", "read"),
+        ("wired.example", "headline_only"),
+        # Nobody could say who says it.
+        ("", "headline_only"),
+    ]
+    assert len(judge.shown) == 1
+    assert {claim.article for claim in result.claims} == {0}
+    assert all(a.reason for a in result.articles[1:])
+    assert result.articles[0].published_at == DAY
+
+
+@pytest.mark.asyncio
+async def test_the_feed_says_when_an_article_came_out_if_its_page_does_not() -> None:
+    undated, dated = article("The Verge", PLANT, published_at=None), article("Wired", CAMERAS)
+    judge, reader = ScriptedClaimJudge("Ghent"), ScriptedReader(undated, dated)
+    result = await prove(TOPIC, found(undated, dated, published_at=DAY), judge=judge, reader=reader)
+    assert [a.published_at for a in result.articles] == [DAY, dated.published_at]
+
+
+@pytest.mark.asyncio
+async def test_a_page_that_never_ends_is_given_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(proving, "_READING_SECONDS", 0.05)
+    verge, wired = article("The Verge", PLANT), article("Wired", SAME)
+    reader = ScriptedReader(verge, wired, slow={wired.address: 60})
+    result = await prove(TOPIC, found(verge, wired), judge=ScriptedClaimJudge("Ghent"), reader=reader)
+
+    assert [(a.state, a.reason) for a in result.articles] == [
+        ("read", ""),
+        ("not_read", "There was no time left to read it."),
+    ]
+    assert [claim.text for claim in result.claims] == [PLANT]
+
+
+class _Slow(ScriptedClaimJudge):
+    """Takes a while for the tasks that are named."""
+
+    def __init__(self, *words: str, slow: str, **options: Any) -> None:
+        super().__init__(*words, **options)
+        self._slow = slow
+
+    async def pick(self, topic: RelevanceTopic, sentences: Sequence[str]) -> Any:
+        if self._slow == "pick" and self.shown:
+            await asyncio.sleep(60)
+        return await super().pick(topic, sentences)
+
+    async def compare(self, claim: str, passages: Sequence[str]) -> Any:
+        if self._slow == "compare" and self.compared:
+            await asyncio.sleep(60)
+        return await super().compare(claim, passages)
+
+
+@pytest.mark.asyncio
+async def test_what_there_was_no_time_for_is_said_and_the_rest_is_kept(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(proving, "_BLAME_SECONDS", 0.05)
+    papers = [article("The Verge", PLANT), article("Wired", SAME), article("Heise", CAMERAS)]
+    result = await proved(*papers, judge=_Slow("Ghent", "Kenya", slow="pick"), seconds=0.6)
+    assert (result.not_judged, [claim.text for claim in result.claims]) == (2, [PLANT])
+
+    judge = _Slow("Ghent", slow="compare", bears=lambda claim, passage: "supports")
+    result = await proved(article("The Verge", PLANT), article("Wired", SAME), judge=judge, seconds=0.6)
+    assert [(c.label, c.sources[1].verdict) for c in result.claims] == [
+        ("confirmed", "supports"),
+        ("one_source", "unchecked"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_run_that_is_stopped_ends_at_once() -> None:
+    judge = _Slow("Ghent", slow="pick")
+    running = asyncio.create_task(proved(article("The Verge", PLANT), article("Wired", SAME), judge=judge))
+    async with asyncio.timeout(5):
+        while not judge.shown:
+            await asyncio.sleep(0.01)
+        running.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await running
+
+
+@pytest.mark.asyncio
+async def test_a_judge_that_points_nowhere_is_not_believed() -> None:
+    class Astray(ScriptedClaimJudge):
+        async def pick(self, topic: RelevanceTopic, sentences: Sequence[str]) -> Any:
+            return replace(await super().pick(topic, sentences), numbers=(1, 9))
+
+    result = await proved(article("The Verge", PLANT), judge=Astray("Ghent"))
+    assert (result.claims, result.not_judged) == ((), 1)
+
+
+@pytest.mark.asyncio
+async def test_words_that_are_not_in_the_text_make_no_claim(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(proof, "sentences", lambda text: ("Acme closed its chip plant in Ghent on Monday.",))
+    assert (await proved(article("The Verge", PLANT), judge=ScriptedClaimJudge("Ghent"))).claims == ()
+
+
+# --- What is stored of a claim ----------------------------------------------------------------------------------------
+
+
+async def _stored(judge: ScriptedClaimJudge, *articles: Any) -> list[ClaimVerification]:
+    result = await proved(*articles, judge=judge)
+    return proven_claims(result, {place: f"evidence-{place}" for place in range(len(articles))})
+
+
+@pytest.mark.asyncio
+async def test_a_stored_claim_says_who_says_it_and_what_every_source_does() -> None:
+    judge = ScriptedClaimJudge("opened a chip", bears=says(employs="supports"))
+    verge, wired = article("The Verge", PLANT), article("Wired", SAME, published_at=None)
+    (stored,) = await _stored(judge, verge, wired)
+
+    assert stored.claim.fingerprint == claim_fingerprint(PLANT)
+    assert (stored.claim.text, stored.claim.verification_status) == (PLANT, "unverified")
+    assert stored.links == (("evidence-0", "supporting"), ("evidence-1", "supporting"))
+    assert stored.claim.provenance["proof"] == {
+        "label": "confirmed",
+        "quote": PLANT,
+        "said_by": "The Verge",
+        "published_at": "2026-12-21T09:00:00+00:00",
+        "address": verge.address,
+        "sources": [
+            {"publisher": "The Verge", "address": verge.address, "state": "read", "verdict": "supports"},
+            {"publisher": "Wired", "address": wired.address, "state": "read", "verdict": "supports"},
+        ],
+        "judge_id": "scripted-claims",
+        "blames": False,
+        "partly_compared": False,
+        "not_compared_with": [],
+    }
+
+
+@pytest.mark.asyncio
+async def test_only_a_source_that_says_something_of_the_claim_is_linked_to_it() -> None:
+    judge = ScriptedClaimJudge("opened a chip", bears=says(employs="neither", mayor="contradicts"))
+    papers = [article("The Verge", PLANT), article("Wired", SAME), article("Heise", OTHER)]
+    (stored,) = await _stored(judge, *papers)
+
+    assert stored.links == (("evidence-0", "supporting"), ("evidence-2", "contradicting"))
+    # What a source contradicts is never asked about or verified, as for every claim.
+    assert (stored.claim.verification_status, stored.claim.confidence) == ("contradicted", 0.0)
+    sources = stored.claim.provenance["proof"]["sources"]
+    assert [(s["verdict"], s.get("words")) for s in sources] == [
+        ("supports", None), ("neither", None), ("contradicts", OTHER),
+    ]
+
+
+def test_a_claims_fingerprint_is_its_words_only() -> None:
+    assert claim_fingerprint("“Acme’s plant”  opened.") == claim_fingerprint('"Acme\'s plant" opened')
+    assert claim_fingerprint(PLANT) != claim_fingerprint(CAMERAS)
+
+
+def test_without_a_judge_a_claim_is_as_before_but_says_it_was_not_checked() -> None:
+    link = "https://www.bing.com/news/apiclick.aspx?url=https%3a%2f%2fwww.verge.example%2fstory"
+    observations = [
+        {"evidence_id": "e1", "canonical_url": link, "content": {"summary": PLANT}},
+        {"evidence_id": "e2", "canonical_url": "https://wired.example/b", "content": {"summary": CAMERAS}},
+        {"evidence_id": "e3", "canonical_url": "https://heise.example/c", "content": {"summary": SENSORS}},
+    ]
+    claims, already = not_checked_claims(observations, {"e1", "e2"}, frozenset({words_of(CAMERAS)}), "en")
+
+    assert already == 1
+    (stored,) = claims
+    before, _ = propose_excerpt_claims(observations, {"e1", "e2"})
+    assert (stored.claim.text, stored.links) == (before.claim.text, before.links)
+    assert stored.claim.provenance["source_excerpts"] == before.claim.provenance["source_excerpts"]
+    assert stored.claim.fingerprint == claim_fingerprint(PLANT)
+    assert stored.claim.provenance["proof"] == {
+        "label": "not_checked",
+        "quote": PLANT,
+        "said_by": "verge.example",
+        "published_at": None,
+        "address": "https://www.verge.example/story",
+        "sources": [],
+        "judge_id": "",
+        "blames": False,
+        "partly_compared": False,
+        "not_compared_with": [],
+    }
+    blaming = [{**observations[0], "content": {"summary": BRIBE}}]
+    # Nobody can be asked, so this is what the words alone tell for sure.
+    ((stored,), _) = not_checked_claims(blaming, {"e1"}, frozenset(), "en")
+    assert stored.claim.provenance["proof"]["blames"] is True
+
+
+def _brief(*claims: tuple[str, ClaimInput], video: bool = True) -> Any:
+    package = {
+        "target_audience": "engineers", "audience_problem_or_desire": "know", "promise": "facts", "format": "video",
+        "opening_visual_concept": "a chip", "risk_notes": [],
+    }
+    intent = VideoIntent(
+        objective="Explain", visual_style="clean", audience="engineers", language="en", region="US",
+        duration_seconds=35, required_actions=(), requires_subject_motion=False, allow_still_fallback=True,
+    )
+    return ContentBriefAssembler().create(
+        program_id="p", opportunity_id="o", package_id="k", strategy_version_id=None, claims=claims,
+        opportunity=OpportunityInput(fingerprint="f", topic="Chips", score=1, signal_ids=[], explanation="e"),
+        package=PackageInput(diversity_fingerprint="d", content=package),
+        video_intent=intent if video else None,
+    )
+
+
+def _claim(label: str, status: str = "verified") -> ClaimInput:
+    proof = {"label": label, "quote": PLANT, "said_by": "The Verge", "address": "https://verge.example/story"}
+    return ClaimInput(fingerprint="f", text=PLANT, verification_status=status, provenance={"proof": proof})
+
+
+def test_the_brief_names_who_says_a_claim_unless_independent_sources_confirm_it() -> None:
+    same = {"text": PLANT, "address": "https://verge.example/story"}
+    brief = _brief(("a", _claim("one_source")), ("b", _claim("confirmed")), ("c", _claim("not_checked")))
+    assert brief.content["supported_claims"] == [
+        {"id": "a", "said_by": "The Verge", "label": "one_source", **same},
+        {"id": "b", "said_by": "", "label": "confirmed", **same},
+        {"id": "c", "said_by": "The Verge", "label": "not_checked", **same},
+    ]
+    assert brief.content["required_claims"] == [PLANT] * 3
+
+
+def test_a_brief_whose_claims_changed_their_sources_is_another_brief() -> None:
+    assert _brief(("a", _claim("one_source"))).brief_key != _brief(("a", _claim("confirmed"))).brief_key
+    assert _brief(("a", _claim("confirmed"))).brief_key == _brief(("a", _claim("confirmed"))).brief_key
+
+
+def test_a_claim_still_to_be_checked_shows_its_proof_in_the_review_queue() -> None:
+    claim = _claim("one_source", "unverified")
+    content = _brief(("a", claim)).content
+    assert content["claim_review_queue"] == [
+        {"claim_id": "a", "claim_text": PLANT, "status": "unverified", "proof": claim.provenance["proof"]}
+    ]
+    assert "supported_claims" not in content
+
+
+def test_a_brief_of_claims_without_proof_is_as_before() -> None:
+    plain = ClaimInput(fingerprint="f", text=PLANT, verification_status="verified")
+    brief = _brief(("a", plain))
+    assert "supported_claims" not in brief.content
+    assert brief.brief_key == hashlib.sha256(b"p:o:k:a").hexdigest()[:32]

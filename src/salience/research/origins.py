@@ -270,18 +270,26 @@ def names_of_publisher(publisher: str, address: str) -> frozenset[str]:
         host = (urlsplit(address).hostname or "").removeprefix("www.")
     except ValueError:
         host = ""
-    labels = host.split(".")
-    is_second_level = len(labels[-1]) == 2 and len(labels) > 1 and labels[-2] in _SECOND_LEVELS
-    if len(labels) == 1 or labels[-1].isdigit() or (is_second_level and len(labels) == 2):
+    labels = registered_labels(host)
+    if len(labels) == 1:
         names.add(host)
     else:
-        # "bbc" of "news.bbc.co.uk".
-        site = labels[-3 if is_second_level else -2].replace("-", "")
+        site = labels[0].replace("-", "")
         site = "ap" if site == "apnews" else site
         article = re.match(r"(?:the|les?|la|el|der|die|das|il)(?=\w{4})", site)
         short = site[article.end() :] if article else site
         names |= {_SAME.get(name, name) for name in (site, short, site.removesuffix("news") or site)}
     return frozenset(names - {""})
+
+
+def registered_labels(host: str) -> list[str]:
+    """The parts of the address that the site had to register: "bbc", "co" and "uk" of "news.bbc.co.uk". The whole host
+    as one when it has no such parts."""
+    labels = host.split(".")
+    is_second_level = len(labels[-1]) == 2 and len(labels) > 1 and labels[-2] in _SECOND_LEVELS
+    if len(labels) == 1 or labels[-1].isdigit() or (is_second_level and len(labels) == 2):
+        return [host]
+    return labels[-3 if is_second_level else -2 :]
 
 
 def company_credited(credit: str) -> str:

@@ -50,8 +50,9 @@ export RESEARCH_RSS_FEED_URLS="https://feed.example.invalid/atom?literal=\${SMOK
 export RESEARCH_RSS_SEARCH_URLS='https://search.example.invalid/feed?q={topic}'
 export RESEARCH_ALLOWED_DOMAINS='feed.example.invalid,search.example.invalid'
 export RESEARCH_REQUEST_TIMEOUT_SECONDS=7 RESEARCH_MAX_RESPONSE_BYTES=800000
-# No such program is in the image. The smoke starts no research, so it is never run.
+# No such programs are in the image. The smoke starts no research, so they are never run.
 export RELEVANCE_JUDGE_COMMAND='/opt/smoke/relevance judge'
+export CLAIM_JUDGE_COMMAND='/opt/smoke/claim judge' RESEARCH_READ_ARTICLES=1
 
 read_research='
 import json
@@ -60,7 +61,8 @@ import os
 print(json.dumps({key: value for key, value in os.environ.items()
                   if key in {"RESEARCH_RSS_FEED_URLS", "RESEARCH_RSS_SEARCH_URLS",
                              "RESEARCH_ALLOWED_DOMAINS", "RESEARCH_REQUEST_TIMEOUT_SECONDS",
-                             "RESEARCH_MAX_RESPONSE_BYTES", "RELEVANCE_JUDGE_COMMAND"}}, sort_keys=True))
+                             "RESEARCH_MAX_RESPONSE_BYTES", "RELEVANCE_JUDGE_COMMAND",
+                             "CLAIM_JUDGE_COMMAND", "RESEARCH_READ_ARTICLES"}}, sort_keys=True))
 '
 expected_research=$(python3.13 -c "$read_research")
 verify_research() {
@@ -170,6 +172,7 @@ compose down
 export RESEARCH_RSS_FEED_URLS=http://ignored.invalid RESEARCH_RSS_SEARCH_URLS=
 export RESEARCH_ALLOWED_DOMAINS= RESEARCH_REQUEST_TIMEOUT_SECONDS=1 RESEARCH_MAX_RESPONSE_BYTES=1
 export RELEVANCE_JUDGE_COMMAND=/opt/ignored/judge
+export CLAIM_JUDGE_COMMAND=/opt/ignored/judge RESEARCH_READ_ARTICLES=0
 "$wrapper" up "$state"
 verify_research
 replacement=$(compose ps -q worker)

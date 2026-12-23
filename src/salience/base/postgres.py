@@ -22,7 +22,7 @@ from salience.base.contracts import (
     Mode,
     subject_digest,
 )
-from salience.base.payloads import ClaimRecord, Subject
+from salience.base.payloads import ClaimRecord, Subject, proof_of
 from salience.base.store import Conflict, CycleLimitReached, NewEvent, Notification, NotFound
 
 T = TypeVar("T")
@@ -622,10 +622,18 @@ class PostgresEvidence(_Postgres):
                 SELECT c.id::text AS claim_id, c.claim_text AS text, c.verification_status,
                        CASE WHEN c.verification_status = 'verified' THEN c.provenance->>'reviewed_by' END
                            AS reviewed_by,
+                       c.provenance->'proof' AS proof,
                        count(e.id) FILTER (WHERE e.relation = 'supporting') AS supporting,
                        count(e.id) FILTER (WHERE e.relation = 'contradicting') AS contradicting
                 FROM claims c
-                LEFT JOIN claim_evidence e ON e.claim_id = c.id
+                -- A claim with a proof is the same claim in every run, and each run links the articles it read. Only
+                -- the latest run's count, one for each independent source; an article read twice is not two.
+                LEFT JOIN claim_evidence e ON e.claim_id = c.id AND (
+                    c.provenance->'proof' IS NULL
+                    OR c.provenance->'evidence_relations' @> jsonb_build_array(
+                        jsonb_build_object('evidence_id', e.research_evidence_id::text, 'relation', e.relation)
+                    )
+                )
                 WHERE c.workspace_id = %s AND c.content_program_id = %s AND c.id = ANY(%s::uuid[])
                 GROUP BY c.id
                 ORDER BY c.created_at, c.id
@@ -640,6 +648,7 @@ class PostgresEvidence(_Postgres):
                     reviewed_by=r["reviewed_by"],
                     supporting=r["supporting"],
                     contradicting=r["contradicting"],
+                    **proof_of(r["proof"]),
                 )
                 for r in rows
             ]

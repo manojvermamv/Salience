@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Set as AbstractSet
 from datetime import datetime
 from typing import Any
 from uuid import UUID
 
 import psycopg
 
+from salience.intelligence.claims import claim_source, joined_provenance
 from salience.intelligence.contracts import (
     ClaimInput,
     ContentBriefInput,
@@ -100,16 +102,17 @@ class IntelligenceRepository:
         trace_id: str,
         source_identity: str | None = None,
         fetched_at: datetime | None = None,
+        published_at: datetime | None = None,
     ) -> str:
         return await self._thread(
             """
             INSERT INTO research_evidence (
                 workspace_id, content_program_id, source_uri, fetched_at, content, trust_level,
                 verification_status, provenance, research_source_id, research_fetch_id,
-                source_trust, content_hash, idempotency_key, source_identity
+                source_trust, content_hash, idempotency_key, source_identity, published_at
             ) VALUES (
                 %s, %s, %s, COALESCE(%s, CURRENT_TIMESTAMP), %s::jsonb, 'untrusted_external',
-                'unverified', %s::jsonb, %s, %s, 'untrusted_external', %s, %s, %s
+                'unverified', %s::jsonb, %s, %s, 'untrusted_external', %s, %s, %s, %s
             )
             ON CONFLICT (content_program_id, idempotency_key)
             DO UPDATE SET provenance = research_evidence.provenance
@@ -127,6 +130,7 @@ class IntelligenceRepository:
                 content_hash,
                 idempotency_key,
                 source_identity or source_uri,
+                published_at,
             ),
         )
 
@@ -331,6 +335,92 @@ class IntelligenceRepository:
                 (program_id, fingerprint),
             )
             return cursor.fetchone() is not None
+
+    async def turned_down_texts(self, program_id: str) -> list[str]:
+        """The words of every claim of the program that a person turned down, in any of its cycles."""
+        return await asyncio.to_thread(self._turned_down_texts, program_id)
+
+    def _turned_down_texts(self, program_id: str) -> list[str]:
+        with self._connect() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT claim_text FROM claims WHERE content_program_id = %s AND verification_status = 'rejected'"
+                " ORDER BY created_at, id",
+                (program_id,),
+            )
+            return [text for (text,) in cursor.fetchall()]
+
+    async def articles_to_compare(self, program_id: str) -> list[tuple[str, list[dict[str, str]]]]:
+        """The words of every claim of the program that may still be used, with the articles that say something close to
+        it and were never compared with it, as `publisher` and `address`."""
+        return await asyncio.to_thread(self._articles_to_compare, program_id)
+
+    def _articles_to_compare(self, program_id: str) -> list[tuple[str, list[dict[str, str]]]]:
+        with self._connect() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT claim_text, provenance->'proof'->'not_compared_with' FROM claims"
+                " WHERE content_program_id = %s AND verification_status NOT IN ('rejected', 'contradicted')"
+                " AND jsonb_array_length(COALESCE(provenance->'proof'->'not_compared_with', '[]')) > 0"
+                " ORDER BY updated_at DESC, id",
+                (program_id,),
+            )
+            return [(text, articles) for text, articles in cursor.fetchall()]
+
+    async def article_origin(self, program_id: str, address: str) -> dict[str, str] | None:
+        """Which source and fetch the program last got the article from, as an observation names them."""
+        return await asyncio.to_thread(self._article_origin, program_id, address)
+
+    def _article_origin(self, program_id: str, address: str) -> dict[str, str] | None:
+        with self._connect() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT research_source_id, research_fetch_id FROM research_evidence"
+                " WHERE content_program_id = %s AND source_uri = %s"
+                " AND research_source_id IS NOT NULL AND research_fetch_id IS NOT NULL"
+                " ORDER BY created_at DESC, id LIMIT 1",
+                (program_id, address),
+            )
+            row = cursor.fetchone()
+        return None if row is None else {"source_id": str(row[0]), "fetch_id": str(row[1])}
+
+    async def record_proof(
+        self, claim_id: str, provenance: dict[str, Any], compared_with: AbstractSet[str] = frozenset()
+    ) -> tuple[str, dict[str, Any]]:
+        """Replace what an earlier run found about the claim, which `record_claim` leaves as it is; the claim's status
+        and what is stored now. Who checked the claim stays.
+
+        Two cycles of a program can meet the same claim at once. So the stored proof is read with its row locked, and
+        what it holds beside this run's stays (`joined_provenance`). A claim that a source contradicts keeps the proof
+        of that, unless this run found a contradiction too.
+        """
+        return await asyncio.to_thread(self._record_proof, claim_id, provenance, compared_with)
+
+    def _record_proof(
+        self, claim_id: str, provenance: dict[str, Any], compared_with: AbstractSet[str]
+    ) -> tuple[str, dict[str, Any]]:
+        kinds = ("proof", "evidence_relations", "source_excerpts")
+        found = {kind: provenance[kind] for kind in kinds if kind in provenance}
+        with self._connect() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT verification_status, provenance FROM claims WHERE id = %s FOR UPDATE", (claim_id,)
+            )
+            row = cursor.fetchone()
+            if row is None:
+                raise KeyError(claim_id)
+            status, stored = row
+            if status == "contradicted" and found["proof"]["label"] != "disputed":
+                return status, stored
+            against = [
+                relation["evidence_id"] for relation in stored.get("evidence_relations", [])
+                if relation["relation"] == "contradicting"
+            ]
+            cursor.execute(
+                "SELECT id::text, source_uri FROM research_evidence WHERE id = ANY(%s::uuid[])", (against,)
+            )
+            joined = joined_provenance(stored, found, compared_with, dict(cursor.fetchall()))
+            cursor.execute(
+                "UPDATE claims SET provenance = provenance || %s::jsonb, updated_at = CURRENT_TIMESTAMP WHERE id = %s",
+                (_json(joined), claim_id),
+            )
+            return status, {**provenance, **joined}
 
     async def update_claim_status(self, claim_id: str, status: str, confidence: float) -> None:
         await self._thread_no_result(
@@ -813,7 +903,7 @@ class IntelligenceRepository:
             brief["evidence_ids"] = [evidence_row[0] for evidence_row in cursor.fetchall()]
             cursor.execute(
                 """
-                SELECT c.id::text, c.claim_text, array_agg(DISTINCT e.id::text ORDER BY e.id::text)
+                SELECT c.id::text, c.claim_text, array_agg(DISTINCT e.id::text ORDER BY e.id::text), c.provenance
                 FROM claims c JOIN claim_evidence link ON link.claim_id = c.id
                 JOIN research_evidence e ON e.id = link.research_evidence_id
                 WHERE c.id = ANY(%s::uuid[]) AND c.workspace_id = %s
@@ -827,8 +917,8 @@ class IntelligenceRepository:
                 (brief["claim_ids"], workspace_id, program_id),
             )
             brief["supported_claims"] = [
-                {"id": claim_id, "text": text, "evidence_ids": evidence_ids}
-                for claim_id, text, evidence_ids in cursor.fetchall()
+                {"id": claim_id, "text": text, "evidence_ids": evidence_ids, **claim_source(provenance)}
+                for claim_id, text, evidence_ids, provenance in cursor.fetchall()
             ]
             return brief
 
