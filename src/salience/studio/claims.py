@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any, Protocol
 
+from salience.intelligence.claims import claim_source
 from salience.studio.bench import Held
 from salience.studio.own_words import LONGEST_LINE, BriefClaim, brief_claim
 from salience.studio.production import Production
@@ -49,14 +50,15 @@ def _told(claim_id: str, claim: Mapping[str, Any], language: str) -> BriefClaim:
     provenance = claim.get("provenance")
     proof = provenance.get("proof") if isinstance(provenance, dict) else None
     label, said_by = (proof.get("label"), proof.get("said_by")) if isinstance(proof, dict) else (None, None)
-    is_named = isinstance(said_by, str) and label != "confirmed"
+    # Worked out now and in this language: what was noted when the claim was found can be out of date.
+    told = claim_source(provenance, language) if isinstance(provenance, dict) else {}
+    is_named = isinstance(said_by, str)  # `None` is nobody's name
     return brief_claim(
         claim_id,
         claim["text"],
         language,
-        said_by=" ".join(str(said_by).split())[:200] if is_named else "",
-        # A brief from before there was such a mark does not have it.
-        said_when=" ".join(str(proof.get("said_when") or "").split())[:60] if isinstance(proof, dict) else "",
+        said_by=" ".join(told.get("said_by", "").split())[:200] if is_named else "",
+        said_when=told.get("said_when", "")[:60],
         is_disputed=label == "disputed",
         blames=isinstance(proof, dict) and proof.get("blames") is True,
     )

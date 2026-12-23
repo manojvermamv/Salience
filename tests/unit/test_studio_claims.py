@@ -8,7 +8,7 @@ import pytest
 
 from salience.studio.bench import Held
 from salience.studio.claims import StoredClaims
-from support.studio_productions import production
+from support.studio_productions import intent, production
 
 pytestmark = pytest.mark.asyncio
 
@@ -76,9 +76,25 @@ async def test_what_a_claim_holds_back_comes_with_it(
     assert (found.holds_back, found.is_disputed) == (holds_back, is_disputed)
 
 
-async def test_the_month_of_an_old_claim_comes_with_it_also_when_it_is_confirmed() -> None:
-    briefs = Briefs(claim("a", label="confirmed", said_when=" March  2025 "), claim("b", label="confirmed"))
-    assert [one.said_when for one in await StoredClaims(briefs).of(production())] == ["March 2025", ""]
+@pytest.mark.parametrize(
+    ("language", "by", "when"),
+    [("en", "a press release on acme.example", "March 2025"), ("de", "", "März 2025")],
+)
+async def test_who_said_it_and_when_is_worked_out_anew_in_the_videos_language(
+    language: str, by: str, when: str
+) -> None:
+    """What was noted when the claim was found can be another goal's language, or out of date by now."""
+    source = {"publisher": "acme.example"}
+    proof = {"said_by": "ein alter Name", "said_when": "marzo de 2020", "published_at": "2025-03-04T09:00:00+00:00"}
+    briefs = Briefs(
+        claim("a", label="one_source", is_release=True, sources=[source], **proof),
+        claim("b", label="confirmed", quote="The plant is open.", **proof),
+        claim("c", label="one_source", said_by="CIO", said_when="March 2025"),
+    )
+    release, confirmed, undated = await StoredClaims(briefs).of(production(intent=intent(language=language)))
+    assert release.said_when == when and (release.said_by == by or language != "en")
+    assert "acme.example" in release.said_by and (confirmed.said_by, confirmed.said_when) == ("", when)
+    assert (undated.said_by, undated.said_when) == ("CIO", "")  # nobody knows its date
 
 
 async def test_a_claim_that_no_line_can_hold_is_left_out() -> None:
