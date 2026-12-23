@@ -49,7 +49,7 @@ Trying again never repeats finished or paid work; steps go on from what is kept.
 
 ### Timetable
 
-A goal can have `every` (hours or days, at least 1 hour), an optional time of day with its time zone, and `month_limit_micros`. At its time a new cycle starts if the goal is not stopped, none of its cycles is unfinished, and the month's limit still covers one cycle. If not, that time is skipped and the reason noted; missed times are never caught up. Three starts in a row that were skipped or whose cycles ended without a result pause the timetable and ask the owner, so one unanswered hold is never a silent standstill. Holding, stopping and pausing are different words everywhere: `paused` concerns only the timetable.
+A goal can have `every` (hours or days, at least 1 hour), an optional time of day with its time zone, and `month_limit_micros`. At its time a new cycle starts if the goal is not stopped, none of its cycles is unfinished, and the month's limit still covers one cycle. If not, that time is skipped and the reason noted; missed times are never caught up. Three starts in a row that were skipped or whose cycles ended without a result pause the timetable and ask the owner, so one unanswered hold is never a silent standstill. Reaching the month's limit is no such failure: the owner is told once, those starts do not count towards the three, and the timetable goes on by itself in the new month. Holding, stopping and pausing are different words everywhere: `paused` concerns only the timetable.
 
 ### The automated reviewer
 
