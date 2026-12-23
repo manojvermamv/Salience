@@ -31,6 +31,8 @@ _WEAVE_PIXELS = 3.0  # or this much of the width, as film weaves more the larger
 _WEAVE_SHARE = 1 / 400
 # A short stop is one in which hardly anything moves compared with the rest of the clip. A slow clip has none.
 _USUAL_SHARE = 1 / 4
+# Something that goes back and forth hardly moves as it turns round, which is no stop. Neither is one low step.
+_STEPS_OF_A_STOP = 4
 
 
 @dataclass(frozen=True)
@@ -93,10 +95,11 @@ def stops(pictures: Sequence[bytes], width: int) -> Stops:
                 begins = None
         calm.forget(at)
 
-    usual = sorted(steps)[len(steps) * 3 // 4]
-    for at, change in enumerate(steps):
-        if change <= min(_SHIMMER, usual * _USUAL_SHARE):
-            end = at + _NEAR + _AVERAGED
+    low = min(_SHIMMER, sorted(steps)[len(steps) * 3 // 4] * _USUAL_SHARE)
+    for at in range(len(steps) - _STEPS_OF_A_STOP + 1):
+        change = max(steps[at : at + _STEPS_OF_A_STOP])
+        if change <= low:
+            end = at + _STEPS_OF_A_STOP - 1 + _NEAR + _AVERAGED
             still[at:end] = [True] * (end - at)
             longest = max(longest, end - at)
             most = max(most, change)
