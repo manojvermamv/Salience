@@ -83,6 +83,8 @@ _FEWEST_IN_A_CLAUSE = 3
 
 _FEWEST_WORDS = 6
 _MOST_WORDS = 45
+# No sentence of so many words is as long. What is looked for inside one would take minutes in a word without end.
+_MOST_CHARACTERS = 1_000
 _WORD = re.compile(r"\d+(?:[.,]\d+)*|[^\W\d_]+")
 _SENTENCES_IN_A_PASSAGE = 3
 
@@ -131,6 +133,8 @@ def stands_alone(sentence: str, language: str = "en") -> bool:
     `language` is a code such as "en" or "pt-BR". Only in English is a verb looked for. First words that point back are
     known for the languages in `POINTS_BACK`; in any other, only the length and the end of a sentence can tell.
     """
+    if len(sentence) > _MOST_CHARACTERS:
+        return False
     language = re.split(r"[-_]", language)[0].lower() or "en"
     words = [word for word in sentence.translate(_PLAIN).split() if any(map(str.isalnum, word))]
     if not _FEWEST_WORDS <= len(words) <= _MOST_WORDS:

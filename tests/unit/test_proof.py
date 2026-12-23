@@ -624,3 +624,10 @@ def test_a_sentence_that_leans_on_the_one_before_does_not_stand_alone(language: 
 )
 def test_a_sentence_that_says_which_stands_alone(language: str, sentence: str) -> None:
     assert stands_alone(sentence, language=language)
+
+
+def test_a_sentence_of_endless_words_is_turned_away_at_once() -> None:
+    started = time.monotonic()
+    for word in ("x" * 200_000, "such-" * 40_000, "robot-this-" * 20_000, "March," * 30_000):
+        assert not stands_alone(f"Acme sold {word} to farms in Kenya in 2024.")
+    assert time.monotonic() - started < 2

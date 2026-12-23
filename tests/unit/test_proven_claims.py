@@ -486,7 +486,7 @@ async def test_an_article_is_read_by_its_address_only_when_its_claim_is_met_agai
         assert result.found == (0, herald.address)[:asked]
         assert [claim.label for claim in result.claims] == ["disputed"][: asked - 1]
     judge = ScriptedClaimJudge("opened a chip")
-    listed = found(orbit, feed_text=" ".join([PLANT, *LINES]))
+    listed = found(orbit, feed_text=" ".join([PLANT, *LINES]), published_at=datetime(2026, 12, 22, tzinfo=UTC))
     result = await prove(TOPIC, listed, judge=judge, reader=None, to_compare=_herald(herald))
     # With reading off no page is asked for, and the mark stays.
     assert (len(result.articles), [claim.partly_compared for claim in result.claims]) == (1, [True])
@@ -689,7 +689,7 @@ async def test_the_same_words_in_two_articles_are_one_claim() -> None:
 
 @pytest.mark.asyncio
 async def test_without_a_reader_only_what_the_feed_holds_is_used() -> None:
-    lines = [f"Acme opened chip plant number {n} in Ghent on Monday." for n in range(10)]
+    lines = [f"Acme opened chip plant number {n} in Ghent for its phones." for n in range(10)]
     sources = [
         FoundSource("https://verge.example/a", "Acme opens chip plants", "\n\n".join(lines), DAY),
         FoundSource("https://wired.example/b", "Acme opens chip plants", "Acme opened a chip plant.", DAY - timedelta(days=1)),

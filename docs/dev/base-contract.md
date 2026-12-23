@@ -71,14 +71,15 @@ Each claim gets a label:
 
 It called no honest support a contradiction in either. Two faults found with the second set were repaired afterwards; it has not been measured since. A missing `disputed` proves nothing either, since it misses many contradictions.
 
-**When it was said.** A claim keeps the date of its article (`published`). Two rules follow, in English, German, French, Spanish, Italian and Portuguese; in other languages only the second:
+**When it was said.** A claim keeps the date of its article (`published`). Three rules follow, in English, German, French, Spanish, Italian and Portuguese; in other languages only the last:
 
-- A sentence with words such as "this year", "last month", "recently", "now" or "on Monday" is only true of its own time. From an article of another calendar year, or of unknown date, it is not taken as a claim. From an earlier month of this year it has to be said with that month.
+- A sentence with words such as "this year", "last month", "recently" or "now", or with a month but no year ("in October", "since March"), is only true of its own time. From an article of another calendar year, or of unknown date, it is not taken as a claim. From an earlier month of this year it has to be said with that month.
+- Words that count in days ("today", "yesterday", "on Monday", "three days ago") are only taken from an article of the last 2 days, by its date, and words that count in weeks ("this week", "last week") from one of the last 7.
 - A claim from an article that is more than 12 months old has to be said with month and year.
 
-The month stands in `said_when`, in the goal's language: "March", or "March 2025". It is empty when nothing has to be said, and it is given for `confirmed` claims too. It is worked out when research finds the claim, so it is not renewed for a cycle that waits for a person over the turn of a year. A named month without a year ("in October") is not noticed.
+The month stands in `said_when`, in the goal's language: "March", or "March 2025". It is empty when nothing has to be said, and it is given for `confirmed` claims too. It is worked out when research finds the claim, so it is not renewed for a cycle that waits for a person over the turn of a year.
 
-**A sentence that leans on the one before** ("Spectrum is addressing this problem", "these systems") is not taken when nothing in it says which one is meant. "The robots serve as ..." has no such word. Only the judge can turn it away, and it does not always do so.
+**A sentence that leans on the one before** ("Spectrum is addressing this problem", "these systems") is not taken when nothing in it says which one is meant. "The robots serve as ..." has no such word. Only the judge can turn it away, and it does not always do so: of 8 claims of a live run, one was such a sentence.
 
 **Press releases and paid pieces.** An article that says itself that it is a press release (the mark of a wire such as GLOBE NEWSWIRE, PR Newswire, Business Wire or EIN Presswire, the line "Press release" over it, or its address) is said as one: `said_by` is then "a press release on finance.yahoo.com", and `is_release` in the stored proof is true. It never confirms a claim, and its own claims are never `confirmed`, but it can contradict one. An article that is mostly the same words counts as the same release. An article that says it is sponsored or paid for is not used at all: "One is paid promotion." Promotion that does not say so is not noticed.
 
