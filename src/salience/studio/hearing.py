@@ -12,6 +12,8 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 
+from salience.studio.figures import with_years
+
 MOST_DIFFERENT = 1 / 3  # of a line's words
 
 # Words that turn a sentence round, in the languages that videos are made in.
@@ -228,8 +230,9 @@ def _way_back(table: Sequence[Sequence[int]], one: Sequence[str], other: Sequenc
 
 
 def spoken_words(text: str) -> list[str]:
-    """The words of a text as they are compared: "$5", "5 dollars" and "five dollars" are the same."""
-    text = re.sub(r"(?<=\d)[,\u00a0\u202f](?=\d{3}(?!\d))", "", text.casefold())
+    """The words of a text as they are compared: "$5", "5 dollars" and "five dollars" are the same, and
+    so are "2026" and "twenty twenty six"."""
+    text = re.sub(r"(?<=\d)[,\u00a0\u202f](?=\d{3}(?!\d))", "", with_years(text.casefold()))
     text = re.sub(r"\bcannot\b", "can not", re.sub(r"n['’]t\b", " not", text))  # "doesn't" is "does not"
     text = re.sub(r"['’]", "", text)
     for sign, name in _MONEY.items():

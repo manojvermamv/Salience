@@ -28,6 +28,18 @@ _PARTS |= {word: parts for parts, word in enumerate("fifth sixth seventh eighth 
 _TIMES = dict.fromkeys("twice double doubled doubles doubling".split(), 2)
 _TIMES |= dict.fromkeys("triple tripled triples tripling".split(), 3) | {"quadrupled": 4}
 
+_UNIT = "one|two|three|four|five|six|seven|eight|nine"
+_GAP = r"[\s\u00a0-]+"
+# "Twenty twenty six", "nineteen ninety five", "twenty oh one". Neither "twenty six" nor "twenty twenty thousand".
+_YEAR = re.compile(
+    rf"(?<!hundred )(?<!thousand )(?<!hundred and )\b(?P<hundreds>eighteen|nineteen|twenty){_GAP}"
+    rf"(?:(?:oh|o){_GAP}(?P<low>{_UNIT})"
+    r"|(?P<teen>ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen)"
+    rf"|(?P<tens>{'|'.join(_TENS)})(?:{_GAP}(?P<unit>{_UNIT}))?)\b"
+    rf"(?!{_GAP}(?:{_UNIT}|hundred|thousand|million|billion|trillion|years?)\b)",
+    re.IGNORECASE,
+)
+
 _SIGN = "½⅓⅔¼¾⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞⅒"
 _TOKEN = re.compile(
     rf"(?P<over>(?<![\d/.])\d{{1,2}}/\d{{1,3}}(?![\d/]))"
@@ -60,9 +72,19 @@ class _Token(NamedTuple):
     is_decade: bool = False
 
 
+def with_years(text: str) -> str:
+    """The text with every year that is said in two pairs as one figure."""
+
+    def figure(match: re.Match[str]) -> str:
+        rest = sum(_SMALL[word.casefold()] for word in match.group("low", "teen", "tens", "unit") if word)
+        return str(100 * _SMALL[match["hundreds"].casefold()] + rest)
+
+    return _YEAR.sub(figure, text)
+
+
 def numbers(text: str) -> list[Said]:
     """Every number in the text, in order."""
-    tokens = _tokens(text)
+    tokens = _tokens(with_years(text))
     found: list[Said] = []
     at = 0
     while at < len(tokens):
