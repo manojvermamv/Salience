@@ -157,11 +157,13 @@ class PlaceBroken(RuntimeError):
     """A place could not be asked. `str()` is a sentence for a person.
 
     `may_have_sent` is True when a post could be there all the same, so it must not be sent again blindly.
+    `wait_seconds` is how long the place asked to be left alone, when it did.
     """
 
-    def __init__(self, sentence: str, *, may_have_sent: bool = False) -> None:
+    def __init__(self, sentence: str, *, may_have_sent: bool = False, wait_seconds: float | None = None) -> None:
         super().__init__(sentence)
         self.may_have_sent = may_have_sent
+        self.wait_seconds = wait_seconds
 
 
 class Place(Protocol):
