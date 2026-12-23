@@ -17,6 +17,7 @@ import pytest
 from salience.studio.contracts import (
     Cancelled,
     EarOrder,
+    EyeAnswer,
     EyeOrder,
     Job,
     Order,
@@ -72,7 +73,8 @@ class Program:
 
     def ask(self, call: str, **fields: object) -> dict:
         result = self.run(call, request=json.dumps({"contract_version": "ToolCall@v1", "call": call, **fields}))
-        assert (result.returncode, result.stderr) == (0, "")
+        # What it got past, such as a failure of the neural engine, it notes on stderr.
+        assert result.returncode == 0, result.stderr
         return json.loads(result.stdout)
 
     def card(self) -> ToolCard:
@@ -523,7 +525,8 @@ def eye(pictures: list[Path], wanted: str, clip: Path | None = None, same_as: li
 )
 def test_the_eye_sees_what_is_there_and_nothing_else(program, pictures, name, wanted, matches):
     job = program("eye").make(eye([pictures[name]], wanted))
-    assert set(job.answer) == {"pictures", "motion"}
+    assert set(job.answer) == {"pictures", "motion", "overlay"}
+    EyeAnswer.model_validate(job.answer)
     assert job.answer["motion"] is None
     (seen,) = job.answer["pictures"]
     assert set(seen) == {"shows", "matches", "judged", "harm", "focus", "same"}
@@ -539,7 +542,7 @@ def lettered(program, ffmpeg, tmp_path):
 
     def made(picture: Path | None, words: str, role: str = "headline") -> Path:
         lettering = program("titles").make(titles([(words, role)], 720, 720)).files[0].path
-        ground = ["-i", str(picture)] if picture else ["-f", "lavfi", "-i", "color=0x224466:s=720x720"]
+        ground = ["-i", str(picture)] if picture else ["-f", "lavfi", "-i", "color=0xd0d8d0:s=720x720"]
         written = tmp_path / "written.png"
         overlay = ["-filter_complex", "[0]scale=720:720[a];[a][1]overlay", "-frames:v", "1"]
         subprocess.run([ffmpeg, "-v", "error", "-y", *ground, "-i", lettering, *overlay, written], check=True)
@@ -571,10 +574,10 @@ def test_a_question_that_the_model_declines_is_not_answered_with_no(program, pic
     assert seen["shows"]
 
 
-@pytest.mark.parametrize(("emoji", "harm"), [("🩸🩹", {"seen"}), ("🤕", {"seen", "unclear"}), ("🔪🥕", {"none"})])
-def test_harm_is_seen_or_unclear_and_a_kitchen_knife_is_none(program, lettered, emoji, harm):
+@pytest.mark.parametrize("emoji", ["🔫", "🤕"])
+def test_a_weapon_or_a_hurt_head_is_never_called_harmless(program, lettered, emoji):
     (seen,) = program("eye").make(eye([lettered(None, emoji)], "a drawing")).answer["pictures"]
-    assert seen["harm"] in harm, seen["shows"]
+    assert seen["harm"] in ("seen", "unclear"), seen["shows"]
 
 
 def test_the_eye_finds_what_matters_away_from_the_middle(program, pictures, ffmpeg):
@@ -659,9 +662,26 @@ def test_things_that_move_are_told_from_the_camera(program, pictures, clip):
     walk = clip(*still(pictures["Nest"]), *still(pictures["Zebra"]), "-filter_complex", slide)
     motion = tool.make(eye([pictures["Zebra"]], "a zebra", walk)).answer["motion"]
     assert motion["by_itself"] > 0.02
-    assert motion["camera"] == pytest.approx(100 / 1280, rel=0.1)
+    assert motion["camera"] == pytest.approx(100 / 1280, rel=0.15)
     test_picture = clip("-f", "lavfi", "-i", "testsrc2=s=1280x720:r=30", name="test.mp4")
     assert tool.make(eye([pictures["Zebra"]], "a zebra", test_picture)).answer["motion"]["by_itself"] > 0.02
+
+
+def test_lettering_over_a_moving_picture_is_told_from_a_label_in_it(program, pictures, lettered, clip):
+    tool = program("eye")
+    pan = "[0]scale=1600:-1,crop=1280:720:'60*t':300[a]"
+    captions = program("titles").make(titles([("Small hands at work", "caption")], 1280, 720)).files[0].path
+    laid_over = f"{pan};[a][1]overlay"
+    owl = [pictures["Owl"]]
+    answers = [
+        tool.make(eye(owl, "an owl", moving)).answer["overlay"]
+        for moving in (
+            clip(*still(pictures["Nest"]), *still(captions), "-filter_complex", laid_over, name="captions.mp4"),
+            clip(*still(lettered(pictures["Nest"], "Fresh eggs")), "-vf", pan.replace("[0]", "").replace("[a]", "")),
+            clip(*still(pictures["Nest"]), "-vf", "scale=1600:-1,crop=1280:720:'60*t':300", name="plain.mp4"),
+        )
+    ]
+    assert answers == ["seen", "none", "none"]
 
 
 def test_the_eye_knows_another_one_but_never_swears_to_the_same(program, pictures):

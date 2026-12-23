@@ -61,6 +61,22 @@ struct Clip {
     return Motion(by_itself: middle(moves.map(\.by_itself)), camera: middle(moves.map(\.camera)))
   }
 
+  /// So many pictures from all over the clip, large enough to read what is written in them.
+  func pictures(_ count: Int) async -> [CGImage] {
+    let large = AVAssetImageGenerator(asset: frames.asset)
+    large.appliesPreferredTrackTransform = true
+    large.maximumSize = CGSize(width: 1280, height: 1280)
+    // Else it gives the nearest key frame, and the same one several times over.
+    large.requestedTimeToleranceBefore = .zero
+    large.requestedTimeToleranceAfter = .zero
+    var found: [CGImage] = []
+    for number in 0..<count {
+      let time = CMTime(seconds: seconds * (Double(number) + 0.5) / Double(count), preferredTimescale: 6000)
+      if let image = try? await large.image(at: time).image { found.append(image) }
+    }
+    return found
+  }
+
   private func frame(at time: Double) async -> Gray? {
     (try? await frames.image(at: CMTime(seconds: time, preferredTimescale: 6000)).image).map(Gray.init)
   }
@@ -155,6 +171,23 @@ struct Gray {
     let (gain, lift) = Self.light(sharp, as: other.sharp)
     let count = zip(sharp, other.sharp).count { abs($0 - gain * $1 - lift) > 0.03 }
     return Double(count) / Double(sharp.count)
+  }
+
+  /// The share of pixels in one part, given in shares of the picture, that are not the same in the other one.
+  func changed(from other: Gray, in part: CGRect, but hole: CGRect) -> Double {
+    let part = part.intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+    if part.isEmpty || width != other.width || height != other.height { return 1 }
+    var (looked, changed) = (0, 0)
+    for row in Int((1 - part.maxY) * Double(height))..<Int((1 - part.minY) * Double(height)) {
+      for column in Int(part.minX * Double(width))..<Int(part.maxX * Double(width)) {
+        let place = CGPoint(x: Double(column) / Double(width), y: 1 - Double(row) / Double(height))
+        if hole.contains(place) { continue }
+        looked += 1
+        let at = row * width + column
+        if abs(pixels[at] - other.pixels[at]) > 0.06 { changed += 1 }
+      }
+    }
+    return looked == 0 ? 0 : Double(changed) / Double(looked)
   }
 
   /// What turns the brightness of one picture into that of the other, as in a fade. Places without a value are skipped.
