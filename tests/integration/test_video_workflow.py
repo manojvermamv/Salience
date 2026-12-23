@@ -259,11 +259,14 @@ async def test_a_worker_that_is_restarted_in_the_middle_goes_on_without_repeatin
 # --- Stops
 
 
-@pytest.mark.parametrize("tool", ["voice", "footage", "tunes", "titles", "ear"])
-async def test_a_stop_reaches_whatever_is_being_done(world: World, tool: str) -> None:
+@pytest.mark.parametrize("tool", ["writer", "voice", "search", "footage", "tunes", "titles", "ear"])
+async def test_a_stop_reaches_whatever_is_being_done(
+    world: World, monkeypatch: pytest.MonkeyPatch, tool: str
+) -> None:
+    planning = tool in ("writer", "voice", "search")
     video = await world.order(settings=VideoSettings(aspect="1:1"))
     async with world.worker() as maker:
-        if tool != "voice":
+        if not planning:
             await world.run(video, "plan")
         reached, ended = asyncio.Event(), asyncio.Event()
 
@@ -274,8 +277,12 @@ async def test_a_stop_reaches_whatever_is_being_done(world: World, tool: str) ->
             finally:
                 ended.set()
 
-        getattr(world.studio, tool).hook = hangs
-        handle, run = await world.begin(video, "plan" if tool == "voice" else "make")
+        if tool == "search":
+            # Looking for footage starts no job. It is the slowest thing that a plan waits for.
+            monkeypatch.setattr(world.studio.footage, "plan", lambda order, _: hangs(order))
+        else:
+            getattr(world.studio, tool).hook = hangs
+        handle, run = await world.begin(video, "plan" if planning else "make")
         await asyncio.wait_for(reached.wait(), 90)
         await handle.signal(VideoWorkflow.request_cancellation)
         result = await asyncio.wait_for(handle.result(), 30)
