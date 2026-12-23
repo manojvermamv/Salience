@@ -35,7 +35,7 @@ from salience.studio.production import (
     timeline,
 )
 from salience.studio.router import Choice, ToolRules, _dollars
-from salience.studio.line_checks import check_lines, persons_lines
+from salience.studio.line_checks import check_lines, persons_lines, says_who_and_when, told_rightly
 from salience.studio.script import not_told, shorter
 from salience.studio.shoot import Words, seconds_of
 from salience.studio.takes import TRIES
@@ -130,7 +130,7 @@ async def _fit(step: Step, video: Production, claims: Mapping[str, BriefClaim]) 
         if lines is None:
             if laid_out(video, takes).places.why_not is None:
                 return video
-            lines = _without_one(video.lines, fixed, tuple(claims.values()))
+            lines = _without_one(video, fixed, claims)
         if lines is None:
             raise Held(does_not_fit(places))
         video = await step.save(video.model_copy(update={"lines": lines}))
@@ -183,19 +183,23 @@ async def _one_shortened(
 
 
 def _without_one(
-    lines: Sequence[Line], fixed: Collection[str], claims: Sequence[BriefClaim]
+    video: Production, fixed: Collection[str], claims: Mapping[str, BriefClaim]
 ) -> tuple[Line, ...] | None:
-    """The lines without the one that is missed least, and without what is only fair beside it. None when all of them
-    have to stay."""
+    """The lines without the one that is missed least, and without what is only fair beside it. The next line gets the
+    month that the lost one said. None when all of them have to stay."""
+    lines = video.lines
     ours = [line for line in reversed(lines) if line.line_id not in fixed]
     for less in sorted(ours, key=lambda line: bool(line.claim_ids)):
         rest = [line for line in lines if line != less]
-        alone = unfair_alone((claim_id for line in rest for claim_id in line.claim_ids), claims)
+        alone = unfair_alone((claim_id for line in rest for claim_id in line.claim_ids), tuple(claims.values()))
         gone = [line for line in rest if alone.intersection(line.claim_ids)]
         rest = [line for line in rest if line not in gone]
         says_a_fact = any(line.claim_ids for line in rest) or not any(line.claim_ids for line in lines)
         if rest and says_a_fact and not any(line.line_id in fixed for line in gone):
-            return tuple(rest)
+            left = video.model_copy(update={"lines": tuple(rest)})
+            left = left.model_copy(update={"lines": told_rightly(left, claims, fixed)})
+            if says_who_and_when(left, claims):
+                return left.lines
     return None
 
 

@@ -63,7 +63,7 @@ class BriefClaim(ScriptClaim):
 
     holds_back: bool = False  # it may only be said in its own words
     is_disputed: bool = False  # sources disagree about it, and a person kept it all the same
-    # "March 2025" when it is only true with its month, in the video's language and without "in". Empty for most.
+    # The month that has to be said with it, such as "March 2025", in the video's language and without "in".
     said_when: str = Field(default="", max_length=60)
 
     @property
@@ -99,12 +99,15 @@ def can_be_told_in(language: str) -> bool:
     return _plain(language) in _TOLD
 
 
-def own_words(claim: ScriptClaim, language: str) -> str:
+def own_words(claim: ScriptClaim, language: str, after: Sequence[ScriptClaim] = ()) -> str:
     """The claim as a line, with who says it and from when it is where that has to be said. It can be longer than a
-    line may be."""
+    line may be.
+
+    `after` are the claims of the line that is spoken right before. Without them the words are right in any place.
+    """
     plain, text = _plain(language), claim.text
     told_by, disagree = _TOLD.get(plain, _TOLD["en"])
-    when = _month_to_say(claim, text)
+    when = "" if _is_known_from(after, claim) else _month_to_say(claim, text)
     follows = plain == "en" and _PLAIN_OPENING.match(text) is not None  # after a comma, with a small first letter
     in_when = f"{_IN.get(plain, 'in')} {when}"
     if claim.said_by and not _is_said_by(claim.said_by, text):
@@ -127,9 +130,25 @@ def _month_to_say(claim: ScriptClaim, text: str) -> str:
     return "" if when and re.search(rf"(?<!\w){re.escape(when)}(?!\w)", text) else when
 
 
-def month_left_out(text: str, claims: Iterable[ScriptClaim]) -> str:
-    """The first month that a text leaves out, or nothing."""
-    return next(filter(None, (_month_to_say(claim, text) for claim in claims)), "")
+def _is_known_from(after: Sequence[ScriptClaim], claim: ScriptClaim) -> bool:
+    """Whether the line before has just said the month of this one: it told nothing but this source's words from it."""
+    if not isinstance(claim, BriefClaim) or not claim.said_by or not claim.said_when or not after:
+        return False
+    return all(
+        isinstance(one, BriefClaim) and (one.said_by, one.said_when) == (claim.said_by, claim.said_when)
+        for one in after
+    )
+
+
+def month_left_out(text: str, claims: Iterable[ScriptClaim], after: Sequence[ScriptClaim] = ()) -> str:
+    """The first month that a text leaves out though the line before does not say it either, or nothing."""
+    needed = (claim for claim in claims if not _is_known_from(after, claim))
+    return next(filter(None, (_month_to_say(claim, text) for claim in needed)), "")
+
+
+def source_left_out(text: str, claims: Iterable[ScriptClaim]) -> str:
+    """The first source that a text does not name, or nothing."""
+    return next((one.said_by for one in claims if one.said_by and not _is_said_by(one.said_by, text)), "")
 
 
 def speaks_of(text: str, claim: ScriptClaim) -> bool:

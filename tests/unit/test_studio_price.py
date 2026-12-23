@@ -11,12 +11,14 @@ from salience.studio.approval import Approval, Planned
 from salience.studio.bench import Held, Step, Trouble
 from salience.studio.contracts import Option, Order, Plan
 from salience.studio.maker import Maker
+from salience.studio.own_words import brief_claim
+from salience.studio.price import _without_one
 from salience.studio.production import ChooseTake, Line, Production, SetLine, VideoSettings, recipe, shot_part
 from salience.studio.store import Ending
 from salience.studio.writing import ScriptClaim
 from support.studio_bench import bench
 from support.studio_clips import needs_ffmpeg
-from support.studio_productions import CLIP, DOLLAR, ORDER, card, intent, option
+from support.studio_productions import CLIP, DOLLAR, ORDER, card, intent, option, production
 from support.studio_standins import Eye, Footage, Tunes, Voice
 from support.studio_tools import PAID
 from support.studio_whole import CLAIMS, SCRIPT, Studio, wanted
@@ -406,6 +408,23 @@ async def test_a_line_that_answers_another_goes_with_it(tmp_path: Path) -> None:
     assert {given["line"] for given in world.studio.writer.asked("shorten")} == {claims[0].text}
     assert [one["text"] for one in plan["not_told"]] == [claims[1].text, claims[2].text]
     assert {one["why"] for one in plan["not_told"]} == {"There was no time for it, or it is not needed here."}
+
+
+async def test_a_line_left_out_takes_no_month_with_it() -> None:
+    texts = ("The plant accuses a rival of skipping checks.", "The rival denies this.", "The hall is tall.")
+    claims = {
+        f"c{number}": brief_claim(f"c{number}", text, "en", said_by="CIO", said_when="May 2026")
+        for number, text in enumerate(texts, 1)
+    }
+    told = [("c1", f"According to CIO in May 2026: {texts[0]}"), ("c3", "According to CIO, the hall is tall.")]
+    told.append(("c2", "According to CIO, the rival denies this."))
+    lines = [Line(line_id=one, shot_id="arm", text=text, claim_ids=(one,)) for one, text in told]
+    video = production(lines=tuple(lines))
+    # The denial goes, the accusation with it, and that said the month.
+    left = _without_one(video, (), claims)
+    assert left is not None and [line.text for line in left] == ["According to CIO in May 2026: The hall is tall."]
+    # A line that has to stay as it is keeps the one that says its month.
+    assert _without_one(video, {"c3"}, claims) is None
 
 
 async def test_the_plan_says_what_of_a_long_brief_no_script_could_hold(tmp_path: Path) -> None:

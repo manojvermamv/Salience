@@ -225,7 +225,7 @@ def _is_said_by(speaker: str, text: str) -> bool:
     name = r"\W+".join(map(re.escape, _words(re.sub(r"^[Tt]he\s+", "", speaker.strip()))))
     if not name:
         return False
-    begins = rf"^\W*(?:[Tt]he\s+)?{name}\s+(?:{_SAYS})(?!\w)"
+    begins = rf"^\W*(?:[Tt]he\s+)?{name}\s+(?:also\s+)?(?:{_SAYS})(?!\w)"
     by = rf"(?<!\w)(?i:{_BY})\s+(?:[Tt]he\s+)?{name}(?!\w|['’]s?\b)"
     return re.search(f"{begins}|{by}", text) is not None
 

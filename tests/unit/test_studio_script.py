@@ -14,6 +14,7 @@ from salience.studio.own_words import brief_claim, own_words
 from salience.studio.production import ConfirmWords, Production, SetLine, VideoSettings
 from salience.studio.script import not_told, shorter, write
 from salience.studio.search import tidy, without_last_words
+from salience.studio.timeless import is_timeless
 from salience.studio.writing import ScriptClaim
 from support.studio_bench import bench, step
 from support.studio_productions import intent, production, take
@@ -556,14 +557,118 @@ OLD_TOLD = "In March 2025, the arm learned to weld in 40 hours."
 
 
 async def test_the_month_is_put_there_by_code_and_not_shortened_away(tmp_path: Path) -> None:
-    video, world = await told(tmp_path, FIRST, claims=(OLD, FACT), headline="Welding in 40 hours")
+    fact = brief_claim("c2", FACT.text, "en", said_by=FACT.said_by)
+    video, world = await told(tmp_path, FIRST, claims=(OLD, fact), headline="Welding in 40 hours")
     assert said(video) == [OLD_TOLD]
-    # What is only true with its month is no headline, which has no room for one.
+    # It has a figure, and a headline has no room for the month that this figure is from.
     assert video.headline != "Welding in 40 hours"
     world.writer.answers["shorten"] = {"line": "The arm learned to weld in 40 hours."}
     at = step(world.bench, video)
     async with at.scratch() as folder:
-        assert await shorter(at, video, video.lines[0], {"c1": OLD, "c2": FACT}, 40, folder) is None
+        assert await shorter(at, video, video.lines[0], {"c1": OLD, "c2": fact}, 40, folder) is None
+
+
+DATED = [
+    brief_claim(f"c{number}", text, "en", said_by=who, said_when=when)
+    for number, (text, who, when) in enumerate(
+        [
+            ("The arm learned to weld in 40 hours.", "CIO", "December 2026"),
+            ("The plant in Leeds uses twelve arms.", "CIO", "December 2026"),
+            ("The arm welds one door after the other.", "CIO", "May 2026"),
+            ("The hall is as tall as a house.", "Weld News", "May 2026"),
+        ],
+        1,
+    )
+]
+IN_ORDER = [
+    "According to CIO in December 2026: The arm learned to weld in 40 hours.",
+    "According to CIO, the plant in Leeds uses twelve arms.",
+    "According to CIO in May 2026: The arm welds one door after the other.",
+    "According to Weld News in May 2026: The hall is as tall as a house.",
+]
+
+
+async def dated(folder: Path) -> Step:
+    lines = [(claim.text, [number], 1) for number, claim in enumerate(DATED, 1)]
+    world = World(folder, script(*lines), claims=tuple(DATED))
+    at = await world.begin()
+    assert said(await write(at)) == IN_ORDER
+    return at
+
+
+async def test_a_month_is_not_said_again_right_after_the_same_source_and_month(tmp_path: Path) -> None:
+    at = await dated(tmp_path)
+    assert (await write(at)).revision == (await at.video()).revision  # and it stays so
+
+
+async def test_a_line_gets_its_month_back_when_the_one_before_it_is_gone(tmp_path: Path) -> None:
+    at = await dated(tmp_path)
+    video = await at.video()
+    await at.save(video.model_copy(update={"lines": video.lines[1:]}))
+    with pytest.raises(Held, match="What line 1 tells cannot be said like that any more, so plan the video again."):
+        await check_lines(at, await at.video(), DATED)
+    assert said(await write(at)) == [
+        "According to CIO in December 2026: The plant in Leeds uses twelve arms.", *IN_ORDER[2:]
+    ]
+
+
+@pytest.mark.parametrize(
+    ("line", "text", "why"),
+    [
+        (2, "CIO also says the plant in Leeds uses twelve arms.", None),
+        (2, "CIO also says: The plant in Leeds uses twelve arms.", None),
+        (2, "The plant in Leeds uses twelve arms.", "does not say that this comes from CIO"),
+        (3, "CIO also says the arm welds one door after the other.", "does not say that this is from May 2026"),
+        (4, "Weld News says the hall is as tall as a house.", "does not say that this is from May 2026"),
+    ],
+)
+async def test_a_person_may_leave_the_month_out_there_and_nowhere_else(
+    tmp_path: Path, line: int, text: str, why: str | None
+) -> None:
+    at = await dated(tmp_path)
+    await persons_change(at, SetLine(line_id=f"line-{line}", text=text))
+    if why is None:
+        assert said(await write(at))[line - 1] == text
+    else:
+        with pytest.raises(Held, match=why):
+            await write(at)
+
+
+@pytest.mark.parametrize(
+    ("headline", "is_used"),
+    [
+        ("How a plant uses its arms", True),
+        ("A plant with twelve arms", False),
+        ("The plant now uses arms", False),
+        ("Arms in the plant since May", False),
+        ("The arm learned in 40 hours", False),
+    ],
+)
+async def test_a_headline_from_dated_claims_holds_no_figure_and_no_time(
+    tmp_path: Path, headline: str, is_used: bool
+) -> None:
+    video, _ = await told(tmp_path, (DATED[1].text, [2], 1), claims=tuple(DATED), headline=headline, topic="A topic")
+    assert video.headline == (headline if is_used else "A topic")
+
+
+@pytest.mark.parametrize(
+    ("text", "language", "is_timeless_"),
+    [
+        ("Roboter schweißen Türen", "de", True),
+        ("Roboter schweißen seit Mai", "de", False),
+        ("Des bras soudent des portes", "fr", True),
+        ("Des bras soudent cette année", "fr", False),
+        ("Los brazos sueldan puertas", "es", True),
+        ("Hoy sueldan los brazos", "es", False),
+        ("Un braccio annuncia una porta", "it", True),
+        ("Un braccio salda a maggio", "it", False),
+        ("Os braços soldam portas", "pt-BR", True),
+        ("Os braços soldam agora", "pt-BR", False),
+        ("Ramiona spawają drzwi", "pl", False),
+    ],
+)
+async def test_a_word_of_time_is_known_in_each_language(text: str, language: str, is_timeless_: bool) -> None:
+    assert is_timeless(text, language) is is_timeless_
 
 
 async def test_a_person_has_to_say_the_month_too(tmp_path: Path) -> None:

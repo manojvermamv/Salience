@@ -16,14 +16,15 @@ from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 
 from salience.studio.bench import Held, SaysNo, Step
-from salience.studio.jobs import part_name
 from salience.studio.line_checks import (
     MOST_CLAIMS,
     added,
     capitals_are_names,
     check_lines,
+    claims_before,
     line_fault,
     persons_lines,
+    told_rightly,
 )
 from salience.studio.own_words import LONGEST_LINE, BriefClaim, can_be_told_in, own_words, speaks_of, unfair_alone
 from salience.studio.production import (
@@ -33,9 +34,9 @@ from salience.studio.production import (
     Production,
     Shot,
     VideoSettings,
-    line_part,
 )
 from salience.studio.search import ask_writer, search_words, shortened, tidy
+from salience.studio.timeless import is_timeless
 from salience.studio.writing import (
     WORDS_A_SECOND,
     ScriptAnswer,
@@ -139,6 +140,7 @@ async def _script(
         lines = _fair(_in_the_claims_words(whole, claims, language).lines, claims)
     if not lines:
         raise Held("None of the brief's claims can be told here: each is too long, or only fair beside one that is.")
+    lines = _without_months_said_twice(lines, claims, language)
     headline = await _headline(step, video, answer.headline, claims, folder)
     return answer.model_copy(update={"lines": lines, "headline": headline})
 
@@ -158,15 +160,17 @@ async def _headline(
 ) -> str:
     """The writer's headline when it says no more than the claims that may be told freely, or else the topic. None at
     all when even that speaks of something that is held back: it is the largest lettering, and has no room for who
-    says so."""
+    says so or when. So only a headline that could be from any month may rest on a claim with a month."""
     topic = shortened(video.topic, _LONGEST_HEADLINE)
-    held = [claim for claim in claims if claim.is_told_as_it_is]
+    held = [claim for claim in claims if claim.holds_back]
     for text in dict.fromkeys((headline.strip(), topic)):
         if not text or any(speaks_of(text, claim) for claim in held):
             continue
         if text == topic:
             return topic
-        free = [claim for claim in claims if not claim.is_told_as_it_is][:MOST_CLAIMS]
+        fits_any_month = is_timeless(text, video.intent.language)
+        free = [claim for claim in claims if not claim.holds_back and (fits_any_month or not claim.said_when)]
+        free = free[:MOST_CLAIMS]
         if free and _has_nothing_new(video, text, free) and await added(step, video, text, free, folder) is None:
             return text
     return ""
@@ -213,6 +217,21 @@ def _each_in_its_own(
         for number, text in texts.items()
         if len(text) <= LONGEST_LINE
     ]
+
+
+def _without_months_said_twice(
+    lines: Sequence[ScriptLine], claims: Sequence[BriefClaim], language: str
+) -> tuple[ScriptLine, ...]:
+    """The lines, where one in a claim's own words leaves the month out when the line before has just said it."""
+    told: list[ScriptLine] = []
+    after: list[BriefClaim] = []
+    for line in lines:
+        mine = [claims[number - 1] for number in line.claims]
+        if len(mine) == 1 and line.text == own_words(mine[0], language):
+            line = line.model_copy(update={"text": own_words(mine[0], language, after)})
+        told.append(line)
+        after = mine
+    return tuple(told)
 
 
 def _in_the_claims_words(given: ScriptGiven, claims: Sequence[BriefClaim], language: str) -> ScriptAnswer:
@@ -271,19 +290,10 @@ def _fair(lines: Sequence[ScriptLine], claims: Sequence[BriefClaim]) -> tuple[Sc
 
 async def _with_claims_as_told_now(step: Step, video: Production, claims: Sequence[BriefClaim]) -> Production:
     """The maker's own lines brought up to date, as when sources came to disagree about a claim since they were
-    written."""
-    known, language = {claim.claim_id: claim for claim in claims}, video.intent.language
+    written, or a person took away the line that said the month."""
     persons = persons_lines(await step.store.changes(video.production_id))
-    lines = []
-    for line in video.lines:
-        claim = known.get(line.claim_ids[0]) if len(line.claim_ids) == 1 and line.line_id not in persons else None
-        text = own_words(claim, language) if claim is not None and claim.is_told_as_it_is else line.text
-        if text != line.text:
-            if len(text) > LONGEST_LINE:
-                raise Held(f"{part_name(video, line_part(line.line_id))} is too long to be told as it has to be now.")
-            line = line.model_copy(update={"text": text, "chosen": None})
-        lines.append(line)
-    return video if tuple(lines) == video.lines else await step.save(video.model_copy(update={"lines": tuple(lines)}))
+    lines = told_rightly(video, {claim.claim_id: claim for claim in claims}, persons)
+    return video if lines == video.lines else await step.save(video.model_copy(update={"lines": lines}))
 
 
 def not_told(video: Production, claims: Sequence[BriefClaim]) -> list[dict[str, str]]:
@@ -309,8 +319,9 @@ async def shorter(
     """The line in at most so many characters and with nothing added, or None when the writer cannot do that. What is
     held back is never put in fewer words."""
     mine = [claims[claim_id] for claim_id in line.claim_ids]
-    if any(claim.is_told_as_it_is for claim in mine):
+    if any(claim.holds_back for claim in mine):
         return None
+    after = claims_before(video, claims)[line.line_id]
     numbers = {claim_id: number for number, claim_id in enumerate(claims, 1)}
     for _ in range(2):
         try:
@@ -321,7 +332,7 @@ async def shorter(
         if not text or len(text) >= len(line.text):
             continue
         checked = ScriptLine(text=text, claims=tuple(numbers[claim_id] for claim_id in line.claim_ids), shot=1)
-        if await line_fault(step, video, checked, tuple(claims.values()), folder) is None:
+        if await line_fault(step, video, checked, tuple(claims.values()), folder, after) is None:
             return text
     return None
 

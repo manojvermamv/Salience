@@ -178,8 +178,8 @@ class StudioStore(Protocol):
         ...
 
     async def take_not_started(self, take_id: str, reason: str) -> Take:
-        """The tool was never called for it, so it is cancelled and its money given back. Raises Conflict when a start was
-        begun."""
+        """The tool was never called for it, so it is cancelled and its money given back. Raises Conflict when a start
+        was begun."""
         ...
 
     async def take_start_refused(
