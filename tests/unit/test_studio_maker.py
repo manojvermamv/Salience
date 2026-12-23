@@ -104,7 +104,8 @@ def test_each_thing_the_goal_requires_has_a_finding_with_evidence(finished: Worl
     required = "action_coverage subject_motion no_still_fallback continuity audio_and_language rights".split()
     assert [checks[name].status for name in required] == ["pass"] * 6
     assert checks["action_coverage"].says == "Every required action is seen in it, in order."
-    assert "2 of 2" not in checks["rights"].says and "LUFS" in checks["audio_and_language"].says
+    assert "LUFS" in checks["audio_and_language"].says and "measured as 40.0%" in checks["subject_motion"].says
+    assert checks["same_characters"].says == "This video has no cast that has to look the same."
     # Everything that the design names is looked at.
     assert {
         "plays", "exact_length", "loudness", "not_black", "clean_joins", "has_speech", "actions_in_order",

@@ -181,6 +181,8 @@ def _from_the_clips(assembly: Assembly, harm: Check | None) -> list[Check]:
 
 async def _characters(step: Step, assembly: Assembly, path: Path, folder: Path) -> Check:
     """Whether everyone in the cast looks the same wherever they are seen."""
+    if not assembly.video.settings.cast:
+        return _finding("same_characters", True, "This video has no cast that has to look the same.")
     unsure = []
     for character in assembly.video.settings.cast:
         same = await _same_everywhere(step, assembly, path, character, folder)
