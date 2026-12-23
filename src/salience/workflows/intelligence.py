@@ -13,7 +13,7 @@ import json
 from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import NAMESPACE_URL, uuid5
@@ -630,10 +630,6 @@ class IntelligenceActivities:
             to_compare.setdefault(words_of(text), []).extend(KnownArticle(**article) for article in articles)
         if self._state.claim_judge is None:
             proposals, reading = await self._not_checked(run, payload, turned_down)
-            for proposal in proposals:
-                # Kept for the next run that has a judge.
-                known = to_compare.get(words_of(proposal.claim.text), [])
-                proposal.claim.provenance["proof"]["not_compared_with"] = [asdict(article) for article in known]
         else:
             intent = _video_intent(payload)
             proven = await prove(
@@ -661,6 +657,8 @@ class IntelligenceActivities:
             for claim in claims
         )
         reading |= {label: labels[label] for label in ("confirmed", "one_source", "disputed", "not_checked")}
+        usable = [claim for claim in claims if claim["verification_status"] != "contradicted"]
+        reading["partly_compared"] = sum(bool(c["provenance"]["proof"].get("partly_compared")) for c in usable)
         await self._checkpoint("claims.proven")
         return {**payload, "claims": claims, "research_reading": reading}
 
@@ -740,10 +738,12 @@ class IntelligenceActivities:
             self._state.repository, claim_id, claim.claim.verification_status, claim.claim.confidence
         )
         provenance = claim.claim.provenance
-        was_disputed = verification_status == "contradicted" and claim.claim.verification_status != "contradicted"
-        if "proof" in provenance and not was_disputed:
-            # What contradicted the claim in an earlier run stays its proof when this one did not come across it.
-            await self._state.repository.record_proof(claim_id, provenance)
+        if "proof" in provenance:
+            # Another cycle may have stored something since, so the claim is what the two come to.
+            verification_status, provenance = await self._state.repository.record_proof(
+                claim_id, provenance, claim.compared_with
+            )
+            confidence = 0.0 if verification_status == "contradicted" else confidence
         return {
             "id": claim_id,
             "fingerprint": claim.claim.fingerprint,

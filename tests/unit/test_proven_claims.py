@@ -522,7 +522,9 @@ async def test_every_close_passage_of_a_copy_that_got_no_verdict_is_asked_about(
     orbit = article("Orbit", PLANT, address="https://herald.example/other")
     herald = article("Herald", near, DENIAL)
     judge = ScriptedClaimJudge("opened a chip plant in Ghent on Monday.", bears=_denied)
-    assert [c.label for c in (await proved(orbit, herald, judge=judge)).claims] == ["one_source"]
+    (claim,) = (await proved(orbit, herald, judge=judge)).claims
+    # Only its closest passage was asked about, so this settles nothing that another run noted.
+    assert (claim.label, claim.compared_with) == ("one_source", frozenset())
     result = await proved(orbit, herald, judge=judge, to_compare=_herald(herald))
     assert [claim.label for claim in result.claims] == ["disputed"]
 

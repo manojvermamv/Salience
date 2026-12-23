@@ -125,6 +125,9 @@ class ProvenClaim:
     # one. It may have contradicted the claim, so such a claim is never confirmed. Empty for a disputed one, where
     # nothing can have been missed.
     not_compared_with: tuple[KnownArticle, ...] = ()
+    # The addresses of the articles that got a verdict on all they say that is close to the claim. What another run
+    # noted about one of them in the meantime is settled.
+    compared_with: frozenset[str] = frozenset()
 
     @property
     def partly_compared(self) -> bool:
@@ -243,15 +246,20 @@ async def prove(
         for candidate, places in zip(candidates, owed, strict=True)
     ]
     # Those that others probably speak of are compared first, since there may not be time for all.
-    pairs = zip(candidates, passages, earlier, strict=True)
+    pairs = zip(candidates, passages, earlier, owed, strict=True)
     ranked = sorted(pairs, key=lambda one: -_likely_support(one[0], one[1], group))[:_MOST_CLAIMS]
     claims = []
-    for later, (candidate, near, before) in zip(range(len(ranked) - 1, -1, -1), ranked, strict=True):
+    for later, (candidate, near, before, places) in zip(range(len(ranked) - 1, -1, -1), ranked, strict=True):
         kept_free = later * _BLAME_SECONDS
         seconds = ends - clock() - kept_free - _BLAME_SECONDS
         claim, unanswered = await _compared(judge, candidate, near, group, seconds)
+        settled = _settled(near, unanswered)
+        # Of the claim's own site or a copy only the closest passage was asked about, unless more was owed.
+        in_full = {place for place in settled if place in places or (candidate.article, place) not in twins}
+        compared_with = frozenset(address for address, place in where_read.items() if place in in_full)
+        claim = replace(claim, compared_with=compared_with)
         if claim.label != "disputed":
-            still = _still_to_compare(before, near, unanswered, articles, where_read)
+            still = _still_to_compare(before, settled, unanswered, articles, where_read)
             claim = replace(claim, not_compared_with=still, label="one_source" if still else claim.label)
         if claim.label != "disputed" and (
             # Who says it is said with it, and an address can blame somebody as well as a claim.
@@ -484,21 +492,25 @@ async def _compared(
     return claim, [passage for passage in (*unanswered, *beyond) if passage.is_close]
 
 
-def _still_to_compare(
-    earlier: Sequence[KnownArticle],
-    near: Sequence[_Passage],
-    unanswered: Sequence[_Passage],
-    articles: Sequence[Article],
-    asked: Mapping[str, int],
-) -> tuple[KnownArticle, ...]:
-    """The articles that could still contradict the claim: those of `earlier` runs that got no verdict in this one
-    either, then the new ones.
+def _settled(near: Sequence[_Passage], unanswered: Sequence[_Passage]) -> set[int]:
+    """The articles that say something close to the claim, and got a verdict on all of it that was asked about.
 
     An article that was read, but no longer has anything close to the claim, got none: nobody knows what became of the
     words that nobody compared.
     """
     close = {place for passage in near if passage.is_close for place in passage.said_in}
-    settled = close - {place for passage in unanswered for place in passage.said_in}
+    return close - {place for passage in unanswered for place in passage.said_in}
+
+
+def _still_to_compare(
+    earlier: Sequence[KnownArticle],
+    settled: AbstractSet[int],
+    unanswered: Sequence[_Passage],
+    articles: Sequence[Article],
+    asked: Mapping[str, int],
+) -> tuple[KnownArticle, ...]:
+    """The articles that could still contradict the claim: those of `earlier` runs that got no verdict in this one
+    either, then the new ones."""
     owed = [article for article in earlier if asked.get(article.address) not in settled]
     # Not all may fit into one run, so those that nobody asked for this time are the first of the next.
     owed.sort(key=lambda article: article.address in asked)

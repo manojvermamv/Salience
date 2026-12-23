@@ -500,6 +500,7 @@ async def test_proving_that_was_asked_to_stop_stores_nothing_it_found(asked: boo
     state.claim_judge, state.article_reader = ScriptedClaimJudge("Ghent"), ScriptedReader(paper)
     state.repository.turned_down_texts.return_value = []
     state.repository.claim_status.return_value = ("unverified", 0.5)
+    state.repository.record_proof.side_effect = lambda claim_id, provenance, compared_with: ("unverified", provenance)
     run = activities._run.return_value  # type: ignore[attr-defined]
     run.workspace_id, run.content_program_id = "w", "p"
 

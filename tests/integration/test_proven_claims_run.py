@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import os
+import threading
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
 
@@ -13,7 +15,7 @@ import psycopg
 import pytest
 
 from salience.base.postgres import PostgresEvidence
-from salience.intelligence.claims import claim_fingerprint
+from salience.intelligence.claims import ClaimVerification, claim_fingerprint, not_checked_proof, proven_claims
 from salience.intelligence.contracts import (
     ClaimInput,
     ContentBriefInput,
@@ -24,7 +26,10 @@ from salience.intelligence.contracts import (
 )
 from salience.intelligence.repository import IntelligenceRepository
 from salience.research.articles import Article
-from salience.research.claim_judge import CommandClaimJudge
+from salience.research.claim_judge import ClaimVerdict, CommandClaimJudge
+from salience.research.proving import FoundSource, prove
+from salience.research.relevance import RelevanceTopic
+from salience.workflows.intelligence import IntelligenceActivities
 from salience.workflows.persistence import CanonicalJobStore
 from support.base_stack import BaseStack, approve, base_stack, drive, start_run
 from support.claim_fixtures import (
@@ -58,7 +63,7 @@ class Program:
         )
         return cls(workspace.workspace_id, program.content_program_id)
 
-    async def article(self, name: str) -> str:
+    async def article(self, name: str, address: str = "") -> str:
         """An evidence record; returns its id."""
         source_id = await self.repository.record_source(
             **self.ids, source=SourceInput("rss", "1", "rss_atom", "untrusted_external", {}), trace_id="t"
@@ -68,7 +73,7 @@ class Program:
             **self.ids,
             source_id=source_id,
             fetch_id=await self.repository.record_fetch(**self.ids, fetch=fetch, trace_id="t"),
-            source_uri=f"https://{name}.example/",
+            source_uri=address or f"https://{name}.example/",
             content={"text": PLANT},
             content_hash="a" * 64,
             idempotency_key=name,
@@ -478,6 +483,181 @@ async def test_what_is_still_to_be_compared_is_known_by_the_claims_words_until_a
     assert await program.repository.articles_to_compare(program.ids["program_id"]) == []
 
 
+# --- Two cycles of one program at the same moment --------------------------------------------------------------------
+
+
+async def _found(program: Program, *papers: Article, **said: ClaimVerdict) -> ClaimVerification:
+    """What a run that read these articles found of the Verge's claim, by the publisher of each other one."""
+    verdicts = {paper.text: said[paper.publisher.lower()] for paper in papers}
+    judge = ScriptedClaimJudge(
+        "opened a chip", bears=lambda claim, passage: next(v for text, v in verdicts.items() if passage in text)
+    )
+    read = (VERGE, *papers)
+    proven = await prove(
+        RelevanceTopic(NICHE, "", "en"),
+        [FoundSource(a.address, a.title, "", a.published_at) for a in read],
+        judge=judge,
+        reader=ScriptedReader(*read),
+    )
+    ids = {place: await program.article(a.publisher, a.address) for place, a in enumerate(proven.articles)}
+    (claim,) = proven_claims(proven, ids)
+    return claim
+
+
+class _Held(psycopg.Connection[Any]):
+    """A connection whose transaction stays open at its end until it is let go."""
+
+    reached: threading.Event
+    let_go: threading.Event
+
+    def __exit__(self, *fault: Any) -> None:
+        self.reached.set()
+        assert self.let_go.wait(20)
+        super().__exit__(*fault)
+
+
+async def _persist(program: Program, claim: ClaimVerification, repository: Any = None) -> dict[str, Any]:
+    activities: Any = SimpleNamespace(_state=SimpleNamespace(repository=repository or program.repository))
+    run: Any = SimpleNamespace(
+        workspace_id=program.ids["workspace_id"],
+        content_program_id=program.ids["program_id"],
+        trace_context=SimpleNamespace(trace_id="t"),
+    )
+    return await IntelligenceActivities._persist_claim(activities, run, claim)
+
+
+async def _overlapping(
+    program: Program, first: ClaimVerification, second: ClaimVerification, held_at: str
+) -> dict[str, Any]:
+    """Store both. The first one's transaction in `held_at` is still open when the second one comes to that row."""
+    reached, let_go, arrived = threading.Event(), threading.Event(), asyncio.Event()
+    repository, others = IntelligenceRepository(DATABASE_URL), IntelligenceRepository(DATABASE_URL)
+    connect, store, others_proof = repository._connect, getattr(repository, held_at), others.record_proof
+    if held_at == "record_claim":
+        arrived.set()
+
+    def connected() -> Any:
+        connection = _Held.connect(DATABASE_URL)
+        connection.reached, connection.let_go = reached, let_go
+        return connection
+
+    async def held(*values: Any, **named: Any) -> Any:
+        await arrived.wait()
+        repository._connect = connected  # type: ignore[method-assign]
+        try:
+            return await store(*values, **named)
+        finally:
+            repository._connect = connect  # type: ignore[method-assign]
+
+    async def after_the_first(*values: Any, **named: Any) -> Any:
+        # Everything before its proof is stored, so the two really meet there.
+        arrived.set()
+        assert await asyncio.to_thread(reached.wait, 20)
+        return await others_proof(*values, **named)
+
+    setattr(repository, held_at, held)
+    others.record_proof = after_the_first  # type: ignore[method-assign]
+    one = asyncio.create_task(_persist(program, first, repository))
+    other: asyncio.Task[Any] | None = None
+    if held_at == "record_proof":
+        other = asyncio.create_task(_persist(program, second, others))
+    try:
+        assert await asyncio.to_thread(reached.wait, 20)
+        other = other or asyncio.create_task(_persist(program, second, others))
+        waits = "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"
+        async with asyncio.timeout(20):
+            while not await asyncio.to_thread(_one, waits):
+                await asyncio.sleep(0.02)
+        assert not other.done()
+    finally:
+        let_go.set()
+    await asyncio.gather(one, other)
+    return await asyncio.to_thread(_proof, program.ids["program_id"])
+
+
+def _open(proof: dict[str, Any]) -> set[str]:
+    return {article["publisher"] for article in proof["not_compared_with"]}
+
+
+BILD = article("Bild", "Acme has a chip plant in Ghent, but it was not opened on Monday, a guard says.", title="Shut")
+OVERLAPS = pytest.mark.parametrize(
+    ("held_at", "turned"), [(at, turned) for at in ("record_claim", "record_proof") for turned in (False, True)]
+)
+
+
+async def _both(program: Program, one: Any, two: Any, held_at: str, turned: bool) -> dict[str, Any]:
+    if held_at == "record_proof":
+        # The row is there already, so the two meet when they store their proofs.
+        await program.claim("one_source", (await program.article("before"), "supporting"))
+    return await _overlapping(program, *((two, one) if turned else (one, two)), held_at)
+
+
+@pytest.mark.asyncio
+@OVERLAPS
+async def test_two_runs_at_once_keep_what_each_could_not_compare(held_at: str, turned: bool) -> None:
+    program = await Program.new()
+    one = await _found(program, HERALD, herald="unchecked")
+    two = await _found(program, WIRED, BILD, wired="supports", bild="unchecked")
+    proof = await _both(program, one, two, held_at, turned)
+    assert (proof["label"], proof["partly_compared"], _open(proof)) == ("one_source", True, {"Herald", "Bild"})
+
+
+@pytest.mark.asyncio
+@OVERLAPS
+async def test_a_run_that_confirms_at_once_with_another_does_not_wipe_its_mark(held_at: str, turned: bool) -> None:
+    program = await Program.new()
+    marked = await _found(program, HERALD, herald="unchecked")
+    confirmed = await _found(program, WIRED, wired="supports")
+    assert confirmed.claim.provenance["proof"]["label"] == "confirmed"
+    proof = await _both(program, marked, confirmed, held_at, turned)
+    assert (proof["label"], _open(proof)) == ("one_source", {"Herald"})
+    claim_id = await asyncio.to_thread(
+        _one, "SELECT id::text FROM claims WHERE content_program_id = %s", program.ids["program_id"]
+    )
+    # The other source's support is not counted, as for every claim with the mark.
+    assert (await program.read(claim_id))[0]["supporting"] == 1
+
+
+@pytest.mark.asyncio
+@OVERLAPS
+async def test_a_dispute_that_another_run_finds_at_once_stays(held_at: str, turned: bool) -> None:
+    program = await Program.new()
+    denied = await _found(program, HERALD, herald="contradicts")
+    proof = await _both(program, denied, await _found(program, WIRED, wired="supports"), held_at, turned)
+    assert (proof["label"], _open(proof)) == ("disputed", set())
+    assert [s["publisher"] for s in proof["sources"] if s["verdict"] == "contradicts"] == ["Herald"]
+
+
+@pytest.mark.asyncio
+@OVERLAPS
+async def test_two_disputes_at_once_name_both_sources(held_at: str, turned: bool) -> None:
+    program = await Program.new()
+    one = await _found(program, HERALD, herald="contradicts")
+    two = await _found(program, BILD, bild="contradicts")
+    proof = await _both(program, one, two, held_at, turned)
+    assert {s["publisher"] for s in proof["sources"] if s["verdict"] == "contradicts"} == {"Herald", "Bild"}
+    claim_id = await asyncio.to_thread(
+        _one, "SELECT id::text FROM claims WHERE content_program_id = %s", program.ids["program_id"]
+    )
+    assert (await program.read(claim_id))[0]["contradicting"] == 2
+
+
+@pytest.mark.asyncio
+async def test_only_a_verdict_on_that_very_article_clears_what_was_noted_since() -> None:
+    program = await Program.new()
+    compared = await _found(program, HERALD, herald="supports")
+    marked = await _found(program, HERALD, BILD, herald="unchecked", bild="unchecked")
+    # The first run noted both after the second had started, which gave the Herald's article a verdict.
+    stored = await _overlapping(program, marked, compared, "record_proof")
+    assert (stored["label"], _open(stored)) == ("one_source", {"Bild"})
+    # A run that has no judge compares nothing, and forgets nothing.
+    not_checked = {"proof": not_checked_proof(quote=PLANT)}
+    claim_id = (await _persist(program, compared))["id"]
+    await program.repository.record_proof(claim_id, not_checked)
+    stored = await asyncio.to_thread(_proof, program.ids["program_id"])
+    assert (stored["label"], _open(stored)) == ("not_checked", {"Bild"})
+
+
 HEADLINE = "Alan Moxley bribed two planning officers of Ghent"
 
 
@@ -555,10 +735,10 @@ async def test_a_step_that_fails_while_storing_starts_over_and_stores_nothing_tw
 ) -> None:
     store, failures = IntelligenceRepository.record_proof, [RuntimeError("the database went away")]
 
-    async def once_broken(self: IntelligenceRepository, *arguments: Any) -> None:
+    async def once_broken(self: IntelligenceRepository, *arguments: Any) -> Any:
         if failures:
             raise failures.pop()
-        await store(self, *arguments)
+        return await store(self, *arguments)
 
     monkeypatch.setattr(IntelligenceRepository, "record_proof", once_broken)
     async with _stack(VERGE, WIRED, judge=ScriptedClaimJudge("opened a chip")) as stack:

@@ -82,6 +82,8 @@ The mark stays until each of those articles has got a verdict on the claim, in w
 
 Its verdict then clears the claim or disputes it. If the article can never be read again, or no longer says anything close to the claim, the mark stays, since nobody knows what was missed. That is the safe side, and a person may still keep the claim. A passage of more than 1,200 characters is never judged, so its claim is always marked.
 
+Two cycles of one program can meet the same claim at the same moment. What each could not compare, and each source that one of them found to contradict the claim, stays when the other stores its result. Only a verdict on that very article takes it off the list. A dispute is never lifted.
+
 Two things can still be missed without a mark: a contradiction in other words, with less than half of the claim's main words, that got no verdict; and a denial that is only the second closest passage of a copy or of another page of the same site.
 
 **Disputed claims** are never used. A person sees them in the request in a list of their own, `disputed`: the claim's `text`, `said_by`, `published` and `address`, and under `contradicted_by` each source that says the opposite, with its `publisher`, `address` and `words`. The same list is in the detail of the gate's timeline line, also when the cycle is held because every claim is disputed. The list is only there to be read. That a person cannot keep such a claim, even when the judge was wrong, is a limit today: a decision has no way to name one. A dispute stays: a later run that does not come across the source that contradicts the claim does not lift it.

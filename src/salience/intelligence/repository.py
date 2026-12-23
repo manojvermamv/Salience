@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Set as AbstractSet
 from datetime import datetime
 from typing import Any
 from uuid import UUID
 
 import psycopg
 
-from salience.intelligence.claims import claim_source
+from salience.intelligence.claims import claim_source, joined_provenance
 from salience.intelligence.contracts import (
     ClaimInput,
     ContentBriefInput,
@@ -380,15 +381,46 @@ class IntelligenceRepository:
             row = cursor.fetchone()
         return None if row is None else {"source_id": str(row[0]), "fetch_id": str(row[1])}
 
-    async def record_proof(self, claim_id: str, provenance: dict[str, Any]) -> None:
-        """Replace what an earlier run found about the claim, which `record_claim` leaves as it is. Who checked the
-        claim stays."""
+    async def record_proof(
+        self, claim_id: str, provenance: dict[str, Any], compared_with: AbstractSet[str] = frozenset()
+    ) -> tuple[str, dict[str, Any]]:
+        """Replace what an earlier run found about the claim, which `record_claim` leaves as it is; the claim's status
+        and what is stored now. Who checked the claim stays.
+
+        Two cycles of a program can meet the same claim at once. So the stored proof is read with its row locked, and
+        what it holds beside this run's stays (`joined_provenance`). A claim that a source contradicts keeps the proof
+        of that, unless this run found a contradiction too.
+        """
+        return await asyncio.to_thread(self._record_proof, claim_id, provenance, compared_with)
+
+    def _record_proof(
+        self, claim_id: str, provenance: dict[str, Any], compared_with: AbstractSet[str]
+    ) -> tuple[str, dict[str, Any]]:
         kinds = ("proof", "evidence_relations", "source_excerpts")
         found = {kind: provenance[kind] for kind in kinds if kind in provenance}
-        await self._thread_no_result(
-            "UPDATE claims SET provenance = provenance || %s::jsonb, updated_at = CURRENT_TIMESTAMP WHERE id = %s",
-            (_json(found), claim_id),
-        )
+        with self._connect() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT verification_status, provenance FROM claims WHERE id = %s FOR UPDATE", (claim_id,)
+            )
+            row = cursor.fetchone()
+            if row is None:
+                raise KeyError(claim_id)
+            status, stored = row
+            if status == "contradicted" and found["proof"]["label"] != "disputed":
+                return status, stored
+            against = [
+                relation["evidence_id"] for relation in stored.get("evidence_relations", [])
+                if relation["relation"] == "contradicting"
+            ]
+            cursor.execute(
+                "SELECT id::text, source_uri FROM research_evidence WHERE id = ANY(%s::uuid[])", (against,)
+            )
+            joined = joined_provenance(stored, found, compared_with, dict(cursor.fetchall()))
+            cursor.execute(
+                "UPDATE claims SET provenance = provenance || %s::jsonb, updated_at = CURRENT_TIMESTAMP WHERE id = %s",
+                (_json(joined), claim_id),
+            )
+            return status, {**provenance, **joined}
 
     async def update_claim_status(self, claim_id: str, status: str, confidence: float) -> None:
         await self._thread_no_result(

@@ -32,6 +32,8 @@ class ClaimEvidence:
 class ClaimVerification:
     claim: ClaimInput
     links: tuple[tuple[str, str], ...]
+    # The addresses of the articles that this run compared with the claim.
+    compared_with: frozenset[str] = frozenset()
 
 
 class ClaimVerifier:
@@ -140,7 +142,7 @@ def proven_claims(proven: Proven, evidence_ids: Mapping[int, str]) -> list[Claim
         if claim.blames or claim.partly_compared:
             # That another source bears it out does not confirm such a claim, so it is not counted either.
             others = [source for source in others if source.verdict != "supports"]
-        claims.append(ClaimVerifier().link(
+        linked = ClaimVerifier().link(
             ClaimInput(fingerprint=claim_fingerprint(claim.text), text=claim.text, provenance={"proof": proof}),
             [
                 ClaimEvidence(
@@ -149,8 +151,50 @@ def proven_claims(proven: Proven, evidence_ids: Mapping[int, str]) -> list[Claim
                 for source in (own, *others)
                 if source.verdict in relations
             ],
-        ))
+        )
+        claims.append(replace(linked, compared_with=claim.compared_with))
     return claims
+
+
+def joined_provenance(
+    stored: Mapping[str, Any],
+    found: Mapping[str, Any],
+    compared_with: AbstractSet[str],
+    addresses: Mapping[str, str],
+) -> dict[str, Any]:
+    """What this run found of a claim, with what the stored proof holds beside it: the articles that nobody compared
+    with the claim, and those that contradict it. Another run may have noted them after this one began.
+
+    An article that this run compared with the claim, by its address in `compared_with`, counts as this run says.
+    `addresses` are those of the stored evidence that contradicts the claim, by its id.
+    """
+    before, proof = stored.get("proof"), found.get("proof")
+    if not isinstance(before, dict) or not isinstance(proof, dict):
+        return dict(found)
+    proof, relations = dict(proof), list(found.get("evidence_relations", []))
+    if proof["label"] == "disputed":
+        # Nothing can have been missed any more. All who contradict it are named.
+        known = {source["address"] for source in proof["sources"] if source["verdict"] == "contradicts"}
+        others = [
+            source for source in before.get("sources", [])
+            if source["verdict"] == "contradicts" and source["address"] not in known | compared_with
+        ]
+        proof["sources"] = [*proof["sources"], *others]
+        named = {source["address"] for source in others}
+        relations += [
+            relation for relation in stored.get("evidence_relations", [])
+            if addresses.get(relation["evidence_id"]) in named and relation["relation"] == "contradicting"
+        ]
+        return {**found, "proof": proof, "evidence_relations": relations}
+    listed = proof.get("not_compared_with", [])
+    known = {article["address"] for article in listed} | compared_with
+    listed = [*listed, *(a for a in before.get("not_compared_with", []) if a["address"] not in known)]
+    proof["not_compared_with"] = listed
+    if listed and proof["label"] != "not_checked":
+        proof |= {"label": "one_source", "partly_compared": True}
+        # As in `proven_claims`: the claim's own source stands first, and no other support is counted.
+        relations = relations[:1] + [one for one in relations[1:] if one["relation"] != "supporting"]
+    return {**found, "proof": proof, **({"evidence_relations": relations} if relations else {})}
 
 
 def not_checked_claims(
