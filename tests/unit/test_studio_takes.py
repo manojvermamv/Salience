@@ -449,6 +449,33 @@ async def test_an_hour_passes_between_the_claim_and_the_start(world: Worlds) -> 
     assert (len(here.maker.starts), here.jobs, await here.cost()) == (1, 1, PRICE)
 
 
+async def test_a_mac_that_wakes_before_its_network_does_not_give_a_job_up(world: Worlds) -> None:
+    """The job is old by the clock, but nobody has said that it still works. So it is asked again for a while."""
+    here = await world()
+
+    async def no_network_yet(job_id: str, out_dir: Path) -> Job | None:
+        if here.maker.looks == 1:
+            here.clock.pass_by(hours=1)
+        if here.maker.looks < 4:
+            raise ToolBroken("Paid maker did not answer.")
+        return None
+
+    here.maker.on_look = no_network_yet
+    assert ((await here.make()).state, here.maker.service.jobs["job-1"].state) == ("ready", "done")
+
+
+async def test_a_service_that_never_answers_again_is_not_waited_for_all_day(world: Worlds) -> None:
+    here = await world()
+
+    async def silent(job_id: str, out_dir: Path) -> Job | None:
+        here.clock.pass_by(hours=1)
+        raise ToolBroken("Paid maker did not answer.")
+
+    here.maker.on_look = silent
+    take = await here.make()
+    assert (take.state, take.charged_micros) == ("failed", 0)  # it still waited in the queue, so it could be cancelled
+
+
 async def test_one_process_never_starts_a_take_twice_at_once(world: Worlds) -> None:
     here = await world(Maker(same_key=True))
     slept, wake = asyncio.Event(), asyncio.Event()

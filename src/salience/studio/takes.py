@@ -26,7 +26,10 @@ from salience.studio.production import Production, Take, current_take, recipe
 from salience.studio.store import Ending
 
 TRIES = 3  # takes for one wish, before a person is asked
-CHANGED = "The video was changed while it was being made, so this was stopped. Start it again to make what is wanted now."
+CHANGED = (
+    "The video was changed while it was being made, so this was stopped. "
+    "Start it again to make what is wanted now."
+)
 
 
 @dataclass(frozen=True)

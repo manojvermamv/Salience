@@ -10,11 +10,12 @@ import pytest
 from salience.studio.bench import Held, Step, Trouble
 from salience.studio.contracts import Order, Plan
 from salience.studio.maker import Maker
-from salience.studio.production import Production, SetLine, VideoSettings
+from salience.studio.production import Production, SetLine, VideoSettings, recipe, shot_part
+from salience.studio.store import Ending
 from salience.studio.writing import ScriptClaim
 from support.studio_bench import bench
 from support.studio_clips import needs_ffmpeg
-from support.studio_productions import DOLLAR
+from support.studio_productions import CLIP, DOLLAR, ORDER, card, option
 from support.studio_standins import Eye, Tunes, Voice
 from support.studio_tools import PAID
 from support.studio_whole import CLAIMS, SCRIPT, Studio, wanted
@@ -105,6 +106,27 @@ async def test_what_is_made_already_costs_nothing_more(tmp_path: Path) -> None:
         await maker.price(step)
 
 
+async def test_a_clip_that_is_too_short_now_is_priced_again(tmp_path: Path) -> None:
+    """What has to be made again has to be paid for again, so the plan must not call it made."""
+    maker, step = await World(tmp_path).written()
+    video = await step.video()
+    for shot, seconds in zip(video.shots, (9.0, 1.0), strict=True):
+        made, _ = await step.store.claim_take(
+            video.production_id,
+            shot_part(shot.shot_id),
+            recipe(video, shot_part(shot.shot_id)),
+            try_number=1,
+            card=card(),
+            order=ORDER,
+            option=option(),
+        )
+        await step.store.start_begun(made.take_id)
+        await step.store.job_started(made.take_id, made.take_id)
+        ending = Ending(state="ready", charged_micros=0, file_sha256=CLIP, seconds=seconds)
+        await step.store.take_ended(made.take_id, ending)
+    assert [shot["tool"] for shot in (await maker.price(step))["shots"]] == ["Free maker", "Stand-in shot"]
+
+
 async def test_a_plan_above_the_limit_is_refused_with_both_amounts(tmp_path: Path) -> None:
     world = World(tmp_path, voice=Voice("paid-voice", charge=PAID))
     maker, step = await world.written(**paid(100 * LETTERS - 1))
@@ -130,7 +152,7 @@ async def test_a_shot_that_nothing_can_make_is_named(tmp_path: Path) -> None:
     world = World(tmp_path)
     world.studio.footage.finds = lambda order: []
     maker, step = await world.written()
-    with pytest.raises(Held, match=r"Shot 1 \(A robot arm welds a car door\) cannot be made. No tool could make shots."):
+    with pytest.raises(Held, match=r"Shot 1 \(A robot arm welds a car door\) cannot be made. No tool could make shots"):
         await maker.price(step)
 
 
@@ -247,9 +269,17 @@ async def test_the_only_fact_is_never_left_out(tmp_path: Path) -> None:
     greeting = {"text": "Look at this.", "claims": [], "shot": 1}
     world.studio.writer.answers |= {"script": {**script, "lines": [greeting, script["lines"][0]]}, "shorten": None}
     maker, step = await world.written(claims=(ScriptClaim(claim_id="c1", text="The arm welds."),))
+    video = await step.video()
+    # The greeting is a person's now, so it stays. That is no reason to let go of the fact.
+    await step.store.change(
+        video.production_id,
+        expected_revision=video.revision,
+        changes=[SetLine(line_id="line-1", text="Look at that.")],
+        changed_by="owner",
+    )
     with pytest.raises(Held, match="no words are cut off"):
         await maker.price(step)
-    assert len(said(await step.video())) == 1
+    assert said(await step.video()) == ["Look at that.", video.lines[1].text]
 
 
 async def test_a_busy_source_does_not_make_a_plan_impossible_for_good(tmp_path: Path) -> None:

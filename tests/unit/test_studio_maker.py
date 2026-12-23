@@ -119,12 +119,13 @@ def test_captions_and_credits_stand_beside_the_video(finished: World) -> None:
         assert render.captions_sha256 is not None
         captions = (await finished.step.kept_file(render.captions_sha256)).read_text("utf-8")
         assert captions.startswith("WEBVTT") and "This arm learned to\nweld in 40 hours." in captions
+        licence = "https://creativecommons.org/licenses/by/4.0/"
         assert render.credits == (
-            "Shot 1: “The clip red” by Ada Example. Licence: CC BY, https://creativecommons.org/licenses/by/4.0/. "
+            f"Shot 1: “The clip red” by Ada Example. Licence: CC BY, {licence}. "
             "Source: https://footage.example/red. It was cut to fit this video.",
-            "Shot 2: “The clip green” by Ada Example. Licence: CC BY, https://creativecommons.org/licenses/by/4.0/. "
+            f"Shot 2: “The clip green” by Ada Example. Licence: CC BY, {licence}. "
             "Source: https://footage.example/green. It was cut to fit this video.",
-            "Music: “A calm tune” by Bo Example. Licence: CC BY, https://creativecommons.org/licenses/by/4.0/. "
+            f"Music: “A calm tune” by Bo Example. Licence: CC BY, {licence}. "
             "Source: https://tunes.example/tune. It was cut to fit this video.",
             "Speech: made with Stand-in voice.",
         )
@@ -136,7 +137,8 @@ def test_making_it_again_makes_nothing_and_leaves_nothing_behind(finished: World
     async def again() -> None:
         before, takes = await finished.render(), await finished.step.takes()
         await make_all(finished.maker, finished.production_id)
-        assert (await finished.step.takes(), len(await finished.step.store.renders(finished.production_id))) == (takes, 1)
+        assert await finished.step.takes() == takes
+        assert len(await finished.step.store.renders(finished.production_id)) == 1
         assert (await finished.render()).file_sha256 == before.file_sha256
         work = finished.maker.bench.folder
         assert list((work / "scratch").iterdir()) == [] and list((work / "takes").iterdir()) == []
@@ -246,8 +248,12 @@ def test_old_cuts_are_cleared_at_most_once_a_day(finished: World) -> None:
 
     def is_there_after_speaking() -> bool:
         old.write_bytes(b"cut")
-        os.utime(old, (0, 0))
+        left = finished.maker.bench.folder / "takes" / "a-take-of-last-year"
+        left.mkdir(parents=True, exist_ok=True)
+        for path in (old, left):
+            os.utime(path, (0, 0))
         asyncio.run(finished.maker.speak(finished.step))
+        assert left.exists() == old.exists()
         return old.exists()
 
     assert is_there_after_speaking()  # it was looked at today already, when the video was made
@@ -349,10 +355,11 @@ def test_what_stands_against_using_a_find(changes: dict[str, Any], why: str | No
 
 def test_generated_parts_are_credited_to_their_tool() -> None:
     video = production()
+    found = source(title="", licence="public-domain", licence_url=None)
     used: dict[str, Take] = {
         "shot:arm": take(video, "shot:arm", "a" * 64, tool_name="Paid maker"),
         "shot:street": take(video, "shot:street", "a" * 64, tool_name="Paid maker"),
-        "shot:check": take(video, "shot:check", "a" * 64, source=source(title="", licence="public-domain", licence_url=None)),
+        "shot:check": take(video, "shot:check", "a" * 64, source=found),
     }
     assert credits_of(video, used) == (
         "Shot 2: “Untitled” by Ada. Licence: public domain. Source: https://footage.example/i. "
@@ -369,7 +376,7 @@ def test_a_cast_is_compared_across_its_shots(tmp_path: Path, same: bool | None, 
     maker = Maker(bench(tmp_path, studio.tools, claims=CLAIMS))
     cast = (Character(character_id="maya", name="Maya", looks="a welder in a blue jacket"),)
     shots = tuple(
-        Shot(shot_id=name, wanted=f"Maya {name}", search=(name,), characters=("maya",), seconds=2) for name in ("a", "b")
+        Shot(shot_id=name, wanted=f"Maya {name}", search=(name,), characters=("maya",), seconds=2) for name in "ab"
     )
     video = wanted(
         shots=shots,

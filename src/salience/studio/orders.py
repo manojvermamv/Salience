@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from salience.studio.bench import Step
@@ -32,6 +32,8 @@ from salience.studio.router import ToolRules
 
 # Asked for beyond a shot's place, since a clip often comes back a little shorter than ordered.
 SPARE_SECONDS = 0.25
+# A take may be so much shorter than its place, which is less than the last picture is held for.
+TOLERANCE_SECONDS = 0.1
 DEFAULT_VOICE = "default"  # kept in the place of a voice whose tool names none
 _MOODS = {
     "quiet": ("calm, quiet background music", ("calm piano", "ambient", "soft guitar")),
@@ -136,7 +138,13 @@ def music_order(video: Production, refused: Sequence[str] = ()) -> MusicOrder:
 # --- What is still to be paid for
 
 
-async def still_to_pay(step: Step, video: Production, but_for: str, seconds: dict[str, float], folder: Path) -> int:
+def made_already(video: Production, part: str, takes: Sequence[Take], seconds: Mapping[str, float]) -> Take | None:
+    """The take that counts for a part and, for a shot, lasts long enough. `seconds` are the places of the shots."""
+    place = seconds.get(part.partition(":")[2], 0.0) if part.startswith("shot:") else 0.0
+    return current_take(video, part, takes, at_least=place - TOLERANCE_SECONDS)
+
+
+async def still_to_pay(step: Step, video: Production, but_for: str, seconds: Mapping[str, float], folder: Path) -> int:
     """The most that one take of every other part could cost, of the parts that have none yet.
 
     A part that is being made is left out, since its price is held already.
@@ -145,12 +153,12 @@ async def still_to_pay(step: Step, video: Production, but_for: str, seconds: dic
     under_way = {take.part for take in takes if take.unfinished}
     needed = 0
     for part in parts(video):
-        if part != but_for and part not in under_way and current_take(video, part, takes) is None:
+        if part != but_for and part not in under_way and made_already(video, part, takes, seconds) is None:
             needed += await _paid_price(step, video, part, seconds, folder)
     return needed
 
 
-async def _paid_price(step: Step, video: Production, part: str, seconds: dict[str, float], folder: Path) -> int:
+async def _paid_price(step: Step, video: Production, part: str, seconds: Mapping[str, float], folder: Path) -> int:
     """What a paid tool of the goal would take for a part, or 0 when only free ones may make it. Free tools are not
     asked: whether they find something is not known before, and looking takes them minutes."""
     order = await _any_order(step, video, part, seconds)
@@ -168,7 +176,7 @@ def _paid_tools(step: Step, settings: VideoSettings, ability: Ability) -> tuple[
     return tuple(tool_id for tool_id in settings.tools.get(ability, ()) if tool_id in paid)
 
 
-async def _any_order(step: Step, video: Production, part: str, seconds: dict[str, float]) -> Order:
+async def _any_order(step: Step, video: Production, part: str, seconds: Mapping[str, float]) -> Order:
     if part == MUSIC:
         return music_order(video)
     for line in video.lines:

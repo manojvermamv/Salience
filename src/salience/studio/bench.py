@@ -32,7 +32,7 @@ from salience.studio.writing import ScriptClaim
 
 _LONGEST_START_SECONDS = 600.0
 _START_ROOM_SECONDS = 15.0  # a tool's own limit comes first, since it can say more
-_LEFT_OVER_SECONDS = 86_400
+_LEFT_OVER_SECONDS = 86_400  # no step is ever a day long
 _ASKED_AT_MOST = 2
 # How long to wait for a tool that is busy or resting, and how often.
 _BUSY_PAUSES = (15.0, 30.0, 60.0, 60.0, 60.0)
@@ -74,6 +74,7 @@ class Waits:
 
     look_first: float = 1.0
     look_at_most: float = 10.0
+    no_answer: float = 120.0  # how long a service may say nothing of an old job before that is given up
     # Before each further start with the same key, after an answer was lost.
     start_again: tuple[float, ...] = (20.0, 60.0, 120.0)
     busy: tuple[float, ...] = _BUSY_PAUSES
@@ -146,7 +147,7 @@ class Step:
         """A folder that is gone when the block ends."""
         root = self.bench.folder / "scratch"
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
-        await asyncio.to_thread(_clear_left_overs, root)
+        await asyncio.to_thread(clear_left_overs, root, _LEFT_OVER_SECONDS)
         folder = Path(tempfile.mkdtemp(prefix="step-", dir=root))
         try:
             yield folder
@@ -266,9 +267,9 @@ def nobody_can(ability: Ability, passed_over: Sequence[PassedOver]) -> Held | Tr
     return Trouble(sentence) if any(tool.ask_again for tool in passed_over) else Held(sentence)
 
 
-def _clear_left_overs(root: Path) -> None:
-    """Remove what a killed worker left. No step is ever a day long."""
-    for folder in root.iterdir():
+def clear_left_overs(root: Path, older_than_seconds: float) -> None:
+    """Remove the folders that a killed worker left."""
+    for folder in root.glob("*"):
         with suppress(OSError):
-            if time.time() - folder.stat().st_mtime > _LEFT_OVER_SECONDS:
+            if time.time() - folder.stat().st_mtime > older_than_seconds:
                 shutil.rmtree(folder)

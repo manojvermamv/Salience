@@ -1,4 +1,4 @@
-"""What becomes of unfinished takes when a video is stopped: they are cancelled, and what goes on is watched to its end."""
+"""What becomes of unfinished takes when a video is stopped: they are cancelled, or watched until they end."""
 
 from __future__ import annotations
 

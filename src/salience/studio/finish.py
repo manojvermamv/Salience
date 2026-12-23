@@ -9,7 +9,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
-from salience.studio.bench import Held, Step, Trouble
+from salience.studio.bench import Held, Step, Trouble, clear_left_overs
 from salience.studio.contracts import Check, TitleCard, TitlesOrder
 from salience.studio.edit.captions import Cue, SpokenPiece, cues, webvtt
 from salience.studio.edit.editlist import CutShot, EditList, Frame, Lettering, Music, Speech, frame_for
@@ -18,9 +18,10 @@ from salience.studio.edit.master import clear_unused, render_master
 from salience.studio.eyes import forget_old_answers
 from salience.studio.files import FileLost, NoRoom
 from salience.studio.jobs import part_name
+from salience.studio.orders import made_already
 from salience.studio.production import MUSIC, Production, Render, Take, current_take, line_part, shot_part
 from salience.studio.rights import credits_of, used_takes
-from salience.studio.shoot import TOLERANCE_SECONDS
+from salience.studio.shoot import seconds_of
 from salience.studio.voices import Laid, laid_out
 
 NOTE = "edited"  # the name of a check that only tells how something came out otherwise than wished
@@ -29,6 +30,7 @@ _MUSIC_DB = {"quiet": -20.0, "lively": -16.0}
 _HEADLINE_MS = 2500
 _CARDS_AT_ONCE = 100
 _CLEAR_EVERY_SECONDS = 86_400
+_LEFT_TAKES_SECONDS = 30 * 86_400
 
 
 @dataclass(frozen=True)
@@ -68,11 +70,11 @@ def assembled(video: Production, takes: Sequence[Take]) -> Assembly:
     laid = laid_out(video, takes)
     if laid.places.why_not is not None:
         raise Held(laid.places.why_not)
-    least = {
-        shot_part(place.shot_id): place.frames / laid.places.fps - TOLERANCE_SECONDS for place in laid.places.shots
-    }
-    parts = [*least, *(line_part(line.line_id) for line in video.lines)]
-    used = {part: current_take(video, part, takes, at_least=least.get(part, 0)) for part in parts}
+    parts = [
+        *(shot_part(shot.shot_id) for shot in video.shots),
+        *(line_part(line.line_id) for line in video.lines),
+    ]
+    used = {part: made_already(video, part, takes, seconds_of(laid)) for part in parts}
     missing = next((part for part, take in used.items() if take is None), None)
     if missing is not None:
         raise Held(f"{part_name(video, missing)} has no take that can be used yet.")
@@ -210,8 +212,8 @@ def _cuts(step: Step) -> Path:
 
 
 async def clear_old_work(step: Step) -> None:
-    """At most once a day, remove the cuts that no video has used for a month, and the eye's answers of that age. Both
-    can be had again."""
+    """At most once a day, remove what no video has used for a month: cuts and the eye's answers, which can be had
+    again, and what tools left of takes whose worker was killed."""
     folder = _cuts(step)
     told = folder / ".cleared"
     with suppress(FileNotFoundError):
@@ -220,3 +222,4 @@ async def clear_old_work(step: Step) -> None:
     told.touch()
     await asyncio.to_thread(clear_unused, folder)
     await asyncio.to_thread(forget_old_answers, step.bench.folder)
+    await asyncio.to_thread(clear_left_overs, step.bench.folder / "takes", _LEFT_TAKES_SECONDS)

@@ -176,7 +176,8 @@ class Proof:
             )
         if self.shows:
             return f"{count - len(wrong)} of {count} pictures from it show what was asked for."
-        return f"{len(wrong)} of {count} pictures from it do not show what was asked for. {other_than_asked(wrong)}".strip()
+        says = f"{len(wrong)} of {count} pictures from it do not show what was asked for."
+        return f"{says} {other_than_asked(wrong)}".strip()
 
 
 async def prove(

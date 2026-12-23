@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import shutil
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from contextlib import asynccontextmanager, suppress
 from typing import Any, Literal
@@ -210,6 +211,8 @@ async def _call_start(step: Step, take: Take, tool: Tool) -> Job | None:
         if not take.paid:
             start.cancel()
         await _through_a_stop(asyncio.wait({start}))
+        if not start.cancelled():
+            start.exception()  # how it ended is in the store, and nobody is there to hear of it
         if not take.paid:
             await _through_a_stop(_give_up(step, take))
         raise
@@ -240,16 +243,22 @@ async def _through_a_stop(work: Coroutine[Any, Any, Any]) -> None:
 
 async def _look(step: Step, video: Production, take: Take, tool: Tool) -> Job | None:
     """Look at a job until it has ended."""
-    pause = step.bench.waits.look_first
-    with step.pulse.patience(tool.card.quiet_seconds + start_seconds(tool.card) + 60):
+    pause, waits = step.bench.waits.look_first, step.bench.waits
+    answered = time.monotonic()
+    with step.pulse.patience(tool.card.quiet_seconds + start_seconds(tool.card) + waits.no_answer + 60):
         while True:
             job = await look_once(step, take, tool)
             if job is not None and job.state != "working":
                 return job
-            if (step.bench.clock() - take.made_at).total_seconds() > tool.card.quiet_seconds:
+            if job is not None:
+                answered = time.monotonic()
+            # A machine that has just woken up finds an old job and no network yet. So a job is given up only when its
+            # service says that it still works, or has said nothing for a while in which this process was awake.
+            is_told = job is not None or time.monotonic() - answered > waits.no_answer
+            if is_told and (step.bench.clock() - take.made_at).total_seconds() > tool.card.quiet_seconds:
                 return await _stuck(step, video, take, tool)
             await asyncio.sleep(pause)
-            pause = min(pause * 1.5, step.bench.waits.look_at_most)
+            pause = min(pause * 1.5, waits.look_at_most)
 
 
 async def look_once(step: Step, take: Take, tool: Tool) -> Job | None:
@@ -299,7 +308,8 @@ def tool_of(step: Step, take: Take) -> Tool:
     try:
         return step.bench.toolbox.get(take.tool_id)
     except KeyError:
-        raise Held(f"{take.tool_name} is not installed here any more, so what it was making cannot be fetched.") from None
+        why = f"{take.tool_name} is not installed here any more, so what it was making cannot be fetched."
+        raise Held(why) from None
 
 
 async def newest(step: Step, take: Take) -> Take:

@@ -12,8 +12,16 @@ from salience.studio.clips import judge_clip
 from salience.studio.contracts import Option, ShotOrder, Tool
 from salience.studio.eyes import look_at
 from salience.studio.jobs import part_name
-from salience.studio.orders import items_had, items_of_others, rules_of, shot_order, still_to_pay
-from salience.studio.production import Production, Shot, Take, current_take, shot_part
+from salience.studio.orders import (
+    TOLERANCE_SECONDS,
+    items_had,
+    items_of_others,
+    made_already,
+    rules_of,
+    shot_order,
+    still_to_pay,
+)
+from salience.studio.production import Production, Shot, Take, shot_part
 from salience.studio.rights import why_not_usable
 from salience.studio.router import ToolRules
 from salience.studio.script import search_words, without_last_words
@@ -22,8 +30,6 @@ from salience.studio.voices import Laid, laid_out
 
 _PREVIEWED = 6  # finds whose small pictures are looked at
 _NEW_WORDS = 2  # further sets of search words for one take
-# A take may be so much shorter than its place, which is less than the last picture is held for.
-TOLERANCE_SECONDS = 0.1
 # What to keep out of the next clip, by the check that the last one failed.
 _AVOID = {
     "not_frozen": "a still picture",
@@ -41,7 +47,7 @@ async def shots_to_make(step: Step) -> tuple[str, ...]:
     return tuple(
         place.shot_id
         for place in laid.places.shots
-        if current_take(video, shot_part(place.shot_id), takes, at_least=_least(laid, place.shot_id)) is None
+        if made_already(video, shot_part(place.shot_id), takes, seconds_of(laid)) is None
     )
 
 
@@ -50,9 +56,8 @@ async def shoot(step: Step, shot_id: str) -> Take:
     laid = _laid(video, await step.takes())
     shot = next(one for one in video.shots if one.shot_id == shot_id)
     crew = _Crew(step, video, shot, seconds_of(laid))
-    return await part_made(
-        step, video, shot_part(shot_id), judge_clip, crew.attempt, at_least=_least(laid, shot_id)
-    )
+    at_least = seconds_of(laid)[shot_id] - TOLERANCE_SECONDS
+    return await part_made(step, video, shot_part(shot_id), judge_clip, crew.attempt, at_least=at_least)
 
 
 def _laid(video: Production, takes: Sequence[Take]) -> Laid:
@@ -64,10 +69,6 @@ def _laid(video: Production, takes: Sequence[Take]) -> Laid:
 
 def seconds_of(laid: Laid) -> dict[str, float]:
     return {place.shot_id: place.frames / laid.places.fps for place in laid.places.shots}
-
-
-def _least(laid: Laid, shot_id: str) -> float:
-    return seconds_of(laid)[shot_id] - TOLERANCE_SECONDS
 
 
 @dataclass(frozen=True)
@@ -222,7 +223,11 @@ class _Crew:
         """The first option that shows what is wanted in its small picture, or else the first that may be used."""
         licences = self._video.settings.licences
         allowed = [
-            option for option in options if option.source is None or why_not_usable(option.source, licences) is None
+            option
+            for option in options
+            if option.source is None
+            # A tool may offer again what it was told to leave out.
+            or (option.source.item not in order.already_refused and why_not_usable(option.source, licences) is None)
         ]
         if not allowed:
             return None

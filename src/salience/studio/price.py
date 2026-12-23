@@ -9,7 +9,15 @@ from typing import Any
 from salience.studio.bench import CAN, Held, Step, nobody_can
 from salience.studio.contracts import Ability, Order
 from salience.studio.jobs import part_name
-from salience.studio.orders import items_of_others, music_order, rules_of, shot_order, voice_order, voices_of
+from salience.studio.orders import (
+    items_of_others,
+    made_already,
+    music_order,
+    rules_of,
+    shot_order,
+    voice_order,
+    voices_of,
+)
 from salience.studio.production import (
     MUSIC,
     Line,
@@ -64,7 +72,8 @@ async def _need_tools(step: Step, video: Production) -> None:
                 break
             reasons.append(f"{tool.card.name}: {why}")
         else:
-            raise Held(f"A video cannot be finished here, since no tool can {CAN[ability]}. {' '.join(reasons)}".strip())
+            says = f"A video cannot be finished here, since no tool can {CAN[ability]}."
+            raise Held(" ".join([says, *reasons]))
 
 
 # --- Words that fit
@@ -141,7 +150,7 @@ async def _planned(step: Step, video: Production, folder: Path) -> dict[str, Any
     shots = []
     for number, shot in enumerate(video.shots, 1):
         await step.pulse.doing(f"Planning shot {number} of {len(video.shots)}.")
-        take = current_take(video, shot_part(shot.shot_id), takes)
+        take = made_already(video, shot_part(shot.shot_id), takes, seconds)
         if take is not None:
             shots.append((shot, _kept(take.tool_name)))
             continue

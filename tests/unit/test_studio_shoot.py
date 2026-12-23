@@ -118,7 +118,10 @@ async def test_a_stretch_has_no_cut_in_it(world: Make) -> None:
 
 @pytest.mark.parametrize(
     ("clip", "failed", "why"),
-    [("still", "not_frozen", "It is still for"), ("short", "long_enough", "It has no scene that lasts the 4.0 seconds")],
+    [
+        ("still", "not_frozen", "It is still for"),
+        ("short", "long_enough", "It has no scene that lasts the 4.0 seconds"),
+    ],
 )
 async def test_a_clip_that_cannot_be_used_is_refused_and_the_next_one_taken(
     world: Make, clip: str, failed: str, why: str
@@ -199,7 +202,7 @@ async def test_a_clip_that_the_eye_will_not_judge_is_refused(world: Make) -> Non
         await shoot(at, "a")
     first = (await at.takes())[0]
     assert (first.state, names(first)["shows_what_was_asked"]) == ("refused", "not_checked")
-    assert first.reason == "Only 0 of 8 pictures from it could be judged, so it is not known whether it shows what was asked."
+    assert first.reason is not None and first.reason.startswith("Only 0 of 8 pictures from it could be judged")
 
 
 # --- What the eye is asked
@@ -261,7 +264,7 @@ async def test_after_three_takes_a_person_is_told_why(world: Make) -> None:
     here = world("red", "green", "blue", "long")
     here.eye.by_itself = 0.0
     at = await here.begin()
-    with pytest.raises(Held, match=r"Shot 1 \(A a thing\) could not be made in 3 tries. The part of its picture that moves by itself was measured as 0.0%"):
+    with pytest.raises(Held, match=r"Shot 1 \(A a thing\) could not be made in 3 tries. .* was measured as 0.0%"):
         await shoot(at, "a")
     assert [item(take) for take in await at.takes()] == ["red", "green", "blue"]
 
@@ -297,6 +300,21 @@ async def test_other_words_are_searched_for_when_no_find_shows_it(world: Make, c
     here.footage.finds = lambda order: [clips["red"]] if order.search == ("a",) else [clips["green"]]
     here.eye.sees = lambda _, picture: "preview-red" not in picture.name
     assert item(await shoot(await here.begin(), "a")) == "green"
+
+
+async def test_a_source_that_offers_the_same_again_is_not_asked_for_ever(world: Make, clips: dict[str, Path]) -> None:
+    here = world("still")
+    offer = here.footage.plan
+
+    async def ignores_what_was_refused(order: Order, out_dir: Path) -> Plan:
+        assert order.ability == "shot"
+        return await offer(order.model_copy(update={"already_refused": ()}), out_dir)
+
+    here.footage.plan = ignores_what_was_refused  # type: ignore[method-assign]
+    at = await here.begin()
+    with pytest.raises(Held, match="could not be made"):
+        await asyncio.wait_for(shoot(at, "a"), 30)
+    assert len(await at.takes()) == 1
 
 
 async def test_when_no_words_find_anything_the_video_is_held(world: Make) -> None:

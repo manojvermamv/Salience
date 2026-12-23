@@ -500,7 +500,7 @@ class VideoWorkflow:
             stopped: list[dict[str, Any]] = await _execute("stop", request)
         except ActivityError:
             # It is not known whether anything still runs, so somebody has to go on looking.
-            says = "It could not be found out what still runs at the services. It is looked at again until that is known."
+            says = "It could not be found out what still runs at the services, so it is looked at again."
             stopped = [{"part": "", "tool": "", "result": "not_known", "says": says, "goes_on": True}]
         if any(one["goes_on"] for one in stopped):
             await workflow.start_child_workflow(
