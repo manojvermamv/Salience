@@ -268,7 +268,7 @@ async def test_the_end_of_a_long_claim_is_compared_too(tmp_path: Path) -> None:
     video, world = await told(tmp_path, ("The arm welds.", [1], 1), claims=(long,))
     assert [given["claims"] for given in world.writer.asked("same_meaning")][0] == [long.text]
     at = step(world.bench, video)
-    await persons_change(at, SetLine(line_id="line-1", text="Weld News Daily says the arm welds."))
+    await persons_change(at, SetLine(line_id="line-1", text="Weld News Daily says: The arm welds."))
     await write(at)
     assert world.writer.asked("same_meaning")[-1]["claims"] == [long.text, "Weld News Daily says this."]
 
@@ -412,7 +412,7 @@ async def persons_change(at: Step, *changes: Any) -> None:
 
 
 async def test_a_person_answers_for_their_own_words_about_what_is_not_settled(tmp_path: Path) -> None:
-    mine = "Weld News writes that Acme expects to replace 300 welders with robots by 2030."
+    mine = "Weld News writes: Acme expects to replace 300 welders with robots by 2030."
     at = await person_says(tmp_path, mine)
     with pytest.raises(Held) as held:
         await write(at)
@@ -431,7 +431,7 @@ async def test_a_person_answers_for_their_own_words_about_what_is_not_settled(tm
 @pytest.mark.parametrize(
     ("text", "why"),
     [
-        ("Weld News writes that Acme expects to replace 900 welders.", "the number 900"),
+        ("Weld News writes: Acme expects to replace 900 welders.", "the number 900"),
         ("Acme expects to replace 300 welders.", "does not say that this comes from Weld News"),
     ],
 )
@@ -501,7 +501,7 @@ async def test_a_claim_that_was_turned_down_since_holds_the_video(tmp_path: Path
         ("Theo opened it.", "Reuters", "According to Reuters: Theo opened it."),
         ("Researchers found a way.", "Reuters", "According to Reuters, researchers found a way."),
         ("One Direction sold out.", "Reuters", "According to Reuters: One Direction sold out."),
-        ("Reuters says so.", "Reuters", "Reuters says so."),
+        ("Reuters says so.", "Reuters", "According to Reuters: Reuters says so."),
         ("According to Reuters, it opened.", "Reuters", "According to Reuters, it opened."),
         ("The plant opened.", "", "The plant opened."),
         # A name in the words is not yet somebody who says them, and its letters are not even the name.
@@ -520,7 +520,8 @@ async def test_a_claim_that_was_turned_down_since_holds_the_video(tmp_path: Path
             "According to Nvidia: Nvidia's chip saves power, and Nvidia says that it ships in May.",
         ),
         ("It ships in May, Nvidia said.", "Nvidia", "According to Nvidia, it ships in May, Nvidia said."),
-        ("Nvidia said on Monday that it ships.", "Nvidia", "Nvidia said on Monday that it ships."),
+        ("Nvidia said that it ships.", "Nvidia", "According to Nvidia: Nvidia said that it ships."),
+        ("Research shows that it ships.", "Research", "According to Research: Research shows that it ships."),
         ("It ships in May, according to Nvidia.", "Nvidia", "It ships in May, according to Nvidia."),
         # A word that opens a sentence has a capital in any case.
         ("Science shows that arms are fast.", "Science", "According to Science: Science shows that arms are fast."),
@@ -538,20 +539,24 @@ async def test_who_says_it_is_said_with_it(text: str, said_by: str, line: str) -
     [
         ("The plant opened.", "CIO", "March 2025", "en", "According to CIO in March 2025: The plant opened."),
         ("Acme sells arms.", "CIO", "March", "en", "According to CIO in March: Acme sells arms."),
-        ("The plant opened.", "", "March 2025", "en", "In March 2025, the plant opened."),
-        ("Acme sells arms.", "", "March 2025", "en", "In March 2025: Acme sells arms."),
-        ("CIO says it opened.", "CIO", "March", "en", "In March: CIO says it opened."),
+        ("The plant opened.", "", "March 2025", "en", "As reported in March 2025: The plant opened."),
+        ("Acme sells arms.", "", "March 2025", "en", "As reported in March 2025: Acme sells arms."),
+        ("CIO says it opened.", "CIO", "March", "en", "According to CIO in March: CIO says it opened."),
         ("In May 2026 it opened.", "CIO", "May 2026", "en", "According to CIO in May 2026: In May 2026 it opened."),
         # The date of what will happen is not the month in which it was said.
         ("It opens in May 2026.", "CIO", "May 2026", "en", "According to CIO in May 2026: It opens in May 2026."),
-        ("It opens in May 2026.", "", "May 2026", "en", "In May 2026, it opens in May 2026."),
-        ("CIO said in May 2026 that it opens.", "CIO", "May 2026", "en", "CIO said in May 2026 that it opens."),
-        ("In March 2025 the plant opened.", "", "March 2025", "en", "In March 2025 the plant opened."),
+        ("It opens in May 2026.", "", "May 2026", "en", "As reported in May 2026: It opens in May 2026."),
+        ("CIO said it opens.", "CIO", "May 2026", "en", "According to CIO in May 2026: CIO said it opens."),
+        ("Acme, according to CIO.", "CIO", "May 2026", "en", "As reported in May 2026: Acme, according to CIO."),
+        ("In May it opened.", "", "May", "en", "As reported in May: In May it opened."),
         ("Das Werk ist offen.", "CIO", "März 2025", "de", "Laut CIO im März 2025: Das Werk ist offen."),
-        ("Das Werk ist offen.", "", "März", "de-AT", "Im März: Das Werk ist offen."),
+        ("Das Werk ist offen.", "", "März", "de-AT", "Wie im März berichtet: Das Werk ist offen."),
         ("L'usine est ouverte.", "CIO", "mars 2025", "fr", "Selon CIO en mars 2025 : L'usine est ouverte."),
         ("La planta abrió.", "CIO", "marzo de 2025", "es", "Según CIO en marzo de 2025: La planta abrió."),
-        ("La planta abrió.", "", "marzo de 2025", "es", "En marzo de 2025: La planta abrió."),
+        ("La planta abrió.", "", "marzo de 2025", "es", "Según se informó en marzo de 2025: La planta abrió."),
+        ("L'usine est ouverte.", "", "mars 2025", "fr", "Comme rapporté en mars 2025 : L'usine est ouverte."),
+        ("La fabbrica è aperta.", "", "marzo 2025", "it", "Come riportato a marzo 2025: La fabbrica è aperta."),
+        ("A fábrica abriu.", "", "março de 2025", "pt", "Como noticiado em março de 2025: A fábrica abriu."),
         ("La fabbrica è aperta.", "CIO", "marzo 2025", "it", "Secondo CIO a marzo 2025: La fabbrica è aperta."),
         ("A fábrica abriu.", "CIO", "março de 2025", "pt", "Segundo CIO em março de 2025: A fábrica abriu."),
         (
@@ -571,20 +576,20 @@ async def test_when_it_was_said_is_said_with_who_says_it(
 
 
 OLD = brief_claim("c1", "The arm learned to weld in 40 hours.", "en", said_when="March 2025")
-OLD_TOLD = "In March 2025, the arm learned to weld in 40 hours."
+OLD_TOLD = "As reported in March 2025: The arm learned to weld in 40 hours."
 
 
 async def test_the_month_is_put_there_by_code_and_not_shortened_away(tmp_path: Path) -> None:
     fact = brief_claim("c2", FACT.text, "en", said_by=FACT.said_by)
     video, world = await told(tmp_path, FIRST, claims=(OLD, fact), headline="Welding in 40 hours")
-    assert said(video) == ["In March 2025, this arm learned to weld in 40 hours."]
+    assert said(video) == ["As reported in March 2025: This arm learned to weld in 40 hours."]
     # It has a figure, and a headline has no room for the month that this figure is from.
     assert video.headline != "Welding in 40 hours"
     world.writer.answers["shorten"] = {"line": "It learned to weld in 40 hours."}
     at = step(world.bench, video)
     async with at.scratch() as folder:
-        short = await shorter(at, video, video.lines[0], {"c1": OLD, "c2": fact}, 45, folder)
-    assert short == "In March 2025, it learned to weld in 40 hours."
+        short = await shorter(at, video, video.lines[0], {"c1": OLD, "c2": fact}, 60, folder)
+    assert short == "As reported in March 2025: It learned to weld in 40 hours."
 
 
 DATED = [
@@ -667,7 +672,7 @@ async def test_a_writer_that_names_the_source_itself_is_not_used_for_that_line(t
 ONE_SOURCE = brief_claim("c1", "The arms weigh less than a person.", "en", said_by="Wired", said_when="March 2025")
 KNOWN = brief_claim("c2", "The plant in Leeds uses twelve arms.", "en", said_when="May 2026")
 WEIGH = "According to Wired in March 2025: The arms weigh less than a person."
-USES = "In May 2026, the plant in Leeds uses twelve arms."
+USES = "As reported in May 2026: The plant in Leeds uses twelve arms."
 
 
 @pytest.mark.parametrize("text", [ONE_SOURCE.text, "Arms weigh less than people."])
@@ -691,7 +696,7 @@ async def test_a_line_under_another_claim_that_says_one_is_told_in_its_own_claim
 async def test_words_that_both_claims_have_do_not_count(tmp_path: Path) -> None:
     other = brief_claim("c1", "The plant in Leeds uses few arms.", "en", said_by="Wired", said_when="March 2025")
     video, _ = await told(tmp_path, ("The Leeds plant has twelve arms in use.", [2], 1), claims=(other, KNOWN))
-    assert said(video) == ["In May 2026, the Leeds plant has twelve arms in use."]
+    assert said(video) == ["As reported in May 2026: The Leeds plant has twelve arms in use."]
 
 
 @pytest.mark.parametrize("claim_ids", [(), ("c2",)])
@@ -701,7 +706,7 @@ async def test_a_person_cannot_say_it_without_its_source_either(
 ) -> None:
     video, world = await told(tmp_path, (KNOWN.text, [2], 1), claims=(ONE_SOURCE, KNOWN))
     at = step(world.bench, video)
-    text = f"{'In May 2026: ' if claim_ids else ''}{ONE_SOURCE.text}"
+    text = f"{'As reported in May 2026: ' if claim_ids else ''}{ONE_SOURCE.text}"
     changes = [SetLine(line_id="line-1", text=text, claim_ids=claim_ids)]
     await persons_change(at, *changes, *([ConfirmWords(line_id="line-1", text=text)] if confirms else []))
     with pytest.raises(Held, match="It says what comes from Wired, so it has to rest on that claim"):
@@ -717,9 +722,16 @@ OPENS = brief_claim("c1", "The plant opens next to a school.", "en", said_by="CI
         ("According to CIO, the plant opens next to a school in December 2026.", "is from December 2026"),
         ("In December 2026 the plant opens next to a school, according to CIO.", "is from December 2026"),
         ("According to CIO in December 2026, the plant opens in December 2026.", "the number 2026"),
-        ("CIO said in December 2026 that the plant opens next to a school in 2026.", "the number 2026"),
-        ("CIO said in December 2026 that the plant opens next to a school.", None),
-        ("In December 2026, CIO said the plant opens next to a school.", None),
+        ("CIO says in December 2026: The plant opens next to a school in 2026.", "the number 2026"),
+        # After a comma, or without a colon, the month can belong to what follows.
+        ("According to CIO, in December 2026 the plant opens next to a school.", "is from December 2026"),
+        ("According to CIO in December 2026 the plant opens next to a school.", "is from December 2026"),
+        ("CIO says in December 2026 the plant opens next to a school.", "comes from CIO"),
+        ("CIO says: In December 2026 the plant opens next to a school.", "is from December 2026"),
+        ("In December 2026, CIO said the plant opens next to a school.", "comes from CIO"),
+        ("The plant opens next to a school, according to CIO in December 2026.", "is from December 2026"),
+        ("CIO says in December 2026: The plant opens next to a school.", None),
+        ("According to CIO in December 2026, the plant opens next to a school.", None),
     ],
 )
 async def test_the_month_of_the_source_is_not_the_date_of_the_event(
@@ -735,6 +747,18 @@ async def test_the_month_of_the_source_is_not_the_date_of_the_event(
     else:
         with pytest.raises(Held, match=why):
             await write(at)
+
+
+async def test_a_person_is_told_the_words_that_count(tmp_path: Path) -> None:
+    video, world = await told(tmp_path, (OPENS.text, [1], 1), claims=(OPENS,))
+    at = step(world.bench, video)
+    await persons_change(at, SetLine(line_id="line-1", text="CIO says the plant opens next to a school."))
+    with pytest.raises(Held) as held:
+        await write(at)
+    assert str(held.value) == (
+        "Line 1 cannot be said as it was changed. It does not say that this comes from CIO. "
+        "Begin it like this: “According to CIO in December 2026: …”"
+    )
 
 
 async def test_a_shorter_line_cannot_bring_the_month_in_as_a_date(tmp_path: Path) -> None:
@@ -805,11 +829,11 @@ async def test_a_line_gets_its_month_back_when_the_one_before_it_is_gone(tmp_pat
 @pytest.mark.parametrize(
     ("line", "text", "why"),
     [
-        (2, "CIO also says the plant in Leeds uses twelve arms.", None),
+        (2, "CIO also says the plant in Leeds uses twelve arms.", "does not say that this comes from CIO"),
         (2, "CIO also says: The plant in Leeds uses twelve arms.", None),
         (2, "The plant in Leeds uses twelve arms.", "does not say that this comes from CIO"),
-        (3, "CIO also says the arm welds one door after the other.", "does not say that this is from May 2026"),
-        (4, "Weld News says the hall is as tall as a house.", "does not say that this is from May 2026"),
+        (3, "CIO also says: The arm welds one door after the other.", "does not say that this is from May 2026"),
+        (4, "Weld News says: The hall is as tall as a house.", "does not say that this is from May 2026"),
     ],
 )
 async def test_a_person_may_leave_the_month_out_there_and_nowhere_else(
@@ -868,7 +892,13 @@ async def test_a_person_has_to_say_the_month_too(tmp_path: Path) -> None:
     await persons_change(at, SetLine(line_id="line-1", text="It took 40 hours to learn to weld."))
     with pytest.raises(Held, match="as it was changed. It does not say that this is from March 2025"):
         await write(at)
+    with pytest.raises(Held, match="Begin it like this: “As reported in March 2025: …”"):
+        await write(at)
     mine = "In March 2025 it took 40 hours to learn to weld."
+    await persons_change(at, SetLine(line_id="line-1", text=mine))
+    with pytest.raises(Held, match="is from March 2025"):  # it could be when the arm learned it
+        await write(at)
+    mine = "As reported in March 2025: It took 40 hours to learn to weld."
     await persons_change(at, SetLine(line_id="line-1", text=mine))
     assert said(await write(at)) == [mine]
 

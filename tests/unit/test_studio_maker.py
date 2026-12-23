@@ -500,6 +500,19 @@ FREE_ORDER = {
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stills", [False, True])
+async def test_the_notes_name_the_clips_that_a_tool_made(tmp_path: Path, stills: bool) -> None:
+    goal = intent(requires_subject_motion=not stills, allow_still_fallback=stills)
+    studio, maker, step = await small(tmp_path, intent=goal)
+    studio.footage.card = studio.footage.card.model_copy(update={"origin": "generated", "name": "Clip maker"})
+    await make_all(maker, step.production_id)
+    video, checks = await step.video(), (await maker.inspect(step)).checks
+    says = "Shots 1 and 2 were made by Clip maker and are no real footage."
+    assert why_not_ready(video, checks) is None and says in notes(video, checks)
+    assert not any("is real footage" in check.says for check in checks)
+
+
+@pytest.mark.asyncio
 async def test_without_required_actions_every_shot_is_still_looked_for(tmp_path: Path) -> None:
     studio, maker, step = await small(tmp_path, **FREE_ORDER)
     await make_all(maker, step.production_id)
@@ -652,7 +665,7 @@ async def test_a_choice_covers_only_what_was_misheard_before_it(tmp_path: Path) 
 async def test_a_line_in_a_persons_own_words_is_told_as_such(tmp_path: Path) -> None:
     plan = ScriptClaim(claim_id="c1", text="Acme expects to replace 40 welders.", said_by="Weld News")
     _, maker, step = await small(tmp_path, claims=(plan, CLAIMS[1]))
-    mine = "Weld News writes that Acme expects to replace 40 welders."
+    mine = "Weld News writes: Acme expects to replace 40 welders."
     await change(step, SetLine(line_id="line-1", text=mine), ConfirmWords(line_id="line-1", text=mine))
     checks, _ = await speech_of(maker, step)
     told = f"Line 1 is said in the words of a person who answers for them: “{mine}”"

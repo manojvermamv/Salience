@@ -157,7 +157,7 @@ def _line_wrong(
         else:
             yield f"Line {number} rests on claim {claim}, but there are only {len(given.claims)} claims."
     for said_by in dict.fromkeys(claim.said_by for claim in claims if claim.said_by):
-        if not _is_said_by(said_by, line.text):
+        if not is_said_by(said_by, line.text):
             yield f"Line {number} does not say that this comes from {said_by}."
     known = [given.topic, *(text for claim in claims for text in (claim.text, claim.said_by))]
     for what in _new_in(line.text, known, finds_names):
@@ -218,65 +218,51 @@ def _plain(word: str) -> str:
 
 _SAYS = (
     r"says?|said|reports?|reported|writes|wrote|warns?|warned|argues?|argued|estimates|estimated|believes?|believed"
-    r"|(?:announced|claims?|claimed|found|finds?|states?|stated|told|confirmed|explained|shows?|showed) that"
     r"|sagt|sagte|dit|dice|disse|diz"
 )
 _BY = r"according to|laut|selon|d['’]après|según|secondo|segundo"
 
 
-# Sources whose names are ordinary words too. At the start of a sentence such a word has a capital in any case, so
-# "Science shows that ..." names nobody.
-_ORDINARY = frozenset(
-    "ars atlantic billboard bild business capital conversation edge entrepreneur esquire express focus forbes fortune "
-    "guardian health hill independent information insider journal life local mail make mashable mirror money monde "
-    "mundo nature news observer outside país paper people point politico post press punch quartz science sciences "
-    "scientists slate spiegel standard stern sun technology telegraph time times tribune variety verge vogue "
-    "wallpaper week welt wire wired zeit".split()
-)
+def holds_its_source(speaker: str, text: str) -> bool:
+    """Whether a text has "according to" before this name. Then nobody else needs to say whose word it is.
 
-
-def _is_said_by(speaker: str, text: str) -> bool:
-    """Whether a text plainly gives this name as the one who says it, in one of two forms: it begins with the name and
-    a word for saying, or has "according to" before the name.
-
-    Names are compared as they are written, since "wired networks" are not Wired. Anything else that looks like it can
-    be about somebody else, and to name a source twice is a small fault beside leaving it out.
+    Names are compared as they are written, since "wired networks" are not Wired. That a sentence begins with the name
+    is not enough, since "Science shows that ..." need not mean the journal. To name a source twice is a small fault
+    beside leaving it out.
     """
-    return any(re.search(form, text) for form in _ways_to_name(speaker))
+    name = _name(speaker)
+    return bool(name) and re.search(rf"(?<!\w)(?i:{_BY})\s+{name}(?!\w|['’]s?\b)", text) is not None
 
 
-def _ways_to_name(speaker: str) -> tuple[str, ...]:
-    words = _words(re.sub(r"^[Tt]he\s+", "", speaker.strip()))
-    if not words:
-        return ()
-    name = rf"(?:[Tt]he\s+)?{r'\W+'.join(map(re.escape, words))}"
-    by = rf"(?<!\w)(?i:{_BY})\s+{name}(?!\w|['’]s?\b)"
-    # Letters that no ordinary word has at the start of a sentence, such as in "CIO" and "TIME", make it a name.
-    is_ordinary = len(words) == 1 and words[0].casefold() in _ORDINARY and words[0][1:].islower()
-    return (by,) if is_ordinary else (by, rf"^\W*{name}\s+(?:also\s+)?(?:{_SAYS})(?!\w)")
+def is_said_by(speaker: str, text: str) -> bool:
+    """Whether a line gives this name as the one who says it: with "according to", or as "CIO says: ..." with a colon,
+    which leaves no doubt."""
+    name = _name(speaker)
+    says = rf"^\W*{name}\s+(?:also\s+)?(?:{_SAYS})(?:\s+(?:in|im|en|a|em)\s+\w+(?:\s+de)?(?:\s+\d{{4}})?)?\s?:"
+    return holds_its_source(speaker, text) or (bool(name) and re.search(says, text) is not None)
 
 
-def without_month(speaker: str, when: str, in_when: str, text: str) -> str | None:
-    """The text without the month from which its source's words are, or None when it does not say that: beside who says
-    it, or for a claim of nobody's at the very start. Anywhere else a month is the date of what happened.
+def without_month(speaker: str, in_when: str, text: str) -> str | None:
+    """The text without the month in which its source said it, or None when it does not say that. Only the front that
+    code writes counts, or "CIO says in May 2026:" with the colon. Anywhere else, also behind a comma, a month can be
+    the date of what happened.
 
     `in_when` is the month as it is said, such as "in May 2026".
     """
-    month = rf"(?i:{re.escape(in_when.removesuffix(when))}){re.escape(when)}(?!\w)"
-    if not speaker:
-        return _opened(text, re.match(rf"^\W*{month}\s*[,:]?\s*", text))
-    for form in _ways_to_name(speaker):
-        if beside := re.search(rf"(?:{form})(?P<month>,?\s+{month})", text):
-            return text[: beside.start("month")] + text[beside.end("month") :]
-        bare = form.removeprefix(r"^\W*")
-        if re.match(rf"^\W*{month}\s*[,:]?\s*{bare}", text):
-            return _opened(text, re.match(rf"^\W*{month}\s*[,:]?\s*", text))
-    return None
+    name = _name(speaker)
+    if not name:
+        return None
+    month = rf"(?P<month>\s+{re.escape(in_when)})"
+    by = rf"^(?i:{_BY})\s+{name}{month}(?=\s?[,:])"
+    says = rf"^{name}\s+(?:also\s+)?(?:{_SAYS}){month}(?=\s?:)"
+    found = re.search(by, text) or re.search(says, text)
+    return None if found is None else text[: found.start("month")] + text[found.end("month") :]
 
 
-def _opened(text: str, front: re.Match[str] | None) -> str | None:
-    """What follows the front, as a sentence of its own."""
-    return None if front is None else text[front.end() :][:1].upper() + text[front.end() + 1 :]
+def _name(speaker: str) -> str:
+    """How a source's name is found in a text."""
+    words = _words(re.sub(r"^[Tt]he\s+", "", speaker.strip()))
+    return rf"(?:[Tt]he\s+)?{r'\W+'.join(map(re.escape, words))}" if words else ""
 
 
 def _names(text: str) -> Iterator[str]:

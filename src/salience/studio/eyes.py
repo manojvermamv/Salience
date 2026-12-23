@@ -250,10 +250,17 @@ def overlay_check(proof: Proof) -> Check:
     return Check.model_validate({"name": "no_foreign_lettering", "status": status, "says": says, "by": "eye"})
 
 
-def filmed_check(proof: Proof) -> Check:
-    """Whether a clip that has to be real footage is. A drawing that only may be one refuses nothing."""
+def filmed_check(proof: Proof, made_by: str | None = None) -> Check:
+    """Whether a clip that has to look like real footage does. A drawing that only may be one refuses nothing.
+
+    `made_by` names the tool that made it. However real that looks, it is no footage of anything."""
     status, says = {
-        "filmed": ("pass", "It is real footage, and not drawn or animated."),
+        "filmed": (
+            "pass",
+            "It is real footage, and not drawn or animated."
+            if made_by is None
+            else f"It looks filmed, and not drawn or animated. {made_by} made it, so it is no real footage.",
+        ),
         "drawn": ("fail", "It is drawn or animated, and real footage was asked for."),
         "unclear": ("not_checked", "It could not be told whether it was filmed or drawn."),
     }[proof.made]

@@ -15,7 +15,7 @@ from pydantic import Field
 from salience.research.blame import names_a_wrong
 from salience.research.reserve import has_reserve
 from salience.research.reserve_marks import SMALL_WORDS
-from salience.studio.writing import ScriptClaim, _is_said_by, without_month
+from salience.studio.writing import ScriptClaim, holds_its_source, is_said_by, without_month
 
 LONGEST_LINE = 600  # letters, as `Line.text`
 
@@ -38,7 +38,16 @@ _PLAIN_OPENING = re.compile(
     r"|As|Through|Across|Despite|Instead|One|Two|Three|Four|Five|Six|Seven|Eight|Nine|Ten|Half|People|Researchers"
     r"|Scientists|Engineers|Workers|Experts|Officials|Companies|Prices)\b(?!\s+[A-Z])"
 )
-# How a month is said in each language: beside who says it, and in front of a sentence.
+# In front of a claim that needs a month and names no source. "In May 2026: ..." could be the date of what happened.
+_REPORTED = {
+    "en": "As reported {when}: {text}",
+    "de": "Wie {when} berichtet: {text}",
+    "fr": "Comme rapporté {when} : {text}",
+    "es": "Según se informó {when}: {text}",
+    "it": "Come riportato {when}: {text}",
+    "pt": "Como noticiado {when}: {text}",
+}
+# How a month is said in each language.
 _IN = {"en": "in", "de": "im", "fr": "en", "es": "en", "it": "a", "pt": "em"}
 _WORD = re.compile(r"\w+")
 _SMALL = frozenset(word for listed in SMALL_WORDS.values() for word in listed.split())
@@ -110,7 +119,7 @@ def fronted(text: str, claim: ScriptClaim, language: str, after: Sequence[Script
     when = "" if _is_known_from(after, claim) else _month_to_say(claim, text, language)
     follows = plain == "en" and _PLAIN_OPENING.match(text) is not None  # after a comma, with a small first letter
     in_when = _in(when, language)
-    if claim.said_by and not _is_said_by(claim.said_by, text):
+    if claim.said_by and not holds_its_source(claim.said_by, text):
         if when:
             text = told_by.format(who=f"{claim.said_by} {in_when}", text=text)
         elif follows:
@@ -118,9 +127,7 @@ def fronted(text: str, claim: ScriptClaim, language: str, after: Sequence[Script
         else:
             text = told_by.format(who=claim.said_by, text=text)
     elif when:
-        front = in_when[0].upper() + in_when[1:]
-        colon = " :" if plain == "fr" else ":"
-        text = f"{front}, {text[0].lower()}{text[1:]}" if follows else f"{front}{colon} {text}"
+        text = _REPORTED.get(plain, _REPORTED["en"]).format(when=in_when, text=text)
     return disagree.format(text=text) if isinstance(claim, BriefClaim) and claim.is_disputed else text
 
 
@@ -168,8 +175,14 @@ def _month_to_say(claim: ScriptClaim, text: str, language: str) -> str:
 def _after_the_month(claim: ScriptClaim, text: str, language: str) -> str | None:
     """The text without the month it was said in, or None when it does not say that."""
     when = claim.said_when if isinstance(claim, BriefClaim) else ""
-    disagree = _TOLD.get(_plain(language), _TOLD["en"])[1].format(text="")
-    return without_month(claim.said_by, when, _in(when, language), text.removeprefix(disagree)) if when else None
+    if not when:
+        return None
+    plain, in_when = _plain(language), _in(when, language)
+    text = text.removeprefix(_TOLD.get(plain, _TOLD["en"])[1].format(text=""))
+    reported = _REPORTED.get(plain, _REPORTED["en"]).format(when=in_when, text="")
+    if text.startswith(reported):
+        return text.removeprefix(reported)
+    return without_month(claim.said_by, in_when, text)
 
 
 def without_months(text: str, claims: Iterable[ScriptClaim], language: str) -> str:
@@ -204,7 +217,7 @@ def month_left_out(
 
 def source_left_out(text: str, claims: Iterable[ScriptClaim]) -> str:
     """The first source that a text does not name, or nothing."""
-    return next((one.said_by for one in claims if one.said_by and not _is_said_by(one.said_by, text)), "")
+    return next((one.said_by for one in claims if one.said_by and not is_said_by(one.said_by, text)), "")
 
 
 def speaks_of(text: str, claim: ScriptClaim) -> bool:

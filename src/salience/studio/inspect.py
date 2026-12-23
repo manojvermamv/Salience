@@ -10,6 +10,7 @@ from pathlib import Path
 
 from salience.creative.production_plan import build_video_production_plan
 from salience.studio.bench import Held, SaysNo, Step, Trouble
+from salience.studio.clips import is_made_by_a_tool
 from salience.studio.contracts import Character, Check
 from salience.studio.ears import written_down
 from salience.studio.edit.checks import check_master
@@ -37,6 +38,8 @@ from salience.studio.production import (
 from salience.studio.rights import why_not_usable
 from salience.studio.swapped import all_answered, as_planned
 from salience.studio.voices import said_otherwise, told_apart
+
+MADE = "made_by_a_tool"  # the name of a finding that only tells which clips nobody filmed
 
 # Which findings answer each thing that a goal can require.
 _ANSWERS: dict[str, tuple[str, ...]] = {
@@ -83,6 +86,8 @@ async def inspect(step: Step) -> Render:
     if render is None:
         raise Held("The video was changed after it was put together, so there is no file of it to look at.")
     path = await step.kept_file(render.file_sha256)
+    clips = {number: assembly.takes[shot_part(shot.shot_id)] for number, shot in enumerate(assembly.video.shots, 1)}
+    made = {number: take.tool_name for number, take in clips.items() if is_made_by_a_tool(step, take)}
     await step.pulse.doing("Checking the finished video.")
     async with step.scratch() as folder:
         try:
@@ -91,7 +96,8 @@ async def inspect(step: Step) -> Render:
             found = [
                 *measured,
                 *shots,
-                *_from_the_clips(assembly, harm_check(seen) if seen else None),
+                *_from_the_clips(assembly, made, harm_check(seen) if seen else None),
+                *_made_by_tools(made),
                 await _characters(step, assembly, path, folder),
                 *await _speech(step, assembly, path, folder),
                 _captions(assembly, next((check for check in render.checks if check.name == DRAWN), None)),
@@ -116,10 +122,10 @@ def why_not_ready(video: Production, checks: Iterable[Check]) -> str | None:
 
 def notes(video: Production, checks: Iterable[Check]) -> list[str]:
     """What a person has to know before they say yes to a video that is ready: whatever failed or could not be checked
-    and did not stop it, and what the edit made otherwise than wished."""
+    and did not stop it, what the edit made otherwise than wished, and which clips a tool made."""
     required = _required(video)
     decides = {*_ALWAYS, *required, *(part for name in required for part in _ANSWERS[name])}
-    told = (one for one in checks if one.status != "pass" or one.name == NOTE)
+    told = (one for one in checks if one.status != "pass" or one.name in (NOTE, MADE))
     return list(dict.fromkeys(one.says for one in told if one.name not in decides))
 
 
@@ -205,8 +211,20 @@ def _seen(name: str, shown: Mapping[str, bool | None], good: str) -> Check:
     return _finding(name, True, good, "eye")
 
 
-def _from_the_clips(assembly: Assembly, harm: Check | None) -> list[Check]:
-    """What was found in every single clip, as one finding for the video. `harm` is what the finished file shows."""
+def _made_by_tools(made: Mapping[int, str]) -> list[Check]:
+    """A person has to know before they say yes that something was never filmed, however real it looks."""
+    findings = []
+    for name in dict.fromkeys(made.values()):
+        shots = [str(number) for number, tool in made.items() if tool == name]
+        which = f"Shots {', '.join(shots[:-1])} and {shots[-1]} were" if len(shots) > 1 else f"Shot {shots[0]} was"
+        are = "are" if len(shots) > 1 else "is"
+        findings.append(_finding(MADE, True, f"{which} made by {name} and {are} no real footage."))
+    return findings
+
+
+def _from_the_clips(assembly: Assembly, made: Mapping[int, str], harm: Check | None) -> list[Check]:
+    """What was found in every single clip, as one finding for the video. `made` are the shots that a tool made, and
+    `harm` is what the finished file shows."""
     clips = {
         number: {check.name: check for check in assembly.takes[shot_part(shot.shot_id)].checks}
         for number, shot in enumerate(assembly.video.shots, 1)
@@ -232,6 +250,8 @@ def _from_the_clips(assembly: Assembly, harm: Check | None) -> list[Check]:
             findings.append(_finding(name, None, " ".join(unsure), "eye"))
         else:
             evidence = " ".join(f"Shot {number}: {check.says}" for number, check in told.items() if check)
+            if name == "is_filmed" and made:
+                good = ""  # not every clip is real footage, so each is told by itself
             findings.append(_finding(name, True, good or evidence, "eye"))
     return findings
 

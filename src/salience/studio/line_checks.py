@@ -122,10 +122,14 @@ def code_fault(
 ) -> str | None:
     """What can be found without a model: a number or a name that no claim has, or a source or month that is not said.
     When both are missing, the source comes first."""
-    month = "" if source_left_out(line.text, mine) else month_left_out(line.text, mine, video.intent.language, after)
-    if month:
-        return f"It does not say that this is from {month}."
-    text, mine = _behind_the_front(line.text, mine, video.intent.language)
+    language = video.intent.language
+    for claim in mine:
+        source, month = source_left_out(line.text, [claim]), month_left_out(line.text, [claim], language, after)
+        if source or month:
+            what = f"comes from {source}" if source else f"is from {month}"
+            front = fronted("…", claim, language)
+            return f"It does not say that this {what}. Begin it like this: “{front}”"
+    text, mine = _behind_the_front(line.text, mine, language)
     # Everything else about this script is right, so whatever is found is about the line.
     alone = ScriptGiven(
         topic=video.topic,

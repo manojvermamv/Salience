@@ -353,6 +353,14 @@ async def test_a_drawing_is_only_right_from_a_tool_that_draws_where_stills_are_a
     assert first.state == state and ("is_filmed" in names(first)) == (origin == "recorded")
 
 
+async def test_a_clip_that_a_tool_made_is_never_called_real_footage(world: Make) -> None:
+    here = world("red", origin="generated", name="Clip maker")
+    take = await shoot(await here.begin(), "a")
+    (found,) = [check for check in take.checks if check.name == "is_filmed"]
+    assert (take.state, found.status) == ("ready", "pass")
+    assert found.says == "It looks filmed, and not drawn or animated. Clip maker made it, so it is no real footage."
+
+
 async def test_a_worker_asks_the_eye_one_thing_at_a_time(world: Make) -> None:
     here = world("red", "green", "blue")
     at_once: list[int] = []

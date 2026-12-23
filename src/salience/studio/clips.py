@@ -54,7 +54,7 @@ async def _judged(step: Step, video: Production, take: Take, path: Path, folder:
     # A photograph that the camera moves over passes every other check, so where stills are not allowed this one counts.
     order, must_move = take.order, video.intent.requires_subject_motion or not video.intent.allow_still_fallback
     assert order.ability == "shot"
-    must_be_filmed = not video.intent.allow_still_fallback or _is_from_a_library(step, take)
+    must_be_filmed = not video.intent.allow_still_fallback or not is_made_by_a_tool(step, take)
     needed, wanted = order.seconds - SPARE_SECONDS, order.wanted
     scenes = _scenes(await cuts(step.media, path), (await facts(step.media, path)).seconds, needed)
     if not scenes:
@@ -78,7 +78,7 @@ async def _judged(step: Step, video: Production, take: Take, path: Path, folder:
     asked = {"must_move": must_move, "must_be_filmed": must_be_filmed}
     proof = await prove(step, video, path, start, length, wanted, folder, clip=part, **asked)
     harm, lettering, motion = harm_check((*searched, *proof.seen)), overlay_check(proof), _moves(proof)
-    filmed = (filmed_check(proof),) if must_be_filmed else ()
+    filmed = (filmed_check(proof, take.tool_name if is_made_by_a_tool(step, take) else None),) if must_be_filmed else ()
     for ruled_out in (harm, lettering, *filmed):
         if ruled_out.status == "fail":
             return _verdict((*checks, ruled_out))
@@ -91,10 +91,10 @@ async def _judged(step: Step, video: Production, take: Take, path: Path, folder:
     return replace(result, seconds=length, start_seconds=start, focus=focus)
 
 
-def _is_from_a_library(step: Step, take: Take) -> bool:
-    """Whether it was looked for as recorded footage, and not made."""
-    tools = step.bench.toolbox.with_ability("shot")
-    return any(tool.card.tool_id == take.tool_id and tool.card.origin == "recorded" for tool in tools)
+def is_made_by_a_tool(step: Step, take: Take) -> bool:
+    """Whether nobody ever filmed it. When its tool is gone, what has no source was made."""
+    origins = {tool.card.tool_id: tool.card.origin for tool in step.bench.toolbox.with_ability("shot")}
+    return origins[take.tool_id] != "recorded" if take.tool_id in origins else take.source is None
 
 
 async def _cut_out(step: Step, path: Path, start: float, seconds: float, folder: Path) -> Path:

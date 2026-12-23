@@ -35,7 +35,7 @@ GOOD = ScriptAnswer(
     lines=(
         ScriptLine(text="Beside the line at Bosch, computers check 2000 brake parts an hour.", claims=(1,), shot=1),
         ScriptLine(text="They find a faulty one in twenty milliseconds.", claims=(2,), shot=2),
-        ScriptLine(text="Hannover Messe says the pictures never leave the factory.", claims=(3,), shot=2),
+        ScriptLine(text="Hannover Messe says: The pictures never leave the factory.", claims=(3,), shot=2),
     ),
     shots=SHOTS,
 )
@@ -198,7 +198,7 @@ def test_a_line_must_name_who_says_a_claim_that_needs_it():
     [
         ("Nvidia", "Nvidia's new chip cuts power use.", False),
         ("Nvidia", "The new chip by Nvidia cuts power use.", False),
-        ("Nvidia", "Nvidia says that its new chip cuts power use.", True),
+        ("Nvidia", "Nvidia says that its new chip cuts power use.", False),
         ("Nvidia", "Its new chip cuts power use, Nvidia said on Monday.", False),
         ("Nvidia", "Its new chip cuts power use, says Nvidia.", False),
         ("Nvidia", "According to Nvidia, its new chip cuts power use.", True),
@@ -207,7 +207,7 @@ def test_a_line_must_name_who_says_a_claim_that_needs_it():
         ("AP", "The rapid test works, according to AP.", True),
         ("AP", "The rapid test works, according to an AP reporter.", False),
         ("Wired", "The firm said wired networks lose fewer packets.", False),
-        ("the state water office", "The state water office warns that the river is low.", True),
+        ("the state water office", "The state water office warns: The river is low.", True),
         ("the state water office", "The state says that the water office is closed.", False),
         ("Bosch", "Laut Bosch prüft die Kamera jedes Teil.", True),
     ],
