@@ -206,7 +206,7 @@ async def test_a_claim_that_is_stopped_before_it_answers_leaves_no_money_held(
     await until_nothing_is_starting(world, video)
 
     takes = await world.store.takes(video.production_id)
-    assert [(take.state, take.charged_micros) for take in takes] == ([("failed", 0)] if limit_micros > 1 else [])
+    assert [(take.state, take.charged_micros) for take in takes] == ([("cancelled", 0)] if limit_micros > 1 else [])
     assert await world.committed(video) == 0
 
 

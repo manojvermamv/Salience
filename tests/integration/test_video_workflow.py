@@ -206,7 +206,7 @@ async def test_a_step_that_ends_well_in_the_moment_of_a_stop_leads_to_no_other(w
         world.client,
         task_queue=world.queue,
         workflows=[VideoWorkflow],
-        activities=[*(quick(name) for name in ("begin", "shots", "stop")), speak, complete],
+        activities=[*(quick(name) for name in ("begin", "ending", "shots", "stop")), speak, complete],
         max_heartbeat_throttle_interval=HEARTBEAT_THROTTLE,
     ):
         handle = await world.client.start_workflow(
@@ -216,7 +216,7 @@ async def test_a_step_that_ends_well_in_the_moment_of_a_stop_leads_to_no_other(w
         await asyncio.wait_for(reached.wait(), 20)
         await handle.signal(VideoWorkflow.request_cancellation)
         result = await asyncio.wait_for(handle.result(), 30)
-    assert done == ["begin", "speak", "stop", "cancelled"] and result.state == "cancelled"
+    assert done == ["begin", "speak", "ending", "stop", "cancelled"] and result.state == "cancelled"
 
 
 async def test_a_paid_job_that_can_be_cancelled_is_cancelled_and_costs_nothing(world: World, clips: list[Path]) -> None:

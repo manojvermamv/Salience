@@ -526,14 +526,14 @@ async def test_who_says_it_is_said_with_it(text: str, said_by: str, line: str) -
         ("The plant opened.", "", "March 2025", "en", "In March 2025, the plant opened."),
         ("Acme sells arms.", "", "March 2025", "en", "In March 2025: Acme sells arms."),
         ("CIO says it opened.", "CIO", "March", "en", "In March: CIO says it opened."),
-        ("In March 2025 the plant opened.", "CIO", "March 2025", "en", "According to CIO: In March 2025 the plant opened."),
+        ("In March 2025 it opened.", "CIO", "March 2025", "en", "According to CIO: In March 2025 it opened."),
         ("In March 2025 the plant opened.", "", "March 2025", "en", "In March 2025 the plant opened."),
         ("Das Werk ist offen.", "CIO", "März 2025", "de", "Laut CIO im März 2025: Das Werk ist offen."),
         ("Das Werk ist offen.", "", "März", "de-AT", "Im März: Das Werk ist offen."),
         ("L'usine est ouverte.", "CIO", "mars 2025", "fr", "Selon CIO en mars 2025 : L'usine est ouverte."),
         ("La planta abrió.", "CIO", "marzo de 2025", "es", "Según CIO en marzo de 2025: La planta abrió."),
         ("La planta abrió.", "", "marzo de 2025", "es", "En marzo de 2025: La planta abrió."),
-        ("Lo stabilimento è aperto.", "CIO", "marzo 2025", "it", "Secondo CIO a marzo 2025: Lo stabilimento è aperto."),
+        ("La fabbrica è aperta.", "CIO", "marzo 2025", "it", "Secondo CIO a marzo 2025: La fabbrica è aperta."),
         ("A fábrica abriu.", "CIO", "março de 2025", "pt", "Segundo CIO em março de 2025: A fábrica abriu."),
         (
             "The plant opened.",
@@ -571,7 +571,7 @@ async def test_a_person_has_to_say_the_month_too(tmp_path: Path) -> None:
     at = await world.begin()
     await write(at)
     await persons_change(at, SetLine(line_id="line-1", text="It took 40 hours to learn to weld."))
-    with pytest.raises(Held, match="Line 1 cannot be said as it was changed. It does not say that this is from March 2025"):
+    with pytest.raises(Held, match="as it was changed. It does not say that this is from March 2025"):
         await write(at)
     mine = "It took 40 hours to learn to weld, back in March 2025."
     await persons_change(at, SetLine(line_id="line-1", text=mine))

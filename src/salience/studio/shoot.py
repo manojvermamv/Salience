@@ -265,6 +265,9 @@ class _Crew:
                 elif seen.judged:
                     judged.add(_item(option))
         left = [option for option in options if _item(option) not in unfit]
+        if not left:
+            why = "Every find has something in it that must not be shown, or lettering of somebody else"
+            self._why_not[tool.card.tool_id] = f"{tool.card.name}: {why}."
         unseen = [option for option in left if _item(option) not in judged]
         return _Pick(tool, (unseen or left)[0], order, bool(unseen)) if left else None
 

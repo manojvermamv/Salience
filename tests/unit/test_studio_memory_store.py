@@ -102,6 +102,7 @@ async def test_what_a_service_accepted_is_never_given_back_whoever_dies_or_sleep
             if not tool.same_key_same_job:
                 assert started.count(take.take_id) <= 1, seed
         assert await world.committed(video) == spent_micros(await world.store.takes(video.production_id))
+    ends["failed"] += ends["cancelled"]  # refused, or never started
     assert all(ends[state] > 20 for state in ("working", "unknown", "failed")), ends
 
 

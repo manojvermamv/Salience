@@ -178,7 +178,8 @@ class StudioStore(Protocol):
         ...
 
     async def take_not_started(self, take_id: str, reason: str) -> Take:
-        """The tool was never called for it, so its money is given back. Raises Conflict when a start was begun."""
+        """The tool was never called for it, so it is cancelled and its money given back. Raises Conflict when a start was
+        begun."""
         ...
 
     async def take_start_refused(
@@ -409,7 +410,7 @@ class TakeSteps(ABC):
                 return take
             if take.starts_begun or take.job_id is not None:
                 raise Conflict("A start of this part was begun, so it may have happened.")
-            return _ended(_given_back(take, money), "failed", reason)
+            return _ended(_given_back(take, money), "cancelled", reason)
 
         return await self._step(take_id, step)
 

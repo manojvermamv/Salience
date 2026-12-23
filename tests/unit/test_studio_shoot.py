@@ -192,11 +192,9 @@ async def test_an_eye_that_knows_nothing_of_harm_passes_no_clip(world: Make) -> 
     here = world("red")
     here.eye.harm = None
     at = await here.begin()
-    with pytest.raises(Held):
+    with pytest.raises(Held, match="Stand-in shot: Every find has something in it that must not be shown"):
         await shoot(at, "a")
-    first = (await at.takes())[0]
-    assert names(first)["nobody_is_harmed"] == "fail"
-    assert str(first.reason).startswith("It cannot be ruled out that someone is hurt in it")
+    assert here.footage.orders == []  # its small pictures already cannot be told to be harmless
 
 
 async def test_pictures_the_eye_would_not_judge_are_replaced_once(world: Make) -> None:

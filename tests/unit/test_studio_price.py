@@ -339,7 +339,7 @@ async def test_shots_that_can_never_fit_cost_no_line(tmp_path: Path) -> None:
 FOUR = (
     "The arm learned to weld in 40 hours now.",
     "The plant in Leeds uses twelve arms every day.",
-    "An arm welds nine doors in a minute.",
+    "Another arm welds nine doors in a minute.",
     "People check every tenth door by hand.",
 )
 

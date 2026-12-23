@@ -493,7 +493,7 @@ async def test_a_stop_gives_back_what_was_claimed_and_never_ordered(world: World
     # A worker that wakes up only now does not order it any more.
     here.clock.pass_by(hours=1)
     ended = await finish(step(here.bench, here.video), here.video, take, good, claimed_now=True)
-    assert (ended.state, here.maker.starts) == ("failed", [])
+    assert (ended.state, here.maker.starts) == ("cancelled", [])
 
 
 async def test_a_refusal_during_a_stop_is_not_forgotten(world: Worlds) -> None:

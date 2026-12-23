@@ -669,7 +669,8 @@ class MoneyCases:
         video = await world.video(limit_micros=DOLLAR)
         take, _ = await claim(world, video, micros=300_000)
         given_back = await world.store.take_not_started(take.take_id, "The service refused the request.")
-        assert (given_back.state, given_back.charged_micros) == ("failed", 0)
+        # Not a failure: nothing was tried, so it uses up none of the tries of its part.
+        assert (given_back.state, given_back.charged_micros) == ("cancelled", 0)
         assert given_back.reason == "The service refused the request."
         assert await world.store.take_not_started(take.take_id, "Again.") == given_back
         assert await world.committed(video) == 0
