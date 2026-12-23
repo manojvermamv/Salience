@@ -142,7 +142,7 @@ def _line_wrong(given: ScriptGiven, answer: ScriptAnswer, number: int, line: Scr
         else:
             yield f"Line {number} rests on claim {claim}, but there are only {len(given.claims)} claims."
     for said_by in dict.fromkeys(claim.said_by for claim in claims if claim.said_by):
-        if not _names_in(said_by) <= _names_in(line.text):
+        if not _is_said_by(said_by, line.text):
             yield f"Line {number} does not say that this comes from {said_by}."
     known = [given.topic, *(text for claim in claims for text in (claim.text, claim.said_by))]
     for what in _new_in(line.text, known):
@@ -199,8 +199,22 @@ def _plain(word: str) -> str:
     return re.sub(r"['’]s?$", "", word).casefold()
 
 
-def _names_in(text: str) -> set[str]:
-    return {_plain(word) for word in _words(text)}
+_SAYS = (
+    r"says?|said|reports?|reported|writes|wrote|warns?|warned|argues?|argued|estimates|estimated|believes?|believed"
+    r"|(?:announced|claims?|claimed|found|finds?|states?|stated|told|confirmed|explained|shows?|showed) that"
+    r"|sagt|sagte|dit|dice|disse|diz"
+)
+_BY = r"according to|laut|selon|d['’]après|según|secondo|segundo"
+
+
+def _is_said_by(speaker: str, text: str) -> bool:
+    """Whether a text gives this name as the one who says it. "Nvidia's new chip" only names Nvidia."""
+    name = r"\W+".join(map(re.escape, _words(re.sub(r"(?i)^the\s+", "", speaker.strip()))))
+    if not name:
+        return False
+    before = rf"(?:{_BY}|{_SAYS})\s+(?:the\s+)?{name}(?!\w|['’]s?\b)"
+    after = rf"(?<!\w){name}(?:,[^,.]{{1,80}},)?\s+(?:{_SAYS})(?!\w)"
+    return re.search(rf"(?<!\w){before}|{after}", text, re.IGNORECASE) is not None
 
 
 def _names(text: str) -> Iterator[str]:

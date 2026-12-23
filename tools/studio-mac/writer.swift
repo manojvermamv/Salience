@@ -299,7 +299,7 @@ private func lines(from claims: [Writer.Script.Claim], words room: Int) -> [(tex
 private func asIs(_ claim: Writer.Script.Claim) -> String {
   let fact = oneLine(claim.text)
   let speaker = oneLine(claim.said_by ?? "")
-  if speaker.isEmpty || isNamed(speaker, in: fact) { return fact }
+  if speaker.isEmpty || isSaid(by: speaker, in: fact) { return fact }
   // A word that has a capital only because it opens the sentence loses it. A name keeps its own.
   let opening = fact.prefix { !$0.isWhitespace }
   let tagger = NLTagger(tagSchemes: [.lemma, .nameType])

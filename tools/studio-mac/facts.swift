@@ -19,9 +19,18 @@ func written(_ text: String) -> [String] {
   }.filter { !$0.isEmpty }
 }
 
-func isNamed(_ speaker: String, in sentence: String) -> Bool {
-  let words = Set(wordsOnly(sentence).map(plain))
-  return wordsOnly(speaker).allSatisfy { words.contains(plain($0)) }
+/// Whether a sentence gives this name as the one who says it. "Nvidia's new chip" only names Nvidia. The same rule is in
+/// `check_script`.
+func isSaid(by speaker: String, in sentence: String) -> Bool {
+  let words = wordsOnly(speaker.replacing(/^the\s+/.ignoresCase(), with: ""))
+  if words.isEmpty { return false }
+  let name = words.map(NSRegularExpression.escapedPattern).joined(separator: #"\W+"#)
+  let says =
+    "says?|said|reports?|reported|writes|wrote|warns?|warned|argues?|argued|estimates|estimated|believes?|believed"
+    + "|(?:announced|claims?|claimed|found|finds?|states?|stated|told|confirmed|explained|shows?|showed) that"
+  let before = #"\b(?:according to|\#(says))\s+(?:the\s+)?\#(name)(?!\w|['’]s?\b)"#
+  let after = #"\b\#(name)(?:,[^,.]{1,80},)?\s+(?:\#(says))\b"#
+  return sentence.range(of: "\(before)|\(after)", options: [.regularExpression, .caseInsensitive]) != nil
 }
 
 func sentences(in text: String) -> [String] {
