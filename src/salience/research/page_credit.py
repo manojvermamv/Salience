@@ -23,7 +23,7 @@ _DATELINE = re.compile(rf".{{0,120}}?[/(]\s?({_AGENCY})(?:[-/][^/)]{{1,30}})?\s?
 _BYLINE = re.compile(rf"(?:(?:by|from|via)\b\W*(?:.{{0,80}}[,/|&]\s*)?)?(?:the )?({_AGENCY})", re.IGNORECASE)
 # "Jo Doe with Reuters, AP", "With Agence France-Presse and Associated Press" and "jd/rc (AFP, dpa)". Before the
 # agencies only names may stand, so that "Acme partners with Reuters" is not one of them.
-_WITHAGENCIES = re.compile(
+_WITH_AGENCIES = re.compile(
     r"(?:(?:[A-Z][\w.'’-]*,? (?:and )?){0,8}with|With(?: (?:inputs?|files|reporting|material) (?:from|by))?"
     r"|(?:[Aa]dditional )?[Rr]eporting (?:by|from)|[\w/ ]{0,20}(?=\()) ?\(?(?P<names>[^()]{2,100})\)?"
 )
@@ -55,7 +55,8 @@ def credit_of(
     """
     # "SOURCE Acme" ends a release, often after a contact. "Source: Acme" elsewhere is of a picture or a drawing.
     end = (*among[-_LINES_AFTER:], *after[:_LINES_AFTER])
-    for line in (*reversed(end), *(line for line in (*after[:_LINES_OF_A_CONTACT], *among) if line.startswith("SOURCE"))):
+    others = (line for line in (*after[:_LINES_OF_A_CONTACT], *among) if line.startswith("SOURCE"))
+    for line in (*reversed(end), *others):
         if source := source_line(line):
             return AGENCIES.get(source.lower(), source)
     for text in paragraphs[:3]:
@@ -63,7 +64,7 @@ def credit_of(
             return AGENCIES[dateline.group(1).lower()]
     nearby = (*before[-_LINES_BEFORE:], *among, *after[:_LINES_AFTER])
     for line in nearby:
-        if len(line) <= _LONGEST_BYLINE and (several := _WITHAGENCIES.fullmatch(line)):
+        if len(line) <= _LONGEST_BYLINE and (several := _WITH_AGENCIES.fullmatch(line)):
             parts = [part.strip().lower() for part in re.split(r",|/|;|&|\band\b", several["names"])]
             names = [AGENCIES.get(part.removeprefix("the "), "") for part in parts if part]
             if names and all(names):

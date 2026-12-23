@@ -76,6 +76,26 @@ _WALL = _any_of(
     r"(?:contenido|artículo|noticia) (?:exclusiv[oa]|reservad[oa]) para|para (?:seguir|continuar) leyendo",
     r"(?:conteúdo|matéria|reportagem|artigo) (?:exclusiv[oa]|restrit[oa]) (?:para|a)|para (?:continuar|seguir) lendo",
     r"(?:contenuto|articolo) (?:riservato|esclusivo) (?:agli|ai|per)|per continuare a leggere",
+    # To go on, the reader has to sign in, as somebody who has an account can.
+    r"to continue,? (?:please )?(?:sign|log|register|subscribe)|already have an account\?"
+    r"|(?:log|sign)[ -]?in to see (?:everything|it all|the (?:rest|full|whole))",
+    r"um weiterzulesen|(?:bereits|schon) ein (?:konto|abo)\?|(?:bereits|schon) (?:abonnent\w*|registriert)\?",
+    r"pour (?:continuer|poursuivre),? (?:\w+ )?(?:connectez|identifiez|inscrivez|abonnez)-vous"
+    r"|déjà (?:abonnée?|inscrite?|un compte) ?\?",
+    r"(?:para|per) continuare?,? (?:inicia|regístrate|identifícate|suscríbete|faça login|entre|cadastre-se|assine"
+    r"|accedi|registrati|abbonati)",
+    r"ya tienes? (?:una )?cuenta\?|ya eres suscriptora?\?|já tem (?:uma )?conta\?|já é assinante\?"
+    r"|hai già un (?:account|abbonamento)\?|sei già abbonat[oa]\?",
+    # Here the free part ends. The rest is sold, or is for those who pay.
+    r"end of (?:the|this|your) (?:free )?(?:preview|sample|excerpt)|ende der (?:\w+ )?(?:vorschau|leseprobe)"
+    r"|fin de l['’](?:extrait|aperçu)|fin de la vista previa|fim da (?:prévia|amostra)|fine dell['’]anteprima",
+    r"keep reading for (?:only |just )?(?:free|[$€£]\d+)"
+    r"|(?:subscribers|members) (?:can )?(?:get|read|see) (?:the rest|on(?=\W*$)|everything)",
+    rf"unlock (?:this|the) {_STORY}|(?:buy|purchase|get) access to this {_STORY}|(?:buy|purchase) this {_STORY}",
+    rf"full (?:text|{_STORY}) (?:is|can be read|can be found) (?:only )?in (?:the|our) (?:print|digital|paper) edition",
+    r"(?:diesen|den) (?:artikel|beitrag|text) (?:freischalten|kaufen)|(?:débloque[rz]|achete[rz]) cet article"
+    r"|(?:desbloquea|compra) este artículo|(?:desbloqueie|compre) est[ea] (?:artigo|matéria|conteúdo)"
+    r"|(?:sblocca|acquista) (?:questo|l['’]) ?articolo",
 )
 _BLOCK = re.compile(
     r"\b(?:verify|confirm|make sure|check)(?: that)? you(?: are|['’]re) (?:an? |not an? )?(?:human|robot|bot)\b"
