@@ -24,6 +24,46 @@ _STEP: dict[PermittedGate, str] = {"create": "making a video", "publish": "publi
 # When a goal starts, and how much all its starts may cost, says nothing about what one start does.
 _TIMETABLE = frozenset({"every", "at", "time_zone", "month_limit_micros"})
 
+# Text for the migration. The limits are written here once more, so that no program can go past them.
+TABLES: tuple[str, ...] = (
+    """
+    CREATE TABLE base_permissions (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        goal_id UUID NOT NULL REFERENCES base_goals(id) ON DELETE RESTRICT,
+        gate TEXT NOT NULL CHECK (gate IN ('create', 'publish')),
+        most_micros BIGINT NOT NULL CHECK (most_micros >= 0),
+        uses INTEGER NOT NULL CHECK (uses >= 1),
+        used INTEGER NOT NULL DEFAULT 0,
+        until TIMESTAMPTZ NOT NULL,
+        places TEXT[] NOT NULL,
+        goal_sha256 TEXT NOT NULL,
+        given_by TEXT NOT NULL,
+        given_at TIMESTAMPTZ NOT NULL,
+        taken_back_at TIMESTAMPTZ,
+        CONSTRAINT ck_base_permissions_used CHECK (used BETWEEN 0 AND uses),
+        -- 90 days in hours, because a day in a zone where the clocks change can be longer or shorter.
+        CONSTRAINT ck_base_permissions_until
+            CHECK (until > given_at AND until <= given_at + interval '2160 hours'),
+        CONSTRAINT ck_base_permissions_places CHECK ((gate = 'publish') = (cardinality(places) > 0))
+    )
+    """,
+    # One at a time for each goal and gate, also when two are given at the same moment.
+    """
+    CREATE UNIQUE INDEX uq_base_permissions_standing ON base_permissions (goal_id, gate)
+    WHERE taken_back_at IS NULL
+    """,
+    "CREATE INDEX ix_base_permissions_goal ON base_permissions (goal_id, given_at)",
+    # A request is counted once, however often it comes. `used` is how many there are.
+    """
+    CREATE TABLE base_permission_uses (
+        permission_id UUID NOT NULL REFERENCES base_permissions(id) ON DELETE RESTRICT,
+        request_id TEXT NOT NULL,
+        used_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        PRIMARY KEY (permission_id, request_id)
+    )
+    """,
+)
+
 
 @dataclass(frozen=True)
 class Permission:
