@@ -327,6 +327,7 @@ def build_deployable_worker(
                 video.edit,
                 video.inspect,
                 video.stop,
+                video.stop_late,
                 video.follow_up,
                 video.complete,
             ]

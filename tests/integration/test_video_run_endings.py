@@ -227,3 +227,58 @@ async def test_a_shot_that_breaks_because_another_one_failed_is_not_tried_again(
         output = await run.result()
     assert (output["state"], output["denial_reason"]) == ("denied", "Shot 1 could not be made.")
     assert sorted(tries) == ["shot-1", "shot-2"]
+
+
+class Away(OSError):
+    pass
+
+
+@pytest.mark.parametrize("another_run", [False, True], ids=["alone", "beside a new run"])
+async def test_a_stop_that_the_store_was_away_for_is_done_by_the_follow_up(
+    making: Makes, clips: list[Path], another_run: bool
+) -> None:
+    run = making("stop")
+    run.service = run.world.studio.footage = PaidMaker(clips, cancel="any_time")
+    run.patch.setattr(video_module, "_LONGEST_PAUSE_SECONDS", 0.5)
+    store, jobs = type(run.world.rows.store), type(run.world.jobs)
+    is_away = False
+
+    def away(real: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+        async def asked(*args: Any, **named: Any) -> Any:
+            if is_away:
+                raise Away
+            return await real(*args, **named)
+
+        return asked
+
+    async with run.worker():
+        await run.plan()
+        await run.begin()
+        await until(run.both_are_working)
+        for owner, name in ((store, "get"), (store, "takes"), (jobs, "run_for_workflow")):
+            run.patch.setattr(owner, name, away(getattr(owner, name)))
+        is_away = True
+        await run.end()
+        follow_up = run.world.client.get_workflow_handle(f"{run.handle.id}-jobs")
+
+        async def is_followed() -> bool:
+            events = [event async for event in run.handle.fetch_history_events()]
+            return any(event.HasField("start_child_workflow_execution_initiated_event_attributes") for event in events)
+
+        await until(is_followed)
+        assert run.service.cancels == 0  # every try of the stop itself was in vain
+        if another_run:
+            other = await run.world.book(run.video, "make", None)
+            sql("UPDATE jobs SET state = 'running' WHERE id = %s", (str(other.job_id),))
+        is_away = False
+        output = await run.result()
+        assert (output["state"], output["stopped"][0]["result"]) == ("cancelled", "not_known")
+        if another_run:
+            await asyncio.sleep(13)  # longer than the first pause
+            assert run.service.cancels == 0  # what is being made may be wanted by the new run
+            return
+        await asyncio.wait_for(follow_up.result(), 60)
+    takes = await run.world.rows.store.takes(run.video.production_id)
+    assert run.service.cancels == 2 == len(run.service.orders)
+    assert [take.state for take in takes if take.part.startswith("shot")] == ["cancelled"] * 2
+    assert sum(take.charged_micros or 0 for take in takes) == 0

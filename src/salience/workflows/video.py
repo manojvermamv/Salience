@@ -48,6 +48,7 @@ _LIMITS = {
     "edit": timedelta(minutes=45),
     "inspect": timedelta(minutes=45),
     "stop": timedelta(minutes=15),
+    "stop_late": timedelta(minutes=15),
     "complete": timedelta(minutes=2),
     "follow_up": timedelta(minutes=30),
 }
@@ -75,6 +76,14 @@ class VideoRequest:
 class ShotRequest:
     video: VideoRequest
     shot_id: str
+
+
+@dataclass(frozen=True)
+class LateStop:
+    """The stop of a run that could not do it itself."""
+
+    production_id: str
+    workflow_id: str
 
 
 @dataclass(frozen=True)
@@ -291,17 +300,20 @@ class VideoWorkflow:
             raise error
 
     async def _stop_what_still_runs(self, request: VideoRequest) -> list[dict[str, Any]]:
+        workflow_id = workflow.info().workflow_id
+        not_stopped: str | None = None
         try:
             stopped: list[dict[str, Any]] = await _execute("stop", request)
         except ActivityError:
-            # It is not known whether anything still runs, so somebody has to go on looking.
+            # It is not known whether anything still runs, and nobody was asked to stop. The follow-up does both.
+            not_stopped = workflow_id
             says = "It could not be found out what still runs at the services, so it is looked at again."
             stopped = [{"part": "", "tool": "", "result": "not_known", "says": says, "goes_on": True}]
         if any(one["goes_on"] for one in stopped):
             await workflow.start_child_workflow(
                 VideoFollowUpWorkflow.run,
-                args=[request.production_id, 0],
-                id=f"{workflow.info().workflow_id}-jobs",
+                args=[request.production_id, 0, not_stopped],
+                id=f"{workflow_id}-jobs",
                 parent_close_policy=workflow.ParentClosePolicy.ABANDON,
             )
         return stopped
@@ -348,22 +360,31 @@ def _why(error: BaseException | None) -> tuple[str, str]:
 
 @workflow.defn(name=FOLLOW_UP_WORKFLOW_TYPE)
 class VideoFollowUpWorkflow:
-    """Watches the paid jobs of a stopped video until they end, so that their cost is known and their files are kept."""
+    """Watches the paid jobs of a stopped video until they end, so that their cost is known and their files are kept.
+
+    `not_stopped` is the workflow of a run that could not ask the services to stop. Then that is done first."""
 
     @workflow.run
-    async def run(self, production_id: str, looks: int) -> None:
+    async def run(self, production_id: str, looks: int, not_stopped: str | None = None) -> None:
         for _ in range(_LOOKS_IN_ONE_RUN):
             await asyncio.sleep(_pause(looks))
             looks += 1
+            if not_stopped is not None:
+                try:
+                    await _execute("stop_late", LateStop(production_id, not_stopped))
+                    not_stopped = None
+                except ActivityError as error:
+                    if is_cancelled_exception(error):
+                        raise
             try:
                 goes_on = await _execute("follow_up", production_id)
             except ActivityError as error:
                 if is_cancelled_exception(error):
                     raise
                 goes_on = True
-            if not goes_on or looks >= _FOLLOWED_AT_MOST:
+            if not (goes_on or not_stopped) or looks >= _FOLLOWED_AT_MOST:
                 return
-        workflow.continue_as_new(args=[production_id, looks])
+        workflow.continue_as_new(args=[production_id, looks, not_stopped])
 
 
 def _pause(looks: int) -> float:

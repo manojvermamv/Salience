@@ -31,7 +31,7 @@ from salience.studio.pulse import NothingMoved, Pulse, watched
 from salience.studio.store import CannotRead
 from salience.studio.voices import has_all_voices
 from salience.workflows.persistence import CanonicalJobStore, CanonicalRun
-from salience.workflows.video import VIDEO_LIMIT, ShotRequest, VideoEnding, VideoRequest, VideoResult
+from salience.workflows.video import VIDEO_LIMIT, LateStop, ShotRequest, VideoEnding, VideoRequest, VideoResult
 
 _END_ROOM_SECONDS = 30.0  # a step ends itself this long before Temporal would give it to another worker
 _STATUS_SECONDS = 20.0
@@ -189,6 +189,19 @@ class VideoActivities:
             ]
 
         return await self._step("stop", replace(request, revision=None), work)
+
+    @activity.defn(name="salience.video.stop_late")
+    async def stop_late(self, late: LateStop) -> None:
+        """The stop that a run could not do itself. Not when another run has begun meanwhile: it goes on with what is
+        being made."""
+
+        async def work(step: Step) -> None:
+            run = await self._state.store.run_for_workflow(late.workflow_id)
+            others = await self._state.store.other_video_runs(run, late.production_id)
+            if not any(other.has_begun for other in others):
+                await self._maker.stop(step)
+
+        await self._step("stop_late", VideoRequest(late.production_id, "make"), work, has_a_run=False)
 
     @activity.defn(name="salience.video.follow_up")
     async def follow_up(self, production_id: str) -> bool:

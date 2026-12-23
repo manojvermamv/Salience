@@ -86,7 +86,7 @@ class World:
         """A worker that remembers nothing of the ones before it."""
         maker = Maker(self.new_bench())
         activities = VideoActivities(VideoWorkflowState(self.jobs, maker, beat_seconds=0.2))
-        names = "begin ending write price speak shots shoot music edit inspect stop follow_up complete".split()
+        names = "begin ending write price speak shots shoot music edit inspect stop stop_late follow_up complete".split()
         async with Worker(
             self.client,
             task_queue=self.queue,
