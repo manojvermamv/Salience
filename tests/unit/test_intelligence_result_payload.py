@@ -42,6 +42,7 @@ from salience.workflows.intelligence import (
     _found_source,
     _result_payload,
 )
+from support.claim_fixtures import ScriptedClaimJudge, ScriptedReader, article
 
 RELEVANCE: dict[str, Any] = {
     "outcome": "kept",
@@ -480,6 +481,37 @@ async def test_fetch_that_was_not_asked_to_stop_stores_what_it_read() -> None:
     payload = await environment.run(_fetching(research).fetch, _request())
 
     assert [item["evidence_id"] for item in payload["observations"]] == ["evidence-1"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asked", [True, False], ids=["asked", "not-asked"])
+async def test_proving_that_was_asked_to_stop_stores_nothing_it_found(asked: bool) -> None:
+    async def research() -> dict[str, Any]:
+        raise AssertionError("nothing is researched again")
+
+    claim = "Acme opened a chip plant in Ghent on Monday."
+    paper = article("The Verge", claim)
+    observation = {
+        "source_id": "s", "fetch_id": "f", "evidence_id": "e", "canonical_url": paper.address, "title": "Chips",
+        "content": {}, "features": {},
+    }
+    activities = _fetching(research)
+    state = activities._state
+    state.claim_judge, state.article_reader = ScriptedClaimJudge("Ghent"), ScriptedReader(paper)
+    state.repository.turned_down_texts.return_value = []
+    state.repository.claim_status.return_value = ("unverified", 0.5)
+    run = activities._run.return_value  # type: ignore[attr-defined]
+    run.workspace_id, run.content_program_id = "w", "p"
+
+    environment = _environment(("test", CANCEL_REQUESTED if asked else STARTED))
+    proving = environment.run(activities.prove, {"niche": "Chips", "observations": [observation]})
+    if asked:
+        with pytest.raises(ApplicationError):
+            await proving
+    else:
+        assert [stored["text"] for stored in (await proving)["claims"]] == [claim]
+    assert state.repository.record_evidence.called is not asked
+    assert state.repository.record_claim.called is not asked
 
 
 class _Stages:

@@ -164,6 +164,16 @@ async def test_no_answer_counts_as_blame(fault: Exception, caplog: pytest.LogCap
 
 
 @pytest.mark.asyncio
+async def test_an_answer_that_never_comes_counts_as_blame() -> None:
+    class Hanging(ScriptedClaimJudge):
+        async def blame(self, statement: str, language: str) -> Any:
+            await asyncio.sleep(60)
+
+    result = await proved(article("The Verge", PLANT), judge=Hanging("Ghent"), seconds=0.5)
+    assert [claim.blames for claim in result.claims] == [True]
+
+
+@pytest.mark.asyncio
 async def test_comparing_leaves_time_to_ask_whether_a_claim_blames_someone(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(proving, "_BLAME_SECONDS", 0.3)
     judge = _Slow("Ghent", slow="compare", bears=lambda claim, passage: "supports")

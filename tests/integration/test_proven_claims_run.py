@@ -351,6 +351,32 @@ async def test_an_automated_cycle_never_uses_a_claim_that_a_source_contradicts()
 
 
 @pytest.mark.asyncio
+async def test_a_dispute_stays_when_a_later_cycle_does_not_come_across_it() -> None:
+    denied = article("Bild", NO_PLANT, "Nobody in the city hall had heard of the company before.", title="No plant")
+    papers = {a.address: a for a in (VERGE, WIRED, denied)}
+
+    class Reader(ScriptedReader):
+        async def read(self, address: str, *, title: str, feed_text: str) -> Article:
+            return papers[address]
+
+    judge = ScriptedClaimJudge(
+        "opened a chip", bears=lambda claim, passage: "contradicts" if NO_PLANT in passage else "supports"
+    )
+    feed = feed_of(VERGE, WIRED, denied)
+    relevance = ScriptedJudge(lambda source: True)
+    async with base_stack(NICHE, feed, relevance, claim_judge=judge, article_reader=Reader()) as stack:
+        await _cycle(stack, "draft")
+        # Now its page is gone, and the two others support the claim.
+        papers[denied.address] = not_read("Bild", "The page is no longer there.")
+        cycle = await _cycle(stack, "draft")
+
+        assert (cycle["state"], cycle["stage"]) == ("held", "evidence_gate"), _said(cycle)
+        assert "Found one claim in them, but sources disagree about it." in _said(cycle)
+        kept = "SELECT provenance->'proof'->>'label' FROM claims WHERE content_program_id = %s"
+        assert await asyncio.to_thread(_one, kept, stack.program_id) == "disputed"
+
+
+@pytest.mark.asyncio
 async def test_only_a_person_keeps_a_claim_that_blames_someone() -> None:
     bribe = "Alan Moxley bribed two planning officers of Ghent on Monday."
     paper = article("The Verge", bribe, PLANT, title="Officers in Ghent")
