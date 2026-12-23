@@ -489,7 +489,7 @@ async def test_proving_that_was_asked_to_stop_stores_nothing_it_found(asked: boo
     async def research() -> dict[str, Any]:
         raise AssertionError("nothing is researched again")
 
-    claim = "Acme opened a chip plant in Ghent on Monday."
+    claim = "Acme opened a chip plant in Ghent in 2026."
     paper = article("The Verge", claim)
     observation = {
         "source_id": "s", "fetch_id": "f", "evidence_id": "e", "canonical_url": paper.address, "title": "Chips",

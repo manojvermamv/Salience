@@ -583,3 +583,51 @@ def test_a_huge_text_is_handled_quickly(piece: str) -> None:
     closest("Acme sold phones.", text)
     # Ten times what it takes, and far less than time that grows with the square of the length.
     assert time.process_time() - started < 10
+
+
+@pytest.mark.parametrize(
+    ("language", "sentence"),
+    [
+        ("en", "Spectrum is addressing this problem with its Edge Compute Infrastructure (ECI)."),
+        ("en", "Acme will sell these systems to farms in Kenya from 2027."),
+        ("en", "Farms in Kenya have bought such tools from Acme since 2024."),
+        ("en", "In 2024, Acme solved this problem for farms in Kenya."),
+        ("en", "Acme said that this would cost it 5 million dollars."),
+        ("de", "Acme verkauft diese Systeme seit 2024 an Bauern in Kenia."),
+        ("fr", "La société Acme vend ces systèmes aux fermes du Kenya depuis 2024."),
+        ("es", "La empresa Acme vende estos sistemas a granjas de Kenia desde 2024."),
+        ("pt", "A empresa Acme vende estes sistemas a quintas do Quénia desde 2024."),
+        ("it", "La società Acme vende questi sistemi alle fattorie del Kenya dal 2024."),
+    ],
+)
+def test_a_sentence_that_leans_on_the_one_before_does_not_stand_alone(language: str, sentence: str) -> None:
+    assert not stands_alone(sentence, language=language)
+
+
+@pytest.mark.parametrize(
+    ("language", "sentence"),
+    [
+        ("en", "Global spending on edge computing will reach $261 billion this year."),
+        ("en", "Acme will sell 5 million chips this fiscal year."),
+        ("en", "Acme sells such tools as saws and drills to farms in Kenya."),
+        ("en", "Acme sells robots to farms that use these robots daily."),
+        ("en", "Acme told farms in Kenya this: its robots will cost $5,000 each."),
+        ("en", "Acme sells tools such as saws and drills to farms in Kenya."),
+        ("en", "Acme builds sorting robots for farms, and these robots cost $5,000 each."),
+        ("en", "Acme builds machines that sort parcels by size, and these cost $5,000 each."),
+        ("de", "Acme verkauft in diesem Jahr 5 Millionen Chips an Bauern."),
+        ("fr", "La société Acme a vendu cinq millions de puces cette année."),
+        ("es", "La empresa Acme abrió una planta en el este de Gante."),
+        ("pt", "A empresa Acme vendeu cinco milhões de chips neste ano."),
+        ("it", "La società Acme ha venduto cinque milioni di chip quest’anno."),
+    ],
+)
+def test_a_sentence_that_says_which_stands_alone(language: str, sentence: str) -> None:
+    assert stands_alone(sentence, language=language)
+
+
+def test_a_sentence_of_endless_words_is_turned_away_at_once() -> None:
+    started = time.monotonic()
+    for word in ("x" * 200_000, "such-" * 40_000, "robot-this-" * 20_000, "March," * 30_000):
+        assert not stands_alone(f"Acme sold {word} to farms in Kenya in 2024.")
+    assert time.monotonic() - started < 2

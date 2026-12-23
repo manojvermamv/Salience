@@ -208,6 +208,8 @@ class EyeAnswer(_Model):
     motion: SeenMotion | None = None
     # Lettering or a mark laid over the clip: captions, a name strip, a station's mark, a title card.
     overlay: Literal["none", "seen", "unclear"] = "unclear"
+    # Whether a camera filmed what matches, or it is an animation or a drawing. Asked only of pictures that match.
+    made: Literal["filmed", "drawn", "unclear"] = "unclear"
 
 
 class EarOrder(_Model):

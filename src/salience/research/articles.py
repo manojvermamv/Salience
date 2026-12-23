@@ -23,14 +23,17 @@ import httpx
 
 from salience.research.checked_client import client_to, is_public
 from salience.research.page_parser import tidy
+from salience.research.page_promotion import Promotion, promotion_of_address
 from salience.research.page_text import OTHER_STORY, Page, has_headline, read_page
 from salience.research.robots import MOST_BYTES, Rules, RulesTooLong, may_read, refuses_input, rules_for
 from salience.research.site_name import name_to_say, plain_address
 
 __all__ = [
+    "A_YEAR",
     "READER_NAME",
     "Article",
     "ArticleReader",
+    "article_date",
     "believable_date",
     "client_to",
     "feed_article",
@@ -60,6 +63,8 @@ class Article:
     credit: str
     # What the page calls itself, which can be anything: never shown or said. `publisher` is the name to use.
     calls_itself: str = ""
+    # Whether it says itself that it is a press release, or that somebody paid for it.
+    promotion: Promotion = ""
 
 
 Resolve = Callable[[str], Awaitable[Sequence[str]]]
@@ -76,7 +81,7 @@ _LONGEST_TITLE = 300
 _LONGEST_PUBLISHER = 100
 _LONGEST_ADDRESS = 4_000
 _MOST_LINKS_IN_LINKS = 3
-_EARLIEST = datetime(1990, 1, 1, tzinfo=UTC)
+_EARLIEST = datetime(1995, 1, 1, tzinfo=UTC)
 
 _NOT_PLAIN = "The address is not a plain, secure web address."
 _PRIVATE = "The address leads to a private network."
@@ -389,6 +394,7 @@ def _article(
 ) -> Article:
     if publisher is None:
         publisher = name_to_say(page.publisher, address)
+    promotions = (page.promotion, promotion_of_address(address))
     return Article(
         address=plain_address(address),
         title=(tidy(title) or page.title)[:_LONGEST_TITLE],
@@ -400,6 +406,7 @@ def _article(
         reason=page.reason,
         credit=page.credit,
         calls_itself=page.publisher[:_LONGEST_PUBLISHER],
+        promotion="paid" if "paid" in promotions else max(promotions),
     )
 
 
@@ -410,4 +417,33 @@ def believable_date(date: str, now: datetime) -> datetime | None:
         found = found.replace(tzinfo=found.tzinfo or UTC).astimezone(UTC)
     except (ValueError, OverflowError):
         return None
-    return found if _EARLIEST <= found <= now + timedelta(days=1) else None
+    if not _EARLIEST <= found <= now + timedelta(days=1):
+        return None
+    # In the east it is tomorrow already.
+    return min(found, now)
+
+
+# "/2019/05/" and "/2019-05-12/", where many sites have the day an article came out. Not "/2019-robots-in-ghent".
+_YEAR_IN_ADDRESS = re.compile(r"/((?:19|20)\d\d)(?:[/-](0[1-9]|1[0-2])(?:[/-]\d{1,2})?)?(?=/|$)")
+# Two dates of one article, or of two that tell the same, do not belong together when they are further apart.
+A_YEAR = timedelta(days=366)
+
+
+def article_date(dates: Sequence[datetime | None], address: str, now: datetime) -> datetime | None:
+    """When an article came out, from what its page and the feed say; None when nobody can tell.
+
+    Many sites renew a date when they touch a page, so the earlier one counts. When two are more than a year apart, or
+    the address names a time that far from one, some date is false, and it could be any. The address is never the date.
+    """
+    known = [date for date in (believable_date(date.isoformat(), now) for date in dates if date) if date]
+    if not known:
+        return None
+    # The earliest and the latest that each can mean.
+    spans = [(date, date) for date in known]
+    path = re.split(r"[?#]", address, maxsplit=1)[0]
+    for year, month in _YEAR_IN_ADDRESS.findall(path):
+        if _EARLIEST.year <= int(year) <= now.year:
+            first = datetime(int(year), int(month or 1), 1, tzinfo=UTC)
+            spans.append((first, first + timedelta(days=30 if month else 365)))
+    gap = max(start for start, _ in spans) - min(end for _, end in spans)
+    return None if gap > A_YEAR else min(known)

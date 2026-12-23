@@ -5,12 +5,14 @@ from __future__ import annotations
 from collections.abc import Mapping
 from collections.abc import Set as AbstractSet
 from dataclasses import asdict, dataclass, replace
+from datetime import UTC, datetime
 import hashlib
 import json
 from typing import TYPE_CHECKING, Any
 
 from salience.intelligence.contracts import ClaimInput
-from salience.research.claim_words import words_of
+from salience.research import relative_time
+from salience.research.claim_words import release_on, words_of
 
 if TYPE_CHECKING:
     from salience.research.proving import Proven
@@ -120,7 +122,9 @@ def proven_claims(proven: Proven, evidence_ids: Mapping[int, str]) -> list[Claim
         proof = {
             "label": claim.label,
             "quote": claim.quote,
-            "said_by": said.publisher,
+            "said_by": claim.said_by,
+            "is_release": claim.is_release,
+            "language": claim.language,
             "published_at": said.published_at.isoformat() if said.published_at else None,
             "address": said.address,
             "sources": [
@@ -138,8 +142,9 @@ def proven_claims(proven: Proven, evidence_ids: Mapping[int, str]) -> list[Claim
             "partly_compared": claim.partly_compared,
             "not_compared_with": [asdict(article) for article in claim.not_compared_with],
         }
+        proof["said_when"] = _said_when(proof)
         own, *others = claim.sources
-        if claim.blames or claim.partly_compared:
+        if claim.label == "one_source":
             # That another source bears it out does not confirm such a claim, so it is not counted either.
             others = [source for source in others if source.verdict != "supports"]
         linked = ClaimVerifier().link(
@@ -156,6 +161,27 @@ def proven_claims(proven: Proven, evidence_ids: Mapping[int, str]) -> list[Claim
     return claims
 
 
+def _published(proof: Mapping[str, Any]) -> datetime | None:
+    try:
+        published = datetime.fromisoformat(proof.get("published_at") or "")
+    except (TypeError, ValueError):
+        return None
+    return published if published.tzinfo else published.replace(tzinfo=UTC)
+
+
+def _said_when(proof: Mapping[str, Any], language: str = "") -> str:
+    """The month and year that have to be said with the claim, in this language or that of the goal that met it last.
+    Worked out whenever it is used: what is confirmed can
+    become older than a year while its cycle waits, or be one source's again."""
+    return relative_time.month_to_say(
+        str(proof.get("quote", "")),
+        language or str(proof.get("language") or "en"),
+        _published(proof),
+        relative_time.utcnow(),
+        is_confirmed=proof.get("label") == "confirmed",
+    )
+
+
 def joined_provenance(
     stored: Mapping[str, Any],
     found: Mapping[str, Any],
@@ -167,11 +193,22 @@ def joined_provenance(
 
     An article that this run compared with the claim, by its address in `compared_with`, counts as this run says.
     `addresses` are those of the stored evidence that contradicts the claim, by its id.
+
+    What holds a claim back stays when either proof has it: that it may blame somebody, and the articles that nobody
+    compared with it until they are compared. When only the stored proof has a date, its source stays the one that is
+    named: an undated copy must not take away what a person saw when keeping the claim.
     """
     before, proof = stored.get("proof"), found.get("proof")
     if not isinstance(before, dict) or not isinstance(proof, dict):
         return dict(found)
     proof, relations = dict(proof), list(found.get("evidence_relations", []))
+    if _published(before) is not None and _published(proof) is None:
+        together = ("said_by", "is_release", "address", "published_at", "quote")
+        proof |= {key: before[key] for key in together if key in before}
+        if proof.get("sources") and before.get("sources"):
+            proof["sources"] = [before["sources"][0], *proof["sources"][1:]]
+            relations[:1] = stored.get("evidence_relations", [])[:1] or relations[:1]
+    proof["blames"] = bool(proof.get("blames") or before.get("blames"))
     if proof["label"] == "disputed":
         # Nothing can have been missed any more. All who contradict it are named.
         known = {source["address"] for source in proof["sources"] if source["verdict"] == "contradicts"}
@@ -190,10 +227,13 @@ def joined_provenance(
     known = {article["address"] for article in listed} | compared_with
     listed = [*listed, *(a for a in before.get("not_compared_with", []) if a["address"] not in known)]
     proof["not_compared_with"] = listed
-    if listed and proof["label"] != "not_checked":
-        proof |= {"label": "one_source", "partly_compared": True}
+    # A mark whose articles nobody noted cannot be cleared by comparing them.
+    is_partly = bool(listed or (before.get("partly_compared") and not before.get("not_compared_with")))
+    if (is_partly or proof["blames"]) and proof["label"] != "not_checked":
+        proof |= {"label": "one_source", "partly_compared": is_partly}
         # As in `proven_claims`: the claim's own source stands first, and no other support is counted.
         relations = relations[:1] + [one for one in relations[1:] if one["relation"] != "supporting"]
+    proof["said_when"] = _said_when(proof)
     return {**found, "proof": proof, **({"evidence_relations": relations} if relations else {})}
 
 
@@ -203,13 +243,14 @@ def not_checked_claims(
     """The excerpt claims of a run without a claim judge, which say that nobody compared them with other sources, and
     how many were left out because a person turned the same words down."""
     # Not above: workflows load this module, and must not load what asks for pages.
-    from salience.research.articles import publisher_address
+    from salience.research.articles import article_date, publisher_address
     from salience.research.blame import names_a_wrong
     from salience.research.site_name import accuses, plain_address, site_address
 
     claims = []
     already = 0
     addresses = {observation["evidence_id"]: observation["canonical_url"] for observation in observations}
+    dates = {observation["evidence_id"]: observation.get("published_at") for observation in observations}
     for proposal in propose_excerpt_claims(observations, evidence_ids):
         if words_of(proposal.claim.text) in turned_down:
             already += 1
@@ -217,6 +258,8 @@ def not_checked_claims(
         excerpt = proposal.claim.provenance["source_excerpts"][0]
         address = plain_address(publisher_address(addresses[excerpt["evidence_id"]]) or "")
         said_by = site_address(address)
+        given = _published({"published_at": dates[excerpt["evidence_id"]]})
+        published = article_date((given,), address, relative_time.utcnow())
         claims.append(replace(proposal, claim=replace(
             proposal.claim,
             fingerprint=claim_fingerprint(proposal.claim.text),
@@ -226,6 +269,8 @@ def not_checked_claims(
                     quote=excerpt["text"],
                     said_by=said_by,
                     address=address,
+                    published_at=published.isoformat() if published else None,
+                    language=language,
                     # Without a judge nobody can be asked. A person has to check the claim whatever this says.
                     blames=names_a_wrong(proposal.claim.text, language) or accuses(said_by),
                 ),
@@ -235,14 +280,22 @@ def not_checked_claims(
 
 
 def not_checked_proof(
-    *, quote: str = "", said_by: str = "", address: str = "", blames: bool = False
+    *,
+    quote: str = "",
+    said_by: str = "",
+    address: str = "",
+    published_at: str | None = None,
+    language: str = "en",
+    blames: bool = False,
 ) -> dict[str, Any]:
     """What is stored of a claim that nobody compared with other sources."""
-    return {
+    proof: dict[str, Any] = {
         "label": "not_checked",
         "quote": quote,
         "said_by": said_by,
-        "published_at": None,
+        "is_release": False,
+        "language": language,
+        "published_at": published_at,
         "address": address,
         "sources": [],
         "judge_id": "",
@@ -250,6 +303,7 @@ def not_checked_proof(
         "partly_compared": False,
         "not_compared_with": [],
     }
+    return {**proof, "said_when": _said_when(proof)}
 
 
 def checked_by_person(reviewed_by: str | None) -> bool:
@@ -258,16 +312,23 @@ def checked_by_person(reviewed_by: str | None) -> bool:
 
 def usable_status(status: str, provenance: object) -> str:
     """The claim's status as a brief may use it. One that was kept without a person counts as unchecked once a later
-    cycle found an article close to it that nobody could compare with it."""
+    cycle found an article close to it that nobody could compare with it, or no date for its own."""
     if status != "verified" or not isinstance(provenance, dict):
         return status
     proof = provenance.get("proof")
-    is_marked = isinstance(proof, dict) and proof.get("partly_compared") is True
+    is_marked = isinstance(proof, dict) and (
+        proof.get("partly_compared") is True
+        or (proof.get("label") in ("one_source", "confirmed") and "published_at" in proof and not _published(proof))
+    )
     return "unverified" if is_marked and not checked_by_person(provenance.get("reviewed_by")) else status
 
 
-def claim_source(provenance: Mapping[str, Any]) -> dict[str, str]:
-    """Who has to be named when the claim is used, how well it is supported, and where its words are.
+def claim_source(provenance: Mapping[str, Any], language: str = "") -> dict[str, str]:
+    """Who has to be named when the claim is used, how well it is supported, and where its words are. `language` is that
+    of the goal that uses it; another goal of the program may have met the claim last.
+
+    `said_when` is the month and year that have to be said with the claim, such as "March 2025": always for what one
+    source says, and for a confirmed claim when it can go out of date. It is empty when nobody knows the date.
 
     `said_by` is empty when independent sources confirm the claim: then it can be said as a fact. For a claim that was
     not checked it can also be empty because nobody knows who said it. Nothing at all is given for a claim without a
@@ -276,9 +337,13 @@ def claim_source(provenance: Mapping[str, Any]) -> dict[str, str]:
     proof = provenance.get("proof")
     if not isinstance(proof, dict):
         return {}
-    label = str(proof.get("label", ""))
+    label, said_by = str(proof.get("label", "")), str(proof.get("said_by", ""))
+    if proof.get("is_release") and proof.get("sources") and language:
+        # The claim's own source stands first.
+        said_by = release_on(str(proof["sources"][0]["publisher"]), language)
     return {
-        "said_by": "" if label == "confirmed" else str(proof.get("said_by", "")),
+        "said_by": "" if label == "confirmed" else said_by,
+        "said_when": _said_when(proof, language),
         "label": label,
         "address": str(proof.get("address", "")),
     }

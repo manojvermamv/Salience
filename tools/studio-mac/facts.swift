@@ -19,18 +19,28 @@ func written(_ text: String) -> [String] {
   }.filter { !$0.isEmpty }
 }
 
-/// Whether a sentence gives this name as the one who says it. "Nvidia's new chip" only names it. The same rule is in
-/// `check_script`.
+/// Whether a sentence gives this name as the one who says it. "Nvidia's new chip" only names it, and in "the man who
+/// sued Tesla said" it is the man. The same rule is in `check_script`, and a test holds both to the same sentences.
 func isSaid(by speaker: String, in sentence: String) -> Bool {
   let words = wordsOnly(speaker.replacing(/^the\s+/.ignoresCase(), with: ""))
   if words.isEmpty { return false }
   let name = words.map(NSRegularExpression.escapedPattern).joined(separator: #"\W+"#)
   let says =
     "says?|said|reports?|reported|writes|wrote|warns?|warned|argues?|argued|estimates|estimated|believes?|believed"
-    + "|(?:announced|claims?|claimed|found|finds?|states?|stated|told|confirmed|explained|shows?|showed) that"
-  let before = #"\b(?:according to|\#(says))\s+(?:the\s+)?\#(name)(?!\w|['’]s?\b)"#
-  let after = #"\b\#(name)(?:,[^,.]{1,80},)?\s+(?:\#(says))\b"#
-  return sentence.range(of: "\(before)|\(after)", options: [.regularExpression, .caseInsensitive]) != nil
+  let saysThat =
+    "(?:announced|claims?|claimed|found|finds?|states?|stated|told|confirmed|explained|shows?|showed) that"
+  let before = #"(?:\baccording to|[,"”’!?]\s+(?:\#(says)))\s+(?:the\s+)?\#(name)(?!\w|['’]s?\b)"#
+  if sentence.range(of: before, options: [.regularExpression, .caseInsensitive]) != nil { return true }
+  let after = #"\b\#(name)(?:,[^,.]{1,80},)?\s+(?:\#(says)|\#(saysThat))\b"#
+  let ofAnother =
+    #"\b(?:of|by|(?!(?:morn|even)ing\b)\w+(?:ed|ing)|(?:who|that|which)(?:\s+[^\s,.;:]+){1,4})\s+(?:(?:the|an?)\s+)?$"#
+  var rest = sentence.startIndex..<sentence.endIndex
+  while let found = sentence.range(of: after, options: [.regularExpression, .caseInsensitive], range: rest) {
+    let start = sentence[..<found.lowerBound]
+    if start.range(of: ofAnother, options: [.regularExpression, .caseInsensitive]) == nil { return true }
+    rest = found.upperBound..<sentence.endIndex
+  }
+  return false
 }
 
 func sentences(in text: String) -> [String] {
@@ -141,62 +151,19 @@ func newWords(in sentence: String, facts: [String]) -> [String] {
   return told(in: sentence).filter { word in word.carriesMeaning && !known.contains(where: word.isForm) }.map(\.word)
 }
 
-// --- Asides
+// --- Footnote marks
 
-/// The ways to say a sentence without some of its asides, the shortest last. Only what is certainly an aside may go: in
-/// brackets, or after ", which" and ", who", and without a condition, a place, a time, a limit, a number, a name or a
-/// denial in it. "The pill is safe (for adults only)" stays whole.
-func withoutAsides(_ sentence: String) -> [String] {
-  let end = String(sentence.reversed().prefix { ".!?…".contains($0) }.reversed())
-  let pieces = pieces(of: String(sentence.dropLast(end.count)))
-  let asides = pieces.indices.filter { isAside(pieces, $0) }.prefix(6)
-  return (0..<(1 << asides.count)).map { choice in
-    let gone = Set(asides.indices.filter { choice >> $0 & 1 == 1 }.map { asides[$0] })
-    var kept = ""
-    for (index, piece) in pieces.enumerated() where !gone.contains(index) {
-      // "The ferry, which is new, was built": without the aside there is no comma left to make.
-      let closes = gone.contains(index - 1) && piece.hasPrefix(", ")
-      kept += closes ? " \(piece.dropFirst(2))" : piece
-    }
-    return kept + end
-  }.sorted { $0.count > $1.count }
-}
-
-/// A sentence cut before each comma and around each bracket.
-private func pieces(of sentence: String) -> [String] {
-  var pieces = [""]
-  for (index, character) in zip(sentence.indices, sentence) {
-    let rest = sentence[index...]
-    if rest.hasPrefix(", ") || rest.hasPrefix(" (") || sentence[..<index].hasSuffix(")") { pieces.append("") }
-    pieces[pieces.count - 1].append(character)
-  }
-  return pieces
-}
-
-private func isAside(_ pieces: [String], _ index: Int) -> Bool {
-  let piece = pieces[index]
-  guard index > 0, piece.hasPrefix(" (") || piece.hasPrefix(", which ") || piece.hasPrefix(", who ") else {
-    return false
-  }
-  let limits =
-    "in|at|on|near|since|until|till|during|before|after|by|within|from|between|for|inside|outside|across|throughout"
-    + "|now|today|still|yet|already|currently|then|once|later|years?|months?|weeks?|days?|hours?|minutes?|but|except"
-    + "|although|though|however|where|whose|other|else|first|last|next"
-  let words = wordsOnly(piece)
-  let hasLimit = finds(limits, in: piece) != nil || careful.contains { finds($0.words, in: piece) != nil }
-  let hasNumberOrName =
-    told(in: piece).contains(where: \.isNumber) || words.contains { $0.contains(where: \.isUppercase) }
-  if words.isEmpty || hasLimit || hasNumberOrName { return false }
-  // What follows has to be the rest of the main statement, and not something that hangs on the aside.
-  guard index + 1 < pieces.count, !pieces[index + 1].hasPrefix(" (") else { return true }
-  let next = told(in: pieces[index + 1]).first { $0.word.contains(where: \.isLetter) }
-  return next?.kind == .verb
+/// A text without marks such as "[2]" or "[3, 4]", which nobody says. Everything else in brackets stays: "(mice)" or
+/// "(unproven)" can be what makes the sentence true.
+func withoutFootnotes(_ text: String) -> String {
+  text.replacing(#/\s*\[\d{1,3}(?:\s?[,–-]\s?\d{1,3})*\](?=[\s.,;:!?"”\[]|$)/#, with: "")
 }
 
 // --- Pointing back
 
-/// Whether a claim speaks of something told before it: "The company denies this.", "It can carry up to 120 cars."
-func pointsBack(_ claim: String, speaker: String) -> Bool {
+/// Whether a claim speaks of something told before it: "The company denies this.", "The ferry can carry them." With
+/// `clearly`, one that only opens as such claims do does not count: "So far, ...", "Both Bosch and ...", "Still water".
+func pointsBack(_ claim: String, speaker: String, clearly: Bool) -> Bool {
   guard let first = sentences(in: claim).first, let opening = wordsOnly(first).first?.lowercased() else { return false }
   // "According to Bosch, its plant ...": there the speaker is what it points to.
   let toSomeone: Set = ["it", "its", "they", "their", "them", "he", "she", "his", "her", "both"]
@@ -204,7 +171,11 @@ func pointsBack(_ claim: String, speaker: String) -> Bool {
     "this", "that", "these", "those", "such", "neither", "either", "so", "but", "however", "yet", "still", "also",
     "instead", "then", "otherwise", "afterwards", "meanwhile", "and", "or", "nor", "therefore", "thus",
   ]
-  if toWhatWasSaid.contains(opening) || speaker.isEmpty && toSomeone.contains(opening) { return true }
+  let opensAlone =
+    #"^\W*(?:so far|both\b[^,.;]+ and|(?:n?either|such|still|then) \w|those who|it (?:is|was|['’]s|takes)\b)"#
+  let onlyOpensSo = clearly && first.range(of: opensAlone, options: [.regularExpression, .caseInsensitive]) != nil
+  let opens = toWhatWasSaid.contains(opening) || speaker.isEmpty && toSomeone.contains(opening)
+  if opens, !onlyOpensSo { return true }
   let bare = #"\b(?:this|that|these|those|it|them|so)(?=\s*[.,;:!?])"#
   let answers =
     #"\b(?:den(?:y|ies|ied)|reject\w*|disput\w+|contest\w*|refut\w+|contradict\w*|confirm\w*)"#

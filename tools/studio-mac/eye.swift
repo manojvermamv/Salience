@@ -18,6 +18,7 @@ struct Eye: StudioTool {
     let pictures: [Seen]
     let motion: Motion?
     let overlay: Overlay
+    let made: Origin
 
     // Written out, because an encoder leaves an empty value away.
     func encode(to encoder: any Encoder) throws {
@@ -25,6 +26,7 @@ struct Eye: StudioTool {
       try container.encode(pictures, forKey: .pictures)
       try container.encode(motion, forKey: .motion)
       try container.encode(overlay, forKey: .overlay)
+      try container.encode(made, forKey: .made)
     }
   }
   struct Seen: Codable {
@@ -50,14 +52,15 @@ struct Eye: StudioTool {
   static let mostQuestions = 16
 
   func card() async -> ToolCard {
-    ToolCard(tool_id: "mac-eye", version: "1", name: "The Mac's own eye", ability: "eye")
+    ToolCard(tool_id: "mac-eye", version: "2", name: "The Mac's own eye", ability: "eye")
   }
 
   func obstacle() async -> Refusal? { modelObstacle() }
 
   func plan(_ order: Order) async throws -> Option<Settings> {
-    // Two about what is there, and one more for each picture it is compared with.
-    let most = Self.mostQuestions / (2 + (order.same_as?.count ?? 0))
+    // What is there, whether it is what is wanted, whether it was filmed, whether it is fit for everyone, and one more
+    // for each picture it is compared with. Comparing two texts takes only a second.
+    let most = Self.mostQuestions / (4 + (order.same_as?.count ?? 0))
     guard order.pictures.count <= most else {
       let times = order.same_as?.isEmpty == false ? " when it has to compare them" : ""
       throw Refusal("It can look at \(most) pictures at a time\(times), not at \(order.pictures.count).")
@@ -74,6 +77,7 @@ struct Eye: StudioTool {
     let laidOver = await overlay(in: clip, or: order.pictures)
     let known = try (order.same_as ?? []).map { try load($0.path, width: settings.width) }
     var seen: [Seen] = []
+    var origins: [Origin] = []
     var busy = 0
     for picture in order.pictures {
       // Writing is not part of what happens in a picture, and the model believes it: under "A welder at work" it saw
@@ -87,6 +91,7 @@ struct Eye: StudioTool {
       }
       var look = await look(at: image, for: order.wanted, until: end)
       if look.shows.isEmpty, !look.declined { busy += 1 }
+      if look.matches { origins.append(await origin(of: image, for: order.wanted, until: end)) }
       var same: Bool?
       do {
         if try await isAnother(image, than: known, until: end) { same = false }
@@ -100,15 +105,26 @@ struct Eye: StudioTool {
     if busy == seen.count {
       throw Refusal("The model on this Mac is too busy to look at the pictures now.", again: .later)
     }
-    return Made(answer: Answer(pictures: seen, motion: motion, overlay: laidOver))
+    let isUnclear = origins.isEmpty || origins.contains(.unclear)
+    let made: Origin = origins.contains(.drawn) ? .drawn : isUnclear ? .unclear : .filmed
+    return Made(answer: Answer(pictures: seen, motion: motion, overlay: laidOver, made: made))
   }
 }
 
-/// Looks all over the clip, or without one at the pictures from it.
+/// Looks all over the clip, or without one at the pictures from it. These do not show whether letters are on something
+/// in the picture: the word on a boy's shirt stayed where it was in all three.
 private func overlay(in clip: Clip?, or pictures: [PictureFile]) async -> Overlay {
   let images = await clip?.pictures(8) ?? pictures.compactMap { try? load($0.path, width: 1280) }
-  let read = images.compactMap { try? Lettered($0) }
-  return read.count < images.count || read.isEmpty ? .unclear : overlay(in: read)
+  // Reading takes a moment, but up to 11 seconds a picture when the neural engine fails, and the questions need that
+  // time.
+  let end = ContinuousClock.now + .seconds(30)
+  var read: [Lettered] = []
+  for image in images {
+    guard ContinuousClock.now < end, let lettered = try? Lettered(image) else { return .unclear }
+    read.append(lettered)
+  }
+  let found = read.isEmpty ? .unclear : overlay(in: read)
+  return clip == nil && found == .seen ? .unclear : found
 }
 
 func load(_ path: String, width: Int) throws -> CGImage {
@@ -174,9 +190,75 @@ private func look(at image: CGImage, for wanted: String, until end: ContinuousCl
       ).content.isShown
     }
     look.matches = answer == .yes && !isAnotherCount(look.shows, than: wanted)
+    if look.matches, await isAnotherThing(look.shows, than: wanted, until: end) { look.matches = false }
     look.judged = answer != .cannotTell
   } catch { look.declined = isDeclined(error) }
   return look
+}
+
+// --- Second looks at a picture that got a yes
+
+@Generable private enum Likewise { case same, another, notSaid }
+
+@Generable private struct Ordered {
+  @Guide(description: "the main thing or tool in the description, in one to four words")
+  var seen: String
+  @Guide(
+    description:
+      "same when that is what was ordered, or a kind of it; another when it is a different thing or tool")
+  var thing: Likewise
+}
+
+/// Whether the model's own description is surely of something else. With the picture before it, it said yes to a robot
+/// where it had seen a satellite. Without an answer the yes stands.
+private func isAnotherThing(_ shows: String, than wanted: String, until end: ContinuousClock.Instant) async -> Bool {
+  let answer = try? await asking(until: end) {
+    try await LanguageModelSession(
+      model: .default,
+      instructions: """
+        You compare what was ordered from a film archive with a description of the picture that came. Other words for \
+        the same thing are fine.
+        """
+    ).respond(
+      to: "Ordered: \(oneLine(wanted))\nDescription: \(oneLine(shows))", generating: Ordered.self, options: steady(80)
+    ).content.thing
+  }
+  return answer == .another
+}
+
+enum Origin: String, Codable, Sendable { case filmed, drawn, unclear }
+
+@Generable private enum Close { case exactlyWhatWasOrdered, somethingClose, somethingElse }
+
+@Generable private enum MadeAs { case filmed, computerAnimationOrDrawing }
+
+@Generable private struct Making {
+  // Only there to make it look first. It calls every picture close, but asked for the rest alone it took photographs
+  // of drawings, of foil and of white cardboard for drawings.
+  @Guide(description: "how what is seen compares with the order")
+  var what: Close
+  @Guide(description: "whether a camera filmed it, or it is a computer animation or a drawing")
+  var made: MadeAs
+}
+
+private func origin(of image: CGImage, for wanted: String, until end: ContinuousClock.Instant) async -> Origin {
+  let answer = try? await asking(until: end) {
+    try await LanguageModelSession(
+      model: .default,
+      instructions: """
+        You check footage that somebody else picked. They are wrong half of the time: the picture then shows something \
+        close to what was ordered, but another action, tool, person or place.
+        """
+    ).respond(generating: Making.self, options: steady(60)) {
+      "Ordered: \(oneLine(wanted)). What does the picture show?"
+      Attachment(image)
+    }.content.made
+  }
+  return switch answer {
+  case .filmed: .filmed
+  case .computerAnimationOrDrawing: .drawn
+  case nil: .unclear
+  }
 }
 
 /// Whether the model would not answer, and would not if it were asked again.

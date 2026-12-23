@@ -13,6 +13,7 @@ from salience.studio.writing import (
     check_script,
 )
 
+
 CLAIMS = (
     ScriptClaim(claim_id="c-1", text="Bosch checks 2,000 brake parts an hour with small computers beside the line."),
     ScriptClaim(claim_id="c-2", text="A faulty part is found in 20 milliseconds, twenty-five times faster than ever."),

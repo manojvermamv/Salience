@@ -34,13 +34,16 @@ from salience.base.budgets import (
 from salience.base.claim_sentences import (
     LEFT_OUT_AS_BLAMING,
     LEFT_OUT_AS_PARTLY_COMPARED,
+    LEFT_OUT_AS_UNDATED,
     NEVER_COMPARED,
     blaming_left_out_sentence,
+    is_undated,
     left_out_sentence,
     no_claims_sentence,
     partly_compared_left_out_sentence,
     reading_lines,
     sources_say,
+    undated_left_out_sentence,
 )
 from salience.base.contracts import (
     STAGES,
@@ -1104,9 +1107,11 @@ def _only_for_a_person(claims: list[ClaimRecord]) -> list[tuple[list[ClaimRecord
     """The claims that no automated reviewer may keep, by reason: which, the timeline's line, and why for each."""
     blaming = [c for c in claims if c.get("blames")]
     partly = [c for c in claims if c.get("partly_compared") and not c.get("blames")]
+    undated = [c for c in claims if is_undated(c) and not c.get("blames") and not c.get("partly_compared")]
     reasons = [
         (blaming, blaming_left_out_sentence(len(blaming)), LEFT_OUT_AS_BLAMING),
         (partly, partly_compared_left_out_sentence(len(partly)), LEFT_OUT_AS_PARTLY_COMPARED),
+        (undated, undated_left_out_sentence(len(undated)), LEFT_OUT_AS_UNDATED),
     ]
     return [reason for reason in reasons if reason[0]]
 
