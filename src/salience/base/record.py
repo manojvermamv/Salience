@@ -1,7 +1,7 @@
 """Who or what decided, started, sent or stopped something: entries that each hold the hash of the one before.
 
-So nobody can change, remove, add or move an entry without a later one no longer fitting. Somebody who can write to
-the database could still write the whole rest anew. That shows against a hash that was noted outside, as in a log.
+So nobody can change, remove, add or move an entry without the chain no longer fitting. Somebody who can write to the
+database could still write the whole rest anew. That shows against a hash that was noted outside, as in a log.
 """
 
 from __future__ import annotations
@@ -97,7 +97,7 @@ def check(entries: Sequence[Entry], after: Head = START) -> Broken | None:
     last, seqs = after, {entry.seq for entry in entries}
     for entry in entries:
         expected = last.seq + 1
-        if digest(entry) != entry.sha256:
+        if digest(entry) != entry.sha256 or (entry.seq == 1 and entry.before_sha256 != FIRST_FOLLOWS):
             return _changed(entry.seq)
         if entry.seq > expected and expected not in seqs:
             return _missing(expected)

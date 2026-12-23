@@ -79,7 +79,7 @@ _CAUSES: Mapping[Stage, Mapping[str, Cause]] = {
         "video_research_no_opportunities": "nothing_to_do",
         "video_research_no_supporting_observations": "nothing_to_do",
         "no_opportunities": "nothing_to_do",
-        # A failed run has words instead of a code. These two always mean the worker and not the work.
+        # A failed run gives words instead of a code. These two are about the worker, not about what it found.
         "it took too long": "passing",
         "its worker stopped responding": "passing",
         "run_overdue": "passing",
@@ -114,4 +114,4 @@ _CAUSES: Mapping[Stage, Mapping[str, Cause]] = {
 
 
 def cause_of(stage: Stage, code: str | None) -> Cause:
-    return _CAUSES[stage].get(code or "", "needs_owner")
+    return _CAUSES.get(stage, {}).get(code or "", "needs_owner")

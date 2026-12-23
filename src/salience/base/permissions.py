@@ -124,7 +124,8 @@ def refusal(
     if price_micros is None:
         return "What this would cost is not known."
     if price_micros > permission.most_micros:
-        return f"This may cost up to {dollars(price_micros)}, and at most {dollars(permission.most_micros)} was allowed."
+        most = dollars(permission.most_micros)
+        return f"This may cost up to {dollars(price_micros)}, and at most {most} was allowed."
     if gate == "publish" and not places:
         return "It is not known where this would be published."
     if gate == "publish" and not set(places) <= set(permission.places):

@@ -213,6 +213,11 @@ def test_an_added_entry_that_fits_the_one_before_it_is_found(n: int) -> None:
     assert check(beside) == Broken(n + 1, "out_of_place", f"Entry {n + 1} is not in its place.")
 
 
+def test_a_first_entry_that_follows_something_was_changed() -> None:
+    first = rehashed(chain(1)[0], before_sha256="f" * 64)
+    assert check([first]) == Broken(1, "changed", "Entry 1 was changed after it was written.")
+
+
 def test_an_entry_of_another_workspace_is_out_of_place() -> None:
     entries = chain(2)
     other = rehashed(entries[1], workspace_id="00000000-0000-0000-0000-000000000009")

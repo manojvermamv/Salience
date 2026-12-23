@@ -208,3 +208,7 @@ def test_a_step_that_may_spend_or_post_is_never_tried_again_by_itself(stage: Sta
         ",".join(sorted(_PUBLIC_DENIAL_REASONS)),
     ]
     assert {cause_of(stage, code) for code in codes} == {"needs_owner"}
+
+
+def test_a_step_that_is_added_later_is_for_the_owner_too() -> None:
+    assert cause_of("poster", "service_unreachable") == "needs_owner"  # type: ignore[arg-type]
