@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from salience.research.claim_judge import (
+    BlameAnswer,
     ClaimJudge,
     ClaimJudgeUnavailable,
     CommandClaimJudge,
@@ -36,6 +37,8 @@ COMPARED = {
     "judge_id": "test-judge",
     "verdicts": ["supports", "contradicts"],
 }
+STATEMENT = "The mayor of Tarnow took bribes from a builder."
+BLAMED = {"contract_version": "ClaimResult@v1", "judge_id": "test-judge", "answer": "yes"}
 Ask = Callable[[ClaimJudge], Awaitable[object]]
 
 
@@ -72,7 +75,13 @@ async def compare(judge: ClaimJudge) -> Compared:
     return await judge.compare(CLAIM, PASSAGES)
 
 
-both = pytest.mark.parametrize(("ask", "good"), [(pick, PICKED), (compare, COMPARED)], ids=["pick", "compare"])
+async def blame(judge: ClaimJudge) -> BlameAnswer:
+    return await judge.blame(STATEMENT, "en")
+
+
+every = pytest.mark.parametrize(
+    ("ask", "good"), [(pick, PICKED), (compare, COMPARED), (blame, BLAMED)], ids=["pick", "compare", "blame"]
+)
 
 
 def alive(pid: int) -> bool:
@@ -131,9 +140,35 @@ async def test_compare_sends_the_claim_and_passages_and_returns_the_verdicts(tmp
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("answer", ["yes", "no", "unsure"])
+async def test_blame_sends_the_statement_and_returns_the_answer(tmp_path: Path, answer: str) -> None:
+    assert await CommandClaimJudge(answering(tmp_path, BLAMED | {"answer": answer})).blame(STATEMENT, "en") == answer
+    assert request(tmp_path) == {
+        "contract_version": "ClaimRequest@v1",
+        "task": "blame",
+        "time_budget_seconds": 20,
+        "statement": STATEMENT,
+        "language": "en",
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("statement", ["", " \n ", "w" * 601])
+async def test_a_statement_that_cannot_be_shown_whole_is_unsure(tmp_path: Path, statement: str) -> None:
+    # Cut short, it could leave out whom it blames.
+    assert await CommandClaimJudge(answering(tmp_path, BLAMED | {"answer": "no"})).blame(statement, "en") == "unsure"
+    assert not (tmp_path / "request.json").exists()
+
+
+@pytest.mark.asyncio
 async def test_each_question_has_its_own_time_budget(tmp_path: Path) -> None:
-    for ask, result, seconds in ((pick, PICKED, 7), (compare, COMPARED, 9)):
-        await ask(CommandClaimJudge(answering(tmp_path, result), pick_seconds=7, compare_seconds=9))
+    asked: tuple[tuple[Ask, dict[str, object], int], ...] = (
+        (pick, PICKED, 7),
+        (compare, COMPARED, 9),
+        (blame, BLAMED, 5),
+    )
+    for ask, result, seconds in asked:
+        await ask(CommandClaimJudge(answering(tmp_path, result), pick_seconds=7, compare_seconds=9, blame_seconds=5))
         assert request(tmp_path)["time_budget_seconds"] == seconds
 
 
@@ -239,7 +274,7 @@ async def test_the_judges_name_is_cut_and_cleaned(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-@both
+@every
 async def test_the_program_sees_none_of_the_workers_secrets(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ask: Ask, good: dict[str, object]
 ) -> None:
@@ -265,7 +300,7 @@ async def test_the_program_sees_none_of_the_workers_secrets(
 
 
 @pytest.mark.asyncio
-@both
+@every
 @pytest.mark.parametrize(
     "change",
     [
@@ -274,11 +309,11 @@ async def test_the_program_sees_none_of_the_workers_secrets(
         {"judge_id": None},
         {"judge_id": ""},
         {"judge_id": " \0\n"},
-        {"numbers": "1", "verdicts": "supports"},
-        {"numbers": None, "verdicts": None},
-        {"numbers": ["1"], "verdicts": ["maybe", "supports"]},
-        {"numbers": [1.5], "verdicts": [True, "supports"]},
-        {"numbers": [True], "verdicts": [None, "supports"]},
+        {"numbers": "1", "verdicts": "supports", "answer": ["yes"]},
+        {"numbers": None, "verdicts": None, "answer": None},
+        {"numbers": ["1"], "verdicts": ["maybe", "supports"], "answer": "maybe"},
+        {"numbers": [1.5], "verdicts": [True, "supports"], "answer": True},
+        {"numbers": [True], "verdicts": [None, "supports"], "answer": "No"},
     ],
     ids=["rubbish", "version", "no id", "empty id", "blank id", "shape", "missing", "item", "type", "kind"],
 )
@@ -293,7 +328,8 @@ async def test_an_answer_that_is_not_the_contract(
 
 @pytest.mark.asyncio
 async def test_an_answer_to_the_other_question(tmp_path: Path) -> None:
-    for ask, result in ((pick, COMPARED), (compare, PICKED)):
+    asked: tuple[tuple[Ask, dict[str, object]], ...] = ((pick, COMPARED), (compare, BLAMED), (blame, PICKED))
+    for ask, result in asked:
         with pytest.raises(ClaimJudgeUnavailable, match="not a ClaimResult@v1"):
             await ask(CommandClaimJudge(answering(tmp_path, result)))
 
@@ -329,7 +365,7 @@ async def test_the_wrong_number_of_verdicts(tmp_path: Path, count: int) -> None:
 
 
 @pytest.mark.asyncio
-@both
+@every
 @pytest.mark.parametrize("kind", ["relative", "missing", "directory", "not executable", "cannot start"])
 async def test_a_command_that_cannot_be_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ask: Ask, good: dict[str, object], kind: str
@@ -356,7 +392,7 @@ async def test_a_command_that_cannot_be_run(
 
 
 @pytest.mark.asyncio
-@both
+@every
 async def test_a_failing_program_keeps_what_it_said_out_of_the_error(
     tmp_path: Path, ask: Ask, good: dict[str, object]
 ) -> None:
@@ -377,7 +413,7 @@ async def test_a_failing_program_keeps_what_it_said_out_of_the_error(
 
 
 @pytest.mark.asyncio
-@both
+@every
 async def test_the_operators_log_says_which_judge_failed_and_why(
     tmp_path: Path, caplog: pytest.LogCaptureFixture, ask: Ask, good: dict[str, object]
 ) -> None:
@@ -419,7 +455,7 @@ async def test_too_much_output(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-@both
+@every
 async def test_a_program_over_its_time_is_ended_with_what_it_started(
     tmp_path: Path, ask: Ask, good: dict[str, object]
 ) -> None:
@@ -435,14 +471,14 @@ async def test_a_program_over_its_time_is_ended_with_what_it_started(
     started = time.monotonic()
 
     with pytest.raises(ClaimJudgeUnavailable, match="^the claim judge took too long$"):
-        await ask(CommandClaimJudge(command, pick_seconds=0, compare_seconds=0))
+        await ask(CommandClaimJudge(command, pick_seconds=0, compare_seconds=0, blame_seconds=0))
 
     assert time.monotonic() - started < 6
     assert await gone(await pid_from(pid_file))
 
 
 @pytest.mark.asyncio
-@both
+@every
 async def test_a_cancelled_question_ends_the_program(tmp_path: Path, ask: Ask, good: dict[str, object]) -> None:
     pid_file = tmp_path / "pid"
     command = program(tmp_path, f"open({str(pid_file)!r}, 'w').write(str(os.getpid()))\ntime.sleep(30)\n")

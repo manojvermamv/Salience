@@ -19,6 +19,7 @@ def test_base_package_is_strictly_typed() -> None:
             "src/salience/base_cli.py",
             "src/salience/intelligence/checked_brief.py",
             "src/salience/research/relevance.py",
+            "src/salience/research/blame.py",
             "src/salience/research/claim_judge.py",
             "src/salience/research/naming.py",
             "src/salience/research/reserve.py",
