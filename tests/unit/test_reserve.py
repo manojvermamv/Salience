@@ -4,7 +4,7 @@ import time
 
 import pytest
 
-from salience.research.reserve import drops_reserve
+from salience.research.reserve import drops_reserve, has_reserve
 
 BRIBES = "The mayor of Tarnow took bribes from a builder."
 LEEDS = "Voltway closed its factory in Leeds."
@@ -254,8 +254,67 @@ def test_a_reserve_counts_wherever_it_stands_in_the_passage(said: str) -> None:
     assert drops_reserve(said, BRIBES)
 
 
-def test_a_fear_in_the_sentence_before() -> None:
-    assert drops_reserve("Workers fear the worst. Voltway will close its factory in Leeds.", "Voltway will close its factory in Leeds.")
+@pytest.mark.parametrize(
+    "said",
+    [
+        "Voltway closed its factory in Leeds. This could cost the town 300 jobs.",
+        "The mood in the town hall was bad, and many expect a hard winter. Voltway closed its factory in Leeds.",
+        "Voltway closed its factory in Leeds, while Kestrel Mobility plans to hire 200 people in Hull.",
+        "Voltway closed its factory in Leeds. “We were a family here for 41 years,” the last foreman said.",
+    ],
+)
+def test_a_plan_or_a_word_from_somebody_about_something_else_does_not_count(said: str) -> None:
+    # Unlike an accusation. Nearly every passage of real news has a "will", a "could" or a "said" somewhere.
+    assert not drops_reserve(said, LEEDS)
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "Voltway closed its factory in Leeds, the union said.",
+        "According to the union, Voltway closed its factory in Leeds.",
+        "Voltway, the union said on Friday, closed its factory in Leeds.",
+        "Voltway closed its factory in Leeds, if the union is right.",
+    ],
+)
+def test_who_says_so_belongs_to_what_is_said(said: str) -> None:
+    assert drops_reserve(said, LEEDS)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [said for name, (said, _) in DROPPED.items()]
+    + [
+        "Voltway will close its factory in Leeds.",
+        "Nordvind denied that it had sold passengers' data.",
+        "Voltway closed its factory in Leeds, and more could follow.",
+        "Is the bridge at Lind safe?",
+        # Not known, so not sure.
+        "महापौर पर एक बिल्डर से रिश्वत लेने का आरोप है।",
+        "Volgens justitie heeft de burgemeester van Tarnow steekpenningen aangenomen van een aannemer.",
+        "",
+    ],
+)
+def test_a_text_that_holds_back_anywhere_has_a_reserve(text: str) -> None:
+    assert has_reserve(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        LEEDS,
+        "Voltway sold 41,000 vans last year, a fifth more than the year before.",
+        "The plant in Leeds closed on Friday, two years sooner than first planned.",
+        "The study found that the pill makes no difference to sleep.",
+        "Das Museum in Kiel zeigt 120 Zeichnungen der Malerin Anna Lorenz.",
+        "Voltway a vendu 41 000 camionnettes l'an dernier.",
+        "La nadadora Irene Costa ganó dos medallas en los campeonatos de Oslo.",
+        "Il ponte di Lecco ha riaperto dopo undici settimane di lavori.",
+        "A Atlantis vendeu a refinaria de Sines em agosto.",
+    ],
+)
+def test_a_plain_fact_has_no_reserve(text: str) -> None:
+    assert not has_reserve(text)
 
 
 OTHER_MATTERS = {
