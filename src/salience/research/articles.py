@@ -29,6 +29,7 @@ from salience.research.robots import MOST_BYTES, Rules, RulesTooLong, may_read, 
 from salience.research.site_name import name_to_say, plain_address
 
 __all__ = [
+    "A_YEAR",
     "READER_NAME",
     "Article",
     "ArticleReader",
@@ -422,10 +423,10 @@ def believable_date(date: str, now: datetime) -> datetime | None:
     return min(found, now)
 
 
-# "/2019/05/" and "/2019-05-12/", where many sites have the day an article came out.
-_YEAR_IN_ADDRESS = re.compile(r"/((?:19|20)\d\d)(?:[/-](0[1-9]|1[0-2]))?(?=[/-]|$)")
-# Two dates of one article that are further apart than this do not belong together.
-_MOST_DAYS_BETWEEN = 366
+# "/2019/05/" and "/2019-05-12/", where many sites have the day an article came out. Not "/2019-robots-in-ghent".
+_YEAR_IN_ADDRESS = re.compile(r"/((?:19|20)\d\d)(?:[/-](0[1-9]|1[0-2])(?:[/-]\d{1,2})?)?(?=/|$)")
+# Two dates of one article, or of two that tell the same, do not belong together when they are further apart.
+A_YEAR = timedelta(days=366)
 
 
 def article_date(dates: Sequence[datetime | None], address: str, now: datetime) -> datetime | None:
@@ -445,4 +446,4 @@ def article_date(dates: Sequence[datetime | None], address: str, now: datetime) 
             first = datetime(int(year), int(month or 1), 1, tzinfo=UTC)
             spans.append((first, first + timedelta(days=30 if month else 365)))
     gap = max(start for start, _ in spans) - min(end for _, end in spans)
-    return None if gap > timedelta(days=_MOST_DAYS_BETWEEN) else min(known)
+    return None if gap > A_YEAR else min(known)

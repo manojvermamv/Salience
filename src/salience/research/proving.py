@@ -19,10 +19,10 @@ from datetime import UTC, datetime
 from typing import Literal, Protocol
 
 from salience.research import proof, relative_time
-from salience.research.articles import Article, article_date, believable_date, feed_article, publisher_address
+from salience.research.articles import A_YEAR, Article, article_date, believable_date, feed_article, publisher_address
 from salience.research.blame import blames_someone
 from salience.research.claim_judge import ClaimJudge, ClaimJudgeUnavailable, ClaimVerdict
-from salience.research.claim_words import words_of
+from salience.research.claim_words import release_on, words_of
 from salience.research.copies import groups, word_copies
 from salience.research.origins import registered_labels
 from salience.research.relevance import RelevanceTopic
@@ -64,13 +64,6 @@ _BROKE = "The page could not be read."
 _NO_PUBLISHER = "The link does not say who published the article, so nothing was taken from it."
 
 PAID_FOR = "The page says that somebody paid for it, so nothing was taken from it."
-
-# Said where a source's name stands: "According to a press release on Orbit". In other languages without "a" where that
-# would change with the words around it.
-_RELEASE_ON = {
-    "en": "a press release on {}", "de": "Pressemitteilung auf {}", "fr": "un communiqué de presse sur {}",
-    "es": "un comunicado de prensa en {}", "pt": "um comunicado de imprensa em {}", "it": "un comunicato stampa su {}",
-}  # fmt: skip
 
 _NO_DATE = datetime.min.replace(tzinfo=UTC)
 _ORDER: dict[ClaimLabel, int] = {"confirmed": 0, "one_source": 1, "disputed": 2}
@@ -297,10 +290,8 @@ async def prove(
             claim = replace(claim, blames=True, label="one_source")
         said = articles[claim.article]
         if is_release := claim.article in releases:
-            named = _RELEASE_ON.get(topic.language[:2].lower(), _RELEASE_ON["en"]).format(said.publisher)
-            claim = replace(claim, said_by=named)
-        if claim.label == "confirmed" and (is_release or said.published_at is None):
-            # Nobody could tell whether a claim without a date is still true.
+            claim = replace(claim, said_by=release_on(said.publisher, topic.language))
+        if claim.label == "confirmed" and (is_release or not _is_near_its_support(claim, articles)):
             claim = replace(claim, label="one_source")
         claims.append(replace(claim, is_release=is_release, language=topic.language))
     return Proven(
@@ -568,6 +559,14 @@ def _still_to_compare(
     listed = {asked.get(article.address) for article in owed}
     new = dict.fromkeys(passage.article for passage in unanswered if passage.article not in listed)
     return (*owed, *(KnownArticle(articles[place].publisher, articles[place].address) for place in new))
+
+
+def _is_near_its_support(claim: ProvenClaim, articles: Sequence[Article]) -> bool:
+    """Whether a source that supports the claim is at most about a year away from it. Else one of the dates may be
+    false, and a confirmed claim is said with its month and without its source. A date nobody knows is near none."""
+    said = articles[claim.article].published_at
+    others = [articles[source.article].published_at for source in claim.sources[1:] if source.verdict == "supports"]
+    return said is not None and any(other and abs(said - other) <= A_YEAR for other in others)
 
 
 def _shortened(words: str) -> str:

@@ -17,6 +17,7 @@ from salience.base.claim_sentences import no_claims_sentence, reading_lines, sou
 from salience.base.contracts import Actor, Approval, Cycle, GoalSpec
 from salience.base.orchestrator import Orchestrator
 from salience.base.store import InMemoryBaseStore, InMemoryEvidence
+from salience.intelligence.claims import joined_provenance
 from salience.research import articles, page_notices, proving
 from support.base_fakes import FakePipeline
 
@@ -402,6 +403,16 @@ async def test_an_automated_goal_leaves_out_a_claim_whose_date_is_not_known(labe
     env.evidence.add(WS, PROG, "Acme opened a plant.", proof=undated)
     (claim,) = (await env.request(await env.run())).subject["claims"]  # type: ignore[typeddict-item]
     assert claim["sources_say"].endswith("The Verge. The date of this article is not known.")
+
+
+@pytest.mark.asyncio
+async def test_an_accusing_source_that_was_put_back_is_left_to_a_person() -> None:
+    before = {**proof(blames=True), "said_by": "voltway-steals.com"}
+    joined = joined_provenance({"proof": before}, {"proof": {**proof(), "published_at": None}}, frozenset(), {})
+    env = await build("draft")
+    env.evidence.add(WS, PROG, "Acme opened a plant.", proof=joined["proof"])
+    cycle = await env.run()
+    assert (cycle.state, env.asked) == ("held", [])
 
 
 @pytest.mark.asyncio

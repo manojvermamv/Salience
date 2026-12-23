@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 from salience.intelligence.contracts import ClaimInput
 from salience.research import relative_time
-from salience.research.claim_words import words_of
+from salience.research.claim_words import release_on, words_of
 
 if TYPE_CHECKING:
     from salience.research.proving import Proven
@@ -194,8 +194,9 @@ def joined_provenance(
     An article that this run compared with the claim, by its address in `compared_with`, counts as this run says.
     `addresses` are those of the stored evidence that contradicts the claim, by its id.
 
-    When only the stored proof has a date, its source stays the one that is named: an undated copy must not take away
-    what a person saw when keeping the claim.
+    What holds a claim back stays when either proof has it: that it may blame somebody, and the articles that nobody
+    compared with it until they are compared. When only the stored proof has a date, its source stays the one that is
+    named: an undated copy must not take away what a person saw when keeping the claim.
     """
     before, proof = stored.get("proof"), found.get("proof")
     if not isinstance(before, dict) or not isinstance(proof, dict):
@@ -207,6 +208,7 @@ def joined_provenance(
         if proof.get("sources") and before.get("sources"):
             proof["sources"] = [before["sources"][0], *proof["sources"][1:]]
             relations[:1] = stored.get("evidence_relations", [])[:1] or relations[:1]
+    proof["blames"] = bool(proof.get("blames") or before.get("blames"))
     if proof["label"] == "disputed":
         # Nothing can have been missed any more. All who contradict it are named.
         known = {source["address"] for source in proof["sources"] if source["verdict"] == "contradicts"}
@@ -225,8 +227,10 @@ def joined_provenance(
     known = {article["address"] for article in listed} | compared_with
     listed = [*listed, *(a for a in before.get("not_compared_with", []) if a["address"] not in known)]
     proof["not_compared_with"] = listed
-    if listed and proof["label"] != "not_checked":
-        proof |= {"label": "one_source", "partly_compared": True}
+    # A mark whose articles nobody noted cannot be cleared by comparing them.
+    is_partly = bool(listed or (before.get("partly_compared") and not before.get("not_compared_with")))
+    if (is_partly or proof["blames"]) and proof["label"] != "not_checked":
+        proof |= {"label": "one_source", "partly_compared": is_partly}
         # As in `proven_claims`: the claim's own source stands first, and no other support is counted.
         relations = relations[:1] + [one for one in relations[1:] if one["relation"] != "supporting"]
     proof["said_when"] = _said_when(proof)
@@ -333,9 +337,12 @@ def claim_source(provenance: Mapping[str, Any], language: str = "") -> dict[str,
     proof = provenance.get("proof")
     if not isinstance(proof, dict):
         return {}
-    label = str(proof.get("label", ""))
+    label, said_by = str(proof.get("label", "")), str(proof.get("said_by", ""))
+    if proof.get("is_release") and proof.get("sources") and language:
+        # The claim's own source stands first.
+        said_by = release_on(str(proof["sources"][0]["publisher"]), language)
     return {
-        "said_by": "" if label == "confirmed" else str(proof.get("said_by", "")),
+        "said_by": "" if label == "confirmed" else said_by,
         "said_when": _said_when(proof, language),
         "label": label,
         "address": str(proof.get("address", "")),
