@@ -53,13 +53,15 @@ The text is stored with its hash, address and time, marked as untrusted, and is 
 
 A claim that says a named person, firm or group did something wrong is treated with more care, because a small judge can take an accusation, a plan or hearsay for a fact. It is never called `confirmed`, it always says who says it, and a goal that runs unattended leaves it out and tells how many. A person can keep it.
 
+Two things decide, and either one is enough: a list of words that always mean a wrong (`names_a_wrong`), and the judge, asked one question about one sentence (`blame`: `yes`, `no` or `unsure`). `unsure`, a failed answer and a language the judge cannot read count as yes. A list alone was tried and dropped: strict enough to catch 29 of 30 accusations, it also took 56 of 104 ordinary sentences about edge computing for accusations. Aim, on a set nobody tuned on: at most 2 of 40 accusations missed, and at most 1 in 10 ordinary news sentences taken for one.
+
 ### Not asking twice
 
 A claim is known by its words alone, not by the run or the source it came from. Before asking, a claim that a person turned down in this program is dropped, and the timeline says how many were.
 
 ### The judge
 
-A second program, `CLAIM_JUDGE_COMMAND`, answers `pick` and `compare` the way the topic check does: any model can sit behind it, nothing falls back to comparing words, and what it could not judge counts as `one_source`, never as confirmed. On this Mac it uses the built-in model. Without it, claims are made as they are today and labelled "not checked against other sources", and automated goals hold for a person.
+A second program, `CLAIM_JUDGE_COMMAND`, answers `pick`, `compare` and `blame` the way the topic check does: any model can sit behind it, nothing falls back to comparing words, and what it could not judge counts as `one_source`, never as confirmed. On this Mac it uses the built-in model. Without it, claims are made as they are today and labelled "not checked against other sources", and automated goals hold for a person.
 
 ## Decisions made for the owner
 
