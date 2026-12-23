@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -136,7 +137,7 @@ async def test_a_worker_that_is_restarted_in_the_middle_goes_on_without_repeatin
 
 @pytest.mark.parametrize("tool", ["writer", "voice", "search", "footage", "tunes", "titles", "ear"])
 async def test_a_stop_reaches_whatever_is_being_done(
-    world: World, monkeypatch: pytest.MonkeyPatch, tool: str
+    world: World, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, tool: str
 ) -> None:
     planning = tool in ("writer", "voice", "search")
     video = await world.order(settings=VideoSettings(aspect="1:1"))
@@ -167,6 +168,9 @@ async def test_a_stop_reaches_whatever_is_being_done(
         # Nothing is left running, and nothing is left on the disk but what is kept.
         assert not any(take.unfinished for take in await world.rows.store.takes(video.production_id))
         assert not maker.bench.locks and list((maker.bench.folder / "scratch").iterdir()) == []
+    gc.collect()
+    # An operator who reads the log is not told of errors where there were none.
+    assert "was never retrieved" not in caplog.text
 
 
 async def test_a_step_that_ends_well_in_the_moment_of_a_stop_leads_to_no_other(world: World) -> None:
