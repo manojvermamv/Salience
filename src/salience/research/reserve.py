@@ -71,16 +71,17 @@ def drops_reserve(said: str, stated: str) -> bool:
     if not languages:
         return True
     said = _without_false_marks(said, languages)
-    in_said = _find(said, languages)
-    if not in_said:
-        return False
-    words = {found.word for found in in_said}
     # Its own language, but when that is not clear the one of what was said.
     own = _languages(stated)
     own = own & languages or own or languages
     stated = _without_false_marks(stated, own)
-    # Another word for the same reserve is as good, and so is the very same word, whatever else it can mean.
-    in_stated = [found for found in _find(stated, own) if found.is_sure or found.word in words]
+    in_stated = _find(stated, own)
+    # A word that is only sometimes a mark says nothing when both have it: "falsified" can be the deed itself.
+    in_both = {found.word for found in in_stated if not found.is_sure}
+    in_said = [found for found in _find(said, languages) if found.is_sure or found.word not in in_both]
+    if not in_said:
+        return False
+    in_stated = [found for found in in_stated if found.is_sure]
     farthest = max((found.distance for found in in_stated), default=-1)
     if farthest < max(found.distance for found in in_said):
         return True

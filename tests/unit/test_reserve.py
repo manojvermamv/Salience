@@ -75,6 +75,15 @@ DROPPED = {
     ),
     "according to somebody, and will": ("According to a union, the Leeds factory will close in June.", "The Leeds factory will close in June."),
     "said, and would": ("Paula Stroud told her staff that she would leave Meridian Rail.", "Paula Stroud will leave Meridian Rail."),
+    "somebody's version": ("That the dam at Orrin cracked in May is the version of a former guard.", "The dam at Orrin cracked in May."),
+    "resigned to": ("Growers in Lind are resigned to losing the whole apple harvest.", "Growers in Lind lost the whole apple harvest."),
+    "leaning towards": ("The board of Kestrel Rail is leaning towards closing the depot in Lind.", "Kestrel Rail closed the depot in Lind."),
+    "convinced": ("Residents are convinced the mill poisoned the river at Lind.", "The mill poisoned the river at Lind."),
+    "all but": ("Nadia Ferro has all but signed for Orlen Gdynia.", "Nadia Ferro has signed for Orlen Gdynia."),
+    "fr aux yeux de": ("Aux yeux des riverains, le pont de Dreux n'est pas sûr.", "Le pont de Dreux n'est pas sûr."),
+    "it orientato a": ("Il comune di Bari è orientato a chiudere il ponte.", "Il comune di Bari ha chiuso il ponte."),
+    "pt no entender de": ("No entender dos moradores, a ponte de Braga não é segura.", "A ponte de Braga não é segura."),
+    "pt admite": ("O governo admite fechar a ponte de Braga.", "O governo fechou a ponte de Braga."),
     "pencilled in": ("Audira has pencilled in the opening of a factory in Vietnam.", "Audira has opened a factory in Vietnam."),
     "bracing for": ("Elmwick is bracing for floods to cut off the town by Thursday.", "Floods cut off the town of Elmwick."),
     "braced for": ("Lind was braced for the loss of 400 jobs at the mill.", "Lind lost 400 jobs at the mill."),
@@ -203,10 +212,12 @@ KEPT = {
     "de passive": ("Im Werk in Leipzig werden jeden Tag 5.000 Akkus gebaut.", "In Leipzig werden jeden Tag 5.000 Akkus gebaut."),
     "fr": ("Le maire aurait touché de l'argent d'un promoteur.", "Le maire est soupçonné d'avoir touché de l'argent d'un promoteur."),
     "es": ("La empresa prevé cerrar la fábrica de Vigo.", "La empresa planea cerrar la fábrica de Vigo."),
+    "es nouns that look like verbs": ("Atlantis vendió la refinería de Vigo en agosto.", "Atlantis vendió su planta de Vigo."),
     "es reflexive": ("La fábrica de Vigo se cerró en mayo por falta de pedidos.", "La fábrica de Vigo se cerró en mayo."),
     "it": ("Il sindaco avrebbe preso soldi da un costruttore, scrive il giornale.", "Il sindaco è accusato di aver preso soldi da un costruttore."),
     "it second": ("Il secondo stabilimento della società ha aperto a Bari.", "La società ha aperto il secondo stabilimento a Bari."),
     "pt": ("A empresa pretende fechar a fábrica de Braga.", "A empresa planeja fechar a fábrica de Braga."),
+    "pt nouns that look like verbs": ("A Atlantis vendeu a refinaria de Sines em agosto.", "A Atlantis vendeu a sua unidade de Sines."),
     "pt second": ("O segundo museu de Braga abriu as portas em maio.", "O segundo museu de Braga abriu em maio."),
 }  # fmt: skip
 
@@ -271,6 +282,14 @@ OTHER_MATTERS = {
     "a plan and a hope": (
         "Voltway plans to close its factory in Leeds, and 900 workers hope for new jobs.",
         "Voltway closed its factory in Leeds, and 900 workers hope for new jobs.",
+    ),
+    "a word that is no mark here": (
+        "The builder will tell the court how he paid two planning officers in Lind.",
+        "The builder paid two planning officers in Lind.",
+    ),
+    "it, the deed itself looks like a mark": (
+        "A leggere la lettera degli eredi, il notaio ha falsificato undici testamenti.",
+        "Il notaio ha falsificato undici testamenti.",
     ),
     "an old charge and a new plan": (
         "Voltway, accused of fraud in 2019, plans to close its factory in Leeds.",

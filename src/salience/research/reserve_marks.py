@@ -172,6 +172,7 @@ LOOSE: Marks = {
             (?:is|are|was|were) (?:~ )?(?:false|untrue|wrong|not true)
             """,
         "open": r"""
+            resigned to|lean(?:s|ed|ing)? towards?|all but \w+(?:ed|n)|convinced|certain|adamant
             in (?:~ )?(?:view|opinion|eyes|words|telling|judge?ment|estimation) of
             in (?:his|her|their|its|my|our|\w+'s) (?:view|opinion|eyes|words|telling|judge?ment|estimation)
             by (?:~ )?(?:account|reckoning|telling)|as far as|to hear ~ tell it|as ~ (?:sees?|tells?|puts?|ha(?:s|ve)) it
@@ -187,6 +188,7 @@ LOOSE: Marks = {
             tomorrow|(?:next|later this) (?:week|month|year|spring|summer|autumn|fall|winter|quarter|january|may)
             """,
         "told": r"""
+            versions? of|at any rate|at least|so (?:they|he|she) says?
             reports?|heard
             \w+ that (?:the|an?|its?|he|she|they|his|her|their|there|\d+|(?-i:[A-Z])\w*)
             """,
@@ -197,6 +199,7 @@ LOOSE: Marks = {
             gesucht
             """,
         "open": r"""
+            überzeugt|sicher|zuneig\w*|tendier\w*|neig(?:t|en) (?:~ )?(?:zu|dazu)|so gut wie
             nach (?:~ )?(?:meinung|überzeugung|einschätzung|darstellung|lesart|eindruck|dafürhalten)|aus (?:der )?sicht|geht es (?:~ )?nach
             @(?!mit|seit|erst|jetzt|nicht|selbst|fast|dort|heut|laut|weit|einst|zuletzt|rund)\w+t (?:es|man|sich|der|die|das|den|dem|ein\w*|kein\w*) [^.]{3,80}?,
             @für (?:die|den|das|viele|manche|einige|(?-i:[A-ZÄÖÜ])\w+) (?:~ )?(?:ist|sind|steht|gilt|war|bleibt)
@@ -217,6 +220,7 @@ LOOSE: Marks = {
             recherchée?s? pour
             """,
         "open": r"""
+            aux yeux d\w*|convaincue?s?|résignée?s?|pench(?:e|ent) (?:pour|vers)|quasiment
             @à (?:l'en |les en |en )?\w+(?:er|ir|re)|de l'avis d\w*|de l'aveu|aux dires|au dire|à l'en croire
             @pour (?!la (?:première|deuxième|dernière|seconde)|le moment|l'instant|l'heure|l'année)(?:les |le |la |l'|beaucoup|certains |nombre |(?-i:[A-ZÀ-Ý])\w+)[^,.:]{0,60}[,:]
             si|s'ils?|étudi\w*|plans?|comptent?|entend\w*|doi(?:t|vent)|demand\w*|appel\w*|vis(?:e|ent) à|cherch\w* à
@@ -235,13 +239,14 @@ LOOSE: Marks = {
             tribunal\w*|juzgad\w*
             """,
         "open": r"""
+            convencid[oa]s?|resignad[oa]s?|inclina\w* (?:por|a)|prácticamente
             a (?:~ )?(?:juicio|ojos|entender|decir) de\w*|en (?:~ )?(?:opinión|palabras|boca) de\w*|si (?:creemos|hacemos caso)
             @para (?!el (?:año|verano|invierno|otoño|mes|fin)|la (?:primera|próxima|temporada|primavera))(?:los |las |el |la |muchos |algunos |(?-i:[A-ZÀ-Ý])\w+)[^,.:]{0,60}[,:]
             si|plan(?:es)?|posible\w*|considera\w*|estudia\w*|preocup\w*|busca\w*|pid\w+|puede\w*|debe\w*|proyect\w*
             negocia\w*|objetivo\w*|anunci\w*|riesgo\w*|reclam\w*|debat\w*
             """,
         "coming": r"""
-            próxim\w*|mañana|(?!(?:mayor|minor|bater|categor|librer|ingenier|teor|auditor|tesorer)ía)\w+ría[ns]?
+            próxim\w*|mañana|(?<!la )(?<!una )(?!(?:mayor|minor|bater|categor|librer|ingenier|teor|auditor|tesorer)ía)\w+ría[ns]?
             """,
         "told": r"""
             de acuerdo con|cuenta\w*|añad\w*|\w+ que (?:el|la|los|las|una?|su|sus|se|(?-i:[A-Z])\w*)
@@ -252,6 +257,7 @@ LOOSE: Marks = {
             indagin\w*|inchiest\w*|process\w*|voci|contest\w*|fals\w+|respin\w*|arrest\w*|fermat\w*|tribunale
             """,
         "open": r"""
+            convint[oaie]|rassegnat[oaie]|orientat[oaie] a\w*|praticamente|agli occhi d\w*
             a (?:~ )?(?:parere|giudizio|avviso|dire) d\w*|ad (?:avviso|opinione) d\w*|nell'opinione|nelle parole|@a[d]? (?:~ )?\w+(?:are|ere|ire)
             @per (?!la (?:prima|seconda|terza|prossima)|il (?:momento|mese|\d))(?:i |gli |le |il |la |molti |alcuni |l'\w+|(?-i:[A-ZÀ-Ý])\w+)[^,.:]{0,60}[,:]
             se|possibil\w*|valut\w*|pian[oi]|programm\w*|punta\w* a|chied\w*|chiest\w*|progett\w*|trattativ\w*|può
@@ -268,12 +274,13 @@ LOOSE: Marks = {
             procurad[oa]s?
             """,
         "open": r"""
+            no entender d\w*|convencid[oa]s?|convict[oa]s?|resignad[oa]s?|inclina\w* a|admite\w*|praticamente
             n[ao] (?:~ )?(?:opinião|visão|parecer|ótica) d\w*|aos olhos d\w*|nas palavras d\w*|@a (?:~ )?\w+(?:ar|er|ir) (?:em|n[ao]s?|por|pel[ao]s?|o|a|os|as)
             @para (?!a (?:primeira|próxima)|o (?:ano|verão|inverno|mês|fim))(?:os |as |o |a |muitos |alguns |(?-i:[A-ZÀ-Ý])\w+)[^,.:]{0,60}[,:]
             se|caso|plano\w*|pode\w*|possíve\w*|avali\w*|estuda\w*|considera\w*|visa\w*|ped(?:e|em|iu|iram)|busca\w*
             negocia\w*|objetivo\w*|anunci\w*|risco\w*|reivindic\w*|debat\w*
             """,
-        "coming": r"próxim\w*|amanhã|\w+rão|(?!(?:maio|mino|bate|gale|pada|secreta|lote)ria)\w+[aei]riam?",
+        "coming": r"próxim\w*|amanhã|\w+rão|(?<! a )(?<!uma )(?<!sua )(?<! da )(?<! na )(?<! à )(?!(?:maio|mino|bate|gale|pada|secreta|lote)ria)\w+[aei]riam?",
         "told": r"""
             conta|contam|contou|garant\w*|acrescent\w*|\w+ que (?:o|a|os|as|uma?|seus?|suas?|se|(?-i:[A-Z])\w*)
             """,
