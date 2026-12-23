@@ -166,6 +166,71 @@ def test_a_name_in_passing_or_of_someone_quoted_is_not_an_origin(text: str) -> N
     assert outlets_named(text) == frozenset()
 
 
+@pytest.mark.parametrize(
+    ("text", "outlet"),
+    [
+        ("Das berichtet das „Handelsblatt“.", "handelsblatt"),
+        ("Laut „Handelsblatt“ soll das Werk schließen.", "handelsblatt"),
+        ("Das berichtet die „Süddeutsche Zeitung“ (SZ).", "suddeutschezeitung"),
+        ("Laut »Chipwelt« soll das Werk schließen.", "chipwelt"),
+        ("Laut ‚Chipwelt‘ soll das Werk schließen.", "chipwelt"),
+        ("Selon « Les Echos », l'usine va fermer.", "echos"),
+        ("Selon «\u00a0Les Echos\u00a0», l'usine va fermer.", "echos"),
+        ("L'usine va fermer, rapporte «\u202fLes Echos\u202f».", "echos"),
+        ("Secondo «Il Sole 24 Ore», la fabbrica chiuderà.", "sole24ore"),
+        ("Secondo Il Sole 24 Ore la fabbrica chiuderà.", "sole24ore"),
+        ("Selon France 24, l'usine va fermer.", "france24"),
+        ("According to Chipworld 24 people were there.", "chipworld"),
+        ("The site sold data, according to 404 Media.", "404media"),
+        ("Das Werk schließt, berichtet 20 Minuten.", "20minuten"),
+        ("On May 5 Chipworld reported that the plant will close.", "chipworld"),
+        ("On Dec 23 Chipworld reported that the plant will close.", "chipworld"),
+        ("Según ‹El País›, la planta cerrará.", "pais"),
+        ("Segundo o “Chipmundo”, a fábrica vai fechar.", "chipmundo"),
+        ('According to "ETNews", the plant will close.', "etnews"),
+        ("According to “ETNews,” the plant will close.", "etnews"),
+        ("According to 'ETNews', the plant will close.", "etnews"),
+        ("According to ‘ETNews’, the plant will close.", "etnews"),
+        ("“ETNews” reported on Monday that the plant will close.", "etnews"),
+    ],
+)
+def test_an_outlet_inside_quotation_marks_is_the_same_as_without(text: str, outlet: str) -> None:
+    assert outlets_named(text) == {outlet}
+
+
+def test_the_name_of_an_outlet_can_hold_an_apostrophe() -> None:
+    for text in (
+        "The card is loud, according to Tom's Hardware.",
+        "The card is loud, Tom’s Hardware reported on Monday.",
+        "The card is loud, says a report by Tom's Hardware's Jo Doe.",
+        "The card was first reported by Tom's Hardware.",
+        "(via Tom's Hardware)",
+    ):
+        assert outlets_named(text) == {"tomshardware"}, text
+
+
+def test_a_publisher_counts_where_a_source_stands_whatever_else_is_said_of_it() -> None:
+    known = frozenset({"etnews", "carlsdigest"})
+    for text in (
+        "The plant will open, according to ETNews. ETNews said it would be in May.",
+        "The plant will open, ETNews reported on Monday. ETNews's Jo Doe saw the letter.",
+        "The opening was reported by ETNews. ETNews has offices in Seoul.",
+        "Das Werk öffnet, berichtet ETNews. ETNews sagte nicht wann.",
+        "Laut „ETNews“ öffnet das Werk. ETNews sagte nicht wann.",
+        "Selon ETNews, l'usine va ouvrir. ETNews ne dit pas quand.",
+        "Según ETNews, la planta abrirá. ETNews no dice cuándo.",
+        "Segundo o ETNews, a fábrica vai abrir. ETNews não diz quando.",
+        "Secondo ETNews, la fabbrica aprirà. ETNews non dice quando.",
+    ):
+        assert outlets_named(text, publishers=known) == {"etnews"}, text
+        assert outlets_named(text) == frozenset(), text
+    twice = "It rains, according to Carl's Digest. Carl's Digest is new."
+    assert outlets_named(twice, publishers=known) == {"carlsdigest"}
+    # That it is quoted is not enough.
+    for text in ("ETNews said it opens.", "ETNews says so.", "An ETNews analysis was shown.", "ETNews wrote back."):
+        assert outlets_named(text, publishers=known) == frozenset(), text
+
+
 def test_a_title_and_a_credit_name_an_origin_too() -> None:
     assert outlets_named("Acme won.", title="Reuters: Acme wins three orders") == {"reuters"}
     assert outlets_named("Acme won.", title="Acme Wins Three Orders, Bloomberg Says") == {"bloomberg"}
@@ -197,6 +262,7 @@ def test_the_subject_of_an_article_is_known_by_its_title_too() -> None:
         ("GOV.UK", "https://www.gov.uk/a", {"govuk", "gov.uk"}),
         ("Gov.pl", "https://www.gov.pl/a", {"govpl", "gov.pl"}),
         ("Fox Business", "https://www.foxnews.com/a", {"foxbusiness", "foxnews", "fox"}),
+        ("Tom's Hardware", "https://www.tomshardware.com/a", {"tomshardware"}),
         ("TNW | Semiconductors", "https://thenextweb.com/a", {"tnw", "thenextweb", "nextweb"}),
         ("", "https://finance.yahoo.com/a", {"yahoo"}),
         ("", "", set()),

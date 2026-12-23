@@ -24,7 +24,11 @@ def groups(articles: Sequence[Article]) -> tuple[int, ...]:
     word_groups = [_word_groups(article.text) for article in articles]
     credits = [" ".join(_words(article.credit)) for article in articles]
     published_by = [_publishers(article) for article in articles]
-    rests_on = [outlets_named(article.text, title=article.title, credit=article.credit) for article in articles]
+    publishers = frozenset[str]().union(*published_by)
+    rests_on = [
+        outlets_named(article.text, title=article.title, credit=article.credit, publishers=publishers)
+        for article in articles
+    ]
     companies = [frozenset({company_credited(article.credit)} - {""}) for article in articles]
     group = list(range(len(articles)))
     for first, second in combinations(range(len(articles)), 2):

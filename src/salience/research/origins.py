@@ -4,7 +4,7 @@ Many articles retell one report in their own words. They are then one source, ho
 known by where its name stands: things are so "according to" it, people "told" it, it "reported" them. So does the name
 of anybody who is quoted, and it is not always clear. Then the name counts: to count too few independent sources is the
 safe mistake. It does not count when it is a person's or an office's, or when the text also speaks of it in other ways:
-then the article is about it.
+then the article is about it. The names of those who published the articles that are compared always count there.
 """
 
 from __future__ import annotations
@@ -62,7 +62,14 @@ _TO_ITS_PEOPLE = re.compile(r"\b(?:told|spoke to|spoke with|speaking to|reported
 _BIG = "A-ZÀ-ÖØ-ÞŒŠŽ"
 _WORD = rf"(?:[{_BIG}]|\d{{1,2}}[a-z])[\w&'-]{{0,30}}"
 _JOINING = r"(?: (?:of|and|&|de|du|des|della|del|der|für|di|da|do))?"
-_NAME = rf"(?<![\w&-])(?P<name>(?:[Tt]he )?{_WORD}(?:{_JOINING} {_WORD}){{0,4}}(?:\.(?=[{_BIG}])\w+)?)(?![\w&'-])"
+# "24" of "Il Sole 24 Ore" and "France 24", but not of "according to Chipworld 24 people".
+_NEXT_WORD = rf"(?:{_WORD}|\d{{1,2}}(?= [{_BIG}]|[.,\n]|$))"
+# "404 Media" and "20 Minuten", but not "5" of "On May 5 Chipworld reported".
+_NUMBER_FIRST = r"(?:\d{2,3} (?=Media\b|Minut|Heures))?"
+_NAME = (
+    rf"(?<![\w&-])(?P<name>(?:[Tt]he )?{_NUMBER_FIRST}{_WORD}(?:{_JOINING} {_NEXT_WORD}){{0,4}}"
+    rf"(?:\.(?=[{_BIG}])\w+)?)(?![\w&'-])"
+)
 _PEOPLE = r"(?:\w+ ){0,3}(?:people|persons?|sources?|officials|documents)\b"
 _OWN_FIGURES = (
     r"(?! (?:on [A-Z]\w+ )?(?:that )?(?:an? |its )?(?:\w+ )?"
@@ -136,6 +143,9 @@ _RELEASED = _shapes(
     rf"{_NAME}'s (?:\w+ )?{_RELEASE}\b",
 )
 _VIA = re.compile(r"\(?(?:via|Via|VIA) (?P<name>[\w&'. -]{2,40}?)\)?")
+# „Handelsblatt“ and « Les Echos » are the same names as without the marks. The spaces inside « » go too.
+_QUOTATION_MARKS = re.compile(r"(?<![^\s('])[«‹][^\S\n]|[^\S\n][»›](?!\w)|[«»‹›„“”\"‚]")
+_SINGLE_MARKS = re.compile(r"(?<!\w)['‘](?=\w)([^'‘\n]{1,40})['‘](?!\w)|(?<=\w)‘(?!\w)")
 # More names in one text are not an article's.
 _MOST_NAMES = 300
 
@@ -153,7 +163,8 @@ _OUTLETS = frozenset(
     "information verge wired engadget arstechnica cnet zdnet gizmodo mashable venturebeat economist forbes barrons "
     "marketwatch quartz vox newsweek usatoday independent caixin scmp yicai handelsblatt spiegel faz heise golem "
     "monde figaro echos liberation mediapart pais expansion corrieredellasera corriere repubblica stampa sole24ore "
-    "folhadespaulo folha globo valoreconomico estadao financialtimes wallstreetjournal newyorktimes".split()
+    "folhadespaulo folha globo valoreconomico estadao financialtimes wallstreetjournal newyorktimes tomshardware "
+    "tomsguide".split()
 )
 _OFFICES = frozenset(
     "congress parliament senate house court commission committee council ministry department minister president police "
@@ -182,12 +193,15 @@ _GIVEN_NAMES = frozenset(
     "sandra sara sarah satya scott simon sophie stefan stephen steve sue sundar susan thomas tim tom tony "
     "victor walter wei wolfgang xi yann".split()
 )
+_MONTHS = frozenset(
+    "january february march april may june july august september october november december jan feb mar apr jun jul aug "
+    "sep sept oct nov dec".split()
+)
 _NOT_OF_A_NAME = frozenset(
     "yet but and in on at by for from while as however meanwhile earlier last when after since if "
     "although though then now still also separately according state official monday tuesday wednesday "
-    "thursday friday saturday sunday january february march april may june july august september october "
-    "november december".split()
-)
+    "thursday friday saturday sunday".split()
+) | _MONTHS
 _ARTICLES = frozenset("the le la les el los der die das dem den il lo o a".split())
 _ENDINGS = frozenset("news agency online com blog newsroom inc corp corporation ltd llc plc gmbh ag".split())
 # Places whose name begins with "The", as the names of many outlets do.
@@ -200,16 +214,27 @@ _SAME = {
 _SECOND_LEVELS = frozenset("co com org net gov ac edu or ne go".split())
 
 
-def outlets_named(text: str, *, title: str = "", credit: str = "") -> frozenset[str]:
-    """The outlets whose report this article retells, each by one short name."""
-    text, title = text.replace("’", "'"), title.replace("’", "'")
+def outlets_named(
+    text: str, *, title: str = "", credit: str = "", publishers: frozenset[str] = frozenset()
+) -> frozenset[str]:
+    """The outlets whose report this article retells, each by one short name.
+
+    `publishers` are the short names of those who published the articles that this one is compared with. One of them is
+    a source of news also when the text speaks of it in other ways: "according to ETNews. ETNews said".
+    """
+    text, title = _without_marks(text), _without_marks(title)
     found = _agencies(text) | _agencies(title)
     found.update(_key(name) for name in credit.split(", ") if name in AGENCIES.values())
+    known = publishers | _OUTLETS
     for line in text.split("\n"):
         if via := _VIA.fullmatch(line.strip()):
-            found.add(_key(via["name"]))
-    found.update(_key(match["name"]) for match in _all(_RELEASED, text))
-    found.update(_key(match["name"]) for match in _all(_SURELY, text) if not _is_person(_bare(match["name"])))
+            found.add(_listed(via["name"], known) or _key(via["name"]))
+    for match in _all(_RELEASED, text):
+        found.add(_listed(match["name"], known) or _key(match["name"]))
+    for match in _all(_SURELY, text):
+        listed = _listed(match["name"], known)
+        if listed or not _is_person(_bare(match["name"])):
+            found.add(listed or _key(match["name"]))
     likely = list(_all(_LIKELY, text))
     as_source = Counter(_bare(match["name"]) for match in (*likely, *_all(_SURELY, text)))
     # Counted once for the whole text, which can hold very many names.
@@ -217,6 +242,9 @@ def outlets_named(text: str, *, title: str = "", credit: str = "") -> frozenset[
     acting = frozenset(_ACTS.findall(text))
     checked: dict[str, bool] = {}
     for match in likely:
+        if listed := _listed(match["name"], known):
+            found.add(listed)
+            continue
         name = _bare(match["name"])
         if name not in checked:
             mentions = text.count(name) if " " in name else words[name]
@@ -224,13 +252,20 @@ def outlets_named(text: str, *, title: str = "", credit: str = "") -> frozenset[
             checked[name] = bool(name) and not (is_subject or _is_office(name) or _is_person(name))
         if checked[name] or _is_outlets(match):
             found.add(_key(name))
-    found.update(_key(match["name"]) for match in _all(_OF_ANYBODY, text) if _is_outlets(match))
+    for match in _all(_OF_ANYBODY, text):
+        if _is_outlets(match):
+            found.add(_listed(match["name"], _OUTLETS) or _key(match["name"]))
     return frozenset(found - {""})
+
+
+def _without_marks(text: str) -> str:
+    """The text without quotation marks, but with its apostrophes."""
+    return _SINGLE_MARKS.sub(lambda match: match[1] or "", _QUOTATION_MARKS.sub("", text.replace("’", "'")))
 
 
 def names_of_publisher(publisher: str, address: str) -> frozenset[str]:
     """The short names a publisher goes by: its own, and its site's with and without an article and "news"."""
-    names = {_key(re.split(r"\s[|–—-]\s", publisher)[0])}
+    names = {_short(_trimmed(re.split(r"\s[|–—-]\s", publisher.replace("’", "'"))[0]))}
     try:
         host = (urlsplit(address).hostname or "").removeprefix("www.")
     except ValueError:
@@ -251,7 +286,9 @@ def names_of_publisher(publisher: str, address: str) -> frozenset[str]:
 
 def company_credited(credit: str) -> str:
     """The short name of the company that a release is credited to, or nothing."""
-    return "" if all(name in AGENCIES.values() for name in credit.split(", ")) else _key(credit)
+    if all(name in AGENCIES.values() for name in credit.split(", ")):
+        return ""
+    return _short(_trimmed(credit.replace("’", "'")))
 
 
 def _all(shapes: tuple[re.Pattern[str], ...], text: str) -> Iterator[re.Match[str]]:
@@ -284,19 +321,36 @@ def _is_of_the_company(match: re.Match[str], text: str) -> bool:
 
 def _bare(name: str) -> str:
     """The name alone, out of "Yet The Example Post" or "CNBC's Jo Doe"."""
-    words = re.split(r"'s?(?:\s|$)", name)[0].split()
+    return _trimmed(re.split(r"'s?(?:\s|$)", name)[0])
+
+
+def _trimmed(name: str) -> str:
+    words = name.split()
     if "The" in words[1:]:
         words = words[words.index("The", 1) :]
-    while words and words[0].lower() in _NOT_OF_A_NAME:
-        words.pop(0)
+    is_date = False
+    while words and (words[0].lower() in _NOT_OF_A_NAME or (is_date and words[0].isdigit())):
+        # "On May 5 The Example Post reported".
+        is_date = words.pop(0).lower() in _MONTHS
     while words and (words[-1].lower() in _NOT_OF_A_NAME or words[-1].endswith("-based")):
         words.pop()
     return " ".join(words)
 
 
+def _listed(name: str, known: frozenset[str]) -> str:
+    """The short form of a known name, or nothing. Only a known one can hold an "'s" itself: "Tom's Hardware"."""
+    ends = [len(name), *(match.start() for match in re.finditer(r"'s?(?=\s|$)", name))]
+    keys = (_short(_trimmed(name[:end])) for end in sorted(ends, reverse=True))
+    return next((key for key in keys if key in known), "")
+
+
 def _key(name: str) -> str:
     """One short form for "The Verge" and "Verge", "El País" and "Pais", "Acme Corp." and "ACME"."""
-    letters = unicodedata.normalize("NFKD", _bare(name).casefold())
+    return _short(_bare(name))
+
+
+def _short(name: str) -> str:
+    letters = unicodedata.normalize("NFKD", name.casefold())
     words = re.findall(r"[^\W_]+", "".join(letter for letter in letters if not unicodedata.combining(letter)))
     if len(words) > 1 and words[0] in _ARTICLES:
         words.pop(0)
@@ -316,7 +370,7 @@ def _is_outlets(match: re.Match[str]) -> bool:
     has_the = name.startswith("The ") and match.start("name") > match.start() and words[0] not in _THE_PLACES
     return (
         has_the
-        or _key(name) in _OUTLETS
+        or _listed(match["name"], _OUTLETS) != ""
         or words[-1] in _OUTLET_WORDS
         or words[0] in ("daily", "weekly")
         or (len(words) > 2 and words[0] in _OUTLET_WORDS and words[1] == "of")

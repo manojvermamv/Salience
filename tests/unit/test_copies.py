@@ -200,6 +200,32 @@ def test_a_companys_own_post_is_one_source_and_joins_only_those_that_rest_on_it(
     assert groups([*QUOTING, post, credited, released]) == (0, 1, 2, 3, 3, 3)
 
 
+@pytest.mark.parametrize(
+    ("publisher", "site", "retold"),
+    [
+        ("ETNews", "www.etnews.com", "Beta will build, according to ETNews. ETNews said it would open in May."),
+        ("Electrek", "electrek.co", "Beta will close it, Electrek reported on Monday. Electrek's Jo Doe saw it."),
+        ("Rest of World", "restofworld.org", "It sold data, according to Rest of World. Rest of World met nine men."),
+        ("404 Media", "www.404media.co", "It sold data, according to 404 Media. 404 Media spoke to nine men."),
+        ("Tom's Hardware", "www.tomshardware.com", "The card is loud, according to Tom's Hardware."),
+        ("Carl's Blog", "carlsblog.example", "The card is loud, according to Carl's Blog. Carl's Blog is new."),
+    ],
+)
+def test_an_outlets_own_article_and_one_that_names_it_twice_are_one_source(
+    publisher: str, site: str, retold: str
+) -> None:
+    own = article("Beta has beaten its rival in three contests.", publisher=publisher, site=site)
+    assert groups([own, article(MINISTRY), article(retold)]) == (0, 1, 0)
+
+
+def test_two_retellings_with_the_outlet_in_quotation_marks_are_one_source() -> None:
+    retellings = [
+        article("Das berichtet das „Handelsblatt“."), article("Laut »Handelsblatt« soll das Werk schließen."),
+        article("Selon « Les Echos », l'usine va fermer."), article("L'usine ferme, rapporte « Les Echos »."),
+    ]
+    assert groups(retellings) == (0, 0, 1, 1)
+
+
 def test_an_article_whose_publisher_is_hidden_or_that_was_not_read_joins_nothing() -> None:
     hidden = feed_article("https://news.google.com/rss/articles/CBMi", title="Google sells phones", feed_text="")
     said = [article(f"{text} Google said it would sell phones.") for text in (MINISTRY, FACTORY)]
