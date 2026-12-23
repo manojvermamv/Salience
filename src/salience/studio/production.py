@@ -292,6 +292,8 @@ class Take(_Model):
     source: Source | None = None
     checks: tuple[Check, ...] = ()
     reason: Sentence | None = None  # why it did not end well
+    again: Literal["now", "later", "never"] | None = None  # what its tool said, after a failure, of trying once more
+    instead_of: Sentence | None = None  # why the tools that come before this one did not make it
     made_at: datetime  # when it was claimed
 
     @model_validator(mode="after")

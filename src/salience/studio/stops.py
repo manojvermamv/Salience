@@ -9,7 +9,8 @@ from typing import Literal
 
 from salience.base.store import Conflict
 from salience.studio.bench import Held, Step, Trouble
-from salience.studio.contracts import Check, Job
+from salience.studio.contracts import Check, Job, ToolBroken
+from salience.studio.edit.ffmpeg import EditFailed
 from salience.studio.jobs import (
     alone_with,
     cancel,
@@ -118,8 +119,15 @@ async def _follow_up(step: Step, video: Production, take: Take, judge: Judge) ->
             return True
         job = Job(job_id="", state="unknown", reason=f"{tool.card.name} has not said for a day what became of it.")
     if job.state == "done":
-        return (await keep(step, video, take, job, _judged_if_it_can_be(judge))).unfinished
-    await end_without_a_file(step, take, tool, job)
+        try:
+            return (await keep(step, video, take, job, _judged_if_it_can_be(judge))).unfinished
+        except Trouble as error:
+            if age <= _LONGEST_FOLLOWED_SECONDS:
+                return True
+            # Its money is held until somebody says what it cost, so this must not go on for ever.
+            await step.store.take_outcome_unknown(take.take_id, str(error), job_id=take.job_id)
+            return False
+    await end_without_a_file(step, take, tool, job, was_stopped=True)
     after = await newest(step, take)
     return after.unfinished and after.state != "unknown"
 
@@ -130,7 +138,7 @@ def _judged_if_it_can_be(judge: Judge) -> Judge:
     async def looked_at(step: Step, video: Production, take: Take, path: Path, job: Job) -> Verdict:
         try:
             return await judge(step, video, take, path, job)
-        except (Held, Trouble) as error:
+        except (Held, Trouble, ToolBroken, EditFailed) as error:
             why = cut_to_a_sentence(f"It was made after the video was stopped, and could not be checked. {error}")
             unchecked = Check(name="looked_at", status="not_checked", says=why, by="studio")
             return Verdict(False, why, checks=(unchecked,))

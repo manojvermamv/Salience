@@ -20,7 +20,7 @@ from contextlib import asynccontextmanager, suppress
 from typing import Any, Literal
 
 from salience.base.store import Conflict
-from salience.studio.bench import Held, Step, start_seconds, within
+from salience.studio.bench import Held, Step, start_seconds, told_to_stop, within
 from salience.studio.contracts import Job, Tool, ToolBroken
 from salience.studio.production import MUSIC, Production, Take
 from salience.studio.router import _dollars
@@ -81,26 +81,31 @@ async def until_it_ends(
         await end_without_a_file(step, take, tool, job)
 
 
-async def end_without_a_file(step: Step, take: Take, tool: Tool, job: Job) -> None:
+async def end_without_a_file(step: Step, take: Take, tool: Tool, job: Job, *, was_stopped: bool = False) -> None:
     """Record that a take came to nothing, or that nobody can tell. `take` is as it was when its job was looked at,
-    since only its own job can say how it ended."""
+    since only its own job can say how it ended.
+
+    A job that its service cancels by itself has failed, or the same would be ordered again and again. `cancelled` is
+    for a video that was stopped, and uses up none of a shot's tries.
+    """
     reason = job.reason or f"{tool.card.name} did not make it."
     if job.state == "unknown" and take.paid:
         await step.store.take_outcome_unknown(take.take_id, reason, job_id=take.job_id)
         return
-    state: Literal["cancelled", "failed"] = "cancelled" if job.state == "cancelled" else "failed"
+    state: Literal["cancelled", "failed"] = "cancelled" if was_stopped and job.state == "cancelled" else "failed"
     # What became of a free job does not matter: it can be done again.
     charged = job.charged_micros if take.paid else 0
     ending = Ending(state=state, charged_micros=charged, reason=reason)
     ended = await step.store.take_ended(take.take_id, ending, job_id=take.job_id)
     if not ended.unfinished:
-        await _tell_rests(step, tool, job)
+        if state == "failed":
+            await _tell_rests(step, tool, job)
         clear(step, take)
 
 
 async def _tell_rests(step: Step, tool: Tool, job: Job) -> None:
     """A tool that breaks is left alone for a while. One that cannot do this one order is not broken."""
-    if job.state == "unknown" or (job.state == "failed" and job.again != "never"):
+    if job.state in ("unknown", "cancelled") or (job.state == "failed" and job.again != "never"):
         await step.bench.rests.failed(tool.card.tool_id, job.wait_seconds)
 
 
@@ -133,14 +138,18 @@ async def _start(step: Step, take: Take, tool: Tool, *, claimed_now: bool) -> Jo
 
 
 async def start_again(step: Step, take: Take, tool: Tool) -> Job | None:
-    """Ask for the same job with the same key. Only for tools whose card says that this makes no second one."""
-    take = await newest(step, take)
-    if not take.unfinished or take.state == "unknown":
+    """Ask for the same job with the same key. Only for tools whose card says that this makes no second one.
+
+    `take` is as it was when its service had lost its job, if it had one."""
+    now = await newest(step, take)
+    if not now.unfinished or now.state == "unknown":
         return None
-    return await _call_start(step, take, tool)
+    return await _call_start(step, now, tool, lost=take.job_id)
 
 
-async def _started(step: Step, take: Take, tool: Tool) -> Job | None:
+async def _started(step: Step, take: Take, tool: Tool, lost: str | None) -> Job | None:
+    # First, since a tool that was never called must not count as begun.
+    folder = step.take_folder(take.take_id)
     try:
         # The store says whether the tool may be called, in the last moment before it is. Of all workers only one is
         # ever let through to a paid tool that could make a second job.
@@ -151,8 +160,7 @@ async def _started(step: Step, take: Take, tool: Tool) -> Job | None:
         return Job(job_id="", state="unknown", reason=f"It is not known whether {tool.card.name} was reached.")
     is_first = begun.starts_begun == 1 and begun.job_id is None
     try:
-        call = tool.start(take.order, take.option, take.take_id, step.take_folder(take.take_id))
-        job = await within(tool.card, call)
+        job = await within(tool.card, tool.start(take.order, take.option, take.take_id, folder))
     except ToolBroken as error:
         if is_first and not error.may_have_started:
             await _saved(lambda: step.store.take_start_refused(take.take_id, _sentence(error)))
@@ -169,6 +177,10 @@ async def _started(step: Step, take: Take, tool: Tool) -> Job | None:
         await _tell_rests(step, tool, job)
         return None
     if job.state != "unknown":
+        if lost is not None and job.job_id != lost:
+            # The same job has another number now. The old one has to be given up before the new one can be followed.
+            reason = f"{tool.card.name} does not know the number of this job any more."
+            await _saved(lambda: step.store.take_outcome_unknown(take.take_id, reason, job_id=lost))
         await _note_job(step, take, tool, job)
     return job
 
@@ -184,8 +196,7 @@ async def _note_job(step: Step, take: Take, tool: Tool, job: Job) -> None:
             return
         logger.error("a job of tool %s belongs to a take that has ended, so it is cancelled", tool.card.tool_id)
         if job.state == "working":
-            with suppress(ToolBroken):
-                await tool.cancel(job.job_id)
+            await told_to_stop(tool, job.job_id)
 
 
 async def _saved(write: Callable[[], Awaitable[Take]]) -> Take:
@@ -201,9 +212,9 @@ async def _saved(write: Callable[[], Awaitable[Take]]) -> Take:
     return await write()
 
 
-async def _call_start(step: Step, take: Take, tool: Tool) -> Job | None:
+async def _call_start(step: Step, take: Take, tool: Tool, *, lost: str | None = None) -> Job | None:
     """Start the tool, as a task of its own. When the step is stopped, a paid start is waited for all the same."""
-    start = asyncio.create_task(_started(step, take, tool))
+    start = asyncio.create_task(_started(step, take, tool, lost))
     try:
         with step.pulse.patience(start_seconds(tool.card) + 60):
             job = await asyncio.shield(start)
@@ -244,7 +255,8 @@ async def _through_a_stop(work: Coroutine[Any, Any, Any]) -> None:
 async def _look(step: Step, video: Production, take: Take, tool: Tool) -> Job | None:
     """Look at a job until it has ended."""
     pause, waits = step.bench.waits.look_first, step.bench.waits
-    answered = time.monotonic()
+    # From here on and not from the claim, which can be much older than the start.
+    began, answered = step.bench.clock(), time.monotonic()
     with step.pulse.patience(tool.card.quiet_seconds + start_seconds(tool.card) + waits.no_answer + 60):
         while True:
             job = await look_once(step, take, tool)
@@ -255,7 +267,7 @@ async def _look(step: Step, video: Production, take: Take, tool: Tool) -> Job | 
             # A machine that has just woken up finds an old job and no network yet. So a job is given up only when its
             # service says that it still works, or has said nothing for a while in which this process was awake.
             is_told = job is not None or time.monotonic() - answered > waits.no_answer
-            if is_told and (step.bench.clock() - take.made_at).total_seconds() > tool.card.quiet_seconds:
+            if is_told and (step.bench.clock() - began).total_seconds() > tool.card.quiet_seconds:
                 return await _stuck(step, video, take, tool)
             await asyncio.sleep(pause)
             pause = min(pause * 1.5, waits.look_at_most)
@@ -294,11 +306,7 @@ async def _stuck(step: Step, video: Production, take: Take, tool: Tool) -> Job |
 
 async def cancel(take: Take, tool: Tool) -> str:
     assert take.job_id is not None
-    try:
-        async with asyncio.timeout(60):
-            return (await tool.cancel(take.job_id)).result
-    except (ToolBroken, TimeoutError):
-        return "not_known"
+    return await told_to_stop(tool, take.job_id)
 
 
 # --- Small things

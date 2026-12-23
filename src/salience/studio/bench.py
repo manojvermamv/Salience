@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from functools import cached_property
 from pathlib import Path
-from typing import Protocol
+from typing import Literal, Protocol
 from uuid import uuid4
 from weakref import WeakValueDictionary
 
@@ -34,6 +34,7 @@ _LONGEST_START_SECONDS = 600.0
 _START_ROOM_SECONDS = 15.0  # a tool's own limit comes first, since it can say more
 _LEFT_OVER_SECONDS = 86_400  # no step is ever a day long
 _ASKED_AT_MOST = 2
+_CANCEL_SECONDS = 60.0
 # How long to wait for a tool that is busy or resting, and how often.
 _BUSY_PAUSES = (15.0, 30.0, 60.0, 60.0, 60.0)
 CAN: dict[Ability, str] = {
@@ -139,7 +140,12 @@ class Step:
     def take_folder(self, take_id: str) -> Path:
         """The same for every call about one take, as the tool contract asks."""
         folder = self.bench.folder / "takes" / take_id
-        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        try:
+            folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        except OSError:
+            raise Trouble(
+                "A folder could not be made on this computer's disk. Look whether the disk is full, then try again."
+            ) from None
         return folder
 
     @asynccontextmanager
@@ -219,8 +225,7 @@ class Step:
             return job
         finally:
             if job.state == "working":
-                with suppress(ToolBroken):
-                    await tool.cancel(job.job_id)
+                await told_to_stop(tool, job.job_id)
 
     def _free_only(self, ability: Ability, settings: VideoSettings) -> ToolRules:
         """The goal's tools for this, without those that cost money: only shots, speech and music are booked."""
@@ -256,6 +261,19 @@ async def within(card: ToolCard, call: Awaitable[Job]) -> Job:
         # Only its kind goes to the log: the message can hold an address or a key.
         logger.warning("tool %s broke: %s", card.tool_id, type(error).__name__)
         raise ToolBroken(f"{card.name} stopped with an error.", may_have_started=True) from None
+
+
+async def told_to_stop(
+    tool: Tool, job_id: str
+) -> Literal["cancelled", "asked", "still_running", "too_late", "not_known"]:
+    """What a tool says when it is told to cancel a job. However that goes wrong, other jobs have to be stopped too, so
+    it is only an answer that nobody knows."""
+    try:
+        async with asyncio.timeout(_CANCEL_SECONDS):
+            return (await tool.cancel(job_id)).result
+    except Exception as error:
+        logger.warning("tool %s could not cancel a job: %s", tool.card.tool_id, type(error).__name__)
+        return "not_known"
 
 
 def nobody_can(ability: Ability, passed_over: Sequence[PassedOver]) -> Held | Trouble:

@@ -41,3 +41,6 @@ class InMemoryWorld:
     async def close_budget(self, video: Production) -> None:
         assert video.budget_id is not None
         self._money.closed.add(video.budget_id)
+
+    async def end_run(self, *, dry: bool = False) -> None:
+        (self._money.dry_runs if dry else self._money.over_runs).add(self.run_job_id)

@@ -6,6 +6,7 @@ with a sentence when somebody has to change something first.
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
 
 from salience.studio import finish, inspect, music, price, script, shoot, voices
@@ -61,16 +62,30 @@ class Maker:
     async def stop(self, step: Step) -> tuple[Stopped, ...]:
         """Cancel whatever still runs for the video, and say what became of each."""
         video = await step.video()
-        return tuple([await stop(step, video, take) for take in await step.takes() if take.unfinished])
+        running = [take for take in await step.takes() if take.unfinished]
+        return tuple(await _each(running, lambda take: stop(step, video, take)))
 
     async def follow_up(self, step: Step) -> bool:
         """Look once at every job that a stop could not end, and settle those that have ended. Whether any goes on."""
         video = await step.video()
         open_takes = [take for take in await step.takes() if take.unfinished and take.state != "unknown"]
-        return any([await follow_up(step, video, take, _judge_of(take)) for take in open_takes])
+        return any(await _each(open_takes, lambda take: follow_up(step, video, take, _judge_of(take))))
 
     async def spent_micros(self, step: Step) -> int:
         return spent_micros(await step.takes())
+
+
+async def _each[Answer](takes: Sequence[Take], work: Callable[[Take], Awaitable[Answer]]) -> list[Answer]:
+    """Do this for every take. One that breaks is told only when the others have had their turn."""
+    answers, broken = [], None
+    for take in takes:
+        try:
+            answers.append(await work(take))
+        except Exception as error:
+            broken = broken or error
+    if broken is not None:
+        raise broken
+    return answers
 
 
 def _judge_of(take: Take) -> Judge:
