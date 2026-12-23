@@ -30,6 +30,7 @@ ELSEWHERE = "Another shot of this video already shows this footage."
 _MOMENTS = 8  # pictures that a clip is searched with
 # Kept beyond what the shot needs, so that a small change of the timeline does not ask for another take.
 _KEPT_SECONDS = 0.5
+_STRETCHES = 3  # of one film that are tried
 _EDGE_SECONDS = 0.1  # kept away from a cut, whose moment is only known to the picture
 _FPS = 30
 
@@ -63,17 +64,27 @@ async def _judged(step: Step, video: Production, take: Take, path: Path, folder:
     search: _Search | None = None
     if sum(b - a for a, b in scenes) > needed + 2 * _KEPT_SECONDS:
         search = _Search(step, video, path, scenes, needed, wanted, folder, must_be_filmed)
-        found = await search.best()
-        searched = tuple(search.seen.values())
-        if any(one.is_harmful for one in searched):
-            return _verdict([harm_check(searched)])
-        if found is None:
-            return _verdict([harm_check(searched) if search.is_only_doubtful else _shows_it_nowhere(searched)])
-        start, end = found
-    length = min(end - start, needed + _KEPT_SECONDS)
-    checks = await check_clip(step.media, path, start_seconds=start, seconds=length, needs_motion=must_move)
-    if any(check.status != "pass" for check in checks):
-        return _verdict(checks)
+    checks: Sequence[Check] = ()
+    length = 0.0
+    for left in reversed(range(_STRETCHES)):
+        if search is not None:
+            found = await search.best()
+            searched = tuple(search.seen.values())
+            if any(one.is_harmful for one in searched):
+                return _verdict([harm_check(searched)])
+            if found is None and not checks:
+                return _verdict([harm_check(searched) if search.is_only_doubtful else _shows_it_nowhere(searched)])
+            if found is None:
+                return _verdict(checks)
+            start, end = found
+        length = min(end - start, needed + _KEPT_SECONDS)
+        checks = await check_clip(step.media, path, start_seconds=start, seconds=length, needs_motion=must_move)
+        if all(check.status == "pass" for check in checks):
+            break
+        if search is None or not left:
+            return _verdict(checks)
+        # A film is minutes long. To look further in it costs far less than to fetch another one.
+        search.leave_out(start, length)
     part = await _cut_out(step, path, start, length, folder)
     before = search.inside(start, length) if search is not None else {}
     proof = await prove(
@@ -167,6 +178,7 @@ class _Search:
         self._scenes, self._needed, self._wanted = scenes, needed, wanted
         self._moments = _spread(scenes, _MOMENTS)
         self._may_be_doubtful = False
+        self._left_out: set[int] = set()
         self.seen: dict[int, Seen] = {}
 
     async def best(self) -> tuple[float, float] | None:
@@ -183,6 +195,10 @@ class _Search:
         """Whether a picture would do but for harm that could not be ruled out."""
         return any(one.is_doubtful and self._would_do(one) for one in self.seen.values())
 
+    def leave_out(self, start: float, length: float) -> None:
+        """Do not offer a stretch from there again."""
+        self._left_out |= {at for at, moment in enumerate(self._moments) if start <= moment <= start + length}
+
     def inside(self, start: float, length: float) -> dict[float, Seen]:
         """What was seen in a stretch, by its moment."""
         moments = {self._moments[at]: one for at, one in sorted(self.seen.items())}
@@ -190,14 +206,14 @@ class _Search:
 
     async def _best(self) -> tuple[float, float] | None:
         middle = (_MOMENTS - 1) / 2
-        for at in sorted(range(_MOMENTS), key=lambda one: abs(one - middle)):
+        for at in sorted(set(range(_MOMENTS)) - self._left_out, key=lambda one: abs(one - middle)):
             shows = await self._shows(at)
             if any(one.is_harmful for one in self.seen.values()):
                 return None
             if shows:
                 return await self._around(at)
         # An eye that would judge none of them has not said no.
-        return None if any(one.judged for one in self.seen.values()) else self._scenes[0]
+        return None if self._left_out or any(one.judged for one in self.seen.values()) else self._scenes[0]
 
     async def _around(self, at: int) -> tuple[float, float]:
         """The stretch in the middle of the pictures around this one that show it too."""
@@ -207,6 +223,7 @@ class _Search:
             nearest = at + way
             while (
                 0 <= nearest < _MOMENTS
+                and nearest not in self._left_out
                 and start <= self._moments[nearest] <= end
                 # A stretch that is shorter than the way to the next picture holds only this one.
                 and abs(self._moments[nearest] - self._moments[at]) <= self._needed

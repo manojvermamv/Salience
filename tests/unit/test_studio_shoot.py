@@ -119,6 +119,20 @@ async def test_the_stretch_that_shows_it_is_used(world: Make) -> None:
     assert 8.9 <= take.start_seconds and take.start_seconds + 4 <= 14.6
 
 
+async def test_another_stretch_of_a_film_is_tried_when_one_stands_still(world: Make, clips: dict[str, Path]) -> None:
+    """A film is minutes long, and fetching another one costs far more than looking further in this one."""
+    still_first = clips["red"].with_name("still-first.mp4")
+    small = "s=640x480:r=30"
+    parts = f"testsrc2={small}:d=8,trim=end_frame=1,loop=240:1[a];testsrc2={small}:d=8[b];[a][b]concat=n=2"
+    ffmpeg("-f", "lavfi", "-i", parts, *H264, still_first)
+    here = world("red")
+    here.footage.clips = [still_first]
+    # What is seen in the middle comes first, and that is where it stands still.
+    here.eye.sees = lambda _, picture: picture.parent.name != "search" or int(picture.stem[3:]) not in (9000, 11000)
+    take = await shoot(await here.begin(), "a")
+    assert (take.state, len(here.footage.orders)) == ("ready", 1) and take.start_seconds >= 8
+
+
 async def test_a_stretch_has_no_cut_in_it(world: Make) -> None:
     """What shows it comes right after a change of scene. The stretch begins there, and not a little before."""
     here = world("two")

@@ -87,6 +87,8 @@ class Waits:
     # Before each further start with the same key, after an answer was lost.
     start_again: tuple[float, ...] = (20.0, 60.0, 120.0)
     busy: tuple[float, ...] = _BUSY_PAUSES
+    # For a tool on this machine that has too much to do: another program can keep the machine busy for a while.
+    busy_here: tuple[float, ...] = (15.0, 30.0, 60.0, 120.0, 300.0, 300.0)
     file: tuple[float, ...] = (0.2, 1.0, 3.0, 10.0)  # for a file that another worker's tool is still writing
 
 
@@ -240,12 +242,13 @@ class Step:
     async def ask(self, order: Order, settings: VideoSettings, folder: Path) -> Job:
         """The finished job of a tool that answers for free: an eye, an ear, a writer or lettering.
 
-        Nothing is recorded, since asking again costs nothing. Raises SaysNo when the tool cannot do this one thing,
+        Nothing is recorded, since asking again costs nothing. One that is only busy is waited for, and not counted as
+        broken: it rests for up to half an hour then, and nothing else could go on. Raises SaysNo when the tool cannot do this one thing,
         Held when there is no tool for it, and Trouble when it may work another time.
         """
         rules = self._free_only(order.ability, settings)
-        why = ""
-        for _ in range(_ASKED_AT_MOST):
+        why, broke, pauses = "", 0, iter(self.bench.waits.busy_here)
+        while broke < _ASKED_AT_MOST:
             asked = folder / f"ask-{uuid4().hex}"
             asked.mkdir(mode=0o700, parents=True)
             choice = await self.choose(order, rules, asked)
@@ -257,6 +260,7 @@ class Step:
             except ToolBroken as error:
                 await self.bench.rests.failed(tool.card.tool_id, None)
                 why = str(error)
+                broke += 1
                 continue
             if job.state == "done":
                 await self.bench.rests.worked(tool.card.tool_id)
@@ -264,6 +268,14 @@ class Step:
             why = job.reason or f"{tool.card.name} gave no answer."
             if job.state == "failed" and job.again == "never":
                 raise SaysNo(why)
+            if job.state == "failed" and job.again == "later" and job.wait_seconds is None:
+                pause = next(pauses, None)
+                if pause is None:
+                    raise Trouble(why)
+                with self.pulse.patience(pause + 60):
+                    await asyncio.sleep(pause)
+                continue
+            broke += 1
             await self.bench.rests.failed(tool.card.tool_id, job.wait_seconds)
         raise Trouble(why)
 

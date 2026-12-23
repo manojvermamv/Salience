@@ -26,6 +26,7 @@ NO_WAITS = Waits(
     no_answer=0.1,
     start_again=(0.0, 0.0, 0.0),
     busy=(0.0,),
+    busy_here=(0.0,) * 6,
     file=(0.0, 0.01, 0.02, 0.05),
 )
 
