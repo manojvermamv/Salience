@@ -258,8 +258,7 @@ class VideoActivities:
         status = _Status(self._maker, production_id)
         pulse = Pulse(status.tell)
         key = f"{production_id}:{name}"
-        limit = activity.info().start_to_close_timeout
-        hard = limit.total_seconds() - _END_ROOM_SECONDS if limit else None
+        limit = (activity.info().start_to_close_timeout or VIDEO_LIMIT).total_seconds()
 
         async def alone() -> Answer:
             earlier = self._running.get(key)
@@ -280,7 +279,11 @@ class VideoActivities:
 
         try:
             return await watched(
-                alone(), pulse, beat=status.beat, every=self._state.beat_seconds, hard_seconds=hard
+                alone(),
+                pulse,
+                beat=status.beat,
+                every=self._state.beat_seconds,
+                hard_seconds=max(limit / 2, limit - _END_ROOM_SECONDS),
             )
         except (Held, CannotRead) as error:
             raise _told(error, "Held", non_retryable=True) from None
