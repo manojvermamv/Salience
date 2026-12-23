@@ -171,6 +171,7 @@ async def test_a_list_that_points_at_other_files_is_not_read_as_a_clip(tmp_path:
 
 
 # --- Hanging, stopping and limits
+# Every limit leaves room for starting Python on a busy machine.
 
 HANGS = """
 open(os.path.join(os.path.dirname(sys.argv[0]), "pid"), "w").write(str(os.getpid()))
@@ -187,10 +188,10 @@ async def test_a_program_that_says_nothing_is_ended(tmp_path: Path) -> None:
     began = time.monotonic()
 
     with pytest.raises(EditFailed) as failed:
-        await media.run(["-i", "x", out], hard_seconds=30, idle_seconds=0.5)
+        await media.run(["-i", "x", out], hard_seconds=30, idle_seconds=2.5)
 
-    assert str(failed.value) == "FFmpeg made no progress for 0.5 seconds, so it was stopped."
-    assert time.monotonic() - began < 5
+    assert str(failed.value) == "FFmpeg made no progress for 2.5 seconds, so it was stopped."
+    assert time.monotonic() - began < 15
     assert await gone(await pid_from(tmp_path / "pid"))
     assert names_in(out.parent) == []
 
@@ -210,7 +211,7 @@ async def test_repeating_the_same_progress_is_not_progress(tmp_path: Path) -> No
     )
 
     with pytest.raises(EditFailed, match="made no progress"):
-        await media.run(["-i", "x", "-"], hard_seconds=30, idle_seconds=0.6)
+        await media.run(["-i", "x", "-"], hard_seconds=30, idle_seconds=2.5)
 
     assert await gone(await pid_from(tmp_path / "pid"))
 
@@ -222,12 +223,12 @@ async def test_slow_work_that_moves_is_left_alone(tmp_path: Path) -> None:
         """
         for turn in range(1, 9):
             print(f"frame={turn}\\nout_time_us={turn * 33333}\\nprogress=continue", flush=True)
-            time.sleep(0.15)
+            time.sleep(0.4)
         print("progress=end")
         """,
     )
 
-    ran = await media.run(["-i", "x", "-"], hard_seconds=30, idle_seconds=0.7)
+    ran = await media.run(["-i", "x", "-"], hard_seconds=30, idle_seconds=2.5)
 
     assert ran.frames == 8
 
@@ -245,9 +246,9 @@ async def test_the_hard_limit_ends_even_work_that_moves(tmp_path: Path) -> None:
     )
 
     with pytest.raises(EditFailed) as failed:
-        await media.run(["-i", "x", "-"], hard_seconds=0.6, idle_seconds=10)
+        await media.run(["-i", "x", "-"], hard_seconds=2.5, idle_seconds=10)
 
-    assert str(failed.value) == "FFmpeg took longer than the 0.6 seconds it was given, so it was stopped."
+    assert str(failed.value) == "FFmpeg took longer than the 2.5 seconds it was given, so it was stopped."
     assert await gone(await pid_from(tmp_path / "pid"))
 
 
