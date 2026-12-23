@@ -4,8 +4,10 @@ A judge is pluggable: anything that satisfies `ClaimJudge` can decide. It only p
 passage, so no words of its own can end up in a claim. Nothing here falls back to comparing words: a passage that
 nobody could judge is "unchecked", which is not support.
 
-Two rules hold whatever judge decides. A sentence that names nobody is never a claim, and a passage that only alleges,
-fears, plans or passes on what a claim states as a fact is never support.
+Two rules of words stand around it, whatever judge decides. A sentence without a name is not offered as a claim, but the
+rule cannot tell whether a first word such as "Shares" is a name, or whether the name says who acts. So the judge must
+refuse sentences about nobody too. And a passage is no support when its words only allege, fear, plan or pass on what the
+claim states as a fact. The rule misses wordings that are not on its lists.
 """
 
 from __future__ import annotations

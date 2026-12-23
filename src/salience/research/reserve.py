@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from bisect import bisect_left
 from collections import Counter
 from functools import cache
 from typing import NamedTuple
@@ -24,6 +25,8 @@ _SMALL = frozenset(word for listed in SMALL_WORDS.values() for word in listed.sp
 
 # What the signs in the lists stand for: a few words in between, and the start of a sentence.
 _SIGNS = {"~ ": r"(?:[\w'’.,-]+ ){0,25}?", "@": r"(?<![\w,;:)%\"'-] )(?<![\w,;:)%\"'-])"}
+# So many words at most only say whose word it is: "the union said on Friday".
+_LONGEST_TAG = 6
 _WORD = re.compile(r"\w+")
 _PARAGRAPH_END = re.compile(r"\n\s*\n")
 _CLAUSE_END = re.compile(
@@ -56,13 +59,28 @@ _WITHOUT_WORDS = (
 )
 
 
+def has_reserve(text: str) -> bool:
+    """Whether the text holds anything back: a plan, a chance, a forecast, hearsay, an accusation or a denial.
+
+    For spoken lines: a claim that has a reserve is said in its own words, so nothing has to be compared. When unsure,
+    as in a language whose marks are not known, the answer is yes.
+    """
+    text = _plain(text)
+    languages = _languages(text)
+    return not languages or bool(_find(_without_false_marks(text, languages), languages))
+
+
 def drops_reserve(said: str, stated: str) -> bool:
     """Whether `stated` gives as a fact what `said` only alleges, fears, plans, denies, passes on or makes depend.
 
-    All of `said` counts, as nobody can tell from the words which sentence a reserve is about. `stated` must hold as
-    much back: a mark as far from a fact, and as many of them, or one about another matter would do for this one. The
-    marks are known in English, German, French, Spanish, Italian and Portuguese; in any other language the answer is
-    yes, unless both are the same.
+    For a claim and a passage of an article. Not for spoken lines: those are full of "if you" and "might", which would
+    pay for the reserve that is missing. Use `has_reserve` there.
+
+    Words of accusation, denial and doubt count wherever they stand in `said`, as nobody can tell from the words what
+    they are about. All other marks only count beside a word of what is stated, since most passages have a "will" or a
+    "could" about something else. `stated` must hold as much back: a mark as far from a fact, and as many of them, or
+    one about another matter would do for this one. The marks are known in English, German, French, Spanish, Italian and
+    Portuguese; in any other language the answer is yes, unless both are the same.
     """
     said, stated = _plain(said), _plain(stated)
     if said == stated and said:
@@ -78,7 +96,13 @@ def drops_reserve(said: str, stated: str) -> bool:
     in_stated = _find(stated, own)
     # A word that is only sometimes a mark says nothing when both have it: "falsified" can be the deed itself.
     in_both = {found.word for found in in_stated if not found.is_sure}
-    in_said = [found for found in _find(said, languages) if found.is_sure or found.word not in in_both]
+    clauses = _clauses_about(said, _keys(stated))
+    in_said = [
+        found
+        for found in _find(said, languages)
+        if (found.is_sure or found.word not in in_both)
+        and (found.distance == _DISTANCE["doubted"] or clauses[bisect_left(clauses, (found.start, False))][1])
+    ]
     if not in_said:
         return False
     in_stated = [found for found in in_stated if found.is_sure]
@@ -90,12 +114,8 @@ def drops_reserve(said: str, stated: str) -> bool:
         return True
     # What is only sometimes a mark is not counted, or a second "trial" would weigh as much as a second charge.
     in_said = [found for found in in_said if found.is_sure]
-    if _count(said, in_said, "doubted") > _count(stated, in_stated, "doubted"):
-        return True
-    # A plan in a clause that has nothing of what is stated is about something else: "and hopes to raise 700 million".
-    wanted = _keys(stated)
-    in_said = [found for found in in_said if found.distance == 3 or _carries(said, found, wanted)]
-    return _count(said, in_said, "coming") > _count(stated, in_stated, "coming")
+    levels: tuple[Level, ...] = ("doubted", "coming")
+    return any(_count(said, in_said, level) > _count(stated, in_stated, level) for level in levels)
 
 
 def _plain(text: str) -> str:
@@ -163,12 +183,25 @@ def _count(text: str, marks: list[_Found], nearest: Level) -> int:
     return count
 
 
-def _carries(text: str, mark: _Found, wanted: set[str]) -> bool:
-    """Whether the clause with this mark has a word of what is wanted."""
-    ends = [found.start() for found in _CLAUSE_END.finditer(text)]
-    start = max((end for end in ends if end < mark.start), default=0)
-    stop = min((end for end in ends if end >= mark.end), default=len(text))
-    return bool(_keys(text[start:stop]) & wanted)
+def _clauses_about(text: str, wanted: set[str]) -> list[tuple[int, bool]]:
+    """Where each clause ends, and whether it is about what is wanted, which is when it has a word of it.
+
+    Who says so has no clause of its own: ", the union said on Friday," belongs to the clauses beside it.
+    """
+    clauses: list[tuple[int, bool, bool, bool]] = []  # its end, has a word of it, is short, is the sentence's last
+    start = 0
+    for end in _CLAUSE_END.finditer(text + " "):
+        clause = text[start : end.start()]
+        is_last = end[0][0] in ".!?…"
+        clauses.append((end.start(), bool(_keys(clause) & wanted), len(clause.split()) <= _LONGEST_TAG, is_last))
+        start = end.end()
+    clauses.append((len(text), bool(_keys(text[start:]) & wanted), len(text[start:].split()) <= _LONGEST_TAG, True))
+    about: list[tuple[int, bool]] = []
+    for place, (stop, has_word, is_short, is_last) in enumerate(clauses):
+        is_before = is_short and place > 0 and not clauses[place - 1][3] and clauses[place - 1][1]
+        is_after = is_short and not is_last and clauses[place + 1][1]
+        about.append((stop, has_word or is_before or is_after))
+    return about
 
 
 def _languages(text: str) -> frozenset[str]:
