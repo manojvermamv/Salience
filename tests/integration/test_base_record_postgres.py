@@ -148,17 +148,24 @@ async def test_an_entry_is_kept_or_lost_with_what_it_tells_about(
 
 
 @pytest.mark.asyncio
-async def test_a_secret_is_refused_without_breaking_the_callers_transaction(
+async def test_a_secret_is_left_out_and_the_callers_save_goes_through(
     url: str, record: PostgresRecord, workspace: str
 ) -> None:
     with psycopg.connect(url) as connection:
-        with pytest.raises(ValueError, match="keeps no secrets"):
-            append(connection, workspace, "start", "checks", "Started.", {"tool": {"api_key": "x"}})
+        append(connection, workspace, "start", "checks", "Started.", {"tool": {"api_key": "hunter2"}, "n": 1})
+    assert [entry.detail for entry in await record.entries(workspace)] == [{"tool": {"api_key": "[left out]"}, "n": 1}]
+    assert await check_all(record, workspace) is None
+
+
+@pytest.mark.asyncio
+async def test_a_failed_first_entry_leaves_no_chain(url: str, record: PostgresRecord, workspace: str) -> None:
+    with psycopg.connect(url) as connection:
+        with pytest.raises(TypeError):
+            append(connection, workspace, "start", "checks", "Started.", {"at": NOW})
         connection.commit()
         assert await record.latest(workspace) is None
         append(connection, workspace, "start", "checks", "Started.", {})
     assert await check_all(record, workspace) is None
-    assert len(await record.entries(workspace)) == 1
 
 
 def test_without_a_transaction_nothing_is_written(url: str) -> None:
@@ -291,6 +298,30 @@ async def test_a_change_of_any_column_of_any_entry_is_found(url: str, record: Po
             assert await check_all(record, workspace) is None, (seq, column)
 
 
+@pytest.mark.parametrize(
+    ("column", "value"),
+    [
+        ("at", "'infinity'"),
+        ("at", "'-infinity'"),
+        ("at", "'0044-03-15 BC'"),
+        ("at", "'20000-01-01'"),
+        ("detail", "('{\"n\": ' || repeat('9', 5000) || '}')::json"),
+        ("detail", "(repeat('[', 5000) || repeat(']', 5000))::json"),
+        ("detail", "'{\"n\": 99, \"n\": 1}'"),
+        ("detail", "'{\"n\": 1.00000000000000000001}'"),
+        ("detail", "'[]'"),
+        ("detail", "'null'"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_an_entry_that_cannot_be_read_as_written_is_named(
+    url: str, record: PostgresRecord, workspace: str, column: str, value: str
+) -> None:
+    await fill(record, workspace, 3)
+    sql(url, f"UPDATE base_record SET {column} = {value} {THIS}", {"workspace": workspace, "seq": 2})
+    assert await check_all(record, workspace) == Broken(2, "changed", "Entry 2 was changed after it was written.")
+
+
 @pytest.mark.parametrize("seq", [1, 2, 4])
 @pytest.mark.asyncio
 async def test_a_removed_entry_is_found_also_the_last_one(
@@ -390,12 +421,20 @@ async def test_one_permission_at_a_time_stands_for_a_goal_and_gate(url: str, goa
     give(url, goal)
 
 
-def _use(url: str, permission: str, request: str, ready: Callable[[], object]) -> bool:
+def _use(url: str, permission: str, request: str, ready: Callable[[], object], now: datetime = NOW) -> bool:
     """One way to use these tables, as two programs would at the same moment."""
     with psycopg.connect(url) as connection:
         connection.execute("SELECT 1")
         ready()
+        # First the lock, then what it guards: in one statement the limits would be read before the wait.
         connection.execute("SELECT 1 FROM base_permissions WHERE id = %s FOR UPDATE", (permission,))
+        stands = connection.execute(
+            "SELECT 1 FROM base_permissions WHERE id = %(id)s AND taken_back_at IS NULL "
+            "AND given_at <= %(now)s + interval '5 minutes' AND until > %(now)s",
+            {"id": permission, "now": now},
+        ).fetchone()
+        if stands is None:
+            return False
         counted = connection.execute(
             "INSERT INTO base_permission_uses (permission_id, request_id) "
             "SELECT id, %s FROM base_permissions WHERE id = %s AND used < uses ON CONFLICT DO NOTHING RETURNING 1",
@@ -424,3 +463,15 @@ async def test_twenty_requests_at_once_use_it_only_as_often_as_allowed(url: str,
     assert len(set(allowed)) == 3
     assert len(allowed) == 6
     assert sql(url, "SELECT used FROM base_permissions WHERE id = %s", (permission,)) == [(3,)]
+
+
+@pytest.mark.asyncio
+async def test_what_was_taken_back_or_has_run_out_is_not_used(url: str, goal: str) -> None:
+    permission = give(url, goal)
+    assert _use(url, permission, "a", lambda: None)
+    for now in (NOW + timedelta(days=90), NOW - timedelta(minutes=6)):
+        assert not _use(url, permission, "a", lambda: None, now)
+        assert not _use(url, permission, "b", lambda: None, now)
+    sql(url, "UPDATE base_permissions SET taken_back_at = %s WHERE id = %s", (NOW, permission))
+    assert not _use(url, permission, "a", lambda: None)
+    assert sql(url, "SELECT used FROM base_permissions WHERE id = %s", (permission,)) == [(1,)]

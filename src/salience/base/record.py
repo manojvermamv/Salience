@@ -1,25 +1,39 @@
 """Who or what decided, started, sent or stopped something: entries that each hold the hash of the one before.
 
-So nobody can change, remove, add or move an entry without the chain no longer fitting. Somebody who can write to the
-database could still write the whole rest anew. That shows against a hash that was noted outside, as in a log.
+A changed, removed, added or moved entry no longer fits. The newest entry is also noted apart from the chain, which
+shows when only the end was removed. Whoever can write to both can cut off the end, write it anew, or remove everything,
+and nothing in the database shows it. Only a number and hash noted outside do, as in a log.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Callable, Iterable, Sequence
+import logging
+import re
+from collections.abc import Callable, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol
 
 from salience.base.payloads import Detail
 from salience.base.store import utcnow
 from salience.base.timetable import in_utc
 
 FIRST_FOLLOWS = "0" * 64
-_SECRET = ("token", "secret", "password", "key")
+LEFT_OUT = "[left out]"
+# Words in a name that say its value may open something.
+_SECRET = frozenset(
+    "token secret secrets password passwords passwd pwd passphrase key keys credential credentials authorization "
+    "bearer cookie cookies apikey accesskey privatekey secretkey accesstoken authtoken refreshtoken "
+    "clientsecret".split()
+)
+_WORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+")
+# An address: up to its host, a user name before that, the path, and a query or fragment.
+_ADDRESS = re.compile(r"([a-z][a-z0-9+.-]{0,20}://)(?:[^\s/?#@]*@)*([^\s?#]*)(?:[?#]\S*)?", re.IGNORECASE)
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -72,17 +86,21 @@ def digest(entry: Entry) -> str:
 def following(
     head: Head, workspace_id: str, at: datetime, kind: str, who: str, says: str, detail: Detail
 ) -> Entry:
-    """The entry that comes after `head`, as it will read when it comes back from wherever it is kept."""
-    _refuse_secrets(detail)
+    """The entry that comes after `head`, as it will read when it comes back from wherever it is kept.
+
+    A value whose name looks like a secret's is left out, and addresses lose their user name and query. Only names are
+    looked at: a secret in a sentence, or under an ordinary name, is kept. So give chosen fields, never the whole
+    detail of an event or the text of an error.
+    """
     entry = Entry(
         seq=head.seq + 1,
         workspace_id=workspace_id,
         at=in_utc(at),
         kind=_plain(kind),
         who=_plain(who),
-        says=_plain(says),
+        says=_ADDRESS.sub(r"\1\2", _plain(says)),
         # Written and read once, so that a list is a list and nobody keeps a hand on it.
-        detail=json.loads(json.dumps(detail, allow_nan=False)),
+        detail=_without_secrets(json.loads(json.dumps(detail, allow_nan=False))),
         before_sha256=head.sha256,
         sha256="",
     )
@@ -121,7 +139,7 @@ def _missing(seq: int) -> Broken:
 
 class Record(Protocol):
     async def append(self, workspace_id: str, kind: str, who: str, says: str, detail: Detail) -> Entry:
-        """Write the next entry. Raises ValueError when `detail` has a key that looks like a secret's."""
+        """Write the next entry, without what looks like a secret: see `following`."""
         ...
 
     async def entries(self, workspace_id: str, after: int = 0, limit: int = 500) -> list[Entry]:
@@ -133,22 +151,33 @@ class Record(Protocol):
         ...
 
 
-async def check_all(record: Record, workspace_id: str) -> Broken | None:
-    """Walk a workspace's whole chain. Entries may be written meanwhile."""
+async def check_all(record: Record, workspace_id: str, outside: Head | None = None) -> Broken | None:
+    """Walk a workspace's whole chain. Entries may be written meanwhile.
+
+    `outside` is an entry's number and hash as they were noted somewhere else. Without it, an end that was removed
+    together with the note of the newest entry is not found.
+    """
     # Noted before anything is read, so an entry up to here that is not found was removed.
-    noted, last = await record.latest(workspace_id) or START, START
+    noted = [head for head in (await record.latest(workspace_id), outside) if head is not None]
+    last = START
     while part := await record.entries(workspace_id, after=last.seq):
         broken = check(part, last)
         if broken is not None:
             return broken
-        if any(entry.seq == noted.seq and entry.sha256 != noted.sha256 for entry in part):
-            return _changed(noted.seq)
+        hashes = {entry.seq: entry.sha256 for entry in part}
+        for head in noted:
+            if hashes.get(head.seq, head.sha256) != head.sha256:
+                sentence = f"Entry {head.seq} is not the one that was noted when it was written."
+                return Broken(head.seq, "changed", sentence)
         last = Head(part[-1].seq, part[-1].sha256)
-    if last.seq < noted.seq:
+    if any(last.seq < head.seq for head in noted):
         return _missing(last.seq + 1)
     # Noted after everything was read, so an entry that is later than this was not written by `append`.
-    newest = await record.latest(workspace_id) or START
-    if last.seq > newest.seq:
+    newest = await record.latest(workspace_id)
+    if newest is None and last.seq:
+        lost = f"The note of which entry is the newest is missing. Entry {last.seq} is the last one found."
+        return Broken(last.seq, "missing", lost)
+    if newest is not None and last.seq > newest.seq:
         added = newest.seq + 1
         return Broken(added, "out_of_place", f"Entry {added} was added behind the program's back.")
     return None
@@ -179,17 +208,25 @@ class InMemoryRecord:
         return Head(chain[-1].seq, chain[-1].sha256) if chain else None
 
 
-def _refuse_secrets(value: object) -> None:
-    inner: Iterable[object] = ()
+def _without_secrets(value: Any) -> Any:
     if isinstance(value, dict):
-        for name in value:
-            if any(word in str(name).casefold() for word in _SECRET):
-                raise ValueError(f"The record keeps no secrets, so nothing in it can be called {str(name)!r}.")
-        inner = value.values()
-    elif isinstance(value, list | tuple):
-        inner = value
-    for item in inner:
-        _refuse_secrets(item)
+        kept = {}
+        for name, inner in value.items():
+            name = _ADDRESS.sub(r"\1\2", name)
+            if _names_a_secret(name, inner):
+                logger.warning("The record left out the value of %r, which may be a secret.", name)
+                inner = LEFT_OUT
+            kept[name] = _without_secrets(inner)
+        return kept
+    if isinstance(value, list):
+        return [_without_secrets(inner) for inner in value]
+    return _ADDRESS.sub(r"\1\2", value) if isinstance(value, str) else value
+
+
+def _names_a_secret(name: str, value: object) -> bool:
+    words = {word.lower() for word in _WORD.findall(name)}
+    # `input_tokens` is a count as long as it is a number.
+    return not _SECRET.isdisjoint(words) or ("tokens" in words and not isinstance(value, int | float))
 
 
 def _plain(text: str) -> str:

@@ -8,6 +8,7 @@ from collections.abc import Callable
 from dataclasses import fields, replace
 from datetime import UTC, datetime, timedelta
 from itertools import combinations
+from time import perf_counter
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -97,23 +98,58 @@ def test_what_json_cannot_hold_is_refused(detail: dict[str, Any]) -> None:
         following(START, HIVE, NOW, "stop", "owner", "Stopped.", detail)
 
 
+def kept(detail: dict[str, Any], says: str = "Started.") -> Entry:
+    return following(START, HIVE, NOW, "start", "checks", says, detail)
+
+
 @pytest.mark.parametrize(
-    "detail",
+    "name",
     [
-        {"token": "x"},
-        {"access_token": "x"},
-        {"clientSecret": "x"},
-        {"PASSWORD": "x"},
-        {"api-key": "x"},
-        {"apikey": "x"},
-        {"tool": {"settings": [{"name": "a"}, {"key": "x"}]}},
-        {"tools": ({"token": "x"},)},
+        "token", "access_token", "accessToken", "clientSecret", "PASSWORD", "passwd", "api-key", "api_key", "APIKey",
+        "apikey", "key", "key2", "keys", "credential", "credentials", "authorization", "Authorization", "cookie",
+        "Set-Cookie", "private.key", "refresh_tokens",
+    ],
+)  # fmt: skip
+def test_a_value_named_like_a_secret_is_left_out_and_nothing_fails(
+    name: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    entry = kept({"tool": {"settings": [{name: "hunter2"}, ({name: ["hunter2"]},)]}, "n": 1})
+    assert entry.detail == {"tool": {"settings": [{name: "[left out]"}, [{name: "[left out]"}]]}, "n": 1}
+    assert digest(entry) == entry.sha256
+    assert name in caplog.text
+    assert "hunter2" not in caplog.text
+
+
+def test_ordinary_names_keep_their_values(caplog: pytest.LogCaptureFixture) -> None:
+    detail = {
+        "keywords": ["bees"], "keyframes": 3, "input_tokens": 5, "monkey": "Bo", "secretary": "Al", "author": "Zoë",
+        "tokenizer": "t", "outputTokens": 7, "goal_sha256": "ab",
+    }  # fmt: skip
+    assert kept(detail).detail == detail
+    assert caplog.text == ""
+
+
+@pytest.mark.parametrize(
+    ("text", "left"),
+    [
+        ("https://x.org/a?access_token=abc", "https://x.org/a"),
+        ("https://x.org/a#access_token=abc", "https://x.org/a"),
+        ("postgresql://bee:pw@db:5432/hive", "postgresql://db:5432/hive"),
+        ("See https://bee@x.org/a?b=c now, or HTTPS://y.org/?q", "See https://x.org/a now, or HTTPS://y.org/"),
+        ("https://social.example/@bee/12", "https://social.example/@bee/12"),
+        ("Is it there? Yes, bee@x.org.", "Is it there? Yes, bee@x.org."),
     ],
 )
-def test_no_secret_can_enter(detail: dict[str, Any]) -> None:
-    with pytest.raises(ValueError, match="keeps no secrets") as refused:
-        following(START, HIVE, NOW, "start", "checks", "A video was started.", detail)
-    assert "x" not in str(refused.value)
+def test_addresses_lose_what_may_be_a_secret(text: str, left: str) -> None:
+    entry = kept({"in": [text], text: 1}, says=text)
+    assert entry.detail == {"in": [left], left: 1}
+    assert entry.says == left
+
+
+def test_a_long_text_without_an_address_is_no_trouble() -> None:
+    began = perf_counter()
+    assert kept({"text": "a" * 200_000}).detail == {"text": "a" * 200_000}
+    assert perf_counter() - began < 2
 
 
 # --- Whether it was changed
@@ -279,8 +315,8 @@ async def test_nobody_changes_the_record_by_changing_what_they_were_given(record
 @pytest.mark.asyncio
 async def test_a_refused_entry_leaves_the_chain_as_it_was(record: InMemoryRecord) -> None:
     await fill(record, 2)
-    with pytest.raises(ValueError, match="keeps no secrets"):
-        await record.append(HIVE, "start", "checks", "Started.", {"token": "x"})
+    with pytest.raises(TypeError):
+        await record.append(HIVE, "start", "checks", "Started.", {"at": NOW})
     await fill(record, 1)
     assert await check_all(record, HIVE) is None
 
@@ -331,8 +367,12 @@ async def test_an_entry_added_at_the_end_is_found() -> None:
     added = following(head_of(entries), HIVE, NOW, "decision", "owner", "Yes to all.", {})
     broken = await check_all(Tampered([*entries, added], head_of(entries)), HIVE)
     assert broken == Broken(7, "out_of_place", "Entry 7 was added behind the program's back.")
-    assert await check_all(Tampered(chain(1), None), HIVE) == Broken(
-        1, "out_of_place", "Entry 1 was added behind the program's back."
+
+
+@pytest.mark.asyncio
+async def test_a_removed_note_of_the_newest_entry_is_named_as_that() -> None:
+    assert await check_all(Tampered(chain(), None), HIVE) == Broken(
+        6, "missing", "The note of which entry is the newest is missing. Entry 6 is the last one found."
     )
 
 
@@ -341,7 +381,31 @@ async def test_a_last_entry_with_a_new_hash_is_found() -> None:
     entries = chain()
     changed = [*entries[:-1], rehashed(entries[-1], who="owner")]
     broken = await check_all(Tampered(changed, head_of(entries)), HIVE)
-    assert broken == Broken(6, "changed", "Entry 6 was changed after it was written.")
+    assert broken == Broken(6, "changed", "Entry 6 is not the one that was noted when it was written.")
+
+
+@pytest.mark.parametrize("left", [0, 4])
+@pytest.mark.asyncio
+async def test_an_end_cut_off_together_with_its_note_shows_only_against_a_hash_from_outside(left: int) -> None:
+    entries = chain()
+    cut = Tampered(entries[:left], head_of(entries[:left]) if left else None)
+    assert await check_all(cut, HIVE) is None
+    assert await check_all(cut, HIVE, head_of(entries)) == Broken(
+        left + 1, "missing", f"Entry {left + 1} is missing."
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_chain_written_anew_shows_against_a_hash_from_outside() -> None:
+    entries, anew = chain(), list[Entry]()
+    for entry in entries:
+        head = head_of(anew) if anew else START
+        anew.append(rehashed(entry, before_sha256=head.sha256, who="owner"))
+    assert await check_all(Tampered(anew, head_of(anew)), HIVE) is None
+    assert await check_all(Tampered(anew, head_of(anew)), HIVE, head_of(entries[:3])) == Broken(
+        3, "changed", "Entry 3 is not the one that was noted when it was written."
+    )
+    assert await check_all(Tampered(entries, head_of(entries)), HIVE, head_of(entries[:3])) is None
 
 
 @pytest.mark.asyncio
