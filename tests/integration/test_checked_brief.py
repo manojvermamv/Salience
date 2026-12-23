@@ -38,7 +38,7 @@ from salience.workflows.persistence import CanonicalJobStore
 from support.video_fixtures import VIDEO_INTENT, desk_plant_judge, desk_plant_rss_connector
 
 DATABASE_URL = os.environ.get("TEST_DATABASE_URL", "")
-CLAIM_FIELDS = {"required_claims", "prohibited_claims", "claim_review_queue"}
+CLAIM_FIELDS = {"required_claims", "supported_claims", "prohibited_claims", "claim_review_queue"}
 
 
 @dataclass(frozen=True)

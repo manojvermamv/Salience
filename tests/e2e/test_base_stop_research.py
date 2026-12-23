@@ -16,12 +16,8 @@ from test_base_video_intent import (
     ADVANTAGE,
     COMPUTING,
     NICHE,
-    BaseStack,
-    _drive,
     _fixed_feed,
-    _start_run,
     _stored,
-    base_stack,
 )
 
 from salience.research.relevance import (
@@ -33,6 +29,7 @@ from salience.research.relevance import (
 )
 from salience.workflows.intelligence import FETCH_HEARTBEAT_SECONDS, IntelligenceLoopWorkflow
 from salience.workflows.persistence import CanonicalJobStore
+from support.base_stack import BaseStack, base_stack, drive, start_run
 from support.video_fixtures import VIDEO_INTENT, judge_program
 
 
@@ -98,8 +95,8 @@ async def test_stop_all_while_a_judge_reads_ends_it_and_keeps_nothing(video: boo
     judge, note = _endless_judge(tmp_path)
     async with base_stack(NICHE, _fixed_feed(COMPUTING, ADVANTAGE), judge) as stack:
         intent = {"video_intent": VIDEO_INTENT} if video else {}
-        cycle_id = await _start_run(stack, NICHE, mode="draft", max_cycle_spend_micros=0, **intent)
-        runner = asyncio.create_task(_drive(stack.runtime, cycle_id))
+        cycle_id = await start_run(stack, NICHE, mode="draft", max_cycle_spend_micros=0, **intent)
+        runner = asyncio.create_task(drive(stack.runtime, cycle_id))
         async with asyncio.timeout(20):
             while not (note.exists() and note.read_text().endswith("\n")):
                 await asyncio.sleep(0.05)
@@ -148,8 +145,8 @@ async def test_an_answer_that_comes_after_the_stop_is_not_kept() -> None:
     # The stop reaches the fetch only with its next heartbeat, seconds later; the judge can answer before that.
     judge = _WaitingJudge()
     async with base_stack(NICHE, _fixed_feed(COMPUTING), judge) as stack:
-        cycle_id = await _start_run(stack, NICHE, mode="draft", max_cycle_spend_micros=0)
-        runner = asyncio.create_task(_drive(stack.runtime, cycle_id))
+        cycle_id = await start_run(stack, NICHE, mode="draft", max_cycle_spend_micros=0)
+        runner = asyncio.create_task(drive(stack.runtime, cycle_id))
         await asyncio.wait_for(judge.reading.wait(), timeout=20)
         await _stop_all(stack)
         cycle = (await stack.http.get(f"/v1/base/cycles/{cycle_id}")).json()
@@ -174,8 +171,8 @@ async def test_pressing_stop_again_reaches_a_run_the_first_stop_could_not(
 ) -> None:
     judge, note = _endless_judge(tmp_path)
     async with base_stack(NICHE, _fixed_feed(COMPUTING), judge) as stack:
-        cycle_id = await _start_run(stack, NICHE, mode="draft", max_cycle_spend_micros=0)
-        runner = asyncio.create_task(_drive(stack.runtime, cycle_id))
+        cycle_id = await start_run(stack, NICHE, mode="draft", max_cycle_spend_micros=0)
+        runner = asyncio.create_task(drive(stack.runtime, cycle_id))
         async with asyncio.timeout(20):
             while not (note.exists() and note.read_text().endswith("\n")):
                 await asyncio.sleep(0.05)

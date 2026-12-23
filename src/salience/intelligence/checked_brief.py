@@ -7,7 +7,7 @@ verified claims become required; rejected, contradicted or unchecked claims beco
 Nothing is fetched again.
 
 Inputs are taken so the checked brief's content matches the first brief's except for the
-claim-derived fields (`required_claims`, `prohibited_claims`, `claim_review_queue`):
+claim-derived fields (`required_claims`, `supported_claims`, `prohibited_claims`, `claim_review_queue`):
 
 - topic, `source_references` (the signal ids) and the strategic package content come from the
   first brief's content, which holds exactly what the research run used;
