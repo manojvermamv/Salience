@@ -271,6 +271,7 @@ class IntelligenceActivities:
                     "title": source.title,
                     "content": source.content,
                     "features": source.features,
+                    **({"published_at": source.published_at.isoformat()} if source.published_at else {}),
                 }
             )
         await self._checkpoint("research.fetch.persisted")
@@ -1076,12 +1077,12 @@ def _video_intent(payload: dict[str, Any]) -> VideoIntent | None:
 
 def _found_source(observation: dict[str, Any]) -> FoundSource:
     """A source about the topic as the feed gave it, to read its article."""
-    summary, freshness = observation["content"].get("summary"), observation["features"].get("freshness")
+    summary, published_at = observation["content"].get("summary"), observation.get("published_at")
     return FoundSource(
         address=observation["canonical_url"],
         title=observation.get("title") or "",
         feed_text=summary if isinstance(summary, str) else "",
-        freshness=freshness,
+        published_at=datetime.fromisoformat(published_at) if published_at else None,
     )
 
 
@@ -1114,6 +1115,7 @@ def _source_from_finding(finding: dict[str, Any], niche: str) -> FetchedSource:
     content = dict(finding["content"])
     source_uri = str(finding["source_uri"])
     provenance = dict(finding.get("provenance", {}))
+    published_at = provenance.pop("published_at", None)
     raw_payload = json.dumps(content, sort_keys=True).encode()
     features = {
         name: value for name, value in dict(content.get("features", {})).items()
@@ -1134,7 +1136,7 @@ def _source_from_finding(finding: dict[str, Any], niche: str) -> FetchedSource:
         raw_identity=str(finding.get("source_identity") or source_uri),
         raw_hash=hashlib.sha256(raw_payload).hexdigest(),
         fetched_at=datetime.fromisoformat(finding["fetched_at"]) if finding.get("fetched_at") else datetime.now(UTC),
-        published_at=None,
+        published_at=datetime.fromisoformat(published_at) if published_at else None,
         title=str(content.get("title") or f"{niche} audience research"),
         content=content,
         raw_payload=raw_payload,

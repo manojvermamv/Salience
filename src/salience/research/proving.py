@@ -16,6 +16,7 @@ from collections import Counter
 from collections.abc import Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from typing import Literal, Protocol
 from urllib.parse import urlsplit
 
@@ -57,6 +58,7 @@ _NO_TIME = "There was no time left to read it."
 _BROKE = "The page could not be read."
 _NO_PUBLISHER = "The link does not say who published the article, so nothing was taken from it."
 
+_NO_DATE = datetime.min.replace(tzinfo=UTC)
 _ORDER: dict[ClaimLabel, int] = {"confirmed": 0, "one_source": 1, "disputed": 2}
 # What a source as a whole does to a claim, when its passages differ.
 _WEIGHT: dict[ClaimVerdict, int] = {"contradicts": 0, "supports": 1, "neither": 2, "unchecked": 3}
@@ -75,8 +77,8 @@ class FoundSource:
     address: str
     title: str
     feed_text: str
-    # From 0 to 1, 1 for today; None when it has no date.
-    freshness: float | None
+    # As the feed says it; None when it does not.
+    published_at: datetime | None
 
 
 @dataclass(frozen=True)
@@ -208,7 +210,7 @@ async def prove(
 def _most_recent(found: Sequence[FoundSource]) -> tuple[list[int], int]:
     """The places of the sources to read, and how many are left. One found twice, by a feed and a search, is one."""
     # A stable sort: those without a date come last, in the order they were given.
-    order = sorted(range(len(found)), key=lambda place: -(-1 if (fresh := found[place].freshness) is None else fresh))
+    order = sorted(range(len(found)), key=lambda place: found[place].published_at or _NO_DATE, reverse=True)
     first = {publisher_address(found[place].address) or found[place].address: place for place in reversed(order)}
     different = [place for place in order if place in first.values()]
     return different[:_MOST_ARTICLES], max(0, len(different) - _MOST_ARTICLES)
@@ -232,7 +234,7 @@ async def _read(source: FoundSource, reader: ReadsArticles | None) -> Article:
     if article.state == "read" and not article.publisher:
         # A claim must say who says it, and nobody can tell whether such a source is independent.
         return replace(article, state="headline_only", text="", sha256="", reason=_NO_PUBLISHER)
-    return article
+    return replace(article, published_at=article.published_at or source.published_at)
 
 
 def _not_read(source: FoundSource, reason: str) -> Article:

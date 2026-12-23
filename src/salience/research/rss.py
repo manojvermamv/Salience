@@ -235,6 +235,8 @@ def _research_finding(item: FetchedSource, niche: str) -> ResearchFinding:
             "source_id": item.source_id,
             "source_version": item.source_version,
             "raw_hash": item.raw_hash,
+            # Freshness is the same for everything older than a month.
+            **({"published_at": item.published_at.isoformat()} if item.published_at else {}),
         },
         raw_content_classification="external",
     )

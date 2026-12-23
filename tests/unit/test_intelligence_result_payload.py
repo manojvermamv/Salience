@@ -10,7 +10,7 @@ import base64
 import builtins
 import json
 from collections.abc import Awaitable, Callable
-from datetime import timedelta
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -39,6 +39,7 @@ from salience.workflows.intelligence import (
     IntelligenceLoopResult,
     IntelligenceLoopWorkflow,
     _failure_reason,
+    _found_source,
     _result_payload,
 )
 
@@ -367,6 +368,17 @@ def test_fetch_copies_which_sources_were_about_the_topic() -> None:
 
     assert payload["research_relevance"] == RELEVANCE
     assert [item["evidence_id"] for item in payload["observations"]] == ["evidence-1"]
+
+
+def test_fetch_passes_on_when_a_source_came_out() -> None:
+    day = "2026-09-12T03:15:00+00:00"
+    dated = {**FINDING, "provenance": {**FINDING.get("provenance", {}), "published_at": day}}
+    payload = _fetch({"findings": [dated, FINDING]})
+
+    assert [item.get("published_at") for item in payload["observations"]] == [day, None]
+    assert "published_at" not in payload["observations"][1]
+    assert _found_source(payload["observations"][0]).published_at == datetime.fromisoformat(day)
+    assert _found_source(payload["observations"][1]).published_at is None
 
 
 @pytest.mark.parametrize("output", [{}, {"relevance": None}, {"relevance": "kept"}], ids=["absent", "none", "text"])

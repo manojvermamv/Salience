@@ -7,6 +7,7 @@ import hashlib
 import logging
 from collections.abc import Sequence
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -34,13 +35,17 @@ PLANT = "Acme opened a chip plant in Ghent on Monday."
 SAME = "The chip plant that Acme opened in Ghent on Monday employs 300 people."
 OTHER = "The mayor of Ghent told a crowd that Acme has no chip plant there and opened none on Monday."
 CAMERAS = "Birch Optics sold 40,000 smart cameras to farms in Kenya last year."
+DAY = datetime(2026, 2, 28, tzinfo=UTC)
 SENSORS = "Dorval Systems shipped its first soil sensors to growers in Peru."
 
 
 def found(*articles: Any, **changes: Any) -> list[FoundSource]:
     """The sources these articles are read from, the first the most recent."""
+    # Months old, as much of what a search gives is.
+    newest = datetime(2026, 3, 1, tzinfo=UTC)
     return [
-        replace(FoundSource(a.address, a.title, "", 1 - place / 100), **changes) for place, a in enumerate(articles)
+        replace(FoundSource(a.address, a.title, "", newest - timedelta(days=place)), **changes)
+        for place, a in enumerate(articles)
     ]
 
 
@@ -262,7 +267,7 @@ async def test_the_most_recent_articles_are_read_and_the_rest_counted() -> None:
     papers = [article(f"Paper {n}", f"Acme opened chip plant number {n} in Ghent on Monday.") for n in range(11)]
     sources = found(*papers)
     # Without a date it comes after those that have one.
-    sources[0] = replace(sources[0], freshness=None)
+    sources[0] = replace(sources[0], published_at=None)
     reader = ScriptedReader(*papers)
     result = await prove(TOPIC, sources[::-1], judge=ScriptedClaimJudge("Ghent"), reader=reader)
 
@@ -275,7 +280,7 @@ async def test_an_article_found_twice_is_read_once() -> None:
     verge = article("The Verge", PLANT)
     through_search = f"https://www.bing.com/news/apiclick.aspx?ref=x&url={verge.address.replace('/', '%2f')}&c=1"
     reader = ScriptedReader(verge)
-    sources = [FoundSource(verge.address, "A", "", 0.9), FoundSource(through_search, "B", "", 0.8)]
+    sources = [FoundSource(verge.address, "A", "", DAY), FoundSource(through_search, "B", "", None)]
     result = await prove(TOPIC, sources, judge=ScriptedClaimJudge("Ghent"), reader=reader)
 
     assert [asked[:2] for asked in reader.asked] == [(verge.address, "A")]
@@ -392,9 +397,9 @@ async def test_the_same_words_in_two_articles_are_one_claim() -> None:
 async def test_without_a_reader_only_what_the_feed_holds_is_used() -> None:
     lines = [f"Acme opened chip plant number {n} in Ghent on Monday." for n in range(10)]
     sources = [
-        FoundSource("https://verge.example/a", "Acme opens chip plants", "\n\n".join(lines), 0.9),
-        FoundSource("https://wired.example/b", "Acme opens chip plants", "Acme opened a chip plant.", 0.8),
-        FoundSource("https://news.google.com/rss/articles/x", "Acme opens chip plants", "\n\n".join(lines), 0.7),
+        FoundSource("https://verge.example/a", "Acme opens chip plants", "\n\n".join(lines), DAY),
+        FoundSource("https://wired.example/b", "Acme opens chip plants", "Acme opened a chip plant.", DAY - timedelta(days=1)),
+        FoundSource("https://news.google.com/rss/articles/x", "Acme opens chip plants", "\n\n".join(lines), None),
     ]
     judge = ScriptedClaimJudge("Ghent")
     result = await prove(TOPIC, sources, judge=judge, reader=None)
@@ -408,6 +413,15 @@ async def test_without_a_reader_only_what_the_feed_holds_is_used() -> None:
     assert len(judge.shown) == 1
     assert {claim.article for claim in result.claims} == {0}
     assert all(a.reason for a in result.articles[1:])
+    assert result.articles[0].published_at == DAY
+
+
+@pytest.mark.asyncio
+async def test_the_feed_says_when_an_article_came_out_if_its_page_does_not() -> None:
+    undated, dated = article("The Verge", PLANT, published_at=None), article("Wired", CAMERAS)
+    judge, reader = ScriptedClaimJudge("Ghent"), ScriptedReader(undated, dated)
+    result = await prove(TOPIC, found(undated, dated, published_at=DAY), judge=judge, reader=reader)
+    assert [a.published_at for a in result.articles] == [DAY, dated.published_at]
 
 
 @pytest.mark.asyncio
