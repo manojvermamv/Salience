@@ -30,10 +30,10 @@ struct Titles: StudioTool {
     return Option(settings: Settings(look: Self.look), differs: [])
   }
 
-  func make(_ order: Order, _ settings: Settings, in folder: URL) async throws -> Made<NoAnswer> {
+  func make(_ order: Order, _ settings: Settings, in folder: URL, as name: String) async throws -> Made<NoAnswer> {
     var files: [MadeFile] = []
     for (number, card) in order.cards.enumerated() {
-      let file = folder.appending(path: String(format: "title-%03d.png", number + 1))
+      let file = folder.appending(path: "\(name)-\(String(format: "%03d", number + 1)).png")
       try save(try Lettering(card, order).drawn(), to: file)
       files.append(MadeFile(path: file.path, media_type: "image/png"))
     }
@@ -83,7 +83,12 @@ struct Lettering {
     text = card.text.components(separatedBy: .newlines)
       .map { $0.split(whereSeparator: \.isWhitespace).joined(separator: " ") }.filter { !$0.isEmpty }
       .joined(separator: "\n")
-    guard !text.isEmpty else { throw Refusal("One of the cards has no text on it.") }
+    let unseen: Set<Unicode.GeneralCategory> = [
+      .control, .format, .spaceSeparator, .lineSeparator, .paragraphSeparator, .nonspacingMark, .enclosingMark,
+    ]
+    guard text.unicodeScalars.contains(where: { !unseen.contains($0.properties.generalCategory) }) else {
+      throw Refusal("One of the cards has no text on it.")
+    }
 
     var size = style.size * Double(min(width, height))
     while size >= Self.smallest {

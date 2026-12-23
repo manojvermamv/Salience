@@ -1,25 +1,15 @@
-// What code alone can tell about a sentence and the facts it was written from: whether it has a number or a name that
-// they do not, by the same rules as `check_script` in `salience.studio.writing`, whether it uses other words, and
-// whether it left out what kept a fact from saying too much.
+// What code alone can tell about a sentence and the facts it was written from: whether it uses words that they do not
+// have, whether it leaves something out, and whether it lost what kept a fact from saying too much. It knows English.
 import Foundation
 import NaturalLanguage
-
-/// The numbers and names in a sentence that are in none of its facts, as "the number 40" or "the name Siemens".
-func newNumbersAndNames(in sentence: String, facts: [String]) -> [String] {
-  let known = Set(facts.flatMap(numbers))
-  let words = Set(facts.flatMap(wordsOnly).map(plain))
-  var found = numbers(in: sentence).filter { !known.contains($0) }.map { "the number \($0)" }
-  found += names(in: sentence).filter { !words.contains(plain($0)) }.map { "the name \($0)" }
-  return found
-}
 
 func wordsOnly(_ text: String) -> [String] {
   text.matches(of: /[^\W_]+(?:['’.\-][^\W_]+)*/).map { String($0.output) }
 }
 
-/// A word as it is compared: without 's and without capitals.
+/// A word as it is compared: without 's, without capitals, and a number without commas.
 func plain(_ word: String) -> String {
-  word.replacing(/['’]s?$/, with: "").lowercased()
+  word.replacing(/['’]s?$/, with: "").replacing(/(\d)[,\x{A0}\x{202F}](?=\d)/) { $0.output.1 }.lowercased()
 }
 
 func isNamed(_ speaker: String, in sentence: String) -> Bool {
@@ -27,34 +17,22 @@ func isNamed(_ speaker: String, in sentence: String) -> Bool {
   return wordsOnly(speaker).allSatisfy { words.contains(plain($0)) }
 }
 
-private func names(in text: String) -> [String] {
-  var found: [String] = []
-  var end = text.startIndex
-  var last = ""
-  for match in text.matches(of: /[^\W_]+(?:['’.\-][^\W_]+)*/) {
-    let word = String(match.output).replacing(/['’][^\W_]*$/, with: "")
-    let gap = text[end..<match.range.lowerBound]
-    let opens =
-      last.isEmpty || gap.contains(/[.!?…:;]/) && last.wholeMatch(of: /Mrs?|Ms|Dr|Prof|St|vs|e\.g|i\.e|[A-Z]/) == nil
-    if word != "I", (opens ? word.dropFirst() : word[...]).contains(where: \.isUppercase) { found.append(word) }
-    (end, last) = (match.range.upperBound, String(match.output))
-  }
-  // A single name that opens a sentence has a capital like any other word there. macOS knows many of them.
-  let tagger = NLTagger(tagSchemes: [.nameType])
-  tagger.string = text
-  tagger.enumerateTags(
-    in: text.startIndex..<text.endIndex, unit: .word, scheme: .nameType, options: [.omitWhitespace, .omitPunctuation]
-  ) { tag, range in
-    if let tag, [.personalName, .placeName, .organizationName].contains(tag) { found.append(String(text[range])) }
-    return true
-  }
-  return found
+func sentences(in text: String) -> [String] {
+  let tokenizer = NLTokenizer(unit: .sentence)
+  tokenizer.string = text
+  return tokenizer.tokens(for: text.startIndex..<text.endIndex).map {
+    text[$0].trimmingCharacters(in: .whitespacesAndNewlines)
+  }.filter { !$0.isEmpty }
+}
+
+func finds(_ words: String, in text: String) -> String? {
+  text.range(of: "\\b(?:\(words))\\b", options: [.regularExpression, .caseInsensitive]).map { String(text[$0]) }
 }
 
 // --- Careful words
 
-/// Words that decide how far a fact goes, in English. Within a group one does the work of another. A sentence may not
-/// lose what its fact has of a group, and of some it may not have what its fact lacks either.
+/// Words that decide how far a fact goes. Within a group one does the work of another. A sentence may not lose what
+/// its fact has of a group, and of some it may not have what its fact lacks either.
 private let careful: [(words: String, alsoWhenNew: Bool)] = [
   ("not|never|no|none|cannot|without|instead of|rather than|\\w+n['’]t", true),
   ("often|usually|mostly|most|generally|typically|normally|frequently|tends?|mainly|largely", true),
@@ -73,6 +51,12 @@ private let careful: [(words: String, alsoWhenNew: Bool)] = [
     "says?|said|according|reports?|reported|estimates?|estimated|finds?|found|claims?|suggests?|suggested|believes?",
     false
   ),
+  // Not yet a fact, or not one for everybody.
+  (
+    "accus\\w+|alleg\\w+|den(?:y|ies|ied|ying|ials?)|doubt\\w*|suspect\\w*|suspicio\\w+|blam\\w+|disput\\w+|promis\\w+"
+      + "|unclear",
+    true
+  ),
 ]
 
 /// How a sentence is surer than its fact, or careful where the fact is not: "Bees often find more" became "Bees find
@@ -81,11 +65,8 @@ func otherwiseCareful(_ sentence: String, facts: [String]) -> String? {
   let words = Set(wordsOnly(sentence).map(plain))
   func shared(_ fact: String) -> Int { Set(wordsOnly(fact).map(plain)).intersection(words).count }
   guard let fact = facts.max(by: { shared($0) < shared($1) }) else { return nil }
-  func first(of group: String, in text: String) -> String? {
-    text.range(of: "\\b(?:\(group))\\b", options: [.regularExpression, .caseInsensitive]).map { String(text[$0]) }
-  }
   for group in careful {
-    let (said, known) = (first(of: group.words, in: sentence), first(of: group.words, in: fact))
+    let (said, known) = (finds(group.words, in: sentence), finds(group.words, in: fact))
     if said == nil, let known { return "that it holds without \"\(known)\", which a claim says" }
     if group.alsoWhenNew, known == nil, let said { return "\"\(said)\"" }
   }
@@ -106,14 +87,18 @@ struct Told {
     return mine.contains { one in
       theirs.contains { another in
         let (short, long) = one.count < another.count ? (one, another) : (another, one)
-        return short == long || short.count >= 4 && long.count - short.count <= 4 && long.hasPrefix(short)
+        return short == long
+          || short.count >= 4 && long.count - short.count <= 4 && long.hasPrefix(short) && !short.contains(/\d/)
       }
     }
   }
 
+  var isNumber: Bool { kind == .number || word.contains(/\d/) }
+
   var carriesMeaning: Bool {
     let helpers: Set = ["be", "have", "do", "can", "will", "get", "may", "there", "also", "too"]
-    return [.noun, .verb, .adjective, .adverb, .otherWord].contains(kind) && !helpers.contains(lemma)
+    let kinds: Set<NLTag?> = [.noun, .verb, .adjective, .adverb, .otherWord]
+    return isNumber || kinds.contains(kind) && !helpers.contains(lemma)
   }
 }
 
@@ -132,72 +117,87 @@ func told(in text: String) -> [Told] {
   return found
 }
 
-/// The words of a sentence that carry its meaning and are in none of its facts, in any form.
+/// The words of a sentence that carry its meaning and are in none of these texts, in any form.
 func newWords(in sentence: String, facts: [String]) -> [String] {
   let known = facts.flatMap(told)
   return told(in: sentence).filter { word in word.carriesMeaning && !known.contains(where: word.isForm) }.map(\.word)
 }
 
-// --- Numbers
+// --- Asides
 
-private let small: [String: Double] = {
-  let units = """
-    zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen \
-    eighteen nineteen
-    """.split(separator: " ").enumerated().map { (String($1), Double($0)) }
-  let tens = "twenty thirty forty fifty sixty seventy eighty ninety".split(separator: " ").enumerated().map {
-    (String($1), Double($0 * 10 + 20))
-  }
-  return Dictionary(uniqueKeysWithValues: units + tens)
-}()
-private let scales: [String: Double] = [
-  "dozen": 12, "hundred": 100, "thousand": 1e3, "million": 1e6, "billion": 1e9, "trillion": 1e12,
-]
-private let whole: [String: Double] = ["half": 0.5, "twice": 2, "double": 2, "triple": 3]
-
-/// Every number by its value, so that "2,000", "2000" and "two thousand" are the same. "One" alone is left out, since
-/// it mostly stands for a thing: "a faulty one".
-func numbers(in text: String) -> [String] {
-  var found: [Double] = []
-  var closed = 0.0  // the "two thousand" of "two thousand and twenty five"
-  var open: Double?  // the "twenty" of it, that a "five" can still join
-  var said: [String] = []
-
-  func end() {
-    if !said.isEmpty, said != ["one"] { found.append(closed + (open ?? 0)) }
-    (closed, open, said) = (0, nil, [])
-  }
-  func joins(_ part: Double, _ more: Double) -> Bool {
-    let rest = part.truncatingRemainder(dividingBy: 100)
-    return part > 0 && (rest == 0 || more < 10 && rest.truncatingRemainder(dividingBy: 10) == 0 && rest >= 20)
-  }
-
-  let parts =
-    /(?<figure>\d{1,3}(?:[,\x{A0}\x{202F} ]\d{3})+(?!\d)(?:\.\d+)?|\d+(?:\.\d+)?)|(?<word>[^\W\d_]+)|(?<gap>[\s\-]+)|./
-  for match in text.matches(of: parts.dotMatchesNewlines()) {
-    if match.output.gap != nil { continue }
-    let word = match.output.word?.lowercased() ?? ""
-    if let figure = match.output.figure {
-      end()
-      open = Double(figure.filter { $0.isNumber || $0 == "." })
-    } else if let value = small[word] {
-      if let part = open, !joins(part, value) { end() }
-      open = (open ?? 0) + value
-    } else if let scale = scales[word.hasSuffix("s") ? String(word.dropLast()) : word] {
-      let scaled = (open ?? 1) * scale
-      if scale < 1000 { open = scaled } else { (closed, open) = (closed + scaled, nil) }
-    } else if let value = whole[word] {
-      end()
-      found.append(value)
-      continue
-    } else if word == "and", !said.isEmpty {
-      continue
-    } else {
-      end()
-      continue
+/// The ways to say a sentence without some of its asides, the shortest last. Only what is certainly an aside may go: in
+/// brackets, or after ", which" and ", who", and without a condition, a place, a time, a limit, a number, a name or a
+/// denial in it. "The pill is safe (for adults only)" stays whole.
+func withoutAsides(_ sentence: String) -> [String] {
+  let end = String(sentence.reversed().prefix { ".!?…".contains($0) }.reversed())
+  let pieces = pieces(of: String(sentence.dropLast(end.count)))
+  let asides = pieces.indices.filter { isAside(pieces, $0) }.prefix(6)
+  return (0..<(1 << asides.count)).map { choice in
+    let gone = Set(asides.indices.filter { choice >> $0 & 1 == 1 }.map { asides[$0] })
+    var kept = ""
+    for (index, piece) in pieces.enumerated() where !gone.contains(index) {
+      // "The ferry, which is new, was built": without the aside there is no comma left to make.
+      let closes = gone.contains(index - 1) && piece.hasPrefix(", ")
+      kept += closes ? " \(piece.dropFirst(2))" : piece
     }
-    said.append(word.isEmpty ? "figure" : word)
+    return kept + end
+  }.sorted { $0.count > $1.count }
+}
+
+/// A sentence cut before each comma and around each bracket.
+private func pieces(of sentence: String) -> [String] {
+  var pieces = [""]
+  for (index, character) in zip(sentence.indices, sentence) {
+    let rest = sentence[index...]
+    if rest.hasPrefix(", ") || rest.hasPrefix(" (") || sentence[..<index].hasSuffix(")") { pieces.append("") }
+    pieces[pieces.count - 1].append(character)
   }
-  end()
-  return found.map { $0 == $0.rounded() && abs($0) < 1e15 ? String(Int($0)) : String($0) }
+  return pieces
+}
+
+private func isAside(_ pieces: [String], _ index: Int) -> Bool {
+  let piece = pieces[index]
+  guard index > 0, piece.hasPrefix(" (") || piece.hasPrefix(", which ") || piece.hasPrefix(", who ") else {
+    return false
+  }
+  let limits =
+    "in|at|on|near|since|until|till|during|before|after|by|within|from|between|for|inside|outside|across|throughout"
+    + "|now|today|still|yet|already|currently|then|once|later|years?|months?|weeks?|days?|hours?|minutes?|but|except"
+    + "|although|though|however|where|whose|other|else|first|last|next"
+  let words = wordsOnly(piece)
+  let hasLimit = finds(limits, in: piece) != nil || careful.contains { finds($0.words, in: piece) != nil }
+  let hasNumberOrName =
+    told(in: piece).contains(where: \.isNumber) || words.contains { $0.contains(where: \.isUppercase) }
+  if words.isEmpty || hasLimit || hasNumberOrName { return false }
+  // What follows has to be the rest of the main statement, and not something that hangs on the aside.
+  guard index + 1 < pieces.count, !pieces[index + 1].hasPrefix(" (") else { return true }
+  let next = told(in: pieces[index + 1]).first { $0.word.contains(where: \.isLetter) }
+  return next?.kind == .verb
+}
+
+// --- Pointing back
+
+/// Whether a claim speaks of something told before it: "The company denies this.", "It can carry up to 120 cars."
+func pointsBack(_ claim: String, speaker: String) -> Bool {
+  guard let first = sentences(in: claim).first, let opening = wordsOnly(first).first?.lowercased() else { return false }
+  // "According to Bosch, its plant ...": there the speaker is what it points to.
+  let toSomeone: Set = ["it", "its", "they", "their", "them", "he", "she", "his", "her", "both"]
+  let toWhatWasSaid: Set = [
+    "this", "that", "these", "those", "such", "neither", "either", "so", "but", "however", "yet", "still", "also",
+    "instead", "then", "otherwise", "afterwards", "meanwhile", "and", "or", "nor", "therefore", "thus",
+  ]
+  if toWhatWasSaid.contains(opening) || speaker.isEmpty && toSomeone.contains(opening) { return true }
+  let bare = #"\b(?:this|that|these|those|it|them|so)(?=\s*[.,;:!?])"#
+  let answers =
+    #"\b(?:den(?:y|ies|ied)|reject\w*|disput\w+|contest\w*|refut\w+|contradict\w*|confirm\w*)"#
+    + #" (?:it|this|that|these|those|them|the (?:claims?|accusations?|allegations?|charges?|reports?|findings?))\b"#
+  return first.range(of: "\(bare)|\(answers)", options: [.regularExpression, .caseInsensitive]) != nil
+}
+
+/// Whether a claim that points back takes away from what it points to, so that this must not be told alone.
+func takesBack(_ claim: String) -> Bool {
+  let doubts =
+    #"not|never|no|only|cannot|\w+n['’]t|wrong|false|untrue|mistaken|until|but|however|den(?:y|ies|ied)|reject\w*"#
+    + #"|disput\w+|contest\w*|refut\w+|contradict\w*|doubt\w*|unclear|withdr\w+|failed|same"#
+  return finds(doubts, in: claim) != nil
 }

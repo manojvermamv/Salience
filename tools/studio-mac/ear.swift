@@ -35,7 +35,7 @@ struct Ear: StudioTool {
     return Option(settings: Settings(language: language), differs: [])
   }
 
-  func make(_ order: Order, _ settings: Settings, in folder: URL) async throws -> Made<Answer> {
+  func make(_ order: Order, _ settings: Settings, in folder: URL, as name: String) async throws -> Made<Answer> {
     let sound = try open(order.sound)
     guard await installed().contains(settings.language) else {
       throw Refusal("Writing down \(nameOf(settings.language)) is not installed on this Mac any more.")

@@ -11,6 +11,8 @@ struct Voice: StudioTool {
     let voice: String?
     let manner: String
     let speed: Double
+    let before: String
+    let after: String
   }
   struct Settings: Codable {
     let voice: String
@@ -44,6 +46,9 @@ struct Voice: StudioTool {
     }
     let voice = try voice(for: order)
     var differs: [String] = []
+    if !order.before.isEmpty || !order.after.isEmpty {
+      differs.append("It speaks this text by itself, whatever is said before and after.")
+    }
     if !order.manner.isEmpty { differs.append("It cannot change its manner of speaking, so that is left out.") }
     if withoutPictures(order.text) != order.text { differs.append("It does not speak emoji.") }
     if let wanted = order.voice, wanted != voice.identifier {
@@ -85,7 +90,7 @@ struct Voice: StudioTool {
     return voice
   }
 
-  func make(_ order: Order, _ settings: Settings, in folder: URL) async throws -> Made<NoAnswer> {
+  func make(_ order: Order, _ settings: Settings, in folder: URL, as name: String) async throws -> Made<NoAnswer> {
     let voice = try installed(settings.voice)
     let text = withoutPictures(order.text)
     let spoken = try await within(120, "The voice did not finish speaking in time.") {
@@ -97,7 +102,7 @@ struct Voice: StudioTool {
     let words = wordTimes(of: spoken, in: order.text)
     let sound = try resampled(
       stretched(spoken.samples, by: settings.speed, spoken.rate), from: spoken.rate, to: Self.rate)
-    let file = folder.appending(path: "speech.wav")
+    let file = folder.appending(path: "\(name).wav")
     try save(wav(sound, rate: Int(Self.rate)), to: file)
     func milliseconds(_ sample: Int) -> Int {
       Int((Double(sample) / spoken.rate / settings.speed * 1000).rounded())
@@ -123,7 +128,7 @@ func withoutPictures(_ text: String) -> String {
 
 struct Spoken: Sendable {
   struct Mark: Sendable {
-    let place: Int  // where in the text, in UTF-16 units
+    let place: Range<Int>  // where in the text, in UTF-16 units
     let sample: Int
   }
   var samples: [Float] = []
@@ -135,7 +140,7 @@ struct Spoken: Sendable {
 /// some twenty seconds without saying where. So a text with more than one stretch is spoken again, each part by itself.
 func speak(_ text: String, _ voice: AVSpeechSynthesisVoice) async throws -> Spoken {
   let whole = try await Speaker().speak(text, voice)
-  let restarts = zip(whole.marks, whole.marks.dropFirst()).filter { $1.sample < $0.sample }.map(\.1.place)
+  let restarts = zip(whole.marks, whole.marks.dropFirst()).filter { $1.sample < $0.sample }.map(\.1.place.lowerBound)
   if restarts.isEmpty { return whole }
   let units = Array(text.utf16)
   var joined = Spoken(rate: whole.rate)
@@ -143,7 +148,9 @@ func speak(_ text: String, _ voice: AVSpeechSynthesisVoice) async throws -> Spok
     guard to - from < units.count else { throw Refusal("The voice gave no usable word times for this text.") }
     let part = try await speak(String(decoding: units[from..<to], as: UTF16.self), voice)
     let before = joined.samples.count
-    joined.marks += part.marks.map { .init(place: $0.place + from, sample: $0.sample + before) }
+    joined.marks += part.marks.map {
+      .init(place: $0.place.lowerBound + from..<$0.place.upperBound + from, sample: $0.sample + before)
+    }
     joined.samples += part.samples
   }
   return joined
@@ -178,7 +185,8 @@ private final class Speaker: NSObject, AVSpeechSynthesizerDelegate, @unchecked S
   private func take(_ markers: [AVSpeechSynthesisMarker]) {
     for marker in markers where marker.mark == .word && marker.textRange.location != NSNotFound {
       // The offset is in bytes of 32-bit samples, whatever the buffers hold.
-      spoken.marks.append(.init(place: marker.textRange.location, sample: Int(marker.byteSampleOffset) / 4))
+      let place = marker.textRange.location..<NSMaxRange(marker.textRange)
+      spoken.marks.append(.init(place: place, sample: Int(marker.byteSampleOffset) / 4))
     }
   }
 
@@ -195,37 +203,59 @@ private final class Speaker: NSObject, AVSpeechSynthesizerDelegate, @unchecked S
 
 struct SpokenWord {
   let text: String
-  var start: Int  // in samples
-  var end: Int
+  let start: Int  // in samples
+  let end: Int
 }
 
-/// When each word of the text is heard. A word that the voice put no mark on is left out.
+/// When each word of the text is heard. The voice can put one mark on several words, as on "March 2024" and on
+/// "$3.2 million"; these share the time until the next mark, by about how long each takes to say.
 func wordTimes(of spoken: Spoken, in text: String) -> [SpokenWord] {
   let units = Array(text.utf16)
-  var starts: [Int: Int] = [:]  // of each word's first mark, by the place of the word
-  let words = wordPlaces(in: text)
+  let places = wordPlaces(in: text)
+  var starts = [Int?](repeating: nil, count: places.count)
   for mark in spoken.marks {
-    guard let word = words.last(where: { $0.lowerBound <= mark.place }), mark.place < word.upperBound else { continue }
-    starts[word.lowerBound] = min(starts[word.lowerBound] ?? .max, mark.sample)
-  }
-  var timed = words.compactMap { word in
-    starts[word.lowerBound].map {
-      SpokenWord(text: String(decoding: units[word], as: UTF16.self), start: $0, end: spoken.samples.count)
+    // A mark on words that were marked before is for the next one of them: "May" and "2021" of "May 2021".
+    if let word = places.indices.first(where: { places[$0].overlaps(mark.place) && starts[$0] == nil }) {
+      starts[word] = mark.sample
     }
   }
-  // A dash alone is marked where the word after it is, and is not heard.
-  timed = timed.enumerated().filter { index, word in
-    word.text.contains { $0.isLetter || $0.isNumber } || index + 1 < timed.count && timed[index + 1].start > word.start
-  }.map(\.element)
+  var words: [(text: String, start: Int?)] = []
+  for (index, place) in places.enumerated() {
+    let word = String(decoding: units[place], as: UTF16.self)
+    // A sign alone, as a dash, is marked where the word after it is, and then it is not heard.
+    let isHeard = starts[index].map { start in
+      starts[(index + 1)...].lazy.compactMap { $0 }.first.map { $0 > start } ?? true
+    }
+    if word.contains(where: { $0.isLetter || $0.isNumber }) || isHeard == true { words.append((word, starts[index])) }
+  }
 
-  // The marks are up to a tenth of a second off beside a pause, where the sound itself shows the start and the end.
   let sound = Loudness(spoken.samples, rate: spoken.rate)
-  for index in timed.indices { timed[index].start = sound.onset(near: timed[index].start) }
-  for index in timed.indices {
-    let next = index + 1 < timed.count ? timed[index + 1].start : spoken.samples.count
-    timed[index].end = max(timed[index].start, sound.lastHeard(from: timed[index].start, to: next))
+  var timed: [SpokenWord] = []
+  var index = 0
+  while index < words.count {
+    let mark = words[index].start ?? timed.last?.end ?? 0
+    var next = index + 1
+    while next < words.count, words[next].start.map({ $0 <= mark }) ?? true { next += 1 }
+    // The marks are up to a tenth of a second off beside a pause, where the sound itself shows the start and the end.
+    let start = max(sound.onset(near: mark), timed.last?.end ?? 0)
+    let after = next < words.count ? sound.onset(near: words[next].start!) : spoken.samples.count
+    let end = max(start, sound.lastHeard(from: start, to: after))
+    let lengths = words[index..<next].map { Double(spokenLength($0.text)) }
+    let whole = lengths.reduce(0, +)
+    var before = 0.0
+    for (word, length) in zip(words[index..<next], lengths) {
+      let from = start + Int(Double(end - start) * before / whole)
+      before += length
+      timed.append(SpokenWord(text: word.text, start: from, end: start + Int(Double(end - start) * before / whole)))
+    }
+    index = next
   }
   return timed
+}
+
+/// About how many letters are said: a figure takes a word of its own.
+private func spokenLength(_ word: String) -> Int {
+  max(1, word.reduce(0) { $0 + ($1.isNumber ? 4 : $1.isLetter ? 1 : 0) })
 }
 
 /// The words of a text as people count them: between spaces, or for a script without spaces as its readers would.

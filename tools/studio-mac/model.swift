@@ -35,8 +35,24 @@ func asking<Answer: Sendable>(
       switch error {
       case .contextSizeExceeded: throw Refusal("This is more than the model on this Mac can take in at once.")
       case .guardrailViolation, .refusal: throw Refusal("The model on this Mac declined to answer about this.")
-      default: throw Refusal("The model on this Mac did not answer.", again: .later)
+      default: throw noAnswer(error)
       }
-    }
+    } catch let refusal as Refusal {
+      throw refusal
+    } catch { throw noAnswer(error) }  // such as an answer that breaks off and cannot be read
   }
+}
+
+/// The same, for a question that has to be answered before a moment.
+func asking<Answer: Sendable>(
+  until end: ContinuousClock.Instant, _ work: @escaping @Sendable () async throws -> Answer
+) async throws -> Answer {
+  let left = (end - .now) / .seconds(1)
+  if left < 1 { throw Refusal("There was no time left to ask the model on this Mac.", again: .later) }
+  return try await asking(min(left, 90), work)
+}
+
+private func noAnswer(_ error: any Error) -> Refusal {
+  note(error)
+  return Refusal("The model on this Mac gave no clear answer.", again: .later)
 }
