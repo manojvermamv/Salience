@@ -28,7 +28,7 @@ FORBIDDEN = "The page asks programs not to read it."
 TURNED_DOWN_BEFORE = "The only claims research found were turned down before, so there is nothing new to check."
 
 
-def proof(label: str = "one_source", *others: str, blames: bool = False) -> dict[str, Any]:
+def proof(label: str = "one_source", *others: str, blames: bool = False, partly: bool = False) -> dict[str, Any]:
     verge = {"publisher": "The Verge", "address": "https://verge.example/a", "state": "read", "verdict": "supports"}
     return {
         "label": label,
@@ -46,6 +46,7 @@ def proof(label: str = "one_source", *others: str, blames: bool = False) -> dict
         ],
         "judge_id": "j",
         "blames": blames,
+        "partly_compared": partly,
     }
 
 
@@ -365,6 +366,44 @@ async def test_a_claim_that_only_the_automated_reviewer_kept_is_left_out_once_it
     assert (await env.run()).state == "completed"
 
 
+LEFT_PARTLY = "Left out one claim, because another article says something close and could not be compared with it."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["draft", "autonomous", "sandbox_publish"])
+@pytest.mark.parametrize("kept_by_ai", [False, True])
+async def test_an_automated_goal_leaves_out_claims_that_were_not_fully_compared(mode: str, kept_by_ai: bool) -> None:
+    env = await build(mode)
+    partly = env.evidence.add(WS, PROG, "Acme opened a plant.", proof=proof(partly=True))
+    if kept_by_ai:
+        await env.evidence.verify_claims(WS, PROG, [partly], "ai:fixture-approver")
+    plain = env.evidence.add(WS, PROG, "Birch sold cameras.", proof=proof())
+    cycle = await env.run()
+    assert env.evidence.verified == {plain} and env.asked == [["Birch sold cameras."]]
+    assert LEFT_PARTLY in await env.summaries(cycle)
+
+
+@pytest.mark.asyncio
+async def test_a_cycle_left_with_nothing_says_every_reason() -> None:
+    env = await build("draft")
+    env.evidence.add(WS, PROG, BRIBE, proof=proof(blames=True, partly=True))
+    env.evidence.add(WS, PROG, "Acme opened a plant.", proof=proof(partly=True))
+    cycle = await env.run()
+    assert (cycle.state, (await env.summaries(cycle))[-1]) == (
+        "held",
+        "Left out one claim that may say someone did something wrong; only a person may keep it. "
+        f"{LEFT_PARTLY} No other claim was left to use.",
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_person_may_keep_a_claim_that_was_not_fully_compared() -> None:
+    env = await build("approval")
+    env.evidence.add(WS, PROG, "Acme opened a plant.", proof=proof(partly=True))
+    (claim,) = (await env.request(await env.run())).subject["claims"]  # type: ignore[typeddict-item]
+    assert claim["sources_say"].endswith("Another article says something close to this, and they could not be compared.")
+
+
 @pytest.mark.asyncio
 async def test_claims_without_a_proof_are_asked_about_as_before() -> None:
     env = await build("draft")
@@ -440,8 +479,8 @@ GONE = "The page is no longer there."
             reading(one_source=2, partly_compared=1),
             [
                 "Read 5 of the 7 articles about the topic. Two did not allow it.",
-                "Found 2 claims in them, each from one source only. For one of them there were more passages than are "
-                "compared for one claim, so a contradiction may have been missed.",
+                "Found 2 claims in them, each from one source only. For one of them another article says something "
+                "close that could not be compared.",
             ],
         ),
         (
@@ -637,6 +676,12 @@ def test_a_record_of_reading_that_does_not_add_up_is_not_believed() -> None:
         ("one_source", {"said_by": "Acme Inc.", "published": "soon"}, "One source says this: Acme Inc."),
         ("disputed", {}, "Sources disagree about this."),
         ("not_checked", {"said_by": ""}, "This was not compared with other sources."),
+        (
+            "one_source",
+            {"partly_compared": True},
+            "One source says this: The Verge, 21 December. Another article says something close to this, and they could "
+            "not be compared.",
+        ),
         ("one_source", {"blames": True}, f"One source says this: The Verge, 21 December. {CHECK_IT}"),
         ("disputed", {"blames": True}, f"Sources disagree about this. {CHECK_IT}"),
     ],

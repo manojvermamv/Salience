@@ -669,7 +669,7 @@ class IntelligenceActivities:
             # It quotes a source's headline.
             proof = {"proof": not_checked_proof(blames=names_a_wrong(topic.claim.text, "en"))}
             proposals = [replace(topic, claim=replace(topic.claim, provenance={**topic.claim.provenance, **proof}))]
-        nothing_read = Proven((), (), 0, 0, 0, already, 0, 0, ())
+        nothing_read = Proven((), (), 0, 0, 0, already, 0, ())
         return proposals, {**_reading(nothing_read, from_pages=False), "has_judge": False}
 
     async def _record_article(self, run: CanonicalRun, article: Article, observation: dict[str, Any]) -> str:
@@ -1127,7 +1127,7 @@ def _reading(proven: Proven, *, from_pages: bool) -> dict[str, Any]:
         "not_judged": proven.not_judged,
         "already_turned_down": proven.already_turned_down,
         "not_compared": proven.not_compared,
-        "partly_compared": proven.partly_compared,
+        "partly_compared": sum(claim.partly_compared for claim in proven.claims),
     }
 
 

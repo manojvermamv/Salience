@@ -344,35 +344,100 @@ async def test_support_from_the_claims_own_group_still_counts_for_nothing() -> N
     assert (claim.label, len(claim.sources), len(judge.compared)) == ("one_source", 1, 1)
 
 
-@pytest.mark.asyncio
-async def test_other_pages_of_one_site_and_copies_by_their_words_are_not_asked_about() -> None:
-    more = [f"It makes part number {n} for cars and cameras in a hall beside the river." for n in range(4)]
-    papers = [
-        article("Orbit", PLANT, *more, address="https://orbit.example/a"),
-        article("Orbit", DENIAL, address="https://news.orbit.example/b"),
-        article("Copyist", PLANT, *more),
-    ]
-    judge = ScriptedClaimJudge("opened a chip")
-    await proved(*papers, judge=judge)
-    assert judge.compared == []
+LINES = [f"Item number {n} in the report of the city council speaks about roads and schools." for n in range(8)]
 
 
 @pytest.mark.asyncio
-async def test_every_article_gets_a_passage_before_any_gets_two_and_the_rest_are_counted() -> None:
-    between = "People came to look at it. They had lunch there. It was a cold day."
-    papers = [article("Orbit", PLANT)]
-    for n in range(1, 8):
-        lines = (f"{n}{n} people saw that Acme opened a plant.", between, f"Acme has chip plant {n}{n}.")
-        paper = article(f"Paper {n}", *lines)
-        # Two of them are taken for the claim's own source.
-        papers.append(replace(paper, calls_itself="Orbit") if n > 5 else paper)
+@pytest.mark.parametrize("how", ["one sentence turned round", "two pages of one site"])
+async def test_neither_a_copy_nor_a_page_of_the_same_site_can_hide_a_contradiction(how: str) -> None:
+    if how == "one sentence turned round":
+        papers = [article("Orbit", *LINES, PLANT), article("Herald", *LINES, DENIAL)]
+    else:
+        papers = [
+            article("Orbit", PLANT, address="https://evil.blogspot.example/a"),
+            article("Herald", DENIAL, address="https://herald.blogspot.example/a"),
+        ]
+    result = await proved(*papers, judge=ScriptedClaimJudge("opened a chip", bears=_denied))
+    assert result.copies == 1
+    assert [(claim.label, claim.sources[-1].words) for claim in result.claims] == [("disputed", DENIAL)]
+
+
+@pytest.mark.asyncio
+async def test_true_copies_cost_no_question() -> None:
+    papers = [article(f"Paper {n}", *LINES, PLANT) for n in range(6)]
     judge = ScriptedClaimJudge("opened a chip")
     result = await proved(*papers, judge=judge)
+    assert (judge.compared, [claim.partly_compared for claim in result.claims]) == ([], [False])
+
+
+@pytest.mark.asyncio
+async def test_the_closest_passage_of_every_article_comes_first_whatever_its_group() -> None:
+    between = "People came to look at it. They had lunch there. It was a cold day."
+    papers = [article("Orbit", PLANT)]
+    for n in range(1, 7):
+        lines = (f"{n}{n} people saw that Acme opened a plant.", between, f"Acme has chip plant {n}{n}.")
+        papers.append(article(f"Paper {n}", *lines))
+    # The closest of all, from an article that is taken for the claim's own source.
+    papers.append(replace(article("Herald", DENIAL), calls_itself="Orbit"))
+    judge = ScriptedClaimJudge("opened a chip")
+    await proved(*papers, judge=judge)
     ((_, passages),) = judge.compared
-    assert len(passages) == 8
-    assert sorted(passage[:2] for passage in passages[:5]) == ["11", "22", "33", "44", "55"]
-    assert sorted(passage[:2] for passage in passages[5:7]) == ["66", "77"]
-    assert result.partly_compared == 1
+    assert (len(passages), passages[0]) == (8, DENIAL)
+    assert sorted(passage[:2] for passage in passages[1:7]) == ["11", "22", "33", "44", "55", "66"]
+
+
+class _Reaches(ScriptedClaimJudge):
+    """Answers only the first passages, as the Mac's program does when its time is up."""
+
+    def __init__(self, reach: int, *words: str, **options: Any) -> None:
+        super().__init__(*words, **options)
+        self._reach = reach
+
+    async def compare(self, claim: str, passages: Sequence[str]) -> Any:
+        told = await super().compare(claim, passages)
+        return replace(told, verdicts=tuple(v if n < self._reach else "unchecked" for n, v in enumerate(told.verdicts)))
+
+
+@pytest.mark.asyncio
+async def test_support_that_came_before_the_time_was_up_does_not_confirm_a_claim() -> None:
+    papers = [article("Orbit", PLANT), article("Wired", SAME), article("Herald", DENIAL)]
+    result = await proved(*papers, judge=_Reaches(1, "opened a chip", bears=_denied))
+    (claim,) = result.claims
+    assert (claim.label, claim.partly_compared) == ("one_source", True)
+    (stored,) = proven_claims(result, {0: "e0", 1: "e1", 2: "e2"})
+    assert (stored.links, stored.claim.provenance["proof"]["partly_compared"]) == ((("e0", "supporting"),), True)
+
+
+@pytest.mark.asyncio
+async def test_a_judge_that_failed_leaves_a_mark_also_inside_the_claims_own_group() -> None:
+    papers = [replace(article("Orbit", PLANT), calls_itself="Herald"), article("Herald", DENIAL)]
+    judge = ScriptedClaimJudge("opened a chip", compare_fails=RuntimeError("x"))
+    assert [claim.partly_compared for claim in (await proved(*papers, judge=judge)).claims] == [True]
+
+
+@pytest.mark.asyncio
+async def test_only_a_close_passage_without_a_verdict_leaves_a_mark_and_never_on_a_disputed_claim() -> None:
+    far = "Its owner Acme makes a chip for cars that no other firm in the whole country has ever tried to sell."
+    unanswered = ScriptedClaimJudge("opened a chip", bears=lambda claim, passage: "unchecked")
+    result = await proved(article("Orbit", PLANT), article("Wired", far), judge=unanswered)
+    assert len(unanswered.compared) == 1
+    assert [(claim.label, claim.partly_compared) for claim in result.claims] == [("one_source", False)]
+
+    papers = [article("Orbit", PLANT), article("Herald", DENIAL), article("Wired", SAME)]
+    judge = ScriptedClaimJudge("opened a chip", bears=lambda c, p: "contradicts" if p == DENIAL else "unchecked")
+    result = await proved(*papers, judge=judge)
+    assert [(claim.label, claim.partly_compared) for claim in result.claims] == [("disputed", False)]
+
+
+@pytest.mark.asyncio
+async def test_a_close_passage_beyond_the_limit_leaves_a_mark() -> None:
+    between = "People came to look at it. They had lunch there. It was a cold day."
+    papers = [article("Orbit", PLANT, *LINES)]
+    for n in range(1, 8):
+        again = f"Page {n} adds that in Ghent Acme has a chip plant."
+        papers.append(article(f"Paper {n}", f"Page {n}: Acme opened a chip plant in Ghent.", between, again))
+    result = await proved(*papers, judge=ScriptedClaimJudge("on Monday"))
+    assert [claim.partly_compared for claim in result.claims] == [True]
 
 
 @pytest.mark.asyncio
@@ -454,8 +519,10 @@ async def test_only_sentences_that_stand_alone_in_the_goals_language_are_offered
 @pytest.mark.asyncio
 async def test_a_run_takes_twelve_claims_and_the_best_supported_come_first() -> None:
     papers = [
-        article(f"Paper {n}", *(f"Acme built {n}{m} chip plants for {name} in Ghent." for m in (1, 2, 3)))
-        for n, name in enumerate(["Audi", "Bosch", "Canon", "Dell", "Epson"])
+        article(f"Paper {n}", *(f"{name} sold {n}{m} {goods} here in Ghent." for m in (1, 2, 3)))
+        for n, (name, goods) in enumerate([
+            ("Audi", "cars"), ("Bosch", "drills"), ("Canon", "cameras"), ("Dell", "laptops"), ("Epson", "printers"),
+        ])
     ]
     papers.append(article("The Verge", PLANT))
     papers.append(article("Wired", SAME))
@@ -660,6 +727,7 @@ async def test_a_stored_claim_says_who_says_it_and_what_every_source_does() -> N
         ],
         "judge_id": "scripted-claims",
         "blames": False,
+        "partly_compared": False,
     }
 
 
@@ -707,6 +775,7 @@ def test_without_a_judge_a_claim_is_as_before_but_says_it_was_not_checked() -> N
         "sources": [],
         "judge_id": "",
         "blames": False,
+        "partly_compared": False,
     }
     blaming = [{**observations[0], "content": {"summary": BRIBE}}]
     # Nobody can be asked, so this is what the words alone tell for sure.

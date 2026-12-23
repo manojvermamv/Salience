@@ -66,6 +66,7 @@ class ClaimRecord(ClaimProof):
     contradicting: int
     compared: NotRequired[bool]  # False when there were other sources, and nobody could tell what they say of it
     blames: NotRequired[bool]  # it may say that somebody did something wrong, so only a person may keep it
+    partly_compared: NotRequired[bool]  # another article says something close to it that nobody could compare
     contradicted_by: NotRequired[list[Contradiction]]
 
 
@@ -140,6 +141,7 @@ class ReadProof(ClaimProof, total=False):
 
     compared: bool
     blames: bool
+    partly_compared: bool
     contradicted_by: list[Contradiction]
 
 
@@ -163,7 +165,7 @@ def proof_of(stored: object) -> ReadProof:
     if not is_readable:
         return ReadProof(
             label="not_checked", quote="", said_by="", published=None, address="", compared=False, blames=False,
-            contradicted_by=[],
+            partly_compared=False, contradicted_by=[],
         )
     # The claim's own source stands first.
     others = [source.get("verdict") for source in cast(list[dict[str, object]], sources)[1:]]
@@ -175,6 +177,7 @@ def proof_of(stored: object) -> ReadProof:
         address=str(texts["address"]),
         compared=not others or any(verdict != "unchecked" for verdict in others),
         blames=proof.get("blames") is True,
+        partly_compared=proof.get("partly_compared") is True,
         contradicted_by=[
             Contradiction(
                 publisher=str(source.get("publisher", "")),

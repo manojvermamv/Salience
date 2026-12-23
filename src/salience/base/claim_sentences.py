@@ -22,6 +22,7 @@ _SUBSCRIBERS = frozenset({
 })
 
 NEVER_COMPARED = "This research did not compare its claims with other sources, so a person has to check them."
+LEFT_OUT_AS_PARTLY_COMPARED = "Another article says something close to it that could not be compared."
 LEFT_OUT_AS_BLAMING = "It may say that someone did something wrong."
 _TURNED_DOWN_BEFORE = "The only claims research found were turned down before, so there is nothing new to check."
 _NO_CLAIMS = "so there were no claims to check."
@@ -81,6 +82,8 @@ def _support(claim: ClaimRecord, now: datetime) -> str:
         return _joined(f"{sources} sources that do not copy each other say this.", words)
     if label == "one_source":
         alone = "" if claim.get("compared", True) else "It could not be compared with the others."
+        if claim.get("partly_compared"):
+            alone = "Another article says something close to this, and they could not be compared."
         return _joined(f"One source says this: {who}.", alone)
     return _joined("This was not compared with other sources.", f"It is from {who}." if who else "")
 
@@ -98,6 +101,12 @@ def blaming_left_out_sentence(count: int) -> str:
     if count == 1:
         return "Left out one claim that may say someone did something wrong; only a person may keep it."
     return f"Left out {count} claims that may say someone did something wrong; only a person may keep those."
+
+
+def partly_compared_left_out_sentence(count: int) -> str:
+    """That claims were not put to the automated reviewer, because a contradiction may have been missed."""
+    claims, them = ("one claim", "it") if count == 1 else (f"{count} claims", "them")
+    return f"Left out {claims}, because another article says something close and could not be compared with {them}."
 
 
 def _read(reading: ResearchReading) -> str:
@@ -195,10 +204,7 @@ def _them(reading: ResearchReading) -> str:
 def _not_all(count: int) -> str:
     if not count:
         return ""
-    return (
-        f"For {_small(count)} of them there were more passages than are compared for one claim, so a contradiction may "
-        "have been missed."
-    )
+    return f"For {_small(count)} of them another article says something close that could not be compared."
 
 
 def _too_many(count: int) -> str:

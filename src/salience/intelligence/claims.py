@@ -133,10 +133,11 @@ def proven_claims(proven: Proven, evidence_ids: Mapping[int, str]) -> list[Claim
             ],
             "judge_id": claim.judge_id,
             "blames": claim.blames,
+            "partly_compared": claim.partly_compared,
         }
         own, *others = claim.sources
-        if claim.blames:
-            # That another source bears a charge out is not believed, so it is not counted either.
+        if claim.blames or claim.partly_compared:
+            # That another source bears it out does not confirm such a claim, so it is not counted either.
             others = [source for source in others if source.verdict != "supports"]
         claims.append(ClaimVerifier().link(
             ClaimInput(fingerprint=claim_fingerprint(claim.text), text=claim.text, provenance={"proof": proof}),
@@ -201,6 +202,7 @@ def not_checked_proof(
         "sources": [],
         "judge_id": "",
         "blames": blames,
+        "partly_compared": False,
     }
 
 

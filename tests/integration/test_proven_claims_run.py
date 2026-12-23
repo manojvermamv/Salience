@@ -140,6 +140,7 @@ async def test_a_claim_met_again_shows_what_the_latest_research_found() -> None:
         "address": "https://verge.example/",
         "compared": True,
         "blames": False,
+        "partly_compared": False,
         "contradicted_by": [],
     }
 

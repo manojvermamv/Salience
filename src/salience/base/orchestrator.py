@@ -33,10 +33,12 @@ from salience.base.budgets import (
 )
 from salience.base.claim_sentences import (
     LEFT_OUT_AS_BLAMING,
+    LEFT_OUT_AS_PARTLY_COMPARED,
     NEVER_COMPARED,
     blaming_left_out_sentence,
     left_out_sentence,
     no_claims_sentence,
+    partly_compared_left_out_sentence,
     reading_lines,
     sources_say,
 )
@@ -802,20 +804,23 @@ class Orchestrator:
             if any(c.get("label") == "not_checked" for c in unseen):
                 # An automated reviewer sees no more than the words of a claim that nothing compared.
                 approver = "person"
-            blaming = [c for c in unseen if c.get("blames")] if approver != "person" else []
-            if blaming:
+            if approver != "person":
+                reasons = _only_for_a_person(unseen)
+                for claims_left, sentence, why in reasons:
+                    told.append(
+                        NewEvent("claims_left_out", sentence, {"stage": cycle.stage, **_left_out(claims_left, why)})
+                    )
+                kept_from_ai = [c for claims_left, _, _ in reasons for c in claims_left]
                 # What only the automated reviewer kept goes back to unchecked: the brief takes every verified claim.
                 await self._evidence.unverify_claims(
-                    spec.workspace_id, spec.content_program_id, [c["claim_id"] for c in blaming if c in verified]
+                    spec.workspace_id, spec.content_program_id, [c["claim_id"] for c in kept_from_ai if c in verified]
                 )
-                unchecked = [c for c in unchecked if c not in blaming]
-                verified = [c for c in verified if c not in blaming]
-                sentence = blaming_left_out_sentence(len(blaming))
-                detail = _left_out(blaming, LEFT_OUT_AS_BLAMING)
-                if not unchecked and not verified:
-                    held = f"{sentence} No other claim was left to use."
-                    return self._held(cycle, data, held, {**detail, **extra})
-                told.append(NewEvent("claims_left_out", sentence, {"stage": cycle.stage, **detail}))
+                unchecked = [c for c in unchecked if c not in kept_from_ai]
+                verified = [c for c in verified if c not in kept_from_ai]
+                if told and not unchecked and not verified:
+                    held = " ".join([*(event.summary for event in told), "No other claim was left to use."])
+                    all_left = [left for event in told for left in event.detail["left_out"]]
+                    return self._held(cycle, data, held, {"left_out": all_left, **extra})
             claims = [_view(c, now) for c in unchecked]
             if found and not claims and not verified:
                 # Research found claims, but none can be checked or used: nothing to ask, nothing to write.
@@ -1096,6 +1101,17 @@ def _disputed_view(claim: ClaimRecord) -> DisputedClaim:
         address=claim.get("address", ""),
         contradicted_by=claim.get("contradicted_by", []),
     )
+
+
+def _only_for_a_person(claims: list[ClaimRecord]) -> list[tuple[list[ClaimRecord], str, str]]:
+    """The claims that no automated reviewer may keep, by reason: which, the timeline's line, and why for each."""
+    blaming = [c for c in claims if c.get("blames")]
+    partly = [c for c in claims if c.get("partly_compared") and not c.get("blames")]
+    reasons = [
+        (blaming, blaming_left_out_sentence(len(blaming)), LEFT_OUT_AS_BLAMING),
+        (partly, partly_compared_left_out_sentence(len(partly)), LEFT_OUT_AS_PARTLY_COMPARED),
+    ]
+    return [reason for reason in reasons if reason[0]]
 
 
 def _left_out(claims: list[ClaimRecord], why: str) -> Detail:
