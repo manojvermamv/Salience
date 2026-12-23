@@ -783,6 +783,7 @@ def test_a_claim_is_told_whole_or_left_out(program, claims, seconds, told):
         ("City bees find more kinds of flowers.", "City bees often find more kinds of flowers."),
         ("City bees always find flowers.", "City bees find flowers."),
         ("The ferry launched in 2015.", "The ferry entered service in 2015."),
+        ("Costs fell by 3.", "Costs fell by 3%."),
         ("The pictures stay on site, so hackers cannot steal them.", "The pictures stay on site."),
         # An accusation, a denial or a doubt is not a fact.
         (

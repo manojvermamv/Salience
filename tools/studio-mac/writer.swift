@@ -223,14 +223,14 @@ private func added(by line: String, to facts: [String]) async throws -> String? 
 private func quoted(_ words: [String]) -> String { words.prefix(6).map { "\"\($0)\"" }.joined(separator: ", ") }
 
 private func sameWords(_ one: String, _ other: String) -> Bool {
-  wordsOnly(one).map(plain) == wordsOnly(other).map(plain)
+  written(one) == written(other)
 }
 
 /// Whether a line is all of what it rests on, word for word. Who says it may be put in either of two ways.
 private func isWhole(_ line: String, of facts: [String]) -> Bool {
   func bare(_ text: String) -> [String] {
     let text = text.wholeMatch(of: /According to (.+?), (.+)/).map { "\($0.output.1) says: \($0.output.2)" } ?? text
-    return wordsOnly(text.replacing(#/ says that /#, with: " says: ", maxReplacements: 1)).map(plain)
+    return written(text.replacing(#/ says that /#, with: " says: ", maxReplacements: 1))
   }
   return bare(line) == facts.flatMap(bare)
 }

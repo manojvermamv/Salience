@@ -12,6 +12,13 @@ func plain(_ word: String) -> String {
   word.replacing(/['’]s?$/, with: "").replacing(/(\d)[,\x{A0}\x{202F}](?=\d)/) { $0.output.1 }.lowercased()
 }
 
+/// The words between spaces, without the marks around them. Unlike `wordsOnly` it tells 3% from 3, and $5 from €5.
+func written(_ text: String) -> [String] {
+  text.split(whereSeparator: \.isWhitespace).map {
+    plain($0.trimmingCharacters(in: CharacterSet(charactersIn: ".,;:!?…\"“”„'‘’()[]–—")))
+  }.filter { !$0.isEmpty }
+}
+
 func isNamed(_ speaker: String, in sentence: String) -> Bool {
   let words = Set(wordsOnly(sentence).map(plain))
   return wordsOnly(speaker).allSatisfy { words.contains(plain($0)) }
@@ -120,6 +127,8 @@ func told(in text: String) -> [Told] {
 /// The words of a sentence that carry its meaning and are in none of these texts, in any form.
 func newWords(in sentence: String, facts: [String]) -> [String] {
   let known = facts.flatMap(told)
+  let figures = Set(written(sentence).filter { $0.contains(/\d/) }).subtracting(facts.flatMap(written))
+  if !figures.isEmpty { return figures.sorted() }
   return told(in: sentence).filter { word in word.carriesMeaning && !known.contains(where: word.isForm) }.map(\.word)
 }
 

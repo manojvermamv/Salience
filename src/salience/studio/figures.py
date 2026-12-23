@@ -23,18 +23,16 @@ _TENS = "twenty thirty forty fifty sixty seventy eighty ninety".split()
 _SMALL |= {word: 10 * tens for tens, word in enumerate(_TENS, 2)}
 _SMALL |= {word[:-1] + "ies": 10 * tens for tens, word in enumerate(_TENS, 2)}  # "in the nineties"
 _SCALES = {"dozen": 12, "hundred": 100, "thousand": 10**3, "million": 10**6, "billion": 10**9, "trillion": 10**12}
-_PARTS = {"half": 2, "third": 3, "quarter": 4, "fourth": 4} | {
-    word: parts
-    for parts, word in enumerate("fifth sixth seventh eighth ninth tenth".split(), 5)
-} | {"hundredth": 100, "thousandth": 1000}  # fmt: skip
-_TIMES = {"twice": 2, "double": 2, "doubled": 2, "doubles": 2, "doubling": 2} | {
-    "triple": 3, "tripled": 3, "triples": 3, "tripling": 3, "quadrupled": 4,
-}  # fmt: skip
+_PARTS = {"half": 2, "third": 3, "quarter": 4, "fourth": 4, "hundredth": 100, "thousandth": 1000}
+_PARTS |= {word: parts for parts, word in enumerate("fifth sixth seventh eighth ninth tenth".split(), 5)}
+_TIMES = dict.fromkeys("twice double doubled doubles doubling".split(), 2)
+_TIMES |= dict.fromkeys("triple tripled triples tripling".split(), 3) | {"quadrupled": 4}
 
 _SIGN = "½⅓⅔¼¾⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞⅒"
 _TOKEN = re.compile(
     rf"(?P<over>(?<![\d/.])\d{{1,2}}/\d{{1,3}}(?![\d/]))"
-    rf"|(?P<figure>(?:\d{{1,3}}(?:[,\u00a0\u202f ]\d{{3}})+(?!\d)|\d+)(?:\.\d+)?)(?P<and_part>\s?[{_SIGN}])?(?P<decade>s\b)?"
+    rf"|(?P<figure>(?:\d{{1,3}}(?:[,\u00a0\u202f ]\d{{3}})+(?!\d)|\d+)(?:\.\d+)?)"
+    rf"(?P<and_part>\s?[{_SIGN}])?(?P<decade>s\b)?"
     rf"|(?P<sign>[{_SIGN}])|(?P<percent>%|(?i:per\s?cent)\b)|(?P<word>[^\W\d_]+)|(?P<gap>[\s\u00a0–—-]+)|.",
     re.DOTALL,
 )
