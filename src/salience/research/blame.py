@@ -51,6 +51,8 @@ def blames_someone(statement: str, language: str = "en") -> bool:
     words = _WORD.findall(small)
     if _with(words, WRONGS[language]) or WRONG_PHRASES[language].search(small) or _NOT_DONE.search(small):
         return True
+    if _is_in_another_language(words, language):
+        return True
     verbs = _verbs(text, language)
     harms = _with(words, HARMS[language])
     if harms and not _is_by_nature(text, harms, language):
@@ -64,6 +66,12 @@ def blames_someone(statement: str, language: str = "en") -> bool:
         re.search(r"\d", small) or MORE[language].search(small)
     )
     return not known and not is_figure
+
+
+def _is_in_another_language(words: list[str], language: str) -> bool:
+    hits = {name: sum(word in small.split() for word in words) for name, small in SMALL_WORDS.items()}
+    # One more can be chance: many small words are the same in Spanish and Portuguese.
+    return max(hits.values()) > hits[language] + 1
 
 
 def _with(words: Iterable[str], beginnings: tuple[str, ...]) -> list[str]:

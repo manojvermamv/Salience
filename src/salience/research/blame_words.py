@@ -5,7 +5,7 @@
 - `HARMS`: beginnings of words for harm that also comes from a storm, a flood or an illness, and those are `NATURE`.
   `LESS` are beginnings of words for making it less.
 - `HARMLESS`: beginnings of verbs for what anybody may do. This list decides the most: a verb that is not in it is
-  taken for blame. So leave out a verb that can also describe a wrong ("let", "kept", "invented", "recorded").
+  taken for blame. So leave out a verb that can also describe a wrong ("let", "kept", "passed", "changed").
 - `VERBS`: how the language shows that a word is a verb, for finding those that are in no list. The verb is the group,
   or all of it.
 - `NO_VERBS`: words that look like one and are none.
@@ -185,10 +185,10 @@ HARMLESS = _words(
         "hous host live lives lived work works worked suppl provid deliver offer support help protect sav "
         "treat recogni detect count need requir invest rais earn export import expect plan intend celebrat "
         "visit attract welcom teach taught study studied train learn learnt cross connect link carry carri "
-        "store generat extend expand double lies stands stood belong own owns owned stretch cover covers "
-        "covered rank top topped broadcast stream announc report estimat forecast predict call called base "
-        "based aged locat schedul creat married born return retir swim swam ran runs row photograph add "
-        "adds added serv heat cool power light print cook bake brew harvest approv adopt pass passes backed "
+        "store generat extend expand lies stands stood belong own owns owned stretch "
+        "rank top topped broadcast stream announc report estimat forecast predict call called base "
+        "based aged locat schedul creat married born return retir swim swam ran runs row photograph "
+        "serv heat cool power light print bake brew harvest approv adopt backed "
         "fund donat beat equal exceed want wants spend spends spent speak spoke spoken records. test handl "
         "ship compar order confirm stop reject",
         "de": "verkauf kauf gekauft kost eröffn öffn geöffnet wiedereröffn bau gebaut errichte beschäftig miss "
@@ -205,7 +205,7 @@ HARMLESS = _words(
         "geschützt rett gerettet erkenn erkannt braucht benötig investier verdien exportier importier plan "
         "geplant will hoff feier gefeiert besuch empfing empfäng lern gelernt lehr verbind verbund trägt "
         "trug getragen speicher erzeug läuft lief gelaufen schwamm geschwomm liegt lag steht stand gehört "
-        "kündigt angekündigt schätz rechnet zähl gezählt heirat geboren kehrt fügt druck koch back geerntet "
+        "kündigt angekündigt schätz rechnet zähl gezählt heirat geboren kehrt druck geerntet "
         "ernte beschloss beschließ beschlossen genehmig sendet gesendet gibt kommt kam gekommen bleibt "
         "blieb geblieben",
         "fr": "vend vendu achet acheté ouv ouvert rouv lanc construi bât emploi embauch recrut coût mesur pès pes "
@@ -217,39 +217,39 @@ HARMLESS = _words(
         "contien compt accueill accueil héberg habit viv vécu travaill fourni livr offr propos soutien "
         "soutenu aid protég sauv soign reconn détect besoin invest gagn export import prévoi prévu envisag "
         "espèr célébr visit attir enseign étudi appren relie reli travers transport stock produi charg "
-        "étend agrand appartien couvr couvert annonc estim cré marié né née nés retourn cour couru nag "
-        "photographi enregistr ajout serv chauff imprim cuisin cuit récolt approuv adopt finance don perd "
-        "perdu passe",
+        "étend agrand appartien annonc estim cré marié né née nés retourn cour couru nag "
+        "photographi enregistr serv chauff imprim récolt approuv adopt finance don perd "
+        "perdu ",
         "es": "vend compr abr abiert reabr inaugur lanz constru emple contrat cuest cost mid pes dur gan venc "
         "marc crec aument sub duplic triplic baj ca cay disminu redu mejor alcanz lleg recib obtuv obten "
         "public present mostr encontr hall descubr descubiert desarroll diseñ produ produj fabric plant "
-        "restaur renov repar sustitu reemplaz cambi mud viaj vol aterriz despeg empez comenz comienz termin "
+        "restaur renov repar sustitu reemplaz mud viaj vol aterriz despeg empez comenz comienz termin "
         "acab cerr cierr fusion firm acord vot elig elegid nombr convirt dirig jug cant toc escrib escrit "
         "tradu dibuj pint expon expus contien contuv acog albergu viv trabaj sumin entreg ofrec ofreci apoy "
         "ayud proteg salv trat reconoc detect necesit inver gan export import prev planea esper celebr "
         "visit atra atraj recibi enseñ estudi aprend conect un une transport almacen gener carg amplí ampli "
-        "perten cubr anunci estim cre cas nac regres corr nad fotografi grab añad sirv sirvi calient imprim "
-        "cocin cosech aprob adopt financi don perd estren mov movi tendr reun",
+        "perten anunci estim cre cas nac regres corr nad fotografi grab sirv sirvi calient imprim "
+        "cosech aprob adopt financi don perd estren mov movi tendr reun",
         "it": "vend compr apr apert riapr inaugur lanci costru impieg assum assunt cost misur pes dur vin vinc "
         "vint segn cresc cresciut aument sal salit raddopp triplic cal scend sces diminu ridu ridott "
         "miglior raggiun raggiunt ricev ottien ottenut pubblic present mostr trov scopr scopert svilupp "
-        "progett produ prodott fabbric piant restaur rinnov ripar sostitu cambi trasfer viaggi vol atterr "
+        "progett produ prodott fabbric piant restaur rinnov ripar sostitu trasfer viaggi vol atterr "
         "decoll arriv part inizi cominci termin fini chiud chius fond fus firm vot elett elegg nomin divent "
         "dirig gioc giocat cant suon scriv scritt tradu tradott disegn dipin dipint espon espost contien "
         "ospit accol accolt viv vissut lavor forni consegn offr offert sosten aiut protegg salv cura "
         "riconosc rilev invest guadagn esport import preved previst sper celebr visit attir insegn studi "
-        "impar collega un attravers trasport conserv gener ricaric ampli apparten copr copert annunci stim "
-        "cre spos nat torn corr cors nuot fotograf registr aggiun serv riscald stamp cucin raccogl raccolt "
+        "impar collega un attravers trasport conserv gener ricaric ampli apparten annunci stim "
+        "cre spos nat torn corr cors nuot fotograf registr serv riscald stamp raccogl raccolt "
         "approv adott finanzi don pers perd",
         "pt": "vend compr abr abert reabr inaugur lanç constru empreg contrat cust med pes dur ganh venc marc "
         "cresc aument sub duplic triplic baix ca cai caiu diminu reduz melhor alcanç cheg receb obtev obt "
         "public apresent mostr encontr descobr descobert desenvolv projet produz fabric plant restaur renov "
-        "repar substitu mud viaj vo voou aterr descol começ inici termin acab concluí fech fund assin acord "
+        "repar substitu viaj vo voou aterr descol começ inici termin acab concluí fech fund assin acord "
         "vot elege eleit nome torn dirig jog cant toc escrev escrit traduz desenh pint exp expõe contém "
         "acolh abrig viv trabalh fornec entreg oferec apoi ajud proteg salv trat reconhec detet precis "
         "invest ganh export import prev planej esper celebr visit atra recebe ensin estud aprend lig "
-        "transport armazen ger carreg ampli pertenc cobr anunci estim cri cas nasc regress corr nad "
-        "fotograf grav acrescent serv aquec imprim cozinh colh aprov adot financi do perd abastec fic ter "
+        "transport armazen ger carreg ampli pertenc anunci estim cri cas nasc regress corr nad "
+        "fotograf grav serv aquec imprim colh aprov adot financi do perd abastec fic ter "
         "estre",
     }
 )

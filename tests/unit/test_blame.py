@@ -74,6 +74,14 @@ BLAMES = {
 NOT_KNOWN = {
     "en": ("en", "The accountant Judith Farrow siphoned 600,000 pounds out of the charity."),
     "en beside a harmless verb": ("en", "Fennel Bank opened accounts and wangled fees out of 9,000 customers."),
+    # These verbs are harmless in most sentences, and not in all.
+    "en passed off": ("en", "Audira passed off a rival's hearing aid as its own."),
+    "en cooked": ("en", "Fennel Bank cooked its books for six years."),
+    "en covered": ("en", "Kestrel Rail covered its tracks after the crash."),
+    "es changed": ("es", "El doctor Voss cambió los resultados del estudio."),
+    "it changed": ("it", "Il dottor Voss ha cambiato i risultati dello studio."),
+    "pt changed": ("pt", "O doutor Voss mudou os resultados do estudo."),
+    "fr added": ("fr", "Le docteur Voss a ajouté douze patients à son étude."),
     "en made": ("en", "The researcher made his results prettier than they were."),
     "de": ("de", "Der Verwalter zweigte 600.000 Euro vom Konto der Stiftung ab."),
     "fr": ("fr", "La comptable a siphonné le compte de la fondation."),
@@ -160,8 +168,9 @@ def test_in_a_language_whose_words_are_not_known_everything_is_blame(language: s
 
 
 def test_the_language_given_may_be_wrong() -> None:
-    # A goal in English can have a German source. English words say nothing about it.
+    # A goal in English can have a German source. English words say nothing about it, though some look the same.
     assert blames_someone("Der Bürgermeister von Tarnow hat sich bestechen lassen.", "en")
+    assert blames_someone("Der Verwalter hat das Land der Stiftung an sich gebracht.", "en")
 
 
 def test_nothing_to_read_is_blame() -> None:
