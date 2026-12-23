@@ -141,6 +141,7 @@ async def test_a_claim_met_again_shows_what_the_latest_research_found() -> None:
         "compared": True,
         "blames": False,
         "partly_compared": False,
+        "not_compared_with": [],
         "contradicted_by": [],
     }
 
@@ -376,6 +377,105 @@ async def test_a_dispute_stays_when_a_later_cycle_does_not_come_across_it() -> N
         assert "Found one claim in them, but sources disagree about it." in _said(cycle)
         kept = "SELECT provenance->'proof'->>'label' FROM claims WHERE content_program_id = %s"
         assert await asyncio.to_thread(_one, kept, stack.program_id) == "disputed"
+
+
+HERALD = article("Herald", NO_PLANT, "Nobody in the city hall had heard of the company before.", title="No plant")
+
+
+class _Pages:
+    """A reader whose pages change between cycles, and a judge that says of the Herald what it is told to."""
+
+    def __init__(self, *articles: Article) -> None:
+        self.papers = {a.address: a for a in articles}
+        self.asked: list[str] = []
+        self.herald: Any = "unchecked"
+        self.judge = ScriptedClaimJudge(
+            "opened a chip", bears=lambda claim, passage: self.herald if NO_PLANT in passage else "supports"
+        )
+
+    async def read(self, address: str, *, title: str, feed_text: str) -> Article:
+        self.asked.append(address)
+        return self.papers[address]
+
+    def stack(self, feed: Any) -> Any:
+        return base_stack(NICHE, feed, ScriptedJudge(lambda source: True), claim_judge=self.judge, article_reader=self)
+
+
+async def _resumed(stack: BaseStack, cycle: dict[str, Any]) -> dict[str, Any]:
+    await stack.http.post(f"/v1/base/cycles/{cycle['cycle_id']}/resume")
+    await drive(stack.runtime, cycle["cycle_id"])
+    return await _shown(stack, cycle["cycle_id"])
+
+
+def _proof(program_id: str) -> dict[str, Any]:
+    return dict(_one("SELECT provenance->'proof' FROM claims WHERE content_program_id = %s", program_id))
+
+
+LEFT_PARTLY = "Left out one claim, because another article says something close and could not be compared with it."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("gone", ["its page", "the judge's answer"])
+async def test_a_claim_stays_marked_until_the_article_it_was_not_compared_with_gets_a_verdict(gone: str) -> None:
+    pages = _Pages(VERGE, HERALD, WIRED)
+    async with pages.stack(feed_of(VERGE, HERALD, WIRED)) as stack:
+        first = await _cycle(stack, "draft", video=False)
+        assert (first["state"], first["stage"]) == ("held", "evidence_gate"), _said(first)
+        if gone == "its page":
+            pages.papers[HERALD.address] = not_read("Herald", "The page is no longer there.")
+        for _ in range(2):
+            later = await _cycle(stack, "draft", video=False)
+            assert (later["state"], later["stage"]) == ("held", "evidence_gate"), _said(later)
+            assert any(LEFT_PARTLY in line for line in _said(later))
+        assert (await _resumed(stack, first))["state"] == "held"
+
+        proof = await asyncio.to_thread(_proof, stack.program_id)
+        assert (proof["label"], proof["partly_compared"]) == ("one_source", True)
+        assert proof["not_compared_with"] == [{"publisher": "Herald", "address": HERALD.address}]
+        # A person sees which article is meant, and may keep the claim.
+        asked = await _cycle(stack, "approval", video=False)
+        (claim,) = (await _request(stack, asked))["subject"]["claims"]
+        assert claim["not_compared_with"] == proof["not_compared_with"]
+        assert "Another article, from Herald, says something close to this" in claim["sources_say"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("offered", [True, False])
+@pytest.mark.parametrize(("verdict", "label"), [("supports", "confirmed"), ("contradicts", "disputed")])
+async def test_a_later_verdict_on_that_article_clears_or_disputes_the_claim(
+    offered: bool, verdict: str, label: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pages = _Pages(VERGE, HERALD, WIRED)
+    listed = [VERGE, HERALD, WIRED]
+    feed = feed_of(*listed)
+    async with pages.stack(feed) as stack:
+        first = await _cycle(stack, "draft", video=False)
+        assert first["state"] == "held", _said(first)
+        if not offered:
+            # The feed does not list the Herald's article any more, so it is read by its address.
+            monkeypatch.setattr(feed, "_client_factory", feed_of(VERGE, WIRED)._client_factory)
+        pages.herald = verdict
+        pages.asked.clear()
+        second = await _cycle(stack, "draft", video=False)
+        assert sorted(pages.asked) == sorted(a.address for a in listed)
+
+        proof = await asyncio.to_thread(_proof, stack.program_id)
+        assert (proof["label"], proof["partly_compared"], proof["not_compared_with"]) == (label, False, [])
+        state = "completed" if verdict == "supports" else "held"
+        assert second["state"] == state, _said(second)
+        assert (await _resumed(stack, first))["state"] == state
+
+
+@pytest.mark.asyncio
+async def test_what_is_still_to_be_compared_is_known_by_the_claims_words_until_a_source_contradicts_it() -> None:
+    program = await Program.new()
+    claim_id = await program.claim("one_source", (await program.article("verge"), "supporting"))
+    herald = {"publisher": "Herald", "address": HERALD.address}
+    proof = {"label": "one_source", "not_compared_with": [herald]}
+    await program.repository.record_proof(claim_id, {"proof": proof})
+    assert await program.repository.articles_to_compare(program.ids["program_id"]) == [(PLANT, [herald])]
+    await program.repository.update_claim_status(claim_id, "contradicted", 0.0)
+    assert await program.repository.articles_to_compare(program.ids["program_id"]) == []
 
 
 HEADLINE = "Alan Moxley bribed two planning officers of Ghent"

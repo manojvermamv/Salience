@@ -348,6 +348,38 @@ class IntelligenceRepository:
             )
             return [text for (text,) in cursor.fetchall()]
 
+    async def articles_to_compare(self, program_id: str) -> list[tuple[str, list[dict[str, str]]]]:
+        """The words of every claim of the program that may still be used, with the articles that say something close to
+        it and were never compared with it, as `publisher` and `address`."""
+        return await asyncio.to_thread(self._articles_to_compare, program_id)
+
+    def _articles_to_compare(self, program_id: str) -> list[tuple[str, list[dict[str, str]]]]:
+        with self._connect() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT claim_text, provenance->'proof'->'not_compared_with' FROM claims"
+                " WHERE content_program_id = %s AND verification_status NOT IN ('rejected', 'contradicted')"
+                " AND jsonb_array_length(COALESCE(provenance->'proof'->'not_compared_with', '[]')) > 0"
+                " ORDER BY updated_at DESC, id",
+                (program_id,),
+            )
+            return [(text, articles) for text, articles in cursor.fetchall()]
+
+    async def article_origin(self, program_id: str, address: str) -> dict[str, str] | None:
+        """Which source and fetch the program last got the article from, as an observation names them."""
+        return await asyncio.to_thread(self._article_origin, program_id, address)
+
+    def _article_origin(self, program_id: str, address: str) -> dict[str, str] | None:
+        with self._connect() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT research_source_id, research_fetch_id FROM research_evidence"
+                " WHERE content_program_id = %s AND source_uri = %s"
+                " AND research_source_id IS NOT NULL AND research_fetch_id IS NOT NULL"
+                " ORDER BY created_at DESC, id LIMIT 1",
+                (program_id, address),
+            )
+            row = cursor.fetchone()
+        return None if row is None else {"source_id": str(row[0]), "fetch_id": str(row[1])}
+
     async def record_proof(self, claim_id: str, provenance: dict[str, Any]) -> None:
         """Replace what an earlier run found about the claim, which `record_claim` leaves as it is. Who checked the
         claim stays."""

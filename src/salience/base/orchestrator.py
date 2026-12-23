@@ -1115,7 +1115,12 @@ def _only_for_a_person(claims: list[ClaimRecord]) -> list[tuple[list[ClaimRecord
 
 
 def _left_out(claims: list[ClaimRecord], why: str) -> Detail:
-    return {"left_out": [{"text": _short(claim["text"]), "why": why} for claim in claims]}
+    """Which claims were left out and why, each with the articles it was not compared with, if that is known."""
+    left_out: list[Detail] = [{"text": _short(claim["text"]), "why": why} for claim in claims]
+    for one, claim in zip(left_out, claims, strict=True):
+        if claim.get("not_compared_with"):
+            one["not_compared_with"] = claim["not_compared_with"]
+    return {"left_out": left_out}
 
 
 def _after(told: list[NewEvent], step: Step, extra: Detail) -> Step:
@@ -1141,6 +1146,8 @@ def _view(claim: ClaimRecord, now: datetime) -> ClaimView:
             "address": claim["address"],
             "sources_say": sources_say(claim, now),
         })
+    if claim.get("not_compared_with"):
+        view["not_compared_with"] = claim["not_compared_with"]
     return view
 
 

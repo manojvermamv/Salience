@@ -83,9 +83,18 @@ def _support(claim: ClaimRecord, now: datetime) -> str:
     if label == "one_source":
         alone = "" if claim.get("compared", True) else "It could not be compared with the others."
         if claim.get("partly_compared"):
-            alone = "Another article says something close to this, and they could not be compared."
+            alone = _not_compared([article["publisher"] for article in claim.get("not_compared_with", [])])
         return _joined(f"One source says this: {who}.", alone)
     return _joined("This was not compared with other sources.", f"It is from {who}." if who else "")
+
+
+def _not_compared(publishers: list[str]) -> str:
+    names = [name for name in dict.fromkeys(publishers) if name]
+    *others, last = names or [""]
+    listed = f"{', '.join(others)} and {last}" if others else last
+    articles = "Other articles" if others else "Another article"
+    who, say = f", from {listed}," if listed else "", "say" if others else "says"
+    return f"{articles}{who} {say} something close to this, and they could not be compared."
 
 
 def left_out_sentence(count: int) -> str:

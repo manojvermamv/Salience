@@ -13,7 +13,7 @@ import json
 from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import NAMESPACE_URL, uuid5
@@ -57,7 +57,7 @@ with workflow.unsafe.imports_passed_through():
     from salience.research.articles import Article
     from salience.research.blame import names_a_wrong
     from salience.research.claim_judge import ClaimJudge
-    from salience.research.proving import FoundSource, Proven, ReadsArticles, prove
+    from salience.research.proving import FoundSource, KnownArticle, Proven, ReadsArticles, prove
     from salience.research.relevance import RelevanceTopic
 
 
@@ -625,8 +625,15 @@ class IntelligenceActivities:
         run = await self._run()
         texts = await self._state.repository.turned_down_texts(str(run.content_program_id))
         turned_down = frozenset(map(words_of, texts))
+        to_compare: dict[str, list[KnownArticle]] = {}
+        for text, articles in await self._state.repository.articles_to_compare(str(run.content_program_id)):
+            to_compare.setdefault(words_of(text), []).extend(KnownArticle(**article) for article in articles)
         if self._state.claim_judge is None:
             proposals, reading = await self._not_checked(run, payload, turned_down)
+            for proposal in proposals:
+                # Kept for the next run that has a judge.
+                known = to_compare.get(words_of(proposal.claim.text), [])
+                proposal.claim.provenance["proof"]["not_compared_with"] = [asdict(article) for article in known]
         else:
             intent = _video_intent(payload)
             proven = await prove(
@@ -637,10 +644,11 @@ class IntelligenceActivities:
                 judge=self._state.claim_judge,
                 reader=self._state.article_reader,
                 turned_down=turned_down,
+                to_compare=to_compare,
             )
             await _end_if_asked_to_stop()
             evidence_ids = {
-                place: await self._record_article(run, article, payload["observations"][proven.found[place]])
+                place: await self._record_article(run, article, await self._found_by(run, payload, proven.found[place]))
                 for place, article in enumerate(proven.articles)
                 if article.state == "read"
             }
@@ -655,6 +663,14 @@ class IntelligenceActivities:
         reading |= {label: labels[label] for label in ("confirmed", "one_source", "disputed", "not_checked")}
         await self._checkpoint("claims.proven")
         return {**payload, "claims": claims, "research_reading": reading}
+
+    async def _found_by(self, run: CanonicalRun, payload: dict[str, Any], found: int | str) -> dict[str, Any]:
+        """The observation that an article was read for. One read again by its address has that of the earlier run."""
+        observations: list[dict[str, Any]] = payload["observations"]
+        if isinstance(found, int):
+            return observations[found]
+        origin = await self._state.repository.article_origin(str(run.content_program_id), found)
+        return origin or observations[0]
 
     async def _not_checked(
         self, run: CanonicalRun, payload: dict[str, Any], turned_down: frozenset[str]

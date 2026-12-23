@@ -384,6 +384,17 @@ async def test_an_automated_goal_leaves_out_claims_that_were_not_fully_compared(
 
 
 @pytest.mark.asyncio
+async def test_a_person_sees_which_article_a_left_out_claim_was_not_compared_with() -> None:
+    env = await build("draft")
+    herald = [{"publisher": "Herald", "address": "https://herald.example/a"}]
+    marked = {**proof(partly=True), "not_compared_with": herald}
+    env.evidence.add(WS, PROG, "Acme opened a plant.", proof=marked)
+    cycle = await env.run()
+    details = [event.detail.get("left_out") for event in await env.store.list_events(cycle.cycle_id)]
+    assert [one["not_compared_with"] for left_out in details if left_out for one in left_out] == [herald]
+
+
+@pytest.mark.asyncio
 async def test_a_cycle_left_with_nothing_says_every_reason() -> None:
     env = await build("draft")
     env.evidence.add(WS, PROG, BRIBE, proof=proof(blames=True, partly=True))
@@ -681,6 +692,21 @@ def test_a_record_of_reading_that_does_not_add_up_is_not_believed() -> None:
             {"partly_compared": True},
             "One source says this: The Verge, 21 December. Another article says something close to this, and they could "
             "not be compared.",
+        ),
+        (
+            "one_source",
+            {"partly_compared": True, "not_compared_with": [{"publisher": "Herald", "address": "h"}]},
+            "One source says this: The Verge, 21 December. Another article, from Herald, says something close to this, "
+            "and they could not be compared.",
+        ),
+        (
+            "one_source",
+            {
+                "partly_compared": True,
+                "not_compared_with": [{"publisher": name, "address": name} for name in ("Herald", "Bild", "Wired")],
+            },
+            "One source says this: The Verge, 21 December. Other articles, from Herald, Bild and Wired, say something "
+            "close to this, and they could not be compared.",
         ),
         ("one_source", {"blames": True}, f"One source says this: The Verge, 21 December. {CHECK_IT}"),
         ("disputed", {"blames": True}, f"Sources disagree about this. {CHECK_IT}"),

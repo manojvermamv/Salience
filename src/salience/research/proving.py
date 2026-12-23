@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -35,6 +35,9 @@ logger = logging.getLogger(__name__)
 ClaimLabel = Literal["confirmed", "one_source", "disputed"]
 
 _MOST_ARTICLES = 8
+# Of the articles that got no verdict in an earlier run: this many are read again before newer ones, and as many more by
+# their address. One that can never be read must not keep research from what is new.
+_MOST_READ_AGAIN = 4
 _MOST_SENTENCES = 40
 _MOST_PICKED = 3
 _MOST_CLAIMS = 12
@@ -84,6 +87,14 @@ class FoundSource:
 
 
 @dataclass(frozen=True)
+class KnownArticle:
+    """An article by its name and address, whether this run read it or not."""
+
+    publisher: str
+    address: str
+
+
+@dataclass(frozen=True)
 class SourceVerdict:
     """What one source says of a claim."""
 
@@ -110,17 +121,22 @@ class ProvenClaim:
     # hearsay for the deed too often, so no judge's word confirms such a claim, and only a person may keep it. A
     # disputed claim is offered to nobody, so nobody is asked about it.
     blames: bool = False
-    # Whether a passage that is close to the claim got no verdict, for whatever reason. It may have contradicted the
-    # claim, so such a claim is never confirmed. Never true for a disputed one, where nothing can have been missed.
-    partly_compared: bool = False
+    # The articles with a passage close to the claim that got no verdict, for whatever reason, in this run or an earlier
+    # one. It may have contradicted the claim, so such a claim is never confirmed. Empty for a disputed one, where
+    # nothing can have been missed.
+    not_compared_with: tuple[KnownArticle, ...] = ()
+
+    @property
+    def partly_compared(self) -> bool:
+        return bool(self.not_compared_with)
 
 
 @dataclass(frozen=True)
 class Proven:
-    # The articles about the topic that were asked for, the most recent first.
+    # The articles about the topic that were asked for, the most recent first, then those read again by their address.
     articles: tuple[Article, ...]
-    # For each article, which of the sources that were found it is.
-    found: tuple[int, ...]
+    # For each article, which of the sources that were found it is, or the address it was read again by.
+    found: tuple[int | str, ...]
     # How many of the articles that were read only repeat another, or go back to the same origin.
     copies: int
     # How many more there were than are read in one run.
@@ -150,6 +166,8 @@ class _Passage:
     # How many of the claim's main words it has.
     shared: int
     is_close: bool
+    # Every article that has these words.
+    said_in: frozenset[int]
     # False for one from an article that is taken for the claim's own source: it can contradict, but not support.
     is_independent: bool
 
@@ -161,23 +179,25 @@ async def prove(
     judge: ClaimJudge,
     reader: ReadsArticles | None,
     turned_down: AbstractSet[str] = frozenset(),
+    to_compare: Mapping[str, Sequence[KnownArticle]] | None = None,
     seconds: float = _SECONDS,
 ) -> Proven:
     """The claims that the sources hold, each with what the other sources say of it.
 
     Without a `reader` no page is asked for, and only what the feeds hold is used. `turned_down` are the claims a person
-    does not want, as `words_of` gives them.
+    does not want, as `words_of` gives them. `to_compare` are the articles that earlier runs could not compare with a
+    claim, by the claim's words. They are read again if they can be, and the claim stays marked until each has a
+    verdict.
     """
+    to_compare = to_compare or {}
     found = [_with_believable_date(source) for source in found]
     clock = asyncio.get_running_loop().time
     ends = clock() + seconds
-    chosen, not_considered = _most_recent(found)
-    articles = await asyncio.gather(*(_read(found[place], reader) for place in chosen))
+    chosen, not_considered = _most_recent(
+        found, {article.address for articles in to_compare.values() for article in articles}
+    )
+    articles = list(await asyncio.gather(*(_read(found[place], reader) for place in chosen)))
     read = [place for place, article in enumerate(articles) if article.state == "read"]
-    # Away from the event loop, as all work whose length a page decides.
-    numbers = await asyncio.to_thread(groups, [articles[place] for place in read])
-    group = dict(zip(read, numbers, strict=True))
-    twins = await asyncio.to_thread(_same_site_or_words, articles, read)
 
     candidates: list[_Candidate] = []
     known: set[str] = set()
@@ -185,6 +205,7 @@ async def prove(
     not_judged = 0
     picking_ends = clock() + (ends - clock()) * _SHARE_FOR_PICKING
     for place in read:
+        # Away from the event loop, as all work whose length a page decides.
         offered, unwanted = await asyncio.to_thread(_offered, articles[place].text, topic.language, turned_down)
         met |= unwanted
         picked = await _picked(judge, topic, offered, picking_ends - clock())
@@ -199,15 +220,39 @@ async def prove(
                 quote = articles[place].text[slice(*where)]
                 candidates.append(_Candidate(" ".join(quote.split()), quote, place, judge_id))
 
-    passages = [await asyncio.to_thread(_passages, candidate, articles, group, twins) for candidate in candidates]
+    where_read = {article.address: place for place, article in enumerate(articles)}
+    where_read |= {_own_address(found[source].address): place for place, source in enumerate(chosen)}
+    again: list[str] = []
+    if reader is not None:
+        # Only for claims that were met again: nothing else could come of it. Nobody judged whether such an article is
+        # about this run's topic, so no new claim is taken from it.
+        again = _to_read_again(candidates, to_compare, where_read)
+        half = (ends - clock()) / 2
+        by_address = (_read(FoundSource(address, "", "", None), reader, half) for address in again)
+        articles += await asyncio.gather(*by_address)
+        where_read |= {address: place for place, address in enumerate(again, len(chosen))}
+        read = [place for place, article in enumerate(articles) if article.state == "read"]
+    numbers = await asyncio.to_thread(groups, [articles[place] for place in read])
+    group = dict(zip(read, numbers, strict=True))
+    twins = await asyncio.to_thread(_same_site_or_words, articles, read)
+
+    earlier = [to_compare.get(words_of(candidate.text), ()) for candidate in candidates]
+    owed = [frozenset(where_read[a.address] for a in one if a.address in where_read) for one in earlier]
+    passages = [
+        await asyncio.to_thread(_passages, candidate, articles, group, twins, places)
+        for candidate, places in zip(candidates, owed, strict=True)
+    ]
     # Those that others probably speak of are compared first, since there may not be time for all.
-    pairs = zip(candidates, passages, strict=True)
-    ranked = sorted(pairs, key=lambda pair: -_likely_support(pair[0], pair[1], group))[:_MOST_CLAIMS]
+    pairs = zip(candidates, passages, earlier, strict=True)
+    ranked = sorted(pairs, key=lambda one: -_likely_support(one[0], one[1], group))[:_MOST_CLAIMS]
     claims = []
-    for later, (candidate, near) in zip(range(len(ranked) - 1, -1, -1), ranked, strict=True):
+    for later, (candidate, near, before) in zip(range(len(ranked) - 1, -1, -1), ranked, strict=True):
         kept_free = later * _BLAME_SECONDS
         seconds = ends - clock() - kept_free - _BLAME_SECONDS
-        claim = await _compared(judge, candidate, near, group, seconds)
+        claim, unanswered = await _compared(judge, candidate, near, group, seconds)
+        if claim.label != "disputed":
+            still = _still_to_compare(before, near, unanswered, articles, where_read)
+            claim = replace(claim, not_compared_with=still, label="one_source" if still else claim.label)
         if claim.label != "disputed" and (
             # Who says it is said with it, and an address can blame somebody as well as a claim.
             accuses(articles[claim.article].publisher)
@@ -217,7 +262,7 @@ async def prove(
         claims.append(claim)
     return Proven(
         articles=tuple(articles),
-        found=tuple(chosen),
+        found=(*chosen, *again),
         copies=len(read) - len(set(numbers)),
         not_considered=not_considered,
         not_judged=not_judged,
@@ -234,18 +279,38 @@ def _with_believable_date(source: FoundSource) -> FoundSource:
     return replace(source, published_at=believable_date(source.published_at.isoformat(), datetime.now(UTC)))
 
 
-def _most_recent(found: Sequence[FoundSource]) -> tuple[list[int], int]:
-    """The places of the sources to read, and how many are left. One found twice, by a feed and a search, is one."""
+def _own_address(address: str) -> str:
+    """The address as an article has it, whatever link it was found by."""
+    return plain_address(publisher_address(address) or address)
+
+
+def _most_recent(found: Sequence[FoundSource], first_of_all: AbstractSet[str]) -> tuple[list[int], int]:
+    """The places of the sources to read, and how many are left. One found twice, by a feed and a search, is one.
+
+    Those with an address in `first_of_all` get up to half of the places, however old they are.
+    """
     # A stable sort: those without a date come last, in the order they were given.
     order = sorted(range(len(found)), key=lambda place: found[place].published_at or _NO_DATE, reverse=True)
     first = {publisher_address(found[place].address) or found[place].address: place for place in reversed(order)}
     different = [place for place in order if place in first.values()]
-    return different[:_MOST_ARTICLES], max(0, len(different) - _MOST_ARTICLES)
+    wanted = [place for place in different if _own_address(found[place].address) in first_of_all][:_MOST_READ_AGAIN]
+    chosen = set([*wanted, *(place for place in different if place not in wanted)][:_MOST_ARTICLES])
+    return [place for place in different if place in chosen], len(different) - len(chosen)
 
 
-async def _read(source: FoundSource, reader: ReadsArticles | None) -> Article:
+def _to_read_again(
+    candidates: Sequence[_Candidate], to_compare: Mapping[str, Sequence[KnownArticle]], asked: Mapping[str, int]
+) -> list[str]:
+    """The addresses that these claims still have to be compared with, and that this run did not ask for yet."""
+    known = [article.address for one in candidates for article in to_compare.get(words_of(one.text), ())]
+    return [address for address in dict.fromkeys(known) if address not in asked][:_MOST_READ_AGAIN]
+
+
+async def _read(
+    source: FoundSource, reader: ReadsArticles | None, seconds: float = _READING_SECONDS
+) -> Article:
     try:
-        async with asyncio.timeout(_READING_SECONDS):
+        async with asyncio.timeout(min(seconds, _READING_SECONDS)):
             if reader is None:
                 article = await asyncio.to_thread(
                     feed_article, source.address, title=source.title, feed_text=source.feed_text
@@ -331,14 +396,19 @@ def _same_site_or_words(articles: Sequence[Article], read: Sequence[int]) -> fro
 
 
 def _passages(
-    candidate: _Candidate, articles: Sequence[Article], group: dict[int, int], twins: AbstractSet[tuple[int, int]]
+    candidate: _Candidate,
+    articles: Sequence[Article],
+    group: dict[int, int],
+    twins: AbstractSet[tuple[int, int]],
+    owed: AbstractSet[int],
 ) -> list[_Passage]:
     """What the other articles say that is close to the claim, in the order to ask: the closest passage of every article,
     then more, and the closest first each time. So a short time costs what matters least.
 
     Articles that are taken for the claim's own source are there too. That can be a mistake, or made up to hide what one
     of them says. A copy can have the one sentence that was turned round, so its closest passage is asked about, unless
-    it is the claim itself.
+    it is the claim itself. The articles in `owed` got no verdict in an earlier run: all they say that is close is asked
+    about, and before anything else.
     """
     wanted = proof.main_words(candidate.text)
     # A claim of few main words can share no more than it has.
@@ -351,19 +421,22 @@ def _passages(
             continue
         texts = proof.closest(candidate.text, articles[place].text)
         if number == own and (candidate.article, place) in twins:
-            texts = tuple(text for text in texts[:1] if words_of(text) != words_of(candidate.text))
+            texts = texts if place in owed else texts[:1]
+            texts = tuple(text for text in texts if words_of(text) != words_of(candidate.text))
         for text in texts:
             shared = len(proof.main_words(text) & wanted)
             if shared >= needed:
                 is_close = shared >= len(wanted) * _CLOSE
-                near.setdefault(text, _Passage(text, place, shared, is_close, number != own))
+                passage = near.setdefault(text, _Passage(text, place, shared, is_close, frozenset(), number != own))
+                near[text] = replace(passage, said_in=passage.said_in | {place})
     asked: set[int] = set()
+    again: list[_Passage] = []
     first: list[_Passage] = []
     more: list[_Passage] = []
     for passage in sorted(near.values(), key=lambda passage: -passage.shared):
-        (more if passage.article in asked else first).append(passage)
+        (again if passage.said_in & owed else more if passage.article in asked else first).append(passage)
         asked.add(passage.article)
-    return first + more
+    return again + first + more
 
 
 def _likely_support(candidate: _Candidate, near: Sequence[_Passage], group: dict[int, int]) -> float:
@@ -379,12 +452,12 @@ def _likely_support(candidate: _Candidate, near: Sequence[_Passage], group: dict
 
 async def _compared(
     judge: ClaimJudge, candidate: _Candidate, near: Sequence[_Passage], group: dict[int, int], seconds: float
-) -> ProvenClaim:
-    """The claim with what each other source says of it, and the label that follows."""
+) -> tuple[ProvenClaim, list[_Passage]]:
+    """The claim with what each other source says of it and the label that follows, and the passages that are close to
+    it and got no verdict."""
     shown, beyond = near[:_MOST_PASSAGES], near[_MOST_PASSAGES:]
     verdicts = await _verdicts(judge, candidate.text, [passage.text for passage in shown], seconds)
     unanswered = [passage for passage, verdict in zip(shown, verdicts, strict=True) if verdict == "unchecked"]
-    is_partly = any(passage.is_close for passage in (*unanswered, *beyond))
     by_source: dict[int, SourceVerdict] = {}
     for passage, verdict in zip(shown, verdicts, strict=True):
         number = group[passage.article]
@@ -398,17 +471,40 @@ async def _compared(
     label: ClaimLabel = "one_source"
     if "contradicts" in said:
         label = "disputed"
-    elif "supports" in said and not is_partly:
+    elif "supports" in said:
         label = "confirmed"
-    return ProvenClaim(
+    claim = ProvenClaim(
         text=candidate.text,
         quote=candidate.quote,
         label=label,
         article=candidate.article,
         sources=(SourceVerdict(candidate.article, "supports"), *others),
         judge_id=candidate.judge_id,
-        partly_compared=is_partly and label != "disputed",
     )
+    return claim, [passage for passage in (*unanswered, *beyond) if passage.is_close]
+
+
+def _still_to_compare(
+    earlier: Sequence[KnownArticle],
+    near: Sequence[_Passage],
+    unanswered: Sequence[_Passage],
+    articles: Sequence[Article],
+    asked: Mapping[str, int],
+) -> tuple[KnownArticle, ...]:
+    """The articles that could still contradict the claim: those of `earlier` runs that got no verdict in this one
+    either, then the new ones.
+
+    An article that was read, but no longer has anything close to the claim, got none: nobody knows what became of the
+    words that nobody compared.
+    """
+    close = {place for passage in near if passage.is_close for place in passage.said_in}
+    settled = close - {place for passage in unanswered for place in passage.said_in}
+    owed = [article for article in earlier if asked.get(article.address) not in settled]
+    # Not all may fit into one run, so those that nobody asked for this time are the first of the next.
+    owed.sort(key=lambda article: article.address in asked)
+    listed = {asked.get(article.address) for article in owed}
+    new = dict.fromkeys(passage.article for passage in unanswered if passage.article not in listed)
+    return (*owed, *(KnownArticle(articles[place].publisher, articles[place].address) for place in new))
 
 
 def _shortened(words: str) -> str:

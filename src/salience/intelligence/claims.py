@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from collections.abc import Set as AbstractSet
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 import hashlib
 import json
 from typing import TYPE_CHECKING, Any
@@ -134,6 +134,7 @@ def proven_claims(proven: Proven, evidence_ids: Mapping[int, str]) -> list[Claim
             "judge_id": claim.judge_id,
             "blames": claim.blames,
             "partly_compared": claim.partly_compared,
+            "not_compared_with": [asdict(article) for article in claim.not_compared_with],
         }
         own, *others = claim.sources
         if claim.blames or claim.partly_compared:
@@ -203,6 +204,7 @@ def not_checked_proof(
         "judge_id": "",
         "blames": blames,
         "partly_compared": False,
+        "not_compared_with": [],
     }
 
 

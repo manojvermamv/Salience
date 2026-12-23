@@ -32,6 +32,13 @@ class Contradiction(TypedDict):
     words: str
 
 
+class NamedArticle(TypedDict):
+    """An article, by who published it and where it is."""
+
+    publisher: str
+    address: str
+
+
 class DisputedClaim(TypedDict):
     """A claim that sources disagree about, for a person to read. Nobody can keep it."""
 
@@ -51,6 +58,7 @@ class ClaimView(ClaimProof):
     contradicting: int
     previously_reviewed_by: NotRequired[str | None]
     sources_say: NotRequired[str]  # what the proof means, as a sentence
+    not_compared_with: NotRequired[list[NamedArticle]]  # what a person should read before keeping the claim
 
 
 class ClaimRecord(ClaimProof):
@@ -67,6 +75,7 @@ class ClaimRecord(ClaimProof):
     compared: NotRequired[bool]  # False when there were other sources, and nobody could tell what they say of it
     blames: NotRequired[bool]  # it may say that somebody did something wrong, so only a person may keep it
     partly_compared: NotRequired[bool]  # another article says something close to it that nobody could compare
+    not_compared_with: NotRequired[list[NamedArticle]]  # those articles
     contradicted_by: NotRequired[list[Contradiction]]
 
 
@@ -142,6 +151,7 @@ class ReadProof(ClaimProof, total=False):
     compared: bool
     blames: bool
     partly_compared: bool
+    not_compared_with: list[NamedArticle]
     contradicted_by: list[Contradiction]
 
 
@@ -165,8 +175,9 @@ def proof_of(stored: object) -> ReadProof:
     if not is_readable:
         return ReadProof(
             label="not_checked", quote="", said_by="", published=None, address="", compared=False, blames=False,
-            partly_compared=False, contradicted_by=[],
+            partly_compared=False, not_compared_with=[], contradicted_by=[],
         )
+    known = proof.get("not_compared_with")
     # The claim's own source stands first.
     others = [source.get("verdict") for source in cast(list[dict[str, object]], sources)[1:]]
     return ReadProof(
@@ -178,6 +189,11 @@ def proof_of(stored: object) -> ReadProof:
         compared=not others or any(verdict != "unchecked" for verdict in others),
         blames=proof.get("blames") is True,
         partly_compared=proof.get("partly_compared") is True,
+        not_compared_with=[
+            NamedArticle(publisher=str(article.get("publisher", "")), address=str(article.get("address", "")))
+            for article in (known if isinstance(known, list) else [])
+            if isinstance(article, dict)
+        ],
         contradicted_by=[
             Contradiction(
                 publisher=str(source.get("publisher", "")),

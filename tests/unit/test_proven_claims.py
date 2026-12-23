@@ -26,7 +26,7 @@ from salience.intelligence.video_intent import VideoIntent
 from salience.research import proof, proving
 from salience.research.claim_judge import ClaimJudgeUnavailable, ClaimVerdict
 from salience.research.claim_words import words_of
-from salience.research.proving import FoundSource, Proven, prove
+from salience.research.proving import FoundSource, KnownArticle, Proven, prove
 from salience.research.relevance import RelevanceTopic
 from support.claim_fixtures import FORBIDDEN, ScriptedClaimJudge, ScriptedReader, article, not_read
 
@@ -440,6 +440,93 @@ async def test_a_close_passage_beyond_the_limit_leaves_a_mark() -> None:
     assert [claim.partly_compared for claim in result.claims] == [True]
 
 
+def _herald(paper: Any) -> dict[str, list[KnownArticle]]:
+    return {words_of(PLANT): [KnownArticle("Herald", paper.address)]}
+
+
+@pytest.mark.asyncio
+async def test_an_article_that_got_no_verdict_is_read_before_newer_ones() -> None:
+    herald = article("Herald", DENIAL)
+    newer = [article("Orbit", PLANT), *(article(f"Paper {n}", LINES[n % len(LINES)]) for n in range(9))]
+    judge = ScriptedClaimJudge("opened a chip", bears=_denied)
+    result = await proved(*newer, herald, judge=judge, to_compare=_herald(herald))
+    assert len(result.articles) == 8 and result.not_considered == 3
+    assert [claim.label for claim in result.claims] == ["disputed"]
+    # Without the note it is too old to be read.
+    assert [claim.label for claim in (await proved(*newer, herald, judge=judge)).claims] == ["one_source"]
+
+
+@pytest.mark.asyncio
+async def test_articles_to_compare_never_take_more_than_half_of_the_places() -> None:
+    newer = [article("Orbit", PLANT), *(article(f"Paper {n}", LINES[n % len(LINES)]) for n in range(7))]
+    old = [article(f"Old {n}", CAMERAS) for n in range(8)]
+    known = {words_of(PLANT): [KnownArticle(a.publisher, a.address) for a in old]}
+    reader = ScriptedReader(*newer, *old)
+    await prove(TOPIC, found(*newer, *old), judge=ScriptedClaimJudge("x"), reader=reader, to_compare=known)
+    asked = [address for address, *_ in reader.asked]
+    assert (len(asked), len({a.address for a in old} & set(asked))) == (8, 4)
+
+
+@pytest.mark.asyncio
+async def test_an_article_is_read_by_its_address_only_when_its_claim_is_met_again() -> None:
+    orbit, herald = article("Orbit", PLANT), article("Herald", DENIAL, CAMERAS)
+    for word, asked in (("opened a chip", 2), ("nothing", 1)):
+        reader = ScriptedReader(orbit, herald)
+        judge = ScriptedClaimJudge(word, "Birch", bears=_denied)
+        result = await prove(TOPIC, found(orbit), judge=judge, reader=reader, to_compare=_herald(herald))
+        assert len(reader.asked) == asked
+        # Nobody judged whether it is about this run's topic, so no new claim is taken from it.
+        assert len(judge.shown) == 1
+        assert result.found == (0, herald.address)[:asked]
+        assert [claim.label for claim in result.claims] == ["disputed"][: asked - 1]
+    judge = ScriptedClaimJudge("opened a chip")
+    listed = found(orbit, feed_text=" ".join([PLANT, *LINES]))
+    result = await prove(TOPIC, listed, judge=judge, reader=None, to_compare=_herald(herald))
+    # With reading off no page is asked for, and the mark stays.
+    assert (len(result.articles), [claim.partly_compared for claim in result.claims]) == (1, [True])
+
+
+@pytest.mark.asyncio
+async def test_what_got_no_verdict_before_is_asked_about_first_and_the_untried_article_is_the_next_to_be_read() -> None:
+    papers = [article("Orbit", PLANT), article("Wired", SAME), article("Herald", "Acme opened no plant in Ghent.")]
+    judge = _Reaches(1, "opened a chip")
+    (claim,) = (await proved(*papers, judge=judge, to_compare=_herald(papers[2]))).claims
+    assert [known.publisher for known in claim.not_compared_with] == ["Wired"]
+
+    gone = [KnownArticle(f"Old {n}", f"https://old{n}.example/a") for n in range(5)]
+    judge = ScriptedClaimJudge("opened a chip")
+    (claim,) = (await proved(papers[0], judge=judge, to_compare={words_of(PLANT): gone})).claims
+    assert claim.not_compared_with == (gone[4], *gone[:4])
+
+
+@pytest.mark.asyncio
+async def test_an_article_stays_noted_when_the_same_words_in_another_got_no_verdict_either() -> None:
+    papers = [article("Orbit", PLANT), article("Wired", DENIAL, CAMERAS), article("Herald", DENIAL, SENSORS)]
+    judge = ScriptedClaimJudge("opened a chip", bears=lambda claim, passage: "unchecked")
+    (claim,) = (await proved(*papers, judge=judge, to_compare=_herald(papers[2]))).claims
+    assert "Herald" in [known.publisher for known in claim.not_compared_with]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("now", [CAMERAS, "Acme will have a chip for cars soon."])
+async def test_an_article_without_the_close_words_any_more_leaves_the_mark(now: str) -> None:
+    orbit, herald = article("Orbit", PLANT), article("Herald", now)
+    judge = ScriptedClaimJudge("opened a chip")
+    (claim,) = (await proved(orbit, herald, judge=judge, to_compare=_herald(herald))).claims
+    assert (claim.label, claim.not_compared_with) == ("one_source", (KnownArticle("Herald", herald.address),))
+
+
+@pytest.mark.asyncio
+async def test_every_close_passage_of_a_copy_that_got_no_verdict_is_asked_about() -> None:
+    near = "Acme opened a chip plant in Ghent on Monday, it said."
+    orbit = article("Orbit", PLANT, address="https://herald.example/other")
+    herald = article("Herald", near, DENIAL)
+    judge = ScriptedClaimJudge("opened a chip plant in Ghent on Monday.", bears=_denied)
+    assert [c.label for c in (await proved(orbit, herald, judge=judge)).claims] == ["one_source"]
+    result = await proved(orbit, herald, judge=judge, to_compare=_herald(herald))
+    assert [claim.label for claim in result.claims] == ["disputed"]
+
+
 @pytest.mark.asyncio
 async def test_a_claim_from_a_site_whose_address_accuses_somebody_counts_as_blame() -> None:
     paper = article("voltway-steals.com", PLANT, address="https://voltway-steals.com/a")
@@ -728,6 +815,7 @@ async def test_a_stored_claim_says_who_says_it_and_what_every_source_does() -> N
         "judge_id": "scripted-claims",
         "blames": False,
         "partly_compared": False,
+        "not_compared_with": [],
     }
 
 
@@ -776,6 +864,7 @@ def test_without_a_judge_a_claim_is_as_before_but_says_it_was_not_checked() -> N
         "judge_id": "",
         "blames": False,
         "partly_compared": False,
+        "not_compared_with": [],
     }
     blaming = [{**observations[0], "content": {"summary": BRIBE}}]
     # Nobody can be asked, so this is what the words alone tell for sure.
