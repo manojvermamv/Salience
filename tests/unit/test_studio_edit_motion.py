@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import random
 import tracemalloc
+from math import pi, sin
 
-from salience.studio.edit.motion import PICTURE_BYTES, stops
+import pytest
+
+from salience.studio.edit.motion import PICTURE_BYTES, SIDE, stops
 
 
 def grainy(count: int, *, grain: int = 2) -> list[bytes]:
@@ -44,6 +47,33 @@ def test_something_that_swings_back_to_the_same_place_moves() -> None:
         pictures = lamp(pictures, begins, begins + 8)
 
     assert stops(pictures, 640).longest < 22
+
+
+def swinging(count: int, reach: float, every: float, stop: tuple[int, int] = (0, 0)) -> list[bytes]:
+    """A bright thing that goes `reach` squares to each side and back, once in so many pictures. In `stop` it rests."""
+    pictures = []
+    for at in range(count):
+        when = stop[0] if stop[0] <= at < stop[1] else at
+        left = SIDE / 2 - 6 + reach * sin(2 * pi * when / every)
+        row = [60 + round(150 * max(0.0, min(1.0, x + 1 - left, left + 12 - x))) for x in range(SIDE)]
+        view = b"".join(bytes(row) if 20 <= y < 40 else bytes([60] * SIDE) for y in range(SIDE))
+        pictures.append(view * (PICTURE_BYTES // len(view)))
+    return pictures
+
+
+@pytest.mark.parametrize(
+    ("reach", "every"),
+    [(1.0, 24), (8.0, 30), (2.5, 48), (15.0, 72)],
+    ids=["a head that nods", "a hammer", "push-ups", "a swing"],
+)
+def test_someone_who_goes_back_and_forth_moves(reach: float, every: float) -> None:
+    pictures = swinging(120, reach, every)
+
+    assert stops(pictures, 1280).total <= 0.15 * len(pictures)
+
+
+def test_a_rest_between_two_swings_is_still_found() -> None:
+    assert stops(swinging(120, 8.0, 30, stop=(40, 70)), 1280).longest >= 24
 
 
 def test_a_still_picture_is_still_from_its_first_picture_to_its_last() -> None:
