@@ -415,6 +415,13 @@ def test_an_article_in_a_language_the_model_does_not_know_is_not_an_empty_pick(j
     assert pick_fails(judge, SWAHILI, language="en")
 
 
+@pytest.mark.parametrize("language", ["no", "nn", "nb"])
+def test_norwegian_is_known_by_each_of_its_codes(judge, language):
+    # Apple's list has only the last.
+    article = ["Kampen var jevn helt til slutten.", "Voltway solgte 41 000 varebiler i fjor, en femdel mer enn året før."]
+    assert not pick_fails(judge, article, language=language)
+
+
 def test_a_passage_in_a_language_the_model_does_not_know_is_unchecked(judge):
     claim = "Norvane has begun selling a chip that runs AI without a network."
     assert compare(judge, claim, [" ".join(SWAHILI)]) == ["unchecked"]

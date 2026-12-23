@@ -170,9 +170,10 @@ func isNamed(_ said: [String], in sentence: String) -> Bool {
     && (!hasCapitals || name.contains(where: \.isUppercase))
 }
 
-/// Whether the model is made for a language, by its code.
+/// Whether the model is made for a language, by its code. Apple lists Norwegian only as "nb".
 func isKnown(_ language: String) -> Bool {
-  let code = Locale.Language(identifier: language).languageCode?.identifier
+  var code = Locale.Language(identifier: language).languageCode?.identifier
+  if code == "no" || code == "nn" { code = "nb" }
   return code != nil && model.supportedLanguages.contains { $0.languageCode?.identifier == code }
 }
 

@@ -13,6 +13,15 @@ NAMED = {
     "a place that acts": ("en", "Last year Portugal sold more cork than ever."),
     "letters": ("en", "BASF cut 400 jobs at its largest plant."),
     "a capital inside": ("en", "OpenChip sells a model that runs on phones."),
+    "a first word": ("en", "Voltway sold 41,000 vans last year, a fifth more than the year before."),
+    "a first word with an apostrophe": ("en", "Audira's new plant makes 4,000 hearing aids a day."),
+    "a name after a place": ("en", "On Tuesday in Berlin, Norvane showed a chip that needs no network."),
+    "names after a place": ("en", "Two retailers in Japan, Hoshino Mart and Kitano, have tested the cameras since May."),
+    "a German first word": ("de", "Voltway verkaufte im vergangenen Jahr 41.000 Lieferwagen."),
+    "a French first word": ("fr", "Voltway a vendu 41 000 camionnettes l'an dernier."),
+    "a Spanish first word": ("es", "Voltway vendió 41.000 furgonetas el año pasado."),
+    "an Italian first word": ("it", "Voltway ha venduto 41.000 furgoni l'anno scorso."),
+    "a Portuguese first word": ("pt", "Voltway vendeu 41.000 furgonetas no ano passado."),
     "a body": ("en", "About 21,000 wolves live there, according to the European Union."),
     "a German firm": ("de", "Die Fennel Bank wurde am Montag bestraft."),
     "a German title and name": ("de", "Am Dienstag trat Bürgermeister Huber zurück."),
@@ -34,7 +43,13 @@ NOT_NAMED = {
     "a nationality": ("en", "The German company said profits rose."),
     "an office without a name": ("en", "On Friday the Prime Minister signed the law."),
     "common letters": ("en", "The CEO said the AI model would be sold on CDs."),
-    "a first word": ("en", "Analysts expect the figure to double by May."),
+    "a common first word": ("en", "Yesterday the figure doubled for the third time."),
+    "a first word for how many": ("en", "Most of them went to parcel firms."),
+    "a German common first word": ("de", "Gestern wurde die Fabrik geschlossen."),
+    "a French common first word": ("fr", "Hier, la société a fermé son usine."),
+    "a Spanish common first word": ("es", "Ayer la empresa cerró la fábrica."),
+    "an Italian common first word": ("it", "Ieri la società ha chiuso la fabbrica."),
+    "a Portuguese common first word": ("pt", "Ontem a empresa fechou a fábrica."),
     "I": ("en", "Last year I sold 300 jars."),
     "after a quotation mark": ("en", "The coach said: “Everybody played well on Saturday.”"),
     "a headline": ("en", "Five Habits That Give Job Seekers An Edge"),
@@ -59,23 +74,19 @@ def test_what_names_nobody_is_seen_too(name: str) -> None:
     assert not names_someone(sentence, [sentence], language)
 
 
-def test_a_first_word_is_a_name_when_the_article_uses_it_as_one() -> None:
-    # Every sentence begins with a capital, so the first word alone proves nothing.
-    sentence = "Norvane sold 3 million chips last year."
-    assert not names_someone(sentence, [sentence, "Its rivals sold fewer."], "en")
-    assert names_someone(sentence, [sentence, "Buyers waited months for a chip from Norvane."], "en")
-
-
 def test_a_first_word_that_is_also_an_ordinary_word_is_not_a_name() -> None:
     article = ["Workers stopped on Monday.", "The union Workers United called it a success.", "Other workers went home."]
     assert not names_someone(article[0], article, "en")
 
 
-def test_a_german_word_is_a_name_when_the_article_never_puts_an_article_before_it() -> None:
-    firm = "Norvane verkaufte letztes Jahr drei Millionen Chips."
-    assert names_someone(firm, [firm, "Kunden warteten Monate auf Chips von Norvane."], "de")
+def test_a_german_word_that_the_article_uses_as_a_noun_is_not_a_name() -> None:
+    # A noun has a capital too, but it also stands behind an article or an adjective.
     noun = "Holz wurde letztes Jahr teurer."
     assert not names_someone(noun, [noun, "Bauern verkaufen Holz.", "Das Holz kommt aus dem Süden."], "de")
+    firm = "Norvane verkaufte letztes Jahr drei Millionen Chips."
+    assert names_someone(firm, [firm, "Kunden warteten Monate auf Chips von Norvane."], "de")
+    # The verb often stands before the name.
+    assert names_someone(firm, [firm, "Im Mai eröffnete Norvane ein zweites Werk."], "de")
 
 
 @pytest.mark.parametrize("language", ["en-GB", "EN", "en_US"])

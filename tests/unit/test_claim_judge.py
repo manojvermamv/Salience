@@ -166,6 +166,21 @@ async def test_a_sentence_that_names_nobody_is_not_offered_and_the_others_keep_t
 
 
 @pytest.mark.asyncio
+async def test_a_short_article_that_names_its_subject_only_at_the_start_is_judged(tmp_path: Path) -> None:
+    article = (
+        "Voltway sold 41,000 vans last year, a fifth more than the year before.",
+        "Most of them went to parcel firms.",
+        "Voltway employs 6,200 people.",
+        "The vans cost 38,000 euros each.",
+    )
+
+    picked = await CommandClaimJudge(answering(tmp_path, PICKED | {"numbers": [1, 2]})).pick(TOPIC, article)
+
+    assert request(tmp_path)["sentences"] == [article[0], article[2]]
+    assert picked == Picked(judge_id="test-judge", numbers=(1, 3))
+
+
+@pytest.mark.asyncio
 async def test_an_article_that_names_nobody_starts_nothing(tmp_path: Path) -> None:
     judge = CommandClaimJudge(answering(tmp_path, PICKED))
 

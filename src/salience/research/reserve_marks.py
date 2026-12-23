@@ -3,7 +3,7 @@
 Each language has four lists, from the greatest distance to a fact to the smallest:
 
 - `doubted`: somebody is accused or suspected of it, or denies it, or it is a rumour.
-- `open`: it may happen or be so, is feared, planned, expected, asked for, or hangs on a condition.
+- `open`: it may happen or be so, is feared, planned, expected, asked for, somebody's view, or hangs on a condition.
 - `coming`: it is said to happen later.
 - `told`: it is passed on as somebody's words.
 
@@ -12,7 +12,8 @@ are only ever taken as a sign that something was held back, never as proof that 
 
 No list can hold every way of saying this, so a text without a mark is not proof of a fact.
 
-An entry is a regular expression for whole words. Text is matched with single spaces; "~" stands for a few words in between.
+An entry is a regular expression for whole words. Text is matched with single spaces; "~" stands for a few words in between and "@"
+for the start of a sentence.
 """
 
 from __future__ import annotations
@@ -47,7 +48,7 @@ SURE: Marks = {
             seek(?:s|ing)? to|sought to|expect\w*|forecast\w*|predict\w*|projected|anticipat\w*|propos\w+|promis\w*
             pledg\w*|vow(?:s|ed|ing)?|agree(?:s|d)? to|ought to
             (?:is|are|was|were|be|looks?|seems?) (?:~ )?(?:due|set|scheduled|supposed|meant|slated|poised|about|ready|bound) to
-            on (?:course|track|schedule) (?:to|for)|barring|assuming|on the (?:verge|brink|cusp) of|close to \w+ing
+            brac(?:es?|ed|ing) (?:~ )?for|pencil\w* in|on (?:course|track|schedule) (?:to|for)|barring|assuming|on the (?:verge|brink|cusp) of|close to \w+ing
             (?:has|have|had) yet to|prepar(?:es|ed|ing) (?:to|for)|appl(?:y|ies|ied|ying) (?:to|for)|in theory|on paper
             signs? (?:that|of)|under (?:a|the) (?:bill|proposal|draft|deal)
             """,
@@ -171,6 +172,10 @@ LOOSE: Marks = {
             (?:is|are|was|were) (?:~ )?(?:false|untrue|wrong|not true)
             """,
         "open": r"""
+            in (?:~ )?(?:view|opinion|eyes|words|telling|judge?ment|estimation) of
+            in (?:his|her|their|its|my|our|\w+'s) (?:view|opinion|eyes|words|telling|judge?ment|estimation)
+            by (?:~ )?(?:account|reckoning|telling)|as far as|to hear ~ tell it|as ~ (?:sees?|tells?|puts?|ha(?:s|ve)) it
+            @(?:for|to) (?:the (?!first|second|third|last|past|next|time|year|week|month|whole|rest|moment)|many |most |some |critics |(?-i:[A-Z])\w+)[^,.:]{0,60}[,:]
             (?:an?|the|its|their|his|her|under|new|draft) (?:\w+ )?plans?|planned|planning|risk(?:s|ed|ing)?|concerns?
             talks|look(?:s|ed|ing) (?:at|into)|explor(?:es|ing)|suggest\w*|should|drafts?|bids?
             call(?:s|ed|ing)? (?:~ )?(?:on|for)|ask(?:s|ed|ing)? (?:~ )?(?:to|for|if)|urg(?:es|ed|ing)|demand\w*
@@ -182,7 +187,7 @@ LOOSE: Marks = {
             tomorrow|(?:next|later this) (?:week|month|year|spring|summer|autumn|fall|winter|quarter|january|may)
             """,
         "told": r"""
-            reports?|heard|in (?:his|her|their|its) (?:view|opinion|words)
+            reports?|heard
             \w+ that (?:the|an?|its?|he|she|they|his|her|their|there|\d+|(?-i:[A-Z])\w*)
             """,
     },
@@ -192,6 +197,9 @@ LOOSE: Marks = {
             gesucht
             """,
         "open": r"""
+            nach (?:~ )?(?:meinung|überzeugung|einschätzung|darstellung|lesart|eindruck|dafürhalten)|aus (?:der )?sicht|geht es (?:~ )?nach
+            @(?!mit|seit|erst|jetzt|nicht|selbst|fast|dort|heut|laut|weit|einst|zuletzt|rund)\w+t (?:es|man|sich|der|die|das|den|dem|ein\w*|kein\w*) [^.]{3,80}?,
+            @für (?:die|den|das|viele|manche|einige|(?-i:[A-ZÄÖÜ])\w+) (?:~ )?(?:ist|sind|steht|gilt|war|bleibt)
             wenn|wohl|prüf\w*|plan|pläne\w*|angst|sorge\w*|risik\w*|forder\w*|bitte\w*|streb\w*|kündig\w*|ankündig\w*
             angekündigt|verhand\w*|hängt|prognos\w*|rechne\w*|sieht ~ vor|ziel\w*|versuch\w*|scheint|scheinen
             vor dem aus|berät|berat\w*|verlang\w*|diskut\w*
@@ -199,7 +207,9 @@ LOOSE: Marks = {
         "coming": r"""
             wird|werden|werde|morgen|(?:nächst|kommend)\w* (?:woche|monat|jahr|quartal|frühjahr|sommer|herbst|winter)
             """,
-        "told": r"habe|sei|seien|hätte\w*|wäre\w*|gegenüber|bericht\w*|\w+,? dass",
+        "told": r"""
+            habe|sei|seien|hätte\w*|wäre\w*|gegenüber|bericht\w*|\w+,? dass
+            """,
     },
     "fr": {
         "doubted": r"""
@@ -207,6 +217,8 @@ LOOSE: Marks = {
             recherchée?s? pour
             """,
         "open": r"""
+            @à (?:l'en |les en |en )?\w+(?:er|ir|re)|de l'avis d\w*|de l'aveu|aux dires|au dire|à l'en croire
+            @pour (?!la (?:première|deuxième|dernière|seconde)|le moment|l'instant|l'heure|l'année)(?:les |le |la |l'|beaucoup|certains |nombre |(?-i:[A-ZÀ-Ý])\w+)[^,.:]{0,60}[,:]
             si|s'ils?|étudi\w*|plans?|comptent?|entend\w*|doi(?:t|vent)|demand\w*|appel\w*|vis(?:e|ent) à|cherch\w* à
             objectif\w*|annonc\w*|négoci\w*|tent(?:e|ent|é|er) de|réfléchi\w*|réclam\w*|débat\w*|peu(?:t|vent)
             \w+(?:er|ir|dr|tr|vr|rr)(?:ait|aient)
@@ -223,24 +235,32 @@ LOOSE: Marks = {
             tribunal\w*|juzgad\w*
             """,
         "open": r"""
+            a (?:~ )?(?:juicio|ojos|entender|decir) de\w*|en (?:~ )?(?:opinión|palabras|boca) de\w*|si (?:creemos|hacemos caso)
+            @para (?!el (?:año|verano|invierno|otoño|mes|fin)|la (?:primera|próxima|temporada|primavera))(?:los |las |el |la |muchos |algunos |(?-i:[A-ZÀ-Ý])\w+)[^,.:]{0,60}[,:]
             si|plan(?:es)?|posible\w*|considera\w*|estudia\w*|preocup\w*|busca\w*|pid\w+|puede\w*|debe\w*|proyect\w*
             negocia\w*|objetivo\w*|anunci\w*|riesgo\w*|reclam\w*|debat\w*
             """,
         "coming": r"""
             próxim\w*|mañana|(?!(?:mayor|minor|bater|categor|librer|ingenier|teor|auditor|tesorer)ía)\w+ría[ns]?
             """,
-        "told": r"de acuerdo con|cuenta\w*|añad\w*|\w+ que (?:el|la|los|las|una?|su|sus|se|(?-i:[A-Z])\w*)",
+        "told": r"""
+            de acuerdo con|cuenta\w*|añad\w*|\w+ que (?:el|la|los|las|una?|su|sus|se|(?-i:[A-Z])\w*)
+            """,
     },
     "it": {
         "doubted": r"""
             indagin\w*|inchiest\w*|process\w*|voci|contest\w*|fals\w+|respin\w*|arrest\w*|fermat\w*|tribunale
             """,
         "open": r"""
+            a (?:~ )?(?:parere|giudizio|avviso|dire) d\w*|ad (?:avviso|opinione) d\w*|nell'opinione|nelle parole|@a[d]? (?:~ )?\w+(?:are|ere|ire)
+            @per (?!la (?:prima|seconda|terza|prossima)|il (?:momento|mese|\d))(?:i |gli |le |il |la |molti |alcuni |l'\w+|(?-i:[A-ZÀ-Ý])\w+)[^,.:]{0,60}[,:]
             se|possibil\w*|valut\w*|pian[oi]|programm\w*|punta\w* a|chied\w*|chiest\w*|progett\w*|trattativ\w*|può
             possono|deve|devono|obiettiv\w*|annunci\w*|discut\w*|dibatt\w*
             """,
         "coming": r"prossim\w*|domani|entro",
-        "told": r"detto|comunica\w*|aggiun\w*|\w+ che (?:il|lo|la|i|gli|le|un\w*|si|l'\w+|(?-i:[A-Z])\w*)",
+        "told": r"""
+            detto|comunica\w*|aggiun\w*|\w+ che (?:il|lo|la|i|gli|le|un\w*|si|l'\w+|(?-i:[A-Z])\w*)
+            """,
     },
     "pt": {
         "doubted": r"""
@@ -248,6 +268,8 @@ LOOSE: Marks = {
             procurad[oa]s?
             """,
         "open": r"""
+            n[ao] (?:~ )?(?:opinião|visão|parecer|ótica) d\w*|aos olhos d\w*|nas palavras d\w*|@a (?:~ )?\w+(?:ar|er|ir) (?:em|n[ao]s?|por|pel[ao]s?|o|a|os|as)
+            @para (?!a (?:primeira|próxima)|o (?:ano|verão|inverno|mês|fim))(?:os |as |o |a |muitos |alguns |(?-i:[A-ZÀ-Ý])\w+)[^,.:]{0,60}[,:]
             se|caso|plano\w*|pode\w*|possíve\w*|avali\w*|estuda\w*|considera\w*|visa\w*|ped(?:e|em|iu|iram)|busca\w*
             negocia\w*|objetivo\w*|anunci\w*|risco\w*|reivindic\w*|debat\w*
             """,

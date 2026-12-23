@@ -73,6 +73,26 @@ DROPPED = {
         "An inquiry is looking at whether the mayor of Tarnow took bribes.",
         "The mayor of Tarnow took bribes, and the trial was short.",
     ),
+    "according to somebody, and will": ("According to a union, the Leeds factory will close in June.", "The Leeds factory will close in June."),
+    "said, and would": ("Paula Stroud told her staff that she would leave Meridian Rail.", "Paula Stroud will leave Meridian Rail."),
+    "pencilled in": ("Audira has pencilled in the opening of a factory in Vietnam.", "Audira has opened a factory in Vietnam."),
+    "bracing for": ("Elmwick is bracing for floods to cut off the town by Thursday.", "Floods cut off the town of Elmwick."),
+    "braced for": ("Lind was braced for the loss of 400 jobs at the mill.", "Lind lost 400 jobs at the mill."),
+    "if somebody is right": ("If the neighbours are right, the kennel owner starved his dogs.", "The kennel owner starved his dogs."),
+    "in the view of": ("In the view of the residents, the bridge at Lind is unsafe.", "The bridge at Lind is unsafe."),
+    "for somebody": ("For the residents of Lind, the case is clear: the mill poisoned the river.", "The mill poisoned the river at Lind."),
+    "de geht es nach": ("Geht es nach dem Vorstand, schließt Voltway das Werk in Leeds im Herbst.", "Voltway schließt das Werk in Leeds im Herbst."),
+    "de glaubt man": ("Glaubt man den Nachbarn, hat der Züchter seine Hunde hungern lassen.", "Der Züchter hat seine Hunde hungern lassen."),
+    "de aus sicht": ("Aus Sicht der Anwohner ist die Brücke in Kiel nicht sicher.", "Die Brücke in Kiel ist nicht sicher."),
+    "fr à en croire": ("À en croire un syndicat, l'usine de Dreux fermera en juin.", "L'usine de Dreux fermera en juin."),
+    "fr pour": ("Pour les riverains, le pont de Dreux n'est pas sûr.", "Le pont de Dreux n'est pas sûr."),
+    "es a juicio de": ("A juicio de los vecinos, el puente de Vigo no es seguro.", "El puente de Vigo no es seguro."),
+    "es si creemos": ("Si creemos a los vecinos, el puente de Vigo no es seguro.", "El puente de Vigo no es seguro."),
+    "it stando a": ("Stando ai residenti, il ponte di Bari non è sicuro.", "Il ponte di Bari non è sicuro."),
+    "it a parere di": ("A parere dei residenti, il ponte di Bari non è sicuro.", "Il ponte di Bari non è sicuro."),
+    "pt segundo": ("Segundo os moradores, a ponte de Braga não é segura.", "A ponte de Braga não é segura."),
+    "pt na opinião de": ("Na opinião dos moradores, a ponte de Braga não é segura.", "A ponte de Braga não é segura."),
+    "pt terá": ("A empresa terá vendido os dados dos clientes.", "A empresa vendeu os dados dos clientes."),
     "told in a that-clause": ("Rivals hint that the broker traded on inside tips.", "The broker traded on inside tips."),
     "de told in a that-clause": ("Es gibt Hinweise, dass der Makler Insiderwissen genutzt hat.", "Der Makler hat Insiderwissen genutzt."),
     "fr told in a that-clause": ("Des indices laissent penser que le courtier a trompé ses clients.", "Le courtier a trompé ses clients."),
@@ -122,16 +142,30 @@ DROPPED = {
 # (what was said, what is stated): nothing is lost here.
 KEPT = {
     "both plain": ("Voltway shut its Leeds factory on Friday, and 300 people lost their jobs.", LEEDS),
+    "for three years": ("For three years the mill in Lind made flour for the whole county.", "The mill in Lind made flour for the whole county."),
+    "for the first time": ("For the first time since 1994, trains crossed the bridge at Lind.", "Trains crossed the bridge at Lind."),
+    "in a place": ("In Leeds, the last van left the factory in October.", "The last van left the factory in Leeds in October."),
+    "de mit": ("Mit der letzten Schicht endete im Oktober die Arbeit im Werk Kiel, die Tore sind zu.", "Im Oktober endete die Arbeit im Werk Kiel."),
+    "fr pour la première fois": ("Pour la première fois depuis 1994, des trains ont franchi le pont de Dreux.", "Des trains ont franchi le pont de Dreux."),
+    "es para la temporada": ("Para el verano de 2024, el hotel de Vigo ya tenía 300 camas.", "El hotel de Vigo tenía 300 camas."),
+    "a plan with a hope about something else": (
+        "Corvid Labs plans to float in New York next year, and hopes to raise 700 million dollars.",
+        "Corvid Labs plans to go public in New York next year.",
+    ),
     "the same words": ("Prosecutors accuse the mayor of taking bribes.", "Prosecutors accuse the mayor of taking bribes."),
     "another word for the charge": (
-        "The mayor of Tarnow took bribes from a builder, prosecutors allege in an indictment filed on Monday.",
+        "The mayor of Tarnow took bribes from a builder, prosecutors allege.",
         "The mayor of Tarnow is accused of taking bribes from a builder.",
     ),
     "another word for the plan": ("Voltway is to shut its factory in Leeds.", "Voltway plans to close its factory in Leeds."),
     "less sure than was said": ("Voltway plans to close its factory in Leeds.", "Voltway could close its factory in Leeds."),
-    "who said it is left out of a plan": ("Voltway will close its factory in Leeds, its chief said.", "Voltway will close its factory in Leeds."),
-    "a charge and what else comes with it": (
-        "Prosecutors accuse the banker of deceiving 40 pensioners, which he denies; the trial is due to open in May.",
+    "a condition the other way round": (
+        "If the authority approves the deal, Telvia and Comnet will merge and become the largest phone company in Lind.",
+        "Telvia and Comnet will merge if the authority approves the deal.",
+    ),
+    "a warning": ("Engineers warned that the dam at Orrin might overflow.", "The dam at Orrin could overflow if it rains."),
+    "a charge and what is to come": (
+        "Prosecutors accuse the banker of deceiving 40 pensioners, and the hearing is due to open in May.",
         "The banker is accused of deceiving 40 pensioners.",
     ),
     "a plain text told as somebody's words": ("The driver was drunk.", "The driver was drunk, police said."),
@@ -143,14 +177,13 @@ KEPT = {
     "goals in a match": ("Both goals in the final came from Nadia Ferro.", "Nadia Ferro scored twice in the final."),
     "a program that plans": ("A fault in the program that plans its crews kept Corvair's planes on the ground.", "A software fault grounded Corvair's planes."),
     "measured, not told": ("The sea at Port Anselm has risen by 14 centimetres, according to the tide gauge.", "The sea at Port Anselm has risen by 14 centimetres."),
-    "would, told in the past": ("Paula Stroud told her staff that she would leave Meridian Rail in June.", "Paula Stroud will leave Meridian Rail in June."),
+    "would, told in the past": (
+        "Paula Stroud told her staff that she would leave Meridian Rail in June.",
+        "Paula Stroud will leave Meridian Rail in June, she said.",
+    ),
     "few small words": (
         "In Norland people now buy more vinyl records than CDs: 1.1 million records were sold last year, against 900,000 CDs.",
         "Sales of vinyl records passed those of CDs in Norland.",
-    ),
-    "a number at the end": (
-        "The limit in Tarnow is now 30 kilometres an hour instead of 50. Police could hand out fines from June.",
-        "Tarnow cut the limit to 30 kilometres an hour.",
     ),
     "de sooner": ("Das Werk in Leipzig wurde früher als geplant geschlossen.", "Das Werk in Leipzig wurde geschlossen."),
     "fr sooner": ("L'usine de Dreux a fermé plus tôt que prévu.", "L'usine de Dreux a fermé."),
@@ -171,7 +204,7 @@ KEPT = {
     "fr": ("Le maire aurait touché de l'argent d'un promoteur.", "Le maire est soupçonné d'avoir touché de l'argent d'un promoteur."),
     "es": ("La empresa prevé cerrar la fábrica de Vigo.", "La empresa planea cerrar la fábrica de Vigo."),
     "es reflexive": ("La fábrica de Vigo se cerró en mayo por falta de pedidos.", "La fábrica de Vigo se cerró en mayo."),
-    "it": ("Il sindaco è indagato: avrebbe preso soldi da un costruttore.", "Il sindaco è accusato di aver preso soldi da un costruttore."),
+    "it": ("Il sindaco avrebbe preso soldi da un costruttore, scrive il giornale.", "Il sindaco è accusato di aver preso soldi da un costruttore."),
     "it second": ("Il secondo stabilimento della società ha aperto a Bari.", "La società ha aperto il secondo stabilimento a Bari."),
     "pt": ("A empresa pretende fechar a fábrica de Braga.", "A empresa planeja fechar a fábrica de Braga."),
     "pt second": ("O segundo museu de Braga abriu as portas em maio.", "O segundo museu de Braga abriu em maio."),
@@ -196,14 +229,73 @@ def test_nothing_drops_a_reserve_from_itself(name: str) -> None:
         assert not drops_reserve(text, text)
 
 
-def test_only_the_sentence_that_carries_the_words_counts() -> None:
-    said = (
-        "Prosecutors accuse a rival firm of theft. Voltway closed its factory in Leeds on Friday. "
-        "Unions fear that others could follow."
-    )
-    assert not drops_reserve(said, LEEDS)
-    assert drops_reserve(said, "A rival firm committed theft.")
-    assert drops_reserve(said, "Others followed, unions noted.")
+@pytest.mark.parametrize(
+    "said",
+    [
+        "This is how prosecutors tell it. The mayor of Tarnow took bribes from a builder, always in cash.",
+        "The mayor of Tarnow took bribes from a builder, always in cash. Prosecutors now have to prove it.",
+        "The indictment reads like a thriller. Year after year, the mayor of Tarnow took bribes from a builder.",
+        "The mayor of Tarnow took bribes from a builder. The builder won eleven contracts. A trial opens in May.",
+    ],
+)
+def test_a_reserve_counts_wherever_it_stands_in_the_passage(said: str) -> None:
+    # Which sentence it is about, nobody can tell from the words. To hold back too much is the safe mistake.
+    assert drops_reserve(said, BRIBES)
+
+
+def test_a_fear_in_the_sentence_before() -> None:
+    assert drops_reserve("Workers fear the worst. Voltway will close its factory in Leeds.", "Voltway will close its factory in Leeds.")
+
+
+OTHER_MATTERS = {
+    "accused and alleged": (
+        "The mayor of Tarnow, who was accused of fraud in 2019, allegedly took bribes from a builder.",
+        "The mayor of Tarnow, who was accused of fraud in 2019, took bribes from a builder.",
+    ),
+    "accused twice": (
+        "The mayor of Tarnow, who was accused of fraud in 2019, is accused of taking bribes from a builder.",
+        "The mayor of Tarnow, who was accused of fraud in 2019, took bribes from a builder.",
+    ),
+    "without a comma": (
+        "The banker accused of fraud in 2019 allegedly deceived 40 pensioners.",
+        "The banker accused of fraud in 2019 deceived 40 pensioners.",
+    ),
+    "a lawsuit about something else": (
+        "Prosecutors accuse Fennel Bank's former finance chief, who faces a lawsuit over his divorce, of falsifying the accounts.",
+        "Fennel Bank's former finance chief, who faces a lawsuit over his divorce, falsified the accounts.",
+    ),
+    "prosecutors say": (
+        "The mayor of Tarnow, who was accused of fraud in 2019, took bribes from a builder, prosecutors say.",
+        "The mayor of Tarnow, who was accused of fraud in 2019, took bribes from a builder.",
+    ),
+    "a plan and a hope": (
+        "Voltway plans to close its factory in Leeds, and 900 workers hope for new jobs.",
+        "Voltway closed its factory in Leeds, and 900 workers hope for new jobs.",
+    ),
+    "an old charge and a new plan": (
+        "Voltway, accused of fraud in 2019, plans to close its factory in Leeds.",
+        "Voltway, accused of fraud in 2019, closed its factory in Leeds.",
+    ),
+    "will and will": (
+        "Voltway will close its factory in Leeds and will pay 900 workers a bonus.",
+        "Voltway closed its factory in Leeds and will pay 900 workers a bonus.",
+    ),
+    "de": (
+        "Der Bürgermeister, 2019 des Betrugs verdächtigt, soll Geld von einem Bauherrn genommen haben.",
+        "Der Bürgermeister, 2019 des Betrugs verdächtigt, hat Geld von einem Bauherrn genommen.",
+    ),
+    "fr": (
+        "Le maire, soupçonné de fraude en 2019, aurait touché de l'argent d'un promoteur.",
+        "Le maire, soupçonné de fraude en 2019, a touché de l'argent d'un promoteur.",
+    ),
+}
+
+
+@pytest.mark.parametrize("name", OTHER_MATTERS)
+def test_a_mark_about_another_matter_does_not_count_for_this_one(name: str) -> None:
+    said, stated = OTHER_MATTERS[name]
+    assert drops_reserve(said, stated)
+    assert not drops_reserve(said, said)
 
 
 @pytest.mark.parametrize(
@@ -228,10 +320,6 @@ def test_words_spread_over_two_sentences_need_the_reserve_of_both(said: str) -> 
 )
 def test_the_next_sentence_can_take_it_back(after: str) -> None:
     assert drops_reserve(f"{BRIBES} {after}", BRIBES)
-
-
-def test_a_next_sentence_about_something_else_does_not() -> None:
-    assert not drops_reserve(f"{LEEDS} This could cost the town 300 jobs.", LEEDS)
 
 
 @pytest.mark.parametrize(
