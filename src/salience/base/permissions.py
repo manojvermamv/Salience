@@ -1,0 +1,242 @@
+"""A person's yes to a kind of step ahead of time: for one goal as it is now, within limits, until a date.
+
+It can be taken back at any moment. For each goal and gate the newest one counts, and a new one ends the one before.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
+from typing import Literal, Protocol
+from uuid import uuid4
+
+from salience.base.contracts import GoalSpec
+from salience.base.store import NotFound, utcnow
+from salience.base.timetable import dollars, in_utc
+
+PermittedGate = Literal["create", "publish"]
+LONGEST = timedelta(days=90)
+
+_STEP: dict[PermittedGate, str] = {"create": "making a video", "publish": "publishing"}
+# When a goal starts, and how much all its starts may cost, says nothing about what one start does.
+_TIMETABLE = frozenset({"every", "at", "time_zone", "month_limit_micros"})
+
+
+@dataclass(frozen=True)
+class Permission:
+    permission_id: str
+    goal_id: str
+    gate: PermittedGate
+    most_micros: int  # for one cycle
+    uses: int  # how often it may be used, and how often it was
+    used: int
+    until: datetime
+    places: tuple[str, ...]  # where may be published; empty for the create gate
+    goal_sha256: str  # the goal as it was then, see `goal_digest`
+    given_by: str
+    given_at: datetime
+    taken_back_at: datetime | None
+
+    def stands(self, now: datetime) -> bool:
+        """Whether it was not taken back and its time is not over. No stored date makes it last longer than 90 days."""
+        return self.taken_back_at is None and now < min(self.until, self.given_at + LONGEST)
+
+
+def goal_digest(spec: GoalSpec) -> str:
+    """Every setting of the goal but its timetable.
+
+    Settings that are as they always are by themselves are left out. So a kind of setting that is added to all goals
+    later does not end a permission until somebody uses it.
+    """
+    settings = spec.model_dump(mode="json", exclude=set(_TIMETABLE), exclude_defaults=True)
+    return hashlib.sha256(json.dumps(settings, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def refusal(
+    permission: Permission,
+    *,
+    gate: PermittedGate,
+    price_micros: int | None,
+    places: Sequence[str],
+    goal_sha256: str,
+    now: datetime,
+    counted: bool = False,
+) -> str | None:
+    """Why the permission does not cover a step, or None when it does. Ask this first, and `use` it only then.
+
+    `counted` is the store's answer for the request that asks. When a request was counted but its save was lost, it
+    comes again, and may find that it took the last use itself.
+    """
+    if permission.taken_back_at is not None:
+        return "This permission was taken back."
+    if permission.gate != gate:
+        return f"This was allowed for {_STEP[permission.gate]}, not for {_STEP[gate]}."
+    if permission.goal_sha256 != goal_sha256:
+        return "The goal was changed after this was allowed."
+    if not permission.stands(now):
+        return "The time for which this was allowed is over."
+    if permission.used >= permission.uses and not counted:
+        times = "once" if permission.uses == 1 else f"{permission.uses} times"
+        return f"This was allowed {times}, and that is used up."
+    if price_micros is None:
+        return "What this would cost is not known."
+    if price_micros > permission.most_micros:
+        return f"This may cost up to {dollars(price_micros)}, and at most {dollars(permission.most_micros)} was allowed."
+    if gate == "publish" and not places:
+        return "It is not known where this would be published."
+    if gate == "publish" and not set(places) <= set(permission.places):
+        return "This would go to a place that was not allowed ahead of time."
+    return None
+
+
+def new_permission(
+    *,
+    goal_id: str,
+    gate: PermittedGate,
+    most_micros: int,
+    uses: int,
+    until: datetime,
+    places: Sequence[str],
+    goal_sha256: str,
+    given_by: str,
+    given_at: datetime,
+) -> Permission:
+    """A permission as it may be given, whatever it is kept in. Raises ValueError with a sentence."""
+    until, given_at = in_utc(until), in_utc(given_at)
+    if gate not in _STEP:
+        raise ValueError("Only making a video and publishing can be allowed ahead of time.")
+    if uses < 1:
+        raise ValueError("Say how many times this is allowed, at least once.")
+    if most_micros < 0:
+        raise ValueError("The most that this may cost cannot be below zero.")
+    if until <= given_at:
+        raise ValueError("The end of the time for which this is allowed has to lie ahead.")
+    if until > given_at + LONGEST:
+        raise ValueError(f"This can be allowed for {LONGEST.days} days at most.")
+    if gate == "publish" and (not places or not all(place.strip() for place in places)):
+        raise ValueError("Name the places where may be published.")
+    if gate == "create" and places:
+        raise ValueError("Places are only named for publishing.")
+    return Permission(
+        permission_id=str(uuid4()),
+        goal_id=goal_id,
+        gate=gate,
+        most_micros=most_micros,
+        uses=uses,
+        used=0,
+        until=until,
+        places=tuple(dict.fromkeys(places)),
+        goal_sha256=goal_sha256,
+        given_by=given_by,
+        given_at=given_at,
+        taken_back_at=None,
+    )
+
+
+class PermissionStore(Protocol):
+    async def give(
+        self,
+        *,
+        goal_id: str,
+        gate: PermittedGate,
+        most_micros: int,
+        uses: int,
+        until: datetime,
+        places: Sequence[str],
+        goal_sha256: str,
+        given_by: str,
+    ) -> Permission:
+        """Keep a new permission. The goal's earlier one for the same gate counts as taken back from now on."""
+        ...
+
+    async def counted(self, permission_id: str, request_id: str) -> bool:
+        """Whether this request was counted as one of the uses."""
+        ...
+
+    async def use(self, permission_id: str, request_id: str) -> bool:
+        """Count one use for this request, or say no. The same request counts once, however often it comes.
+
+        Atomic: requests that come at the same moment never use it more often than was allowed. It says no once the
+        permission was taken back or its time is over, also to a request that was counted before.
+        """
+        ...
+
+    async def take_back(self, permission_id: str) -> Permission:
+        """End it now. Doing it again changes nothing. Raises NotFound when there is none."""
+        ...
+
+    async def of_goal(self, goal_id: str) -> list[Permission]:
+        """All that the goal ever had, oldest first."""
+        ...
+
+
+class InMemoryPermissions:
+    """No method gives way to another between reading and writing, so concurrent callers cannot both succeed."""
+
+    def __init__(self, clock: Callable[[], datetime] = utcnow) -> None:
+        self._clock = clock
+        self._kept: dict[str, Permission] = {}
+        self._requests: dict[str, set[str]] = {}
+
+    async def give(
+        self,
+        *,
+        goal_id: str,
+        gate: PermittedGate,
+        most_micros: int,
+        uses: int,
+        until: datetime,
+        places: Sequence[str],
+        goal_sha256: str,
+        given_by: str,
+    ) -> Permission:
+        given = new_permission(
+            goal_id=goal_id,
+            gate=gate,
+            most_micros=most_micros,
+            uses=uses,
+            until=until,
+            places=places,
+            goal_sha256=goal_sha256,
+            given_by=given_by,
+            given_at=self._clock(),
+        )
+        for earlier in list(self._kept.values()):
+            if (earlier.goal_id, earlier.gate, earlier.taken_back_at) == (goal_id, gate, None):
+                self._put(replace(earlier, taken_back_at=given.given_at))
+        self._requests[given.permission_id] = set()
+        return self._put(given)
+
+    def _put(self, permission: Permission) -> Permission:
+        self._kept[permission.permission_id] = permission
+        return permission
+
+    async def counted(self, permission_id: str, request_id: str) -> bool:
+        return request_id in self._requests.get(permission_id, ())
+
+    async def use(self, permission_id: str, request_id: str) -> bool:
+        permission = self._kept.get(permission_id)
+        if permission is None or not permission.stands(self._clock()):
+            return False
+        requests = self._requests[permission_id]
+        if request_id in requests:
+            return True
+        if permission.used >= permission.uses:
+            return False
+        requests.add(request_id)
+        self._put(replace(permission, used=len(requests)))
+        return True
+
+    async def take_back(self, permission_id: str) -> Permission:
+        permission = self._kept.get(permission_id)
+        if permission is None:
+            raise NotFound(permission_id)
+        if permission.taken_back_at is not None:
+            return permission
+        return self._put(replace(permission, taken_back_at=in_utc(self._clock())))
+
+    async def of_goal(self, goal_id: str) -> list[Permission]:
+        return [permission for permission in self._kept.values() if permission.goal_id == goal_id]

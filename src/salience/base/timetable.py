@@ -115,9 +115,9 @@ def may_start(
     if month_limit_micros is not None and cycle_limit_micros > max(0, month_limit_micros - month_committed_micros):
         return Skipped(
             "month_limit",
-            f"This month's limit is {_dollars(month_limit_micros)} and {_dollars(month_committed_micros)} of it is "
+            f"This month's limit is {dollars(month_limit_micros)} and {dollars(month_committed_micros)} of it is "
             f"spent or set aside. That does not cover another cycle, which may cost up to "
-            f"{_dollars(cycle_limit_micros)}, so none was started.",
+            f"{dollars(cycle_limit_micros)}, so none was started.",
         )
     return None
 
@@ -161,7 +161,7 @@ def _moment(day: date, at: time, zone: ZoneInfo) -> datetime:
     return moment
 
 
-def _dollars(micros: int) -> str:
+def dollars(micros: int) -> str:
     """An exact amount: more than two digits are shown when cents alone would not be true."""
     whole, rest = divmod(micros, 1_000_000)
     digits = f"{rest:06d}".rstrip("0").ljust(2, "0")
