@@ -39,6 +39,7 @@ _AVOID = {
     "no_cut_inside": "a change of scene",
     "nobody_is_harmed": "injury, blood, weapons and nudity",
     "no_foreign_lettering": "lettering, logos and watermarks",
+    "is_filmed": "drawings and animation",
 }
 
 
@@ -245,8 +246,8 @@ class _Crew:
         self, tool: Tool, options: Sequence[Option], order: ShotOrder, folder: Path
     ) -> _Pick | None:
         """Ask the eye about small pictures until one shows it: first the middle one of each find, which says most
-        about a clip, then the others. A find with harm in a picture, or somebody's logo or lettering, is not
-        fetched."""
+        about a clip, then the others. A find with harm in a picture, or somebody's logo or lettering, or one
+        that is drawn, is not fetched."""
         await self._doing(f"looking at {len(options)} finds")
         unfit: set[str] = set()
         judged: set[str] = set()
@@ -258,7 +259,7 @@ class _Crew:
                 continue
             with suppress(SaysNo):  # a picture that cannot be opened says nothing
                 seen = (await look_at(self._step, self._video, picture, order.wanted, folder)).seen
-                if seen.is_harmful or seen.overlay == "seen":
+                if seen.is_harmful or seen.overlay == "seen" or seen.made == "drawn":
                     unfit.add(_item(option))
                 elif seen.judged and seen.matches:
                     return _Pick(tool, option, order, True)
@@ -266,7 +267,7 @@ class _Crew:
                     judged.add(_item(option))
         left = [option for option in options if _item(option) not in unfit]
         if not left:
-            why = "Every find has something in it that must not be shown, or lettering of somebody else"
+            why = "Every find has something in it that must not be shown, has lettering of somebody else, or is drawn"
             self._why_not[tool.card.tool_id] = f"{tool.card.name}: {why}."
         unseen = [option for option in left if _item(option) not in judged]
         return _Pick(tool, (unseen or left)[0], order, bool(unseen)) if left else None

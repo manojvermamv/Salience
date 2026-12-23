@@ -123,7 +123,8 @@ def test_each_thing_the_goal_requires_has_a_finding_with_evidence(finished: Worl
     assert {
         "plays", "exact_length", "loudness", "not_black", "clean_joins", "has_speech", "actions_in_order",
         "moves_by_itself", "clips_are_not_still", "nobody_is_harmed", "same_characters", "speech_is_the_script",
-        "captions_match", "rights_known", "music", "shots_show_it", "no_foreign_lettering", "lettering_is_drawn",
+        "captions_match", "rights_known", "music", "shots_show_it", "no_foreign_lettering", "is_filmed",
+        "lettering_is_drawn",
     } <= checks.keys()  # fmt: skip
     # The captions are claimed for what was measured, and not for what nobody read.
     assert checks["captions_match"].says == (
@@ -527,8 +528,8 @@ async def test_a_moved_shot_takes_its_words_along(tmp_path: Path) -> None:
     """The lines are spoken in the order of the shots, whatever order they were written in."""
     studio, maker, step = await small(tmp_path, **FREE_ORDER)
     await change(step, MoveShot(shot_id="shot-2", to=1))
-    first, second = HEARD.split(" well news ")
-    studio.ear.hears = f"well news {second} {first}"
+    first, second = HEARD.split(" according to ")
+    studio.ear.hears = f"according to {second} {first}"
     await make_all(maker, step.production_id)
     (render,) = await step.store.renders(step.production_id)
     assert by_name(render.checks)["speech_is_the_script"].status == "pass"
@@ -670,6 +671,9 @@ def test_the_notes_are_what_did_not_stop_the_video() -> None:
         check("every_source_answered", "pass"),
         check("rights_known", "fail"),  # this stops it, and is in the reason
         check("nobody_is_harmed", "not_checked"),
+        check("is_filmed", "not_checked"),
+        check("edited", "pass"),  # how something came out otherwise than wished
     ]
-    assert notes(video, found) == ["made_as_planned is told.", "no_foreign_lettering is told."]
+    told = ("made_as_planned", "no_foreign_lettering", "is_filmed", "edited")
+    assert notes(video, found) == [f"{name} is told." for name in told]
 

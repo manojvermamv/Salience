@@ -71,6 +71,7 @@ _OF_EACH_CLIP = (
         "a logo or lettering of somebody else is in it",
         "No logo, watermark or lettering of somebody else was seen in the clips.",
     ),
+    ("is_filmed", "is_filmed", "it is real footage", "Every clip is real footage, and not drawn or animated."),
 )
 
 
@@ -114,11 +115,12 @@ def why_not_ready(video: Production, checks: Iterable[Check]) -> str | None:
 
 
 def notes(video: Production, checks: Iterable[Check]) -> list[str]:
-    """What a person has to know before they say yes to a video that is ready: whatever failed or could not be checked,
-    and did not stop it."""
+    """What a person has to know before they say yes to a video that is ready: whatever failed or could not be checked
+    and did not stop it, and what the edit made otherwise than wished."""
     required = _required(video)
     decides = {*_ALWAYS, *required, *(part for name in required for part in _ANSWERS[name])}
-    return list(dict.fromkeys(one.says for one in checks if one.status != "pass" and one.name not in decides))
+    told = (one for one in checks if one.status != "pass" or one.name == NOTE)
+    return list(dict.fromkeys(one.says for one in told if one.name not in decides))
 
 
 def _told(found: Mapping[str, Check], name: str) -> Check:
@@ -212,6 +214,11 @@ def _from_the_clips(assembly: Assembly, harm: Check | None) -> list[Check]:
     findings = []
     for name, of_clip, asked, good in _OF_EACH_CLIP:
         told = {number: checks.get(of_clip) for number, checks in clips.items()}
+        if name == "is_filmed" and assembly.video.intent.allow_still_fallback:
+            # Then only footage that was looked for has to be real, and not what a tool made.
+            told = {number: check for number, check in told.items() if check}
+            if not told:
+                continue
         failed = [f"Shot {number}: {check.says}" for number, check in told.items() if check and check.status == "fail"]
         unsure = [f"Shot {number}: {check.says}" for number, check in told.items() if check and check.status != "pass"]
         unchecked = [str(number) for number, check in told.items() if not check]

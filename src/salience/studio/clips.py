@@ -14,6 +14,7 @@ from salience.studio.eyes import (
     MOVES,
     Proof,
     Seen,
+    filmed_check,
     harm_check,
     look_at,
     other_than_asked,
@@ -53,6 +54,7 @@ async def _judged(step: Step, video: Production, take: Take, path: Path, folder:
     # A photograph that the camera moves over passes every other check, so where stills are not allowed this one counts.
     order, must_move = take.order, video.intent.requires_subject_motion or not video.intent.allow_still_fallback
     assert order.ability == "shot"
+    must_be_filmed = not video.intent.allow_still_fallback or _is_from_a_library(step, take)
     needed, wanted = order.seconds - SPARE_SECONDS, order.wanted
     scenes = _scenes(await cuts(step.media, path), (await facts(step.media, path)).seconds, needed)
     if not scenes:
@@ -60,7 +62,7 @@ async def _judged(step: Step, video: Production, take: Take, path: Path, folder:
     start, end = scenes[0]
     searched: tuple[Seen, ...] = ()
     if sum(b - a for a, b in scenes) > needed + 2 * _KEPT_SECONDS:
-        search = _Search(step, video, path, scenes, needed, wanted, folder)
+        search = _Search(step, video, path, scenes, needed, wanted, folder, must_be_filmed)
         found = await search.best()
         searched = tuple(search.seen.values())
         if any(one.is_harmful for one in searched):
@@ -73,17 +75,26 @@ async def _judged(step: Step, video: Production, take: Take, path: Path, folder:
     if any(check.status != "pass" for check in checks):
         return _verdict(checks)
     part = await _cut_out(step, path, start, length, folder)
-    proof = await prove(step, video, path, start, length, wanted, folder, clip=part, must_move=must_move)
+    asked = {"must_move": must_move, "must_be_filmed": must_be_filmed}
+    proof = await prove(step, video, path, start, length, wanted, folder, clip=part, **asked)
     harm, lettering, motion = harm_check((*searched, *proof.seen)), overlay_check(proof), _moves(proof)
-    for ruled_out in (harm, lettering):
+    filmed = (filmed_check(proof),) if must_be_filmed else ()
+    for ruled_out in (harm, lettering, *filmed):
         if ruled_out.status == "fail":
             return _verdict((*checks, ruled_out))
     # What is not asked of this clip is told as it is, and does not decide.
     needed_too = (motion,) if must_move else ()
-    result = _verdict((*checks, _shows(proof), *needed_too, harm), told=(*(() if must_move else (motion,)), lettering))
+    only_told = (*(() if must_move else (motion,)), lettering, *filmed)
+    result = _verdict((*checks, _shows(proof), *needed_too, harm), told=only_told)
     good = [seen.focus for seen in proof.seen if seen.judged and seen.matches] or [(0.5, 0.5)]
     focus = (sum(x for x, _ in good) / len(good), sum(y for _, y in good) / len(good))
     return replace(result, seconds=length, start_seconds=start, focus=focus)
+
+
+def _is_from_a_library(step: Step, take: Take) -> bool:
+    """Whether it was looked for as recorded footage, and not made."""
+    tools = step.bench.toolbox.with_ability("shot")
+    return any(tool.card.tool_id == take.tool_id and tool.card.origin == "recorded" for tool in tools)
 
 
 async def _cut_out(step: Step, path: Path, start: float, seconds: float, folder: Path) -> Path:
@@ -134,7 +145,9 @@ class _Search:
         needed: float,
         wanted: str,
         folder: Path,
+        must_be_filmed: bool,
     ) -> None:
+        self._must_be_filmed = must_be_filmed
         self._step, self._video, self._path, self._folder = step, video, path, folder
         self._scenes, self._needed, self._wanted = scenes, needed, wanted
         self._moments = _spread(scenes, _MOMENTS)
@@ -142,7 +155,7 @@ class _Search:
 
     async def best(self) -> tuple[float, float] | None:
         """Where the stretch starts, and where its scene ends. None when no picture that was judged shows it, or shows
-        it without somebody else's lettering."""
+        it without somebody else's lettering and, where that is asked for, as real footage."""
         middle = (_MOMENTS - 1) / 2
         for at in sorted(range(_MOMENTS), key=lambda one: abs(one - middle)):
             shows = await self._shows(at)
@@ -176,7 +189,9 @@ class _Search:
         if at not in self.seen:
             (picture,) = await pictures(self._step.media, self._path, [self._moments[at]], self._folder / "search")
             self.seen[at] = (await look_at(self._step, self._video, picture, self._wanted, self._folder)).seen
-        return self.seen[at].judged and self.seen[at].matches and self.seen[at].overlay != "seen"
+        seen = self.seen[at]
+        is_ruled_out = seen.overlay == "seen" or (self._must_be_filmed and seen.made == "drawn")
+        return seen.judged and seen.matches and not is_ruled_out
 
 
 # --- What was found
@@ -191,7 +206,12 @@ def _shows_it_nowhere(seen: Sequence[Seen]) -> Check:
     """A clear no needs every picture. One that was not judged could be the one that shows it."""
     judged = [one for one in seen if one.judged]
     if any(one.matches for one in judged):
-        status, says = "fail", "What was asked for is only seen in it with a logo or lettering of somebody else."
+        status = "fail"
+        says = (
+            "What was asked for is only seen in it drawn or animated, or with a logo or lettering of somebody else."
+            if any(one.matches and one.made == "drawn" for one in judged)
+            else "What was asked for is only seen in it with a logo or lettering of somebody else."
+        )
     elif len(judged) < len(seen):
         status = "not_checked"
         says = (

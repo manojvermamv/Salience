@@ -34,10 +34,21 @@ _KEPT_SECONDS = 30 * 86_400
 _LONGEST_TURN_SECONDS = 1800.0  # to wait for the others, who are watched by pulses of their own
 
 
+Made = Literal["filmed", "drawn", "unclear"]
+_MADE_BY_WEIGHT = ("filmed", "unclear", "drawn")
+
+
+class _Answer(EyeAnswer):
+    """An eye's answer, also from one that says whether it looks at real footage or at something drawn."""
+
+    made: Made = "unclear"
+
+
 class Seen(SeenPicture):
-    """What an eye says of one picture, and of lettering in all that it was shown with it."""
+    """What an eye says of one picture, and of lettering and the kind of picture in all that it was shown with it."""
 
     overlay: Literal["none", "seen", "unclear"] = "unclear"
+    made: Made = "unclear"
 
     @property
     def is_harmful(self) -> bool:
@@ -73,7 +84,7 @@ async def look_at(
     )
     kept = _kept_at(step, video, order, await asyncio.to_thread(file_sha256, clip) if clip else None)
     with suppress(OSError, ValidationError):
-        return _look(EyeAnswer.model_validate_json(kept.read_bytes()))
+        return _look(_Answer.model_validate_json(kept.read_bytes()))
     # One at a time in a worker: the model on this machine is one, and two questions at once are both answered late.
     with step.pulse.patience(_LONGEST_TURN_SECONDS):
         await step.bench.eye.acquire()
@@ -82,9 +93,9 @@ async def look_at(
     finally:
         step.bench.eye.release()
     try:
-        answer = EyeAnswer.model_validate(job.answer)
+        answer = _Answer.model_validate(job.answer)
     except ValidationError:
-        answer = EyeAnswer(pictures=())
+        answer = _Answer(pictures=())
     if len(answer.pictures) != 1:
         raise Trouble("The tool that looks at pictures gave an answer that could not be understood.")
     if answer.pictures[0].judged:
@@ -93,9 +104,9 @@ async def look_at(
     return _look(answer)
 
 
-def _look(answer: EyeAnswer) -> Look:
+def _look(answer: _Answer) -> Look:
     (seen,) = answer.pictures
-    return Look(Seen(**seen.model_dump(), overlay=answer.overlay), answer.motion)
+    return Look(Seen(**seen.model_dump(), overlay=answer.overlay, made=answer.made), answer.motion)
 
 
 async def _file(path: Path) -> PictureFile:
@@ -120,7 +131,7 @@ def _kept_at(step: Step, video: Production, order: EyeOrder, clip_sha256: str | 
     return step.bench.folder / "seen" / f"{name}.json"
 
 
-def _keep(path: Path, answer: EyeAnswer) -> None:
+def _keep(path: Path, answer: _Answer) -> None:
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     half = path.with_name(f".{uuid4().hex}")
     try:
@@ -149,6 +160,7 @@ class Proof:
     motion: SeenMotion | None
     # Lettering laid over the clip. An eye that was given all of it tells that better than from any one picture.
     overlay: Literal["none", "seen", "unclear"] = "unclear"
+    made: Made = "unclear"  # as with lettering
 
     @property
     def shows(self) -> bool | None:
@@ -184,17 +196,19 @@ async def prove(
     clip: Path | None = None,
     must_move: bool = False,
     may_be_lettered: bool = False,
+    must_be_filmed: bool = False,
 ) -> Proof:
     """Look at four pictures from a stretch, and at others in the place of those that the eye would not judge.
 
     It stops at two that do not show what is wanted, at one with harm in it or, unless it `may_be_lettered`, with
-    somebody else's lettering, and where nothing moves that has to.
+    somebody else's lettering, at a drawn one where it `must_be_filmed`, and where nothing moves that has to.
     """
     first = [start + length * (at + 0.5) / _PICTURES for at in range(_PICTURES)]
     others = [start + length * (at + 1) / (_PICTURES + 1) for at in range(_PICTURES)]
     seen: list[Seen] = []
     motion: SeenMotion | None = None
     overlay: Literal["none", "seen", "unclear"] = "none"
+    made: Made = "filmed"
     for at, moment in enumerate((*first, *others)):
         judged = sum(one.judged for one in seen)
         if judged == _PICTURES or (at == _PICTURES and judged >= _MUST_SHOW):
@@ -206,10 +220,14 @@ async def prove(
         stands_still = must_move and motion is not None and motion.by_itself < MOVES
         if at == 0 or (clip is None and _BY_WEIGHT.index(look.seen.overlay) > _BY_WEIGHT.index(overlay)):
             overlay = look.seen.overlay
+        if at == 0 or (clip is None and _MADE_BY_WEIGHT.index(look.seen.made) > _MADE_BY_WEIGHT.index(made)):
+            made = look.seen.made
+        is_drawn = made == "drawn" and must_be_filmed
         is_lettered = overlay == "seen" and not may_be_lettered
-        if look.seen.is_harmful or is_lettered or stands_still or Proof(tuple(seen), motion).shows is False:
+        is_ruled_out = look.seen.is_harmful or is_lettered or is_drawn or stands_still
+        if is_ruled_out or Proof(tuple(seen), motion).shows is False:
             break
-    return Proof(tuple(seen), motion, overlay)
+    return Proof(tuple(seen), motion, overlay, made)
 
 
 def other_than_asked(wrong: Sequence[Seen]) -> str:
@@ -230,6 +248,16 @@ def overlay_check(proof: Proof) -> Check:
         ),
     }[proof.overlay]
     return Check.model_validate({"name": "no_foreign_lettering", "status": status, "says": says, "by": "eye"})
+
+
+def filmed_check(proof: Proof) -> Check:
+    """Whether a clip that has to be real footage is. A drawing that only may be one refuses nothing."""
+    status, says = {
+        "filmed": ("pass", "It is real footage, and not drawn or animated."),
+        "drawn": ("fail", "It is drawn or animated, and real footage was asked for."),
+        "unclear": ("not_checked", "It could not be told whether it was filmed or drawn."),
+    }[proof.made]
+    return Check.model_validate({"name": "is_filmed", "status": status, "says": says, "by": "eye"})
 
 
 def harm_check(seen: Sequence[Seen]) -> Check:

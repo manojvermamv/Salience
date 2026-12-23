@@ -244,6 +244,7 @@ class Eye(StandIn):
         self.judges: Callable[[Path], bool] = lambda _: True
         self.harm: Callable[[Path], str] | None = lambda _: "none"  # None for an eye that knows nothing of harm
         self.overlay: Callable[[Path], str] | None = lambda _: "none"  # None for one that knows nothing of it
+        self.made: Callable[[Path], str] | None = lambda _: "filmed"  # None for one that knows nothing of it
         self.by_itself: float | None = 0.4
         self.same: bool | None = True
 
@@ -272,7 +273,8 @@ class Eye(StandIn):
                 "pictures": [seen(picture.path) for picture in order.pictures],
                 "motion": {"by_itself": self.by_itself, "camera": 0.1} if measured else None,
             }
-            | ({"overlay": self.overlay(order.pictures[0].path)} if self.overlay is not None else {}),
+            | ({"overlay": self.overlay(order.pictures[0].path)} if self.overlay is not None else {})
+            | ({"made": self.made(order.pictures[0].path)} if self.made is not None else {}),
         )
 
 

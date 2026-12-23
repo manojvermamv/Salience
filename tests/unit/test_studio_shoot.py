@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import shutil
 from collections.abc import Callable, Sequence
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -298,6 +299,58 @@ async def test_the_answer_about_the_whole_clip_counts_and_not_that_about_one_pic
     here.eye.overlay = lambda picture: "none" if len(proofs(here.eye)) == 1 else "unclear"
     take = await shoot(await here.begin(), "a")
     assert names(take)["no_foreign_lettering"] == "pass"
+
+
+async def test_a_drawn_clip_is_refused_where_footage_is_asked_for(world: Make) -> None:
+    here = world("red", "green")
+    here.eye.made = lambda picture: (
+        "drawn" if picture.parent.name == "proof" and len(proofs(here.eye)) == 1 else "filmed"
+    )
+    at = await here.begin()
+    assert item(await shoot(at, "a")) == "green"
+    first = (await at.takes())[0]
+    assert (first.state, names(first)["is_filmed"]) == ("refused", "fail")
+    assert first.reason == "It is drawn or animated, and real footage was asked for."
+    assert len(proofs(here.eye)) == 1 + 4
+
+
+async def test_a_filmed_stretch_of_a_clip_is_looked_for(world: Make) -> None:
+    here = world("long", "red")
+    here.eye.made = lambda picture: (
+        "drawn" if picture.parent.name == "search" and int(picture.stem[3:]) < 9500 else "filmed"
+    )
+    at = await here.begin()
+    assert (await shoot(at, "a")).start_seconds >= 8
+
+
+async def test_a_find_with_a_drawn_small_picture_is_not_fetched(world: Make) -> None:
+    here = world("red", "green")
+    here.eye.made = lambda picture: "drawn" if "preview-red" in picture.name else "filmed"
+    assert item(await shoot(await here.begin(), "a")) == "green"
+    assert len(here.footage.orders) == 1
+
+
+@pytest.mark.parametrize("made", [lambda _: "unclear", None], ids=["unclear", "not told"])
+async def test_footage_that_may_be_drawn_is_told_and_not_refused(world: Make, made: Any) -> None:
+    here = world("red")
+    here.eye.made = made
+    take = await shoot(await here.begin(), "a")
+    (found,) = [check for check in take.checks if check.name == "is_filmed"]
+    says = "It could not be told whether it was filmed or drawn."
+    assert (take.state, found.status, found.says) == ("ready", "not_checked", says)
+
+
+@pytest.mark.parametrize(("origin", "state"), [("recorded", "refused"), ("generated", "ready")])
+async def test_a_drawing_is_only_right_from_a_tool_that_draws_where_stills_are_allowed(
+    world: Make, origin: str, state: str
+) -> None:
+    here = world("red", origin=origin)
+    here.eye.made = lambda picture: "drawn" if picture.parent.name in ("proof", "search") else "filmed"
+    at = await here.begin(intent=intent(requires_subject_motion=False, allow_still_fallback=True))
+    with suppress(Held, Trouble):
+        await shoot(at, "a")
+    first = (await at.takes())[0]
+    assert first.state == state and ("is_filmed" in names(first)) == (origin == "recorded")
 
 
 async def test_a_worker_asks_the_eye_one_thing_at_a_time(world: Make) -> None:
