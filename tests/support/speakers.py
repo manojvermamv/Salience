@@ -1,0 +1,31 @@
+"""Sentences that give a name as the one who says them, and others that only name it. The writer of the Mac and the
+check of a script have the same rule for this in two languages, so both are held to these."""
+
+SPEAKERS = [
+    ("Nvidia", "Nvidia's new chip cuts power use.", False),
+    ("Nvidia", "The new chip by Nvidia cuts power use.", False),
+    ("Nvidia", "Nvidia says that its new chip cuts power use.", True),
+    ("Nvidia", "Its new chip cuts power use, Nvidia said on Monday.", True),
+    ("Nvidia", "Its new chip cuts power use, says Nvidia.", True),
+    ("Nvidia", "According to Nvidia, its new chip cuts power use.", True),
+    ("Nvidia", "According to Reuters, Nvidia's new chip cuts power use.", False),
+    ("AP", "The rapid test works, a doctor says.", False),
+    ("AP", "The rapid test works, AP reports.", True),
+    ("the state water office", "The state water office warns that the river is low.", True),
+    ("the state water office", "The state says that the water office is closed.", False),
+    ("Bosch", "Laut Bosch prüft die Kamera jedes Teil.", True),
+    ("Tesla", "The man who sued Tesla said the car is slow.", False),
+    ("Tesla", "People who drive a Tesla say that it is quiet.", False),
+    ("Tesla", "A group suing Tesla says the car is slow.", False),
+    ("Tesla", "A rival of Tesla said the car is slow.", False),
+    ("Bosch", "Critics of Bosch say the brakes fail.", False),
+    ("Bosch", "A study paid for by Bosch says the brakes work.", False),
+    ("Bosch", "A court found that Bosch hid the fault.", False),
+    ("Bosch", "Reuters reports Bosch closed the plant.", False),
+    ("Bosch", "The brakes work, says Bosch in a report.", True),
+    ("Bosch", "Last week Bosch said the brakes work.", True),
+    ("Bosch", "Bosch, a maker of car parts, says the brakes work.", True),
+    ("Bosch", "The brakes work and Bosch says so.", True),
+    ("OpenAI", "People who use OpenAI believe that it is safe.", False),
+    ("Dr. Lee", "The test works, Dr. Lee said.", True),
+]

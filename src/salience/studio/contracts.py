@@ -185,6 +185,33 @@ class EyeOrder(_Model):
     same_as: tuple[PictureFile, ...] = Field(default=(), max_length=3)
 
 
+class SeenPicture(_Model):
+    """What an eye says of one picture."""
+
+    shows: str
+    matches: bool  # False as well when it was not judged
+    judged: bool = True  # False when the eye would not or could not say, which is neither a yes nor a no
+    harm: Literal["none", "seen", "unclear"] = "unclear"  # people being hurt, blood, a weapon being fired, nudity
+    focus: tuple[Annotated[float, Field(ge=0, le=1)], Annotated[float, Field(ge=0, le=1)]]  # from the top left
+    same: bool | None = None  # whether it shows the one in `same_as`; None when not asked or not known
+
+
+class SeenMotion(_Model):
+    by_itself: float = Field(ge=0, le=1)  # the share of the picture that moves apart from the camera
+    camera: float = Field(ge=0)  # in picture widths a second
+
+
+class EyeAnswer(_Model):
+    """The `answer` of a finished eye."""
+
+    pictures: tuple[SeenPicture, ...]
+    motion: SeenMotion | None = None
+    # Lettering or a mark laid over the clip: captions, a name strip, a station's mark, a title card.
+    overlay: Literal["none", "seen", "unclear"] = "unclear"
+    # Whether a camera filmed what matches, or it is an animation or a drawing. Asked only of pictures that match.
+    made: Literal["filmed", "drawn", "unclear"] = "unclear"
+
+
 class EarOrder(_Model):
     ability: Literal["ear"] = "ear"
     sound: Path
