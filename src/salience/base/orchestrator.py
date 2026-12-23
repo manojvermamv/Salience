@@ -70,6 +70,7 @@ from salience.base.payloads import (
     subject_claims,
 )
 from salience.base.store import BaseStore, Conflict, EvidencePort, NewEvent, utcnow
+from salience.intelligence.claims import checked_by_person
 
 logger = logging.getLogger("salience.base.orchestrator")
 
@@ -797,7 +798,7 @@ class Orchestrator:
             now = self._clock()
             unchecked = [c for c in found if c["verification_status"] == "unverified" and not _is_disputed(c)]
             verified = [c for c in found if c["verification_status"] == "verified" and not _is_disputed(c)]
-            unseen = [c for c in unchecked + verified if not _checked_by_person(c["reviewed_by"])]
+            unseen = [c for c in unchecked + verified if not checked_by_person(c["reviewed_by"])]
             if approver != "person" and unseen and not research.were_compared:
                 told.append(NewEvent("claims_not_compared", NEVER_COMPARED, {"stage": cycle.stage}))
                 approver = "person"
@@ -988,7 +989,7 @@ class Orchestrator:
         if approval.status == "pending":
             return None
         data.setdefault("used_approval_ids", []).append(approval.approval_id)
-        by_person = gate == "evidence" and _checked_by_person(approval.decided_by)
+        by_person = gate == "evidence" and checked_by_person(approval.decided_by)
         rejected_ids = set(await self._store.rejected_claim_ids(approval.approval_id)) if by_person else set()
         # A person's decision was already applied when it was made; applying it again is harmless.
         await apply_claim_decision(self._evidence, spec, approval, rejected_ids)
@@ -1079,10 +1080,6 @@ def _ready_package(data: CycleData) -> str:
     return package
 
 
-def _checked_by_person(reviewed_by: str | None) -> bool:
-    return reviewed_by is not None and (reviewed_by.startswith("owner") or reviewed_by.startswith("reviewer:"))
-
-
 def _short(text: str, limit: int = 80) -> str:
     return text if len(text) <= limit else text[:limit] + "…"
 
@@ -1156,7 +1153,7 @@ def _automated(verified: list[ClaimRecord], now: datetime) -> list[ClaimView]:
     return [
         {**_view(c, now), "previously_reviewed_by": c["reviewed_by"]}
         for c in verified
-        if not _checked_by_person(c["reviewed_by"])
+        if not checked_by_person(c["reviewed_by"])
     ]
 
 

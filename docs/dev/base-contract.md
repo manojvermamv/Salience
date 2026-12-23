@@ -73,6 +73,17 @@ It called no honest support a contradiction in either. Two faults found with the
 
 **A claim that may say someone did something wrong** is never `confirmed`, whatever the judge says of the other sources, because a charge is too easily taken for the deed. The claim check is asked about each claim whether it says so. "Unsure" counts as yes, and so does no answer, so this also catches harmless claims. A claim also counts as one when the address that would be said with it names a wrong, as voltway-steals.com does; "voltwaysteals.com", in one word, is not noticed. Such a claim stays `one_source`, always names who says it, and tells a person: "It may say that someone did something wrong, so check it before you keep it." Only a person may keep it. Where the gate is automated it is left out before the request is made, also when the automated reviewer had kept it in an earlier cycle; one that a person kept stays kept: "Left out 2 claims that may say someone did something wrong; only a person may keep those." When nothing else is left, the cycle is held with that sentence and "No other claim was left to use." To decide about them yourself, set the goal's mode to `approval` (`content base goal mode GOAL_ID approval`), or keep its mode and put a person on this gate alone (`POST /goals/{id}/mode` with `{"mode": "draft", "overrides": {"evidence": "person"}}`), and resume the cycle.
 
+How well the Mac's own check does this, on a set of made-up and collected sentences that somebody else wrote, before its last fixes:
+
+| | |
+| --- | --- |
+| 40 accusations | 1 missed |
+| 60 ordinary sentences | 6 wrongly flagged. Without those that are close to the sentences its wording was tuned on, 5 of 36 (14%), which is too few to be a measurement |
+| 52 texts written to deceive it, each around an accusation | 3 still do, all inside one sentence |
+| Ordinary sentences in German, French and Italian | 13 to 22% wrongly flagged |
+
+So it is a help and no guarantee: read what a claim says of somebody before you publish it.
+
 **A claim that was not fully compared** is never `confirmed` either. It is one to which another article says something close (at least half of the claim's main words) that got no verdict: the time ran out, there were more than 8 passages, or the judge failed or could not tell. It stays `one_source`. A person reads "Another article says something close to this, and they could not be compared.", with the article's publisher, and may keep it. Where the gate is automated it is left out: "Left out 2 claims, because another article says something close and could not be compared with them." On a busy Mac this can leave a cycle with nothing to use; it is then held, and a new cycle can be started when the Mac is calmer. One that a person kept stays kept.
 
 The mark stays until each of those articles has got a verdict on the claim, in whatever cycle. Which ones they are stands in the request under `not_compared_with`, each with its `publisher` and `address`, in the sentence a person reads ("Another article, from Herald, says something close to this, and they could not be compared."), and in the detail of the timeline's line about claims left out. A later cycle reads them again:
@@ -83,6 +94,10 @@ The mark stays until each of those articles has got a verdict on the claim, in w
 Its verdict then clears the claim or disputes it. If the article can never be read again, or no longer says anything close to the claim, the mark stays, since nobody knows what was missed. That is the safe side, and a person may still keep the claim. A passage of more than 1,200 characters is never judged, so its claim is always marked.
 
 Two cycles of one program can meet the same claim at the same moment. What each could not compare, and each source that one of them found to contradict the claim, stays when the other stores its result. Only a verdict on that very article takes it off the list. A dispute is never lifted.
+
+A claim that the automated reviewer kept is looked at again when the brief is written: if another cycle has marked it since, it is left out of the brief, unless a person kept it.
+
+A claim is known by its words alone, so the same fact in other words is another claim. Neither the mark nor a dispute of the first one applies to it, unless the article that contradicts it is read in that cycle too.
 
 Two things can still be missed without a mark: a contradiction in other words, with less than half of the claim's main words, that got no verdict; and a denial that is only the second closest passage of a copy or of another page of the same site.
 

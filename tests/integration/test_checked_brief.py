@@ -274,6 +274,25 @@ async def test_contradicted_claim_is_never_required() -> None:
     assert brief["claim_ids"] == [keep]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("kept_by", "is_used"), [("ai:reviewer", False), ("owner", True), ("reviewer:ana", True)])
+async def test_a_claim_marked_after_it_was_kept_is_used_only_when_a_person_kept_it(kept_by: str, is_used: bool) -> None:
+    run = await research_records("Drainage stops root rot.", "Plants never need light.")
+    keep, marked = run.claim_ids
+    await PostgresEvidence(DATABASE_URL).verify_claims(run.workspace_id, run.program_id, run.claim_ids, kept_by)
+    # Another cycle met it since, with an article close to it that nobody could compare.
+    proof = {
+        "label": "one_source", "sources": [], "partly_compared": True,
+        "not_compared_with": [{"publisher": "Herald", "address": "https://herald.example/a"}],
+    }
+    await IntelligenceRepository(DATABASE_URL).record_proof(marked, {"proof": proof})
+
+    brief = await checked(run)
+
+    assert brief["claim_ids"] == ([keep, marked] if is_used else [keep])
+    assert ("Plants never need light." in brief["content"]["prohibited_claims"]) is not is_used
+
+
 class RejectingWhileRecording(IntelligenceRepository):
     """A person turns `claim_id` down after the checked brief read the claims' statuses and before it records the
     brief, once. Keeps the id of every brief recorded."""

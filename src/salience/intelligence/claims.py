@@ -252,6 +252,20 @@ def not_checked_proof(
     }
 
 
+def checked_by_person(reviewed_by: str | None) -> bool:
+    return reviewed_by is not None and reviewed_by.startswith(("owner", "reviewer:"))
+
+
+def usable_status(status: str, provenance: object) -> str:
+    """The claim's status as a brief may use it. One that was kept without a person counts as unchecked once a later
+    cycle found an article close to it that nobody could compare with it."""
+    if status != "verified" or not isinstance(provenance, dict):
+        return status
+    proof = provenance.get("proof")
+    is_marked = isinstance(proof, dict) and proof.get("partly_compared") is True
+    return "unverified" if is_marked and not checked_by_person(provenance.get("reviewed_by")) else status
+
+
 def claim_source(provenance: Mapping[str, Any]) -> dict[str, str]:
     """Who has to be named when the claim is used, how well it is supported, and where its words are.
 
