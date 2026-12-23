@@ -604,7 +604,7 @@ def test_what_is_written_in_a_picture_is_not_seen_in_it(program, pictures, lette
 
 
 def test_a_drawing_is_told_from_what_a_camera_filmed(program, lettered):
-    answer = program("eye").make(eye([lettered(None, "🐘")], "an elephant")).answer
+    answer = program("eye").make(eye([lettered(None, "🚲")], "a bicycle")).answer
     assert (answer["pictures"][0]["matches"], answer["made"]) == (True, "drawn")
 
 
