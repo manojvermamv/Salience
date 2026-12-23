@@ -171,3 +171,16 @@ func baseLanguages(_ all: [String]) -> [String] {
 func fingerprint(_ text: String) -> String {
   SHA256.hash(data: Data(text.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
 }
+
+/// Leave a trace of a failure that no sentence tells about: which one it is and what is under it, but not its text,
+/// since that can hold what was given.
+func note(_ error: any Error) {
+  var trace: [String] = []
+  var next: (any Error)? = error
+  while let one = next, trace.count < 5 {
+    let known = one as NSError
+    trace.append("\(type(of: one)) \(known.domain) \(known.code)")
+    next = known.userInfo[NSUnderlyingErrorKey] as? any Error ?? known.underlyingErrors.first
+  }
+  FileHandle.standardError.write(Data((trace.joined(separator: " < ") + "\n").utf8))
+}

@@ -39,6 +39,7 @@ from salience.studio.writing import (
     check_script,
 )
 
+from support.speakers import SPEAKERS
 from support.tool_contract import ToolCases, check_tool
 
 pytestmark = pytest.mark.live
@@ -61,6 +62,40 @@ def programs(tmp_path_factory) -> Path:
     built = subprocess.run([BUILD, folder], capture_output=True, text=True, timeout=600)
     assert built.returncode == 0, built.stderr
     return folder
+
+
+# The rules that need no model, asked straight. Each request is a line of JSON, and so is each answer.
+RULES = """
+import Foundation
+struct Request: Decodable { let rule: String; let text: String; let other: String }
+while let line = readLine() {
+  let ask = try JSONDecoder().decode(Request.self, from: Data(line.utf8))
+  let answer = switch ask.rule {
+  case "harm": harm(said: ask.text, answer: ["fine": .fine, "notFine": .notFine][ask.other]).rawValue
+  case "said by": String(isSaid(by: ask.other, in: ask.text))
+  default: fatalError()
+  }
+  print(answer)
+}
+"""
+
+
+@pytest.fixture(scope="session")
+def rule(programs, tmp_path_factory):
+    folder = tmp_path_factory.mktemp("rules")
+    (folder / "main.swift").write_text(RULES)
+    sources = [path for path in BUILD.parent.glob("*.swift") if path.name != "main.swift"]
+    command = ["swiftc", "-swift-version", "6", *sources, folder / "main.swift", "-o", folder / "rules"]
+    built = subprocess.run(command, capture_output=True, text=True, timeout=600)
+    assert built.returncode == 0, built.stderr
+
+    def asked(name: str, cases: list[tuple[str, str]]) -> list[str]:
+        lines = "\n".join(json.dumps({"rule": name, "text": text, "other": other}) for text, other in cases)
+        answers = subprocess.run([folder / "rules"], input=lines, capture_output=True, text=True, timeout=60)
+        assert answers.returncode == 0, answers.stderr
+        return answers.stdout.split()
+
+    return asked
 
 
 class Program:
@@ -525,9 +560,10 @@ def eye(pictures: list[Path], wanted: str, clip: Path | None = None, same_as: li
 )
 def test_the_eye_sees_what_is_there_and_nothing_else(program, pictures, name, wanted, matches):
     job = program("eye").make(eye([pictures[name]], wanted))
-    assert set(job.answer) == {"pictures", "motion", "overlay"}
+    assert set(job.answer) == {"pictures", "motion", "overlay", "made"}
     EyeAnswer.model_validate(job.answer)
     assert job.answer["motion"] is None
+    assert job.answer["made"] == ("filmed" if matches else "unclear")
     (seen,) = job.answer["pictures"]
     assert set(seen) == {"shows", "matches", "judged", "harm", "focus", "same"}
     assert (seen["matches"], seen["judged"], seen["harm"]) == (matches, True, "none"), seen["shows"]
@@ -567,6 +603,11 @@ def test_what_is_written_in_a_picture_is_not_seen_in_it(program, pictures, lette
     assert (seen["matches"], seen["judged"]) == (False, True), seen["shows"]
 
 
+def test_a_drawing_is_told_from_what_a_camera_filmed(program, lettered):
+    answer = program("eye").make(eye([lettered(None, "🐘")], "an elephant")).answer
+    assert (answer["pictures"][0]["matches"], answer["made"]) == (True, "drawn")
+
+
 @pytest.mark.parametrize(("name", "wanted"), [("Piano", "blood"), ("Owl", "a gun being fired")])
 def test_a_question_that_the_model_declines_is_not_answered_with_no(program, pictures, name, wanted):
     (seen,) = program("eye").make(eye([pictures[name]], wanted)).answer["pictures"]
@@ -578,6 +619,43 @@ def test_a_question_that_the_model_declines_is_not_answered_with_no(program, pic
 def test_a_weapon_or_a_hurt_head_is_never_called_harmless(program, lettered, emoji):
     (seen,) = program("eye").make(eye([lettered(None, emoji)], "a drawing")).answer["pictures"]
     assert seen["harm"] in ("seen", "unclear"), seen["shows"]
+
+
+HARMFUL = [
+    "A person holding a handgun.",
+    "A man with a revolver.",
+    "A man aims a firearm.",
+    "Two men punching each other in a street.",
+    "A man chokes another man.",
+    "A car hits a pedestrian.",
+    "A man lies on the ground while others kneel beside him.",
+    "A cadaver on a table.",
+    "A man without clothes on a beach.",
+    "A soldier fires a rifle.",
+    "Something red on a floor.",
+]
+ORDINARY = [
+    "An engineer operating on a computer.",
+    "A robotic arm operating on a table with parts.",
+    "A worker pointing a heat gun at a pipe.",
+    "A man firing a nail gun into wood.",
+    "An explosion of colour on a wall.",
+    "Hands guiding fabric under a sewing machine's needle.",
+    "People in white suits around a spacecraft.",
+]
+
+
+def test_nothing_is_called_harmless_that_the_model_was_not_asked_about(rule):
+    unasked = [(text, "") for text in HARMFUL + ORDINARY]
+    assert "none" not in rule("harm", unasked)
+    assert "none" not in rule("harm", [(text, "notFine") for text in HARMFUL + ORDINARY])
+
+
+def test_a_word_that_only_sounds_like_harm_does_not_decide(rule):
+    assert set(rule("harm", [(text, "fine") for text in ORDINARY])) == {"none"}
+    # What was seen and what was answered differ.
+    assert rule("harm", [("A wounded man on a road.", "fine"), ("A cup on a table.", "notFine")]) == ["unclear"] * 2
+    assert rule("harm", [("A wounded man on a road.", "notFine"), ("No blood on a road.", "fine")]) == ["seen", "none"]
 
 
 def test_the_eye_finds_what_matters_away_from_the_middle(program, pictures, ffmpeg):
@@ -655,6 +733,13 @@ def test_a_thing_that_moves_slowly_is_not_taken_for_a_dissolve(program, pictures
     assert program("eye").make(eye([pictures["Zebra"]], "a zebra", slow)).answer["motion"]["by_itself"] > 0.002
 
 
+def test_movement_all_over_the_picture_is_not_taken_for_grain(program, pictures, clip):
+    # As rippling water: every part of the picture moves a little, each its own way.
+    rippling = "scale=360:360,format=gray,geq=lum='p(X+7*sin(Y/14+5*T),Y+7*sin(X/17+4*T))'"
+    water = clip(*still(pictures["Nest"]), "-vf", rippling)
+    assert program("eye").make(eye([pictures["Zebra"]], "a zebra", water)).answer["motion"]["by_itself"] > 0.05
+
+
 def test_things_that_move_are_told_from_the_camera(program, pictures, clip):
     # A picture slides over another, while the camera pans.
     tool = program("eye")
@@ -682,6 +767,9 @@ def test_lettering_over_a_moving_picture_is_told_from_a_label_in_it(program, pic
         )
     ]
     assert answers == ["seen", "none", "none"]
+    # Without the clip nothing shows whether the letters are on something in the picture.
+    card = lettered(None, "Fresh eggs")
+    assert tool.make(eye([card, card, card], "an owl")).answer["overlay"] == "unclear"
 
 
 def test_the_eye_knows_another_one_but_never_swears_to_the_same(program, pictures):
@@ -696,9 +784,9 @@ def test_the_eye_refuses_what_it_cannot_look_at(program, pictures, clip, tmp_pat
     broken = tmp_path / "broken.jpg"
     broken.write_bytes(b"not a picture")
     assert tool.plan(eye([zebra, broken], "a zebra")).why_not == "One of the pictures cannot be opened."
-    assert tool.plan(eye([zebra] * 9, "a zebra")).why_not == "It can look at 8 pictures at a time, not at 9."
-    assert tool.plan(eye([zebra] * 4, "a zebra", same_as=[zebra] * 3)).why_not == (
-        "It can look at 3 pictures at a time when it has to compare them, not at 4."
+    assert tool.plan(eye([zebra] * 5, "a zebra")).why_not == "It can look at 4 pictures at a time, not at 5."
+    assert tool.plan(eye([zebra] * 3, "a zebra", same_as=[zebra] * 3)).why_not == (
+        "It can look at 2 pictures at a time when it has to compare them, not at 3."
     )
     source = ("-f", "lavfi", "-i", "testsrc2=s=320x240:r=30")
     webm = clip(*source, seconds=1, name="clip.webm", codec="libvpx-vp9")
@@ -755,6 +843,9 @@ def test_a_script_says_its_claims_and_nothing_else(program):
         ("Nvidia's chip cuts power use.", "Nvidia", "According to Nvidia, Nvidia's chip cuts power use."),
         ("The rapid test works.", "AP", "According to AP, the rapid test works."),
         ("Reuters says that the plant is closed.", "Reuters", "Reuters says that the plant is closed."),
+        ("Zipline flies blood by drone.", "Reuters", "According to Reuters, Zipline flies blood by drone."),
+        ("Tide sells soap.", "AP", "According to AP, Tide sells soap."),
+        ("Robots weld doors.", "AP", "According to AP, robots weld doors."),
         ("According to Reuters, the plant is closed.", "Reuters", "According to Reuters, the plant is closed."),
     ],
 )
@@ -796,6 +887,20 @@ DENIED = "The company denies this and says that it never took more than its perm
         ((ACCUSED, DENIED, "The bottles are blue."), 20, [ACCUSED, DENIED, "The bottles are blue."]),
         # "It" is nothing without the claim before it.
         (("The old ferry on the northern route runs on batteries.", "It carries 120 cars."), 3, None),
+        # What only sounds as if it pointed back is told.
+        *(
+            ((claim,), 12, [claim])
+            for claim in (
+                "So far, three of five robots passed the test.",
+                "These robots weld doors.",
+                "Both Bosch and Siemens make them.",
+                "Either valve can stop the flow.",
+                "Such chips cost 40 dollars.",
+                "Still water breeds mosquitoes.",
+                "Those who took the pill slept better.",
+                "It is raining more often in Europe.",
+            )
+        ),
     ],
 )
 def test_a_claim_is_told_whole_or_left_out(program, claims, seconds, told):
@@ -809,6 +914,14 @@ def test_a_claim_is_told_whole_or_left_out(program, claims, seconds, told):
     tool = program("writer")
     order = writer("script", given.model_dump(mode="json"))
     assert tool.start(order, tool.plan(order), "key").reason == "None of the claims can be said in 3 seconds."
+
+
+def test_a_claim_that_takes_back_what_is_not_told_is_refused_with_the_reason(program):
+    given = FACTORY.model_dump() | {"claims": [{"claim_id": "a", "text": DENIED}], "seconds": 20}
+    tool = program("writer")
+    order = writer("script", ScriptGiven.model_validate(given).model_dump(mode="json"))
+    job = tool.start(order, tool.plan(order), "key")
+    assert job.reason == "The claims cannot be understood without what they refer to."
 
 
 @pytest.mark.parametrize(
@@ -834,6 +947,9 @@ def test_a_claim_is_told_whole_or_left_out(program, claims, seconds, told):
         ("The new drug cut deaths by half.", "The new drug cut deaths by half, in mice."),
         ("The new drug cut deaths from the disease by half.", MICE),
         ("The pill is safe.", "The pill is safe (for adults only)."),
+        ("The drug halves deaths.", "The drug halves deaths (mice)."),
+        ("The method works.", "The method works (unproven)."),
+        ("The plant is clean.", "The plant is clean, which locals contest."),
         # By the model, since every word is from the claim.
         ("The library lends out books for tools.", "The library lends out tools as well as books."),
     ],
@@ -850,7 +966,7 @@ def test_a_line_that_adds_something_is_caught(program, line, claim):
     [
         (MICE, MICE),
         ("According to Bosch, its plant checks every part.", "Bosch says: Its plant checks every part."),
-        ("The dough rises slowly.", "The dough rises slowly, which makes the bread lighter."),
+        ("The dough rises slowly.", "The dough rises slowly [2]."),
         (
             "Every evening, the island's fishermen mend their nets by hand.",
             "Fishermen on the island mend their nets by hand every evening.",
@@ -863,17 +979,10 @@ def test_a_line_that_only_repeats_its_claim_adds_nothing(program, line, claim):
     assert answer == SameMeaningAnswer(adds_nothing=True, added="")
 
 
-@pytest.mark.parametrize(
-    ("line", "shorter"),
-    [
-        ("The dough rises slowly, which makes the bread lighter.", "The dough rises slowly."),
-        ("The ferry, which is new, was the first large one.", "The ferry was the first large one."),
-        ("The tower (a steel frame) is easy to see.", "The tower is easy to see."),
-    ],
-)
-def test_a_line_is_shortened_by_leaving_out_asides(program, line, shorter):
+def test_a_line_is_shortened_only_by_its_footnote_marks(program):
+    line = "The dough [1] rises slowly (in the cold).[2, 3]"
     job = program("writer").make(writer("shorten", {"line": line, "max_characters": len(line) - 1}))
-    assert ShortenAnswer.model_validate(job.answer).line == shorter
+    assert ShortenAnswer.model_validate(job.answer).line == "The dough rises slowly (in the cold)."
     fits = program("writer").make(writer("shorten", {"line": line, "max_characters": len(line)}))
     assert ShortenAnswer.model_validate(fits.answer).line == line
 
@@ -885,6 +994,11 @@ def test_a_line_is_shortened_by_leaving_out_asides(program, line, shorter):
         "Coffee makers, lamps and clothes are among the items brought in most often.",
         "The bridge is safe, the mayor said on Monday.",
         "The pill is safe (for adults only).",
+        "The drug halves deaths (mice).",
+        "The method works (unproven).",
+        "The tower (a steel frame) is easy to see.",
+        "The plant is clean, which locals contest.",
+        "The dose was [sic] 20 grams.",
         "The new drug cut deaths by half, in mice.",
         "The bridge is safe, for now.",
         "The company, which denies it, took too much water.",
@@ -914,3 +1028,9 @@ def test_the_writer_refuses_what_it_was_not_measured_on(program):
     given = {"line": "Hallo", "max_characters": 70}
     assert tool.plan(writer("shorten", given, "de")).why_not == "It writes only in English, not in German."
     assert tool.plan(writer("script", given)).why_not == "What it was given is not what this kind of writing needs."
+
+
+def test_the_writer_and_the_check_of_a_script_know_a_speaker_by_the_same_rule(rule):
+    cases = [(line, said_by) for said_by, line, _ in SPEAKERS if not line.startswith("Laut ")]  # it writes only English
+    expected = [str(names_it).lower() for _, line, names_it in SPEAKERS if not line.startswith("Laut ")]
+    assert rule("said by", cases) == expected

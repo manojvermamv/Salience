@@ -126,11 +126,6 @@ func refusal(_ error: any Error) -> Refusal {
   return Refusal("Something on this Mac failed in a way that was not expected.", again: .later)
 }
 
-/// Leave a trace of a failure that no sentence tells about: its kind only, since its text can hold what was given.
-func note(_ error: any Error) {
-  FileHandle.standardError.write(Data("\(type(of: error)) \((error as NSError).code)\n".utf8))
-}
-
 let arguments = CommandLine.arguments
 let name = URL(fileURLWithPath: arguments[0]).lastPathComponent
 guard arguments.count == 2 else { fail("usage: \(name) card|check|plan|start|look|cancel") }

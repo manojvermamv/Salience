@@ -271,7 +271,8 @@ struct Gray {
   func share(notIn over: Over, grain: Float) -> Double {
     let there = over.pixels
     if there.isEmpty { return 1 }
-    let slack = max(Self.slack, 4.5 * grain)
+    // Water or leaves that move all over the picture look like grain too, so there is an end to what it explains.
+    let slack = min(0.06, max(Self.slack, 4.5 * grain))
     let around = [-width - 1, -width, -width + 1, -1, 0, 1, width - 1, width, width + 1]
     var gone = [Bool](repeating: false, count: pixels.count)
     var looked = 0

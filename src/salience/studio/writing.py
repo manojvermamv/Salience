@@ -201,20 +201,29 @@ def _plain(word: str) -> str:
 
 _SAYS = (
     r"says?|said|reports?|reported|writes|wrote|warns?|warned|argues?|argued|estimates|estimated|believes?|believed"
-    r"|(?:announced|claims?|claimed|found|finds?|states?|stated|told|confirmed|explained|shows?|showed) that"
     r"|sagt|sagte|dit|dice|disse|diz"
 )
+_SAYS_THAT = r"(?:announced|claims?|claimed|found|finds?|states?|stated|told|confirmed|explained|shows?|showed) that"
 _BY = r"according to|laut|selon|d['’]après|según|secondo|segundo"
+# Before a name, these make another the one who speaks: "critics of Bosch say", "the man who sued Tesla said".
+_OF_ANOTHER = re.compile(
+    r"\b(?:of|by|(?!(?:morn|even)ing\b)\w+(?:ed|ing)|(?:who|that|which)(?:\s+[^\s,.;:]+){1,4})\s+(?:(?:the|an?)\s+)?$",
+    re.IGNORECASE,
+)
 
 
 def _is_said_by(speaker: str, text: str) -> bool:
-    """Whether a text gives this name as the one who says it. "Nvidia's new chip" only names Nvidia."""
+    """Whether a text gives this name as the one who says it. "Nvidia's new chip" only names Nvidia. The writer of the
+    Mac has the same rule, and a test holds both to the same sentences."""
     name = r"\W+".join(map(re.escape, _words(re.sub(r"(?i)^the\s+", "", speaker.strip()))))
     if not name:
         return False
-    before = rf"(?:{_BY}|{_SAYS})\s+(?:the\s+)?{name}(?!\w|['’]s?\b)"
-    after = rf"(?<!\w){name}(?:,[^,.]{{1,80}},)?\s+(?:{_SAYS})(?!\w)"
-    return re.search(rf"(?<!\w){before}|{after}", text, re.IGNORECASE) is not None
+    before = rf"(?:(?<!\w)(?:{_BY})|[,\"”’!?]\s+(?:{_SAYS}))\s+(?:the\s+)?{name}(?!\w|['’]s?\b)"
+    if re.search(before, text, re.IGNORECASE):
+        return True
+    after = rf"(?<!\w){name}(?:,[^,.]{{1,80}},)?\s+(?:{_SAYS}|{_SAYS_THAT})(?!\w)"
+    found = re.finditer(after, text, re.IGNORECASE)
+    return any(not _OF_ANOTHER.search(text[: match.start()]) for match in found)
 
 
 def _names(text: str) -> Iterator[str]:
