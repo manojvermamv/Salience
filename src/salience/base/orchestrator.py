@@ -15,9 +15,11 @@ from salience.api.dependencies import (
     ControlIntelligenceRun,
     ControlPlane,
     ControlPublicationRun,
+    ResearchReading,
     ResearchRelevance,
     research_claim_ids,
     research_plan_status,
+    research_reading,
     research_relevance,
 )
 from salience.base import policy
@@ -28,6 +30,17 @@ from salience.base.budgets import (
     GoalBudgetSetAside,
     GoalBudgetUnavailable,
     GoalBudgetUsedUp,
+)
+from salience.base.claim_sentences import (
+    LEFT_OUT_AS_BLAMING,
+    LEFT_OUT_AS_PARTLY_COMPARED,
+    NEVER_COMPARED,
+    blaming_left_out_sentence,
+    left_out_sentence,
+    no_claims_sentence,
+    partly_compared_left_out_sentence,
+    reading_lines,
+    sources_say,
 )
 from salience.base.contracts import (
     STAGES,
@@ -48,6 +61,7 @@ from salience.base.payloads import (
     CreateSubject,
     CycleData,
     Detail,
+    DisputedClaim,
     EvidenceSubject,
     HaltableStage,
     JobKey,
@@ -56,6 +70,7 @@ from salience.base.payloads import (
     subject_claims,
 )
 from salience.base.store import BaseStore, Conflict, EvidencePort, NewEvent, utcnow
+from salience.intelligence.claims import checked_by_person
 
 logger = logging.getLogger("salience.base.orchestrator")
 
@@ -198,6 +213,16 @@ class _NoClaims:
     """This cycle's research proposed no claims; `sentence` says why, as far as its run recorded."""
 
     sentence: str
+
+
+@dataclass(frozen=True)
+class _ResearchClaims:
+    """The claims this cycle's research proposed, as stored now."""
+
+    claims: list[ClaimRecord]
+    # False for live research from before claims were compared, or whose record of it cannot be read. The offline source
+    # has nothing to compare, which is as good as compared.
+    were_compared: bool
 
 
 class Orchestrator:
@@ -585,8 +610,9 @@ class Orchestrator:
             return self._held(cycle, data, "Research found nothing worth making.", checked)
         data["opportunity_id"] = opportunities[0]
         data["first_brief_id"] = run.output.get("content_brief_id")
+        read = _reading_events(research_reading(run.output))
         if policy.last_stage(spec.mode) == "research":
-            return self._to(
+            ended, events = self._to(
                 cycle,
                 data,
                 state="ended_at_ceiling",
@@ -595,7 +621,8 @@ class Orchestrator:
                 notify=True,
                 detail=checked,
             )
-        return self._to(
+            return ended, [*read, *events]
+        finished, events = self._to(
             cycle,
             data,
             stage="evidence_gate",
@@ -603,6 +630,7 @@ class Orchestrator:
             summary=_research_finished_sentence(relevance),
             detail=checked,
         )
+        return finished, [*events, *read]
 
     async def _brief(self, cycle: Cycle, data: CycleData) -> Step:
         """Write the brief from the research run's own claims as they were checked; nothing is researched again.
@@ -753,30 +781,67 @@ class Orchestrator:
         approver = policy.approver_for(spec.mode, gate, spec.overrides)
         if approver is None:
             return self._mode_gone(cycle, data)
+        extra: Detail = {}
+        told: list[NewEvent] = []
         if gate == "evidence":
             # Only this cycle's research claims are checked here: they are the claims its brief is written from.
-            found = await self._research_claims(spec, data)
-            if isinstance(found, str):
-                return self._held(cycle, data, found)
-            if isinstance(found, _NoClaims):
+            research = await self._research_claims(spec, data)
+            if isinstance(research, str):
+                return self._held(cycle, data, research)
+            if isinstance(research, _NoClaims):
                 # Nothing to check or write from: held here with why, like the other holds above and below.
-                return self._held(cycle, data, found.sentence)
-            claims = [_view(c) for c in found if c["verification_status"] == "unverified"]
-            verified = [c for c in found if c["verification_status"] == "verified"]
+                return self._held(cycle, data, research.sentence)
+            found = research.claims
+            disputed = [_disputed_view(c) for c in found if _is_disputed(c)]
+            if disputed:
+                extra = {"disputed": disputed}
+            now = self._clock()
+            unchecked = [c for c in found if c["verification_status"] == "unverified" and not _is_disputed(c)]
+            verified = [c for c in found if c["verification_status"] == "verified" and not _is_disputed(c)]
+            unseen = [c for c in unchecked + verified if not checked_by_person(c["reviewed_by"])]
+            if approver != "person" and unseen and not research.were_compared:
+                told.append(NewEvent("claims_not_compared", NEVER_COMPARED, {"stage": cycle.stage}))
+                approver = "person"
+            if any(c.get("label") == "not_checked" for c in unseen):
+                # An automated reviewer sees no more than the words of a claim that nothing compared.
+                approver = "person"
+            if approver != "person":
+                reasons = _only_for_a_person(unseen)
+                for claims_left, sentence, why in reasons:
+                    told.append(
+                        NewEvent("claims_left_out", sentence, {"stage": cycle.stage, **_left_out(claims_left, why)})
+                    )
+                kept_from_ai = [c for claims_left, _, _ in reasons for c in claims_left]
+                # What only the automated reviewer kept goes back to unchecked: the brief takes every verified claim.
+                await self._evidence.unverify_claims(
+                    spec.workspace_id, spec.content_program_id, [c["claim_id"] for c in kept_from_ai if c in verified]
+                )
+                unchecked = [c for c in unchecked if c not in kept_from_ai]
+                verified = [c for c in verified if c not in kept_from_ai]
+                if told and not unchecked and not verified:
+                    held = " ".join([*(event.summary for event in told), "No other claim was left to use."])
+                    all_left = [left for event in told for left in event.detail["left_out"]]
+                    return self._held(cycle, data, held, {"left_out": all_left, **extra})
+            claims = [_view(c, now) for c in unchecked]
             if found and not claims and not verified:
                 # Research found claims, but none can be checked or used: nothing to ask, nothing to write.
-                return self._held(cycle, data, _none_usable_sentence(found))
+                return self._held(cycle, data, _none_usable_sentence(found), extra)
             if approver == "person":
-                automated = _automated(verified)
+                automated = _automated(verified, now)
                 if not claims and not automated:
-                    return self._continue_to_brief(cycle, data, verified)
-                subject: Subject = EvidenceSubject(claims=claims + automated)
+                    return _after(told, self._continue_to_brief(cycle, data, verified), extra)
+                request = EvidenceSubject(claims=claims + automated)
+                if disputed:
+                    request["disputed"] = disputed
+                subject: Subject = request
                 summary = _person_evidence_summary(len(claims), len(automated))
+                if disputed:
+                    summary = f"{summary} {left_out_sentence(len(disputed))}"
             elif claims:
                 subject = EvidenceSubject(claims=claims)
                 summary = f"Check the {len(claims)} claims research found before a brief is written."
             else:
-                return self._continue_to_brief(cycle, data, verified)
+                return _after(told, self._continue_to_brief(cycle, data, verified), extra)
         elif gate == "create":
             create = CreateSubject(
                 brief_id=data["brief_id"],
@@ -815,13 +880,13 @@ class Orchestrator:
             summary = "Allow the finished video to be published."
         approval = await self._reusable_approval(cycle, data, gate, subject_digest(subject), approver)
         if approval is None:
-            approval = await self._approvals.open(goal, cycle.cycle_id, gate, subject, summary)
+            approval = await self._approvals.open(goal, cycle.cycle_id, gate, subject, summary, approver=approver)
         else:
             approval = await self._approvals.review_pending(approval, goal)
         cycle = replace(cycle, pending_approval_id=approval.approval_id)
         if approval.status == "pending":
             needs_person = approval.approver_kind == "person"
-            return self._to(
+            waiting = self._to(
                 cycle,
                 data,
                 state="waiting",
@@ -830,7 +895,9 @@ class Orchestrator:
                 notify=True,
                 detail={"gate": gate, "approval_id": approval.approval_id},
             )
-        return await self._on_decision(cycle, goal, data, approval)
+            return _after(told, waiting, extra)
+        decided = await self._on_decision(cycle, goal, data, approval)
+        return _after(told, decided, extra) if decided is not None else None
 
     async def _open_cycle_budget(self, goal: Goal, cycle_id: str) -> CycleBudget:
         """Open the cycle's budget; when nothing looks left, close finished cycles' budgets and retry once.
@@ -847,7 +914,7 @@ class Orchestrator:
             await self._budgets.close_finished()
             return await self._budgets.open_cycle_budget(goal=goal, cycle_id=cycle_id)
 
-    async def _research_claims(self, spec: GoalSpec, data: CycleData) -> list[ClaimRecord] | _NoClaims | str:
+    async def _research_claims(self, spec: GoalSpec, data: CycleData) -> _ResearchClaims | _NoClaims | str:
         """The claims this cycle's research run proposed, as stored now, oldest first.
 
         A sentence to hold the cycle with instead when they cannot be known: the run is gone, it was recorded
@@ -869,7 +936,8 @@ class Orchestrator:
             return RESEARCH_CLAIMS_MISSING
         if len(found) < len(set(claim_ids)):
             return SOME_RESEARCH_CLAIMS_MISSING
-        return found
+        was_judged = run.output.get("research_relevance") is not None
+        return _ResearchClaims(found, were_compared=not was_judged or research_reading(run.output) is not None)
 
     def _continue_to_brief(self, cycle: Cycle, data: CycleData, verified: list[ClaimRecord]) -> Step:
         """No claim needs a check here, and `verified` is never empty.
@@ -921,7 +989,7 @@ class Orchestrator:
         if approval.status == "pending":
             return None
         data.setdefault("used_approval_ids", []).append(approval.approval_id)
-        by_person = gate == "evidence" and _checked_by_person(approval.decided_by)
+        by_person = gate == "evidence" and checked_by_person(approval.decided_by)
         rejected_ids = set(await self._store.rejected_claim_ids(approval.approval_id)) if by_person else set()
         # A person's decision was already applied when it was made; applying it again is harmless.
         await apply_claim_decision(self._evidence, spec, approval, rejected_ids)
@@ -1012,37 +1080,90 @@ def _ready_package(data: CycleData) -> str:
     return package
 
 
-def _checked_by_person(reviewed_by: str | None) -> bool:
-    return reviewed_by is not None and (reviewed_by.startswith("owner") or reviewed_by.startswith("reviewer:"))
-
-
 def _short(text: str, limit: int = 80) -> str:
     return text if len(text) <= limit else text[:limit] + "…"
 
 
-def _view(claim: ClaimRecord) -> ClaimView:
-    """A claim as an evidence request lists it, with its real counts."""
-    return ClaimView(
+def _is_disputed(claim: ClaimRecord) -> bool:
+    """Whether a source contradicts the claim. Such a claim is never put to anybody, and never used."""
+    return claim["verification_status"] == "contradicted" or claim.get("label") == "disputed"
+
+
+def _disputed_view(claim: ClaimRecord) -> DisputedClaim:
+    """What a person can read of a claim that sources disagree about."""
+    return DisputedClaim(
+        text=claim["text"],
+        said_by=claim.get("said_by", ""),
+        published=claim.get("published"),
+        address=claim.get("address", ""),
+        contradicted_by=claim.get("contradicted_by", []),
+    )
+
+
+def _only_for_a_person(claims: list[ClaimRecord]) -> list[tuple[list[ClaimRecord], str, str]]:
+    """The claims that no automated reviewer may keep, by reason: which, the timeline's line, and why for each."""
+    blaming = [c for c in claims if c.get("blames")]
+    partly = [c for c in claims if c.get("partly_compared") and not c.get("blames")]
+    reasons = [
+        (blaming, blaming_left_out_sentence(len(blaming)), LEFT_OUT_AS_BLAMING),
+        (partly, partly_compared_left_out_sentence(len(partly)), LEFT_OUT_AS_PARTLY_COMPARED),
+    ]
+    return [reason for reason in reasons if reason[0]]
+
+
+def _left_out(claims: list[ClaimRecord], why: str) -> Detail:
+    """Which claims were left out and why, each with the articles it was not compared with, if that is known."""
+    left_out: list[Detail] = [{"text": _short(claim["text"]), "why": why} for claim in claims]
+    for one, claim in zip(left_out, claims, strict=True):
+        if claim.get("not_compared_with"):
+            one["not_compared_with"] = claim["not_compared_with"]
+    return {"left_out": left_out}
+
+
+def _after(told: list[NewEvent], step: Step, extra: Detail) -> Step:
+    """The step with these lines before its own, and more in the detail of its first line."""
+    first, *rest = step[1]
+    return step[0], [*told, replace(first, detail={**first.detail, **extra}), *rest]
+
+
+def _view(claim: ClaimRecord, now: datetime) -> ClaimView:
+    """A claim as an evidence request lists it, with its real counts, and its proof when it has one."""
+    view = ClaimView(
         claim_id=claim["claim_id"],
         text=claim["text"],
         supporting=claim["supporting"],
         contradicting=claim["contradicting"],
     )
+    if "label" in claim:
+        view.update({
+            "label": claim["label"],
+            "quote": claim["quote"],
+            "said_by": claim["said_by"],
+            "published": claim["published"],
+            "address": claim["address"],
+            "sources_say": sources_say(claim, now),
+        })
+    if claim.get("not_compared_with"):
+        view["not_compared_with"] = claim["not_compared_with"]
+    return view
 
 
-def _automated(verified: list[ClaimRecord]) -> list[ClaimView]:
+def _automated(verified: list[ClaimRecord], now: datetime) -> list[ClaimView]:
     """Verified claims that no person checked, shaped as evidence-request claims with real counts."""
     return [
-        ClaimView(
-            claim_id=c["claim_id"],
-            text=c["text"],
-            supporting=c["supporting"],
-            contradicting=c["contradicting"],
-            previously_reviewed_by=c["reviewed_by"],
-        )
+        {**_view(c, now), "previously_reviewed_by": c["reviewed_by"]}
         for c in verified
-        if not _checked_by_person(c["reviewed_by"])
+        if not checked_by_person(c["reviewed_by"])
     ]
+
+
+def _reading_events(reading: ResearchReading | None) -> list[NewEvent]:
+    """The timeline's lines about what research read and found. The whole record goes in the first one's detail."""
+    if reading is None:
+        return []
+    read, *found = reading_lines(reading)
+    detail = {"stage": "research", **reading.model_dump(mode="json")}
+    return [NewEvent("articles_read", read, detail), *(NewEvent("claims_found", line) for line in found)]
 
 
 def _research_finished_sentence(relevance: ResearchRelevance | None) -> str:
@@ -1129,14 +1250,17 @@ def _no_source_refusal_sentence(output: Mapping[str, object], relevance: Researc
 
 
 def _no_claims_sentence(output: Mapping[str, object]) -> str:
-    """Why the research run proposed no claims: it used no source it found, or what its research plan status says."""
+    """Why the research run proposed no claims: it used no source it found, what it read gave none, or what its
+    research plan status says."""
     unused = _no_source_used_sentence(research_relevance(output))
-    return unused or _NO_CLAIMS_SENTENCES.get(research_plan_status(output), NO_NEW_CLAIMS_SENTENCE)
+    reading = research_reading(output)
+    unread = no_claims_sentence(reading) if reading is not None else None
+    return unused or unread or _NO_CLAIMS_SENTENCES.get(research_plan_status(output), NO_NEW_CLAIMS_SENTENCE)
 
 
 def _none_usable_sentence(found: list[ClaimRecord]) -> str:
     """Why none of the research run's claims (none unchecked or verified) can be checked or used."""
-    statuses = {c["verification_status"] for c in found}
+    statuses = {"contradicted" if _is_disputed(c) else c["verification_status"] for c in found}
     if "contradicted" not in statuses:
         return EVERY_RESEARCH_CLAIM_TURNED_DOWN
     if "rejected" not in statuses:

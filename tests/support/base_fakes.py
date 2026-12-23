@@ -47,6 +47,8 @@ class FakePipeline(InMemoryControlPlane):
         # What a research run records about which of its sources were about the topic (`research_relevance`); None
         # for the offline source, which has no text to judge.
         self.research_relevance: dict[str, object] | None = None
+        # What a research run records about the articles it read (`research_reading`); None for the offline source.
+        self.research_reading: dict[str, object] | None = None
 
     def propose_next(self, *claim_ids: str) -> None:
         """The next research run proposes exactly these claims."""
@@ -132,6 +134,8 @@ class FakePipeline(InMemoryControlPlane):
                     output["research_plan_status"] = "no_findings"
                 self._briefs.pop(brief_id, None)
                 done = "denied"
+        if self.research_reading is not None:
+            output["research_reading"] = self.research_reading
         run = replace(run, state=self._state(stage, done), output=output)
         self._intelligence_runs[run.job_id] = run
         return run

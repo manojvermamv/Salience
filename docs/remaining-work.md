@@ -12,7 +12,9 @@ Not built or not proven yet. Each item is something a developer can pick up.
 - [ ] Merge the P0 v4 goal system with the base. The signed-identity P0 app keeps its frozen legacy routers.
 - [ ] Hosted creative project jobs start work outside the base; bring them under it or retire them.
 - [ ] Multiple teams, a real model provider, real platform publishing, and account or budget setup for the base.
-- [ ] Stop does not cancel research runs; needed before research spends money.
+- [ ] Keeping a disputed claim: a decision can turn single claims down, not name one to keep, so claims that sources disagree about are left out for people too.
+- [ ] A script that names its source. The brief says who says each claim (`supported_claims[].said_by`); the stand-in writer does not use it yet.
+- [ ] Settings in `.env.example` for the two judges and for reading articles.
 - [ ] Spend line is shown only after a successful creative step; show it when a spending step fails, is refused or is stopped.
 - [ ] Money display uses floats and a hard-coded $; use Decimal and the budget currency before real spending.
 - [ ] Production plan from a video intent on offline sources. Offline fixture sources propose no claims for a video intent, so the cycle is held at the brief and never reaches the creative step that returns the plan.
@@ -23,7 +25,8 @@ Not built or not proven yet. Each item is something a developer can pick up.
 
 - [ ] Real creative runs. The fixture API refuses non-dry-run creative work without an explicitly enabled worker policy, so a goal with a spending limit above zero parks.
 - [ ] The publish gate and publication stage against the live local stack. They are covered only by tests with stand-in stages and a database test of the approval row.
-- [ ] Evidence quality: research sources are offline and untrusted, and the stand-in reviewer approves their claims.
+- [ ] Evidence quality: the stand-in reviewer approves every claim it is shown, and `confirmed` rests on a small model that still takes some plans, fears and hearsay for facts ([what it means](dev/base-contract.md#claims-from-articles-that-were-read)).
+- [ ] The topic check and the claim check in a Linux container: the ones here run only on a Mac.
 - [ ] Personal-media execution. It stays [blocked](../src/salience/creative/project_generation.py) until an isolated worker and launcher are qualified.
 - [ ] The full integration and end-to-end suites on one machine: some tests need Docker or Linux.
 - [ ] Formal qualification on a target environment (restricted roles, upgrade, recovery, backup restore).

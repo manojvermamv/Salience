@@ -210,6 +210,75 @@ def research_relevance(output: Mapping[str, object]) -> ResearchRelevance | None
         return None
 
 
+class ArticleRead(BaseModel):
+    """An article about the topic, and why it was not read when it was not. Its title and publisher are outside text."""
+
+    model_config = ConfigDict(frozen=True, strict=True)
+
+    title: str
+    publisher: str
+    address: str
+    state: Literal["read", "headline_only", "not_read"]
+    reason: str
+
+
+class ResearchReading(BaseModel):
+    """What a research run read of the articles about its topic, and what came of it (`research_reading` in the run's
+    output)."""
+
+    model_config = ConfigDict(frozen=True, strict=True)
+
+    # Without a claim judge nothing is read, and claims are the feed's own excerpts.
+    has_judge: bool
+    # False when reading articles is turned off, so only the feeds' own texts counted.
+    from_pages: bool
+    read: NonNegativeInt
+    headline_only: NonNegativeInt
+    not_read: NonNegativeInt
+    # How many articles were not read for each reason.
+    reasons: dict[str, NonNegativeInt]
+    articles: Annotated[tuple[ArticleRead, ...], Field(strict=False)]
+    # Of those read, how many only repeat another or go back to the same origin.
+    copies: NonNegativeInt
+    # Beyond the most that are read in one run.
+    not_considered: NonNegativeInt
+    # Read, but not searched for claims: the judge could not, or there was no time.
+    not_judged: NonNegativeInt
+    # Claims beyond the most that are compared in one run, so left out.
+    not_compared: NonNegativeInt = 0
+    # Claims to which another article says something close that got no verdict.
+    partly_compared: NonNegativeInt = 0
+    already_turned_down: NonNegativeInt
+    # The run's claims by how well other sources bear them out.
+    confirmed: NonNegativeInt
+    one_source: NonNegativeInt
+    disputed: NonNegativeInt
+    not_checked: NonNegativeInt
+
+    @model_validator(mode="after")
+    def _counts_agree(self) -> Self:
+        """The base says these counts to a person, so they must agree with one another."""
+        states = [article.state for article in self.articles]
+        listed = (states.count("read"), states.count("headline_only"), states.count("not_read"))
+        if (
+            listed != (self.read, self.headline_only, self.not_read)
+            or sum(self.reasons.values()) != self.headline_only + self.not_read
+            or (self.copies and self.copies >= self.read)
+            or self.not_judged > self.read
+        ):
+            raise ValueError("the counts do not agree")
+        return self
+
+
+def research_reading(output: Mapping[str, object]) -> ResearchReading | None:
+    """What a research run's output says it read of the articles about its topic; None when it does not say, or when
+    that cannot be read."""
+    try:
+        return ResearchReading.model_validate(output.get("research_reading"))
+    except ValidationError:
+        return None
+
+
 def _research_brief_and_claims(
     run: ControlIntelligenceRun | None, research_job_id: str
 ) -> tuple[str, list[str]]:
@@ -945,9 +1014,8 @@ class TemporalControlPlane:
         )
 
     async def issue_checked_brief(self, *, research_job_id: str) -> ControlContentBrief:
-        brief_id, claim_ids = _research_brief_and_claims(
-            await self.get_intelligence(research_job_id), research_job_id
-        )
+        run = await self.get_intelligence(research_job_id)
+        brief_id, claim_ids = _research_brief_and_claims(run, research_job_id)
         research_brief = await self.get_content_brief(brief_id)
         if research_brief is None:
             raise CheckedBriefUnavailable(BRIEF_NOT_FOUND)
@@ -959,7 +1027,10 @@ class TemporalControlPlane:
         if research_brief.content_program_id != program_id:
             raise CheckedBriefUnavailable("The research run's brief belongs to another program.")
         checked_id = await reissue_research_brief(
-            self._intelligence, research_brief_id=brief_id, claim_ids=claim_ids
+            self._intelligence,
+            research_brief_id=brief_id,
+            claim_ids=claim_ids,
+            sources_were_judged=run is not None and run.output.get("research_relevance") is not None,
         )
         checked = await self.get_content_brief(checked_id)
         if checked is None:

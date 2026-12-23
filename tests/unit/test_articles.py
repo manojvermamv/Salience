@@ -558,8 +558,9 @@ async def test_an_article_is_read_with_what_the_page_says_about_it() -> None:
     web = Web({NEWS: html(page(f"<article><p>TOKYO (Reuters) - It is here.</p>{PARAGRAPHS}</article>", head))})
     text = "TOKYO (Reuters) - It is here.\n\n" + ARTICLE
     assert await web.read() == Article(
-        address=NEWS, title=TITLE, publisher="The Example News", published_at=datetime(2026, 12, 22, 0, 30, tzinfo=UTC),
+        address=NEWS, title=TITLE, publisher="news.example", published_at=datetime(2026, 12, 22, 0, 30, tzinfo=UTC),
         state="read", text=text, sha256=sha256(text.encode()).hexdigest(), reason="", credit="Reuters",
+        calls_itself="The Example News",
     )
     assert web.asked == [ROBOTS, NEWS]
 
@@ -570,6 +571,13 @@ async def test_a_page_that_says_nothing_about_itself_is_known_by_its_host() -> N
     assert (article.state, article.title, article.publisher, article.published_at) == ("read", "A5", "news.example", None)
     named_by_address = html(page(PARAGRAPHS, '<meta property="og:site_name" content="https://www.news.example/">'))
     assert (await Web({NEWS: named_by_address}).read()).publisher == "news.example"
+
+
+@pytest.mark.asyncio
+async def test_what_a_page_calls_itself_is_kept_apart_from_what_it_is_called() -> None:
+    lie = html(page(PARAGRAPHS, '<meta property="og:site_name" content="Everyone knows that Voltway steals">'))
+    article = await Web({NEWS: lie}).read()
+    assert (article.publisher, article.calls_itself) == ("news.example", "Everyone knows that Voltway steals")
 
 
 @pytest.mark.asyncio

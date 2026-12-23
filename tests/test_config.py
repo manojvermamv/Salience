@@ -101,24 +101,43 @@ def test_worker_settings_do_not_require_or_retain_preview_credentials(monkeypatc
     assert Settings.for_worker().control_plane_token is None
 
 
+JUDGES = pytest.mark.parametrize("name", ["RELEVANCE_JUDGE_COMMAND", "CLAIM_JUDGE_COMMAND"])
+
+
+@JUDGES
 @pytest.mark.parametrize(
-    ("values", "expected"),
-    [
-        ({}, None),
-        ({"RELEVANCE_JUDGE_COMMAND": "  "}, None),
-        ({"RELEVANCE_JUDGE_COMMAND": " /opt/salience/judge "}, Path("/opt/salience/judge")),
-    ],
+    ("value", "expected"), [(None, None), ("  ", None), (" /opt/salience/judge ", Path("/opt/salience/judge"))]
 )
-def test_settings_read_the_relevance_judge_command(values: dict[str, str], expected: Path | None) -> None:
+def test_settings_read_the_judges_commands(name: str, value: str | None, expected: Path | None) -> None:
     from salience.config import Settings
 
-    settings = Settings.from_mapping({"CONTROL_PLANE_TOKEN": "development-token", **values})
+    settings = Settings.from_mapping(
+        {"CONTROL_PLANE_TOKEN": "development-token", **({name: value} if value is not None else {})}
+    )
 
-    assert settings.relevance_judge_command == expected
+    assert getattr(settings, name.lower()) == expected
 
 
-def test_settings_reject_a_relative_relevance_judge_command() -> None:
+@JUDGES
+def test_settings_reject_a_judge_command_that_is_relative(name: str) -> None:
     from salience.config import ConfigurationError, Settings
 
-    with pytest.raises(ConfigurationError, match="RELEVANCE_JUDGE_COMMAND must be an absolute path"):
-        Settings.from_mapping({"CONTROL_PLANE_TOKEN": "development-token", "RELEVANCE_JUDGE_COMMAND": "bin/judge"})
+    with pytest.raises(ConfigurationError, match=f"{name} must be an absolute path"):
+        Settings.from_mapping({"CONTROL_PLANE_TOKEN": "development-token", name: "bin/judge"})
+
+
+@pytest.mark.parametrize(("value", "expected"), [(None, False), ("", False), ("0", False), ("1", True)])
+def test_articles_are_read_only_when_that_is_turned_on(value: str | None, expected: bool) -> None:
+    from salience.config import Settings
+
+    given = {} if value is None else {"RESEARCH_READ_ARTICLES": value}
+    settings = Settings.from_mapping({"CONTROL_PLANE_TOKEN": "development-token", **given})
+
+    assert settings.research_read_articles is expected
+
+
+def test_settings_reject_an_unclear_word_for_reading_articles() -> None:
+    from salience.config import ConfigurationError, Settings
+
+    with pytest.raises(ConfigurationError, match="RESEARCH_READ_ARTICLES must be a boolean"):
+        Settings.from_mapping({"CONTROL_PLANE_TOKEN": "development-token", "RESEARCH_READ_ARTICLES": "maybe"})

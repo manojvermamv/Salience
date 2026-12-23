@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from typing import Iterable
 
+from salience.intelligence.claims import claim_source
 from salience.intelligence.contracts import ClaimInput, ContentBriefInput, OpportunityInput, PackageInput
 
 
@@ -29,27 +31,37 @@ class ContentBriefAssembler:
         required_claims: list[str] = []
         prohibited_claims: list[str] = []
         claim_review_queue: list[dict[str, object]] = []
+        supported_claims: list[dict[str, str]] = []
         for item in claims:
             claim_id, claim = item if isinstance(item, tuple) else (item.fingerprint, item)
             if claim.verification_status == "verified":
                 verified_claim_ids.append(claim_id)
                 required_claims.append(claim.text)
+                if source := claim_source(claim.provenance):
+                    supported_claims.append({"id": claim_id, "text": claim.text, **source})
             else:
                 prohibited_claims.append(claim.text)
-                if "source_excerpts" in claim.provenance:
+                shown = {key: claim.provenance[key] for key in ("source_excerpts", "proof") if key in claim.provenance}
+                if shown:
                     claim_review_queue.append({
                         "claim_id": claim_id,
                         "claim_text": claim.text,
                         "status": claim.verification_status,
-                        "source_excerpts": claim.provenance["source_excerpts"],
+                        **shown,
                     })
         base_key = hashlib.sha256(
             f"{program_id}:{opportunity_id}:{package_id}".encode()
         ).hexdigest()[:32]
         brief_key = base_key
         if verified_claim_ids:
+            required = ",".join(sorted(verified_claim_ids))
+            if supported_claims:
+                # Later research can find that more or fewer sources say a claim. Who has to be named changes with that,
+                # and a recorded brief never does.
+                said = json.dumps(sorted(supported_claims, key=lambda claim: claim["id"]), sort_keys=True)
+                required = f"{required}:{hashlib.sha256(said.encode()).hexdigest()}"
             brief_key = hashlib.sha256(
-                f"{program_id}:{opportunity_id}:{package_id}:{','.join(sorted(verified_claim_ids))}".encode()
+                f"{program_id}:{opportunity_id}:{package_id}:{required}".encode()
             ).hexdigest()[:32]
         return ContentBriefInput(
             brief_key=brief_key,
@@ -71,6 +83,7 @@ class ContentBriefAssembler:
                 "creative_direction": package.content["opening_visual_concept"],
                 "strategic_package": package.content,
                 "required_claims": required_claims,
+                **({"supported_claims": supported_claims} if supported_claims else {}),
                 "prohibited_claims": prohibited_claims,
                 **({"claim_review_queue": claim_review_queue} if video_intent else {}),
                 "source_references": opportunity.signal_ids,

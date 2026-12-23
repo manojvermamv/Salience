@@ -303,8 +303,8 @@ def test_research_limits_come_from_saved_compose_defaults(compose_command, compo
 def test_every_research_setting_of_the_worker_is_saved_and_kept_from_the_shell():
     # Read as text, so it also runs without Docker. A setting missed in one of these places is silently lost.
     worker = (ROOT / "compose.yaml").read_text().split("\n  worker:\n")[1].split("\n  migrate:\n")[0]
-    names = re.findall(r"^ {6}((?:RESEARCH|RELEVANCE)_\w+): \$\{\1:-", worker, re.MULTILINE)
-    assert "RELEVANCE_JUDGE_COMMAND" in names and len(names) == 6
+    names = re.findall(r"^ {6}((?:RESEARCH|RELEVANCE|CLAIM)_\w+): \$\{\1:-", worker, re.MULTILINE)
+    assert {"RELEVANCE_JUDGE_COMMAND", "CLAIM_JUDGE_COMMAND", "RESEARCH_READ_ARTICLES"} < set(names) and len(names) == 8
     wrapper = (ROOT / "scripts/self-host.sh").read_text()
     smoke = (ROOT / "scripts/smoke-single-host.sh").read_text()
     for name in names:

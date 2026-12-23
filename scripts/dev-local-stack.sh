@@ -2,7 +2,9 @@
 # Local fixture stack without Docker: PostgreSQL 17, Temporal dev server, mock provider,
 # worker and API, all on loopback. Usage: dev-local-stack.sh up|down|status [STATE_DIR]
 # Optional env: PG_BIN, PG_PORT (55432), TEMPORAL_PORT (7233), MOCK_PORT (8081), API_PORT (8000).
-# Live research also needs RELEVANCE_JUDGE_COMMAND; when it is empty, up builds this Mac's own.
+# Live research also needs RELEVANCE_JUDGE_COMMAND, and CLAIM_JUDGE_COMMAND to compare claims with other sources; when
+# one is empty, up builds this Mac's own. With its own claim check it also reads articles, unless
+# RESEARCH_READ_ARTICLES=0.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -29,7 +31,8 @@ PGDATA="$STATE_DIR/pgdata"
 PIDS="$STATE_DIR/pids"
 LOGS="$STATE_DIR/logs"
 TOKEN_FILE="$STATE_DIR/token"
-# The hosts the running worker may fetch research from, written when up starts it; empty when it is offline.
+# The hosts the running worker may fetch research from, written when up starts it; empty when it is offline. A second
+# line, "articles", when it also reads the pages that sources link to.
 WORKER_RESEARCH="$STATE_DIR/worker-research"
 DB_URL_BASE="postgresql+asyncpg://salience:$PG_PASSWORD@127.0.0.1:$PG_PORT"
 
@@ -136,45 +139,57 @@ started_research_hosts() {  # the hosts a worker started now researches on, ", "
   list_items "${RESEARCH_ALLOWED_DOMAINS:-}" | paste -s -d , - | sed 's/,/, /g'
 }
 
+reads_articles() {  # whether a worker started now reads the articles that sources link to
+  case "$(printf '%s' "${RESEARCH_READ_ARTICLES:-}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')" in
+    1 | true | yes) [ -n "${CLAIM_JUDGE_COMMAND:-}" ] ;;
+    *) return 1 ;;
+  esac
+}
+
+reading_line() {  # on|off
+  if [ "$1" = on ]; then
+    echo "reading articles: on (the public pages that sources link to)"
+  else
+    echo "reading articles: off"
+  fi
+}
+
 research_line() {  # what the running worker researches on, as recorded when up started it
   local hosts
   if [ ! -f "$WORKER_RESEARCH" ]; then
     echo "live research: unknown"
-  elif hosts="$(cat "$WORKER_RESEARCH")" && [ -n "$hosts" ]; then
+  elif hosts="$(sed -n 1p "$WORKER_RESEARCH")" && [ -n "$hosts" ]; then
     echo "live research: on ($hosts)"
+    if [ "$(sed -n 2p "$WORKER_RESEARCH")" = articles ]; then reading_line on; else reading_line off; fi
   else
     echo "live research: off"
   fi
 }
 
-prepare_topic_check() {  # live research only: have a program that can check sources are about the topic
-  local judge="${RELEVANCE_JUDGE_COMMAND:-}" source="$REPO/tools/relevance-judge/main.swift" built="" new answer ready=1
-  local name given=()
-  if [ "${SALIENCE_DEV_LIVE_RESEARCH:-}" != 1 ] \
-    || [ -z "$(list_items "${RESEARCH_RSS_FEED_URLS:-},${RESEARCH_RSS_SEARCH_URLS:-}")" ]; then
-    return 0
-  fi
+prepare_check() {  # what variable tool: have a program that can do this check, and name it in the variable
+  local what="$1" variable="$2" tool="$3" source="$REPO/tools/$3/main.swift" built="" new answer ready=1
+  local judge="${!variable:-}" name given=()
   if [ -z "$judge" ]; then
-    judge="$STATE_DIR/bin/relevance-judge"
+    judge="$STATE_DIR/bin/$tool"
     built="$judge"
     # The source it was built from is kept beside it: checkouts share this folder, and file times cannot tell them apart.
     if ! [ -f "$judge" ] || ! cmp -s "$source" "$judge.swift"; then
       new="$judge.new.$$"
       mkdir -p "$STATE_DIR/bin"
       cp "$source" "$new.swift"
-      if ! swiftc "$new.swift" -o "$new" >"$LOGS/relevance-judge.log" 2>&1; then
+      if ! swiftc "$new.swift" -o "$new" >"$LOGS/$tool.log" 2>&1; then
         rm -f "$new" "$new.swift"
-        echo "the topic check could not be built, so live research cannot start; see $LOGS/relevance-judge.log" >&2
+        echo "the $what could not be built, so live research cannot start; see $LOGS/$tool.log" >&2
         exit 1
       fi
       mv "$new" "$judge"
       mv "$new.swift" "$judge.swift"
     fi
   elif [ "${judge#/}" = "$judge" ] || ! [ -f "$judge" ] || ! [ -x "$judge" ]; then
-    echo "RELEVANCE_JUDGE_COMMAND must be an absolute path to an executable file" >&2
+    echo "$variable must be an absolute path to an executable file" >&2
     exit 1
   fi
-  # Checked with only the variables the worker will give it (salience/research/relevance.py), so that a missing key shows.
+  # Checked with only the variables the worker will give it (salience/programs.py), so that a missing key shows.
   for name in HOME PATH TMPDIR LANG; do
     if [ -n "${!name+set}" ]; then given+=("$name=${!name}"); fi
   done
@@ -186,11 +201,27 @@ prepare_topic_check() {  # live research only: have a program that can check sou
   fi
   if [ "$ready" = 0 ]; then
     if [ -n "$built" ]; then rm -f "$built" "$built.swift"; fi  # In case it is the file that is broken.
-    echo "the topic check cannot run here, so live research cannot start: $answer" >&2
+    echo "the $what cannot run here, so live research cannot start: $answer" >&2
     exit 1
   fi
-  export RELEVANCE_JUDGE_COMMAND="$judge"
-  echo "topic check: $judge"
+  export "$variable=$judge"
+  echo "$what: $judge"
+}
+
+prepare_checks() {  # live research only: what checks that sources are about the topic, and compares their claims
+  if [ "${SALIENCE_DEV_LIVE_RESEARCH:-}" != 1 ] \
+    || [ -z "$(list_items "${RESEARCH_RSS_FEED_URLS:-},${RESEARCH_RSS_SEARCH_URLS:-}")" ]; then
+    return 0
+  fi
+  prepare_check "topic check" RELEVANCE_JUDGE_COMMAND relevance-judge
+  if [ -z "${CLAIM_JUDGE_COMMAND:-}" ] && ! command -v swiftc >/dev/null 2>&1; then
+    # Research works without it, so a machine that cannot build it is not kept from research.
+    echo "claim check: none, so a person has to check every claim"
+  else
+    if [ -z "${CLAIM_JUDGE_COMMAND:-}" ]; then export RESEARCH_READ_ARTICLES="${RESEARCH_READ_ARTICLES:-1}"; fi
+    prepare_check "claim check" CLAIM_JUDGE_COMMAND claim-judge
+  fi
+  if reads_articles; then reading_line on; else reading_line off; fi
 }
 
 app_env() {
@@ -214,7 +245,7 @@ up() {
   chmod 600 "$TOKEN_FILE"
 
   # Before anything starts, so a refusal leaves nothing running. A running worker keeps the one it has.
-  if ! owned_pid worker >/dev/null; then prepare_topic_check; fi
+  if ! owned_pid worker >/dev/null; then prepare_checks; fi
 
   # PostgreSQL
   if pg_running; then
@@ -293,6 +324,7 @@ up() {
       exit 1
     fi
     started_research_hosts >"$WORKER_RESEARCH"
+    if [ -s "$WORKER_RESEARCH" ] && reads_articles; then echo articles >>"$WORKER_RESEARCH"; fi
     if [ -s "$WORKER_RESEARCH" ] && [ -z "$(list_items "${RESEARCH_RSS_FEED_URLS:-}")" ]; then
       search_only=1
     fi

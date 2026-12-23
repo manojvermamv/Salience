@@ -176,6 +176,22 @@ class StrategicPackageGenerator:
         )
 
 
+def about_the_goal(content: dict[str, Any], *, headline: str, topic: str) -> dict[str, Any]:
+    """The package's content with the goal's own topic where it has a source's headline.
+
+    A headline is outside text that nobody checked, and whatever is written from the package would say it as its own.
+    """
+    if content.get("topic") == topic and content.get("research_focus") in (None, topic):
+        return content
+    own = {**content, "topic": topic}
+    if "research_focus" in content:
+        own["research_focus"] = topic
+    if "video_intent" not in content and isinstance(content.get("hook"), str) and headline:
+        # A video's hook is its objective.
+        own["hook"] = content["hook"].replace(headline, topic)
+    return own
+
+
 class PackageEvaluator:
     """Apply deterministic quality/risk constraints before optional semantic scores."""
 

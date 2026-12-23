@@ -15,7 +15,9 @@ from salience.browser.contracts import BrowserResearchRequest, BrowserResearchRe
 from salience.config import Settings
 from salience.observability.tracing import TraceContext
 from salience.research.contracts import ResearchFinding
-from salience.research import relevance, rss
+from salience.research import proving, relevance, rss
+from salience.research.articles import ArticleReader
+from salience.research.claim_judge import CommandClaimJudge
 from salience.research.relevance import (
     CommandRelevanceJudge,
     RelevanceJudgeUnavailable,
@@ -26,7 +28,7 @@ from salience.research.relevance import (
 )
 from salience.research.rss import ConfiguredRssResearchConnector
 from salience.workflows import worker
-from salience.workflows.intelligence import FETCH_TIMEOUT_SECONDS
+from salience.workflows.intelligence import FETCH_TIMEOUT_SECONDS, PROVE_TIMEOUT_SECONDS
 
 
 @pytest.mark.asyncio
@@ -677,6 +679,44 @@ def test_a_worker_without_feeds_needs_no_judge(caplog) -> None:
     worker._intelligence_agent_service(Settings.from_mapping({"CONTROL_PLANE_TOKEN": "development-token"}))
 
     assert _warnings(caplog) == []
+
+
+def _live(**settings: str) -> Settings:
+    return Settings.from_mapping({
+        "CONTROL_PLANE_TOKEN": "development-token",
+        "RESEARCH_RSS_FEED_URLS": "https://feeds.example/rss.xml",
+        "RESEARCH_ALLOWED_DOMAINS": "feeds.example",
+        **settings,
+    })
+
+
+@pytest.mark.parametrize("reads", ["", "1"])
+def test_the_worker_reads_articles_only_when_told_to_and_compares_claims_with_the_set_program(reads, caplog) -> None:
+    tools = worker._claim_tools(_live(CLAIM_JUDGE_COMMAND="/opt/judge", RESEARCH_READ_ARTICLES=reads))
+
+    assert isinstance(tools["claim_judge"], CommandClaimJudge)
+    assert isinstance(tools["article_reader"], ArticleReader) is bool(reads)
+    assert _warnings(caplog) == []
+
+
+def test_a_worker_without_a_claim_judge_says_that_a_person_has_to_check_claims(caplog) -> None:
+    assert worker._claim_tools(_live(RESEARCH_READ_ARTICLES="1")) == {}
+    assert _warnings(caplog) == [
+        "CLAIM_JUDGE_COMMAND is not set, so no article is read and no claim is compared with other sources: a person "
+        "has to check every claim"
+    ]
+
+
+def test_a_worker_without_feeds_needs_no_claim_judge(caplog) -> None:
+    assert worker._claim_tools(Settings.from_mapping({"CONTROL_PLANE_TOKEN": "development-token"})) == {}
+    assert _warnings(caplog) == []
+
+
+def test_proving_claims_ends_before_its_step_does() -> None:
+    # What is left is for ending the judge's program and storing what was found.
+    assert proving._SECONDS + 30 <= PROVE_TIMEOUT_SECONDS
+    judge = inspect.signature(CommandClaimJudge).parameters
+    assert proving._READING_SECONDS + judge["pick_seconds"].default + judge["compare_seconds"].default < proving._SECONDS
 
 
 def _warnings(caplog) -> list[str]:
