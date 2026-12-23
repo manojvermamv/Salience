@@ -137,7 +137,12 @@ def test_captions_and_credits_stand_beside_the_video(finished: World) -> None:
 def test_making_it_again_makes_nothing_and_leaves_nothing_behind(finished: World) -> None:
     async def again() -> None:
         before, takes = await finished.render(), await finished.step.takes()
+        asked = [len(tool.orders) for tool in (finished.studio.titles, finished.studio.eye, finished.studio.voice)]
         await make_all(finished.maker, finished.production_id)
+        # Nothing was lettered, looked at or spoken again.
+        assert asked == [
+            len(tool.orders) for tool in (finished.studio.titles, finished.studio.eye, finished.studio.voice)
+        ]
         assert await finished.step.takes() == takes
         assert len(await finished.step.store.renders(finished.production_id)) == 1
         assert (await finished.render()).file_sha256 == before.file_sha256
@@ -267,6 +272,9 @@ def test_a_new_place_or_join_makes_no_new_take(finished: World) -> None:
     async def join() -> None:
         before, video = await finished.step.takes(), await finished.step.video()
         await finished.change(SetShot(shot_id=video.shots[1].shot_id, join="dip"), SetLook(pace="calm"))
+        # The takes are the same, but the file that is there was joined otherwise.
+        with pytest.raises(Held, match="there is no file of it to look at"):
+            await finished.maker.inspect(finished.step)
         await make_all(finished.maker, finished.production_id)
         render = await finished.render()
         assert await finished.step.takes() == before
