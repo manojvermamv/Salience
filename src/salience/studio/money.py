@@ -1,0 +1,112 @@
+"""What a take may cost and what it did cost.
+
+The highest price is held before a paid tool is started, and the real charge replaces it when the take ends. So money
+that may be gone is never offered twice, whatever breaks in between. All amounts are millionths of a US dollar.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
+from typing import Protocol
+
+from salience.studio.production import Take
+from salience.studio.router import _dollars
+
+NO_BUDGET = "This video has no money of its own, so only free tools can be used."
+CLOSED = "This video's budget is closed, so nothing more can be paid for."
+
+
+class NotEnoughLeft(Exception):
+    """A paid take cannot be started: there is no budget, or too little is left in it. `str()` is for a person."""
+
+
+class TakeMoney(Protocol):
+    """The cost ledger's side of one step of a paid take.
+
+    The store calls it inside the step's own transaction, so a take and its money cannot disagree.
+    """
+
+    def left(self, budget_id: str) -> int | None:
+        """What a budget can still hold, or None when it is closed or not there."""
+        ...
+
+    def hold(self, take: Take, micros: int) -> None:
+        """Hold the most a take can cost, before it is started. Raises NotEnoughLeft, and then holds nothing."""
+        ...
+
+    def settle(self, take: Take, charged: int | None) -> Take:
+        """The take with its charge, which replaces the hold. None: the service did not say, so the held price counts.
+
+        A charge above the hold is an overage. The ledger then counts the hold as well as the charge.
+        """
+        ...
+
+    def keep_unknown(self, take: Take) -> None:
+        """Note that nobody knows whether the take ran. What is held stays held."""
+        ...
+
+    def give_back(self, take: Take) -> Take:
+        """The take with no charge, and its hold let go: it certainly did not run."""
+        ...
+
+
+def with_charge(take: Take, micros: int | None) -> Take:
+    """The take with what it cost: the held price, as an estimate, when the service did not say."""
+    if micros is None:
+        return take.model_copy(update={"charged_micros": take.price_micros, "charge_is_estimate": take.paid})
+    return take.model_copy(update={"charged_micros": micros, "charge_is_estimate": False})
+
+
+def require_left(micros: int, left: int | None) -> None:
+    """Refuse to hold more than is left."""
+    if left is None:
+        raise NotEnoughLeft(CLOSED)
+    if micros > left:
+        raise NotEnoughLeft(
+            f"This could cost up to {_dollars(micros)}, but only {_dollars(left)} of this video's money is left."
+        )
+
+
+def spent_micros(takes: Iterable[Take]) -> int:
+    """What takes have cost. One that has not ended, or whose outcome is unknown, counts at its held price."""
+    return sum(take.price_micros if take.charged_micros is None else take.charged_micros for take in takes)
+
+
+class InMemoryTakeMoney:
+    """Budgets by id, counted as the cost ledger counts them. A budget in `closed` holds nothing new."""
+
+    def __init__(self, limits: Mapping[str, int] | None = None) -> None:
+        self.limits = dict(limits or {})
+        self.closed: set[str] = set()
+        self._held: dict[str, tuple[str, int]] = {}  # by take: its budget and what is held against it
+        self._charged: dict[str, tuple[str, int]] = {}
+
+    def committed(self, budget_id: str) -> int:
+        amounts = (*self._held.values(), *self._charged.values())
+        return sum(micros for budget, micros in amounts if budget == budget_id)
+
+    def left(self, budget_id: str) -> int | None:
+        if budget_id in self.closed or budget_id not in self.limits:
+            return None
+        return max(0, self.limits[budget_id] - self.committed(budget_id))
+
+    def hold(self, take: Take, micros: int) -> None:
+        if take.budget_id is None:
+            raise NotEnoughLeft(NO_BUDGET)
+        require_left(micros, self.left(take.budget_id))
+        self._held[take.take_id] = (take.budget_id, micros)
+
+    def settle(self, take: Take, charged: int | None) -> Take:
+        settled = with_charge(take, charged)
+        budget_id, held = self._held[take.take_id]
+        self._charged[take.take_id] = (budget_id, settled.charged_micros or 0)
+        if not settled.above_hold_micros:
+            del self._held[take.take_id]
+        return settled
+
+    def keep_unknown(self, take: Take) -> None:
+        pass
+
+    def give_back(self, take: Take) -> Take:
+        del self._held[take.take_id]
+        return with_charge(take, 0)

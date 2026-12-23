@@ -326,6 +326,100 @@ class CostReservationRepository:
         })
         return CostSettlementOutcome(reservation_id, status, actual_micros)
 
+    @classmethod
+    def hold_in_transaction(
+        cls,
+        cursor: psycopg.Cursor[Any],
+        *,
+        budget_id: str,
+        reservation_key: str,
+        job_id: str,
+        external_effect_id: str,
+        estimated_micros: int,
+    ) -> DurableCostReservation:
+        """Reserve for an effect that has no creative job, in the caller's transaction.
+
+        That transaction must be READ COMMITTED, so that what others reserved while it waited for the budget is seen.
+        """
+        if estimated_micros < 0:
+            raise ValueError("estimated_micros must be non-negative")
+        cursor.execute("SELECT limit_amount, status FROM budgets WHERE id = %s FOR UPDATE", (budget_id,))
+        budget = cursor.fetchone()
+        if budget is None:
+            raise KeyError(f"budget not found: {budget_id}")
+        limit_amount, budget_status = budget
+        if budget_status != "active":
+            raise BudgetExceeded("budget is not active")
+        cursor.execute(
+            """
+            SELECT 1
+            FROM budgets budget
+            JOIN external_effects effect ON effect.id = %s AND effect.workspace_id = budget.workspace_id
+            JOIN jobs job ON job.id = effect.job_id AND job.workspace_id = budget.workspace_id
+            WHERE budget.id = %s AND job.id = %s
+              AND (budget.content_program_id IS NULL OR budget.content_program_id = job.content_program_id)
+            """,
+            (external_effect_id, budget_id, job_id),
+        )
+        if cursor.fetchone() is None:
+            raise ValueError("the budget, the external effect and its job must belong to the same workspace and program")
+        if estimated_micros > _to_micros(limit_amount) - cls._committed_micros(cursor, budget_id):
+            raise BudgetExceeded("reservation would exceed the available budget")
+        amount = _to_amount(estimated_micros)
+        cursor.execute(
+            """
+            INSERT INTO budget_reservations (
+                budget_id, job_id, external_effect_id, reservation_key, estimated_amount, reserved_amount, status
+            ) VALUES (%s, %s, %s, %s, %s, %s, 'reserved')
+            RETURNING id::text
+            """,
+            (budget_id, job_id, external_effect_id, reservation_key, amount, amount),
+        )
+        reservation_id = str(cursor.fetchall()[0][0])
+        cursor.execute(
+            """
+            INSERT INTO cost_ledger_entries (
+                budget_reservation_id, job_id, estimated_amount, actual_amount, usage, recorded_at
+            ) VALUES (%s, %s, %s, NULL, %s::jsonb, CURRENT_TIMESTAMP)
+            """,
+            (reservation_id, job_id, amount, _json({"kind": "estimated", "estimated_micros": estimated_micros})),
+        )
+        cls._record_lineage(cursor, job_id, "cost.reserved", "allowed", {
+            "reservation_id": reservation_id,
+            "estimated_micros": estimated_micros,
+        })
+        return DurableCostReservation(
+            reservation_id, budget_id, reservation_key, estimated_micros, estimated_micros,
+            CostSettlementStatus.RESERVED,
+        )
+
+    @classmethod
+    def release_in_transaction(cls, cursor: psycopg.Cursor[Any], reservation_id: str) -> None:
+        """Give back a reservation nothing was charged for, in the caller's transaction, as `release_unused` does."""
+        reservation = cls._reservation_for_update(cursor, reservation_id)
+        if reservation["status"] not in {
+            CostSettlementStatus.RESERVED.value,
+            CostSettlementStatus.PENDING_ACTUAL.value,
+        }:
+            raise IdempotencyConflict("reservation is already settled or released")
+        cursor.execute("UPDATE budget_reservations SET status = 'released' WHERE id = %s", (reservation_id,))
+        cursor.execute(
+            """
+            INSERT INTO cost_ledger_entries (
+                budget_reservation_id, job_id, estimated_amount, actual_amount, usage, recorded_at
+            ) VALUES (%s, %s, %s, NULL, %s::jsonb, CURRENT_TIMESTAMP)
+            """,
+            (
+                reservation_id,
+                reservation["job_id"],
+                _to_amount(reservation["estimated_micros"]),
+                _json({"kind": "released", "released_micros": reservation["reserved_micros"]}),
+            ),
+        )
+        cls._record_lineage(cursor, reservation["job_id"], "cost.released", "allowed", {
+            "reservation_id": reservation_id,
+        })
+
     def _release_unused(self, reservation_id: str) -> CostSettlementOutcome:
         with psycopg.connect(self._database_url) as connection, connection.cursor() as cursor:
             reservation = self._reservation_for_update(cursor, reservation_id)
