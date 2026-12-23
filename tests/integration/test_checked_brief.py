@@ -210,6 +210,23 @@ def brief_rows(program_id: str) -> int:
 
 
 @pytest.mark.asyncio
+async def test_a_brief_from_before_topics_were_the_goals_own_loses_its_headline() -> None:
+    # Its opportunity is called what a source's headline said.
+    run = await research_records("Drainage stops root rot.", program=await new_program("Plants at work"))
+    await PostgresEvidence(DATABASE_URL).verify_claims(run.workspace_id, run.program_id, run.claim_ids, "owner")
+    old = await checked(run)
+    repository = IntelligenceRepository(DATABASE_URL)
+    arguments = {"research_brief_id": run.brief_id, "claim_ids": run.claim_ids, "sources_were_judged": True}
+    new = await read_brief(run, await issue_checked_brief(repository, **arguments))
+
+    assert "Desk plant care" in json.dumps(old["content"])
+    assert "Desk plant care" not in json.dumps(new["content"])
+    assert new["content"]["topic"] == "Plants at work"
+    assert "Plants at work" in new["content"]["strategic_package"]["hook"]
+    assert await issue_checked_brief(repository, **arguments) == new["brief_id"]
+
+
+@pytest.mark.asyncio
 async def test_verified_claims_become_required() -> None:
     run = await research_records("Drainage stops root rot.", "Light decides watering.")
     await PostgresEvidence(DATABASE_URL).verify_claims(run.workspace_id, run.program_id, run.claim_ids, "owner")

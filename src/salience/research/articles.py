@@ -30,6 +30,7 @@ __all__ = [
     "READER_NAME",
     "Article",
     "ArticleReader",
+    "believable_date",
     "client_to",
     "feed_article",
     "main_text",
@@ -155,7 +156,7 @@ class ArticleReader:
                 raise _NotRead(OTHER_STORY)
         except _NotRead as stopped:
             return _article(target, title, Page(reason=str(stopped)), "not_read")
-        return _article(str(url), title, page, "read", published_at=_believable(page.published, self._clock()))
+        return _article(str(url), title, page, "read", published_at=believable_date(page.published, self._clock()))
 
     async def _open(self, url: httpx.URL, visit: _Visit, *, ask_rules: bool) -> tuple[httpx.URL, _Answer]:
         """The answer at the end of the redirects, and its address."""
@@ -407,7 +408,8 @@ def _host(address: str) -> str:
         return ""
 
 
-def _believable(date: str, now: datetime) -> datetime | None:
+def believable_date(date: str, now: datetime) -> datetime | None:
+    """A date that a page or a feed gives, in UTC; None when it cannot be read or cannot be true."""
     try:
         found = datetime.fromisoformat(date.strip())
         found = found.replace(tzinfo=found.tzinfo or UTC).astimezone(UTC)

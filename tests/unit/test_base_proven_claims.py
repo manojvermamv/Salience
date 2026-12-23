@@ -36,10 +36,26 @@ def proof(label: str = "one_source", *others: str, blames: bool = False) -> dict
         "said_by": "The Verge",
         "published_at": "2026-12-21T09:00:00+00:00",
         "address": "https://verge.example/a",
-        "sources": [verge, *({**verge, "publisher": f"Paper {n}", "verdict": v} for n, v in enumerate(others))],
+        "sources": [
+            verge,
+            *(
+                {**verge, "publisher": f"Paper {n}", "verdict": v}
+                | ({"words": "Birch is open, its owner said."} if v == "contradicts" else {})
+                for n, v in enumerate(others)
+            ),
+        ],
         "judge_id": "j",
         "blames": blames,
     }
+
+
+DISPUTED = {
+    "text": "Birch closed.", "said_by": "The Verge", "published": "2026-12-21T09:00:00+00:00",
+    "address": "https://verge.example/a",
+    "contradicted_by": [
+        {"publisher": "Paper 0", "address": "https://verge.example/a", "words": "Birch is open, its owner said."}
+    ],
+}
 
 
 def reading(**changes: Any) -> dict[str, Any]:
@@ -64,6 +80,7 @@ class Env:
     store: InMemoryBaseStore
     evidence: InMemoryEvidence
     pipeline: FakePipeline
+    approvals: ApprovalService
     orch: Orchestrator
     goal_id: str
     asked: list[list[str]]
@@ -103,7 +120,7 @@ async def build(mode: str, **spec: Any) -> Env:
         budgets=InMemoryBudgets({}, store=store, clock=lambda: NOW), clock=lambda: NOW,
     )
     goal = await store.create_goal(GoalSpec(workspace_id=WS, content_program_id=PROG, niche="n", mode=mode, **spec))
-    return Env(store, evidence, pipeline, orch, goal.goal_id, asked)
+    return Env(store, evidence, pipeline, approvals, orch, goal.goal_id, asked)
 
 
 async def disputed(env: Env, text: str = "Birch closed.") -> str:
@@ -150,7 +167,14 @@ async def test_a_person_is_not_asked_about_a_disputed_claim_and_hears_that_it_wa
         "about it."
     )
     event = (await env.store.list_events(cycle.cycle_id))[-1]
-    assert event.detail["left_out"] == [{"text": "Birch closed.", "why": "Sources disagree about it."}]
+    assert event.detail["disputed"] == request.subject["disputed"] == [DISPUTED]  # type: ignore[typeddict-item]
+    # It can be read, and nothing more: a yes to the request does not keep it.
+    await env.approvals.decide(
+        request.approval_id, actor=OWNER, action="approve", reason="Fine", subject_sha256=request.subject_sha256
+    )
+    assert "Birch closed." not in [
+        claim["text"] for claim in await env.evidence.claims_for(WS, PROG, sorted(env.evidence.verified))
+    ]
 
 
 @pytest.mark.asyncio
@@ -163,6 +187,8 @@ async def test_an_automated_goal_drops_disputed_claims_and_uses_the_others() -> 
 
     assert cycle.state == "completed", (await env.summaries(cycle))[-1]
     assert env.asked == [["One.", "Two."]]
+    (event,) = [e for e in await env.store.list_events(cycle.cycle_id) if e.kind == "approval_approved"][:1]
+    assert event.detail["disputed"] == [{**DISPUTED, "text": "Three."}]
     assert env.evidence.verified == {one, two} and three not in env.evidence.verified
 
 
@@ -177,7 +203,43 @@ async def test_a_cycle_whose_claims_are_all_disputed_is_held(mode: str) -> None:
     assert (await env.summaries(cycle))[-1] == (
         "Every claim this cycle's research found was contradicted by its sources."
     )
+    assert (await env.store.list_events(cycle.cycle_id))[-1].detail["disputed"] == [DISPUTED]
     assert await env.store.list_approvals(cycle_id=cycle.cycle_id) == []
+
+
+# --- Research from before claims were compared ---
+
+JUDGED: dict[str, Any] = {
+    "outcome": "kept", "judge_id": "j", "topic_meaning": "m", "found": 1, "about": 1, "not_about": 0, "unchecked": 0,
+    "not_considered": 0, "left_out": [],
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["draft", "autonomous", "sandbox_publish"])
+@pytest.mark.parametrize("kept_by_ai", [False, True])
+async def test_a_judged_run_that_never_compared_its_claims_goes_to_a_person(mode: str, kept_by_ai: bool) -> None:
+    env = await build(mode)
+    claim_id = env.evidence.add(WS, PROG, BRIBE)
+    if kept_by_ai:
+        await env.evidence.verify_claims(WS, PROG, [claim_id], "ai:fixture-approver")
+    env.pipeline.research_relevance = JUDGED
+    cycle = await env.run()
+
+    assert (await env.request(cycle)).approver_kind == "person" and env.asked == []
+    assert (await env.summaries(cycle))[-2:] == [
+        "This research did not compare its claims with other sources, so a person has to check them.",
+        "Waiting for a person to check the research claims.",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_judged_run_whose_claims_a_person_checked_goes_on() -> None:
+    env = await build("draft")
+    claim_id = env.evidence.add(WS, PROG, BRIBE)
+    await env.evidence.verify_claims(WS, PROG, [claim_id], "owner")
+    env.pipeline.research_relevance = JUDGED
+    assert (await env.run()).state == "completed"
 
 
 @pytest.mark.asyncio
@@ -283,11 +345,20 @@ async def test_a_person_decides_about_a_claim_that_blames_someone() -> None:
 
 
 @pytest.mark.asyncio
-async def test_the_automated_reviewers_yes_does_not_keep_a_claim_that_blames_someone() -> None:
+async def test_a_claim_that_only_the_automated_reviewer_kept_is_left_out_once_it_may_blame_someone() -> None:
     env = await build("draft")
     claim_id = env.evidence.add(WS, PROG, BRIBE, proof=proof(blames=True))
     await env.evidence.verify_claims(WS, PROG, [claim_id], "ai:fixture-approver")
-    assert (await env.request(await env.run())).approver_kind == "person"
+    plain = env.evidence.add(WS, PROG, "Birch sold cameras.", proof=proof())
+    cycle = await env.run()
+    assert cycle.state == "completed"
+    assert env.evidence.verified == {plain}, "the brief takes every verified claim"
+    left_out = "Left out one claim that may say someone did something wrong; only a person may keep it."
+    assert left_out in await env.summaries(cycle)
+
+    env.pipeline.propose_next(claim_id)
+    cycle = await env.run()
+    assert (cycle.state, (await env.summaries(cycle))[-1]) == ("held", f"{left_out} No other claim was left to use.")
 
     await env.evidence.verify_claims(WS, PROG, [claim_id], "owner")
     env.pipeline.propose_next(claim_id)
@@ -358,6 +429,21 @@ GONE = "The page is no longer there."
     [
         (reading(read=7, not_read=0, reasons={}), ["Read all 7 articles about the topic."]),
         (reading(read=1, not_read=0, reasons={}), ["Read the one article about the topic."]),
+        (
+            reading(read=1, not_read=0, reasons={}, already_turned_down=1),
+            [
+                "Read the one article about the topic. One claim in it was left out, because a person turned it down "
+                "before."
+            ],
+        ),
+        (
+            reading(one_source=12, not_compared=3),
+            [
+                "Read 5 of the 7 articles about the topic. Two did not allow it.",
+                "Found 12 claims in them, each from one source only. 3 more were not looked at, because 12 is the most "
+                "for one run.",
+            ],
+        ),
         (reading(read=0, not_read=1, reasons={GONE: 1}), ["The one article about the topic could not be read."]),
         (reading(read=0, not_read=1, reasons={FORBIDDEN: 1}), ["The one article about the topic did not allow it."]),
         (
@@ -474,6 +560,20 @@ def test_reading_is_told_in_plain_sentences(record: dict[str, Any], lines: Seque
             "The articles were read, but the search for claims in them failed, so there were no claims to check.",
         ),
         (reading(already_turned_down=1), TURNED_DOWN_BEFORE),
+        (
+            reading(not_judged=5, already_turned_down=1),
+            "The articles were read, but the search for claims in them failed, so there were no claims to check.",
+        ),
+        (
+            reading(not_judged=4, already_turned_down=1),
+            "The search for claims failed in some of the articles, and the others gave no new ones, so there were no "
+            "claims to check.",
+        ),
+        (
+            reading(not_judged=4),
+            "The search for claims failed in some of the articles, and the others gave no new ones, so there were no "
+            "claims to check.",
+        ),
         (
             reading(),
             "No sentence in the articles that were read states a fact about the topic by itself, so there were no "

@@ -21,7 +21,7 @@ from typing import Literal, Protocol
 from urllib.parse import urlsplit
 
 from salience.research import proof
-from salience.research.articles import Article, feed_article, publisher_address
+from salience.research.articles import Article, believable_date, feed_article, publisher_address
 from salience.research.blame import blames_someone
 from salience.research.claim_judge import ClaimJudge, ClaimJudgeUnavailable, ClaimVerdict
 from salience.research.claim_words import words_of
@@ -88,6 +88,8 @@ class SourceVerdict:
     # Its place in `Proven.articles`. Of several that are one source, the one whose words decided.
     article: int
     verdict: ClaimVerdict
+    # The words that contradict the claim, so that a person can judge the judge; empty for any other verdict.
+    words: str = ""
 
 
 @dataclass(frozen=True)
@@ -122,6 +124,8 @@ class Proven:
     not_judged: int
     # How many claims a person had turned down were met again. Nobody is asked about them.
     already_turned_down: int
+    # How many claims were found beyond the most that are compared in one run.
+    not_compared: int
     # The best supported first, then the most recent.
     claims: tuple[ProvenClaim, ...]
 
@@ -156,6 +160,7 @@ async def prove(
     Without a `reader` no page is asked for, and only what the feeds hold is used. `turned_down` are the claims a person
     does not want, as `words_of` gives them.
     """
+    found = [_with_believable_date(source) for source in found]
     clock = asyncio.get_running_loop().time
     ends = clock() + seconds
     chosen, not_considered = _most_recent(found)
@@ -203,8 +208,16 @@ async def prove(
         not_considered=not_considered,
         not_judged=not_judged,
         already_turned_down=len(met),
+        not_compared=max(0, len(candidates) - _MOST_CLAIMS),
         claims=tuple(sorted(claims, key=lambda claim: (_ORDER[claim.label], claim.article))),
     )
+
+
+def _with_believable_date(source: FoundSource) -> FoundSource:
+    """A feed can say anything, and a date that is still to come would always be read first."""
+    if source.published_at is None:
+        return source
+    return replace(source, published_at=believable_date(source.published_at.isoformat(), datetime.now(UTC)))
 
 
 def _most_recent(found: Sequence[FoundSource]) -> tuple[list[int], int]:
@@ -341,7 +354,8 @@ async def _compared(
     for passage, verdict in zip(near, verdicts, strict=True):
         number = group[passage.article]
         if number not in by_source or _WEIGHT[verdict] < _WEIGHT[by_source[number].verdict]:
-            by_source[number] = SourceVerdict(passage.article, verdict)
+            words = passage.text if verdict == "contradicts" else ""
+            by_source[number] = SourceVerdict(passage.article, verdict, words)
     others = sorted(by_source.values(), key=lambda source: source.article)
     said = {source.verdict for source in others}
     label: ClaimLabel = "one_source"

@@ -17,6 +17,9 @@ claim-derived fields (`required_claims`, `supported_claims`, `prohibited_claims`
 - explanation and risks are the research run's brief step's constants;
 - `video_intent` and `research_plan` come from the first brief's content.
 
+A run on judged sources from before briefs were about the goal's own topic has a source's headline as its topic. In the
+checked brief the researched topic, or else the program's niche, stands in its place, also in the package.
+
 The assembler keys a brief by its verified claim ids and the insert is idempotent, so a re-run
 returns the same brief, and an unchanged verified set returns the research run's own brief.
 
@@ -31,7 +34,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 from uuid import UUID
 
@@ -39,6 +42,7 @@ from pydantic import ValidationError
 
 from salience.intelligence.briefs import ContentBriefAssembler
 from salience.intelligence.contracts import ClaimInput, ContentBriefInput, OpportunityInput, PackageInput
+from salience.intelligence.packages import about_the_goal
 from salience.intelligence.repository import IntelligenceRepository
 from salience.intelligence.video_intent import VideoIntent
 
@@ -61,14 +65,18 @@ class CheckedBriefUnavailable(ValueError):
 
 
 async def issue_checked_brief(
-    repository: IntelligenceRepository, *, research_brief_id: str, claim_ids: Sequence[str]
+    repository: IntelligenceRepository,
+    *,
+    research_brief_id: str,
+    claim_ids: Sequence[str],
+    sources_were_judged: bool = False,
 ) -> str:
     """Record the research run's brief again with its claims' current statuses; return its id.
 
     A brief already recorded with the same verified claims is returned as it is, not rewritten: creative work
     may already have used it, so a recorded brief never changes and only its required claims are kept current.
     """
-    research = await _research_brief(repository, research_brief_id)
+    research = await _research_brief(repository, research_brief_id, sources_were_judged)
     brief_id, required = await _record(repository, research, claim_ids)
     if await _still_verified(repository, research, required):
         return brief_id
@@ -92,11 +100,13 @@ class _ResearchBrief:
     package: PackageInput
     video_intent: VideoIntent | None
     research_plan: dict[str, object] | None
+    # The topic that took the place of a headline; empty when the first brief had none.
+    own_topic: str
 
     def assemble(self, claims: list[tuple[str, ClaimInput]]) -> ContentBriefInput:
         # The package fields the assembler reads were checked when the first brief was read, so an error here is
         # a code or claim-data problem and is raised as it is.
-        return ContentBriefAssembler().create(
+        brief = ContentBriefAssembler().create(
             program_id=self.program_id,
             opportunity_id=self.opportunity_id,
             opportunity=self.opportunity,
@@ -107,9 +117,16 @@ class _ResearchBrief:
             video_intent=self.video_intent,
             research_plan=self.research_plan,
         )
+        if not self.own_topic:
+            return brief
+        # Under a key of its own, or the recorded brief that has the headline would come back.
+        key = hashlib.sha256(json.dumps([brief.brief_key, self.own_topic]).encode()).hexdigest()[:32]
+        return replace(brief, brief_key=key)
 
 
-async def _research_brief(repository: IntelligenceRepository, research_brief_id: str) -> _ResearchBrief:
+async def _research_brief(
+    repository: IntelligenceRepository, research_brief_id: str, sources_were_judged: bool
+) -> _ResearchBrief:
     brief_id = _uuid(research_brief_id, BRIEF_NOT_FOUND)
     first = await repository.content_brief_record(brief_id)
     if first is None:
@@ -130,6 +147,13 @@ async def _research_brief(repository: IntelligenceRepository, research_brief_id:
     package = await repository.package_details(package_id=first["package_id"], program_id=program_id)
     if package is None:
         raise CheckedBriefUnavailable(PACKAGE_NOT_FOUND)
+    own_topic = ""
+    if sources_were_judged and topic == opportunity["topic"]:
+        plan = content.get("research_plan")
+        researched = plan.get("topic") if isinstance(plan, dict) else None
+        own_topic = researched if isinstance(researched, str) and researched else opportunity["niche"]
+        strategic_package = about_the_goal(strategic_package, headline=topic, topic=own_topic)
+        topic = own_topic
     return _ResearchBrief(
         workspace_id=first["workspace_id"],
         program_id=program_id,
@@ -153,6 +177,7 @@ async def _research_brief(repository: IntelligenceRepository, research_brief_id:
         ),
         video_intent=video_intent,
         research_plan=content.get("research_plan"),
+        own_topic=own_topic,
     )
 
 

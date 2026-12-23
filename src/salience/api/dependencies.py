@@ -244,6 +244,8 @@ class ResearchReading(BaseModel):
     not_considered: NonNegativeInt
     # Read, but not searched for claims: the judge could not, or there was no time.
     not_judged: NonNegativeInt
+    # Claims beyond the most that are compared in one run, so left out.
+    not_compared: NonNegativeInt = 0
     already_turned_down: NonNegativeInt
     # The run's claims by how well other sources bear them out.
     confirmed: NonNegativeInt
@@ -1010,9 +1012,8 @@ class TemporalControlPlane:
         )
 
     async def issue_checked_brief(self, *, research_job_id: str) -> ControlContentBrief:
-        brief_id, claim_ids = _research_brief_and_claims(
-            await self.get_intelligence(research_job_id), research_job_id
-        )
+        run = await self.get_intelligence(research_job_id)
+        brief_id, claim_ids = _research_brief_and_claims(run, research_job_id)
         research_brief = await self.get_content_brief(brief_id)
         if research_brief is None:
             raise CheckedBriefUnavailable(BRIEF_NOT_FOUND)
@@ -1024,7 +1025,10 @@ class TemporalControlPlane:
         if research_brief.content_program_id != program_id:
             raise CheckedBriefUnavailable("The research run's brief belongs to another program.")
         checked_id = await reissue_research_brief(
-            self._intelligence, research_brief_id=brief_id, claim_ids=claim_ids
+            self._intelligence,
+            research_brief_id=brief_id,
+            claim_ids=claim_ids,
+            sources_were_judged=run is not None and run.output.get("research_relevance") is not None,
         )
         checked = await self.get_content_brief(checked_id)
         if checked is None:

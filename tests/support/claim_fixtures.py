@@ -112,18 +112,19 @@ class ScriptedClaimJudge:
         return self._blame(statement)
 
 
-def feed_of(*articles: Article, day: int = 21) -> ConfiguredRssResearchConnector:
-    """A feed and a search that both list these articles, the first the most recent."""
-    items = "".join(
+def feed_of(*articles: Article, year: int = 2026, oldest_first: bool = False) -> ConfiguredRssResearchConnector:
+    """A feed that lists these articles, the first the most recent."""
+    items = [
         f"<item><title>{escape(a.title)}</title><link>{escape(a.address)}</link><guid>{escape(a.address)}</guid>"
         f"<description>Read more about {escape(a.title)}.</description>"
-        f"<pubDate>{format_datetime(datetime(2026, 12, day, 12, tzinfo=UTC) - timedelta(hours=n))}</pubDate></item>"
+        f"<pubDate>{format_datetime(datetime(year, 12, 21, 12, tzinfo=UTC) - timedelta(hours=n))}</pubDate></item>"
         for n, a in enumerate(articles)
-    )
+    ]
+    listed = "".join(items[::-1] if oldest_first else items)
 
     def answer(request: httpx.Request) -> httpx.Response:
         kind = {"content-type": "application/rss+xml"}
-        return httpx.Response(200, text=f"<rss><channel>{items}</channel></rss>", headers=kind)
+        return httpx.Response(200, text=f"<rss><channel>{listed}</channel></rss>", headers=kind)
 
     return ConfiguredRssResearchConnector(
         feed_urls=("https://feeds.example/rss.xml",),

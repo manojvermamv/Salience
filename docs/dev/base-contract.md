@@ -59,7 +59,7 @@ Each claim gets a label:
 | --- | --- | --- |
 | `confirmed` | Two or more sources that did not copy each other report it, and none that was compared contradicts it | "Two sources that do not copy each other say this. These words are from The Verge, 21 December." |
 | `one_source` | Only its own source reports it, as far as the judge could tell | "One source says this: The Verge, 21 December." When nobody could compare it, also "It could not be compared with the others." |
-| `disputed` | A source contradicts it, however many support it | It is never put to anybody |
+| `disputed` | A source contradicts it, however many support it | A person can read it in the request, and nobody can keep it |
 | `not_checked` | No program is set to compare claims, so it is the feed's own excerpt, as before | "This was not compared with other sources. It is from theverge.com." |
 
 **What `confirmed` does not mean: that the claim is true.** It means that two sources which did not copy each other report it, as judged by a small model with lists of words beside it. The last two sets of made-up pairs it was measured on had 40 each:
@@ -71,9 +71,9 @@ Each claim gets a label:
 
 It called no honest support a contradiction in either. Two faults found with the second set were repaired afterwards; it has not been measured since. A missing `disputed` proves nothing either, since it misses many contradictions.
 
-**A claim that may say someone did something wrong** is never `confirmed`, whatever the judge says of the other sources, because a charge is too easily taken for the deed. The claim check is asked about each claim whether it says so. "Unsure" counts as yes, and so does no answer, so this also catches harmless claims. Such a claim stays `one_source`, always names who says it, and tells a person: "It may say that someone did something wrong, so check it before you keep it." Only a person may keep it. Where the gate is automated it is left out before the request is made: "Left out 2 claims that may say someone did something wrong; only a person may keep those." When nothing else is left, the cycle is held with that sentence and "No other claim was left to use." To decide about them yourself, set the goal's mode to `approval` (`content base goal mode GOAL_ID approval`), or keep its mode and put a person on this gate alone (`POST /goals/{id}/mode` with `{"mode": "draft", "overrides": {"evidence": "person"}}`), and resume the cycle.
+**A claim that may say someone did something wrong** is never `confirmed`, whatever the judge says of the other sources, because a charge is too easily taken for the deed. The claim check is asked about each claim whether it says so. "Unsure" counts as yes, and so does no answer, so this also catches harmless claims. Such a claim stays `one_source`, always names who says it, and tells a person: "It may say that someone did something wrong, so check it before you keep it." Only a person may keep it. Where the gate is automated it is left out before the request is made, also when the automated reviewer had kept it in an earlier cycle; one that a person kept stays kept: "Left out 2 claims that may say someone did something wrong; only a person may keep those." When nothing else is left, the cycle is held with that sentence and "No other claim was left to use." To decide about them yourself, set the goal's mode to `approval` (`content base goal mode GOAL_ID approval`), or keep its mode and put a person on this gate alone (`POST /goals/{id}/mode` with `{"mode": "draft", "overrides": {"evidence": "person"}}`), and resume the cycle.
 
-**Disputed claims** are left out for automated goals and for people alike, and the request says how many: "One more was left out, because sources disagree about it." A decision cannot name a single claim to keep yet, so a person cannot overrule this. A dispute stays: a later run that does not come across the source that contradicts the claim does not lift it.
+**Disputed claims** are never used. A person sees them in the request in a list of their own, `disputed`: the claim's `text`, `said_by`, `published` and `address`, and under `contradicted_by` each source that says the opposite, with its `publisher`, `address` and `words`. The same list is in the detail of the gate's timeline line, also when the cycle is held because every claim is disputed. The list is only there to be read. That a person cannot keep such a claim, even when the judge was wrong, is a limit today: a decision has no way to name one. A dispute stays: a later run that does not come across the source that contradicts the claim does not lift it.
 
 **Without a claim judge** nothing is read, and an automated goal asks a person about its claims, whatever its mode.
 
@@ -95,7 +95,13 @@ After research, the timeline says what was read and found, from the run's output
 
 The first line's detail has the whole record: every article with its title, publisher, address, state and reason, and all the counts. When the articles gave no claims, the cycle is held at the gate with why: "None of the 7 articles about the topic could be read, so there were no claims to check.", "The articles were read, but the search for claims in them failed, so there were no claims to check.", "No sentence in the articles that were read states a fact about the topic by itself, so there were no claims to check." or "The only claims research found were turned down before, so there is nothing new to check."
 
-Reading and comparing take a few minutes on this Mac, and 6 at the most. What there was no time for is said and never counts as support.
+When more than 12 claims were found, the rest are left out and counted: "3 more were not looked at, because 12 is the most for one run."
+
+**A headline is never said as a fact.** For research on judged sources the brief, the package and so the script are about the goal's own topic (its niche), never a source's headline. Claims that were not kept stand in the brief for a person to read (`prohibited_claims`, `claim_review_queue`), and are not given to what writes the script.
+
+**Research from before claims were compared** goes to a person whatever the goal's mode: "This research did not compare its claims with other sources, so a person has to check them." The offline source is not affected.
+
+Reading and comparing take a few minutes on this Mac, and end after 6. A step that fails or whose worker dies is tried up to 3 times, so it can take longer; the cycle is held 15 minutes after its research started, whatever try it is at. What there was no time for is said and never counts as support.
 
 ### Research without claims
 

@@ -43,7 +43,7 @@ from salience.intelligence.claims import (
 )
 from salience.intelligence.briefs import ContentBriefAssembler
 from salience.intelligence.contracts import ClaimInput, PackageEvaluationInput, PackageInput
-from salience.intelligence.packages import PackageEvaluator, StrategicPackageGenerator
+from salience.intelligence.packages import PackageEvaluator, StrategicPackageGenerator, about_the_goal
 from salience.intelligence.repository import IntelligenceRepository
 from salience.intelligence.scoring import OpportunityRanker
 from salience.intelligence.video_intent import VideoIntent
@@ -55,6 +55,7 @@ from salience.workflows.persistence import CanonicalJobStore, CanonicalRun
 with workflow.unsafe.imports_passed_through():
     # Only activities use these. They ask for pages and run programs, so they are not loaded again for every workflow.
     from salience.research.articles import Article
+    from salience.research.blame import names_a_wrong
     from salience.research.claim_judge import ClaimJudge
     from salience.research.proving import FoundSource, Proven, ReadsArticles, prove
     from salience.research.relevance import RelevanceTopic
@@ -481,7 +482,7 @@ class IntelligenceActivities:
             selected = await self._selected_opportunity(run, payload)
         opportunity = OpportunityInput(
             fingerprint=selected.get("fingerprint", _hash({"opportunity_id": selected["id"]})),
-            topic=selected["topic"],
+            topic=_own_topic({**payload, "selected_opportunity": selected}),
             score=selected["score"],
             signal_ids=selected.get("signal_ids", [signal["id"] for signal in payload["signals"]]),
             explanation="Selected from the deterministic source-grounded opportunity ranking.",
@@ -506,6 +507,11 @@ class IntelligenceActivities:
             video_intent=intent,
             observations=observations,
         )
+        if payload.get("research_relevance"):
+            candidates = [
+                replace(one, content=about_the_goal(one.content, headline="", topic=opportunity.topic))
+                for one in candidates
+            ]
         evaluator = PackageEvaluator()
         evidence = [{"verification_status": "unverified"} for _ in payload["observations"]]
         evaluated: list[tuple[str, PackageEvaluationInput]] = []
@@ -660,9 +666,10 @@ class IntelligenceActivities:
             proposals, already = not_checked_claims(payload["observations"], evidence_ids, turned_down, language)
         else:
             topic, already = await self._topic_claim(run, payload), 0
-            proof = {"proof": not_checked_proof()}
+            # It quotes a source's headline.
+            proof = {"proof": not_checked_proof(blames=names_a_wrong(topic.claim.text, "en"))}
             proposals = [replace(topic, claim=replace(topic.claim, provenance={**topic.claim.provenance, **proof}))]
-        nothing_read = Proven((), (), 0, 0, 0, already, ())
+        nothing_read = Proven((), (), 0, 0, 0, already, 0, ())
         return proposals, {**_reading(nothing_read, from_pages=False), "has_judge": False}
 
     async def _record_article(self, run: CanonicalRun, article: Article, observation: dict[str, Any]) -> str:
@@ -736,13 +743,17 @@ class IntelligenceActivities:
         selected = payload["selected_opportunity"]
         opportunity = OpportunityInput(
             fingerprint=selected.get("fingerprint", _hash({"opportunity_id": selected["id"]})),
-            topic=selected["topic"],
+            topic=_own_topic(payload),
             score=selected["score"],
             signal_ids=selected.get("signal_ids", [signal["id"] for signal in payload["signals"]]),
             explanation="Selected from the deterministic source-grounded opportunity ranking.",
             risks=["untrusted_external_support"],
         )
         package = payload["selected_package"]
+        content = package["content"]
+        if payload.get("research_relevance"):
+            # An older worker may have made the package from the headline.
+            content = about_the_goal(content, headline=selected["topic"], topic=opportunity.topic)
         claims = [
             (
                 item["id"],
@@ -763,7 +774,7 @@ class IntelligenceActivities:
             package_id=payload["selected_package_id"],
             package=PackageInput(
                 diversity_fingerprint=package["diversity_fingerprint"],
-                content=package["content"],
+                content=content,
                 status="selected",
             ),
             strategy_version_id=payload["strategy_version_id"],
@@ -1076,6 +1087,12 @@ def _video_intent(payload: dict[str, Any]) -> VideoIntent | None:
     return VideoIntent.model_validate(intent) if intent is not None else None
 
 
+def _own_topic(payload: dict[str, Any]) -> str:
+    """What the brief is about. The opportunity is named after a source's headline, which nobody checked, so a run on
+    judged sources takes the goal's own topic. The offline source has no headlines."""
+    return str(payload["niche"] if payload.get("research_relevance") else payload["selected_opportunity"]["topic"])
+
+
 def _found_source(observation: dict[str, Any]) -> FoundSource:
     """A source about the topic as the feed gave it, to read its article."""
     summary, published_at = observation["content"].get("summary"), observation.get("published_at")
@@ -1109,6 +1126,7 @@ def _reading(proven: Proven, *, from_pages: bool) -> dict[str, Any]:
         "not_considered": proven.not_considered,
         "not_judged": proven.not_judged,
         "already_turned_down": proven.already_turned_down,
+        "not_compared": proven.not_compared,
     }
 
 

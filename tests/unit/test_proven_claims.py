@@ -266,6 +266,8 @@ async def test_words_a_person_turned_down_are_not_offered_again_from_any_source(
 
 def test_claims_are_the_same_by_their_words_alone() -> None:
     assert words_of("“Acme’s  plant,” she said") == words_of("\"Acme's plant,\" she said.")
+    assert words_of("It is ‘smart’ today.") == words_of("It is “smart” today.") == words_of("It is 'smart' today.")
+    assert words_of("Acme’s plant didn’t open") == words_of("Acme's plant didn't open") != words_of("Acmes plant")
     assert words_of("It cost $5 more") != words_of("It cost €5 more")
     assert words_of("It rose 1.5 million") != words_of("It rose 1-5 million")
     assert words_of("It fell by 10² units") != words_of("It fell by 102 units")
@@ -283,6 +285,18 @@ async def test_the_most_recent_articles_are_read_and_the_rest_counted() -> None:
 
     assert [a.publisher for a in result.articles] == [f"Paper {n}" for n in range(1, 9)]
     assert (len(reader.asked), result.not_considered) == (8, 3)
+
+
+@pytest.mark.asyncio
+async def test_a_date_that_cannot_be_true_counts_as_none() -> None:
+    papers = [article(f"Paper {n}", f"Acme opened plant {n} in Ghent.", published_at=None) for n in range(3)]
+    sources = found(*papers)
+    sources[2] = replace(sources[2], published_at=datetime(2099, 1, 1, tzinfo=UTC))
+    sources[1] = replace(sources[1], published_at=datetime(1901, 1, 1, tzinfo=UTC))
+    result = await prove(TOPIC, sources[::-1], judge=ScriptedClaimJudge("x"), reader=ScriptedReader(*papers))
+    assert [(a.publisher, a.published_at is None) for a in result.articles] == [
+        ("Paper 0", False), ("Paper 2", True), ("Paper 1", True),
+    ]
 
 
 @pytest.mark.asyncio
@@ -344,6 +358,7 @@ async def test_a_run_takes_twelve_claims_and_the_best_supported_come_first() -> 
     result = await proved(*papers, judge=judge)
 
     assert len(result.claims) == len(judge.compared) == 12
+    assert result.not_compared == 5
     assert (result.claims[0].text, result.claims[0].label) == (PLANT, "confirmed")
     assert {claim.label for claim in result.claims[1:]} == {"one_source"}
     # Then as recent as they are.
@@ -550,8 +565,9 @@ async def test_only_a_source_that_says_something_of_the_claim_is_linked_to_it() 
     assert stored.links == (("evidence-0", "supporting"), ("evidence-2", "contradicting"))
     # What a source contradicts is never asked about or verified, as for every claim.
     assert (stored.claim.verification_status, stored.claim.confidence) == ("contradicted", 0.0)
-    assert [s["verdict"] for s in stored.claim.provenance["proof"]["sources"]] == [
-        "supports", "neither", "contradicts",
+    sources = stored.claim.provenance["proof"]["sources"]
+    assert [(s["verdict"], s.get("words")) for s in sources] == [
+        ("supports", None), ("neither", None), ("contradicts", OTHER),
     ]
 
 

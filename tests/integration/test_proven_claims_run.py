@@ -140,6 +140,7 @@ async def test_a_claim_met_again_shows_what_the_latest_research_found() -> None:
         "address": "https://verge.example/",
         "compared": True,
         "blames": False,
+        "contradicted_by": [],
     }
 
 
@@ -374,6 +375,89 @@ async def test_a_dispute_stays_when_a_later_cycle_does_not_come_across_it() -> N
         assert "Found one claim in them, but sources disagree about it." in _said(cycle)
         kept = "SELECT provenance->'proof'->>'label' FROM claims WHERE content_program_id = %s"
         assert await asyncio.to_thread(_one, kept, stack.program_id) == "disputed"
+
+
+HEADLINE = "Alan Moxley bribed two planning officers of Ghent"
+
+
+def _with_the_name(program_id: str) -> set[str]:
+    """What is stored for a brief, a package, a script or a plan that has the name of the headline in it."""
+    tables = {
+        "content_brief_versions": "content_program_id", "strategic_packages": "content_program_id",
+        "script_versions": "content_program_id", "creative_plans": "content_program_id",
+    }
+    with psycopg.connect(DATABASE_URL) as connection:
+        have = {
+            name for (name,) in connection.execute(
+                "SELECT table_name FROM information_schema.columns WHERE table_schema = 'public'"
+                " AND column_name = 'content_program_id'"
+            )
+        }
+        assert {"content_brief_versions", "strategic_packages", "script_versions"} <= have
+        found = {
+            table for table in tables.keys() & have
+            if connection.execute(
+                f"SELECT 1 FROM {table} t WHERE content_program_id = %s AND t::text LIKE '%%Moxley%%'", (program_id,)
+            ).fetchone()
+        }
+        writers = connection.execute(
+            "SELECT 1 FROM agent_runs r JOIN agent_versions v ON v.id = r.agent_version_id WHERE"
+            " r.content_program_id = %s AND v.agent_id IN ('writer_agent', 'creative_director_agent')"
+            " AND r.input_payload::text || r.output_payload::text LIKE '%%Moxley%%'",
+            (program_id,),
+        ).fetchone()
+    return found | ({"what the writers were given"} if writers else set())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("video", [False, True], ids=["standard", "video"])
+async def test_a_headline_never_reaches_a_brief_or_a_script(video: bool) -> None:
+    paper = article("The Verge", PLANT, MORE, title=HEADLINE)
+    async with _stack(paper, judge=ScriptedClaimJudge("opened a chip")) as stack:
+        cycle = await _cycle(stack, "draft", video=video)
+        assert cycle["outputs"]["brief_id"], _said(cycle)
+        assert await asyncio.to_thread(_with_the_name, stack.program_id) == set()
+        brief = (await stack.http.get(f"/v1/intelligence/briefs/{cycle['outputs']['brief_id']}")).json()["content"]
+        assert (brief["topic"], brief["strategic_package"]["topic"]) == (NICHE, NICHE)
+
+
+@pytest.mark.asyncio
+async def test_a_claim_that_was_not_kept_is_not_given_to_the_writers() -> None:
+    paper = article("The Verge", f"{HEADLINE} on Monday.", PLANT, title="Officers in Ghent")
+    async with _stack(paper, judge=ScriptedClaimJudge("Moxley", "opened a chip")) as stack:
+        cycle = await _cycle(stack, "draft", video=False)
+        assert cycle["state"] == "completed", _said(cycle)
+        # A person can still read in the brief what may not be said.
+        assert await asyncio.to_thread(_with_the_name, stack.program_id) == {"content_brief_versions"}
+
+
+@pytest.mark.asyncio
+async def test_a_step_that_fails_while_storing_starts_over_and_stores_nothing_twice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store, failures = IntelligenceRepository.record_proof, [RuntimeError("the database went away")]
+
+    async def once_broken(self: IntelligenceRepository, *arguments: Any) -> None:
+        if failures:
+            raise failures.pop()
+        await store(self, *arguments)
+
+    monkeypatch.setattr(IntelligenceRepository, "record_proof", once_broken)
+    async with _stack(VERGE, WIRED, judge=ScriptedClaimJudge("opened a chip")) as stack:
+        cycle = await _cycle(stack, "draft", video=False)
+        assert (cycle["state"], failures) == ("completed", [])
+        assert len(await asyncio.to_thread(_records, stack.program_id)) == 2
+
+
+@pytest.mark.asyncio
+async def test_the_newest_of_old_articles_in_a_feed_are_read() -> None:
+    papers = [article(f"Paper {n}", f"Acme opened chip plant number {n} in Ghent.") for n in range(10)]
+    reader = ScriptedReader(*papers)
+    feed = feed_of(*papers, year=2025, oldest_first=True)
+    relevance = ScriptedJudge(lambda source: True)
+    async with base_stack(NICHE, feed, relevance, claim_judge=ScriptedClaimJudge(), article_reader=reader) as stack:
+        await _cycle(stack, "draft", video=False)
+        assert {address for address, _, _ in reader.asked} == {paper.address for paper in papers[:8]}
 
 
 @pytest.mark.asyncio

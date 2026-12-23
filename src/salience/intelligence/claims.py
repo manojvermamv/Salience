@@ -128,6 +128,7 @@ def proven_claims(proven: Proven, evidence_ids: Mapping[int, str]) -> list[Claim
                     "address": proven.articles[source.article].address,
                     "state": proven.articles[source.article].state,
                     "verdict": source.verdict,
+                    **({"words": source.words} if source.words else {}),
                 }
                 for source in claim.sources
             ],

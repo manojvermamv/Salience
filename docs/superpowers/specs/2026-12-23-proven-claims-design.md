@@ -41,7 +41,7 @@ Trend scores, a paid search service, reading pages that need a login or a paymen
 5. **Compare.** For each claim, the closest passages of the other groups are shown to the judge, which answers supports, contradicts or neither.
 6. **Label.** `confirmed` (2 or more groups support it, none contradicts), `one_source` (only its own), or `disputed` (any group contradicts it, however many support it).
 
-A person at the evidence gate sees the claim, its exact words, who says it and when, and its label. An automated goal accepts `confirmed` and `one_source` claims and drops `disputed` ones; a script must say who says a `one_source` claim. If every claim is dropped, the cycle says so.
+A person at the evidence gate sees the claim, its exact words, who says it and when, and its label. Claims that sources disagree about stand beside them in a list that can only be read, with who contradicts each one and in which words; nobody can keep one, a person neither. An automated goal accepts `confirmed` and `one_source` claims and drops `disputed` ones; a script must say who says a `one_source` claim. If every claim is dropped, the cycle says so.
 
 ### Reading pages safely
 

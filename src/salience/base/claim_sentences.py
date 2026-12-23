@@ -21,7 +21,7 @@ _SUBSCRIBERS = frozenset({
     "The page needs a login or a payment.",
 })
 
-LEFT_OUT_AS_DISPUTED = "Sources disagree about it."
+NEVER_COMPARED = "This research did not compare its claims with other sources, so a person has to check them."
 LEFT_OUT_AS_BLAMING = "It may say that someone did something wrong."
 _TURNED_DOWN_BEFORE = "The only claims research found were turned down before, so there is nothing new to check."
 _NO_CLAIMS = "so there were no claims to check."
@@ -38,17 +38,15 @@ def reading_lines(reading: ResearchReading) -> list[str]:
     )
     found = _found(reading)
     if not found:
-        return [_joined(read, _turned_down(reading.already_turned_down, in_them=True))]
-    return [read, _joined(found, turned_down)]
+        return [_joined(read, _turned_down(reading.already_turned_down, in_them=_them(reading)))]
+    return [read, _joined(found, _too_many(reading.not_compared), turned_down)]
 
 
 def no_claims_sentence(reading: ResearchReading) -> str | None:
     """Why a run found no claims, to hold its cycle with; None when what it read does not tell."""
     total = len(reading.articles)
-    if reading.already_turned_down:
-        return _TURNED_DOWN_BEFORE
     if not reading.has_judge:
-        return None
+        return _TURNED_DOWN_BEFORE if reading.already_turned_down else None
     if reading.read == 0:
         if not reading.from_pages:
             return f"Reading articles is turned off, and the feeds hold only headlines or short summaries, {_NO_CLAIMS}"
@@ -57,6 +55,11 @@ def no_claims_sentence(reading: ResearchReading) -> str | None:
         return f"None of the {total} articles about the topic could be read, {_NO_CLAIMS}"
     if reading.not_judged == reading.read:
         return f"The articles were read, but the search for claims in them failed, {_NO_CLAIMS}"
+    if reading.not_judged:
+        some = "The search for claims failed in some of the articles, and the others gave no new ones"
+        return f"{some}, {_NO_CLAIMS}"
+    if reading.already_turned_down:
+        return _TURNED_DOWN_BEFORE
     return f"No sentence in the articles that were read states a fact about the topic by itself, {_NO_CLAIMS}"
 
 
@@ -162,7 +165,7 @@ def _not_searched(count: int) -> str:
 def _found(reading: ResearchReading) -> str:
     """How many claims there are to use, and how many were left out; empty when none was found at all."""
     confirmed, alone, disputed = reading.confirmed, reading.one_source, reading.disputed
-    where = "it" if reading.read == 1 else "them"
+    where = _them(reading)
     usable = confirmed + alone
     if not usable:
         if not disputed:
@@ -185,10 +188,20 @@ def _found(reading: ResearchReading) -> str:
     return _joined(found, left_out_sentence(disputed))
 
 
-def _turned_down(count: int, *, in_them: bool = False) -> str:
+def _them(reading: ResearchReading) -> str:
+    return "it" if reading.read == 1 else "them"
+
+
+def _too_many(count: int) -> str:
     if not count:
         return ""
-    claims = (" claim in them" if count == 1 else " claims in them") if in_them else ""
+    return f"{count} more {'was' if count == 1 else 'were'} not looked at, because 12 is the most for one run."
+
+
+def _turned_down(count: int, *, in_them: str = "") -> str:
+    if not count:
+        return ""
+    claims = f" {'claim' if count == 1 else 'claims'} in {in_them}" if in_them else ""
     were, them = ("was", "it") if count == 1 else ("were", "them")
     return f"{_spelled(count)}{claims} {were} left out, because a person turned {them} down before."
 

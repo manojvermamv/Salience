@@ -24,6 +24,24 @@ class ClaimProof(TypedDict, total=False):
     address: str
 
 
+class Contradiction(TypedDict):
+    """A source that says the opposite of a claim, and with which words."""
+
+    publisher: str
+    address: str
+    words: str
+
+
+class DisputedClaim(TypedDict):
+    """A claim that sources disagree about, for a person to read. Nobody can keep it."""
+
+    text: str
+    said_by: str
+    published: str | None
+    address: str
+    contradicted_by: list[Contradiction]
+
+
 class ClaimView(ClaimProof):
     """A claim awaiting review, with its evidence counts."""
 
@@ -48,6 +66,7 @@ class ClaimRecord(ClaimProof):
     contradicting: int
     compared: NotRequired[bool]  # False when there were other sources, and nobody could tell what they say of it
     blames: NotRequired[bool]  # it may say that somebody did something wrong, so only a person may keep it
+    contradicted_by: NotRequired[list[Contradiction]]
 
 
 class CycleData(TypedDict, total=False):
@@ -76,9 +95,10 @@ class CycleData(TypedDict, total=False):
 
 @final
 class EvidenceSubject(TypedDict):
-    """What is checked at the evidence gate."""
+    """What is checked at the evidence gate. `disputed` is only there to be read: a decision does not touch it."""
 
     claims: list[ClaimView]
+    disputed: NotRequired[list[DisputedClaim]]
 
 
 @final
@@ -120,6 +140,7 @@ class ReadProof(ClaimProof, total=False):
 
     compared: bool
     blames: bool
+    contradicted_by: list[Contradiction]
 
 
 def proof_of(stored: object) -> ReadProof:
@@ -141,7 +162,8 @@ def proof_of(stored: object) -> ReadProof:
     )
     if not is_readable:
         return ReadProof(
-            label="not_checked", quote="", said_by="", published=None, address="", compared=False, blames=False
+            label="not_checked", quote="", said_by="", published=None, address="", compared=False, blames=False,
+            contradicted_by=[],
         )
     # The claim's own source stands first.
     others = [source.get("verdict") for source in cast(list[dict[str, object]], sources)[1:]]
@@ -153,4 +175,13 @@ def proof_of(stored: object) -> ReadProof:
         address=str(texts["address"]),
         compared=not others or any(verdict != "unchecked" for verdict in others),
         blames=proof.get("blames") is True,
+        contradicted_by=[
+            Contradiction(
+                publisher=str(source.get("publisher", "")),
+                address=str(source.get("address", "")),
+                words=str(source.get("words", "")),
+            )
+            for source in cast(list[dict[str, object]], sources)
+            if source.get("verdict") == "contradicts"
+        ],
     )

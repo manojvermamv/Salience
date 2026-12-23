@@ -317,9 +317,8 @@ async def test_video_intake_api_persists_intent_and_creative_holds_without_rende
         assert retrieved["output"]["research_plan_status"] == brief["research_plan"]["status"]
         if source == "rss":
             package = brief["strategic_package"]
-            assert package["research_focus"] in {
-                "Desk plant care and drainage", "Desk plant care and lighting",
-            }
+            # The goal's own topic: no source's headline is in the brief.
+            assert package["research_focus"] == brief["topic"] == "Desk Plant Care"
             assert package["research_review_status"] == "unverified"
             lineage = await repository.lineage_for_brief(brief_id)
             assert len(retrieved["output"]["opportunity_ids"]) == 2
