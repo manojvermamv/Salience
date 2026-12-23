@@ -56,8 +56,10 @@ def found(*articles: Any, **changes: Any) -> list[FoundSource]:
     ]
 
 
-async def proved(*articles: Any, judge: ScriptedClaimJudge, **options: Any) -> Proven:
-    return await prove(TOPIC, found(*articles), judge=judge, reader=ScriptedReader(*articles), **options)
+async def proved(*articles: Any, judge: ScriptedClaimJudge, dated: datetime | None = None, **options: Any) -> Proven:
+    """`dated` is what the feed says of all of them."""
+    sources = found(*articles, published_at=dated) if dated else found(*articles)
+    return await prove(TOPIC, sources, judge=judge, reader=ScriptedReader(*articles), **options)
 
 
 def says(**words: ClaimVerdict) -> Any:
@@ -850,8 +852,11 @@ async def test_the_month_follows_the_label_and_the_words() -> None:
 @pytest.mark.parametrize(
     ("page", "feed", "said"),
     [
-        (datetime(2026, 12, 20, tzinfo=UTC), datetime(2019, 5, 1, tzinfo=UTC), "May 2019"),
-        (datetime(2019, 5, 1, tzinfo=UTC), datetime(2026, 12, 20, tzinfo=UTC), "May 2019"),
+        (datetime(2026, 12, 20, tzinfo=UTC), datetime(2026, 5, 1, tzinfo=UTC), "May 2026"),
+        (datetime(2026, 5, 1, tzinfo=UTC), datetime(2026, 12, 20, tzinfo=UTC), "May 2026"),
+        # More than a year apart: one of them is false, and nobody knows which.
+        (datetime(2026, 12, 20, tzinfo=UTC), datetime(2019, 5, 1, tzinfo=UTC), ""),
+        (datetime(1996, 3, 1, tzinfo=UTC), datetime(2026, 12, 22, tzinfo=UTC), ""),
         (None, datetime(2026, 11, 20, tzinfo=UTC), "November 2026"),
         (datetime(2026, 11, 20, tzinfo=UTC), None, "November 2026"),
         (datetime(2026, 11, 20, tzinfo=UTC), datetime(1994, 12, 31, tzinfo=UTC), "November 2026"),
@@ -866,6 +871,62 @@ async def test_the_earlier_of_two_dates_is_the_articles(page: Any, feed: Any, sa
     result = await prove(TOPIC, sources, judge=ScriptedClaimJudge("Kenya"), reader=ScriptedReader(paper))
     (claim,) = proven_claims(result, {0: "e"})
     assert claim_source(claim.claim.provenance)["said_when"] == said
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("path", "said"),
+    [
+        ("2019/05/robots", ""), ("news/2019-05-12/robots", ""), ("2025/01/robots", ""), ("2024/robots", ""),
+        ("2026/10/robots", "November 2026"), ("2025/robots", "November 2026"), ("2025/12/robots", "November 2026"),
+        # No year of an article.
+        ("a/3855254/robots", "November 2026"), ("the-2019-robots", "November 2026"), ("2099/robots", "November 2026"),
+        ("1900/robots", "November 2026"), ("a?from=/2019/05/", "November 2026"),
+    ],
+)
+async def test_a_year_in_the_address_can_show_that_a_date_is_false(path: str, said: str) -> None:
+    text = "Acme sells its robots to 300 farms in Kenya."
+    paper = article("Orbit", text, address=f"https://orbit.example/{path}", published_at=_of(11))
+    result = await proved(paper, judge=ScriptedClaimJudge("Kenya"), dated=_of(11))
+    (claim,) = proven_claims(result, {0: "e"})
+    assert claim_source(claim.claim.provenance)["said_when"] == said
+
+
+@pytest.mark.asyncio
+async def test_a_false_early_date_is_never_said_as_a_fact() -> None:
+    papers = [article("Orbit", PLANT, published_at=datetime(1996, 3, 1, tzinfo=UTC)), article("Wired", SAME)]
+    judge = ScriptedClaimJudge("opened a chip", bears=lambda claim, passage: "supports")
+    result = await proved(*papers, judge=judge, dated=datetime(2026, 12, 22, tzinfo=UTC))
+    assert [claim.label for claim in result.claims] == ["one_source"]
+
+
+@pytest.mark.asyncio
+async def test_a_dated_article_with_the_same_words_is_named_rather_than_an_undated_one() -> None:
+    false = datetime(1996, 3, 1, tzinfo=UTC)
+    papers = [article("Copyist", PLANT, published_at=false), article("Orbit", PLANT, CAMERAS)]
+    result = await proved(*papers, judge=ScriptedClaimJudge("opened a chip"), dated=datetime(2026, 12, 22, tzinfo=UTC))
+    assert [claim.said_by for claim in result.claims] == ["Orbit"]
+
+
+@pytest.mark.asyncio
+async def test_an_undated_copy_does_not_take_the_place_of_a_dated_source() -> None:
+    first = (await _stored(ScriptedClaimJudge("opened a chip"), article("Orbit", PLANT)))[0].claim.provenance
+    copyist = replace(article("Copyist", f"{PLANT}", published_at=None), promotion="release")
+    result = await prove(
+        TOPIC,
+        [FoundSource(copyist.address, "", "", None)],
+        judge=ScriptedClaimJudge("opened a chip"),
+        reader=ScriptedReader(copyist),
+    )
+    later = proven_claims(result, {0: "copy"})[0].claim.provenance
+    joined = joined_provenance(first, later, frozenset(), {})
+    kept = ("said_by", "is_release", "address", "published_at", "quote")
+    assert {key: joined["proof"][key] for key in kept} == {key: first["proof"][key] for key in kept}
+    assert joined["proof"]["sources"][0] == first["proof"]["sources"][0]
+    assert joined["evidence_relations"] == first["evidence_relations"]
+    assert claim_source(joined) == claim_source(first) and claim_source(first)["said_when"] == "March 2026"
+    # The other way round the dated one is taken.
+    assert joined_provenance(later, first, frozenset(), {})["proof"]["said_by"] == "Orbit"
 
 
 @pytest.mark.asyncio
@@ -1019,6 +1080,15 @@ def test_without_a_judge_a_claim_is_as_before_but_says_it_was_not_checked() -> N
         "partly_compared": False,
         "not_compared_with": [],
     }
+    # The same rule for dates as with a judge.
+    false_dates = ("2099-01-01T00:00:00+00:00", "1970-01-01T00:00:00+00:00", "soon", None)
+    for date in false_dates:
+        ((stored,), _) = not_checked_claims([{**observations[0], "published_at": date}], {"e1"}, frozenset(), "en")
+        assert stored.claim.provenance["proof"]["published_at"] is None
+        assert claim_source(stored.claim.provenance)["said_when"] == ""
+    old = {**observations[0], "canonical_url": "https://verge.example/2019/05/story"}
+    ((stored,), _) = not_checked_claims([old], {"e1"}, frozenset(), "en")
+    assert stored.claim.provenance["proof"]["published_at"] is None
     blaming = [{**observations[0], "content": {"summary": BRIBE}}]
     # Nobody can be asked, so this is what the words alone tell for sure.
     ((stored,), _) = not_checked_claims(blaming, {"e1"}, frozenset(), "en")
@@ -1056,6 +1126,17 @@ def test_the_brief_names_who_says_a_claim_unless_independent_sources_confirm_it(
         {"id": "c", "said_by": "The Verge", "label": "not_checked", **same},
     ]
     assert brief.content["required_claims"] == [PLANT] * 3
+
+
+def test_the_month_is_in_the_language_of_the_goal_that_writes_the_brief() -> None:
+    # A German goal of the same program met the claim last.
+    proof = {
+        "label": "one_source", "quote": PLANT, "said_by": "The Verge", "address": "a", "language": "de",
+        "published_at": "2026-03-01T00:00:00+00:00", "said_when": "März 2026",
+    }
+    claim = ClaimInput(fingerprint="f", text=PLANT, verification_status="verified", provenance={"proof": proof})
+    assert _brief(("a", claim)).content["supported_claims"][0]["said_when"] == "March 2026"
+    assert _brief(("a", claim), video=False).content["supported_claims"][0]["said_when"] == "March 2026"
 
 
 def test_a_brief_whose_claims_changed_their_sources_is_another_brief() -> None:

@@ -32,12 +32,13 @@ class ContentBriefAssembler:
         prohibited_claims: list[str] = []
         claim_review_queue: list[dict[str, object]] = []
         supported_claims: list[dict[str, str]] = []
+        language = video_intent.language if video_intent else "en"
         for item in claims:
             claim_id, claim = item if isinstance(item, tuple) else (item.fingerprint, item)
             if claim.verification_status == "verified":
                 verified_claim_ids.append(claim_id)
                 required_claims.append(claim.text)
-                if source := claim_source(claim.provenance):
+                if source := claim_source(claim.provenance, language):
                     supported_claims.append({"id": claim_id, "text": claim.text, **source})
             else:
                 prohibited_claims.append(claim.text)

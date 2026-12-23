@@ -19,7 +19,7 @@ from datetime import UTC, datetime
 from typing import Literal, Protocol
 
 from salience.research import proof, relative_time
-from salience.research.articles import Article, believable_date, feed_article, publisher_address
+from salience.research.articles import Article, article_date, believable_date, feed_article, publisher_address
 from salience.research.blame import blames_someone
 from salience.research.claim_judge import ClaimJudge, ClaimJudgeUnavailable, ClaimVerdict
 from salience.research.claim_words import words_of
@@ -225,8 +225,12 @@ async def prove(
     met: set[str] = set()
     not_judged = 0
     picking_ends = clock() + (ends - clock()) * _SHARE_FOR_PICKING
-    # Of the same words in a release and in a report, the report's are taken.
-    for place in sorted(read, key=lambda place: articles[place].promotion == "release"):
+
+    def is_worse(place: int) -> tuple[bool, bool]:
+        return articles[place].published_at is None, articles[place].promotion == "release"
+
+    # Of the same words in several articles, those of a report with a date are taken.
+    for place in sorted(read, key=is_worse):
         # Away from the event loop, as all work whose length a page decides.
         offered, unwanted = await asyncio.to_thread(_offered, articles[place], topic.language, turned_down, now)
         met |= unwanted
@@ -313,11 +317,8 @@ async def prove(
 
 def _with_believable_date(source: FoundSource) -> FoundSource:
     """A feed can say anything, and a date that is still to come would always be read first."""
-    return replace(source, published_at=_believable(source.published_at))
-
-
-def _believable(date: datetime | None) -> datetime | None:
-    return believable_date(date.isoformat(), relative_time.utcnow()) if date else None
+    date = source.published_at
+    return replace(source, published_at=believable_date(date.isoformat(), relative_time.utcnow()) if date else None)
 
 
 def _own_address(address: str) -> str:
@@ -369,9 +370,8 @@ async def _read(
     if article.state == "read" and not article.publisher:
         # A claim must say who says it, and nobody can tell whether such a source is independent.
         return replace(article, state="headline_only", text="", sha256="", reason=_NO_PUBLISHER)
-    # Many sites renew a page's date when they touch it, and a feed can do so too: the earlier one is the safe one.
-    dates = [date for date in (_believable(article.published_at), source.published_at) if date is not None]
-    return replace(article, published_at=min(dates, default=None))
+    dates = (article.published_at, source.published_at)
+    return replace(article, published_at=article_date(dates, article.address, relative_time.utcnow()))
 
 
 def _not_read(source: FoundSource, reason: str) -> Article:

@@ -76,18 +76,18 @@ def sources_say(claim: ClaimRecord, now: datetime) -> str:
 def _support(claim: ClaimRecord, now: datetime) -> str:
     who = _who(claim, now)
     label = claim["label"]
+    undated = "The date of this article is not known." if is_undated(claim) else ""
     if label == "disputed":
         return "Sources disagree about this."
     if label == "confirmed":
         # A claim is only confirmed by a second source.
         sources = _spelled(max(2, claim["supporting"]))
         words = f"These words are from {who}." if who else ""
-        return _joined(f"{sources} sources that do not copy each other say this.", words)
+        return _joined(f"{sources} sources that do not copy each other say this.", words, undated)
     if label == "one_source":
         alone = "" if claim.get("compared", True) else "It could not be compared with the others."
         if claim.get("partly_compared"):
             alone = _not_compared([article["publisher"] for article in claim.get("not_compared_with", [])])
-        undated = "The date of this article is not known." if is_undated(claim) else ""
         return _joined(f"One source says this: {who}.", undated, alone)
     return _joined("This was not compared with other sources.", f"It is from {who}." if who else "")
 
@@ -129,8 +129,8 @@ def undated_left_out_sentence(count: int) -> str:
 
 
 def is_undated(claim: ClaimProof) -> bool:
-    """Whether only one source says the claim, and nobody knows when."""
-    return claim.get("label") == "one_source" and _day(claim) is None
+    """Whether nobody knows when the claim was said. One that was not checked goes to a person anyway."""
+    return claim.get("label") in ("one_source", "confirmed") and _day(claim) is None
 
 
 def _day(claim: ClaimProof) -> datetime | None:

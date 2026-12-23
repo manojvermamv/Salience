@@ -385,9 +385,10 @@ async def test_an_automated_goal_leaves_out_claims_that_were_not_fully_compared(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kept_by_ai", [False, True])
-async def test_an_automated_goal_leaves_out_a_claim_whose_date_is_not_known(kept_by_ai: bool) -> None:
+@pytest.mark.parametrize("label", ["one_source", "confirmed"])
+async def test_an_automated_goal_leaves_out_a_claim_whose_date_is_not_known(label: str, kept_by_ai: bool) -> None:
     env = await build("draft")
-    undated = {**proof(), "published_at": None}
+    undated = {**proof(label), "published_at": None}
     claim_id = env.evidence.add(WS, PROG, "Acme opened a plant.", proof=undated)
     if kept_by_ai:
         await env.evidence.verify_claims(WS, PROG, [claim_id], "ai:fixture-approver")
@@ -400,7 +401,7 @@ async def test_an_automated_goal_leaves_out_a_claim_whose_date_is_not_known(kept
     env = await build("approval")
     env.evidence.add(WS, PROG, "Acme opened a plant.", proof=undated)
     (claim,) = (await env.request(await env.run())).subject["claims"]  # type: ignore[typeddict-item]
-    assert claim["sources_say"] == "One source says this: The Verge. The date of this article is not known."
+    assert claim["sources_say"].endswith("The Verge. The date of this article is not known.")
 
 
 @pytest.mark.asyncio
@@ -700,7 +701,8 @@ def test_a_record_of_reading_that_does_not_add_up_is_not_believed() -> None:
         (
             "confirmed",
             {"supporting": 3, "published": None},
-            "Three sources that do not copy each other say this. These words are from The Verge.",
+            "Three sources that do not copy each other say this. These words are from The Verge. The date of "
+            "this article is not known.",
         ),
         ("one_source", {"published": "2025-01-02T09:00:00+00:00"}, "One source says this: The Verge, 2 January 2025."),
         (

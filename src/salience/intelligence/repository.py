@@ -916,8 +916,10 @@ class IntelligenceRepository:
                 """,
                 (brief["claim_ids"], workspace_id, program_id),
             )
+            intent = brief["content"].get("video_intent") or {}
+            language = intent.get("language", "en")
             brief["supported_claims"] = [
-                {"id": claim_id, "text": text, "evidence_ids": evidence_ids, **claim_source(provenance)}
+                {"id": claim_id, "text": text, "evidence_ids": evidence_ids, **claim_source(provenance, language)}
                 for claim_id, text, evidence_ids, provenance in cursor.fetchall()
             ]
             return brief
