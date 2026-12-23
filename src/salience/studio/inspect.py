@@ -18,8 +18,10 @@ from salience.studio.eyes import Seen, harm_check, look_at, prove
 from salience.studio.finish import NOTE, Assembly, assembled, current_render, edit_list
 from salience.studio.hearing import MOST_DIFFERENT, difference
 from salience.studio.jobs import cut_to_a_sentence
+from salience.studio.orders import put_off
 from salience.studio.production import MUSIC, ConfirmCharacters, Production, Render, shot_part
 from salience.studio.rights import why_not_usable
+from salience.studio.swapped import all_answered, as_planned
 
 # Which findings answer each thing that a goal can require.
 _ANSWERS: dict[str, tuple[str, ...]] = {
@@ -72,6 +74,8 @@ async def inspect(step: Step) -> Render:
                 _captions(assembly),
                 _rights(assembly),
                 *_music(assembly),
+                *(as_planned(assembly.video, assembly.takes, step.approval) if step.approval else ()),
+                *all_answered(put_off(await step.takes()).values()),
                 *(check for check in render.checks if check.name == NOTE),
             ]
         except EditFailed as error:

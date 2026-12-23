@@ -13,7 +13,7 @@ from salience.studio.edit.sound import measure_sound
 from salience.studio.orders import DEFAULT_VOICE, rules_of, still_to_pay, voice_order, voices_of
 from salience.studio.production import NARRATOR, Line, Production, Take, Timeline, line_part, timeline
 from salience.studio.router import Choice
-from salience.studio.script import check_lines, save
+from salience.studio.script import check_lines
 from salience.studio.takes import Verdict, make_take, part_made
 
 FASTEST = 1.12  # faster speech sounds hurried
@@ -41,21 +41,21 @@ async def speak_line(step: Step, video: Production, number: int) -> None:
         async with step.scratch() as folder:
             ((tool_id, voice),) = voices_of(video, line.speaker).items()
             order = voice_order(video, line, voice)
-            left = await step.store.left_micros(video.production_id)
+            left = await step.left_micros()
             if failed:
                 left -= await still_to_pay(step, video, part, {}, folder)
             choice = await step.choose(order, rules_of(video.settings), folder, left_micros=left, only=tool_id)
             if choice.tool is None or choice.plan is None:
-                raise _voice_is_gone(video, line, choice)
+                raise _voice_is_gone(video, line, choice, await step.what_was_approved())
             await make_take(step, video, part, choice.tool, order, choice.plan.options[0], judge_line)
 
     await part_made(step, video, part, judge_line, attempt)
 
 
-def _voice_is_gone(video: Production, line: Line, choice: Choice) -> Held | Trouble:
+def _voice_is_gone(video: Production, line: Line, choice: Choice, approved: str) -> Held | Trouble:
     tool = choice.passed_over[0]
     who = "The narrator" if line.speaker == NARRATOR else _name_of(video, line.speaker)
-    sentence = f"{who}'s voice cannot be used any more. {tool.why}"
+    sentence = f"{who}'s voice cannot be used any more. {tool.why} {approved}".strip()
     return Trouble(sentence) if tool.ask_again else Held(sentence)
 
 
@@ -81,6 +81,11 @@ def _not_heard(why: str) -> Verdict:
 # --- Whose voice it is
 
 
+def has_all_voices(video: Production) -> bool:
+    """Whether it is settled, as a plan does, who speaks each line."""
+    return all(len(voices_of(video, line.speaker)) == 1 for line in video.lines)
+
+
 async def choose_voices(step: Step, video: Production) -> Production:
     """Give every speaker who has none a voice, and keep only one of several, together with the tool it belongs to.
 
@@ -103,12 +108,12 @@ async def choose_voices(step: Step, video: Production) -> Production:
             )
             settings = settings.model_copy(update={"cast": cast})
         video = video.model_copy(update={"settings": settings})
-    return video if video == await step.video() else await save(step, video)
+    return video if video == await step.video() else await step.save(video)
 
 
 async def _choose_voice(step: Step, video: Production, line: Line, folder: Path) -> dict[str, str]:
     named, rules = voices_of(video, line.speaker), rules_of(video.settings)
-    left = await step.store.left_micros(video.production_id)
+    left = await step.budget_micros()
     listed = rules.allowed.get("voice")
     order = listed or [tool.card.tool_id for tool in step.bench.toolbox.with_ability("voice")]
     # The tool that speaks for the narrator speaks for everyone if it can.

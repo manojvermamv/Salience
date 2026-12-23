@@ -81,7 +81,7 @@ from salience.workflows.temporal_readback import (
 )
 
 if TYPE_CHECKING:
-    from salience.workflows.video import VideoWorkflowState
+    from salience.workflows.video_steps import VideoWorkflowState
 
 logger = logging.getLogger(__name__)
 
@@ -208,7 +208,7 @@ async def open_studio(settings: Settings, environment: Mapping[str, str]) -> "Vi
     from salience.studio.postgres import PostgresRests, PostgresStudioStore
     from salience.studio.router import Router
     from salience.studio.toolbox import load_toolbox
-    from salience.workflows.video import VideoWorkflowState
+    from salience.workflows.video_steps import VideoWorkflowState
 
     try:
         media = find_media(environment)
@@ -305,7 +305,8 @@ def build_deployable_worker(
             ]
         )
     if video_state is not None:
-        from salience.workflows.video import VideoActivities, VideoFollowUpWorkflow, VideoWorkflow
+        from salience.workflows.video import VideoFollowUpWorkflow, VideoWorkflow
+        from salience.workflows.video_steps import VideoActivities
 
         video = VideoActivities(video_state)
         workflows.extend([VideoWorkflow, VideoFollowUpWorkflow])

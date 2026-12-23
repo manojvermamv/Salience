@@ -15,7 +15,6 @@ from typing import Literal
 
 from pydantic import BaseModel, ValidationError
 
-from salience.base.store import Conflict
 from salience.studio.bench import Held, SaysNo, Step, Trouble
 from salience.studio.contracts import WriterOrder
 from salience.studio.production import (
@@ -28,7 +27,6 @@ from salience.studio.production import (
     Shot,
     VideoSettings,
 )
-from salience.studio.takes import CHANGED
 from salience.studio.writing import (
     SameMeaningAnswer,
     SameMeaningGiven,
@@ -86,15 +84,7 @@ async def write(step: Step) -> Production:
     )
     music = MusicPart() if video.settings.music != "none" else None
     new = {"headline": script.headline, "shots": tuple(shots), "lines": lines, "music": music}
-    return await save(step, video.model_copy(update=new))
-
-
-async def save(step: Step, video: Production) -> Production:
-    # Copies are not validated, so what goes into the store is.
-    try:
-        return await step.store.save(Production.model_validate(video.model_dump()))
-    except Conflict:
-        raise Held(CHANGED) from None
+    return await step.save(video.model_copy(update=new))
 
 
 def _given(video: Production, claims: Sequence[ScriptClaim]) -> ScriptGiven:

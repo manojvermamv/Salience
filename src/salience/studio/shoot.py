@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection, Sequence
+from collections.abc import Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,16 +14,17 @@ from salience.studio.eyes import look_at
 from salience.studio.jobs import part_name
 from salience.studio.orders import (
     TOLERANCE_SECONDS,
+    allowed_tools,
     items_had,
     items_of_others,
     made_already,
-    rules_of,
+    put_off,
+    rules_for_shots,
     shot_order,
     still_to_pay,
 )
 from salience.studio.production import Production, Shot, Take, shot_part
 from salience.studio.rights import why_not_usable
-from salience.studio.router import ToolRules
 from salience.studio.script import search_words, without_last_words
 from salience.studio.takes import make_take, part_made
 from salience.studio.voices import Laid, laid_out
@@ -107,18 +108,10 @@ class Words:
         return bool(words)
 
 
-def allowed_tools(step: Step, video: Production) -> tuple[str, ...]:
-    """The tools that may make shots, in the goal's order."""
-    listed = video.settings.tools.get("shot")
-    if listed is not None:
-        return listed
-    return tuple(tool.card.tool_id for tool in step.bench.toolbox.with_ability("shot") if tool.card.free)
-
-
 def _searches(step: Step, video: Production) -> bool:
     """Whether any allowed tool looks for footage. The others have no use for search words."""
     origins = {tool.card.tool_id: tool.card.origin for tool in step.bench.toolbox.with_ability("shot")}
-    return any(origins.get(tool_id) == "recorded" for tool_id in allowed_tools(step, video))
+    return any(origins.get(tool_id) == "recorded" for tool_id in allowed_tools(step, video, "shot"))
 
 
 class _Crew:
@@ -128,6 +121,7 @@ class _Crew:
         self._step, self._video, self._shot, self._seconds = step, video, shot, seconds
         self._part = shot_part(shot.shot_id)
         self._number = video.shots.index(shot) + 1
+        self._why_not: dict[str, str] = {}  # by tool, what stood in its way for this shot
 
     async def attempt(self, takes: Sequence[Take], failed: Sequence[Take]) -> None:
         step, video = self._step, self._video
@@ -145,13 +139,22 @@ class _Crew:
                 reserved[item] = self._part
             try:
                 await self._doing("making it" if item is None else "fetching a clip")
-                await make_take(step, video, self._part, pick.tool, pick.order, pick.option, judge_clip)
+                why = self._instead_of(pick.tool)
+                await make_take(
+                    step, video, self._part, pick.tool, pick.order, pick.option, judge_clip, instead_of=why
+                )
             finally:
                 if item is not None:
                     reserved.pop(item, None)
 
     async def _doing(self, what: str) -> None:
         await self._step.pulse.doing(f"Making shot {self._number} of {len(self._video.shots)}: {what}.")
+
+    def _instead_of(self, tool: Tool) -> str | None:
+        """Why the tools that the goal names before this one do not make the shot."""
+        allowed = allowed_tools(self._step, self._video, "shot")
+        before = allowed[: allowed.index(tool.card.tool_id)]
+        return " ".join(self._why_not[one] for one in before if one in self._why_not) or None
 
     # --- Choosing
 
@@ -160,7 +163,9 @@ class _Crew:
     ) -> _Pick:
         """The best way to make the next take: what shows it, then other search words, then the next tool."""
         step, video, shot = self._step, self._video, self._shot
-        left = await step.store.left_micros(video.production_id)
+        left = await step.left_micros()
+        for tool_id, name in put_off(takes).items():
+            self._why_not[tool_id] = f"{name}: It asked twice in a row to come back later."
         if failed:
             self._hold_unless_it_can_get_better(failed[-1])
             left -= await still_to_pay(step, video, self._part, self._seconds, folder)
@@ -178,7 +183,8 @@ class _Crew:
                 refused=self._not_again(takes, reserved),
                 avoid=_avoid(failed),
             )
-            choice = await step.choose(order, self._rules_without(without), folder, left_micros=left)
+            choice = await step.choose(order, rules_for_shots(step, video, takes, without), folder, left_micros=left)
+            self._why_not |= {one.tool_id: f"{one.name}: {one.why}" for one in choice.passed_over}
             pick = None
             if choice.tool is not None and choice.plan is not None:
                 pick = await self._best_of(choice.tool, choice.plan.options, order, folder)
@@ -189,13 +195,17 @@ class _Crew:
                 raise nobody_can("shot", choice.passed_over)
             if await words.turn(folder, found=pick is not None):
                 continue
-            if choice.tool is not None and len(allowed_tools(step, video)) > len(without) + 1:
-                without.add(choice.tool.card.tool_id)
+            if choice.tool is not None and len(allowed_tools(step, video, "shot")) > len(without) + 1:
+                card = choice.tool.card
+                without.add(card.tool_id)
+                self._why_not[card.tool_id] = f"{card.name}: Nothing that it found clearly shows this."
                 continue
             if second_best is not None:
                 return second_best
             why = " ".join(f"{one.name}: {one.why}" for one in choice.passed_over[:3])
-            raise Held(f"{part_name(video, self._part)} could not be made. {why}".strip())
+            raise Held(
+                f"{part_name(video, self._part)} could not be made. {why} {await step.what_was_approved()}".strip()
+            )
 
     def _hold_unless_it_can_get_better(self, last: Take) -> None:
         """A paid clip that could not be checked says nothing against the maker, so no other one is bought for it."""
@@ -209,13 +219,6 @@ class _Crew:
         picked = [item for item, part in reserved.items() if part != self._part]
         items = (*items_had(takes, self._part), *items_of_others(self._video, self._part, takes), *picked)
         return tuple(dict.fromkeys(items))
-
-    def _rules_without(self, tools: Collection[str]) -> ToolRules:
-        rules = rules_of(self._video.settings)
-        if not tools:
-            return rules
-        rest = tuple(tool_id for tool_id in allowed_tools(self._step, self._video) if tool_id not in tools)
-        return ToolRules({**rules.allowed, "shot": rest}, rules.item_limit_micros)
 
     async def _best_of(
         self, tool: Tool, options: Sequence[Option], order: ShotOrder, folder: Path

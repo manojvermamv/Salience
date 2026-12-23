@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from salience.base.store import Conflict
-from salience.studio.bench import Held, Step, Trouble
+from salience.studio.bench import CHANGED, Held, Step, Trouble
 from salience.studio.contracts import Check, Job, Option, Order, Tool, WordTime
 from salience.studio.files import FileTrouble, NoRoom
 from salience.studio.jobs import (
@@ -26,10 +26,6 @@ from salience.studio.production import Production, Take, current_take, recipe
 from salience.studio.store import Ending
 
 TRIES = 3  # takes for one wish, before a person is asked
-CHANGED = (
-    "The video was changed while it was being made, so this was stopped. "
-    "Start it again to make what is wanted now."
-)
 
 
 @dataclass(frozen=True)
@@ -49,10 +45,20 @@ Judge = Callable[[Step, Production, Take, Path, Job], Awaitable[Verdict]]
 
 
 async def make_take(
-    step: Step, video: Production, part: str, tool: Tool, order: Order, option: Option, judge: Judge
+    step: Step,
+    video: Production,
+    part: str,
+    tool: Tool,
+    order: Order,
+    option: Option,
+    judge: Judge,
+    *,
+    instead_of: str | None = None,
 ) -> Take:
     """Order one try, wait for it, keep its file and judge it. The take comes back ended."""
     wanted = recipe(video, part)
+    # The store looks at this part only. What was said yes to is the whole video as it was.
+    await step.video()
     tries = [take for take in await step.takes() if (take.part, take.recipe) == (part, wanted)]
     try:
         take, mine = await step.store.claim_take(
@@ -64,6 +70,8 @@ async def make_take(
             order=order,
             option=option,
             run_job_id=step.run_job_id,
+            most_micros=step.most_micros,
+            instead_of=instead_of,
         )
     except Conflict:
         raise Held(CHANGED) from None
@@ -95,9 +103,11 @@ async def part_made(
             await finish(step, video, unfinished, judge)
             continue
         failed = [take for take in mine if take.state != "cancelled"]
-        if len(failed) >= TRIES:
+        # A free source that is busy says nothing about the part. But nobody is asked for ever.
+        counted = [take for take in failed if take.paid or take.again != "later"]
+        if len(counted) >= TRIES or len(failed) >= 2 * TRIES:
             why = failed[-1].reason or "None of them is long enough."
-            raise Held(f"{part_name(video, part)} could not be made in {TRIES} tries. {why}")
+            raise Held(f"{part_name(video, part)} could not be made in {len(failed)} tries. {why}")
         await attempt(takes, failed)
 
 

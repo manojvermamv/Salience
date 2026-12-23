@@ -28,7 +28,7 @@ async def find_music(step: Step) -> bool:
         await step.pulse.doing("Looking for music.")
         async with step.scratch() as folder:
             order = music_order(video, items_had(takes, MUSIC))
-            left = await step.store.left_micros(video.production_id)
+            left = await step.left_micros()
             if failed:
                 left -= await still_to_pay(step, video, MUSIC, {}, folder)
             choice = await step.choose(order, rules_of(video.settings), folder, left_micros=left)
@@ -41,7 +41,8 @@ async def find_music(step: Step) -> bool:
             ]
             if not usable:
                 raise Held("None of the music that was found may be used.")
-            await make_take(step, video, MUSIC, choice.tool, order, usable[0], judge_tune)
+            why = " ".join(f"{tool.name}: {tool.why}" for tool in choice.passed_over) or None
+            await make_take(step, video, MUSIC, choice.tool, order, usable[0], judge_tune, instead_of=why)
 
     try:
         await part_made(step, video, MUSIC, judge_tune, attempt)

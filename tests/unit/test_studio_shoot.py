@@ -9,9 +9,11 @@ from typing import Any
 
 import pytest
 
+from salience.studio.approval import Approval
 from salience.studio.bench import Held, Step, Trouble
 from salience.studio.contracts import Job, MadeFile, Option, Order, Plan
 from salience.studio.eyes import look_at
+from salience.studio.orders import put_off
 from salience.studio.production import ChooseTake, RedoShot, Shot, Take, VideoSettings
 from salience.studio.shoot import shoot, shots_to_make
 from support.studio_bench import bench, step
@@ -19,6 +21,7 @@ from support.studio_clips import H264, ffmpeg, needs_ffmpeg
 from support.studio_productions import DOLLAR, production
 from support.studio_standins import Eye, Footage, Writer
 from support.studio_tools import PAID
+from support.studio_worlds import Clock
 
 pytestmark = [pytest.mark.asyncio, needs_ffmpeg]
 
@@ -524,3 +527,103 @@ async def test_a_wrong_file_from_a_maker_is_no_clip(world: Make) -> None:
         await shoot(at, "a")
     assert [names(take) for take in await at.takes()] == [{"plays": "fail"}]
 
+
+async def test_nothing_is_bought_above_what_was_approved(tmp_path: Path, clips: dict[str, Path]) -> None:
+    """The budget has room for ten clips, and the yes was to two."""
+    maker = PaidClips([clips["still"]])
+    here = World(tmp_path, [maker])
+    at = await here.begin(DOLLAR, settings=paid())
+    at.approval = Approval(2 * DOLLAR // 10)
+    with pytest.raises(Held, match=r"there is no money left. Up to \$0.20 was approved for this video in all.$"):
+        await shoot(at, "a")
+    # The second try would have left nothing for the two other shots.
+    assert len(maker.orders) == 1
+    at.approval = Approval(DOLLAR // 10)
+    with pytest.raises(Held, match="there is no money left"):
+        await shoot(at, "b")
+    at.approval = Approval()
+    with pytest.raises(Held, match="No money was approved for this video, so only free tools can be used.$"):
+        await shoot(at, "b")
+    assert len(maker.orders) == 1
+
+
+async def test_a_take_keeps_why_the_tools_before_its_own_did_not_make_it(
+    tmp_path: Path, clips: dict[str, Path]
+) -> None:
+    here = World(tmp_path, [Footage([clips["green"]]), PaidClips([clips["red"]])])
+    here.eye.sees = lambda _, picture: not picture.name.startswith("preview")
+    at = await here.begin(DOLLAR, settings=paid(shot=("gone", "stand-in-shot", "paid-maker")))
+    take = await shoot(at, "a")
+    assert take.instead_of == (
+        "gone: It is not installed here. Stand-in shot: Nothing that it found clearly shows this."
+    )
+
+
+# --- Sources that are busy
+
+
+class BusySource(Footage):
+    """Its finds are good, and every file is refused for now, as by a server that has had enough of us."""
+
+    def __init__(self, clips: Sequence[Path], tool_id: str = "busy-source", answers: int = 0) -> None:
+        super().__init__(clips, tool_id, name="Busy source")
+        self.answers = answers
+
+    async def make(self, order: Any, option: Option, key: str, out_dir: Path) -> Job:
+        if len(self.orders) <= self.answers:
+            return await super().make(order, option, key, out_dir)
+        reason = "Busy source is busy."
+        return Job(job_id=key, state="failed", charged_micros=0, reason=reason, again="later", wait_seconds=10)
+
+
+def busy_first(tmp_path: Path, clips: dict[str, Path], **source: Any) -> tuple[World, BusySource, Clock]:
+    busy = BusySource([clips["blue"]], **source)
+    other = Footage([clips["red"], clips["green"], clips["long"]], "other-source", name="Other source")
+    clock = Clock()
+    here = World(tmp_path, [busy, other])
+    here.bench = bench(tmp_path, [busy, other, here.eye, here.writer], clock=clock)
+    return here, busy, clock
+
+
+async def test_after_a_second_later_the_other_sources_go_first(tmp_path: Path, clips: dict[str, Path]) -> None:
+    here, busy, clock = busy_first(tmp_path, clips)
+    at = await here.begin(settings=VideoSettings(music="none", tools={"shot": ("busy-source", "other-source")}))
+    made = []
+    for name in "abc":
+        made.append(await shoot(at, name))
+        clock.pass_by(minutes=5)  # it does not rest any more, and would be asked again
+    assert len(busy.orders) == 2 and {take.tool_name for take in made} == {"Other source"}
+    assert made[2].instead_of == "Busy source: It asked twice in a row to come back later."
+    # Being told to come back later uses up none of the three tries of a shot.
+    assert [take.state for take in await at.takes()] == ["failed", "ready", "failed", "ready", "ready"]
+    assert [take.again for take in await at.takes()] == ["later", None, "later", None, None]
+    assert put_off(await at.takes()) == {"busy-source": "Busy source"}
+
+
+async def test_one_that_answers_in_between_is_not_put_off(tmp_path: Path, clips: dict[str, Path]) -> None:
+    here, busy, clock = busy_first(tmp_path, clips)
+    make, answers = busy.make, iter([False, True, False])
+
+    async def now_and_then(order: Any, option: Option, key: str, out_dir: Path) -> Job:
+        return await (Footage.make(busy, order, option, key, out_dir) if next(answers) else make(order, option, key, out_dir))
+
+    busy.make = now_and_then  # type: ignore[method-assign]
+    at = await here.begin(settings=VideoSettings(music="none", tools={"shot": ("busy-source", "other-source")}))
+    for name in "abc":
+        await shoot(at, name)
+        clock.pass_by(minutes=5)
+    assert len(busy.orders) == 2 and put_off(await at.takes()) == {}
+
+
+async def test_a_source_that_is_always_busy_is_not_asked_for_ever(tmp_path: Path, clips: dict[str, Path]) -> None:
+    busy = BusySource([clips["blue"]])
+    here = World(tmp_path, [busy])
+    here.bench.rests.failed = _no_rest  # type: ignore[method-assign]
+    at = await here.begin()
+    with pytest.raises(Held, match="could not be made in 6 tries. Busy source is busy."):
+        await shoot(at, "a")
+    assert len(busy.orders) == 6
+
+
+async def _no_rest(*_: Any) -> None:
+    pass

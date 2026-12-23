@@ -16,6 +16,7 @@ class CanonicalRun:
     workflow_run_id: str
     trace_context: TraceContext
     task_queue: str | None = None
+    dry_run: bool = False  # only told by `run_for_workflow`
 
 
 @dataclass(frozen=True)
@@ -150,9 +151,11 @@ class CanonicalJobStore:
         revision: int | None,
         idempotency_key: str,
         dry_run: bool,
+        plan_job_id: str | None = None,
     ) -> CanonicalRun:
         """The job of one run that plans or makes a video. The same key gives the same job again.
 
+        `plan_job_id` is for "make": the job of the run whose plan somebody said yes to. A dry run pays for nothing.
         Raises KeyError for a video that is not in this program, and ValueError when the key belongs to another run.
         """
         return await asyncio.to_thread(
@@ -166,7 +169,17 @@ class CanonicalJobStore:
             revision,
             idempotency_key,
             dry_run,
+            plan_job_id,
         )
+
+    async def approved_plan(self, plan_job_id: str, production_id: str) -> dict[str, object] | None:
+        """The plan that a finished "plan" run of this video gave, or None when that job is not such a run."""
+        return await asyncio.to_thread(self._approved_plan, plan_job_id, production_id)
+
+    async def earlier_video_runs(self, run: CanonicalRun, production_id: str) -> list[tuple[str, bool]]:
+        """The workflows of runs of this video that were ordered before this one and have not told their end, with
+        whether each was ordered in the last minutes, so that its workflow may not have begun yet."""
+        return await asyncio.to_thread(self._earlier_video_runs, run, production_id)
 
     async def create_publication_run(
         self,
@@ -611,12 +624,14 @@ class CanonicalJobStore:
         revision: int | None,
         idempotency_key: str,
         dry_run: bool,
+        plan_job_id: str | None,
     ) -> CanonicalRun:
         input_payload = {
             "contract_version": "VideoRunRequest@v1",
             "production_id": production_id,
             "phase": phase,
             "revision": revision,
+            "plan_job_id": plan_job_id,
         }
         trace_context = TraceContext.new_root()
         with self._connect() as connection, connection.cursor() as cursor:
@@ -698,6 +713,34 @@ class CanonicalJobStore:
                 {"task_queue": task_queue, "dry_run": dry_run, "production_id": production_id, "phase": phase},
             )
         return run
+
+    def _approved_plan(self, plan_job_id: str, production_id: str) -> dict[str, object] | None:
+        with self._connect() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT output_payload->'plan' FROM jobs
+                WHERE id::text = %s AND job_type = 'video_production' AND state = 'succeeded'
+                  AND input_payload->>'production_id' = %s AND input_payload->>'phase' = 'plan'
+                """,
+                (plan_job_id, production_id),
+            )
+            row = cursor.fetchone()
+            return row[0] if row is not None and isinstance(row[0], dict) else None
+
+    def _earlier_video_runs(self, run: CanonicalRun, production_id: str) -> list[tuple[str, bool]]:
+        with self._connect() as connection, connection.cursor() as cursor:
+            # Its state is not asked for: a run that is being stopped can be marked before it has ended.
+            cursor.execute(
+                """
+                SELECT workflow_run_id, created_at > CURRENT_TIMESTAMP - INTERVAL '5 minutes' FROM jobs
+                WHERE job_type = 'video_production' AND workspace_id = %s AND input_payload->>'production_id' = %s
+                  AND output_payload IS NULL
+                  AND (created_at, id) < (SELECT created_at, id FROM jobs WHERE id = %s)
+                ORDER BY created_at DESC LIMIT 20
+                """,
+                (run.workspace_id, production_id, run.job_id),
+            )
+            return [(str(workflow_id), bool(is_new)) for workflow_id, is_new in cursor.fetchall()]
 
     def _create_publication_run(
         self,
@@ -1088,7 +1131,7 @@ class CanonicalJobStore:
         with self._connect() as connection, connection.cursor() as cursor:
             cursor.execute(
                 """
-                SELECT workspace_id, content_program_id, id, workflow_run_id, trace_id, span_id
+                SELECT workspace_id, content_program_id, id, workflow_run_id, trace_id, span_id, dry_run
                 FROM jobs
                 WHERE workflow_run_id = %s OR workflow_run_id = %s
                 ORDER BY CASE WHEN workflow_run_id = %s THEN 0 ELSE 1 END
@@ -1099,13 +1142,14 @@ class CanonicalJobStore:
             row = cursor.fetchone()
             if row is None:
                 raise KeyError(f"canonical job not found for workflow {workflow_id}")
-            workspace_id, content_program_id, job_id, run_id, trace_id, span_id = row
+            workspace_id, content_program_id, job_id, run_id, trace_id, span_id, dry_run = row
             return CanonicalRun(
                 workspace_id=workspace_id,
                 content_program_id=content_program_id,
                 job_id=job_id,
                 workflow_run_id=run_id,
                 trace_context=TraceContext(trace_id=trace_id, span_id=span_id),
+                dry_run=dry_run,
             )
 
     def _workflow_run_id_for_job(self, job_id: str) -> str | None:

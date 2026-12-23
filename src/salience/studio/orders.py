@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
 
 from salience.studio.bench import Step
@@ -34,6 +34,7 @@ from salience.studio.router import ToolRules
 SPARE_SECONDS = 0.25
 # A take may be so much shorter than its place, which is less than the last picture is held for.
 TOLERANCE_SECONDS = 0.1
+_LATER_AT_MOST = 2
 DEFAULT_VOICE = "default"  # kept in the place of a voice whose tool names none
 _MOODS = {
     "quiet": ("calm, quiet background music", ("calm piano", "ambient", "soft guitar")),
@@ -44,6 +45,40 @@ _MUSIC_LICENCES: tuple[Licence, ...] = ("public-domain", "cc0", "cc-by", "cc-by-
 
 def rules_of(settings: VideoSettings) -> ToolRules:
     return ToolRules(settings.tools, settings.item_limit_micros)
+
+
+def allowed_tools(step: Step, video: Production, ability: Ability) -> tuple[str, ...]:
+    """The tools that may do this, in the goal's order. When it names none, every free one may."""
+    listed = video.settings.tools.get(ability)
+    if listed is not None:
+        return listed
+    return tuple(tool.card.tool_id for tool in step.bench.toolbox.with_ability(ability) if tool.card.free)
+
+
+def put_off(takes: Sequence[Take]) -> dict[str, str]:
+    """The tools for shots that asked twice in a row to come back later, with their names.
+
+    A source that turns a program away does so for every file, however good its finds are. So for the rest of this
+    video the others go first.
+    """
+    in_a_row: dict[str, int] = {}
+    found: dict[str, str] = {}
+    for take in takes:
+        if take.part.startswith("shot:") and not take.unfinished:
+            in_a_row[take.tool_id] = in_a_row.get(take.tool_id, 0) + 1 if take.again == "later" else 0
+            if in_a_row[take.tool_id] == _LATER_AT_MOST:
+                found[take.tool_id] = take.tool_name
+    return found
+
+
+def rules_for_shots(step: Step, video: Production, takes: Sequence[Take], without: Collection[str] = ()) -> ToolRules:
+    """The goal's rules, with the tools that were put off at the end and without those that cannot help here."""
+    rules, late = rules_of(video.settings), put_off(takes)
+    if not late and not without:
+        return rules
+    tools = [tool_id for tool_id in allowed_tools(step, video, "shot") if tool_id not in without]
+    in_order = sorted(tools, key=late.__contains__)  # keeps the order otherwise
+    return ToolRules({**rules.allowed, "shot": tuple(in_order)}, rules.item_limit_micros)
 
 
 # --- One order for each kind of part
@@ -102,8 +137,9 @@ async def shot_order(
 
 
 def items_had(takes: Sequence[Take], part: str) -> tuple[str, ...]:
-    """What was already found for a part. One whose take was only stopped before it was made can be taken again."""
-    mine = [take for take in takes if take.part == part and take.state != "cancelled"]
+    """What was already found for a part. One can be taken again when its take was only stopped, or its source was
+    busy."""
+    mine = [take for take in takes if take.part == part and take.state != "cancelled" and take.again != "later"]
     return tuple(dict.fromkeys(take.source.item for take in mine if take.source is not None))
 
 

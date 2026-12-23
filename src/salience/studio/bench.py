@@ -19,13 +19,15 @@ from typing import Literal, Protocol
 from uuid import uuid4
 from weakref import WeakValueDictionary
 
-from salience.base.store import utcnow
+from salience.base.store import Conflict, utcnow
+from salience.studio.approval import Approval
 from salience.studio.contracts import Ability, Job, Option, Order, Tool, ToolBroken, ToolCard
 from salience.studio.edit.ffmpeg import Media
 from salience.studio.files import StudioFiles
+from salience.studio.money import DRY_RUN, NOT_APPROVED, spent_micros
 from salience.studio.production import Production, Take, VideoSettings
 from salience.studio.pulse import Pulse, heard_by
-from salience.studio.router import Choice, PassedOver, Router, ToolRests, ToolRules
+from salience.studio.router import Choice, PassedOver, Router, ToolRests, ToolRules, _dollars
 from salience.studio.store import StudioStore
 from salience.studio.toolbox import Toolbox
 from salience.studio.writing import ScriptClaim
@@ -48,6 +50,12 @@ CAN: dict[Ability, str] = {
 }
 
 logger = logging.getLogger(__name__)
+
+
+CHANGED = (
+    "The video was changed while it was being made, so this was stopped. "
+    "Start it again to make what is wanted now."
+)
 
 
 class Held(RuntimeError):
@@ -110,14 +118,18 @@ class Bench:
     picked: dict[str, dict[str, str]] = field(default_factory=dict)
 
 
-@dataclass(frozen=True)
+@dataclass
 class Step:
-    """One step of making one video."""
+    """One step of making one video, and what its run may do."""
 
     bench: Bench
     production_id: str
     pulse: Pulse = field(default_factory=Pulse)
     run_job_id: str | None = None  # the canonical job of the run, which paid takes are booked on
+    revision: int | None = None  # the one that the run works on; None for whatever there is
+    is_planning: bool = False  # only then does the run change the video itself
+    is_dry: bool = False  # nothing is paid for in a dry run
+    approval: Approval | None = None  # what somebody said yes to; None for no limit but the budget
 
     @cached_property
     def media(self) -> Media:
@@ -128,7 +140,53 @@ class Step:
         return self.bench.store
 
     async def video(self) -> Production:
-        return await self.store.get(self.production_id)
+        """The video as this run may work on it. Raises Held when a person has changed it since."""
+        video = await self.store.get(self.production_id)
+        if self.revision is not None and video.revision != self.revision:
+            changes = await self.store.changes(self.production_id) if self.is_planning else ()
+            # What no person changed was saved by an earlier try of this very step.
+            if not self.is_planning or any(change.revision > self.revision for change in changes):
+                raise Held(CHANGED)
+            self.revision = video.revision
+        return video
+
+    async def save(self, video: Production) -> Production:
+        """Keep what the plan needs, as a new revision that this run goes on with."""
+        try:
+            # Copies are not validated, so what goes into the store is.
+            saved = await self.store.save(Production.model_validate(video.model_dump()))
+        except Conflict:
+            raise Held(CHANGED) from None
+        if self.revision is not None:
+            self.revision = saved.revision
+        return saved
+
+    @property
+    def most_micros(self) -> int | None:
+        """What all takes of the video may cost together, or None for no limit but the budget."""
+        if self.is_dry:
+            return 0
+        return None if self.approval is None else self.approval.most_micros
+
+    async def budget_micros(self) -> int:
+        """What is left of the money for this video, whatever was said yes to."""
+        return 0 if self.is_dry else await self.store.left_micros(self.production_id)
+
+    async def left_micros(self) -> int:
+        """What may still be paid for."""
+        left = await self.budget_micros()
+        if self.most_micros is None or not left:
+            return left
+        return max(0, min(left, self.most_micros - spent_micros(await self.takes())))
+
+    async def what_was_approved(self) -> str:
+        """A sentence about the yes, when that and not the budget is what allows no more. Otherwise nothing."""
+        if self.is_dry:
+            return DRY_RUN
+        if self.approval is None or await self.left_micros() == await self.budget_micros():
+            return ""
+        most = self.approval.most_micros
+        return f"Up to {_dollars(most)} was approved for this video in all." if most else NOT_APPROVED
 
     async def takes(self) -> tuple[Take, ...]:
         return await self.store.takes(self.production_id)
@@ -163,10 +221,17 @@ class Step:
     # --- Choosing and asking
 
     async def choose(
-        self, order: Order, rules: ToolRules, folder: Path, *, left_micros: int = 0, only: str | None = None
+        self,
+        order: Order,
+        rules: ToolRules,
+        folder: Path,
+        *,
+        left_micros: int = 0,
+        only: str | None = None,
+        waits: bool = True,
     ) -> Choice:
         """A tool for an order. Waits a while when the only thing in the way may pass."""
-        for pause in (*self.bench.waits.busy, None):
+        for pause in (*(self.bench.waits.busy if waits else ()), None):
             # The router limits each tool by itself: once for its check and once for its plan.
             with self.pulse.patience(500 * max(1, len(self.bench.toolbox.with_ability(order.ability)))):
                 choice = await self.bench.router.choose(

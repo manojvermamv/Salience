@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import inspect
 import os
+import re
 from pathlib import Path
 from typing import Any
 
 import pytest
+from temporalio import activity
 
 from salience.config import ConfigurationError, Settings
+from salience.workflows import video
 from salience.workflows.worker import open_studio
 from support.studio_clips import needs_ffmpeg
 from support.studio_tools import write_program
@@ -100,5 +104,9 @@ async def test_a_worker_with_a_studio_takes_on_video_runs(tmp_path: Path, monkey
     plain = {one.__name__ for one in built["workflows"]}
     worker.build_deployable_worker(None, **states, video_state=studio)  # type: ignore[arg-type]
     assert {one.__name__ for one in built["workflows"]} - plain == {"VideoWorkflow", "VideoFollowUpWorkflow"}
-    names = {one.__name__ for one in built["activities"]}
-    assert {"begin", "write", "price", "speak", "shots", "shoot", "music", "edit", "inspect", "follow_up"} <= names
+    # Every step that the runs ask for by its name, or they would wait for a worker that never comes.
+    source = inspect.getsource(video)
+    asked = set(re.findall(r'(?:_execute|_do)\(\s*"(\w+)"|"salience\.video\.(\w+)"|\("(shoot|music)", ', source))
+    needed = {f"salience.video.{name}" for found in asked for name in found if name}
+    steps = {activity._Definition.must_from_callable(one).name for one in built["activities"]}
+    assert len(needed) == 12 and needed <= steps

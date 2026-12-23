@@ -3,36 +3,24 @@
 The workflow only orders the steps and ends them. Each step is one activity, which finds all it needs in the studio's
 store, so it can be repeated by any worker. A run always ends with a look at what is still being made elsewhere: it is
 cancelled, and a paid job that cannot be stopped gets a small run of its own that watches it to its end.
+
+A run works on one revision of the video and on no other. "plan" goes on with those that it saves itself. "make" pays
+only for what somebody said yes to, which is the plan of the run that `plan_job_id` names. And a video has one run at
+a time.
 """
 
 from __future__ import annotations
 
 import asyncio
-import logging
-import time
-from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any
 
-from temporalio import activity, workflow
+from temporalio import workflow
 from temporalio.common import RetryPolicy
-from temporalio.exceptions import ActivityError, ApplicationError, ApplicationErrorCategory, is_cancelled_exception
+from temporalio.exceptions import ActivityError, ApplicationError, is_cancelled_exception
 from temporalio.exceptions import TimeoutError as StepTimeout
 from temporalio.exceptions import TimeoutType
-
-with workflow.unsafe.imports_passed_through():
-    from salience.base.store import NotFound
-    from salience.studio.bench import Held, Step, Trouble
-    from salience.studio.contracts import ToolBroken
-    from salience.studio.edit.ffmpeg import EditFailed
-    from salience.studio.files import FileTrouble
-    from salience.studio.inspect import why_not_ready
-    from salience.studio.maker import Maker
-    from salience.studio.production import Production, Render
-    from salience.studio.pulse import NothingMoved, Pulse, watched
-    from salience.studio.store import CannotRead
-    from salience.workflows.persistence import CanonicalJobStore, CanonicalRun
 
 VIDEO_WORKFLOW_TYPE = "VideoWorkflow"
 FOLLOW_UP_WORKFLOW_TYPE = "VideoFollowUpWorkflow"
@@ -43,11 +31,9 @@ _AT_ONCE = 2  # shots, or a shot and the music
 _ROUNDS = 3  # how often the shots are gone through, since a new length can make a take too short
 # The beats of a step that works come every few seconds, so a worker that died is noticed within this time.
 _HEARTBEAT = timedelta(seconds=45)
-_END_ROOM_SECONDS = 30.0  # a step ends itself this long before Temporal would give it to another worker
-_STATUS_SECONDS = 20.0
-_RETRIES = RetryPolicy(
-    initial_interval=timedelta(seconds=2), maximum_interval=timedelta(seconds=30), maximum_attempts=5
-)
+_TRIES = 5
+_LOST_AT_MOST = 20  # tries whose worker was lost; a step that kills its worker each time must come to an end too
+_LONGEST_PAUSE_SECONDS = 30
 # The most that one try of a step may take, however well it goes.
 _LIMITS = {
     "begin": timedelta(minutes=2),
@@ -66,15 +52,14 @@ _LIMITS = {
 _FOLLOWED_AT_MOST = 1000  # looks; a job that says nothing is given up by then
 _LOOKS_IN_ONE_RUN = 200
 
-logger = logging.getLogger(__name__)
-
 
 @dataclass(frozen=True)
 class VideoRequest:
     production_id: str
     phase: str
-    # The revision that somebody said yes to. A video that was changed since is not made.
-    revision: int | None = None
+    revision: int | None = None  # the only one that this run works on; None for the one that is there when it begins
+    # For "make": the job of the run whose plan somebody said yes to. Without it only free tools are used.
+    plan_job_id: str | None = None
     contract_version: str = "VideoRunRequest@v1"
 
     def __post_init__(self) -> None:
@@ -86,7 +71,7 @@ class VideoRequest:
 
 @dataclass(frozen=True)
 class ShotRequest:
-    production_id: str
+    video: VideoRequest
     shot_id: str
 
 
@@ -98,6 +83,7 @@ class VideoEnding:
     phase: str
     state: str  # "succeeded", "denied", "failed" or "cancelled"
     denial_reason: str | None = None
+    revision: int | None = None  # that was planned or made; None when the run was not let begin
     plan: dict[str, Any] | None = None
     stopped: list[dict[str, Any]] = field(default_factory=list)
     took: dict[str, float] = field(default_factory=dict)
@@ -111,286 +97,39 @@ class VideoResult:
     output: dict[str, Any]
 
 
-@dataclass
-class VideoWorkflowState:
-    store: CanonicalJobStore
-    maker: Maker
-    beat_seconds: float = 3.0
-
-
-# --- The steps
-
-
-class VideoActivities:
-    def __init__(self, state: VideoWorkflowState) -> None:
-        self._state = state
-        self._maker = state.maker
-        self._running: dict[str, asyncio.Task[Any]] = {}
-
-    @activity.defn(name="salience.video.begin")
-    async def begin(self, request: VideoRequest) -> None:
-        async def work(step: Step) -> None:
-            video = await step.video()
-            run = await self._run()
-            if (video.workspace_id, video.content_program_id) != (str(run.workspace_id), str(run.content_program_id)):
-                raise Held("This video belongs to another program.")
-            if request.revision is not None and video.revision != request.revision:
-                raise Held("The video was changed after it was approved. Look at the plan again before it is made.")
-            if request.phase == "make" and not video.shots:
-                raise Held("This video has no plan yet, so it cannot be made.")
-
-        await self._step("begin", request.production_id, work)
-
-    @activity.defn(name="salience.video.write")
-    async def write(self, request: VideoRequest) -> None:
-        async def work(step: Step) -> None:
-            await self._maker.write(step)
-
-        await self._step("write", request.production_id, work)
-
-    @activity.defn(name="salience.video.price")
-    async def price(self, request: VideoRequest) -> dict[str, Any]:
-        return await self._step("price", request.production_id, self._maker.price)
-
-    @activity.defn(name="salience.video.speak")
-    async def speak(self, request: VideoRequest) -> None:
-        async def work(step: Step) -> None:
-            await self._maker.speak(step)
-
-        await self._step("speak", request.production_id, work)
-
-    @activity.defn(name="salience.video.shots")
-    async def shots(self, request: VideoRequest) -> list[str]:
-        return list(await self._step("shots", request.production_id, self._maker.shots_to_make))
-
-    @activity.defn(name="salience.video.shoot")
-    async def shoot(self, request: ShotRequest) -> None:
-        async def work(step: Step) -> None:
-            await self._maker.shoot(step, request.shot_id)
-
-        await self._step(f"shoot:{request.shot_id}", request.production_id, work)
-
-    @activity.defn(name="salience.video.music")
-    async def music(self, request: VideoRequest) -> bool:
-        return await self._step("music", request.production_id, self._maker.find_music)
-
-    @activity.defn(name="salience.video.edit")
-    async def edit(self, request: VideoRequest) -> None:
-        async def work(step: Step) -> None:
-            await self._maker.edit(step)
-
-        await self._step("edit", request.production_id, work)
-
-    @activity.defn(name="salience.video.inspect")
-    async def inspect(self, request: VideoRequest) -> str | None:
-        """Why the video is not ready, or None when it is."""
-
-        async def work(step: Step) -> str | None:
-            render = await self._maker.inspect(step)
-            return why_not_ready(await step.video(), render.checks)
-
-        return await self._step("inspect", request.production_id, work)
-
-    @activity.defn(name="salience.video.stop")
-    async def stop(self, request: VideoRequest) -> list[dict[str, Any]]:
-        """What became of each take that was still being made."""
-
-        async def work(step: Step) -> list[dict[str, Any]]:
-            return [
-                {
-                    "part": one.part,
-                    "tool": one.tool_name,
-                    "result": one.result,
-                    "says": one.says,
-                    "goes_on": one.goes_on,
-                }
-                for one in await self._maker.stop(step)
-            ]
-
-        return await self._step("stop", request.production_id, work)
-
-    @activity.defn(name="salience.video.follow_up")
-    async def follow_up(self, production_id: str) -> bool:
-        """Whether any job of the video still goes on."""
-        return await self._step("follow_up", production_id, self._maker.follow_up, has_a_run=False)
-
-    @activity.defn(name="salience.video.complete")
-    async def complete(self, ending: VideoEnding) -> VideoResult:
-        run = await self._run()
-
-        async def work(step: Step) -> dict[str, Any]:
-            store = self._maker.bench.store
-            video = await step.video()
-            says = ending.denial_reason or _LAST_WORDS.get((ending.phase, ending.state), "The video was stopped.")
-            await store.progress(video.production_id, says)
-            return _output(ending, video, await _last_render(step, video), says, await self._maker.spent_micros(step))
-
-        try:
-            output = await self._step("complete", ending.production_id, work)
-        except ApplicationError as error:
-            if error.type != "Held":
-                raise
-            # There is no such video, or it cannot be read. The run ends all the same, saying so.
-            output = _output(ending, None, None, str(error), 0)
-        await self._state.store.complete_with_output(run, status=str(output["state"]), output=output)
-        return VideoResult(
-            state=str(output["state"]), job_id=str(run.job_id), trace_id=run.trace_context.trace_id, output=output
-        )
-
-    # --- Around every step
-
-    async def _run(self) -> CanonicalRun:
-        return await self._state.store.run_for_workflow(activity.info().workflow_id)
-
-    async def _step[Answer](
-        self,
-        name: str,
-        production_id: str,
-        work: Callable[[Step], Awaitable[Answer]],
-        *,
-        has_a_run: bool = True,
-    ) -> Answer:
-        """Do one step, alone in this process, with beats while it is well and an end when it hangs.
-
-        What it raises has a sentence for a person: `Held` when somebody has to change something, and `Trouble` when
-        another try may help.
-        """
-        status = _Status(self._maker, production_id)
-        pulse = Pulse(status.tell)
-        key = f"{production_id}:{name}"
-        limit = (activity.info().start_to_close_timeout or VIDEO_LIMIT).total_seconds()
-
-        async def alone() -> Answer:
-            earlier = self._running.get(key)
-            if earlier is not None and not earlier.done():
-                # Temporal gave the step out again, since this process slept or hung. The first try has to be over.
-                earlier.cancel()
-                with pulse.patience(900):
-                    await asyncio.wait({earlier})
-            this = asyncio.current_task()
-            assert this is not None
-            self._running[key] = this
-            try:
-                run_job_id = str((await self._run()).job_id) if has_a_run else None
-                return await work(self._maker.step(production_id, pulse, run_job_id))
-            finally:
-                if self._running.get(key) is this:
-                    del self._running[key]
-
-        try:
-            return await watched(
-                alone(),
-                pulse,
-                beat=status.beat,
-                every=self._state.beat_seconds,
-                hard_seconds=max(limit / 2, limit - _END_ROOM_SECONDS),
-            )
-        except (Held, CannotRead) as error:
-            raise _told(error, "Held", non_retryable=True) from None
-        except NotFound:
-            raise _told(Held("There is no such video."), "Held", non_retryable=True) from None
-        except (Trouble, NothingMoved, ToolBroken, FileTrouble, EditFailed) as error:
-            raise _told(error, "Trouble") from None
-        except Exception as error:
-            logger.exception("a step of a video stopped with an error: %s", name)
-            raise ApplicationError(type(error).__name__, type="Error") from None
-        finally:
-            await status.close()
-
-
-def _told(error: Exception, kind: str, *, non_retryable: bool = False) -> ApplicationError:
-    return ApplicationError(
-        str(error), type=kind, non_retryable=non_retryable, category=ApplicationErrorCategory.BENIGN
-    )
-
-
-class _Status:
-    """Beats for Temporal, and what is being done for whoever watches the video.
-
-    Both come only while the step is well. So a video whose progress time stands still has a step that is stuck.
-    """
-
-    def __init__(self, maker: Maker, production_id: str) -> None:
-        self._store = maker.bench.store
-        self._production_id = production_id
-        self._says: str | None = None
-        self._written = time.monotonic()
-        self._writing: asyncio.Task[None] | None = None
-
-    async def tell(self, sentence: str) -> None:
-        self._says = sentence
-        await self._write()
-
-    def beat(self) -> None:
-        activity.heartbeat()
-        is_old = time.monotonic() - self._written > _STATUS_SECONDS
-        if self._says is not None and is_old and (self._writing is None or self._writing.done()):
-            self._writing = asyncio.create_task(self._write())
-
-    async def _write(self) -> None:
-        self._written = time.monotonic()
-        try:
-            await self._store.progress(self._production_id, self._says or "")
-        except Exception as error:
-            # A status that cannot be written is no reason to stop the work.
-            logger.warning("the status of a video could not be written: %s", type(error).__name__)
-
-    async def close(self) -> None:
-        if self._writing is not None:
-            await asyncio.wait({self._writing})
-
-
-# --- What a run says at its end
-
-_LAST_WORDS = {
-    ("plan", "succeeded"): "The plan of the video is ready.",
-    ("make", "succeeded"): "The video is made and checked.",
-}
-
-
-async def _last_render(step: Step, video: Production) -> Render | None:
-    """The file of the video as it is wanted now, if it was made."""
-    renders = await step.store.renders(video.production_id)
-    return next((one for one in reversed(renders) if one.revision == video.revision), None)
-
-
-def _output(
-    ending: VideoEnding, video: Production | None, render: Render | None, says: str, spent_micros: int
-) -> dict[str, Any]:
-    state = ending.state if video is not None else "failed"
-    return {
-        "contract_version": "VideoRun@v1",
-        "state": state,
-        "phase": ending.phase,
-        "production_id": ending.production_id,
-        "revision": video.revision if video else None,
-        "video_sha256": render.file_sha256 if render else None,
-        "captions_sha256": render.captions_sha256 if render else None,
-        "credits": list(render.credits) if render else [],
-        "seconds": render.seconds if render else None,
-        "checks": [check.model_dump(mode="json") for check in render.checks] if render else [],
-        "doing": says,
-        "spent_micros": spent_micros,
-        "took": ending.took,
-        "plan": ending.plan,
-        "stopped": ending.stopped,
-        "denial_reason": says if state in ("denied", "failed") else None,
-    }
-
-
-# --- The workflows
-
-
 async def _execute(name: str, argument: Any) -> Any:
-    return await workflow.execute_activity(
-        f"salience.video.{name}",
-        argument,
-        start_to_close_timeout=_LIMITS[name],
-        heartbeat_timeout=_HEARTBEAT,
-        retry_policy=_RETRIES,
-        # A stopped step is waited for until it has really ended, so nothing works on when the run is over.
-        cancellation_type=workflow.ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
-    )
+    """One step, tried again when it breaks.
+
+    A try whose worker was lost says nothing against the step: the computer may have slept, or the worker was started
+    again. So it uses up none of the tries, which Temporal's own retries could not tell apart.
+    """
+    broke = lost = 0
+    while True:
+        try:
+            return await workflow.execute_activity(
+                f"salience.video.{name}",
+                argument,
+                start_to_close_timeout=_LIMITS[name],
+                heartbeat_timeout=_HEARTBEAT,
+                retry_policy=RetryPolicy(maximum_attempts=1),
+                # A stopped step is waited for until it has really ended, so nothing works on when the run is over.
+                cancellation_type=workflow.ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
+            )
+        except ActivityError as error:
+            if is_cancelled_exception(error) or (isinstance(error.cause, ApplicationError) and error.cause.non_retryable):
+                raise
+            if _was_lost(error.cause):
+                lost += 1
+            else:
+                broke += 1
+            if broke >= _TRIES or lost >= _LOST_AT_MOST:
+                raise
+        await asyncio.sleep(min(_LONGEST_PAUSE_SECONDS, 2 ** max(1, broke)))
+
+
+def _was_lost(cause: BaseException | None) -> bool:
+    """Whether a try ended with its worker and not by itself."""
+    return isinstance(cause, StepTimeout) and cause.type == TimeoutType.HEARTBEAT
 
 
 @workflow.defn(name=VIDEO_WORKFLOW_TYPE)
@@ -398,6 +137,7 @@ class VideoWorkflow:
     def __init__(self) -> None:
         self._stop_asked = False
         self._ending = False
+        self._revision: int | None = None  # that the run works on, once it was let begin
         self._plan: dict[str, Any] | None = None
         self._took: dict[str, float] = {}  # seconds by part, further tries and waiting included
 
@@ -420,10 +160,20 @@ class VideoWorkflow:
             steps.cancel()
             await workflow.wait([steps])
         state, reason = _how_it_ended(steps, stop_asked=self._stop_asked, out_of_time=out_of_time)
-        stopped = await self._stop_what_still_runs(request)
-        return await workflow.execute_activity(
+        # A run that was not let begin has made nothing. What still runs may be another one's.
+        stopped = await self._stop_what_still_runs(request) if self._revision is not None else []
+        result: VideoResult = await workflow.execute_activity(
             "salience.video.complete",
-            VideoEnding(request.production_id, request.phase, state, reason, self._plan, stopped, self._took),
+            VideoEnding(
+                production_id=request.production_id,
+                phase=request.phase,
+                state=state,
+                denial_reason=reason,
+                revision=self._revision,
+                plan=self._plan,
+                stopped=stopped,
+                took=self._took,
+            ),
             start_to_close_timeout=_LIMITS["complete"],
             heartbeat_timeout=_HEARTBEAT,
             # The run is not over before its end is recorded.
@@ -431,6 +181,7 @@ class VideoWorkflow:
             retry_policy=RetryPolicy(maximum_interval=timedelta(minutes=1), non_retryable_error_types=["KeyError"]),
             result_type=VideoResult,
         )
+        return result
 
     async def _do(self, name: str, argument: Any) -> Any:
         """One step, unless the run is ending. A step that ended well in the moment of a stop must not lead to more."""
@@ -453,15 +204,17 @@ class VideoWorkflow:
 
     async def _steps(self, request: VideoRequest) -> str | None:
         """All steps of the phase. Why the finished video is not ready, if it is not."""
-        await self._do("begin", request)
+        self._revision = await self._do("begin", request)
+        request = replace(request, revision=self._revision)
         if request.phase == "plan":
-            await self._do("write", request)
-            self._plan = await self._do("price", request)
+            self._revision = await self._do("write", request)
+            plan: dict[str, Any] = await self._do("price", replace(request, revision=self._revision))
+            self._plan, self._revision = plan, plan["revision"]
             return None
         await self._do("speak", request)
         for number in range(_ROUNDS):
             shots: list[str] = await self._do("shots", request)
-            work = [("shoot", ShotRequest(request.production_id, shot_id)) for shot_id in shots]
+            work: list[tuple[str, Any]] = [("shoot", ShotRequest(request, shot_id)) for shot_id in shots]
             if number == 0:
                 work.append(("music", request))
             if not work:
@@ -519,6 +272,9 @@ async def _end_all(tasks: list[asyncio.Task[None]]) -> None:
     for task in tasks:
         task.cancel()
     await workflow.wait(tasks)
+    for task in tasks:
+        if not task.cancelled():
+            task.exception()  # read, or it is written to the log in full when the task is thrown away
 
 
 def _how_it_ended(steps: asyncio.Task[str | None], *, stop_asked: bool, out_of_time: bool) -> tuple[str, str | None]:
@@ -526,10 +282,14 @@ def _how_it_ended(steps: asyncio.Task[str | None], *, stop_asked: bool, out_of_t
     if error is None and not steps.cancelled():
         why_not = steps.result()
         return ("succeeded", None) if why_not is None else ("denied", why_not)
-    if out_of_time:
-        return "failed", "The video was not finished after 2 hours, so it was stopped."
-    if stop_asked and (steps.cancelled() or is_cancelled_exception(error)):
+    if stop_asked:
         return "cancelled", None
+    if out_of_time:
+        # A computer that sleeps uses up this time too, so it does not mean that anything is broken.
+        return "denied", (
+            "The video was not finished within 2 hours, so it was stopped. "
+            "What is made already is kept: start it again, and it goes on where it was."
+        )
     return _why(error)
 
 

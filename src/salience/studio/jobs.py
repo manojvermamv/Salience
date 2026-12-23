@@ -95,7 +95,7 @@ async def end_without_a_file(step: Step, take: Take, tool: Tool, job: Job, *, wa
     state: Literal["cancelled", "failed"] = "cancelled" if was_stopped and job.state == "cancelled" else "failed"
     # What became of a free job does not matter: it can be done again.
     charged = job.charged_micros if take.paid else 0
-    ending = Ending(state=state, charged_micros=charged, reason=reason)
+    ending = Ending(state=state, charged_micros=charged, reason=reason, again=job.again)
     ended = await step.store.take_ended(take.take_id, ending, job_id=take.job_id)
     if not ended.unfinished:
         if state == "failed":
@@ -173,7 +173,9 @@ async def _started(step: Step, take: Take, tool: Tool, lost: str | None) -> Job 
             # A later no says nothing of an earlier try, which may have been accepted.
             return Job(job_id="", state="unknown", reason=reason)
         charged = job.charged_micros if take.paid else 0
-        await _saved(lambda: step.store.take_start_refused(take.take_id, reason, charged_micros=charged))
+        await _saved(
+            lambda: step.store.take_start_refused(take.take_id, reason, charged_micros=charged, again=job.again)
+        )
         await _tell_rests(step, tool, job)
         return None
     if job.state != "unknown":

@@ -7,8 +7,9 @@ from typing import Any
 
 import pytest
 
+from salience.studio.approval import Approval, Planned
 from salience.studio.bench import Held, Step, Trouble
-from salience.studio.contracts import Order, Plan
+from salience.studio.contracts import Option, Order, Plan
 from salience.studio.maker import Maker
 from salience.studio.production import Production, SetLine, VideoSettings, recipe, shot_part
 from salience.studio.store import Ending
@@ -16,7 +17,7 @@ from salience.studio.writing import ScriptClaim
 from support.studio_bench import bench
 from support.studio_clips import needs_ffmpeg
 from support.studio_productions import CLIP, DOLLAR, ORDER, card, option
-from support.studio_standins import Eye, Tunes, Voice
+from support.studio_standins import Eye, Footage, Tunes, Voice
 from support.studio_tools import PAID
 from support.studio_whole import CLAIMS, SCRIPT, Studio, wanted
 
@@ -189,6 +190,80 @@ async def test_only_free_tools_look_listen_and_write(tmp_path: Path) -> None:
     await step.store.save(video.model_copy(update={"settings": VideoSettings(tools=tools)}))
     with pytest.raises(Held, match="no tool can look at pictures"):
         await maker.price(step)
+
+
+class PaidClips(Footage):
+    """A maker that asks ten cents for each second."""
+
+    def __init__(self, tool_id: str = "paid-maker", cents: int = 10) -> None:
+        super().__init__([], tool_id, name=tool_id.replace("-", " ").capitalize(), origin="generated", charge=PAID)
+        self.cents = cents
+        self.why_not: Plan | None = None
+
+    async def plan(self, order: Order, out_dir: Path) -> Plan:
+        assert order.ability == "shot"
+        price = round(order.seconds) * self.cents * DOLLAR // 100
+        return self.why_not or Plan(options=(Option(settings={}, price_micros=price),))
+
+
+async def planned_with(
+    folder: Path, *makers: PaidClips, limit: int = 100 * DOLLAR, tools: tuple[str, ...] = (), **changes: Any
+) -> dict[str, Any]:
+    world = World(folder)
+    names = tools or ("stand-in-shot", *(maker.card.tool_id for maker in makers))
+    settings = VideoSettings(tools={"shot": names}, item_limit_micros=DOLLAR, **changes)
+    on = bench(folder, [*world.studio.tools, *makers], claims=CLAIMS)
+    on.store.money.limits["budget"] = limit  # type: ignore[attr-defined]
+    maker = Maker(on)
+    video = await on.store.create(wanted(settings=settings, budget_id="budget"))
+    step = maker.step(video.production_id, run_job_id="run")
+    await maker.write(step)
+    return await maker.price(step)
+
+
+async def test_the_plan_names_what_may_step_in_and_the_most_it_can_cost(tmp_path: Path) -> None:
+    """The first tool is free. When nothing it finds shows the shot, a paid one is bought from."""
+    plan = await planned_with(tmp_path, PaidClips())
+    assert [(shot["tool"], shot["price_micros"]) for shot in plan["shots"]] == [("Stand-in shot", 0)] * 2
+    # Shots of 6 seconds, for which 6.25 are asked.
+    assert [shot["may_step_in"] for shot in plan["shots"]] == [
+        [{"tool": "Paid maker", "price_micros": 60 * DOLLAR // 100}]
+    ] * 2
+    assert (plan["price_micros"], plan["most_micros"], plan["spent_micros"]) == (0, 2 * 3 * 60 * DOLLAR // 100, 0)
+    assert plan["lines"][0]["may_step_in"] == [] and plan["music"]["may_step_in"] == []
+
+
+async def test_the_most_counts_the_dearest_tool_and_never_more_than_the_limit(tmp_path: Path) -> None:
+    makers = PaidClips("cheap-maker", 1), PaidClips("dear-maker", 12)
+    plan = await planned_with(tmp_path, *makers, tools=("cheap-maker", "dear-maker", "stand-in-shot"))
+    assert (plan["price_micros"], plan["most_micros"]) == (12 * DOLLAR // 100, 2 * 3 * 72 * DOLLAR // 100)
+    assert [one["tool"] for one in plan["shots"][0]["may_step_in"]] == ["Dear maker", "Stand-in shot"]
+    little = tmp_path / "little"
+    plan = await planned_with(little, *makers, tools=("cheap-maker", "dear-maker"), limit=DOLLAR)
+    assert (plan["limit_micros"], plan["most_micros"]) == (DOLLAR, DOLLAR)
+
+
+@pytest.mark.parametrize(("ask_again", "others"), [(True, [{"tool": "Dear maker", "price_micros": DOLLAR}]), (False, [])])
+async def test_a_tool_that_cannot_say_its_price_now_may_still_take_all_that_one_item_may_cost(
+    tmp_path: Path, ask_again: bool, others: list[Any]
+) -> None:
+    dear = PaidClips("dear-maker")
+    dear.why_not = Plan(why_not="It cannot do this now.", ask_again=ask_again)
+    plan = await planned_with(tmp_path, PaidClips(), dear, tools=("paid-maker", "dear-maker"))
+    assert plan["shots"][0]["may_step_in"] == others
+
+
+async def test_a_yes_covers_what_was_spent_before_it_and_what_the_plan_can_cost() -> None:
+    plan = {
+        "lines": [{"line_id": "one", "tool": "Voice", "price_micros": 5}],
+        "shots": [{"shot_id": "arm", "tool": "Paid maker", "price_micros": 7}],
+        "music": {"tool": None, "price_micros": 0},
+        "spent_micros": 100,
+        "most_micros": 1000,
+    }
+    approval = Approval.of(plan)
+    assert approval.most_micros == 1100
+    assert approval.parts == {"line:one": Planned("Voice", 5), "shot:arm": Planned("Paid maker", 7)}
 
 
 # --- Words that are too long

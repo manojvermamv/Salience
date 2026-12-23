@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,9 +19,11 @@ from temporalio.testing import ActivityEnvironment
 from salience.studio.bench import Held, Step, Trouble
 from salience.studio.contracts import ToolBroken
 from salience.studio.maker import Maker
+from salience.studio.production import SetLook
 from salience.studio.pulse import Pulse
-from salience.workflows import video as video_module
-from salience.workflows.video import ShotRequest, VideoActivities, VideoRequest, VideoWorkflowState, _pause, _why
+from salience.workflows import video_steps
+from salience.workflows.video import ShotRequest, VideoRequest, _how_it_ended, _pause, _why
+from salience.workflows.video_steps import VideoActivities, VideoWorkflowState
 from support.studio_bench import bench
 from support.studio_productions import production
 
@@ -36,13 +39,13 @@ class World:
         self.beats = 0
 
     async def _run(self, workflow_id: str) -> Any:
-        return SimpleNamespace(job_id=uuid4())
+        return SimpleNamespace(job_id=uuid4(), dry_run=False)
 
     async def begin(self) -> World:
         self.production_id = (await self.maker.bench.store.create(production())).production_id
         return self
 
-    async def shoot(self, *, limit: timedelta | None = None) -> None:
+    async def shoot(self, *, limit: timedelta | None = None, revision: int | None = None) -> None:
         """The step that makes a shot, as Temporal calls it."""
         environment = ActivityEnvironment()
         environment.info = environment.default_info()
@@ -53,7 +56,7 @@ class World:
             self.beats += 1
 
         environment.on_heartbeat = beat
-        await environment.run(self.activities.shoot, ShotRequest(self.production_id, "arm"))
+        await environment.run(self.activities.shoot, ShotRequest(VideoRequest(self.production_id, "make", revision), "arm"))
 
 
 @pytest.fixture
@@ -100,7 +103,7 @@ async def test_a_step_beats_while_it_works_and_stops_when_it_hangs(
     folder: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     world = await World(folder).begin()
-    monkeypatch.setattr(video_module, "Pulse", lambda tell: Pulse(tell, quiet_seconds=0.1))
+    monkeypatch.setattr(video_steps, "Pulse", lambda tell: Pulse(tell, quiet_seconds=0.1))
 
     async def hangs(step: Step) -> None:
         await step.pulse.doing("Making shot 1 of 3: looking for footage.")
@@ -127,7 +130,7 @@ async def test_a_step_ends_itself_before_temporal_gives_it_away(folder: Path, mo
             ended.set()
 
     making(world, monkeypatch, endless)
-    monkeypatch.setattr(video_module, "_END_ROOM_SECONDS", 9.9)
+    monkeypatch.setattr(video_steps, "_END_ROOM_SECONDS", 9.9)
     with pytest.raises(ApplicationError, match="took longer than"):
         await world.shoot(limit=timedelta(seconds=10))
     assert ended.is_set()
@@ -138,7 +141,7 @@ async def test_the_status_stays_fresh_while_a_long_call_goes_well(
 ) -> None:
     """Whoever watches a video sees by its progress time that somebody is at it, also when a search takes minutes."""
     world = await World(folder).begin()
-    monkeypatch.setattr(video_module, "_STATUS_SECONDS", 0.03)
+    monkeypatch.setattr(video_steps, "_STATUS_SECONDS", 0.03)
     store, written = world.maker.bench.store, []
     progress = store.progress
 
@@ -199,6 +202,51 @@ async def test_what_goes_wrong_is_told_without_what_nobody_should_read(
     assert told.__cause__ is None
 
 
+async def test_an_error_is_logged_by_its_kind_and_place_only(
+    folder: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    world = await World(folder).begin()
+
+    async def fails(step: Step) -> None:
+        raise ConnectionError("https://maker.example/?key=hunter2")
+
+    making(world, monkeypatch, fails)
+    with caplog.at_level(logging.DEBUG), pytest.raises(ApplicationError):
+        await world.shoot()
+    assert "hunter2" not in caplog.text
+    assert "ConnectionError" in caplog.text and "test_video_steps.py" in caplog.text
+
+
+async def test_a_step_works_on_the_revision_of_its_run_only(folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    world = await World(folder).begin()
+
+    async def reads(step: Step) -> None:
+        await step.video()
+
+    making(world, monkeypatch, reads)
+    await world.shoot(revision=1)
+    store = world.maker.bench.store
+    changes = [SetLook(pace="calm")]
+    await store.change(world.production_id, expected_revision=1, changes=changes, changed_by="owner")
+    with pytest.raises(ApplicationError, match="The video was changed while it was being made") as failure:
+        await world.shoot(revision=1)
+    assert failure.value.non_retryable
+    await world.shoot(revision=2)
+
+
+async def test_what_is_looked_at_after_a_stop_is_told_to_nobody(folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    world = await World(folder).begin()
+
+    async def looks(step: Step) -> bool:
+        await step.pulse.doing("Making shot 1: looking at take 1.")
+        return False
+
+    monkeypatch.setattr(world.maker, "follow_up", looks)
+    assert await ActivityEnvironment().run(world.activities.follow_up, world.production_id) is False
+    video = await world.maker.bench.store.get(world.production_id)
+    assert (video.doing, video.progress_at) == ("", None)
+
+
 async def test_a_video_that_is_not_there_is_no_reason_to_try_again(folder: Path) -> None:
     world = World(folder)
     world.production_id = str(uuid4())
@@ -232,6 +280,29 @@ def failed(cause: BaseException) -> ActivityError:
 )
 async def test_a_run_ends_with_a_sentence(cause: BaseException, told: tuple[str, str]) -> None:
     assert _why(failed(cause)) == told
+
+
+async def test_how_a_run_ends_when_it_is_stopped_or_out_of_time() -> None:
+    async def fails() -> str | None:
+        raise failed(ApplicationError("Shot 1 was not ordered.", type="Held"))
+
+    async def hangs() -> str | None:
+        await asyncio.sleep(60)
+        return None
+
+    broken, stopped = asyncio.create_task(fails()), asyncio.create_task(hangs())
+    await asyncio.sleep(0)
+    stopped.cancel()
+    await asyncio.wait([broken, stopped])
+    # Whoever stops it does not have to hear what went wrong because of that.
+    assert _how_it_ended(broken, stop_asked=True, out_of_time=False) == ("cancelled", None)
+    assert _how_it_ended(broken, stop_asked=False, out_of_time=False) == ("denied", "Shot 1 was not ordered.")
+    # A computer that slept uses up the time too. Nothing is broken then.
+    assert _how_it_ended(stopped, stop_asked=False, out_of_time=True) == (
+        "denied",
+        "The video was not finished within 2 hours, so it was stopped. "
+        "What is made already is kept: start it again, and it goes on where it was.",
+    )
 
 
 async def test_a_request_names_a_video_and_a_phase() -> None:
