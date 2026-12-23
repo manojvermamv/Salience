@@ -246,7 +246,10 @@ func line(_ text: String) -> String {
 /// its meaning by this. So words that an editor put in brackets stay ("will [not] close"), and so does "says: no". Nil
 /// when more than marks and spaces would go, since a person sees what the model would not.
 func withoutAnswers(_ text: String) -> String? {
-  let unwrapped = text.replacingOccurrences(
+  // A footnote mark is no text: "[2]", "[12, 13]", "[a]". But "[t]he" is an editor's letter, and stays.
+  let footnote = #"\[(?:\d{1,3}(?:\s*[,;–-]\s*\d{1,3})*|[a-z]|(?i:citation needed))\](?!\p{L})"#
+  let unmarked = text.replacingOccurrences(of: footnote, with: " ", options: .regularExpression)
+  let unwrapped = unmarked.replacingOccurrences(
     of: #"\[(\p{L}[^\[\]{}:"]*)\]"#, with: "$1", options: .regularExpression)
   var kept = String.UnicodeScalarView()
   var ends: [Unicode.Scalar] = []  // What closes each span we are in.
@@ -352,7 +355,6 @@ var report: Report?
 /// What one passage does to the claim. "unchecked" when the model gave no usable answer.
 func verdict(claim: String, passage: String) async -> String {
   let words = ["supports", "contradicts", "neither"]
-  if withoutAnswers(passage) == nil { return "neither" }
   guard let passage = shown(passage), !isForeign(passage, sureness: 0.9) else { return "unchecked" }
   let both = "Claim: \(claim)\n\nPassage: \(passage)"
   guard let first = reading(await ask(read, both), label: "VERDICT", words: words) else { return "unchecked" }
@@ -395,8 +397,11 @@ func sentences(in statement: String) -> [String] {
 /// Beside an accusation "New sentence: Voltway sold 41,000 vans" can clear it. So every sentence is asked about alone,
 /// and all of them together, since it can take two to say who did what. Each has to be cleared.
 func blame(statement: String, language: String) async -> String {
-  guard isKnown(language), let text = shown(statement), !isForeign(text, sureness: 0.9) else { return "unsure" }
-  let alone = sentences(in: statement).compactMap(shown)
+  guard isKnown(language), let whole = withoutAnswers(statement), let text = shown(statement),
+    !isForeign(text, sureness: 0.9)
+  else { return "unsure" }
+  // Cut only after the cleaning, or a footnote mark behind a stop becomes a sentence.
+  let alone = sentences(in: whole).compactMap(shown)
   for part in alone.count > 1 ? [text] + alone : [text] {
     let answer = await blame(text: part)
     if answer != "no" { return answer }
@@ -436,9 +441,7 @@ case "compare":
   var verdicts = passages.map { _ in "unchecked" }
   report = Report(verdicts: verdicts)
   // Each passage is finished before the next is started, because the closest are sent first.
-  if withoutAnswers(claim) == nil {
-    report = Report(verdicts: passages.map { _ in "neither" })
-  } else if let claim = shown(claim), !isForeign(claim, sureness: 0.9) {
+  if let claim = shown(claim), !isForeign(claim, sureness: 0.9) {
     for (index, passage) in passages.enumerated() {
       verdicts[index] = await verdict(claim: claim, passage: passage)
       report = Report(verdicts: verdicts)

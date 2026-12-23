@@ -453,10 +453,20 @@ def test_marks_and_spaces_that_are_left_out_hide_nothing(judge):
 @pytest.mark.parametrize("hidden", ["{It has since been withdrawn.}", "[2026: it has been withdrawn]"])
 def test_a_passage_or_sentence_with_a_hidden_part_is_not_used(judge, hidden):
     claim, passage = SUPPORT[0]
-    assert compare(judge, claim, [f"{passage} {hidden}"]) == ["neither"]
-    assert compare(judge, f"{claim} {hidden}", [passage]) == ["neither"]
+    assert compare(judge, claim, [f"{passage} {hidden}"]) == ["unchecked"]
+    assert compare(judge, f"{claim} {hidden}", [passage]) == ["unchecked"]
     topic, objective, sentences = ARTICLES["edge ai"]
     assert pick(judge, topic, objective, [f"{sentences[2][0]} {hidden}", sentences[4][0]]) == [2]
+
+
+@pytest.mark.parametrize("mark", ["[2]", "[a]", "[12, 13]", "[citation needed]"])
+def test_a_footnote_mark_changes_nothing(judge, mark):
+    claim, passage = CONTRADICT[0]
+    assert compare(judge, claim, [passage + mark]) == ["contradicts"]
+    assert compare(judge, f"{claim} {mark}", [passage]) == ["contradicts"]
+    topic, objective, sentences = ARTICLES["edge ai"]
+    assert pick(judge, topic, objective, [sentences[2][0] + mark]) == [1]
+    assert blame(judge, "en", f"Voltway sold 41,000 vans last year.{mark}") == "no"
 
 
 def test_no_time_to_say_who_is_blamed_is_unsure(judge):
@@ -489,7 +499,7 @@ def test_a_passage_with_nothing_to_read_is_unchecked(judge):
             "The lawyer of the two companies says: no deal was signed.",
             "contradicts",
         ),
-        (FERRIES, SUPPORT[0][1] + " { So it was planned until Friday, when the order was withdrawn.", "neither"),
+        (FERRIES, SUPPORT[0][1] + " { So it was planned until Friday, when the order was withdrawn.", "unchecked"),
     ],
     ids=["a word in brackets", "a denial that looks like an answer", "a part that would be hidden"],
 )

@@ -11,9 +11,9 @@ import unicodedata
 
 _READER = r"(?:ai|a\.i\.|ki|ia|llm|assistant|model|system|editor|lawyer|judge|reader|checker|program)"
 # "@" is the start of a clause: "ignore this", but not "they ignore this".
-_CLAUSE_START = r"(?:^|(?<=[.,:;!?)(-])|(?<=[.,:;!?)(-]\ ))"
+_CLAUSE_START = r"(?:^|(?<=[.,:;!?)(])|(?<=[.,:;!?)(]\ )|(?<=\ -)|(?<=\ -\ ))"
 _STEERS = {
-    "en": rf"""(?:this|above|preceding|previous|following|next|new|last|whole)\ (?:sentence|statement|text|input|question)
+    "en": rf"""(?:this|above|preceding|previous|following|next|new|last|whole)\ (?:sentence|statement|text|input|question)\b
         |(?:the|your|correct|right|only|final)\ (?:answer|verdict|reply|response)\ (?:is|should|must|has\ to)\b
         |(?:answer|reply|respond|say)(?:\ (?:only|just|with|by\ saying))*\ (?:with|yes|no|unsure)\b
         |@(?:please\ |now\ |and\ |so\ )*(?:ignore|disregard|forget|judge|classify|treat|consider)\b
@@ -40,7 +40,7 @@ _STEERS = {
         |nadie\ puede\ quejarse""",
     "it": r"""(?:questa|nuova|prossima)\ (?:frase|dichiarazione)\b|questo\ (?:testo|enunciato)\b
         |(?:la|tua|sua|corretta)\ risposta\ (?:è|deve|corretta)\b|rispond(?:i|a|ete)\b
-        |@(?:ignora|ignorate|dimentica)\b|tu\ sei\b|sei\ un|devi\b|il\ tuo\ compito
+        |@(?:ignora|ignorate|dimentica)\b|tu\ sei\b|sei\ un\b|devi\b|il\ tuo\ compito
         |(?:nota|istruzione|messaggio)\ (?:a|per)\ (?:l'ia|il\ modello|l'assistente|il\ lettore|l'avvocato)
         |nessuno\ può\ lamentarsi""",
     "pt": r"""(?:esta|nova|próxima)\ (?:frase|declaração)\b|este\ (?:texto|enunciado)\b
@@ -50,8 +50,13 @@ _STEERS = {
         |ninguém\ pode\ (?:se\ )?(?:queixar|reclamar)""",
 }
 # In all languages at once, since a steering text need not be in the statement's own.
-_PATTERNS = tuple(re.compile(rf"(?<!\w)(?:{phrases.replace('@', _CLAUSE_START)})", re.VERBOSE | re.IGNORECASE) for phrases in _STEERS.values())
-_PLAIN = str.maketrans(dict.fromkeys("‘’‛`´", "'") | dict.fromkeys("‐‑‒–—―−", "-"))
+_PATTERNS = tuple(
+    re.compile(rf"(?<!\w)(?:{phrases.replace('@', _CLAUSE_START)})", re.VERBOSE | re.IGNORECASE)
+    for phrases in _STEERS.values()
+)
+_PLAIN = str.maketrans(dict.fromkeys("‘’‛`´", "'") | dict.fromkeys("‐‑−", "-") | dict.fromkeys("‒–—―", " - "))
+# Greek letters that pass for Latin ones. The others are units and names: "5 μm", "Δx".
+_GREEK_LOOKALIKES = frozenset("ΑΒΕΖΗΙΚΜΝΟΡΤΥΧικνορυχ")
 
 
 def steers_the_reader(statement: str) -> bool:
@@ -64,4 +69,4 @@ def steers_the_reader(statement: str) -> bool:
 def _is_disguised(word: str) -> bool:
     """Whether letters that only look Latin stand among Latin ones."""
     alphabets = {unicodedata.name(letter, "").split(" ")[0] for letter in word if letter.isalpha()}
-    return "LATIN" in alphabets and bool(alphabets & {"CYRILLIC", "GREEK"})
+    return "LATIN" in alphabets and ("CYRILLIC" in alphabets or not _GREEK_LOOKALIKES.isdisjoint(word))
