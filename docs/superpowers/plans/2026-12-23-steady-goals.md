@@ -63,6 +63,8 @@ After posting Task 4.
 - `StopAllResult.work: list[Work]` with `Work(what, state: Literal["stopped", "cannot_stop", "already_out"], may_cost_micros, address, says)`; `all_quiet` only when every worker has confirmed.
 - Notifications: one when asked, one at half its time, one when it ran out.
 - Commands: `content base goal every|pause|unpause`, `allow|allowed|take-back`, `record check`, with routes and client methods.
+- From Task 1's report (`reports/steady-1.md`, with the table of all holds): `src/salience/workflows/intelligence.py` gives a failed feed a code, and `posting.checks.Problem` says whether a place is not connected or the post does not fit; both files belong to this task. `record check` uses `check_all` with `base_record_heads`. The PostgreSQL form of `PermissionStore` is built here.
+- An outage of the database or Temporal does not park a cycle by itself: a tick that failed for that reason is `passing` and follows the same waits.
 - [ ] Steps, each with failing tests first: causes for every existing hold; automatic tries; setup checks; `ended_empty`; the reviewer `checks`; timetable; permissions; record; stop proof; reminders; routes and commands; docs.
 
 ### Task 3: Prove it
