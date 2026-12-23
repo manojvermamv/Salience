@@ -30,7 +30,7 @@ The text of an error decides nothing. `wait_seconds` on `PlaceBroken`, or beside
 4. **Turn to the notes right before the call that makes the post**, with `read` or `write`. The computer may have slept, and another worker may be at it. Then the notes raise an error, and nothing may be posted. Let that error through.
 5. **Say `may_have_sent=True`** whenever the call that makes the post was made and its answer did not arrive.
 6. **`same_key_seconds` starts with the first send.** Name less than the service promises. Use 0 when it promises nothing.
-7. **Let yourself be cancelled.** Each call has a time limit: 30 minutes for `send`, 1 minute for the others. Do not hold back `CancelledError`, do not block the event loop, and do not make the post in a thread, which goes on after the call was ended.
+7. **Let yourself be cancelled.** Each call has a time limit: 30 minutes for `send`, 1 minute for the others. Do not hold back `CancelledError`, do not block the event loop, and do not make the post in a thread, which goes on after the call was ended. `own-page` may, because its key can never make a second page.
 8. **Name the account by something that stays the same**, such as its handle. The yes was for that name, and with another one nothing is sent or believed.
 9. **Numbers the service does not give are `None`**, never 0.
 10. **A `reason` on `live` or `delivered` is for what is missing**, such as captions that could not be added yet. `look` may mend it. Do not use it for progress.

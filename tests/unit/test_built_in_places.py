@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +33,12 @@ class OwnPageCase(Case):
     def writes(self) -> int:
         return len(list(self.folder.rglob("*")))
 
+    def is_live(self) -> bool:
+        return True  # A page is seen from the moment it is there.
+
+    async def pass_time(self, seconds: float) -> None:
+        """A folder forgets nothing."""
+
     async def go_down(self) -> None:
         self.folder.chmod(0)
 
@@ -49,6 +55,7 @@ class YouTubeCase(Case):
         self.post: Post = a_post(folder, size=500, who_can_see="only_me")
         self.service = YouTubeStandIn()
         self.service.__enter__()
+        self.begun: dict[str, datetime] = {}  # when each upload was first seen
         settings = self.service.settings
         self.secrets = (settings["YOUTUBE_CLIENT_SECRET"], settings["YOUTUBE_REFRESH_TOKEN"], "access-token-hush")
 
@@ -69,11 +76,17 @@ class YouTubeCase(Case):
         for video in self.service.videos.values():
             video["status"]["uploadStatus"] = "processed"
 
+    def is_live(self) -> bool:
+        return [video["status"]["uploadStatus"] for video in self.service.videos.values()][-1] == "processed"
+
     async def pass_time(self, seconds: float) -> None:
+        for upload in self.service.sessions:
+            self.begun.setdefault(upload, self.service.now)
         self.service.now += timedelta(seconds=seconds)
         self.service.forget_tokens()
-        if seconds > 86_400:
-            self.service.expire_sessions()
+        for upload, begun in self.begun.items():
+            if self.service.now - begun > timedelta(days=1):
+                self.service.sessions.pop(upload, None)
 
     async def lose_answer(self) -> None:
         self.service.upset("PUT", "/videos", handled=True)
@@ -115,6 +128,9 @@ class MastodonCase(Case):
 
     def writes(self) -> int:
         return sum(each.method != "GET" for each in self.service.asked)
+
+    def is_live(self) -> bool:
+        return True  # A post is public in the same step that makes it.
 
     async def pass_time(self, seconds: float) -> None:
         self.service.pass_time(seconds)

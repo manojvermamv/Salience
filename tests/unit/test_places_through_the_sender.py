@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -40,6 +41,7 @@ class OneVideo:
         spec = GoalSpec(workspace_id=str(uuid4()), content_program_id=str(uuid4()), niche="Bees")
         goal = await self.store.create_goal(spec)
         cycle = await self.store.create_cycle(goal.goal_id, [])
+        cycle = await self.store.save_cycle(replace(cycle, stage="publication"), [])
         row = await self.ledger.plan(
             goal_id=goal.goal_id, cycle_id=cycle.cycle_id, place_id="youtube", account="@skyfacts", post=self.post
         )
