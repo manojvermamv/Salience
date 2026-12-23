@@ -289,6 +289,11 @@ def test_who_says_so_belongs_to_what_is_said(said: str) -> None:
         "Nordvind denied that it had sold passengers' data.",
         "Voltway closed its factory in Leeds, and more could follow.",
         "Is the bridge at Lind safe?",
+        "Voltway wil de fabriek in Leeds sluiten.",
+        "Voltway chce zamknąć fabrykę w Leeds.",
+        "Voltway vill stänga fabriken i Leeds.",
+        "Voltway inataka kufunga kiwanda Leeds.",
+        "Voltway Leeds'teki fabrikayı kapatmak istiyor.",
         # Not known, so not sure.
         "महापौर पर एक बिल्डर से रिश्वत लेने का आरोप है।",
         "Volgens justitie heeft de burgemeester van Tarnow steekpenningen aangenomen van een aannemer.",
@@ -315,6 +320,29 @@ def test_a_text_that_holds_back_anywhere_has_a_reserve(text: str) -> None:
 )
 def test_a_plain_fact_has_no_reserve(text: str) -> None:
     assert not has_reserve(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "By 2032, the market reaches 137.7 billion dollars.",
+        "The plant in Leeds makes vans until the end of 2032.",
+        "Bis 2032 wächst der Markt auf 137 Milliarden.",
+        "D'ici 2032, le marché atteint 137 milliards.",
+        "Hasta 2032 el mercado crece un 30 por ciento.",
+        "Entro il 2032 il mercato arriva a 137 miliardi.",
+        "Até 2032 o mercado cresce 30 por cento.",
+    ],
+)
+def test_a_year_still_to_come_is_a_forecast(text: str) -> None:
+    assert has_reserve(text, year=2026)
+
+
+def test_a_year_that_has_come_is_none() -> None:
+    text = "By 2032, the plant in Leeds had made two million vans."
+    assert has_reserve(text, year=2031)
+    assert not has_reserve(text, year=2032)
+    assert has_reserve("By 9998, the plant in Leeds had made two million vans.")
 
 
 OTHER_MATTERS = {

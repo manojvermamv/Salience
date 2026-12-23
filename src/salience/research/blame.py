@@ -21,27 +21,28 @@ from salience.research.claim_judge import ClaimJudge, ClaimJudgeUnavailable
 _WRONGS = {
     "en": r"""brib\w+|fraud(?!\ (?:detection|prevention|checks?|protection))\w*|defraud\w*|embezzl\w+|theft
         |thie(?:f|ves)|st(?:ole|olen|eals?|ealing)|rob(?:bed|bery)|money\ laundering|launder(?:ed|ing)
-        |forge(?:d|r|ry)|falsif\w+|extort\w*|blackmail\w*|murder\w*|rap(?:ed|ist)|molest\w*|assaulted|lied
+        |forger(?:s|y|ies)?|falsif\w+|extort\w*|blackmail\w*|murder\w*|rap(?:ed|ist)|molest\w*|assaulted|lied
         |perjur\w+|defam\w+|plagiari\w+|corruption|sued|lawsuits?|indict\w+|convict\w+|sentenced|prosecut\w+
-        |charged\ with|accus\w+|alleg\w+|arrested|jailed|imprisoned|fined|guilty""",
+        |charged\ with|accus\w+|alleg\w+|arrested|jailed|imprisoned|fined|guilty
+        |den(?:y|ies|ied|ying)\ (?:that|having|any|all|the\ (?:claims?|charges?|allegations?|reports?)|(?!boarding)\w+ing\b)""",
     "de": r"""best[eo]chen|bestach\w*|bestechung\w*|bestechlich\w*|betrug\w*|betrüg\w*|betrogen
         |unterschl(?:agen|agung|ug)\w*|veruntreu\w*|gestohlen|diebst\w+|geraubt|geldwäsche|gefälscht\w*
         |erpress\w*|ermordet\w*|vergewaltig\w*|misshandel\w*|gelogen|belogen|korruption|korrupt\w*
         |verklagt\w*|angeklagt\w*|anklage|verurteilt\w*|beschuldig\w*|vorgeworfen|mutmaßlich\w*
-        |festgenommen\w*|verhaftet\w*|geldstrafe\w*""",
+        |festgenommen\w*|verhaftet\w*|geldstrafe\w*|bestreite[nt]|bestritt(?:en)?""",
     "fr": r"""pots?-de-vin|corrup\w+|corromp\w+|fraud(?:e|é|er|uleu\w+)|escro\w+|détournement\ de\ fonds
         |blanchiment|falsifi\w+|chantage|extor\w+|assassin\w*|viol(?:é|ée|eur)|agressé\w*|menti|mensonge\w*
         |accus\w+|inculp\w+|condamné\w*|poursuivie?s?\ (?:en\ justice|pour)|mise?\ en\ examen|soupçonné\w*
-        |interpellé\w*|procureur\w*""",
+        |interpellé\w*|procureur\w*|ni(?:e|ent|é)\ (?:que|avoir|être|toute?)|démen(?:t|tent|ti)""",
     "es": r"""soborn\w+|corrup\w+|fraud(?:e|ulent\w+)|defraud\w+|estaf\w+|rob(?:ó|aron|ado|o)|malvers\w+
         |desfalc\w+|falsific\w+|chantaj\w+|extorsi\w+|asesin\w+|violador\w*|agredi\w+|minti\w+|acusad\w+
-        |acus(?:a|ó|an|aron)|imputad\w+|condenad\w+|procesad[oa]s?\ por|detenid[oa]s?|querella\w*|fiscalía""",
+        |acus(?:a|ó|an|aron)|imputad\w+|condenad\w+|procesad[oa]s?\ por|detenid[oa]s?|querella\w*|fiscalía|n(?:iega|iegan|egó|egaron)\ (?:que|haber|toda|todas)|desm(?:iente|entido|intió)""",
     "it": r"""corrott\w+|corruzione|tangent[ei]|frod[ei]|truff\w+|rubat\w+|rub(?:ò|arono)
         |appropriazione\ indebita|riciclaggio|falsificat\w+|ricatt\w+|estorsion\w+|assassin\w+|stupr\w+
-        |aggredit\w+|mentito|mentì|accus\w+|imputat\w+|condannat\w+|indagat\w+|arrestat\w+|querel\w+|procura""",
+        |aggredit\w+|mentito|mentì|accus\w+|imputat\w+|condannat\w+|indagat\w+|arrestat\w+|querel\w+|procura|neg(?:a|ano|ò|ato)\ (?:che|di|ogni)|smenti(?:sce|to|ta)""",
     "pt": r"""suborn\w+|corrup\w+|propinas?|fraud(?:e|ulent\w+)|defraud\w+|burl(?:a|ou|ões)|roub(?:ou|aram|ado|o)
         |desfalqu\w+|falsific\w+|chantag\w+|extors\w+|assassin\w+|violador\w*|agredi\w+|mentiu|acusad\w+
-        |acus(?:a|ou|am)|condenad\w+|arguid\w+|detid[oa]s?|ministério\ público|lavagem\ de\ dinheiro""",
+        |acus(?:a|ou|am)|condenad\w+|arguid\w+|detid[oa]s?|ministério\ público|lavagem\ de\ dinheiro|neg(?:a|am|ou|aram)\ (?:que|ter|qualquer|todas)|desment(?:e|iu)""",
 }
 _NAMES_A_WRONG = {
     language: re.compile(rf"(?<!\w)(?:{words})(?!\w)", re.VERBOSE | re.IGNORECASE) for language, words in _WRONGS.items()
