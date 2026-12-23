@@ -28,9 +28,6 @@ from salience.research.reserve_marks import SMALL_WORDS
 
 _WORD = re.compile(r"[^\W_]+(?:-[^\W_]+)*")
 _APOSTROPHES = str.maketrans(dict.fromkeys("‘’‛`´", "'") | dict.fromkeys("\u00ad\u200b\u2060\ufeff"))
-_NOT_DONE = re.compile(
-    r"\w+n't\b|\b(?:never|not|nothing|nobody|nicht|nichts|nie|kein\w*|jamais|rien|nunca|nada|mai|niente|não)\b"
-)
 # "sell" begins "selling" and "sellers", but "un" must not begin "unión".
 _LONGEST_ENDING = 5
 
@@ -49,7 +46,7 @@ def blames_someone(statement: str, language: str = "en") -> bool:
     text = " ".join(unicodedata.normalize("NFC", statement).translate(_APOSTROPHES).split())
     small = text.casefold()
     words = _WORD.findall(small)
-    if _with(words, WRONGS[language]) or WRONG_PHRASES[language].search(small) or _NOT_DONE.search(small):
+    if _with(words, WRONGS[language]) or WRONG_PHRASES[language].search(small):
         return True
     if _is_in_another_language(words, language):
         return True

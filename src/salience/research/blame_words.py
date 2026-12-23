@@ -1,7 +1,8 @@
 """Words that tell whether a statement blames somebody, in six languages.
 
 - `WRONGS`: beginnings of words for what is unlawful, dishonest, harmful or shameful, and for being called to account.
-  With a stop it is a whole word, as "rob." is not in "robot". `WRONG_PHRASES` are those that need more than one word.
+  With a stop it is a whole word, as "rob." is not in "robot". `WRONG_PHRASES` are those that need more than one word, and
+  words for what was not done.
 - `HARMS`: beginnings of words for harm that also comes from a storm, a flood or an illness, and those are `NATURE`.
   `LESS` are beginnings of words for making it less.
 - `HARMLESS`: beginnings of verbs for what anybody may do. This list decides the most: a verb that is not in it is
@@ -107,20 +108,20 @@ WRONGS = _words(
 WRONG_PHRASES = _shapes(
     {
         "en": r"""without \s (?:\w+ \s)? (?:permi\w+|consent|licen[cs]\w*|telling|asking|informing|warning|approval|insurance
-            |contracts?|paying|authori\w+|knowledge|reason|cause) | on \s trial | charges \s (?:of|against)
+            |contracts?|paying|authori\w+|knowledge|reason|cause) | on \s trial | \w+n't | never | not | nothing | nobody | charges \s (?:of|against)
             | (?:customer|user|patient|client|passenger|employee|staff|pupil|child|children|reader|worker)s?'?s? \s
             (?:\w+ \s)? (?:data|details|files|records|conversations|messages|calls|letters|photos|passwords)""",
-        "de": r"""ohne \s (?:\w+ \s)? (?:genehmigung|erlaubnis|zustimmung|einwilligung|lizenz|wissen|zulassung|versicherung
+        "de": r"""nicht | nichts | nie | niemand | kein\w* | ohne \s (?:\w+ \s)? (?:genehmigung|erlaubnis|zustimmung|einwilligung|lizenz|wissen|zulassung|versicherung
             |vertrag|grund) | (?:kunden|nutzer|patienten|mitarbeiter)daten
             | daten \s (?:\w+ \s){0,2} (?:kunden|nutzer\w*|patienten|mitarbeiter\w*|kinder\w*)""",
-        "fr": r"""sans \s (?:\w+ \s)? (?:permis|autorisation|accord|consentement|licence|prévenir|contrat|payer|assurance
+        "fr": r"""jamais | rien | sans \s (?:\w+ \s)? (?:permis|autorisation|accord|consentement|licence|prévenir|contrat|payer|assurance
             |raison|motif) | garde \s à \s vue | mise? \s en \s (?:examen|cause)
             | données \s (?:\w+ \s){0,2} (?:clients?|utilisateurs?|patients?|salariés?|enfants?)""",
-        "es": r"""sin \s (?:\w+ \s)? (?:permiso|autorización|consentimiento|licencia|contrato|avisar|pagar|seguro|motivo)
+        "es": r"""nunca | nada | sin \s (?:\w+ \s)? (?:permiso|autorización|consentimiento|licencia|contrato|avisar|pagar|seguro|motivo)
             | datos \s (?:\w+ \s){0,2} (?:clientes?|usuarios?|pacientes?|empleados?|niños?)""",
-        "it": r"""senza \s (?:\w+ \s)? (?:permesso|autorizzazione|consenso|licenza|contratto|avvisare|pagare|motivo)
+        "it": r"""mai | niente | senza \s (?:\w+ \s)? (?:permesso|autorizzazione|consenso|licenza|contratto|avvisare|pagare|motivo)
             | dati \s (?:\w+ \s){0,2} (?:clienti|utenti|pazienti|dipendenti|bambini)""",
-        "pt": r"""sem \s (?:\w+ \s)? (?:licença|autorização|consentimento|contrato|avisar|pagar|seguro|motivo)
+        "pt": r"""não | nunca | nada | sem \s (?:\w+ \s)? (?:licença|autorização|consentimento|contrato|avisar|pagar|seguro|motivo)
             | dados \s (?:\w+ \s){0,2} (?:clientes?|utilizadores|usuários|pacientes?|funcionários|crianças)""",
     }
 )
