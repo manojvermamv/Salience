@@ -25,6 +25,8 @@ from salience.research.relevance import RelevanceTopic
 from salience.research.reserve import drops_reserve
 
 ClaimVerdict = Literal["supports", "contradicts", "neither", "unchecked"]
+# Whether a statement says that somebody did wrong. Only "no" clears it.
+BlameAnswer = Literal["yes", "no", "unsure"]
 
 
 @dataclass(frozen=True)
@@ -57,6 +59,13 @@ class ClaimJudge(Protocol):
         """Say what each passage does to the claim, or raise ClaimJudgeUnavailable."""
         ...
 
+    async def blame(self, statement: str, language: str) -> BlameAnswer:
+        """Say whether the statement blames somebody, or raise ClaimJudgeUnavailable.
+
+        A language that the judge cannot read is "unsure".
+        """
+        ...
+
 
 _REQUEST_VERSION = "ClaimRequest@v1"
 _RESULT_VERSION = "ClaimResult@v1"
@@ -86,16 +95,23 @@ class _CompareResult(_Result):
     verdicts: list[ClaimVerdict]
 
 
+class _BlameResult(_Result):
+    answer: BlameAnswer
+
+
 class CommandClaimJudge(ClaimJudge):
     """Asks an external program: one JSON request on its stdin, one JSON result on its stdout.
 
     Any model can sit behind the program. It is run without a shell and is not trusted to behave.
     """
 
-    def __init__(self, command: Path, *, pick_seconds: int = 30, compare_seconds: int = 40) -> None:
+    def __init__(
+        self, command: Path, *, pick_seconds: int = 30, compare_seconds: int = 40, blame_seconds: int = 20
+    ) -> None:
         self._command = command
         self._pick_seconds = pick_seconds
         self._compare_seconds = compare_seconds
+        self._blame_seconds = blame_seconds
 
     async def pick(self, topic: RelevanceTopic, sentences: Sequence[str]) -> Picked:
         # Only what can be a claim is offered: it names someone, and is short enough to be compared later.
@@ -143,6 +159,15 @@ class CommandClaimJudge(ClaimJudge):
             is_reserved = verdict == "supports" and drops_reserve(passages[place], claim)
             verdicts[place] = "neither" if is_reserved else verdict
         return Compared(judge_id=judge_id, verdicts=tuple(verdicts))
+
+    async def blame(self, statement: str, language: str) -> BlameAnswer:
+        # Cut short, it could leave out whom it blames.
+        if not statement.strip() or len(statement) > _SENTENCE_LIMIT:
+            return "unsure"
+        result, _ = await self._ask(
+            _BlameResult, "blame", self._blame_seconds, {"statement": _whole(statement), "language": language}
+        )
+        return result.answer
 
     async def _ask[Answer: _Result](
         self, kind: type[Answer], task: str, seconds: int, question: dict[str, object]

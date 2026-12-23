@@ -63,7 +63,6 @@ module = [
   "salience.intelligence.checked_brief",
   "salience.research.relevance",
   "salience.research.blame",
-  "salience.research.blame_words",
   "salience.research.claim_judge",
   "salience.research.naming",
   "salience.research.reserve",
