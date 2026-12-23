@@ -75,6 +75,7 @@ async def claim(
     try_number: int = 1,
     store: StudioStore | None = None,
     most_micros: int | None = None,
+    run_job_id: str | None = None,
 ) -> tuple[Take, bool]:
     tool = tool or (PAID_CARD if micros else card())
     return await (store or world.store).claim_take(
@@ -85,7 +86,7 @@ async def claim(
         card=tool,
         order=ORDER,
         option=option(micros),
-        run_job_id=None if tool.free else world.run_job_id,
+        run_job_id=run_job_id or (None if tool.free else world.run_job_id),
         most_micros=most_micros,
     )
 
@@ -952,6 +953,13 @@ class MoneyCases:
         # What it began is still settled, and what is free can still be made.
         assert (await end(world, first, ready(100_000))).charged_micros == 100_000
         assert (await claim(world, video, CHECK))[1]
+        # But not by the run that is over: whoever stopped it wants no more of it, also where it is free.
+        free = claim(world, video, shot_part("street"), run_job_id=world.run_job_id)
+        if dry:
+            assert (await free)[1]
+        else:
+            with pytest.raises(NotEnoughLeft, match="has been stopped"):
+                await free
 
     @pytest.mark.asyncio
     async def test_nothing_is_paid_for_above_what_was_approved(self, world: World) -> None:

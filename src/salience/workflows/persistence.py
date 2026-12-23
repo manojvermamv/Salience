@@ -1,6 +1,7 @@
 import asyncio
 import json
 from dataclasses import dataclass
+from typing import Literal
 from uuid import UUID, uuid4
 
 import psycopg
@@ -17,6 +18,15 @@ class CanonicalRun:
     trace_context: TraceContext
     task_queue: str | None = None
     dry_run: bool = False  # only told by `run_for_workflow`
+
+
+@dataclass(frozen=True)
+class OtherVideoRun:
+    """A run of the same video that has not told its end."""
+
+    workflow_id: str
+    has_begun: bool
+    is_earlier: bool  # ordered before the one that asks
 
 
 @dataclass(frozen=True)
@@ -176,10 +186,24 @@ class CanonicalJobStore:
         """The plan that a finished "plan" run of this video gave, or None when that job is not such a run."""
         return await asyncio.to_thread(self._approved_plan, plan_job_id, production_id)
 
-    async def earlier_video_runs(self, run: CanonicalRun, production_id: str) -> list[tuple[str, bool]]:
-        """The workflows of runs of this video that were ordered before this one and have not told their end, with
-        whether each was ordered in the last minutes, so that its workflow may not have begun yet."""
-        return await asyncio.to_thread(self._earlier_video_runs, run, production_id)
+    async def other_video_runs(self, run: CanonicalRun, production_id: str) -> list[OtherVideoRun]:
+        """The other runs of this video that have not told their end."""
+        return await asyncio.to_thread(self._other_video_runs, run, production_id)
+
+    async def begin_video_run(
+        self, run: CanonicalRun, production_id: str, over: list[str]
+    ) -> Literal["begun", "another", "over"]:
+        """Let a run begin, unless it was ended before that, or another one of this video has begun. `over` are
+        workflows that are known to have ended without a word."""
+        return await asyncio.to_thread(self._begin_video_run, run, production_id, over)
+
+    async def give_up_video_run(self, workflow_id: str) -> None:
+        """See to it that a run whose workflow is not there cannot begin any more."""
+        await asyncio.to_thread(self._end_video_run_as, "cancelled", workflow_id)
+
+    async def mark_video_run_ending(self, run: CanonicalRun) -> None:
+        """From here on the studio's store claims nothing for this run. Its state is told once it has ended."""
+        await asyncio.to_thread(self._end_video_run_as, "stopping", run.workflow_run_id)
 
     async def create_publication_run(
         self,
@@ -648,7 +672,7 @@ class CanonicalJobStore:
                     task_queue, idempotency_key, input_payload, retry_policy, trace_id, span_id,
                     dry_run, started_at
                 ) VALUES (
-                    %s, %s, 'video_production', 'running', %s,
+                    %s, %s, 'video_production', 'queued', %s,
                     %s, %s, %s::jsonb, %s::jsonb, %s, %s, %s, CURRENT_TIMESTAMP
                 )
                 ON CONFLICT (workspace_id, idempotency_key) DO NOTHING
@@ -727,20 +751,55 @@ class CanonicalJobStore:
             row = cursor.fetchone()
             return row[0] if row is not None and isinstance(row[0], dict) else None
 
-    def _earlier_video_runs(self, run: CanonicalRun, production_id: str) -> list[tuple[str, bool]]:
+    def _other_video_runs(self, run: CanonicalRun, production_id: str) -> list[OtherVideoRun]:
         with self._connect() as connection, connection.cursor() as cursor:
-            # Its state is not asked for: a run that is being stopped can be marked before it has ended.
+            # One that is not queued may have begun, also when somebody marked it as cancelled since.
             cursor.execute(
                 """
-                SELECT workflow_run_id, created_at > CURRENT_TIMESTAMP - INTERVAL '5 minutes' FROM jobs
+                SELECT workflow_run_id, state <> 'queued',
+                       (created_at, id) < (SELECT created_at, id FROM jobs WHERE id = %s)
+                FROM jobs
                 WHERE job_type = 'video_production' AND workspace_id = %s AND input_payload->>'production_id' = %s
-                  AND output_payload IS NULL
-                  AND (created_at, id) < (SELECT created_at, id FROM jobs WHERE id = %s)
-                ORDER BY created_at DESC LIMIT 20
+                  AND output_payload IS NULL AND id <> %s
+                ORDER BY created_at DESC LIMIT 50
                 """,
-                (run.workspace_id, production_id, run.job_id),
+                (run.job_id, run.workspace_id, production_id, run.job_id),
             )
-            return [(str(workflow_id), bool(is_new)) for workflow_id, is_new in cursor.fetchall()]
+            return [OtherVideoRun(str(name), bool(begun), bool(earlier)) for name, begun, earlier in cursor.fetchall()]
+
+    def _begin_video_run(
+        self, run: CanonicalRun, production_id: str, over: list[str]
+    ) -> Literal["begun", "another", "over"]:
+        with self._connect() as connection, connection.cursor() as cursor:
+            # One at a time for each video, so that of two that begin at once the second sees the first.
+            cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"video-run:{production_id}",))
+            cursor.execute(
+                """
+                SELECT 1 FROM jobs
+                WHERE job_type = 'video_production' AND workspace_id = %s AND input_payload->>'production_id' = %s
+                  AND state IN ('running', 'stopping') AND output_payload IS NULL AND id <> %s
+                  AND workflow_run_id <> ALL(%s)
+                LIMIT 1
+                """,
+                (run.workspace_id, production_id, run.job_id, over),
+            )
+            if cursor.fetchone() is not None:
+                return "another"
+            cursor.execute(
+                "UPDATE jobs SET state = 'running' WHERE id = %s AND state IN ('queued', 'running') RETURNING id",
+                (run.job_id,),
+            )
+            return "over" if cursor.fetchone() is None else "begun"
+
+    def _end_video_run_as(self, state: str, workflow_id: str) -> None:
+        with self._connect() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                """
+                UPDATE jobs SET state = %s
+                WHERE workflow_run_id = %s AND job_type = 'video_production' AND state IN ('queued', 'running')
+                """,
+                (state, workflow_id),
+            )
 
     def _create_publication_run(
         self,

@@ -313,6 +313,7 @@ def build_deployable_worker(
         activities.extend(
             [
                 video.begin,
+                video.ending,
                 video.write,
                 video.price,
                 video.speak,

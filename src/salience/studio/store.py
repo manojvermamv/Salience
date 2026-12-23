@@ -32,6 +32,7 @@ from salience.studio.money import (
     NotEnoughLeft,
     TakeMoney,
     require_approved,
+    require_going,
     with_charge,
 )
 from salience.studio.production import (
@@ -153,8 +154,8 @@ class StudioStore(Protocol):
         job of the run, which a tool that is not free needs. `most_micros` is the most that all takes of the video may
         cost together, as somebody said yes to; None for no limit but its budget. `instead_of` says why the tools that
         come before this one did not make it. Raises Conflict when the recipe is no longer the part's, and
-        NotEnoughLeft, also for a run that is over or dry. Then nothing was written. A claim that is cancelled before
-        it answers is given back, unless the whole program ends first.
+        NotEnoughLeft, also when the run is dry, and for a free tool too when it is over. Then nothing was written. A
+        claim that is cancelled before it answers is given back, unless the whole program ends first.
         """
         ...
 
@@ -574,6 +575,7 @@ class InMemoryStudioStore(TakeSteps):
         for other in tries:
             if other.unfinished or (other.try_number == try_number and not any(one.unfinished for one in tries)):
                 return other, False
+        require_going(is_over=run_job_id in self.money.over_runs, is_dry=False)
         if take.paid:
             if most_micros is not None:
                 others = [other for other in self._takes.values() if other.production_id == production_id]

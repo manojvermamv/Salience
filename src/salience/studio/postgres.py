@@ -493,6 +493,12 @@ class PostgresStudioStore(_OneByOne, TakeSteps):
             if take.budget_id is not None:
                 money.lock(take.budget_id)
             before = self._takes(connection, production_id) if take.paid and most_micros is not None else ()
+            if take.run_job_id is not None and not take.paid:
+                # What is paid for asks this together with its money. Shared, so that shots do not wait for each other.
+                run = connection.execute(
+                    "SELECT state FROM jobs WHERE id = %s FOR SHARE", (take.run_job_id,)
+                ).fetchone()
+                require_going(is_over=run is not None and run["state"] not in _GOING, is_dry=False)
             while True:
                 row = self._insert_take(connection, take)
                 if row is not None:

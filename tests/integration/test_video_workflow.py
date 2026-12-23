@@ -320,7 +320,7 @@ async def test_a_job_row_belongs_to_one_request(world: World) -> None:
     again = await world.jobs.create_video_run(**fields | {"workflow_run_id": "another"})
     assert (again.job_id, again.workflow_run_id) == (first.job_id, first.workflow_run_id)
     assert (await world.jobs.run_for_workflow(first.workflow_run_id)).job_id == first.job_id
-    assert sql("SELECT job_type, state FROM jobs WHERE id = %s", (first.job_id,)) == [("video_production", "running")]
+    assert sql("SELECT job_type, state FROM jobs WHERE id = %s", (first.job_id,)) == [("video_production", "queued")]
     with pytest.raises(ValueError, match="different video request"):
         await world.jobs.create_video_run(**fields | {"production_id": other.production_id})
     with pytest.raises(KeyError):

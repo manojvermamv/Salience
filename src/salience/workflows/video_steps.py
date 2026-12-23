@@ -36,6 +36,11 @@ from salience.workflows.video import VIDEO_LIMIT, ShotRequest, VideoEnding, Vide
 _END_ROOM_SECONDS = 30.0  # a step ends itself this long before Temporal would give it to another worker
 _STATUS_SECONDS = 20.0
 
+_ANOTHER = (
+    "Another run of this video is still going, or still being stopped. "
+    "Wait until it has ended, then start this one again."
+)
+
 logger = logging.getLogger(__name__)
 
 
@@ -61,7 +66,7 @@ class VideoActivities:
             run = await self._run()
             if (video.workspace_id, video.content_program_id) != (str(run.workspace_id), str(run.content_program_id)):
                 raise Held("This video belongs to another program.")
-            await self._refuse_beside_another(run, request.production_id)
+            over = await self._refuse_beside_another(run, request.production_id)
             planned = None
             if request.plan_job_id is not None:
                 plan = await self._state.store.approved_plan(request.plan_job_id, request.production_id)
@@ -72,27 +77,45 @@ class VideoActivities:
                 raise Held("The video was changed after it was approved. Look at the plan again before it is made.")
             if request.phase == "make" and not (video.shots and has_all_voices(video)):
                 raise Held("This video has no whole plan yet, so it cannot be made.")
+            began = await self._state.store.begin_video_run(run, request.production_id, over)
+            if began == "another":
+                raise Held(_ANOTHER)
+            if began == "over":
+                raise Held("This run was stopped, or another one took its place, before it began.")
             return video.revision
 
         return await self._step("begin", request, work)
 
-    async def _refuse_beside_another(self, run: CanonicalRun, production_id: str) -> None:
-        """Two runs of one video would cancel each other's work, and pay for it twice."""
-        for workflow_id, is_new in await self._state.store.earlier_video_runs(run, production_id):
+    async def _refuse_beside_another(self, run: CanonicalRun, production_id: str) -> list[str]:
+        """Two runs of one video would cancel each other's work, and pay for it twice. Gives the workflows of the other
+        runs that are over, though they never told their end."""
+        over = []
+        for other in await self._state.store.other_video_runs(run, production_id):
             try:
-                described = await activity.client().get_workflow_handle(workflow_id).describe()
+                described = await activity.client().get_workflow_handle(other.workflow_id).describe()
             except RPCError as error:
                 if error.status != RPCStatusCode.NOT_FOUND:
-                    raise
-                # Its job is written a moment before it is started. An old one was lost with its server.
-                goes_on = is_new
-            else:
-                goes_on = described.status == WorkflowExecutionStatus.RUNNING
-            if goes_on:
-                raise Held(
-                    "Another run of this video is still going, or still being stopped. "
-                    "Wait until it has ended, then start this one again."
-                )
+                    raise Trouble(
+                        "It could not be found out whether another run of this video is still going."
+                    ) from None
+                # It was not started yet, or was lost with its server. From here on it cannot begin.
+                await self._state.store.give_up_video_run(other.workflow_id)
+                over.append(other.workflow_id)
+                continue
+            if described.status != WorkflowExecutionStatus.RUNNING:
+                over.append(other.workflow_id)
+            elif other.has_begun or other.is_earlier:
+                raise Held(_ANOTHER)
+        return over
+
+    @activity.defn(name="salience.video.ending")
+    async def ending(self, request: VideoRequest) -> None:
+        """Mark the run's job, after which the store lets it begin nothing more."""
+
+        async def work(step: Step) -> None:
+            await self._state.store.mark_video_run_ending(await self._run())
+
+        await self._step("ending", replace(request, revision=None), work)
 
     @activity.defn(name="salience.video.write")
     async def write(self, request: VideoRequest) -> int:

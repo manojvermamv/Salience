@@ -15,7 +15,7 @@ from salience.studio.router import _dollars
 NO_BUDGET = "This video has no money of its own, so only free tools can be used."
 CLOSED = "This video's budget is closed, so nothing more can be paid for."
 NOT_APPROVED = "No money was approved for this video, so only free tools can be used."
-RUN_IS_OVER = "The run that wanted this has been stopped, so it pays for nothing more."
+RUN_IS_OVER = "The run that wanted this has been stopped, so it begins nothing more."
 DRY_RUN = "This is a dry run, so nothing is paid for."
 
 

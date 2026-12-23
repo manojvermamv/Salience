@@ -196,7 +196,7 @@ async def test_a_run_whose_job_was_ended_elsewhere_orders_nothing_more(world: Wo
         sql("UPDATE jobs SET state = 'cancelled' WHERE id = %s", (run.job_id,))
         gate.open.set()
         made = (await asyncio.wait_for(handle.result(), 60)).output
-    assert service.orders == [] and "has been stopped, so it pays for nothing more" in made["denial_reason"]
+    assert service.orders == [] and "has been stopped, so it begins nothing more" in made["denial_reason"]
 
 
 class DearMaker(PaidMaker):
@@ -306,7 +306,7 @@ async def test_a_run_that_was_lost_with_its_server_does_not_block_the_video_for_
     await lost.terminate("the server was set up anew")
     async with world.worker():
         assert (await world.run(video, "plan"))["state"] == "succeeded"
-    assert sql("SELECT state FROM jobs WHERE id = %s", (run.job_id,)) == [("running",)]
+    assert sql("SELECT state FROM jobs WHERE id = %s", (run.job_id,)) == [("queued",)]
 
 
 async def test_a_worker_that_is_started_again_often_uses_up_no_tries(world: World) -> None:
@@ -327,6 +327,35 @@ async def test_a_worker_that_is_started_again_often_uses_up_no_tries(world: Worl
     async with world.worker():
         made = (await asyncio.wait_for(handle.result(), 120)).output
     assert (made["state"], made["denial_reason"]) == ("succeeded", None)
+
+
+async def test_a_run_that_was_booked_long_ago_and_starts_late_leaves_the_other_alone(
+    world: World, clips: list[Path]
+) -> None:
+    """Whoever booked it was cut off before the start. By now another run has the video."""
+    service = PaidMaker(clips, cancel="any_time")
+    video = await paid_video(world, service)
+    async with world.worker():
+        await world.run(video, "plan")
+        old = await world.book(video, "make")
+        sql("UPDATE jobs SET created_at = created_at - INTERVAL '10 minutes' WHERE id = %s", (old.job_id,))
+        going, _ = await world.begin(video, "make")
+        await until(lambda: is_working(world, video))
+        late = (await asyncio.wait_for((await world.start(old, video, "make")).result(), 30)).output
+        assert (late["state"], late["stopped"], service.cancels) == ("denied", [], 0)
+        service.finished.set()
+        assert (await asyncio.wait_for(going.result(), 60)).output["state"] == "succeeded"
+    assert len(service.orders) == 2
+
+
+async def test_of_two_runs_that_were_booked_together_the_earlier_one_goes(world: World) -> None:
+    video = await world.order(settings=VideoSettings(aspect="1:1"))
+    booked = [await world.book(video, "plan") for _ in range(2)]
+    handles = [await world.start(run, video, "plan") for run in reversed(booked)]
+    async with world.worker():
+        second, first = [(await asyncio.wait_for(one.result(), 60)).output for one in handles]
+    assert (first["state"], second["state"]) == ("succeeded", "denied")
+    assert second["denial_reason"].startswith("Another run of this video is still going")
 
 
 # --- After a stop

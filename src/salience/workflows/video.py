@@ -12,6 +12,7 @@ a time.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any
@@ -37,6 +38,7 @@ _LONGEST_PAUSE_SECONDS = 30
 # The most that one try of a step may take, however well it goes.
 _LIMITS = {
     "begin": timedelta(minutes=2),
+    "ending": timedelta(minutes=2),
     "write": timedelta(minutes=30),
     "price": timedelta(minutes=60),
     "speak": timedelta(minutes=45),
@@ -97,14 +99,19 @@ class VideoResult:
     output: dict[str, Any]
 
 
-async def _execute(name: str, argument: Any) -> Any:
-    """One step, tried again when it breaks.
+async def _execute(name: str, argument: Any, is_over: Callable[[], bool] = lambda: False) -> Any:
+    """One step, tried again when it breaks, unless what it is for `is_over`.
+
+    Being told to stop reaches only the try that is under way. When that one ends by breaking or with its worker, the
+    next one would hear nothing of it. So a step that is over raises the cancel and is not begun again.
 
     A try whose worker was lost says nothing against the step: the computer may have slept, or the worker was started
     again. So it uses up none of the tries, which Temporal's own retries could not tell apart.
     """
     broke = lost = 0
     while True:
+        if is_over():
+            raise asyncio.CancelledError
         try:
             return await workflow.execute_activity(
                 f"salience.video.{name}",
@@ -116,6 +123,8 @@ async def _execute(name: str, argument: Any) -> Any:
                 cancellation_type=workflow.ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
             )
         except ActivityError as error:
+            if is_over():
+                raise asyncio.CancelledError from error
             is_final = isinstance(error.cause, ApplicationError) and error.cause.non_retryable
             if is_final or is_cancelled_exception(error):
                 raise
@@ -135,11 +144,18 @@ def _was_lost(cause: BaseException | None) -> bool:
     return isinstance(cause, StepTimeout) and cause.type == TimeoutType.HEARTBEAT
 
 
+class _Group:
+    """Steps that go on beside each other, until one of them fails for good."""
+
+    is_over = False
+
+
 @workflow.defn(name=VIDEO_WORKFLOW_TYPE)
 class VideoWorkflow:
     def __init__(self) -> None:
         self._stop_asked = False
         self._ending = False
+        self._deadline: datetime | None = None
         self._revision: int | None = None  # that the run works on, once it was let begin
         self._plan: dict[str, Any] | None = None
         self._took: dict[str, float] = {}  # seconds by part, further tries and waiting included
@@ -150,18 +166,21 @@ class VideoWorkflow:
 
     @workflow.run
     async def run(self, request: VideoRequest) -> VideoResult:
+        self._deadline = workflow.now() + VIDEO_LIMIT
         steps = asyncio.create_task(self._steps(request))
-        out_of_time = False
         try:
             await workflow.wait_condition(lambda: steps.done() or self._stop_asked, timeout=VIDEO_LIMIT)
         except asyncio.TimeoutError:
-            out_of_time = True
+            pass
         except asyncio.CancelledError:
             self._stop_asked = True
+        out_of_time, is_cut_off = self._is_out_of_time(), self._is_over()
         self._ending = True
-        if not steps.done():
+        if is_cut_off:
+            # Before anything else, so that the store refuses whatever a step still orders before it hears of the end.
+            marking = asyncio.create_task(self._mark_the_end(request))
             steps.cancel()
-            await workflow.wait([steps])
+            await workflow.wait([steps, marking])
         state, reason = _how_it_ended(steps, stop_asked=self._stop_asked, out_of_time=out_of_time)
         # A run that was not let begin has made nothing. What still runs may be another one's.
         stopped = await self._stop_what_still_runs(request) if self._revision is not None else []
@@ -186,13 +205,28 @@ class VideoWorkflow:
         )
         return result
 
-    async def _do(self, name: str, argument: Any) -> Any:
-        """One step, unless the run is ending. A step that ended well in the moment of a stop must not lead to more."""
-        if self._ending:
-            raise asyncio.CancelledError
+    def _is_out_of_time(self) -> bool:
+        return self._deadline is not None and workflow.now() >= self._deadline
+
+    def _is_over(self) -> bool:
+        """Asked by the clock and the signal themselves: a step can wake up in the same moment as the run, and first."""
+        return self._ending or self._stop_asked or self._is_out_of_time()
+
+    async def _mark_the_end(self, request: VideoRequest) -> None:
+        try:
+            await _execute("ending", request)
+        except ActivityError:
+            pass  # the steps are told to stop all the same
+
+    async def _do(self, name: str, argument: Any, group: _Group | None = None) -> Any:
+        """One step, unless the run or its group is over. One that ended well in that moment must not lead to more."""
+
+        def is_over() -> bool:
+            return self._is_over() or (group is not None and group.is_over)
+
         began = workflow.now()
         try:
-            answer = await _execute(name, argument)
+            answer = await _execute(name, argument, is_over)
         except ActivityError:
             self._note_time(name, argument, began)
             raise
@@ -230,12 +264,12 @@ class VideoWorkflow:
     async def _two_at_a_time(self, work: list[tuple[str, Any]]) -> None:
         """Do these steps two at a time. When one fails for good the others are stopped, and have ended before it is
         told."""
-        free = asyncio.Semaphore(_AT_ONCE)
+        free, group = asyncio.Semaphore(_AT_ONCE), _Group()
 
         async def one(name: str, argument: Any) -> None:
             async with free:
                 try:
-                    await self._do(name, argument)
+                    await self._do(name, argument, group)
                 except ActivityError as error:
                     # A video can do without music, but not without a shot.
                     if name != "music" or is_cancelled_exception(error):
@@ -245,8 +279,10 @@ class VideoWorkflow:
         try:
             await workflow.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
         except asyncio.CancelledError:
+            group.is_over = True
             await _end_all(tasks)
             raise
+        group.is_over = True
         await _end_all(tasks)
         errors = [error for task in tasks if not task.cancelled() and (error := task.exception()) is not None]
         # One that was only stopped because of another one says nothing.
@@ -287,7 +323,7 @@ def _how_it_ended(steps: asyncio.Task[str | None], *, stop_asked: bool, out_of_t
         return ("succeeded", None) if why_not is None else ("denied", why_not)
     if stop_asked:
         return "cancelled", None
-    if out_of_time:
+    if out_of_time and (error is None or is_cancelled_exception(error)):
         # A computer that sleeps uses up this time too, so it does not mean that anything is broken.
         return "denied", (
             "The video was not finished within 2 hours, so it was stopped. "

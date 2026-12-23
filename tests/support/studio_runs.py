@@ -82,17 +82,18 @@ class World:
         return bench(self.folder, self.studio.tools, store=self.rows.store, claims=CLAIMS, clock=utcnow)
 
     @asynccontextmanager
-    async def worker(self) -> AsyncIterator[Maker]:
+    async def worker(self, **options: Any) -> AsyncIterator[Maker]:
         """A worker that remembers nothing of the ones before it."""
         maker = Maker(self.new_bench())
         activities = VideoActivities(VideoWorkflowState(self.jobs, maker, beat_seconds=0.2))
-        names = "begin write price speak shots shoot music edit inspect stop follow_up complete".split()
+        names = "begin ending write price speak shots shoot music edit inspect stop follow_up complete".split()
         async with Worker(
             self.client,
             task_queue=self.queue,
             workflows=[VideoWorkflow, VideoFollowUpWorkflow],
             activities=[getattr(activities, name) for name in names],
             max_heartbeat_throttle_interval=HEARTBEAT_THROTTLE,
+            **options,
         ):
             yield maker
 
@@ -103,9 +104,14 @@ class World:
     async def begin(
         self, video: Production, phase: str, revision: int | None = None
     ) -> tuple[WorkflowHandle[Any, VideoResult], CanonicalRun]:
+        run = await self.book(video, phase, revision)
+        return await self.start(run, video, phase, revision), run
+
+    async def book(self, video: Production, phase: str, revision: int | None = None) -> CanonicalRun:
+        """Write the job of a run whose workflow is not started yet."""
         workflow_id = f"video-{uuid4()}"
         plan_job_id = self.plans.get(video.production_id) if phase == "make" else None
-        run = await self.jobs.create_video_run(
+        return await self.jobs.create_video_run(
             workflow_run_id=workflow_id,
             task_queue=self.queue,
             workspace_id=video.workspace_id,
@@ -117,6 +123,12 @@ class World:
             dry_run=self.dry_run,
             plan_job_id=plan_job_id,
         )
+
+    async def start(
+        self, run: CanonicalRun, video: Production, phase: str, revision: int | None = None
+    ) -> WorkflowHandle[Any, VideoResult]:
+        workflow_id = run.workflow_run_id
+        plan_job_id = self.plans.get(video.production_id) if phase == "make" else None
         handle = await self.client.start_workflow(
             VideoWorkflow.run,
             VideoRequest(video.production_id, phase, revision, plan_job_id),
@@ -124,7 +136,7 @@ class World:
             task_queue=self.queue,
         )
         self.handles += [handle, self.client.get_workflow_handle(f"{workflow_id}-jobs")]
-        return handle, run
+        return handle
 
     async def run(self, video: Production, phase: str, revision: int | None = None) -> dict[str, Any]:
         handle, run = await self.begin(video, phase, revision)
