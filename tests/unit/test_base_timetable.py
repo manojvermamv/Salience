@@ -20,7 +20,8 @@ from salience.base.timetable import (
     should_pause,
 )
 
-ZONES = ("Europe/Berlin", "America/New_York", "Asia/Kolkata", "Australia/Lord_Howe")
+# In Nuuk the clocks jump from 23:00 to midnight, so a late start of that day falls into the next one.
+ZONES = ("Europe/Berlin", "America/New_York", "Asia/Kolkata", "Australia/Lord_Howe", "America/Nuuk")
 HOUR = timedelta(hours=1)
 YEAR = datetime(2026, 1, 1, tzinfo=UTC)
 HOURS = [YEAR + n * HOUR for n in range(365 * 24)]
@@ -81,16 +82,17 @@ def _local_times(zone: str) -> list[tuple[datetime, datetime]]:
 
 @cache
 def starts(zone: str, at: str) -> list[datetime]:
-    """The one start of each day, found by looking at the clock: the first moment of that day at or after `at`."""
-    wanted, found = time.fromisoformat(at), dict[date, datetime]()
+    """The one start of each day, found by looking at the clock: the first moment that shows `at` or later."""
+    day, found = date(2025, 12, 30), list[datetime]()
     for moment, wall in _local_times(zone):
-        if wall.time() >= wanted:
-            found.setdefault(wall.date(), moment)
-    return sorted(found.values())[1:]
+        if wall.replace(tzinfo=None) >= datetime.combine(day, time.fromisoformat(at)):
+            found.append(moment)
+            day += timedelta(days=1)
+    return found
 
 
 @pytest.mark.parametrize("zone", ZONES)
-@pytest.mark.parametrize("at", ["00:00", "02:00", "02:15", "02:30", "03:00", "09:00", "23:55"])
+@pytest.mark.parametrize("at", ["00:00", "02:00", "02:15", "02:30", "03:00", "09:00", "23:30", "23:55"])
 def test_a_daily_start_from_every_hour_of_a_year(zone: str, at: str) -> None:
     timetable, days = Timetable("1d", at, zone), starts(zone, at)
     for after in HOURS:
@@ -177,6 +179,41 @@ def test_a_last_start_far_in_the_future_was_a_wrong_clock_and_does_not_silence_t
     assert next_start(timetable, now, berlin(2031, 1, 1, 9)) == next_start(timetable, now, None)
 
 
+@pytest.mark.parametrize(("every", "at"), [("1h", None), ("2d", None), ("1d", "09:00"), ("3d", "09:00")])
+def test_a_clock_that_was_years_ahead_and_came_back_does_not_silence_the_goal(every: str, at: str | None) -> None:
+    timetable, last = Timetable(every, at, "Europe/Berlin"), berlin(2026, 12, 23, 9)
+    stored = next_start(timetable, last, last)
+    ahead = next_start(timetable, berlin(2031, 1, 1, 12), last, stored)
+    assert ahead > berlin(2031, 1, 1, 12)
+    now = last + timedelta(minutes=10)
+    assert next_start(timetable, now, last, ahead) == stored
+    # Also when a cycle was started meanwhile, so that both times are from the wrong clock.
+    assert now < next_start(timetable, now, ahead, ahead + timedelta(days=1)) <= now + timetable.step
+
+
+@pytest.mark.parametrize(("every", "at"), [("1h", None), ("2d", None), ("1d", "09:00")])
+def test_a_stored_start_that_can_be_true_stays_until_it_has_come(every: str, at: str | None) -> None:
+    timetable, last = Timetable(every, at, "Europe/Berlin"), berlin(2026, 12, 23, 9)
+    stored = next_start(timetable, last, last)
+    assert next_start(timetable, last + timedelta(minutes=5), None, stored) == stored
+    assert next_start(timetable, stored, last, stored) == next_start(timetable, stored, stored)
+
+
+def test_a_long_day_is_no_wrong_clock() -> None:
+    timetable, last = Timetable("1d", "09:00", "Europe/Berlin"), berlin(2026, 10, 24, 9)
+    stored = next_start(timetable, last, last)
+    assert stored - in_utc(last) == timedelta(hours=25)
+    assert next_start(timetable, last, last, stored) == stored
+
+
+def test_a_weekly_start_keeps_its_day_when_the_clocks_jump_over_the_end_of_it() -> None:
+    nuuk = ZoneInfo("America/Nuuk")
+    timetable = Timetable("7d", "23:30", "America/Nuuk")
+    jumped = next_start(timetable, datetime(2026, 3, 27, tzinfo=nuuk), datetime(2026, 3, 21, 23, 30, tzinfo=nuuk))
+    assert jumped == datetime(2026, 3, 29, tzinfo=nuuk)
+    assert next_start(timetable, jumped, jumped) == datetime(2026, 4, 4, 23, 30, tzinfo=nuuk)
+
+
 def test_a_start_is_given_in_utc_and_a_time_without_a_zone_is_refused() -> None:
     timetable = Timetable("1d", "09:00", "Europe/Berlin")
     assert next_start(timetable, berlin(2026, 12, 23, 10), None).tzinfo is UTC
@@ -213,9 +250,44 @@ def test_the_months_limit_has_to_cover_a_whole_cycle() -> None:
     assert ask(month_limit_micros=20_000_000, month_committed_micros=18_000_001) == Skipped(
         "month_limit",
         "This month's limit is $20.00 and $18.000001 of it is spent or set aside. That does not cover another cycle, "
-        "which may cost up to $2.00, so none was started.",
+        "which may cost up to $2.00, so none was started. The timetable goes on by itself next month.",
     )
-    assert ask(month_limit_micros=0) is not None
+
+
+@pytest.mark.parametrize("committed", [0, 5_000_000])
+def test_a_months_limit_that_never_covers_a_cycle_is_said_to_need_a_change(committed: int) -> None:
+    assert ask(month_limit_micros=1_000_000, month_committed_micros=committed) == Skipped(
+        "limit_too_low",
+        "This month's limit is $1.00, but one cycle may cost up to $2.00, so no cycle can ever start. "
+        "Raise the goal's limit for a month, or lower what one cycle may cost.",
+    )
+    skipped = ask(month_limit_micros=2_000_000, month_committed_micros=1)
+    assert skipped is not None
+    assert skipped.reason == "month_limit"
+
+
+def test_a_start_that_is_more_than_an_hour_late_is_left_out() -> None:
+    assert ask(late=timedelta(hours=1)) is None
+    assert ask(late=timedelta(hours=1, seconds=1)) == Skipped(
+        "late", "The time for this cycle passed more than an hour ago, so it was not started."
+    )
+
+
+@pytest.mark.parametrize(
+    ("changes", "result"),
+    [
+        ({"stopped": True}, "stopped"),
+        ({"paused": True}, "paused"),
+        ({"month_limit_micros": 2_000_000, "month_committed_micros": 1}, "month_limit"),
+        ({"month_limit_micros": 1}, "skipped"),
+        ({"unfinished": 1}, "skipped"),
+        ({"late": timedelta(days=1)}, "skipped"),
+    ],
+)
+def test_each_skip_says_how_it_counts(changes: dict[str, object], result: StartResult) -> None:
+    skipped = ask(**changes)
+    assert skipped is not None
+    assert skipped.result == result
 
 
 def test_a_cycle_that_costs_nothing_is_always_covered() -> None:
@@ -247,9 +319,10 @@ def test_what_keeps_a_cycle_from_starting(changes: dict[str, object], reason: st
 
 
 def test_what_the_owner_decided_is_told_first() -> None:
-    everything = {"stopped": True, "paused": True, "unfinished": 1, "month_limit_micros": 0}
+    everything = {"stopped": True, "paused": True, "unfinished": 1, "month_limit_micros": 2_000_000}
+    everything["month_committed_micros"] = 1
     order = []
-    for name in list(everything):
+    for name in ("stopped", "paused", "unfinished", "month_limit_micros"):
         skipped = ask(**everything)
         assert skipped is not None
         order.append(skipped.reason)
@@ -301,6 +374,14 @@ def test_a_month_needs_a_moment_and_a_real_zone() -> None:
         (["skipped", "skipped", "unfinished"], False),
         (["unfinished", "skipped", "skipped"], False),
         (["unfinished", "skipped", "skipped", "skipped"], True),
+        # The month's limit and the owner's own doing are no failures. They neither add to a row nor break one.
+        (["month_limit"] * 3, False),
+        (["stopped"] * 3, False),
+        (["paused"] * 3, False),
+        (["no_result", "no_result", "month_limit"], False),
+        (["no_result", "no_result", "month_limit", "no_result"], True),
+        (["skipped", "paused", "no_result", "stopped", "month_limit", "skipped", *["month_limit"] * 50], True),
+        (["skipped", "skipped", "month_limit", "result", "skipped"], False),
     ],
 )
 def test_three_starts_in_a_row_without_a_result_pause_the_timetable(

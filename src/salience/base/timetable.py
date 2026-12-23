@@ -20,10 +20,12 @@ _MOST = {"h": 720, "d": 31}
 _DAY = timedelta(days=1)
 _SECOND = timedelta(seconds=1)
 _IN_A_ROW = 3
+LATEST = timedelta(hours=1)  # after its time a start is left out, as when the computer slept
 
-SkipReason = Literal["stopped", "paused", "unfinished", "month_limit"]
+SkipReason = Literal["stopped", "paused", "late", "unfinished", "limit_too_low", "month_limit"]
 # What became of one start. `unfinished`: its cycle is still going, waiting or held, so nothing can be said yet.
-StartResult = Literal["unfinished", "result", "no_result", "skipped"]
+# `month_limit`, `stopped` and `paused` are skips too, but no failures of the goal.
+StartResult = Literal["unfinished", "result", "no_result", "skipped", "month_limit", "stopped", "paused"]
 
 
 @dataclass(frozen=True)
@@ -60,15 +62,34 @@ class Skipped:
     reason: SkipReason
     sentence: str
 
+    @property
+    def result(self) -> StartResult:
+        """How this counts for `should_pause`."""
+        if self.reason in ("month_limit", "stopped", "paused"):
+            return self.reason
+        return "skipped"
 
-def next_start(timetable: Timetable, after: datetime, last: datetime | None) -> datetime:
+
+def next_start(
+    timetable: Timetable, after: datetime, last: datetime | None, stored: datetime | None = None
+) -> datetime:
     """The next start later than `after`, in UTC. `last` is when the last one was due, or None before the first.
 
     Starts keep their distance from `last`, so a late one does not move those that follow. The first comes at the next
     `at`, or one step from `after`.
+
+    `stored` is the next start as it was worked out before, for the same timetable. It stays until it has come. One
+    that lies further ahead than one step was worked out while the clock was wrong. It would never come, so ask here
+    in every round, and not only when `stored` has come.
     """
     after, step = in_utc(after), timetable.step
     last = None if last is None else in_utc(last)
+    if stored is not None:
+        stored = in_utc(stored)
+        if after < stored <= after + step:
+            return stored
+        if stored <= after:
+            last = stored
     if last is not None and last > after + step:
         last = None  # Written by a clock that was wrong. Counting on from there could mean years without a start.
     if timetable.at is None:
@@ -81,6 +102,8 @@ def next_start(timetable: Timetable, after: datetime, last: datetime | None) -> 
         day, days = today, _DAY
     else:
         started = last.astimezone(zone).date()
+        if _moment(started - _DAY, at, zone) == last:
+            started -= _DAY  # The clocks jumped over the end of that day, so its start came when the next one began.
         day = started + step * max(1, (today - started) // step)
     while (start := _moment(day, at, zone)) <= after:
         day += days
@@ -101,30 +124,50 @@ def may_start(
     month_committed_micros: int,
     month_limit_micros: int | None,
     cycle_limit_micros: int,
+    late: timedelta = timedelta(),
 ) -> Skipped | None:
-    """Why no cycle may start now, or None when one may. A cycle is counted with the most that it may cost."""
+    """Why no cycle may start now, or None when one may. A cycle is counted with the most that it may cost.
+
+    `late` is how long ago the start was due.
+    """
     if stopped:
         return Skipped("stopped", "This goal is stopped, so no cycle was started.")
     if paused:
         return Skipped("paused", "This goal's timetable is paused, so no cycle was started.")
+    if late > LATEST:
+        return Skipped("late", "The time for this cycle passed more than an hour ago, so it was not started.")
     if unfinished:
         earlier = (
             "An earlier cycle of this goal is" if unfinished == 1 else f"{unfinished} earlier cycles of this goal are"
         )
         return Skipped("unfinished", f"{earlier} not finished, so no new one was started.")
+    if month_limit_micros is not None and cycle_limit_micros > month_limit_micros:
+        # No new month helps here, so this counts as a failure and the owner is asked.
+        return Skipped(
+            "limit_too_low",
+            f"This month's limit is {dollars(month_limit_micros)}, but one cycle may cost up to "
+            f"{dollars(cycle_limit_micros)}, so no cycle can ever start. Raise the goal's limit for a month, or lower "
+            "what one cycle may cost.",
+        )
     if month_limit_micros is not None and cycle_limit_micros > max(0, month_limit_micros - month_committed_micros):
         return Skipped(
             "month_limit",
             f"This month's limit is {dollars(month_limit_micros)} and {dollars(month_committed_micros)} of it is "
             f"spent or set aside. That does not cover another cycle, which may cost up to "
-            f"{dollars(cycle_limit_micros)}, so none was started.",
+            f"{dollars(cycle_limit_micros)}, so none was started. The timetable goes on by itself next month.",
         )
     return None
 
 
 def should_pause(results: Sequence[StartResult]) -> bool:
-    """Whether the timetable stops and the owner is asked: the last three starts, newest last, led to nothing."""
-    last = results[-_IN_A_ROW:]
+    """Whether the timetable stops and the owner is asked: the last three starts, newest last, led to nothing.
+
+    Starts skipped for the month's limit, or while the goal was stopped or paused, are left out first: they neither
+    add to a row nor break one. So do not cut the list to three before asking. Best never keep such starts at all, and
+    empty the list when the owner lets the timetable go on.
+    """
+    counted = [result for result in results if result not in ("month_limit", "stopped", "paused")]
+    last = counted[-_IN_A_ROW:]
     return len(last) == _IN_A_ROW and all(result in ("skipped", "no_result") for result in last)
 
 
