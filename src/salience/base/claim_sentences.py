@@ -105,29 +105,33 @@ def _read(reading: ResearchReading) -> str:
             "Reading articles is turned off, so only the feeds' own texts were used. "
             f"{reading.read} of the {total} {enough}."
         )
+    if total == 1 and reading.read:
+        return "Read the one article about the topic."
     if total == 1:
-        read = "Read the one article about the topic."
-        return read if reading.read else "The one article about the topic could not be read."
+        ((_, why),) = _reasons(reading)
+        return f"The one article about the topic {why}."
     if reading.read == total:
         return f"Read all {total} articles about the topic."
     return f"Read {reading.read or 'none'} of the {total} articles about the topic. {_why_not(reading)}"
 
 
+def _reasons(reading: ResearchReading) -> list[tuple[int, str]]:
+    """How many articles were not read for each kind of reason, and the words for it."""
+    unread = [article.reason for article in reading.articles if article.state == "not_read"]
+    refused, paid = (sum(reason in kind for reason in unread) for kind in (_NOT_ALLOWED, _SUBSCRIBERS))
+    headlines = reading.headline_only
+    kinds = [
+        (refused, "did not allow it"),
+        (paid, "is only for subscribers" if paid == 1 else "are only for subscribers"),
+        (headlines, "gave only its headline" if headlines == 1 else "gave only their headlines"),
+        (len(unread) - refused - paid, "could not be read"),
+    ]
+    return [(count, words) for count, words in kinds if count]
+
+
 def _why_not(reading: ResearchReading) -> str:
     """Why articles were not read, with how many each: "Two did not allow it and one could not be read."."""
-    kinds = {"did not allow it": 0, "subscribers": 0, "gave only its headline": reading.headline_only, "failed": 0}
-    for article in reading.articles:
-        if article.state == "not_read":
-            no = "did not allow it" if article.reason in _NOT_ALLOWED else "failed"
-            kinds["subscribers" if article.reason in _SUBSCRIBERS else no] += 1
-    words = {
-        "did not allow it": ("did not allow it", "did not allow it"),
-        "subscribers": ("is only for subscribers", "are only for subscribers"),
-        "gave only its headline": ("gave only its headline", "gave only their headlines"),
-        "failed": ("could not be read", "could not be read"),
-    }
-    parts = [f"{_small(count)} {words[kind][count > 1]}" for kind, count in kinds.items() if count]
-    *others, last = parts
+    *others, last = [f"{_small(count)} {words}" for count, words in _reasons(reading)]
     sentence = f"{', '.join(others)} and {last}" if others else last
     return f"{sentence[0].upper()}{sentence[1:]}."
 

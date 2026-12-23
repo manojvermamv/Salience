@@ -359,6 +359,15 @@ GONE = "The page is no longer there."
         (reading(read=7, not_read=0, reasons={}), ["Read all 7 articles about the topic."]),
         (reading(read=1, not_read=0, reasons={}), ["Read the one article about the topic."]),
         (reading(read=0, not_read=1, reasons={GONE: 1}), ["The one article about the topic could not be read."]),
+        (reading(read=0, not_read=1, reasons={FORBIDDEN: 1}), ["The one article about the topic did not allow it."]),
+        (
+            reading(read=0, not_read=1, reasons={SUBSCRIBERS: 1}),
+            ["The one article about the topic is only for subscribers."],
+        ),
+        (
+            reading(read=0, headline_only=1, not_read=0, reasons={HIDDEN: 1}),
+            ["The one article about the topic gave only its headline."],
+        ),
         (
             reading(read=0, not_read=3, reasons={FORBIDDEN: 1, GONE: 2}),
             ["Read none of the 3 articles about the topic. One did not allow it and two could not be read."],
