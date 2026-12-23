@@ -268,6 +268,21 @@ def removed(row: Row, reason: str | None = None) -> Written:
     return replace(row, state="removed", reason=reason, looks=0, next_look_at=None), None
 
 
+def not_taken_down_yet(
+    row: Row, now: datetime, sentence: str, to_do: str | None, wait_seconds: float | None = None
+) -> Written:
+    """The place cannot be asked. The owner is told once: at once when it is up to them, else after about an hour."""
+    if to_do is not None:
+        sentence = f"{sentence} {to_do}, then the post can be taken down."
+    elif row.looks >= MANY:
+        sentence = (
+            f"{sentence} The post could not be taken down yet. It is tried again; if it cannot wait, "
+            "please take it down there."
+        )
+    tell = row.told is None and (to_do is not None or row.looks >= MANY)
+    return later(row, now, sentence, wait_seconds)[0], Notice("post_not_taken_down", sentence) if tell else None
+
+
 def still_there(row: Row, name: str, now: datetime, answer: Standing, after: Standing) -> Written:
     """The place was asked to take the post down, and a look after that did not find it gone."""
     if answer.state == "refused" and answer.again == "never":

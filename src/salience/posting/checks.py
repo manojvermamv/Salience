@@ -8,10 +8,12 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal, NamedTuple
+from urllib.parse import urlsplit
 
 from salience.posting import rules
 from salience.posting.contracts import Place, PlaceBroken, PlaceCard, Post
-from salience.posting.ledger import Ledger, Row, file_digest, post_digest
+from salience.posting.digests import file_digest, post_digest
+from salience.posting.ledger import Ledger, Row
 from salience.posting.loans import Ask, Asking
 
 logger = logging.getLogger(__name__)
@@ -130,3 +132,12 @@ def _file_problem(post: Post, row: Row | None) -> str | None:
     if row is not None and digest != row.post_sha256:
         return "The captions or the picture were changed after the yes."
     return None
+
+
+def is_address(text: str) -> bool:
+    try:
+        parts = urlsplit(text)
+        host = parts.hostname
+    except ValueError:
+        return False
+    return parts.scheme in ("https", "http") and bool(host) and not any(c.isspace() for c in text)

@@ -1152,6 +1152,57 @@ async def test_a_post_that_stays_though_its_removal_was_agreed_to_is_told_of_onc
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("usable", "sentence"),
+    [
+        (
+            Usable(problem="Paper no longer accepts the connection.", cause="needs_setup"),
+            "Paper no longer accepts the connection. Connect Paper again, then the post can be taken down.",
+        ),
+        (
+            Usable(account="Wasp Channel"),
+            "Paper is connected as Wasp Channel now, but the video was sent as Bee Channel. "
+            "Connect Paper as Bee Channel again, then the post can be taken down.",
+        ),
+        (None, "This place is not set up here. Set it up again, then the post can be taken down."),
+    ],
+)
+async def test_a_removal_that_needs_the_owner_first_tells_once_what_to_do(
+    tmp_path: Path, usable: Usable | None, sentence: str
+) -> None:
+    desk, _ = await sent(tmp_path, ScriptedPlace())
+    good, desk.place.usable = desk.place.usable, usable or PlaceBroken("Paper could not be reached.")
+    row = await desk.sender.take_down(desk.row_id)
+    if usable is None:
+        desk.sender = Sender({}, desk.ledger, desk.clock)
+        row = await desk.after(minutes=5)
+    for _ in range(3):
+        assert (row.state, row.reason) == ("removing", sentence)
+        row = await desk.after(hours=8)
+    assert await desk.notices() == [("post_not_taken_down", sentence)]
+    desk.sender = Sender({"paper": desk.place}, desk.ledger, desk.clock)
+    desk.place.usable = good
+    desk.place.now_look([LIVE, NOT_THERE])
+    assert (await desk.after(minutes=5)).state == "removed"
+
+
+@pytest.mark.asyncio
+async def test_a_removal_that_a_place_out_of_reach_holds_up_for_an_hour_is_told_once(tmp_path: Path) -> None:
+    desk, _ = await sent(tmp_path, ScriptedPlace(look=NOT_SENT))
+    await desk.sender.take_down(desk.row_id)
+    for _ in range(10):
+        row = await desk.after(minutes=5)
+    assert (row.state, row.reason, await desk.notices()) == ("removing", "Paper could not be reached.", [])
+    for _ in range(100):
+        row = await desk.after(minutes=5)
+    sentence = (
+        "Paper could not be reached. The post could not be taken down yet. It is tried again; if it cannot wait, "
+        "please take it down there."
+    )
+    assert (row.state, row.reason, await desk.notices()) == ("removing", sentence, [("post_not_taken_down", sentence)])
+
+
+@pytest.mark.asyncio
 async def test_a_post_that_cannot_be_taken_down_from_here_says_so(tmp_path: Path) -> None:
     desk, _ = await sent(tmp_path, ScriptedPlace(can_take_down=False))
     row = await desk.sender.take_down(desk.row_id)
@@ -1192,6 +1243,28 @@ async def test_the_owner_can_say_where_an_unknown_post_is(tmp_path: Path) -> Non
     assert desk.place.count("send") == 1
     desk.place.now_look([LIVE, NOT_THERE])
     assert (await desk.sender.take_down(desk.row_id)).state == "removed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("address", [None, "https://paper.example/7"])
+async def test_an_answer_is_about_the_send_that_was_unknown_when_it_came(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, address: str | None
+) -> None:
+    """Two answers at once: while the first is worked on, the second leads to a new send, which is cut off too."""
+    desk = await unknown_desk(tmp_path, send=CUT_OFF)
+    change = desk.ledger.change
+
+    async def meanwhile(*asked: Any, **more: Any) -> Row | None:
+        monkeypatch.setattr(desk.ledger, "change", change)
+        await desk.sender.settle_unknown(desk.row_id, address=None)
+        await desk.after(seconds=1)
+        assert (await desk.after(seconds=5)).state == "unknown"
+        return await change(*asked, **more)
+
+    monkeypatch.setattr(desk.ledger, "change", meanwhile)
+    assert (await desk.sender.settle_unknown(desk.row_id, address=address)).state == "unknown"
+    await desk.after(seconds=1)
+    assert desk.place.count("send") == 2
 
 
 @pytest.mark.asyncio
@@ -1335,6 +1408,23 @@ async def test_an_old_version_is_not_tried_again_beside_a_newer_one(tmp_path: Pa
         with pytest.raises(InTheWay):
             await desk.sender.try_again(old.row_id)
         await desk.after()
+    assert (await desk.ledger.get(old.row_id)).state == "refused"
+
+
+@pytest.mark.asyncio
+async def test_a_version_planned_while_an_old_one_is_tried_again_wins(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    desk, old = await sent(tmp_path, ScriptedPlace(send=[refused(), LIVE]))
+    change = desk.ledger.change
+
+    async def meanwhile(*asked: Any, **more: Any) -> Row | None:
+        await desk.plan(old.post.model_copy(update={"title": "How bees dance"}))
+        return await change(*asked, **more)
+
+    monkeypatch.setattr(desk.ledger, "change", meanwhile)
+    with pytest.raises(InTheWay):
+        await desk.sender.try_again(old.row_id)
     assert (await desk.ledger.get(old.row_id)).state == "refused"
 
 

@@ -258,6 +258,64 @@ async def test_a_call_about_a_row_that_a_command_took_over_is_ended(tmp_path: Pa
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("ignores_its_end", [False, True])
+async def test_a_renewal_that_never_comes_back_does_not_keep_a_call_alive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ignores_its_end: bool
+) -> None:
+    """The first program's database hangs once its send began. The second program has a good connection."""
+    inside = Inside()
+    calls = 0
+
+    async def upload() -> Standing:
+        nonlocal calls
+        calls += 1
+        if calls > 1:
+            assert inside.now == 0
+            return LIVE
+        with inside:
+            await asyncio.sleep(4)
+        return LIVE
+
+    desk = Desk(tmp_path, ScriptedPlace(send=upload, look=NOT_THERE), clock=utcnow, loan_seconds=0.6)
+    await desk.plan()
+    renew = desk.ledger.renew
+
+    async def hang(row: Any, seconds: float) -> None:
+        if row.loan > 1 or not inside.now:
+            return await renew(row, seconds)
+        until = time.monotonic() + 3
+        while time.monotonic() < until:
+            try:
+                await asyncio.sleep(0.05)
+            except asyncio.CancelledError:
+                if not ignores_its_end:
+                    raise
+
+    monkeypatch.setattr(desk.ledger, "renew", hang)
+    began = time.monotonic()
+    working = asyncio.create_task(desk.sender.send_due())
+    await _keep_trying(another_program(desk), inside, 1.0)
+    assert (inside.now, inside.most) == (0, 1)
+    await working
+    assert time.monotonic() - began < 2
+
+
+@pytest.mark.asyncio
+async def test_no_place_is_called_while_the_loan_cannot_be_checked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def hang(row: Any, seconds: float) -> None:
+        await asyncio.Event().wait()
+
+    desk = Desk(tmp_path, ScriptedPlace(), loan_seconds=0.4)
+    await desk.plan()
+    monkeypatch.setattr(desk.ledger, "renew", hang)
+    async with asyncio.timeout(1):
+        assert await desk.sender.send_due() == 0
+    assert desk.place.calls == [] and (await desk.row()).state == "planned"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("other", ["the same program", "another program"])
 async def test_a_place_that_ignores_its_end_still_has_only_one_send_under_way(tmp_path: Path, other: str) -> None:
     inside = Inside()

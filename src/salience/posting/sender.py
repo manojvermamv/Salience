@@ -17,14 +17,13 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import replace
 from datetime import datetime
 from typing import TypeVar
-from urllib.parse import urlsplit
 
 from salience.base.store import utcnow
 from salience.posting import outcomes
-from salience.posting.checks import NOT_SET_UP, Checks, Obstacle, Problem
+from salience.posting.checks import NOT_SET_UP, Checks, Obstacle, Problem, is_address
 from salience.posting.contracts import Notes, Place, PlaceBroken, PlaceCard, Post, Standing
-from salience.posting.ledger import ACTIVE, STOPPED, InTheWay, Ledger, LoanLost, Purpose, Row, cancelled, with_new_key
-from salience.posting.loans import Ask, Asking, Loan, LoanNotes, lent, once
+from salience.posting.ledger import STOPPED, InTheWay, Ledger, LoanLost, Purpose, Row, cancelled, with_new_key
+from salience.posting.loans import Ask, Asking, Loan, LoanNotes, NoNotes, lent, once
 from salience.posting.outcomes import SOME_PLACE, Written
 
 __all__ = ["Problem", "Sender"]
@@ -36,6 +35,14 @@ GONE = ("not_there", "removed")
 # Rows for which this program has a call of `send` open, whichever sender made it. After a long sleep the loan of such
 # a row may be over while its call still goes on.
 _SENDING: set[str] = set()
+
+
+class _NeedsOwner(PlaceBroken):
+    """The place cannot be asked until the owner has done something. `to_do` says what, to begin a sentence."""
+
+    def __init__(self, sentence: str, to_do: str, wait_seconds: float | None = None) -> None:
+        super().__init__(sentence, wait_seconds=wait_seconds)
+        self.to_do = to_do
 
 
 class Sender:
@@ -99,11 +106,7 @@ class Sender:
 
         Raises InTheWay when the cycle has another version for this place that is planned, on its way or there.
         """
-        row = await self._ledger.get(row_id)
-        for other in await self._ledger.of_cycle(row.cycle_id):
-            if other.place_id == row.place_id and other.row_id != row_id and other.state in ("planned", *ACTIVE):
-                raise InTheWay
-        await self._ledger.change(row_id, ("refused",), self._anew)
+        await self._ledger.change(row_id, ("refused",), self._anew, only_version=True)
         return await self._ledger.get(row_id)
 
     async def take_down(self, row_id: str) -> Row:
@@ -118,7 +121,7 @@ class Sender:
                 name = place.card.name
                 sentence = f"{name} does not let posts be taken down from here. Please take it down there."
                 return replace(row, reason=sentence)
-            return replace(row, state="removing", reason=None, looks=0, next_look_at=now)
+            return replace(row, state="removing", reason=None, told=None, looks=0, next_look_at=now)
 
         await self._ledger.change(row_id, ("delivered", "live"), begin)
         if (await self._ledger.get(row_id)).state == "removing":
@@ -130,15 +133,17 @@ class Sender:
 
         Not there allows one new send, now, with a new key and without the notes of the old one. An address that is
         not one of the place's posts raises ValueError with a sentence. `sent_at` says which send the answer is about,
-        as the row had it when the owner was asked; an answer about an earlier send changes nothing.
+        as the row had it when the owner was asked, or else it is the one that is unknown now. An answer about an
+        earlier send changes nothing.
         """
         row = await self._ledger.get(row_id)
-        if row.state != "unknown" or sent_at not in (None, row.sent_at):
+        about = row.sent_at if sent_at is None else sent_at
+        if row.state != "unknown" or row.sent_at != about:
             return row
         there = await self._post_at(row, address) if address is not None else None
 
         def settle(row: Row) -> Row:
-            if sent_at not in (None, row.sent_at):
+            if row.sent_at != about:
                 return row
             return self._anew(row) if there is None else there(row)
 
@@ -154,7 +159,7 @@ class Sender:
 
     async def _post_at(self, row: Row, address: str) -> Callable[[Row], Row]:
         """What the row becomes when its post is the one at `address`."""
-        if not _is_address(address):
+        if not is_address(address):
             raise ValueError("Give the whole address of the post, starting with https:// or http://.")
         place = self._places.get(row.place_id)
         if place is None:
@@ -164,7 +169,7 @@ class Sender:
         if handle is None:
             raise ValueError(f"This is not the address of a post on {name}.")
         try:
-            standing = await self._where(place, replace(row, handle=handle), self._asking.ask, _NoNotes())
+            standing = await self._where(place, replace(row, handle=handle), self._asking.ask, NoNotes())
         except PlaceBroken:
             standing = Standing(state="unknown")
         if standing.state in GONE:
@@ -233,11 +238,16 @@ class Sender:
         """Where the row's post stands. Raises PlaceBroken when the place cannot say."""
         name = place.card.name
         usable = await ask(place.card, place.check, self._call_seconds)
+        if usable.problem is not None and usable.cause == "needs_setup":
+            raise _NeedsOwner(usable.problem, f"Connect {name} again", usable.wait_seconds)
         if usable.problem is not None:
             raise PlaceBroken(usable.problem, wait_seconds=usable.wait_seconds)
         if usable.account != row.account:
             # Another account does not see the post, so "not there" would prove nothing.
-            raise PlaceBroken(f"{name} is connected as {usable.account} now, but the video was sent as {row.account}.")
+            raise _NeedsOwner(
+                f"{name} is connected as {usable.account} now, but the video was sent as {row.account}.",
+                f"Connect {name} as {row.account} again",
+            )
         since = row.sent_at or row.planned_at
         return await ask(
             place.card, lambda: place.look(row.post, row.key, notes, row.handle, since), self._call_seconds
@@ -371,7 +381,7 @@ class Sender:
         row = loan.row
         place = self._places.get(row.place_id)
         if place is None:
-            return await loan.save(*self._not_told(row, SOME_PLACE, PlaceBroken(NOT_SET_UP)))
+            return await loan.save(*self._not_told(row, SOME_PLACE, _NeedsOwner(NOT_SET_UP, "Set it up again")))
         name = place.card.name
         if row.state == "removing":
             return await loan.save(*await self._take_down_turn(loan, place))
@@ -399,6 +409,9 @@ class Sender:
             return outcomes.owner_asked(row, name, now, answer.reason, answer.could_be)
         if row.state == "sending":
             return outcomes.unanswered(row, name, now, str(broken), wait_seconds)
+        if row.state == "removing":
+            to_do = broken.to_do if isinstance(broken, _NeedsOwner) else None
+            return outcomes.not_taken_down_yet(row, now, str(broken), to_do, wait_seconds)
         return outcomes.later(row, now, row.reason, wait_seconds)
 
     async def _gone(self, row: Row, name: str) -> Written:
@@ -425,26 +438,7 @@ class Sender:
             answer = await loan.ask(place.card, lambda: place.remove(handle), self._call_seconds)
             after = await self._where(place, row, loan.ask, LoanNotes(loan))
         except PlaceBroken as broken:
-            return outcomes.later(row, self._clock(), str(broken), broken.wait_seconds)
+            return self._not_told(row, name, broken)
         if after.state in GONE:
             return outcomes.removed(row)
         return outcomes.still_there(row, name, self._clock(), answer, after)
-
-
-class _NoNotes:
-    """For a look about a post that is not known to be ours: there is nothing to remember yet."""
-
-    async def read(self) -> dict[str, str]:
-        return {}
-
-    async def write(self, name: str, value: str) -> None:
-        return None
-
-
-def _is_address(text: str) -> bool:
-    try:
-        parts = urlsplit(text)
-        host = parts.hostname
-    except ValueError:
-        return False
-    return parts.scheme in ("https", "http") and bool(host) and not any(c.isspace() for c in text)

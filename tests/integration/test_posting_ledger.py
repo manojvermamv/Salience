@@ -601,6 +601,28 @@ async def test_a_send_that_was_cut_off_ends_in_one_post_whoever_goes_on(bench: B
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("state", ["planned", *ACTIVE])
+async def test_an_old_version_only_comes_back_when_no_newer_one_stands(bench: Bench, state: str) -> None:
+    post = make_post(bench.folder)
+    old = await bench.put_in(await bench.plan(post), "refused", reason="No.")
+    newer = await bench.plan(post.model_copy(update={"title": "How bees dance"}))
+
+    def again(row: Row) -> Row:
+        return replace(row, state="planned")
+
+    if state != "planned":
+        newer = await bench.put_in(newer, state, handle="1")
+    with pytest.raises(InTheWay):
+        await bench.ledger.change(old.row_id, ("refused",), again, only_version=True)
+    assert await bench.ledger.get(old.row_id) == old
+    # What is not in a state to be changed is nobody's concern.
+    assert await bench.ledger.change(old.row_id, ("live",), again, only_version=True) is None
+    await bench.ledger.change(newer.row_id, (newer.state,), lambda row: replace(row, state="refused"))
+    back = await bench.ledger.change(old.row_id, ("refused",), again, only_version=True)
+    assert back is not None and back.state == "planned"
+
+
+@pytest.mark.asyncio
 async def test_sends_of_the_last_day_are_counted_for_each_place(bench: Bench) -> None:
     times = []
     for place in ("paper", "paper", "other"):
@@ -688,6 +710,40 @@ async def test_a_stop_being_written_is_waited_for(tmp_path: Path, step: str) -> 
         assert (await bench.ledger.get(row.row_id)).state == "cancelled"
     finally:
         drop(schema)
+
+
+@pytest.mark.asyncio
+async def test_a_version_being_planned_is_waited_for_before_an_old_one_comes_back(database: Bench) -> None:
+    post = make_post(database.folder)
+    old = await database.put_in(await database.plan(post), "refused", reason="No.")
+    newer = await database.plan(post.model_copy(update={"title": "How bees dance"}))
+    await database.ledger.change(newer.row_id, ("planned",), lambda row: replace(row, state="cancelled"))
+    with psycopg.connect(database.database_url) as planning:
+        planning.execute(
+            "SELECT 1 FROM base_cycles WHERE id = %s FOR NO KEY UPDATE", (database.cycle.cycle_id,)
+        )
+        planning.execute("UPDATE base_posts SET state = 'planned' WHERE id = %s", (newer.row_id,))
+        waiting = asyncio.create_task(
+            database.ledger.change(
+                old.row_id, ("refused",), lambda row: replace(row, state="planned"), only_version=True
+            )
+        )
+        await asyncio.sleep(0.3)
+        assert not waiting.done()
+        planning.commit()
+    with pytest.raises(InTheWay):
+        await waiting
+
+
+@pytest.mark.asyncio
+async def test_a_database_that_does_not_answer_is_not_waited_for_without_end(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("salience.posting.postgres.CONNECT_SECONDS", 2)
+    silent = await asyncio.start_server(lambda reader, writer: asyncio.sleep(60), "127.0.0.1", 0)
+    port = silent.sockets[0].getsockname()[1]
+    async with asyncio.timeout(10):
+        with pytest.raises(psycopg.OperationalError):
+            await PostgresLedger(f"postgresql://nobody@127.0.0.1:{port}/nothing").get(str(uuid4()))
+    silent.close()
 
 
 @pytest.mark.asyncio

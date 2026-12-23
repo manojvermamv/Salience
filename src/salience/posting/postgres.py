@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, get_args
 
 import psycopg
+from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from salience.base import postgres as base
@@ -16,6 +17,7 @@ from salience.base.contracts import TERMINAL_STATES
 from salience.base.postgres import Conn, _lookup, _Postgres, _required, _uuid_or_none
 from salience.base.store import NotFound
 from salience.posting.contracts import Post
+from salience.posting.digests import post_digest
 from salience.posting.ledger import (
     ACTIVE,
     AT_WORK,
@@ -37,13 +39,14 @@ from salience.posting.ledger import (
     new_key,
     newest_yes,
     not_begun,
-    post_digest,
 )
 
 
 def _sql_list(values: Collection[str]) -> str:
     return ", ".join(f"'{value}'" for value in values)
 
+
+CONNECT_SECONDS = 10
 
 TABLES: tuple[str, ...] = (
     f"""
@@ -166,7 +169,10 @@ class PostgresLedger(_Postgres):
         self._clock = clock
 
     def _connect(self) -> Conn:
-        connection = super()._connect()
+        # A database that takes the call and says nothing would otherwise be waited for without end.
+        connection: Conn = psycopg.connect(
+            self._database_url, row_factory=dict_row, connect_timeout=CONNECT_SECONDS
+        )
         # Every step here locks first and then reads what the lock protects. That is only right under READ COMMITTED:
         # at a stricter level, what is read after waiting for a lock is as old as the start of the wait, and a stop or
         # a loan written meanwhile would be missed. So the level is set here and not left to the database's default.
@@ -388,11 +394,39 @@ class PostgresLedger(_Postgres):
 
         return await self._run(work)
 
-    async def change(self, row_id: str, states: tuple[State, ...], change: Callable[[Row], Row]) -> Row | None:
+    async def change(
+        self,
+        row_id: str,
+        states: tuple[State, ...],
+        change: Callable[[Row], Row],
+        *,
+        only_version: bool = False,
+    ) -> Row | None:
         def work(connection: Conn) -> Row | None:
+            if only_version:
+                # As in `plan`: whoever holds the cycle is the only one to plan or bring back a version.
+                _lookup(
+                    connection,
+                    row_id,
+                    """
+                    SELECT 1 FROM base_cycles WHERE id = (SELECT cycle_id FROM base_posts WHERE id = %s)
+                    FOR NO KEY UPDATE
+                    """,
+                    (row_id,),
+                )
             row = _locked(connection, row_id)
             if row.state not in states:
                 return None
+            if only_version:
+                other = connection.execute(
+                    """
+                    SELECT 1 FROM base_posts
+                    WHERE cycle_id = %s AND place_id = %s AND id <> %s AND state = ANY(%s)
+                    """,
+                    (row.cycle_id, row.place_id, row_id, ["planned", *ACTIVE]),
+                ).fetchone()
+                if other is not None:
+                    raise InTheWay
             return _write(connection, replace(change(row), under_way=False, loan=row.loan + 1, taken_until=None))
 
         return await self._run(work)

@@ -10,11 +10,11 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from contextlib import asynccontextmanager, suppress
 from dataclasses import replace
 from datetime import datetime, timedelta
-from typing import Protocol, TypeVar
+from typing import Any, Protocol, TypeVar
 
 from salience.posting.contracts import PlaceBroken, PlaceCard, Usable
 from salience.posting.ledger import Ledger, LoanLost, Notice, Purpose, Row
@@ -93,6 +93,7 @@ class Loan:
         self._clock = clock
         self._lost = False
         self._limit: asyncio.Timeout | None = None
+        self._renew_at: float
         self._count_from(since)
 
     @property
@@ -115,12 +116,13 @@ class Loan:
             raise LoanLost
         since = _now(self._clock)
         try:
-            await self._ledger.renew(self.row, self._seconds)
+            in_time = await _done_within(self._left / 2, self._ledger.renew(self.row, self._seconds))
         except LoanLost:
             self._lost = True
             raise
-        self._count_from(since)
-        if self.over:  # It may have slept while it asked.
+        if in_time:
+            self._count_from(since)
+        if not in_time or self.over:  # It may have slept while it asked.
             raise LoanLost
 
     async def start(self, row: Row) -> Row | None:
@@ -152,20 +154,52 @@ class Loan:
         await self._ledger.save(row)
 
     async def keep(self) -> None:
-        """Renew the loan for as long as the work goes on, and end a call as soon as the loan no longer holds."""
-        while True:
-            await asyncio.sleep(min(1.0, self._seconds / 10))
-            if not self.over and time.monotonic() >= self._renew_at:
-                with suppress(Exception):  # If it cannot be renewed, it is over soon enough.
-                    await self.check()
-            if self.over and self._limit is not None and not self._limit.expired():
-                self._limit.reschedule(asyncio.get_running_loop().time())
+        """Renew the loan for as long as the work goes on, and end a call as soon as the loan no longer holds.
+
+        Renewing goes on beside this watch, which never waits for it: a database that hangs must not hide the end.
+        """
+        renewing: asyncio.Task[None] | None = None
+        try:
+            while True:
+                await asyncio.sleep(min(1.0, self._seconds / 10))
+                if self.over:
+                    if self._limit is not None and not self._limit.expired():
+                        self._limit.reschedule(asyncio.get_running_loop().time())
+                elif time.monotonic() >= self._renew_at and (renewing is None or renewing.done()):
+                    self._renew_at = time.monotonic() + self._seconds / 8  # When to try once more if this fails.
+                    renewing = asyncio.create_task(self._renewed())
+        finally:
+            if renewing is not None:
+                renewing.cancel()
+
+    async def _renewed(self) -> None:
+        with suppress(Exception):  # If it cannot be renewed, it is over soon enough.
+            await self.check()
+
+    @property
+    def _left(self) -> float:
+        return min((self._wall_end - self._clock()).total_seconds(), self._steady_end - time.monotonic())
 
     def _count_from(self, since: tuple[datetime, float]) -> None:
         wall, steady = since
         self._wall_end = wall + timedelta(seconds=self._seconds)
         self._steady_end = steady + self._seconds
         self._renew_at = steady + self._seconds / 4
+
+
+async def _done_within(seconds: float, work: Coroutine[Any, Any, None]) -> bool:
+    """Whether `work` was done in time. If not, it is told to end, but nobody waits until it has."""
+    task = asyncio.create_task(work)
+    try:
+        await asyncio.wait({task}, timeout=seconds)
+        if task.done():
+            task.result()
+            return True
+        return False
+    finally:
+        if not task.done():
+            task.add_done_callback(lambda late: late.cancelled() or late.exception())  # Nobody asks for it any more.
+            task.cancel()
 
 
 def _now(clock: Callable[[], datetime]) -> tuple[datetime, float]:
@@ -211,3 +245,13 @@ class LoanNotes:
     async def write(self, name: str, value: str) -> None:
         await self._loan.note(name, value)
         self._kept[name] = value
+
+
+class NoNotes:
+    """For a look about a post that is not known to be ours: there is nothing to remember yet."""
+
+    async def read(self) -> dict[str, str]:
+        return {}
+
+    async def write(self, name: str, value: str) -> None:
+        return None

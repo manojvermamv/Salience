@@ -7,18 +7,16 @@ overwrite what another has found out since.
 
 from __future__ import annotations
 
-import hashlib
-import json
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Coroutine, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol
 from uuid import uuid4
 
 from salience.base.contracts import TERMINAL_STATES, CycleState, Stage
 from salience.base.store import BaseStore, NotFound, utcnow
 from salience.posting.contracts import Post, WhoCanSee
+from salience.posting.digests import post_digest
 
 State = Literal[
     "planned", "sending", "delivered", "live", "refused", "unknown", "removing", "removed", "cancelled"
@@ -148,7 +146,7 @@ class Ledger(Protocol):
         """
         ...
 
-    async def renew(self, row: Row, seconds: float) -> None:
+    def renew(self, row: Row, seconds: float) -> Coroutine[Any, Any, None]:
         """Lend the row to its holder for `seconds` from now. Raises LoanLost when the loan is over."""
         ...
 
@@ -173,10 +171,19 @@ class Ledger(Protocol):
         """
         ...
 
-    async def change(self, row_id: str, states: tuple[State, ...], change: Callable[[Row], Row]) -> Row | None:
+    async def change(
+        self,
+        row_id: str,
+        states: tuple[State, ...],
+        change: Callable[[Row], Row],
+        *,
+        only_version: bool = False,
+    ) -> Row | None:
         """Carry out somebody's command, whoever has the row, if it is in one of `states`; else None.
 
-        A loan ends with it, so what a worker was about to write about the row as it was is dropped.
+        A loan ends with it, so what a worker was about to write about the row as it was is dropped. With
+        `only_version` it raises InTheWay, in the same step, when the cycle has another version for the same place that
+        is planned, on its way or there.
         """
         ...
 
@@ -199,24 +206,6 @@ def leave_to_send(goal_stopped: bool | None, state: CycleState | None, stage: St
     if goal_stopped is None or goal_stopped or state is None or state in TERMINAL_STATES:
         return "over"
     return "open" if stage == PUBLISHING and state in AT_WORK else "not_yet"
-
-
-def post_digest(post: Post) -> str:
-    """What makes two posts the same: every word and the content of every file, wherever the files are kept."""
-    content = post.model_dump(mode="json", exclude={"video", "captions", "picture"})
-    content["captions"] = file_digest(post.captions, "captions")
-    content["picture"] = file_digest(post.picture, "picture")
-    return hashlib.sha256(json.dumps(content, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-
-
-def file_digest(path: Path | None, what: str) -> str | None:
-    if path is None:
-        return None
-    try:
-        with path.open("rb") as file:
-            return hashlib.file_digest(file, "sha256").hexdigest()
-    except OSError:
-        raise ValueError(f"The {what} file is missing or cannot be read.") from None
 
 
 def first_look(now: datetime, send_at: datetime | None) -> datetime:
@@ -430,10 +419,23 @@ class InMemoryLedger:
             await self._store.add_notification(goal.spec.workspace_id, notice.kind, notice.sentence)
         return saved
 
-    async def change(self, row_id: str, states: tuple[State, ...], change: Callable[[Row], Row]) -> Row | None:
+    async def change(
+        self,
+        row_id: str,
+        states: tuple[State, ...],
+        change: Callable[[Row], Row],
+        *,
+        only_version: bool = False,
+    ) -> Row | None:
         row = await self.get(row_id)
         if row.state not in states:
             return None
+        if only_version and any(
+            (other.cycle_id, other.place_id) == (row.cycle_id, row.place_id) and other.state in ("planned", *ACTIVE)
+            for other in self._rows.values()
+            if other is not row
+        ):
+            raise InTheWay
         changed = change(row)
         notes = row.notes if changed.key == row.key else {}
         return self._put(replace(changed, notes=notes, under_way=False, loan=row.loan + 1, taken_until=None))
