@@ -12,7 +12,7 @@ import logging
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from temporalio import activity, workflow
@@ -435,12 +435,18 @@ class VideoWorkflow:
             raise asyncio.CancelledError
         began = workflow.now()
         try:
-            return await _execute(name, argument)
-        finally:
-            if name not in ("begin", "shots"):
-                part = argument.shot_id if isinstance(argument, ShotRequest) else name
-                seconds = (workflow.now() - began).total_seconds()
-                self._took[part] = round(self._took.get(part, 0) + seconds, 1)
+            answer = await _execute(name, argument)
+        except ActivityError:
+            self._note_time(name, argument, began)
+            raise
+        self._note_time(name, argument, began)
+        return answer
+
+    def _note_time(self, name: str, argument: Any, began: datetime) -> None:
+        if name not in ("begin", "shots"):
+            part = argument.shot_id if isinstance(argument, ShotRequest) else name
+            seconds = (workflow.now() - began).total_seconds()
+            self._took[part] = round(self._took.get(part, 0) + seconds, 1)
 
     async def _steps(self, request: VideoRequest) -> str | None:
         """All steps of the phase. Why the finished video is not ready, if it is not."""
