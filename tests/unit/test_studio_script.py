@@ -143,6 +143,12 @@ async def test_a_line_on_several_claims_becomes_one_for_each(tmp_path: Path) -> 
     assert [(line.text, line.claim_ids) for line in video.lines] == [(OWN, ("c1",)), (FACTS_OWN, ("c2",))]
 
 
+async def test_a_claim_that_a_later_line_tells_is_not_told_twice(tmp_path: Path) -> None:
+    later = "Weld News says the plant in Leeds uses twelve arms."
+    video, _ = await told(tmp_path, ("Acme replaces welders in Leeds.", [1, 2], 1), (later, [2], 2))
+    assert said(video) == [OWN, later]
+
+
 async def test_a_bad_line_on_several_plain_claims_loses_none_of_them(tmp_path: Path) -> None:
     video, _ = await written(tmp_path, script(("The arm took 14 hours and the plant has 13 arms.", [1, 2], 1)))
     assert said(video) == [CLAIMS[0].text, FACTS_OWN]

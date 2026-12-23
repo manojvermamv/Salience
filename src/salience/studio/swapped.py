@@ -11,8 +11,11 @@ from salience.studio.production import Production, Take
 from salience.studio.router import _dollars
 
 
-def as_planned(video: Production, used: Mapping[str, Take], approval: Approval) -> list[Check]:
-    """One finding that all is as it was planned, or one for each part that another tool made or that cost more."""
+def as_planned(video: Production, used: Mapping[str, Take], approval: Approval | None) -> list[Check]:
+    """One finding that all is as it was planned, or one for each part that another tool made or that cost more. None
+    without a plan that somebody said yes to."""
+    if approval is None or not approval.parts:
+        return []
     differing = [
         says
         for part, take in used.items()

@@ -93,7 +93,7 @@ async def inspect(step: Step) -> Render:
                 _captions(assembly, next((check for check in render.checks if check.name == DRAWN), None)),
                 _rights(assembly),
                 *_music(assembly, takes),
-                *(as_planned(assembly.video, assembly.takes, step.approval) if step.approval else ()),
+                *as_planned(assembly.video, assembly.takes, step.approval),
                 *all_answered(put_off(takes).values()),
                 *(check for check in render.checks if check.name in (NOTE, DRAWN)),
             ]
@@ -201,14 +201,16 @@ def _from_the_clips(assembly: Assembly, harm: Check | None) -> list[Check]:
     for name, of_clip, asked, good in _OF_EACH_CLIP:
         told = {number: checks.get(of_clip) for number, checks in clips.items()}
         failed = [f"Shot {number}: {check.says}" for number, check in told.items() if check and check.status == "fail"]
-        unchecked = [str(number) for number, check in told.items() if not check or check.status == "not_checked"]
+        unsure = [f"Shot {number}: {check.says}" for number, check in told.items() if check and check.status != "pass"]
+        unchecked = [str(number) for number, check in told.items() if not check]
         if name == "nobody_is_harmed" and harm is not None and harm.status == "fail":
             failed.append(harm.says)
         if failed:
             findings.append(_finding(name, False, " ".join(failed), "eye"))
-        elif unchecked:
-            says = f"It was not checked in shot {', '.join(unchecked)} whether {asked}."
-            findings.append(_finding(name, None, says, "eye"))
+        elif unsure or unchecked:
+            if unchecked:
+                unsure.append(f"It was not checked in shot {', '.join(unchecked)} whether {asked}.")
+            findings.append(_finding(name, None, " ".join(unsure), "eye"))
         else:
             evidence = " ".join(f"Shot {number}: {check.says}" for number, check in told.items() if check)
             findings.append(_finding(name, True, good or evidence, "eye"))

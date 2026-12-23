@@ -189,25 +189,27 @@ def _with_own_words(
     lines: Sequence[ScriptLine], claims: Sequence[BriefClaim], language: str
 ) -> tuple[ScriptLine, ...]:
     """The lines, with one in its own words for each claim of a line that rests on something held back."""
+
+    def holds_back(line: ScriptLine) -> bool:
+        return any(claims[number - 1].holds_back for number in line.claims if 1 <= number <= len(claims))
+
+    free = [line for line in lines if not holds_back(line)]
     told: list[ScriptLine] = []
     for line in lines:
-        mine = [number for number in line.claims if 1 <= number <= len(claims)]
-        if any(claims[number - 1].holds_back for number in mine):
-            told += _each_in_its_own(mine, claims, language, line.shot, told)
-        else:
-            told.append(line)
+        told += _each_in_its_own(line, claims, language, (*free, *told)) if holds_back(line) else [line]
     return tuple(told)
 
 
 def _each_in_its_own(
-    numbers: Iterable[int], claims: Sequence[BriefClaim], language: str, shot: int, told: Sequence[ScriptLine]
+    line: ScriptLine, claims: Sequence[BriefClaim], language: str, others: Iterable[ScriptLine] = ()
 ) -> list[ScriptLine]:
-    """A line for each of these claims that no line tells yet. One that is too long for a line is not told."""
-    known = {number for line in told for number in line.claims}
-    left = (number for number in dict.fromkeys(numbers) if number not in known)
+    """In the place of a line, one for each of its claims that no other line tells. One that is too long for a line is
+    not told."""
+    known = {number for other in others for number in other.claims}
+    left = [one for one in dict.fromkeys(line.claims) if one not in known and 1 <= one <= len(claims)]
     texts = {number: own_words(claims[number - 1], language) for number in left}
     return [
-        ScriptLine(text=text, claims=(number,), shot=shot)
+        ScriptLine(text=text, claims=(number,), shot=line.shot)
         for number, text in texts.items()
         if len(text) <= LONGEST_LINE
     ]
@@ -217,7 +219,8 @@ def _in_the_claims_words(given: ScriptGiven, claims: Sequence[BriefClaim], langu
     """A script without a writer: the actions as they were asked for, and as many claims as there is time to say."""
     room = given.seconds * WORDS_A_SECOND
     told: list[ScriptLine] = []
-    for line in _each_in_its_own(range(1, len(claims[:MOST_CLAIMS]) + 1), claims, language, 1, ()):
+    everything = ScriptLine(text="", claims=tuple(range(1, len(given.claims) + 1)), shot=1)
+    for line in _each_in_its_own(everything, claims, language):
         needs = len(line.text.split())
         if needs <= room or not told:
             told.append(line)
@@ -254,11 +257,8 @@ def _mended(
     reached = 1
     for line, is_bad, shot in zip(answer.lines, bad, over, strict=True):
         reached = max(reached, shot)
-        if is_bad:
-            numbers = [number for number in line.claims if 1 <= number <= len(claims)]
-            lines += _each_in_its_own(numbers, claims, language, reached, (*good, *lines))
-        else:
-            lines.append(line.model_copy(update={"shot": reached}))
+        line = line.model_copy(update={"shot": reached})
+        lines += _each_in_its_own(line, claims, language, (*good, *lines)) if is_bad else [line]
     return answer.model_copy(update={"lines": tuple(lines), "shots": shots})
 
 
