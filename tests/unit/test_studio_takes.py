@@ -356,6 +356,24 @@ async def test_a_late_answer_to_the_first_start_is_not_lost(world: Worlds, numbe
     assert (here.jobs, await here.cost(), here.maker.service.jobs["job-1"].state) == (1, PRICE, "done")
 
 
+async def test_the_end_of_another_job_does_not_end_the_take(world: Worlds) -> None:
+    """While one job was looked at, its number was given up and another one took its place."""
+    here = await world(Maker(same_key=True))
+    take = await here.dies_starting()
+    await here.store.job_started(take.take_id, "job-1")
+
+    async def changes_hands(job_id: str, out_dir: Path) -> Job | None:
+        if job_id == "job-1":
+            await here.store.take_outcome_unknown(take.take_id, "It was lost.", job_id="job-1")
+            here.maker.service.add("a-secret-key", take.take_id, PRICE)
+            await here.store.job_started(take.take_id, "job-2")
+        return None
+
+    here.maker.on_look = changes_hands
+    ended = await here.finish()
+    assert (ended.state, ended.job_id, await here.cost()) == ("ready", "job-2", PRICE)
+
+
 async def test_what_certainly_did_not_start_gives_its_money_back(world: Worlds) -> None:
     here = await world()
 

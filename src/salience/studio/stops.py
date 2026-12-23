@@ -118,10 +118,10 @@ async def _follow_up(step: Step, video: Production, take: Take, judge: Judge) ->
             return True
         job = Job(job_id="", state="unknown", reason=f"{tool.card.name} has not said for a day what became of it.")
     if job.state == "done":
-        await keep(step, video, await newest(step, take), job, _judged_if_it_can_be(judge))
-    else:
-        await end_without_a_file(step, take, tool, job)
-    return False
+        return (await keep(step, video, take, job, _judged_if_it_can_be(judge))).unfinished
+    await end_without_a_file(step, take, tool, job)
+    after = await newest(step, take)
+    return after.unfinished and after.state != "unknown"
 
 
 def _judged_if_it_can_be(judge: Judge) -> Judge:

@@ -90,11 +90,11 @@ async def end_without_a_file(step: Step, take: Take, tool: Tool, job: Job) -> No
     state: Literal["cancelled", "failed"] = "cancelled" if job.state == "cancelled" else "failed"
     # What became of a free job does not matter: it can be done again.
     charged = job.charged_micros if take.paid else 0
-    await step.store.take_ended(
-        take.take_id, Ending(state=state, charged_micros=charged, reason=reason), job_id=take.job_id
-    )
-    await _tell_rests(step, tool, job)
-    clear(step, take)
+    ending = Ending(state=state, charged_micros=charged, reason=reason)
+    ended = await step.store.take_ended(take.take_id, ending, job_id=take.job_id)
+    if not ended.unfinished:
+        await _tell_rests(step, tool, job)
+        clear(step, take)
 
 
 async def _tell_rests(step: Step, tool: Tool, job: Job) -> None:

@@ -101,15 +101,23 @@ async def part_made(
 async def finish(step: Step, video: Production, take: Take, judge: Judge, *, claimed_now: bool = False) -> Take:
     """Bring a take that was claimed, now or by a worker before, to its end."""
     async with alone_with(step, take):
-        take, job = await until_it_ends(step, video, take, claimed_now=claimed_now)
-        return take if job is None else await keep(step, video, take, job, judge)
+        while True:
+            take, job = await until_it_ends(step, video, take, claimed_now=claimed_now)
+            if job is not None:
+                take = await keep(step, video, take, job, judge)
+            if not take.unfinished:
+                return take
+            claimed_now = False
 
 
 # --- Keeping what was made
 
 
 async def keep(step: Step, video: Production, take: Take, job: Job, judge: Judge) -> Take:
-    """Keep the file first and judge it then, so that what was paid for is there whatever comes next."""
+    """Keep the file first and judge it then, so that what was paid for is there whatever comes next.
+
+    `take` is as it was when this job was looked at. It comes back unfinished when it follows another job by now.
+    """
     charged = job.charged_micros if take.paid else 0
     try:
         found_file = await _whole_file(step, take, job)
@@ -138,6 +146,8 @@ async def keep(step: Step, video: Production, take: Take, job: Job, judge: Judge
             reason=cut_to_a_sentence(found.reason) or None,
         )
     ended = await step.store.take_ended(take.take_id, ending, job_id=take.job_id)
+    if ended.unfinished:
+        return ended  # by now another job makes it, and this one's end says nothing
     await step.bench.rests.worked(take.tool_id)
     clear(step, take)
     return ended
