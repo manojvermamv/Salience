@@ -190,14 +190,14 @@ def _shows(proof: Proof) -> Check:
 def _shows_it_nowhere(seen: Sequence[Seen]) -> Check:
     """A clear no needs every picture. One that was not judged could be the one that shows it."""
     judged = [one for one in seen if one.judged]
-    if len(judged) < len(seen):
+    if any(one.matches for one in judged):
+        status, says = "fail", "What was asked for is only seen in it with a logo or lettering of somebody else."
+    elif len(judged) < len(seen):
         status = "not_checked"
         says = (
             f"Only {len(judged)} of {len(seen)} pictures from it could be judged. None of those shows what was asked "
             "for, so it is not known whether it is there."
         )
-    elif any(one.matches for one in seen):
-        status, says = "fail", "What was asked for is only seen in it with a logo or lettering of somebody else."
     else:
         status = "fail"
         says = f"None of {len(seen)} pictures from it shows what was asked for. {other_than_asked(judged)}".strip()
