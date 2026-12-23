@@ -106,14 +106,18 @@ class ShortenAnswer(_Model):
 # --- Checking a script
 
 
-def check_script(given: ScriptGiven, answer: ScriptAnswer) -> tuple[str, ...]:
-    """What is wrong with a script, each as a sentence. Empty when it is right."""
+def check_script(given: ScriptGiven, answer: ScriptAnswer, *, finds_names: bool = True) -> tuple[str, ...]:
+    """What is wrong with a script, each as a sentence. Empty when it is right.
+
+    `finds_names` is for languages in which a capital means a name. In German every noun has one.
+    """
+    lines = enumerate(answer.lines, 1)
     return (
         *_shots_wrong(given, answer),
-        *(wrong for number, line in enumerate(answer.lines, 1) for wrong in _line_wrong(given, answer, number, line)),
+        *(wrong for number, line in lines for wrong in _line_wrong(given, answer, number, line, finds_names)),
         *_order_wrong(answer),
         *_length_wrong(given, answer),
-        *_headline_wrong(given, answer),
+        *_headline_wrong(given, answer, finds_names),
     )
 
 
@@ -130,7 +134,9 @@ def _shots_wrong(given: ScriptGiven, answer: ScriptAnswer) -> Iterator[str]:
         yield "The shots do not show the actions in order."
 
 
-def _line_wrong(given: ScriptGiven, answer: ScriptAnswer, number: int, line: ScriptLine) -> Iterator[str]:
+def _line_wrong(
+    given: ScriptGiven, answer: ScriptAnswer, number: int, line: ScriptLine, finds_names: bool
+) -> Iterator[str]:
     if not _words(line.text):
         yield f"Line {number} has no words."
     if not 1 <= line.shot <= len(answer.shots):
@@ -145,7 +151,7 @@ def _line_wrong(given: ScriptGiven, answer: ScriptAnswer, number: int, line: Scr
         if not _is_said_by(said_by, line.text):
             yield f"Line {number} does not say that this comes from {said_by}."
     known = [given.topic, *(text for claim in claims for text in (claim.text, claim.said_by))]
-    for what in _new_in(line.text, known):
+    for what in _new_in(line.text, known, finds_names):
         yield f"Line {number} has the {what}, which is not in what it rests on."
 
 
@@ -162,20 +168,22 @@ def _length_wrong(given: ScriptGiven, answer: ScriptAnswer) -> Iterator[str]:
         yield f"It has {words} words, and {given.seconds:g} seconds hold {room}."
 
 
-def _headline_wrong(given: ScriptGiven, answer: ScriptAnswer) -> Iterator[str]:
+def _headline_wrong(given: ScriptGiven, answer: ScriptAnswer, finds_names: bool) -> Iterator[str]:
     known = [given.topic, *(text for claim in given.claims for text in (claim.text, claim.said_by))]
     words = [word for word in _words(answer.headline) if word[0].isalpha()]
     title_case = sum(word[0].isupper() for word in words) > len(words) / 2
-    for what in _new_in(answer.headline, known):
+    for what in _new_in(answer.headline, known, finds_names):
         if not (title_case and what.startswith("name")):
             yield f"The headline has the {what}, which is in no claim."
 
 
-def _new_in(text: str, known: Iterable[str]) -> Iterator[str]:
+def _new_in(text: str, known: Iterable[str], finds_names: bool) -> Iterator[str]:
     """The numbers and names in `text` that are nowhere in `known`."""
     known = list(known)
     for number in new_numbers(text, known):
         yield f"number {number}"
+    if not finds_names:
+        return
     names = {_plain(word) for source in known for word in _words(source)}
     for name in dict.fromkeys(_names(text)):
         if _plain(name) not in names:

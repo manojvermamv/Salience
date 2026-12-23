@@ -11,7 +11,7 @@ from typing import Any
 
 from salience.studio.bench import CAN, Held, Step, nobody_can
 from salience.studio.contracts import Ability, Order, Tool
-from salience.studio.jobs import part_name
+from salience.studio.jobs import cut_to_a_sentence, part_name
 from salience.studio.money import spent_micros
 from salience.studio.orders import (
     allowed_tools,
@@ -35,11 +35,12 @@ from salience.studio.production import (
     timeline,
 )
 from salience.studio.router import Choice, ToolRules, _dollars
-from salience.studio.script import check_lines, persons_lines, shorter
+from salience.studio.line_checks import check_lines, persons_lines
+from salience.studio.script import not_told, shorter
 from salience.studio.shoot import Words, seconds_of
 from salience.studio.takes import TRIES
 from salience.studio.voices import choose_voices, does_not_fit, laid_out, speak_line
-from salience.studio.writing import ScriptClaim
+from salience.studio.own_words import BriefClaim, unfair_alone
 
 # Without these a video can be made, but not finished and checked, so it is not begun.
 _NEEDED: tuple[Ability, ...] = ("writer", "titles", "eye", "ear")
@@ -63,8 +64,12 @@ async def price(step: Step) -> dict[str, Any]:
             f"One take of everything would cost up to {_dollars(plan['price_micros'])}, "
             f"but only {_dollars(left)} may be spent on this video."
         )
-    await step.video()  # a plan for what somebody has changed meanwhile is none
-    return plan | {"limit_micros": left, "most_micros": min(plan["most_micros"], left)}
+    now = await step.video()  # a plan for what somebody has changed meanwhile is none
+    return plan | {
+        "limit_micros": left,
+        "most_micros": min(plan["most_micros"], left),
+        "not_told": not_told(now, claims),
+    }
 
 
 async def _need_tools(step: Step, video: Production) -> None:
@@ -87,31 +92,45 @@ async def _need_tools(step: Step, video: Production) -> None:
 # --- Words that fit
 
 
-async def _fit(step: Step, video: Production, claims: Mapping[str, ScriptClaim]) -> Production:
-    """Make the words fit into the video before anyone says yes to them. What a person wrote stays as it is.
+async def _fit(step: Step, video: Production, claims: Mapping[str, BriefClaim]) -> Production:
+    """Make the words fit into the video before anyone says yes to them. A person's words, and a line whose take they
+    chose, stay as they are.
 
-    The writer shortens lines first. Then speech may be a little faster. Then whole lines are left out, those that
-    state no fact first and then the last ones. A line is never cut in the middle.
+    New words are shortened by the writer first. Then speech may be a little faster. Then whole lines are left out,
+    those that state no fact first and then the last ones. Where lines were spoken before, speech is made faster first,
+    and then one line after the other is shortened, so that as few as can be are spoken, and paid for, again. A line is
+    never cut in the middle.
     """
-    persons = persons_lines(await step.store.changes(video.production_id))
-    asked = 0
+    before = await step.takes()
+    fixed = persons_lines(await step.store.changes(video.production_id)) | {
+        line.line_id for line in video.lines if line.chosen is not None
+    }
+    spoken = {line.line_id for line in video.lines if current_take(video, line_part(line.line_id), before) is not None}
+    rounds, tried = 0, set[str]()
     while True:
         await _speak_what_is_free(step, video)
         takes = await step.takes()
         places = timeline(video, takes)
         if places.why_not is None:
             return video
+        silent = timeline(video.model_copy(update={"lines": ()}), takes)
+        if silent.why_not is not None:
+            raise Held(silent.why_not)  # no other words would help
+        if spoken and laid_out(video, takes).places.why_not is None:
+            return video
+        share = _A_LITTLE_LESS / (places.speed_to_fit or 2)
         lines: tuple[Line, ...] | None = None
-        if asked < _SHORTENED:
-            asked += 1
+        if spoken or rounds < _SHORTENED:
+            rounds += 1
             await step.pulse.doing("Shortening what is said, so that it fits into the video.")
-            share = _A_LITTLE_LESS / (places.speed_to_fit or 2)
-            lines = await _shortened(step, video, claims, persons, share)
+            shorten = _one_shortened(step, video, claims, fixed, spoken, tried, share) if spoken else _all_shortened(
+                step, video, claims, fixed, share
+            )
+            lines = await shorten
         if lines is None:
-            laid = laid_out(video, takes)
-            if laid.places.why_not is None:
+            if laid_out(video, takes).places.why_not is None:
                 return video
-            lines = _without_one(video.lines, persons)
+            lines = _without_one(video.lines, fixed, tuple(claims.values()))
         if lines is None:
             raise Held(does_not_fit(places))
         video = await step.save(video.model_copy(update={"lines": lines}))
@@ -125,27 +144,59 @@ async def _speak_what_is_free(step: Step, video: Production) -> None:
             await speak_line(step, video, number)
 
 
-async def _shortened(
-    step: Step, video: Production, claims: Mapping[str, ScriptClaim], persons: Collection[str], share: float
+async def _all_shortened(
+    step: Step, video: Production, claims: Mapping[str, BriefClaim], fixed: Collection[str], share: float
 ) -> tuple[Line, ...] | None:
+    """Every line cut by the same share, or None when the writer can shorten none."""
     lines = list(video.lines)
     async with step.scratch() as folder:
         for at, line in enumerate(lines):
-            if line.line_id not in persons:
+            if line.line_id not in fixed:
                 text = await shorter(step, video, line, claims, max(1, int(len(line.text) * share)), folder)
                 if text is not None:
-                    lines[at] = line.model_copy(update={"text": text, "chosen": None})
+                    lines[at] = line.model_copy(update={"text": text})
     return tuple(lines) if tuple(lines) != video.lines else None
 
 
-def _without_one(lines: Sequence[Line], persons: Collection[str]) -> tuple[Line, ...] | None:
-    """The lines without the one that is missed least, or None when all of them have to stay."""
-    ours = [line for line in lines if line.line_id not in persons]
-    factless = [line for line in ours if not line.claim_ids]
-    facts = [line for line in lines if line.claim_ids]
-    last = next((line for line in reversed(ours) if line.claim_ids), None)
-    less = factless[-1] if factless else last if len(facts) > 1 else None
-    return None if less is None or len(lines) == 1 else tuple(line for line in lines if line != less)
+async def _one_shortened(
+    step: Step,
+    video: Production,
+    claims: Mapping[str, BriefClaim],
+    fixed: Collection[str],
+    spoken: Collection[str],
+    tried: set[str],
+    share: float,
+) -> tuple[Line, ...] | None:
+    """One line cut by all that is too much, or by half: first of those that have to be spoken anyway, and the longest
+    first. None when every line had its turn, which `tried` keeps."""
+    too_much = round((1 - share) * sum(len(line.text) for line in video.lines))
+    left = [line for line in video.lines if line.line_id not in fixed and line.line_id not in tried]
+    async with step.scratch() as folder:
+        for line in sorted(left, key=lambda line: (line.line_id in spoken, -len(line.text))):
+            tried.add(line.line_id)
+            most = max(len(line.text) // 2, len(line.text) - too_much, 1)
+            text = await shorter(step, video, line, claims, most, folder)
+            if text is not None:
+                new = line.model_copy(update={"text": text})
+                return tuple(new if one == line else one for one in video.lines)
+    return None
+
+
+def _without_one(
+    lines: Sequence[Line], fixed: Collection[str], claims: Sequence[BriefClaim]
+) -> tuple[Line, ...] | None:
+    """The lines without the one that is missed least, and without what is only fair beside it. None when all of them
+    have to stay."""
+    ours = [line for line in reversed(lines) if line.line_id not in fixed]
+    for less in sorted(ours, key=lambda line: bool(line.claim_ids)):
+        rest = [line for line in lines if line != less]
+        alone = unfair_alone((claim_id for line in rest for claim_id in line.claim_ids), claims)
+        gone = [line for line in rest if alone.intersection(line.claim_ids)]
+        rest = [line for line in rest if line not in gone]
+        says_a_fact = any(line.claim_ids for line in rest) or not any(line.claim_ids for line in lines)
+        if rest and says_a_fact and not any(line.line_id in fixed for line in gone):
+            return tuple(rest)
+    return None
 
 
 # --- Tools and prices
@@ -200,6 +251,8 @@ async def _planned(step: Step, video: Production, folder: Path) -> dict[str, Any
         "revision": video.revision,
         "headline": video.headline,
         "seconds": video.intent.duration_seconds,
+        "speech_speed": laid.speed,
+        "notes": _notes(laid.speed),
         "lines": [
             {
                 "line_id": line.line_id,
@@ -223,6 +276,13 @@ async def _planned(step: Step, video: Production, folder: Path) -> dict[str, Any
         "price_micros": sum(part.price_micros for part in parts),
         "most_micros": sum(part.most_micros for part in parts),
     }
+
+
+def _notes(speed: float) -> list[str]:
+    """What a reader of the plan would not see otherwise."""
+    if speed == 1:
+        return []
+    return [f"Speech will be {round((speed - 1) * 100)}% faster than normal, so that all of it fits."]
 
 
 async def _plan_a_shot(
@@ -263,7 +323,8 @@ async def _plan_the_music(step: Step, video: Production, folder: Path) -> _Part 
     order = music_order(video)
     choice = await _choose(step, order, rules_of(video.settings), folder)
     if choice.tool is None:
-        return _Part(None, differs=("No music was found, so the video will have none.",))
+        why = " ".join(f"{one.name}: {one.why}" for one in choice.passed_over[:3])
+        return _Part(None, differs=(cut_to_a_sentence(f"The video will have no music. {why}"),))
     return await _priced(step, video, order, choice, folder, tries=1)
 
 

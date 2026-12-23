@@ -25,7 +25,7 @@ from salience.studio.orders import (
 )
 from salience.studio.production import Production, Shot, Take, shot_part
 from salience.studio.rights import why_not_usable
-from salience.studio.script import search_words, without_last_words
+from salience.studio.search import search_words, without_last_words
 from salience.studio.takes import make_take, part_made
 from salience.studio.voices import Laid, laid_out
 

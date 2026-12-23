@@ -8,12 +8,15 @@ from typing import Any
 import pytest
 
 from salience.studio.bench import Held, Step
-from salience.studio.contracts import Character
-from salience.studio.production import Production, SetLine, VideoSettings
-from salience.studio.script import own_words, tidy, without_last_words, write
+from salience.studio.contracts import Character, VoiceOrder
+from salience.studio.line_checks import check_lines
+from salience.studio.own_words import brief_claim, own_words
+from salience.studio.production import ConfirmWords, Production, SetLine, VideoSettings
+from salience.studio.script import not_told, write
+from salience.studio.search import tidy, without_last_words
 from salience.studio.writing import ScriptClaim
 from support.studio_bench import bench, step
-from support.studio_productions import intent, production
+from support.studio_productions import intent, production, take
 from support.studio_standins import Writer
 
 pytestmark = pytest.mark.asyncio
@@ -99,17 +102,149 @@ async def test_a_line_that_says_more_than_its_claims_fails(tmp_path: Path) -> No
     assert said(await write(await world.begin())) == [CLAIMS[0].text, SECOND[0]]
 
 
-async def test_an_accusation_is_never_told_as_a_fact(tmp_path: Path) -> None:
-    """A small model takes the one for the other, so its yes alone is not enough."""
-    accused = ScriptClaim(claim_id="c1", text="Inspectors accuse the plant of skipping 40 checks.")
-    told = ("The plant skipped 40 checks.", [1, 2], 1)
-    world = World(tmp_path, script(told), claims=(accused, ScriptClaim(claim_id="c2", text="The plant is in Leeds.")))
+# --- What is not settled
+
+
+PLAN = ScriptClaim(
+    claim_id="c1", text="Acme expects to replace 300 welders with robots by 2030.", said_by="Weld News"
+)
+OWN = "According to Weld News: Acme expects to replace 300 welders with robots by 2030."
+FACT = ScriptClaim(claim_id="c2", text="The plant in Leeds uses twelve arms.", said_by="Weld News")
+FACTS_OWN = "According to Weld News, the plant in Leeds uses twelve arms."
+
+
+async def told(folder: Path, *lines: tuple[str, list[int], int], **changes: Any) -> tuple[Production, World]:
+    """What becomes of these lines about a plan and a fact, by a writer whose judge says yes to everything."""
+    headline = changes.pop("headline", "Robots that weld")
+    claims = changes.pop("claims", (PLAN, FACT))
+    world = World(folder, script(*lines, headline=headline), claims=claims)
+    return await write(await world.begin(**changes)), world
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Acme will replace 300 welders with robots by 2030.",
+        "Weld News says that Acme expects to replace 300 welders with robots by 2030.",  # even one that is right
+        "Acme expects it.",
+    ],
+)
+async def test_what_a_claim_holds_back_is_told_in_its_own_words(tmp_path: Path, line: str) -> None:
+    video, world = await told(tmp_path, (line, [1], 1), ("Weld News says the plant in Leeds uses twelve arms.", [2], 2))
+    assert said(video) == [OWN, "Weld News says the plant in Leeds uses twelve arms."]
+    assert video.lines[0].claim_ids == ("c1",)
+    # Code puts the words there, so the writer is neither asked again nor asked about them.
+    assert len(world.writer.asked("script")) == 1
+    assert all(OWN not in given["line"] for given in world.writer.asked("same_meaning"))
+
+
+async def test_a_line_on_several_claims_becomes_one_for_each(tmp_path: Path) -> None:
+    video, _ = await told(tmp_path, ("Acme replaces 300 welders, and its plant in Leeds uses twelve arms.", [1, 2], 1))
+    assert [(line.text, line.claim_ids) for line in video.lines] == [(OWN, ("c1",)), (FACTS_OWN, ("c2",))]
+
+
+async def test_a_bad_line_on_several_plain_claims_loses_none_of_them(tmp_path: Path) -> None:
+    video, _ = await written(tmp_path, script(("The arm took 14 hours and the plant has 13 arms.", [1, 2], 1)))
+    assert said(video) == [CLAIMS[0].text, FACTS_OWN]
+
+
+@pytest.mark.parametrize("claims", [[], [2]])
+async def test_no_line_gets_round_that_by_naming_another_claim_or_none(tmp_path: Path, claims: list[int]) -> None:
+    round_it = ("Weld News says that Acme has replaced its welders with robots.", claims, 1)
+    video, _ = await told(tmp_path, round_it, ("Whatever Acme does.", [1], 1), topic="Acme robots")
+    assert all("has replaced" not in line for line in said(video)) and OWN in said(video)
+
+
+@pytest.mark.parametrize(
+    ("headline", "shown"),
+    [
+        ("Robots have replaced all welders", "Robots that weld"),
+        ("Robots Kill Welders At Acme", "Robots that weld"),
+        ("300 robots that weld", "Robots that weld"),
+        ("Twelve arms in Leeds", "Twelve arms in Leeds"),
+    ],
+)
+async def test_a_headline_does_not_speak_of_it_either(tmp_path: Path, headline: str, shown: str) -> None:
+    video, _ = await told(tmp_path, (OWN, [1], 1), headline=headline)
+    assert video.headline == shown
+
+
+async def test_a_headline_that_the_judge_does_not_accept_is_not_used(tmp_path: Path) -> None:
+    world = World(tmp_path, GOOD | {"headline": "Why robots never make a mistake"})
+    world.writer.answers["same_meaning"] = lambda given: {
+        "adds_nothing": "mistake" not in given["line"],
+        "added": "that they make none",
+    }
     video = await write(await world.begin())
-    assert said(video) == [accused.text]
-    assert len(world.writer.asked("script")) == 2
-    assert world.writer.asked("same_meaning") == []
-    again = World(tmp_path, script(("Inspectors accuse it of skipping 40 checks.", [1], 1)), claims=(accused,))
-    assert said(await write(await again.begin())) == ["Inspectors accuse it of skipping 40 checks."]
+    assert video.headline == "Robots that weld"
+    asked = [given for given in world.writer.asked("same_meaning") if "mistake" in given["line"]]
+    # It is held against every claim, and the script is not written again for its sake.
+    assert [len(given["claims"]) for given in asked] == [2] and len(world.writer.asked("script")) == 1
+
+
+async def test_a_topic_that_speaks_of_it_is_no_headline(tmp_path: Path) -> None:
+    topic = "Acme expects robots to replace welders"
+    video, _ = await told(tmp_path, (OWN, [1], 1), topic=topic, headline="Acme replaces welders")
+    assert video.headline == ""
+
+
+async def test_an_accusation_and_its_denial_are_told_together_or_not_at_all(tmp_path: Path) -> None:
+    accused = ScriptClaim(claim_id="c1", text="Inspectors accuse Acme of skipping 40 checks.")
+    denied = ScriptClaim(claim_id="c2", text="The company denies this.")
+    claims = (accused, denied, ScriptClaim(claim_id="c3", text="The plant is in Leeds."))
+    plant = ("The plant is in Leeds.", [3], 2)
+    alone, _ = await told(tmp_path / "1", ("Acme skipped 40 checks.", [1], 1), plant, claims=claims)
+    assert said(alone) == ["The plant is in Leeds."]
+    both, _ = await told(tmp_path / "2", ("It skipped 40.", [1], 1), ("It denies it.", [2], 1), plant, claims=claims)
+    assert said(both) == [accused.text, denied.text, "The plant is in Leeds."]
+
+
+async def test_what_sources_disagree_about_is_told_as_such(tmp_path: Path) -> None:
+    disputed = brief_claim("c1", "The arm welds 40 doors.", "en", said_by="Weld News", is_disputed=True)
+    video, _ = await told(tmp_path, ("The arm welds 40 doors.", [1], 1), claims=(disputed,))
+    assert said(video) == ["Sources disagree about this: According to Weld News, the arm welds 40 doors."]
+
+
+async def test_a_claim_that_no_line_can_hold_is_left_out_whole(tmp_path: Path) -> None:
+    long = ScriptClaim(claim_id="c1", text=f"Acme expects {'very ' * 113}much.", said_by="The Weld News Daily")
+    video, _ = await told(tmp_path / "1", ("Acme expects much.", [1], 1), ("It is so.", [2], 1), claims=(long, FACT))
+    assert [line.claim_ids for line in video.lines] == [("c2",)]
+    (left,) = not_told(video, [brief_claim(one.claim_id, one.text, "en", said_by=one.said_by) for one in (long, FACT)])
+    assert (left["text"], left["why"]) == (long.text, "It is too long for one line, and is not cut.")
+    # And when there is nothing else to say, that is a sentence and no error.
+    for number, answer in enumerate((None, script(("Acme expects much.", [1], 1))), 2):
+        world = World(tmp_path / str(number), answer, claims=(long,))
+        with pytest.raises(Held, match="None of the brief's claims"):
+            await write(await world.begin())
+
+
+async def test_the_end_of_a_long_claim_is_compared_too(tmp_path: Path) -> None:
+    """Its last words can say when it does not hold."""
+    text = "The arm welds one door after the other in the hall. " * 11 + "In rain it stops."
+    long = ScriptClaim(claim_id="c1", text=text, said_by="Weld News Daily")
+    _, world = await told(tmp_path, ("Weld News Daily says the arm welds.", [1], 1), claims=(long,))
+    (given,) = [one for one in world.writer.asked("same_meaning") if "Daily" in one["line"]]
+    assert given["claims"] == [long.text, "Weld News Daily says this."]
+
+
+@pytest.mark.parametrize(("language", "held"), [("ja", True), ("hi-IN", True), ("pt-BR", False)])
+async def test_only_languages_in_which_it_can_be_said_whose_word_it_is(
+    tmp_path: Path, language: str, held: bool
+) -> None:
+    world = World(tmp_path, None)
+    at = await world.begin(intent=intent(language=language))
+    if held:
+        with pytest.raises(Held, match="English, German, French, Spanish, Italian and Portuguese so far"):
+            await write(at)
+    else:
+        assert said(await write(at))[1].startswith("Segundo Weld News: The plant")
+
+
+async def test_a_german_noun_is_no_name(tmp_path: Path) -> None:
+    claims = (ScriptClaim(claim_id="c1", text="Der Roboter schweißt 40 Türen."),)
+    line = ("Der Roboter schweißt 40 Türen, ganz ohne Pause.", [1], 1)
+    world = World(tmp_path, script(line), claims=claims)
+    assert said(await write(await world.begin(intent=intent(language="de")))) == [line[0]]
 
 
 async def test_a_line_that_cannot_be_checked_fails(tmp_path: Path) -> None:
@@ -217,6 +352,83 @@ async def test_a_persons_words_that_say_too_much_hold_the_video_and_stay(tmp_pat
     assert world.writer.asked("script") == []
 
 
+async def person_says(folder: Path, text: str, **change: Any) -> Step:
+    world = World(folder, script((OWN, [1], 1), (FACTS_OWN, [2], 2)), claims=(PLAN, FACT))
+    at = await world.begin()
+    video = await write(at)
+    await persons_change(at, SetLine(line_id=video.lines[0].line_id, text=text, **change))
+    return at
+
+
+async def persons_change(at: Step, *changes: Any) -> None:
+    now = await at.video()
+    await at.store.change(now.production_id, expected_revision=now.revision, changes=changes, changed_by="owner")
+
+
+async def test_a_person_answers_for_their_own_words_about_what_is_not_settled(tmp_path: Path) -> None:
+    mine = "Weld News writes that Acme expects to replace 300 welders with robots by 2030."
+    at = await person_says(tmp_path, mine)
+    with pytest.raises(Held) as held:
+        await write(at)
+    assert str(held.value) == (
+        f"Line 1 is about something that is not settled, which can only be said in these words: “{OWN}” "
+        "Take them, or confirm that you answer for your own."
+    )
+    await persons_change(at, ConfirmWords(line_id="line-1", text=mine))
+    assert said(await write(at))[0] == mine
+    # It counts for this text only.
+    await persons_change(at, SetLine(line_id="line-1", text=mine.replace("300", "all")))
+    with pytest.raises(Held, match="not settled"):
+        await write(at)
+
+
+@pytest.mark.parametrize(
+    ("text", "why"),
+    [
+        ("Weld News writes that Acme expects to replace 900 welders.", "the number 900"),
+        ("Acme expects to replace 300 welders.", "does not say that this comes from Weld News"),
+    ],
+)
+async def test_whoever_answers_for_their_words_cannot_bring_in_what_no_claim_says(
+    tmp_path: Path, text: str, why: str
+) -> None:
+    at = await person_says(tmp_path, text)
+    await persons_change(at, ConfirmWords(line_id="line-1", text=text))
+    with pytest.raises(Held, match=why):
+        await write(at)
+
+
+async def test_a_claims_own_words_need_nobody_to_answer_for_them(tmp_path: Path) -> None:
+    at = await person_says(tmp_path, "Look at this.", claim_ids=())
+    await write(at)
+    await persons_change(at, SetLine(line_id="line-1", text=OWN, claim_ids=("c1",)))
+    assert said(await write(at))[0] == OWN
+
+
+async def test_the_makers_lines_follow_when_sources_come_to_disagree(tmp_path: Path) -> None:
+    world = World(tmp_path, GOOD)
+    at = await world.begin()
+    await write(at)
+    told_now = brief_claim("c2", CLAIMS[1].text, "en", said_by="Weld News", is_disputed=True)
+    world.bench.claims.claims = (CLAIMS[0], told_now)  # type: ignore[attr-defined]
+    with pytest.raises(Held, match="What line 2 tells is not settled any more, so plan the video again."):
+        await check_lines(at, await at.video(), await world.bench.claims.of(await at.video()))
+    assert said(await write(at))[1] == f"Sources disagree about this: {FACTS_OWN}"
+
+
+async def test_a_chosen_take_that_says_other_words_holds_the_video(tmp_path: Path) -> None:
+    """As in a video that was stored before such a choice was refused."""
+    world = World(tmp_path, GOOD)
+    at = await world.begin()
+    video = await write(at)
+    older = take(video, "line:line-1", "a" * 64, order=VoiceOrder(text="It took 14 hours.", language="en"))
+    at.store._takes[older.take_id] = older  # type: ignore[attr-defined]
+    line = video.lines[0].model_copy(update={"chosen": older.take_id})
+    await at.save(video.model_copy(update={"lines": (line, *video.lines[1:])}))
+    with pytest.raises(Held, match="The take that was chosen for line 1 says other words than the line does now."):
+        await write(at)
+
+
 async def test_a_person_cannot_rest_a_line_on_an_unchecked_claim(tmp_path: Path) -> None:
     at, _ = await changed(tmp_path, "It took 40 hours to learn to weld.", claim_ids=("another",))
     with pytest.raises(Held, match="Line 1 rests on a claim that is not one of the brief's checked claims."):
@@ -239,14 +451,28 @@ async def test_a_claim_that_was_turned_down_since_holds_the_video(tmp_path: Path
     ("text", "said_by", "line"),
     [
         ("The plant opened.", "Reuters", "According to Reuters, the plant opened."),
-        ("Leeds has a plant.", "Reuters", "According to Reuters, Leeds has a plant."),
+        ("Leeds has a plant.", "Reuters", "According to Reuters: Leeds has a plant."),
+        ("Theo opened it.", "Reuters", "According to Reuters: Theo opened it."),
+        ("Researchers found a way.", "Reuters", "According to Reuters, researchers found a way."),
+        ("One Direction sold out.", "Reuters", "According to Reuters: One Direction sold out."),
         ("Reuters says so.", "Reuters", "Reuters says so."),
+        ("According to Reuters, it opened.", "Reuters", "According to Reuters, it opened."),
         ("The plant opened.", "", "The plant opened."),
-        ("Theo opened it.", "Reuters", "According to Reuters, Theo opened it."),
+        # A name in the words is not yet somebody who says them, and its letters are not even the name.
+        ("Nvidia's chip uses less power.", "Nvidia", "According to Nvidia: Nvidia's chip uses less power."),
+        ("The rapid charger fills a bus.", "AP", "According to AP, the rapid charger fills a bus."),
+        ("Real-time translation works.", "Time", "According to Time: Real-time translation works."),
+        ("The robot arm welds doors.", "ARM", "According to ARM, the robot arm welds doors."),
     ],
 )
 async def test_who_says_it_is_said_with_it(text: str, said_by: str, line: str) -> None:
-    assert own_words(ScriptClaim(claim_id="c", text=text, said_by=said_by)) == line
+    assert own_words(ScriptClaim(claim_id="c", text=text, said_by=said_by), "en") == line
+
+
+async def test_who_says_it_is_said_in_the_videos_language() -> None:
+    claim = ScriptClaim(claim_id="c", text="Der Roboter lernt.", said_by="Heise")
+    begins = {language: own_words(claim, language).split("Heise")[0] for language in ("de", "fr", "es", "it", "pt-BR")}
+    assert begins == {"de": "Laut ", "fr": "Selon ", "es": "Según ", "it": "Secondo ", "pt-BR": "Segundo "}
 
 
 async def test_search_phrases_are_short_and_at_most_three() -> None:

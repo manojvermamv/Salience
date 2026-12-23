@@ -11,6 +11,7 @@ from salience.studio.bench import Bench, Step, Waits
 from salience.studio.contracts import Tool
 from salience.studio.edit.ffmpeg import Media
 from salience.studio.files import StudioFiles
+from salience.studio.own_words import BriefClaim, brief_claim
 from salience.studio.production import Production
 from salience.studio.pulse import Pulse
 from salience.studio.router import InMemoryRests, Router, ToolRests
@@ -33,13 +34,13 @@ class GivenClaims:
     def __init__(self, *claims: ScriptClaim) -> None:
         self.claims = claims
 
-    async def of(self, video: Production) -> tuple[ScriptClaim, ...]:
-        return self.claims
-
-
-def drops_reserve(said: str, stated: str) -> bool:
-    """A small stand-in for the real rule: it knows accusing and expecting."""
-    return any(word in said.casefold() and word not in stated.casefold() for word in ("accuse", "expects"))
+    async def of(self, video: Production) -> tuple[BriefClaim, ...]:
+        """As the real ones come, with what each holds back."""
+        language = video.intent.language
+        return tuple(
+            one if isinstance(one, BriefClaim) else brief_claim(one.claim_id, one.text, language, said_by=one.said_by)
+            for one in self.claims
+        )
 
 
 def media() -> Media:
@@ -71,7 +72,6 @@ def bench(
         folder=folder / "work",
         clock=clock,
         waits=waits,
-        drops_reserve=drops_reserve,
     )
 
 

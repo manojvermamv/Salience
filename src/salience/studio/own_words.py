@@ -1,0 +1,126 @@
+"""How a checked claim is told: in its own words, with who says it, and whole or not at all.
+
+A claim that holds something back is a plan, a fear, hearsay, or says that somebody did wrong. A small model takes that
+for the plain fact, so such a claim is told in no words but its own, and nothing else in the video may speak of it.
+"""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+from collections.abc import Iterable, Sequence
+
+from salience.research.blame import names_a_wrong
+from salience.research.reserve import has_reserve
+from salience.research.reserve_marks import SMALL_WORDS
+from salience.studio.writing import ScriptClaim, _is_said_by
+
+LONGEST_LINE = 600  # letters, as `Line.text`
+
+# The words around a claim that needs its source, and before one that sources disagree about. The colon keeps the
+# claim's sentence as it is, where a comma would change the order of its words or need a small first letter.
+_TOLD: dict[str, tuple[str, str]] = {
+    "en": ("According to {who}: {text}", "Sources disagree about this: {text}"),
+    "de": ("Laut {who}: {text}", "Darüber sind sich die Quellen nicht einig: {text}"),
+    "fr": ("Selon {who} : {text}", "Les sources ne sont pas d'accord sur ce point : {text}"),
+    "es": ("Según {who}: {text}", "Las fuentes no coinciden en esto: {text}"),
+    "it": ("Secondo {who}: {text}", "Le fonti non sono d'accordo su questo: {text}"),
+    "pt": ("Segundo {who}: {text}", "As fontes não concordam sobre isto: {text}"),
+}
+# How an English sentence can begin with a word that is no name, so that it loses its capital after a comma. After any
+# but the first three a capital means that a name begins there: "One Direction".
+_PLAIN_OPENING = re.compile(
+    r"(?:The|An?)\b|(?:It|Its|This|These|Those|That|They|Their|There|He|His|She|Her|We|Our|You|Your|Some|Many|Most|More"
+    r"|Few|Fewer|Less|All|Both|Each|Every|No|None|Nobody|Several|Another|Any|Only|Just|About|Around|Almost|Nearly|In|On"
+    r"|At|By|For|From|With|Without|Within|Between|Before|After|During|Since|Until|While|When|Where|If|Because|Although"
+    r"|As|Through|Across|Despite|Instead|One|Two|Three|Four|Five|Six|Seven|Eight|Nine|Ten|Half|People|Researchers"
+    r"|Scientists|Engineers|Workers|Experts|Officials|Companies|Prices)\b(?!\s+[A-Z])"
+)
+_WORD = re.compile(r"\w+")
+_SMALL = frozenset(word for listed in SMALL_WORDS.values() for word in listed.split())
+_STEM = 4  # letters that "replace", "replaced" and "replacing" share
+# What speaks of the claim before it, and takes something away from that: "The company denies this."
+_POINTS_BACK = re.compile(
+    r"^(?:this|that|these|those|such|neither|either|so|but|however|yet|still|instead|it|they|he|she)\b"
+    r"|\b(?:this|that|these|those|it|them)(?=\s*[.,;:!?]|$)"
+    r"|\b(?:den(?:y|ies|ied)|reject\w*|disput\w+|contest\w*|refut\w+|contradict\w*)"
+    r" the (?:claims?|accusations?|allegations?|charges?|reports?|findings?)\b",
+    re.IGNORECASE,
+)
+_TAKES_BACK = re.compile(
+    r"\b(?:not|never|no|only|cannot|\w+n['’]t|wrong|false|untrue|mistaken|but|however|den(?:y|ies|ied)|reject\w*"
+    r"|disput\w+|contest\w*|refut\w+|contradict\w*|doubt\w*|unclear|withdr\w+)\b",
+    re.IGNORECASE,
+)
+
+
+class BriefClaim(ScriptClaim):
+    """A checked claim, with what the maker has to know to tell it rightly. The writer is not told these."""
+
+    holds_back: bool = False  # it may only be said in its own words
+    is_disputed: bool = False  # sources disagree about it, and a person kept it all the same
+
+
+def brief_claim(claim_id: str, text: str, language: str, *, said_by: str = "", is_disputed: bool = False) -> BriefClaim:
+    """Whether it holds something back is worked out here, once for all who tell it."""
+    return BriefClaim(
+        claim_id=claim_id,
+        text=text,
+        said_by=said_by,
+        holds_back=is_disputed or has_reserve(text) or names_a_wrong(text, language),
+        is_disputed=is_disputed,
+    )
+
+
+def can_be_told_in(language: str) -> bool:
+    """Whether it is known how to say in this language whose word something is."""
+    return _plain(language) in _TOLD
+
+
+def own_words(claim: ScriptClaim, language: str) -> str:
+    """The claim as a line. It can be longer than a line may be."""
+    told_by, disagree = _TOLD.get(_plain(language), _TOLD["en"])
+    text = claim.text
+    if claim.said_by and not _is_said_by(claim.said_by, text):
+        if _plain(language) == "en" and _PLAIN_OPENING.match(text):
+            text = f"According to {claim.said_by}, {text[0].lower()}{text[1:]}"
+        else:
+            text = told_by.format(who=claim.said_by, text=text)
+    return disagree.format(text=text) if isinstance(claim, BriefClaim) and claim.is_disputed else text
+
+
+def speaks_of(text: str, claim: ScriptClaim) -> bool:
+    """Whether at least half of what a claim is about is in a text, in whatever form its words have there."""
+    about = _content(claim.text)
+    return bool(about) and 2 * len(about & _content(text)) >= len(about)
+
+
+def _content(text: str) -> set[str]:
+    """The words that say what a text is about. Its numbers only count beside too few of them: whoever tells a plan as
+    done leaves the numbers out first."""
+    found = {word for word in _WORD.findall(unicodedata.normalize("NFC", text).casefold()) if word not in _SMALL}
+    numbers = {word for word in found if word.isdigit()}
+    words = {word.removesuffix("s")[:_STEM] for word in found - numbers if len(word) > 2}
+    return words if len(words) > 2 else words | numbers
+
+
+def told_together(claims: Sequence[ScriptClaim]) -> list[tuple[str, ...]]:
+    """The ids of claims that are only fair together: one, and what is said against it right after it."""
+    groups: list[tuple[str, ...]] = []
+    for before, claim in zip(claims, claims[1:], strict=False):
+        if _POINTS_BACK.search(claim.text) and _TAKES_BACK.search(claim.text):
+            if groups and groups[-1][-1] == before.claim_id:
+                groups[-1] += (claim.claim_id,)
+            else:
+                groups.append((before.claim_id, claim.claim_id))
+    return groups
+
+
+def unfair_alone(told: Iterable[str], claims: Sequence[ScriptClaim]) -> frozenset[str]:
+    """The claims among those told that must not be, since what belongs to them is missing."""
+    there = set(told)
+    return frozenset(one for group in told_together(claims) if not set(group) <= there for one in group)
+
+
+def _plain(language: str) -> str:
+    return re.split(r"[-_]", language)[0].casefold()

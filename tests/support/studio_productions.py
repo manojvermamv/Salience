@@ -7,8 +7,17 @@ from typing import Any
 from uuid import uuid4
 
 from salience.intelligence.video_intent import VideoIntent
-from salience.studio.contracts import Character, Charge, Option, ShotOrder, ToolCard
-from salience.studio.production import Line, MusicPart, Production, Shot, Take, TakeState, VideoSettings
+from salience.studio.contracts import Character, Charge, Option, Order, ShotOrder, ToolCard, VoiceOrder
+from salience.studio.production import (
+    Line,
+    MusicPart,
+    Production,
+    Shot,
+    Take,
+    TakeState,
+    VideoSettings,
+    line_part,
+)
 from support.studio_tools import FREE, PAID
 
 START = datetime(2026, 12, 23, 12, tzinfo=UTC)
@@ -89,6 +98,11 @@ def option(micros: int = 0) -> Option:
     return Option(settings={"model": "small"}, price_micros=micros)
 
 
+def _order_for(video: Production, part: str) -> Order:
+    said = next((line.text for line in video.lines if line_part(line.line_id) == part), None)
+    return ORDER if said is None else VoiceOrder(text=said, language=video.intent.language)
+
+
 def take(
     of: Production, part: str, recipe: str, state: TakeState = "ready", *, minutes: int = 0, **changes: Any
 ) -> Take:
@@ -101,7 +115,7 @@ def take(
         "tool_id": "free-maker",
         "tool_version": "1",
         "tool_name": "Free maker",
-        "order": ORDER,
+        "order": _order_for(of, part),
         "option": option(),
         "state": state,
         "price_micros": 0,

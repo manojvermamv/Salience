@@ -25,12 +25,12 @@ from salience.studio.contracts import Ability, Job, Option, Order, Tool, ToolBro
 from salience.studio.edit.ffmpeg import Media
 from salience.studio.files import StudioFiles
 from salience.studio.money import DRY_RUN, NOT_APPROVED, spent_micros
+from salience.studio.own_words import BriefClaim
 from salience.studio.production import Production, Take, VideoSettings
 from salience.studio.pulse import Pulse, heard_by
 from salience.studio.router import Choice, PassedOver, Router, ToolRests, ToolRules, _dollars
 from salience.studio.store import StudioStore
 from salience.studio.toolbox import Toolbox
-from salience.studio.writing import ScriptClaim
 
 _LONGEST_START_SECONDS = 600.0
 _START_ROOM_SECONDS = 15.0  # a tool's own limit comes first, since it can say more
@@ -71,7 +71,7 @@ class SaysNo(Trouble):
 
 
 class BriefClaims(Protocol):
-    async def of(self, video: Production) -> tuple[ScriptClaim, ...]:
+    async def of(self, video: Production) -> tuple[BriefClaim, ...]:
         """The checked claims of the video's brief, in the brief's order. `said_by` is set only where a line that uses
         the claim has to say who says it."""
         ...
@@ -90,13 +90,6 @@ class Waits:
     file: tuple[float, ...] = (0.2, 1.0, 3.0, 10.0)  # for a file that another worker's tool is still writing
 
 
-def drops_reserve(said: str, stated: str) -> bool:
-    """Whether a text only accuses, expects, denies or the like, and a statement gives that as plain fact."""
-    from salience.research import reserve
-
-    return bool(reserve.drops_reserve(said, stated))
-
-
 @dataclass(frozen=True)
 class Bench:
     """One for as long as the worker runs, since it knows what this process is doing with each take."""
@@ -111,7 +104,6 @@ class Bench:
     folder: Path  # for work in progress and kept cuts; never for the only copy of anything
     clock: Callable[[], datetime] = utcnow  # wall time, as the store's times are
     waits: Waits = Waits()
-    drops_reserve: Callable[[str, str], bool] = drops_reserve
     # By take, so that no two in this process follow one at once. They go with the last one who needs them.
     locks: WeakValueDictionary[str, asyncio.Lock] = field(default_factory=WeakValueDictionary)
     # Footage that a shot has picked and not claimed yet: by production, which part has which item.

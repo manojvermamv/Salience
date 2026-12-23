@@ -1,72 +1,73 @@
 """What is said and what is seen, written from the brief's checked claims.
 
-Every line rests on claims or states no fact. Code looks for numbers and names that a line did not get from its claims,
-and the writer is asked apart whether the line says more than they do. A line that fails twice says its claim's own
-words. Words that a person changed are checked in the same way but never replaced: then the video is held.
+Every line rests on claims or states no fact. A claim that holds something back is told in its own words, which code
+puts there, and no other line may speak of it. For the rest, code looks for numbers and names that a line did not get
+from its claims, and the writer is asked apart whether the line says more than they do. A line that fails twice says
+its claims' own words.
+
+Words that a person wrote are checked in the same way and never replaced: then the video is held.
 """
 
 from __future__ import annotations
 
 import math
 import re
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
-from typing import Literal
 
-from pydantic import BaseModel, ValidationError
-
-from salience.studio.bench import Held, SaysNo, Step, Trouble
-from salience.studio.contracts import WriterOrder
+from salience.studio.bench import Held, SaysNo, Step
+from salience.studio.jobs import part_name
+from salience.studio.line_checks import (
+    MOST_CLAIMS,
+    added,
+    capitals_are_names,
+    check_lines,
+    line_fault,
+    persons_lines,
+)
+from salience.studio.own_words import LONGEST_LINE, BriefClaim, can_be_told_in, own_words, speaks_of, unfair_alone
 from salience.studio.production import (
     SHORTEST_SHOT_SECONDS,
-    ChangeRecord,
     Line,
     MusicPart,
     Production,
-    SetLine,
     Shot,
     VideoSettings,
+    line_part,
 )
+from salience.studio.search import ask_writer, search_words, shortened, tidy
 from salience.studio.writing import (
-    SameMeaningAnswer,
-    SameMeaningGiven,
+    WORDS_A_SECOND,
     ScriptAnswer,
-    ScriptClaim,
     ScriptGiven,
     ScriptLine,
     ScriptShot,
-    SearchWordsAnswer,
-    SearchWordsGiven,
     ShortenAnswer,
     ShortenGiven,
-    WORDS_A_SECOND,
     check_script,
 )
 
-_MOST = 12  # actions and claims that a writer takes at once
-_LONGEST_LINE = 600
+_MOST_ACTIONS = 12  # that a writer takes at once
+_LONGEST_HEADLINE = 200
 _LONGEST_SHOT_SECONDS = 10.0  # footage without a cut is rarely longer
-_PHRASES, _PHRASE_WORDS = 3, 3
-# How an English sentence can begin with a word that is no name, so that it loses its capital after "According to".
-_PLAIN_OPENING = re.compile(r"(?:The|A|An|It|Its|This|These|Those|That|In|On|At|By|For|From|More|Most|Many|Some)\b")
-_SMALL_WORDS = frozenset(
-    "a an and are as at be being by for from her his in into is it its of on or over some that the their them they "
-    "this to under up while who with".split()
-)
-
-Task = Literal["script", "same_meaning", "search_words", "shorten"]
 
 
 async def write(step: Step) -> Production:
     """The video with its lines and shots. When it has them already, only what a person changed is checked."""
     video = await step.video()
+    if not can_be_told_in(video.intent.language):
+        raise Held(
+            "Videos can be made in English, German, French, Spanish, Italian and Portuguese so far. "
+            "In any other language it could not be said rightly whose word something is."
+        )
     claims = await step.bench.claims.of(video)
     if video.shots:
+        video = await _with_claims_as_told_now(step, video, claims)
         await check_lines(step, video, claims)
         return video
     given = _given(video, claims)
     async with step.scratch() as folder:
-        script = await _script(step, video, given, folder)
+        script = await _script(step, video, given, claims, folder)
         script = _split_long_shots(script, video.intent.duration_seconds)
         shots = []
         for number, shot in enumerate(script.shots, 1):
@@ -78,7 +79,7 @@ async def write(step: Step) -> Production:
             line_id=f"line-{number}",
             shot_id=shots[line.shot - 1].shot_id,
             text=line.text,
-            claim_ids=tuple(given.claims[claim - 1].claim_id for claim in line.claims),
+            claim_ids=tuple(claims[claim - 1].claim_id for claim in line.claims),
         )
         for number, line in enumerate(script.lines, 1)
     )
@@ -87,19 +88,19 @@ async def write(step: Step) -> Production:
     return await step.save(video.model_copy(update=new))
 
 
-def _given(video: Production, claims: Sequence[ScriptClaim]) -> ScriptGiven:
+def _given(video: Production, claims: Sequence[BriefClaim]) -> ScriptGiven:
     intent, settings = video.intent, video.settings
     if not claims:
         raise Held("The brief has no checked claims, so there is nothing that this video may say.")
     actions = intent.required_actions or (video.topic,)
-    if len(actions) > _MOST:
-        raise Held(f"The goal asks for {len(actions)} actions, and one video can show at most {_MOST}.")
+    if len(actions) > _MOST_ACTIONS:
+        raise Held(f"The goal asks for {len(actions)} actions, and one video can show at most {_MOST_ACTIONS}.")
     return ScriptGiven(
         topic=video.topic,
         objective=shortened(intent.objective, 600),
         audience=intent.audience,
         actions=actions,
-        claims=tuple(claims[:_MOST]),
+        claims=tuple(claims[:MOST_CLAIMS]),
         seconds=intent.duration_seconds if intent.duration_seconds <= 600 else 600,
         style=shortened(style_of(settings, intent.visual_style), 400),
         pace=settings.pace,
@@ -110,78 +111,36 @@ def style_of(settings: VideoSettings, visual_style: str) -> str:
     return ", ".join(filter(None, [visual_style.replace("_", " "), settings.look]))
 
 
-# --- Asking the writer
-
-
-async def _ask[Answer: BaseModel](
-    step: Step, video: Production, task: Task, given: BaseModel, shape: type[Answer], folder: Path
-) -> Answer:
-    order = WriterOrder(task=task, given=given.model_dump(mode="json"), language=video.intent.language)
-    job = await step.ask(order, video.settings, folder)
-    try:
-        return shape.model_validate(job.answer)
-    except ValidationError:
-        raise SaysNo("The writer gave an answer that could not be understood.") from None
-
-
-async def _script(step: Step, video: Production, given: ScriptGiven, folder: Path) -> ScriptAnswer:
+async def _script(
+    step: Step, video: Production, given: ScriptGiven, claims: Sequence[BriefClaim], folder: Path
+) -> ScriptAnswer:
     """The writer's script when all of it is right, and after a second try the script with its faults mended."""
     answer: ScriptAnswer | None = None
     bad: list[bool] = []
+    language = video.intent.language
     for again in ("", " again"):
         await step.pulse.doing(f"Writing the script{again}.")
         try:
-            answer = await _ask(step, video, "script", given, ScriptAnswer, folder)
+            answer = await ask_writer(step, video, "script", given, ScriptAnswer, folder)
         except SaysNo:
             continue
+        answer = answer.model_copy(update={"lines": _with_own_words(answer.lines, claims, language)})
         await step.pulse.doing("Checking every line against its claims.")
-        bad = [await line_fault(step, video, line, given.claims, folder) is not None for line in answer.lines]
-        if not any(bad) and not _shape_faults(given, answer) and _headline_is_right(given, answer.headline):
-            return answer
-    return _in_the_claims_words(given) if answer is None else _mended(given, answer, bad)
-
-
-# --- Checking
-
-
-async def line_fault(
-    step: Step, video: Production, line: ScriptLine, claims: Sequence[ScriptClaim], folder: Path
-) -> str | None:
-    """What is wrong with one line, as a sentence, or None. `line.claims` counts `claims` from 1."""
-    if not all(1 <= number <= len(claims) for number in line.claims):
-        return "It rests on a claim that is not in the brief."
-    mine = [claims[number - 1] for number in line.claims]
-    # Everything else about this script is right, so whatever is found is about the line.
-    alone = ScriptGiven(
-        topic=video.topic,
-        objective="",
-        audience="",
-        actions=("Anything",),
-        claims=tuple(mine) or (ScriptClaim(claim_id="none", text="Nothing"),),
-        seconds=600,
-    )
-    numbers = tuple(range(1, len(mine) + 1))
-    script = ScriptAnswer(
-        headline="",
-        lines=(ScriptLine(text=line.text, claims=numbers, shot=1),),
-        shots=(ScriptShot(action=1, wanted="Anything", search=()),),
-    )
-    found = check_script(alone, script)
-    if found:
-        return found[0].replace("Line 1 ", "It ", 1)
-    if any(line.text in (own_words(claim), claim.text) for claim in mine):
-        return None
-    if any(step.bench.drops_reserve(claim.text, line.text) for claim in mine):
-        # A small model takes an accusation or a plan for the deed itself, so its own yes is not enough.
-        return "It gives as a fact what its claim only accuses, expects, plans, denies or makes depend on something."
-    given = SameMeaningGiven(line=line.text, claims=tuple(_as_said(claim) for claim in mine))
-    try:
-        answer = await _ask(step, video, "same_meaning", given, SameMeaningAnswer, folder)
-    except SaysNo:
-        return "It could not be checked against its claims."
-    if answer.adds_nothing:
-        return None
-    return shortened(f"It says more than its claims do: {answer.added or 'something that they do not say'}.", 300)
+        bad = [await line_fault(step, video, line, claims, folder) is not None for line in answer.lines]
+        if not any(bad) and not _shape_faults(given, answer):
+            break
+    if answer is None:
+        answer = _in_the_claims_words(given, claims, language)
+    elif any(bad) or _shape_faults(given, answer):
+        answer = _mended(given, answer, bad, claims, language)
+    lines = _fair(answer.lines, claims)
+    if not any(line.claims for line in lines):
+        whole = given.model_copy(update={"actions": tuple(shot.wanted for shot in answer.shots)})
+        lines = _fair(_in_the_claims_words(whole, claims, language).lines, claims)
+    if not lines:
+        raise Held("None of the brief's claims can be told in this video: each is too long, or unfair when it is alone.")
+    headline = await _headline(step, video, answer.headline, claims, folder)
+    return answer.model_copy(update={"lines": lines, "headline": headline})
 
 
 def _shape_faults(given: ScriptGiven, answer: ScriptAnswer) -> bool:
@@ -194,81 +153,81 @@ def _shape_faults(given: ScriptGiven, answer: ScriptAnswer) -> bool:
     )
 
 
-def _headline_is_right(given: ScriptGiven, headline: str) -> bool:
-    script = ScriptAnswer(
-        headline=headline,
-        lines=(ScriptLine(text=given.topic, claims=(), shot=1),),
-        shots=tuple(ScriptShot(action=n, wanted=a, search=()) for n, a in enumerate(given.actions, 1)),
+async def _headline(
+    step: Step, video: Production, headline: str, claims: Sequence[BriefClaim], folder: Path
+) -> str:
+    """The writer's headline when it says no more than the claims that may be told freely, or else the topic. None at
+    all when even that speaks of something that is held back: it is the largest lettering, and has no room for who
+    says so."""
+    topic = shortened(video.topic, _LONGEST_HEADLINE)
+    held = [claim for claim in claims if claim.holds_back]
+    for text in dict.fromkeys((headline.strip(), topic)):
+        if not text or any(speaks_of(text, claim) for claim in held):
+            continue
+        if text == topic:
+            return topic
+        free = [claim for claim in claims if not claim.holds_back][:MOST_CLAIMS]
+        if free and _has_nothing_new(video, text, free) and await added(step, video, text, free, folder) is None:
+            return text
+    return ""
+
+
+def _has_nothing_new(video: Production, headline: str, claims: Sequence[BriefClaim]) -> bool:
+    """Whether every number and name of a headline is in the claims. Everything else about this script is right."""
+    given = ScriptGiven(
+        topic=video.topic, objective="", audience="", actions=("Anything",), claims=tuple(claims), seconds=600
     )
-    return not check_script(given.model_copy(update={"seconds": 600}), script)
+    lines = (ScriptLine(text=video.topic, claims=(), shot=1),)
+    script = ScriptAnswer(headline=headline, lines=lines, shots=(ScriptShot(action=1, wanted="Anything", search=()),))
+    return not check_script(given, script, finds_names=capitals_are_names(video))
 
 
-async def check_lines(step: Step, video: Production, claims: Sequence[ScriptClaim]) -> None:
-    """Hold the video when a line rests on a claim that does not stand, or when a person's words say too much."""
-    numbers = {claim.claim_id: number for number, claim in enumerate(claims, 1)}
-    persons = persons_lines(await step.store.changes(video.production_id))
-    async with step.scratch() as folder:
-        for number, line in enumerate(video.lines, 1):
-            if not set(line.claim_ids) <= numbers.keys():
-                raise Held(f"Line {number} rests on a claim that is not one of the brief's checked claims.")
-            if line.line_id not in persons:
-                continue
-            await step.pulse.doing(f"Checking the changed line {number}.")
-            script_line = ScriptLine(text=line.text, claims=tuple(numbers[one] for one in line.claim_ids), shot=1)
-            fault = await line_fault(step, video, script_line, claims, folder)
-            if fault is not None:
-                raise Held(f"Line {number} cannot be said as it was changed. {fault}")
+# --- The claims' own words
 
 
-def persons_lines(changes: Iterable[ChangeRecord]) -> frozenset[str]:
-    """The lines whose words, or what they rest on, a person set."""
-    return frozenset(
-        record.change.line_id
-        for record in changes
-        if isinstance(record.change, SetLine)
-        and (record.change.text is not None or record.change.claim_ids is not None)
-    )
+def _with_own_words(
+    lines: Sequence[ScriptLine], claims: Sequence[BriefClaim], language: str
+) -> tuple[ScriptLine, ...]:
+    """The lines, with one in its own words for each claim of a line that rests on something held back."""
+    told: list[ScriptLine] = []
+    for line in lines:
+        mine = [number for number in line.claims if 1 <= number <= len(claims)]
+        if any(claims[number - 1].holds_back for number in mine):
+            told += _each_in_its_own(mine, claims, language, line.shot, told)
+        else:
+            told.append(line)
+    return tuple(told)
 
 
-# --- When the writer fails
+def _each_in_its_own(
+    numbers: Iterable[int], claims: Sequence[BriefClaim], language: str, shot: int, told: Sequence[ScriptLine]
+) -> list[ScriptLine]:
+    """A line for each of these claims that no line tells yet. One that is too long for a line is not told."""
+    known = {number for line in told for number in line.claims}
+    texts = {number: own_words(claims[number - 1], language) for number in dict.fromkeys(numbers) if number not in known}
+    return [
+        ScriptLine(text=text, claims=(number,), shot=shot)
+        for number, text in texts.items()
+        if len(text) <= LONGEST_LINE
+    ]
 
 
-def own_words(claim: ScriptClaim) -> str:
-    """A claim as a line: its own words, with who says it when that has to be said."""
-    if not claim.said_by or claim.said_by.casefold() in claim.text.casefold():
-        return claim.text
-    text = claim.text
-    if _PLAIN_OPENING.match(text):
-        text = text[0].lower() + text[1:]
-    return f"According to {claim.said_by}, {text}"
-
-
-def _as_said(claim: ScriptClaim) -> str:
-    """A claim with who says it before it, so that the name in a line does not count as something it added."""
-    if not claim.said_by or claim.said_by.casefold() in claim.text.casefold():
-        return claim.text
-    return f"{claim.said_by} says: {claim.text}"[:_LONGEST_LINE]
-
-
-def _in_the_claims_words(given: ScriptGiven) -> ScriptAnswer:
+def _in_the_claims_words(given: ScriptGiven, claims: Sequence[BriefClaim], language: str) -> ScriptAnswer:
     """A script without a writer: the actions as they were asked for, and as many claims as there is time to say."""
     room = given.seconds * WORDS_A_SECOND
-    told: list[tuple[str, int]] = []
-    for number, claim in enumerate(given.claims, 1):
-        text = own_words(claim)
-        needs = len(text.split())
-        if len(text) <= _LONGEST_LINE and (needs <= room or not told):
-            told.append((text, number))
+    told: list[ScriptLine] = []
+    for line in _each_in_its_own(range(1, len(claims[:MOST_CLAIMS]) + 1), claims, language, 1, ()):
+        needs = len(line.text.split())
+        if needs <= room or not told:
+            told.append(line)
             room -= needs
+    if not told:
+        raise Held("None of the brief's claims is short enough to be said in one line.")
     shots = _one_for_each_action(given, ())
-    return ScriptAnswer(
-        headline=shortened(given.topic, 200),
-        lines=tuple(
-            ScriptLine(text=text, claims=(number,), shot=at * len(shots) // len(told) + 1)
-            for at, (text, number) in enumerate(told)
-        ),
-        shots=shots,
+    lines = tuple(
+        line.model_copy(update={"shot": at * len(shots) // len(told) + 1}) for at, line in enumerate(told)
     )
+    return ScriptAnswer(headline="", lines=lines, shots=shots)
 
 
 def _one_for_each_action(given: ScriptGiven, written: Sequence[ScriptShot]) -> tuple[ScriptShot, ...]:
@@ -279,54 +238,89 @@ def _one_for_each_action(given: ScriptGiven, written: Sequence[ScriptShot]) -> t
     )
 
 
-def _mended(given: ScriptGiven, answer: ScriptAnswer, bad: Sequence[bool]) -> ScriptAnswer:
+def _mended(
+    given: ScriptGiven, answer: ScriptAnswer, bad: Sequence[bool], claims: Sequence[BriefClaim], language: str
+) -> ScriptAnswer:
     """The script with the claims' own words for every bad line, and with one shot for each action when the shots do
-    not show the actions in order."""
+    not show the actions in order. It can come back without any line that tells a claim."""
     shots, over = answer.shots, [line.shot for line in answer.lines]
     if _shape_faults(given, answer) or len(shots) * SHORTEST_SHOT_SECONDS > given.seconds:
         shots = _one_for_each_action(given, answer.shots)
         shown = {number: shot.action for number, shot in enumerate(answer.shots, 1)}
         over = [min(max(1, shown.get(shot, 1)), len(shots)) for shot in over]
-    told = {claim for line, is_bad in zip(answer.lines, bad, strict=True) if not is_bad for claim in line.claims}
+    good = [line for line, is_bad in zip(answer.lines, bad, strict=True) if not is_bad]
     lines: list[ScriptLine] = []
     reached = 1
     for line, is_bad, shot in zip(answer.lines, bad, over, strict=True):
         reached = max(reached, shot)
-        if not is_bad:
+        if is_bad:
+            numbers = [number for number in line.claims if 1 <= number <= len(claims)]
+            lines += _each_in_its_own(numbers, claims, language, reached, (*good, *lines))
+        else:
             lines.append(line.model_copy(update={"shot": reached}))
+    return answer.model_copy(update={"lines": tuple(lines), "shots": shots})
+
+
+def _fair(lines: Sequence[ScriptLine], claims: Sequence[BriefClaim]) -> tuple[ScriptLine, ...]:
+    """The lines without a claim whose answer is missing, such as what a firm denies without its denial."""
+    ids = {number: claim.claim_id for number, claim in enumerate(claims, 1)}
+    alone = unfair_alone((ids[number] for line in lines for number in line.claims), claims)
+    return tuple(line for line in lines if not any(ids[number] in alone for number in line.claims))
+
+
+async def _with_claims_as_told_now(step: Step, video: Production, claims: Sequence[BriefClaim]) -> Production:
+    """The maker's own lines brought up to date, as when sources came to disagree about a claim since they were
+    written."""
+    known, language = {claim.claim_id: claim for claim in claims}, video.intent.language
+    persons = persons_lines(await step.store.changes(video.production_id))
+    lines = []
+    for line in video.lines:
+        claim = known.get(line.claim_ids[0]) if len(line.claim_ids) == 1 and line.line_id not in persons else None
+        text = own_words(claim, language) if claim is not None and claim.holds_back else line.text
+        if text != line.text:
+            if len(text) > LONGEST_LINE:
+                raise Held(f"{part_name(video, line_part(line.line_id))} is too long to be told as it has to be now.")
+            line = line.model_copy(update={"text": text, "chosen": None})
+        lines.append(line)
+    return video if tuple(lines) == video.lines else await step.save(video.model_copy(update={"lines": tuple(lines)}))
+
+
+def not_told(video: Production, claims: Sequence[BriefClaim]) -> list[dict[str, str]]:
+    """The claims of the brief that no line tells, each with a sentence that says why, for whoever reads the plan."""
+    told = {claim_id for line in video.lines for claim_id in line.claim_ids}
+    left = []
+    for number, claim in enumerate(claims, 1):
+        if claim.claim_id in told:
             continue
-        for number in line.claims:
-            if 1 <= number <= len(given.claims) and number not in told:
-                text = own_words(given.claims[number - 1])
-                if len(text) <= _LONGEST_LINE:
-                    told.add(number)
-                    lines.append(ScriptLine(text=text, claims=(number,), shot=reached))
-                    break
-    if not any(line.claims for line in lines):
-        lines = list(_in_the_claims_words(given.model_copy(update={"actions": _wanted(shots)})).lines)
-    headline = answer.headline if _headline_is_right(given, answer.headline) else shortened(given.topic, 200)
-    return ScriptAnswer(headline=headline, lines=tuple(lines), shots=shots)
-
-
-def _wanted(shots: Sequence[ScriptShot]) -> tuple[str, ...]:
-    return tuple(shot.wanted for shot in shots)
+        if len(own_words(claim, video.intent.language)) > LONGEST_LINE:
+            why = "It is too long for one line, and is not cut."
+        elif number > MOST_CLAIMS:
+            why = f"A script is written from the first {MOST_CLAIMS} claims."
+        else:
+            why = "There was no time for it, or it is not needed here."
+        left.append({"claim_id": claim.claim_id, "text": claim.text, "why": why})
+    return left
 
 
 async def shorter(
-    step: Step, video: Production, line: Line, claims: Mapping[str, ScriptClaim], characters: int, folder: Path
+    step: Step, video: Production, line: Line, claims: Mapping[str, BriefClaim], characters: int, folder: Path
 ) -> str | None:
-    """The line in at most so many characters and with nothing added, or None when the writer cannot do that."""
+    """The line in at most so many characters and with nothing added, or None when the writer cannot do that. What is
+    held back is never put in fewer words."""
     mine = [claims[claim_id] for claim_id in line.claim_ids]
+    if any(claim.holds_back for claim in mine):
+        return None
+    numbers = {claim_id: number for number, claim_id in enumerate(claims, 1)}
     for _ in range(2):
         try:
             given = ShortenGiven(line=line.text, max_characters=characters)
-            text = (await _ask(step, video, "shorten", given, ShortenAnswer, folder)).line.strip()
+            text = (await ask_writer(step, video, "shorten", given, ShortenAnswer, folder)).line.strip()
         except SaysNo:
             return None
         if not text or len(text) >= len(line.text):
             continue
-        checked = ScriptLine(text=text, claims=tuple(range(1, len(mine) + 1)), shot=1)
-        if await line_fault(step, video, checked, mine, folder) is None:
+        checked = ScriptLine(text=text, claims=tuple(numbers[claim_id] for claim_id in line.claim_ids), shot=1)
+        if await line_fault(step, video, checked, tuple(claims.values()), folder) is None:
             return text
     return None
 
@@ -364,43 +358,3 @@ def _shot(video: Production, number: int, shot: ScriptShot, search: tuple[str, .
         seconds=max(SHORTEST_SHOT_SECONDS, video.intent.duration_seconds / shots),
         action=shot.action - 1 if video.intent.required_actions else None,
     )
-
-
-async def search_words(
-    step: Step, video: Production, wanted: str, tried: Collection[str], folder: Path
-) -> tuple[str, ...]:
-    """New words to search footage with. Empty when there are none that were not tried."""
-    given = SearchWordsGiven(wanted=wanted, tried=tuple(tried)[:40])
-    phrases: tuple[str, ...] = ()
-    try:
-        phrases = tidy((await _ask(step, video, "search_words", given, SearchWordsAnswer, folder)).phrases, tried)
-    except Trouble:
-        pass  # the wish's own words will do
-    return phrases or tidy(_pairs(wanted), tried)
-
-
-def tidy(phrases: Iterable[str], tried: Collection[str] = ()) -> tuple[str, ...]:
-    """At most three phrases of at most three words. A source wants all words to match, so a long one finds nothing."""
-    known = {phrase.casefold() for phrase in tried}
-    kept: dict[str, str] = {}
-    for phrase in phrases:
-        short = " ".join(phrase.split()[:_PHRASE_WORDS])[:80].strip()
-        if short and short.casefold() not in known:
-            kept.setdefault(short.casefold(), short)
-    return tuple(kept.values())[:_PHRASES]
-
-
-def without_last_words(phrases: Iterable[str], tried: Collection[str] = ()) -> tuple[str, ...]:
-    """The same phrases, each with its last word left out. Phrases of one word cannot be made any wider."""
-    return tidy([phrase.rsplit(" ", 1)[0] for phrase in phrases if " " in phrase], tried)
-
-
-def _pairs(wanted: str) -> list[str]:
-    words = [word for word in re.findall(r"[^\W\d_]+", wanted) if word.casefold() not in _SMALL_WORDS]
-    return [" ".join(words[at : at + 2]) for at in range(0, len(words), 2)]
-
-
-def shortened(text: str, most: int) -> str:
-    """At most so many characters, ending with a whole word."""
-    text = " ".join(text.split())
-    return text if len(text) <= most else text[: most + 1].rsplit(" ", 1)[0][:most]

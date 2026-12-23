@@ -13,7 +13,7 @@ from salience.studio.edit.sound import measure_sound
 from salience.studio.orders import DEFAULT_VOICE, rules_of, still_to_pay, voice_order, voices_of
 from salience.studio.production import NARRATOR, Line, Production, Take, Timeline, line_part, timeline
 from salience.studio.router import Choice
-from salience.studio.script import check_lines
+from salience.studio.line_checks import check_lines
 from salience.studio.takes import Verdict, make_take, part_made
 
 FASTEST = 1.12  # faster speech sounds hurried
@@ -151,7 +151,7 @@ def laid_out(video: Production, takes: Sequence[Take]) -> Laid:
     # The timeline counts whole pictures, so one step more can be needed than it says.
     for percent in range(round(places.speed_to_fit * 100), round(FASTEST * 100) + 1):
         faster = tuple(_faster(take, percent / 100) if take.part.startswith("line:") else take for take in takes)
-        fitting = timeline(video, faster)
+        fitting = timeline(video, faster, speed=percent / 100)
         if fitting.why_not is None:
             return Laid(fitting, percent / 100, faster)
     return Laid(places, 1.0, takes)

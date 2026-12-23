@@ -45,6 +45,7 @@ TakeState = Literal["starting", "working", "ready", "refused", "failed", "cancel
 Phrase = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
 Search = Annotated[tuple[Phrase, ...], Field(max_length=6)]
 Wanted = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=400)]
+SAYS_THE_WORDS = "says_the_words"  # the check of whether a line's take is heard as it was written
 Spoken = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=600)]
 Note = Annotated[str, StringConstraints(strip_whitespace=True, max_length=400)]
 Manner = Annotated[str, StringConstraints(strip_whitespace=True, max_length=200)]
@@ -357,6 +358,11 @@ def current_take(production: Production, part: str, takes: Sequence[Take], *, at
     )
 
 
+def says_other_words(line: Line, take: Take) -> bool:
+    """Whether a take was spoken from other words than the line has. Then plan and captions would not match the voice."""
+    return take.order.ability != "voice" or take.order.text != line.text
+
+
 # --- What a person can change
 
 
@@ -457,6 +463,15 @@ class ConfirmCharacters(_Model):
     file_sha256: Sha256
 
 
+class ConfirmWords(_Model):
+    """A person answers for their own words about a claim that holds something back, which could otherwise only be said
+    in its own. It counts for this text and no other."""
+
+    kind: Literal["confirm_words"] = "confirm_words"
+    line_id: str
+    text: Spoken
+
+
 Change = Annotated[
     SetLine
     | SetShot
@@ -469,7 +484,8 @@ Change = Annotated[
     | SetCharacter
     | SetMusic
     | SettleUnknown
-    | ConfirmCharacters,
+    | ConfirmCharacters
+    | ConfirmWords,
     Field(discriminator="kind"),
 ]
 
@@ -554,6 +570,10 @@ def _changed(production: Production, change: Change, takes: Sequence[Take]) -> P
             if not production.settings.cast:
                 raise ChangeRefused("This video has no cast, so there is nobody to confirm.")
             return production
+        case ConfirmWords():
+            if _line(production, change.line_id).text != change.text:
+                raise ChangeRefused("These are not the words that the line has now. Look at it again, then confirm it.")
+            return production
 
 
 def _given(change: BaseModel, *names: str) -> dict[str, Any]:
@@ -629,9 +649,12 @@ def _reshaped(production: Production, shot: Shot, change: SetShot) -> Shot:
 
 
 def _with_choice(production: Production, take: Take) -> Production:
-    if take.state == "refused":
+    failed = {check.name for check in take.checks if check.status == "fail"}
+    # A transcriber can mishear a good line, and a person who listened to it knows better.
+    was_misheard = take.state == "refused" and failed == {SAYS_THE_WORDS}
+    if take.state == "refused" and not was_misheard:
         raise ChangeRefused("That take did not pass its checks, so it cannot be chosen.")
-    if take.state != "ready":
+    if take.state != "ready" and not was_misheard:
         raise ChangeRefused("That take has no finished file, so it cannot be chosen.")
     try:
         part = _find(production, take.part)
@@ -640,6 +663,8 @@ def _with_choice(production: Production, take: Take) -> Production:
     if isinstance(part, Shot):
         return _with_shot(production, _unlocked(production, part).model_copy(update={"chosen": take.take_id}))
     if isinstance(part, Line):
+        if says_other_words(part, take):
+            raise ChangeRefused("That take says other words than the line does now, so it cannot be chosen.")
         return _with_line(production, part.model_copy(update={"chosen": take.take_id}))
     return production.model_copy(update={"music": part.model_copy(update={"chosen": take.take_id})})
 
@@ -728,14 +753,15 @@ class Timeline:
     speed_to_fit: float | None = None
 
 
-def timeline(production: Production, takes: Sequence[Take], *, fps: int = 30) -> Timeline:
+def timeline(production: Production, takes: Sequence[Take], *, fps: int = 30, speed: float = 1) -> Timeline:
     """Where everything is, with the takes that count now. The shots together last exactly as long as the intent says.
 
     Every shot lasts at least 1.5 seconds and as long as what is said over it. The rest of the time goes to the shots
     by their wished `seconds`, so they last exactly that when their wishes add up. The clips that are already there are
     kept inside their lengths, so that a change elsewhere does not ask for new ones. When all of them together are too
     short, one shot gets all that is missing. So a shot whose clip is shorter than its place here has to be made again:
-    that one, and any whose words need more than its clip has.
+    that one, and any whose words need more than its clip has. `speed` is how fast the lines that are not spoken yet are
+    going to be; a take says itself how long it lasts.
     """
     shots, lasts = production.shots, production.intent.duration_seconds
     if not shots:
@@ -748,7 +774,7 @@ def timeline(production: Production, takes: Sequence[Take], *, fps: int = 30) ->
             why_not=f"{len(shots)} shots of at least {SHORTEST_SHOT_SECONDS} seconds each do not fit "
             f"into {lasts} seconds.",
         )
-    speech = {line.line_id: _speech_ms(production, line, takes) for line in production.lines}
+    speech = {line.line_id: _speech_ms(production, line, takes, speed) for line in production.lines}
     over = [[speech[line.line_id][0] for line in production.lines if line.shot_id == shot.shot_id] for shot in shots]
 
     def needs(spoken: Sequence[int], pause: int, percent: int = 100) -> int:
@@ -890,14 +916,14 @@ def _shared(total: int, wishes: Sequence[Fraction], least: Sequence[int], most: 
     return [whole[n] for n in range(len(wishes))]
 
 
-def _speech_ms(production: Production, line: Line, takes: Sequence[Take]) -> tuple[int, bool]:
+def _speech_ms(production: Production, line: Line, takes: Sequence[Take], speed: float) -> tuple[int, bool]:
     """How long a line takes to say, and whether that was measured."""
     take = current_take(production, line_part(line.line_id), takes)
     if take is not None and take.seconds is not None:
         return math.ceil(round(take.seconds * 1000, 3)), True
     wide = sum(unicodedata.east_asian_width(letter) in "WF" for letter in line.text)
     words = len("".join(" " if unicodedata.east_asian_width(c) in "WF" else c for c in line.text).split())
-    return math.ceil(1000 * (words / _WORDS_A_SECOND + wide / _WIDE_LETTERS_A_SECOND)), False
+    return math.ceil(1000 * (words / _WORDS_A_SECOND + wide / _WIDE_LETTERS_A_SECOND) / speed), False
 
 
 def _at_most(frames: int, fps: int) -> float:

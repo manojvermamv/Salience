@@ -11,12 +11,12 @@ from salience.studio.approval import Approval, Planned
 from salience.studio.bench import Held, Step, Trouble
 from salience.studio.contracts import Option, Order, Plan
 from salience.studio.maker import Maker
-from salience.studio.production import Production, SetLine, VideoSettings, recipe, shot_part
+from salience.studio.production import ChooseTake, Line, Production, SetLine, VideoSettings, recipe, shot_part
 from salience.studio.store import Ending
 from salience.studio.writing import ScriptClaim
 from support.studio_bench import bench
 from support.studio_clips import needs_ffmpeg
-from support.studio_productions import CLIP, DOLLAR, ORDER, card, option
+from support.studio_productions import CLIP, DOLLAR, ORDER, card, intent, option
 from support.studio_standins import Eye, Footage, Tunes, Voice
 from support.studio_tools import PAID
 from support.studio_whole import CLAIMS, SCRIPT, Studio, wanted
@@ -161,7 +161,21 @@ async def test_missing_music_is_told_and_does_not_stop_the_plan(tmp_path: Path) 
     tunes = Tunes()
     tunes.nothing = True
     maker, step = await World(tmp_path, tunes=tunes).written()
-    assert (await maker.price(step))["music"]["differs"] == ["No music was found, so the video will have none."]
+    assert (await maker.price(step))["music"]["differs"] == [
+        "The video will have no music. Stand-in music: It has nothing for these words."
+    ]
+
+
+async def test_music_whose_source_is_down_is_not_called_missing(tmp_path: Path) -> None:
+    async def down(order: Order, out_dir: Path) -> Plan:
+        return Plan(why_not="It would not answer.", ask_again=True)
+
+    tunes = Tunes()
+    tunes.plan = down  # type: ignore[method-assign]
+    maker, step = await World(tmp_path, tunes=tunes).written()
+    assert (await maker.price(step))["music"]["differs"] == [
+        "The video will have no music. Stand-in music: It would not answer."
+    ]
 
 
 @pytest.mark.parametrize(
@@ -243,7 +257,9 @@ async def test_the_most_counts_the_dearest_tool_and_never_more_than_the_limit(tm
     assert (plan["limit_micros"], plan["most_micros"]) == (DOLLAR, DOLLAR)
 
 
-@pytest.mark.parametrize(("ask_again", "others"), [(True, [{"tool": "Dear maker", "price_micros": DOLLAR}]), (False, [])])
+@pytest.mark.parametrize(
+    ("ask_again", "others"), [(True, [{"tool": "Dear maker", "price_micros": DOLLAR}]), (False, [])]
+)
 async def test_a_tool_that_cannot_say_its_price_now_may_still_take_all_that_one_item_may_cost(
     tmp_path: Path, ask_again: bool, others: list[Any]
 ) -> None:
@@ -296,8 +312,103 @@ async def test_words_that_are_too_long_are_shortened_before_anyone_says_yes(tmp_
 async def test_a_little_too_long_is_left_to_faster_speech(tmp_path: Path) -> None:
     maker, step = await long(tmp_path, 15)  # 12.5 seconds, and the writer cannot shorten it
     before = said(await step.video())
-    await maker.price(step)
+    plan = await maker.price(step)
     assert said(await step.video()) == before
+    # Whoever says yes to the words is told how they will be spoken.
+    assert plan["speech_speed"] == 1.05
+    assert plan["notes"] == ["Speech will be 5% faster than normal, so that all of it fits."]
+
+
+async def test_shots_that_can_never_fit_cost_no_line(tmp_path: Path) -> None:
+    """9 shots need 13.5 seconds, however little is said over them."""
+    world = World(tmp_path)
+    actions = tuple(f"Action number {number}" for number in range(1, 10))
+    world.studio.writer.answers["script"] = {
+        **SCRIPT,
+        "shots": [{"action": number, "wanted": one, "search": ["x"]} for number, one in enumerate(actions, 1)],
+    }
+    maker, step = await world.written(intent=intent(required_actions=actions))
+    before = said(await step.video())
+    with pytest.raises(Held, match="9 shots of at least 1.5 seconds each do not fit into 12 seconds."):
+        await maker.price(step)
+    assert said(await step.video()) == before and world.studio.writer.asked("shorten") == []
+
+
+FOUR = (
+    "The arm learned to weld in 40 hours now.",
+    "The plant in Leeds uses twelve arms every day.",
+    "Each arm welds a door in nine seconds.",
+    "People check every tenth door by hand.",
+)
+
+
+async def spoken_before(folder: Path, longer: str, seconds: int = 14) -> tuple[Maker, Step, World, tuple[Line, ...]]:
+    """Four lines spoken for money. Then a person chose the take of line 3, and made line 1 longer."""
+    world = World(folder, voice=Voice("paid-voice", charge=PAID))
+    claims = tuple(ScriptClaim(claim_id=f"c{number}", text=text) for number, text in enumerate(FOUR, 1))
+    world.studio.writer.answers["script"] = {
+        **SCRIPT,
+        "lines": [{"text": text, "claims": [n], "shot": 1 if n < 3 else 2} for n, text in enumerate(FOUR, 1)],
+    }
+    maker, step = await world.written(claims=claims, intent=intent(duration_seconds=seconds), **paid(DOLLAR))
+    await maker.price(step)
+    await maker.speak(step)
+    chosen = next(take for take in await step.takes() if take.part == "line:line-3")
+    video = await step.store.change(
+        step.production_id,
+        expected_revision=(await step.video()).revision,
+        changes=[ChooseTake(take_id=chosen.take_id), SetLine(line_id="line-1", text=longer)],
+        changed_by="owner",
+    )
+    world.studio.writer.orders.clear()
+    return maker, step, world, video.lines
+
+
+async def test_one_longer_line_is_first_met_with_faster_speech(tmp_path: Path) -> None:
+    longer = "The arm learned to weld in 40 hours, only 40 hours now."
+    maker, step, world, lines = await spoken_before(tmp_path, longer)
+    plan = await maker.price(step)
+    await maker.speak(step)
+    assert (await step.video()).lines == lines and world.studio.writer.asked("shorten") == []
+    # Only the changed line was paid for again.
+    assert len(await step.takes()) == 5 and plan["speech_speed"] > 1
+
+
+async def test_then_as_few_lines_as_can_be_are_shortened(tmp_path: Path) -> None:
+    longer = f"The arm learned to weld in 40 hours{', only 40 hours' * 2}."  # one word too many at any speed
+    maker, step, world, before = await spoken_before(tmp_path, longer)
+    await maker.price(step)
+    after = (await step.video()).lines
+    changed = [new.line_id for new, old in zip(after, before, strict=True) if new.text != old.text]
+    # The longest first. Neither the person's own line nor the one whose take they chose.
+    assert changed == ["line-2"] and after[2].chosen is not None
+    await maker.speak(step)
+    assert len(await step.takes()) == 6
+
+
+async def test_a_line_that_answers_another_goes_with_it(tmp_path: Path) -> None:
+    """What a firm denies must not be left standing without its denial."""
+    claims = (
+        ScriptClaim(claim_id="c1", text="The arm welds one door after the other in the hall."),
+        ScriptClaim(claim_id="c2", text="Inspectors accuse the plant in Leeds of skipping 40 checks."),
+        ScriptClaim(claim_id="c3", text="The company in Leeds denies this."),
+    )
+    world = World(tmp_path)
+    lines = [{"text": claim.text, "claims": [number], "shot": 1} for number, claim in enumerate(claims, 1)]
+    world.studio.writer.answers |= {"script": {**SCRIPT, "lines": lines}, "shorten": None}
+    maker, step = await world.written(claims=claims, intent=intent(duration_seconds=6))
+    plan = await maker.price(step)
+    assert said(await step.video()) == [claims[0].text]
+    assert [one["text"] for one in plan["not_told"]] == [claims[1].text, claims[2].text]
+    assert {one["why"] for one in plan["not_told"]} == {"There was no time for it, or it is not needed here."}
+
+
+async def test_the_plan_says_what_of_a_long_brief_no_script_could_hold(tmp_path: Path) -> None:
+    claims = tuple(ScriptClaim(claim_id=f"c{number}", text=f"The arm welds door {number}.") for number in range(1, 15))
+    maker, step = await World(tmp_path).written(claims=(*CLAIMS, *claims[2:]))
+    told = (await maker.price(step))["not_told"]
+    assert len(told) == 12
+    assert [one["claim_id"] for one in told if "first 12 claims" in one["why"]] == ["c13", "c14"]
 
 
 async def test_whole_lines_are_left_out_rather_than_words(tmp_path: Path) -> None:
