@@ -2,12 +2,19 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Mapping
+from collections.abc import Set as AbstractSet
+from dataclasses import dataclass, replace
 import hashlib
 import json
-from typing import Any
+from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
 from salience.intelligence.contracts import ClaimInput
+from salience.research.claim_words import words_of
+
+if TYPE_CHECKING:
+    from salience.research.proving import Proven
 
 
 @dataclass(frozen=True)
@@ -93,3 +100,113 @@ def propose_excerpt_claims(
             [ClaimEvidence(source_id, "supporting", "unverified", "untrusted_external") for source_id in source_ids],
         ))
     return proposals
+
+
+def claim_fingerprint(text: str) -> str:
+    """What makes a claim the same one in every run: its words only, whatever source they come from this time."""
+    return hashlib.sha256(json.dumps(["proven-claim-v1", words_of(text)]).encode()).hexdigest()
+
+
+def proven_claims(proven: Proven, evidence_ids: Mapping[int, str]) -> list[ClaimVerification]:
+    """The claims with their proof, each linked to one record of every source that says something of it.
+
+    `evidence_ids` are the stored records of the articles that were read, by their place in `proven.articles`.
+    """
+    relations = {"supports": "supporting", "contradicts": "contradicting"}
+    claims = []
+    for claim in proven.claims:
+        said = proven.articles[claim.article]
+        proof = {
+            "label": claim.label,
+            "quote": claim.quote,
+            "said_by": said.publisher,
+            "published_at": said.published_at.isoformat() if said.published_at else None,
+            "address": said.address,
+            "sources": [
+                {
+                    "publisher": proven.articles[source.article].publisher,
+                    "address": proven.articles[source.article].address,
+                    "state": proven.articles[source.article].state,
+                    "verdict": source.verdict,
+                }
+                for source in claim.sources
+            ],
+            "judge_id": claim.judge_id,
+        }
+        claims.append(ClaimVerifier().link(
+            ClaimInput(fingerprint=claim_fingerprint(claim.text), text=claim.text, provenance={"proof": proof}),
+            [
+                ClaimEvidence(
+                    evidence_ids[source.article], relations[source.verdict], "unverified", "untrusted_external"
+                )
+                for source in claim.sources
+                if source.verdict in relations
+            ],
+        ))
+    return claims
+
+
+def not_checked_claims(
+    observations: list[dict[str, Any]], evidence_ids: set[str], turned_down: AbstractSet[str],
+) -> tuple[list[ClaimVerification], int]:
+    """The excerpt claims of a run without a claim judge, which say that nobody compared them with other sources, and
+    how many were left out because a person turned the same words down."""
+    # Not above: workflows load this module, and must not load what asks for pages.
+    from salience.research.articles import publisher_address
+
+    claims = []
+    already = 0
+    addresses = {observation["evidence_id"]: observation["canonical_url"] for observation in observations}
+    for proposal in propose_excerpt_claims(observations, evidence_ids):
+        if words_of(proposal.claim.text) in turned_down:
+            already += 1
+            continue
+        excerpt = proposal.claim.provenance["source_excerpts"][0]
+        address = publisher_address(addresses[excerpt["evidence_id"]]) or ""
+        claims.append(replace(proposal, claim=replace(
+            proposal.claim,
+            fingerprint=claim_fingerprint(proposal.claim.text),
+            provenance={
+                **proposal.claim.provenance,
+                "proof": not_checked_proof(quote=excerpt["text"], said_by=_host(address), address=address),
+            },
+        )))
+    return claims, already
+
+
+def not_checked_proof(*, quote: str = "", said_by: str = "", address: str = "") -> dict[str, Any]:
+    """What is stored of a claim that nobody compared with other sources."""
+    return {
+        "label": "not_checked",
+        "quote": quote,
+        "said_by": said_by,
+        "published_at": None,
+        "address": address,
+        "sources": [],
+        "judge_id": "",
+    }
+
+
+def claim_source(provenance: Mapping[str, Any]) -> dict[str, str]:
+    """Who has to be named when the claim is used, how well it is supported, and where its words are.
+
+    `said_by` is empty when independent sources confirm the claim: then it can be said as a fact. For a claim that was
+    not checked it can also be empty because nobody knows who said it. Nothing at all is given for a claim without a
+    proof, from before claims had one.
+    """
+    proof = provenance.get("proof")
+    if not isinstance(proof, dict):
+        return {}
+    label = str(proof.get("label", ""))
+    return {
+        "said_by": "" if label == "confirmed" else str(proof.get("said_by", "")),
+        "label": label,
+        "address": str(proof.get("address", "")),
+    }
+
+
+def _host(address: str) -> str:
+    try:
+        return (urlsplit(address).hostname or "").removeprefix("www.")
+    except ValueError:
+        return ""

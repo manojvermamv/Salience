@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 from collections.abc import Sequence
 from dataclasses import replace
@@ -10,9 +11,20 @@ from typing import Any
 
 import pytest
 
+from salience.intelligence.briefs import ContentBriefAssembler
+from salience.intelligence.claims import (
+    ClaimVerification,
+    claim_fingerprint,
+    not_checked_claims,
+    propose_excerpt_claims,
+    proven_claims,
+)
+from salience.intelligence.contracts import ClaimInput, OpportunityInput, PackageInput
+from salience.intelligence.video_intent import VideoIntent
 from salience.research import proof, proving
 from salience.research.claim_judge import ClaimJudgeUnavailable, ClaimVerdict
-from salience.research.proving import FoundSource, Proven, prove, words_of
+from salience.research.claim_words import words_of
+from salience.research.proving import FoundSource, Proven, prove
 from salience.research.relevance import RelevanceTopic
 from support.claim_fixtures import FORBIDDEN, ScriptedClaimJudge, ScriptedReader, article, not_read
 
@@ -391,3 +403,133 @@ async def test_a_judge_that_points_nowhere_is_not_believed() -> None:
 async def test_words_that_are_not_in_the_text_make_no_claim(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(proof, "sentences", lambda text: ("Acme closed its chip plant in Ghent on Monday.",))
     assert (await proved(article("The Verge", PLANT), judge=ScriptedClaimJudge("Ghent"))).claims == ()
+
+
+# --- What is stored of a claim ----------------------------------------------------------------------------------------
+
+
+async def _stored(judge: ScriptedClaimJudge, *articles: Any) -> list[ClaimVerification]:
+    result = await proved(*articles, judge=judge)
+    return proven_claims(result, {place: f"evidence-{place}" for place in range(len(articles))})
+
+
+@pytest.mark.asyncio
+async def test_a_stored_claim_says_who_says_it_and_what_every_source_does() -> None:
+    judge = ScriptedClaimJudge("opened a chip", bears=says(employs="supports"))
+    verge, wired = article("The Verge", PLANT), article("Wired", SAME, published_at=None)
+    (stored,) = await _stored(judge, verge, wired)
+
+    assert stored.claim.fingerprint == claim_fingerprint(PLANT)
+    assert (stored.claim.text, stored.claim.verification_status) == (PLANT, "unverified")
+    assert stored.links == (("evidence-0", "supporting"), ("evidence-1", "supporting"))
+    assert stored.claim.provenance["proof"] == {
+        "label": "confirmed",
+        "quote": PLANT,
+        "said_by": "The Verge",
+        "published_at": "2026-12-21T09:00:00+00:00",
+        "address": verge.address,
+        "sources": [
+            {"publisher": "The Verge", "address": verge.address, "state": "read", "verdict": "supports"},
+            {"publisher": "Wired", "address": wired.address, "state": "read", "verdict": "supports"},
+        ],
+        "judge_id": "scripted-claims",
+    }
+
+
+@pytest.mark.asyncio
+async def test_only_a_source_that_says_something_of_the_claim_is_linked_to_it() -> None:
+    judge = ScriptedClaimJudge("opened a chip", bears=says(employs="neither", mayor="contradicts"))
+    papers = [article("The Verge", PLANT), article("Wired", SAME), article("Heise", OTHER)]
+    (stored,) = await _stored(judge, *papers)
+
+    assert stored.links == (("evidence-0", "supporting"), ("evidence-2", "contradicting"))
+    # What a source contradicts is never asked about or verified, as for every claim.
+    assert (stored.claim.verification_status, stored.claim.confidence) == ("contradicted", 0.0)
+    assert [s["verdict"] for s in stored.claim.provenance["proof"]["sources"]] == [
+        "supports", "neither", "contradicts",
+    ]
+
+
+def test_a_claims_fingerprint_is_its_words_only() -> None:
+    assert claim_fingerprint("“Acme’s plant”  opened.") == claim_fingerprint('"Acme\'s plant" opened')
+    assert claim_fingerprint(PLANT) != claim_fingerprint(CAMERAS)
+
+
+def test_without_a_judge_a_claim_is_as_before_but_says_it_was_not_checked() -> None:
+    link = "https://www.bing.com/news/apiclick.aspx?url=https%3a%2f%2fwww.verge.example%2fstory"
+    observations = [
+        {"evidence_id": "e1", "canonical_url": link, "content": {"summary": PLANT}},
+        {"evidence_id": "e2", "canonical_url": "https://wired.example/b", "content": {"summary": CAMERAS}},
+        {"evidence_id": "e3", "canonical_url": "https://heise.example/c", "content": {"summary": SENSORS}},
+    ]
+    claims, already = not_checked_claims(observations, {"e1", "e2"}, frozenset({words_of(CAMERAS)}))
+
+    assert already == 1
+    (stored,) = claims
+    before, _ = propose_excerpt_claims(observations, {"e1", "e2"})
+    assert (stored.claim.text, stored.links) == (before.claim.text, before.links)
+    assert stored.claim.provenance["source_excerpts"] == before.claim.provenance["source_excerpts"]
+    assert stored.claim.fingerprint == claim_fingerprint(PLANT)
+    assert stored.claim.provenance["proof"] == {
+        "label": "not_checked",
+        "quote": PLANT,
+        "said_by": "verge.example",
+        "published_at": None,
+        "address": "https://www.verge.example/story",
+        "sources": [],
+        "judge_id": "",
+    }
+
+
+def _brief(*claims: tuple[str, ClaimInput], video: bool = True) -> Any:
+    package = {
+        "target_audience": "engineers", "audience_problem_or_desire": "know", "promise": "facts", "format": "video",
+        "opening_visual_concept": "a chip", "risk_notes": [],
+    }
+    intent = VideoIntent(
+        objective="Explain", visual_style="clean", audience="engineers", language="en", region="US",
+        duration_seconds=35, required_actions=(), requires_subject_motion=False, allow_still_fallback=True,
+    )
+    return ContentBriefAssembler().create(
+        program_id="p", opportunity_id="o", package_id="k", strategy_version_id=None, claims=claims,
+        opportunity=OpportunityInput(fingerprint="f", topic="Chips", score=1, signal_ids=[], explanation="e"),
+        package=PackageInput(diversity_fingerprint="d", content=package),
+        video_intent=intent if video else None,
+    )
+
+
+def _claim(label: str, status: str = "verified") -> ClaimInput:
+    proof = {"label": label, "quote": PLANT, "said_by": "The Verge", "address": "https://verge.example/story"}
+    return ClaimInput(fingerprint="f", text=PLANT, verification_status=status, provenance={"proof": proof})
+
+
+def test_the_brief_names_who_says_a_claim_unless_independent_sources_confirm_it() -> None:
+    same = {"text": PLANT, "address": "https://verge.example/story"}
+    brief = _brief(("a", _claim("one_source")), ("b", _claim("confirmed")), ("c", _claim("not_checked")))
+    assert brief.content["supported_claims"] == [
+        {"id": "a", "said_by": "The Verge", "label": "one_source", **same},
+        {"id": "b", "said_by": "", "label": "confirmed", **same},
+        {"id": "c", "said_by": "The Verge", "label": "not_checked", **same},
+    ]
+    assert brief.content["required_claims"] == [PLANT] * 3
+
+
+def test_a_brief_whose_claims_changed_their_sources_is_another_brief() -> None:
+    assert _brief(("a", _claim("one_source"))).brief_key != _brief(("a", _claim("confirmed"))).brief_key
+    assert _brief(("a", _claim("confirmed"))).brief_key == _brief(("a", _claim("confirmed"))).brief_key
+
+
+def test_a_claim_still_to_be_checked_shows_its_proof_in_the_review_queue() -> None:
+    claim = _claim("one_source", "unverified")
+    content = _brief(("a", claim)).content
+    assert content["claim_review_queue"] == [
+        {"claim_id": "a", "claim_text": PLANT, "status": "unverified", "proof": claim.provenance["proof"]}
+    ]
+    assert "supported_claims" not in content
+
+
+def test_a_brief_of_claims_without_proof_is_as_before() -> None:
+    plain = ClaimInput(fingerprint="f", text=PLANT, verification_status="verified")
+    brief = _brief(("a", plain))
+    assert "supported_claims" not in brief.content
+    assert brief.brief_key == hashlib.sha256(b"p:o:k:a").hexdigest()[:32]

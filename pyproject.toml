@@ -78,6 +78,7 @@ module = [
   "salience.research.naming",
   "salience.research.reserve",
   "salience.research.reserve_marks",
+  "salience.research.claim_words",
   "salience.research.proving",
   "salience.programs",
   "salience.studio.*",

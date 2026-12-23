@@ -4,13 +4,27 @@ These describe JSON the base stores (a cycle's `data`, an approval's subject), s
 writes and another reads are checked statically. They change no stored shape.
 """
 
-from typing import Any, Literal, NotRequired, TypedDict, final
+from collections.abc import Mapping
+from typing import Any, Literal, NotRequired, TypedDict, cast, final
 
+ClaimLabel = Literal["confirmed", "one_source", "disputed", "not_checked"]
+_LABELS = frozenset({"confirmed", "one_source", "disputed", "not_checked"})
 JobKey = Literal["research_job_id", "creative_job_id", "publication_job_id"]
 HaltableStage = Literal["research", "creative", "publication"]
 
 
-class ClaimView(TypedDict):
+class ClaimProof(TypedDict, total=False):
+    """Where a claim's words are and how well other sources bear it out. A claim from before claims had a proof has
+    none of these."""
+
+    label: ClaimLabel
+    quote: str  # the exact words in the article
+    said_by: str  # who published them
+    published: str | None  # ISO time
+    address: str
+
+
+class ClaimView(ClaimProof):
     """A claim awaiting review, with its evidence counts."""
 
     claim_id: str
@@ -18,9 +32,10 @@ class ClaimView(TypedDict):
     supporting: int
     contradicting: int
     previously_reviewed_by: NotRequired[str | None]
+    sources_say: NotRequired[str]  # what the proof means, as a sentence
 
 
-class ClaimRecord(TypedDict):
+class ClaimRecord(ClaimProof):
     """A claim as stored now: its status ("unverified", "verified", "rejected" or "contradicted"), who verified
     it when it is verified (None otherwise, and when the research step verified it), and its real evidence
     counts."""
@@ -31,6 +46,7 @@ class ClaimRecord(TypedDict):
     reviewed_by: str | None
     supporting: int
     contradicting: int
+    compared: NotRequired[bool]  # False when there were other sources, and nobody could tell what they say of it
 
 
 class CycleData(TypedDict, total=False):
@@ -96,3 +112,40 @@ Detail = dict[str, Any]
 def subject_claims(subject: Subject) -> list[ClaimView]:
     """The claims an evidence request lists; a request at another gate lists none."""
     return subject["claims"] if "claims" in subject else []
+
+
+class ReadProof(ClaimProof, total=False):
+    """A stored proof as a `ClaimRecord` has it."""
+
+    compared: bool
+
+
+def proof_of(stored: object) -> ReadProof:
+    """What a claim's stored `proof` says; empty for a claim that has none.
+
+    One that cannot be read counts as not checked, so that a person looks at the claim.
+    """
+    if stored is None:
+        return {}
+    proof: Mapping[str, object] = stored if isinstance(stored, dict) else {}
+    texts = {key: proof.get(key) for key in ("quote", "said_by", "address")}
+    published, sources = proof.get("published_at"), proof.get("sources")
+    is_readable = (
+        proof.get("label") in _LABELS
+        and all(isinstance(text, str) for text in texts.values())
+        and (published is None or isinstance(published, str))
+        and isinstance(sources, list)
+        and all(isinstance(source, dict) for source in sources)
+    )
+    if not is_readable:
+        return ReadProof(label="not_checked", quote="", said_by="", published=None, address="", compared=False)
+    # The claim's own source stands first.
+    others = [source.get("verdict") for source in cast(list[dict[str, object]], sources)[1:]]
+    return ReadProof(
+        label=cast(ClaimLabel, proof["label"]),
+        quote=str(texts["quote"]),
+        said_by=str(texts["said_by"]),
+        published=cast(str | None, published),
+        address=str(texts["address"]),
+        compared=not others or any(verdict != "unchecked" for verdict in others),
+    )

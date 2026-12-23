@@ -1,18 +1,17 @@
 """Takes claims out of articles that were really read, and says how well other sources bear each one out.
 
-A claim is one of an article's own sentences: a judge only points at it, and its words are looked for in the text again.
-Only a source that is independent of the claim's own can confirm it, and one that contradicts it is enough to dispute it.
+A claim is one of an article's own sentences: a judge only points at it, and its words are looked for in the text
+again. Only a source that is independent of the claim's own can confirm it, and one that contradicts it is enough to
+dispute it.
 
-Nothing is stored here, so a run that is stopped leaves nothing behind. What there was no time for, or what a judge could
-not tell, is said and never taken for support.
+Nothing is stored here, so a run that is stopped leaves nothing behind. What there was no time for, or what a judge
+could not tell, is said and never taken for support.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-import re
-import unicodedata
 from collections import Counter
 from collections.abc import Sequence
 from collections.abc import Set as AbstractSet
@@ -23,6 +22,7 @@ from urllib.parse import urlsplit
 from salience.research import proof
 from salience.research.articles import Article, feed_article, publisher_address
 from salience.research.claim_judge import ClaimJudge, ClaimJudgeUnavailable, ClaimVerdict
+from salience.research.claim_words import words_of
 from salience.research.copies import groups
 from salience.research.relevance import RelevanceTopic
 
@@ -54,9 +54,6 @@ _NO_PUBLISHER = "The link does not say who published the article, so nothing was
 _ORDER: dict[ClaimLabel, int] = {"confirmed": 0, "one_source": 1, "disputed": 2}
 # What a source as a whole does to a claim, when its passages differ.
 _WEIGHT: dict[ClaimVerdict, int] = {"contradicts": 0, "supports": 1, "neither": 2, "unchecked": 3}
-
-_DOUBLE_MARKS = str.maketrans(dict.fromkeys("“”„‟«»〝〞＂″\"", " "))
-_ONE_KIND = str.maketrans(dict.fromkeys("‘’‚‛＇′`´", "'") | dict.fromkeys("‐‑‒–—―−﹘﹣－", "-"))
 
 
 class ReadsArticles(Protocol):
@@ -194,15 +191,6 @@ async def prove(
     )
 
 
-def words_of(text: str) -> str:
-    """What makes a claim the same claim, whoever prints it: its words, whatever the marks, spaces and capitals."""
-    text = unicodedata.normalize("NFC", text).translate(_DOUBLE_MARKS).translate(_ONE_KIND)
-    # Not seen on a page, such as a soft hyphen.
-    seen = "".join(letter for letter in text if letter.isspace() or unicodedata.category(letter) not in ("Cc", "Cf"))
-    # A space is left where a mark stood before a comma or a stop.
-    return re.sub(r" (?=[.,;:!?])", "", " ".join(seen.casefold().split())).rstrip(". ")
-
-
 def _most_recent(found: Sequence[FoundSource]) -> tuple[list[int], int]:
     """The places of the sources to read, and how many are left. One found twice, by a feed and a search, is one."""
     # A stable sort: those without a date come last, in the order they were given.
@@ -255,8 +243,8 @@ def _not_read(source: FoundSource, reason: str) -> Article:
 def _offered(text: str, language: str, turned_down: AbstractSet[str]) -> tuple[list[tuple[str, bool]], set[str]]:
     """What to show the judge, in the article's order, and which claims that were turned down the article holds.
 
-    True marks a sentence that can be a claim. The one before it is shown too when it cannot, so that the judge sees what
-    a sentence belongs to: "It is false, she said."
+    True marks a sentence that can be a claim. The one before it is shown too when it cannot, so that the judge sees
+    what a sentence belongs to: "It is false, she said."
     """
     shown: list[tuple[str, bool]] = []
     unwanted: set[str] = set()

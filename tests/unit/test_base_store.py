@@ -3,6 +3,7 @@ from datetime import UTC, datetime
 import pytest
 
 from salience.base.contracts import GoalSpec
+from salience.base.payloads import proof_of
 from salience.base.store import Conflict, InMemoryBaseStore, InMemoryEvidence, NewEvent
 
 WS = "00000000-0000-4000-8000-000000000001"
@@ -194,3 +195,38 @@ async def test_video_intent_round_trips() -> None:
     )
     loaded = await store.get_goal(goal.goal_id)
     assert loaded.spec.video_intent == intent and loaded.spec.max_cycles == 2
+
+
+PROOF = {
+    "label": "one_source", "quote": "Acme\u00a0opened a plant.", "said_by": "The Verge",
+    "published_at": "2026-12-21T09:00:00+00:00", "address": "https://verge.example/a",
+    "sources": [{"publisher": "The Verge", "address": "https://verge.example/a", "state": "read", "verdict": "supports"}],
+    "judge_id": "j",
+}
+
+
+@pytest.mark.asyncio
+async def test_a_claims_proof_is_read_with_it() -> None:
+    evidence = InMemoryEvidence()
+    unasked = {"publisher": "Wired", "address": "https://wired.example/b", "state": "read", "verdict": "unchecked"}
+    proven = evidence.add(WS, PROG, "Acme opened a plant.", proof=PROOF)
+    alone = evidence.add(WS, PROG, "Birch.", proof={**PROOF, "sources": [*PROOF["sources"], unasked]})
+    plain = evidence.add(WS, PROG, "From before.")
+
+    records = {c["claim_id"]: c for c in await evidence.claims_for(WS, PROG, [proven, alone, plain])}
+    assert {key: records[proven][key] for key in ("label", "quote", "said_by", "published", "address", "compared")} == {
+        "label": "one_source", "quote": "Acme\u00a0opened a plant.", "said_by": "The Verge",
+        "published": "2026-12-21T09:00:00+00:00", "address": "https://verge.example/a", "compared": True,
+    }
+    # Another source was there, and nobody could tell what it says.
+    assert records[alone]["compared"] is False
+    assert "label" not in records[plain]
+
+
+@pytest.mark.parametrize("stored", [{}, [], "x", {**PROOF, "label": "sure"}, {**PROOF, "sources": None, "quote": 3}])
+def test_a_proof_that_cannot_be_read_counts_as_not_checked(stored: object) -> None:
+    assert proof_of(stored)["label"] == "not_checked"
+
+
+def test_a_claim_from_before_proofs_has_none() -> None:
+    assert proof_of(None) == {}

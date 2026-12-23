@@ -35,6 +35,7 @@ def test_base_package_is_strictly_typed() -> None:
             "src/salience/research/naming.py",
             "src/salience/research/reserve.py",
             "src/salience/research/reserve_marks.py",
+            "src/salience/research/claim_words.py",
             "src/salience/research/proving.py",
             "src/salience/programs.py",
             "src/salience/studio",
