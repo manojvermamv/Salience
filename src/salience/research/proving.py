@@ -1,0 +1,372 @@
+"""Takes claims out of articles that were really read, and says how well other sources bear each one out.
+
+A claim is one of an article's own sentences: a judge only points at it, and its words are looked for in the text again.
+Only a source that is independent of the claim's own can confirm it, and one that contradicts it is enough to dispute it.
+
+Nothing is stored here, so a run that is stopped leaves nothing behind. What there was no time for, or what a judge could
+not tell, is said and never taken for support.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+import unicodedata
+from collections import Counter
+from collections.abc import Sequence
+from collections.abc import Set as AbstractSet
+from dataclasses import dataclass, replace
+from typing import Literal, Protocol
+from urllib.parse import urlsplit
+
+from salience.research import proof
+from salience.research.articles import Article, feed_article, publisher_address
+from salience.research.claim_judge import ClaimJudge, ClaimJudgeUnavailable, ClaimVerdict
+from salience.research.copies import groups
+from salience.research.relevance import RelevanceTopic
+
+logger = logging.getLogger(__name__)
+
+# `confirmed`: a second source that is independent of the first says it too. `disputed`: a source says the opposite.
+ClaimLabel = Literal["confirmed", "one_source", "disputed"]
+
+_MOST_ARTICLES = 8
+_MOST_SENTENCES = 40
+_MOST_PICKED = 3
+_MOST_CLAIMS = 12
+_MOST_PASSAGES = 8
+# A passage that shares less with a claim is about something else, and asking costs time that a closer one needs.
+_FEWEST_SHARED_WORDS = 2
+# From here on a passage probably says the same thing, or the opposite.
+_CLOSE = 0.5
+
+# All of it fits into the step's 6 minutes, with time left to store what was found.
+_SECONDS = 320
+_READING_SECONDS = 60
+# How much of what is left after reading may go into picking. Comparing is what makes a claim more than one source's.
+_SHARE_FOR_PICKING = 0.5
+
+_NO_TIME = "There was no time left to read it."
+_BROKE = "The page could not be read."
+_NO_PUBLISHER = "The link does not say who published the article, so nothing was taken from it."
+
+_ORDER: dict[ClaimLabel, int] = {"confirmed": 0, "one_source": 1, "disputed": 2}
+# What a source as a whole does to a claim, when its passages differ.
+_WEIGHT: dict[ClaimVerdict, int] = {"contradicts": 0, "supports": 1, "neither": 2, "unchecked": 3}
+
+_DOUBLE_MARKS = str.maketrans(dict.fromkeys("“”„‟«»〝〞＂″\"", " "))
+_ONE_KIND = str.maketrans(dict.fromkeys("‘’‚‛＇′`´", "'") | dict.fromkeys("‐‑‒–—―−﹘﹣－", "-"))
+
+
+class ReadsArticles(Protocol):
+    """`ArticleReader`, or anything else that reads an article or says why it did not."""
+
+    async def read(self, address: str, *, title: str, feed_text: str) -> Article: ...
+
+
+@dataclass(frozen=True)
+class FoundSource:
+    """A source about the topic, as a feed or a search gave it."""
+
+    address: str
+    title: str
+    feed_text: str
+    # From 0 to 1, 1 for today; None when it has no date.
+    freshness: float | None
+
+
+@dataclass(frozen=True)
+class SourceVerdict:
+    """What one source says of a claim."""
+
+    # Its place in `Proven.articles`. Of several that are one source, the one whose words decided.
+    article: int
+    verdict: ClaimVerdict
+
+
+@dataclass(frozen=True)
+class ProvenClaim:
+    # The quote with plain spaces, for a person to read.
+    text: str
+    # The words exactly as they stand in the article.
+    quote: str
+    label: ClaimLabel
+    # Where the words were taken from: a place in `Proven.articles`.
+    article: int
+    # The claim's own source first, then every independent one that says something close to it.
+    sources: tuple[SourceVerdict, ...]
+    judge_id: str
+
+
+@dataclass(frozen=True)
+class Proven:
+    # The articles about the topic that were asked for, the most recent first.
+    articles: tuple[Article, ...]
+    # For each article, which of the sources that were found it is.
+    found: tuple[int, ...]
+    # How many of the articles that were read only repeat another, or go back to the same origin.
+    copies: int
+    # How many more there were than are read in one run.
+    not_considered: int
+    # How many articles were read but not searched for claims, because the judge could not, or there was no time.
+    not_judged: int
+    # How many claims a person had turned down were met again. Nobody is asked about them.
+    already_turned_down: int
+    # The best supported first, then the most recent.
+    claims: tuple[ProvenClaim, ...]
+
+
+@dataclass(frozen=True)
+class _Candidate:
+    text: str
+    quote: str
+    article: int
+    judge_id: str
+
+
+@dataclass(frozen=True)
+class _Passage:
+    text: str
+    article: int
+    # How many of the claim's main words it has.
+    shared: int
+
+
+async def prove(
+    topic: RelevanceTopic,
+    found: Sequence[FoundSource],
+    *,
+    judge: ClaimJudge,
+    reader: ReadsArticles | None,
+    turned_down: AbstractSet[str] = frozenset(),
+    seconds: float = _SECONDS,
+) -> Proven:
+    """The claims that the sources hold, each with what the other sources say of it.
+
+    Without a `reader` no page is asked for, and only what the feeds hold is used. `turned_down` are the claims a person
+    does not want, as `words_of` gives them.
+    """
+    clock = asyncio.get_running_loop().time
+    ends = clock() + seconds
+    chosen, not_considered = _most_recent(found)
+    articles = await asyncio.gather(*(_read(found[place], reader) for place in chosen))
+    read = [place for place, article in enumerate(articles) if article.state == "read"]
+    # Away from the event loop, as all work whose length a page decides.
+    numbers = await asyncio.to_thread(groups, [articles[place] for place in read])
+    group = dict(zip(read, numbers, strict=True))
+
+    candidates: list[_Candidate] = []
+    known: set[str] = set()
+    met: set[str] = set()
+    not_judged = 0
+    picking_ends = clock() + (ends - clock()) * _SHARE_FOR_PICKING
+    for place in read:
+        offered, unwanted = await asyncio.to_thread(_offered, articles[place].text, topic.language, turned_down)
+        met |= unwanted
+        picked = await _picked(judge, topic, offered, picking_ends - clock())
+        if picked is None:
+            not_judged += 1
+            continue
+        judge_id, sentences = picked
+        for sentence in sentences:
+            words, where = words_of(sentence), proof.find(sentence, articles[place].text)
+            if where is not None and words not in known:
+                known.add(words)
+                quote = articles[place].text[slice(*where)]
+                candidates.append(_Candidate(" ".join(quote.split()), quote, place, judge_id))
+
+    passages = [await asyncio.to_thread(_passages, candidate, articles, group) for candidate in candidates]
+    # Those that others probably speak of are compared first, since there may not be time for all.
+    pairs = zip(candidates, passages, strict=True)
+    ranked = sorted(pairs, key=lambda pair: -_likely_support(pair[0], pair[1], group))
+    claims = [
+        await _compared(judge, candidate, near, group, ends - clock()) for candidate, near in ranked[:_MOST_CLAIMS]
+    ]
+    return Proven(
+        articles=tuple(articles),
+        found=tuple(chosen),
+        copies=len(read) - len(set(numbers)),
+        not_considered=not_considered,
+        not_judged=not_judged,
+        already_turned_down=len(met),
+        claims=tuple(sorted(claims, key=lambda claim: (_ORDER[claim.label], claim.article))),
+    )
+
+
+def words_of(text: str) -> str:
+    """What makes a claim the same claim, whoever prints it: its words, whatever the marks, spaces and capitals."""
+    text = unicodedata.normalize("NFC", text).translate(_DOUBLE_MARKS).translate(_ONE_KIND)
+    # Not seen on a page, such as a soft hyphen.
+    seen = "".join(letter for letter in text if letter.isspace() or unicodedata.category(letter) not in ("Cc", "Cf"))
+    # A space is left where a mark stood before a comma or a stop.
+    return re.sub(r" (?=[.,;:!?])", "", " ".join(seen.casefold().split())).rstrip(". ")
+
+
+def _most_recent(found: Sequence[FoundSource]) -> tuple[list[int], int]:
+    """The places of the sources to read, and how many are left. One found twice, by a feed and a search, is one."""
+    # A stable sort: those without a date come last, in the order they were given.
+    order = sorted(range(len(found)), key=lambda place: -(-1 if (fresh := found[place].freshness) is None else fresh))
+    first = {publisher_address(found[place].address) or found[place].address: place for place in reversed(order)}
+    different = [place for place in order if place in first.values()]
+    return different[:_MOST_ARTICLES], max(0, len(different) - _MOST_ARTICLES)
+
+
+async def _read(source: FoundSource, reader: ReadsArticles | None) -> Article:
+    try:
+        async with asyncio.timeout(_READING_SECONDS):
+            if reader is None:
+                article = await asyncio.to_thread(
+                    feed_article, source.address, title=source.title, feed_text=source.feed_text
+                )
+            else:
+                article = await reader.read(source.address, title=source.title, feed_text=source.feed_text)
+    except TimeoutError:
+        return _not_read(source, _NO_TIME)
+    except Exception as fault:
+        # The kind only: a fault's own words can hold the page's text.
+        logger.warning("an article could not be read: %s", type(fault).__name__)
+        return _not_read(source, _BROKE)
+    if article.state == "read" and not article.publisher:
+        # A claim must say who says it, and nobody can tell whether such a source is independent.
+        return replace(article, state="headline_only", text="", sha256="", reason=_NO_PUBLISHER)
+    return article
+
+
+def _not_read(source: FoundSource, reason: str) -> Article:
+    address = publisher_address(source.address)
+    try:
+        publisher = (urlsplit(address or "").hostname or "").removeprefix("www.")
+    except ValueError:
+        publisher = ""
+    return Article(
+        address=address or source.address,
+        title=source.title,
+        publisher=publisher,
+        published_at=None,
+        state="not_read",
+        text="",
+        sha256="",
+        reason=reason,
+        credit="",
+    )
+
+
+def _offered(text: str, language: str, turned_down: AbstractSet[str]) -> tuple[list[tuple[str, bool]], set[str]]:
+    """What to show the judge, in the article's order, and which claims that were turned down the article holds.
+
+    True marks a sentence that can be a claim. The one before it is shown too when it cannot, so that the judge sees what
+    a sentence belongs to: "It is false, she said."
+    """
+    shown: list[tuple[str, bool]] = []
+    unwanted: set[str] = set()
+    before: str | None = None
+    for sentence in proof.sentences(text):
+        words = words_of(sentence)
+        if words in turned_down:
+            unwanted.add(words)
+            before = None
+        elif proof.stands_alone(sentence, language):
+            shown += [(before, False)] if before is not None else []
+            shown.append((sentence, True))
+            before = None
+        else:
+            before = sentence
+    return shown[:_MOST_SENTENCES], unwanted
+
+
+async def _picked(
+    judge: ClaimJudge, topic: RelevanceTopic, offered: Sequence[tuple[str, bool]], seconds: float
+) -> tuple[str, list[str]] | None:
+    """The judge's name and the sentences it pointed at; None when it did not judge the article."""
+    if not offered:
+        return "", []
+    if seconds <= 0:
+        return None
+    try:
+        async with asyncio.timeout(seconds):
+            picked = await judge.pick(topic, [sentence for sentence, _ in offered])
+        chosen = [offered[number - 1] for number in picked.numbers[:_MOST_PICKED] if number > 0]
+    except TimeoutError:
+        return None
+    except Exception as fault:
+        _log("could not search an article for claims", fault)
+        return None
+    return picked.judge_id, [sentence for sentence, can_be_claim in chosen if can_be_claim]
+
+
+def _passages(candidate: _Candidate, articles: Sequence[Article], group: dict[int, int]) -> list[_Passage]:
+    """What the other sources say that is closest to the claim: one passage of every source, then more."""
+    wanted = proof.main_words(candidate.text)
+    # A claim of few main words can share no more than it has.
+    needed = min(_FEWEST_SHARED_WORDS, len(wanted))
+    near: dict[str, _Passage] = {}
+    for place, number in group.items():
+        if number == group[candidate.article]:
+            continue
+        for text in proof.closest(candidate.text, articles[place].text):
+            shared = len(proof.main_words(text) & wanted)
+            if shared >= needed:
+                near.setdefault(text, _Passage(text, place, shared))
+    closest_first = sorted(near.values(), key=lambda passage: -passage.shared)
+    seen: Counter[int] = Counter()
+    turns = []
+    for passage in closest_first:
+        turns.append(min(seen[group[passage.article]], 1))
+        seen[group[passage.article]] += 1
+    in_turn = sorted(zip(turns, closest_first, strict=True), key=lambda pair: pair[0])
+    return [passage for _, passage in in_turn[:_MOST_PASSAGES]]
+
+
+def _likely_support(candidate: _Candidate, near: Sequence[_Passage], group: dict[int, int]) -> float:
+    """How much the other sources seem to speak of the claim, before anybody judged what they say of it."""
+    words = max(1, len(proof.main_words(candidate.text)))
+    # The closest passage of each source stands first.
+    best: dict[int, float] = {}
+    for passage in near:
+        best.setdefault(group[passage.article], passage.shared / words)
+    return sum(share for share in best.values() if share >= _CLOSE)
+
+
+async def _compared(
+    judge: ClaimJudge, candidate: _Candidate, near: Sequence[_Passage], group: dict[int, int], seconds: float
+) -> ProvenClaim:
+    """The claim with what each other source says of it, and the label that follows."""
+    verdicts = await _verdicts(judge, candidate.text, [passage.text for passage in near], seconds)
+    by_source: dict[int, SourceVerdict] = {}
+    for passage, verdict in zip(near, verdicts, strict=True):
+        number = group[passage.article]
+        if number not in by_source or _WEIGHT[verdict] < _WEIGHT[by_source[number].verdict]:
+            by_source[number] = SourceVerdict(passage.article, verdict)
+    others = sorted(by_source.values(), key=lambda source: source.article)
+    said = {source.verdict for source in others}
+    label: ClaimLabel = "one_source"
+    if "contradicts" in said:
+        label = "disputed"
+    elif "supports" in said:
+        label = "confirmed"
+    own = SourceVerdict(candidate.article, "supports")
+    return ProvenClaim(
+        candidate.text, candidate.quote, label, candidate.article, (own, *others), candidate.judge_id
+    )
+
+
+async def _verdicts(judge: ClaimJudge, claim: str, passages: Sequence[str], seconds: float) -> Sequence[ClaimVerdict]:
+    unchecked: list[ClaimVerdict] = ["unchecked"] * len(passages)
+    if not passages or seconds <= 0:
+        return unchecked
+    try:
+        async with asyncio.timeout(seconds):
+            verdicts = (await judge.compare(claim, passages)).verdicts
+    except TimeoutError:
+        return unchecked
+    except Exception as fault:
+        _log("could not compare a claim with other sources", fault)
+        return unchecked
+    return verdicts if len(verdicts) == len(passages) else unchecked
+
+
+def _log(what: str, fault: Exception) -> None:
+    # Our own adapter writes the first kind's words. Any other's may quote a page, so only its kind is logged.
+    said = str(fault) if isinstance(fault, ClaimJudgeUnavailable) else type(fault).__name__
+    logger.warning("the claim judge %s: %s", what, said)
