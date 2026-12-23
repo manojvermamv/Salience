@@ -38,6 +38,7 @@ _AVOID = {
     "not_black": "black pictures",
     "no_cut_inside": "a change of scene",
     "nobody_is_harmed": "injury, blood, weapons and nudity",
+    "no_foreign_lettering": "lettering, logos and watermarks",
 }
 
 
@@ -209,10 +210,10 @@ class _Crew:
 
     def _hold_unless_it_can_get_better(self, last: Take) -> None:
         """A paid clip that could not be checked says nothing against the maker, so no other one is bought for it."""
-        failing = [check for check in last.checks if check.status == "fail"]
-        unchecked = [check for check in last.checks if check.status == "not_checked"]
-        if last.paid and last.state == "refused" and unchecked and not failing:
-            raise Held(f"{part_name(self._video, self._part)} was made but could not be checked. {unchecked[0].says}")
+        # What decided is the take's reason, and a clear no comes before anything that is not known.
+        decided = next((check for check in last.checks if check.says == last.reason), None)
+        if last.paid and last.state == "refused" and decided is not None and decided.status == "not_checked":
+            raise Held(f"{part_name(self._video, self._part)} was made but could not be checked. {decided.says}")
 
     def _not_again(self, takes: Sequence[Take], reserved: dict[str, str]) -> tuple[str, ...]:
         """Footage that this shot had already, and footage of the other shots."""
@@ -242,25 +243,26 @@ class _Crew:
         self, tool: Tool, options: Sequence[Option], order: ShotOrder, folder: Path
     ) -> _Pick | None:
         """Ask the eye about small pictures until one shows it: first the middle one of each find, which says most
-        about a clip, then the others. A find with harm in a picture is not fetched."""
+        about a clip, then the others. A find with harm in a picture, or somebody's logo or lettering, is not
+        fetched."""
         await self._doing(f"looking at {len(options)} finds")
-        harmful: set[str] = set()
+        unfit: set[str] = set()
         judged: set[str] = set()
         middle = [(option, option.previews[len(option.previews) // 2]) for option in options if option.previews]
         asked = {picture for _, picture in middle}
         others = [(option, one) for option in options for one in option.previews[:3] if one not in asked]
         for option, picture in (*middle, *others):
-            if _item(option) in harmful:
+            if _item(option) in unfit:
                 continue
             with suppress(SaysNo):  # a picture that cannot be opened says nothing
                 seen = (await look_at(self._step, self._video, picture, order.wanted, folder)).seen
-                if seen.is_harmful:
-                    harmful.add(_item(option))
+                if seen.is_harmful or seen.overlay == "seen":
+                    unfit.add(_item(option))
                 elif seen.judged and seen.matches:
                     return _Pick(tool, option, order, True)
                 elif seen.judged:
                     judged.add(_item(option))
-        left = [option for option in options if _item(option) not in harmful]
+        left = [option for option in options if _item(option) not in unfit]
         unseen = [option for option in left if _item(option) not in judged]
         return _Pick(tool, (unseen or left)[0], order, bool(unseen)) if left else None
 

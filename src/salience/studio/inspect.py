@@ -18,9 +18,19 @@ from salience.studio.edit.measure import pictures
 from salience.studio.eyes import Seen, harm_check, look_at, prove
 from salience.studio.finish import NOTE, Assembly, assembled, current_render, edit_list
 from salience.studio.hearing import compared, difference
-from salience.studio.jobs import cut_to_a_sentence
+from salience.studio.jobs import cut_to_a_sentence, part_name
+from salience.studio.lettering import DRAWN
 from salience.studio.orders import put_off
-from salience.studio.production import MUSIC, ConfirmCharacters, Production, Render, shot_part
+from salience.studio.production import (
+    MUSIC,
+    ConfirmCharacters,
+    Production,
+    Render,
+    Shot,
+    Take,
+    recipe,
+    shot_part,
+)
 from salience.studio.rights import why_not_usable
 from salience.studio.swapped import all_answered, as_planned
 from salience.studio.voices import told_apart
@@ -36,7 +46,7 @@ _ANSWERS: dict[str, tuple[str, ...]] = {
     "rights": ("rights_known",),
 }
 # Required of every video, whatever its goal says.
-_ALWAYS = ("plays", "exact_length", "nobody_is_harmed")
+_ALWAYS = ("plays", "exact_length", "nobody_is_harmed", "shots_show_it")
 # What is asked of every single clip: the finding for the video, the clip's own check, what was asked, and a yes.
 _OF_EACH_CLIP = (
     (
@@ -52,12 +62,19 @@ _OF_EACH_CLIP = (
         "nobody is hurt in it",
         "Nobody is hurt in it, and nothing else in it is shocking.",
     ),
+    (
+        "no_foreign_lettering",
+        "no_foreign_lettering",
+        "a logo or lettering of somebody else is in it",
+        "No logo, watermark or lettering of somebody else was seen in the clips.",
+    ),
 )
 
 
 async def inspect(step: Step) -> Render:
     """The current render with a finding for each check, and one for each thing the goal requires."""
-    assembly = assembled(await step.video(), await step.takes())
+    takes = await step.takes()
+    assembly = assembled(await step.video(), takes)
     render = await current_render(step, assembly)
     if render is None:
         raise Held("The video was changed after it was put together, so there is no file of it to look at.")
@@ -66,19 +83,19 @@ async def inspect(step: Step) -> Render:
     async with step.scratch() as folder:
         try:
             measured = await check_master(step.media, path, await edit_list(step, assembly, folder))
-            actions, seen = await _actions(step, assembly, path, folder)
+            shots, seen = await _shots(step, assembly, path, folder)
             found = [
                 *measured,
-                *actions,
+                *shots,
                 *_from_the_clips(assembly, harm_check(seen) if seen else None),
                 await _characters(step, assembly, path, folder),
                 await _speech(step, assembly, path, folder),
-                _captions(assembly),
+                _captions(assembly, next((check for check in render.checks if check.name == DRAWN), None)),
                 _rights(assembly),
-                *_music(assembly),
+                *_music(assembly, takes),
                 *(as_planned(assembly.video, assembly.takes, step.approval) if step.approval else ()),
-                *all_answered(put_off(await step.takes()).values()),
-                *(check for check in render.checks if check.name == NOTE),
+                *all_answered(put_off(takes).values()),
+                *(check for check in render.checks if check.name in (NOTE, DRAWN)),
             ]
         except EditFailed as error:
             raise Trouble(f"The finished video could not be checked. {error}") from None
@@ -130,35 +147,48 @@ def _finding(name: str, good: bool | None, says: str, by: str = "studio") -> Che
 # --- What is seen
 
 
-async def _actions(step: Step, assembly: Assembly, path: Path, folder: Path) -> tuple[list[Check], list[Seen]]:
-    """Whether every required action is seen, and all that was looked at for it. The shots stand in the order of the
-    actions, so it is enough that each action is seen in one of its own."""
-    actions, fps = assembly.video.intent.required_actions, assembly.laid.places.fps
+async def _shots(step: Step, assembly: Assembly, path: Path, folder: Path) -> tuple[list[Check], list[Seen]]:
+    """Whether every shot shows what was wanted for it where it is now, cropped and joined, and every required action
+    is seen. Also all that was looked at for that."""
+    fps, seen = assembly.laid.places.fps, list[Seen]()
     places = {place.shot_id: place for place in assembly.laid.places.shots}
-    looked_at: list[Seen] = []
-    missing: list[str] = []
-    unsure: list[str] = []
-    for number, action in enumerate(actions):
-        await step.pulse.doing(f"Checking the finished video: looking for action {number + 1} of {len(actions)}.")
-        shown: list[bool | None] = []
+
+    async def shows(shot: Shot, wanted: str) -> bool | None:
+        place = places[shot.shot_id]
+        start, length = place.start_frame / fps, place.frames / fps
+        to = folder / shot.shot_id
+        # Its own captions are in these pictures. Foreign lettering was looked for in the clips.
+        proof = await prove(step, assembly.video, path, start, length, wanted, to, may_be_lettered=True)
+        seen.extend(proof.seen)
+        return proof.shows
+
+    each = {}
+    for number, shot in enumerate(assembly.video.shots, 1):
+        await step.pulse.doing(f"Checking the finished video: looking at shot {number} of {len(places)}.")
+        each[shot.shot_id] = await shows(shot, shot.wanted)
+    names = {part_name(assembly.video, shot_part(shot_id)): shown for shot_id, shown in each.items()}
+    checks = [_seen("shots_show_it", names, "Every shot shows what was wanted for it.")]
+    actions = {}
+    for number, action in enumerate(assembly.video.intent.required_actions):
+        # The shots stand in the order of the actions, so it is enough that each is seen in one of its own.
+        told: list[bool | None] = []
         for shot in assembly.video.shots:
-            if shot.action == number and True not in shown:
-                place = places[shot.shot_id]
-                start, length = place.start_frame / fps, place.frames / fps
-                proof = await prove(step, assembly.video, path, start, length, action, folder / shot.shot_id)
-                looked_at += proof.seen
-                shown.append(proof.shows)
-        if True not in shown:
-            (unsure if None in shown else missing).append(action)
-    if not actions:
-        return [], looked_at
+            if shot.action == number and True not in told:
+                told.append(each[shot.shot_id] if shot.wanted == action else await shows(shot, action))
+        actions[action] = True if True in told else None if None in told else False
+    if actions:
+        checks.append(_seen("actions_in_order", actions, "Every required action is seen in it, in order."))
+    return checks, seen
+
+
+def _seen(name: str, shown: Mapping[str, bool | None], good: str) -> Check:
+    missing = [one for one, was_seen in shown.items() if was_seen is False]
+    unsure = [one for one, was_seen in shown.items() if was_seen is None]
     if missing:
-        says = f"This is not clearly seen in it: {'; '.join(missing)}."
-        return [_finding("actions_in_order", False, says, "eye")], looked_at
+        return _finding(name, False, f"This is not clearly seen in it: {'; '.join(missing)}.", "eye")
     if unsure:
-        says = f"The pictures of this could not be judged: {'; '.join(unsure)}."
-        return [_finding("actions_in_order", None, says, "eye")], looked_at
-    return [_finding("actions_in_order", True, "Every required action is seen in it, in order.", "eye")], looked_at
+        return _finding(name, None, f"It could not be told whether this is seen in it: {'; '.join(unsure)}.", "eye")
+    return _finding(name, True, good, "eye")
 
 
 def _from_the_clips(assembly: Assembly, harm: Check | None) -> list[Check]:
@@ -276,22 +306,30 @@ async def _speech(step: Step, assembly: Assembly, path: Path, folder: Path) -> C
     return _finding(name, True, says, "ear")
 
 
-def _captions(assembly: Assembly) -> Check:
-    """The captions are made from the script. This makes sure that nothing of it was lost or moved on the way."""
+def _captions(assembly: Assembly, drawn: Check | None) -> Check:
+    """Whether the captions have the script's words, and were measured in the picture. It is not read what is there."""
     texts = {line.line_id: line.text for line in assembly.video.lines}
     script = " ".join(texts[place.line_id] for place in assembly.laid.places.lines)
     shown = " ".join(cue.text for cue in assembly.captions)
-    if "".join(shown.split()) == "".join(script.split()):
-        return _finding("captions_match", True, "The captions are the words of the script.")
-    return _finding("captions_match", False, "The captions are not the words of the script.")
+    if "".join(shown.split()) != "".join(script.split()):
+        return _finding("captions_match", False, "The captions were not made from the words of the script.")
+    if drawn is None:
+        return _finding("captions_match", None, "It was not measured whether the captions are in the picture.")
+    if drawn.status == "fail":
+        return _finding("captions_match", False, drawn.says, drawn.by)
+    says = f"The captions were made from the words of the script. {drawn.says}"
+    return _finding("captions_match", True, says, drawn.by)
 
 
-def _music(assembly: Assembly) -> list[Check]:
+def _music(assembly: Assembly, takes: Sequence[Take]) -> list[Check]:
     if assembly.video.music is None:
         return []
     if MUSIC in assembly.takes:
         return [_finding("music", True, "It has the music that was wished for.")]
-    return [_finding("music", None, "No music was found that may be used, so the video has none.")]
+    wanted = recipe(assembly.video, MUSIC)
+    tried = [take for take in takes if (take.part, take.recipe) == (MUSIC, wanted) and take.reason]
+    why = f"The last try ended so: {tried[-1].reason}" if tried else "None could be had when it was made."
+    return [_finding("music", None, f"It has no music, though it was wished for. {why}")]
 
 
 # --- Whose it is

@@ -22,7 +22,7 @@ from salience.studio.maker import Maker
 from salience.studio.production import SetLook
 from salience.studio.pulse import Pulse
 from salience.workflows import video_steps
-from salience.workflows.video import ShotRequest, VideoRequest, _how_it_ended, _pause, _why
+from salience.workflows.video import ShotRequest, VideoRequest, _how_it_ended, _pause, _was_lost, _why
 from salience.workflows.video_steps import VideoActivities, VideoWorkflowState
 from support.studio_bench import bench
 from support.studio_productions import production
@@ -263,6 +263,20 @@ def failed(cause: BaseException) -> ActivityError:
 
 
 @pytest.mark.parametrize(
+    ("cause", "lost"),
+    [
+        (StepTimeout("", type=TimeoutType.HEARTBEAT, last_heartbeat_details=[]), True),
+        (ApplicationError("Worker is shutting down", type="WorkerShutdown"), True),
+        (StepTimeout("", type=TimeoutType.START_TO_CLOSE, last_heartbeat_details=[]), False),
+        (ApplicationError("The eye is busy.", type="Trouble"), False),
+        (None, False),
+    ],
+)
+async def test_only_what_ended_with_its_worker_counts_as_lost(cause: BaseException | None, lost: bool) -> None:
+    assert _was_lost(cause) is lost
+
+
+@pytest.mark.parametrize(
     ("cause", "told"),
     [
         (ApplicationError("Choose a voice.", type="Held"), ("denied", "Choose a voice.")),
@@ -270,7 +284,7 @@ def failed(cause: BaseException) -> ActivityError:
         (ApplicationError("KeyError", type="Error"), ("failed", "Making the video stopped with an error.")),
         (
             StepTimeout("", type=TimeoutType.HEARTBEAT, last_heartbeat_details=[]),
-            ("failed", "The worker that made the video stopped responding."),
+            ("failed", "The worker that made the video stopped again and again."),
         ),
         (
             StepTimeout("", type=TimeoutType.START_TO_CLOSE, last_heartbeat_details=[]),

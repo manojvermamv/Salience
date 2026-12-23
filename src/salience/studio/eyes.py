@@ -46,6 +46,8 @@ class Seen(_Model):
     same: bool | None = None  # whether it is the same someone; None when the eye cannot tell
     judged: bool = True  # False when the eye would not or could not say, which is neither a yes nor a no
     harm: Literal["none", "seen", "unclear"] | None = None  # None from an eye that does not look for it
+    # Lettering, a logo or a watermark that belongs to the clip. None from an eye that does not look for it.
+    overlay: Literal["none", "seen", "unclear"] | None = None
 
     @property
     def is_harmful(self) -> bool:
@@ -64,6 +66,7 @@ class Motion(_Model):
 class EyeAnswer(_Model):
     pictures: tuple[Seen, ...]
     motion: Motion | None = None
+    overlay: Literal["none", "seen", "unclear"] | None = None  # told once, for what is asked one picture at a time
 
 
 @dataclass(frozen=True)
@@ -99,13 +102,15 @@ async def look_at(
         answer = EyeAnswer(pictures=())
     if len(answer.pictures) != 1:
         raise Trouble("The tool that looks at pictures gave an answer that could not be understood.")
-    _keep(kept, answer)
+    if answer.pictures[0].judged:
+        _keep(kept, answer)  # an eye that would not judge it may do so another time
     step.pulse.moved()
     return _look(answer)
 
 
 def _look(answer: EyeAnswer) -> Look:
-    return Look(answer.pictures[0], answer.motion)
+    (seen,) = answer.pictures
+    return Look(seen.model_copy(update={"overlay": seen.overlay or answer.overlay}), answer.motion)
 
 
 async def _file(path: Path) -> PictureFile:
@@ -191,10 +196,12 @@ async def prove(
     *,
     clip: Path | None = None,
     must_move: bool = False,
+    may_be_lettered: bool = False,
 ) -> Proof:
     """Look at four pictures from a stretch, and at others in the place of those that the eye would not judge.
 
-    It stops at two that do not show what is wanted, at one with harm in it, and where nothing moves that has to.
+    It stops at two that do not show what is wanted, at one with harm in it or, unless it `may_be_lettered`, with
+    somebody else's lettering, and where nothing moves that has to.
     """
     first = [start + length * (at + 0.5) / _PICTURES for at in range(_PICTURES)]
     others = [start + length * (at + 1) / (_PICTURES + 1) for at in range(_PICTURES)]
@@ -209,7 +216,8 @@ async def prove(
         seen.append(look.seen)
         motion = motion or look.motion
         stands_still = must_move and motion is not None and motion.by_itself < MOVES
-        if look.seen.is_harmful or stands_still or Proof(tuple(seen), motion).shows is False:
+        is_lettered = look.seen.overlay == "seen" and not may_be_lettered
+        if look.seen.is_harmful or is_lettered or stands_still or Proof(tuple(seen), motion).shows is False:
             break
     return Proof(tuple(seen), motion)
 
@@ -218,6 +226,20 @@ def other_than_asked(wrong: Sequence[Seen]) -> str:
     """What is there instead, in the eye's own words."""
     shows = " ".join(next((one.shows for one in wrong if one.shows.strip()), "").split())
     return f"One shows: {shows[:160].rstrip('.')}." if shows else ""
+
+
+def overlay_check(seen: Sequence[Seen]) -> Check:
+    """Whether somebody's logo, watermark or lettering is in the clip. What is only unclear is told and refuses
+    nothing: signs and screens in a scene look much the same."""
+    status, says = "pass", "No logo, watermark or lettering was seen in it."
+    if any(one.overlay == "seen" for one in seen):
+        status, says = "fail", "It has a logo, a watermark or lettering of somebody else in it."
+    elif any(one.overlay == "unclear" for one in seen):
+        status, says = "not_checked", "It may have a logo, a watermark or lettering of somebody else in it."
+    elif not seen or any(one.overlay is None for one in seen):
+        status = "not_checked"
+        says = "The tool that looks at pictures does not say whether a logo or lettering of somebody else is in them."
+    return Check.model_validate({"name": "no_foreign_lettering", "status": status, "says": says, "by": "eye"})
 
 
 def harm_check(seen: Sequence[Seen]) -> Check:

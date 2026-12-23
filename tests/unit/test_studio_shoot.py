@@ -18,7 +18,7 @@ from salience.studio.production import ChooseTake, RedoShot, Shot, Take, VideoSe
 from salience.studio.shoot import shoot, shots_to_make
 from support.studio_bench import bench, step
 from support.studio_clips import H264, ffmpeg, needs_ffmpeg
-from support.studio_productions import DOLLAR, production
+from support.studio_productions import DOLLAR, intent, production
 from support.studio_standins import Eye, Footage, Writer
 from support.studio_tools import PAID
 from support.studio_worlds import Clock
@@ -88,7 +88,9 @@ async def test_the_find_that_shows_it_is_fetched_checked_and_cut(world: Make) ->
     take = await shoot(at, "a")
     assert (take.state, item(take), len(await at.takes())) == ("ready", "green", 1)
     assert set(names(take).values()) == {"pass"}
-    assert {"plays", "not_frozen", "shows_what_was_asked", "moves_by_itself", "nobody_is_harmed"} <= names(take).keys()
+    assert {
+        "plays", "not_frozen", "shows_what_was_asked", "moves_by_itself", "nobody_is_harmed", "no_foreign_lettering",
+    } <= names(take).keys()  # fmt: skip
     assert take.seconds == pytest.approx(4.5) and take.focus == (0.4, 0.5)
     assert here.footage.planned[0].search == ("a",) and here.footage.planned[0].seconds == 4.25
 
@@ -215,7 +217,105 @@ async def test_a_clip_that_the_eye_will_not_judge_is_refused(world: Make) -> Non
     assert first.reason is not None and first.reason.startswith("Only 0 of 8 pictures from it could be judged")
 
 
+async def test_one_no_and_seven_pictures_that_were_not_judged_are_no_clear_no(
+    tmp_path: Path, clips: dict[str, Path]
+) -> None:
+    """The clip was paid for. That most of it could not be looked at is no reason to buy another one."""
+    maker = PaidClips([clips["long"]])
+    here = World(tmp_path, [maker])
+    here.eye.sees = lambda *_: False
+    here.eye.judges = lambda _: len(here.eye.orders) == 1
+    at = await here.begin(DOLLAR, settings=paid())
+    with pytest.raises(Held, match="was made but could not be checked. Only 1 of 8 pictures from it could be judged."):
+        await shoot(at, "a")
+    (take,) = await at.takes()
+    assert (take.state, names(take)) == ("refused", {"shows_what_was_asked": "not_checked"})
+
+
+async def test_eight_clear_noes_are_one(world: Make) -> None:
+    here = world("long", "red")
+    here.eye.sees = lambda _, picture: picture.parent.name != "search"
+    at = await here.begin()
+    assert item(await shoot(at, "a")) == "red"
+    first = (await at.takes())[0]
+    assert names(first) == {"shows_what_was_asked": "fail"}
+    assert str(first.reason).startswith("None of 8 pictures from it shows what was asked for. One shows:")
+
+
+async def test_somebody_elses_lettering_refuses_a_clip(world: Make) -> None:
+    here = world("red", "green")
+    here.eye.overlay = lambda picture: (
+        "seen" if picture.parent.name == "proof" and len(proofs(here.eye)) == 1 else "none"
+    )
+    at = await here.begin()
+    assert item(await shoot(at, "a")) == "green"
+    first = (await at.takes())[0]
+    assert (first.state, names(first)["no_foreign_lettering"]) == ("refused", "fail")
+    assert first.reason == "It has a logo, a watermark or lettering of somebody else in it."
+    assert len(proofs(here.eye)) == 1 + 4  # one such picture is enough
+
+
+async def test_a_find_with_lettering_in_its_small_picture_is_not_fetched(world: Make) -> None:
+    here = world("red", "green")
+    here.eye.overlay = lambda picture: "seen" if "preview-red" in picture.name else "none"
+    assert item(await shoot(await here.begin(), "a")) == "green"
+    assert len(here.footage.orders) == 1
+
+
+@pytest.mark.parametrize(
+    ("overlay", "says"),
+    [
+        (lambda _: "unclear", "It may have a logo, a watermark or lettering of somebody else in it."),
+        (None, "The tool that looks at pictures does not say whether a logo or lettering of somebody else is in them."),
+    ],
+)
+async def test_lettering_that_is_only_unclear_is_told_and_refuses_nothing(
+    world: Make, overlay: Any, says: str
+) -> None:
+    here = world("red")
+    here.eye.overlay = overlay
+    take = await shoot(await here.begin(), "a")
+    (found,) = [check for check in take.checks if check.name == "no_foreign_lettering"]
+    assert (take.state, found.status, found.says) == ("ready", "not_checked", says)
+
+
+async def test_an_eye_may_tell_it_once_for_its_whole_answer(world: Make) -> None:
+    here = world("red")
+    make = here.eye.make
+
+    async def once(*asked: Any) -> Job:
+        job = await make(*asked)
+        assert job.answer is not None
+        for picture in job.answer["pictures"]:
+            del picture["overlay"]
+        return job.model_copy(update={"answer": job.answer | {"overlay": "seen"}})
+
+    here.eye.make = once  # type: ignore[method-assign]
+    with pytest.raises(Held):
+        await shoot(await here.begin(), "a")
+
+
+@pytest.mark.parametrize(("by_itself", "status"), [(0.001, "fail"), (None, "not_checked"), (0.4, "pass")])
+async def test_motion_that_nobody_asked_for_is_told_as_it_is(world: Make, by_itself: Any, status: str) -> None:
+    here = world("red")
+    here.eye.by_itself = by_itself
+    at = await here.begin(intent=intent(requires_subject_motion=False, allow_still_fallback=True))
+    take = await shoot(at, "a")
+    assert (take.state, names(take)["moves_by_itself"]) == ("ready", status)
+
+
 # --- What the eye is asked
+
+
+async def test_what_the_eye_would_not_judge_is_asked_again_another_time(world: Make, tmp_path: Path) -> None:
+    here = world("red")
+    at = await here.begin()
+    picture = tmp_path / "picture.jpg"
+    picture.write_bytes(b"a picture")
+    here.eye.judges = lambda _: False
+    assert not (await look_at(at, await at.video(), picture, "A dog", tmp_path)).seen.judged
+    here.eye.judges = lambda _: True
+    assert (await look_at(at, await at.video(), picture, "A dog", tmp_path)).seen.judged
 
 
 async def test_looking_stops_at_the_first_find_that_shows_it(world: Make) -> None:
@@ -364,9 +464,17 @@ async def test_a_source_that_is_busy_is_trouble_and_not_the_end(world: Make) -> 
         await shoot(await here.begin(), "a")
 
 
-async def test_footage_with_a_warning_about_a_person_is_left_out(world: Make) -> None:
+@pytest.mark.parametrize(
+    "warning",
+    [
+        "People in it may have rights of their own, such as to their likeness.",
+        "It shows a trademark, which its owner may protect.",
+        "Its source warns that its use is restricted in some other way.",
+    ],
+)
+async def test_footage_that_comes_with_a_warning_is_left_out(world: Make, warning: str) -> None:
     here = world("red")
-    here.footage.source = {"warnings": ("People in it may have rights of their own, such as to their likeness.",)}
+    here.footage.source = {"warnings": (warning,)}
     with pytest.raises(Held):
         await shoot(await here.begin(), "a")
     assert here.footage.orders == []
@@ -605,7 +713,8 @@ async def test_one_that_answers_in_between_is_not_put_off(tmp_path: Path, clips:
     make, answers = busy.make, iter([False, True, False])
 
     async def now_and_then(order: Any, option: Option, key: str, out_dir: Path) -> Job:
-        return await (Footage.make(busy, order, option, key, out_dir) if next(answers) else make(order, option, key, out_dir))
+        answer = Footage.make(busy, order, option, key, out_dir) if next(answers) else make(order, option, key, out_dir)
+        return await answer
 
     busy.make = now_and_then  # type: ignore[method-assign]
     at = await here.begin(settings=VideoSettings(music="none", tools={"shot": ("busy-source", "other-source")}))

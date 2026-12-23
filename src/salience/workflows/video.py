@@ -129,7 +129,9 @@ async def _execute(name: str, argument: Any) -> Any:
 
 
 def _was_lost(cause: BaseException | None) -> bool:
-    """Whether a try ended with its worker and not by itself."""
+    """Whether a try ended with its worker and not by itself: the worker was stopped, or fell silent."""
+    if isinstance(cause, ApplicationError):
+        return cause.type == "WorkerShutdown"
     return isinstance(cause, StepTimeout) and cause.type == TimeoutType.HEARTBEAT
 
 
@@ -298,9 +300,9 @@ def _why(error: BaseException | None) -> tuple[str, str]:
     """The state and the sentence for a step that failed for good."""
     cause = error
     while cause is not None:
+        if _was_lost(cause):
+            return "failed", "The worker that made the video stopped again and again."
         if isinstance(cause, StepTimeout):
-            if cause.type == TimeoutType.HEARTBEAT:
-                return "failed", "The worker that made the video stopped responding."
             return "failed", "A step of making the video took too long."
         if isinstance(cause, ApplicationError) and cause.type in ("Held", "Trouble"):
             return ("denied" if cause.type == "Held" else "failed"), cause.message

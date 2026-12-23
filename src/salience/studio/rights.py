@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from collections.abc import Collection, Mapping
 
 from salience.studio.contracts import Licence, Source
@@ -17,7 +16,6 @@ _NAMES: dict[Licence, str] = {
     "nasa-media": "NASA media guidelines",
 }
 _ASKS_FOR_CREDIT: frozenset[Licence] = frozenset({"cc-by", "cc-by-sa"})
-_PERSONS_RIGHTS = re.compile(r"\b(?:people|persons?|personality|likeness|privacy)\b", re.IGNORECASE)
 
 
 def why_not_usable(source: Source, allowed: Collection[Licence]) -> str | None:
@@ -28,8 +26,9 @@ def why_not_usable(source: Source, allowed: Collection[Licence]) -> str | None:
         return "has no author to name"
     if source.licence in _ASKS_FOR_CREDIT and not source.licence_url:
         return "has a licence without an address"
-    if any(_PERSONS_RIGHTS.search(warning) for warning in source.warnings):
-        return "comes with a warning about the rights of a person in it"
+    if source.warnings:
+        # Nobody here can judge what a warning means for this video, so it is left to other finds.
+        return f"comes with a warning: {source.warnings[0].rstrip('.')}"
     return None
 
 

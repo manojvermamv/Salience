@@ -5,21 +5,29 @@ from __future__ import annotations
 import asyncio
 import os
 import shutil
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from salience.studio.bench import Held, Step
-from salience.studio.contracts import Character, Check, Source
+from salience.studio.bench import Held, Step, Trouble
+from salience.studio.contracts import Character, Check, Job, MadeFile, Source
+from salience.studio.edit.editlist import Frame
+from salience.studio.finish import assembled
 from salience.studio.inspect import why_not_ready
+from salience.studio.lettering import Shown, drawn_in, letter
 from salience.studio.maker import Maker
 from salience.studio.production import (
     MUSIC,
+    ChangeRefused,
+    ChooseTake,
     ConfirmCharacters,
+    MoveShot,
     RedoShot,
     Render,
+    SetLine,
     SetLook,
     SetMusic,
     SetShot,
@@ -28,11 +36,12 @@ from salience.studio.production import (
     VideoSettings,
 )
 from salience.studio.rights import credits_of, why_not_usable
+from salience.studio.writing import ScriptClaim
 from support.studio_bench import bench
-from support.studio_clips import colour_at, ffprobe, needs_ffmpeg
+from support.studio_clips import colour_at, ffprobe, needs_ffmpeg, png
 from support.studio_productions import intent, production, take
 from support.studio_standins import READ_AT
-from support.studio_whole import CLAIMS, Studio, make_all, moving_clips, wanted
+from support.studio_whole import CLAIMS, HEARD, SCRIPT, Studio, make_all, moving_clips, wanted
 
 pytestmark = needs_ffmpeg
 
@@ -100,7 +109,10 @@ def test_a_brief_ends_in_a_real_checked_file(finished: World) -> None:
 
 
 def test_each_thing_the_goal_requires_has_a_finding_with_evidence(finished: World) -> None:
-    checks = by_name(asyncio.run(finished.render()).checks)
+    render = asyncio.run(finished.render())
+    checks = by_name(render.checks)
+    assert render.captions_sha256 is not None
+    captions = finished.maker.bench.files.path(render.captions_sha256).read_text("utf-8").count(" --> ")
     required = "action_coverage subject_motion no_still_fallback continuity audio_and_language rights".split()
     assert [checks[name].status for name in required] == ["pass"] * 6
     assert checks["action_coverage"].says == "Every required action is seen in it, in order."
@@ -110,8 +122,13 @@ def test_each_thing_the_goal_requires_has_a_finding_with_evidence(finished: Worl
     assert {
         "plays", "exact_length", "loudness", "not_black", "clean_joins", "has_speech", "actions_in_order",
         "moves_by_itself", "clips_are_not_still", "nobody_is_harmed", "same_characters", "speech_is_the_script",
-        "captions_match", "rights_known", "music",
+        "captions_match", "rights_known", "music", "shots_show_it", "no_foreign_lettering", "lettering_is_drawn",
     } <= checks.keys()  # fmt: skip
+    # The captions are claimed for what was measured, and not for what nobody read.
+    assert checks["captions_match"].says == (
+        "The captions were made from the words of the script. Lettering was measured in the picture in the middle of "
+        f"its time, for each of {captions + 1} pieces."
+    )
 
 
 def test_captions_and_credits_stand_beside_the_video(finished: World) -> None:
@@ -162,6 +179,14 @@ def _hears_other_words(world: World, patch: pytest.MonkeyPatch) -> None:
     patch.setattr(world.studio.ear, "hears", "something else entirely is said here")
 
 
+def _hears_another_number(world: World, patch: pytest.MonkeyPatch) -> None:
+    patch.setattr(world.studio.ear, "hears", world.studio.ear.hears.replace("forty", "fourteen"))
+
+
+def _sees_nothing(world: World, patch: pytest.MonkeyPatch) -> None:
+    patch.setattr(world.studio.eye, "sees", lambda *_: False)
+
+
 def _hears_nothing_usable(world: World, patch: pytest.MonkeyPatch) -> None:
     patch.setattr(world.studio.ear, "hears", 5)
 
@@ -179,7 +204,15 @@ def _judges_no_picture(world: World, patch: pytest.MonkeyPatch) -> None:
     [
         (_hears_other_words, "speech_is_the_script", "audio_and_language", "fail", "is heard as “something else"),
         (_hears_nothing_usable, "speech_is_the_script", "audio_and_language", "not_checked", "could not be written"),
-        (_judges_no_picture, "actions_in_order", "action_coverage", "not_checked", "could not be judged"),
+        (
+            _hears_another_number,
+            "speech_is_the_script",
+            "audio_and_language",
+            "fail",
+            "learned to weld in 40 hours” is heard as “this arm learned to weld in 14 hours”: another number",
+        ),
+        (_sees_nothing, "shots_show_it", "action_coverage", "fail", "A robot arm welds a car door"),
+        (_judges_no_picture, "actions_in_order", "action_coverage", "not_checked", "could not be told"),
         (_sees_one_action_only, "actions_in_order", "action_coverage", "fail", "A person checks the weld"),
     ],
 )
@@ -295,7 +328,7 @@ def test_music_that_cannot_be_found_is_left_out_and_reported(finished: World, mo
         assert MUSIC not in render.takes
         assert (checks["music"].status, checks["music"].says) == (
             "not_checked",
-            "No music was found that may be used, so the video has none.",
+            "It has no music, though it was wished for. None could be had when it was made.",
         )
         assert why_not_ready(await finished.step.video(), render.checks) is None
 
@@ -351,10 +384,9 @@ def source(**changes: Any) -> Source:
         ({"author": " "}, "has no author to name"),
         ({"licence_url": None}, "has a licence without an address"),
         ({"licence": "cc0", "licence_url": None}, None),
-        ({"warnings": ("It shows a trademark, which its owner may protect.",)}, None),
         (
-            {"warnings": ("People in it may have rights of their own, such as to their likeness.",)},
-            "comes with a warning about the rights of a person in it",
+            {"warnings": ("It shows a trademark, which its owner may protect.",)},
+            "comes with a warning: It shows a trademark, which its owner may protect",
         ),
     ],
 )
@@ -424,3 +456,119 @@ def test_a_cast_is_compared_across_its_shots(tmp_path: Path, same: bool | None, 
         assert (len(compared.pictures), len(compared.same_as)) == (1, 1)
 
     asyncio.run(look())
+
+
+# --- Smaller videos of their own
+
+
+async def small(folder: Path, *, claims: Sequence[ScriptClaim] = CLAIMS, **changes: Any) -> tuple[Studio, Maker, Step]:
+    """A video that is written and planned, with small square pictures."""
+    (folder / "clips").mkdir(parents=True)
+    studio = Studio(moving_clips(folder / "clips"))
+    script = changes.pop("script", {})
+    studio.writer.answers["script"] = SCRIPT | script
+    maker = Maker(bench(folder, studio.tools, claims=claims))
+    settings = VideoSettings(aspect="1:1", music="none")
+    video = await maker.bench.store.create(wanted(**{"settings": settings} | changes))
+    step = maker.step(video.production_id, run_job_id="run")
+    await maker.write(step)
+    await maker.price(step)
+    return studio, maker, step
+
+
+async def change(step: Step, *changes: Any) -> None:
+    video = await step.video()
+    await step.store.change(
+        video.production_id, expected_revision=video.revision, changes=changes, changed_by="owner"
+    )
+
+
+FREE_ORDER = {
+    "script": {
+        "shots": [
+            {"action": 1, "wanted": "A robot arm welds a car door", "search": ["robot welding"]},
+            {"action": 1, "wanted": "A person checks the weld", "search": ["weld inspection"]},
+        ]
+    },
+    "intent": intent(required_actions=()),
+}
+
+
+@pytest.mark.asyncio
+async def test_without_required_actions_every_shot_is_still_looked_for(tmp_path: Path) -> None:
+    studio, maker, step = await small(tmp_path, **FREE_ORDER)
+    await make_all(maker, step.production_id)
+    video, (render,) = await step.video(), await step.store.renders(step.production_id)
+    assert why_not_ready(video, render.checks) is None and "actions_in_order" not in by_name(render.checks)
+    shutil.rmtree(maker.bench.folder / "seen")
+    studio.eye.sees = lambda wanted, _: "person" not in wanted
+    checks = by_name((await maker.inspect(step)).checks)
+    assert checks["shots_show_it"].says == "This is not clearly seen in it: Shot 2 (A person checks the weld)."
+    assert "Shot 2" in str(why_not_ready(video, checks.values()))
+    shutil.rmtree(maker.bench.folder / "seen")
+    studio.eye.sees, studio.eye.harm = None, lambda _: "seen"
+    checks = by_name((await maker.inspect(step)).checks)
+    assert "someone being hurt" in str(why_not_ready(video, checks.values()))
+
+
+@pytest.mark.asyncio
+async def test_a_moved_shot_takes_its_words_along(tmp_path: Path) -> None:
+    """The lines are spoken in the order of the shots, whatever order they were written in."""
+    studio, maker, step = await small(tmp_path, **FREE_ORDER)
+    await change(step, MoveShot(shot_id="shot-2", to=1))
+    first, second = HEARD.split(" well news ")
+    studio.ear.hears = f"well news {second} {first}"
+    await make_all(maker, step.production_id)
+    (render,) = await step.store.renders(step.production_id)
+    assert by_name(render.checks)["speech_is_the_script"].status == "pass"
+    assert why_not_ready(await step.video(), render.checks) is None
+
+
+@pytest.mark.asyncio
+async def test_lettering_that_is_empty_or_missing_is_never_called_captions(tmp_path: Path) -> None:
+    studio, maker, step = await small(tmp_path)
+    draw = studio.titles.make
+
+    async def nothing(order: Any, option: Any, key: str, out_dir: Path) -> Job:
+        empty = png(out_dir / "empty.png", order.width, order.height, (0, 0, 0, 0))
+        return Job(job_id=key, state="done", files=(MadeFile(path=empty, media_type="image/png"),) * len(order.cards))
+
+    studio.titles.make = nothing  # type: ignore[method-assign]
+    with pytest.raises(Trouble, match="The tool that letters captions drew nothing for “Robots that weld”."):
+        await make_all(maker, step.production_id)
+    studio.titles.make = draw  # type: ignore[method-assign]
+    await make_all(maker, step.production_id)
+    (render,) = await step.store.renders(step.production_id)
+    # The file as it was made is measured for the lettering of another place in the picture.
+    assembly = assembled(await step.video(), await step.takes())
+    async with step.scratch() as folder:
+        shown = await letter(step, assembly.video, assembly.captions, Frame(1080, 1080), folder)
+        elsewhere = png(folder / "elsewhere.png", 1080, 1080, (255, 0, 0, 255), box=(100, 900, 900, 1000))
+        moved = Shown("Elsewhere", replace(shown[1].piece, picture=elsewhere))
+        path = await step.kept_file(render.file_sha256)
+        assert (await drawn_in(step, path, shown, folder)).status == "pass"
+        missing = await drawn_in(step, path, [shown[0], moved], folder)
+    assert missing.status == "fail" and "not in the picture when it should be: “Elsewhere” at" in missing.says
+    # Without that measure nobody knows, and then it is not ready.
+    left = [check for check in render.checks if check.name != "lettering_is_drawn"]
+    await step.store.render_checked(render.render_id, left)
+    checks = by_name((await maker.inspect(step)).checks)
+    assert (checks["captions_match"].status, checks["audio_and_language"].status) == ("not_checked", "not_checked")
+    # Putting it together again measures the file that is there, and makes no other one.
+    await make_all(maker, step.production_id)
+    (again,) = await step.store.renders(step.production_id)
+    assert again.file_sha256 == render.file_sha256 and why_not_ready(await step.video(), again.checks) is None
+
+
+@pytest.mark.asyncio
+async def test_an_older_take_with_other_words_never_reaches_the_video(tmp_path: Path) -> None:
+    """The claim was corrected and the line with it. Its first take still says the old number."""
+    _, maker, step = await small(tmp_path)
+    await maker.speak(step)
+    older = next(take for take in await step.takes() if take.part == "line:line-1")
+    corrected = ScriptClaim(claim_id="c1", text="The arm learned to weld in 14 hours.")
+    maker.bench.claims.claims = (corrected, CLAIMS[1])  # type: ignore[attr-defined]
+    await change(step, SetLine(line_id="line-1", text=corrected.text))
+    await maker.speak(step)
+    with pytest.raises(ChangeRefused, match="That take says other words than the line does now"):
+        await change(step, ChooseTake(take_id=older.take_id))

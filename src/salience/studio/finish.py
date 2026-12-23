@@ -10,14 +10,15 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from salience.studio.bench import Held, Step, Trouble, clear_left_overs
-from salience.studio.contracts import Check, TitleCard, TitlesOrder
+from salience.studio.contracts import Check
 from salience.studio.edit.captions import Cue, SpokenPiece, cues, webvtt
-from salience.studio.edit.editlist import CutShot, EditList, Frame, Lettering, Music, Speech, frame_for
+from salience.studio.edit.editlist import CutShot, EditList, Frame, Music, Speech, frame_for
 from salience.studio.edit.ffmpeg import EditFailed, reading
 from salience.studio.edit.master import clear_unused, render_master
 from salience.studio.eyes import forget_old_answers
 from salience.studio.files import FileLost, NoRoom
 from salience.studio.jobs import part_name
+from salience.studio.lettering import DRAWN, Shown, drawn_in, letter
 from salience.studio.orders import made_already
 from salience.studio.production import MUSIC, Production, Render, Take, current_take, line_part, shot_part
 from salience.studio.rights import credits_of, used_takes
@@ -27,8 +28,6 @@ from salience.studio.voices import Laid, laid_out
 NOTE = "edited"  # the name of a check that only tells how something came out otherwise than wished
 _JOIN_FRAMES = {"cut": 0, "crossfade": 15, "dip": 16}
 _MUSIC_DB = {"quiet": -20.0, "lively": -16.0}
-_HEADLINE_MS = 2500
-_CARDS_AT_ONCE = 100
 _CLEAR_EVERY_SECONDS = 86_400
 _LEFT_TAKES_SECONDS = 30 * 86_400
 
@@ -94,34 +93,38 @@ async def current_render(step: Step, assembly: Assembly) -> Render | None:
 
 
 async def edit(step: Step) -> Render:
-    """Make the finished file and keep it, unless it is there already."""
+    """Make the finished file and keep it, unless it is there already, and look whether its lettering is in it."""
     assembly = assembled(await step.video(), await step.takes())
-    there = await current_render(step, assembly)
-    if there is not None:
-        return there
-    video = assembly.video
-    await step.pulse.doing("Putting the video together.")
-    kept_cuts = _cuts(step)
+    render = await current_render(step, assembly)
+    if render is not None and any(check.name == DRAWN for check in render.checks):
+        return render
     async with step.scratch() as folder:
         try:
-            plain = await edit_list(step, assembly, folder)
-            captions = assembly.captions
-            lettering = await _lettering(step, video, captions, plain.frame, folder)
-            whole = EditList(plain.frame, plain.shots, plain.speech, plain.music, lettering)
-            out = folder / "video.mp4"
             await step.pulse.doing("Putting the video together.")
-            made = await render_master(step.media, whole, out, kept_cuts, on_progress=lambda _: step.pulse.moved())
-            sha256 = await step.bench.files.keep(out)
-            captions_sha256 = None
-            if captions:
-                file = folder / "captions.vtt"
-                file.write_text(webvtt(captions), encoding="utf-8")
-                captions_sha256 = await step.bench.files.keep(file)
+            shown = await letter(step, assembly.video, assembly.captions, _frame(assembly.video), folder)
+            render = render or await _made(step, assembly, shown, folder)
+            await step.pulse.doing("Looking whether the lettering is in the video.")
+            drawn = await drawn_in(step, await step.kept_file(render.file_sha256), shown, folder)
         except (EditFailed, NoRoom) as error:
             raise Trouble(f"The video could not be put together. {error}") from None
+    return await step.store.render_checked(render.render_id, (*render.checks, drawn))
+
+
+async def _made(step: Step, assembly: Assembly, shown: Sequence[Shown], folder: Path) -> Render:
+    video = assembly.video
+    plain = await edit_list(step, assembly, folder)
+    whole = EditList(plain.frame, plain.shots, plain.speech, plain.music, tuple(one.piece for one in shown))
+    out = folder / "video.mp4"
+    await step.pulse.doing("Putting the video together.")
+    made = await render_master(step.media, whole, out, _cuts(step), on_progress=lambda _: step.pulse.moved())
+    captions_sha256 = None
+    if assembly.captions:
+        file = folder / "captions.vtt"
+        file.write_text(webvtt(assembly.captions), encoding="utf-8")
+        captions_sha256 = await step.bench.files.keep(file)
     render = await step.store.add_render(
         video,
-        file_sha256=sha256,
+        file_sha256=await step.bench.files.keep(out),
         seconds=made.seconds,
         takes=assembly.ids,
         captions_sha256=captions_sha256,
@@ -129,6 +132,10 @@ async def edit(step: Step) -> Render:
     )
     notes = [Check(name=NOTE, status="pass", says=note[:400], by="ffmpeg") for note in made.notes]
     return await step.store.render_checked(render.render_id, notes) if notes and not render.checks else render
+
+
+def _frame(video: Production) -> Frame:
+    return frame_for(video.settings.aspect)
 
 
 async def edit_list(step: Step, assembly: Assembly, folder: Path) -> EditList:
@@ -160,7 +167,7 @@ async def edit_list(step: Step, assembly: Assembly, folder: Path) -> EditList:
     music = None
     if tune is not None:
         music = Music(await _file_of(step, video, tune), _MUSIC_DB.get(video.settings.music, -20.0))
-    return EditList(frame_for(video.settings.aspect), tuple(shots), tuple(speech), music)
+    return EditList(_frame(video), tuple(shots), tuple(speech), music)
 
 
 async def _file_of(step: Step, video: Production, take: Take) -> Path:
@@ -176,29 +183,6 @@ async def _faster(step: Step, sound: Path, speed: float, out: Path) -> Path:
     look = ["-map", "0:a:0", "-af", f"atempo={speed:.4f}", "-c:a", "pcm_s16le"]
     await step.media.run([*reading(sound), *look, out], hard_seconds=300)
     return out
-
-
-# --- Lettering
-
-
-async def _lettering(
-    step: Step, video: Production, captions: Sequence[Cue], frame: Frame, folder: Path
-) -> tuple[Lettering, ...]:
-    shown = [(TitleCard(text=cue.text, role="caption"), cue.start_ms, cue.end_ms) for cue in captions]
-    if video.headline:
-        end = min(_HEADLINE_MS, video.intent.duration_seconds * 1000)
-        shown.insert(0, (TitleCard(text=video.headline, role="headline"), 0, end))
-    cards = list(dict.fromkeys(card for card, _, _ in shown))
-    pictures: dict[TitleCard, Path] = {}
-    for at in range(0, len(cards), _CARDS_AT_ONCE):
-        await step.pulse.doing("Lettering the captions.")
-        some = tuple(cards[at : at + _CARDS_AT_ONCE])
-        order = TitlesOrder(cards=some, width=frame.width, height=frame.height)
-        job = await step.ask(order, video.settings, folder)
-        if len(job.files) != len(some):
-            raise Trouble("The tool that letters captions did not make every one of them.")
-        pictures |= {card: file.path for card, file in zip(some, job.files, strict=True)}
-    return tuple(Lettering(pictures[card], start, end) for card, start, end in shown)
 
 
 # --- Kept cuts

@@ -359,7 +359,8 @@ def current_take(production: Production, part: str, takes: Sequence[Take], *, at
 
 
 def says_other_words(line: Line, take: Take) -> bool:
-    """Whether a take was spoken from other words than the line has. Then plan and captions would not match the voice."""
+    """Whether a take was spoken from other words than the line has. Then the plan and the captions would not match the
+    voice."""
     return take.order.ability != "voice" or take.order.text != line.text
 
 

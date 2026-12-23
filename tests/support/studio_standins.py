@@ -243,6 +243,7 @@ class Eye(StandIn):
         self.sees: Callable[[str, Path], bool] | None = None
         self.judges: Callable[[Path], bool] = lambda _: True
         self.harm: Callable[[Path], str] | None = lambda _: "none"  # None for an eye that knows nothing of harm
+        self.overlay: Callable[[Path], str] | None = lambda _: "none"  # None for one that knows nothing of it
         self.by_itself: float | None = 0.4
         self.same: bool | None = True
 
@@ -256,6 +257,8 @@ class Eye(StandIn):
             judged = self.judges(picture)
             matches = self.sees is None or self.sees(order.wanted, picture)
             told: dict[str, Any] = {"judged": judged, "harm": self.harm(picture)} if self.harm is not None else {}
+            if self.overlay is not None:
+                told["overlay"] = self.overlay(picture)
             return told | {
                 "shows": "a coloured pattern" if judged else "",
                 "matches": judged and matches,

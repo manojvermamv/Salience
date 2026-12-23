@@ -309,6 +309,26 @@ async def test_a_run_that_was_lost_with_its_server_does_not_block_the_video_for_
     assert sql("SELECT state FROM jobs WHERE id = %s", (run.job_id,)) == [("running",)]
 
 
+async def test_a_worker_that_is_started_again_often_uses_up_no_tries(world: World) -> None:
+    """More often than a step that breaks may be tried. Nothing is wrong with this one."""
+    video = await world.order(settings=VideoSettings(aspect="1:1"))
+    async with world.worker():
+        await world.run(video, "plan")
+    handle = None
+    for _ in range(6):
+        gate = Gate()
+        world.studio.footage.hook = gate
+        async with world.worker():
+            if handle is None:
+                handle, _ = await world.begin(video, "make")
+            await asyncio.wait_for(gate.reached.wait(), 60)
+    assert handle is not None
+    world.studio.footage.hook = None
+    async with world.worker():
+        made = (await asyncio.wait_for(handle.result(), 120)).output
+    assert (made["state"], made["denial_reason"]) == ("succeeded", None)
+
+
 # --- After a stop
 
 

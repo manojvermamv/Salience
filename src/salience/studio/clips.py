@@ -10,7 +10,16 @@ from salience.studio.bench import Step
 from salience.studio.contracts import Check, Job
 from salience.studio.edit.ffmpeg import FileRefused
 from salience.studio.edit.measure import check_clip, cuts, facts, pictures, stretch, track
-from salience.studio.eyes import MOVES, Proof, Seen, harm_check, look_at, other_than_asked, prove
+from salience.studio.eyes import (
+    MOVES,
+    Proof,
+    Seen,
+    harm_check,
+    look_at,
+    other_than_asked,
+    overlay_check,
+    prove,
+)
 from salience.studio.jobs import part_name
 from salience.studio.orders import SPARE_SECONDS
 from salience.studio.production import Production, Take, current_take, recipe, shot_part
@@ -57,7 +66,7 @@ async def _judged(step: Step, video: Production, take: Take, path: Path, folder:
         if any(one.is_harmful for one in searched):
             return _verdict([harm_check(searched)])
         if found is None:
-            return _bad("shows_what_was_asked", _shows_it_nowhere(searched))
+            return _verdict([_shows_it_nowhere(searched)])
         start, end = found
     length = min(end - start, needed + _KEPT_SECONDS)
     checks = await check_clip(step.media, path, start_seconds=start, seconds=length, needs_motion=must_move)
@@ -65,10 +74,13 @@ async def _judged(step: Step, video: Production, take: Take, path: Path, folder:
         return _verdict(checks)
     part = await _cut_out(step, path, start, length, folder)
     proof = await prove(step, video, path, start, length, wanted, folder, clip=part, must_move=must_move)
-    harm = harm_check((*searched, *proof.seen))
-    if harm.status == "fail":
-        return _verdict((*checks, harm))
-    result = _verdict((*checks, _shows(proof), _moves(proof, must_move), harm))
+    harm, lettering, motion = harm_check((*searched, *proof.seen)), overlay_check(proof.seen), _moves(proof)
+    for ruled_out in (harm, lettering):
+        if ruled_out.status == "fail":
+            return _verdict((*checks, ruled_out))
+    # What is not asked of this clip is told as it is, and does not decide.
+    needed_too = (motion,) if must_move else ()
+    result = _verdict((*checks, _shows(proof), *needed_too, harm), told=(*(() if must_move else (motion,)), lettering))
     good = [seen.focus for seen in proof.seen if seen.judged and seen.matches] or [(0.5, 0.5)]
     focus = (sum(x for x, _ in good) / len(good), sum(y for _, y in good) / len(good))
     return replace(result, seconds=length, start_seconds=start, focus=focus)
@@ -129,7 +141,8 @@ class _Search:
         self.seen: dict[int, Seen] = {}
 
     async def best(self) -> tuple[float, float] | None:
-        """Where the stretch starts, and where its scene ends. None when nothing in the clip shows it."""
+        """Where the stretch starts, and where its scene ends. None when no picture that was judged shows it, or shows
+        it without somebody else's lettering."""
         middle = (_MOMENTS - 1) / 2
         for at in sorted(range(_MOMENTS), key=lambda one: abs(one - middle)):
             shows = await self._shows(at)
@@ -163,7 +176,7 @@ class _Search:
         if at not in self.seen:
             (picture,) = await pictures(self._step.media, self._path, [self._moments[at]], self._folder / "search")
             self.seen[at] = (await look_at(self._step, self._video, picture, self._wanted, self._folder)).seen
-        return self.seen[at].judged and self.seen[at].matches
+        return self.seen[at].judged and self.seen[at].matches and self.seen[at].overlay != "seen"
 
 
 # --- What was found
@@ -174,34 +187,46 @@ def _shows(proof: Proof) -> Check:
     return Check.model_validate({"name": "shows_what_was_asked", "status": status, "says": proof.says, "by": "eye"})
 
 
-def _shows_it_nowhere(seen: Sequence[Seen]) -> str:
-    wrong = [one for one in seen if one.is_wrong]
-    return f"None of {len(seen)} pictures from it shows what was asked for. {other_than_asked(wrong)}".strip()
+def _shows_it_nowhere(seen: Sequence[Seen]) -> Check:
+    """A clear no needs every picture. One that was not judged could be the one that shows it."""
+    judged = [one for one in seen if one.judged]
+    if len(judged) < len(seen):
+        status = "not_checked"
+        says = (
+            f"Only {len(judged)} of {len(seen)} pictures from it could be judged. None of those shows what was asked "
+            "for, so it is not known whether it is there."
+        )
+    elif any(one.matches for one in seen):
+        status, says = "fail", "What was asked for is only seen in it with a logo or lettering of somebody else."
+    else:
+        status = "fail"
+        says = f"None of {len(seen)} pictures from it shows what was asked for. {other_than_asked(judged)}".strip()
+    name = "shows_what_was_asked"
+    return Check.model_validate({"name": name, "status": status, "says": says, "by": "eye"})
 
 
-def _moves(proof: Proof, needed: bool) -> Check:
+def _moves(proof: Proof) -> Check:
     """The number that was measured. It is a first line and no proof, so the finding does not claim more."""
     if proof.motion is None:
-        status = "not_checked" if needed else "pass"
-        says = "It could not be measured whether something in it moves by itself."
+        status, says = "not_checked", "It could not be measured whether something in it moves by itself."
     else:
         share = proof.motion.by_itself
-        status = "pass" if share >= MOVES or not needed else "fail"
+        status = "pass" if share >= MOVES else "fail"
         says = f"The part of its picture that moves by itself was measured as {share:.1%}."
         if status == "fail":
             says = f"{says[:-1]}, and at least {MOVES:.1%} is needed."
     return Check.model_validate({"name": "moves_by_itself", "status": status, "says": says, "by": "eye"})
 
 
-def _verdict(checks: Sequence[Check]) -> Verdict:
+def _verdict(checks: Sequence[Check], told: Sequence[Check] = ()) -> Verdict:
+    """`told` are findings that decide nothing."""
     # What failed says more than what could not be checked because of it.
     wrong = sorted((check for check in checks if check.status != "pass"), key=lambda check: check.status != "fail")
-    return Verdict(not wrong, wrong[0].says if wrong else "", checks=tuple(checks))
+    return Verdict(not wrong, wrong[0].says if wrong else "", checks=(*checks, *told))
 
 
 def _bad(name: str, says: str) -> Verdict:
-    check = Check(name=name, status="fail", says=says, by="eye" if name == "shows_what_was_asked" else "ffmpeg")
-    return Verdict(False, says, checks=(check,))
+    return Verdict(False, says, checks=(Check(name=name, status="fail", says=says, by="ffmpeg"),))
 
 
 async def _is_elsewhere(step: Step, video: Production, take: Take) -> bool:
