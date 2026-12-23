@@ -195,8 +195,8 @@ async def test_an_eye_that_knows_nothing_of_harm_passes_no_clip(world: Make) -> 
     with pytest.raises(Held):
         await shoot(at, "a")
     first = (await at.takes())[0]
-    assert names(first)["nobody_is_harmed"] == "not_checked"
-    assert first.reason == "The tool that looks at pictures does not say whether anyone is harmed in them."
+    assert names(first)["nobody_is_harmed"] == "fail"
+    assert str(first.reason).startswith("It cannot be ruled out that someone is hurt in it")
 
 
 async def test_pictures_the_eye_would_not_judge_are_replaced_once(world: Make) -> None:
@@ -284,16 +284,9 @@ async def test_a_find_with_lettering_in_its_small_picture_is_not_fetched(world: 
     assert len(here.footage.orders) == 1
 
 
-@pytest.mark.parametrize(
-    ("overlay", "says"),
-    [
-        (lambda _: "unclear", "It may have a logo, a watermark or lettering of somebody else in it."),
-        (None, "The tool that looks at pictures does not say whether a logo or lettering of somebody else is in them."),
-    ],
-)
-async def test_lettering_that_is_only_unclear_is_told_and_refuses_nothing(
-    world: Make, overlay: Any, says: str
-) -> None:
+@pytest.mark.parametrize("overlay", [lambda _: "unclear", None], ids=["unclear", "not told"])
+async def test_lettering_that_is_only_unclear_is_told_and_refuses_nothing(world: Make, overlay: Any) -> None:
+    says = "It could not be told whether a logo, a watermark or lettering of somebody else is in it."
     here = world("red")
     here.eye.overlay = overlay
     take = await shoot(await here.begin(), "a")
@@ -301,20 +294,30 @@ async def test_lettering_that_is_only_unclear_is_told_and_refuses_nothing(
     assert (take.state, found.status, found.says) == ("ready", "not_checked", says)
 
 
-async def test_an_eye_may_tell_it_once_for_its_whole_answer(world: Make) -> None:
+async def test_the_answer_about_the_whole_clip_counts_and_not_that_about_one_picture(world: Make) -> None:
+    """A single picture with a sign in it looks as if it were lettered."""
     here = world("red")
-    make = here.eye.make
+    here.eye.overlay = lambda picture: "none" if len(proofs(here.eye)) == 1 else "unclear"
+    take = await shoot(await here.begin(), "a")
+    assert names(take)["no_foreign_lettering"] == "pass"
 
-    async def once(*asked: Any) -> Job:
-        job = await make(*asked)
-        assert job.answer is not None
-        for picture in job.answer["pictures"]:
-            del picture["overlay"]
-        return job.model_copy(update={"answer": job.answer | {"overlay": "seen"}})
 
-    here.eye.make = once  # type: ignore[method-assign]
-    with pytest.raises(Held):
-        await shoot(await here.begin(), "a")
+async def test_a_worker_asks_the_eye_one_thing_at_a_time(world: Make) -> None:
+    here = world("red", "green", "blue")
+    at_once: list[int] = []
+    most = 0
+
+    async def looks(order: Any) -> None:
+        nonlocal most
+        at_once.append(1)
+        most = max(most, len(at_once))
+        await asyncio.sleep(0.02)
+        at_once.pop()
+
+    here.eye.hook = looks
+    at = await here.begin()
+    await asyncio.gather(shoot(at, "a"), shoot(at, "b"))
+    assert most == 1
 
 
 @pytest.mark.parametrize(("by_itself", "status"), [(0.001, "fail"), (None, "not_checked"), (0.4, "pass")])
@@ -497,7 +500,7 @@ async def test_a_source_that_is_busy_is_trouble_and_not_the_end(world: Make) -> 
 async def test_footage_that_comes_with_a_warning_is_left_out(world: Make, warning: str) -> None:
     here = world("red")
     here.footage.source = {"warnings": (warning,)}
-    with pytest.raises(Held):
+    with pytest.raises(Held, match="Stand-in shot: Nothing that it found may be used. “The clip red” comes with"):
         await shoot(await here.begin(), "a")
     assert here.footage.orders == []
 

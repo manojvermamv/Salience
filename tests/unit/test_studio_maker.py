@@ -16,7 +16,7 @@ from salience.studio.bench import Held, Step, Trouble
 from salience.studio.contracts import Character, Check, Job, MadeFile, Source
 from salience.studio.edit.editlist import Frame
 from salience.studio.finish import assembled
-from salience.studio.inspect import why_not_ready
+from salience.studio.inspect import notes, why_not_ready
 from salience.studio.lettering import Shown, drawn_in, letter
 from salience.studio.maker import Maker
 from salience.studio.production import (
@@ -24,6 +24,7 @@ from salience.studio.production import (
     ChangeRefused,
     ChooseTake,
     ConfirmCharacters,
+    ConfirmWords,
     MoveShot,
     RedoShot,
     Render,
@@ -40,7 +41,7 @@ from salience.studio.writing import ScriptClaim
 from support.studio_bench import bench
 from support.studio_clips import colour_at, ffprobe, needs_ffmpeg, png
 from support.studio_productions import intent, production, take
-from support.studio_standins import READ_AT
+from support.studio_standins import READ_AT, says_no
 from support.studio_whole import CLAIMS, HEARD, SCRIPT, Studio, make_all, moving_clips, wanted
 
 pytestmark = needs_ffmpeg
@@ -461,7 +462,9 @@ def test_a_cast_is_compared_across_its_shots(tmp_path: Path, same: bool | None, 
 # --- Smaller videos of their own
 
 
-async def small(folder: Path, *, claims: Sequence[ScriptClaim] = CLAIMS, **changes: Any) -> tuple[Studio, Maker, Step]:
+async def small(
+    folder: Path, *, claims: Sequence[ScriptClaim] = CLAIMS, prices: bool = True, **changes: Any
+) -> tuple[Studio, Maker, Step]:
     """A video that is written and planned, with small square pictures."""
     (folder / "clips").mkdir(parents=True)
     studio = Studio(moving_clips(folder / "clips"))
@@ -472,7 +475,8 @@ async def small(folder: Path, *, claims: Sequence[ScriptClaim] = CLAIMS, **chang
     video = await maker.bench.store.create(wanted(**{"settings": settings} | changes))
     step = maker.step(video.production_id, run_job_id="run")
     await maker.write(step)
-    await maker.price(step)
+    if prices:
+        await maker.price(step)
     return studio, maker, step
 
 
@@ -507,7 +511,10 @@ async def test_without_required_actions_every_shot_is_still_looked_for(tmp_path:
     shutil.rmtree(maker.bench.folder / "seen")
     studio.eye.sees = lambda wanted, _: "person" not in wanted
     checks = by_name((await maker.inspect(step)).checks)
-    assert checks["shots_show_it"].says == "This is not clearly seen in it: Shot 2 (A person checks the weld)."
+    assert checks["shots_show_it"].says == (
+        "This is not clearly seen in it: Shot 2 (A person checks the weld). "
+        "Have it made again, and another clip is looked for."
+    )
     assert "Shot 2" in str(why_not_ready(video, checks.values()))
     shutil.rmtree(maker.bench.folder / "seen")
     studio.eye.sees, studio.eye.harm = None, lambda _: "seen"
@@ -576,3 +583,93 @@ async def test_an_older_take_with_other_words_never_reaches_the_video(tmp_path: 
     await maker.speak(step)
     with pytest.raises(ChangeRefused, match="That take says other words than the line does now"):
         await change(step, ChooseTake(take_id=older.take_id))
+
+
+# --- What a person took on themselves
+
+
+async def with_chosen_line(folder: Path, *, hears: Any = None, slip: str = "") -> tuple[Studio, Maker, Step]:
+    """A video whose first line has a take that a person chose. `slip` is what was heard of the first try alone."""
+    studio, maker, step = await small(folder, prices=False)
+    if hears is not None:
+        studio.ear.hook = hears
+    elif slip:
+        first = iter([slip])
+        studio.ear.mishears = lambda said: next(first, said) if said.startswith("This arm") else said
+    await maker.price(step)
+    await maker.speak(step)
+    studio.ear.hook = None
+    chosen = next(take for take in await step.takes() if take.part == "line:line-1")
+    await change(step, ChooseTake(take_id=chosen.take_id))
+    if slip:
+        studio.ear.mishears = lambda said: slip if said.startswith("This arm") else said
+    return studio, maker, step
+
+
+async def speech_of(maker: Maker, step: Step) -> tuple[dict[str, Check], str | None]:
+    await make_all(maker, step.production_id)
+    render = (await step.store.renders(step.production_id))[-1]
+    return by_name(render.checks), why_not_ready(await step.video(), render.checks)
+
+
+OTHER_NUMBER = HEARD.replace("forty", "fourteen")
+
+
+@pytest.mark.asyncio
+async def test_a_choice_does_not_cover_what_nobody_was_told_of(tmp_path: Path) -> None:
+    """The take was heard rightly when it was chosen, or nobody had listened to it at all."""
+
+    async def is_out(order: Any) -> Job | None:
+        return says_no("It cannot listen now.") if order.sound.stem.startswith("take-") else None
+
+    for number, hears in enumerate((None, is_out)):
+        studio, maker, step = await with_chosen_line(tmp_path / str(number), hears=hears)
+        studio.ear.hears = OTHER_NUMBER
+        checks, why = await speech_of(maker, step)
+        assert checks["speech_is_the_script"].status == "fail" and "in 14 hours" in str(why)
+
+
+@pytest.mark.asyncio
+async def test_a_choice_covers_only_what_was_misheard_before_it(tmp_path: Path) -> None:
+    slip = "This arm learned to weld in 14 hours."
+    studio, maker, step = await with_chosen_line(tmp_path, slip=slip)
+    studio.ear.hears = OTHER_NUMBER
+    checks, why = await speech_of(maker, step)
+    assert why is None and checks["speech_is_the_script"].status == "pass"
+    told = checks["a_persons_word"]
+    assert told.status == "not_checked" and told.says == (
+        "Line 1: “this arm learned to weld in 40 hours” is heard as “this arm learned to weld in 14 hours”: "
+        "another number is heard. A person who had been told so chose this take."
+    )
+    # Something else in the same line was never told to anybody.
+    studio.ear.hears = OTHER_NUMBER.replace("this arm learned", "this arm never learned")
+    checks = by_name((await maker.inspect(step)).checks)
+    assert checks["speech_is_the_script"].status == "fail"
+
+
+@pytest.mark.asyncio
+async def test_a_line_in_a_persons_own_words_is_told_as_such(tmp_path: Path) -> None:
+    plan = ScriptClaim(claim_id="c1", text="Acme expects to replace 40 welders.", said_by="Weld News")
+    _, maker, step = await small(tmp_path, claims=(plan, CLAIMS[1]))
+    mine = "Weld News writes that Acme expects to replace 40 welders."
+    await change(step, SetLine(line_id="line-1", text=mine), ConfirmWords(line_id="line-1", text=mine))
+    checks, _ = await speech_of(maker, step)
+    told = f"Line 1 is said in the words of a person who answers for them: “{mine}”"
+    assert checks["a_persons_word"].says == told
+
+
+def test_the_notes_are_what_did_not_stop_the_video() -> None:
+    video = production()
+
+    def check(name: str, status: str) -> Check:
+        return Check.model_validate({"name": name, "status": status, "says": f"{name} is told.", "by": "studio"})
+
+    found = [
+        check("made_as_planned", "fail"),
+        check("no_foreign_lettering", "not_checked"),
+        check("every_source_answered", "pass"),
+        check("rights_known", "fail"),  # this stops it, and is in the reason
+        check("nobody_is_harmed", "not_checked"),
+    ]
+    assert notes(video, found) == ["made_as_planned is told.", "no_foreign_lettering is told."]
+

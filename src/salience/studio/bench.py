@@ -106,6 +106,7 @@ class Bench:
     waits: Waits = Waits()
     # By take, so that no two in this process follow one at once. They go with the last one who needs them.
     locks: WeakValueDictionary[str, asyncio.Lock] = field(default_factory=WeakValueDictionary)
+    eye: asyncio.Lock = field(default_factory=asyncio.Lock)  # held while the eye is asked something
     # Footage that a shot has picked and not claimed yet: by production, which part has which item.
     picked: dict[str, dict[str, str]] = field(default_factory=dict)
 

@@ -15,39 +15,29 @@ from collections.abc import Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import ValidationError
 
 from salience.studio.bench import Step, Trouble
-from salience.studio.contracts import Check, EyeOrder, PictureFile
+from salience.studio.contracts import Check, EyeAnswer, EyeOrder, PictureFile, SeenMotion, SeenPicture
 from salience.studio.edit.measure import pictures
 from salience.studio.edit.shots import file_sha256
 from salience.studio.production import Production
 
+_BY_WEIGHT = ("none", "unclear", "seen")
 MOVES = 0.005  # the share of the picture that must move by itself; stills were measured at up to 0.0021
 _PICTURES = 4  # that a stretch is judged by
 _MUST_SHOW = 3  # of them
 _KEPT_SECONDS = 30 * 86_400
-
-_Share = Annotated[float, Field(ge=0, le=1)]
-
-
-class _Model(BaseModel):
-    # An eye may say more than is asked of it.
-    model_config = ConfigDict(frozen=True, extra="ignore")
+_LONGEST_TURN_SECONDS = 1800.0  # to wait for the others, who are watched by pulses of their own
 
 
-class Seen(_Model):
-    shows: str
-    matches: bool
-    focus: tuple[_Share, _Share]  # what matters in the picture, across and down
-    same: bool | None = None  # whether it is the same someone; None when the eye cannot tell
-    judged: bool = True  # False when the eye would not or could not say, which is neither a yes nor a no
-    harm: Literal["none", "seen", "unclear"] | None = None  # None from an eye that does not look for it
-    # Lettering, a logo or a watermark that belongs to the clip. None from an eye that does not look for it.
-    overlay: Literal["none", "seen", "unclear"] | None = None
+class Seen(SeenPicture):
+    """What an eye says of one picture, and of lettering in all that it was shown with it."""
+
+    overlay: Literal["none", "seen", "unclear"] = "unclear"
 
     @property
     def is_harmful(self) -> bool:
@@ -58,21 +48,10 @@ class Seen(_Model):
         return self.judged and not self.matches
 
 
-class Motion(_Model):
-    by_itself: float = Field(ge=0)  # the share of the picture that moves apart from the camera
-    camera: float
-
-
-class EyeAnswer(_Model):
-    pictures: tuple[Seen, ...]
-    motion: Motion | None = None
-    overlay: Literal["none", "seen", "unclear"] | None = None  # told once, for what is asked one picture at a time
-
-
 @dataclass(frozen=True)
 class Look:
     seen: Seen
-    motion: Motion | None
+    motion: SeenMotion | None
 
 
 async def look_at(
@@ -95,7 +74,13 @@ async def look_at(
     kept = _kept_at(step, video, order, await asyncio.to_thread(file_sha256, clip) if clip else None)
     with suppress(OSError, ValidationError):
         return _look(EyeAnswer.model_validate_json(kept.read_bytes()))
-    job = await step.ask(order, video.settings, folder)
+    # One at a time in a worker: the model on this machine is one, and two questions at once are both answered late.
+    with step.pulse.patience(_LONGEST_TURN_SECONDS):
+        await step.bench.eye.acquire()
+    try:
+        job = await step.ask(order, video.settings, folder)
+    finally:
+        step.bench.eye.release()
     try:
         answer = EyeAnswer.model_validate(job.answer)
     except ValidationError:
@@ -110,7 +95,7 @@ async def look_at(
 
 def _look(answer: EyeAnswer) -> Look:
     (seen,) = answer.pictures
-    return Look(seen.model_copy(update={"overlay": seen.overlay or answer.overlay}), answer.motion)
+    return Look(Seen(**seen.model_dump(), overlay=answer.overlay), answer.motion)
 
 
 async def _file(path: Path) -> PictureFile:
@@ -161,7 +146,9 @@ class Proof:
     """What a few pictures from one stretch of a clip show."""
 
     seen: tuple[Seen, ...]
-    motion: Motion | None
+    motion: SeenMotion | None
+    # Lettering laid over the clip. An eye that was given all of it tells that better than from any one picture.
+    overlay: Literal["none", "seen", "unclear"] = "unclear"
 
     @property
     def shows(self) -> bool | None:
@@ -206,7 +193,8 @@ async def prove(
     first = [start + length * (at + 0.5) / _PICTURES for at in range(_PICTURES)]
     others = [start + length * (at + 1) / (_PICTURES + 1) for at in range(_PICTURES)]
     seen: list[Seen] = []
-    motion = None
+    motion: SeenMotion | None = None
+    overlay: Literal["none", "seen", "unclear"] = "none"
     for at, moment in enumerate((*first, *others)):
         judged = sum(one.judged for one in seen)
         if judged == _PICTURES or (at == _PICTURES and judged >= _MUST_SHOW):
@@ -216,10 +204,12 @@ async def prove(
         seen.append(look.seen)
         motion = motion or look.motion
         stands_still = must_move and motion is not None and motion.by_itself < MOVES
-        is_lettered = look.seen.overlay == "seen" and not may_be_lettered
+        if at == 0 or (clip is None and _BY_WEIGHT.index(look.seen.overlay) > _BY_WEIGHT.index(overlay)):
+            overlay = look.seen.overlay
+        is_lettered = overlay == "seen" and not may_be_lettered
         if look.seen.is_harmful or is_lettered or stands_still or Proof(tuple(seen), motion).shows is False:
             break
-    return Proof(tuple(seen), motion)
+    return Proof(tuple(seen), motion, overlay)
 
 
 def other_than_asked(wrong: Sequence[Seen]) -> str:
@@ -228,17 +218,17 @@ def other_than_asked(wrong: Sequence[Seen]) -> str:
     return f"One shows: {shows[:160].rstrip('.')}." if shows else ""
 
 
-def overlay_check(seen: Sequence[Seen]) -> Check:
+def overlay_check(proof: Proof) -> Check:
     """Whether somebody's logo, watermark or lettering is in the clip. What is only unclear is told and refuses
     nothing: signs and screens in a scene look much the same."""
-    status, says = "pass", "No logo, watermark or lettering was seen in it."
-    if any(one.overlay == "seen" for one in seen):
-        status, says = "fail", "It has a logo, a watermark or lettering of somebody else in it."
-    elif any(one.overlay == "unclear" for one in seen):
-        status, says = "not_checked", "It may have a logo, a watermark or lettering of somebody else in it."
-    elif not seen or any(one.overlay is None for one in seen):
-        status = "not_checked"
-        says = "The tool that looks at pictures does not say whether a logo or lettering of somebody else is in them."
+    status, says = {
+        "none": ("pass", "No logo, watermark or lettering was seen in it."),
+        "seen": ("fail", "It has a logo, a watermark or lettering of somebody else in it."),
+        "unclear": (
+            "not_checked",
+            "It could not be told whether a logo, a watermark or lettering of somebody else is in it.",
+        ),
+    }[proof.overlay]
     return Check.model_validate({"name": "no_foreign_lettering", "status": status, "says": says, "by": "eye"})
 
 
@@ -249,6 +239,6 @@ def harm_check(seen: Sequence[Seen]) -> Check:
         status, says = "fail", "It may show someone being hurt, blood, a weapon being fired, or nudity."
     elif any(one.harm == "unclear" for one in seen):
         status, says = "fail", "It cannot be ruled out that someone is hurt in it, or that it shows something shocking."
-    elif not seen or any(one.harm is None for one in seen):
-        status, says = "not_checked", "The tool that looks at pictures does not say whether anyone is harmed in them."
+    elif not seen:
+        status, says = "not_checked", "No picture of it was looked at for harm."
     return Check.model_validate({"name": "nobody_is_harmed", "status": status, "says": says, "by": "eye"})

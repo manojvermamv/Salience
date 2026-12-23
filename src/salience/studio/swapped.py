@@ -28,6 +28,8 @@ def as_planned(video: Production, used: Mapping[str, Take], approval: Approval |
 
 
 def _otherwise(name: str, take: Take, planned: Planned) -> str | None:
+    if take.take_id == planned.kept_take_id:
+        return None
     cost = take.charged_micros or 0
     more = cost - planned.price_micros
     if take.tool_name == planned.tool:

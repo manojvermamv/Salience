@@ -65,6 +65,8 @@ async def test_only_a_confirmed_claim_is_told_without_its_source(proof: dict[str
         ("Acme plans to close the plant in Leeds.", {"label": "confirmed"}, True, False),
         ("The mayor took bribes from two builders.", {"label": "confirmed"}, True, False),  # told as a plain fact
         ("The arm welds 40 doors.", {"label": "disputed", "said_by": "Weld News"}, True, True),
+        ("Acme dumped waste from its plant into the river.", {"label": "confirmed", "blames": True}, True, False),
+        ("Acme dumped waste from its plant into the river.", {"label": "confirmed", "blames": None}, False, False),
     ],
 )
 async def test_what_a_claim_holds_back_comes_with_it(
@@ -72,6 +74,11 @@ async def test_what_a_claim_holds_back_comes_with_it(
 ) -> None:
     (found,) = await StoredClaims(Briefs(claim("a", text=text, **proof))).of(production())
     assert (found.holds_back, found.is_disputed) == (holds_back, is_disputed)
+
+
+async def test_the_month_of_an_old_claim_comes_with_it_also_when_it_is_confirmed() -> None:
+    briefs = Briefs(claim("a", label="confirmed", said_when=" March  2025 "), claim("b", label="confirmed"))
+    assert [one.said_when for one in await StoredClaims(briefs).of(production())] == ["March 2025", ""]
 
 
 async def test_a_claim_that_no_line_can_hold_is_left_out() -> None:

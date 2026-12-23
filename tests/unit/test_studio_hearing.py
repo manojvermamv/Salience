@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from salience.studio.hearing import compared, difference, spoken_words
+from salience.studio.hearing import beyond, compared, difference, spoken_words
 
 
 @pytest.mark.parametrize(
@@ -66,6 +66,39 @@ LINE = "The robot arm learned to weld in forty hours and does not need a person 
 def test_what_makes_a_line_another_one(heard: str, fault: str | None) -> None:
     (line,) = compared([LINE], heard)
     assert line.fault == fault
+
+
+@pytest.mark.parametrize(
+    ("line", "heard", "language"),
+    [
+        ("Die Arme schweißen vierzig Türen.", "Die Arme schweißen vierzehn Türen.", "de"),
+        ("Die Arme schweißen zwölf Türen.", "Die Arme schweißen 20 Türen.", "de"),
+        ("Die Arme schweißen 40 Türen.", "Die Arme schweißen vierzehn Türen.", "de"),
+        ("El brazo suelda cuarenta puertas.", "El brazo suelda catorce puertas.", "es"),
+    ],
+)
+def test_a_number_that_could_not_be_compared_is_said_to_be_so(line: str, heard: str, language: str) -> None:
+    assert not compared([line], heard, language)[0].is_sure and compared([line], line, language)[0].is_sure
+
+
+@pytest.mark.parametrize(
+    ("line", "heard"),
+    [
+        ("Half of the doors are welded here today.", "All of the doors are welded here today."),
+        ("It is twice as fast as it was before.", "It is as fast as it was before."),
+        ("Dozens of people work here every single day.", "Hundreds of people work here every single day."),
+    ],
+)
+def test_another_amount_in_words_is_another_number(line: str, heard: str) -> None:
+    assert compared([line], heard)[0].fault == NUMBER
+
+
+def test_what_was_misheard_before_is_told_from_what_is_new() -> None:
+    before, again = (compared([LINE], LINE.replace("forty", number))[0] for number in ("fourteen", "fourteen"))
+    assert beyond(again, before).fault is None
+    assert beyond(compared([LINE], LINE.replace("forty", "ninety"))[0], before).fault == NUMBER
+    more = compared([LINE], LINE.replace("forty", "fourteen").replace(" not", ""))[0]
+    assert beyond(more, before).fault == NOT
 
 
 @pytest.mark.parametrize(

@@ -42,6 +42,18 @@ def test_the_same_tool_is_only_told_when_it_took_more() -> None:
     assert more == [("fail", f"{SHOT} cost $0.40, which is $0.10 more than was planned.")]
 
 
+def test_a_part_that_was_there_before_the_plan_is_not_compared() -> None:
+    """Its plan says 0, since it costs nothing more. What it once took is no news."""
+    video = production()
+    kept = take(video, "shot:arm", "a" * 64, tool_name="Paid maker", charged_micros=5 * CENT, option=option(5 * CENT))
+    planned = Planned("Paid maker", 0, kept.take_id)
+    assert [one.status for one in as_planned(video, {"shot:arm": kept}, Approval(0, {"shot:arm": planned}))] == ["pass"]
+    # Made again all the same, as when it became too short, it does cost more than was planned.
+    again = kept.model_copy(update={"take_id": "another"})
+    (told,) = as_planned(video, {"shot:arm": again}, Approval(0, {"shot:arm": planned}))
+    assert told.says == f"{SHOT} cost $0.05, which is $0.05 more than was planned."
+
+
 def test_without_a_plan_nothing_is_said_of_one() -> None:
     assert as_planned(production(), {}, None) == as_planned(production(), {}, Approval()) == []
 

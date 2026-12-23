@@ -257,8 +257,6 @@ class Eye(StandIn):
             judged = self.judges(picture)
             matches = self.sees is None or self.sees(order.wanted, picture)
             told: dict[str, Any] = {"judged": judged, "harm": self.harm(picture)} if self.harm is not None else {}
-            if self.overlay is not None:
-                told["overlay"] = self.overlay(picture)
             return told | {
                 "shows": "a coloured pattern" if judged else "",
                 "matches": judged and matches,
@@ -273,7 +271,8 @@ class Eye(StandIn):
             answer={
                 "pictures": [seen(picture.path) for picture in order.pictures],
                 "motion": {"by_itself": self.by_itself, "camera": 0.1} if measured else None,
-            },
+            }
+            | ({"overlay": self.overlay(order.pictures[0].path)} if self.overlay is not None else {}),
         )
 
 

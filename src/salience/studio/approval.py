@@ -19,6 +19,7 @@ class Planned:
 
     tool: str
     price_micros: int
+    kept_take_id: str | None = None  # the take that was there before the plan, which costs nothing more
 
 
 @dataclass(frozen=True)
@@ -35,5 +36,9 @@ class Approval:
             **{shot_part(shot["shot_id"]): shot for shot in plan["shots"]},
             **({MUSIC: plan["music"]} if plan["music"] else {}),
         }
-        parts = {part: Planned(one["tool"], one["price_micros"]) for part, one in made.items() if one["tool"]}
+        parts = {
+            part: Planned(one["tool"], one["price_micros"], one.get("kept_take_id"))
+            for part, one in made.items()
+            if one["tool"]
+        }
         return cls(plan["spent_micros"] + plan["most_micros"], parts)

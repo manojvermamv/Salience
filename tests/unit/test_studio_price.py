@@ -125,7 +125,9 @@ async def test_a_clip_that_is_too_short_now_is_priced_again(tmp_path: Path) -> N
         await step.store.job_started(made.take_id, made.take_id)
         ending = Ending(state="ready", charged_micros=0, file_sha256=CLIP, seconds=seconds)
         await step.store.take_ended(made.take_id, ending)
-    assert [shot["tool"] for shot in (await maker.price(step))["shots"]] == ["Free maker", "Stand-in shot"]
+    shots = (await maker.price(step))["shots"]
+    assert [shot["tool"] for shot in shots] == ["Free maker", "Stand-in shot"]
+    assert [shot["kept_take_id"] is None for shot in shots] == [False, True]
 
 
 async def test_a_plan_above_the_limit_is_refused_with_both_amounts(tmp_path: Path) -> None:
@@ -272,14 +274,14 @@ async def test_a_tool_that_cannot_say_its_price_now_may_still_take_all_that_one_
 async def test_a_yes_covers_what_was_spent_before_it_and_what_the_plan_can_cost() -> None:
     plan = {
         "lines": [{"line_id": "one", "tool": "Voice", "price_micros": 5}],
-        "shots": [{"shot_id": "arm", "tool": "Paid maker", "price_micros": 7}],
+        "shots": [{"shot_id": "arm", "tool": "Paid maker", "price_micros": 7, "kept_take_id": "a-take"}],
         "music": {"tool": None, "price_micros": 0},
         "spent_micros": 100,
         "most_micros": 1000,
     }
     approval = Approval.of(plan)
     assert approval.most_micros == 1100
-    assert approval.parts == {"line:one": Planned("Voice", 5), "shot:arm": Planned("Paid maker", 7)}
+    assert approval.parts == {"line:one": Planned("Voice", 5), "shot:arm": Planned("Paid maker", 7, "a-take")}
 
 
 # --- Words that are too long
@@ -337,7 +339,7 @@ async def test_shots_that_can_never_fit_cost_no_line(tmp_path: Path) -> None:
 FOUR = (
     "The arm learned to weld in 40 hours now.",
     "The plant in Leeds uses twelve arms every day.",
-    "Each arm welds a door in nine seconds.",
+    "An arm welds nine doors in a minute.",
     "People check every tenth door by hand.",
 )
 

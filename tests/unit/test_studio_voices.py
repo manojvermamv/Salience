@@ -28,7 +28,7 @@ from support.studio_tools import PAID
 
 pytestmark = [pytest.mark.asyncio, needs_ffmpeg]
 
-CLAIMS = tuple(ScriptClaim(claim_id=f"c{n}", text=f"Claim {n}.") for n in (1, 2))
+CLAIMS = tuple(ScriptClaim(claim_id=f"c{n}", text=f"The arm at door {n} welds.") for n in (1, 2))
 CAST = (Character(character_id="maya", name="Maya", looks="a welder"),)
 
 

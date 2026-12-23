@@ -12,7 +12,7 @@ from salience.studio.contracts import Character, VoiceOrder
 from salience.studio.line_checks import check_lines
 from salience.studio.own_words import brief_claim, own_words
 from salience.studio.production import ConfirmWords, Production, SetLine, VideoSettings
-from salience.studio.script import not_told, write
+from salience.studio.script import not_told, shorter, write
 from salience.studio.search import tidy, without_last_words
 from salience.studio.writing import ScriptClaim
 from support.studio_bench import bench, step
@@ -161,16 +161,46 @@ async def test_no_line_gets_round_that_by_naming_another_claim_or_none(tmp_path:
     assert all("has replaced" not in line for line in said(video)) and OWN in said(video)
 
 
+CAREFUL = [
+    (
+        "Prosecutors suspect that the company may have bribed officials in Leeds to win the contract.",
+        "The company bribed officials.",
+    ),
+    (
+        "Inspectors accuse the plant in Leeds of skipping 40 safety checks last winter, the union said on Friday.",
+        "The plant skipped safety checks.",
+    ),
+    (
+        "Researchers hope that the new implant will one day let paralysed patients walk again without help.",
+        "The implant lets paralysed patients walk.",
+    ),
+]
+
+
+@pytest.mark.parametrize(("claim", "line"), CAREFUL)
+@pytest.mark.parametrize("claims", [[], [2]])
+async def test_a_short_line_does_not_tell_a_long_and_careful_claim_as_a_fact(
+    tmp_path: Path, claim: str, line: str, claims: list[int]
+) -> None:
+    careful = ScriptClaim(claim_id="c1", text=claim)
+    plain = ScriptClaim(claim_id="c2", text="The arm learned to weld in 40 hours.")
+    answer = script((line, claims, 1), (plain.text, [2], 2), headline=f"How {line[0].lower()}{line[1:-1]}")
+    world = World(tmp_path, answer, claims=(careful, plain))
+    video = await write(await world.begin())
+    assert said(video) == [plain.text] and video.headline == "Robots that weld"
+
+
 @pytest.mark.parametrize(
     ("headline", "shown"),
     [
-        ("Robots have replaced all welders", "Robots that weld"),
-        ("Robots Kill Welders At Acme", "Robots that weld"),
-        ("300 robots that weld", "Robots that weld"),
+        ("Robots have replaced all welders", ""),
+        ("Robots Kill Welders At Acme", ""),
+        ("300 robots that weld", ""),
         ("Twelve arms in Leeds", "Twelve arms in Leeds"),
     ],
 )
 async def test_a_headline_does_not_speak_of_it_either(tmp_path: Path, headline: str, shown: str) -> None:
+    """The topic, "Robots that weld", would be next. But both of its words are in the plan too."""
     video, _ = await told(tmp_path, (OWN, [1], 1), headline=headline)
     assert video.headline == shown
 
@@ -469,10 +499,83 @@ async def test_a_claim_that_was_turned_down_since_holds_the_video(tmp_path: Path
         ("The rapid charger fills a bus.", "AP", "According to AP, the rapid charger fills a bus."),
         ("Real-time translation works.", "Time", "According to Time: Real-time translation works."),
         ("The robot arm welds doors.", "ARM", "According to ARM, the robot arm welds doors."),
+        ("The firm said wired networks fail.", "Wired", "According to Wired, the firm said wired networks fail."),
+        ("The union says time is up.", "Time", "According to Time, the union says time is up."),
+        ("The robot arm reports 40 faults.", "ARM", "According to ARM, the robot arm reports 40 faults."),
+        ("Material science shows it works.", "Science", "According to Science: Material science shows it works."),
+        ("Rivals said Nvidia misled them.", "Nvidia", "According to Nvidia: Rivals said Nvidia misled them."),
+        (
+            "Nvidia's chip saves power, and Nvidia says that it ships in May.",
+            "Nvidia",
+            "According to Nvidia: Nvidia's chip saves power, and Nvidia says that it ships in May.",
+        ),
+        ("It ships in May, Nvidia said.", "Nvidia", "According to Nvidia, it ships in May, Nvidia said."),
+        ("Nvidia said on Monday that it ships.", "Nvidia", "Nvidia said on Monday that it ships."),
+        ("It ships in May, according to Nvidia.", "Nvidia", "It ships in May, according to Nvidia."),
     ],
 )
 async def test_who_says_it_is_said_with_it(text: str, said_by: str, line: str) -> None:
     assert own_words(ScriptClaim(claim_id="c", text=text, said_by=said_by), "en") == line
+
+
+@pytest.mark.parametrize(
+    ("text", "said_by", "when", "language", "line"),
+    [
+        ("The plant opened.", "CIO", "March 2025", "en", "According to CIO in March 2025: The plant opened."),
+        ("Acme sells arms.", "CIO", "March", "en", "According to CIO in March: Acme sells arms."),
+        ("The plant opened.", "", "March 2025", "en", "In March 2025, the plant opened."),
+        ("Acme sells arms.", "", "March 2025", "en", "In March 2025: Acme sells arms."),
+        ("CIO says it opened.", "CIO", "March", "en", "In March: CIO says it opened."),
+        ("In March 2025 the plant opened.", "CIO", "March 2025", "en", "According to CIO: In March 2025 the plant opened."),
+        ("In March 2025 the plant opened.", "", "March 2025", "en", "In March 2025 the plant opened."),
+        ("Das Werk ist offen.", "CIO", "März 2025", "de", "Laut CIO im März 2025: Das Werk ist offen."),
+        ("Das Werk ist offen.", "", "März", "de-AT", "Im März: Das Werk ist offen."),
+        ("L'usine est ouverte.", "CIO", "mars 2025", "fr", "Selon CIO en mars 2025 : L'usine est ouverte."),
+        ("La planta abrió.", "CIO", "marzo de 2025", "es", "Según CIO en marzo de 2025: La planta abrió."),
+        ("La planta abrió.", "", "marzo de 2025", "es", "En marzo de 2025: La planta abrió."),
+        ("Lo stabilimento è aperto.", "CIO", "marzo 2025", "it", "Secondo CIO a marzo 2025: Lo stabilimento è aperto."),
+        ("A fábrica abriu.", "CIO", "março de 2025", "pt", "Segundo CIO em março de 2025: A fábrica abriu."),
+        (
+            "The plant opened.",
+            "a press release on finance.yahoo.com",
+            "",
+            "en",
+            "According to a press release on finance.yahoo.com, the plant opened.",
+        ),
+    ],
+)
+async def test_when_it_was_said_is_said_with_who_says_it(
+    text: str, said_by: str, when: str, language: str, line: str
+) -> None:
+    claim = brief_claim("c", text, language, said_by=said_by, said_when=when)
+    assert own_words(claim, language) == line
+
+
+OLD = brief_claim("c1", "The arm learned to weld in 40 hours.", "en", said_when="March 2025")
+OLD_TOLD = "In March 2025, the arm learned to weld in 40 hours."
+
+
+async def test_the_month_is_put_there_by_code_and_not_shortened_away(tmp_path: Path) -> None:
+    video, world = await told(tmp_path, FIRST, claims=(OLD, FACT), headline="Welding in 40 hours")
+    assert said(video) == [OLD_TOLD]
+    # What is only true with its month is no headline, which has no room for one.
+    assert video.headline != "Welding in 40 hours"
+    world.writer.answers["shorten"] = {"line": "The arm learned to weld in 40 hours."}
+    at = step(world.bench, video)
+    async with at.scratch() as folder:
+        assert await shorter(at, video, video.lines[0], {"c1": OLD, "c2": FACT}, 40, folder) is None
+
+
+async def test_a_person_has_to_say_the_month_too(tmp_path: Path) -> None:
+    world = World(tmp_path, script(FIRST), claims=(OLD,))
+    at = await world.begin()
+    await write(at)
+    await persons_change(at, SetLine(line_id="line-1", text="It took 40 hours to learn to weld."))
+    with pytest.raises(Held, match="Line 1 cannot be said as it was changed. It does not say that this is from March 2025"):
+        await write(at)
+    mine = "It took 40 hours to learn to weld, back in March 2025."
+    await persons_change(at, SetLine(line_id="line-1", text=mine))
+    assert said(await write(at)) == [mine]
 
 
 async def test_who_says_it_is_said_in_the_videos_language() -> None:

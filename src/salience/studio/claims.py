@@ -55,5 +55,8 @@ def _told(claim_id: str, claim: Mapping[str, Any], language: str) -> BriefClaim:
         claim["text"],
         language,
         said_by=" ".join(str(said_by).split())[:200] if is_named else "",
+        # A brief from before there was such a mark does not have it.
+        said_when=" ".join(str(proof.get("said_when") or "").split())[:60] if isinstance(proof, dict) else "",
         is_disputed=label == "disputed",
+        blames=isinstance(proof, dict) and proof.get("blames") is True,
     )

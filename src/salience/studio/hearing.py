@@ -7,6 +7,7 @@ added, turns a line into another one, however few words that are.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
@@ -42,8 +43,55 @@ _PLACES = {
     )
 }
 _PARTS = {"2": "half", "3": "third", "4": "quarter", "5": "fifth", "10": "tenth"}
+_AMOUNTS = {
+    word: name
+    for name, words in {
+        "half": "half halves halved halving",
+        "twice": "twice double doubled doubles doubling",
+        "triple": "triple tripled triples tripling thrice",
+        "quarter": "quarter quarters",
+        "dozens": "dozen dozens",
+        "hundreds": "hundreds",
+        "thousands": "thousands",
+        "millions": "millions",
+        "billions": "billions",
+        "all": "all every",
+        "most": "most",
+    }.items()
+    for word in words.split()
+}
+# How numbers are written in words where they are not read as figures, to know when one could not be compared.
+_NO_WORD = re.compile(r"(?!)")
+_NUMBER_WORDS = {
+    "de": re.compile(
+        r"(?:ein|zwei|drei|vier|fünf|sechs?|sieb(?:en)?|acht|neun|zehn|elf|zwölf|zwan|und|zig|ßig|hundert|tausend"
+        r"|million(?:en)?|milliarden?|halb\w*|doppelt\w*|dutzend\w*)+"
+    ),
+    "fr": re.compile(
+        r"deux|trois|quatre|cinq|six|sept|huit|neuf|dix|onze|douze|treize|quatorze|quinze|seize|vingts?|trente"
+        r"|quarante|cinquante|soixante|cents?|mille|millions?|milliards?|moitié|demie?|double|triple|douzaines?"
+    ),
+    "es": re.compile(
+        r"dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce|trece|catorce|quince|dieci\w+|veint\w+|treinta"
+        r"|cuarenta|cincuenta|sesenta|setenta|ochenta|noventa|cien\w*|\w+cient[oa]s|mil|mill(?:ón|ones)|mitad|medi[oa]"
+        r"|dobles?|triple|docenas?"
+    ),
+    "it": re.compile(
+        r"due|tre|quattro|cinque|sei|sette|otto|nove|dieci|undici|dodici|\w+dici|vent\w*|trent\w*|quarant\w*"
+        r"|cinquant\w*|sessant\w*|settant\w*|ottant\w*|novant\w*|\w*cento\w*|mille|\w*mila|milion[ei]|miliard[oi]"
+        r"|metà|mezz[oa]|doppi[oa]|triplo|dozzin[ae]"
+    ),
+    "pt": re.compile(
+        r"dois|duas|três|quatro|cinco|seis|sete|oito|nove|dez|onze|doze|treze|catorze|quinze|dezasseis|dezess\w+"
+        r"|deza?\w*(?:sete|oito|nove)|vinte|trinta|quarenta|cinquenta|sessenta|setenta|oitenta|noventa|cem|cento"
+        r"|\w+centos|mil|milh(?:ão|ões)|mil milhões|metade|mei[oa]|dobro|triplo|dúzias?"
+    ),
+}
 # What sounds the same as a number, and is no other one.
 _SOUND_ALIKE = {("to", "2"), ("too", "2"), ("for", "4"), ("won", "1"), ("ate", "8")}
+
+
+_Pair = tuple[str | None, str | None]  # a word of the script, and what was heard in its place
 
 
 @dataclass(frozen=True)
@@ -54,9 +102,16 @@ class Heard:
     heard: str
     wrong: int  # how many words were heard otherwise, left out or added
     fault: str | None  # what makes it another line, as a clause, or None
+    is_sure: bool = True  # False when it has a number that could not be compared
+    slips: tuple[_Pair, ...] = ()  # each word that was heard otherwise, left out or added
 
 
-_Pair = tuple[str | None, str | None]  # a word of the script, and what was heard in its place
+@dataclass(frozen=True)
+class _Known:
+    """What can be read in the language of a text."""
+
+    figures: bool  # whether its number words are read as figures
+    number_words: re.Pattern[str]
 
 
 def compared(lines: Sequence[str], heard: str, language: str = "en") -> list[Heard]:
@@ -71,7 +126,21 @@ def compared(lines: Sequence[str], heard: str, language: str = "en") -> list[Hea
         at += meant is not None
         # A word that no line has belongs to the one that was being said.
         beside[whose[max(at, 1) - 1] if whose else 0].append((meant, other))
-    return [_judged(pairs, reads_numbers=language.casefold().startswith("en")) for pairs in beside]
+    known = _known(language)
+    return [_judged(pairs, known) for pairs in beside]
+
+
+def beyond(heard: Heard, before: Heard, language: str = "en") -> Heard:
+    """What was heard, with every slip that was there `before` taken for right."""
+    slips = Counter(heard.slips) - Counter(before.slips)
+    meant = Counter(one for one, _ in slips.elements() if one is not None)
+    pairs: list[_Pair] = []
+    for word in heard.meant.split():
+        if meant[word]:
+            meant[word] -= 1
+        else:
+            pairs.append((word, word))
+    return _judged([*pairs, *slips.elements()], _known(language))
 
 
 def difference(script: str, heard: str) -> float:
@@ -81,37 +150,49 @@ def difference(script: str, heard: str) -> float:
     return whole.wrong / words if words else float(bool(whole.heard))
 
 
-def _judged(pairs: Sequence[_Pair], *, reads_numbers: bool) -> Heard:
+def _judged(pairs: Sequence[_Pair], known: _Known) -> Heard:
     pairs = [
         (one, one) if (one, other) in _SOUND_ALIKE or (other, one) in _SOUND_ALIKE else (one, other)
         for one, other in pairs
     ]
     meant = [one for one, _ in pairs if one is not None]
     heard = [other for _, other in pairs if other is not None]
-    wrong = sum(one != other for one, other in pairs)
-    fault = None
-    if _has_another_number(pairs, reads_numbers):
+    slips = tuple(pair for pair in pairs if pair[0] != pair[1])
+    wrong, fault = len(slips), None
+    numbers = [_other_number(one, other, known) for one, other in slips]
+    if True in numbers:
         fault = "another number is heard"
     elif _turns(meant) != _turns(heard):
         fault = "a word like “not” is lost or added"
     elif wrong > MOST_DIFFERENT * len(meant):
         fault = f"{wrong} of its {len(meant)} words are heard otherwise"
-    return Heard(" ".join(meant), " ".join(heard), wrong, fault)
+    return Heard(" ".join(meant), " ".join(heard), wrong, fault, None not in numbers, slips)
 
 
-def _has_another_number(pairs: Sequence[_Pair], reads_numbers: bool) -> bool:
-    """`reads_numbers`: whether number words are known in this language. Elsewhere a figure in the place of a word may
-    well be that word, so only two figures, or a figure beside nothing, tell that something is wrong."""
+def _other_number(one: str | None, other: str | None, known: _Known) -> bool | None:
+    """Whether two words that differ are different numbers or amounts. None when nobody here can tell, as with a number
+    in words in a language whose number words are not read."""
+    amounts = [_amount(word) for word in (one, other)]
+    if any(amounts):
+        in_words = [word is not None and known.number_words.fullmatch(word) is not None for word in (one, other)]
+        if known.figures or all(amounts) or None in (one, other):
+            return amounts[0] != amounts[1]
+        return None if any(in_words) else True
+    if known.figures:
+        return False
+    return None if any(word is not None and known.number_words.fullmatch(word) for word in (one, other)) else False
 
-    def is_figure(word: str | None) -> bool:
-        return word is not None and word[0].isdigit()
 
-    return any(
-        one != other
-        and (is_figure(one) or is_figure(other))
-        and (reads_numbers or is_figure(one) == is_figure(other) or None in (one, other))
-        for one, other in pairs
-    )
+def _amount(word: str | None) -> str:
+    """What a word says of how much there is, or nothing. "Twice" and "double" are the same."""
+    if word is None:
+        return ""
+    return word if word[0].isdigit() else _AMOUNTS.get(word, "")
+
+
+def _known(language: str) -> _Known:
+    plain = re.split(r"[-_]", language)[0].casefold()
+    return _Known(plain == "en", _NUMBER_WORDS.get(plain, _NO_WORD))
 
 
 def _turns(words: Sequence[str]) -> int:

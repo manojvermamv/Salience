@@ -74,7 +74,7 @@ async def _judged(step: Step, video: Production, take: Take, path: Path, folder:
         return _verdict(checks)
     part = await _cut_out(step, path, start, length, folder)
     proof = await prove(step, video, path, start, length, wanted, folder, clip=part, must_move=must_move)
-    harm, lettering, motion = harm_check((*searched, *proof.seen)), overlay_check(proof.seen), _moves(proof)
+    harm, lettering, motion = harm_check((*searched, *proof.seen)), overlay_check(proof), _moves(proof)
     for ruled_out in (harm, lettering):
         if ruled_out.status == "fail":
             return _verdict((*checks, ruled_out))

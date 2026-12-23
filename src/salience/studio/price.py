@@ -211,12 +211,14 @@ class _Part:
     differs: tuple[str, ...] = ()
     may_step_in: tuple[tuple[str, int], ...] = ()  # the other tools that the goal allows, with their prices
     most_micros: int = 0  # that all takes of it can cost, whichever of these tools makes them
+    kept_take_id: str | None = None  # the take that it has already
 
     def as_json(self) -> dict[str, Any]:
         return {
             "tool": self.tool,
             "price_micros": self.price_micros,
             "differs": list(self.differs),
+            "kept_take_id": self.kept_take_id,
             "may_step_in": [{"tool": tool, "price_micros": micros} for tool, micros in self.may_step_in],
         }
 
@@ -230,7 +232,7 @@ async def _planned(step: Step, video: Production, folder: Path) -> dict[str, Any
         await step.pulse.doing(f"Planning shot {number} of {len(video.shots)}.")
         take = made_already(video, shot_part(shot.shot_id), takes, seconds)
         if take is not None:
-            shots.append((shot, _Part(take.tool_name)))  # it costs nothing more
+            shots.append((shot, _Part(take.tool_name, kept_take_id=take.take_id)))  # it costs nothing more
         else:
             shots.append(await _plan_a_shot(step, video, shot, seconds[shot.shot_id], folder))
     found = tuple(shot for shot, _ in shots)
@@ -241,7 +243,10 @@ async def _planned(step: Step, video: Production, folder: Path) -> dict[str, Any
     for number, line in enumerate(video.lines, 1):
         await step.pulse.doing(f"Planning line {number} of {len(video.lines)}.")
         take = current_take(video, line_part(line.line_id), takes)
-        speech.append(_Part(take.tool_name) if take is not None else await _plan_a_line(step, video, line, folder))
+        if take is not None:
+            speech.append(_Part(take.tool_name, kept_take_id=take.take_id))
+        else:
+            speech.append(await _plan_a_line(step, video, line, folder))
     music = await _plan_the_music(step, video, folder)
     parts = (*speech, *(made for _, made in shots), *([music] if music else []))
     places = {place.line_id: place for place in laid.places.lines}
@@ -319,7 +324,7 @@ async def _plan_the_music(step: Step, video: Production, folder: Path) -> _Part 
     await step.pulse.doing("Planning the music.")
     take = current_take(video, MUSIC, await step.takes())
     if take is not None:
-        return _Part(take.tool_name)
+        return _Part(take.tool_name, kept_take_id=take.take_id)
     order = music_order(video)
     choice = await _choose(step, order, rules_of(video.settings), folder)
     if choice.tool is None:

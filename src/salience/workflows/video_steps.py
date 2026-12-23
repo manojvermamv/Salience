@@ -24,7 +24,7 @@ from salience.studio.bench import Held, Step, Trouble
 from salience.studio.contracts import ToolBroken
 from salience.studio.edit.ffmpeg import EditFailed
 from salience.studio.files import FileTrouble
-from salience.studio.inspect import why_not_ready
+from salience.studio.inspect import notes, why_not_ready
 from salience.studio.maker import Maker
 from salience.studio.production import Production, Render
 from salience.studio.pulse import NothingMoved, Pulse, watched
@@ -369,6 +369,8 @@ def _output(
         "credits": list(render.credits) if render else [],
         "seconds": render.seconds if render else None,
         "checks": [check.model_dump(mode="json") for check in render.checks] if render else [],
+        # Whoever decides whether it is published has to be shown these.
+        "notes": notes(video, render.checks) if video and render else [],
         "doing": says,
         "spent_micros": spent_micros,
         "took": ending.took,

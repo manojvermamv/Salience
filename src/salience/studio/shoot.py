@@ -9,7 +9,7 @@ from pathlib import Path
 
 from salience.studio.bench import Held, SaysNo, Step, nobody_can
 from salience.studio.clips import judge_clip
-from salience.studio.contracts import Option, ShotOrder, Tool
+from salience.studio.contracts import Licence, Option, ShotOrder, Tool
 from salience.studio.eyes import look_at
 from salience.studio.jobs import part_name
 from salience.studio.orders import (
@@ -199,11 +199,12 @@ class _Crew:
             if choice.tool is not None and len(allowed_tools(step, video, "shot")) > len(without) + 1:
                 card = choice.tool.card
                 without.add(card.tool_id)
-                self._why_not[card.tool_id] = f"{card.name}: Nothing that it found clearly shows this."
+                if pick is not None:
+                    self._why_not[card.tool_id] = f"{card.name}: Nothing that it found clearly shows this."
                 continue
             if second_best is not None:
                 return second_best
-            why = " ".join(f"{one.name}: {one.why}" for one in choice.passed_over[:3])
+            why = " ".join(list(self._why_not.values())[:3])
             raise Held(
                 f"{part_name(video, self._part)} could not be made. {why} {await step.what_was_approved()}".strip()
             )
@@ -234,6 +235,7 @@ class _Crew:
             or (option.source.item not in order.already_refused and why_not_usable(option.source, licences) is None)
         ]
         if not allowed:
+            self._why_not[tool.card.tool_id] = f"{tool.card.name}: {_why_none(options, licences)}"
             return None
         if tool.card.origin != "recorded":
             return _Pick(tool, allowed[0], order, True)
@@ -265,6 +267,14 @@ class _Crew:
         left = [option for option in options if _item(option) not in unfit]
         unseen = [option for option in left if _item(option) not in judged]
         return _Pick(tool, (unseen or left)[0], order, bool(unseen)) if left else None
+
+
+def _why_none(options: Sequence[Option], licences: Sequence[Licence]) -> str:
+    """Why nothing of what a tool offers may be used, with one example."""
+    for option in options:
+        if option.source is not None and (why := why_not_usable(option.source, licences)) is not None:
+            return f"Nothing that it found may be used. “{option.source.title[:80]}” {why}."
+    return "It found nothing that this video does not have already."
 
 
 def _item(option: Option) -> str:

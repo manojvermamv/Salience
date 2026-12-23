@@ -52,7 +52,7 @@ async def speak_line(step: Step, video: Production, number: int) -> None:
     part = line_part(line.line_id)
 
     async def attempt(takes: Sequence[Take], failed: Sequence[Take]) -> None:
-        misheard = [take for take in failed if _said_otherwise(take)]
+        misheard = [take for take in failed if said_otherwise(take)]
         if len(misheard) >= _SPOKEN_AT_MOST:
             raise Held(
                 f"Line {number} was spoken {len(misheard)} times and not heard as it is written. {misheard[-1].reason}"
@@ -105,12 +105,15 @@ async def _says_the_words(step: Step, video: Production, take: Take, path: Path)
         says = cut_to_a_sentence(f"It was not checked whether it says the words. {error}")
         return Check(name=SAYS_THE_WORDS, status="not_checked", says=says, by="ear")
     (heard,) = compared([take.order.text], text, take.order.language)
+    if heard.fault is None and not heard.is_sure:
+        says = f"It has a number that could not be compared. {told_apart(heard)}"
+        return Check(name=SAYS_THE_WORDS, status="not_checked", says=cut_to_a_sentence(says), by="ear")
     if heard.fault is None:
         return Check(name=SAYS_THE_WORDS, status="pass", says="Its words are heard as they are written.", by="ear")
     return Check(name=SAYS_THE_WORDS, status="fail", says=cut_to_a_sentence(told_apart(heard)), by="ear")
 
 
-def _said_otherwise(take: Take) -> bool:
+def said_otherwise(take: Take) -> bool:
     return any(check.name == SAYS_THE_WORDS and check.status == "fail" for check in take.checks)
 
 
@@ -118,7 +121,8 @@ def told_apart(heard: Heard) -> str:
     """What was meant and what was heard, for a person."""
     if not heard.heard:
         return f"Nothing is heard of “{shortened(heard.meant, 300)}”."
-    return f"“{shortened(heard.meant, 150)}” is heard as “{shortened(heard.heard, 150)}”: {heard.fault}."
+    fault = f": {heard.fault}" if heard.fault else ""
+    return f"“{shortened(heard.meant, 150)}” is heard as “{shortened(heard.heard, 150)}”{fault}."
 
 
 def _not_heard(why: str) -> Verdict:

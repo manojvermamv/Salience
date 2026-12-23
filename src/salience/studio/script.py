@@ -160,13 +160,13 @@ async def _headline(
     all when even that speaks of something that is held back: it is the largest lettering, and has no room for who
     says so."""
     topic = shortened(video.topic, _LONGEST_HEADLINE)
-    held = [claim for claim in claims if claim.holds_back]
+    held = [claim for claim in claims if claim.is_told_as_it_is]
     for text in dict.fromkeys((headline.strip(), topic)):
         if not text or any(speaks_of(text, claim) for claim in held):
             continue
         if text == topic:
             return topic
-        free = [claim for claim in claims if not claim.holds_back][:MOST_CLAIMS]
+        free = [claim for claim in claims if not claim.is_told_as_it_is][:MOST_CLAIMS]
         if free and _has_nothing_new(video, text, free) and await added(step, video, text, free, folder) is None:
             return text
     return ""
@@ -191,7 +191,7 @@ def _with_own_words(
     """The lines, with one in its own words for each claim of a line that rests on something held back."""
 
     def holds_back(line: ScriptLine) -> bool:
-        return any(claims[number - 1].holds_back for number in line.claims if 1 <= number <= len(claims))
+        return any(claims[number - 1].is_told_as_it_is for number in line.claims if 1 <= number <= len(claims))
 
     free = [line for line in lines if not holds_back(line)]
     told: list[ScriptLine] = []
@@ -277,7 +277,7 @@ async def _with_claims_as_told_now(step: Step, video: Production, claims: Sequen
     lines = []
     for line in video.lines:
         claim = known.get(line.claim_ids[0]) if len(line.claim_ids) == 1 and line.line_id not in persons else None
-        text = own_words(claim, language) if claim is not None and claim.holds_back else line.text
+        text = own_words(claim, language) if claim is not None and claim.is_told_as_it_is else line.text
         if text != line.text:
             if len(text) > LONGEST_LINE:
                 raise Held(f"{part_name(video, line_part(line.line_id))} is too long to be told as it has to be now.")
@@ -309,7 +309,7 @@ async def shorter(
     """The line in at most so many characters and with nothing added, or None when the writer cannot do that. What is
     held back is never put in fewer words."""
     mine = [claims[claim_id] for claim_id in line.claim_ids]
-    if any(claim.holds_back for claim in mine):
+    if any(claim.is_told_as_it_is for claim in mine):
         return None
     numbers = {claim_id: number for number, claim_id in enumerate(claims, 1)}
     for _ in range(2):

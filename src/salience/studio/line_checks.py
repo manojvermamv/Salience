@@ -6,7 +6,7 @@ from collections.abc import Iterable, Sequence
 from pathlib import Path
 
 from salience.studio.bench import Held, SaysNo, Step
-from salience.studio.own_words import LONGEST_LINE, BriefClaim, own_words, speaks_of
+from salience.studio.own_words import LONGEST_LINE, BriefClaim, month_left_out, own_words, speaks_of
 from salience.studio.production import ChangeRecord, ConfirmWords, Production, SetLine, says_other_words
 from salience.studio.search import ask_writer, shortened
 from salience.studio.writing import (
@@ -57,9 +57,14 @@ def own_words_needed(
 
 def code_fault(video: Production, line: ScriptLine, mine: Sequence[ScriptClaim]) -> str | None:
     """What can be found without a model: a number or a name that no claim has, or a source that is not named."""
+    month = month_left_out(line.text, mine)
+    if month:
+        return f"It does not say that this is from {month}."
+    # A month that has to be said is nothing that the line made up.
+    months = " ".join(claim.said_when for claim in mine if isinstance(claim, BriefClaim))
     # Everything else about this script is right, so whatever is found is about the line.
     alone = ScriptGiven(
-        topic=video.topic,
+        topic=shortened(f"{months} {video.topic}", 600),
         objective="",
         audience="",
         actions=("Anything",),
@@ -95,10 +100,12 @@ async def added(
 def _facts(claim: ScriptClaim) -> tuple[str, ...]:
     """A claim with who says it before it, so that the name in a line does not count as something it added. A claim is
     never cut to make room for that: its end can say when it does not hold."""
-    if not claim.said_by:
+    when = f"In {claim.said_when}, " if isinstance(claim, BriefClaim) and claim.said_when else ""
+    if not claim.said_by and not when:
         return (claim.text,)
-    whole = f"{claim.said_by} says: {claim.text}"
-    return (whole,) if len(whole) <= LONGEST_LINE else (claim.text, f"{claim.said_by} says this.")
+    who = f"{claim.said_by} says" if claim.said_by else "it was said"
+    whole = f"{when}{who}: {claim.text}"
+    return (whole,) if len(whole) <= LONGEST_LINE else (claim.text, f"{when}{who} this.")
 
 
 # --- The lines of a video
@@ -109,7 +116,7 @@ async def check_lines(step: Step, video: Production, claims: Sequence[BriefClaim
     chosen take says other words than its line."""
     changes = await step.store.changes(video.production_id)
     numbers = {claim.claim_id: number for number, claim in enumerate(claims, 1)}
-    persons, confirmed = persons_lines(changes), _confirmed_words(changes)
+    persons, confirmed = persons_lines(changes), confirmed_words(changes)
     takes = {take.take_id: take for take in await step.takes()}
     async with step.scratch() as folder:
         for number, line in enumerate(video.lines, 1):
@@ -156,7 +163,7 @@ def persons_lines(changes: Iterable[ChangeRecord]) -> frozenset[str]:
     )
 
 
-def _confirmed_words(changes: Iterable[ChangeRecord]) -> frozenset[tuple[str, str]]:
+def confirmed_words(changes: Iterable[ChangeRecord]) -> frozenset[tuple[str, str]]:
     """The lines with the words that a person answers for."""
     return frozenset(
         (record.change.line_id, record.change.text) for record in changes if isinstance(record.change, ConfirmWords)

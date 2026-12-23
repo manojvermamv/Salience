@@ -17,23 +17,26 @@ from salience.studio.edit.ffmpeg import EditFailed
 from salience.studio.edit.measure import pictures
 from salience.studio.eyes import Seen, harm_check, look_at, prove
 from salience.studio.finish import NOTE, Assembly, assembled, current_render, edit_list
-from salience.studio.hearing import compared, difference
+from salience.studio.hearing import Heard, beyond, compared, difference
 from salience.studio.jobs import cut_to_a_sentence, part_name
 from salience.studio.lettering import DRAWN
+from salience.studio.line_checks import confirmed_words
 from salience.studio.orders import put_off
 from salience.studio.production import (
     MUSIC,
     ConfirmCharacters,
+    Line,
     Production,
     Render,
     Shot,
     Take,
     recipe,
+    line_part,
     shot_part,
 )
 from salience.studio.rights import why_not_usable
 from salience.studio.swapped import all_answered, as_planned
-from salience.studio.voices import told_apart
+from salience.studio.voices import said_otherwise, told_apart
 
 # Which findings answer each thing that a goal can require.
 _ANSWERS: dict[str, tuple[str, ...]] = {
@@ -89,7 +92,7 @@ async def inspect(step: Step) -> Render:
                 *shots,
                 *_from_the_clips(assembly, harm_check(seen) if seen else None),
                 await _characters(step, assembly, path, folder),
-                await _speech(step, assembly, path, folder),
+                *await _speech(step, assembly, path, folder),
                 _captions(assembly, next((check for check in render.checks if check.name == DRAWN), None)),
                 _rights(assembly),
                 *_music(assembly, takes),
@@ -108,6 +111,14 @@ def why_not_ready(video: Production, checks: Iterable[Check]) -> str | None:
     needed = [_told(found, name) for name in (*_ALWAYS, *_required(video))]
     wrong = dict.fromkeys(check.says for check in needed if check.status != "pass")
     return f"The video is not ready. {' '.join(wrong)}" if wrong else None
+
+
+def notes(video: Production, checks: Iterable[Check]) -> list[str]:
+    """What a person has to know before they say yes to a video that is ready: whatever failed or could not be checked,
+    and did not stop it."""
+    required = _required(video)
+    decides = {*_ALWAYS, *required, *(part for name in required for part in _ANSWERS[name])}
+    return list(dict.fromkeys(one.says for one in checks if one.status != "pass" and one.name not in decides))
 
 
 def _told(found: Mapping[str, Check], name: str) -> Check:
@@ -185,7 +196,8 @@ def _seen(name: str, shown: Mapping[str, bool | None], good: str) -> Check:
     missing = [one for one, was_seen in shown.items() if was_seen is False]
     unsure = [one for one, was_seen in shown.items() if was_seen is None]
     if missing:
-        return _finding(name, False, f"This is not clearly seen in it: {'; '.join(missing)}.", "eye")
+        says = f"This is not clearly seen in it: {'; '.join(missing)}."
+        return _finding(name, False, f"{says} Have it made again, and another clip is looked for.", "eye")
     if unsure:
         return _finding(name, None, f"It could not be told whether this is seen in it: {'; '.join(unsure)}.", "eye")
     return _finding(name, True, good, "eye")
@@ -280,32 +292,62 @@ async def _same_everywhere(
 # --- What is heard
 
 
-async def _speech(step: Step, assembly: Assembly, path: Path, folder: Path) -> Check:
-    """Whether every line is heard as it was written. The shots, and with them the lines, can have been moved, so the
-    lines are taken in the order in which they are spoken."""
+async def _speech(step: Step, assembly: Assembly, path: Path, folder: Path) -> list[Check]:
+    """Whether every line is heard as it was written, and what a person took on themselves. The shots, and with them
+    the lines, can have been moved, so the lines are taken in the order in which they are spoken."""
     name = "speech_is_the_script"
     lines = {line.line_id: (number, line) for number, line in enumerate(assembly.video.lines, 1)}
     spoken = [lines[place.line_id] for place in assembly.laid.places.lines]
     if not spoken:
-        return _finding(name, True, "Nobody speaks in this video.")
+        return [_finding(name, True, "Nobody speaks in this video.")]
+    confirmed = confirmed_words(await step.store.changes(step.production_id))
+    told = [
+        f"Line {number} is said in the words of a person who answers for them: “{line.text}”"
+        for number, line in spoken
+        if (line.line_id, line.text) in confirmed
+    ]
     await step.pulse.doing("Checking the finished video: listening to it.")
     try:
         text = await written_down(step, assembly.video, path, folder, "sound")
     except SaysNo as no:
-        return _finding(name, None, f"What is said could not be written down. {no}", "ear")
+        return [_finding(name, None, f"What is said could not be written down. {no}", "ear"), *_persons_word(told)]
     script = [line.text for _, line in spoken]
-    wrong, by_a_person = [], []
+    wrong, unsure = [], []
     for (number, line), heard in zip(spoken, compared(script, text, assembly.video.intent.language), strict=True):
-        if heard.fault is not None and line.chosen is not None:
-            by_a_person.append(str(number))
+        says = f"Line {number}: {told_apart(heard)}"
+        if heard.fault is not None and await _was_told_before(step, assembly, line, heard, folder):
+            told.append(f"{says} A person who had been told so chose this take.")
         elif heard.fault is not None:
-            wrong.append(f"Line {number}: {told_apart(heard)}")
-    if wrong:
-        return _finding(name, False, " ".join(wrong), "ear")
-    says = f"Every line is heard as it is written. {difference(' '.join(script), text):.0%} of all words are not."
-    if by_a_person:
-        says = f"Line {' and '.join(by_a_person)} was heard otherwise, but a person chose the take of it."
-    return _finding(name, True, says, "ear")
+            wrong.append(says)
+        elif not heard.is_sure:
+            unsure.append(f"{says} It has a number that could not be compared.")
+    if wrong or unsure:
+        found = _finding(name, False if wrong else None, " ".join(wrong or unsure), "ear")
+    else:
+        share = difference(" ".join(script), text)
+        rest = "Every other line" if told else "Every line"
+        found = _finding(name, True, f"{rest} is heard as it is written. {share:.0%} of all words are not.", "ear")
+    return [found, *_persons_word(told)]
+
+
+def _persons_word(told: Sequence[str]) -> list[Check]:
+    return [_finding("a_persons_word", None, says) for says in told]
+
+
+async def _was_told_before(step: Step, assembly: Assembly, line: Line, heard: Heard, folder: Path) -> bool:
+    """Whether a person chose this very take after it had been refused for all that is heard otherwise now. Only its
+    words are listened to again: that it was refused is written on it."""
+    take = assembly.takes[line_part(line.line_id)]
+    if line.chosen != take.take_id or not said_otherwise(take) or take.file_sha256 is None:
+        return False
+    language = assembly.video.intent.language
+    try:
+        path = await step.kept_file(take.file_sha256)
+        text = await written_down(step, assembly.video, path, folder, f"take-{take.take_id}")
+    except (Trouble, Held):
+        return False
+    (alone,) = compared([line.text], text, language)
+    return beyond(heard, alone, language).fault is None
 
 
 def _captions(assembly: Assembly, drawn: Check | None) -> Check:

@@ -216,13 +216,18 @@ _BY = r"according to|laut|selon|d['’]après|según|secondo|segundo"
 
 
 def _is_said_by(speaker: str, text: str) -> bool:
-    """Whether a text gives this name as the one who says it. "Nvidia's new chip" only names Nvidia."""
-    name = r"\W+".join(map(re.escape, _words(re.sub(r"(?i)^the\s+", "", speaker.strip()))))
+    """Whether a text plainly gives this name as the one who says it, in one of two forms: it begins with the name and
+    a word for saying, or has "according to" before the name.
+
+    Names are compared as they are written, since "wired networks" are not Wired. Anything else that looks like it can
+    be about somebody else, and to name a source twice is a small fault beside leaving it out.
+    """
+    name = r"\W+".join(map(re.escape, _words(re.sub(r"^[Tt]he\s+", "", speaker.strip()))))
     if not name:
         return False
-    before = rf"(?:{_BY}|{_SAYS})\s+(?:the\s+)?{name}(?!\w|['’]s?\b)"
-    after = rf"(?<!\w){name}(?:,[^,.]{{1,80}},)?\s+(?:{_SAYS})(?!\w)"
-    return re.search(rf"(?<!\w){before}|{after}", text, re.IGNORECASE) is not None
+    begins = rf"^\W*(?:[Tt]he\s+)?{name}\s+(?:{_SAYS})(?!\w)"
+    by = rf"(?<!\w)(?i:{_BY})\s+(?:[Tt]he\s+)?{name}(?!\w|['’]s?\b)"
+    return re.search(f"{begins}|{by}", text) is not None
 
 
 def _names(text: str) -> Iterator[str]:

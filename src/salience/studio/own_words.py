@@ -10,6 +10,8 @@ import re
 import unicodedata
 from collections.abc import Iterable, Sequence
 
+from pydantic import Field
+
 from salience.research.blame import names_a_wrong
 from salience.research.reserve import has_reserve
 from salience.research.reserve_marks import SMALL_WORDS
@@ -36,6 +38,8 @@ _PLAIN_OPENING = re.compile(
     r"|As|Through|Across|Despite|Instead|One|Two|Three|Four|Five|Six|Seven|Eight|Nine|Ten|Half|People|Researchers"
     r"|Scientists|Engineers|Workers|Experts|Officials|Companies|Prices)\b(?!\s+[A-Z])"
 )
+# How a month is said in each language: beside who says it, and in front of a sentence.
+_IN = {"en": "in", "de": "im", "fr": "en", "es": "en", "it": "a", "pt": "em"}
 _WORD = re.compile(r"\w+")
 _SMALL = frozenset(word for listed in SMALL_WORDS.values() for word in listed.split())
 _STEM = 4  # letters that "replace", "replaced" and "replacing" share
@@ -59,15 +63,33 @@ class BriefClaim(ScriptClaim):
 
     holds_back: bool = False  # it may only be said in its own words
     is_disputed: bool = False  # sources disagree about it, and a person kept it all the same
+    # "March 2025" when it is only true with its month, in the video's language and without "in". Empty for most.
+    said_when: str = Field(default="", max_length=60)
+
+    @property
+    def is_told_as_it_is(self) -> bool:
+        """Whether code puts its words there, since a writer does not know what else has to be said with them."""
+        return self.holds_back or bool(self.said_when)
 
 
-def brief_claim(claim_id: str, text: str, language: str, *, said_by: str = "", is_disputed: bool = False) -> BriefClaim:
-    """Whether it holds something back is worked out here, once for all who tell it."""
+def brief_claim(
+    claim_id: str,
+    text: str,
+    language: str,
+    *,
+    said_by: str = "",
+    said_when: str = "",
+    is_disputed: bool = False,
+    blames: bool = False,
+) -> BriefClaim:
+    """Whether it holds something back is worked out here, once for all who tell it. `blames` is what the claim check
+    found: that somebody is said to have done wrong, in words that no list has."""
     return BriefClaim(
         claim_id=claim_id,
         text=text,
         said_by=said_by,
-        holds_back=is_disputed or has_reserve(text) or names_a_wrong(text, language),
+        said_when=said_when,
+        holds_back=is_disputed or blames or has_reserve(text) or names_a_wrong(text, language),
         is_disputed=is_disputed,
     )
 
@@ -78,21 +100,44 @@ def can_be_told_in(language: str) -> bool:
 
 
 def own_words(claim: ScriptClaim, language: str) -> str:
-    """The claim as a line. It can be longer than a line may be."""
-    told_by, disagree = _TOLD.get(_plain(language), _TOLD["en"])
-    text = claim.text
+    """The claim as a line, with who says it and from when it is where that has to be said. It can be longer than a
+    line may be."""
+    plain, text = _plain(language), claim.text
+    told_by, disagree = _TOLD.get(plain, _TOLD["en"])
+    when = _month_to_say(claim, text)
+    follows = plain == "en" and _PLAIN_OPENING.match(text) is not None  # after a comma, with a small first letter
+    in_when = f"{_IN.get(plain, 'in')} {when}"
     if claim.said_by and not _is_said_by(claim.said_by, text):
-        if _plain(language) == "en" and _PLAIN_OPENING.match(text):
+        if when:
+            text = told_by.format(who=f"{claim.said_by} {in_when}", text=text)
+        elif follows:
             text = f"According to {claim.said_by}, {text[0].lower()}{text[1:]}"
         else:
             text = told_by.format(who=claim.said_by, text=text)
+    elif when:
+        front = in_when[0].upper() + in_when[1:]
+        colon = " :" if plain == "fr" else ":"
+        text = f"{front}, {text[0].lower()}{text[1:]}" if follows else f"{front}{colon} {text}"
     return disagree.format(text=text) if isinstance(claim, BriefClaim) and claim.is_disputed else text
 
 
+def _month_to_say(claim: ScriptClaim, text: str) -> str:
+    """The month that a text about this claim has to say and does not."""
+    when = claim.said_when if isinstance(claim, BriefClaim) else ""
+    return "" if when and re.search(rf"(?<!\w){re.escape(when)}(?!\w)", text) else when
+
+
+def month_left_out(text: str, claims: Iterable[ScriptClaim]) -> str:
+    """The first month that a text leaves out, or nothing."""
+    return next(filter(None, (_month_to_say(claim, text) for claim in claims)), "")
+
+
 def speaks_of(text: str, claim: ScriptClaim) -> bool:
-    """Whether at least half of what a claim is about is in a text, in whatever form its words have there."""
-    about = _content(claim.text)
-    return bool(about) and 2 * len(about & _content(text)) >= len(about)
+    """Whether at least half of what a claim is about is in a text, in whatever form its words have there. Or whether at
+    least half of the text, and two words of it, is about the claim: a short line can tell the heart of a long one."""
+    about, told = _content(claim.text), _content(text)
+    shared = len(about & told)
+    return bool(shared) and (2 * shared >= len(about) or (shared > 1 and 2 * shared >= len(told)))
 
 
 def _content(text: str) -> set[str]:
