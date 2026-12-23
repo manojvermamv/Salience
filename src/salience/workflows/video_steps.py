@@ -262,7 +262,6 @@ class VideoActivities:
         finally:
             await status.close()
 
-
     async def _as_allowed(self, request: VideoRequest, pulse: Pulse, has_a_run: bool) -> Step:
         """The step, with what its run may do and pay for."""
         step = self._maker.step(request.production_id, pulse)

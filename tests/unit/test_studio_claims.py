@@ -58,6 +58,22 @@ async def test_only_a_confirmed_claim_is_told_without_its_source(proof: dict[str
     assert found.said_by == said_by
 
 
+@pytest.mark.parametrize(
+    ("text", "proof", "holds_back", "is_disputed"),
+    [
+        ("The arm welds 40 doors.", {"label": "confirmed"}, False, False),
+        ("Acme plans to close the plant in Leeds.", {"label": "confirmed"}, True, False),
+        ("The mayor took bribes from two builders.", {"label": "confirmed"}, True, False),  # told as a plain fact
+        ("The arm welds 40 doors.", {"label": "disputed", "said_by": "Weld News"}, True, True),
+    ],
+)
+async def test_what_a_claim_holds_back_comes_with_it(
+    text: str, proof: dict[str, Any], holds_back: bool, is_disputed: bool
+) -> None:
+    (found,) = await StoredClaims(Briefs(claim("a", text=text, **proof))).of(production())
+    assert (found.holds_back, found.is_disputed) == (holds_back, is_disputed)
+
+
 async def test_a_claim_that_no_line_can_hold_is_left_out() -> None:
     briefs = Briefs(claim("a", text="long " * 130), claim("b"))
     assert [one.claim_id for one in await StoredClaims(briefs).of(production())] == ["b"]

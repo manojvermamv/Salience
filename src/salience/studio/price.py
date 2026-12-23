@@ -123,10 +123,10 @@ async def _fit(step: Step, video: Production, claims: Mapping[str, BriefClaim]) 
         if spoken or rounds < _SHORTENED:
             rounds += 1
             await step.pulse.doing("Shortening what is said, so that it fits into the video.")
-            shorten = _one_shortened(step, video, claims, fixed, spoken, tried, share) if spoken else _all_shortened(
-                step, video, claims, fixed, share
-            )
-            lines = await shorten
+            if spoken:
+                lines = await _one_shortened(step, video, claims, fixed, spoken, tried, share)
+            else:
+                lines = await _all_shortened(step, video, claims, fixed, share)
         if lines is None:
             if laid_out(video, takes).places.why_not is None:
                 return video

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import shutil
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
@@ -253,6 +254,27 @@ async def test_somebody_elses_lettering_refuses_a_clip(world: Make) -> None:
     assert (first.state, names(first)["no_foreign_lettering"]) == ("refused", "fail")
     assert first.reason == "It has a logo, a watermark or lettering of somebody else in it."
     assert len(proofs(here.eye)) == 1 + 4  # one such picture is enough
+
+
+async def test_a_stretch_without_somebody_elses_lettering_is_looked_for(world: Make) -> None:
+    here = world("long", "red")
+
+    def lettered_until(second: float) -> Callable[[Path], str]:
+        return lambda picture: (
+            "seen" if picture.parent.name == "search" and int(picture.stem[3:]) < second * 1000 else "none"
+        )
+
+    here.eye.overlay = lettered_until(9.5)
+    at = await here.begin()
+    assert (await shoot(at, "a")).start_seconds >= 8
+    # And where all of the clip has it, that is what is said.
+    here.eye.overlay = lettered_until(99)
+    here.footage.clips[0] = here.footage.clips[0].with_name("again.mp4")
+    shutil.copy(here.footage.clips[0].with_name("long.mp4"), here.footage.clips[0])
+    shutil.rmtree(here.bench.folder / "seen")
+    assert item(await shoot(at, "b")) == "red"
+    refused = next(take for take in await at.takes() if take.state == "refused")
+    assert refused.reason == "What was asked for is only seen in it with a logo or lettering of somebody else."
 
 
 async def test_a_find_with_lettering_in_its_small_picture_is_not_fetched(world: Make) -> None:
@@ -710,6 +732,8 @@ async def test_after_a_second_later_the_other_sources_go_first(tmp_path: Path, c
 
 async def test_one_that_answers_in_between_is_not_put_off(tmp_path: Path, clips: dict[str, Path]) -> None:
     here, busy, clock = busy_first(tmp_path, clips)
+    busy.clips.append(clips["two"].with_name("another.mp4"))
+    shutil.copy(clips["red"], busy.clips[1])
     make, answers = busy.make, iter([False, True, False])
 
     async def now_and_then(order: Any, option: Option, key: str, out_dir: Path) -> Job:
@@ -721,7 +745,7 @@ async def test_one_that_answers_in_between_is_not_put_off(tmp_path: Path, clips:
     for name in "abc":
         await shoot(at, name)
         clock.pass_by(minutes=5)
-    assert len(busy.orders) == 2 and put_off(await at.takes()) == {}
+    assert len(busy.orders) == 3 and put_off(await at.takes()) == {}
 
 
 async def test_a_source_that_is_always_busy_is_not_asked_for_ever(tmp_path: Path, clips: dict[str, Path]) -> None:

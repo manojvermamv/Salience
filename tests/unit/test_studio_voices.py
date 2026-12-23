@@ -200,11 +200,13 @@ async def test_after_a_second_time_a_person_is_told_what_was_heard(tmp_path: Pat
     assert len(world.voices[0].orders) == 5
 
 
-async def test_a_line_that_nobody_can_listen_to_now_is_left_to_the_finished_file(tmp_path: Path) -> None:
+@pytest.mark.parametrize("again", ["never", "later"])
+async def test_a_line_that_nobody_can_listen_to_now_is_left_to_the_finished_file(tmp_path: Path, again: Any) -> None:
+    """It may have been paid for, so it is not spoken again for that."""
     world = World(tmp_path)
 
     async def cannot(order: Any) -> Job:
-        return says_no("It knows no such language.")
+        return Job(job_id="no", state="failed", reason="It cannot listen now.", again=again, charged_micros=0)
 
     world.ear.hook = cannot
     at = await world.begin()
@@ -212,7 +214,7 @@ async def test_a_line_that_nobody_can_listen_to_now_is_left_to_the_finished_file
     takes = await at.takes()
     assert [take.state for take in takes] == ["ready"] * 4
     assert checked(takes[0]) == (
-        "not_checked", "It was not checked whether it says the words. It knows no such language."
+        "not_checked", "It was not checked whether it says the words. It cannot listen now."
     )
 
 

@@ -7,14 +7,16 @@ from typing import Any
 import pytest
 from pydantic import TypeAdapter, ValidationError
 
-from salience.studio.contracts import Camera
+from salience.studio.contracts import Camera, Check
 from salience.studio.production import (
     MUSIC,
     NARRATOR,
+    SAYS_THE_WORDS,
     Change,
     ChangeRefused,
     ChooseTake,
     ConfirmCharacters,
+    ConfirmWords,
     Line,
     LockShot,
     MoveShot,
@@ -380,6 +382,34 @@ def test_only_a_finished_and_checked_take_can_be_chosen(state: Any) -> None:
         if state == "refused"
         else "That take has no finished file, so it cannot be chosen."
     )
+
+
+def test_a_take_that_says_other_words_than_its_line_cannot_be_chosen() -> None:
+    video = production()
+    older = ready(video, "line:one")
+    video = apply(video, SetLine(line_id="one", text="This arm welds now."))
+    assert refusal(video, ChooseTake(take_id=older.take_id), (older,)) == (
+        "That take says other words than the line does now, so it cannot be chosen."
+    )
+
+
+def test_a_person_may_choose_a_line_that_was_only_misheard() -> None:
+    video = production()
+    heard = {"name": SAYS_THE_WORDS, "status": "fail", "says": "It was heard otherwise.", "by": "ear"}
+    misheard = ready(video, "line:one", state="refused", file_sha256="c" * 64, checks=(heard,))
+    assert apply(video, ChooseTake(take_id=misheard.take_id), (misheard,)).lines[0].chosen == misheard.take_id
+    silent = misheard.model_copy(update={"checks": (*misheard.checks, _failed("is_heard"))})
+    assert "did not pass its checks" in refusal(video, ChooseTake(take_id=silent.take_id), (silent,))
+
+
+def _failed(name: str) -> Check:
+    return Check(name=name, status="fail", says="Nothing can be heard in it.", by="ffmpeg")
+
+
+def test_only_the_words_that_are_there_can_be_answered_for() -> None:
+    video = production()
+    assert apply(video, ConfirmWords(line_id="one", text=video.lines[0].text)) == video
+    assert refusal(video, ConfirmWords(line_id="one", text="Other words.")).startswith("These are not the words")
 
 
 def test_a_take_of_a_part_that_is_gone_cannot_be_chosen() -> None:

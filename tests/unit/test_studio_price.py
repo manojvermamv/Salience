@@ -343,7 +343,7 @@ FOUR = (
 
 
 async def spoken_before(folder: Path, longer: str, seconds: int = 14) -> tuple[Maker, Step, World, tuple[Line, ...]]:
-    """Four lines spoken for money. Then a person chose the take of line 3, and made line 1 longer."""
+    """Four lines spoken for money. Then a person chose the take of line 2, the longest, and made line 1 longer."""
     world = World(folder, voice=Voice("paid-voice", charge=PAID))
     claims = tuple(ScriptClaim(claim_id=f"c{number}", text=text) for number, text in enumerate(FOUR, 1))
     world.studio.writer.answers["script"] = {
@@ -353,7 +353,7 @@ async def spoken_before(folder: Path, longer: str, seconds: int = 14) -> tuple[M
     maker, step = await world.written(claims=claims, intent=intent(duration_seconds=seconds), **paid(DOLLAR))
     await maker.price(step)
     await maker.speak(step)
-    chosen = next(take for take in await step.takes() if take.part == "line:line-3")
+    chosen = next(take for take in await step.takes() if take.part == "line:line-2")
     video = await step.store.change(
         step.production_id,
         expected_revision=(await step.video()).revision,
@@ -381,7 +381,7 @@ async def test_then_as_few_lines_as_can_be_are_shortened(tmp_path: Path) -> None
     after = (await step.video()).lines
     changed = [new.line_id for new, old in zip(after, before, strict=True) if new.text != old.text]
     # The longest first. Neither the person's own line nor the one whose take they chose.
-    assert changed == ["line-2"] and after[2].chosen is not None
+    assert changed == ["line-3"] and after[1].chosen is not None
     await maker.speak(step)
     assert len(await step.takes()) == 6
 
@@ -396,9 +396,12 @@ async def test_a_line_that_answers_another_goes_with_it(tmp_path: Path) -> None:
     world = World(tmp_path)
     lines = [{"text": claim.text, "claims": [number], "shot": 1} for number, claim in enumerate(claims, 1)]
     world.studio.writer.answers |= {"script": {**SCRIPT, "lines": lines}, "shorten": None}
-    maker, step = await world.written(claims=claims, intent=intent(duration_seconds=6))
+    # Without the denial alone everything would fit.
+    maker, step = await world.written(claims=claims, intent=intent(duration_seconds=10))
     plan = await maker.price(step)
     assert said(await step.video()) == [claims[0].text]
+    # What is held back is not put in fewer words, so the writer is not even asked to.
+    assert {given["line"] for given in world.studio.writer.asked("shorten")} == {claims[0].text}
     assert [one["text"] for one in plan["not_told"]] == [claims[1].text, claims[2].text]
     assert {one["why"] for one in plan["not_told"]} == {"There was no time for it, or it is not needed here."}
 

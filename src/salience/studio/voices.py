@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from salience.studio.bench import Held, SaysNo, Step, Trouble, nobody_can
+from salience.studio.bench import Held, Step, Trouble, nobody_can
 from salience.studio.contracts import Check, Job
 from salience.studio.ears import written_down
 from salience.studio.edit.ffmpeg import FileRefused
@@ -91,7 +91,6 @@ async def judge_line(step: Step, video: Production, take: Take, path: Path, job:
         return _not_heard("Nothing can be heard in it.")
     sound = Check(name="is_heard", status="pass", says=f"It is {heard.seconds:.1f} seconds of sound.", by="ffmpeg")
     words = await _says_the_words(step, video, take, path)
-    # What could not be listened to now is listened to in the finished file.
     good, why = words.status != "fail", words.says if words.status == "fail" else ""
     return Verdict(good, why, seconds=heard.seconds, words=job.words, checks=(sound, words))
 
@@ -101,7 +100,8 @@ async def _says_the_words(step: Step, video: Production, take: Take, path: Path)
     try:
         async with step.scratch() as folder:
             text = await written_down(step, video, path, folder, f"take-{take.take_id}")
-    except (SaysNo, Held) as error:
+    except (Trouble, Held) as error:
+        # It may have been paid for, and the finished file is listened to in any case.
         says = cut_to_a_sentence(f"It was not checked whether it says the words. {error}")
         return Check(name=SAYS_THE_WORDS, status="not_checked", says=says, by="ear")
     (heard,) = compared([take.order.text], text)
