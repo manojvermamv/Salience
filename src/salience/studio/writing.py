@@ -11,10 +11,11 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Iterator
-from decimal import Decimal
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+
+from salience.studio.figures import new_numbers
 
 WORDS_A_SECOND = 2.4
 
@@ -173,17 +174,15 @@ def _headline_wrong(given: ScriptGiven, answer: ScriptAnswer) -> Iterator[str]:
 def _new_in(text: str, known: Iterable[str]) -> Iterator[str]:
     """The numbers and names in `text` that are nowhere in `known`."""
     known = list(known)
-    numbers = {number for source in known for number in _numbers(source)}
-    for number in dict.fromkeys(_numbers(text)):
-        if number not in numbers:
-            yield f"number {number:f}"
+    for number in new_numbers(text, known):
+        yield f"number {number}"
     names = {_plain(word) for source in known for word in _words(source)}
     for name in dict.fromkeys(_names(text)):
         if _plain(name) not in names:
             yield f"name {name}"
 
 
-# --- Words, names and numbers
+# --- Words and names
 
 _WORD = re.compile(r"[^\W_]+(?:['’.-][^\W_]+)*")
 _SHORT_FORM = re.compile(r"Mrs?|Ms|Dr|Prof|St|vs|e\.g|i\.e|[A-Z]")  # its full stop ends no sentence
@@ -215,70 +214,3 @@ def _names(text: str) -> Iterator[str]:
         before = match
         if any(letter.isupper() for letter in (word[1:] if opens else word)) and word != "I":
             yield word
-
-
-_SMALL = {
-    word: value
-    for value, word in enumerate(
-        "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen "
-        "seventeen eighteen nineteen".split()
-    )
-} | {word: 10 * tens for tens, word in enumerate("twenty thirty forty fifty sixty seventy eighty ninety".split(), 2)}
-_SCALES = {"dozen": 12, "hundred": 100, "thousand": 10**3, "million": 10**6, "billion": 10**9, "trillion": 10**12}
-_WHOLE = {"half": Decimal("0.5"), "twice": Decimal(2), "double": Decimal(2), "triple": Decimal(3)}
-_FIGURE = r"\d{1,3}(?:[,\u00a0\u202f ]\d{3})+(?!\d)(?:\.\d+)?|\d+(?:\.\d+)?"
-_NUMBER_PART = re.compile(rf"(?P<figure>{_FIGURE})|(?P<word>[^\W\d_]+)|(?P<gap>[\s\u00a0-]+)|.", re.DOTALL)
-
-
-def _numbers(text: str) -> list[Decimal]:
-    """Every number in a text by its value, so "2,000", "2000" and "two thousand" are the same.
-
-    "One" alone is left out, since it mostly stands for a thing: "a faulty one". Words are read in English only.
-    """
-    found: list[Decimal] = []
-    closed = Decimal(0)  # the "two thousand" of "two thousand and twenty five"
-    open_part: Decimal | None = None  # the "twenty" of it, that a "five" can still join
-    said: list[str] = []  # the words of the number being read
-
-    def end() -> None:
-        nonlocal closed, open_part
-        if said and said != ["one"]:
-            found.append((closed + (open_part or 0)).normalize())
-        closed, open_part = Decimal(0), None
-        said.clear()
-
-    for match in _NUMBER_PART.finditer(text):
-        if match["gap"]:
-            continue
-        word = (match["word"] or "").casefold()
-        scale = _SCALES.get(word.removesuffix("s"))
-        if match["figure"]:
-            end()
-            open_part = Decimal(re.sub(r"[,\u00a0\u202f ]", "", match["figure"]))
-        elif word in _SMALL:
-            if open_part is not None and not _joins(open_part, _SMALL[word]):
-                end()
-            open_part = (open_part or 0) + Decimal(_SMALL[word])
-        elif scale is not None:
-            scaled = (1 if open_part is None else open_part) * Decimal(scale)
-            if scale < 1000:
-                open_part = scaled
-            else:
-                closed, open_part = closed + scaled, None
-        elif word in _WHOLE:
-            end()
-            found.append(_WHOLE[word])
-            continue
-        elif word == "and" and said:
-            continue
-        else:
-            end()
-            continue
-        said.append(word or match["figure"])
-    end()
-    return found
-
-
-def _joins(part: Decimal, more: int) -> bool:
-    """Whether "twenty" and "five", or "two hundred" and "forty", are one number."""
-    return part > 0 and (part % 100 == 0 or (more < 10 and part % 10 == 0 and part % 100 >= 20))

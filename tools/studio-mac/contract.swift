@@ -104,7 +104,8 @@ protocol StudioTool {
   /// Why it cannot be used on this Mac now, or nil when it can.
   func obstacle() async -> Refusal?
   func plan(_ order: Order) async throws -> Option<Settings>
-  func make(_ order: Order, _ settings: Settings, in folder: URL) async throws -> Made<Answer>
+  /// Files go into the folder, each with a name that begins with `name`, so that no job takes another one's place.
+  func make(_ order: Order, _ settings: Settings, in folder: URL, as name: String) async throws -> Made<Answer>
 }
 
 /// Write a file whole or not at all.

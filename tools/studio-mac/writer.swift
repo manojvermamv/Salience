@@ -141,10 +141,14 @@ struct Writer: StudioTool {
       guard given.max_characters > 0 else { throw Refusal("A line cannot be shorter than nothing.") }
     case .sameMeaning, .searchWords: break
     }
-    return Option(settings: Settings(model: "apple-on-device"), differs: [])
+    var differs: [String] = []
+    if case .script(let given) = order.task, !(given.style ?? "").isEmpty || !given.audience.isEmpty {
+      differs.append("It tells the claims in their own words, whatever the audience and the style.")
+    }
+    return Option(settings: Settings(model: "apple-on-device"), differs: differs)
   }
 
-  func make(_ order: Order, _ settings: Settings, in folder: URL) async throws -> Made<Answer> {
+  func make(_ order: Order, _ settings: Settings, in folder: URL, as name: String) async throws -> Made<Answer> {
     switch order.task {
     case nil: throw Refusal("What it was given is not what this kind of writing needs.")
     case .script(let given): return Made(answer: .script(try await script(given)))
@@ -193,24 +197,42 @@ private let strictly = """
 ///
 /// The model finds an added reason, result or praise well, but not a small slip: it let "launched in 2015" pass for
 /// "entered service in 2015", and seven more of eight such. So code first asks that the line keeps to the words of its
-/// facts. That also turns away harmless other words, and then the claim's own words are used, which is the safe side.
+/// facts, and that it leaves out nothing but asides, since what is missing can be "in mice only". That also turns away
+/// harmless lines, and then the claim's own words are used, which is the safe side.
 private func added(by line: String, to facts: [String]) async throws -> String? {
   let line = oneLine(line)
   let facts = facts.map(oneLine)
-  let known = Set(facts.flatMap(sentences))
-  if sentences(in: line).allSatisfy(known.contains) { return nil }  // the claim's own words
-  let new = newNumbersAndNames(in: line, facts: facts)
-  if !new.isEmpty { return new.joined(separator: ", ") }
-  if let unlike = otherwiseCareful(line, facts: facts) { return unlike }
-  // A line that rests on nothing may ask or invite in any words; whether it states a fact is for the model.
-  let words = facts.isEmpty ? [] : newWords(in: line, facts: facts)
-  if !words.isEmpty { return words.map { "\"\($0)\"" }.joined(separator: ", ") }
+  if !facts.isEmpty {
+    let all = facts.joined(separator: " ")
+    if isWhole(line, of: facts) || withoutAsides(all).contains(where: { sameWords($0, line) }) { return nil }
+    let new = newWords(in: line, facts: facts)
+    if !new.isEmpty { return quoted(new) }
+    if let unlike = otherwiseCareful(line, facts: facts) { return unlike }
+    let leftOut = newWords(in: all, facts: [line])
+    if !leftOut.isEmpty { return "that it holds without \(quoted(leftOut)), which a claim says" }
+  }
   let told = facts.isEmpty ? "none" : facts.joined(separator: " ")
-  let comparison: Comparison = try await ask(strictly, "Facts: \(told)\nSentence: \(line)", patience: 90)
+  let comparison: Comparison = try await ask(
+    strictly, "Facts: \(told)\nSentence: \(line)", patience: 90)
   let extra = comparison.extra.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
   let isNamed = !extra.isEmpty && extra.lowercased() != "nothing"
   if comparison.allInFacts, !isNamed { return nil }
   return isNamed ? extra : "something that the claims do not say"
+}
+
+private func quoted(_ words: [String]) -> String { words.prefix(6).map { "\"\($0)\"" }.joined(separator: ", ") }
+
+private func sameWords(_ one: String, _ other: String) -> Bool {
+  written(one) == written(other)
+}
+
+/// Whether a line is all of what it rests on, word for word. Who says it may be put in either of two ways.
+private func isWhole(_ line: String, of facts: [String]) -> Bool {
+  func bare(_ text: String) -> [String] {
+    let text = text.wholeMatch(of: /According to (.+?), (.+)/).map { "\($0.output.1) says: \($0.output.2)" } ?? text
+    return written(text.replacing(#/ says that /#, with: " says: ", maxReplacements: 1))
+  }
+  return bare(line) == facts.flatMap(bare)
 }
 
 private func addsNothing(_ line: String, to facts: [String]) async throws -> Bool {
@@ -249,35 +271,28 @@ private func script(_ given: Writer.Script) async throws -> Writer.Answer.Script
 /// The claims as they are said, as many as there is time for. The strongest come first, so they are taken in line; one
 /// that does not fit any more is left out, and a shorter one after it may still fit.
 ///
-/// A claim is told in its own words. When the model put them in lighter ones, every fifth line came to say something
-/// a little different, and neither the model nor code could find that out for certain.
+/// A claim is told in its own words, and whole or not at all: its last sentence can say that the first one is wrong.
+/// When the model put claims in lighter words, every fifth line came to say something a little different, and neither
+/// the model nor code could find that out for certain.
 private func lines(from claims: [Writer.Script.Claim], words room: Int) -> [(text: String, claim: Int)] {
-  var lines: [(text: String, claim: Int)] = []
+  let texts = claims.map(asIs)
+  let pointing = claims.map { pointsBack(oneLine($0.text), speaker: $0.said_by ?? "") }
+  var told: [Int] = []
   var left = room
-  for (index, claim) in claims.enumerated() {
-    // Of a claim of several sentences, as many as fit from the first on, unless the next one takes something back.
-    var sentences = sentences(in: asIs(claim))
-    var takesBack = false
-    while !sentences.isEmpty, wordCount(sentences.joined(separator: " ")) > left {
-      let gone = wordsOnly(sentences.removeLast()).first?.lowercased() ?? ""
-      takesBack = ["but", "however", "yet", "still", "though", "although", "only", "except", "not"].contains(gone)
+  for index in claims.indices where !told.contains(index) {
+    if pointing[index], !told.contains(index - 1) { continue }
+    // "The company denies this" belongs to the claim before it: both are told, or neither.
+    var group = [index]
+    while let next = group.last.map({ $0 + 1 }), next < claims.count, pointing[next], takesBack(texts[next]) {
+      group.append(next)
     }
-    if sentences.isEmpty || takesBack { continue }
-    let text = sentences.joined(separator: " ")
-    lines.append((text, index + 1))
-    left -= wordCount(text)
+    let count = group.reduce(0) { $0 + wordsOnly(texts[$1]).count }
+    if count <= left {
+      told += group
+      left -= count
+    }
   }
-  return lines
-}
-
-private func wordCount(_ text: String) -> Int { wordsOnly(text).count }
-
-private func sentences(in text: String) -> [String] {
-  let tokenizer = NLTokenizer(unit: .sentence)
-  tokenizer.string = text
-  return tokenizer.tokens(for: text.startIndex..<text.endIndex).map {
-    text[$0].trimmingCharacters(in: .whitespacesAndNewlines)
-  }.filter { !$0.isEmpty }
+  return told.map { (texts[$0], $0 + 1) }
 }
 
 /// A claim in its own words, with who says it when that has to be said.
@@ -285,13 +300,15 @@ private func asIs(_ claim: Writer.Script.Claim) -> String {
   let fact = oneLine(claim.text)
   let speaker = oneLine(claim.said_by ?? "")
   if speaker.isEmpty || isNamed(speaker, in: fact) { return fact }
-  // Only a word that is surely no name loses its capital.
-  let plainOpenings: Set = [
-    "the", "a", "an", "its", "their", "this", "these", "most", "some", "in", "at", "on", "there",
-  ]
-  let opening = fact.prefix { !$0.isWhitespace }.lowercased()
-  return plainOpenings.contains(opening)
-    ? "\(speaker) says that \(opening)\(fact.dropFirst(opening.count))" : "\(speaker) says: \(fact)"
+  // A word that has a capital only because it opens the sentence loses it. A name keeps its own.
+  let opening = fact.prefix { !$0.isWhitespace }
+  let tagger = NLTagger(tagSchemes: [.lemma, .nameType])
+  tagger.string = fact
+  tagger.setLanguage(.english, range: fact.startIndex..<fact.endIndex)
+  let lemma = tagger.tag(at: fact.startIndex, unit: .word, scheme: .lemma).0?.rawValue
+  let isName = tagger.tag(at: fact.startIndex, unit: .word, scheme: .nameType).0 != .otherWord
+  let isPlain = !isName && lemma == lemma?.lowercased() && !opening.dropFirst().contains(where: \.isUppercase)
+  return "According to \(speaker), \(isPlain ? opening.lowercased() : String(opening))\(fact.dropFirst(opening.count))"
 }
 
 @Generable private struct Places {
@@ -347,11 +364,11 @@ private func headline(for given: Writer.Script) async -> String {
   let made: Headline? = try? await ask(
     "You write the title of a short video: plain words, in sentence case, without a number, a promise or a new fact.",
     "Topic: \(topic)\nWhat the video does: \(oneLine(given.objective))")
-  let known = [topic, given.objective] + given.claims.map(\.text)
+  let claims = given.claims.map(\.text)
   guard let title = made.map({ oneLine($0.headline) }), (2...9).contains(wordsOnly(title).count),
     // The objective is not checked by anyone, so a number or a name must come from elsewhere.
-    newNumbersAndNames(in: title, facts: [topic] + given.claims.map(\.text)).isEmpty,
-    (try? await addsNothing(title, to: known)) == true
+    !newWords(in: title, facts: [topic] + claims).contains(where: { $0.contains(/[\d\p{Lu}]/) }),
+    (try? await addsNothing(title, to: [topic, given.objective] + claims)) == true
   else { return String(topic.prefix(200)) }
   return title
 }
@@ -426,65 +443,9 @@ private func things(in text: String) -> [String] {
 
 // --- A shorter line
 
-/// The longest way to say a line in so many characters that only leaves out asides: what is in brackets, and what is
-/// set off by commas and hangs on nothing else. The model has no part in it. In 28 tries on seven lines it dropped a
-/// "usually", a "can" or a place every time, or tied words together that did not belong together.
-func shortened(_ line: String, to longest: Int) -> String? {
-  let line = oneLine(line)
-  if line.count <= longest { return line }
-  let end = String(line.reversed().prefix { ".!?…".contains($0) }.reversed())
-  let pieces = pieces(of: String(line.dropLast(end.count)))
-  let asides = pieces.indices.filter { isAside(pieces, $0) }.prefix(8)
-  var best: String?
-  for choice in 0..<(1 << asides.count) {
-    let gone = Set(asides.indices.filter { choice >> $0 & 1 == 1 }.map { asides[$0] })
-    var kept = ""
-    for (index, piece) in pieces.enumerated() where !gone.contains(index) {
-      // "The ferry, which is new, was built": without the aside there is no comma left to make.
-      let closes = gone.contains(index - 1) && piece.opening == .verb && piece.text.hasPrefix(", ")
-      kept += closes ? " \(piece.text.dropFirst(2))" : piece.text
-    }
-    kept += end
-    if kept.count <= longest, kept.count > best?.count ?? 0 { best = kept }
-  }
-  return best
-}
-
-private struct Piece {
-  let text: String  // with the comma or bracket that opens it
-  let opening: NLTag?  // what kind of word it starts with
-  let first: String
-}
-
-private func pieces(of line: String) -> [Piece] {
-  var texts = [""]
-  for (index, character) in zip(line.indices, line) {
-    let rest = line[index...]
-    if rest.hasPrefix(", ") || rest.hasPrefix(" (") || line[..<index].hasSuffix(")") { texts.append("") }
-    texts[texts.count - 1].append(character)
-  }
-  return texts.map { text in
-    let opening = told(in: text).first { $0.word.contains(where: \.isLetter) || $0.word.contains(where: \.isNumber) }
-    return Piece(text: text, opening: opening?.kind, first: opening.map { plain($0.word) } ?? "")
-  }
-}
-
-/// Whether a piece can go without changing what the rest says. Not the first one, since "In one place, ..." says where
-/// the rest is true; not a condition, a doubt or a speaker; and not one that the next piece goes on from.
-private func isAside(_ pieces: [Piece], _ index: Int) -> Bool {
-  let piece = pieces[index]
-  if index == 0 { return false }
-  if piece.text.hasPrefix(" (") { return true }
-  let needed: Set = [
-    "although", "though", "but", "except", "unless", "if", "when", "while", "only", "not", "however", "according",
-    "until",
-    "despite", "without", "say", "says", "said", "reports", "reported", "estimates", "estimated", "found", "at", "as",
-  ]
-  let hangs: [NLTag] = [.verb, .preposition, .adverb, .particle]
-  guard piece.text.hasPrefix(", "), !needed.contains(piece.first),
-    ["which", "who", "where"].contains(piece.first) || piece.opening.map(hangs.contains) == true
-  else { return false }
-  guard index + 1 < pieces.count else { return true }
-  let next = pieces[index + 1]
-  return next.text.hasPrefix(" (") || next.opening.map(hangs.contains) == true
+/// The longest way to say a line in so many characters that leaves out nothing but asides. The model has no part in
+/// it: in 28 tries on seven lines it dropped a "usually", a "can" or a place every time, or tied words together that
+/// did not belong together.
+private func shortened(_ line: String, to longest: Int) -> String? {
+  withoutAsides(oneLine(line)).first { $0.count <= longest }
 }

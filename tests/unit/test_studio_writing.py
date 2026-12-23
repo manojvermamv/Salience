@@ -87,23 +87,72 @@ def test_a_number_may_be_written_out_with_or_without_a_hyphen(line):
     assert check_script(GIVEN, with_line(line, claims=(2,))) == ()
 
 
+def told(claim: str, line: str) -> tuple[str, ...]:
+    """What is wrong with a script whose first line rests on this claim."""
+    given = GIVEN.model_copy(update={"claims": (ScriptClaim(claim_id="c", text=claim), *CLAIMS[1:])})
+    return check_script(given, with_line(line))
+
+
 @pytest.mark.parametrize(
-    ("figure", "words"),
+    ("one", "other"),
     [
         ("5,200", "five thousand two hundred"),
         ("245", "two hundred and forty-five"),
+        ("2,500", "two thousand and five hundred"),
         ("2.5 million", "2,500,000"),
+        ("2.5 million", "two and a half million"),
+        ("500,000", "half a million"),
         ("100", "a hundred"),
         ("1,000,000", "one million"),
         ("50%", "fifty percent"),
+        ("50%", "half"),
+        ("25 percent", "a quarter"),
+        ("75%", "three quarters"),
         ("24", "two dozen"),
+        ("6", "half a dozen"),
+        ("2/3", "two thirds"),
+        ("⅔", "two-thirds"),
+        ("½", "half"),
+        ("2½", "two and a half"),
+        ("0.25", "a quarter"),
+        ("ten times", "tenfold"),
+        ("100", "hundredfold"),
+        ("a hundred-fold", "100"),
+        ("the 1990s", "the nineties"),
+        ("a tenth", "one tenth"),
+        ("between 100 and 200", "between one hundred and two hundred"),
+        ("between 2,000 and 5,000", "between two thousand and five thousand"),
+        ("between 20 and 30", "between twenty and thirty"),
+        ("100 and 5", "between one hundred and five"),
     ],
 )
-def test_the_same_number_is_known_in_figures_and_in_words(figure, words):
-    claims = (ScriptClaim(claim_id="c", text=f"They checked {figure} parts."), *CLAIMS[1:])
-    given = GIVEN.model_copy(update={"claims": claims})
-    assert check_script(given, with_line(f"They checked {words} parts.")) == ()
-    assert len(check_script(given, with_line(f"They checked {words} parts and three more."))) == 1
+def test_the_same_number_is_known_however_it_is_written(one, other):
+    for claim, line in ((one, other), (other, one)):
+        if (claim, line) == ("the nineties", "the 1990s"):
+            continue  # a claim that names no century does not say which one it is
+        assert told(f"They checked {claim} parts.", f"They checked {line} parts.") == ()
+        assert len(told(f"They checked {claim} parts.", f"They checked {line} parts and three more.")) == 1
+
+
+@pytest.mark.parametrize(
+    ("claim", "line", "number"),
+    [
+        ("One in 10 parts is bad.", "A third of the parts are bad.", "1/3"),
+        ("One in 10 parts is bad.", "Two thirds of the parts are bad.", "2/3"),
+        ("One in 10 parts is bad.", "A quarter is bad.", "0.25"),
+        ("One in 10 parts is bad.", "½ of the parts are bad.", "0.5"),
+        ("One in 10 parts is bad.", "Half of the parts are bad.", "0.5"),
+        ("One in 10 parts is bad.", "A dozen parts are bad.", "12"),
+        ("Costs fell by 3% in 2024.", "Costs fell a hundredfold.", "100"),
+        ("Costs fell by 3% in 2024.", "Costs fell twofold.", "2"),
+        ("Costs fell by 3% in 2024.", "In the nineties, costs fell.", "90"),
+        ("Costs fell in the nineties.", "In the 1890s, costs fell.", "1890"),
+        ("The plant has 25 machines.", "A quarter of the machines stand still.", "0.25"),
+        ("They checked between 100 and 200 parts.", "They checked two hundred and one parts.", "201"),
+    ],
+)
+def test_a_part_a_multiple_or_a_decade_is_a_number_too(claim, line, number):
+    assert told(claim, line) == (f"Line 1 has the number {number}, which is not in what it rests on.",)
 
 
 @pytest.mark.parametrize(

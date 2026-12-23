@@ -77,7 +77,7 @@ func serve<Tool: StudioTool>(_ tool: Tool, _ call: String) async {
     if let done: Job<Tool.Answer> = finished(job_id, in: folder) { return show(done) }
     do {
       if let obstacle = await tool.obstacle() { throw obstacle }
-      let made = try await tool.make(order, settings, in: folder)
+      let made = try await tool.make(order, settings, in: folder, as: job_id)
       let job = Job(job_id: job_id, state: "done", files: made.files, words: made.words, answer: made.answer)
       // Last, so that a job that is written down has all its files.
       try save(JSONEncoder().encode(job), to: record(job_id, in: folder))
@@ -121,7 +121,14 @@ func finished<Answer>(_ job_id: String, in folder: URL) -> Job<Answer>? {
 }
 
 func refusal(_ error: any Error) -> Refusal {
-  error as? Refusal ?? Refusal("Something on this Mac failed in a way that was not expected.", again: .later)
+  if let refusal = error as? Refusal { return refusal }
+  note(error)
+  return Refusal("Something on this Mac failed in a way that was not expected.", again: .later)
+}
+
+/// Leave a trace of a failure that no sentence tells about: its kind only, since its text can hold what was given.
+func note(_ error: any Error) {
+  FileHandle.standardError.write(Data("\(type(of: error)) \((error as NSError).code)\n".utf8))
 }
 
 let arguments = CommandLine.arguments
