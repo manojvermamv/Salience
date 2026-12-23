@@ -12,21 +12,21 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections import Counter
 from collections.abc import Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Literal, Protocol
-from urllib.parse import urlsplit
 
 from salience.research import proof
 from salience.research.articles import Article, believable_date, feed_article, publisher_address
 from salience.research.blame import blames_someone
 from salience.research.claim_judge import ClaimJudge, ClaimJudgeUnavailable, ClaimVerdict
 from salience.research.claim_words import words_of
-from salience.research.copies import groups
+from salience.research.copies import groups, word_copies
+from salience.research.origins import registered_labels
 from salience.research.relevance import RelevanceTopic
+from salience.research.site_name import accuses, plain_address, site_address
 
 logger = logging.getLogger(__name__)
 
@@ -128,6 +128,9 @@ class Proven:
     already_turned_down: int
     # How many claims were found beyond the most that are compared in one run.
     not_compared: int
+    # For how many of the claims more passages came close than are compared for one, so that a contradiction in the rest
+    # would be missed. The closest one of every article is always compared.
+    partly_compared: int
     # The best supported first, then the most recent.
     claims: tuple[ProvenClaim, ...]
 
@@ -146,6 +149,8 @@ class _Passage:
     article: int
     # How many of the claim's main words it has.
     shared: int
+    # False for one from an article that is taken for the claim's own source: it can contradict, but not support.
+    is_independent: bool
 
 
 async def prove(
@@ -171,6 +176,7 @@ async def prove(
     # Away from the event loop, as all work whose length a page decides.
     numbers = await asyncio.to_thread(groups, [articles[place] for place in read])
     group = dict(zip(read, numbers, strict=True))
+    twins = await asyncio.to_thread(_same_site_or_words, articles, read)
 
     candidates: list[_Candidate] = []
     known: set[str] = set()
@@ -192,15 +198,22 @@ async def prove(
                 quote = articles[place].text[slice(*where)]
                 candidates.append(_Candidate(" ".join(quote.split()), quote, place, judge_id))
 
-    passages = [await asyncio.to_thread(_passages, candidate, articles, group) for candidate in candidates]
+    passages = [await asyncio.to_thread(_passages, candidate, articles, group, twins) for candidate in candidates]
     # Those that others probably speak of are compared first, since there may not be time for all.
     pairs = zip(candidates, passages, strict=True)
     ranked = sorted(pairs, key=lambda pair: -_likely_support(pair[0], pair[1], group))[:_MOST_CLAIMS]
     claims = []
+    partly_compared = 0
     for later, (candidate, near) in zip(range(len(ranked) - 1, -1, -1), ranked, strict=True):
         kept_free = later * _BLAME_SECONDS
-        claim = await _compared(judge, candidate, near, group, ends - clock() - kept_free - _BLAME_SECONDS)
-        if claim.label != "disputed" and await _blames(judge, claim.text, topic.language, ends - clock() - kept_free):
+        partly_compared += len(near) > _MOST_PASSAGES
+        seconds = ends - clock() - kept_free - _BLAME_SECONDS
+        claim = await _compared(judge, candidate, near[:_MOST_PASSAGES], group, seconds)
+        if claim.label != "disputed" and (
+            # Who says it is said with it, and an address can blame somebody as well as a claim.
+            accuses(articles[claim.article].publisher)
+            or await _blames(judge, claim.text, topic.language, ends - clock() - kept_free)
+        ):
             claim = replace(claim, blames=True, label="one_source")
         claims.append(claim)
     return Proven(
@@ -211,6 +224,7 @@ async def prove(
         not_judged=not_judged,
         already_turned_down=len(met),
         not_compared=max(0, len(candidates) - _MOST_CLAIMS),
+        partly_compared=partly_compared,
         claims=tuple(sorted(claims, key=lambda claim: (_ORDER[claim.label], claim.article))),
     )
 
@@ -254,14 +268,10 @@ async def _read(source: FoundSource, reader: ReadsArticles | None) -> Article:
 
 def _not_read(source: FoundSource, reason: str) -> Article:
     address = publisher_address(source.address)
-    try:
-        publisher = (urlsplit(address or "").hostname or "").removeprefix("www.")
-    except ValueError:
-        publisher = ""
     return Article(
-        address=address or source.address,
+        address=plain_address(address or source.address),
         title=source.title,
-        publisher=publisher,
+        publisher=site_address(address or ""),
         published_at=None,
         state="not_read",
         text="",
@@ -314,27 +324,49 @@ async def _picked(
     return picked.judge_id, [sentence for sentence, can_be_claim in chosen if can_be_claim]
 
 
-def _passages(candidate: _Candidate, articles: Sequence[Article], group: dict[int, int]) -> list[_Passage]:
-    """What the other sources say that is closest to the claim: one passage of every source, then more."""
+def _same_site_or_words(articles: Sequence[Article], read: Sequence[int]) -> frozenset[tuple[int, int]]:
+    """The pairs of articles that have nothing to say of each other: pages of one site, and copies by their words."""
+    sites = {place: registered_labels(site_address(articles[place].address)) for place in read}
+    copies = {(read[one], read[two]) for one, two in word_copies([articles[place] for place in read])}
+    pairs = {(one, two) for one in read for two in read if one < two and sites[one] == sites[two]} | copies
+    return frozenset(pairs | {(two, one) for one, two in pairs})
+
+
+def _passages(
+    candidate: _Candidate, articles: Sequence[Article], group: dict[int, int], twins: AbstractSet[tuple[int, int]]
+) -> list[_Passage]:
+    """What the other articles say that is close to the claim, in the order to ask: one passage of every independent
+    source, one of every other article, then more.
+
+    Articles that are taken for the claim's own source are there too. That can be a mistake, or made up to hide what one
+    of them says.
+    """
     wanted = proof.main_words(candidate.text)
     # A claim of few main words can share no more than it has.
     needed = max(min(_FEWEST_SHARED_WORDS, len(wanted)), len(wanted) * _LEAST_SHARE)
     near: dict[str, _Passage] = {}
     for place, number in group.items():
-        if number == group[candidate.article]:
+        is_independent = number != group[candidate.article]
+        if place == candidate.article or (not is_independent and (candidate.article, place) in twins):
             continue
         for text in proof.closest(candidate.text, articles[place].text):
             shared = len(proof.main_words(text) & wanted)
             if shared >= needed:
-                near.setdefault(text, _Passage(text, place, shared))
+                near.setdefault(text, _Passage(text, place, shared, is_independent))
     closest_first = sorted(near.values(), key=lambda passage: -passage.shared)
-    seen: Counter[int] = Counter()
+    heard: set[int] = set()
+    asked: set[int] = set()
     turns = []
     for passage in closest_first:
-        turns.append(min(seen[group[passage.article]], 1))
-        seen[group[passage.article]] += 1
-    in_turn = sorted(zip(turns, closest_first, strict=True), key=lambda pair: pair[0])
-    return [passage for _, passage in in_turn[:_MOST_PASSAGES]]
+        if passage.is_independent and group[passage.article] not in heard:
+            turns.append(0)
+        else:
+            # At most 7 other articles are read, so each has its turn within the limit.
+            turns.append(1 if passage.article not in asked else 2)
+        if passage.is_independent:
+            heard.add(group[passage.article])
+        asked.add(passage.article)
+    return [passage for _, passage in sorted(zip(turns, closest_first, strict=True), key=lambda pair: pair[0])]
 
 
 def _likely_support(candidate: _Candidate, near: Sequence[_Passage], group: dict[int, int]) -> float:
@@ -343,7 +375,8 @@ def _likely_support(candidate: _Candidate, near: Sequence[_Passage], group: dict
     # The closest passage of each source stands first.
     best: dict[int, float] = {}
     for passage in near:
-        best.setdefault(group[passage.article], passage.shared / words)
+        if passage.is_independent:
+            best.setdefault(group[passage.article], passage.shared / words)
     return sum(share for share in best.values() if share >= _CLOSE)
 
 
@@ -355,6 +388,8 @@ async def _compared(
     by_source: dict[int, SourceVerdict] = {}
     for passage, verdict in zip(near, verdicts, strict=True):
         number = group[passage.article]
+        if not passage.is_independent and verdict != "contradicts":
+            continue
         if number not in by_source or _WEIGHT[verdict] < _WEIGHT[by_source[number].verdict]:
             words = _shortened(passage.text) if verdict == "contradicts" else ""
             by_source[number] = SourceVerdict(passage.article, verdict, words)

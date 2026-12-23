@@ -25,7 +25,7 @@ from salience.research.checked_client import client_to, is_public
 from salience.research.page_parser import tidy
 from salience.research.page_text import OTHER_STORY, Page, has_headline, read_page
 from salience.research.robots import MOST_BYTES, Rules, RulesTooLong, may_read, refuses_input, rules_for
-from salience.research.site_name import name_to_say
+from salience.research.site_name import name_to_say, plain_address
 
 __all__ = [
     "READER_NAME",
@@ -390,7 +390,7 @@ def _article(
     if publisher is None:
         publisher = name_to_say(page.publisher, address)
     return Article(
-        address=address,
+        address=plain_address(address),
         title=(tidy(title) or page.title)[:_LONGEST_TITLE],
         publisher=publisher[:_LONGEST_PUBLISHER],
         published_at=published_at,

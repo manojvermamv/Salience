@@ -437,6 +437,14 @@ GONE = "The page is no longer there."
             ],
         ),
         (
+            reading(one_source=2, partly_compared=1),
+            [
+                "Read 5 of the 7 articles about the topic. Two did not allow it.",
+                "Found 2 claims in them, each from one source only. For one of them there were more passages than are "
+                "compared for one claim, so a contradiction may have been missed.",
+            ],
+        ),
+        (
             reading(one_source=12, not_compared=3),
             [
                 "Read 5 of the 7 articles about the topic. Two did not allow it.",

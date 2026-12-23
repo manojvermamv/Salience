@@ -308,6 +308,81 @@ async def test_two_papers_that_give_themselves_the_same_name_are_still_one_sourc
     assert (result.copies, [claim.label for claim in result.claims]) == (1, ["one_source"])
 
 
+DENIAL = "The mayor of Ghent told a crowd that Acme has no chip plant there and opened none on Monday."
+
+
+def _denied(claim: str, passage: str) -> ClaimVerdict:
+    return "contradicts" if "opened none" in passage else "supports"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("how", ["one name", "through a third", "through a third that cites both"])
+async def test_no_grouping_can_hide_a_contradiction(how: str) -> None:
+    claims, denies = article("Orbit", PLANT), article("Herald", DENIAL)
+    third = article("Third", "Rain fell on the coast, Orbit reported on Friday, and Herald reported it on Sunday.")
+    papers = [claims, denies]
+    if how == "one name":
+        papers[0] = replace(claims, calls_itself="Herald")
+    elif how == "through a third":
+        papers.append(replace(third, calls_itself="Herald"))
+    else:
+        papers.append(third)
+    judge = ScriptedClaimJudge("opened a chip", bears=_denied)
+    result = await proved(*papers, judge=judge)
+
+    assert result.copies == len(papers) - 1, "they are taken for one source"
+    (claim,) = result.claims
+    assert claim.label == "disputed"
+    assert (claim.sources[1].article, claim.sources[1].words) == (1, DENIAL)
+
+
+@pytest.mark.asyncio
+async def test_support_from_the_claims_own_group_still_counts_for_nothing() -> None:
+    papers = [replace(article("Orbit", PLANT), calls_itself="Herald"), article("Herald", SAME)]
+    judge = ScriptedClaimJudge("opened a chip", bears=lambda claim, passage: "supports")
+    (claim,) = (await proved(*papers, judge=judge)).claims
+    assert (claim.label, len(claim.sources), len(judge.compared)) == ("one_source", 1, 1)
+
+
+@pytest.mark.asyncio
+async def test_other_pages_of_one_site_and_copies_by_their_words_are_not_asked_about() -> None:
+    more = [f"It makes part number {n} for cars and cameras in a hall beside the river." for n in range(4)]
+    papers = [
+        article("Orbit", PLANT, *more, address="https://orbit.example/a"),
+        article("Orbit", DENIAL, address="https://news.orbit.example/b"),
+        article("Copyist", PLANT, *more),
+    ]
+    judge = ScriptedClaimJudge("opened a chip")
+    await proved(*papers, judge=judge)
+    assert judge.compared == []
+
+
+@pytest.mark.asyncio
+async def test_every_article_gets_a_passage_before_any_gets_two_and_the_rest_are_counted() -> None:
+    between = "People came to look at it. They had lunch there. It was a cold day."
+    papers = [article("Orbit", PLANT)]
+    for n in range(1, 8):
+        lines = (f"{n}{n} people saw that Acme opened a plant.", between, f"Acme has chip plant {n}{n}.")
+        paper = article(f"Paper {n}", *lines)
+        # Two of them are taken for the claim's own source.
+        papers.append(replace(paper, calls_itself="Orbit") if n > 5 else paper)
+    judge = ScriptedClaimJudge("opened a chip")
+    result = await proved(*papers, judge=judge)
+    ((_, passages),) = judge.compared
+    assert len(passages) == 8
+    assert sorted(passage[:2] for passage in passages[:5]) == ["11", "22", "33", "44", "55"]
+    assert sorted(passage[:2] for passage in passages[5:7]) == ["66", "77"]
+    assert result.partly_compared == 1
+
+
+@pytest.mark.asyncio
+async def test_a_claim_from_a_site_whose_address_accuses_somebody_counts_as_blame() -> None:
+    paper = article("voltway-steals.com", PLANT, address="https://voltway-steals.com/a")
+    judge = ScriptedClaimJudge("opened a chip")
+    (claim,) = (await proved(paper, judge=judge)).claims
+    assert (claim.blames, claim.label, judge.blamed) == (True, "one_source", [])
+
+
 @pytest.mark.asyncio
 async def test_the_words_that_contradict_a_claim_are_kept_short_whatever_judge_is_used() -> None:
     long = OTHER.rstrip(".") + ", and so it went on" * 12_000 + "."

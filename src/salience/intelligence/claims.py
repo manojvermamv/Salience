@@ -8,7 +8,6 @@ from dataclasses import dataclass, replace
 import hashlib
 import json
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urlsplit
 
 from salience.intelligence.contracts import ClaimInput
 from salience.research.claim_words import words_of
@@ -160,6 +159,7 @@ def not_checked_claims(
     # Not above: workflows load this module, and must not load what asks for pages.
     from salience.research.articles import publisher_address
     from salience.research.blame import names_a_wrong
+    from salience.research.site_name import accuses, plain_address, site_address
 
     claims = []
     already = 0
@@ -169,7 +169,8 @@ def not_checked_claims(
             already += 1
             continue
         excerpt = proposal.claim.provenance["source_excerpts"][0]
-        address = publisher_address(addresses[excerpt["evidence_id"]]) or ""
+        address = plain_address(publisher_address(addresses[excerpt["evidence_id"]]) or "")
+        said_by = site_address(address)
         claims.append(replace(proposal, claim=replace(
             proposal.claim,
             fingerprint=claim_fingerprint(proposal.claim.text),
@@ -177,10 +178,10 @@ def not_checked_claims(
                 **proposal.claim.provenance,
                 "proof": not_checked_proof(
                     quote=excerpt["text"],
-                    said_by=_host(address),
+                    said_by=said_by,
                     address=address,
                     # Without a judge nobody can be asked. A person has to check the claim whatever this says.
-                    blames=names_a_wrong(proposal.claim.text, language),
+                    blames=names_a_wrong(proposal.claim.text, language) or accuses(said_by),
                 ),
             },
         )))
@@ -219,10 +220,3 @@ def claim_source(provenance: Mapping[str, Any]) -> dict[str, str]:
         "label": label,
         "address": str(proof.get("address", "")),
     }
-
-
-def _host(address: str) -> str:
-    try:
-        return (urlsplit(address).hostname or "").removeprefix("www.")
-    except ValueError:
-        return ""

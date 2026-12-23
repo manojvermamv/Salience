@@ -246,6 +246,8 @@ class ResearchReading(BaseModel):
     not_judged: NonNegativeInt
     # Claims beyond the most that are compared in one run, so left out.
     not_compared: NonNegativeInt = 0
+    # Claims for which more passages came close than are compared for one.
+    partly_compared: NonNegativeInt = 0
     already_turned_down: NonNegativeInt
     # The run's claims by how well other sources bear them out.
     confirmed: NonNegativeInt

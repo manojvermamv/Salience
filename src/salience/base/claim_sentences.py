@@ -39,7 +39,7 @@ def reading_lines(reading: ResearchReading) -> list[str]:
     found = _found(reading)
     if not found:
         return [_joined(read, _turned_down(reading.already_turned_down, in_them=_them(reading)))]
-    return [read, _joined(found, _too_many(reading.not_compared), turned_down)]
+    return [read, _joined(found, _not_all(reading.partly_compared), _too_many(reading.not_compared), turned_down)]
 
 
 def no_claims_sentence(reading: ResearchReading) -> str | None:
@@ -190,6 +190,15 @@ def _found(reading: ResearchReading) -> str:
 
 def _them(reading: ResearchReading) -> str:
     return "it" if reading.read == 1 else "them"
+
+
+def _not_all(count: int) -> str:
+    if not count:
+        return ""
+    return (
+        f"For {_small(count)} of them there were more passages than are compared for one claim, so a contradiction may "
+        "have been missed."
+    )
 
 
 def _too_many(count: int) -> str:
