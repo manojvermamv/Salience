@@ -27,7 +27,7 @@ LEFT_OUT = "[left out]"
 _SECRET = frozenset(
     "token secret secrets password passwords passwd pwd passphrase key keys credential credentials authorization "
     "bearer cookie cookies apikey accesskey privatekey secretkey accesstoken authtoken refreshtoken "
-    "clientsecret".split()
+    "clientsecret apitoken sshkey auth signature jwt".split()
 )
 _WORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+")
 # An address: up to its host, a user name before that, the path, and a query or fragment.
@@ -224,9 +224,11 @@ def _without_secrets(value: Any) -> Any:
 
 
 def _names_a_secret(name: str, value: object) -> bool:
-    words = {word.lower() for word in _WORD.findall(name)}
-    # `input_tokens` is a count as long as it is a number.
-    return not _SECRET.isdisjoint(words) or ("tokens" in words and not isinstance(value, int | float))
+    words = {word.lower() for word in _WORD.findall(name)} | {name.lower()}  # the whole for one like `APIkey`
+    # `input_tokens` and `token_count` are counts as long as they are numbers.
+    if isinstance(value, int | float) and words & {"tokens", "count"}:
+        words -= {"token", "tokens"}
+    return not _SECRET.isdisjoint(words) or "tokens" in words
 
 
 def _plain(text: str) -> str:

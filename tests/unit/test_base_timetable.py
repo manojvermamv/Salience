@@ -269,7 +269,9 @@ def test_a_months_limit_that_never_covers_a_cycle_is_said_to_need_a_change(commi
 def test_a_start_that_is_more_than_an_hour_late_is_left_out() -> None:
     assert ask(late=timedelta(hours=1)) is None
     assert ask(late=timedelta(hours=1, seconds=1)) == Skipped(
-        "late", "The time for this cycle passed more than an hour ago, so it was not started."
+        "late",
+        "The time for this cycle passed more than an hour ago, so it was not started. Nothing was running at that time, "
+        "for example because the computer was asleep or off.",
     )
 
 

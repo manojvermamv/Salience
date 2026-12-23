@@ -135,7 +135,11 @@ def may_start(
     if paused:
         return Skipped("paused", "This goal's timetable is paused, so no cycle was started.")
     if late > LATEST:
-        return Skipped("late", "The time for this cycle passed more than an hour ago, so it was not started.")
+        return Skipped(
+            "late",
+            "The time for this cycle passed more than an hour ago, so it was not started. Nothing was running at that "
+            "time, for example because the computer was asleep or off.",
+        )
     if unfinished:
         earlier = (
             "An earlier cycle of this goal is" if unfinished == 1 else f"{unfinished} earlier cycles of this goal are"

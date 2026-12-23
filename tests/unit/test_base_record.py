@@ -106,6 +106,7 @@ def kept(detail: dict[str, Any], says: str = "Started.") -> Entry:
     "name",
     [
         "token", "access_token", "accessToken", "clientSecret", "PASSWORD", "passwd", "api-key", "api_key", "APIKey",
+        "APIkey", "apitoken", "sshkey", "auth", "signature", "jwt",
         "apikey", "key", "key2", "keys", "credential", "credentials", "authorization", "Authorization", "cookie",
         "Set-Cookie", "private.key", "refresh_tokens",
     ],
@@ -430,3 +431,9 @@ async def test_a_record_that_grows_while_it_is_checked_is_not_called_broken() ->
             return found
 
     assert await check_all(Growing(), HIVE) is None
+
+
+@pytest.mark.asyncio
+async def test_a_number_of_tokens_is_kept_and_a_token_is_not() -> None:
+    entry = await InMemoryRecord().append("w", "decision", "owner", "Yes.", {"token_count": 5, "token": 5})
+    assert entry.detail == {"token_count": 5, "token": "[left out]"}
