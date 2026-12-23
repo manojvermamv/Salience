@@ -137,7 +137,7 @@ async def keep(step: Step, video: Production, take: Take, job: Job, judge: Judge
             checks=found.checks,
             reason=cut_to_a_sentence(found.reason) or None,
         )
-    ended = await step.store.take_ended(take.take_id, ending)
+    ended = await step.store.take_ended(take.take_id, ending, job_id=take.job_id)
     await step.bench.rests.worked(take.tool_id)
     clear(step, take)
     return ended

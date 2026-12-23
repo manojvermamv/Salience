@@ -51,9 +51,8 @@ async def stop(step: Step, video: Production, take: Take) -> Stopped:
         return Stopped(name, take.tool_name, result, f"{name}: {says}", goes_on=result != "cancelled")
 
     async def cancelled(says: str) -> Stopped:
-        await step.store.take_ended(
-            take.take_id, Ending(state="cancelled", charged_micros=0, reason="The video was stopped.")
-        )
+        ending = Ending(state="cancelled", charged_micros=0, reason="The video was stopped.")
+        await step.store.take_ended(take.take_id, ending, job_id=take.job_id)
         clear(step, take)
         return told("cancelled", says)
 
@@ -97,7 +96,7 @@ async def _follow_up(step: Step, video: Production, take: Take, judge: Judge) ->
     try:
         tool = tool_of(step, take)
     except Held as gone:
-        await step.store.take_outcome_unknown(take.take_id, str(gone))
+        await step.store.take_outcome_unknown(take.take_id, str(gone), job_id=take.job_id)
         return False
     if take.state == "starting":
         if may_still_be_starting(step, take, tool):

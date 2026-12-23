@@ -16,7 +16,7 @@ import logging
 import shutil
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from contextlib import asynccontextmanager, suppress
-from typing import Any
+from typing import Any, Literal
 
 from salience.base.store import Conflict
 from salience.studio.bench import Held, Step, start_seconds, within
@@ -75,25 +75,32 @@ async def until_it_ends(
         if job is None or job.state == "working":
             continue
         if job.state == "done":
-            return await newest(step, take), job
+            # Whoever keeps the file says whose job it was: the one looked at, or the one this start has just saved.
+            return (await newest(step, take) if take.job_id is None else take), job
         await end_without_a_file(step, take, tool, job)
 
 
 async def end_without_a_file(step: Step, take: Take, tool: Tool, job: Job) -> None:
+    """Record that a take came to nothing, or that nobody can tell. `take` is as it was when its job was looked at,
+    since only its own job can say how it ended."""
     reason = job.reason or f"{tool.card.name} did not make it."
     if job.state == "unknown" and take.paid:
-        await step.store.take_outcome_unknown(take.take_id, reason)
+        await step.store.take_outcome_unknown(take.take_id, reason, job_id=take.job_id)
         return
-    if job.state == "cancelled":
-        ending = Ending(state="cancelled", charged_micros=job.charged_micros, reason=reason)
-    else:
-        # What became of a free job does not matter: it can be done again.
-        charged = job.charged_micros if take.paid else 0
-        ending = Ending(state="failed", charged_micros=charged, reason=reason)
-        if job.state == "unknown" or job.again != "never":
-            await step.bench.rests.failed(tool.card.tool_id, job.wait_seconds)
-    await step.store.take_ended(take.take_id, ending)
+    state: Literal["cancelled", "failed"] = "cancelled" if job.state == "cancelled" else "failed"
+    # What became of a free job does not matter: it can be done again.
+    charged = job.charged_micros if take.paid else 0
+    await step.store.take_ended(
+        take.take_id, Ending(state=state, charged_micros=charged, reason=reason), job_id=take.job_id
+    )
+    await _tell_rests(step, tool, job)
     clear(step, take)
+
+
+async def _tell_rests(step: Step, tool: Tool, job: Job) -> None:
+    """A tool that breaks is left alone for a while. One that cannot do this one order is not broken."""
+    if job.state == "unknown" or (job.state == "failed" and job.again != "never"):
+        await step.bench.rests.failed(tool.card.tool_id, job.wait_seconds)
 
 
 def is_lost(job: Job, take: Take, tool: Tool) -> bool:
@@ -170,9 +177,15 @@ async def _started(step: Step, take: Take, tool: Tool) -> Job | None:
             await step.bench.rests.failed(tool.card.tool_id, None)
             return None
         return Job(job_id="", state="unknown", reason=_sentence(error))
-    if job.state in ("failed", "cancelled") and take.paid and not is_first:
-        # A later no says nothing of an earlier try, which may have been accepted.
-        return Job(job_id="", state="unknown", reason=job.reason or f"{tool.card.name} did not begin it again.")
+    if job.state in ("failed", "cancelled"):
+        reason = job.reason or f"{tool.card.name} did not make it."
+        if take.paid and not is_first:
+            # A later no says nothing of an earlier try, which may have been accepted.
+            return Job(job_id="", state="unknown", reason=reason)
+        charged = job.charged_micros if take.paid else 0
+        await _saved(lambda: step.store.take_start_refused(take.take_id, reason, charged_micros=charged))
+        await _tell_rests(step, tool, job)
+        return None
     if job.state != "unknown":
         await _note_job(step, take, tool, job)
     return job
@@ -183,8 +196,11 @@ async def _note_job(step: Step, take: Take, tool: Tool, job: Job) -> None:
     try:
         await _saved(lambda: step.store.job_started(take.take_id, job.job_id or take.take_id))
     except Conflict:
-        # The take has ended, or another job makes it. So nobody follows this one.
-        logger.error("a job of tool %s belongs to no take any more, so it is cancelled", tool.card.tool_id)
+        if (await newest(step, take)).unfinished:
+            # Another worker asked with the same key, and was faster. The key stands for one job whatever its number,
+            # so the saved number is looked at, and nothing is cancelled.
+            return
+        logger.error("a job of tool %s belongs to a take that has ended, so it is cancelled", tool.card.tool_id)
         if job.state == "working":
             with suppress(ToolBroken):
                 await tool.cancel(job.job_id)
@@ -275,7 +291,8 @@ async def _stuck(step: Step, video: Production, take: Take, tool: Tool) -> Job |
             return job
     if result == "cancelled" or not take.paid:
         reason = f"{tool.card.name} had not finished after {minutes} minutes, so it was cancelled."
-        await step.store.take_ended(take.take_id, Ending(state="failed", charged_micros=0, reason=reason))
+        ending = Ending(state="failed", charged_micros=0, reason=reason)
+        await step.store.take_ended(take.take_id, ending, job_id=take.job_id)
         await step.bench.rests.failed(tool.card.tool_id, None)
         return None
     raise Held(

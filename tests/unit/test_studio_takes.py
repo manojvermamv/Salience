@@ -305,6 +305,57 @@ async def test_a_no_to_the_worker_that_comes_after_a_crash_is_not_believed(world
     assert ([one.state for one in await here.takes()], await here.cost()) == (["unknown"], PRICE)
 
 
+@pytest.mark.parametrize(("charged", "cost"), [(0, 0), (50_000, 50_000), (None, PRICE)])
+async def test_a_first_start_that_is_answered_with_a_failed_job(world: Worlds, charged: Any, cost: int) -> None:
+    """It came to nothing, and costs what the tool says; when it does not say, the held price counts."""
+    here = await world()
+
+    async def fails(order: Order, option: Option, key: str, out_dir: Path) -> Job:
+        here.maker.starts.append(key)
+        return Job(job_id="", state="failed", charged_micros=charged, reason="It cannot draw this.", again="never")
+
+    here.maker.start = fails  # type: ignore[method-assign]
+    take = await here.make()
+    assert (take.state, take.reason, await here.cost()) == ("failed", "It cannot draw this.", cost)
+    assert take.charge_is_estimate == (charged is None)
+
+
+@pytest.mark.parametrize("number", ["job-1", "the same job by another name"])
+async def test_a_late_answer_to_the_first_start_is_not_lost(world: Worlds, number: str) -> None:
+    """Another worker asked with the same key meanwhile. Two numbers then mean one job, so none is cancelled."""
+    here = await world(Maker(same_key=True))
+    slept, wake = asyncio.Event(), asyncio.Event()
+    begin = here.maker.start
+
+    async def start(order: Order, option: Option, key: str, out_dir: Path) -> Job:
+        job = await begin(order, option, key, out_dir)
+        if slept.is_set():
+            return job
+        here.clock.pass_by(hours=1)
+        slept.set()
+        await wake.wait()
+        return job.model_copy(update={"job_id": number})
+
+    here.maker.start = start  # type: ignore[method-assign]
+    first = asyncio.create_task(here.make())
+    await slept.wait()
+    looked, look_on = asyncio.Event(), asyncio.Event()
+
+    async def waits(job_id: str, out_dir: Path) -> Job | None:
+        looked.set()
+        await look_on.wait()
+        return None
+
+    here.maker.on_look = waits
+    second = asyncio.create_task(here.finish(here.another_worker()))
+    await looked.wait()
+    wake.set()
+    await asyncio.sleep(0.05)
+    look_on.set()
+    assert {(await first).state, (await second).state} == {"ready"}
+    assert (here.jobs, await here.cost(), here.maker.service.jobs["job-1"].state) == (1, PRICE, "done")
+
+
 async def test_what_certainly_did_not_start_gives_its_money_back(world: Worlds) -> None:
     here = await world()
 

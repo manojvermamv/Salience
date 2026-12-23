@@ -100,7 +100,8 @@ async def test_a_plan_above_the_limit_is_refused_with_both_amounts(tmp_path: Pat
 
 async def test_other_search_words_found_while_planning_belong_to_the_plan(tmp_path: Path) -> None:
     world = World(tmp_path)
-    world.studio.footage.finds = lambda order: [] if order.search == ("robot welding",) else [tmp_path / "one.mp4"]
+    known = ("robot welding",), ("robot",)  # the script's own phrase, and the same without its last word
+    world.studio.footage.finds = lambda order: [] if order.search in known else [tmp_path / "one.mp4"]
     maker, step = await world.written()
     plan = await maker.price(step)
     video = await step.video()
