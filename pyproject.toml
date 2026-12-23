@@ -67,6 +67,7 @@ module = [
   "salience.research.naming",
   "salience.research.reserve",
   "salience.research.reserve_marks",
+  "salience.research.steering",
   "salience.research.articles",
   "salience.research.checked_client",
   "salience.research.copies",
