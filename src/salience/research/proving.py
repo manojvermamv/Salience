@@ -25,6 +25,7 @@ from salience.research.claim_judge import ClaimJudge, ClaimJudgeUnavailable, Cla
 from salience.research.claim_words import words_of
 from salience.research.copies import groups, word_copies
 from salience.research.origins import registered_labels
+from salience.research.relative_time import said_when
 from salience.research.relevance import RelevanceTopic
 from salience.research.site_name import accuses, plain_address, site_address
 
@@ -63,10 +64,23 @@ _NO_TIME = "There was no time left to read it."
 _BROKE = "The page could not be read."
 _NO_PUBLISHER = "The link does not say who published the article, so nothing was taken from it."
 
+PAID_FOR = "The page says that somebody paid for it, so nothing was taken from it."
+
+# Said where a source's name stands: "According to a press release on Orbit". In other languages without "a" where that
+# would change with the words around it.
+_RELEASE_ON = {
+    "en": "a press release on {}", "de": "Pressemitteilung auf {}", "fr": "un communiqué de presse sur {}",
+    "es": "un comunicado de prensa en {}", "pt": "um comunicado de imprensa em {}", "it": "un comunicato stampa su {}",
+}  # fmt: skip
+
 _NO_DATE = datetime.min.replace(tzinfo=UTC)
 _ORDER: dict[ClaimLabel, int] = {"confirmed": 0, "one_source": 1, "disputed": 2}
 # What a source as a whole does to a claim, when its passages differ.
 _WEIGHT: dict[ClaimVerdict, int] = {"contradicts": 0, "supports": 1, "neither": 2, "unchecked": 3}
+
+
+def _utcnow() -> datetime:
+    return datetime.now(UTC)
 
 
 class ReadsArticles(Protocol):
@@ -117,6 +131,12 @@ class ProvenClaim:
     # The claim's own source first, then every independent one that says something close to it.
     sources: tuple[SourceVerdict, ...]
     judge_id: str
+    # Who has to be named with it.
+    said_by: str
+    # The month that has to be said with it, in the goal's language; mostly empty (`relative_time.said_when`).
+    said_when: str = ""
+    # Whether its article is a press release. It confirms nothing, and nothing confirms it.
+    is_release: bool = False
     # Whether it may say that somebody did something wrong; also true when nobody could tell. Judges take a charge or
     # hearsay for the deed too often, so no judge's word confirms such a claim, and only a person may keep it. A
     # disputed claim is offered to nobody, so nobody is asked about it.
@@ -160,6 +180,7 @@ class _Candidate:
     quote: str
     article: int
     judge_id: str
+    said_by: str
 
 
 @dataclass(frozen=True)
@@ -171,7 +192,8 @@ class _Passage:
     is_close: bool
     # Every article that has these words.
     said_in: frozenset[int]
-    # False for one from an article that is taken for the claim's own source: it can contradict, but not support.
+    # False for one from an article that is taken for the claim's own source, or from a press release: it can
+    # contradict, but not support.
     is_independent: bool
 
 
@@ -195,6 +217,7 @@ async def prove(
     to_compare = to_compare or {}
     found = [_with_believable_date(source) for source in found]
     clock = asyncio.get_running_loop().time
+    now = _utcnow()
     ends = clock() + seconds
     chosen, not_considered = _most_recent(
         found, {article.address for articles in to_compare.values() for article in articles}
@@ -207,9 +230,10 @@ async def prove(
     met: set[str] = set()
     not_judged = 0
     picking_ends = clock() + (ends - clock()) * _SHARE_FOR_PICKING
-    for place in read:
+    # Of the same words in a release and in a report, the report's are taken.
+    for place in sorted(read, key=lambda place: articles[place].promotion == "release"):
         # Away from the event loop, as all work whose length a page decides.
-        offered, unwanted = await asyncio.to_thread(_offered, articles[place].text, topic.language, turned_down)
+        offered, unwanted = await asyncio.to_thread(_offered, articles[place], topic.language, turned_down, now)
         met |= unwanted
         picked = await _picked(judge, topic, offered, picking_ends - clock())
         if picked is None:
@@ -221,7 +245,8 @@ async def prove(
             if where is not None and words not in known:
                 known.add(words)
                 quote = articles[place].text[slice(*where)]
-                candidates.append(_Candidate(" ".join(quote.split()), quote, place, judge_id))
+                publisher = articles[place].publisher
+                candidates.append(_Candidate(" ".join(quote.split()), quote, place, judge_id, publisher))
 
     where_read = {article.address: place for place, article in enumerate(articles)}
     where_read |= {_own_address(found[source].address): place for place, source in enumerate(chosen)}
@@ -237,12 +262,16 @@ async def prove(
         read = [place for place, article in enumerate(articles) if article.state == "read"]
     numbers = await asyncio.to_thread(groups, [articles[place] for place in read])
     group = dict(zip(read, numbers, strict=True))
-    twins = await asyncio.to_thread(_same_site_or_words, articles, read)
+    copies = await asyncio.to_thread(_copies, articles, read)
+    twins = _same_site(articles, read) | copies
+    marked = {place for place in read if articles[place].promotion == "release"}
+    # A copy that lost the mark is the same release.
+    releases = marked | {one for one, two in copies if two in marked}
 
     earlier = [to_compare.get(words_of(candidate.text), ()) for candidate in candidates]
     owed = [frozenset(where_read[a.address] for a in one if a.address in where_read) for one in earlier]
     passages = [
-        await asyncio.to_thread(_passages, candidate, articles, group, twins, places)
+        await asyncio.to_thread(_passages, candidate, articles, group, twins, places, releases)
         for candidate, places in zip(candidates, owed, strict=True)
     ]
     # Those that others probably speak of are compared first, since there may not be time for all.
@@ -267,7 +296,12 @@ async def prove(
             or await _blames(judge, claim.text, topic.language, ends - clock() - kept_free)
         ):
             claim = replace(claim, blames=True, label="one_source")
-        claims.append(claim)
+        said = articles[claim.article]
+        if is_release := claim.article in releases:
+            named = _RELEASE_ON.get(topic.language[:2].lower(), _RELEASE_ON["en"]).format(said.publisher)
+            claim = replace(claim, said_by=named, label="one_source" if claim.label == "confirmed" else claim.label)
+        when = said_when(claim.text, topic.language, said.published_at, now)
+        claims.append(replace(claim, is_release=is_release, said_when=when or ""))
     return Proven(
         articles=tuple(articles),
         found=(*chosen, *again),
@@ -331,6 +365,8 @@ async def _read(
         # The kind only: a fault's own words can hold the page's text.
         logger.warning("an article could not be read: %s", type(fault).__name__)
         return _not_read(source, _BROKE)
+    if article.state == "read" and article.promotion == "paid":
+        return replace(article, state="not_read", text="", sha256="", reason=PAID_FOR)
     if article.state == "read" and not article.publisher:
         # A claim must say who says it, and nobody can tell whether such a source is independent.
         return replace(article, state="headline_only", text="", sha256="", reason=_NO_PUBLISHER)
@@ -352,7 +388,9 @@ def _not_read(source: FoundSource, reason: str) -> Article:
     )
 
 
-def _offered(text: str, language: str, turned_down: AbstractSet[str]) -> tuple[list[tuple[str, bool]], set[str]]:
+def _offered(
+    article: Article, language: str, turned_down: AbstractSet[str], now: datetime
+) -> tuple[list[tuple[str, bool]], set[str]]:
     """What to show the judge, in the article's order, and which claims that were turned down the article holds.
 
     True marks a sentence that can be a claim. The one before it is shown too when it cannot, so that the judge sees
@@ -361,12 +399,15 @@ def _offered(text: str, language: str, turned_down: AbstractSet[str]) -> tuple[l
     shown: list[tuple[str, bool]] = []
     unwanted: set[str] = set()
     before: str | None = None
-    for sentence in proof.sentences(text):
+    for sentence in proof.sentences(article.text):
         words = words_of(sentence)
         if words in turned_down:
             unwanted.add(words)
             before = None
-        elif proof.stands_alone(sentence, language):
+        elif (
+            proof.stands_alone(sentence, language)
+            and said_when(sentence, language, article.published_at, now) is not None
+        ):
             shown += [(before, False)] if before is not None else []
             shown.append((sentence, True))
             before = None
@@ -395,12 +436,16 @@ async def _picked(
     return picked.judge_id, [sentence for sentence, can_be_claim in chosen if can_be_claim]
 
 
-def _same_site_or_words(articles: Sequence[Article], read: Sequence[int]) -> frozenset[tuple[int, int]]:
-    """The pairs of articles that are one by more than a name: pages of one site, and copies by their words."""
-    sites = {place: registered_labels(site_address(articles[place].address)) for place in read}
-    copies = {(read[one], read[two]) for one, two in word_copies([articles[place] for place in read])}
-    pairs = {(one, two) for one in read for two in read if one < two and sites[one] == sites[two]} | copies
+def _copies(articles: Sequence[Article], read: Sequence[int]) -> frozenset[tuple[int, int]]:
+    """The pairs of articles that are mostly the same words, each both ways round."""
+    pairs = {(read[one], read[two]) for one, two in word_copies([articles[place] for place in read])}
     return frozenset(pairs | {(two, one) for one, two in pairs})
+
+
+def _same_site(articles: Sequence[Article], read: Sequence[int]) -> frozenset[tuple[int, int]]:
+    """The pairs of articles that are pages of one site, each both ways round."""
+    sites = {place: registered_labels(site_address(articles[place].address)) for place in read}
+    return frozenset((one, two) for one in read for two in read if one != two and sites[one] == sites[two])
 
 
 def _passages(
@@ -409,6 +454,7 @@ def _passages(
     group: dict[int, int],
     twins: AbstractSet[tuple[int, int]],
     owed: AbstractSet[int],
+    releases: AbstractSet[int],
 ) -> list[_Passage]:
     """What the other articles say that is close to the claim, in the order to ask: the closest passage of every article,
     then more, and the closest first each time. So a short time costs what matters least.
@@ -416,7 +462,7 @@ def _passages(
     Articles that are taken for the claim's own source are there too. That can be a mistake, or made up to hide what one
     of them says. A copy can have the one sentence that was turned round, so its closest passage is asked about, unless
     it is the claim itself. The articles in `owed` got no verdict in an earlier run: all they say that is close is asked
-    about, and before anything else.
+    about, and before anything else. A press release in `releases` can only contradict.
     """
     wanted = proof.main_words(candidate.text)
     # A claim of few main words can share no more than it has.
@@ -424,7 +470,8 @@ def _passages(
     near: dict[str, _Passage] = {}
     own = group[candidate.article]
     # Independent ones first: of the same words in two articles, these can support the claim.
-    for place, number in sorted(group.items(), key=lambda item: item[1] == own):
+    can_support = {place: number != own and place not in releases for place, number in group.items()}
+    for place, number in sorted(group.items(), key=lambda item: not can_support[item[0]]):
         if place == candidate.article:
             continue
         texts = proof.closest(candidate.text, articles[place].text)
@@ -435,7 +482,8 @@ def _passages(
             shared = len(proof.main_words(text) & wanted)
             if shared >= needed:
                 is_close = shared >= len(wanted) * _CLOSE
-                passage = near.setdefault(text, _Passage(text, place, shared, is_close, frozenset(), number != own))
+                found = _Passage(text, place, shared, is_close, frozenset(), can_support[place])
+                passage = near.setdefault(text, found)
                 near[text] = replace(passage, said_in=passage.said_in | {place})
     asked: set[int] = set()
     again: list[_Passage] = []
@@ -488,6 +536,7 @@ async def _compared(
         article=candidate.article,
         sources=(SourceVerdict(candidate.article, "supports"), *others),
         judge_id=candidate.judge_id,
+        said_by=candidate.said_by,
     )
     return claim, [passage for passage in (*unanswered, *beyond) if passage.is_close]
 

@@ -14,6 +14,7 @@ from salience.research.page_credit import credit_of
 from salience.research.page_layout import FEWEST_CHARACTERS, Layout, within
 from salience.research.page_notices import BLOCKED, NO_ARTICLE, PAID, is_house_note, is_notice, offers_more, why_nothing
 from salience.research.page_parser import BROKEN, PageParser, tidy
+from salience.research.page_promotion import Promotion, promotion_of_page
 from salience.research.proof import main_words
 
 logger = logging.getLogger(__name__)
@@ -42,6 +43,8 @@ class Page:
     text: str = ""
     reason: str = ""
     credit: str = ""
+    # Whether the page says itself that the article is a press release, or paid for.
+    promotion: Promotion = ""
     # What the page says about itself; empty when it says nothing.
     title: str = ""
     publisher: str = ""
@@ -71,7 +74,7 @@ def _taken_apart(body: bytes, content_type: str) -> Page:
         paragraphs = [part for part in shown if not is_notice(part) and BROKEN not in part]
         notices = [part for part in shown if is_notice(part)]
         text, reason = _whole_text(paragraphs, notices, notices, notices)
-        return Page(text=text, reason=reason, credit=_credit_among(paragraphs, shown, ()) if text else "")
+        return _with_origin(Page(text=text, reason=reason), paragraphs, shown, ()) if text else Page(reason=reason)
     parser = PageParser()
     try:
         parser.feed(source)
@@ -119,14 +122,20 @@ def _article_of(parser: PageParser) -> Page:
     in_picture = within(parser.elements, {"figure", "figcaption"})
     lines = [block for block in parser.blocks if id(block) in own or not in_picture[block.element]]
     authors = (*facts.authors, tidy(named.get("author", "")))
-    return replace(about, text=text, credit=_credit_among(texts, [block.text for block in lines], authors))
+    page = _with_origin(replace(about, text=text), texts, [block.text for block in lines], authors)
+    return replace(page, promotion="paid") if facts.is_advertising else page
 
 
-def _credit_among(paragraphs: Sequence[str], lines: Sequence[str], authors: Sequence[str]) -> str:
+def _with_origin(page: Page, paragraphs: Sequence[str], lines: Sequence[str], authors: Sequence[str]) -> Page:
+    """The page with whom it credits, and what it says of itself."""
     first = lines.index(paragraphs[0])
     last = max(first, len(lines) - 1 - lines[::-1].index(paragraphs[-1]))
     before, among, after = lines[:first], lines[first : last + 1], lines[last + 1 :]
-    return credit_of(paragraphs, before=before, among=among, after=after, authors=authors)
+    return replace(
+        page,
+        credit=credit_of(paragraphs, before=before, among=among, after=after, authors=authors),
+        promotion=promotion_of_page(paragraphs, before=before, among=among, after=after, authors=authors),
+    )
 
 
 def has_headline(title: str, text: str) -> bool:
@@ -174,12 +183,16 @@ class _Facts:
         self.publisher = ""
         self.published = ""
         self.authors: tuple[str, ...] = ()
+        # The reader has to pay for it.
         self.is_paid = False
+        # Somebody paid for its being there.
+        self.is_advertising = False
         for item in _items(scripts):
             kinds = item.get("@type")
             names = kinds if isinstance(kinds, list) else [kinds]
             if not any(isinstance(name, str) and name.endswith(("Article", "BlogPosting")) for name in names):
                 continue
+            self.is_advertising |= "AdvertiserContentArticle" in names
             self.publisher = self.publisher or next(iter(_names(item.get("publisher"))), "")
             published = item.get("datePublished")
             self.published = self.published or (published if isinstance(published, str) else "")

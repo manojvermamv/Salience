@@ -23,6 +23,7 @@ import httpx
 
 from salience.research.checked_client import client_to, is_public
 from salience.research.page_parser import tidy
+from salience.research.page_promotion import Promotion, promotion_of_address
 from salience.research.page_text import OTHER_STORY, Page, has_headline, read_page
 from salience.research.robots import MOST_BYTES, Rules, RulesTooLong, may_read, refuses_input, rules_for
 from salience.research.site_name import name_to_say, plain_address
@@ -60,6 +61,8 @@ class Article:
     credit: str
     # What the page calls itself, which can be anything: never shown or said. `publisher` is the name to use.
     calls_itself: str = ""
+    # Whether it says itself that it is a press release, or that somebody paid for it.
+    promotion: Promotion = ""
 
 
 Resolve = Callable[[str], Awaitable[Sequence[str]]]
@@ -389,6 +392,7 @@ def _article(
 ) -> Article:
     if publisher is None:
         publisher = name_to_say(page.publisher, address)
+    promotions = (page.promotion, promotion_of_address(address))
     return Article(
         address=plain_address(address),
         title=(tidy(title) or page.title)[:_LONGEST_TITLE],
@@ -400,6 +404,7 @@ def _article(
         reason=page.reason,
         credit=page.credit,
         calls_itself=page.publisher[:_LONGEST_PUBLISHER],
+        promotion="paid" if "paid" in promotions else max(promotions),
     )
 
 

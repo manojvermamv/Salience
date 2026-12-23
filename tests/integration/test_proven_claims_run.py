@@ -27,6 +27,7 @@ from salience.intelligence.contracts import (
 from salience.intelligence.repository import IntelligenceRepository
 from salience.research.articles import Article
 from salience.research.claim_judge import ClaimVerdict, CommandClaimJudge
+from salience.research import proving
 from salience.research.proving import FoundSource, prove
 from salience.research.relevance import RelevanceTopic
 from salience.workflows.intelligence import IntelligenceActivities
@@ -43,6 +44,12 @@ from support.claim_fixtures import (
 from support.video_fixtures import VIDEO_INTENT, ScriptedJudge
 
 DATABASE_URL = os.environ.get("TEST_DATABASE_URL", "")
+@pytest.fixture(autouse=True)
+def today(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These articles are of this month, whenever the tests run."""
+    monkeypatch.setattr(proving, "_utcnow", lambda: datetime(2026, 12, 23, 12, tzinfo=UTC))
+
+
 PLANT = "Acme opened a chip plant in Ghent on Monday."
 
 
@@ -194,6 +201,7 @@ async def test_the_video_maker_gets_who_says_each_claim() -> None:
         "text": PLANT,
         "evidence_ids": [article],
         "said_by": "The Verge",
+        "said_when": "",
         "label": "one_source",
         "address": "https://verge.example/",
     }
@@ -287,8 +295,8 @@ async def test_an_automated_cycle_writes_its_brief_from_the_exact_words_of_artic
         )
         assert (claims[CAMERAS]["said_by"], claims[CAMERAS]["label"]) == ("Heise", "one_source")
         assert claims[CAMERAS]["address"] == HEISE.address
-        in_brief = [{key: claim[key] for key in ("id", "text", "said_by", "label", "address")} for claim in
-                    brief["supported_claims"]]
+        in_brief = [{key: claim[key] for key in ("id", "text", "said_by", "said_when", "label", "address")}
+                    for claim in brief["supported_claims"]]
         assert sorted(brief["content"]["supported_claims"], key=lambda c: c["id"]) == in_brief
 
 

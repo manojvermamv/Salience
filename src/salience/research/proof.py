@@ -13,6 +13,7 @@ from bisect import bisect_right
 from collections.abc import Iterator
 from typing import Literal
 
+from salience.research.relative_time import TIME_UNITS
 from salience.research.word_lists import (
     BEFORE_A_NAME,
     BEFORE_A_NUMBER,
@@ -60,6 +61,25 @@ _ONLY_SPEAKING = re.compile(
     r"(?:\s+(?:to|on|in|at|via|during|late|last|earlier)\s[^.,;:]{1,40})?\.(?=\s|$)"
 )
 _NEXT_WORD = re.compile(r"\s*(\S{1,30})")
+
+# Words that point at a thing inside a sentence: "this problem". Not "this year", "such as", "such tools as saws" or
+# "said this: ...".
+_POINTS = {
+    language: re.compile(
+        rf"(?<![\w'])(?:{shape})(?!\w)(?!\s?:|'?\s?(?:\w+ )?{TIME_UNITS[language]}(?!\w))", re.IGNORECASE
+    )
+    for language, shape in {
+        "en": r"this|these|such(?! as\b)(?![^.;:]*? (?:as|that)\b)",
+        "de": r"diese[mnrs]?|solche[mnrs]?(?![^.;:]*?, (?:die|der|das|den|dem|deren|dessen|wie)\b)",
+        "fr": r"(?:ce|cet|cette|ces)(?! (?:qui|que|qu'|dont|n'|sera|sont)\b)",
+        "es": r"(?<!\bel )(?<!\bal )(?<!\bdel )(?:est|es)(?:e|a|o|os|as)",
+        "pt": r"[nd]?(?:est|ess)[ea]s?|[nd]?is[ts]o",
+        "it": r"quest[oaei]|quest(?=')",
+    }.items()
+}
+# What was said in the sentence itself, a clause earlier, can be pointed at: "Acme builds robots, and these cost ...".
+_AFTER_A_CLAUSE = re.compile(r"[,;:–—-]\s+(?:\w+\s+)?$")
+_FEWEST_IN_A_CLAUSE = 3
 
 _FEWEST_WORDS = 6
 _MOST_WORDS = 45
@@ -117,6 +137,8 @@ def stands_alone(sentence: str, language: str = "en") -> bool:
         return False
     bare = [re.sub(r"^\W+|\W+$", "", word) for word in words]
     if bare[0].islower() or _points_back(words, bare, POINTS_BACK.get(language, frozenset())):
+        return False
+    if _points_out(sentence, language):
         return False
     is_whole = _is_finished(sentence) and _is_one(sentence) and _quotations_are_closed(sentence)
     if not is_whole or not _names_a_speaker(sentence):
@@ -329,6 +351,22 @@ def _points_back(words: list[str], bare: list[str], pointing: frozenset[str]) ->
     alone = re.sub(r"'(?:ll|ve|d|s|re|m)$", "", first)
     openings = (first, alone, shortened, with_comma, f"{first} {second}", f"{first} {second} {third}")
     return not pointing.isdisjoint(openings)
+
+
+def _points_out(sentence: str, language: str) -> bool:
+    """Whether a word such as "this" points at something that the sentence does not name."""
+    pointing = _POINTS.get(language)
+    if pointing is None:
+        return False
+    plain = sentence.translate(_PLAIN)
+    for found in pointing.finditer(plain):
+        before = plain[: found.start()]
+        named = main_words(before)
+        what = main_words(" ".join(plain[found.end() :].split()[:2]))
+        has_clause = len(named) >= _FEWEST_IN_A_CLAUSE and _AFTER_A_CLAUSE.search(before) is not None
+        if not has_clause and named.isdisjoint(what):
+            return True
+    return False
 
 
 def _is_finished(sentence: str) -> bool:

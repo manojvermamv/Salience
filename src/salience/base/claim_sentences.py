@@ -21,6 +21,8 @@ _SUBSCRIBERS = frozenset({
     "The page needs a login or a payment.",
 })
 
+PAID_FOR = "The page says that somebody paid for it, so nothing was taken from it."
+
 NEVER_COMPARED = "This research did not compare its claims with other sources, so a person has to check them."
 LEFT_OUT_AS_PARTLY_COMPARED = "Another article says something close to it that could not be compared."
 LEFT_OUT_AS_BLAMING = "It may say that someone did something wrong."
@@ -140,12 +142,14 @@ def _reasons(reading: ResearchReading) -> list[tuple[int, str]]:
     """How many articles were not read for each kind of reason, and the words for it."""
     unread = [article.reason for article in reading.articles if article.state == "not_read"]
     refused, paid = (sum(reason in kind for reason in unread) for kind in (_NOT_ALLOWED, _SUBSCRIBERS))
+    paid_for = sum(reason == PAID_FOR for reason in unread)
     headlines = reading.headline_only
     kinds = [
         (refused, "did not allow it"),
         (paid, "is only for subscribers" if paid == 1 else "are only for subscribers"),
         (headlines, "gave only its headline" if headlines == 1 else "gave only their headlines"),
-        (len(unread) - refused - paid, "could not be read"),
+        (paid_for, "is paid promotion" if paid_for == 1 else "are paid promotion"),
+        (len(unread) - refused - paid - paid_for, "could not be read"),
     ]
     return [(count, words) for count, words in kinds if count]
 

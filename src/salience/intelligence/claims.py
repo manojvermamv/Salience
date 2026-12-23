@@ -120,7 +120,9 @@ def proven_claims(proven: Proven, evidence_ids: Mapping[int, str]) -> list[Claim
         proof = {
             "label": claim.label,
             "quote": claim.quote,
-            "said_by": said.publisher,
+            "said_by": claim.said_by,
+            "is_release": claim.is_release,
+            "said_when": claim.said_when,
             "published_at": said.published_at.isoformat() if said.published_at else None,
             "address": said.address,
             "sources": [
@@ -139,7 +141,7 @@ def proven_claims(proven: Proven, evidence_ids: Mapping[int, str]) -> list[Claim
             "not_compared_with": [asdict(article) for article in claim.not_compared_with],
         }
         own, *others = claim.sources
-        if claim.blames or claim.partly_compared:
+        if claim.blames or claim.partly_compared or claim.is_release:
             # That another source bears it out does not confirm such a claim, so it is not counted either.
             others = [source for source in others if source.verdict != "supports"]
         linked = ClaimVerifier().link(
@@ -242,6 +244,8 @@ def not_checked_proof(
         "label": "not_checked",
         "quote": quote,
         "said_by": said_by,
+        "is_release": False,
+        "said_when": "",
         "published_at": None,
         "address": address,
         "sources": [],
@@ -269,6 +273,9 @@ def usable_status(status: str, provenance: object) -> str:
 def claim_source(provenance: Mapping[str, Any]) -> dict[str, str]:
     """Who has to be named when the claim is used, how well it is supported, and where its words are.
 
+    `said_when` is the month that has to be said with the claim, such as "March 2025", since its words are only true of
+    that time or are more than a year old; mostly empty. It is given for a confirmed claim too.
+
     `said_by` is empty when independent sources confirm the claim: then it can be said as a fact. For a claim that was
     not checked it can also be empty because nobody knows who said it. Nothing at all is given for a claim without a
     proof, from before claims had one.
@@ -279,6 +286,7 @@ def claim_source(provenance: Mapping[str, Any]) -> dict[str, str]:
     label = str(proof.get("label", ""))
     return {
         "said_by": "" if label == "confirmed" else str(proof.get("said_by", "")),
+        "said_when": str(proof.get("said_when", "")),
         "label": label,
         "address": str(proof.get("address", "")),
     }

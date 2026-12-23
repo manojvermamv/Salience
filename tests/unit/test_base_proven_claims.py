@@ -17,7 +17,7 @@ from salience.base.claim_sentences import no_claims_sentence, reading_lines, sou
 from salience.base.contracts import Actor, Approval, Cycle, GoalSpec
 from salience.base.orchestrator import Orchestrator
 from salience.base.store import InMemoryBaseStore, InMemoryEvidence
-from salience.research import articles, page_notices
+from salience.research import articles, page_notices, proving
 from support.base_fakes import FakePipeline
 
 OWNER = Actor("owner")
@@ -470,6 +470,7 @@ async def test_research_that_met_only_claims_a_person_turned_down_is_held_saying
 
 
 SUBSCRIBERS = "The page shows the whole article only to subscribers."
+PAID_FOR = "The page says that somebody paid for it, so nothing was taken from it."
 HIDDEN = "The link does not say where the article is, so only its headline is known."
 GONE = "The page is no longer there."
 
@@ -502,6 +503,8 @@ GONE = "The page is no longer there."
                 "for one run.",
             ],
         ),
+        (reading(reasons={PAID_FOR: 2}), ["Read 5 of the 7 articles about the topic. Two are paid promotion."]),
+        (reading(read=0, not_read=1, reasons={PAID_FOR: 1}), ["The one article about the topic is paid promotion."]),
         (reading(read=0, not_read=1, reasons={GONE: 1}), ["The one article about the topic could not be read."]),
         (reading(read=0, not_read=1, reasons={FORBIDDEN: 1}), ["The one article about the topic did not allow it."]),
         (
@@ -653,6 +656,7 @@ def test_why_the_articles_gave_no_claims(record: dict[str, Any], sentence: str |
 def test_the_reasons_that_are_told_apart_are_the_readers_own() -> None:
     known = {value for module in (articles, page_notices) for value in vars(module).values() if isinstance(value, str)}
     assert claim_sentences._NOT_ALLOWED | claim_sentences._SUBSCRIBERS <= known
+    assert claim_sentences.PAID_FOR == proving.PAID_FOR
 
 
 def test_a_record_of_reading_that_does_not_add_up_is_not_believed() -> None:

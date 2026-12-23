@@ -16,7 +16,12 @@ AGENCIES = {
     "business wire": "Business Wire", "businesswire": "Business Wire", "globe newswire": "GlobeNewswire",
     "globenewswire": "GlobeNewswire", "accesswire": "ACCESS Newswire", "access newswire": "ACCESS Newswire",
     "newsfile corp.": "Newsfile", "cnw": "CNW", "ein presswire": "EIN Presswire",
+    "einpresswire": "EIN Presswire", "einpresswire.com": "EIN Presswire",
 }  # fmt: skip
+# These print what a company gives them, as it is.
+_RELEASE_WIRES = frozenset(
+    {"PR Newswire", "Business Wire", "GlobeNewswire", "ACCESS Newswire", "Newsfile", "CNW", "EIN Presswire"}
+)
 _AGENCY = "|".join(re.escape(name) for name in sorted(AGENCIES, key=len, reverse=True))
 # "TOKYO, Dec. 23, 2026 /PRNewswire/ -- Acme" and "TOKYO (Reuters) - Acme".
 _DATELINE = re.compile(rf".{{0,120}}?[/(]\s?({_AGENCY})(?:[-/][^/)]{{1,30}})?\s?[/)]\s*[-–—]", re.IGNORECASE)
@@ -39,6 +44,24 @@ def source_line(text: str) -> str:
     """Who a line such as "SOURCE Acme Corp" names, or nothing."""
     found = _SOURCE_LINE.fullmatch(text)
     return found.group(1) if found and len(found.group(1).split()) <= _MOST_WORDS_IN_A_NAME else ""
+
+
+def names_a_release_wire(
+    paragraphs: Sequence[str],
+    *,
+    before: Sequence[str],
+    among: Sequence[str],
+    after: Sequence[str],
+    authors: Sequence[str],
+) -> bool:
+    """Whether the text has the mark of a wire that sends out companies' releases, or ends with "SOURCE Acme Corp"."""
+    end = (*among[-_LINES_AFTER:], *after[:_LINES_OF_A_CONTACT])
+    if any(line.startswith("SOURCE") and source_line(line) for line in end):
+        return True
+    datelines = [_DATELINE.match(text) for text in paragraphs[:3]]
+    lines = (*before[-_LINES_BEFORE:], *among[:_LINES_BEFORE], *authors)
+    bylines = [_BYLINE.fullmatch(line) for line in lines if len(line) <= _LONGEST_BYLINE]
+    return any(mark and AGENCIES[mark.group(1).lower()] in _RELEASE_WIRES for mark in (*datelines, *bylines))
 
 
 def credit_of(
