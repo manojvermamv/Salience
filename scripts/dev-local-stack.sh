@@ -306,7 +306,7 @@ up() {
     drop_stale api
     refuse_if_foreign api "$API_PORT"
     app_env start_proc api "$PY" -m uvicorn salience.api.app:create_configured_app --factory \
-      --host 127.0.0.1 --port "$API_PORT"
+      --host 127.0.0.1 --port "$API_PORT" --no-access-log
     wait_for api 60 curl -fsS "http://127.0.0.1:$API_PORT/health/ready"
     echo "api ready on $API_PORT"
   fi
