@@ -17,7 +17,8 @@ from salience.base.claim_sentences import no_claims_sentence, reading_lines, sou
 from salience.base.contracts import Actor, Approval, Cycle, GoalSpec
 from salience.base.orchestrator import Orchestrator
 from salience.base.store import InMemoryBaseStore, InMemoryEvidence
-from salience.research import articles, page_notices
+from salience.intelligence.claims import joined_provenance
+from salience.research import articles, page_notices, proving
 from support.base_fakes import FakePipeline
 
 OWNER = Actor("owner")
@@ -384,6 +385,37 @@ async def test_an_automated_goal_leaves_out_claims_that_were_not_fully_compared(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("kept_by_ai", [False, True])
+@pytest.mark.parametrize("label", ["one_source", "confirmed"])
+async def test_an_automated_goal_leaves_out_a_claim_whose_date_is_not_known(label: str, kept_by_ai: bool) -> None:
+    env = await build("draft")
+    undated = {**proof(label), "published_at": None}
+    claim_id = env.evidence.add(WS, PROG, "Acme opened a plant.", proof=undated)
+    if kept_by_ai:
+        await env.evidence.verify_claims(WS, PROG, [claim_id], "ai:fixture-approver")
+    env.evidence.add(WS, PROG, "Birch sold cameras.", proof=proof())
+    cycle = await env.run()
+    assert env.asked == [["Birch sold cameras."]]
+    said = "Left out one claim, because the date of its article is not known."
+    assert said in await env.summaries(cycle)
+
+    env = await build("approval")
+    env.evidence.add(WS, PROG, "Acme opened a plant.", proof=undated)
+    (claim,) = (await env.request(await env.run())).subject["claims"]  # type: ignore[typeddict-item]
+    assert claim["sources_say"].endswith("The Verge. The date of this article is not known.")
+
+
+@pytest.mark.asyncio
+async def test_an_accusing_source_that_was_put_back_is_left_to_a_person() -> None:
+    before = {**proof(blames=True), "said_by": "voltway-steals.com"}
+    joined = joined_provenance({"proof": before}, {"proof": {**proof(), "published_at": None}}, frozenset(), {})
+    env = await build("draft")
+    env.evidence.add(WS, PROG, "Acme opened a plant.", proof=joined["proof"])
+    cycle = await env.run()
+    assert (cycle.state, env.asked) == ("held", [])
+
+
+@pytest.mark.asyncio
 async def test_a_person_sees_which_article_a_left_out_claim_was_not_compared_with() -> None:
     env = await build("draft")
     herald = [{"publisher": "Herald", "address": "https://herald.example/a"}]
@@ -470,6 +502,7 @@ async def test_research_that_met_only_claims_a_person_turned_down_is_held_saying
 
 
 SUBSCRIBERS = "The page shows the whole article only to subscribers."
+PAID_FOR = "The page says that somebody paid for it, so nothing was taken from it."
 HIDDEN = "The link does not say where the article is, so only its headline is known."
 GONE = "The page is no longer there."
 
@@ -502,6 +535,8 @@ GONE = "The page is no longer there."
                 "for one run.",
             ],
         ),
+        (reading(reasons={PAID_FOR: 2}), ["Read 5 of the 7 articles about the topic. Two are paid promotion."]),
+        (reading(read=0, not_read=1, reasons={PAID_FOR: 1}), ["The one article about the topic is paid promotion."]),
         (reading(read=0, not_read=1, reasons={GONE: 1}), ["The one article about the topic could not be read."]),
         (reading(read=0, not_read=1, reasons={FORBIDDEN: 1}), ["The one article about the topic did not allow it."]),
         (
@@ -653,6 +688,7 @@ def test_why_the_articles_gave_no_claims(record: dict[str, Any], sentence: str |
 def test_the_reasons_that_are_told_apart_are_the_readers_own() -> None:
     known = {value for module in (articles, page_notices) for value in vars(module).values() if isinstance(value, str)}
     assert claim_sentences._NOT_ALLOWED | claim_sentences._SUBSCRIBERS <= known
+    assert claim_sentences.PAID_FOR == proving.PAID_FOR
 
 
 def test_a_record_of_reading_that_does_not_add_up_is_not_believed() -> None:
@@ -676,7 +712,8 @@ def test_a_record_of_reading_that_does_not_add_up_is_not_believed() -> None:
         (
             "confirmed",
             {"supporting": 3, "published": None},
-            "Three sources that do not copy each other say this. These words are from The Verge.",
+            "Three sources that do not copy each other say this. These words are from The Verge. The date of "
+            "this article is not known.",
         ),
         ("one_source", {"published": "2025-01-02T09:00:00+00:00"}, "One source says this: The Verge, 2 January 2025."),
         (
@@ -684,7 +721,11 @@ def test_a_record_of_reading_that_does_not_add_up_is_not_believed() -> None:
             {"compared": False},
             "One source says this: The Verge, 21 December. It could not be compared with the others.",
         ),
-        ("one_source", {"said_by": "Acme Inc.", "published": "soon"}, "One source says this: Acme Inc."),
+        (
+            "one_source",
+            {"said_by": "Acme Inc.", "published": "soon"},
+            "One source says this: Acme Inc. The date of this article is not known.",
+        ),
         ("disputed", {}, "Sources disagree about this."),
         ("not_checked", {"said_by": ""}, "This was not compared with other sources."),
         (

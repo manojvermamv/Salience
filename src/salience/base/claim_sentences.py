@@ -21,8 +21,11 @@ _SUBSCRIBERS = frozenset({
     "The page needs a login or a payment.",
 })
 
+PAID_FOR = "The page says that somebody paid for it, so nothing was taken from it."
+
 NEVER_COMPARED = "This research did not compare its claims with other sources, so a person has to check them."
 LEFT_OUT_AS_PARTLY_COMPARED = "Another article says something close to it that could not be compared."
+LEFT_OUT_AS_UNDATED = "The date of its article is not known."
 LEFT_OUT_AS_BLAMING = "It may say that someone did something wrong."
 _TURNED_DOWN_BEFORE = "The only claims research found were turned down before, so there is nothing new to check."
 _NO_CLAIMS = "so there were no claims to check."
@@ -73,18 +76,19 @@ def sources_say(claim: ClaimRecord, now: datetime) -> str:
 def _support(claim: ClaimRecord, now: datetime) -> str:
     who = _who(claim, now)
     label = claim["label"]
+    undated = "The date of this article is not known." if is_undated(claim) else ""
     if label == "disputed":
         return "Sources disagree about this."
     if label == "confirmed":
         # A claim is only confirmed by a second source.
         sources = _spelled(max(2, claim["supporting"]))
         words = f"These words are from {who}." if who else ""
-        return _joined(f"{sources} sources that do not copy each other say this.", words)
+        return _joined(f"{sources} sources that do not copy each other say this.", words, undated)
     if label == "one_source":
         alone = "" if claim.get("compared", True) else "It could not be compared with the others."
         if claim.get("partly_compared"):
             alone = _not_compared([article["publisher"] for article in claim.get("not_compared_with", [])])
-        return _joined(f"One source says this: {who}.", alone)
+        return _joined(f"One source says this: {who}.", undated, alone)
     return _joined("This was not compared with other sources.", f"It is from {who}." if who else "")
 
 
@@ -118,6 +122,24 @@ def partly_compared_left_out_sentence(count: int) -> str:
     return f"Left out {claims}, because another article says something close and could not be compared with {them}."
 
 
+def undated_left_out_sentence(count: int) -> str:
+    """That claims were not put to the automated reviewer, because nobody can tell whether they are still true."""
+    claims, their = ("one claim", "its") if count == 1 else (f"{count} claims", "their")
+    return f"Left out {claims}, because the date of {their} article is not known."
+
+
+def is_undated(claim: ClaimProof) -> bool:
+    """Whether nobody knows when the claim was said. One that was not checked goes to a person anyway."""
+    return claim.get("label") in ("one_source", "confirmed") and _day(claim) is None
+
+
+def _day(claim: ClaimProof) -> datetime | None:
+    try:
+        return datetime.fromisoformat(claim.get("published") or "")
+    except ValueError:
+        return None
+
+
 def _read(reading: ResearchReading) -> str:
     total = len(reading.articles)
     if not reading.from_pages:
@@ -140,12 +162,14 @@ def _reasons(reading: ResearchReading) -> list[tuple[int, str]]:
     """How many articles were not read for each kind of reason, and the words for it."""
     unread = [article.reason for article in reading.articles if article.state == "not_read"]
     refused, paid = (sum(reason in kind for reason in unread) for kind in (_NOT_ALLOWED, _SUBSCRIBERS))
+    paid_for = sum(reason == PAID_FOR for reason in unread)
     headlines = reading.headline_only
     kinds = [
         (refused, "did not allow it"),
         (paid, "is only for subscribers" if paid == 1 else "are only for subscribers"),
         (headlines, "gave only its headline" if headlines == 1 else "gave only their headlines"),
-        (len(unread) - refused - paid, "could not be read"),
+        (paid_for, "is paid promotion" if paid_for == 1 else "are paid promotion"),
+        (len(unread) - refused - paid - paid_for, "could not be read"),
     ]
     return [(count, words) for count, words in kinds if count]
 
@@ -233,9 +257,8 @@ def _turned_down(count: int, *, in_them: str = "") -> str:
 def _who(claim: ClaimProof, now: datetime) -> str:
     """The publisher and the day; without what is not known."""
     name = claim["said_by"].rstrip(". ")
-    try:
-        day = datetime.fromisoformat(claim["published"] or "")
-    except ValueError:
+    day = _day(claim)
+    if day is None:
         return name
     year = "" if day.year == now.year else f" {day.year}"
     return f"{name}, {day.day} {day:%B}{year}" if name else ""
