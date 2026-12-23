@@ -50,7 +50,7 @@ def today(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(proving, "_utcnow", lambda: datetime(2026, 12, 23, 12, tzinfo=UTC))
 
 
-PLANT = "Acme opened a chip plant in Ghent on Monday."
+PLANT = "Acme opened a chip plant in Ghent in 2026."
 
 
 class Program:
@@ -213,9 +213,9 @@ async def test_the_video_maker_gets_who_says_each_claim() -> None:
 
 NICHE = "Edge AI"
 MORE = "It makes chips for cameras and cars, and the first of them left the building in the afternoon."
-SAME = "The chip plant that Acme opened in Ghent on Monday employs 300 people, says the city."
+SAME = "The chip plant that Acme opened in Ghent in 2026 employs 300 people, says the city."
 CAMERAS = "Birch Optics sold 40,000 smart cameras to farms in Kenya last year."
-NO_PLANT = "The mayor of Ghent told a crowd that Acme has no chip plant there and opened none on Monday."
+NO_PLANT = "The mayor of Ghent told a crowd that Acme has no chip plant there and opened none in 2026."
 VERGE = article("The Verge", PLANT, MORE, title="Acme opens a plant")
 WIRED = article("Wired", SAME, "Its neighbours complain about the noise of lorries at night.", title="A plant in Ghent")
 HEISE = article("Heise", CAMERAS, "They count cattle and look for leaks in water pipes.", title="Cameras for farms")
@@ -304,7 +304,7 @@ async def test_an_automated_cycle_writes_its_brief_from_the_exact_words_of_artic
 async def test_a_claim_turned_down_in_one_cycle_is_not_asked_about_in_the_next() -> None:
     judge = ScriptedClaimJudge("Ghent", "Kenya")
     # Next time another paper prints the same words, with other marks.
-    retold = article("Techmeme", PLANT.replace("Monday.", "Monday\u00a0."), CAMERAS, title="Acme opens a plant")
+    retold = article("Techmeme", PLANT.replace("2026.", "2026\u00a0."), CAMERAS, title="Acme opens a plant")
     papers = [VERGE, retold]
     async with _stack(*papers, judge=judge) as stack:
         first = await _cycle(stack, "approval")
@@ -587,7 +587,7 @@ def _open(proof: dict[str, Any]) -> set[str]:
     return {article["publisher"] for article in proof["not_compared_with"]}
 
 
-BILD = article("Bild", "Acme has a chip plant in Ghent, but it was not opened on Monday, a guard says.", title="Shut")
+BILD = article("Bild", "Acme has a chip plant in Ghent, but it was not opened in 2026, a guard says.", title="Shut")
 OVERLAPS = pytest.mark.parametrize(
     ("held_at", "turned"), [(at, turned) for at in ("record_claim", "record_proof") for turned in (False, True)]
 )
@@ -712,7 +712,7 @@ async def test_a_headline_never_reaches_a_brief_or_a_script(video: bool) -> None
 
 @pytest.mark.asyncio
 async def test_a_claim_that_was_not_kept_is_not_given_to_the_writers() -> None:
-    paper = article("The Verge", f"{HEADLINE} on Monday.", PLANT, title="Officers in Ghent")
+    paper = article("The Verge", f"{HEADLINE} in 2026.", PLANT, title="Officers in Ghent")
     async with _stack(paper, judge=ScriptedClaimJudge("Moxley", "opened a chip")) as stack:
         cycle = await _cycle(stack, "draft", video=False)
         assert cycle["state"] == "completed", _said(cycle)
@@ -768,7 +768,7 @@ async def test_the_newest_of_old_articles_in_a_feed_are_read() -> None:
 
 @pytest.mark.asyncio
 async def test_only_a_person_keeps_a_claim_that_blames_someone() -> None:
-    bribe = "Alan Moxley bribed two planning officers of Ghent on Monday."
+    bribe = "Alan Moxley bribed two planning officers of Ghent in 2026."
     paper = article("The Verge", bribe, PLANT, title="Officers in Ghent")
     judge = ScriptedClaimJudge("Moxley", "opened a chip")
     async with _stack(paper, judge=judge) as stack:

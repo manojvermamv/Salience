@@ -95,36 +95,35 @@ def _days_ago(days: int) -> datetime:
 
 
 @pytest.mark.parametrize(
-    ("language", "sentence", "most"),
+    ("language", "sentence"),
     [
-        ("en", "Acme opened a chip plant in Ghent on Monday.", 2),
-        ("en", "Acme said today that it bought Birch.", 2),
-        ("en", "Acme bought Birch yesterday.", 2),
-        ("en", "Acme will buy Birch tomorrow.", 2),
-        ("en", "Birch closed its plant this morning.", 2),
-        ("en", "Birch closed its plant last night.", 2),
-        ("en", "Birch closed its plant three days ago.", 2),
-        ("en", "Acme opened a plant this week.", 7),
-        ("en", "Acme opened a plant last week.", 7),
-        ("en", "Acme opened a plant two weeks ago.", 7),
-        # The shortest time counts.
-        ("en", "Acme said on Friday that sales fell last week.", 2),
-        ("de", "Acme hat gestern ein Werk eröffnet.", 2),
-        ("de", "Acme hat am Montag ein Werk eröffnet.", 2),
-        ("de", "Acme hat vergangene Woche ein Werk eröffnet.", 7),
-        ("fr", "Acme a ouvert une usine hier.", 2),
-        ("fr", "Acme a ouvert une usine la semaine dernière.", 7),
-        ("es", "Acme abrió una planta ayer.", 2),
-        ("es", "Acme abrió una planta la semana pasada.", 7),
-        ("pt", "A Acme abriu uma fábrica ontem.", 2),
-        ("pt", "A Acme abriu uma fábrica na semana passada.", 7),
-        ("it", "Acme ha aperto una fabbrica ieri.", 2),
-        ("it", "Acme ha aperto una fabbrica la settimana scorsa.", 7),
+        ("en", "Acme opened a chip plant in Ghent on Monday."),
+        ("en", "Acme said today that it bought Birch."),
+        ("en", "Acme bought Birch yesterday."),
+        ("en", "Acme will buy Birch tomorrow."),
+        ("en", "Birch closed its plant this morning."),
+        ("en", "Birch closed its plant last night."),
+        ("en", "Birch closed its plant three days ago."),
+        ("en", "Acme opened a plant this week."),
+        ("en", "Acme opened a plant last week."),
+        ("en", "Acme opened a plant two weeks ago."),
+        ("en", "Acme said on Friday that sales fell last week."),
+        ("de", "Acme hat gestern ein Werk eröffnet."),
+        ("de", "Acme hat am Montag ein Werk eröffnet."),
+        ("de", "Acme hat vergangene Woche ein Werk eröffnet."),
+        ("fr", "Acme a ouvert une usine hier."),
+        ("fr", "Acme a ouvert une usine la semaine dernière."),
+        ("es", "Acme abrió una planta ayer."),
+        ("es", "Acme abrió una planta la semana pasada."),
+        ("pt", "A Acme abriu uma fábrica ontem."),
+        ("pt", "A Acme abriu uma fábrica na semana passada."),
+        ("it", "Acme ha aperto una fabbrica ieri."),
+        ("it", "Acme ha aperto una fabbrica la settimana scorsa."),
     ],
 )
-def test_words_that_count_in_days_are_only_taken_while_they_are_fresh(language: str, sentence: str, most: int) -> None:
-    assert said_when(sentence, language, _days_ago(most), NOW) == ""
-    assert said_when(sentence, language, _days_ago(most + 1), NOW) is None
+def test_words_that_count_in_days_or_weeks_are_never_taken(language: str, sentence: str) -> None:
+    assert is_relative(sentence, language)
+    assert said_when(sentence, language, NOW, NOW) is None
 
 
 def test_longer_times_are_taken_for_the_whole_year() -> None:

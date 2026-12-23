@@ -1,8 +1,9 @@
 """When an article's words are only true at the time they were written: "this year", "on Monday", "recently".
 
 Said later without its date, such a sentence means another year. So it is said with the month it is from, and not used
-at all once that is another year's, or when nobody knows the date. "Yesterday" is only true for days, and "last week"
-for a week. In the six languages below; in any other, only the age of an article can tell.
+at all once that is another year's, or when nobody knows the date. What counts in days or
+weeks, such as "yesterday", is never used: a video is watched for longer than that. In the six languages below; in any
+other, only the age of an article can tell.
 """
 
 from __future__ import annotations
@@ -73,8 +74,8 @@ _RELATIVE = {
     language: re.compile(rf"(?<!\w)(?:{shape.replace('UNIT', TIME_UNITS[language])})(?!\w)", re.IGNORECASE)
     for language, shape in _SHAPES.items()
 }
-# Which of these count in days, and which in weeks. They are looked for in what one of the shapes above found.
-_IN_DAYS = re.compile(
+# Which of these count in days or weeks. They are looked for in what one of the shapes above found.
+_IN_DAYS_OR_WEEKS = re.compile(
     r"today|tonight|yesterday|tomorrow|(?<!these )\bdays?\b|hours?|minutes?|morning|afternoon|evening|night"
     r"|(?:mon|tues|wednes|thurs|fri|satur|sun)day"
     r"|heut|gest(?:ern|rig)|morgen|abend|nacht|\btag|(?:mon|diens|donners|frei|sams|sonn)tag|mittwoch"
@@ -82,12 +83,10 @@ _IN_DAYS = re.compile(
     r"|\bhoy\b|ayer|mañana|\bdías?\b|noche|tarde|lunes|martes|miércoles|jueves|viernes|sábado|domingo"
     r"|\bhoje\b|ontem|amanhã|\bdias?\b|noite|manhã|-feira"
     r"|\boggi\b|\bieri\b|domani|giorn[oi]|notte|\bsera\b|mattina"
-    r"|lunedì|martedì|mercoledì|giovedì|venerdì|sabato|domenica",
+    r"|lunedì|martedì|mercoledì|giovedì|venerdì|sabato|domenica"
+    r"|\bweek|woche|semaine|semana|settiman",
     re.IGNORECASE,
 )
-_IN_WEEKS = re.compile(r"\bweek|woche|semaine|semana|settiman", re.IGNORECASE)
-_MOST_DAYS = 2
-_MOST_DAYS_OF_A_WEEK = 7
 
 _MONTHS = {
     "en": "January February March April May June July August September October November December",
@@ -179,13 +178,11 @@ def is_relative(sentence: str, language: str) -> bool:
     return shapes is not None and (shapes.search(sentence) is not None or _names_a_month_alone(sentence, language))
 
 
-def _most_days(sentence: str, language: str) -> int | None:
-    """How many days the words stay true, if they count in days or weeks."""
+def _soon_untrue(sentence: str, language: str) -> bool:
+    """Whether the words count in days or weeks."""
     shapes = _RELATIVE.get(_code(language))
-    told = [found.group() for found in shapes.finditer(sentence.replace("’", "'"))] if shapes else []
-    if any(map(_IN_DAYS.search, told)):
-        return _MOST_DAYS
-    return _MOST_DAYS_OF_A_WEEK if any(map(_IN_WEEKS.search, told)) else None
+    told = shapes.finditer(sentence.replace("’", "'")) if shapes else ()
+    return any(_IN_DAYS_OR_WEEKS.search(found.group()) for found in told)
 
 
 def said_when(sentence: str, language: str, published: datetime | None, now: datetime) -> str | None:
@@ -194,10 +191,7 @@ def said_when(sentence: str, language: str, published: datetime | None, now: dat
     now = now.astimezone(UTC)
     published = published.astimezone(UTC) if published else None
     if is_relative(sentence, language):
-        if published is None or published.year != now.year:
-            return None
-        most = _most_days(sentence, language)
-        if most is not None and (now.date() - published.date()).days > most:
+        if published is None or published.year != now.year or _soon_untrue(sentence, language):
             return None
         return "" if published.month >= now.month else _month(published, language)
     if published is None:
