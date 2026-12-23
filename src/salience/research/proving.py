@@ -21,6 +21,7 @@ from urllib.parse import urlsplit
 
 from salience.research import proof
 from salience.research.articles import Article, feed_article, publisher_address
+from salience.research.blame import blames_someone
 from salience.research.claim_judge import ClaimJudge, ClaimJudgeUnavailable, ClaimVerdict
 from salience.research.claim_words import words_of
 from salience.research.copies import groups
@@ -28,7 +29,8 @@ from salience.research.relevance import RelevanceTopic
 
 logger = logging.getLogger(__name__)
 
-# `confirmed`: a second source that is independent of the first says it too. `disputed`: a source says the opposite.
+# `confirmed`: a second source that is independent of the first reports it too, which does not make it true. `disputed`:
+# a source says the opposite.
 ClaimLabel = Literal["confirmed", "one_source", "disputed"]
 
 _MOST_ARTICLES = 8
@@ -36,8 +38,10 @@ _MOST_SENTENCES = 40
 _MOST_PICKED = 3
 _MOST_CLAIMS = 12
 _MOST_PASSAGES = 8
-# A passage that shares less with a claim is about something else, and asking costs time that a closer one needs.
+# A passage that shares less of a claim's main words is about something else, and asking costs time that a closer one
+# needs. Of 78 passages written to support a claim in their own words, 77 share this much.
 _FEWEST_SHARED_WORDS = 2
+_LEAST_SHARE = 0.25
 # From here on a passage probably says the same thing, or the opposite.
 _CLOSE = 0.5
 
@@ -46,6 +50,8 @@ _SECONDS = 320
 _READING_SECONDS = 60
 # How much of what is left after reading may go into picking. Comparing is what makes a claim more than one source's.
 _SHARE_FOR_PICKING = 0.5
+# Kept free for every claim, to ask whether it blames somebody: without an answer it counts as if it did.
+_BLAME_SECONDS = 6
 
 _NO_TIME = "There was no time left to read it."
 _BROKE = "The page could not be read."
@@ -94,6 +100,10 @@ class ProvenClaim:
     # The claim's own source first, then every independent one that says something close to it.
     sources: tuple[SourceVerdict, ...]
     judge_id: str
+    # Whether it may say that somebody did something wrong; also true when nobody could tell. Judges take a charge or
+    # hearsay for the deed too often, so no judge's word confirms such a claim, and only a person may keep it. A disputed
+    # claim is offered to nobody, so nobody is asked about it.
+    blames: bool = False
 
 
 @dataclass(frozen=True)
@@ -176,10 +186,14 @@ async def prove(
     passages = [await asyncio.to_thread(_passages, candidate, articles, group) for candidate in candidates]
     # Those that others probably speak of are compared first, since there may not be time for all.
     pairs = zip(candidates, passages, strict=True)
-    ranked = sorted(pairs, key=lambda pair: -_likely_support(pair[0], pair[1], group))
-    claims = [
-        await _compared(judge, candidate, near, group, ends - clock()) for candidate, near in ranked[:_MOST_CLAIMS]
-    ]
+    ranked = sorted(pairs, key=lambda pair: -_likely_support(pair[0], pair[1], group))[:_MOST_CLAIMS]
+    claims = []
+    for later, (candidate, near) in zip(range(len(ranked) - 1, -1, -1), ranked, strict=True):
+        kept_free = later * _BLAME_SECONDS
+        claim = await _compared(judge, candidate, near, group, ends - clock() - kept_free - _BLAME_SECONDS)
+        if claim.label != "disputed" and await _blames(judge, claim.text, topic.language, ends - clock() - kept_free):
+            claim = replace(claim, blames=True, label="one_source")
+        claims.append(claim)
     return Proven(
         articles=tuple(articles),
         found=tuple(chosen),
@@ -287,7 +301,7 @@ def _passages(candidate: _Candidate, articles: Sequence[Article], group: dict[in
     """What the other sources say that is closest to the claim: one passage of every source, then more."""
     wanted = proof.main_words(candidate.text)
     # A claim of few main words can share no more than it has.
-    needed = min(_FEWEST_SHARED_WORDS, len(wanted))
+    needed = max(min(_FEWEST_SHARED_WORDS, len(wanted)), len(wanted) * _LEAST_SHARE)
     near: dict[str, _Passage] = {}
     for place, number in group.items():
         if number == group[candidate.article]:
@@ -333,9 +347,13 @@ async def _compared(
         label = "disputed"
     elif "supports" in said:
         label = "confirmed"
-    own = SourceVerdict(candidate.article, "supports")
     return ProvenClaim(
-        candidate.text, candidate.quote, label, candidate.article, (own, *others), candidate.judge_id
+        text=candidate.text,
+        quote=candidate.quote,
+        label=label,
+        article=candidate.article,
+        sources=(SourceVerdict(candidate.article, "supports"), *others),
+        judge_id=candidate.judge_id,
     )
 
 
@@ -352,6 +370,17 @@ async def _verdicts(judge: ClaimJudge, claim: str, passages: Sequence[str], seco
         _log("could not compare a claim with other sources", fault)
         return unchecked
     return verdicts if len(verdicts) == len(passages) else unchecked
+
+
+async def _blames(judge: ClaimJudge, claim: str, language: str, seconds: float) -> bool:
+    try:
+        async with asyncio.timeout(seconds):
+            return await blames_someone(claim, language, judge)
+    except TimeoutError:
+        return True
+    except Exception as fault:
+        _log("could not tell whether a claim blames somebody", fault)
+        return True
 
 
 def _log(what: str, fault: Exception) -> None:

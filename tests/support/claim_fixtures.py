@@ -3,13 +3,21 @@
 from __future__ import annotations
 
 import asyncio
+import sys
+import textwrap
 from collections.abc import Callable, Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
 from hashlib import sha256
+from pathlib import Path
+from xml.sax.saxutils import escape
+
+import httpx
 
 from salience.research.articles import Article
-from salience.research.claim_judge import ClaimVerdict, Compared, Picked
+from salience.research.claim_judge import BlameAnswer, ClaimVerdict, Compared, Picked
 from salience.research.relevance import RelevanceTopic
+from salience.research.rss import ConfiguredRssResearchConnector
 
 FORBIDDEN = "The page asks programs not to read it."
 
@@ -74,13 +82,16 @@ class ScriptedClaimJudge:
         bears: Callable[[str, str], ClaimVerdict] = lambda claim, passage: "neither",
         pick_fails: Callable[[Sequence[str]], Exception | None] = lambda sentences: None,
         compare_fails: Exception | None = None,
+        blame: Callable[[str], BlameAnswer] = lambda statement: "no",
     ) -> None:
         self._words = words
         self._bears = bears
         self._pick_fails = pick_fails
         self._compare_fails = compare_fails
+        self._blame = blame
         self.shown: list[tuple[RelevanceTopic, tuple[str, ...]]] = []
         self.compared: list[tuple[str, tuple[str, ...]]] = []
+        self.blamed: list[tuple[str, str]] = []
 
     async def pick(self, topic: RelevanceTopic, sentences: Sequence[str]) -> Picked:
         self.shown.append((topic, tuple(sentences)))
@@ -95,3 +106,41 @@ class ScriptedClaimJudge:
         if self._compare_fails is not None:
             raise self._compare_fails
         return Compared("scripted-claims", tuple(self._bears(claim, passage) for passage in passages))
+
+    async def blame(self, statement: str, language: str) -> BlameAnswer:
+        self.blamed.append((statement, language))
+        return self._blame(statement)
+
+
+def feed_of(*articles: Article, day: int = 21) -> ConfiguredRssResearchConnector:
+    """A feed and a search that both list these articles, the first the most recent."""
+    items = "".join(
+        f"<item><title>{escape(a.title)}</title><link>{escape(a.address)}</link><guid>{escape(a.address)}</guid>"
+        f"<description>Read more about {escape(a.title)}.</description>"
+        f"<pubDate>{format_datetime(datetime(2026, 12, day, 12, tzinfo=UTC) - timedelta(hours=n))}</pubDate></item>"
+        for n, a in enumerate(articles)
+    )
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        kind = {"content-type": "application/rss+xml"}
+        return httpx.Response(200, text=f"<rss><channel>{items}</channel></rss>", headers=kind)
+
+    return ConfiguredRssResearchConnector(
+        feed_urls=("https://feeds.example/rss.xml",),
+        allowed_domains=frozenset({"feeds.example"}),
+        timeout_seconds=2,
+        max_response_bytes=100_000,
+        client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(answer)),
+    )
+
+
+def claim_judge_program(directory: Path, body: str) -> Path:
+    """An executable claim judge: Python that reads the `request` and makes the `result`."""
+    path = directory / "claim-judge"
+    path.write_text(
+        f"#!{sys.executable} -IS\nimport json, sys, time\nrequest = json.load(sys.stdin)\n"
+        f"{textwrap.dedent(body)}\njson.dump(result, sys.stdout)\n",
+        encoding="utf-8",
+    )
+    path.chmod(0o755)
+    return path

@@ -655,7 +655,8 @@ class IntelligenceActivities:
         """The claims as they are without a judge. No page is read, since nobody could take a claim out of it."""
         if "video_intent" in payload:
             evidence_ids = set(payload["selected_package"]["content"].get("research_evidence_ids", []))
-            proposals, already = not_checked_claims(payload["observations"], evidence_ids, turned_down)
+            language = payload["video_intent"].get("language", "en")
+            proposals, already = not_checked_claims(payload["observations"], evidence_ids, turned_down, language)
         else:
             topic, already = await self._topic_claim(run, payload), 0
             proof = {"proof": not_checked_proof()}

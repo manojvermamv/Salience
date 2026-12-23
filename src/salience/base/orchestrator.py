@@ -32,7 +32,9 @@ from salience.base.budgets import (
     GoalBudgetUsedUp,
 )
 from salience.base.claim_sentences import (
+    LEFT_OUT_AS_BLAMING,
     LEFT_OUT_AS_DISPUTED,
+    blaming_left_out_sentence,
     left_out_sentence,
     no_claims_sentence,
     reading_lines,
@@ -766,6 +768,7 @@ class Orchestrator:
         if approver is None:
             return self._mode_gone(cycle, data)
         left_out: Detail = {}
+        told: list[NewEvent] = []
         if gate == "evidence":
             # Only this cycle's research claims are checked here: they are the claims its brief is written from.
             found = await self._research_claims(spec, data)
@@ -776,19 +779,25 @@ class Orchestrator:
                 return self._held(cycle, data, found.sentence)
             now = self._clock()
             unchecked = [c for c in found if c["verification_status"] == "unverified" and not _is_disputed(c)]
-            claims = [_view(c, now) for c in unchecked]
             verified = [c for c in found if c["verification_status"] == "verified" and not _is_disputed(c)]
+            if any(_needs_a_person(c) for c in unchecked + verified):
+                approver = "person"
+            blaming = [c for c in unchecked if c.get("blames")] if approver != "person" else []
+            if blaming:
+                unchecked = [c for c in unchecked if c not in blaming]
+                sentence = blaming_left_out_sentence(len(blaming))
+                detail = _left_out(blaming, LEFT_OUT_AS_BLAMING)
+                if not unchecked and not verified:
+                    return self._held(cycle, data, f"{sentence} No other claim was left to use.", detail)
+                told.append(NewEvent("claims_left_out", sentence, {"stage": cycle.stage, **detail}))
+            claims = [_view(c, now) for c in unchecked]
             if found and not claims and not verified:
                 # Research found claims, but none can be checked or used: nothing to ask, nothing to write.
                 return self._held(cycle, data, _none_usable_sentence(found))
-            if any(_needs_a_person(c) for c in unchecked + verified):
-                approver = "person"
             # Those that came without a proof were never compared, so nothing is said of them.
             disputed = [c for c in found if _is_disputed(c) and "label" in c]
             if disputed:
-                left_out = {
-                    "left_out": [{"text": _short(c["text"]), "why": LEFT_OUT_AS_DISPUTED} for c in disputed]
-                }
+                left_out = _left_out(disputed, LEFT_OUT_AS_DISPUTED)
             if approver == "person":
                 automated = _automated(verified, now)
                 if not claims and not automated:
@@ -801,7 +810,7 @@ class Orchestrator:
                 subject = EvidenceSubject(claims=claims)
                 summary = f"Check the {len(claims)} claims research found before a brief is written."
             else:
-                return self._continue_to_brief(cycle, data, verified)
+                return _after(told, self._continue_to_brief(cycle, data, verified))
         elif gate == "create":
             create = CreateSubject(
                 brief_id=data["brief_id"],
@@ -846,7 +855,7 @@ class Orchestrator:
         cycle = replace(cycle, pending_approval_id=approval.approval_id)
         if approval.status == "pending":
             needs_person = approval.approver_kind == "person"
-            return self._to(
+            waiting = self._to(
                 cycle,
                 data,
                 state="waiting",
@@ -855,7 +864,9 @@ class Orchestrator:
                 notify=True,
                 detail={"gate": gate, "approval_id": approval.approval_id, **left_out},
             )
-        return await self._on_decision(cycle, goal, data, approval)
+            return _after(told, waiting)
+        decided = await self._on_decision(cycle, goal, data, approval)
+        return _after(told, decided) if decided is not None else None
 
     async def _open_cycle_budget(self, goal: Goal, cycle_id: str) -> CycleBudget:
         """Open the cycle's budget; when nothing looks left, close finished cycles' budgets and retry once.
@@ -1051,9 +1062,22 @@ def _is_disputed(claim: ClaimRecord) -> bool:
 
 
 def _needs_a_person(claim: ClaimRecord) -> bool:
-    """Whether nothing compared the claim with other sources and no person has checked it: an automated reviewer sees
-    no more than its words."""
-    return claim.get("label") == "not_checked" and not _checked_by_person(claim["reviewed_by"])
+    """Whether a person has to be asked about the claim whatever the goal's mode, because no person checked it yet:
+    nothing compared it with other sources, and an automated reviewer sees no more than its words; or that reviewer
+    kept it although it blames somebody."""
+    if _checked_by_person(claim["reviewed_by"]):
+        return False
+    was_kept = claim["verification_status"] == "verified"
+    return claim.get("label") == "not_checked" or (was_kept and claim.get("blames", False))
+
+
+def _left_out(claims: list[ClaimRecord], why: str) -> Detail:
+    return {"left_out": [{"text": _short(claim["text"]), "why": why} for claim in claims]}
+
+
+def _after(told: list[NewEvent], step: Step) -> Step:
+    """The step with these lines before its own."""
+    return step[0], [*told, *step[1]]
 
 
 def _view(claim: ClaimRecord, now: datetime) -> ClaimView:

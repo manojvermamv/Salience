@@ -15,6 +15,7 @@ from salience.intelligence.briefs import ContentBriefAssembler
 from salience.intelligence.claims import (
     ClaimVerification,
     claim_fingerprint,
+    claim_source,
     not_checked_claims,
     propose_excerpt_claims,
     proven_claims,
@@ -98,6 +99,72 @@ async def test_one_contradiction_disputes_a_claim_however_many_support_it() -> N
     (claim,) = result.claims
     assert claim.label == "disputed"
     assert [(s.article, s.verdict) for s in claim.sources] == [(0, "supports"), (1, "supports"), (2, "contradicts")]
+
+
+BRIBE = "Alan Moxley bribed two planning officers of Ghent on Monday."
+BRIBE_AGAIN = "Two officers in Ghent were bribed by Alan Moxley on Monday, and both of them lost their jobs."
+
+
+@pytest.mark.asyncio
+async def test_a_claim_that_blames_someone_is_never_confirmed_whatever_the_judge_says() -> None:
+    judge = ScriptedClaimJudge("bribed two", bears=lambda claim, passage: "supports")
+    papers = [article("The Verge", BRIBE), article("Wired", BRIBE_AGAIN)]
+    result = await proved(*papers, judge=judge)
+
+    (claim,) = result.claims
+    assert (claim.label, claim.blames) == ("one_source", True)
+    (stored,) = proven_claims(result, {0: "e0", 1: "e1"})
+    # The judge's word is kept on record, but nobody is told that a second source says it.
+    assert [s["verdict"] for s in stored.claim.provenance["proof"]["sources"]] == ["supports", "supports"]
+    assert stored.links == (("e0", "supporting"),)
+    assert stored.claim.provenance["proof"]["blames"] is True
+    assert claim_source(stored.claim.provenance)["said_by"] == "The Verge"
+
+
+@pytest.mark.asyncio
+async def test_a_disputed_claim_is_not_asked_about_since_nobody_is_offered_it() -> None:
+    judge = ScriptedClaimJudge("opened a chip", bears=lambda claim, passage: "contradicts", blame=lambda claim: "yes")
+    result = await proved(article("The Verge", PLANT), article("Wired", SAME), judge=judge)
+    assert [(claim.label, claim.blames) for claim in result.claims] == [("disputed", False)]
+    assert judge.blamed == []
+
+
+@pytest.mark.asyncio
+async def test_the_judge_is_asked_once_for_each_claim_in_the_goals_language_whether_it_blames_someone() -> None:
+    german = "Der Chiphersteller Acme aus Gent beliefert seit Montag auch Autohersteller."
+    paper = article("Heise", german)
+    judge = ScriptedClaimJudge("Gent")
+    reader = ScriptedReader(paper)
+    result = await prove(replace(TOPIC, language="de"), found(paper), judge=judge, reader=reader)
+    assert (judge.blamed, [claim.blames for claim in result.claims]) == ([(german, "de")], [False])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", ["yes", "unsure"])
+async def test_a_judge_that_is_not_sure_counts_as_blame(answer: Any) -> None:
+    judge = ScriptedClaimJudge("opened a chip", bears=lambda claim, passage: "supports", blame=lambda claim: answer)
+    result = await proved(article("The Verge", PLANT), article("Wired", SAME), judge=judge)
+    assert [(claim.label, claim.blames) for claim in result.claims] == [("one_source", True)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", [ClaimJudgeUnavailable("it broke"), RuntimeError("PAGE TEXT")])
+async def test_no_answer_counts_as_blame(fault: Exception, caplog: pytest.LogCaptureFixture) -> None:
+    def fail(statement: str) -> Any:
+        raise fault
+
+    result = await proved(article("The Verge", PLANT), judge=ScriptedClaimJudge("Ghent", blame=fail))
+    assert [claim.blames for claim in result.claims] == [True]
+    assert "PAGE TEXT" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_comparing_leaves_time_to_ask_whether_a_claim_blames_someone(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(proving, "_BLAME_SECONDS", 0.3)
+    judge = _Slow("Ghent", slow="compare", bears=lambda claim, passage: "supports")
+    result = await proved(article("The Verge", PLANT), article("Wired", SAME), judge=judge, seconds=1.2)
+    # The second comparison never ends, and still both claims are asked about.
+    assert (len(judge.blamed), [claim.blames for claim in result.claims]) == (2, [False, False])
 
 
 @pytest.mark.asyncio
@@ -291,9 +358,21 @@ async def test_the_closest_passage_of_every_other_source_is_compared_first() -> 
 
 
 @pytest.mark.asyncio
-async def test_a_passage_that_shares_only_one_word_is_not_worth_asking_about() -> None:
+@pytest.mark.parametrize(
+    ("claim", "passage"),
+    [
+        (PLANT, "Acme sells cameras, phones and cars to farmers in Peru."),
+        # Two of its twelve main words.
+        (
+            "Acme opened a chip plant in Ghent on Monday that employs 300 people and makes radio parts for cars.",
+            "Acme people met farmers in Peru to sell them cameras.",
+        ),
+    ],
+    ids=["one word", "few of many words"],
+)
+async def test_a_passage_that_shares_little_is_not_worth_asking_about(claim: str, passage: str) -> None:
     judge = ScriptedClaimJudge("Ghent")
-    papers = [article("The Verge", PLANT), article("Wired", "Acme sells cameras, phones and cars to farmers in Peru.")]
+    papers = [article("The Verge", claim), article("Wired", passage)]
     result = await proved(*papers, judge=judge)
 
     assert judge.compared == []
@@ -364,7 +443,8 @@ class _Slow(ScriptedClaimJudge):
 
 
 @pytest.mark.asyncio
-async def test_what_there_was_no_time_for_is_said_and_the_rest_is_kept() -> None:
+async def test_what_there_was_no_time_for_is_said_and_the_rest_is_kept(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(proving, "_BLAME_SECONDS", 0.05)
     papers = [article("The Verge", PLANT), article("Wired", SAME), article("Heise", CAMERAS)]
     result = await proved(*papers, judge=_Slow("Ghent", "Kenya", slow="pick"), seconds=0.6)
     assert (result.not_judged, [claim.text for claim in result.claims]) == (2, [PLANT])
@@ -433,6 +513,7 @@ async def test_a_stored_claim_says_who_says_it_and_what_every_source_does() -> N
             {"publisher": "Wired", "address": wired.address, "state": "read", "verdict": "supports"},
         ],
         "judge_id": "scripted-claims",
+        "blames": False,
     }
 
 
@@ -462,7 +543,7 @@ def test_without_a_judge_a_claim_is_as_before_but_says_it_was_not_checked() -> N
         {"evidence_id": "e2", "canonical_url": "https://wired.example/b", "content": {"summary": CAMERAS}},
         {"evidence_id": "e3", "canonical_url": "https://heise.example/c", "content": {"summary": SENSORS}},
     ]
-    claims, already = not_checked_claims(observations, {"e1", "e2"}, frozenset({words_of(CAMERAS)}))
+    claims, already = not_checked_claims(observations, {"e1", "e2"}, frozenset({words_of(CAMERAS)}), "en")
 
     assert already == 1
     (stored,) = claims
@@ -478,7 +559,12 @@ def test_without_a_judge_a_claim_is_as_before_but_says_it_was_not_checked() -> N
         "address": "https://www.verge.example/story",
         "sources": [],
         "judge_id": "",
+        "blames": False,
     }
+    blaming = [{**observations[0], "content": {"summary": BRIBE}}]
+    # Nobody can be asked, so this is what the words alone tell for sure.
+    ((stored,), _) = not_checked_claims(blaming, {"e1"}, frozenset(), "en")
+    assert stored.claim.provenance["proof"]["blames"] is True
 
 
 def _brief(*claims: tuple[str, ClaimInput], video: bool = True) -> Any:

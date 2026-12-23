@@ -47,6 +47,7 @@ class ClaimRecord(ClaimProof):
     supporting: int
     contradicting: int
     compared: NotRequired[bool]  # False when there were other sources, and nobody could tell what they say of it
+    blames: NotRequired[bool]  # it may say that somebody did something wrong, so only a person may keep it
 
 
 class CycleData(TypedDict, total=False):
@@ -118,6 +119,7 @@ class ReadProof(ClaimProof, total=False):
     """A stored proof as a `ClaimRecord` has it."""
 
     compared: bool
+    blames: bool
 
 
 def proof_of(stored: object) -> ReadProof:
@@ -138,7 +140,9 @@ def proof_of(stored: object) -> ReadProof:
         and all(isinstance(source, dict) for source in sources)
     )
     if not is_readable:
-        return ReadProof(label="not_checked", quote="", said_by="", published=None, address="", compared=False)
+        return ReadProof(
+            label="not_checked", quote="", said_by="", published=None, address="", compared=False, blames=False
+        )
     # The claim's own source stands first.
     others = [source.get("verdict") for source in cast(list[dict[str, object]], sources)[1:]]
     return ReadProof(
@@ -148,4 +152,5 @@ def proof_of(stored: object) -> ReadProof:
         published=cast(str | None, published),
         address=str(texts["address"]),
         compared=not others or any(verdict != "unchecked" for verdict in others),
+        blames=proof.get("blames") is True,
     )

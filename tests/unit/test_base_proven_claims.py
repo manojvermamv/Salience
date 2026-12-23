@@ -28,7 +28,7 @@ FORBIDDEN = "The page asks programs not to read it."
 TURNED_DOWN_BEFORE = "The only claims research found were turned down before, so there is nothing new to check."
 
 
-def proof(label: str = "one_source", *others: str) -> dict[str, Any]:
+def proof(label: str = "one_source", *others: str, blames: bool = False) -> dict[str, Any]:
     verge = {"publisher": "The Verge", "address": "https://verge.example/a", "state": "read", "verdict": "supports"}
     return {
         "label": label,
@@ -38,6 +38,7 @@ def proof(label: str = "one_source", *others: str) -> dict[str, Any]:
         "address": "https://verge.example/a",
         "sources": [verge, *({**verge, "publisher": f"Paper {n}", "verdict": v} for n, v in enumerate(others))],
         "judge_id": "j",
+        "blames": blames,
     }
 
 
@@ -200,10 +201,11 @@ def test_the_safety_rule_refuses_a_request_with_a_disputed_claim() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("blames", [False, True])
 @pytest.mark.parametrize("mode", ["draft", "autonomous", "sandbox_publish"])
-async def test_an_automated_goal_asks_a_person_about_claims_that_were_not_compared(mode: str) -> None:
+async def test_an_automated_goal_asks_a_person_about_claims_that_were_not_compared(mode: str, blames: bool) -> None:
     env = await build(mode)
-    env.evidence.add(WS, PROG, "Acme opened a plant.", proof=proof("not_checked"))
+    env.evidence.add(WS, PROG, "Acme opened a plant.", proof=proof("not_checked", blames=blames))
     cycle = await env.run()
 
     request = await env.request(cycle)
@@ -211,7 +213,9 @@ async def test_an_automated_goal_asks_a_person_about_claims_that_were_not_compar
     assert env.asked == []
     assert (await env.summaries(cycle))[-1] == "Waiting for a person to check the research claims."
     (claim,) = request.subject["claims"]  # type: ignore[typeddict-item]
-    assert claim["sources_say"] == "This was not compared with other sources. It is from The Verge, 21 December."
+    assert claim["sources_say"].startswith(
+        "This was not compared with other sources. It is from The Verge, 21 December."
+    )
 
 
 @pytest.mark.asyncio
@@ -227,6 +231,67 @@ async def test_a_claim_that_was_not_compared_needs_one_answer_from_a_person_and_
     cycle = await env.run()
     assert cycle.state == "completed"
     assert "The research claims were already checked by owner." in await env.summaries(cycle)
+
+
+BRIBE = "Moxley bribed two officers."
+CHECK_IT = "It may say that someone did something wrong, so check it before you keep it."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["draft", "autonomous", "sandbox_publish"])
+async def test_an_automated_goal_leaves_out_claims_that_blame_someone(mode: str) -> None:
+    env = await build(mode)
+    plain = env.evidence.add(WS, PROG, "Acme opened a plant.", proof=proof())
+    for text in (BRIBE, "Birch stole a design."):
+        env.evidence.add(WS, PROG, text, proof=proof(blames=True))
+    cycle = await env.run()
+
+    assert env.asked == [["Acme opened a plant."]] and env.evidence.verified == {plain}
+    events = await env.store.list_events(cycle.cycle_id)
+    (told,) = [event for event in events if event.kind == "claims_left_out"]
+    assert told.summary == "Left out 2 claims that may say someone did something wrong; only a person may keep those."
+    assert [left["text"] for left in told.detail["left_out"]] == [BRIBE, "Birch stole a design."]
+    summaries = [event.summary for event in events]
+    assert summaries.index(told.summary) == summaries.index("The evidence check was approved.") - 1
+
+
+@pytest.mark.asyncio
+async def test_an_automated_goal_left_with_claims_that_blame_someone_is_held_until_a_person_decides() -> None:
+    env = await build("draft")
+    claim_id = env.evidence.add(WS, PROG, BRIBE, proof=proof(blames=True))
+    cycle = await env.run()
+
+    assert (cycle.state, cycle.stage, env.asked) == ("held", "evidence_gate", [])
+    assert (await env.summaries(cycle))[-1] == (
+        "Left out one claim that may say someone did something wrong; only a person may keep it. No other claim was "
+        "left to use."
+    )
+    # The owner takes the check on, and is asked.
+    await env.store.set_mode(env.goal_id, "draft", {"evidence": "person"})
+    request = await env.request(await env.orch.resume(cycle.cycle_id, OWNER))
+    assert [claim["claim_id"] for claim in request.subject["claims"]] == [claim_id]  # type: ignore[typeddict-item]
+
+
+@pytest.mark.asyncio
+async def test_a_person_decides_about_a_claim_that_blames_someone() -> None:
+    env = await build("approval")
+    env.evidence.add(WS, PROG, BRIBE, proof=proof(blames=True))
+    cycle = await env.run()
+    (claim,) = (await env.request(cycle)).subject["claims"]  # type: ignore[typeddict-item]
+    assert claim["sources_say"] == f"One source says this: The Verge, 21 December. {CHECK_IT}"
+    assert not any("Left out" in summary for summary in await env.summaries(cycle))
+
+
+@pytest.mark.asyncio
+async def test_the_automated_reviewers_yes_does_not_keep_a_claim_that_blames_someone() -> None:
+    env = await build("draft")
+    claim_id = env.evidence.add(WS, PROG, BRIBE, proof=proof(blames=True))
+    await env.evidence.verify_claims(WS, PROG, [claim_id], "ai:fixture-approver")
+    assert (await env.request(await env.run())).approver_kind == "person"
+
+    await env.evidence.verify_claims(WS, PROG, [claim_id], "owner")
+    env.pipeline.propose_next(claim_id)
+    assert (await env.run()).state == "completed"
 
 
 @pytest.mark.asyncio
@@ -443,6 +508,8 @@ def test_a_record_of_reading_that_does_not_add_up_is_not_believed() -> None:
         ("one_source", {"said_by": "Acme Inc.", "published": "soon"}, "One source says this: Acme Inc."),
         ("disputed", {}, "Sources disagree about this."),
         ("not_checked", {"said_by": ""}, "This was not compared with other sources."),
+        ("one_source", {"blames": True}, f"One source says this: The Verge, 21 December. {CHECK_IT}"),
+        ("disputed", {"blames": True}, f"Sources disagree about this. {CHECK_IT}"),
     ],
 )
 def test_what_the_sources_do_is_one_plain_sentence(label: Any, changes: dict[str, Any], sentence: str) -> None:

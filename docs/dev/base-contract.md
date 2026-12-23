@@ -44,7 +44,62 @@ A reason with no sources is left out of the line. The last five hold the cycle a
 
 The event's detail has the whole record: the outcome, the counts (`found`, `about`, `not_about`, `unchecked`, `not_considered`), what the topic was taken to mean (`topic_meaning`), what judged the sources (`judge_id`) and up to 20 of the sources left out (`left_out`: title, address, verdict and what each is about). `content base cycle show` prints it under that timeline line, without control characters. Titles and subjects are outside text, so they never appear in the line itself. A goal that ends after research, and a run refused later or with nothing worth making, keeps its own line and has the same detail. A run without this record (the offline source, or a run from before sources were checked) says "Research finished." or is refused as described below.
 
-Why research proposed no claims follows the research plan status a video run records in its output (`research_plan_status`):
+### Claims from articles that were read
+
+When a program is set to judge claims (`CLAIM_JUDGE_COMMAND`, [the claim check](#run-it-on-a-mac-without-docker)), research that judged its sources takes its claims from the articles themselves:
+
+1. **Read.** It reads at most 8 of the articles about the topic, the most recent first, if `RESEARCH_READ_ARTICLES` is on. A page that asks programs not to read it, needs a login or a payment, or does not hold the whole article is not read, and supports nothing. With reading off, only a feed's own text of 400 characters or more counts.
+2. **Pick.** The judge points at up to 3 sentences of an article. A claim is one of those sentences, word for word: code looks for it in the stored text again, and drops it when it is not there. A headline is never a claim.
+3. **Count sources.** Articles that copy each other, come from one publisher or go back to the same agency, outlet or release count as one source.
+4. **Compare.** For up to 12 claims, the judge is shown the closest passages of the other sources (at most 8) and says whether each supports the claim, contradicts it or does neither. Then it is asked whether the claim says that somebody did wrong.
+
+Each claim gets a label:
+
+| Label | Meaning | A person reads, for example |
+| --- | --- | --- |
+| `confirmed` | Two or more sources that did not copy each other report it, and none that was compared contradicts it | "Two sources that do not copy each other say this. These words are from The Verge, 21 December." |
+| `one_source` | Only its own source reports it, as far as the judge could tell | "One source says this: The Verge, 21 December." When nobody could compare it, also "It could not be compared with the others." |
+| `disputed` | A source contradicts it, however many support it | It is never put to anybody |
+| `not_checked` | No program is set to compare claims, so it is the feed's own excerpt, as before | "This was not compared with other sources. It is from theverge.com." |
+
+**What `confirmed` does not mean: that the claim is true.** It means that two sources which did not copy each other report it, as judged by a small model with lists of words beside it. The last two sets of made-up pairs it was measured on had 40 each:
+
+| | First set | Second set |
+| --- | --- | --- |
+| 24 passages that only tell of a plan, a fear, a charge or hearsay, and so do not support the claim | 3 wrongly called support | 6 wrongly called support |
+| 16 passages that honestly support the claim | support seen in all 16 | support seen in 8, "neither" said of 8 |
+
+It called no honest support a contradiction in either. Two faults found with the second set were repaired afterwards; it has not been measured since. A missing `disputed` proves nothing either, since it misses many contradictions.
+
+**A claim that may say someone did something wrong** is never `confirmed`, whatever the judge says of the other sources, because a charge is too easily taken for the deed. The claim check is asked about each claim whether it says so. "Unsure" counts as yes, and so does no answer, so this also catches harmless claims. Such a claim stays `one_source`, always names who says it, and tells a person: "It may say that someone did something wrong, so check it before you keep it." Only a person may keep it. Where the gate is automated it is left out before the request is made: "Left out 2 claims that may say someone did something wrong; only a person may keep those." When nothing else is left, the cycle is held with that sentence and "No other claim was left to use." To decide about them yourself, set the goal's mode to `approval` (`content base goal mode GOAL_ID approval`), or keep its mode and put a person on this gate alone (`POST /goals/{id}/mode` with `{"mode": "draft", "overrides": {"evidence": "person"}}`), and resume the cycle.
+
+**Disputed claims** are left out for automated goals and for people alike, and the request says how many: "One more was left out, because sources disagree about it." A decision cannot name a single claim to keep yet, so a person cannot overrule this. A dispute stays: a later run that does not come across the source that contradicts the claim does not lift it.
+
+**Without a claim judge** nothing is read, and an automated goal asks a person about its claims, whatever its mode.
+
+An evidence request carries for each such claim, besides `claim_id`, `text`, `supporting` and `contradicting`: `label`, `quote` (the exact words in the article), `said_by` (the publisher, in its own words), `published`, `address`, and `sources_say` (the sentence above). `supporting` and `contradicting` count independent sources of the latest run that proposed the claim. The brief lists its claims under `supported_claims` with `id`, `text`, `said_by`, `label` and `address`. There `said_by` is empty when the claim is `confirmed`; anything else must be said with its source ("According to ...").
+
+After research, the timeline says what was read and found, from the run's output (`research_reading`):
+
+| What happened | Timeline line |
+| --- | --- |
+| All were read | "Read all 7 articles about the topic." |
+| Some were not | "Read 5 of the 7 articles about the topic. Two did not allow it." Other reasons: "one is only for subscribers", "one gave only its headline", "one could not be read" |
+| There were more than 8 | "4 more were not looked at." |
+| Some are one source | "The 5 count as 3 sources, because some copy another or go back to the same report." |
+| The judge failed on an article, or its time was up | "One could not be searched for claims." |
+| Claims were found | "Found 5 claims in them: 1 that independent sources confirm and 4 from one source only." |
+| A person had turned one down before | "One was left out, because a person turned it down before." |
+| Reading is off | "Reading articles is turned off, so only the feeds' own texts were used. 1 of the 7 was long enough." |
+| No claim judge is set | "No program is set to compare claims with other sources, so a person has to check them." |
+
+The first line's detail has the whole record: every article with its title, publisher, address, state and reason, and all the counts. When the articles gave no claims, the cycle is held at the gate with why: "None of the 7 articles about the topic could be read, so there were no claims to check.", "The articles were read, but the search for claims in them failed, so there were no claims to check.", "No sentence in the articles that were read states a fact about the topic by itself, so there were no claims to check." or "The only claims research found were turned down before, so there is nothing new to check."
+
+Reading and comparing take a few minutes on this Mac, and 6 at the most. What there was no time for is said and never counts as support.
+
+### Research without claims
+
+In other cases, why research proposed no claims follows the research plan status a video run records in its output (`research_plan_status`):
 
 - `topic_only`: "This cycle's research source cannot search for a video's topic, so there was no text to draft claims from." The offline fixture source gives this.
 - `no_findings`: "Research found nothing for this topic, so there were no claims to check." On Temporal, research that found nothing is refused with `video_research_no_findings`, so the cycle is held at the research step with this sentence instead, and the code is in the held event's detail.
@@ -60,10 +115,10 @@ The gate's holds (no claims, all or some claims missing, every claim turned down
 A person answering an evidence request may add `rejected_claim_ids`. Each id must be a claim in that request, and only evidence requests take them; otherwise the decision is refused with 422.
 
 - `approve` with ids: those claims are turned down, the rest approved. Turning every claim down this way is refused ("Approve at least one claim, or reject the request.").
-- `reject` with ids: those claims are turned down; the others go back to unchecked. The cycle ends `rejected`. The kept claims are asked again only when a later research run proposes them again: research on an ordinary topic does; a video intent's excerpt claims are usually new claims each run.
+- `reject` with ids: those claims are turned down; the others go back to unchecked. The cycle ends `rejected`. The kept claims are asked again only when a later research run proposes them again.
 - `reject` without ids: the cycle ends `rejected` and nothing is marked ("Nothing was marked; these claims are asked again only if later research finds them again.").
 
-A turned-down claim is final. Nobody is asked about it again, and no rule, AI reviewer or later research run can verify it. Only a person's rejection marks claims. Claims are marked when the person decides, not when the cycle next moves, so ending or stopping the cycle first, or a cycle parked and resumed in between, loses nothing. The timeline names the claims kept and turned down by their text. When none of the claims this cycle's research found is unchecked or verified, nothing is asked and the cycle is held at the evidence gate: "Every claim this cycle's research found was turned down." when all were turned down, "Every claim this cycle's research found was contradicted by its sources." when research found all of them contradicted, and "Every claim this cycle's research found was turned down or contradicted by its sources." for a mix. A contradicted claim is never asked about or verified either.
+A turned-down claim is final. Nobody is asked about it again, and no rule, AI reviewer or later research run can verify it. Research on judged sources knows it by its words alone: in every later cycle of the program, whatever article they come from and whatever the capitals, spaces and quotation marks, they are not proposed again. Only a person's rejection marks claims. Claims are marked when the person decides, not when the cycle next moves, so ending or stopping the cycle first, or a cycle parked and resumed in between, loses nothing. The timeline names the claims kept and turned down by their text. When none of the claims this cycle's research found is unchecked or verified, nothing is asked and the cycle is held at the evidence gate: "Every claim this cycle's research found was turned down." when all were turned down, "Every claim this cycle's research found was contradicted by its sources." when research found all of them contradicted, and "Every claim this cycle's research found was turned down or contradicted by its sources." for a mix. A contradicted claim is never asked about or verified either.
 
 ## The brief step
 
@@ -80,7 +135,7 @@ A cycle has one research run; the brief step fetches nothing again. It writes th
 - Stopping a goal or ending a cycle cancels open requests, starts no further stage, and asks a running research, creative or publication run to stop. A creative or publication run checks for that between its own stages, so a provider call already under way finishes its current stage first; unused reservations are then released. The timeline says "The creative step was asked to stop." and never claims the run stopped. `GET /status` lists it until it has.
 - If the request to stop cannot be sent, the cycle still stops, the error is logged, and the timeline says "The creative step could not be asked to stop; it may still be running." (or "The research step ...", "The publishing step ..."). `GET /status` lists it the same way until the run reads as ended. Stopping again (ending the cycle, stopping its goal or stop-all) asks again, and the timeline gets a line for each try. A request that went out is not repeated, so pressing more often adds nothing.
 - Stopping a goal ends every unfinished cycle of it, held ones included, and closes their budgets at once.
-- A research run asked to stop gives up what it is reading: the program that checks the sources is ended, usually within a few seconds, nothing it was given is stored, and the run ends as `cancelled`. When the reading is already done, the research stage in progress finishes, which takes moments, and no other starts, so evidence or a claim it was recording stays. A worker that is killed outright cannot end that program. The run still ends as `cancelled`, about 10 seconds later or once a worker is back, and the status goes quiet, but the program goes on until it ends by itself; its answer is not used. What the checking program costs, if anything, is in no budget.
+- A research run asked to stop gives up what it is reading: the program that checks the sources, or searches the articles for claims, is ended, usually within a few seconds, nothing it was given is stored, and the run ends as `cancelled`. In between, the research stage in progress finishes, which takes moments, and no other starts, so evidence or a claim it was recording stays. A worker that is killed outright cannot end that program. The run still ends as `cancelled`, about 10 seconds later or once a worker is back, and the status goes quiet, but the program goes on until it ends by itself; its answer is not used. What the checking program costs, if anything, is in no budget.
 - Stopping relies on one API process running the background runner. Steps on a cycle are serialised by a lock inside that process, so a stop waits for a step already under way; a runner in a second process could start a step the stop never waits for.
 - Creative work never starts from a brief without a verified claim.
 - A spending limit of zero means dry runs only. A real run needs a budget, and spends only from its cycle's own budget (see below).
@@ -204,6 +259,8 @@ If a command reports "No answer from the Salience API ... the request may have b
 
 Research on live feeds now needs a program that checks what sources are about. Until `RELEVANCE_JUDGE_COMMAND` names one, it uses none of them ([the topic check](self-hosting.md#the-topic-check)).
 
+Claims from judged sources now rest on articles that were read, and are compared with other sources. Until `CLAIM_JUDGE_COMMAND` names a program that does this ([the claim check](self-hosting.md#the-claim-check)), such claims are the feed's excerpts as before, and an automated goal stops at the evidence gate and asks a person about them. A claim approved before the upgrade is asked about once more, since it is now known by its words and not by its run.
+
 A cycle whose research ran before the upgrade keeps sources nobody judged: end it and start a new one. New research on an ordinary topic proposes a claim of its own, which rests only on sources that were judged. So a claim approved before the upgrade is asked about once more; one turned down stays turned down, and nobody is asked again.
 
 A research run already going at the upgrade is not cut short by a stop. It first finishes reading its sources, which can include running the checking program, and then ends as `cancelled`; that evidence stays, but it proposes no claim. The status lists it until then.
@@ -246,6 +303,8 @@ The worker it starts ([dev_local_worker.py](../../scripts/dev_local_worker.py)) 
 - `TEMPORAL_TARGET` and `MOCK_EFFECT_PROVIDER_URL`, and `OBJECT_STORE_ENDPOINT` when set, point at a loopback host.
 - `RESEARCH_RSS_FEED_URLS` and `RESEARCH_RSS_SEARCH_URLS` are empty, unless `SALIENCE_DEV_LIVE_RESEARCH` is `1`. Then every feed and search URL's host must be listed in `RESEARCH_ALLOWED_DOMAINS` (comma-separated). `SALIENCE_DEV_LIVE_RESEARCH` itself must be unset, `0` or `1`.
 - `RELEVANCE_JUDGE_COMMAND` is the absolute path of an executable file when any feed or search URL is set. It names the program that checks sources are about the topic; `up` fills it in when it is empty (see "The topic check" below).
+- `CLAIM_JUDGE_COMMAND`, when set, is the absolute path of an executable file. It names the program that takes claims out of articles and compares them; `up` fills it in when it is empty (see "The claim check" below).
+- `RESEARCH_READ_ARTICLES` is empty or `0`, unless `SALIENCE_DEV_LIVE_RESEARCH` is `1`.
 
 Live research is off by default; turning it on lets the stack send read-only GET requests to the listed hosts to fetch research text. The worker reads these settings only when it starts, so run `down` first if the stack is already up:
 
@@ -272,10 +331,12 @@ It asks one or two questions about each source and gives up on a question after 
 
 A goal without a video intent has no objective, so its niche alone decides the meaning. Write a niche that names the sense, such as "Jaguar cars" and not "Jaguar".
 
-To use another program, set `RELEVANCE_JUDGE_COMMAND` to its absolute path; `up` then builds nothing. Its input and output are described in [self-hosting](self-hosting.md#the-topic-check). It also has to do this:
+**The claim check.** With `CLAIM_JUDGE_COMMAND` empty, `up` also builds [tools/claim-judge](../../tools/claim-judge/main.swift), prints `claim check: <path>`, and turns reading articles on: `reading articles: on (the public pages that sources link to)`. The worker then asks the publishers' own sites for those pages, whichever they are, and not only the listed hosts. It asks over HTTPS only, never an address on a private network, keeps to each site's `robots.txt`, sends no cookies and calls itself `NewsReader/1.0`. Set `RESEARCH_READ_ARTICLES=0` to keep reading off: then there are claims only from feeds that carry whole articles. With a claim judge of your own, reading stays off until you set it to `1`. Without Xcode, `up` goes on without a claim check and says so (`claim check: none, so a person has to check every claim`). It uses the same model as the topic check, so what is said there about mistakes holds here too; what its labels are worth is described [above](#claims-from-articles-that-were-read).
+
+To use another program for the topic check, set `RELEVANCE_JUDGE_COMMAND` to its absolute path; `up` then builds nothing. Its input and output are described in [self-hosting](self-hosting.md#the-topic-check), those of the claim check [below it](self-hosting.md#the-claim-check). Either also has to do this:
 
 - **`--check`:** with this one argument it reads nothing, prints one plain line, and exits 0 if it could judge now or 1 if not. `up` runs it first, and stops with that line if it says no. Printing nothing counts as no.
-- **Time:** answer within the request's `time_budget_seconds`, now 40, and give `unchecked` for any source not reached. It is killed 3 seconds later, and then no source counts as checked.
+- **Time:** answer within the request's `time_budget_seconds`, and give `unchecked` for any source or passage not reached. It is killed 3 seconds later, and then nothing counts as checked.
 - **Failure:** if it cannot judge at all, exit non-zero with one plain line on stderr, which goes to the worker's log.
 - **Environment:** the worker gives it only `HOME`, `PATH`, `TMPDIR` and `LANG`, and `up` runs `--check` with the same four. A key or setting it needs must come from somewhere else, such as a file.
 
@@ -333,7 +394,7 @@ Then an `autonomous` goal on the same program, with nobody involved. Its researc
 
 - **Creative output.** The fixture API refuses real creative runs ("non-dry-run creative effects require an explicitly enabled worker policy"). The guard is deliberate and the base does not work around it. A goal with a spending limit above zero is parked with that reason. For a goal with a video intent, the creative step writes the production plan and then makes no video; the cycle is held with "The production plan is ready; this stack cannot yet check rendered shots against the video's intent, so it made no video." (`video_intent_production_unavailable` is in the held event's detail). Read the plan from the creative run ([creative projects](creative-projects.md#10-structured-video-intent-and-local-render)).
 - **Publication.** With no real creative run there is no ready package, so the publish gate and publication stage have not run against the live stack. Tests cover them with stand-in stages, plus a database test that the publish approval row matches what the publication stage looks up.
-- **Evidence quality.** The research stage's sources are untrusted, yet the stand-in reviewer approves the claims. Nothing is published or spent. With live research on, research makes read-only requests to the listed hosts, and the stand-in reviewer then approves real but unchecked excerpts, so the brief is still not fact-checked.
+- **Evidence quality.** The research stage's sources are untrusted, yet the stand-in reviewer approves the claims. Nothing is published or spent. With live research on, claims are exact words from articles that were read, and `said_by` names who says each one that no second source confirms. The brief is still not fact-checked: see what `confirmed` [does not mean](#claims-from-articles-that-were-read).
 
 ## Not in the base
 

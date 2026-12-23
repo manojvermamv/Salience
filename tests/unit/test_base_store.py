@@ -218,6 +218,7 @@ async def test_a_claims_proof_is_read_with_it() -> None:
         "label": "one_source", "quote": "Acme\u00a0opened a plant.", "said_by": "The Verge",
         "published": "2026-12-21T09:00:00+00:00", "address": "https://verge.example/a", "compared": True,
     }
+    assert records[proven]["blames"] is False
     # Another source was there, and nobody could tell what it says.
     assert records[alone]["compared"] is False
     assert "label" not in records[plain]

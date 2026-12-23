@@ -22,6 +22,7 @@ _SUBSCRIBERS = frozenset({
 })
 
 LEFT_OUT_AS_DISPUTED = "Sources disagree about it."
+LEFT_OUT_AS_BLAMING = "It may say that someone did something wrong."
 _TURNED_DOWN_BEFORE = "The only claims research found were turned down before, so there is nothing new to check."
 _NO_CLAIMS = "so there were no claims to check."
 
@@ -60,7 +61,12 @@ def no_claims_sentence(reading: ResearchReading) -> str | None:
 
 
 def sources_say(claim: ClaimRecord, now: datetime) -> str:
-    """Who says the claim, and what the other sources do to it."""
+    """Who says the claim, what the other sources do to it, and that it blames somebody when it does."""
+    careful = "It may say that someone did something wrong, so check it before you keep it."
+    return _joined(_support(claim, now), careful if claim.get("blames") else "")
+
+
+def _support(claim: ClaimRecord, now: datetime) -> str:
     who = _who(claim, now)
     label = claim["label"]
     if label == "disputed":
@@ -82,6 +88,13 @@ def left_out_sentence(count: int) -> str:
         return ""
     were, them = ("was", "it") if count == 1 else ("were", "them")
     return f"{_spelled(count)} more {were} left out, because sources disagree about {them}."
+
+
+def blaming_left_out_sentence(count: int) -> str:
+    """That claims which may say somebody did something wrong were not put to the automated reviewer."""
+    if count == 1:
+        return "Left out one claim that may say someone did something wrong; only a person may keep it."
+    return f"Left out {count} claims that may say someone did something wrong; only a person may keep those."
 
 
 def _read(reading: ResearchReading) -> str:

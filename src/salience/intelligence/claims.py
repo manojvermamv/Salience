@@ -132,14 +132,19 @@ def proven_claims(proven: Proven, evidence_ids: Mapping[int, str]) -> list[Claim
                 for source in claim.sources
             ],
             "judge_id": claim.judge_id,
+            "blames": claim.blames,
         }
+        own, *others = claim.sources
+        if claim.blames:
+            # That another source bears a charge out is not believed, so it is not counted either.
+            others = [source for source in others if source.verdict != "supports"]
         claims.append(ClaimVerifier().link(
             ClaimInput(fingerprint=claim_fingerprint(claim.text), text=claim.text, provenance={"proof": proof}),
             [
                 ClaimEvidence(
                     evidence_ids[source.article], relations[source.verdict], "unverified", "untrusted_external"
                 )
-                for source in claim.sources
+                for source in (own, *others)
                 if source.verdict in relations
             ],
         ))
@@ -147,12 +152,13 @@ def proven_claims(proven: Proven, evidence_ids: Mapping[int, str]) -> list[Claim
 
 
 def not_checked_claims(
-    observations: list[dict[str, Any]], evidence_ids: set[str], turned_down: AbstractSet[str],
+    observations: list[dict[str, Any]], evidence_ids: set[str], turned_down: AbstractSet[str], language: str,
 ) -> tuple[list[ClaimVerification], int]:
     """The excerpt claims of a run without a claim judge, which say that nobody compared them with other sources, and
     how many were left out because a person turned the same words down."""
     # Not above: workflows load this module, and must not load what asks for pages.
     from salience.research.articles import publisher_address
+    from salience.research.blame import names_a_wrong
 
     claims = []
     already = 0
@@ -168,13 +174,21 @@ def not_checked_claims(
             fingerprint=claim_fingerprint(proposal.claim.text),
             provenance={
                 **proposal.claim.provenance,
-                "proof": not_checked_proof(quote=excerpt["text"], said_by=_host(address), address=address),
+                "proof": not_checked_proof(
+                    quote=excerpt["text"],
+                    said_by=_host(address),
+                    address=address,
+                    # Without a judge nobody can be asked. A person has to check the claim whatever this says.
+                    blames=names_a_wrong(proposal.claim.text, language),
+                ),
             },
         )))
     return claims, already
 
 
-def not_checked_proof(*, quote: str = "", said_by: str = "", address: str = "") -> dict[str, Any]:
+def not_checked_proof(
+    *, quote: str = "", said_by: str = "", address: str = "", blames: bool = False
+) -> dict[str, Any]:
     """What is stored of a claim that nobody compared with other sources."""
     return {
         "label": "not_checked",
@@ -184,6 +198,7 @@ def not_checked_proof(*, quote: str = "", said_by: str = "", address: str = "") 
         "address": address,
         "sources": [],
         "judge_id": "",
+        "blames": blames,
     }
 
 
