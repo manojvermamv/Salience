@@ -39,6 +39,8 @@ _MOST_SENTENCES = 40
 _MOST_PICKED = 3
 _MOST_CLAIMS = 12
 _MOST_PASSAGES = 8
+# Of the words that contradict a claim. As much as the judge's own program is ever shown at once.
+_LONGEST_WORDS = 1_200
 # A passage that shares less of a claim's main words is about something else, and asking costs time that a closer one
 # needs. Of 78 passages written to support a claim in their own words, 77 share this much.
 _FEWEST_SHARED_WORDS = 2
@@ -354,7 +356,7 @@ async def _compared(
     for passage, verdict in zip(near, verdicts, strict=True):
         number = group[passage.article]
         if number not in by_source or _WEIGHT[verdict] < _WEIGHT[by_source[number].verdict]:
-            words = passage.text if verdict == "contradicts" else ""
+            words = _shortened(passage.text) if verdict == "contradicts" else ""
             by_source[number] = SourceVerdict(passage.article, verdict, words)
     others = sorted(by_source.values(), key=lambda source: source.article)
     said = {source.verdict for source in others}
@@ -371,6 +373,20 @@ async def _compared(
         sources=(SourceVerdict(candidate.article, "supports"), *others),
         judge_id=candidate.judge_id,
     )
+
+
+def _shortened(words: str) -> str:
+    """The words, or their beginning with a mark that shows the cut: after a whole sentence if there is one."""
+    if len(words) <= _LONGEST_WORDS:
+        return words
+    beginning = words[: _LONGEST_WORDS - 2]
+    kept = ""
+    for sentence in proof.sentences(beginning):
+        end = beginning.find(sentence, len(kept)) + len(sentence)
+        # The last one may be cut in the middle, or go on after its stop.
+        if end < len(beginning.rstrip()):
+            kept = beginning[:end]
+    return f"{(kept or beginning.rpartition(' ')[0] or beginning).rstrip()} …"
 
 
 async def _verdicts(judge: ClaimJudge, claim: str, passages: Sequence[str], seconds: float) -> Sequence[ClaimVerdict]:

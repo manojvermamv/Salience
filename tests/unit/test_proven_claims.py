@@ -300,6 +300,38 @@ async def test_a_date_that_cannot_be_true_counts_as_none() -> None:
 
 
 @pytest.mark.asyncio
+async def test_two_papers_that_give_themselves_the_same_name_are_still_one_source() -> None:
+    here = replace(article("times.example", PLANT), calls_itself="The Daily Times")
+    there = replace(article("dt.example", SAME), calls_itself="The Daily Times")
+    judge = ScriptedClaimJudge("opened a chip", bears=lambda claim, passage: "supports")
+    result = await proved(here, there, judge=judge)
+    assert (result.copies, [claim.label for claim in result.claims]) == (1, ["one_source"])
+
+
+@pytest.mark.asyncio
+async def test_the_words_that_contradict_a_claim_are_kept_short_whatever_judge_is_used() -> None:
+    long = OTHER.rstrip(".") + ", and so it went on" * 12_000 + "."
+    judge = ScriptedClaimJudge("opened a chip", bears=lambda claim, passage: "contradicts")
+    (claim,) = (await proved(article("The Verge", PLANT), article("Heise", long), judge=judge)).claims
+    words = claim.sources[1].words
+    assert 0 < len(words) <= 1_200 and words.removesuffix(" …") in long
+
+
+@pytest.mark.parametrize(
+    ("text", "kept"),
+    [
+        ("Short and whole.", "Short and whole."),
+        (f"The first sentence is finished. {'word ' * 400}end.", "The first sentence is finished. …"),
+        ("word " * 400, ("word " * 239).strip() + " …"),
+        ("x" * 5_000, "x" * 1_198 + " …"),
+    ],
+    ids=["short", "at a sentence", "at a word", "no space"],
+)
+def test_long_words_end_at_a_sentence_where_they_can(text: str, kept: str) -> None:
+    assert proving._shortened(text) == kept
+
+
+@pytest.mark.asyncio
 async def test_an_article_found_twice_is_read_once() -> None:
     verge = article("The Verge", PLANT)
     through_search = f"https://www.bing.com/news/apiclick.aspx?ref=x&url={verge.address.replace('/', '%2f')}&c=1"

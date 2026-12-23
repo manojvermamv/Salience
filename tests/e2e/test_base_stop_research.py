@@ -190,7 +190,9 @@ async def test_pressing_stop_again_reaches_a_run_the_first_stop_could_not(
 
         reply = await _stop_all(stack)
         assert reply["stopped"] == {"goals_stopped": 0, "cycles_stopped": 0, "failures": []}
-        assert [entry["sentence"] for entry in reply["status"]["working"]] == ["Researching; asked to stop just now."]
+        # The stop can reach the run before its status is read. The timeline below shows that it was asked again.
+        working = [entry["sentence"] for entry in reply["status"]["working"]]
+        assert working in ([], ["Researching; asked to stop just now."])
         async with asyncio.timeout(15):
             while not (await _status(stack))["all_quiet"]:
                 await asyncio.sleep(0.2)

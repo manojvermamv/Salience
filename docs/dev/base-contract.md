@@ -77,7 +77,7 @@ It called no honest support a contradiction in either. Two faults found with the
 
 **Without a claim judge** nothing is read, and an automated goal asks a person about its claims, whatever its mode.
 
-An evidence request carries for each such claim, besides `claim_id`, `text`, `supporting` and `contradicting`: `label`, `quote` (the exact words in the article), `said_by` (the publisher, in its own words), `published`, `address`, and `sources_say` (the sentence above). `supporting` and `contradicting` count independent sources of the latest run that proposed the claim. The brief lists its claims under `supported_claims` with `id`, `text`, `said_by`, `label` and `address`. There `said_by` is empty when the claim is `confirmed`; anything else must be said with its source ("According to ...").
+An evidence request carries for each such claim, besides `claim_id`, `text`, `supporting` and `contradicting`: `label`, `quote` (the exact words in the article), `said_by` (the publisher: the name its page gives, if that name stands in the site's own registered address, has at most 40 characters and names no wrong; otherwise the address without "www.", as for names with letters that an address cannot hold, such as 朝日新聞 or Libération), `published`, `address`, and `sources_say` (the sentence above). `supporting` and `contradicting` count independent sources of the latest run that proposed the claim. The brief lists its claims under `supported_claims` with `id`, `text`, `said_by`, `label` and `address`. There `said_by` is empty when the claim is `confirmed`; anything else must be said with its source ("According to ...").
 
 After research, the timeline says what was read and found, from the run's output (`research_reading`):
 
@@ -97,7 +97,7 @@ The first line's detail has the whole record: every article with its title, publ
 
 When more than 12 claims were found, the rest are left out and counted: "3 more were not looked at, because 12 is the most for one run."
 
-**A headline is never said as a fact.** For research on judged sources the brief, the package and so the script are about the goal's own topic (its niche), never a source's headline. Claims that were not kept stand in the brief for a person to read (`prohibited_claims`, `claim_review_queue`), and are not given to what writes the script.
+**A headline is never said as a fact.** For research on judged sources the brief, the package and so the script are about the goal's own topic (its niche), never a source's headline. There is one exception: without a claim judge, an ordinary goal's only claim quotes the headline ("External evidence may support the selected topic ..."). A person has to keep it, and once kept it is in the brief and the script. Claims that were not kept stand in the brief for a person to read (`prohibited_claims`, `claim_review_queue`), and are not given to what writes the script. Neither are source addresses, which often hold a headline.
 
 **Research from before claims were compared** goes to a person whatever the goal's mode: "This research did not compare its claims with other sources, so a person has to check them." The offline source is not affected.
 
@@ -267,7 +267,7 @@ Research on live feeds now needs a program that checks what sources are about. U
 
 Claims from judged sources now rest on articles that were read, and are compared with other sources. Until `CLAIM_JUDGE_COMMAND` names a program that does this ([the claim check](self-hosting.md#the-claim-check)), such claims are the feed's excerpts as before, and an automated goal stops at the evidence gate and asks a person about them. A claim approved before the upgrade is asked about once more, since it is now known by its words and not by its run.
 
-A cycle whose research ran before the upgrade keeps sources nobody judged: end it and start a new one. New research on an ordinary topic proposes a claim of its own, which rests only on sources that were judged. So a claim approved before the upgrade is asked about once more; one turned down stays turned down, and nobody is asked again.
+A cycle whose research ran before the upgrade keeps sources nobody judged: end it and start a new one. Also end a cycle of live research that had already passed its brief step, for example one that waits at the create gate or is held at the creative step: its brief may still have a source's headline as its topic. One that has not reached the brief step gets a brief about the goal's own topic. New research on an ordinary topic proposes a claim of its own, which rests only on sources that were judged. So a claim approved before the upgrade is asked about once more; one turned down stays turned down, and nobody is asked again.
 
 A research run already going at the upgrade is not cut short by a stop. It first finishes reading its sources, which can include running the checking program, and then ends as `cancelled`; that evidence stays, but it proposes no claim. The status lists it until then.
 

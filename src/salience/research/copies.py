@@ -51,7 +51,8 @@ def _publishers(article: Article) -> frozenset[str]:
     site of a news search would be "google", which many articles are about."""
     if article.state != "read" or not article.publisher:
         return frozenset()
-    return names_of_publisher(article.publisher, article.address)
+    # By the name it gives itself: two sites with the same one are taken for one, which is the safe mistake.
+    return names_of_publisher(article.calls_itself or article.publisher, article.address)
 
 
 def _shared(first: frozenset[tuple[str, ...]], second: frozenset[tuple[str, ...]]) -> float:

@@ -25,6 +25,7 @@ from salience.research.checked_client import client_to, is_public
 from salience.research.page_parser import tidy
 from salience.research.page_text import OTHER_STORY, Page, has_headline, read_page
 from salience.research.robots import MOST_BYTES, Rules, RulesTooLong, may_read, refuses_input, rules_for
+from salience.research.site_name import name_to_say
 
 __all__ = [
     "READER_NAME",
@@ -57,6 +58,8 @@ class Article:
     reason: str
     # The agency or company the page says its words come from.
     credit: str
+    # What the page calls itself, which can be anything: never shown or said. `publisher` is the name to use.
+    calls_itself: str = ""
 
 
 Resolve = Callable[[str], Awaitable[Sequence[str]]]
@@ -385,9 +388,7 @@ def _article(
     published_at: datetime | None = None,
 ) -> Article:
     if publisher is None:
-        # Some pages give an address as their name.
-        named = "" if "://" in page.publisher else page.publisher
-        publisher = named or _host(address).removeprefix("www.")
+        publisher = name_to_say(page.publisher, address)
     return Article(
         address=address,
         title=(tidy(title) or page.title)[:_LONGEST_TITLE],
@@ -398,14 +399,8 @@ def _article(
         sha256=sha256(page.text.encode()).hexdigest() if page.text else "",
         reason=page.reason,
         credit=page.credit,
+        calls_itself=page.publisher[:_LONGEST_PUBLISHER],
     )
-
-
-def _host(address: str) -> str:
-    try:
-        return urlsplit(address).hostname or ""
-    except ValueError:
-        return ""
 
 
 def believable_date(date: str, now: datetime) -> datetime | None:

@@ -168,7 +168,7 @@ class CreativeActivities:
             "claim_ids": brief["claim_ids"],
             "evidence_ids": brief["evidence_ids"],
             "brief_content": _for_writers(brief["content"]),
-            "supported_claims": brief.get("supported_claims"),
+            "supported_claims": _without_addresses(brief.get("supported_claims")),
             "target_format": "short_video",
             "target_duration_seconds": 30,
         }
@@ -1014,9 +1014,19 @@ def _retry_after_seconds(value: str | None) -> int | None:
 
 
 def _for_writers(content: dict[str, Any]) -> dict[str, Any]:
-    """The brief without the claims that were not kept. They are there for a person to read; what a writer is not
-    given, it cannot say."""
-    return {key: value for key, value in content.items() if key not in ("prohibited_claims", "claim_review_queue")}
+    """The brief without the claims that were not kept and without addresses. They are there for a person to read; what
+    a writer is not given, it cannot say."""
+    given = {key: value for key, value in content.items() if key not in ("prohibited_claims", "claim_review_queue")}
+    if "supported_claims" in given:
+        given["supported_claims"] = _without_addresses(given["supported_claims"])
+    return given
+
+
+def _without_addresses(claims: list[dict[str, Any]] | None) -> list[dict[str, Any]] | None:
+    """An address often holds the headline. Who says a claim is in `said_by`."""
+    if claims is None:
+        return None
+    return [{key: value for key, value in claim.items() if key != "address"} for claim in claims]
 
 
 def _stage_run_id(run: CanonicalRun, stage: str) -> str:

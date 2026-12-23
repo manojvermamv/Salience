@@ -432,6 +432,23 @@ async def test_a_claim_that_was_not_kept_is_not_given_to_the_writers() -> None:
 
 
 @pytest.mark.asyncio
+async def test_the_writers_get_who_says_a_claim_but_no_address() -> None:
+    paper = article("The Verge", PLANT, address="https://verge.example/alan-moxley-bribed-two-officers")
+    async with _stack(paper, judge=ScriptedClaimJudge("opened a chip")) as stack:
+        cycle = await _cycle(stack, "draft", video=False)
+        assert cycle["state"] == "completed", _said(cycle)
+        given = await asyncio.to_thread(
+            _one,
+            "SELECT r.input_payload FROM agent_runs r JOIN agent_versions v ON v.id = r.agent_version_id"
+            " WHERE r.content_program_id = %s AND v.agent_id = 'writer_agent'",
+            stack.program_id,
+        )
+        for claims in (given["supported_claims"], given["brief_content"]["supported_claims"]):
+            assert [(claim["said_by"], "address" in claim) for claim in claims] == [("The Verge", False)]
+        assert "moxley" not in str(given)
+
+
+@pytest.mark.asyncio
 async def test_a_step_that_fails_while_storing_starts_over_and_stores_nothing_twice(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
