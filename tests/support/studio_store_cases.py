@@ -794,7 +794,9 @@ class MoneyCases:
         await world.store.start_begun(take.take_id)
         await world.store.job_started(take.take_id, "job-1")
         endings = (ready(120_000), ready(120_000), ready(200_000), failed(), ready(120_000), failed(0))
-        ended = await asyncio.gather(*(world.store.take_ended(take.take_id, ending, job_id="job-1") for ending in endings))
+        ended = await asyncio.gather(
+            *(world.store.take_ended(take.take_id, ending, job_id="job-1") for ending in endings)
+        )
 
         assert len({(done.state, done.charged_micros) for done in ended}) == 1
         assert await world.committed(video) == ended[0].charged_micros
