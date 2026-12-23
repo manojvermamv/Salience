@@ -383,7 +383,8 @@ async def test_only_a_person_keeps_a_claim_that_blames_someone() -> None:
     judge = ScriptedClaimJudge("Moxley", "opened a chip")
     async with _stack(paper, judge=judge) as stack:
         automated = await _cycle(stack, "draft")
-        assert "Left out one claim that may say someone did something wrong; only a person may keep it." in _said(automated)
+        left_out = "Left out one claim that may say someone did something wrong; only a person may keep it."
+        assert left_out in _said(automated)
         brief = (await stack.http.get(f"/v1/intelligence/briefs/{automated['outputs']['brief_id']}")).json()
         assert brief["content"]["required_claims"] == [PLANT]
         # A word that nearly always means a wrong is enough; only of the other claim the judge was asked.

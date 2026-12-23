@@ -510,10 +510,22 @@ def test_a_record_of_reading_that_does_not_add_up_is_not_believed() -> None:
 @pytest.mark.parametrize(
     ("label", "changes", "sentence"),
     [
-        ("confirmed", {"supporting": 2}, "Two sources that do not copy each other say this. These words are from The Verge, 21 December."),
-        ("confirmed", {"supporting": 3, "published": None}, "Three sources that do not copy each other say this. These words are from The Verge."),
+        (
+            "confirmed",
+            {"supporting": 2},
+            "Two sources that do not copy each other say this. These words are from The Verge, 21 December.",
+        ),
+        (
+            "confirmed",
+            {"supporting": 3, "published": None},
+            "Three sources that do not copy each other say this. These words are from The Verge.",
+        ),
         ("one_source", {"published": "2025-01-02T09:00:00+00:00"}, "One source says this: The Verge, 2 January 2025."),
-        ("one_source", {"compared": False}, "One source says this: The Verge, 21 December. It could not be compared with the others."),
+        (
+            "one_source",
+            {"compared": False},
+            "One source says this: The Verge, 21 December. It could not be compared with the others.",
+        ),
         ("one_source", {"said_by": "Acme Inc.", "published": "soon"}, "One source says this: Acme Inc."),
         ("disputed", {}, "Sources disagree about this."),
         ("not_checked", {"said_by": ""}, "This was not compared with other sources."),

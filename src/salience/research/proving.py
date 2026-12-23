@@ -103,8 +103,8 @@ class ProvenClaim:
     sources: tuple[SourceVerdict, ...]
     judge_id: str
     # Whether it may say that somebody did something wrong; also true when nobody could tell. Judges take a charge or
-    # hearsay for the deed too often, so no judge's word confirms such a claim, and only a person may keep it. A disputed
-    # claim is offered to nobody, so nobody is asked about it.
+    # hearsay for the deed too often, so no judge's word confirms such a claim, and only a person may keep it. A
+    # disputed claim is offered to nobody, so nobody is asked about it.
     blames: bool = False
 
 

@@ -716,17 +716,18 @@ class IntelligenceActivities:
         verification_status, confidence = await reconcile_claim_status(
             self._state.repository, claim_id, claim.claim.verification_status, claim.claim.confidence
         )
-        shown = {key: claim.claim.provenance[key] for key in ("source_excerpts", "proof") if key in claim.claim.provenance}
-        if "proof" in shown and (verification_status, claim.claim.verification_status) != ("contradicted", "unverified"):
+        provenance = claim.claim.provenance
+        was_disputed = verification_status == "contradicted" and claim.claim.verification_status != "contradicted"
+        if "proof" in provenance and not was_disputed:
             # What contradicted the claim in an earlier run stays its proof when this one did not come across it.
-            await self._state.repository.record_proof(claim_id, claim.claim.provenance)
+            await self._state.repository.record_proof(claim_id, provenance)
         return {
             "id": claim_id,
             "fingerprint": claim.claim.fingerprint,
             "text": claim.claim.text,
             "verification_status": verification_status,
             "confidence": confidence,
-            **({"provenance": claim.claim.provenance} if shown else {}),
+            **({"provenance": provenance} if "source_excerpts" in provenance or "proof" in provenance else {}),
         }
 
     @activity.defn(name="salience.intelligence.brief")

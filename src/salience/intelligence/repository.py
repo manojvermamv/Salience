@@ -351,7 +351,8 @@ class IntelligenceRepository:
     async def record_proof(self, claim_id: str, provenance: dict[str, Any]) -> None:
         """Replace what an earlier run found about the claim, which `record_claim` leaves as it is. Who checked the
         claim stays."""
-        found = {key: provenance[key] for key in ("proof", "evidence_relations", "source_excerpts") if key in provenance}
+        kinds = ("proof", "evidence_relations", "source_excerpts")
+        found = {kind: provenance[kind] for kind in kinds if kind in provenance}
         await self._thread_no_result(
             "UPDATE claims SET provenance = provenance || %s::jsonb, updated_at = CURRENT_TIMESTAMP WHERE id = %s",
             (_json(found), claim_id),
