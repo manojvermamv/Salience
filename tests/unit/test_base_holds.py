@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from salience.base.contracts import STAGES, Stage
-from salience.base.holds import WAITS, Cause, Hold, cause_of, gave_up, next_try, trying_again
+from salience.base.holds import LONGEST_WAIT, WAITS, Cause, Hold, cause_of, gave_up, is_due, next_try, trying_again
 from salience.base.orchestrator import NO_FINDINGS_REASON, VIDEO_INTENT_PRODUCTION_UNAVAILABLE
 from salience.workflows.intelligence import STOPPED_RESPONDING, TOOK_TOO_LONG, relevance_refusal
 from salience.workflows.publication import _PUBLIC_DENIAL_REASONS
@@ -64,6 +64,14 @@ def test_a_wait_is_real_time_also_when_the_clocks_change() -> None:
 def test_a_time_without_a_zone_is_refused() -> None:
     with pytest.raises(ValueError, match="time zone"):
         next_try(FEEDS, 0, datetime(2026, 12, 23, 13, 20))
+
+
+def test_a_try_is_due_at_its_time_and_when_only_a_wrong_clock_can_have_set_it() -> None:
+    longest = timedelta(seconds=LONGEST_WAIT)
+    assert is_due(NOW, NOW)
+    assert not is_due(NOW + timedelta(seconds=1), NOW)
+    assert not is_due(NOW + longest, NOW)
+    assert is_due(NOW + longest + timedelta(seconds=1), NOW)
 
 
 # --- What a person reads
@@ -122,10 +130,6 @@ def test_nothing_is_said_to_have_been_tried_that_was_not(cause: Cause) -> None:
         ("research", TOOK_TOO_LONG, "passing"),
         ("research", STOPPED_RESPONDING, "passing"),
         ("research", "run_overdue", "passing"),
-        ("research", "service_unreachable", "passing"),
-        ("evidence_gate", "service_unreachable", "passing"),
-        ("create_gate", "service_unreachable", "passing"),
-        ("publish_gate", "service_unreachable", "passing"),
         ("publish_gate", "place_busy", "passing"),
         ("research", "no_judge", "needs_setup"),
         ("research", "feeds_not_usable", "needs_setup"),
@@ -181,7 +185,7 @@ def test_what_only_the_owner_can_settle(stage: Stage, code: str) -> None:
 
 
 @pytest.mark.parametrize("stage", STAGES)
-@pytest.mark.parametrize("code", [None, "", "internal_error", "never_heard_of", "Passing"])
+@pytest.mark.parametrize("code", [None, "", "internal_error", "service_unreachable", "never_heard_of", "Passing"])
 def test_what_is_not_known_is_for_the_owner(stage: Stage, code: str | None) -> None:
     assert cause_of(stage, code) == "needs_owner"
 
