@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 from typing import Literal, Protocol
 
 from salience.base import policy
-from salience.base.contracts import Actor, Approval, Gate, Goal, GoalSpec, subject_digest
+from salience.base.contracts import Actor, Approval, ApproverKind, Gate, Goal, GoalSpec, subject_digest
 from salience.base.payloads import Subject, subject_claims
 from salience.base.store import BaseStore, Conflict, EvidencePort, utcnow
 
@@ -36,7 +36,9 @@ Rule = Callable[[GoalSpec, Subject], str | None]
 
 def evidence_rule(spec: GoalSpec, subject: Subject) -> str | None:
     claims = subject_claims(subject)
-    if not claims or any(c.get("supporting", 0) < 1 or c.get("contradicting", 0) != 0 for c in claims):
+    if not claims or any(
+        c.get("supporting", 0) < 1 or c.get("contradicting", 0) != 0 or c.get("label") == "disputed" for c in claims
+    ):
         return "A claim has no supporting source, or a source contradicts it."
     return None
 
@@ -103,11 +105,23 @@ class ApprovalService:
         self._rules = rules
         self._clock = clock
 
-    async def open(self, goal: Goal, cycle_id: str, gate: Gate, subject: Subject, summary: str) -> Approval:
+    async def open(
+        self,
+        goal: Goal,
+        cycle_id: str,
+        gate: Gate,
+        subject: Subject,
+        summary: str,
+        *,
+        approver: ApproverKind | None = None,
+    ) -> Approval:
+        """`approver` "person" asks a person whatever the goal's mode says. Nothing else about it can be changed."""
         spec = goal.spec
         kind = policy.approver_for(spec.mode, gate, spec.overrides)
         if kind is None:
             raise ValueError(f"mode {spec.mode} has no {gate} gate")
+        if approver == "person":
+            kind = "person"
         approval = await self._store.create_approval(
             workspace_id=spec.workspace_id,
             cycle_id=cycle_id,

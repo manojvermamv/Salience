@@ -15,9 +15,11 @@ from salience.api.dependencies import (
     ControlIntelligenceRun,
     ControlPlane,
     ControlPublicationRun,
+    ResearchReading,
     ResearchRelevance,
     research_claim_ids,
     research_plan_status,
+    research_reading,
     research_relevance,
 )
 from salience.base import policy
@@ -28,6 +30,13 @@ from salience.base.budgets import (
     GoalBudgetSetAside,
     GoalBudgetUnavailable,
     GoalBudgetUsedUp,
+)
+from salience.base.claim_sentences import (
+    LEFT_OUT_AS_DISPUTED,
+    left_out_sentence,
+    no_claims_sentence,
+    reading_lines,
+    sources_say,
 )
 from salience.base.contracts import (
     STAGES,
@@ -585,8 +594,9 @@ class Orchestrator:
             return self._held(cycle, data, "Research found nothing worth making.", checked)
         data["opportunity_id"] = opportunities[0]
         data["first_brief_id"] = run.output.get("content_brief_id")
+        read = _reading_events(research_reading(run.output))
         if policy.last_stage(spec.mode) == "research":
-            return self._to(
+            ended, events = self._to(
                 cycle,
                 data,
                 state="ended_at_ceiling",
@@ -595,7 +605,8 @@ class Orchestrator:
                 notify=True,
                 detail=checked,
             )
-        return self._to(
+            return ended, [*read, *events]
+        finished, events = self._to(
             cycle,
             data,
             stage="evidence_gate",
@@ -603,6 +614,7 @@ class Orchestrator:
             summary=_research_finished_sentence(relevance),
             detail=checked,
         )
+        return finished, [*events, *read]
 
     async def _brief(self, cycle: Cycle, data: CycleData) -> Step:
         """Write the brief from the research run's own claims as they were checked; nothing is researched again.
@@ -753,6 +765,7 @@ class Orchestrator:
         approver = policy.approver_for(spec.mode, gate, spec.overrides)
         if approver is None:
             return self._mode_gone(cycle, data)
+        left_out: Detail = {}
         if gate == "evidence":
             # Only this cycle's research claims are checked here: they are the claims its brief is written from.
             found = await self._research_claims(spec, data)
@@ -761,17 +774,29 @@ class Orchestrator:
             if isinstance(found, _NoClaims):
                 # Nothing to check or write from: held here with why, like the other holds above and below.
                 return self._held(cycle, data, found.sentence)
-            claims = [_view(c) for c in found if c["verification_status"] == "unverified"]
-            verified = [c for c in found if c["verification_status"] == "verified"]
+            now = self._clock()
+            unchecked = [c for c in found if c["verification_status"] == "unverified" and not _is_disputed(c)]
+            claims = [_view(c, now) for c in unchecked]
+            verified = [c for c in found if c["verification_status"] == "verified" and not _is_disputed(c)]
             if found and not claims and not verified:
                 # Research found claims, but none can be checked or used: nothing to ask, nothing to write.
                 return self._held(cycle, data, _none_usable_sentence(found))
+            if any(_needs_a_person(c) for c in unchecked + verified):
+                approver = "person"
+            # Those that came without a proof were never compared, so nothing is said of them.
+            disputed = [c for c in found if _is_disputed(c) and "label" in c]
+            if disputed:
+                left_out = {
+                    "left_out": [{"text": _short(c["text"]), "why": LEFT_OUT_AS_DISPUTED} for c in disputed]
+                }
             if approver == "person":
-                automated = _automated(verified)
+                automated = _automated(verified, now)
                 if not claims and not automated:
                     return self._continue_to_brief(cycle, data, verified)
                 subject: Subject = EvidenceSubject(claims=claims + automated)
                 summary = _person_evidence_summary(len(claims), len(automated))
+                if disputed:
+                    summary = f"{summary} {left_out_sentence(len(disputed))}"
             elif claims:
                 subject = EvidenceSubject(claims=claims)
                 summary = f"Check the {len(claims)} claims research found before a brief is written."
@@ -815,7 +840,7 @@ class Orchestrator:
             summary = "Allow the finished video to be published."
         approval = await self._reusable_approval(cycle, data, gate, subject_digest(subject), approver)
         if approval is None:
-            approval = await self._approvals.open(goal, cycle.cycle_id, gate, subject, summary)
+            approval = await self._approvals.open(goal, cycle.cycle_id, gate, subject, summary, approver=approver)
         else:
             approval = await self._approvals.review_pending(approval, goal)
         cycle = replace(cycle, pending_approval_id=approval.approval_id)
@@ -828,7 +853,7 @@ class Orchestrator:
                 kind="approval_requested",
                 summary=WAITING_SENTENCES[gate] if needs_person else "Waiting for the automated reviewer.",
                 notify=True,
-                detail={"gate": gate, "approval_id": approval.approval_id},
+                detail={"gate": gate, "approval_id": approval.approval_id, **left_out},
             )
         return await self._on_decision(cycle, goal, data, approval)
 
@@ -1020,29 +1045,53 @@ def _short(text: str, limit: int = 80) -> str:
     return text if len(text) <= limit else text[:limit] + "…"
 
 
-def _view(claim: ClaimRecord) -> ClaimView:
-    """A claim as an evidence request lists it, with its real counts."""
-    return ClaimView(
+def _is_disputed(claim: ClaimRecord) -> bool:
+    """Whether a source contradicts the claim. Such a claim is never put to anybody, and never used."""
+    return claim["verification_status"] == "contradicted" or claim.get("label") == "disputed"
+
+
+def _needs_a_person(claim: ClaimRecord) -> bool:
+    """Whether nothing compared the claim with other sources and no person has checked it: an automated reviewer sees
+    no more than its words."""
+    return claim.get("label") == "not_checked" and not _checked_by_person(claim["reviewed_by"])
+
+
+def _view(claim: ClaimRecord, now: datetime) -> ClaimView:
+    """A claim as an evidence request lists it, with its real counts, and its proof when it has one."""
+    view = ClaimView(
         claim_id=claim["claim_id"],
         text=claim["text"],
         supporting=claim["supporting"],
         contradicting=claim["contradicting"],
     )
+    if "label" in claim:
+        view.update({
+            "label": claim["label"],
+            "quote": claim["quote"],
+            "said_by": claim["said_by"],
+            "published": claim["published"],
+            "address": claim["address"],
+            "sources_say": sources_say(claim, now),
+        })
+    return view
 
 
-def _automated(verified: list[ClaimRecord]) -> list[ClaimView]:
+def _automated(verified: list[ClaimRecord], now: datetime) -> list[ClaimView]:
     """Verified claims that no person checked, shaped as evidence-request claims with real counts."""
     return [
-        ClaimView(
-            claim_id=c["claim_id"],
-            text=c["text"],
-            supporting=c["supporting"],
-            contradicting=c["contradicting"],
-            previously_reviewed_by=c["reviewed_by"],
-        )
+        {**_view(c, now), "previously_reviewed_by": c["reviewed_by"]}
         for c in verified
         if not _checked_by_person(c["reviewed_by"])
     ]
+
+
+def _reading_events(reading: ResearchReading | None) -> list[NewEvent]:
+    """The timeline's lines about what research read and found. The whole record goes in the first one's detail."""
+    if reading is None:
+        return []
+    read, *found = reading_lines(reading)
+    detail = {"stage": "research", **reading.model_dump(mode="json")}
+    return [NewEvent("articles_read", read, detail), *(NewEvent("claims_found", line) for line in found)]
 
 
 def _research_finished_sentence(relevance: ResearchRelevance | None) -> str:
@@ -1129,14 +1178,17 @@ def _no_source_refusal_sentence(output: Mapping[str, object], relevance: Researc
 
 
 def _no_claims_sentence(output: Mapping[str, object]) -> str:
-    """Why the research run proposed no claims: it used no source it found, or what its research plan status says."""
+    """Why the research run proposed no claims: it used no source it found, what it read gave none, or what its
+    research plan status says."""
     unused = _no_source_used_sentence(research_relevance(output))
-    return unused or _NO_CLAIMS_SENTENCES.get(research_plan_status(output), NO_NEW_CLAIMS_SENTENCE)
+    reading = research_reading(output)
+    unread = no_claims_sentence(reading) if reading is not None else None
+    return unused or unread or _NO_CLAIMS_SENTENCES.get(research_plan_status(output), NO_NEW_CLAIMS_SENTENCE)
 
 
 def _none_usable_sentence(found: list[ClaimRecord]) -> str:
     """Why none of the research run's claims (none unchecked or verified) can be checked or used."""
-    statuses = {c["verification_status"] for c in found}
+    statuses = {"contradicted" if _is_disputed(c) else c["verification_status"] for c in found}
     if "contradicted" not in statuses:
         return EVERY_RESEARCH_CLAIM_TURNED_DOWN
     if "rejected" not in statuses:
