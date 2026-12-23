@@ -20,7 +20,8 @@ DRY_RUN = "This is a dry run, so nothing is paid for."
 
 
 class NotEnoughLeft(Exception):
-    """A paid take cannot be started: there is no money for it, or its run may not spend any. `str()` is for a person."""
+    """A paid take cannot be started: there is no money for it, or its run may not spend any. `str()` is a sentence
+    for a person."""
 
 
 class TakeMoney(Protocol):

@@ -9,13 +9,21 @@ import pytest
 
 from salience.studio.bench import Held, Step
 from salience.studio.contracts import Character, Job, VoiceOrder
-from salience.studio.production import Line, Production, SetVoice, VideoSettings
+from salience.studio.production import (
+    SAYS_THE_WORDS,
+    ChooseTake,
+    Line,
+    Production,
+    SetVoice,
+    Take,
+    VideoSettings,
+)
 from salience.studio.voices import laid_out, speak
 from salience.studio.writing import ScriptClaim
 from support.studio_bench import bench, step
 from support.studio_clips import needs_ffmpeg
 from support.studio_productions import DOLLAR, production
-from support.studio_standins import Voice, Writer, says_no
+from support.studio_standins import Ear, Voice, Writer, says_no
 from support.studio_tools import PAID
 
 pytestmark = [pytest.mark.asyncio, needs_ffmpeg]
@@ -27,7 +35,8 @@ CAST = (Character(character_id="maya", name="Maya", looks="a welder"),)
 class World:
     def __init__(self, folder: Path, *voices: Voice) -> None:
         self.voices = voices or (Voice(),)
-        self.bench = bench(folder, [*self.voices, Writer()], claims=CLAIMS)
+        self.ear = Ear()
+        self.bench = bench(folder, [*self.voices, self.ear, Writer()], claims=CLAIMS)
 
     async def begin(self, limit: int | None = None, **changes: Any) -> Step:
         defaults: dict[str, Any] = {
@@ -144,6 +153,67 @@ async def test_a_paid_voice_is_held_and_charged(tmp_path: Path) -> None:
     letters = sum(len(line.text) for line in video.lines)
     assert [take.charge_is_estimate for take in await at.takes()] == [True] * 4
     assert await at.store.left_micros(video.production_id) == DOLLAR - 100 * letters
+
+
+# --- Whether the words are heard
+
+
+def checked(take: Take) -> tuple[str, str]:
+    found = next(check for check in take.checks if check.name == SAYS_THE_WORDS)
+    return found.status, found.says
+
+
+async def test_a_line_that_is_heard_otherwise_is_spoken_once_more(tmp_path: Path) -> None:
+    world = World(tmp_path)
+    slips = iter(["This arm has welded before.", "This arm has never welded before."])
+    world.ear.mishears = lambda said: next(slips) if said.startswith("This arm") else said
+    at = await world.begin()
+    await speak(at)
+    first, second, *others = await at.takes()
+    assert (first.state, first.part) == ("refused", "line:one")
+    assert checked(first) == (
+        "fail",
+        "“this arm has never welded before” is heard as “this arm has welded before”: "
+        "a word like “not” is lost or added.",
+    )
+    assert (second.state, second.part) == ("ready", "line:one")
+    assert {checked(take)[0] for take in (second, *others)} == {"pass"}
+
+
+async def test_after_a_second_time_a_person_is_told_what_was_heard(tmp_path: Path) -> None:
+    world = World(tmp_path)
+    world.ear.mishears = lambda said: said.replace("never", "")
+    at = await world.begin()
+    with pytest.raises(Held) as held:
+        await speak(at)
+    assert str(held.value).startswith("Line 1 was spoken 2 times and not heard as it is written. “this arm has never")
+    assert len(world.voices[0].orders) == 2
+    # Whoever listens to it can say that it is right all the same.
+    video, takes = await at.video(), await at.takes()
+    await at.store.change(
+        video.production_id,
+        expected_revision=video.revision,
+        changes=[ChooseTake(take_id=takes[0].take_id)],
+        changed_by="owner",
+    )
+    await speak(at)
+    assert len(world.voices[0].orders) == 5
+
+
+async def test_a_line_that_nobody_can_listen_to_now_is_left_to_the_finished_file(tmp_path: Path) -> None:
+    world = World(tmp_path)
+
+    async def cannot(order: Any) -> Job:
+        return says_no("It knows no such language.")
+
+    world.ear.hook = cannot
+    at = await world.begin()
+    await speak(at)
+    takes = await at.takes()
+    assert [take.state for take in takes] == ["ready"] * 4
+    assert checked(takes[0]) == (
+        "not_checked", "It was not checked whether it says the words. It knows no such language."
+    )
 
 
 # --- Speech that has to fit

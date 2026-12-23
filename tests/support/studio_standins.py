@@ -34,6 +34,7 @@ from support.studio_clips import ffmpeg, png
 from support.studio_tools import FREE
 
 READ_AT = datetime(2026, 12, 23, tzinfo=UTC)
+SAID: dict[str, str] = {}  # by take, what the stand-in voice spoke, since its sounds are only tones
 
 
 class StandIn:
@@ -142,6 +143,7 @@ class Voice(StandIn):
         return Plan(options=(Option(settings={"voice": order.voice or self.voice}, price_micros=price),))
 
     async def make(self, order: VoiceOrder, option: Option, key: str, out_dir: Path) -> Job:
+        SAID[key] = order.text
         words = order.text.split()
         each = 1000 / self.rate / order.speed
         path = out_dir / "speech.wav"
@@ -273,17 +275,21 @@ class Eye(StandIn):
 
 
 class Ear(StandIn):
-    """Hears what a test tells it to."""
+    """Hears in a finished video what a test tells it to, and in a single take what was spoken, unless `mishears` says
+    something else for those words."""
 
     ability = "ear"
 
     def __init__(self, *args: Any, **card: Any) -> None:
         super().__init__(*args, **card)
         self.hears = ""
+        self.mishears: Callable[[str], str] = lambda said: said
 
     async def make(self, order: EarOrder, option: Option, key: str, out_dir: Path) -> Job:
         assert order.sound.is_file()
-        return Job(job_id=key, state="done", answer={"text": self.hears, "language": order.language})
+        said = SAID.get(order.sound.stem.removeprefix("take-"))
+        text = self.hears if said is None else self.mishears(said)
+        return Job(job_id=key, state="done", answer={"text": text, "language": order.language})
 
 
 class Titles(StandIn):

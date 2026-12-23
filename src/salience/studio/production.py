@@ -784,12 +784,12 @@ def timeline(production: Production, takes: Sequence[Take], *, fps: int = 30, sp
     least = [needs(spoken, 0) for spoken in over]
     if sum(least) > total:
         faster = range(101, _FASTEST_SPEECH_PERCENT + 1)
-        speed = next((percent for percent in faster if sum(needs(s, 0, percent) for s in over) <= total), None)
+        fits = next((percent for percent in faster if sum(needs(s, 0, percent) for s in over) <= total), None)
         return Timeline(
             fps,
             why_not=f"With at least {SHORTEST_SHOT_SECONDS} seconds for each shot, what is said needs "
             f"{_at_least(sum(least), fps)} seconds, but the video lasts {lasts} seconds.",
-            speed_to_fit=speed / 100 if speed is not None else None,
+            speed_to_fit=fits / 100 if fits is not None else None,
         )
     kept = [current_take(production, shot_part(shot.shot_id), takes) for shot in shots]
     lengths = [None if take is None or take.seconds is None else int(round(take.seconds * fps, 6)) for take in kept]

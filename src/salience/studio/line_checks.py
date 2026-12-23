@@ -26,7 +26,8 @@ MOST_CLAIMS = 12  # that a writer takes at once
 async def line_fault(
     step: Step, video: Production, line: ScriptLine, claims: Sequence[BriefClaim], folder: Path
 ) -> str | None:
-    """What is wrong with one line, as a sentence, or None. `line.claims` counts `claims`, all of the brief's, from 1."""
+    """What is wrong with one line, as a sentence, or None. `claims` are all of the brief, and `line.claims` counts them
+    from 1."""
     if not all(1 <= number <= len(claims) for number in line.claims):
         return "It rests on a claim that is not in the brief."
     mine = [claims[number - 1] for number in line.claims]

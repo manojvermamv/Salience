@@ -10,18 +10,20 @@ from pathlib import Path
 
 from salience.creative.production_plan import build_video_production_plan
 from salience.studio.bench import Held, SaysNo, Step, Trouble
-from salience.studio.contracts import Character, Check, EarOrder
+from salience.studio.contracts import Character, Check
+from salience.studio.ears import written_down
 from salience.studio.edit.checks import check_master
-from salience.studio.edit.ffmpeg import EditFailed, reading
+from salience.studio.edit.ffmpeg import EditFailed
 from salience.studio.edit.measure import pictures
 from salience.studio.eyes import Seen, harm_check, look_at, prove
 from salience.studio.finish import NOTE, Assembly, assembled, current_render, edit_list
-from salience.studio.hearing import MOST_DIFFERENT, difference
+from salience.studio.hearing import compared, difference
 from salience.studio.jobs import cut_to_a_sentence
 from salience.studio.orders import put_off
 from salience.studio.production import MUSIC, ConfirmCharacters, Production, Render, shot_part
 from salience.studio.rights import why_not_usable
 from salience.studio.swapped import all_answered, as_planned
+from salience.studio.voices import told_apart
 
 # Which findings answer each thing that a goal can require.
 _ANSWERS: dict[str, tuple[str, ...]] = {
@@ -70,7 +72,7 @@ async def inspect(step: Step) -> Render:
                 *actions,
                 *_from_the_clips(assembly, harm_check(seen) if seen else None),
                 await _characters(step, assembly, path, folder),
-                await _speech(step, assembly.video, path, folder),
+                await _speech(step, assembly, path, folder),
                 _captions(assembly),
                 _rights(assembly),
                 *_music(assembly),
@@ -246,24 +248,32 @@ async def _same_everywhere(
 # --- What is heard
 
 
-async def _speech(step: Step, video: Production, path: Path, folder: Path) -> Check:
-    name, script = "speech_is_the_script", " ".join(line.text for line in video.lines)
-    if not script:
+async def _speech(step: Step, assembly: Assembly, path: Path, folder: Path) -> Check:
+    """Whether every line is heard as it was written. The shots, and with them the lines, can have been moved, so the
+    lines are taken in the order in which they are spoken."""
+    name = "speech_is_the_script"
+    lines = {line.line_id: (number, line) for number, line in enumerate(assembly.video.lines, 1)}
+    spoken = [lines[place.line_id] for place in assembly.laid.places.lines]
+    if not spoken:
         return _finding(name, True, "Nobody speaks in this video.")
     await step.pulse.doing("Checking the finished video: listening to it.")
-    sound = folder / "sound.wav"
-    plain = ["-map", "0:a:0", "-ac", "1", "-ar", "48000", "-c:a", "pcm_s16le"]
-    await step.media.run([*reading(path), *plain, sound], hard_seconds=300)
     try:
-        job = await step.ask(EarOrder(sound=sound, language=video.intent.language), video.settings, folder)
+        text = await written_down(step, assembly.video, path, folder, "sound")
     except SaysNo as no:
         return _finding(name, None, f"What is said could not be written down. {no}", "ear")
-    heard = (job.answer or {}).get("text")
-    if not isinstance(heard, str):
-        return _finding(name, None, "What is said could not be written down.", "ear")
-    share = difference(script, heard)
-    says = f"{share:.0%} of the words are heard otherwise than they are in the script."
-    return _finding(name, share <= MOST_DIFFERENT, says, "ear")
+    script = [line.text for _, line in spoken]
+    wrong, by_a_person = [], []
+    for (number, line), heard in zip(spoken, compared(script, text), strict=True):
+        if heard.fault is not None and line.chosen is not None:
+            by_a_person.append(str(number))
+        elif heard.fault is not None:
+            wrong.append(f"Line {number}: {told_apart(heard)}")
+    if wrong:
+        return _finding(name, False, " ".join(wrong), "ear")
+    says = f"Every line is heard as it is written. {difference(' '.join(script), text):.0%} of all words are not."
+    if by_a_person:
+        says = f"Line {' and '.join(by_a_person)} was heard otherwise, but a person chose the take of it."
+    return _finding(name, True, says, "ear")
 
 
 def _captions(assembly: Assembly) -> Check:

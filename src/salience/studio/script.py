@@ -138,7 +138,7 @@ async def _script(
         whole = given.model_copy(update={"actions": tuple(shot.wanted for shot in answer.shots)})
         lines = _fair(_in_the_claims_words(whole, claims, language).lines, claims)
     if not lines:
-        raise Held("None of the brief's claims can be told in this video: each is too long, or unfair when it is alone.")
+        raise Held("None of the brief's claims can be told here: each is too long, or only fair beside one that is.")
     headline = await _headline(step, video, answer.headline, claims, folder)
     return answer.model_copy(update={"lines": lines, "headline": headline})
 
@@ -204,7 +204,8 @@ def _each_in_its_own(
 ) -> list[ScriptLine]:
     """A line for each of these claims that no line tells yet. One that is too long for a line is not told."""
     known = {number for line in told for number in line.claims}
-    texts = {number: own_words(claims[number - 1], language) for number in dict.fromkeys(numbers) if number not in known}
+    left = (number for number in dict.fromkeys(numbers) if number not in known)
+    texts = {number: own_words(claims[number - 1], language) for number in left}
     return [
         ScriptLine(text=text, claims=(number,), shot=shot)
         for number, text in texts.items()

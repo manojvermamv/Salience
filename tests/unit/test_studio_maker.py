@@ -177,7 +177,7 @@ def _judges_no_picture(world: World, patch: pytest.MonkeyPatch) -> None:
 @pytest.mark.parametrize(
     ("spoil", "check", "requirement", "status", "says"),
     [
-        (_hears_other_words, "speech_is_the_script", "audio_and_language", "fail", "of the words are heard otherwise"),
+        (_hears_other_words, "speech_is_the_script", "audio_and_language", "fail", "is heard as “something else"),
         (_hears_nothing_usable, "speech_is_the_script", "audio_and_language", "not_checked", "could not be written"),
         (_judges_no_picture, "actions_in_order", "action_coverage", "not_checked", "could not be judged"),
         (_sees_one_action_only, "actions_in_order", "action_coverage", "fail", "A person checks the weld"),

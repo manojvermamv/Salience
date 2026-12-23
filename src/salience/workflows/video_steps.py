@@ -170,7 +170,8 @@ class VideoActivities:
     @activity.defn(name="salience.video.follow_up")
     async def follow_up(self, production_id: str) -> bool:
         """Whether any job of the video still goes on."""
-        return await self._step("follow_up", VideoRequest(production_id, "make"), self._maker.follow_up, has_a_run=False)
+        request = VideoRequest(production_id, "make")
+        return await self._step("follow_up", request, self._maker.follow_up, has_a_run=False)
 
     @activity.defn(name="salience.video.complete")
     async def complete(self, ending: VideoEnding) -> VideoResult:

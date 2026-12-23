@@ -6,17 +6,31 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from salience.studio.bench import Held, Step, Trouble, nobody_can
+from salience.studio.bench import Held, SaysNo, Step, Trouble, nobody_can
 from salience.studio.contracts import Check, Job
+from salience.studio.ears import written_down
 from salience.studio.edit.ffmpeg import FileRefused
 from salience.studio.edit.sound import measure_sound
 from salience.studio.orders import DEFAULT_VOICE, rules_of, still_to_pay, voice_order, voices_of
-from salience.studio.production import NARRATOR, Line, Production, Take, Timeline, line_part, timeline
+from salience.studio.production import (
+    NARRATOR,
+    SAYS_THE_WORDS,
+    Line,
+    Production,
+    Take,
+    Timeline,
+    line_part,
+    timeline,
+)
 from salience.studio.router import Choice
+from salience.studio.search import shortened
+from salience.studio.hearing import Heard, compared
+from salience.studio.jobs import cut_to_a_sentence
 from salience.studio.line_checks import check_lines
 from salience.studio.takes import Verdict, make_take, part_made
 
 FASTEST = 1.12  # faster speech sounds hurried
+_SPOKEN_AT_MOST = 2  # how often a line that is heard otherwise is spoken, before a person is asked
 
 
 async def speak(step: Step) -> Production:
@@ -38,6 +52,11 @@ async def speak_line(step: Step, video: Production, number: int) -> None:
     part = line_part(line.line_id)
 
     async def attempt(takes: Sequence[Take], failed: Sequence[Take]) -> None:
+        misheard = [take for take in failed if _said_otherwise(take)]
+        if len(misheard) >= _SPOKEN_AT_MOST:
+            raise Held(
+                f"Line {number} was spoken {len(misheard)} times and not heard as it is written. {misheard[-1].reason}"
+            )
         async with step.scratch() as folder:
             ((tool_id, voice),) = voices_of(video, line.speaker).items()
             order = voice_order(video, line, voice)
@@ -70,8 +89,36 @@ async def judge_line(step: Step, video: Production, take: Take, path: Path, job:
         return _not_heard("It cannot be read as sound.")
     if heard.loudness is None:
         return _not_heard("Nothing can be heard in it.")
-    check = Check(name="is_heard", status="pass", says=f"It is {heard.seconds:.1f} seconds of sound.", by="ffmpeg")
-    return Verdict(True, seconds=heard.seconds, words=job.words, checks=(check,))
+    sound = Check(name="is_heard", status="pass", says=f"It is {heard.seconds:.1f} seconds of sound.", by="ffmpeg")
+    words = await _says_the_words(step, video, take, path)
+    # What could not be listened to now is listened to in the finished file.
+    good, why = words.status != "fail", words.says if words.status == "fail" else ""
+    return Verdict(good, why, seconds=heard.seconds, words=job.words, checks=(sound, words))
+
+
+async def _says_the_words(step: Step, video: Production, take: Take, path: Path) -> Check:
+    assert take.order.ability == "voice"
+    try:
+        async with step.scratch() as folder:
+            text = await written_down(step, video, path, folder, f"take-{take.take_id}")
+    except (SaysNo, Held) as error:
+        says = cut_to_a_sentence(f"It was not checked whether it says the words. {error}")
+        return Check(name=SAYS_THE_WORDS, status="not_checked", says=says, by="ear")
+    (heard,) = compared([take.order.text], text)
+    if heard.fault is None:
+        return Check(name=SAYS_THE_WORDS, status="pass", says="Its words are heard as they are written.", by="ear")
+    return Check(name=SAYS_THE_WORDS, status="fail", says=cut_to_a_sentence(told_apart(heard)), by="ear")
+
+
+def _said_otherwise(take: Take) -> bool:
+    return any(check.name == SAYS_THE_WORDS and check.status == "fail" for check in take.checks)
+
+
+def told_apart(heard: Heard) -> str:
+    """What was meant and what was heard, for a person."""
+    if not heard.heard:
+        return f"Nothing is heard of “{shortened(heard.meant, 300)}”."
+    return f"“{shortened(heard.meant, 150)}” is heard as “{shortened(heard.heard, 150)}”: {heard.fault}."
 
 
 def _not_heard(why: str) -> Verdict:

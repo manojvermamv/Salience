@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from salience.studio.hearing import MOST_DIFFERENT, difference, spoken_words
+from salience.studio.hearing import compared, difference, spoken_words
 
 
 @pytest.mark.parametrize(
@@ -20,6 +20,9 @@ from salience.studio.hearing import MOST_DIFFERENT, difference, spoken_words
         ("It’s Maya's arm", "its mayas arm"),
         ("three, four and five", "3 4 and 5"),
         ("twenty and ten", "20 and 10"),
+        ("The fifth arm of May 1st", "the 5th arm of may first"),
+        ("Two thirds of them, and one half", "2/3 of them and 1/2"),
+        ("It doesn’t stop and cannot rest", "it does not stop and can not rest"),
     ],
 )
 def test_the_same_words_in_another_spelling(one: str, other: str) -> None:
@@ -34,8 +37,61 @@ def test_how_much_differs() -> None:
     assert difference(script, script + " and then some more words") == pytest.approx(5 / 9)
     assert difference("", "somebody speaks") == 1
     assert difference("", "") == 0
-    assert difference(script, "the robot learned to weld") > MOST_DIFFERENT
+    assert difference(script, "the robot learned to weld") > 0.4
+
+
+NUMBER, NOT = "another number is heard", "a word like “not” is lost or added"
+LINE = "The robot arm learned to weld in forty hours and does not need a person beside it."
+
+
+@pytest.mark.parametrize(
+    ("heard", "fault"),
+    [
+        ("the robot arm learned to weld in 40 hours and doesn't need a person beside it", None),
+        ("the robot arm learnt to weld in 40 hours and does not need a parson beside it", None),
+        ("the robot arm learned two weld in 40 hours and does not need a person beside it", None),
+        ("the robot arm learned to weld in fourteen hours and does not need a person beside it", NUMBER),
+        ("the robot arm learned to weld in hours and does not need a person beside it", NUMBER),
+        ("the robot arm learned to weld in 40 hours and does need a person beside it", NOT),
+        ("the robot arm never learned to weld in 40 hours and does not need a person", NOT),
+        (
+            "a red car drives to a town in 40 hours and does not need a person beside it",
+            "6 of its 17 words are heard otherwise",
+        ),
+        ("", NUMBER),
+    ],
+)
+def test_what_makes_a_line_another_one(heard: str, fault: str | None) -> None:
+    (line,) = compared([LINE], heard)
+    assert line.fault == fault
+
+
+def test_every_line_is_compared_by_itself() -> None:
+    """In a long script one whole line is a small share of all words."""
+    lines = [LINE, "The plant in Leeds uses twelve arms.", "It never stops.", LINE]
+    heard = f"{LINE} The people of Leeds like their old town. It never stops, never. {LINE} And more."
+    assert difference(" ".join(lines), heard) < 0.35
+    one, two, three, four = compared(lines, heard)
+    assert [line.fault for line in (one, four)] == [None, None]
+    assert (two.meant, two.heard) == ("the plant in leeds uses 12 arms", "the people of leeds like their old town")
+    assert two.fault == NUMBER and three.fault == NOT
+    assert compared([], "somebody speaks") == [] and compared(["Hello."], "")[0].heard == ""
 
 
 def test_scripts_without_spaces_are_compared_letter_by_letter() -> None:
     assert difference("机器人焊接车门", "机器人焊接车") == pytest.approx(1 / 7)
+
+
+@pytest.mark.parametrize(
+    ("line", "heard"),
+    [
+        ("Der Roboter braucht keine Pause.", "Der Roboter braucht eine Pause."),
+        ("Le robot ne s'arrête pas.", "Le robot s'arrête."),
+        ("El robot no para.", "El robot para."),
+        ("Il robot non si ferma.", "Il robot si ferma."),
+        ("O robô não para.", "O robô para."),
+    ],
+)
+def test_a_lost_not_is_found_in_every_language_of_a_video(line: str, heard: str) -> None:
+    assert compared([line], heard)[0].fault == NOT
+    assert compared([line], line)[0].fault is None

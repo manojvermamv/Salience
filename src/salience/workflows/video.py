@@ -116,7 +116,8 @@ async def _execute(name: str, argument: Any) -> Any:
                 cancellation_type=workflow.ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
             )
         except ActivityError as error:
-            if is_cancelled_exception(error) or (isinstance(error.cause, ApplicationError) and error.cause.non_retryable):
+            is_final = isinstance(error.cause, ApplicationError) and error.cause.non_retryable
+            if is_final or is_cancelled_exception(error):
                 raise
             if _was_lost(error.cause):
                 lost += 1
