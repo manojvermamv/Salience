@@ -6,7 +6,8 @@ build_deployable_worker) but skips the publication launch-lock check, and refuse
 start unless everything it would touch is a loopback fixture service. The one
 exception is opt-in: with SALIENCE_DEV_LIVE_RESEARCH=1 it also accepts RSS research
 feeds whose hosts are listed in RESEARCH_ALLOWED_DOMAINS, given a program in
-RELEVANCE_JUDGE_COMMAND that checks sources are about the topic.
+RELEVANCE_JUDGE_COMMAND that checks sources are about the topic. With
+RESEARCH_READ_ARTICLES=1 it also reads the public pages that those sources link to.
 Exit code 2 means a refused configuration.
 """
 import asyncio
@@ -67,6 +68,8 @@ def _research_problems(environ: Mapping[str, str]) -> list[str]:
             for name in feeds
             if environ.get(name, "").strip()
         )
+        if environ.get("RESEARCH_READ_ARTICLES", "").strip() not in ("", "0"):
+            problems.append("RESEARCH_READ_ARTICLES must be empty or 0 unless SALIENCE_DEV_LIVE_RESEARCH=1")
         return problems
     # Matched as written, as the fetcher does; the URL host arrives lowercased.
     allowed = {
@@ -97,10 +100,10 @@ def _research_problems(environ: Mapping[str, str]) -> list[str]:
             "RELEVANCE_JUDGE_COMMAND must name the program that checks sources are about the topic "
             "when SALIENCE_DEV_LIVE_RESEARCH=1"
         )
-    elif judge and not (
-        os.path.isabs(judge) and os.path.isfile(judge) and os.access(judge, os.X_OK)
-    ):
-        problems.append("RELEVANCE_JUDGE_COMMAND must be an absolute path to an executable file")
+    for name in ("RELEVANCE_JUDGE_COMMAND", "CLAIM_JUDGE_COMMAND"):
+        judge = environ.get(name, "")
+        if judge and not (os.path.isabs(judge) and os.path.isfile(judge) and os.access(judge, os.X_OK)):
+            problems.append(f"{name} must be an absolute path to an executable file")
     return problems
 
 
@@ -161,6 +164,7 @@ async def _run() -> None:
         repository=w.IntelligenceRepository(url),
         # Private helper, called the same way run_worker calls it.
         agents=w._intelligence_agent_service(settings),
+        **w._claim_tools(settings),
     )
     creative_state = w.CreativeWorkflowState(
         store=w.CanonicalJobStore(url),

@@ -14,7 +14,7 @@ import subprocess
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 from uuid import UUID, uuid4
 
 import httpx
@@ -53,6 +53,8 @@ from salience.agents.fixtures import fixture_agent_service
 from salience.creative.repository import CreativeRepository
 from salience.governance.cost_repository import CostReservationRepository
 from salience.intelligence.repository import IntelligenceRepository
+from salience.research.articles import ArticleReader
+from salience.research.claim_judge import CommandClaimJudge
 from salience.research.relevance import CommandRelevanceJudge
 from salience.research.rss import ConfiguredRssResearchConnector
 from salience.workflows.persistence import CanonicalJobStore
@@ -152,6 +154,7 @@ async def run_worker() -> None:
         store=CanonicalJobStore(settings.database_url),
         repository=IntelligenceRepository(settings.database_url),
         agents=_intelligence_agent_service(settings),
+        **_claim_tools(settings),
     )
     creative_state = CreativeWorkflowState(
         store=CanonicalJobStore(settings.database_url),
@@ -826,6 +829,22 @@ def _intelligence_agent_service(settings: Settings):
         ),
         research_source_label="configured-rss",
     )
+
+
+def _claim_tools(settings: Settings) -> dict[str, Any]:
+    """What takes claims out of articles and compares them; nothing when research is offline or no judge is set."""
+    if not (settings.research_rss_feed_urls or settings.research_rss_search_urls):
+        return {}
+    if settings.claim_judge_command is None:
+        logger.warning(
+            "CLAIM_JUDGE_COMMAND is not set, so no article is read and no claim is compared with other sources: a "
+            "person has to check every claim"
+        )
+        return {}
+    return {
+        "claim_judge": CommandClaimJudge(settings.claim_judge_command),
+        "article_reader": ArticleReader() if settings.research_read_articles else None,
+    }
 
 
 def main() -> None:
