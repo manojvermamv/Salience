@@ -212,6 +212,7 @@ def build_deployable_worker(
         intelligence.fail,
         intelligence.packages,
         intelligence.claims,
+        intelligence.prove,
         intelligence.brief,
     ]
     if project_host is not None:

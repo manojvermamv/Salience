@@ -10,9 +10,10 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import NAMESPACE_URL, uuid5
@@ -31,7 +32,15 @@ from temporalio.worker import Worker
 
 from salience.agents.execution import AgentInvocation, AgentService
 from salience.intelligence.contracts import FetchInput, OpportunityInput, SignalInput, SourceInput
-from salience.intelligence.claims import ClaimEvidence, ClaimVerification, ClaimVerifier, propose_excerpt_claims
+from salience.intelligence.claims import (
+    ClaimEvidence,
+    ClaimVerification,
+    ClaimVerifier,
+    not_checked_claims,
+    not_checked_proof,
+    propose_excerpt_claims,
+    proven_claims,
+)
 from salience.intelligence.briefs import ContentBriefAssembler
 from salience.intelligence.contracts import ClaimInput, PackageEvaluationInput, PackageInput
 from salience.intelligence.packages import PackageEvaluator, StrategicPackageGenerator
@@ -39,8 +48,16 @@ from salience.intelligence.repository import IntelligenceRepository
 from salience.intelligence.scoring import OpportunityRanker
 from salience.intelligence.video_intent import VideoIntent
 from salience.intelligence.signals import CanonicalSignal, SignalDeduplicator, SignalSupport, normalize_fetched_source
+from salience.research.claim_words import words_of
 from salience.research.contracts import FetchedSource, without_url_secrets
 from salience.workflows.persistence import CanonicalJobStore, CanonicalRun
+
+with workflow.unsafe.imports_passed_through():
+    # Only activities use these. They ask for pages and run programs, so they are not loaded again for every workflow.
+    from salience.research.articles import Article
+    from salience.research.claim_judge import ClaimJudge
+    from salience.research.proving import FoundSource, Proven, ReadsArticles, prove
+    from salience.research.relevance import RelevanceTopic
 
 
 INTELLIGENCE_WORKFLOW_TYPE = "IntelligenceLoopWorkflow"
@@ -51,6 +68,8 @@ FAILURE_RECORDED_PATCH = "intelligence-failure-recorded-v1"
 RELEVANCE_REFUSAL_PATCH = "research-relevance-refusal-v1"
 # Runs started before this patch let the stage in progress finish when they are asked to stop, and replay that way.
 RESEARCH_STOP_PATCH = "research-stop-v1"
+# Runs started before this patch take their claims from the feed's own excerpts, and replay that way.
+PROVEN_CLAIMS_PATCH = "research-proven-claims-v1"
 # Fetching reads the sources and has them judged, which takes a while; the heartbeats show it is still going, so a
 # worker that died is noticed long before the time is up.
 FETCH_TIMEOUT_SECONDS = 120
@@ -58,6 +77,8 @@ FETCH_HEARTBEAT_TIMEOUT_SECONDS = 10
 FETCH_HEARTBEAT_SECONDS = 3
 # A stop reaches a fetch in the answer to a heartbeat, so a worker sends each one instead of saving them up.
 HEARTBEAT_THROTTLE = timedelta(seconds=FETCH_HEARTBEAT_SECONDS)
+# Reading the articles and comparing what they say ends by itself before this.
+PROVE_TIMEOUT_SECONDS = 360
 TOOK_TOO_LONG = "it took too long"
 STOPPED_RESPONDING = "its worker stopped responding"
 # What Temporal's SDK gives as the message of a failure that had none.
@@ -103,6 +124,8 @@ class IntelligenceLoopResult:
     research_plan_status: str | None = None
     # Which sources were about the topic, as the research agent recorded it; None when none was judged.
     research_relevance: dict[str, Any] | None = None
+    # What was read of those sources and what came of it; None for a run whose sources nobody judged.
+    research_reading: dict[str, Any] | None = None
 
 
 @dataclass
@@ -113,6 +136,10 @@ class IntelligenceWorkflowState:
     crash_at: str | None = None
     crash_reached: asyncio.Event = field(default_factory=asyncio.Event)
     crashed: bool = False
+    # Without a judge, claims are the feed's own excerpts and say that nobody compared them.
+    claim_judge: ClaimJudge | None = None
+    # Without a reader, no page is asked for: only what the feeds hold counts.
+    article_reader: ReadsArticles | None = None
 
 
 class IntelligenceActivities:
@@ -548,6 +575,11 @@ class IntelligenceActivities:
             claims = [await self._persist_claim(run, proposal) for proposal in proposals]
             await self._checkpoint("claims.review_required")
             return {**payload, "claims": claims}
+        record = await self._persist_claim(run, await self._topic_claim(run, payload))
+        await self._checkpoint("claims.linked")
+        return {**payload, "claims": [record]}
+
+    async def _topic_claim(self, run: CanonicalRun, payload: dict[str, Any]) -> ClaimVerification:
         # An ordinary topic's claim is one row, which gathers the evidence of every run that proposes it.
         identity = {"topic": payload["selected_opportunity"]["topic"], "kind": "research"}
         if payload.get("research_relevance") and not await self._state.repository.claim_turned_down(
@@ -556,7 +588,7 @@ class IntelligenceActivities:
             # A run whose sources were judged has a row of its own, so that none of its evidence, and no approval
             # resting on it, is from before sources were judged. A person's no does carry over: it is final.
             identity["sources"] = "judged"
-        claim = ClaimVerifier().link(
+        return ClaimVerifier().link(
             ClaimInput(
                 fingerprint=_hash(identity),
                 text=(
@@ -574,9 +606,96 @@ class IntelligenceActivities:
                 for observation in payload["observations"]
             ],
         )
-        record = await self._persist_claim(run, claim)
-        await self._checkpoint("claims.linked")
-        return {**payload, "claims": [record]}
+
+    @activity.defn(name="salience.intelligence.prove")
+    async def prove(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Take the claims of a run whose sources were judged from the articles themselves, and compare them."""
+
+        with _heartbeating():
+            return await self._prove(payload)
+
+    async def _prove(self, payload: dict[str, Any]) -> dict[str, Any]:
+        run = await self._run()
+        texts = await self._state.repository.turned_down_texts(str(run.content_program_id))
+        turned_down = frozenset(map(words_of, texts))
+        if self._state.claim_judge is None:
+            proposals, reading = await self._not_checked(run, payload, turned_down)
+        else:
+            intent = _video_intent(payload)
+            proven = await prove(
+                RelevanceTopic(
+                    payload["niche"], intent.objective if intent else "", intent.language if intent else "en"
+                ),
+                [_found_source(observation) for observation in payload["observations"]],
+                judge=self._state.claim_judge,
+                reader=self._state.article_reader,
+                turned_down=turned_down,
+            )
+            await _end_if_asked_to_stop()
+            evidence_ids = {
+                place: await self._record_article(run, article, payload["observations"][proven.found[place]])
+                for place, article in enumerate(proven.articles)
+                if article.state == "read"
+            }
+            proposals = proven_claims(proven, evidence_ids)
+            reading = _reading(proven, from_pages=self._state.article_reader is not None)
+        claims = [await self._persist_claim(run, proposal) for proposal in proposals]
+        labels = Counter(
+            # A contradiction that an earlier run found still holds.
+            "disputed" if claim["verification_status"] == "contradicted" else claim["provenance"]["proof"]["label"]
+            for claim in claims
+        )
+        reading |= {label: labels[label] for label in ("confirmed", "one_source", "disputed", "not_checked")}
+        await self._checkpoint("claims.proven")
+        return {**payload, "claims": claims, "research_reading": reading}
+
+    async def _not_checked(
+        self, run: CanonicalRun, payload: dict[str, Any], turned_down: frozenset[str]
+    ) -> tuple[list[ClaimVerification], dict[str, Any]]:
+        """The claims as they are without a judge. No page is read, since nobody could take a claim out of it."""
+        if "video_intent" in payload:
+            evidence_ids = set(payload["selected_package"]["content"].get("research_evidence_ids", []))
+            proposals, already = not_checked_claims(payload["observations"], evidence_ids, turned_down)
+        else:
+            topic, already = await self._topic_claim(run, payload), 0
+            proof = {"proof": not_checked_proof()}
+            proposals = [replace(topic, claim=replace(topic.claim, provenance={**topic.claim.provenance, **proof}))]
+        nothing_read = Proven((), (), 0, 0, 0, already, ())
+        return proposals, {**_reading(nothing_read, from_pages=False), "has_judge": False}
+
+    async def _record_article(self, run: CanonicalRun, article: Article, observation: dict[str, Any]) -> str:
+        """Store what was read, as the record that claims rest on; its id."""
+        scope = {"workspace_id": str(run.workspace_id), "program_id": str(run.content_program_id)}
+        trace_id = run.trace_context.trace_id
+        # An address can be longer than an identity may be.
+        identity = _hash({"article": article.address})
+        now = datetime.now(UTC)
+        fetch_id = await self._state.repository.record_fetch(
+            **scope,
+            fetch=FetchInput(
+                source_id=observation["source_id"],
+                resource_identity=identity,
+                window_key=now.date().isoformat(),
+                request_fingerprint=identity,
+                canonical_url=article.address,
+                raw_hash=article.sha256,
+                provenance={"found_by": observation["fetch_id"], "trust_level": "untrusted_external"},
+            ),
+            trace_id=trace_id,
+        )
+        return await self._state.repository.record_evidence(
+            **scope,
+            source_id=observation["source_id"],
+            fetch_id=fetch_id,
+            source_uri=article.address,
+            source_identity=article.address,
+            fetched_at=now,
+            published_at=article.published_at,
+            content={"title": article.title, "publisher": article.publisher, "text": article.text},
+            content_hash=article.sha256,
+            idempotency_key=f"{run.job_id}:article:{_hash({'address': article.address, 'text': article.sha256})}",
+            trace_id=trace_id,
+        )
 
     async def _persist_claim(self, run: CanonicalRun, claim: ClaimVerification) -> dict[str, Any]:
         claim_id = await self._state.repository.record_claim(
@@ -595,13 +714,17 @@ class IntelligenceActivities:
         verification_status, confidence = await reconcile_claim_status(
             self._state.repository, claim_id, claim.claim.verification_status, claim.claim.confidence
         )
+        shown = {key: claim.claim.provenance[key] for key in ("source_excerpts", "proof") if key in claim.claim.provenance}
+        if "proof" in shown and (verification_status, claim.claim.verification_status) != ("contradicted", "unverified"):
+            # What contradicted the claim in an earlier run stays its proof when this one did not come across it.
+            await self._state.repository.record_proof(claim_id, claim.claim.provenance)
         return {
             "id": claim_id,
             "fingerprint": claim.claim.fingerprint,
             "text": claim.claim.text,
             "verification_status": verification_status,
             "confidence": confidence,
-            **({"provenance": claim.claim.provenance} if "source_excerpts" in claim.claim.provenance else {}),
+            **({"provenance": claim.claim.provenance} if shown else {}),
         }
 
     @activity.defn(name="salience.intelligence.brief")
@@ -674,6 +797,7 @@ class IntelligenceActivities:
             claim_ids=tuple(item["id"] for item in payload.get("claims", ())),
             research_plan_status=_research_plan_status(payload),
             research_relevance=payload.get("research_relevance"),
+            research_reading=payload.get("research_reading"),
         )
         await self._state.store.complete_with_output(
             run, status="denied" if denial_reason else "succeeded", output=_result_payload(result)
@@ -767,6 +891,17 @@ class IntelligenceLoopWorkflow:
                         ):
                             payload["denial_reason"] = denial_reason
                             break
+                elif (
+                    activity_name == "salience.intelligence.claims"
+                    and payload.get("research_relevance")
+                    and workflow.patched(PROVEN_CLAIMS_PATCH)
+                ):
+                    payload = await self._run_stage(
+                        "salience.intelligence.prove",
+                        payload,
+                        timeout_seconds=PROVE_TIMEOUT_SECONDS,
+                        heartbeat_timeout_seconds=FETCH_HEARTBEAT_TIMEOUT_SECONDS,
+                    )
                 else:
                     payload = await self._run_stage(activity_name, payload)
                     if activity_name in {"salience.intelligence.queue", "salience.intelligence.packages"} and payload.get("denial_reason"):
@@ -896,6 +1031,7 @@ def build_intelligence_worker(
             activities.fail,
             activities.packages,
             activities.claims,
+            activities.prove,
             activities.brief,
         ],
     )
@@ -935,6 +1071,42 @@ async def reconcile_claim_status(
 def _video_intent(payload: dict[str, Any]) -> VideoIntent | None:
     intent = payload.get("video_intent")
     return VideoIntent.model_validate(intent) if intent is not None else None
+
+
+def _found_source(observation: dict[str, Any]) -> FoundSource:
+    """A source about the topic as the feed gave it, to read its article."""
+    summary, freshness = observation["content"].get("summary"), observation["features"].get("freshness")
+    return FoundSource(
+        address=observation["canonical_url"],
+        title=observation.get("title") or "",
+        feed_text=summary if isinstance(summary, str) else "",
+        freshness=freshness,
+    )
+
+
+def _reading(proven: Proven, *, from_pages: bool) -> dict[str, Any]:
+    """What was read of the articles about the topic, and what was not and why, for a person to look at."""
+    states = Counter(article.state for article in proven.articles)
+    return {
+        "has_judge": True,
+        "from_pages": from_pages,
+        **{state: states[state] for state in ("read", "headline_only", "not_read")},
+        "reasons": dict(Counter(article.reason for article in proven.articles if article.reason)),
+        "articles": [
+            {
+                "title": article.title,
+                "publisher": article.publisher,
+                "address": article.address,
+                "state": article.state,
+                "reason": article.reason,
+            }
+            for article in proven.articles
+        ],
+        "copies": proven.copies,
+        "not_considered": proven.not_considered,
+        "not_judged": proven.not_judged,
+        "already_turned_down": proven.already_turned_down,
+    }
 
 
 def _source_from_finding(finding: dict[str, Any], niche: str) -> FetchedSource:
@@ -1025,6 +1197,7 @@ def _result_payload(result: IntelligenceLoopResult) -> dict[str, object]:
             else {}
         ),
         **({"research_relevance": result.research_relevance} if result.research_relevance is not None else {}),
+        **({"research_reading": result.research_reading} if result.research_reading is not None else {}),
     }
 
 
