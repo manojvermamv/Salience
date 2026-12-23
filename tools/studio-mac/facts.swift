@@ -19,7 +19,7 @@ func written(_ text: String) -> [String] {
   }.filter { !$0.isEmpty }
 }
 
-/// Whether a sentence gives this name as the one who says it. "Nvidia's new chip" only names Nvidia. The same rule is in
+/// Whether a sentence gives this name as the one who says it. "Nvidia's new chip" only names it. The same rule is in
 /// `check_script`.
 func isSaid(by speaker: String, in sentence: String) -> Bool {
   let words = wordsOnly(speaker.replacing(/^the\s+/.ignoresCase(), with: ""))
