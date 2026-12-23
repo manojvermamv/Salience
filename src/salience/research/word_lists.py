@@ -31,8 +31,8 @@ BEFORE_A_NUMBER = frozenset(
 )
 # Titles and short forms that are ordinary words too, when they have a small letter: "the card." and "card. Rossi".
 WORDS_TOO = frozenset(
-    "on me des sens card arch col rep reps vols ver sta gent fam comm mons min sec mag ret det dir pe es est ex gem "
-    "mind".split()
+    "on me des sens card arch rep reps vols sta gent fam comm mons sec mag ret det dir pe es est ex gem mind ten sold"
+    .split()
 )
 # One of these shows that a text is German, where "3." is a rank: "am 3. Januar", "einen 3. Platz".
 GERMAN_WORDS = frozenset("der Der und im Im ist dass nicht ein eine wird".split())

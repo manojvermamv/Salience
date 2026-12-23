@@ -110,6 +110,21 @@ def test_short_forms_count_with_small_and_large_letters(sentence: str) -> None:
     assert sentences(sentence) == (sentence,)
 
 
+@pytest.mark.parametrize(
+    ("elsewhere", "sentence"),
+    [
+        ("Os moradores querem ver as contas.", "É falso que o ver. Silva entregou o dinheiro à empresa do irmão."),
+        ("Os moradores querem as contas.", "É falso que o ten. Silva entregou o dinheiro à empresa do irmão."),
+        ("Os moradores querem as contas.", "É falso que o sold. Silva entregou o dinheiro à empresa do irmão."),
+        ("Il sindaco parla col ministro da mesi.", "È falso che il col. Rossi ha venduto i dati a una società cinese."),
+        ("La riunione dura 5 min in tutto.", "È falso che il min. Rossi ha venduto i dati a una società cinese."),
+    ],
+)
+def test_a_title_that_is_a_word_elsewhere_still_ends_no_sentence(elsewhere: str, sentence: str) -> None:
+    halves = [offered for offered in sentences(f"{elsewhere} {sentence}") if offered in sentence and offered != sentence]
+    assert halves == []
+
+
 @pytest.mark.parametrize("short", ["Zorp", "zorp", "Brx", "brx", "qvl", "Qv", "ZQ"])
 @pytest.mark.parametrize("name", ["Smith sold the plant to a rival in May", "The Hague court sold it to a competitor"])
 def test_neither_side_of_a_stop_after_an_unknown_short_word_is_offered(short: str, name: str) -> None:
