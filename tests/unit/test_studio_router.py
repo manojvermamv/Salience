@@ -286,7 +286,8 @@ async def test_any_answer_in_time_ends_the_row(call: str, answer: Plan | Excepti
 async def test_a_program_ended_for_taking_too_long_is_slow_and_not_broken(clock: Clock, tmp_path: Path) -> None:
     card = ScriptedTool("slow-program").card.model_dump_json()
     command = write_program(tmp_path, f"print({card!r}) if sys.argv[1] == 'card' else time.sleep(30)")
-    tool = await ProgramTool.open(command, environment={}, plan_seconds=0.5)
+    tool = await ProgramTool.open(command, environment={})
+    tool._plan_seconds = 0.5  # only now, since a busy machine can take longer to start it and read its card
     rests = InMemoryRests(clock)
 
     choice = await Router(Toolbox([tool]), rests, clock).choose(ORDER, ToolRules(), left_micros=0, out_dir=tmp_path)
