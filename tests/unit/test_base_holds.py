@@ -98,6 +98,7 @@ def test_what_did_not_pass_becomes_a_question_with_what_was_tried() -> None:
         (timedelta(hours=2), "2 hours"),
         (timedelta(hours=9, minutes=40), "9 hours"),  # the computer slept through the night
         (timedelta(days=3), "72 hours"),
+        (timedelta(minutes=-5), "71 minutes"),  # the clock was set back, but the waits were made
     ],
 )
 def test_the_time_it_really_took_is_told_when_it_is_known(took: timedelta, words: str) -> None:
