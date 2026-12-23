@@ -1,6 +1,9 @@
 """A person's yes to a kind of step ahead of time: for one goal as it is now, within limits, until a date.
 
 It can be taken back at any moment. For each goal and gate the newest one counts, and a new one ends the one before.
+
+Whoever changes a goal's settings takes its permissions back in the same transaction. The digest only catches what was
+missed: a goal that is changed and changed back has its old digest again.
 """
 
 from __future__ import annotations
@@ -19,6 +22,8 @@ from salience.base.timetable import dollars, in_utc
 
 PermittedGate = Literal["create", "publish"]
 LONGEST = timedelta(days=90)
+_CLOCKS_DIFFER = timedelta(minutes=5)
+_MOST_USES, _MOST_MICROS = 2**31 - 1, 2**63 - 1  # what the columns hold
 
 _STEP: dict[PermittedGate, str] = {"create": "making a video", "publish": "publishing"}
 # When a goal starts, and how much all its starts may cost, says nothing about what one start does.
@@ -81,8 +86,10 @@ class Permission:
     taken_back_at: datetime | None
 
     def stands(self, now: datetime) -> bool:
-        """Whether it was not taken back and its time is not over. No stored date makes it last longer than 90 days."""
-        return self.taken_back_at is None and now < min(self.until, self.given_at + LONGEST)
+        """Whether it was not taken back and this is its time. No stored date makes it last longer than 90 days."""
+        if self.taken_back_at is not None or now < self.given_at - _CLOCKS_DIFFER:
+            return False
+        return now < min(self.until, self.given_at + LONGEST)
 
 
 def goal_digest(spec: GoalSpec) -> str:
@@ -116,6 +123,8 @@ def refusal(
         return f"This was allowed for {_STEP[permission.gate]}, not for {_STEP[gate]}."
     if permission.goal_sha256 != goal_sha256:
         return "The goal was changed after this was allowed."
+    if now < permission.given_at - _CLOCKS_DIFFER:
+        return "This was allowed at a later time than the clock shows now."
     if not permission.stands(now):
         return "The time for which this was allowed is over."
     if permission.used >= permission.uses and not counted:
@@ -151,8 +160,12 @@ def new_permission(
         raise ValueError("Only making a video and publishing can be allowed ahead of time.")
     if uses < 1:
         raise ValueError("Say how many times this is allowed, at least once.")
+    if uses > _MOST_USES:
+        raise ValueError(f"This can be allowed {_MOST_USES:,} times at most.")
     if most_micros < 0:
         raise ValueError("The most that this may cost cannot be below zero.")
+    if most_micros > _MOST_MICROS:
+        raise ValueError("The most that this may cost is more than can be kept.")
     if until <= given_at:
         raise ValueError("The end of the time for which this is allowed has to lie ahead.")
     if until > given_at + LONGEST:
@@ -202,6 +215,9 @@ class PermissionStore(Protocol):
 
         Atomic: requests that come at the same moment never use it more often than was allowed. It says no once the
         permission was taken back or its time is over, also to a request that was counted before.
+
+        It does not look at the goal. In a database, read the goal under a lock, ask `refusal` and use the permission
+        in one transaction, so that the goal cannot change in between.
         """
         ...
 

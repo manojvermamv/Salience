@@ -61,6 +61,7 @@ def test_within_every_limit_nothing_is_refused() -> None:
         (replace(PUBLISH, used=3), {}, "This was allowed 3 times, and that is used up."),
         (replace(PUBLISH, uses=1), {}, "This was allowed once, and that is used up."),
         (PUBLISH, {"now": PUBLISH.until}, "The time for which this was allowed is over."),
+        (PUBLISH, {"now": NOW - timedelta(days=2)}, "This was allowed at a later time than the clock shows now."),
         (PUBLISH, {"places": ("youtube", "mastodon")}, "This would go to a place that was not allowed ahead of time."),
         (PUBLISH, {"places": ()}, "It is not known where this would be published."),
         (PUBLISH, {"goal_sha256": "b" * 64}, "The goal was changed after this was allowed."),
@@ -73,6 +74,11 @@ def test_just_past_each_limit_it_is_refused_in_a_sentence(
     permission: Permission, changes: dict[str, Any], sentence: str
 ) -> None:
     assert ask(permission, **changes) == sentence
+
+
+def test_two_clocks_may_differ_by_a_few_minutes() -> None:
+    assert ask(now=PUBLISH.given_at - timedelta(minutes=5)) is None
+    assert ask(now=PUBLISH.given_at - timedelta(minutes=6)) is not None
 
 
 def test_no_permission_lasts_longer_than_90_days_whatever_is_stored() -> None:
@@ -230,6 +236,8 @@ async def test_what_was_given_is_kept(store: InMemoryPermissions) -> None:
     ("changes", "words"),
     [
         ({"uses": 0}, "at least once"),
+        ({"uses": 2**31}, "2,147,483,647 times at most"),
+        ({"most_micros": 2**63}, "more than can be kept"),
         ({"most_micros": -1}, "below zero"),
         ({"until": NOW}, "lie ahead"),
         ({"until": NOW + timedelta(days=90, seconds=1)}, "90 days"),
@@ -287,6 +295,15 @@ async def test_what_has_run_out_is_not_used_any_more(store: InMemoryPermissions,
     id_ = (await give(store)).permission_id
     clock.forward(days=30)
     assert not await store.use(id_, "a")
+
+
+@pytest.mark.asyncio
+async def test_a_clock_set_back_does_not_lengthen_it(store: InMemoryPermissions, clock: Clock) -> None:
+    id_ = (await give(store)).permission_id
+    clock.forward(days=-1)
+    assert not await store.use(id_, "a")
+    clock.forward(days=1)
+    assert await store.use(id_, "a")
 
 
 @pytest.mark.asyncio
