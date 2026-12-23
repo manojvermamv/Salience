@@ -5,7 +5,7 @@ before each call to a tool, because this process may have slept for an hour in t
 still then, while the times in the store go on.
 
 - A paid tool is started once for a take. Only the same key where the card promises the same job is asked for again.
-- One process never starts a take while its own earlier start of that take is still under way.
+- One process does one thing with a take at a time. So it never starts one while its own earlier start is under way.
 - A start of a paid tool is never cut off by a stop: its job number would be lost, and a person would have to be asked.
 """
 
@@ -37,8 +37,8 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def alone_with(step: Step, take: Take) -> AsyncIterator[None]:
-    """One at a time in this process. A tool may write its file in place, so two that look at a job at once can find
-    it half written."""
+    """One at a time in this process, also with a start that a stop has to wait for. And a tool may write its file in
+    place, so two that look at a job at once could find it half written."""
     lock = step.bench.locks.setdefault(take.take_id, asyncio.Lock())
     # Whoever holds it is watched by a pulse of its own.
     with step.pulse.patience(_LONGEST_WAIT_SECONDS):
@@ -113,9 +113,6 @@ def is_lost(job: Job, take: Take, tool: Tool) -> bool:
 
 async def _start(step: Step, take: Take, tool: Tool, *, claimed_now: bool) -> Job | None:
     """What the start came to, or None when the store has to be asked again."""
-    under_way = step.bench.starts.get(take.take_id)
-    if under_way is not None:
-        return await _wait_for(step, take, tool, under_way)
     if not claimed_now:
         age = (step.bench.clock() - take.made_at).total_seconds()
         believed = start_seconds(tool.card) + _ROOM_SECONDS if take.paid else _FREE_START_SECONDS
@@ -131,7 +128,7 @@ async def _start(step: Step, take: Take, tool: Tool, *, claimed_now: bool) -> Jo
                 take.take_id, Ending(state="cancelled", charged_micros=0, reason=reason)
             )
             return None
-    return await _wait_for(step, take, tool, _call_start(step, take, tool))
+    return await _call_start(step, take, tool)
 
 
 async def start_again(step: Step, take: Take, tool: Tool) -> Job | None:
@@ -139,23 +136,7 @@ async def start_again(step: Step, take: Take, tool: Tool) -> Job | None:
     take = await newest(step, take)
     if not take.unfinished or take.state == "unknown":
         return None
-    under_way = step.bench.starts.get(take.take_id) or _call_start(step, take, tool)
-    return await _wait_for(step, take, tool, under_way)
-
-
-def _call_start(step: Step, take: Take, tool: Tool) -> asyncio.Task[Job | None]:
-    """The start as a task of its own, which goes on when the step is stopped, and is known to the whole process."""
-    starts = step.bench.starts
-    task = asyncio.create_task(_started(step, take, tool))
-    starts[take.take_id] = task
-
-    def forget(done: asyncio.Task[Job | None]) -> None:
-        starts.pop(take.take_id, None)
-        if not done.cancelled():
-            done.exception()  # whoever waits for it hears of it; nobody may be waiting
-
-    task.add_done_callback(forget)
-    return task
+    return await _call_start(step, take, tool)
 
 
 async def _started(step: Step, take: Take, tool: Tool) -> Job | None:
@@ -219,8 +200,9 @@ async def _saved(write: Callable[[], Awaitable[Take]]) -> Take:
     return await write()
 
 
-async def _wait_for(step: Step, take: Take, tool: Tool, start: asyncio.Task[Job | None]) -> Job | None:
-    """The answer of a start under way. When the step is stopped, a paid one is waited for all the same."""
+async def _call_start(step: Step, take: Take, tool: Tool) -> Job | None:
+    """Start the tool, as a task of its own. When the step is stopped, a paid start is waited for all the same."""
+    start = asyncio.create_task(_started(step, take, tool))
     try:
         with step.pulse.patience(start_seconds(tool.card) + 60):
             job = await asyncio.shield(start)
@@ -362,6 +344,6 @@ def cut_to_a_sentence(text: str) -> str:
 
 
 def may_still_be_starting(step: Step, take: Take, tool: Tool) -> bool:
-    """Whether some worker can be believed to be in the middle of starting it."""
+    """Whether another worker can be believed to be in the middle of starting it."""
     age = (step.bench.clock() - take.made_at).total_seconds()
-    return take.take_id in step.bench.starts or age <= start_seconds(tool.card) + _ROOM_SECONDS
+    return age <= start_seconds(tool.card) + _ROOM_SECONDS

@@ -279,7 +279,7 @@ async def test_a_stop_reaches_whatever_is_being_done(world: World, tool: str) ->
         assert snapshot is not None and snapshot.state == "cancelled"
         # Nothing is left running, and nothing is left on the disk but what is kept.
         assert not any(take.unfinished for take in await world.rows.store.takes(video.production_id))
-        assert maker.bench.starts == {} and list((maker.bench.folder / "scratch").iterdir()) == []
+        assert not maker.bench.locks and list((maker.bench.folder / "scratch").iterdir()) == []
 
 
 def paid() -> VideoSettings:

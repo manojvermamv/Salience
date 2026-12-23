@@ -89,7 +89,7 @@ def drops_reserve(said: str, stated: str) -> bool:
 
 @dataclass(frozen=True)
 class Bench:
-    """One for as long as the worker runs, since it knows which starts this process has under way."""
+    """One for as long as the worker runs, since it knows what this process is doing with each take."""
 
     store: StudioStore
     files: StudioFiles
@@ -102,7 +102,6 @@ class Bench:
     clock: Callable[[], datetime] = utcnow  # wall time, as the store's times are
     waits: Waits = Waits()
     drops_reserve: Callable[[str, str], bool] = drops_reserve
-    starts: dict[str, asyncio.Task[Job | None]] = field(default_factory=dict)  # by take
     # By take, so that no two in this process follow one at once. They go with the last one who needs them.
     locks: WeakValueDictionary[str, asyncio.Lock] = field(default_factory=WeakValueDictionary)
     # Footage that a shot has picked and not claimed yet: by production, which part has which item.
