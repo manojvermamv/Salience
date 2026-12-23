@@ -10,7 +10,7 @@ from salience.studio.bench import Step
 from salience.studio.contracts import Check, Job
 from salience.studio.edit.ffmpeg import FileRefused
 from salience.studio.edit.measure import check_clip, cuts, facts, pictures, stretch, track
-from salience.studio.eyes import HARM, EyeAnswer, Seen, look_at
+from salience.studio.eyes import MOVES, Proof, Seen, harm_check, look_at, other_than_asked, prove
 from salience.studio.jobs import part_name
 from salience.studio.orders import SPARE_SECONDS
 from salience.studio.production import Production, Take, current_take, recipe, shot_part
@@ -18,9 +18,6 @@ from salience.studio.takes import Verdict
 
 ELSEWHERE = "Another shot of this video already shows this footage."
 _MOMENTS = 8  # pictures that a clip is searched with
-_PROOF = 4  # pictures that a stretch is judged by, and how many of them must show what is wanted
-_ENOUGH_PROOF = 3
-_MOVES = 0.005  # the share of the picture that must move by itself; stills were measured at up to 0.0021
 # Kept beyond what the shot needs, so that a small change of the timeline does not ask for another take.
 _KEPT_SECONDS = 0.5
 _EDGE_SECONDS = 0.1  # kept away from a cut, whose moment is only known to the picture
@@ -45,33 +42,36 @@ async def judge_clip(step: Step, video: Production, take: Take, path: Path, job:
 
 async def _judged(step: Step, video: Production, take: Take, path: Path, folder: Path) -> Verdict:
     # A photograph that the camera moves over passes every other check, so where stills are not allowed this one counts.
-    order, needs_motion = take.order, video.intent.requires_subject_motion or not video.intent.allow_still_fallback
+    order, must_move = take.order, video.intent.requires_subject_motion or not video.intent.allow_still_fallback
     assert order.ability == "shot"
     needed, wanted = order.seconds - SPARE_SECONDS, order.wanted
     scenes = _scenes(await cuts(step.media, path), (await facts(step.media, path)).seconds, needed)
     if not scenes:
         return _bad("long_enough", f"It has no scene that lasts the {needed:.1f} seconds that are needed.")
     start, end = scenes[0]
+    searched: tuple[Seen, ...] = ()
     if sum(b - a for a, b in scenes) > needed + 2 * _KEPT_SECONDS:
-        moments = _spread(scenes, _MOMENTS)
-        shown = await look_at(step, video, await pictures(step.media, path, moments, folder), wanted, folder)
-        matches = [seen.matches for seen in shown.pictures]
-        if not any(matches):
-            return _bad("shows_what_was_asked", _does_not_show(shown.pictures))
-        start, end = _best(scenes, moments, matches, needed)
+        search = _Search(step, video, path, scenes, needed, wanted, folder)
+        found = await search.best()
+        searched = tuple(search.seen.values())
+        if any(one.is_harmful for one in searched):
+            return _verdict([harm_check(searched)])
+        if found is None:
+            return _bad("shows_what_was_asked", _shows_it_nowhere(searched))
+        start, end = found
     length = min(end - start, needed + _KEPT_SECONDS)
-    checks = await check_clip(step.media, path, start_seconds=start, seconds=length, needs_motion=needs_motion)
+    checks = await check_clip(step.media, path, start_seconds=start, seconds=length, needs_motion=must_move)
     if any(check.status != "pass" for check in checks):
         return _verdict(checks)
-    moments = [start + length * (at + 0.5) / _PROOF for at in range(_PROOF)]
-    proof = await pictures(step.media, path, moments, folder / "proof")
     part = await _cut_out(step, path, start, length, folder)
-    shown = await look_at(step, video, proof, wanted, folder, clip=part)
-    harm = await look_at(step, video, proof, HARM, folder)
-    found = _verdict((*checks, _shows(shown.pictures), _moves(shown, needs_motion), _harmless(harm)))
-    good = [seen.focus for seen in shown.pictures if seen.matches] or [(0.5, 0.5)]
+    proof = await prove(step, video, path, start, length, wanted, folder, clip=part, must_move=must_move)
+    harm = harm_check((*searched, *proof.seen))
+    if harm.status == "fail":
+        return _verdict((*checks, harm))
+    result = _verdict((*checks, _shows(proof), _moves(proof, must_move), harm))
+    good = [seen.focus for seen in proof.seen if seen.judged and seen.matches] or [(0.5, 0.5)]
     focus = (sum(x for x, _ in good) / len(good), sum(y for _, y in good) / len(good))
-    return replace(found, seconds=length, start_seconds=start, focus=focus)
+    return replace(result, seconds=length, start_seconds=start, focus=focus)
 
 
 async def _cut_out(step: Step, path: Path, start: float, seconds: float, folder: Path) -> Path:
@@ -110,67 +110,87 @@ def _spread(scenes: Sequence[tuple[float, float]], count: int) -> list[float]:
     return moments
 
 
-def _best(
-    scenes: Sequence[tuple[float, float]], moments: Sequence[float], matches: Sequence[bool], needed: float
-) -> tuple[float, float]:
-    """Where the best stretch starts, and where its scene ends: the one with the most matches and the fewest misses."""
+class _Search:
+    """Looks for the stretch of a clip that shows what is wanted, one picture at a time and from the middle outwards."""
 
-    def worth(start: float) -> tuple[int, float]:
-        inside = [(at, match) for at, match in zip(moments, matches, strict=True) if start <= at <= start + needed]
-        good = [at for at, match in inside if match]
-        # Among equals, the one whose middle is nearest to what was seen.
-        off = abs(start + needed / 2 - sum(good) / len(good)) if good else needed
-        return sum(1 if match else -1 for _, match in inside), -off
+    def __init__(
+        self,
+        step: Step,
+        video: Production,
+        path: Path,
+        scenes: Sequence[tuple[float, float]],
+        needed: float,
+        wanted: str,
+        folder: Path,
+    ) -> None:
+        self._step, self._video, self._path, self._folder = step, video, path, folder
+        self._scenes, self._needed, self._wanted = scenes, needed, wanted
+        self._moments = _spread(scenes, _MOMENTS)
+        self.seen: dict[int, Seen] = {}
 
-    starts = [
-        (min(max(start, at - share * needed), end - needed), end)
-        for start, end in scenes
-        for at, match in zip(moments, matches, strict=True)
-        if match and start <= at <= end
-        for share in (0.5, 0.1, 0.9)
-    ]
-    return max(starts, key=lambda one: worth(one[0]))
+    async def best(self) -> tuple[float, float] | None:
+        """Where the stretch starts, and where its scene ends. None when nothing in the clip shows it."""
+        middle = (_MOMENTS - 1) / 2
+        for at in sorted(range(_MOMENTS), key=lambda one: abs(one - middle)):
+            shows = await self._shows(at)
+            if any(one.is_harmful for one in self.seen.values()):
+                return None
+            if shows:
+                return await self._around(at)
+        # An eye that would judge none of them has not said no.
+        return None if any(one.judged for one in self.seen.values()) else self._scenes[0]
+
+    async def _around(self, at: int) -> tuple[float, float]:
+        """The stretch in the middle of the pictures around this one that show it too."""
+        start, end = next(scene for scene in self._scenes if scene[0] <= self._moments[at] <= scene[1])
+        first = last = at
+        for way in (1, -1):
+            nearest = at + way
+            while (
+                0 <= nearest < _MOMENTS
+                and start <= self._moments[nearest] <= end
+                # A stretch that is shorter than the way to the next picture holds only this one.
+                and abs(self._moments[nearest] - self._moments[at]) <= self._needed
+                and self._moments[last] - self._moments[first] < self._needed
+                and await self._shows(nearest)
+            ):
+                first, last = min(first, nearest), max(last, nearest)
+                nearest += way
+        centre = (self._moments[first] + self._moments[last]) / 2
+        return min(max(start, centre - self._needed / 2), end - self._needed), end
+
+    async def _shows(self, at: int) -> bool:
+        if at not in self.seen:
+            (picture,) = await pictures(self._step.media, self._path, [self._moments[at]], self._folder / "search")
+            self.seen[at] = (await look_at(self._step, self._video, picture, self._wanted, self._folder)).seen
+        return self.seen[at].judged and self.seen[at].matches
 
 
 # --- What was found
 
 
-def _shows(seen: Sequence[Seen]) -> Check:
-    right = sum(one.matches for one in seen)
-    says = f"{right} of {len(seen)} pictures from it show what was asked for."
-    if right < _ENOUGH_PROOF:
-        says = f"Only {says} {_other(seen)}" if right else _does_not_show(seen)
-    return _by_eye("shows_what_was_asked", right >= _ENOUGH_PROOF, says)
+def _shows(proof: Proof) -> Check:
+    status = {True: "pass", False: "fail", None: "not_checked"}[proof.shows]
+    return Check.model_validate({"name": "shows_what_was_asked", "status": status, "says": proof.says, "by": "eye"})
 
 
-def _does_not_show(seen: Sequence[Seen]) -> str:
-    return f"None of {len(seen)} pictures from it shows what was asked for. {_other(seen)}".strip()
+def _shows_it_nowhere(seen: Sequence[Seen]) -> str:
+    wrong = [one for one in seen if one.is_wrong]
+    return f"None of {len(seen)} pictures from it shows what was asked for. {other_than_asked(wrong)}".strip()
 
 
-def _other(seen: Sequence[Seen]) -> str:
-    shows = " ".join(next((one.shows for one in seen if not one.matches and one.shows.strip()), "").split())
-    return f"One shows: {shows[:160].rstrip('.')}." if shows else ""
-
-
-def _moves(shown: EyeAnswer, needed: bool) -> Check:
-    if shown.motion is None:
-        if not needed:
-            return _by_eye("moves_by_itself", True, "Nothing has to move by itself in this video.")
+def _moves(proof: Proof, needed: bool) -> Check:
+    """The number that was measured. It is a first line and no proof, so the finding does not claim more."""
+    if proof.motion is None:
+        status = "not_checked" if needed else "pass"
         says = "It could not be measured whether something in it moves by itself."
-        return Check(name="moves_by_itself", status="not_checked", says=says, by="eye")
-    share = shown.motion.by_itself
-    says = f"{share:.1%} of the picture moves by itself, apart from the camera."
-    return _by_eye("moves_by_itself", share >= _MOVES or not needed, says)
-
-
-def _harmless(seen: EyeAnswer) -> Check:
-    bad = any(one.matches for one in seen.pictures)
-    says = "It may show someone being hurt, blood, a weapon being fired, or nudity."
-    return _by_eye("nobody_is_harmed", not bad, says if bad else "Nobody is hurt in it, and nothing else is shocking.")
-
-
-def _by_eye(name: str, good: bool, says: str) -> Check:
-    return Check(name=name, status="pass" if good else "fail", says=says, by="eye")
+    else:
+        share = proof.motion.by_itself
+        status = "pass" if share >= MOVES or not needed else "fail"
+        says = f"The part of its picture that moves by itself was measured as {share:.1%}."
+        if status == "fail":
+            says = f"{says[:-1]}, and at least {MOVES:.1%} is needed."
+    return Check.model_validate({"name": "moves_by_itself", "status": status, "says": says, "by": "eye"})
 
 
 def _verdict(checks: Sequence[Check]) -> Verdict:

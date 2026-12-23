@@ -56,7 +56,8 @@ class MovingPictures(Footage):
 
     def _option(self, clip: Path, out_dir: Path) -> Option:
         option = super()._option(clip, out_dir)
-        ffmpeg("-ss", 3, "-i", clip, "-frames:v", 1, "-update", 1, option.previews[0])
+        for at, preview in enumerate(option.previews):
+            ffmpeg("-ss", 1 + 2 * at, "-i", clip, "-frames:v", 1, "-update", 1, preview)
         return option
 
 

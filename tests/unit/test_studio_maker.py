@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shutil
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -12,7 +13,6 @@ import pytest
 
 from salience.studio.bench import Held, Step
 from salience.studio.contracts import Character, Check, Source
-from salience.studio.eyes import HARM
 from salience.studio.inspect import why_not_ready
 from salience.studio.maker import Maker
 from salience.studio.production import (
@@ -65,6 +65,10 @@ class World:
 
     async def render(self) -> Render:
         return (await self.step.store.renders(self.production_id))[-1]
+
+    def forget(self) -> None:
+        """Forget what the eye said, which is kept so that it is never asked twice."""
+        shutil.rmtree(self.maker.bench.folder / "seen", ignore_errors=True)
 
     def cuts(self) -> dict[str, float]:
         folder = self.maker.bench.folder / "cuts"
@@ -155,7 +159,11 @@ def _hears_nothing_usable(world: World, patch: pytest.MonkeyPatch) -> None:
 
 
 def _sees_one_action_only(world: World, patch: pytest.MonkeyPatch) -> None:
-    patch.setattr(world.studio.eye, "sees", lambda wanted, _: wanted != HARM and "person" not in wanted)
+    patch.setattr(world.studio.eye, "sees", lambda wanted, _: "person" not in wanted)
+
+
+def _judges_no_picture(world: World, patch: pytest.MonkeyPatch) -> None:
+    patch.setattr(world.studio.eye, "judges", lambda _: False)
 
 
 @pytest.mark.parametrize(
@@ -163,6 +171,7 @@ def _sees_one_action_only(world: World, patch: pytest.MonkeyPatch) -> None:
     [
         (_hears_other_words, "speech_is_the_script", "audio_and_language", "fail", "of the words are heard otherwise"),
         (_hears_nothing_usable, "speech_is_the_script", "audio_and_language", "not_checked", "could not be written"),
+        (_judges_no_picture, "actions_in_order", "action_coverage", "not_checked", "could not be judged"),
         (_sees_one_action_only, "actions_in_order", "action_coverage", "fail", "A person checks the weld"),
     ],
 )
@@ -170,6 +179,7 @@ def test_one_thing_that_is_wrong_or_unchecked_keeps_it_from_being_ready(
     finished: World, monkeypatch: pytest.MonkeyPatch, spoil: Spoil, check: str, requirement: str, status: str, says: str
 ) -> None:
     spoil(finished, monkeypatch)
+    finished.forget()
 
     async def look() -> None:
         checks = by_name((await finished.maker.inspect(finished.step)).checks)
@@ -180,6 +190,24 @@ def test_one_thing_that_is_wrong_or_unchecked_keeps_it_from_being_ready(
 
     asyncio.run(look())
     monkeypatch.undo()
+    finished.forget()
+    asyncio.run(finished.maker.inspect(finished.step))
+
+
+def test_harm_in_the_finished_file_keeps_it_from_being_ready(
+    finished: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(finished.studio.eye, "harm", lambda _: "seen")
+    finished.forget()
+
+    async def look() -> None:
+        checks = by_name((await finished.maker.inspect(finished.step)).checks)
+        assert checks["nobody_is_harmed"].status == "fail"
+        assert "may show someone being hurt" in str(why_not_ready(await finished.step.video(), checks.values()))
+
+    asyncio.run(look())
+    monkeypatch.undo()
+    finished.forget()
     asyncio.run(finished.maker.inspect(finished.step))
 
 

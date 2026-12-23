@@ -180,6 +180,9 @@ async def test_a_brief_ends_in_a_real_video(world: World) -> None:
         assert (made["state"], made["denial_reason"]) == ("succeeded", None)
         assert (made["seconds"], made["spent_micros"], made["revision"]) == (12.0, 0, plan["revision"])
         assert made["doing"] == "The video is made and checked."
+        assert plan["took"].keys() == {"write", "price"}
+        assert made["took"].keys() == {"speak", "shot-1", "shot-2", "music", "edit", "inspect"}
+        assert all(0 < seconds < 120 for seconds in made["took"].values())
         assert {check["status"] for check in made["checks"]} == {"pass"} and len(made["credits"]) == 4
         path = maker.bench.files.path(made["video_sha256"])
         shape = ffprobe(path, "stream=codec_name,width,height,nb_frames", "-select_streams", "v")

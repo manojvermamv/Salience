@@ -15,6 +15,7 @@ from salience.studio.edit.captions import Cue, SpokenPiece, cues, webvtt
 from salience.studio.edit.editlist import CutShot, EditList, Frame, Lettering, Music, Speech, frame_for
 from salience.studio.edit.ffmpeg import EditFailed, reading
 from salience.studio.edit.master import clear_unused, render_master
+from salience.studio.eyes import forget_old_answers
 from salience.studio.files import FileLost, NoRoom
 from salience.studio.jobs import part_name
 from salience.studio.production import MUSIC, Production, Render, Take, current_take, line_part, shot_part
@@ -208,8 +209,9 @@ def _cuts(step: Step) -> Path:
     return folder
 
 
-async def clear_old_cuts(step: Step) -> None:
-    """At most once a day, remove the cuts that no video has used for a month. They can be cut again."""
+async def clear_old_work(step: Step) -> None:
+    """At most once a day, remove the cuts that no video has used for a month, and the eye's answers of that age. Both
+    can be had again."""
     folder = _cuts(step)
     told = folder / ".cleared"
     with suppress(FileNotFoundError):
@@ -217,3 +219,4 @@ async def clear_old_cuts(step: Step) -> None:
             return
     told.touch()
     await asyncio.to_thread(clear_unused, folder)
+    await asyncio.to_thread(forget_old_answers, step.bench.folder)

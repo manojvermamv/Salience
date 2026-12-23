@@ -100,6 +100,7 @@ class VideoEnding:
     denial_reason: str | None = None
     plan: dict[str, Any] | None = None
     stopped: list[dict[str, Any]] = field(default_factory=list)
+    took: dict[str, float] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -367,6 +368,7 @@ def _output(
         "checks": [check.model_dump(mode="json") for check in render.checks] if render else [],
         "doing": says,
         "spent_micros": spent_micros,
+        "took": ending.took,
         "plan": ending.plan,
         "stopped": ending.stopped,
         "denial_reason": says if state in ("denied", "failed") else None,
@@ -394,6 +396,7 @@ class VideoWorkflow:
         self._stop_asked = False
         self._ending = False
         self._plan: dict[str, Any] | None = None
+        self._took: dict[str, float] = {}  # seconds by part, further tries and waiting included
 
     @workflow.signal
     def request_cancellation(self) -> None:
@@ -417,7 +420,7 @@ class VideoWorkflow:
         stopped = await self._stop_what_still_runs(request)
         return await workflow.execute_activity(
             "salience.video.complete",
-            VideoEnding(request.production_id, request.phase, state, reason, self._plan, stopped),
+            VideoEnding(request.production_id, request.phase, state, reason, self._plan, stopped, self._took),
             start_to_close_timeout=_LIMITS["complete"],
             heartbeat_timeout=_HEARTBEAT,
             # The run is not over before its end is recorded.
@@ -430,7 +433,14 @@ class VideoWorkflow:
         """One step, unless the run is ending. A step that ended well in the moment of a stop must not lead to more."""
         if self._ending:
             raise asyncio.CancelledError
-        return await _execute(name, argument)
+        began = workflow.now()
+        try:
+            return await _execute(name, argument)
+        finally:
+            if name not in ("begin", "shots"):
+                part = argument.shot_id if isinstance(argument, ShotRequest) else name
+                seconds = (workflow.now() - began).total_seconds()
+                self._took[part] = round(self._took.get(part, 0) + seconds, 1)
 
     async def _steps(self, request: VideoRequest) -> str | None:
         """All steps of the phase. Why the finished video is not ready, if it is not."""

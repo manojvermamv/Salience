@@ -34,7 +34,6 @@ from support.studio_clips import ffmpeg, png
 from support.studio_tools import FREE
 
 READ_AT = datetime(2026, 12, 23, tzinfo=UTC)
-HARM = "people being hurt"
 
 
 class StandIn:
@@ -180,8 +179,9 @@ class Footage(StandIn):
         return Plan(options=tuple(options)) if options else Plan(why_not="It has nothing for these words.")
 
     def _option(self, clip: Path, out_dir: Path) -> Option:
-        preview = out_dir / f"preview-{clip.stem}.jpg"
-        preview.write_bytes(b"a small picture of " + clip.stem.encode())
+        previews = [out_dir / f"preview-{clip.stem}-{number}.jpg" for number in range(3)]
+        for preview in previews:
+            preview.write_bytes(f"a small picture called {preview.name}".encode())
         source = Source.model_validate(
             {
                 "item": clip.stem,
@@ -194,7 +194,7 @@ class Footage(StandIn):
             }
             | self.source
         )
-        return Option(settings={"clip": str(clip)}, price_micros=0, source=source, previews=(preview,))
+        return Option(settings={"clip": str(clip)}, price_micros=0, source=source, previews=tuple(previews))
 
     async def make(self, order: ShotOrder, option: Option, key: str, out_dir: Path) -> Job:
         to = out_dir / "clip.mp4"
@@ -232,36 +232,41 @@ class Tunes(StandIn):
 
 
 class Eye(StandIn):
-    """Sees what was asked in every picture, and no harm, unless `sees` says other for a picture."""
+    """Sees what was asked in every picture, judges each, and sees no harm, unless a test says other for a picture."""
 
     ability = "eye"
 
     def __init__(self, *args: Any, **card: Any) -> None:
         super().__init__(*args, **card)
         self.sees: Callable[[str, Path], bool] | None = None
+        self.judges: Callable[[Path], bool] = lambda _: True
+        self.harm: Callable[[Path], str] | None = lambda _: "none"  # None for an eye that knows nothing of harm
         self.by_itself: float | None = 0.4
         self.same: bool | None = True
 
+    @property
+    def asked(self) -> list[Path]:
+        """Every picture that it was shown, in order."""
+        return [picture.path for order in self.orders for picture in order.pictures]
+
     async def make(self, order: EyeOrder, option: Option, key: str, out_dir: Path) -> Job:
-        def matches(picture: Path) -> bool:
-            if self.sees is not None:
-                return self.sees(order.wanted, picture)
-            return HARM not in order.wanted
+        def seen(picture: Path) -> dict[str, Any]:
+            judged = self.judges(picture)
+            matches = self.sees is None or self.sees(order.wanted, picture)
+            told: dict[str, Any] = {"judged": judged, "harm": self.harm(picture)} if self.harm is not None else {}
+            return told | {
+                "shows": "a coloured pattern" if judged else "",
+                "matches": judged and matches,
+                "focus": [0.4, 0.5],
+                "same": self.same if order.same_as else None,
+            }
 
         measured = order.clip is not None and self.by_itself is not None
         return Job(
             job_id=key,
             state="done",
             answer={
-                "pictures": [
-                    {
-                        "shows": "a coloured pattern",
-                        "matches": matches(picture.path),
-                        "focus": [0.4, 0.5],
-                        "same": self.same if order.same_as else None,
-                    }
-                    for picture in order.pictures
-                ],
+                "pictures": [seen(picture.path) for picture in order.pictures],
                 "motion": {"by_itself": self.by_itself, "camera": 0.1} if measured else None,
             },
         )

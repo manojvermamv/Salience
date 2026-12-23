@@ -14,14 +14,13 @@ from salience.studio.contracts import Character, Check, EarOrder
 from salience.studio.edit.checks import check_master
 from salience.studio.edit.ffmpeg import EditFailed, reading
 from salience.studio.edit.measure import pictures
-from salience.studio.eyes import look_at
+from salience.studio.eyes import Seen, harm_check, look_at, prove
 from salience.studio.finish import NOTE, Assembly, assembled, current_render, edit_list
 from salience.studio.hearing import MOST_DIFFERENT, difference
+from salience.studio.jobs import cut_to_a_sentence
 from salience.studio.production import MUSIC, ConfirmCharacters, Production, Render, shot_part
 from salience.studio.rights import why_not_usable
 
-_PICTURES = 4  # looked at in each shot, and how many of them must show what is wanted
-_ENOUGH = 3
 # Which findings answer each thing that a goal can require.
 _ANSWERS: dict[str, tuple[str, ...]] = {
     "action_coverage": ("actions_in_order",),
@@ -40,7 +39,7 @@ _OF_EACH_CLIP = (
         "moves_by_itself",
         "moves_by_itself",
         "something moves by itself",
-        "In every shot something moves by itself, not only the camera.",
+        "",  # then the measured numbers are told
     ),
     ("clips_are_not_still", "not_frozen", "it is more than a still picture", "No shot is a still picture."),
     (
@@ -63,10 +62,11 @@ async def inspect(step: Step) -> Render:
     async with step.scratch() as folder:
         try:
             measured = await check_master(step.media, path, await edit_list(step, assembly, folder))
+            actions, seen = await _actions(step, assembly, path, folder)
             found = [
                 *measured,
-                *await _actions(step, assembly, path, folder),
-                *_from_the_clips(assembly),
+                *actions,
+                *_from_the_clips(assembly, harm_check(seen) if seen else None),
                 await _characters(step, assembly, path, folder),
                 await _speech(step, assembly.video, path, folder),
                 _captions(assembly),
@@ -118,42 +118,45 @@ def _requirements(video: Production, found: Sequence[Check]) -> list[Check]:
 def _finding(name: str, good: bool | None, says: str, by: str = "studio") -> Check:
     """None: it could not be checked."""
     status = {True: "pass", False: "fail", None: "not_checked"}[good]
-    return Check.model_validate({"name": name, "status": status, "says": says[:400], "by": by})
+    return Check.model_validate({"name": name, "status": status, "says": cut_to_a_sentence(says), "by": by})
 
 
 # --- What is seen
 
 
-async def _look(step: Step, assembly: Assembly, path: Path, shot_id: str, wanted: str, folder: Path) -> int:
-    """How many of a few pictures from one shot of the finished file show something."""
-    shot = next(place for place in assembly.laid.places.shots if place.shot_id == shot_id)
-    fps = assembly.laid.places.fps
-    moments = [(shot.start_frame + shot.frames * (at + 0.5) / _PICTURES) / fps for at in range(_PICTURES)]
-    shown = await pictures(step.media, path, moments, folder / shot_id)
-    answer = await look_at(step, assembly.video, shown, wanted, folder)
-    return sum(seen.matches for seen in answer.pictures)
-
-
-async def _actions(step: Step, assembly: Assembly, path: Path, folder: Path) -> list[Check]:
-    """The shots stand in the order of the actions, so it is enough that each action is seen in one of its own."""
-    actions = assembly.video.intent.required_actions
-    missing = []
+async def _actions(step: Step, assembly: Assembly, path: Path, folder: Path) -> tuple[list[Check], list[Seen]]:
+    """Whether every required action is seen, and all that was looked at for it. The shots stand in the order of the
+    actions, so it is enough that each action is seen in one of its own."""
+    actions, fps = assembly.video.intent.required_actions, assembly.laid.places.fps
+    places = {place.shot_id: place for place in assembly.laid.places.shots}
+    looked_at: list[Seen] = []
+    missing: list[str] = []
+    unsure: list[str] = []
     for number, action in enumerate(actions):
         await step.pulse.doing(f"Checking the finished video: looking for action {number + 1} of {len(actions)}.")
+        shown: list[bool | None] = []
         for shot in assembly.video.shots:
-            if shot.action == number and await _look(step, assembly, path, shot.shot_id, action, folder) >= _ENOUGH:
-                break
-        else:
-            missing.append(action)
+            if shot.action == number and True not in shown:
+                place = places[shot.shot_id]
+                start, length = place.start_frame / fps, place.frames / fps
+                proof = await prove(step, assembly.video, path, start, length, action, folder / shot.shot_id)
+                looked_at += proof.seen
+                shown.append(proof.shows)
+        if True not in shown:
+            (unsure if None in shown else missing).append(action)
     if not actions:
-        return []
+        return [], looked_at
     if missing:
-        return [_finding("actions_in_order", False, f"This is not clearly seen in it: {'; '.join(missing)}.", "eye")]
-    return [_finding("actions_in_order", True, "Every required action is seen in it, in order.", "eye")]
+        says = f"This is not clearly seen in it: {'; '.join(missing)}."
+        return [_finding("actions_in_order", False, says, "eye")], looked_at
+    if unsure:
+        says = f"The pictures of this could not be judged: {'; '.join(unsure)}."
+        return [_finding("actions_in_order", None, says, "eye")], looked_at
+    return [_finding("actions_in_order", True, "Every required action is seen in it, in order.", "eye")], looked_at
 
 
-def _from_the_clips(assembly: Assembly) -> list[Check]:
-    """What was found in every single clip, as one finding for the video."""
+def _from_the_clips(assembly: Assembly, harm: Check | None) -> list[Check]:
+    """What was found in every single clip, as one finding for the video. `harm` is what the finished file shows."""
     clips = {
         number: {check.name: check for check in assembly.takes[shot_part(shot.shot_id)].checks}
         for number, shot in enumerate(assembly.video.shots, 1)
@@ -163,13 +166,16 @@ def _from_the_clips(assembly: Assembly) -> list[Check]:
         told = {number: checks.get(of_clip) for number, checks in clips.items()}
         failed = [f"Shot {number}: {check.says}" for number, check in told.items() if check and check.status == "fail"]
         unchecked = [str(number) for number, check in told.items() if not check or check.status == "not_checked"]
+        if name == "nobody_is_harmed" and harm is not None and harm.status == "fail":
+            failed.append(harm.says)
         if failed:
             findings.append(_finding(name, False, " ".join(failed), "eye"))
         elif unchecked:
             says = f"It was not checked in shot {', '.join(unchecked)} whether {asked}."
             findings.append(_finding(name, None, says, "eye"))
         else:
-            findings.append(_finding(name, True, good, "eye"))
+            evidence = " ".join(f"Shot {number}: {check.says}" for number, check in told.items() if check)
+            findings.append(_finding(name, True, good or evidence, "eye"))
     return findings
 
 
@@ -222,10 +228,13 @@ async def _same_everywhere(
     if not shown:
         return True
     await step.pulse.doing(f"Checking the finished video: comparing how {character.name} looks.")
-    answer = await look_at(step, assembly.video, shown, character.looks, folder, same_as=known)
-    if any(seen.same is False for seen in answer.pictures):
-        return False
-    return True if all(seen.same for seen in answer.pictures) else None
+    same = []
+    for picture in shown:
+        look = await look_at(step, assembly.video, picture, character.looks, folder, same_as=known)
+        if look.seen.same is False:
+            return False
+        same.append(look.seen.same)
+    return True if all(same) else None
 
 
 # --- What is heard

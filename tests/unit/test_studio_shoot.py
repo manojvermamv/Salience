@@ -11,7 +11,6 @@ import pytest
 
 from salience.studio.bench import Held, Step, Trouble
 from salience.studio.contracts import Job, MadeFile, Option, Order, Plan
-from salience.studio.eyes import HARM
 from salience.studio.production import ChooseTake, RedoShot, Shot, Take, VideoSettings
 from salience.studio.shoot import shoot, shots_to_make
 from support.studio_bench import bench, step
@@ -80,7 +79,7 @@ def item(take: Take) -> str:
 
 async def test_the_find_that_shows_it_is_fetched_checked_and_cut(world: Make) -> None:
     here = world("red", "green")
-    here.eye.sees = lambda wanted, picture: wanted != HARM and picture.name != "preview-red.jpg"
+    here.eye.sees = lambda _, picture: "preview-red" not in picture.name
     at = await here.begin()
     take = await shoot(at, "a")
     assert (take.state, item(take), len(await at.takes())) == ("ready", "green", 1)
@@ -104,7 +103,7 @@ async def test_the_stretch_that_shows_it_is_used(world: Make) -> None:
     def only_late(wanted: str, picture: Path) -> bool:
         # A picture is named after its moment, in thousandths of a second.
         moment = picture.stem.removeprefix("at-")
-        return wanted != HARM and (not moment.isdigit() or 9000 <= int(moment) <= 14500)
+        return not moment.isdigit() or 9000 <= int(moment) <= 14500
 
     here.eye.sees = only_late
     take = await shoot(await here.begin(), "a")
@@ -133,43 +132,118 @@ async def test_a_clip_that_cannot_be_used_is_refused_and_the_next_one_taken(
     assert first.file_sha256 is not None  # kept, so that a person can look at it
 
 
-@pytest.mark.parametrize("seen", [2, 3])
-async def test_three_of_four_pictures_must_show_it(world: Make, seen: int) -> None:
+def proofs(eye: Eye) -> list[str]:
+    """The pictures that stretches were judged by."""
+    return [path.name for path in eye.asked if path.parent.name == "proof"]
+
+
+@pytest.mark.parametrize(("wrong", "asked"), [((1,), 4), ((0, 1), 2), ((0, 3), 4)])
+async def test_three_of_four_pictures_must_show_it(world: Make, wrong: tuple[int, ...], asked: int) -> None:
+    """Two that do not are enough to stop looking, since every picture costs seconds."""
     here = world("red")
-    proof: list[str] = []
-
-    def sees(wanted: str, picture: Path) -> bool:
-        if wanted == HARM or picture.parent.name != "proof":
-            return wanted != HARM
-        proof.append(picture.name)
-        return len(proof) <= seen
-
-    here.eye.sees = sees
+    here.eye.sees = lambda _, picture: picture.parent.name != "proof" or len(proofs(here.eye)) - 1 not in wrong
     at = await here.begin()
-    if seen == 3:
+    if len(wrong) == 1:
         assert (await shoot(at, "a")).state == "ready"
     else:
         with pytest.raises(Held, match="Shot 1 .*could not be made"):
             await shoot(at, "a")
-        assert "Only 2 of 4 pictures from it show what was asked for. One shows: a coloured pattern." in str(
-            (await at.takes())[0].reason
+        assert str((await at.takes())[0].reason) == (
+            f"2 of {asked} pictures from it do not show what was asked for. One shows: a coloured pattern."
         )
+    assert len(proofs(here.eye)) == asked
 
 
-async def test_a_clip_that_shows_harm_is_refused(world: Make) -> None:
+@pytest.mark.parametrize("harm", ["seen", "unclear"])
+async def test_a_clip_with_harm_in_any_picture_is_refused_at_once(world: Make, harm: str) -> None:
     here = world("red", "green")
-    refused: list[Path] = []
-
-    def sees(wanted: str, picture: Path) -> bool:
-        if wanted == HARM and len(refused) < 4:
-            refused.append(picture)
-            return True
-        return wanted != HARM
-
-    here.eye.sees = sees
+    here.eye.harm = lambda picture: harm if len(proofs(here.eye)) == 2 and picture.parent.name == "proof" else "none"
     at = await here.begin()
     assert item(await shoot(at, "a")) == "green"
-    assert names((await at.takes())[0])["nobody_is_harmed"] == "fail"
+    first = (await at.takes())[0]
+    assert (first.state, names(first)["nobody_is_harmed"]) == ("refused", "fail")
+    assert len(proofs(here.eye)) == 2 + 4
+
+
+async def test_a_find_whose_small_picture_shows_harm_is_not_even_fetched(world: Make) -> None:
+    here = world("red", "green")
+    here.eye.harm = lambda picture: "unclear" if "preview-red" in picture.name else "none"
+    assert item(await shoot(await here.begin(), "a")) == "green"
+    assert len(here.footage.orders) == 1
+
+
+async def test_an_eye_that_knows_nothing_of_harm_passes_no_clip(world: Make) -> None:
+    here = world("red")
+    here.eye.harm = None
+    at = await here.begin()
+    with pytest.raises(Held):
+        await shoot(at, "a")
+    first = (await at.takes())[0]
+    assert names(first)["nobody_is_harmed"] == "not_checked"
+    assert first.reason == "The tool that looks at pictures does not say whether anyone is harmed in them."
+
+
+async def test_pictures_the_eye_would_not_judge_are_replaced_once(world: Make) -> None:
+    """A picture that was not judged says nothing, neither yes nor no."""
+    here = world("red")
+    here.eye.judges = lambda picture: picture.parent.name != "proof" or len(proofs(here.eye)) > 2
+    assert (await shoot(await here.begin(), "a")).state == "ready"
+    assert len(proofs(here.eye)) == len(set(proofs(here.eye))) == 6
+
+
+async def test_a_clip_that_the_eye_will_not_judge_is_refused(world: Make) -> None:
+    here = world("red")
+    here.eye.judges = lambda picture: picture.parent.name != "proof"
+    at = await here.begin()
+    with pytest.raises(Held):
+        await shoot(at, "a")
+    first = (await at.takes())[0]
+    assert (first.state, names(first)["shows_what_was_asked"]) == ("refused", "not_checked")
+    assert first.reason == "Only 0 of 8 pictures from it could be judged, so it is not known whether it shows what was asked."
+
+
+# --- What the eye is asked
+
+
+async def test_looking_stops_at_the_first_find_that_shows_it(world: Make) -> None:
+    here = world("red", "green", "blue")
+    await shoot(await here.begin(), "a")
+    assert [path.name for path in here.eye.asked if "preview" in path.name] == ["preview-red-1.jpg"]
+
+
+async def test_the_other_small_pictures_are_asked_about_when_no_middle_one_shows_it(world: Make) -> None:
+    here = world("red", "green")
+    here.eye.sees = lambda _, picture: "preview" not in picture.name or picture.name == "preview-green-0.jpg"
+    assert item(await shoot(await here.begin(), "a")) == "green"
+    asked = [path.name.removeprefix("preview-") for path in here.eye.asked if "preview" in path.name]
+    assert asked == ["red-1.jpg", "green-1.jpg", "red-0.jpg", "red-2.jpg", "green-0.jpg"]
+
+
+async def test_a_long_clip_is_searched_only_until_something_shows_it(world: Make) -> None:
+    here = world("long")
+    await shoot(await here.begin(), "a")
+    searched = [path for path in here.eye.asked if path.parent.name == "search"]
+    assert len(searched) < 8
+
+
+async def test_nothing_is_asked_twice_even_by_another_worker(world: Make) -> None:
+    here = world("red")
+    at = await here.begin()
+
+    async def stopped(*_: Any, **__: Any) -> Take:
+        raise KeyboardInterrupt
+
+    end = at.store.take_ended
+    at.store.take_ended = stopped  # type: ignore[assignment,method-assign]
+    with pytest.raises(KeyboardInterrupt):
+        await shoot(at, "a")
+    asked = len(here.eye.orders)
+    assert asked == 5
+    at.store.take_ended = end  # type: ignore[method-assign]
+    folder = at.bench.folder.parent
+    other = step(bench(folder, [here.footage, here.eye, here.writer], store=at.store), await at.video())
+    assert (await shoot(other, "a")).state == "ready"
+    assert len(here.eye.orders) == asked
 
 
 @pytest.mark.parametrize(("by_itself", "status"), [(0.004, "fail"), (None, "not_checked")])
@@ -187,7 +261,7 @@ async def test_after_three_takes_a_person_is_told_why(world: Make) -> None:
     here = world("red", "green", "blue", "long")
     here.eye.by_itself = 0.0
     at = await here.begin()
-    with pytest.raises(Held, match=r"Shot 1 \(A a thing\) could not be made in 3 tries. 0.0% of the picture moves"):
+    with pytest.raises(Held, match=r"Shot 1 \(A a thing\) could not be made in 3 tries. The part of its picture that moves by itself was measured as 0.0%"):
         await shoot(at, "a")
     assert [item(take) for take in await at.takes()] == ["red", "green", "blue"]
 
@@ -218,17 +292,10 @@ async def test_a_clip_that_comes_back_a_little_short_is_long_enough(world: Make,
     assert "a" not in await shots_to_make(at)
 
 
-async def test_a_small_picture_is_looked_at_once(world: Make, clips: dict[str, Path]) -> None:
-    here = world("still", "short", "red")
-    await shoot(await here.begin(), "a")
-    previews = [picture for order in here.eye.orders for picture in order.pictures if "preview" in picture.path.name]
-    assert len(previews) == 3
-
-
 async def test_other_words_are_searched_for_when_no_find_shows_it(world: Make, clips: dict[str, Path]) -> None:
     here = world()
     here.footage.finds = lambda order: [clips["red"]] if order.search == ("a",) else [clips["green"]]
-    here.eye.sees = lambda wanted, picture: wanted != HARM and picture.name != "preview-red.jpg"
+    here.eye.sees = lambda _, picture: "preview-red" not in picture.name
     assert item(await shoot(await here.begin(), "a")) == "green"
 
 
@@ -395,7 +462,7 @@ async def test_a_paid_maker_is_the_next_choice_when_footage_does_not_show_it(
 ) -> None:
     maker = PaidClips([clips["red"]])
     here = World(tmp_path, [Footage([clips["green"]]), maker])
-    here.eye.sees = lambda wanted, picture: wanted != HARM and not picture.name.startswith("preview")
+    here.eye.sees = lambda _, picture: not picture.name.startswith("preview")
     at = await here.begin(DOLLAR, settings=paid(shot=("stand-in-shot", "paid-maker")))
     assert (await shoot(at, "a")).tool_id == "paid-maker"
     assert here.footage.orders == []

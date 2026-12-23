@@ -127,7 +127,6 @@ class _Crew:
         self._step, self._video, self._shot, self._seconds = step, video, shot, seconds
         self._part = shot_part(shot.shot_id)
         self._number = video.shots.index(shot) + 1
-        self._shown: dict[str, bool] = {}  # what the eye said of each find's small picture
 
     async def attempt(self, takes: Sequence[Take], failed: Sequence[Take]) -> None:
         step, video = self._step, self._video
@@ -229,25 +228,33 @@ class _Crew:
             return None
         if tool.card.origin != "recorded":
             return _Pick(tool, allowed[0], order, True)
-        with_pictures = [option for option in allowed if option.previews][:_PREVIEWED]
-        await self._look_at_previews(with_pictures, order.wanted, folder)
-        for option in with_pictures:
-            if self._shown.get(_item(option)):
-                return _Pick(tool, option, order, True)
-        unseen = [option for option in allowed if _item(option) not in self._shown]
-        return _Pick(tool, (unseen or allowed)[0], order, bool(unseen))
+        return await self._seen_in_previews(tool, allowed[:_PREVIEWED], order, folder)
 
-    async def _look_at_previews(self, options: Sequence[Option], wanted: str, folder: Path) -> None:
-        """Ask the eye about the finds it has not seen yet. Without an answer, the clips themselves have to be judged."""
-        new = [option for option in options if _item(option) not in self._shown]
-        if not new:
-            return
-        await self._doing(f"looking at {len(new)} finds")
-        # The middle picture says most about a clip.
-        middles = [option.previews[len(option.previews) // 2] for option in new]
-        with suppress(SaysNo):
-            answer = await look_at(self._step, self._video, middles, wanted, folder)
-            self._shown |= {_item(option): seen.matches for option, seen in zip(new, answer.pictures, strict=True)}
+    async def _seen_in_previews(
+        self, tool: Tool, options: Sequence[Option], order: ShotOrder, folder: Path
+    ) -> _Pick | None:
+        """Ask the eye about small pictures until one shows it: first the middle one of each find, which says most
+        about a clip, then the others. A find with harm in a picture is not fetched."""
+        await self._doing(f"looking at {len(options)} finds")
+        harmful: set[str] = set()
+        judged: set[str] = set()
+        middle = [(option, option.previews[len(option.previews) // 2]) for option in options if option.previews]
+        asked = {picture for _, picture in middle}
+        others = [(option, one) for option in options for one in option.previews[:3] if one not in asked]
+        for option, picture in (*middle, *others):
+            if _item(option) in harmful:
+                continue
+            with suppress(SaysNo):  # a picture that cannot be opened says nothing
+                seen = (await look_at(self._step, self._video, picture, order.wanted, folder)).seen
+                if seen.is_harmful:
+                    harmful.add(_item(option))
+                elif seen.judged and seen.matches:
+                    return _Pick(tool, option, order, True)
+                elif seen.judged:
+                    judged.add(_item(option))
+        left = [option for option in options if _item(option) not in harmful]
+        unseen = [option for option in left if _item(option) not in judged]
+        return _Pick(tool, (unseen or left)[0], order, bool(unseen)) if left else None
 
 
 def _item(option: Option) -> str:
