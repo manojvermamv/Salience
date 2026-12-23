@@ -500,6 +500,10 @@ async def test_without_required_actions_every_shot_is_still_looked_for(tmp_path:
     await make_all(maker, step.production_id)
     video, (render,) = await step.video(), await step.store.renders(step.production_id)
     assert why_not_ready(video, render.checks) is None and "actions_in_order" not in by_name(render.checks)
+    # Its own captions are no lettering of somebody else.
+    studio.eye.overlay = lambda _: "seen"
+    shutil.rmtree(maker.bench.folder / "seen")
+    assert why_not_ready(video, (await maker.inspect(step)).checks) is None
     shutil.rmtree(maker.bench.folder / "seen")
     studio.eye.sees = lambda wanted, _: "person" not in wanted
     checks = by_name((await maker.inspect(step)).checks)
