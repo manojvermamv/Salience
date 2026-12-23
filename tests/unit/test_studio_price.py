@@ -15,7 +15,7 @@ from salience.studio.writing import ScriptClaim
 from support.studio_bench import bench
 from support.studio_clips import needs_ffmpeg
 from support.studio_productions import DOLLAR
-from support.studio_standins import Tunes, Voice
+from support.studio_standins import Eye, Tunes, Voice
 from support.studio_tools import PAID
 from support.studio_whole import CLAIMS, SCRIPT, Studio, wanted
 
@@ -88,6 +88,23 @@ async def test_a_paid_voice_is_priced_and_not_used(tmp_path: Path) -> None:
     assert await step.takes() == ()
 
 
+async def test_what_is_made_already_costs_nothing_more(tmp_path: Path) -> None:
+    world = World(tmp_path, voice=Voice("paid-voice", charge=PAID))
+    maker, step = await world.written(**paid(100 * LETTERS))
+    await maker.price(step)
+    await maker.speak(step)
+    video = await step.video()
+    # A later wish for one line has that one line made again, and only it is priced.
+    await step.store.change(
+        video.production_id,
+        expected_revision=video.revision,
+        changes=[SetLine(line_id="line-1", text="The arm learned to weld.")],
+        changed_by="owner",
+    )
+    with pytest.raises(Held, match="would cost up to \\$0.0024, but only \\$0.00 may be spent"):
+        await maker.price(step)
+
+
 async def test_a_plan_above_the_limit_is_refused_with_both_amounts(tmp_path: Path) -> None:
     world = World(tmp_path, voice=Voice("paid-voice", charge=PAID))
     maker, step = await world.written(**paid(100 * LETTERS - 1))
@@ -143,7 +160,8 @@ async def test_without_a_tool_to_check_or_finish_it_nothing_is_planned(
 
 
 async def test_only_free_tools_look_listen_and_write(tmp_path: Path) -> None:
-    maker, step = await World(tmp_path).written()
+    """Nothing books what an eye costs, so one that costs money is not used, and the plan says so in time."""
+    maker, step = await World(tmp_path, eye=Eye("paid-eye", charge=PAID)).written()
     video = await step.video()
     tools: Any = {"eye": ("paid-eye",)}
     await step.store.save(video.model_copy(update={"settings": VideoSettings(tools=tools)}))
@@ -202,6 +220,36 @@ async def test_words_of_a_person_are_neither_shortened_nor_left_out(tmp_path: Pa
     with pytest.raises(Held, match="no words are cut off"):
         await maker.price(step)
     assert said(await step.video()) == [change.text for change in changes]
+
+
+async def test_only_the_makers_own_lines_are_shortened(tmp_path: Path) -> None:
+    def half(given: dict[str, Any]) -> dict[str, str]:
+        return {"line": given["line"][: given["max_characters"]].rsplit(" ", 1)[0]}
+
+    maker, step = await long(tmp_path, 18, half)
+    video = await step.video()
+    mine = f"{video.lines[0].text} now"
+    await step.store.change(
+        video.production_id,
+        expected_revision=video.revision,
+        changes=[SetLine(line_id="line-1", text=mine)],
+        changed_by="owner",
+    )
+    await maker.price(step)
+    first, second = (await step.video()).lines
+    assert first.text == mine and len(second.text) < len(video.lines[1].text)
+
+
+async def test_the_only_fact_is_never_left_out(tmp_path: Path) -> None:
+    """A video that says nothing of what was found out is not what anybody asked for."""
+    world = World(tmp_path)
+    script = long_script(36)
+    greeting = {"text": "Look at this.", "claims": [], "shot": 1}
+    world.studio.writer.answers |= {"script": {**script, "lines": [greeting, script["lines"][0]]}, "shorten": None}
+    maker, step = await world.written(claims=(ScriptClaim(claim_id="c1", text="The arm welds."),))
+    with pytest.raises(Held, match="no words are cut off"):
+        await maker.price(step)
+    assert len(said(await step.video())) == 1
 
 
 async def test_a_busy_source_does_not_make_a_plan_impossible_for_good(tmp_path: Path) -> None:
