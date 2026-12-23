@@ -729,6 +729,23 @@ def test_a_script_says_its_claims_and_nothing_else(program):
     assert all(len(shot.search) >= 2 for shot in answer.shots)
 
 
+@pytest.mark.parametrize(
+    ("claim", "said_by", "told"),
+    [
+        ("Nvidia's chip cuts power use.", "Nvidia", "According to Nvidia, Nvidia's chip cuts power use."),
+        ("The rapid test works.", "AP", "According to AP, the rapid test works."),
+        ("Reuters says that the plant is closed.", "Reuters", "Reuters says that the plant is closed."),
+        ("According to Reuters, the plant is closed.", "Reuters", "According to Reuters, the plant is closed."),
+    ],
+)
+def test_a_script_says_who_says_a_claim(program, claim, said_by, told):
+    claims = [{"claim_id": "a", "text": claim, "said_by": said_by}]
+    given = ScriptGiven.model_validate(FACTORY.model_dump() | {"claims": claims})
+    answer = script(program, given)
+    assert [line.text for line in answer.lines] == [told]
+    assert check_script(given, answer) == ()
+
+
 def test_a_script_leaves_claims_out_when_there_is_no_time(program):
     given = FACTORY.model_copy(update={"seconds": 8})
     answer = script(program, given)

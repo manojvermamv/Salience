@@ -193,6 +193,29 @@ def test_a_line_must_name_who_says_a_claim_that_needs_it():
     assert found == ("Line 1 does not say that this comes from Hannover Messe.",)
 
 
+@pytest.mark.parametrize(
+    ("said_by", "line", "names_it"),
+    [
+        ("Nvidia", "Nvidia's new chip cuts power use.", False),
+        ("Nvidia", "The new chip by Nvidia cuts power use.", False),
+        ("Nvidia", "Nvidia says that its new chip cuts power use.", True),
+        ("Nvidia", "Its new chip cuts power use, Nvidia said on Monday.", True),
+        ("Nvidia", "Its new chip cuts power use, says Nvidia.", True),
+        ("Nvidia", "According to Nvidia, its new chip cuts power use.", True),
+        ("Nvidia", "According to Reuters, Nvidia's new chip cuts power use.", False),
+        ("AP", "The rapid test works, a doctor says.", False),
+        ("AP", "The rapid test works, AP reports.", True),
+        ("the state water office", "The state water office warns that the river is low.", True),
+        ("the state water office", "The state says that the water office is closed.", False),
+        ("Bosch", "Laut Bosch prüft die Kamera jedes Teil.", True),
+    ],
+)
+def test_the_name_of_a_source_is_not_yet_who_says_it(said_by, line, names_it):
+    claims = (ScriptClaim(claim_id="c", text=line, said_by=said_by), *CLAIMS[1:])
+    found = check_script(GIVEN.model_copy(update={"claims": claims}), with_line(line))
+    assert found == (() if names_it else (f"Line 1 does not say that this comes from {said_by}.",))
+
+
 def test_a_line_resting_on_no_claim_may_not_state_a_number_or_a_name():
     assert check_script(GIVEN, with_line("Why send pictures away at all?", claims=())) == ()
     assert len(check_script(GIVEN, with_line("Why send 20 pictures to Berlin?", claims=()))) == 2
