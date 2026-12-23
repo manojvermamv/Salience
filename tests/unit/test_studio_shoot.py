@@ -11,6 +11,7 @@ import pytest
 
 from salience.studio.bench import Held, Step, Trouble
 from salience.studio.contracts import Job, MadeFile, Option, Order, Plan
+from salience.studio.eyes import look_at
 from salience.studio.production import ChooseTake, RedoShot, Shot, Take, VideoSettings
 from salience.studio.shoot import shoot, shots_to_make
 from support.studio_bench import bench, step
@@ -34,8 +35,8 @@ def clips(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
     }
     for name, (source, seconds) in made.items():
         ffmpeg("-f", "lavfi", "-i", source, "-t", seconds, *H264, folder / f"{name}.mp4")
-    # Two scenes, 3 and 7 seconds long.
-    two = f"color=navy:{small}:d=3[a];testsrc2={small}:d=7[b];[a][b]concat=n=2"
+    # Two scenes of 5 seconds.
+    two = f"color=navy:{small}:d=5[a];testsrc2={small}:d=5[b];[a][b]concat=n=2"
     ffmpeg("-f", "lavfi", "-i", two, *H264, folder / "two.mp4")
     return {path.stem: path for path in folder.glob("*.mp4")}
 
@@ -112,8 +113,13 @@ async def test_the_stretch_that_shows_it_is_used(world: Make) -> None:
 
 
 async def test_a_stretch_has_no_cut_in_it(world: Make) -> None:
-    take = await shoot(await world("two").begin(), "a")
-    assert take.state == "ready" and take.start_seconds >= 3.05
+    """What shows it comes right after a change of scene. The stretch begins there, and not a little before."""
+    here = world("two")
+    here.eye.sees = lambda _, picture: (
+        picture.parent.name != "search" or 5000 <= int(picture.stem.removeprefix("at-")) <= 7000
+    )
+    take = await shoot(await here.begin(), "a")
+    assert take.state == "ready" and 5.05 <= take.start_seconds <= 5.5
 
 
 @pytest.mark.parametrize(
@@ -133,6 +139,7 @@ async def test_a_clip_that_cannot_be_used_is_refused_and_the_next_one_taken(
     assert (first.state, names(first)[failed]) == ("refused", "fail")
     assert first.reason is not None and first.reason.startswith(why)
     assert first.file_sha256 is not None  # kept, so that a person can look at it
+    assert len(proofs(here.eye)) == 4  # and the eye was not asked about a clip that FFmpeg had refused
 
 
 def proofs(eye: Eye) -> list[str]:
@@ -227,6 +234,24 @@ async def test_a_long_clip_is_searched_only_until_something_shows_it(world: Make
     await shoot(await here.begin(), "a")
     searched = [path for path in here.eye.asked if path.parent.name == "search"]
     assert len(searched) < 8
+
+
+async def test_a_kept_answer_is_only_for_the_same_question(world: Make, clips: dict[str, Path], tmp_path: Path) -> None:
+    here = world("red")
+    at = await here.begin()
+    video, picture = await at.video(), tmp_path / "picture.jpg"
+    picture.write_bytes(b"a picture")
+    here.eye.sees = lambda wanted, _: wanted == "A dog"
+    first = [(await look_at(at, video, picture, wanted, tmp_path)).seen.matches for wanted in ("A dog", "A cat")]
+    again = [(await look_at(at, video, picture, wanted, tmp_path)).seen.matches for wanted in ("A dog", "A cat")]
+    assert first == again == [True, False] and len(here.eye.orders) == 2
+    assert (await look_at(at, video, picture, "A dog", tmp_path, clip=clips["red"])).motion is not None
+    picture.write_bytes(b"another picture")
+    await look_at(at, video, picture, "A dog", tmp_path)
+    # Another version of the eye may see more.
+    here.eye.card = here.eye.card.model_copy(update={"version": "2"})
+    await look_at(at, video, picture, "A dog", tmp_path)
+    assert len(here.eye.orders) == 5
 
 
 async def test_nothing_is_asked_twice_even_by_another_worker(world: Make) -> None:
