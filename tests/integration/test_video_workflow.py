@@ -12,6 +12,7 @@ from uuid import uuid4
 
 import pytest
 import pytest_asyncio
+from temporalio import activity
 from temporalio.client import Client, WorkflowExecutionStatus, WorkflowHandle
 from temporalio.service import RPCError
 from temporalio.worker import Worker
@@ -28,6 +29,7 @@ from salience.workflows.intelligence import HEARTBEAT_THROTTLE
 from salience.workflows.persistence import CanonicalJobStore, CanonicalRun
 from salience.workflows.video import (
     VideoActivities,
+    VideoEnding,
     VideoFollowUpWorkflow,
     VideoRequest,
     VideoResult,
@@ -283,6 +285,52 @@ async def test_a_stop_reaches_whatever_is_being_done(world: World, tool: str) ->
         # Nothing is left running, and nothing is left on the disk but what is kept.
         assert not any(take.unfinished for take in await world.rows.store.takes(video.production_id))
         assert not maker.bench.locks and list((maker.bench.folder / "scratch").iterdir()) == []
+
+
+async def test_a_step_that_ends_well_in_the_moment_of_a_stop_leads_to_no_other(world: World) -> None:
+    """Only the workflow is real here: the step in progress hears of the stop and finishes all the same."""
+    done: list[str] = []
+    reached = asyncio.Event()
+
+    def quick(name: str) -> Any:
+        @activity.defn(name=f"salience.video.{name}")
+        async def step(request: Any) -> Any:
+            done.append(name)
+            return []
+
+        return step
+
+    @activity.defn(name="salience.video.speak")
+    async def speak(request: Any) -> None:
+        done.append("speak")
+        reached.set()
+        while not activity.is_cancelled():
+            activity.heartbeat()
+            try:
+                await asyncio.sleep(0.1)
+            except asyncio.CancelledError:
+                return
+
+    @activity.defn(name="salience.video.complete")
+    async def complete(ending: VideoEnding) -> VideoResult:
+        done.append(ending.state)
+        return VideoResult(state=ending.state, job_id="", trace_id="", output={})
+
+    async with Worker(
+        world.client,
+        task_queue=world.queue,
+        workflows=[VideoWorkflow],
+        activities=[*(quick(name) for name in ("begin", "shots", "stop")), speak, complete],
+        max_heartbeat_throttle_interval=HEARTBEAT_THROTTLE,
+    ):
+        handle = await world.client.start_workflow(
+            VideoWorkflow.run, VideoRequest("a-video", "make"), id=f"video-{uuid4()}", task_queue=world.queue
+        )
+        world.handles.append(handle)
+        await asyncio.wait_for(reached.wait(), 20)
+        await handle.signal(VideoWorkflow.request_cancellation)
+        result = await asyncio.wait_for(handle.result(), 30)
+    assert done == ["begin", "speak", "stop", "cancelled"] and result.state == "cancelled"
 
 
 def paid() -> VideoSettings:
