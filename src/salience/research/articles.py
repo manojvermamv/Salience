@@ -79,7 +79,7 @@ _LONGEST_TITLE = 300
 _LONGEST_PUBLISHER = 100
 _LONGEST_ADDRESS = 4_000
 _MOST_LINKS_IN_LINKS = 3
-_EARLIEST = datetime(1990, 1, 1, tzinfo=UTC)
+_EARLIEST = datetime(1995, 1, 1, tzinfo=UTC)
 
 _NOT_PLAIN = "The address is not a plain, secure web address."
 _PRIVATE = "The address leads to a private network."
@@ -415,4 +415,7 @@ def believable_date(date: str, now: datetime) -> datetime | None:
         found = found.replace(tzinfo=found.tzinfo or UTC).astimezone(UTC)
     except (ValueError, OverflowError):
         return None
-    return found if _EARLIEST <= found <= now + timedelta(days=1) else None
+    if not _EARLIEST <= found <= now + timedelta(days=1):
+        return None
+    # In the east it is tomorrow already.
+    return min(found, now)

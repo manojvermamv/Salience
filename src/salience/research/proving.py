@@ -18,14 +18,13 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Literal, Protocol
 
-from salience.research import proof
+from salience.research import proof, relative_time
 from salience.research.articles import Article, believable_date, feed_article, publisher_address
 from salience.research.blame import blames_someone
 from salience.research.claim_judge import ClaimJudge, ClaimJudgeUnavailable, ClaimVerdict
 from salience.research.claim_words import words_of
 from salience.research.copies import groups, word_copies
 from salience.research.origins import registered_labels
-from salience.research.relative_time import said_when
 from salience.research.relevance import RelevanceTopic
 from salience.research.site_name import accuses, plain_address, site_address
 
@@ -79,10 +78,6 @@ _ORDER: dict[ClaimLabel, int] = {"confirmed": 0, "one_source": 1, "disputed": 2}
 _WEIGHT: dict[ClaimVerdict, int] = {"contradicts": 0, "supports": 1, "neither": 2, "unchecked": 3}
 
 
-def _utcnow() -> datetime:
-    return datetime.now(UTC)
-
-
 class ReadsArticles(Protocol):
     """`ArticleReader`, or anything else that reads an article or says why it did not."""
 
@@ -133,8 +128,8 @@ class ProvenClaim:
     judge_id: str
     # Who has to be named with it.
     said_by: str
-    # The month that has to be said with it, in the goal's language; mostly empty (`relative_time.said_when`).
-    said_when: str = ""
+    # The goal's, which the month that is said with the claim has to be in.
+    language: str
     # Whether its article is a press release. It confirms nothing, and nothing confirms it.
     is_release: bool = False
     # Whether it may say that somebody did something wrong; also true when nobody could tell. Judges take a charge or
@@ -217,7 +212,7 @@ async def prove(
     to_compare = to_compare or {}
     found = [_with_believable_date(source) for source in found]
     clock = asyncio.get_running_loop().time
-    now = _utcnow()
+    now = relative_time.utcnow()
     ends = clock() + seconds
     chosen, not_considered = _most_recent(
         found, {article.address for articles in to_compare.values() for article in articles}
@@ -299,9 +294,11 @@ async def prove(
         said = articles[claim.article]
         if is_release := claim.article in releases:
             named = _RELEASE_ON.get(topic.language[:2].lower(), _RELEASE_ON["en"]).format(said.publisher)
-            claim = replace(claim, said_by=named, label="one_source" if claim.label == "confirmed" else claim.label)
-        when = said_when(claim.text, topic.language, said.published_at, now)
-        claims.append(replace(claim, is_release=is_release, said_when=when or ""))
+            claim = replace(claim, said_by=named)
+        if claim.label == "confirmed" and (is_release or said.published_at is None):
+            # Nobody could tell whether a claim without a date is still true.
+            claim = replace(claim, label="one_source")
+        claims.append(replace(claim, is_release=is_release, language=topic.language))
     return Proven(
         articles=tuple(articles),
         found=(*chosen, *again),
@@ -316,9 +313,11 @@ async def prove(
 
 def _with_believable_date(source: FoundSource) -> FoundSource:
     """A feed can say anything, and a date that is still to come would always be read first."""
-    if source.published_at is None:
-        return source
-    return replace(source, published_at=believable_date(source.published_at.isoformat(), datetime.now(UTC)))
+    return replace(source, published_at=_believable(source.published_at))
+
+
+def _believable(date: datetime | None) -> datetime | None:
+    return believable_date(date.isoformat(), relative_time.utcnow()) if date else None
 
 
 def _own_address(address: str) -> str:
@@ -370,7 +369,9 @@ async def _read(
     if article.state == "read" and not article.publisher:
         # A claim must say who says it, and nobody can tell whether such a source is independent.
         return replace(article, state="headline_only", text="", sha256="", reason=_NO_PUBLISHER)
-    return replace(article, published_at=article.published_at or source.published_at)
+    # Many sites renew a page's date when they touch it, and a feed can do so too: the earlier one is the safe one.
+    dates = [date for date in (_believable(article.published_at), source.published_at) if date is not None]
+    return replace(article, published_at=min(dates, default=None))
 
 
 def _not_read(source: FoundSource, reason: str) -> Article:
@@ -406,7 +407,7 @@ def _offered(
             before = None
         elif (
             proof.stands_alone(sentence, language)
-            and said_when(sentence, language, article.published_at, now) is not None
+            and relative_time.is_usable(sentence, language, article.published_at, now)
         ):
             shown += [(before, False)] if before is not None else []
             shown.append((sentence, True))
@@ -537,6 +538,7 @@ async def _compared(
         sources=(SourceVerdict(candidate.article, "supports"), *others),
         judge_id=candidate.judge_id,
         said_by=candidate.said_by,
+        language="",
     )
     return claim, [passage for passage in (*unanswered, *beyond) if passage.is_close]
 

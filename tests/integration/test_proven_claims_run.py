@@ -27,7 +27,7 @@ from salience.intelligence.contracts import (
 from salience.intelligence.repository import IntelligenceRepository
 from salience.research.articles import Article
 from salience.research.claim_judge import ClaimVerdict, CommandClaimJudge
-from salience.research import proving
+from salience.research import relative_time
 from salience.research.proving import FoundSource, prove
 from salience.research.relevance import RelevanceTopic
 from salience.workflows.intelligence import IntelligenceActivities
@@ -47,7 +47,7 @@ DATABASE_URL = os.environ.get("TEST_DATABASE_URL", "")
 @pytest.fixture(autouse=True)
 def today(monkeypatch: pytest.MonkeyPatch) -> None:
     """These articles are of this month, whenever the tests run."""
-    monkeypatch.setattr(proving, "_utcnow", lambda: datetime(2026, 12, 23, 12, tzinfo=UTC))
+    monkeypatch.setattr(relative_time, "utcnow", lambda: datetime(2026, 12, 23, 12, tzinfo=UTC))
 
 
 PLANT = "Acme opened a chip plant in Ghent in 2026."
@@ -201,7 +201,7 @@ async def test_the_video_maker_gets_who_says_each_claim() -> None:
         "text": PLANT,
         "evidence_ids": [article],
         "said_by": "The Verge",
-        "said_when": "",
+        "said_when": "December 2026",
         "label": "one_source",
         "address": "https://verge.example/",
     }

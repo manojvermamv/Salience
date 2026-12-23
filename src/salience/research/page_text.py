@@ -74,7 +74,10 @@ def _taken_apart(body: bytes, content_type: str) -> Page:
         paragraphs = [part for part in shown if not is_notice(part) and BROKEN not in part]
         notices = [part for part in shown if is_notice(part)]
         text, reason = _whole_text(paragraphs, notices, notices, notices)
-        return _with_origin(Page(text=text, reason=reason), paragraphs, shown, ()) if text else Page(reason=reason)
+        if not text:
+            return Page(reason=reason)
+        page = _with_origin(Page(text=text), paragraphs, shown, ())
+        return replace(page, promotion=_promotion_among(paragraphs, shown, ()))
     parser = PageParser()
     try:
         parser.feed(source)
@@ -123,19 +126,33 @@ def _article_of(parser: PageParser) -> Page:
     lines = [block for block in parser.blocks if id(block) in own or not in_picture[block.element]]
     authors = (*facts.authors, tidy(named.get("author", "")))
     page = _with_origin(replace(about, text=text), texts, [block.text for block in lines], authors)
+    # A site's menu can offer "Press releases" and "Partner content" over every article.
+    is_link_in_a_list = within(parser.elements, {"ul", "ol", "menu"})
+    said = [
+        block.text for block in lines
+        if id(block) in own
+        or not (in_menu[block.element] or (is_link_in_a_list[block.element] and block.link_characters))
+    ]
+    page = replace(page, promotion=_promotion_among(texts, said, authors))
     return replace(page, promotion="paid") if facts.is_advertising else page
 
 
 def _with_origin(page: Page, paragraphs: Sequence[str], lines: Sequence[str], authors: Sequence[str]) -> Page:
-    """The page with whom it credits, and what it says of itself."""
+    """The page with whom it credits."""
+    before, among, after = _around(paragraphs, lines)
+    return replace(page, credit=credit_of(paragraphs, before=before, among=among, after=after, authors=authors))
+
+
+def _promotion_among(paragraphs: Sequence[str], lines: Sequence[str], authors: Sequence[str]) -> Promotion:
+    before, among, after = _around(paragraphs, lines)
+    return promotion_of_page(paragraphs, before=before, among=among, after=after, authors=authors)
+
+
+def _around(paragraphs: Sequence[str], lines: Sequence[str]) -> tuple[Sequence[str], Sequence[str], Sequence[str]]:
+    """The lines before the article's first paragraph, from there to its last, and after it."""
     first = lines.index(paragraphs[0])
     last = max(first, len(lines) - 1 - lines[::-1].index(paragraphs[-1]))
-    before, among, after = lines[:first], lines[first : last + 1], lines[last + 1 :]
-    return replace(
-        page,
-        credit=credit_of(paragraphs, before=before, among=among, after=after, authors=authors),
-        promotion=promotion_of_page(paragraphs, before=before, among=among, after=after, authors=authors),
-    )
+    return lines[:first], lines[first : last + 1], lines[last + 1 :]
 
 
 def has_headline(title: str, text: str) -> bool:

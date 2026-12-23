@@ -6,9 +6,13 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from salience.research.relative_time import is_relative, said_when
+from salience.research.relative_time import is_relative, is_usable, month_to_say
 
 NOW = datetime(2026, 12, 23, tzinfo=UTC)
+
+
+def _days_ago(days: int) -> datetime:
+    return NOW - timedelta(days=days)
 
 
 @pytest.mark.parametrize(
@@ -46,8 +50,8 @@ NOW = datetime(2026, 12, 23, tzinfo=UTC)
 def test_words_that_tell_a_time_by_the_day_they_were_written_are_seen(language: str, sentence: str) -> None:
     assert is_relative(sentence, language)
     # From another year, or nobody knows from when, it is not used.
-    assert said_when(sentence, language, datetime(2025, 12, 30, tzinfo=UTC), NOW) is None
-    assert said_when(sentence, language, None, NOW) is None
+    assert not is_usable(sentence, language, datetime(2025, 12, 30, tzinfo=UTC), NOW)
+    assert not is_usable(sentence, language, None, NOW)
 
 
 @pytest.mark.parametrize(
@@ -65,33 +69,129 @@ def test_words_that_tell_a_time_by_the_day_they_were_written_are_seen(language: 
 )
 def test_a_time_that_stays_true_is_left_alone(language: str, sentence: str) -> None:
     assert not is_relative(sentence, language)
-    assert said_when(sentence, language, None, NOW) == ""
+    assert is_usable(sentence, language, None, NOW)
 
 
 @pytest.mark.parametrize(
-    ("language", "published", "relative", "plain"),
+    ("language", "published", "said"),
     [
-        ("en", datetime(2026, 12, 1, tzinfo=UTC), "", ""),
-        ("en", datetime(2026, 3, 27, tzinfo=UTC), "March", ""),
-        ("de-DE", datetime(2026, 3, 27, tzinfo=UTC), "März", ""),
-        ("en", datetime(2025, 12, 23, tzinfo=UTC), None, ""),
-        ("en", datetime(2025, 12, 22, tzinfo=UTC), None, "December 2025"),
-        ("fr", datetime(2025, 3, 27, tzinfo=UTC), None, "mars 2025"),
-        ("es", datetime(2025, 3, 27, tzinfo=UTC), None, "marzo de 2025"),
-        ("pt", datetime(2024, 12, 27, tzinfo=UTC), None, "dezembro de 2024"),
-        ("nl", datetime(2025, 3, 27, tzinfo=UTC), "March 2025", "March 2025"),
+        ("en", datetime(2026, 12, 22, tzinfo=UTC), "December 2026"),
+        ("de-DE", datetime(2026, 3, 27, tzinfo=UTC), "März 2026"),
+        ("fr", datetime(2025, 3, 27, tzinfo=UTC), "mars 2025"),
+        ("es", datetime(2025, 3, 27, tzinfo=UTC), "marzo de 2025"),
+        ("pt-BR", datetime(2024, 12, 27, tzinfo=UTC), "dezembro de 2024"),
+        ("it", datetime(2025, 3, 27, tzinfo=UTC), "marzo 2025"),
+        # An English month in a Dutch script would be wrong, so there it is in figures.
+        ("nl", datetime(2025, 3, 27, tzinfo=UTC), "3/2025"),
+        ("en", None, ""),
     ],
 )
-def test_the_month_is_said_when_it_is_needed(
-    language: str, published: datetime, relative: str | None, plain: str
+def test_what_one_source_says_is_always_said_with_month_and_year(
+    language: str, published: datetime | None, said: str
 ) -> None:
-    now_words = {"de": "derzeit", "fr": "maintenant", "es": "ahora", "pt": "agora"}.get(language[:2], "now")
-    assert said_when(f"Acme {now_words} 300.", language, published, NOW) == relative
-    assert said_when("Acme 300.", language, published, NOW) == plain
+    assert month_to_say("Acme sells to 300 farms.", language, published, NOW, is_confirmed=False) == said
 
 
-def _days_ago(days: int) -> datetime:
-    return NOW - timedelta(days=days)
+@pytest.mark.parametrize(
+    ("language", "sentence"),
+    [
+        ("en", "Acme sold 5 million chips this year."),
+        ("en", "Acme will open a second plant in Ghent."),
+        ("en", "Acme plans to open a second plant in Ghent."),
+        ("en", "Acme's newest robot can lift 40 kilograms."),
+        ("en", "Acme has just opened a second plant."),
+        ("en", "Acme still makes most of its robots in Ghent."),
+        ("en", "Acme no longer makes robots in Ghent."),
+        ("de", "Acme verkauft das neueste Modell in 40 Länder."),
+        ("de", "Acme beschäftigt noch 300 Leute in Gent."),
+        ("fr", "Acme vend son nouveau robot dans 40 pays."),
+        ("fr", "Acme ouvrira une usine à Gand."),
+        ("es", "Acme abrirá otra planta en Gante."),
+        ("pt", "A Acme ainda fabrica robôs em Gante."),
+        ("it", "Acme aprirà una nuova fabbrica a Gand."),
+    ],
+)
+def test_a_confirmed_claim_is_said_with_its_month_when_it_can_go_out_of_date(language: str, sentence: str) -> None:
+    published = datetime(2026, 11, 5, tzinfo=UTC)
+    assert month_to_say(sentence, language, published, NOW, is_confirmed=True).endswith("2026")
+    assert is_usable(sentence, language, published, NOW)
+
+
+@pytest.mark.parametrize(
+    ("published", "said"),
+    [
+        (datetime(2026, 1, 5, tzinfo=UTC), ""),
+        (datetime(2025, 12, 23, tzinfo=UTC), ""),
+        (datetime(2025, 12, 22, tzinfo=UTC), "December 2025"),
+        (None, ""),
+    ],
+)
+def test_another_confirmed_claim_is_said_with_its_month_after_a_year(published: datetime | None, said: str) -> None:
+    assert month_to_say("Acme sold 300 robots in 2024.", "en", published, NOW, is_confirmed=True) == said
+    # Which words go out of date is not known in this language.
+    assert bool(month_to_say("Acme 300.", "nl", published, NOW, is_confirmed=True)) == (published is not None)
+
+
+@pytest.mark.parametrize(
+    ("language", "sentence"),
+    [
+        ("en", "Acme will double its staff by the end of the year."),
+        ("en", "Acme has sold 300 robots since the start of the year."),
+        ("en", "Acme sold 300 robots in the first half of the year."),
+        ("en", "Acme will double its staff by year-end."),
+        ("en", "Acme sold 300 robots in the third quarter."),
+        ("en", "Acme sold 300 robots in Q3."),
+        ("en", "Acme sold more robots than a year earlier."),
+        ("en", "Acme will open the plant in two years."),
+        ("en", "Acme will open the plant within 18 months."),
+        ("en", "Acme lost money for the third year in a row."),
+        ("en", "Acme lost money for the third consecutive year."),
+        ("de", "Acme verkauft bis Jahresende 300 Roboter."),
+        ("de", "Acme macht im dritten Jahr in Folge Verlust."),
+        ("de", "Acme verkaufte mehr Roboter als im Vorjahr."),
+        ("de", "Acme verkaufte im dritten Quartal 300 Roboter."),
+        ("fr", "Acme ouvre une usine d’ici la fin de l’année."),
+        ("fr", "Acme a perdu de l’argent pour la troisième année consécutive."),
+        ("fr", "Acme a vendu 300 robots au troisième trimestre."),
+        ("es", "Acme abre otra planta a finales de año."),
+        ("es", "Acme perdió dinero por tercer año consecutivo."),
+        ("es", "Acme vendió 300 robots en el tercer trimestre."),
+        ("pt", "A Acme abre outra fábrica até o fim do ano."),
+        ("pt", "A Acme perdeu dinheiro pelo terceiro ano consecutivo."),
+        ("it", "Acme apre una fabbrica entro la fine dell’anno."),
+        ("it", "Acme ha perso soldi per il terzo anno consecutivo."),
+    ],
+)
+def test_a_part_of_the_year_and_what_is_counted_from_the_article_are_relative(language: str, sentence: str) -> None:
+    assert is_relative(sentence, language)
+    assert not is_usable(sentence, language, datetime(2025, 12, 28, tzinfo=UTC), NOW)
+    assert is_usable(sentence, language, _days_ago(20), NOW)
+
+
+@pytest.mark.parametrize(
+    ("language", "sentence"),
+    [
+        ("en", "Acme opened a plant in Ghent on Monday, December 14, 2026."),
+        ("en", "Acme opened a plant on Mon., Dec. 14, 2026, in Ghent."),
+        ("en", "Acme opened a plant on Monday 14 December 2026."),
+        ("de", "Acme eröffnete das Werk am Montag, 14. Dezember 2026."),
+        ("fr", "Acme a ouvert l’usine le lundi 14 décembre 2026."),
+        ("es", "Acme abrió la planta el lunes 14 de diciembre de 2026."),
+        ("pt", "A Acme abriu a fábrica na segunda-feira, 14 de dezembro de 2026."),
+        ("it", "Acme ha aperto la fabbrica lunedì 14 dicembre 2026."),
+        ("en", "Sales fell 4 percent in 2025, according to USA Today."),
+        ("en", "The Sunday Times counted 300 robots in Ghent in 2025."),
+        ("en", "Acme sold 300 robots on Black Friday in 2025."),
+        ("en", "Acme bought Monday.com for 5 million dollars in 2025."),
+        ("en", "Acme offers next-day delivery and next day delivery."),
+        ("en", "The company of Mr. March sold robots in 2025."),
+        ("en", "Acme sold 300 robots in the third quarter of 2025 and in Q4 2025."),
+        ("en", "Acme sold 300 robots by the end of 2025."),
+    ],
+)
+def test_a_full_date_and_a_name_are_no_relative_time(language: str, sentence: str) -> None:
+    assert not is_relative(sentence, language)
+    assert is_usable(sentence, language, None, NOW)
 
 
 @pytest.mark.parametrize(
@@ -108,6 +208,10 @@ def _days_ago(days: int) -> datetime:
         ("en", "Acme opened a plant last week."),
         ("en", "Acme opened a plant two weeks ago."),
         ("en", "Acme said on Friday that sales fell last week."),
+        ("en", "Acme sold 300 robots at the weekend."),
+        ("en", "Acme sold 300 robots over Christmas."),
+        ("en", "Acme opened its plant on the 14th."),
+        ("en", "Friday, December 11, 2026 was fine, and on Monday Acme closed."),
         ("de", "Acme hat gestern ein Werk eröffnet."),
         ("de", "Acme hat am Montag ein Werk eröffnet."),
         ("de", "Acme hat vergangene Woche ein Werk eröffnet."),
@@ -123,13 +227,13 @@ def _days_ago(days: int) -> datetime:
 )
 def test_words_that_count_in_days_or_weeks_are_never_taken(language: str, sentence: str) -> None:
     assert is_relative(sentence, language)
-    assert said_when(sentence, language, NOW, NOW) is None
+    assert not is_usable(sentence, language, NOW, NOW)
 
 
 def test_longer_times_are_taken_for_the_whole_year() -> None:
     for sentence in ("Acme sold 5 million chips this year.", "Few people buy chips these days."):
-        assert said_when(sentence, "en", _days_ago(20), NOW) == ""
-        assert said_when(sentence, "en", datetime(2026, 1, 5, tzinfo=UTC), NOW) == "January"
+        assert is_usable(sentence, "en", _days_ago(20), NOW)
+        assert is_usable(sentence, "en", datetime(2026, 1, 5, tzinfo=UTC), NOW)
 
 
 @pytest.mark.parametrize(
@@ -158,9 +262,9 @@ def test_longer_times_are_taken_for_the_whole_year() -> None:
     ],
 )
 def test_a_month_without_its_year_is_a_relative_time(language: str, sentence: str) -> None:
-    assert said_when(sentence, language, datetime(2025, 12, 30, tzinfo=UTC), NOW) is None
-    assert said_when(sentence, language, None, NOW) is None
-    assert said_when(sentence, language, _days_ago(10), NOW) == ""
+    assert not is_usable(sentence, language, datetime(2025, 12, 30, tzinfo=UTC), NOW)
+    assert not is_usable(sentence, language, None, NOW)
+    assert is_usable(sentence, language, _days_ago(10), NOW)
 
 
 @pytest.mark.parametrize(

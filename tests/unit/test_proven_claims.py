@@ -17,13 +17,14 @@ from salience.intelligence.claims import (
     ClaimVerification,
     claim_fingerprint,
     claim_source,
+    joined_provenance,
     not_checked_claims,
     propose_excerpt_claims,
     proven_claims,
 )
 from salience.intelligence.contracts import ClaimInput, OpportunityInput, PackageInput
 from salience.intelligence.video_intent import VideoIntent
-from salience.research import proof, proving
+from salience.research import proof, proving, relative_time
 from salience.research.claim_judge import ClaimJudgeUnavailable, ClaimVerdict
 from salience.research.claim_words import words_of
 from salience.research.proving import FoundSource, KnownArticle, Proven, prove
@@ -42,7 +43,7 @@ SENSORS = "Dorval Systems shipped its first soil sensors to growers in Peru."
 @pytest.fixture(autouse=True)
 def today(monkeypatch: pytest.MonkeyPatch) -> None:
     """These articles are of this month, whenever the tests run."""
-    monkeypatch.setattr(proving, "_utcnow", lambda: datetime(2026, 12, 23, 12, tzinfo=UTC))
+    monkeypatch.setattr(relative_time, "utcnow", lambda: datetime(2026, 12, 23, 12, tzinfo=UTC))
 
 
 def found(*articles: Any, **changes: Any) -> list[FoundSource]:
@@ -712,7 +713,7 @@ async def test_without_a_reader_only_what_the_feed_holds_is_used() -> None:
 
 @pytest.mark.asyncio
 async def test_the_feed_says_when_an_article_came_out_if_its_page_does_not() -> None:
-    undated, dated = article("The Verge", PLANT, published_at=None), article("Wired", CAMERAS)
+    undated, dated = article("The Verge", PLANT, published_at=None), article("Wired", CAMERAS, published_at=_of(1))
     judge, reader = ScriptedClaimJudge("Ghent"), ScriptedReader(undated, dated)
     result = await prove(TOPIC, found(undated, dated, published_at=DAY), judge=judge, reader=reader)
     assert [a.published_at for a in result.articles] == [DAY, dated.published_at]
@@ -812,12 +813,70 @@ async def test_words_like_this_year_are_said_with_their_month_or_not_used() -> N
     sources = [replace(source, published_at=None) for source in found(*papers)]
     judge = ScriptedClaimJudge("spen")
     result = await prove(TOPIC, sources, judge=judge, reader=ScriptedReader(*papers))
-    said = {claim.text.split()[0]: claim.said_when for claim in result.claims}
-    assert said == {"Birch": "March", "Elmwood": "March 2025", "Fennel": ""}
     stored = proven_claims(result, {place: f"e{place}" for place in range(5)})
     sources_of = {c.claim.text.split()[0]: claim_source(c.claim.provenance) for c in stored}
-    assert [sources_of[name]["said_when"] for name in ("Birch", "Elmwood", "Fennel")] == ["March", "March 2025", ""]
+    assert [sources_of[name]["said_when"] for name in ("Birch", "Elmwood", "Fennel")] == [
+        "March 2026", "March 2025", "March 2026",
+    ]
+    assert len(stored) == 3
     assert sources_of["Birch"]["said_by"] == "CIO"
+
+
+@pytest.mark.asyncio
+async def test_the_month_follows_the_label_and_the_words() -> None:
+    judge = ScriptedClaimJudge("opened a chip", "will open", bears=lambda claim, passage: "supports")
+    plan, same = "Acme will open a chip plant in Kenya in 2027.", "In 2027 Acme will open its plant for chips in Kenya."
+    papers = [article("Orbit", PLANT, *LINES, plan), article("Wired", SAME, CAMERAS, SENSORS, same)]
+    stored = {c.claim.text: c.claim.provenance for c in await _stored(judge, *papers)}
+    said = {text: (p["proof"]["label"], p["proof"]["said_when"]) for text, p in stored.items()}
+    assert (said[PLANT], said[plan]) == (("confirmed", ""), ("confirmed", "March 2026"))
+    # Another run notes an article that nobody compared: now it is one source's again, and said with its month.
+    noted = {"proof": {**stored[PLANT]["proof"], "not_compared_with": [{"publisher": "Herald", "address": "h"}]}}
+    joined = joined_provenance(noted, stored[PLANT], frozenset(), {})
+    assert (joined["proof"]["label"], joined["proof"]["said_when"]) == ("one_source", "March 2026")
+    # A later cycle that finds it in an article of another month says that month, and who says it there.
+    later = {"proof": {**stored[plan]["proof"], "label": "one_source", "said_by": "Bild",
+                       "published_at": "2026-11-02T00:00:00+00:00"}}
+    source = claim_source(joined_provenance(stored[plan], later, frozenset(), {}))
+    assert (source["said_by"], source["said_when"]) == ("Bild", "November 2026")
+    # A brief written later, or from what was stored before the month was, works it out again.
+    old = {**stored[PLANT], "proof": {k: v for k, v in stored[PLANT]["proof"].items() if k != "said_when"}}
+    assert claim_source(old)["said_when"] == ""
+    old["proof"]["published_at"] = "2025-03-01T00:00:00+00:00"
+    assert claim_source(old)["said_when"] == "March 2025"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("page", "feed", "said"),
+    [
+        (datetime(2026, 12, 20, tzinfo=UTC), datetime(2019, 5, 1, tzinfo=UTC), "May 2019"),
+        (datetime(2019, 5, 1, tzinfo=UTC), datetime(2026, 12, 20, tzinfo=UTC), "May 2019"),
+        (None, datetime(2026, 11, 20, tzinfo=UTC), "November 2026"),
+        (datetime(2026, 11, 20, tzinfo=UTC), None, "November 2026"),
+        (datetime(2026, 11, 20, tzinfo=UTC), datetime(1994, 12, 31, tzinfo=UTC), "November 2026"),
+        (datetime(1994, 12, 31, tzinfo=UTC), datetime(2026, 11, 20, tzinfo=UTC), "November 2026"),
+        (datetime(2026, 11, 20, tzinfo=UTC), datetime(2030, 1, 1, tzinfo=UTC), "November 2026"),
+        (None, None, ""),
+    ],
+)
+async def test_the_earlier_of_two_dates_is_the_articles(page: Any, feed: Any, said: str) -> None:
+    paper = article("Orbit", "Acme sells its robots to 300 farms in Kenya.", published_at=page)
+    sources = [FoundSource(paper.address, paper.title, "", feed)]
+    result = await prove(TOPIC, sources, judge=ScriptedClaimJudge("Kenya"), reader=ScriptedReader(paper))
+    (claim,) = proven_claims(result, {0: "e"})
+    assert claim_source(claim.claim.provenance)["said_when"] == said
+
+
+@pytest.mark.asyncio
+async def test_a_claim_without_a_date_is_never_confirmed() -> None:
+    papers = [article("Orbit", PLANT, published_at=None), article("Wired", SAME)]
+    sources = [FoundSource(a.address, a.title, "", None) for a in papers]
+    judge = ScriptedClaimJudge("opened a chip", bears=lambda claim, passage: "supports")
+    result = await prove(TOPIC, sources, judge=judge, reader=ScriptedReader(*papers))
+    (claim,) = proven_claims(result, {0: "e0", 1: "e1"})
+    stored = claim.claim.provenance["proof"]
+    assert (stored["label"], stored["published_at"], claim.links) == ("one_source", None, (("e0", "supporting"),))
 
 
 @pytest.mark.asyncio
@@ -895,7 +954,8 @@ async def test_a_stored_claim_says_who_says_it_and_what_every_source_does() -> N
         "said_by": "The Verge",
         "is_release": False,
         "said_when": "",
-        "published_at": "2026-12-21T09:00:00+00:00",
+        "language": "en",
+        "published_at": "2026-03-01T00:00:00+00:00",
         "address": verge.address,
         "sources": [
             {"publisher": "The Verge", "address": verge.address, "state": "read", "verdict": "supports"},
@@ -931,7 +991,8 @@ def test_a_claims_fingerprint_is_its_words_only() -> None:
 def test_without_a_judge_a_claim_is_as_before_but_says_it_was_not_checked() -> None:
     link = "https://www.bing.com/news/apiclick.aspx?url=https%3a%2f%2fwww.verge.example%2fstory"
     observations = [
-        {"evidence_id": "e1", "canonical_url": link, "content": {"summary": PLANT}},
+        {"evidence_id": "e1", "canonical_url": link, "content": {"summary": PLANT},
+         "published_at": "2026-03-01T00:00:00+00:00"},
         {"evidence_id": "e2", "canonical_url": "https://wired.example/b", "content": {"summary": CAMERAS}},
         {"evidence_id": "e3", "canonical_url": "https://heise.example/c", "content": {"summary": SENSORS}},
     ]
@@ -948,8 +1009,9 @@ def test_without_a_judge_a_claim_is_as_before_but_says_it_was_not_checked() -> N
         "quote": PLANT,
         "said_by": "verge.example",
         "is_release": False,
-        "said_when": "",
-        "published_at": None,
+        "said_when": "March 2026",
+        "language": "en",
+        "published_at": "2026-03-01T00:00:00+00:00",
         "address": "https://www.verge.example/story",
         "sources": [],
         "judge_id": "",

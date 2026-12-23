@@ -14,6 +14,8 @@ MORE = "".join(
     for n in range(20)
 )
 
+PLAIN = f"<article><h1>Acme opens</h1><p>{ONE}</p>{MORE}</article>"
+
 
 def kind(body: str, head: str = "<title>Acme opened a chip plant in Ghent</title>") -> str:
     page = read_page(f"<html><head>{head}</head><body>{body}</body></html>".encode(), "text/html; charset=utf-8")
@@ -29,6 +31,7 @@ def kind(body: str, head: str = "<title>Acme opened a chip plant in Ghent</title
         f"<article><p>GHENT--(BUSINESS WIRE)--{ONE}</p>{MORE}</article>",
         f"<article><p>GHENT, Dec. 11, 2026 /EINPresswire.com/ -- {ONE}</p>{MORE}</article>",
         f"<article><h1>Acme opens</h1><div>Business Wire</div><p>{ONE}</p>{MORE}</article>",
+        f"<article><p>{ONE}</p>{MORE}<p>SOURCE Acme Corp.</p></article>",
         f"<article><div>Press Release</div><h1>Acme opens</h1><p>{ONE}</p>{MORE}</article>",
         f"<article><div>Pressemitteilung</div><h1>Acme opens</h1><p>{ONE}</p>{MORE}</article>",
     ],
@@ -66,6 +69,18 @@ def test_the_pages_own_data_can_say_that_it_is_paid_for() -> None:
         f"<article><div>Advertisement</div><p>{ONE}</p>{MORE}</article>",
         # The label of an advertisement between the paragraphs, as on a real page.
         f"<article><p>{ONE}</p><div>Sponsored .</div>{MORE}</article>",
+        # The site's menu and the head of its page.
+        f"<nav><ul><li><a href=/a>News</a></li><li><a href=/p>Press Release</a></li></ul></nav>{PLAIN}",
+        f"<nav><ul><li><a href=/a>News</a></li><li><a href=/p>Partner Content</a></li></ul></nav>{PLAIN}",
+        f"<div><ul><li><a href=/a>News</a></li><li><a href=/p>Press Release</a></li></ul></div>{PLAIN}",
+        f"<header><div>Sponsored</div></header>{PLAIN}",
+        f"{PLAIN}<footer><p>SOURCE Acme Corp</p></footer>",
+        # Who a report or a picture is from.
+        f"<article><p>{ONE}</p>{MORE}<p>SOURCE: Reuters</p></article>",
+        f"<article><p>{ONE}</p>{MORE}<p>SOURCE Reuters</p></article>",
+        f"<article><p>{ONE}</p>{MORE}<p>SOURCE Getty Images</p></article>",
+        f"<article><p>{ONE}</p>{MORE}<p>SOURCE AFP/Getty Images</p></article>",
+        f"<article><p>{ONE}</p>{MORE}<p>SOURCE: Ministry of Trade</p></article>",
         # The label of a box with other stories, after the article.
         f"<article><p>{ONE}</p>{MORE}</article><aside><div>Sponsored</div><p>Buy shoes</p></aside>",
     ],

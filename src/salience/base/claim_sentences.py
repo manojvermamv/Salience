@@ -25,6 +25,7 @@ PAID_FOR = "The page says that somebody paid for it, so nothing was taken from i
 
 NEVER_COMPARED = "This research did not compare its claims with other sources, so a person has to check them."
 LEFT_OUT_AS_PARTLY_COMPARED = "Another article says something close to it that could not be compared."
+LEFT_OUT_AS_UNDATED = "The date of its article is not known."
 LEFT_OUT_AS_BLAMING = "It may say that someone did something wrong."
 _TURNED_DOWN_BEFORE = "The only claims research found were turned down before, so there is nothing new to check."
 _NO_CLAIMS = "so there were no claims to check."
@@ -86,7 +87,8 @@ def _support(claim: ClaimRecord, now: datetime) -> str:
         alone = "" if claim.get("compared", True) else "It could not be compared with the others."
         if claim.get("partly_compared"):
             alone = _not_compared([article["publisher"] for article in claim.get("not_compared_with", [])])
-        return _joined(f"One source says this: {who}.", alone)
+        undated = "The date of this article is not known." if is_undated(claim) else ""
+        return _joined(f"One source says this: {who}.", undated, alone)
     return _joined("This was not compared with other sources.", f"It is from {who}." if who else "")
 
 
@@ -118,6 +120,24 @@ def partly_compared_left_out_sentence(count: int) -> str:
     """That claims were not put to the automated reviewer, because a contradiction may have been missed."""
     claims, them = ("one claim", "it") if count == 1 else (f"{count} claims", "them")
     return f"Left out {claims}, because another article says something close and could not be compared with {them}."
+
+
+def undated_left_out_sentence(count: int) -> str:
+    """That claims were not put to the automated reviewer, because nobody can tell whether they are still true."""
+    claims, their = ("one claim", "its") if count == 1 else (f"{count} claims", "their")
+    return f"Left out {claims}, because the date of {their} article is not known."
+
+
+def is_undated(claim: ClaimProof) -> bool:
+    """Whether only one source says the claim, and nobody knows when."""
+    return claim.get("label") == "one_source" and _day(claim) is None
+
+
+def _day(claim: ClaimProof) -> datetime | None:
+    try:
+        return datetime.fromisoformat(claim.get("published") or "")
+    except ValueError:
+        return None
 
 
 def _read(reading: ResearchReading) -> str:
@@ -237,9 +257,8 @@ def _turned_down(count: int, *, in_them: str = "") -> str:
 def _who(claim: ClaimProof, now: datetime) -> str:
     """The publisher and the day; without what is not known."""
     name = claim["said_by"].rstrip(". ")
-    try:
-        day = datetime.fromisoformat(claim["published"] or "")
-    except ValueError:
+    day = _day(claim)
+    if day is None:
         return name
     year = "" if day.year == now.year else f" {day.year}"
     return f"{name}, {day.day} {day:%B}{year}" if name else ""

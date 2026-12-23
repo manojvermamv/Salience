@@ -384,6 +384,26 @@ async def test_an_automated_goal_leaves_out_claims_that_were_not_fully_compared(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("kept_by_ai", [False, True])
+async def test_an_automated_goal_leaves_out_a_claim_whose_date_is_not_known(kept_by_ai: bool) -> None:
+    env = await build("draft")
+    undated = {**proof(), "published_at": None}
+    claim_id = env.evidence.add(WS, PROG, "Acme opened a plant.", proof=undated)
+    if kept_by_ai:
+        await env.evidence.verify_claims(WS, PROG, [claim_id], "ai:fixture-approver")
+    env.evidence.add(WS, PROG, "Birch sold cameras.", proof=proof())
+    cycle = await env.run()
+    assert env.asked == [["Birch sold cameras."]]
+    said = "Left out one claim, because the date of its article is not known."
+    assert said in await env.summaries(cycle)
+
+    env = await build("approval")
+    env.evidence.add(WS, PROG, "Acme opened a plant.", proof=undated)
+    (claim,) = (await env.request(await env.run())).subject["claims"]  # type: ignore[typeddict-item]
+    assert claim["sources_say"] == "One source says this: The Verge. The date of this article is not known."
+
+
+@pytest.mark.asyncio
 async def test_a_person_sees_which_article_a_left_out_claim_was_not_compared_with() -> None:
     env = await build("draft")
     herald = [{"publisher": "Herald", "address": "https://herald.example/a"}]
@@ -688,7 +708,11 @@ def test_a_record_of_reading_that_does_not_add_up_is_not_believed() -> None:
             {"compared": False},
             "One source says this: The Verge, 21 December. It could not be compared with the others.",
         ),
-        ("one_source", {"said_by": "Acme Inc.", "published": "soon"}, "One source says this: Acme Inc."),
+        (
+            "one_source",
+            {"said_by": "Acme Inc.", "published": "soon"},
+            "One source says this: Acme Inc. The date of this article is not known.",
+        ),
         ("disputed", {}, "Sources disagree about this."),
         ("not_checked", {"said_by": ""}, "This was not compared with other sources."),
         (

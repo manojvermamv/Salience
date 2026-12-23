@@ -276,13 +276,17 @@ async def test_contradicted_claim_is_never_required() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("kept_by", "is_used"), [("ai:reviewer", False), ("owner", True), ("reviewer:ana", True)])
-async def test_a_claim_marked_after_it_was_kept_is_used_only_when_a_person_kept_it(kept_by: str, is_used: bool) -> None:
+@pytest.mark.parametrize("found_since", ["an article nobody compared", "no date"])
+async def test_a_claim_marked_after_it_was_kept_is_used_only_when_a_person_kept_it(
+    kept_by: str, is_used: bool, found_since: str
+) -> None:
     run = await research_records("Drainage stops root rot.", "Plants never need light.")
     keep, marked = run.claim_ids
     await PostgresEvidence(DATABASE_URL).verify_claims(run.workspace_id, run.program_id, run.claim_ids, kept_by)
     # Another cycle met it since, with an article close to it that nobody could compare.
     proof = {
-        "label": "one_source", "sources": [], "partly_compared": True,
+        "label": "one_source", "sources": [], "partly_compared": found_since != "no date",
+        "published_at": None if found_since == "no date" else "2026-12-21T09:00:00+00:00",
         "not_compared_with": [{"publisher": "Herald", "address": "https://herald.example/a"}],
     }
     await IntelligenceRepository(DATABASE_URL).record_proof(marked, {"proof": proof})
