@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 from salience.studio.hearing import compared, difference, spoken_words
@@ -64,6 +66,19 @@ LINE = "The robot arm learned to weld in forty hours and does not need a person 
 def test_what_makes_a_line_another_one(heard: str, fault: str | None) -> None:
     (line,) = compared([LINE], heard)
     assert line.fault == fault
+
+
+@pytest.mark.parametrize(
+    ("line", "heard", "fault"),
+    [
+        ("Die zwei Arme schweißen vierzig Türen am Tag.", "Die 2 Arme schweißen 40 Türen am Tag.", None),
+        ("Die Arme schweißen 40 Türen am Tag.", "Die Arme schweißen 14 Türen am Tag.", NUMBER),
+        ("Die Arme schweißen 40 Türen am Tag.", "Die Arme schweißen Türen am Tag.", NUMBER),
+    ],
+)
+def test_number_words_that_cannot_be_read_are_not_called_other_numbers(line: str, heard: str, fault: Any) -> None:
+    """They are only read in English. A transcriber writes figures in any language."""
+    assert compared([line], heard, "de-DE")[0].fault == fault
 
 
 def test_every_line_is_compared_by_itself() -> None:

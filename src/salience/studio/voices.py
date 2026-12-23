@@ -104,7 +104,7 @@ async def _says_the_words(step: Step, video: Production, take: Take, path: Path)
         # It may have been paid for, and the finished file is listened to in any case.
         says = cut_to_a_sentence(f"It was not checked whether it says the words. {error}")
         return Check(name=SAYS_THE_WORDS, status="not_checked", says=says, by="ear")
-    (heard,) = compared([take.order.text], text)
+    (heard,) = compared([take.order.text], text, take.order.language)
     if heard.fault is None:
         return Check(name=SAYS_THE_WORDS, status="pass", says="Its words are heard as they are written.", by="ear")
     return Check(name=SAYS_THE_WORDS, status="fail", says=cut_to_a_sentence(told_apart(heard)), by="ear")

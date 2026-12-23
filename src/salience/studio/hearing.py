@@ -56,19 +56,22 @@ class Heard:
     fault: str | None  # what makes it another line, as a clause, or None
 
 
-def compared(lines: Sequence[str], heard: str) -> list[Heard]:
+_Pair = tuple[str | None, str | None]  # a word of the script, and what was heard in its place
+
+
+def compared(lines: Sequence[str], heard: str, language: str = "en") -> list[Heard]:
     """Each line of a script beside the part of what was heard that belongs to it."""
     if not lines:
         return []
     script = [spoken_words(line) for line in lines]
     whose = [number for number, words in enumerate(script) for _ in words]
-    beside: list[list[tuple[str | None, str | None]]] = [[] for _ in script]
+    beside: list[list[_Pair]] = [[] for _ in script]
     at = 0
     for meant, other in _aligned([word for words in script for word in words], spoken_words(heard)):
         at += meant is not None
         # A word that no line has belongs to the one that was being said.
         beside[whose[max(at, 1) - 1] if whose else 0].append((meant, other))
-    return [_judged(pairs) for pairs in beside]
+    return [_judged(pairs, reads_numbers=language.casefold().startswith("en")) for pairs in beside]
 
 
 def difference(script: str, heard: str) -> float:
@@ -78,7 +81,7 @@ def difference(script: str, heard: str) -> float:
     return whole.wrong / words if words else float(bool(whole.heard))
 
 
-def _judged(pairs: Sequence[tuple[str | None, str | None]]) -> Heard:
+def _judged(pairs: Sequence[_Pair], *, reads_numbers: bool) -> Heard:
     pairs = [
         (one, one) if (one, other) in _SOUND_ALIKE or (other, one) in _SOUND_ALIKE else (one, other)
         for one, other in pairs
@@ -87,7 +90,7 @@ def _judged(pairs: Sequence[tuple[str | None, str | None]]) -> Heard:
     heard = [other for _, other in pairs if other is not None]
     wrong = sum(one != other for one, other in pairs)
     fault = None
-    if _figures(meant) != _figures(heard):
+    if _has_another_number(pairs, reads_numbers):
         fault = "another number is heard"
     elif _turns(meant) != _turns(heard):
         fault = "a word like “not” is lost or added"
@@ -96,15 +99,26 @@ def _judged(pairs: Sequence[tuple[str | None, str | None]]) -> Heard:
     return Heard(" ".join(meant), " ".join(heard), wrong, fault)
 
 
-def _figures(words: Sequence[str]) -> list[str]:
-    return [word for word in words if word[0].isdigit()]
+def _has_another_number(pairs: Sequence[_Pair], reads_numbers: bool) -> bool:
+    """`reads_numbers`: whether number words are known in this language. Elsewhere a figure in the place of a word may
+    well be that word, so only two figures, or a figure beside nothing, tell that something is wrong."""
+
+    def is_figure(word: str | None) -> bool:
+        return word is not None and word[0].isdigit()
+
+    return any(
+        one != other
+        and (is_figure(one) or is_figure(other))
+        and (reads_numbers or is_figure(one) == is_figure(other) or None in (one, other))
+        for one, other in pairs
+    )
 
 
 def _turns(words: Sequence[str]) -> int:
     return sum(_NOT.fullmatch(word) is not None for word in words)
 
 
-def _aligned(one: Sequence[str], other: Sequence[str]) -> list[tuple[str | None, str | None]]:
+def _aligned(one: Sequence[str], other: Sequence[str]) -> list[_Pair]:
     """The words of two texts beside each other, with as few differences as can be. None where one of them has no
     word."""
     table = [list(range(len(other) + 1))]
@@ -117,9 +131,7 @@ def _aligned(one: Sequence[str], other: Sequence[str]) -> list[tuple[str | None,
     return list(_way_back(table, one, other))[::-1]
 
 
-def _way_back(
-    table: Sequence[Sequence[int]], one: Sequence[str], other: Sequence[str]
-) -> Iterator[tuple[str | None, str | None]]:
+def _way_back(table: Sequence[Sequence[int]], one: Sequence[str], other: Sequence[str]) -> Iterator[_Pair]:
     row, column = len(one), len(other)
     while row or column:
         here = table[row][column]

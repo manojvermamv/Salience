@@ -295,7 +295,7 @@ async def _speech(step: Step, assembly: Assembly, path: Path, folder: Path) -> C
         return _finding(name, None, f"What is said could not be written down. {no}", "ear")
     script = [line.text for _, line in spoken]
     wrong, by_a_person = [], []
-    for (number, line), heard in zip(spoken, compared(script, text), strict=True):
+    for (number, line), heard in zip(spoken, compared(script, text, assembly.video.intent.language), strict=True):
         if heard.fault is not None and line.chosen is not None:
             by_a_person.append(str(number))
         elif heard.fault is not None:
