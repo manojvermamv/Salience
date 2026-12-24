@@ -261,7 +261,7 @@ async def test_a_clip_that_a_person_took_does_not_stop_the_video_and_is_told(tmp
     step.a_person_decides = True
     studio.eye.harm = lambda _: "unclear"
     for number in (1, 2):
-        with pytest.raises(Held, match="has no clip that may be used by itself"):
+        with pytest.raises(Held, match="Look at it, then take it"):
             await maker.shoot(step, f"shot-{number}")
         takes = [one for one in await step.takes() if one.part == f"shot:shot-{number}" and one.state == "refused"]
         offered = may_be_taken(await step.video(), takes)

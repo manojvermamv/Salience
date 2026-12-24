@@ -78,8 +78,9 @@ async def shoot(step: Step, shot_id: str) -> Take:
             raise
         why = next(check.says for check in doubtful[0].checks if check.name == NOBODY_IS_HARMED)
         clips = " and ".join(dict.fromkeys(f"“{_title(take)}”" for take in doubtful))
+        # What held it is told too: it can be a question about money, which no clip answers.
         raise Held(
-            f"{part_name(video, shot_part(shot_id))} has no clip that may be used by itself. {why[:-1]}: {clips}. "
+            f"{held} Nothing is wrong with {clips} but this: {why} "
             "Look at it, then take it or have the shot made again."
         ) from None
 

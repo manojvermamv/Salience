@@ -31,7 +31,6 @@ MOVES = 0.005  # the share of the picture that must move by itself; stills were 
 _PICTURES = 4  # that a stretch is judged by
 _MUST_SHOW = 3  # of them
 _KEPT_SECONDS = 30 * 86_400
-_LONGEST_TURN_SECONDS = 1800.0  # to wait for the others, who are watched by pulses of their own
 
 
 Made = Literal["filmed", "drawn", "unclear"]
@@ -94,13 +93,7 @@ async def look_at(
     kept = _kept_at(step, video, order, await asyncio.to_thread(file_sha256, clip) if clip else None)
     with suppress(OSError, ValidationError):
         return _look(_Answer.model_validate_json(kept.read_bytes()))
-    # One at a time in a worker: the model on this machine is one, and two questions at once are both answered late.
-    with step.pulse.patience(_LONGEST_TURN_SECONDS):
-        await step.bench.eye.acquire()
-    try:
-        job = await step.ask(order, video.settings, folder)
-    finally:
-        step.bench.eye.release()
+    job = await step.ask(order, video.settings, folder)
     try:
         answer = _Answer.model_validate(job.answer)
     except ValidationError:
@@ -218,21 +211,22 @@ async def prove(
 
     It stops at two that do not show what is wanted, at one with harm in it or, unless it `may_be_doubtful`, one that
     may have, or, unless it `may_be_lettered`, with somebody else's lettering, at a drawn one where it
-    `must_be_filmed`, and where nothing moves that has to. `known` are pictures by their moment that show what is
-    wanted, and were asked about before: they take the place of the nearest ones. One is always asked anew, with the
-    clip.
+    `must_be_filmed`, and where nothing moves that has to. `known` are pictures from it by their moment that
+    were judged before: all of them count, and they take the place of the nearest ones. One is always asked anew, with
+    the clip.
     """
     first = [start + length * (at + 0.5) / _PICTURES for at in range(_PICTURES)]
     seen: list[Seen] = []
-    for moment, one in list((known or {}).items())[: _PICTURES - 1]:
-        first.remove(min(first, key=lambda other: abs(other - moment)))
+    for moment, one in (known or {}).items():
+        if len(first) > 1:
+            first.remove(min(first, key=lambda other: abs(other - moment)))
         seen.append(one)
     others = [start + length * (at + 1) / (_PICTURES + 1) for at in range(_PICTURES)]
     motion: SeenMotion | None = None
     overlay: Literal["none", "seen", "unclear"] = "none"
     for at, moment in enumerate((*first, *others)):
         judged = sum(one.judged for one in seen)
-        if judged == _PICTURES or (at == len(first) and judged >= _MUST_SHOW):
+        if at and (judged >= _PICTURES or (at == len(first) and judged >= _MUST_SHOW)):
             break
         (picture,) = await pictures(step.media, path, [moment], folder / "proof")
         look = await look_at(step, video, picture, wanted, folder, clip=None if at else clip)

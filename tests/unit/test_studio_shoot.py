@@ -228,8 +228,9 @@ async def test_a_person_may_take_a_clip_that_was_refused_for_that_alone(world: M
     with pytest.raises(Held) as held:
         await shoot(at, "a")
     assert str(held.value) == (
-        "Shot 1 (A a thing) has no clip that may be used by itself. It cannot be ruled out that someone is hurt in it, "
-        "or that it shows something shocking: “The clip red”. Look at it, then take it or have the shot made again."
+        "Shot 1 (A a thing) could not be made. Stand-in shot: It has nothing for these words. "
+        "Nothing is wrong with “The clip red” but this: It cannot be ruled out that someone is hurt in it, or that it "
+        "shows something shocking. Look at it, then take it or have the shot made again."
     )
     (take,) = await at.takes()
     assert (take.state, take.seconds, names(take)["shows_what_was_asked"]) == ("refused", pytest.approx(4.5), "pass")
@@ -237,6 +238,25 @@ async def test_a_person_may_take_a_clip_that_was_refused_for_that_alone(world: M
         at.production_id, expected_revision=1, changes=[ChooseTake(take_id=take.take_id)], changed_by="Ada"
     )
     assert video.shots[0].chosen == take.take_id and (await shoot(at, "a")).take_id == take.take_id
+
+
+async def test_a_question_about_money_is_not_hidden_by_a_clip_to_look_at(
+    tmp_path: Path, clips: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    here = World(tmp_path, [Footage([clips["red"]])])
+    here.eye.harm = lambda _: "unclear"
+    at = await here.begin()
+    at.a_person_decides = True
+    with pytest.raises(Held):
+        await shoot(at, "a")
+
+    async def holds(*_: Any, **__: Any) -> Take:
+        raise Held("Nobody can tell whether Clip maker made this.")
+
+    monkeypatch.setattr("salience.studio.shoot.part_made", holds)
+    both = "^Nobody can tell whether Clip maker made this. Nothing is wrong with “The clip red” but this: It cannot be"
+    with pytest.raises(Held, match=both):
+        await shoot(at, "a")
 
 
 async def test_without_a_person_the_shot_is_only_said_to_have_failed(world: Make) -> None:

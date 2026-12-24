@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import replace
 from pathlib import Path
 
@@ -65,6 +65,7 @@ async def _judged(step: Step, video: Production, take: Take, path: Path, folder:
     if sum(b - a for a, b in scenes) > needed + 2 * _KEPT_SECONDS:
         search = _Search(step, video, path, scenes, needed, wanted, folder, must_be_filmed)
     checks: Sequence[Check] = ()
+    before: dict[float, Seen] = {}
     length = 0.0
     for left in reversed(range(_STRETCHES)):
         if search is not None:
@@ -78,7 +79,10 @@ async def _judged(step: Step, video: Production, take: Take, path: Path, folder:
                 return _verdict(checks)
             start, end = found
         length = min(end - start, needed + _KEPT_SECONDS)
-        checks = await check_clip(step.media, path, start_seconds=start, seconds=length, needs_motion=must_move)
+        measured = await check_clip(step.media, path, start_seconds=start, seconds=length, needs_motion=must_move)
+        before = search.inside(start, length) if search is not None else {}
+        seen_wrong = _wrong_with(before.values(), must_be_filmed, may_be_doubtful=step.a_person_decides)
+        checks = (*measured, *seen_wrong)
         if all(check.status == "pass" for check in checks):
             break
         if search is None or not left:
@@ -86,7 +90,6 @@ async def _judged(step: Step, video: Production, take: Take, path: Path, folder:
         # A film is minutes long. To look further in it costs far less than to fetch another one.
         search.leave_out(start, length)
     part = await _cut_out(step, path, start, length, folder)
-    before = search.inside(start, length) if search is not None else {}
     proof = await prove(
         step,
         video,
@@ -99,7 +102,7 @@ async def _judged(step: Step, video: Production, take: Take, path: Path, folder:
         must_move=must_move,
         must_be_filmed=must_be_filmed,
         may_be_doubtful=step.a_person_decides,
-        known={moment: one for moment, one in before.items() if search is not None and search.is_right(one)},
+        known={moment: one for moment, one in before.items() if one.judged},
     )
     harm, lettering, motion = harm_check((*before.values(), *proof.seen)), overlay_check(proof), _moves(proof)
     filmed = (filmed_check(proof, take.tool_name if is_made_by_a_tool(step, take) else None),) if must_be_filmed else ()
@@ -115,6 +118,22 @@ async def _judged(step: Step, video: Production, take: Take, path: Path, folder:
     good = [seen.focus for seen in proof.seen if seen.shows_it] or [(0.5, 0.5)]
     focus = (sum(x for x, _ in good) / len(good), sum(y for _, y in good) / len(good))
     return replace(result, seconds=length, start_seconds=start, focus=focus)
+
+
+def _wrong_with(seen: Iterable[Seen], must_be_filmed: bool, *, may_be_doubtful: bool) -> list[Check]:
+    """What the pictures that the search saw in a stretch already say against it. Those that the proof asks about lie
+    between them, and can look right all the same."""
+    seen = tuple(seen)
+    lettered = Proof((), None, "seen" if any(one.overlay == "seen" for one in seen) else "none")
+    proof = Proof(tuple(one for one in seen if one.judged), None)
+    found = [overlay_check(lettered)]
+    if must_be_filmed and proof.made == "drawn":
+        found.append(filmed_check(proof))
+    if proof.shows is False:
+        found.append(_shows(proof))
+    if any(one.is_doubtful for one in seen) and not may_be_doubtful:
+        found.append(harm_check(seen))
+    return [check for check in found if check.status != "pass"]
 
 
 def is_made_by_a_tool(step: Step, take: Take) -> bool:
