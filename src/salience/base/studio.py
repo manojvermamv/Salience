@@ -83,8 +83,8 @@ class ToolBoard:
         self._clock = clock
 
     async def states(self) -> list[dict[str, object]]:
-        """Every tool of the worker, whether it can be used, and when it was asked. Raises ToolsUnavailable when no worker
-        has said anything lately."""
+        """Every tool of the worker, whether it can be used, and when it was asked. Raises ToolsUnavailable when no
+        worker has said anything lately."""
         try:
             told = _Told.model_validate_json(await asyncio.to_thread(self._path.read_bytes))
             is_fresh = abs(self._clock() - told.told_at) <= _FRESH

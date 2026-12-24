@@ -369,7 +369,8 @@ def _refuse_unfit(video: VideoView, file: dict[str, Any], parsed: argparse.Names
         return
     good = next((one for one in reversed(video.earlier_files) if one["is_ready"]), None)
     if good is not None and not file["is_ready"]:
-        command = f"content base video save {video.production_id} --file {good['file_sha256']} --to {shlex.quote(str(parsed.to))}"
+        name = shlex.quote(str(parsed.to))
+        command = f"content base video save {video.production_id} --file {good['file_sha256']} --to {name}"
         why.append(f"An earlier file, of {good['made_at']}, passed its checks. To save that one: {command}")
     fail(" ".join([*why, "Add --anyway to save this one as it is."]))
 
