@@ -661,7 +661,7 @@ def test_another_of_its_kind_or_series_is_not_about_it(topic, series):
     assert "about" not in series[topic][1]
 
 
-@pytest.mark.xfail(strict=True, reason="The on-device model takes the governor of the US state for news of the country.")
+@pytest.mark.xfail(strict=True, reason="The on-device model takes news of the US state for news of the country.")
 def test_two_places_with_one_name_are_told_apart_by_what_is_in_them(judge):
     texts = [
         (
@@ -681,6 +681,19 @@ def test_the_plan_shows_what_a_topic_means(judge):
     report = ask(judge, "Shell", "Show the daily work on a platform far out at sea.", texts)
     print(f"\n{report['topic_meaning']}", *report["verdicts"], sep="\n  ")
     assert [verdict["verdict"] == "about" for verdict in report["verdicts"]] == [True, False]
+
+
+def test_a_title_may_use_another_form_of_the_topics_word(judge):
+    # Held against a meaning, without the name, both are refused.
+    texts = [
+        ("An octopus takes shelter in a drinks can", "Rubbish on the sea floor off Brazil has become a home for it."),
+        ("Octopus arm still answers an hour after it was cut off", "Its nerves need no orders from the brain."),
+    ]
+    report = ask(judge, "Octopuses", "A diver holds still while an arm reaches for the lens.", texts)
+    print(f"\n{report['topic_meaning']}", *report["verdicts"], sep="\n  ")
+    verdicts = [verdict["verdict"] for verdict in report["verdicts"]]
+    assert "not_about" not in verdicts
+    assert verdicts[1] == "about"
 
 
 def test_a_wrong_meaning_refuses_no_text_that_names_the_topic(judge):

@@ -182,6 +182,12 @@ func plainWords(_ text: String) -> [String] {
 
 let smallWords: Set = ["a", "an", "and", "at", "by", "for", "from", "in", "is", "of", "on", "or", "the", "to", "with"]
 
+/// Whether two words are forms of one: the same, or one is the other with a short ending, as in "octopus" and "octopuses".
+func sameWord(_ one: String, _ other: String) -> Bool {
+  let (short, long) = one.count < other.count ? (one, other) : (other, one)
+  return one == other || (short.count > 3 && long.count - short.count < 3 && long.hasPrefix(short))
+}
+
 /// Whether a title may name the topic: it holds one of its words, since headlines shorten names ("Webb", "Cybertruck"),
 /// or its initials, or the whole of a name that is written without spaces. The model then has to say whether it is this
 /// very thing. Only the title counts, because a text can mention a topic and be about something else.
@@ -189,7 +195,7 @@ func mayName(_ topic: String, in title: String) -> Bool {
   let wanted = plainWords(topic).filter { !smallWords.contains($0) }
   let found = plainWords(title)
   let initials = String(wanted.compactMap(\.first))
-  return !Set(wanted).isDisjoint(with: found) || (initials.count > 2 && found.contains(initials))
+  return wanted.contains { word in found.contains { sameWord(word, $0) } } || (initials.count > 2 && found.contains(initials))
     || (wanted.count == 1 && wanted[0].count > 2 && found.joined(separator: " ").contains(wanted[0]))
 }
 
