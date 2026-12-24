@@ -23,7 +23,7 @@ from salience.api.dependencies import (
     research_reading,
     research_relevance,
 )
-from salience.base import policy, videos
+from salience.base import policy, spending, videos
 from salience.base.approvals import ApprovalService, apply_claim_decision
 from salience.base.budgets import (
     BudgetPort,
@@ -205,6 +205,12 @@ def _without_ids(sentence: str) -> str:
 def _has_a_run(stage: Stage) -> TypeIs[HaltableStage]:
     """Whether this stage starts a run, which can be asked to stop."""
     return stage in JOB_KEYS
+
+
+def waiting_sentence(approval: Approval) -> str:
+    """What a cycle waits for while a person has this request."""
+    most = spending.most_micros(approval.subject) if approval.gate == "create" else 0
+    return spending.waits_for_money(most) if most > 0 else WAITING_SENTENCES[approval.gate]
 
 
 def stop_not_sent(cycle: Cycle) -> bool:
@@ -824,6 +830,11 @@ class Orchestrator:
         if "creative_job_id" not in data:
             if await self._was_changed(data):
                 return self._plan_again(cycle, data)
+            most = spending.most_micros(plan)
+            subject = videos.with_plan(_create_subject(goal, data), plan)
+            if most > 0 and not await self._allowed_before(cycle, subject, data):
+                # The gate asks a person about every such plan. This holds however the cycle came here without it.
+                return self._held(replace(cycle, stage="create_gate"), data, spending.nobody_allowed(most))
             if goal.spec.max_cycle_spend_micros > 0:
                 budget = await self._budget_or_why_not(goal, cycle.cycle_id)
                 if isinstance(budget, str):
@@ -940,8 +951,8 @@ class Orchestrator:
             raise Conflict("This video belongs to no cycle, so nothing would make it again.")
         async with self._lock(cycle_id):
             cycle = await self._store.get_cycle(cycle_id)
-            # What a lost request cost says nothing about the video. It has to be told also when the cycle is over, or its
-            # price would be held for ever.
+            # What a lost request cost says nothing about the video. It has to be told also when the cycle is over, or
+            # its price would be held for ever.
             is_only_told = cycle.state in TERMINAL_STATES and all(isinstance(one, SettleUnknown) for one in changes)
             why_not = None if is_only_told else await self._why_not_change(cycle, production_id)
             if why_not is not None:
@@ -1115,11 +1126,7 @@ class Orchestrator:
             else:
                 return _after(told, self._continue_to_brief(cycle, data, verified), extra)
         elif gate == "create":
-            create = CreateSubject(
-                brief_id=data["brief_id"],
-                dry_run=spec.max_cycle_spend_micros == 0,
-                max_cycle_spend_micros=spec.max_cycle_spend_micros,
-            )
+            create = _create_subject(goal, data)
             if spec.max_cycle_spend_micros > 0:
                 # Open the cycle's budget first so whoever approves sees the exact ceiling it will run under.
                 budget = await self._budget_or_why_not(goal, cycle.cycle_id)
@@ -1136,6 +1143,10 @@ class Orchestrator:
                     return self._held(cycle, data, videos.PLAN_LOST)
                 subject = videos.with_plan(create, plan)
                 summary = videos.plan_sentence(plan, "Allow this video to be made")
+                most = spending.most_micros(plan)
+                approver = spending.who_is_asked(approver, most)
+                if most > 0:
+                    summary = f"{summary} {spending.ONLY_A_PERSON}"
                 if approver == "person" and await self._allowed_before(cycle, subject, data):
                     return self._to(
                         cycle, data, stage="creative", kind="approval_reused", summary=videos.ALLOWED_BEFORE
@@ -1179,7 +1190,7 @@ class Orchestrator:
                 data,
                 state="waiting",
                 kind="approval_requested",
-                summary=WAITING_SENTENCES[gate] if needs_person else "Waiting for the automated reviewer.",
+                summary=waiting_sentence(approval) if needs_person else "Waiting for the automated reviewer.",
                 notify=True,
                 detail={"gate": gate, "approval_id": approval.approval_id},
             )
@@ -1192,7 +1203,7 @@ class Orchestrator:
         given = [
             approval
             for approval in await self._store.list_approvals("approved", cycle_id=cycle.cycle_id)
-            if approval.gate == "create" and checked_by_person(approval.decided_by)
+            if spending.may_spend(approval)
         ]
         # Oldest first, and a cycle asks about one plan at a time.
         last = given[-1] if given else None
@@ -1388,6 +1399,11 @@ class Orchestrator:
         updated = replace(cycle, data=data, state=state or cycle.state, stage=stage or cycle.stage)
         event_detail = {"stage": updated.stage, "state": updated.state, **(detail or {})}
         return updated, [NewEvent(kind, summary, event_detail, notify=notify)]
+
+
+def _create_subject(goal: Goal, data: CycleData) -> CreateSubject:
+    most = goal.spec.max_cycle_spend_micros
+    return CreateSubject(brief_id=data["brief_id"], dry_run=most == 0, max_cycle_spend_micros=most)
 
 
 def _ready_package(data: CycleData) -> str:

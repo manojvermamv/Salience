@@ -20,11 +20,11 @@ from salience.base.budgets import BudgetPort
 from salience.base.contracts import Actor, Approval, Cycle, CycleState, Goal, Stage
 from salience.base.orchestrator import (
     RUN_TERMINAL,
-    WAITING_SENTENCES,
     Orchestrator,
     plain_sentence,
     stage_job_id,
     stop_not_sent,
+    waiting_sentence,
 )
 from salience.base.store import BaseStore, NotFound, utcnow
 from salience.studio.store import StudioStore
@@ -262,7 +262,7 @@ class PanicService:
             approval = pending.get(cycle.pending_approval_id or "")
             if approval is None:
                 return ANSWER_IN
-            return WAITING_SENTENCES[approval.gate] if approval.approver_kind == "person" else AUTOMATED_WAIT
+            return waiting_sentence(approval) if approval.approver_kind == "person" else AUTOMATED_WAIT
         if cycle.state == "held":
             held = plain_sentence("Held", cycle.data.get("held_reason"))
             stopping = await self._stop_request(cycle, now)

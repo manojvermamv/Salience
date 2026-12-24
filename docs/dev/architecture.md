@@ -24,16 +24,16 @@ The Docker stack ([compose.yaml](../../compose.yaml) plus [the single-host overl
 
 ## The four stages
 
-Research, creative and publication are runs: Temporal workflows started through the control plane. The brief stage is not.
+Research, creative and publication are runs: Temporal workflows started through the control plane. The brief stage is one only for a video: then it starts a run that plans it.
 
 1. Research (intelligence): `IntelligenceLoopWorkflow` ([intelligence.py](../../src/salience/workflows/intelligence.py)) collects signals, scores opportunities, proposes claims and writes a first content brief. Sources are offline fixtures unless RSS feeds are configured. What feeds return is used only when a relevance judge ([relevance.py](../../src/salience/research/relevance.py)) says it is about the goal's topic. The judge is a program named by `RELEVANCE_JUDGE_COMMAND`, so any model can do it; with none set, no feed source is used ([the topic check](self-hosting.md#the-topic-check)).
-2. Brief: the base re-issues the research run's brief with its claims as checked, in place and with no workflow ([the brief step](base-contract.md#the-brief-step)).
-3. Creative: `CreativeProductionWorkflow` ([creative.py](../../src/salience/workflows/creative.py)) records a script and direction. The fixture API refuses non-dry-run creative runs, so a default run ends at a dry-run step.
+2. Brief: the base re-issues the research run's brief with its claims as checked, in place and with no workflow ([the brief step](base-contract.md#the-brief-step)). On a stack with tools that make videos, a goal with a video intent then starts `VideoWorkflow` ([video.py](../../src/salience/workflows/video.py)), which writes and prices the video ([videos](base-contract.md#videos)).
+3. Creative: `CreativeProductionWorkflow` ([creative.py](../../src/salience/workflows/creative.py)) records a script and direction. The fixture API refuses non-dry-run creative runs, so a default run ends at a dry-run step. A video that was planned is made by a second `VideoWorkflow` instead.
 4. Publication: `GovernedPublicationWorkflow` ([publication.py](../../src/salience/workflows/publication.py)) takes an existing ready package, account, approval and budget. The fixture worker supplies an in-process fixture publisher.
 
 ## The base orchestrator
 
-The base ([base/](../../src/salience/base/)) sits above the stages. A goal has an operating mode and an owner. The `Orchestrator` starts the research, creative and publication runs through the control plane and polls their state, has the control plane write the brief in place, opens approval gates between stages, and writes a timeline line for each step. A background runner (`run_forever`, started in the app lifespan unless `BASE_RUNNER_ENABLED=false`) moves cycles forward. Rules and routes are in the [base contract](base-contract.md).
+The base ([base/](../../src/salience/base/)) sits above the stages. A goal has an operating mode and an owner. The `Orchestrator` starts the research, creative and publication runs, and the two runs of a video, through the control plane and polls their state, has the control plane write the brief in place, opens approval gates between stages, and writes a timeline line for each step. A background runner (`run_forever`, started in the app lifespan unless `BASE_RUNNER_ENABLED=false`) moves cycles forward. Rules and routes are in the [base contract](base-contract.md).
 
 ```mermaid
 flowchart LR

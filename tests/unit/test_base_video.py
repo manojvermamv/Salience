@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -122,10 +123,78 @@ async def test_what_is_made_is_what_was_planned() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_goal_that_may_spend_plans_and_makes_with_the_money_of_its_cycle() -> None:
+@pytest.mark.parametrize("mode", ["draft", "autonomous", "sandbox_publish"])
+async def test_what_costs_money_waits_for_a_person_in_every_mode(mode: str) -> None:
+    env = await build(mode, **SPENDING)
+    env.pipeline.shot_micros = 100_000
+    cycle = await env.start()
+    assert (cycle.state, cycle.stage, env.phases()) == ("waiting", "create_gate", ["plan"])
+    request = await env.request(cycle)
+    assert (request.approver_kind, request.status) == ("person", "pending")
+    assert request.summary == (
+        "Allow this video to be made: 2 shots in 12 seconds. It costs $0.20, and at most $0.60. "
+        "Only a person can allow what costs money."
+    )
+    waits = "Waiting for a person to allow the video to be made, because it costs money: at most $0.60."
+    assert (await env.panic.status(WS)).working[0].sentence == waits
+    assert (await env.summaries(cycle))[-1] == waits
+    # However often the runner looks, nobody but a person moves it.
+    assert (await env.go_on(cycle)).state == "waiting" and env.phases() == ["plan"]
+    cycle = await env.answer(cycle)
+    assert cycle.state in ("ended_at_ceiling", "completed")
+    assert env.pipeline.orders[-1][1].plan_job_id == cycle.data["plan_job_id"]
+
+
+@pytest.mark.asyncio
+async def test_a_free_plan_of_a_goal_with_money_still_asks_nobody() -> None:
+    env = await build("draft", **SPENDING)
+    cycle = await env.start()
+    assert cycle.state == "ended_at_ceiling"
+    assert all(a.approver_kind == "auto" for a in await env.store.list_approvals())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("yes", ["ai", "rule", "none"])
+async def test_a_run_that_pays_is_not_started_without_a_persons_yes_on_record(yes: str) -> None:
     env = await build("draft", **SPENDING)
     env.pipeline.shot_micros = 100_000
     cycle = await env.start()
+    asked = await env.request(cycle)
+    if yes != "none":
+        # As if the gate had let it through, or an older version had.
+        by = {"ai": "ai:fixture-approver", "rule": "rule:spend_rule"}[yes]
+        await env.store.resolve_approval(asked.approval_id, status="approved", decided_by=by, reason="Fine")
+        cycle = await env.go_on(cycle)
+    else:
+        cycle = await env.store.save_cycle(
+            replace(cycle, state="running", stage="creative", pending_approval_id=None), []
+        )
+        cycle = await env.go_on(cycle)
+    assert cycle.state == "held" and env.phases() == ["plan"]
+    assert (await env.summaries(cycle))[-1] == (
+        "No person has allowed this video to cost up to $0.60, so nothing was started. Resume the cycle to be asked."
+    )
+    # Resuming does ask, and then it goes on.
+    cycle = await env.orch.resume(cycle.cycle_id, OWNER)
+    new = await env.request(cycle)
+    assert (new.gate, new.approver_kind) == ("create", "person")
+    assert (await env.answer(cycle)).state == "ended_at_ceiling"
+
+
+@pytest.mark.asyncio
+async def test_a_yes_that_no_person_gave_covers_no_later_plan_that_pays() -> None:
+    env = await build("draft", **SPENDING)
+    cycle = await env.start()
+    env.pipeline.shot_micros = 100_000
+    cycle = await env.change(cycle, RedoShot(shot_id="shot-1"))
+    assert (await env.request(cycle)).approver_kind == "person" and env.phases()[-1] == "plan"
+
+
+@pytest.mark.asyncio
+async def test_a_goal_that_may_spend_plans_and_makes_with_the_money_of_its_cycle() -> None:
+    env = await build("draft", **SPENDING)
+    env.pipeline.shot_micros = 100_000
+    cycle = await env.answer(await env.start())
     assert cycle.state == "ended_at_ceiling"
     video = await env.video(cycle)
     assert video.budget_id == cycle.data["cycle_budget_id"]
@@ -209,7 +278,8 @@ async def test_a_person_sees_the_plan_they_say_yes_to_and_is_asked_once() -> Non
     request = await env.request(cycle)
     subject: Any = request.subject
     assert request.summary == (
-        "Allow this video to be made: 2 shots in 12 seconds. It costs $0.20, and at most $0.60."
+        "Allow this video to be made: 2 shots in 12 seconds. It costs $0.20, and at most $0.60. "
+        "Only a person can allow what costs money."
     )
     assert [line["text"] for line in subject["lines"]] == [
         "This arm learned to weld in 40 hours.", "A person checks every seam."
@@ -684,8 +754,6 @@ async def test_a_computer_that_slept_does_not_count_as_standing_still() -> None:
 @pytest.mark.asyncio
 async def test_a_run_that_is_ending_is_waited_for() -> None:
     env, cycle, job_id = await going("make")
-    from dataclasses import replace
-
     env.pipeline._creative_runs[job_id] = replace(env.pipeline._creative_runs[job_id], state="stopping")
     assert (await env.go_on(cycle)).state == "running"
 

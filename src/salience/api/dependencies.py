@@ -1142,7 +1142,8 @@ class TemporalControlPlane:
 
     async def start_video(self, order: VideoOrder, phase: Literal["plan", "make"]) -> ControlCreativeRun:
         """The policy for effects does not come in here: money is only spent by a paid tool that this installation
-        lists and the goal names, from the cycle's own budget, and never above what was said yes to."""
+        lists and the goal names, from the cycle's own budget, and never above what a person said yes to. The base sees
+        to that yes before it orders "make" with a plan, and without a plan nothing is paid for."""
         run = await self._store.create_video_run(
             workflow_run_id=f"{_VIDEO_RUN}{uuid4()}",
             task_queue=self._task_queue,

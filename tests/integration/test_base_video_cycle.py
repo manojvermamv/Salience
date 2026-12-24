@@ -280,6 +280,30 @@ async def book(here: Making, video: Any) -> Any:
     )
 
 
+async def test_an_unattended_goal_waits_for_a_person_before_it_pays(tmp_path: Path, clips: list[Path]) -> None:
+    service = PaidMaker(clips)
+    service.finished.set()
+
+    def paid(tools: Studio) -> None:
+        tools.footage = service
+
+    async with making(tmp_path, clips, paid) as here:
+        settings = VideoSettings(aspect="1:1", tools={"shot": ("paid-maker",)}, item_limit_micros=DOLLAR)
+        cycle_id = await here.start(
+            max_cycle_spend_micros=DOLLAR,
+            creative_budget_id=new_budget(here.stack.workspace_id, here.stack.program_id, 2 * DOLLAR),
+            video=settings.model_dump(mode="json"),
+        )
+        cycle = await here.go_on(cycle_id)
+        assert (cycle["state"], cycle["stage"]) == ("waiting", "create_gate")
+        assert (await here.video(cycle))["spent_micros"] == 0 and service.orders == []
+        assert [phase for _, phase, _ in video_jobs(cycle["outputs"]["production_id"])] == ["plan"]
+        await approve(here.stack, cycle_id, "create")
+        cycle = await here.go_on(cycle_id)
+        assert cycle["state"] == "ended_at_ceiling", cycle["timeline"][-1]["summary"]
+        assert len(service.orders) == 2 and (await here.video(cycle))["spent_micros"] == DOLLAR // 10
+
+
 async def test_money_is_spent_only_within_the_yes_and_from_the_cycles_budget(tmp_path: Path, clips: list[Path]) -> None:
     service = PaidMaker(clips)
     service.finished.set()
@@ -303,7 +327,7 @@ async def test_money_is_spent_only_within_the_yes_and_from_the_cycles_budget(tmp
         assert (subject["price_micros"], subject["most_micros"], subject["cycle_limit_micros"]) == (
             2 * DOLLAR // 10, 6 * DOLLAR // 10, DOLLAR
         )
-        assert request["summary"].endswith("It costs $0.20, and at most $0.60.")
+        assert "It costs $0.20, and at most $0.60." in request["summary"]
         cycle = await here.go_on(cycle_id)
         assert cycle["state"] == "completed", cycle["timeline"][-1]["summary"]
         assert cycle["timeline"][-1]["summary"].endswith("Spent $0.10 of $1.00.")
