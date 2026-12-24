@@ -283,6 +283,7 @@ class Orchestrator:
         self._progress = Progress()
         self._locks: dict[str, asyncio.Lock] = {}
         self._failures: dict[str, int] = {}
+        self._stop_lines: dict[str, str] = {}
 
     def _lock(self, cycle_id: str) -> asyncio.Lock:
         """Serialise steps on one cycle within this process (not re-entrant)."""
@@ -481,8 +482,14 @@ class Orchestrator:
             updated = replace(cycle, state="stopped", pending_approval_id=None, data=data)
             return await self._store.save_cycle(updated, events)
 
-    async def stop_goal(self, goal_id: str, actor: Actor) -> Goal:
+    async def stop_goal(self, goal_id: str, actor: Actor, *, line: str | None = None) -> Goal:
+        """`line` is for a caller that ends the cycles itself and sends one notification for all. A tick that comes
+        to a cycle first then writes the same line, and no notification."""
         _require_owner(actor)
+        if line is None:
+            self._stop_lines.pop(goal_id, None)
+        else:
+            self._stop_lines[goal_id] = line
         return await self._store.stop_goal(goal_id)
 
     # Step machine
@@ -492,14 +499,15 @@ class Orchestrator:
             return None
         goal = await self._store.get_goal(cycle.goal_id)
         if goal.stopped:
-            halted, asked = await self._halt_in_flight(cycle, "The goal was stopped.")
+            line = self._stop_lines.get(goal.goal_id)
+            halted, asked = await self._halt_in_flight(cycle, line or "The goal was stopped.")
             step = self._to(
                 replace(cycle, pending_approval_id=None),
                 halted,
                 state="stopped",
                 kind="stopped",
-                summary=GOAL_STOPPED_SENTENCE,
-                notify=True,
+                summary=line or GOAL_STOPPED_SENTENCE,
+                notify=line is None,
             )
             return step[0], [*step[1], *asked]
         data = copy.deepcopy(cycle.data)

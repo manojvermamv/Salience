@@ -146,11 +146,12 @@ class PanicService:
         line = plain_sentence("The owner stopped everything in this workspace", reason)
         errors: dict[str, Exception] = {}
         goals_stopped = 0
+        at_work = await self._at_work(goals)
         for goal in goals:
             if goal.stopped:
                 continue
             try:
-                await self._orchestrator.stop_goal(goal.goal_id, actor)
+                await self._orchestrator.stop_goal(goal.goal_id, actor, line=line)
             except Exception as error:
                 logger.exception("Stopping goal %s failed", goal.goal_id)
                 errors[goal.goal_id] = error
@@ -158,7 +159,7 @@ class PanicService:
             goals_stopped += 1
         cycles_stopped = 0
         for goal in goals:
-            ended, end_error = await self._end_cycles(goal, actor, line)
+            ended, end_error = await self._end_cycles(goal, actor, line, at_work)
             cycles_stopped += ended
             if end_error is not None:
                 errors.setdefault(goal.goal_id, end_error)
@@ -188,7 +189,23 @@ class PanicService:
             raise UnknownWorkspace()
         return goals
 
-    async def _end_cycles(self, goal: Goal, actor: Actor, line: str) -> tuple[int, Exception | None]:
+    async def _at_work(self, goals: list[Goal]) -> set[str]:
+        """The unfinished cycles before anything is stopped. A tick may end one before this stop comes to it, and it
+        counts all the same."""
+        found: set[str] = set()
+        for goal in goals:
+            try:
+                cycles = await self._store.list_cycles(goal.goal_id)
+            except Exception:
+                # Only the count suffers. The stop must go on.
+                logger.exception("Listing the cycles of goal %s failed", goal.goal_id)
+                continue
+            found.update(cycle.cycle_id for cycle in cycles if cycle.state in _UNFINISHED)
+        return found
+
+    async def _end_cycles(
+        self, goal: Goal, actor: Actor, line: str, at_work: set[str]
+    ) -> tuple[int, Exception | None]:
         """End the goal's unfinished cycles, even if stopping the goal failed, and ask again the runs of stopped
         cycles that could not be asked before.
 
@@ -204,6 +221,7 @@ class PanicService:
         for cycle in cycles:
             unfinished = cycle.state in _UNFINISHED
             if not unfinished and not stop_not_sent(cycle):
+                ended += cycle.cycle_id in at_work and cycle.state == "stopped"
                 continue
             try:
                 after = await self._orchestrator.end(cycle.cycle_id, actor, summary=line, notify=False)
@@ -211,7 +229,7 @@ class PanicService:
                 logger.exception("Ending cycle %s failed", cycle.cycle_id)
                 first_error = first_error or error
                 continue
-            if unfinished and after.state == "stopped":
+            if (unfinished or cycle.cycle_id in at_work) and after.state == "stopped":
                 ended += 1
         return ended, first_error
 
