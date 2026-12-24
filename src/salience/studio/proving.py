@@ -50,9 +50,11 @@ async def prove_stretch(
     seen: Mapping[float, Seen] | None = None,
     asked: dict[float, Seen] | None = None,
     most: int | None = None,
+    begin: float | None = None,
 ) -> Verdict:
     """Cut the stretch out and show it to the eye. `measured` are the checks that it has passed already, and `seen` what
-    was seen in it before, by its moment. What is asked anew goes into `asked`, which are at most `most` pictures."""
+    was seen in it before, by its moment. What is asked anew goes into `asked`, which are at most `most` pictures, beginning
+    with the one at `begin`."""
     seen = seen or {}
     step, must_move, must_be_filmed = wish.step, wish.must_move, wish.must_be_filmed
     part = await _cut_out(step, wish.path, start, length, wish.folder)
@@ -71,6 +73,7 @@ async def prove_stretch(
         known={moment: one for moment, one in seen.items() if one.judged},
         asked=asked,
         most=most,
+        begin=begin,
     )
     harm, lettering, motion = harm_check((*seen.values(), *proof.seen)), overlay_check(proof), _moves(proof)
     filmed = (filmed_check(proof, wish.made_by),) if must_be_filmed else ()

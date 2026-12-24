@@ -70,9 +70,10 @@ async def judged(
         begins = one.ends[one.scene(moment)] - one.scenes[one.scene(moment)][0]
         # A scene can come out of the one before slowly, which no cut tells.
         is_early = moment - begins < says.get("fades_in", 0)
-        told = NO if is_early else {name: value for name, value in says.items() if name not in ("fades_in", "look")}
+        told = NO if is_early else {name: value for name, value in says.items() if name not in ("fades_in", "look", "by_itself")}
         seen = Seen.model_validate(GOOD | told)
-        return Look(seen, SimpleNamespace(by_itself=0.4, camera=0) if clip else None)  # type: ignore[arg-type]
+        by_itself = says.get("by_itself", 0.4)
+        return Look(seen, SimpleNamespace(by_itself=by_itself, camera=0) if clip else None)  # type: ignore[arg-type]
 
     async def looks(_: Any, path: Path, moments: list[float]) -> list[bytes]:
         """White where a scene shows it and blue where it does not, or as the scene says."""
@@ -114,7 +115,7 @@ async def test_a_long_shot_is_made_of_short_pieces_of_one_film(
     assert sum(piece.seconds for piece in found.pieces) == pytest.approx(found.seconds)
     assert found.start_seconds == found.pieces[0].start_seconds
     # Every piece is proved as a stretch is: with four pictures, one of them asked with the piece itself.
-    assert one.with_clip == 3 and len(one.asked) <= 16
+    assert one.with_clip == len({one.scene(moment) for moment in one.asked}) and len(one.asked) <= 16
     for number in (1, 3, 6):
         assert sum(one.scene(moment) == number for moment in one.asked) == 4
     assert check(found, "shows_what_was_asked").status == "pass" and "3 pieces" in check(found, "pieces").says
@@ -144,6 +145,13 @@ async def test_no_film_costs_more_than_a_fixed_number_of_pictures(
     one = Film([(4.0, {} if at in (3, 9) else {"harm": "unclear"}) for at in range(40)])
     found = await judged(tmp_path, monkeypatch, one)
     assert not found.good and len(one.asked) == 24 and "after 24 pictures" in found.reason
+
+
+async def test_a_scene_that_hardly_moves_costs_one_picture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The first question about a scene is asked with the scene itself, which tells its motion and its lettering too."""
+    one = Film([(4.0, {"by_itself": 0.001})] * 5)
+    found = await judged(tmp_path, monkeypatch, one)
+    assert not found.good and len(one.asked) == one.with_clip == 5
 
 
 async def test_it_is_said_when_doubt_about_harm_is_what_stood_in_the_way(

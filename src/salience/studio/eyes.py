@@ -208,6 +208,7 @@ async def prove(
     known: Mapping[float, Seen] | None = None,
     asked: dict[float, Seen] | None = None,
     most: int | None = None,
+    begin: float | None = None,
 ) -> Proof:
     """Look at four pictures from a stretch, and at others in the place of those that the eye would not judge.
 
@@ -215,7 +216,8 @@ async def prove(
     may have, or, unless it `may_be_lettered`, with somebody else's lettering, at a drawn one where it
     `must_be_filmed`, and where nothing moves that has to. `known` are pictures from it by their moment that
     were judged before: all of them count, and they take the place of the nearest ones. One is always asked anew, with
-    the clip. What is asked anew goes into `asked`, which are at most `most` pictures.
+    the clip. What is asked anew goes into `asked`, which are at most `most` pictures. The first is the one at `begin`,
+    when that is given, and nothing more is asked when it does not show what is wanted.
     """
     first = [start + length * (at + 0.5) / _PICTURES for at in range(_PICTURES)]
     seen: list[Seen] = []
@@ -223,6 +225,9 @@ async def prove(
         if len(first) > 1:
             first.remove(min(first, key=lambda other: abs(other - moment)))
         seen.append(one)
+    if begin is not None:
+        first.remove(min(first, key=lambda other: abs(other - begin)))
+        first.insert(0, begin)
     others = [start + length * (at + 1) / (_PICTURES + 1) for at in range(_PICTURES)]
     motion: SeenMotion | None = None
     overlay: Literal["none", "seen", "unclear"] = "none"
@@ -243,7 +248,9 @@ async def prove(
         is_drawn = must_be_filmed and so_far.made == "drawn"
         is_harmful = look.seen.is_harmful or (look.seen.is_doubtful and not may_be_doubtful)
         is_lettered = overlay == "seen" and not may_be_lettered
-        if is_harmful or is_lettered or is_drawn or stands_still or so_far.shows is False:
+        is_useless = begin is not None and at == 0 and not look.seen.shows_it
+        is_ruled_out = is_harmful or is_lettered or is_drawn or stands_still or is_useless
+        if is_ruled_out or so_far.shows is False:
             break
     return Proof(tuple(seen), motion, overlay)
 

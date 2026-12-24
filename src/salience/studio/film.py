@@ -158,31 +158,32 @@ class Film:
             self._doubtful.append(found)
 
     async def _proved(self, place: _Place, start: float, length: float) -> Verdict | None:
-        """None when the picture in the middle of the place already says no."""
-        wish = self._wish
+        """None when there are no pictures left to prove it with."""
+        wish, decides = self._wish, self._wish.step.a_person_decides
         measured = await check_clip(
             wish.step.media, wish.path, start_seconds=start, seconds=length, needs_motion=wish.must_move
         )
         if any(check.status != "pass" for check in measured):
             self._measured = measured
             return verdict_of(measured)
-        if place.middle not in self._seen:
-            self._seen[place.middle] = await wish.look(place.middle)
-        decides = wish.step.a_person_decides
-        first = self._seen[place.middle]
-        # Doubt says nothing against the scenes that look like this one.
-        self._answers[place] = wish.is_met_by(first)
-        if self._answers[place] and first.is_doubtful and not decides:
-            self._in_doubt.add(place.scene)
-        if not self._answers[place] or (first.is_doubtful and not decides):
-            return None
         inside = {moment: one for moment, one in sorted(self._seen.items()) if start <= moment <= start + length}
         if wrong := wrong_with(inside.values(), wish.must_be_filmed, may_be_doubtful=decides):
             return verdict_of(wrong)
         most = _MOST_PICTURES - len(self._seen)
         if most < 1:
             return None
-        return await prove_stretch(wish, start, length, measured=measured, seen=inside, asked=self._seen, most=most)
+        # The first question is about the picture in the middle, and the clip itself goes with it. So one answer tells
+        # whether anything else about this place is worth asking.
+        begin = place.middle if place.middle not in self._seen else None
+        found = await prove_stretch(
+            wish, start, length, measured=measured, seen=inside, asked=self._seen, most=most, begin=begin
+        )
+        first = self._seen[place.middle]
+        self._answers[place] = first.shows_it and not (wish.must_be_filmed and first.made == "drawn")
+        # Doubt says nothing against the scenes that look like this one.
+        if self._answers[place] and first.is_doubtful and not decides:
+            self._in_doubt.add(place.scene)
+        return found
 
     def _without_what_is_wrong(self, start: float, end: float) -> Stretch | None:
         """The part of a piece around its longest row of right pictures, when one of them shows something else. One
@@ -222,7 +223,7 @@ class Film:
         looked = tuple(self._seen.values())
         if not looked and self._measured:
             return verdict_of(self._measured)
-        there = f"Only {_seconds(self._good):.1f} of the {self._needed:.1f} seconds that are needed were found in it"
+        there = f"Only {_seconds(self._with_doubtful()):.1f} of the {self._needed:.1f} seconds that are needed were found in it"
         if not looked:
             return verdict_of([_check("long_enough", "fail", f"{there}, in scenes of at least 2 seconds.")])
         judged = [one for one in looked if one.judged]
