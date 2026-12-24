@@ -37,11 +37,12 @@ from salience.studio.production import (
     timeline,
 )
 from salience.studio.router import Choice, ToolRules, _dollars
-from salience.studio.line_checks import check_lines, persons_lines, says_who_and_when, told_rightly
+from salience.studio.line_checks import answered_for, check_lines, persons_lines, told_rightly, without_who_or_when
+from salience.studio.rewording import spoken_somehow
 from salience.studio.script import not_told, shorter
 from salience.studio.shoot import Words, seconds_of
 from salience.studio.takes import TRIES
-from salience.studio.voices import choose_voices, does_not_fit, laid_out, speak_line
+from salience.studio.voices import choose_voices, does_not_fit, laid_out
 from salience.studio.own_words import BriefClaim, unfair_alone
 
 # Without these a video can be made, but not finished and checked, so it is not begun.
@@ -69,8 +70,10 @@ async def price(step: Step) -> dict[str, Any]:
     now = await step.video()  # a plan for what somebody has changed meanwhile is none
     told = {claim_id for line in now.lines for claim_id in line.claim_ids}
     alone = [one.text for one in claims if one.claim_id in told and not one.is_compared]
+    lone = [f"Nobody compared this with other sources: “{text}”" for text in alone]
+    answered = answered_for(now, claims, await step.store.changes(video.production_id))
     return plan | {
-        "notes": [*plan["notes"], *(f"Nobody compared this with other sources: “{text}”" for text in alone)],
+        "notes": [*plan["notes"], *answered.values(), *lone],
         "limit_micros": left,
         "most_micros": min(plan["most_micros"], left),
         "not_told": not_told(now, claims),
@@ -113,7 +116,7 @@ async def _fit(step: Step, video: Production, claims: Mapping[str, BriefClaim]) 
     spoken = {line.line_id for line in video.lines if current_take(video, line_part(line.line_id), before) is not None}
     rounds, tried = 0, set[str]()
     while True:
-        await _speak_what_is_free(step, video)
+        video = await _speak_what_is_free(step, video, claims, fixed)
         takes = await step.takes()
         places = timeline(video, takes)
         if places.why_not is None:
@@ -141,12 +144,16 @@ async def _fit(step: Step, video: Production, claims: Mapping[str, BriefClaim]) 
         video = await step.save(video.model_copy(update={"lines": lines}))
 
 
-async def _speak_what_is_free(step: Step, video: Production) -> None:
-    """Measure the lines whose voice costs nothing. The length of the others is estimated."""
+async def _speak_what_is_free(
+    step: Step, video: Production, claims: Mapping[str, BriefClaim], fixed: Collection[str]
+) -> Production:
+    """Measure the lines whose voice costs nothing. The length of the others is estimated. One that is not heard rightly
+    gets other words here, before anyone says yes to them."""
     free = {tool.card.tool_id for tool in step.bench.toolbox.with_ability("voice") if tool.card.free}
     for number, line in enumerate(video.lines, 1):
         if voices_of(video, line.speaker).keys() <= free:
-            await speak_line(step, video, number)
+            video = await spoken_somehow(step, video, number, claims, fixed)
+    return video
 
 
 async def _all_shortened(
@@ -203,7 +210,7 @@ def _without_one(
         if rest and says_a_fact and not any(line.line_id in fixed for line in gone):
             left = video.model_copy(update={"lines": tuple(rest)})
             left = left.model_copy(update={"lines": told_rightly(left, claims, fixed)})
-            if says_who_and_when(left, claims):
+            if without_who_or_when(left, claims) <= without_who_or_when(video, claims):
                 return left.lines
     return None
 

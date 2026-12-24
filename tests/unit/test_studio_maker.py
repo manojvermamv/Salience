@@ -213,7 +213,7 @@ def _judges_no_picture(world: World, patch: pytest.MonkeyPatch) -> None:
             "speech_is_the_script",
             "audio_and_language",
             "fail",
-            "learned to weld in 40 hours” is heard as “this arm learned to weld in 14 hours”: another number",
+            "“in 40” is heard as “in 14”: another number",
         ),
         (_sees_nothing, "shots_show_it", "action_coverage", "fail", "A robot arm welds a car door"),
         (_judges_no_picture, "actions_in_order", "action_coverage", "not_checked", "could not be told"),
@@ -679,7 +679,7 @@ async def test_a_choice_covers_only_what_was_misheard_before_it(tmp_path: Path) 
     assert why is None and checks["speech_is_the_script"].status == "pass"
     told = checks["a_persons_word"]
     assert told.status == "not_checked" and told.says == (
-        "Line 1: “this arm learned to weld in 40 hours” is heard as “this arm learned to weld in 14 hours”: "
+        "Line 1: “in 40” is heard as “in 14”: "
         "another number is heard. A person who had been told so chose this take."
     )
     # Something else in the same line was never told to anybody.
@@ -689,14 +689,24 @@ async def test_a_choice_covers_only_what_was_misheard_before_it(tmp_path: Path) 
 
 
 @pytest.mark.asyncio
-async def test_a_line_in_a_persons_own_words_is_told_as_such(tmp_path: Path) -> None:
+async def test_a_line_in_a_persons_own_words_is_told_as_such(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     plan = ScriptClaim(claim_id="c1", text="Acme expects to replace 40 welders.", said_by="Weld News")
     _, maker, step = await small(tmp_path, claims=(plan, CLAIMS[1]))
     mine = "Weld News writes: Acme expects to replace 40 welders."
     await change(step, SetLine(line_id="line-1", text=mine), ConfirmWords(line_id="line-1", text=mine))
+    begins = maker.step
+
+    def with_a_person(*args: Any, **more: Any) -> Step:
+        begun = begins(*args, **more)
+        begun.a_person_decides = True
+        return begun
+
+    monkeypatch.setattr(maker, "step", with_a_person)
     checks, _ = await speech_of(maker, step)
-    told = f"Line 1 is said in the words of a person who answers for them: “{mine}”"
-    assert checks["a_persons_word"].says == told
+    told = f"Line 1 is said in the words of a person who answers for them: “{mine}” This is said against it: "
+    assert checks["a_persons_word"].says.startswith(f"{told}It is about something that is not settled")
 
 
 @pytest.mark.asyncio

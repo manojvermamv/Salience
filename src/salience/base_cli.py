@@ -26,6 +26,7 @@ from salience.sdk.base import (
     ToolView,
     VideoChangedView,
     VideoView,
+    words_to_confirm,
 )
 from salience.sdk.saving import Saving
 from salience.studio.production import Change, ChooseTake, RedoShot, VideoSettings
@@ -198,6 +199,8 @@ def _video_commands(video: argparse.ArgumentParser) -> None:
     redo.add_argument("shot", help="its number or its id")
     redo.add_argument("--note", default="", help="what should be different")
     add("choose-take", "use this take of a shot, a line or the music").add_argument("take_id")
+    confirm = add("confirm-words", "answer for the words of a line, whatever the check of it says against them")
+    confirm.add_argument("line", type=int, help="its number")
     picture = commands.add_parser("add-picture", help="keep a character's picture; its hash is for the goal's cast")
     picture.add_argument("file", type=Path)
 
@@ -453,6 +456,11 @@ def _video(parsed: argparse.Namespace, client: BaseClient, fail: Fail) -> object
         return _changed(client, video, [RedoShot(shot_id=named[0], note=parsed.note)])
     if sub == "choose-take":
         return _changed(client, video, [ChooseTake(take_id=parsed.take_id)])
+    if sub == "confirm-words":
+        words = words_to_confirm(video, parsed.line)
+        if words is None:
+            fail(f"this video has no line {parsed.line}")
+        return _changed(client, video, [words])
     return video
 
 

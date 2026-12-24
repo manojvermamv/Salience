@@ -414,11 +414,13 @@ async def persons_change(at: Step, *changes: Any) -> None:
 async def test_a_person_answers_for_their_own_words_about_what_is_not_settled(tmp_path: Path) -> None:
     mine = "Weld News writes: Acme expects to replace 300 welders with robots by 2030."
     at = await person_says(tmp_path, mine)
+    at.a_person_decides = True
     with pytest.raises(Held) as held:
         await write(at)
     assert str(held.value) == (
-        f"Line 1 is about something that is not settled, which can only be said in these words: “{OWN}” "
-        "Take them, or confirm that you answer for your own."
+        "Line 1 cannot be said as it was changed. It is about something that is not settled, which may only be said in "
+        f"these words: “{OWN}” If you answer for these very words, confirm them: "
+        "“content base video confirm-words VIDEO 1”."
     )
     await persons_change(at, ConfirmWords(line_id="line-1", text=mine))
     assert said(await write(at))[0] == mine
@@ -435,13 +437,15 @@ async def test_a_person_answers_for_their_own_words_about_what_is_not_settled(tm
         ("Acme expects to replace 300 welders.", "does not say that this comes from Weld News"),
     ],
 )
-async def test_whoever_answers_for_their_words_cannot_bring_in_what_no_claim_says(
+async def test_a_person_is_told_all_that_is_said_against_their_words_before_they_answer_for_them(
     tmp_path: Path, text: str, why: str
 ) -> None:
     at = await person_says(tmp_path, text)
-    await persons_change(at, ConfirmWords(line_id="line-1", text=text))
-    with pytest.raises(Held, match=why):
+    at.a_person_decides = True
+    with pytest.raises(Held, match=f"is not settled.*{why}"):
         await write(at)
+    await persons_change(at, ConfirmWords(line_id="line-1", text=text))
+    assert said(await write(at))[0] == text
 
 
 async def test_a_claims_own_words_need_nobody_to_answer_for_them(tmp_path: Path) -> None:
@@ -477,7 +481,7 @@ async def test_a_chosen_take_that_says_other_words_holds_the_video(tmp_path: Pat
 
 async def test_a_person_cannot_rest_a_line_on_an_unchecked_claim(tmp_path: Path) -> None:
     at, _ = await changed(tmp_path, "It took 40 hours to learn to weld.", claim_ids=("another",))
-    with pytest.raises(Held, match="Line 1 rests on a claim that is not one of the brief's checked claims."):
+    with pytest.raises(Held, match="Line 1 .* It rests on a claim that is not one of the brief's checked claims."):
         await write(at)
 
 
@@ -701,14 +705,18 @@ async def test_words_that_both_claims_have_do_not_count(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("claim_ids", [(), ("c2",)])
 @pytest.mark.parametrize("confirms", [False, True])
-async def test_a_person_cannot_say_it_without_its_source_either(
+async def test_a_person_says_it_without_its_source_only_when_they_answer_for_that(
     tmp_path: Path, claim_ids: tuple[str, ...], confirms: bool
 ) -> None:
     video, world = await told(tmp_path, (KNOWN.text, [2], 1), claims=(ONE_SOURCE, KNOWN))
     at = step(world.bench, video)
+    at.a_person_decides = True
     text = f"{'As reported in May 2026: ' if claim_ids else ''}{ONE_SOURCE.text}"
     changes = [SetLine(line_id="line-1", text=text, claim_ids=claim_ids)]
     await persons_change(at, *changes, *([ConfirmWords(line_id="line-1", text=text)] if confirms else []))
+    if confirms:
+        assert said(await write(at))[0] == text
+        return
     with pytest.raises(Held, match="It says what comes from Wired, so it has to rest on that claim"):
         await write(at)
 
@@ -758,7 +766,7 @@ async def test_a_person_is_told_the_words_that_count(tmp_path: Path) -> None:
     await persons_change(at, SetLine(line_id="line-1", text="CIO says the plant opens next to a school."))
     with pytest.raises(Held) as held:
         await write(at)
-    assert str(held.value) == (
+    assert str(held.value).startswith(
         "Line 1 cannot be said as it was changed. It does not say that this comes from CIO. "
         "Begin it like this: “According to CIO in December 2026: …”"
     )

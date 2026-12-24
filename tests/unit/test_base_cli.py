@@ -5,6 +5,7 @@ import json
 import unicodedata
 from collections.abc import Sequence
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -419,3 +420,26 @@ def test_bad_publish_file_says_what_is_wrong(tmp_path: Path, monkeypatch, capsys
         cli.main(["base", "run", *GOAL_FLAGS, "--publish-json", str(unknown)])
     err = capsys.readouterr().err
     assert "cannot use publish JSON" in err and "bogus" in err and "Traceback" not in err
+
+
+def test_confirming_the_words_of_a_line_sends_that_very_text_and_what_was_said_against_it(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    client = FakeClient()
+    objects = "Line 2 cannot be said as it was changed. It has the number 9. If you answer for these very words, ..."
+    lines = [{"number": 1, "line_id": "line-1", "text": "One."}, {"number": 2, "line_id": "x", "text": "Nine."}]
+    video = SimpleNamespace(production_id="v1", revision=4, lines=lines, doing=objects)
+    sent: list[Any] = []
+    client.get_video = lambda production_id: video  # type: ignore[attr-defined]
+    client.change_video = lambda production_id, **what: sent.append((production_id, what))  # type: ignore[attr-defined]
+    _run(["video", "confirm-words", "v1", "2"], client)
+    ((production_id, what),) = sent
+    (change,) = what["changes"]
+    assert (production_id, what["expected_revision"]) == ("v1", 4)
+    assert (change.line_id, change.text, change.objection) == ("x", "Nine.", objects)
+    # What the video is doing now says nothing against another line.
+    _run(["video", "confirm-words", "v1", "1"], client)
+    assert sent[1][1]["changes"][0].objection == ""
+    with pytest.raises(SystemExit):
+        _run(["video", "confirm-words", "v1", "3"], client)
+    assert "this video has no line 3" in capsys.readouterr().err and len(sent) == 2
