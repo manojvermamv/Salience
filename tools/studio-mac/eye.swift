@@ -58,9 +58,9 @@ struct Eye: StudioTool {
   func obstacle() async -> Refusal? { modelObstacle() }
 
   func plan(_ order: Order) async throws -> Option<Settings> {
-    // What is there, whether it is what is wanted, whether it was filmed, two about harm, and one more for each
+    // What is there, whether it is what is wanted, whether it was filmed, four about harm, and one more for each
     // picture it is compared with. Comparing two texts takes only a second.
-    let most = Self.mostQuestions / (5 + (order.same_as?.count ?? 0))
+    let most = Self.mostQuestions / (7 + (order.same_as?.count ?? 0))
     guard order.pictures.count <= most else {
       let times = order.same_as?.isEmpty == false ? " when it has to compare them" : ""
       throw Refusal("It can look at \(most) pictures at a time\(times), not at \(order.pictures.count).")
@@ -99,10 +99,16 @@ struct Eye: StudioTool {
       do {
         if try await isAnother(image, than: known, until: end) { same = false }
       } catch { look.declined = look.declined || isDeclined(error) }
+      let harm = await harm(
+        in: image,
+        closer: {
+          let large = image.width < image.height ? settings.width : settings.width * 10 / 6
+          return (try? withoutWriting(load(picture.path, width: large))).map(sides) ?? []
+        }, look, until: end)
       seen.append(
         Seen(
-          shows: look.shows, matches: look.matches, judged: look.judged, harm: await harm(in: image, look, until: end),
-          focus: focus(in: image), same: same))
+          shows: look.shows, matches: look.matches, judged: look.judged, harm: harm, focus: focus(in: image),
+          same: same))
     }
     // Asked again, a busy model can still answer; one that declines will not.
     if busy == seen.count {

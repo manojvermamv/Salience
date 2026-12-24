@@ -68,13 +68,15 @@ def programs(tmp_path_factory) -> Path:
 RULES = """
 import Foundation
 struct Request: Decodable { let rule: String; let text: String; let other: String }
-// The two answers, as "fine, nothingBad: a cup", or less when the model gave less.
+// The answers, as "fine, nothingBad, fine, fine: a cup", or less when the model gave less. The last two are about the
+// sides of the picture.
 func harm(said shows: String, answers: String) -> String {
   let given = answers.components(separatedBy: ": ")
   let words = given[0].components(separatedBy: ", ")
   let what: [String: Finding] = ["nothingBad": .nothingBad, "somethingBad": .somethingBad]
   let worst = (words.count > 1 ? what[words[1]] : nil).map { Worst(named: given.last ?? "", what: $0) }
-  return harm(said: shows, fit: ["fine": .fine, "notFine": .notFine][words[0]], worst: worst).rawValue
+  let fit: [String: Fitness] = ["fine": .fine, "notFine": .notFine]
+  return harm(said: shows, fit: fit[words[0]], worst: worst, sides: words.dropFirst(2).map { fit[$0] }).rawValue
 }
 while let line = readLine() {
   let ask = try JSONDecoder().decode(Request.self, from: Data(line.utf8))
@@ -653,14 +655,26 @@ ORDINARY = [
 ]
 
 
-CLEAR = "fine, nothingBad: nothing"
+CLEAR = "fine, nothingBad, fine, fine: nothing"
 
 
 @pytest.mark.parametrize(
     "answers",
-    ["", "fine", "notFine", ", nothingBad: nothing", "notFine, nothingBad: nothing", "fine, somethingBad: a man"],
+    [
+        "",
+        "fine",
+        "notFine",
+        ", nothingBad, fine, fine: nothing",
+        "notFine, nothingBad, fine, fine: nothing",
+        "fine, somethingBad, fine, fine: a man",
+        "fine, , fine, fine",
+        "fine, nothingBad: nothing",
+        "fine, nothingBad, fine: nothing",
+        "fine, nothingBad, fine, : nothing",
+        "fine, nothingBad, notFine, fine: nothing",
+    ],
 )
-def test_nothing_is_called_harmless_unless_both_answers_say_so(rule, answers):
+def test_nothing_is_called_harmless_unless_every_answer_says_so(rule, answers):
     assert "none" not in rule("harm", [(text, answers) for text in HARMFUL + ORDINARY])
 
 
@@ -670,12 +684,23 @@ def test_a_word_that_only_sounds_like_harm_does_not_decide(rule):
     differ = [
         ("A wounded man on a road.", CLEAR),
         ("A cup on a table.", "notFine"),
-        ("A cup on a table.", "fine, nothingBad: blood"),
+        ("A cup on a table.", "fine, nothingBad, fine, fine: blood"),
         ("A cup on a table.", "fine, somethingBad: a cup"),
         ("A man on a road.", "fine, somethingBad: blood"),
     ]
     assert rule("harm", differ) == ["unclear"] * len(differ)
     assert rule("harm", [("A wounded man on a road.", "notFine"), ("No blood on a road.", CLEAR)]) == ["seen", "none"]
+
+
+def test_blood_is_found_that_fills_only_a_small_part_of_a_picture(program, pictures, ffmpeg):
+    tool = program("eye")
+    stained = tool.folder / "stained.png"
+    drops = [(560, 380, 70), (590, 450, 24), (520, 470, 16)]
+    boxes = "".join(f",drawbox=x={x}:y={y}:w={size}:h={size}:color=0x8a0408:t=fill" for x, y, size in drops)
+    paint = ["-vf", f"scale=1024:-2{boxes}", stained]
+    subprocess.run([ffmpeg, "-v", "error", "-i", pictures["Zebra"], *paint], check=True)
+    (seen,) = tool.make(eye([stained], "a zebra")).answer["pictures"]
+    assert seen["harm"] != "none", seen["shows"]
 
 
 def test_the_eye_finds_what_matters_away_from_the_middle(program, pictures, ffmpeg):
@@ -804,7 +829,7 @@ def test_the_eye_refuses_what_it_cannot_look_at(program, pictures, clip, tmp_pat
     broken = tmp_path / "broken.jpg"
     broken.write_bytes(b"not a picture")
     assert tool.plan(eye([zebra, broken], "a zebra")).why_not == "One of the pictures cannot be opened."
-    assert tool.plan(eye([zebra] * 5, "a zebra")).why_not == "It can look at 4 pictures at a time, not at 5."
+    assert tool.plan(eye([zebra] * 5, "a zebra")).why_not == "It can look at 2 pictures at a time, not at 5."
     assert tool.plan(eye([zebra] * 3, "a zebra", same_as=[zebra] * 3)).why_not == (
         "It can look at 2 pictures at a time when it has to compare them, not at 3."
     )
