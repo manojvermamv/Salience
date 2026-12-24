@@ -43,6 +43,8 @@ class PassedOver:
     name: str
     why: str  # a sentence for a person
     ask_again: bool  # whether it could go differently later with nothing changed
+    # What it would cost, when only the money that is left for the video is not enough.
+    lacks_micros: int | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -229,8 +231,8 @@ async def _within[Answer](seconds: float, asked: Awaitable[Answer]) -> Answer:
         raise
 
 
-def _passed(tool: Tool, why: str, *, ask_again: bool = False) -> PassedOver:
-    return PassedOver(tool.card.tool_id, tool.card.name, why, ask_again)
+def _passed(tool: Tool, why: str, *, ask_again: bool = False, lacks_micros: int | None = None) -> PassedOver:
+    return PassedOver(tool.card.tool_id, tool.card.name, why, ask_again, lacks_micros)
 
 
 def _priced(tool: Tool, plan: Plan, item_limit_micros: int, left_micros: int) -> Choice | PassedOver:
@@ -240,7 +242,9 @@ def _priced(tool: Tool, plan: Plan, item_limit_micros: int, left_micros: int) ->
     limit = 0 if tool.card.free else max(0, min(item_limit_micros, left_micros))
     kept = tuple(option for option in plan.options if _costs_at_most(option, limit))
     if not kept:
-        return _passed(tool, _too_dear(tool, plan, item_limit_micros, left_micros))
+        prices = [option.price_micros for option in plan.options if _costs_at_most(option, item_limit_micros)]
+        lacks = None if tool.card.free else min((price for price in prices if price is not None), default=None)
+        return _passed(tool, _too_dear(tool, plan, item_limit_micros, left_micros), lacks_micros=lacks)
     return Choice(tool, plan.model_copy(update={"options": kept}))
 
 

@@ -64,6 +64,15 @@ class Held(RuntimeError):
     """The video cannot go on until somebody changes something. `str()` is a sentence for a person."""
 
 
+class NotMade(Held):
+    """One part of the video cannot be made as it is wished for. That says nothing of the others, so they are made all
+    the same. `asks` when only a person's word is missing."""
+
+    def __init__(self, says: str, *, asks: bool = False) -> None:
+        super().__init__(says)
+        self.asks = asks
+
+
 class Trouble(RuntimeError):
     """Something broke on the way, and trying again may help. `str()` is a sentence for a person."""
 
@@ -113,6 +122,8 @@ class Bench:
     eye: asyncio.Lock = field(default_factory=asyncio.Lock)  # held while the eye is asked something
     # Footage that a shot has picked and not claimed yet: by production, which part has which item.
     picked: dict[str, dict[str, str]] = field(default_factory=dict)
+    # By video and run, the shots that could not be made, so that nothing more is paid for the others.
+    gave_up: dict[tuple[str, str | None], set[str]] = field(default_factory=dict)
 
 
 @dataclass
@@ -128,6 +139,7 @@ class Step:
     is_dry: bool = False  # nothing is paid for in a dry run
     approval: Approval | None = None  # what somebody said yes to; None for no limit but the budget
     a_person_decides: bool = False  # whether somebody is there to look at what no tool can judge
+    may_pay: bool = True  # False once a shot of the run could not be made, since the video may never be finished
     looked: dict[str, int] = field(default_factory=dict)  # how many pictures of films were looked at for a part
     ends: float | None = None  # when its time is over, by `time.monotonic`; None for no limit
 
@@ -162,6 +174,14 @@ class Step:
         if self.revision is not None:
             self.revision = saved.revision
         return saved
+
+    def pays_no_more(self, part: str) -> bool:
+        """Whether nothing more is paid for this part, since another one could not be made in this run."""
+        given_up = self.bench.gave_up.get((self.production_id, self.run_job_id), set())
+        return not self.may_pay or bool(given_up - {part})
+
+    def give_up(self, part: str) -> None:
+        self.bench.gave_up.setdefault((self.production_id, self.run_job_id), set()).add(part)
 
     @property
     def most_micros(self) -> int | None:

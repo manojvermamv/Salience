@@ -13,12 +13,12 @@ from typing import Any
 import pytest
 
 from salience.studio.approval import Approval
-from salience.studio.bench import Held, Trouble
+from salience.studio.bench import Held, NotMade, Trouble
 from salience.studio.contracts import Check, Job, MadeFile, Option, Order, Plan
 from salience.studio.eyes import look_at
 from salience.studio.orders import put_off
 from salience.studio.production import ChangeRefused, ChooseTake, RedoShot, Shot, Take, VideoSettings, apply
-from salience.studio.shoot import may_be_taken, shoot, shots_to_make
+from salience.studio.shoot import may_be_taken, shoot, shots_by_wish, shots_to_make
 from support.studio_bench import bench, step
 from support.studio_clips import H264, ffmpeg, needs_ffmpeg
 from support.studio_shots import World, item, make_clips, names, shown_by
@@ -1073,11 +1073,11 @@ async def test_nothing_is_bought_above_what_was_approved(tmp_path: Path, clips: 
     here = World(tmp_path, [maker])
     at = await here.begin(DOLLAR, settings=paid())
     at.approval = Approval(2 * DOLLAR // 10)
-    with pytest.raises(Held, match=r"there is no money left. Up to \$0.20 was approved for this video in all.$"):
+    with pytest.raises(Held, match=r"there is no money left. Up to \$0.20 was approved for this video in all."):
         await shoot(at, "a")
     # The second try would have left nothing for the two other shots.
     assert len(maker.orders) == 1
-    at.approval = Approval(DOLLAR // 10)
+    at.approval, at.run_job_id = Approval(DOLLAR // 10), "another"
     with pytest.raises(Held, match="there is no money left"):
         await shoot(at, "b")
     at.approval = Approval()
@@ -1169,3 +1169,81 @@ async def test_a_source_that_is_always_busy_is_not_asked_for_ever(tmp_path: Path
 
 async def _no_rest(*_: Any) -> None:
     pass
+
+
+# --- One shot that cannot be made, and the others
+
+
+async def test_shots_with_the_same_wish_are_made_one_after_the_other(world: Make) -> None:
+    at = await world("long").begin()
+    video = await at.video()
+    a, b, c = (shot.shot_id for shot in video.shots)
+    assert await shots_by_wish(at) == ((a,), (b,), (c,))
+    wishes = ("A red  car", "Something else", "a RED car.")
+    shots = tuple(shot.model_copy(update={"wanted": one}) for shot, one in zip(video.shots, wishes, strict=True))
+    await at.store.save(video.model_copy(update={"shots": shots}))
+    assert await shots_by_wish(at) == ((a, c), (b,))
+
+
+async def test_a_film_that_came_meanwhile_is_looked_through_before_a_shot_is_given_up(
+    world: Make, tmp_path: Path, clips: dict[str, Path]
+) -> None:
+    here = world("still", "short")
+    here.footage.clips.append(shutil.copy(clips["still"], tmp_path / "still-too.mp4"))
+    at = await here.begin()
+
+    async def another_brings_one(_: Any) -> None:
+        # While this shot fetches its last clip, another one fetches a film that would do for it too.
+        if len(await at.takes()) == 3:
+            here.footage.hook = None
+            here.footage.clips = [clips["long"]]
+            await shoot(at, "b")
+
+    here.footage.hook = another_brings_one
+    made = await shoot(at, "a")
+    assert (item(made), made.state) == ("long", "ready")
+    assert [item(take) for take in await at.takes()] == ["still", "short", "still-too", "long", "long"]
+
+
+async def test_what_cannot_be_made_is_told_apart_from_what_ends_the_run(
+    world: Make, tmp_path: Path, clips: dict[str, Path]
+) -> None:
+    at = await world("still").begin()
+    with pytest.raises(NotMade, match="Let it show something else, or allow another tool for it.") as held:
+        await shoot(at, "a")
+    assert not held.value.asks
+    # No money left is no matter of one shot.
+    maker = PaidClips([clips["red"]])
+    poor = await World(tmp_path / "poor", [maker]).begin(DOLLAR // 100, settings=paid())
+    with pytest.raises(Held, match="more than the \\$0.01 that is left") as spent:
+        await shoot(poor, "a")
+    assert not isinstance(spent.value, NotMade)
+
+
+async def test_a_clip_that_waits_for_a_word_is_no_failure(world: Make) -> None:
+    here = world("red")
+    here.eye.harm = lambda picture: "unclear" if picture.parent.name != "search" else "none"
+    at = await here.begin()
+    at.a_person_decides = True
+    with pytest.raises(NotMade) as held:
+        await shoot(at, "a")
+    assert held.value.asks and not at.pays_no_more("shot:b")
+
+
+async def test_nothing_more_is_paid_for_once_a_shot_has_failed(tmp_path: Path, clips: dict[str, Path]) -> None:
+    maker = PaidClips([clips["still"]])
+    here = World(tmp_path, [maker])
+    at = await here.begin(9 * DOLLAR, settings=paid())
+    with pytest.raises(NotMade, match="Shot 1 "):
+        await shoot(at, "a")
+    maker.clips, before = [clips["red"]], len(maker.orders)
+    with pytest.raises(NotMade, match="nothing more is paid for until the shots that could not be made are settled"):
+        await shoot(at, "b")
+    assert len(maker.orders) == before
+    # The next run begins anew, and one that was told so by its run pays nothing either.
+    at.run_job_id = "another"
+    at.may_pay = False
+    with pytest.raises(NotMade, match="nothing more is paid for"):
+        await shoot(at, "b")
+    at.may_pay = True
+    assert (await shoot(at, "b")).state == "ready"

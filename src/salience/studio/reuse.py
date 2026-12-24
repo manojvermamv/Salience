@@ -52,7 +52,11 @@ class FilmsHere:
         self.looked_through: dict[str, str] = {}  # by their files, with what they are called
         self._shown_again: set[str] = set()  # the files of clips that were only in doubt
 
-    async def serve(self, takes: Sequence[Take]) -> bool:
+    async def last_look(self, takes: Sequence[Take]) -> bool:
+        """Before the shot is given up: `serve` with every film that is here by now, as other shots fetch some too."""
+        return await self.serve(takes, at_most=None)
+
+    async def serve(self, takes: Sequence[Take], at_most: int | None = _LOOKED_THROUGH) -> bool:
         """Whether a film that is here made a take: the shot's own when it has become too short, and then the newest.
         It costs no download, and it is most likely about the same thing. Only what no other shot shows is used."""
         step, video = self._step, self._video
@@ -61,7 +65,7 @@ class FilmsHere:
         order = await shot_order(step, video, self._shot, self._seconds[self._shot.shot_id])
         for film, tool in self._to_look_through(takes, order):
             assert film.source is not None and film.file_sha256 is not None
-            if len(self.looked_through) >= _LOOKED_THROUGH:
+            if at_most is not None and len(self.looked_through) >= at_most:
                 break
             self.looked_through[film.file_sha256] = film.source.item
             # As if it were later than every other take, so it yields to all that is shown already.
@@ -86,7 +90,7 @@ class FilmsHere:
                     await take_from_here(step, video, self._part, film, order, tool, found)
                     return True
             del self.looked_through[film.file_sha256]
-            return await self.serve(await step.takes())
+            return await self.serve(await step.takes(), at_most)
         return False
 
     async def look_again(self, takes: Sequence[Take]) -> bool:

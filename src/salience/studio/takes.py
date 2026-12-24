@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from salience.base.store import Conflict
-from salience.studio.bench import CHANGED, Held, Step, Trouble
+from salience.studio.bench import CHANGED, Held, NotMade, Step, Trouble
 from salience.studio.contracts import Charge, Check, Job, Option, Order, Tool, WordTime
 from salience.studio.files import FileTrouble, NoRoom
 from salience.studio.jobs import (
@@ -95,6 +95,7 @@ async def part_made(
     made: Callable[[Sequence[Take]], Take | None] | None = None,
     take_up: Callable[[Take, Sequence[Take]], Awaitable[bool]] | None = None,
     look_again: Callable[[Sequence[Take]], Awaitable[bool]] | None = None,
+    last_look: Callable[[Sequence[Take]], Awaitable[bool]] | None = None,
     is_no_try: Callable[[Take], bool] = lambda _: False,
 ) -> Take:
     """The take that counts for a part, made now when there is none. `made` tells which one it is, and else it is the
@@ -102,8 +103,8 @@ async def part_made(
 
     What a worker before left unfinished is brought to its end first, by `take_up` when that can do it without a tool.
     `look_again` finds out whether a clip that is there will do after all, before the tries are counted and before
-    anything is bought. `attempt` makes one more take. It hears of all takes of the video, and of those for this very
-    wish that did not turn out well. Those that are `is_no_try` do not count against the wish.
+    anything is bought, and `last_look` when the tries are used up. `attempt` makes one more take. It hears of all
+    takes of the video, and of those for this very wish that did not turn out well. Those that are `is_no_try` do not count against the wish.
     """
     made = made or (lambda takes: current_take(video, part, takes))
     wanted = recipe(video, part)
@@ -123,8 +124,10 @@ async def part_made(
         # A free source that is busy says nothing about the part. But nobody is asked for ever.
         counted = [take for take in failed if take.paid or take.again != "later"]
         if len(counted) >= TRIES or len(failed) >= 2 * TRIES:
+            if last_look is not None and await last_look(takes):
+                continue
             why = failed[-1].reason or "None of them is long enough."
-            raise Held(f"{part_name(video, part)} could not be made{_how_often(part, failed)} {why}")
+            raise NotMade(f"{part_name(video, part)} could not be made{_how_often(part, failed)} {why}")
         await attempt(takes, failed)
 
 

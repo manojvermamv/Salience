@@ -20,7 +20,7 @@ from temporalio.service import RPCError, RPCStatusCode
 
 from salience.base.store import NotFound
 from salience.studio.approval import Approval
-from salience.studio.bench import Held, Step, Trouble
+from salience.studio.bench import Held, NotMade, Step, Trouble
 from salience.studio.contracts import ToolBroken
 from salience.studio.edit.ffmpeg import EditFailed
 from salience.studio.files import FileTrouble
@@ -32,7 +32,16 @@ from salience.studio.pulse import NothingMoved, Pulse, watched
 from salience.studio.store import CannotRead
 from salience.studio.voices import has_all_voices
 from salience.workflows.persistence import CanonicalJobStore, CanonicalRun
-from salience.workflows.video import VIDEO_LIMIT, LateStop, ShotRequest, VideoEnding, VideoRequest, VideoResult
+from salience.workflows.video import (
+    ASKS,
+    NOT_MADE,
+    VIDEO_LIMIT,
+    LateStop,
+    ShotRequest,
+    VideoEnding,
+    VideoRequest,
+    VideoResult,
+)
 
 _END_ROOM_SECONDS = 30.0  # a step ends itself this long before Temporal would give it to another worker
 _STATUS_SECONDS = 20.0
@@ -139,8 +148,9 @@ class VideoActivities:
         await self._step("speak", request, work)
 
     @activity.defn(name="salience.video.shots")
-    async def shots(self, request: VideoRequest) -> list[str]:
-        return list(await self._step("shots", request, self._maker.shots_to_make))
+    async def shots(self, request: VideoRequest) -> list[list[str]]:
+        """Those that are to be made, with those together that wish for the same."""
+        return [list(group) for group in await self._step("shots", request, self._maker.shots_by_wish)]
 
     @activity.defn(name="salience.video.shoot")
     async def shoot(self, request: ShotRequest) -> None:
@@ -288,6 +298,8 @@ class VideoActivities:
                 every=self._state.beat_seconds,
                 hard_seconds=hard_seconds,
             )
+        except NotMade as error:
+            raise _told(error, ASKS if error.asks else NOT_MADE, non_retryable=True) from None
         except (Held, CannotRead) as error:
             raise _told(error, "Held", non_retryable=True) from None
         except NotFound:
@@ -307,7 +319,7 @@ class VideoActivities:
         """The step, with what its run may do and pay for."""
         step = self._maker.step(request.production_id, pulse)
         step.revision, step.is_planning, step.approval = request.revision, request.phase == "plan", Approval()
-        step.a_person_decides = request.a_person_decides
+        step.a_person_decides, step.may_pay = request.a_person_decides, request.may_pay
         if has_a_run:
             run = await self._run()
             step.run_job_id, step.is_dry = str(run.job_id), run.dry_run
