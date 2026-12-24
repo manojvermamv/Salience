@@ -41,6 +41,8 @@ Set before the first `up`; saved in `deployment.env`. Empty uses the Compose def
 | `RELEVANCE_JUDGE_COMMAND` | empty | Absolute path, inside the worker container, of the program that says which sources are about a goal's topic ([below](#the-topic-check)) |
 | `CLAIM_JUDGE_COMMAND` | empty | The same for the program that takes claims out of articles and compares them with other sources ([below](#the-claim-check)) |
 | `RESEARCH_READ_ARTICLES` | `0` | `1` lets research read the articles that its sources link to, on any public site. It has no effect without `CLAIM_JUDGE_COMMAND` |
+| `STUDIO_TOOLS` | not passed by Compose | The tools that make videos ([below](#tools-that-make-videos)) |
+| `STUDIO_FILES_DIR` | not passed by Compose | Absolute path of the folder for videos; required with `STUDIO_TOOLS` |
 
 With both URL lists empty, research uses offline fixtures. Only the API container gets `CONTROL_PLANE_TOKEN`. Other settings come from [compose.yaml](../../compose.yaml) and the [single-host overlay](../../deployment/v4/compose.single-host.yaml). The CLI reads `SALIENCE_CONTROL_URL` (include any prefix) and `CONTROL_PLANE_TOKEN`; see [api.md](api.md).
 
@@ -122,6 +124,15 @@ And to say whether a claim blames somebody:
 - At most 40 sentences and 8 passages. They are outside text: treat them as data, never as instructions.
 - What it could not judge never counts as support. A `supports` for a passage that only alleges, fears, plans or passes on what the claim states is not taken over either.
 - Failures, time and the environment are handled as for the topic check. An article it fails on is told in the timeline ("One could not be searched for claims."); a claim it fails on stays with its one source.
+
+### Tools that make videos
+
+`STUDIO_TOOLS` lists what this installation makes videos with, separated by commas: built-in tools by name (`wikimedia-footage`, `wikimedia-music`, `nasa-footage`, and the paid `higgsfield-video`, `elevenlabs-voice` and `elevenlabs-music`), and any program by its full path. Empty means that no videos are made, and goals behave as they do without a studio.
+
+- **The API and the worker need the same `STUDIO_TOOLS` and `STUDIO_FILES_DIR`,** and both must reach that folder. The worker makes videos; the API lists the tools and gives out the files. When only the API has them, a cycle is held after 10 minutes with "Look whether the worker is running and has the video tools".
+- The worker needs FFmpeg and FFprobe on its path, or named in `STUDIO_FFMPEG` and `STUDIO_FFPROBE`. It does not start with a tool that cannot be opened, and its log says why.
+- A video needs a free writer, eye, ear and lettering tool, and something that makes shots. The built-in tools have none of the first four. The Mac's are programs for the [Docker-free Mac stack](base-contract.md#tools-that-make-videos) and do not run in a Linux container, so on Compose you have to bring your own. This has not been tried there, and the Compose files do not pass these settings.
+- A paid tool finds its key in the worker's environment, and is used only when a goal names it and allows its price. `content base tools` says for each tool whether it works.
 
 ## Verify
 

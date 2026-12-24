@@ -23,8 +23,8 @@ A goal can force a person onto any single gate with `overrides`, for example `{"
 | Gate | Asked when | Approves |
 | --- | --- | --- |
 | `evidence` | this cycle's research proposed claims nobody has checked | marking those claims verified |
-| `create` | a brief with verified claims exists | creative work for that brief |
-| `publish` | a ready package and a publish target exist | publishing that package to that account |
+| `create` | a brief with verified claims exists, and on a stack that makes videos also a plan | creative work for that brief, or exactly that plan ([videos](#videos)) |
+| `publish` | a ready package or a finished video, and a publish target exist | publishing that package or file to that account |
 
 The gate looks only at the claims this cycle's research run proposed, the same claims its brief is written from. Other claims of the program (another cycle's, another goal's) are never asked about, re-checked or counted here. Evidence belongs to the claim, not the cycle: research on an ordinary topic proposes the same claim (same row) each time, so a claim checked in an earlier cycle stays checked when it comes back. When this cycle's research claims include no unchecked one, a goal whose evidence gate is answered by a person still asks a person to re-check any of them that only an automated reviewer (or the research step) verified. Such claims are also added to any evidence request a person answers, next to the new claims, and a request an automated reviewer decided is never reused for a person gate. Otherwise the cycle goes on to the brief, and the timeline names who checked the claims, for example "The research claims were already checked by owner." When the research run proposed no claims, the cycle is held at the gate with why (listed below); nothing is asked and no brief is written. When none of the claims it proposed can be found in the goal's program, the cycle is held at the gate with "The claims this cycle's research found are missing."; when only some are missing, with "Some claims this cycle's research found are missing." Nothing is asked in either case, since the brief step could not write a brief from those claims.
 
@@ -180,6 +180,34 @@ A cycle has one research run; the brief step fetches nothing again. It writes th
 - With no verified claim, the cycle is held with "The brief has no verified claims, so nothing can be written." This is a backstop, for example for a claim turned down after the gate passed it: research that proposed no claims is held at the gate.
 - A cycle that passed the evidence gate before the update that records claim ids is held here with the same sentence as at the gate: "This cycle's research ran before an update; end the cycle and start a new one."
 
+## Videos
+
+On a stack with tools that make videos (`STUDIO_TOOLS`, [below](#tools-that-make-videos)), a goal with a `video_intent` ends in a real video. Without such tools everything is as described above, and `GET /tools` is empty. A cycle that had passed its brief step before the tools were set up goes on without them.
+
+**Planned.** The brief step writes the brief and then starts a run that writes and prices the video: "The video is planned: 4 shots in 30 seconds. It costs nothing." `production_id` and `plan_job_id` are in the cycle's outputs. A goal that may spend gets its cycle's budget before this, so the plan is held against it.
+
+**Allowed.** The create request shows what is about to be made, and exactly that is made: `lines` (words, speaker, tool), `shots` (`what`, `seconds`, `tool`), `music`, `price_micros` (one take of everything), `most_micros` (the most that all of it can cost, with every further try and every tool that `may_step_in`), `notes`, and the checked claims that are `not_told`. A yes allows `most_micros` and no more. A plan whose one take of everything is above what is left is refused with both amounts. An automated gate decides as usual.
+
+**Made.** The creative step makes it from that plan and that revision. `video_sha256` is the finished file, and it is only there when every required check passed. With a spending limit of zero only free tools are used, and a video is really made.
+
+**Published.** The publish request names the file by its `video_sha256`, so a yes covers exactly that file. Its `notes` say what nobody could check, such as whether a logo of somebody else is in it. Until posting is connected, a yes ends the cycle with "Posting is not connected yet; the video is saved."
+
+**When it cannot go on,** the cycle is held with the reason and what to do: "Change the video, or resume the cycle to try again." Resuming keeps everything that was made. When a person answers the create or the publish gate, a clip in which harm can neither be seen nor ruled out is offered to them (`may_be_taken`); where nobody answers one, such a clip is left out.
+
+**How long it may take.** The 15 minutes above do not count for videos. A run may take 2 hours, and it says every few seconds what it is doing; the status shows that sentence, such as "Making shot 2 of 4: looking at clip 3." When it has said nothing for 10 minutes it is asked to stop, and the cycle is held: "Nothing has moved on this video for 10 minutes, so it was asked to stop. Look whether the worker is running and has the video tools, then resume the cycle." Time in which the computer slept does not count.
+
+**Stopping** works as for every other run, while planning too. The run pays for nothing from the moment it is asked. What a service cannot stop any more is watched to its end, so that its cost is known.
+
+### Changing a video
+
+`POST /videos/{id}/changes` (owner) takes `{"expected_revision": 3, "changes": [...]}`: all of them are made, or none. The kinds are `set_line`, `set_shot`, `redo_shot`, `choose_take`, `lock_shot`, `move_shot`, `set_look`, `set_voice`, `set_character`, `set_music`, `settle_unknown`, `confirm_characters` and `confirm_words` ([production.py](../../src/salience/studio/production.py)). A video that was changed since `expected_revision` is a 409.
+
+It can be done while the cycle waits at the create or publish gate, when it is held, and after it ended by itself (`ended_at_ceiling` or `completed`). It cannot while a run works on the video, while its goal is stopped, or after the cycle was stopped or turned down. The cycle then goes back to the brief step, and an open request is withdrawn. Only what the change made out of date is made again. Every file and take that was there stays.
+
+- A new plan is asked about, unless a person has allowed one that reads the same (words, shots, tools and notes) and costs no more in all. So "do shot 2 again" with free tools asks nothing at the create gate, and after a video was finished anything that costs money asks again.
+- Another file is another question at the publish gate.
+- The money of a cycle that had ended is opened again, as far as the goal's budget still allows.
+
 ## What no mode can switch off
 
 - Stopping a goal or ending a cycle cancels open requests, starts no further stage, and asks a running research, creative or publication run to stop. A creative or publication run checks for that between its own stages, so a provider call already under way finishes its current stage first; unused reservations are then released. The timeline says "The creative step was asked to stop." and never claims the run stopped. `GET /status` lists it until it has.
@@ -200,7 +228,7 @@ A goal with `max_cycle_spend_micros` above zero needs a `creative_budget_id`; th
 - Nothing left because it was spent: the cycle is held with "The goal's budget is used up."
 - Nothing left because other unfinished cycles (running, waiting or held) still hold their budgets: the cycle is held with "The goal's budget is set aside for other unfinished cycles that draw on it; see `content base status` and end one to free it." (Cycles draw on the goal budget they name, so one-off runs that share a budget set it aside for each other.) Ending one closes its budget; resume the held cycle afterwards.
 - A missing or closed goal budget holds it with "This goal's budget is missing or closed."
-- When a cycle finishes, in any final state, its budget closes and its unspent limit returns to the goal.
+- When a cycle finishes, in any final state, its budget closes and its unspent limit returns to the goal. Only a change of its video opens it again, with what it spent and what the goal's budget has left, and never more than the per-cycle ceiling.
 - A spending cycle that passed the create gate before cycle budgets existed has none, so its creative step is held with "The creative step could not start: this cycle has no spending allowance." End such cycles and start new ones.
 - After the creative step the timeline records the ledger's spend, for example "Spent $0.42 of $1.00."
 - A provider that settles above its reservation goes to the ledger's existing overage approval path. While runs stay fixture-only this is a known limit.
@@ -209,7 +237,7 @@ A goal with `max_cycle_spend_micros` above zero needs a `creative_budget_id`; th
 
 The cycle is parked as `held` with the reason, and the owner is notified. The owner can resume it (up to three times per stage) or end it.
 
-- A stage still running 15 minutes after it started is held with "The <step> step has not finished after 15 minutes." The run is asked to stop first, and the timeline says so as it does for a stop. A step whose earlier run is still going cannot be resumed; if it never stops, end the cycle and start a new one. If the earlier run has succeeded by then, resuming uses its result; otherwise it starts the step again under a new attempt.
+- A stage still running 15 minutes after it started (but not [a video's run](#videos)) is held with "The <step> step has not finished after 15 minutes." The run is asked to stop first, and the timeline says so as it does for a stop. A step whose earlier run is still going cannot be resumed; if it never stops, end the cycle and start a new one. If the earlier run has succeeded by then, resuming uses its result; otherwise it starts the step again under a new attempt.
 - A research run that ran out of time is held with "The research step did not finish: it took too long." When its worker died or hung on the last of its three tries, the line is "The research step did not finish: its worker stopped responding."
 - Research that found nothing while a feed or search failed is held with that failure, for example "The research step did not finish: source request failed with HTTP 403." When other feeds gave sources, research goes on with those and the worker's log names the one that failed; the timeline does not.
 - If moving a cycle forward fails with an internal error three times in a row, the background runner parks it as `held` ("This cycle hit an internal error and was parked.", error in the event detail). One failing cycle never stops the runner moving the others.
@@ -268,12 +296,18 @@ All routes are under `/v1/base` and take `Authorization: Bearer <token>`.
 | `GET /approvals?status=pending` | any | requests waiting for someone |
 | `GET /approvals/{id}` | any | one request, with the `subject_sha256` a decision must echo |
 | `POST /approvals/{id}/decision` | any person | `{"action": "approve" or "reject", "reason", "subject_sha256"}`, plus `rejected_claim_ids` on an evidence request |
+| `GET /tools` | any | the tools that make videos here, and whether each works now |
+| `GET /videos/{id}` | any | a video: words, shots, every take with its checks and price, the finished file, changes and spend |
+| `GET /videos/{id}/file` | any | the newest finished file; `?sha256=` gives an earlier one or the file of a take |
+| `GET /videos/{id}/captions`, `/credits` | any | WebVTT captions, and who made what is in it, which belongs wherever the video is shown |
+| `POST /videos/{id}/changes` | owner | [change a video](#changing-a-video); answers with the video and its cycle |
+| `POST /files` | owner | keep a character's picture (PNG, JPEG or WebP, sent as the body, up to 20 MB); answers with its `sha256` for the goal's cast |
 | `POST /reviewers` | owner | invite a reviewer |
 | `GET /notifications` | owner | what was sent |
 
-A goal spec can also carry `max_cycles` (at least 1; a one-off run sets it to 1) and `video_intent` (a `VideoIntent@v1`, passed to the research step). Starting a cycle past `max_cycles` is refused with 422 "This goal has used all its cycles." Lists are not paged yet.
+A goal spec can also carry `max_cycles` (at least 1; a one-off run sets it to 1) and `video_intent` (a `VideoIntent@v1`, passed to the research step). With an intent it can also carry `video`, how the video is wanted: `aspect`, `look`, `pace`, `voices`, `voice_manner`, `cast`, `music`, `tools` for each ability in the order they are tried, `item_limit_micros` and `licences`. Everything has a default; a tool that costs money is used only when `tools` names it, `item_limit_micros` allows its price and the cycle has money. Starting a cycle past `max_cycles` is refused with 422 "This goal has used all its cycles." Lists are not paged yet.
 
-A cycle view has `outputs`: whichever of `research_job_id`, `research_brief_id` (the brief the research run wrote), `opportunity_id`, `brief_id` (the brief written from the checked claims, once it has a verified one), `creative_job_id`, `ready_package_id` and `publication_job_id` the cycle has recorded. A goal's cycle list (`GET /goals/{id}/cycles`, `content base goal cycles`) shows the same fields without the timeline. Use them with the read routes and commands (`content intelligence inspect`, `content creative inspect`, and so on). Its timeline entries carry `detail`: who decided, which claims were kept or turned down, and spend lines. Timeline summaries never contain ids.
+A cycle view has `outputs`: whichever of `research_job_id`, `research_brief_id` (the brief the research run wrote), `opportunity_id`, `brief_id` (the brief written from the checked claims, once it has a verified one), `production_id` (the video), `plan_job_id`, `creative_job_id`, `video_sha256`, `ready_package_id` and `publication_job_id` the cycle has recorded. A goal's cycle list (`GET /goals/{id}/cycles`, `content base goal cycles`) shows the same fields without the timeline. Use them with the read routes and commands (`content intelligence inspect`, `content creative inspect`, and so on). Its timeline entries carry `detail`: who decided, which claims were kept or turned down, and spend lines. Timeline summaries never contain ids.
 
 Path ids are UUIDs: a malformed or unknown one is a 404. The `workspace_id` of `/stop-all` and `/status` must be a UUID (422 otherwise), and a workspace with no goals is a 404. A goal is refused with 422 if its workspace, program or budget id is not a UUID, or its workspace or content program does not exist (or the program belongs to another workspace). The routes exist only when the app has a control token. A saved decision or new cycle is reported as saved even if moving the cycle forward then fails; the runner retries.
 
@@ -301,7 +335,7 @@ content base stop-all --workspace-id "$workspace" --reason "Stopping to check sp
 content base status --workspace-id "$workspace"
 ```
 
-`approval decide` reads the request's current digest itself; if the request changed since it was read, it prints a plain error and exits non-zero. A missing `CONTROL_PLANE_TOKEN` is also a plain error. For recurring goals use `content base goal create` (same flags as `run`, plus `--max-cycles`) and `content base cycle start GOAL_ID`. Other commands: `goals --workspace-id`, `goal show|cycles|mode|stop|start`, `cycle resume|end`, `notifications`, `reviewer add NAME`. Add `--video-intent-json FILE` to `run` or `goal create` to carry a `VideoIntent@v1` (see [creative projects](creative-projects.md#10-structured-video-intent-and-local-render)). For the publishing modes, `--publish-json FILE` sets the goal's `PublishTarget` (publisher account, budget, destination, `sandbox`); `--person-gate evidence|create|publish` (repeatable) makes a person answer that gate whatever the mode; `--approval-ttl-seconds N` sets how long a request waits. A file that is missing or does not validate is a plain error and nothing is sent. The typed Python client is `SalienceClient.base`; `create_goal` and `run` take a `GoalSpec`/`RunRequest` or a plain mapping.
+`approval decide` reads the request's current digest itself; if the request changed since it was read, it prints a plain error and exits non-zero. A missing `CONTROL_PLANE_TOKEN` is also a plain error. For recurring goals use `content base goal create` (same flags as `run`, plus `--max-cycles`) and `content base cycle start GOAL_ID`. Other commands: `goals --workspace-id`, `goal show|cycles|mode|stop|start`, `cycle resume|end`, `notifications`, `reviewer add NAME`. For videos: `tools`, `video show ID`, `video save ID --to FILE.mp4` (with `FILE.vtt` and `FILE.credits.txt` beside it; `--take TAKE_ID` saves one take to look at), `video redo-shot ID SHOT [--note TEXT]` (by its number), `video choose-take ID TAKE_ID`, `video change ID --changes-json FILE` (a list of changes) and `video add-picture FILE`. `--video-json FILE` on `run` or `goal create` says how the video is wanted. Add `--video-intent-json FILE` to `run` or `goal create` to carry a `VideoIntent@v1` (see [creative projects](creative-projects.md#10-structured-video-intent-and-local-render)). For the publishing modes, `--publish-json FILE` sets the goal's `PublishTarget` (publisher account, budget, destination, `sandbox`); `--person-gate evidence|create|publish` (repeatable) makes a person answer that gate whatever the mode; `--approval-ttl-seconds N` sets how long a request waits. A file that is missing or does not validate is a plain error and nothing is sent. The typed Python client is `SalienceClient.base`; `create_goal` and `run` take a `GoalSpec`/`RunRequest` or a plain mapping.
 
 If a command reports "No answer from the Salience API ... the request may have been applied", the request may have reached the API before the connection dropped. Check `content base goals` or `content base status` before retrying: a retried `run` creates a second one-off goal. "Could not reach the Salience API" means nothing was sent.
 
@@ -398,6 +432,19 @@ A URL that cannot be read (the host refuses it, cannot be reached, or redirects 
 
 `drive-base-local.py` exits 1 unless both cycles end `completed`, and prints which one did not and its last timeline line.
 
+### Tools that make videos
+
+`up` builds the Mac's own tools ([tools/studio-mac](../../tools/studio-mac/build.sh)): a voice, an eye that says what pictures show, an ear, a writer and lettering. They are free and send nothing off the Mac. It then prints what the stack makes videos with, as `status` does:
+
+```text
+studio: mac-voice, mac-eye, mac-ear, mac-writer, mac-titles
+studio: no footage, so it can make no shot; set SALIENCE_DEV_LIVE_STUDIO=1 to let it fetch real footage and music
+```
+
+With `SALIENCE_DEV_LIVE_STUDIO=1` it also has `wikimedia-footage`, `nasa-footage` and `wikimedia-music`, which fetch freely licensed clips and tunes from those two sites. Without them a goal with a video intent is held at the brief step, since nothing can make a shot. `scripts/dev-local-stack.sh studio` builds the tools and prints the same lines, and starts nothing.
+
+Building needs macOS 27 and Xcode, and making a video needs FFmpeg. Where one is missing, `up` goes on and says so: `studio: none, so no videos are made (FFmpeg or FFprobe was not found)`. Files are kept in `$STATE_DIR/studio`; nothing there is deleted by itself, and a clip can be 150 MB. `STUDIO_TOOLS` names other tools instead ([self-hosting](self-hosting.md#tools-that-make-videos)); the worker refuses one that is not a program on this Mac unless the flag is `1`. A running worker keeps its tools until `down`, and the API always gets the same.
+
 To run the tests against the same services:
 
 ```bash
@@ -442,7 +489,7 @@ Then an `autonomous` goal on the same program, with nobody involved. Its researc
 
 ### Where a real run stops, and why
 
-- **Creative output.** The fixture API refuses real creative runs ("non-dry-run creative effects require an explicitly enabled worker policy"). The guard is deliberate and the base does not work around it. A goal with a spending limit above zero is parked with that reason. For a goal with a video intent, the creative step writes the production plan and then makes no video; the cycle is held with "The production plan is ready; this stack cannot yet check rendered shots against the video's intent, so it made no video." (`video_intent_production_unavailable` is in the held event's detail). Read the plan from the creative run ([creative projects](creative-projects.md#10-structured-video-intent-and-local-render)).
+- **Creative output.** The fixture API refuses real creative runs ("non-dry-run creative effects require an explicitly enabled worker policy"). The guard is deliberate and the base does not work around it. A goal with a spending limit above zero is parked with that reason. Videos do not go through that guard: money for them is spent only by a paid tool that `STUDIO_TOOLS` lists and the goal names, from the cycle's own budget and within the yes. For a goal with a video intent on a stack without tools that make videos, the creative step writes the production plan and then makes no video; the cycle is held with "The production plan is ready; this stack cannot yet check rendered shots against the video's intent, so it made no video." (`video_intent_production_unavailable` is in the held event's detail). Read the plan from the creative run ([creative projects](creative-projects.md#10-structured-video-intent-and-local-render)).
 - **Publication.** With no real creative run there is no ready package, so the publish gate and publication stage have not run against the live stack. Tests cover them with stand-in stages, plus a database test that the publish approval row matches what the publication stage looks up.
 - **Evidence quality.** The research stage's sources are untrusted, yet the stand-in reviewer approves the claims. Nothing is published or spent. With live research on, claims are exact words from articles that were read, and `said_by` names who says each one that no second source confirms. The brief is still not fact-checked: see what `confirmed` [does not mean](#claims-from-articles-that-were-read).
 
