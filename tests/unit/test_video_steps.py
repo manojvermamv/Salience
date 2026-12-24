@@ -390,3 +390,12 @@ async def test_a_request_names_a_video_and_a_phase() -> None:
 
 async def test_jobs_are_looked_at_often_at_first_and_then_seldom() -> None:
     assert [_pause(looks) for looks in (0, 29, 30, 89, 90, 900)] == [10, 10, 60, 60, 300, 300]
+
+
+async def test_the_time_limit_of_a_run_is_not_changed_without_a_patch_marker() -> None:
+    """A run that began before keeps its old timer. With another number in the code its replay breaks, again and again,
+    until the new limit is over too."""
+    source = Path(video.__file__).read_text(encoding="utf-8")
+    assert video.VIDEO_LIMIT == timedelta(hours=2) or 'workflow.patched("video-limit' in source, (
+        "Runs that are under way have a timer of 2 hours. Keep it for them, with workflow.patched(\"video-limit-...\")."
+    )

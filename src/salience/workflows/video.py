@@ -31,6 +31,9 @@ PHASES = ("plan", "make")
 # How a step says that its shot is missing: for good, for a person's word, or since nothing is paid beside another one.
 NOT_MADE, ASKS, WAITS = "NotMade", "Asks", "Waits"
 
+# Changing this needs a patch marker, `workflow.patched("video-limit-...")`. A run that is under way keeps the timer
+# that it began with. With another number here its replay breaks at the old limit, again and again until the new one is
+# over.
 VIDEO_LIMIT = timedelta(hours=2)
 _AT_ONCE = 2  # shots, or a shot and the music
 _ROUNDS = 3  # how often the shots are gone through, since a new length can make a take too short

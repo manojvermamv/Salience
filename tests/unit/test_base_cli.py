@@ -447,6 +447,7 @@ def test_the_words_of_a_line_are_confirmed_after_they_and_all_against_them_were_
         shown = refused("2", answer=answer)
         assert "“Nine.”" in shown and objects in shown and "nothing was confirmed" in shown
     assert "nothing is said against line 1 just now" in refused("1", "--yes")
+    assert "nothing is said against line 1 just now" in refused("2", "1", "--yes")
     assert "this video has no line 3" in refused("3", "--yes")
     assert sent == []
     monkeypatch.setattr("sys.stdin", StringIO("y\n"))
@@ -457,3 +458,32 @@ def test_the_words_of_a_line_are_confirmed_after_they_and_all_against_them_were_
     (change,) = what["changes"]
     assert again == (production_id, what) and (production_id, what["expected_revision"]) == ("v1", 4)
     assert (change.line_id, change.text, change.objection) == ("x", "Nine.", objects)
+
+
+def test_without_a_number_all_lines_are_confirmed_together_after_one_yes(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = FakeClient()
+    held = {
+        number: f"Line {number} cannot be said as it was changed. It has the number {number}. If you answer for these "
+        f"very words, confirm them: “content base video confirm-words VIDEO {number}”."
+        for number in (1, 3)
+    }
+    lines = [{"number": number, "line_id": f"line-{number}", "text": f"Text {number}."} for number in (1, 2, 3)]
+    video = SimpleNamespace(production_id="v1", revision=4, lines=lines, doing=" ".join(held.values()))
+    sent: list[Any] = []
+    client.get_video = lambda production_id: video  # type: ignore[attr-defined]
+    client.change_video = lambda production_id, **what: sent.append(what["changes"])  # type: ignore[attr-defined]
+    monkeypatch.setattr("sys.stdin", StringIO("y\n"))
+    _run(["video", "confirm-words", "v1"], client)
+    shown = capsys.readouterr().err
+    assert all(says in shown for says in held.values()) and shown.count("[y/N]") == 1 and "Text 2." not in shown
+    _run(["video", "confirm-words", "v1", "3", "3", "--yes"], client)
+    assert [[(one.line_id, one.objection) for one in changes] for changes in sent] == [
+        [("line-1", held[1]), ("line-3", held[3])],
+        [("line-3", held[3])],
+    ]
+    video.doing = "The plan of the video is ready."
+    with pytest.raises(SystemExit):
+        _run(["video", "confirm-words", "v1", "--yes"], client)
+    assert "nothing is said against any line just now" in capsys.readouterr().err
