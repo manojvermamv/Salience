@@ -23,6 +23,7 @@ from salience.base.postgres_permissions import PostgresPermissions
 from salience.base.postgres_record import PostgresRecord
 from salience.base.postgres_starts import PostgresStarts
 from salience.base.record import Record
+from salience.base.said import StillSaid, may_be_said_in
 from salience.base.setup import SetupCheck
 from salience.base.store import BaseStore, EvidencePort, InMemoryBaseStore, InMemoryEvidence, utcnow
 from salience.base.starts import InMemoryStarts, Starts
@@ -37,6 +38,7 @@ from salience.posting.sender import Sender
 from salience.told import kind_and_place
 
 logger = logging.getLogger("salience.base.runtime")
+_TELL_EVERY = 150  # rounds: every 5 minutes it is looked at whether posts that are there may still say what they say
 
 
 @dataclass
@@ -79,14 +81,20 @@ def in_memory_runtime(
         ahead = Ahead(behind, goal_digest(spec), clock()) if behind is not None else None
         return going_out.allows(spec, approval, row, ahead)
 
-    ledger = InMemoryLedger(store, clock, allows=allows)
+    said = StillSaid(videos, evidence, store) if videos is not None else None
+
+    async def stands(spec: GoalSpec, production_id: str) -> bool:
+        return said is None or not await said.doubts(spec, production_id)
+
+    ledger = InMemoryLedger(store, clock, allows=allows, stands=stands)
     posting = Posting(
         places=places or {},
         ledger=ledger,
         sender=Sender(places or {}, ledger, clock),
-        records=InMemoryPostRecords(store, ledger),
+        records=InMemoryPostRecords(store, ledger, evidence=evidence, videos=videos),
         evidence=evidence,
         studio=studio,
+        said=said,
         clock=clock,
     )
     orchestrator = Orchestrator(
@@ -139,7 +147,7 @@ def postgres_runtime(
     budgets = PostgresBudgets(database_url)
     videos = studio.videos if studio is not None else None
     permissions = PostgresPermissions(database_url)
-    ledger = PostgresLedger(database_url, allows=permissions.allows)
+    ledger = PostgresLedger(database_url, allows=permissions.allows, stands=may_be_said_in)
     posting = Posting(
         places=places or {},
         ledger=ledger,
@@ -147,6 +155,7 @@ def postgres_runtime(
         records=PostgresPostRecords(database_url),
         evidence=evidence,
         studio=studio,
+        said=StillSaid(videos, evidence, store) if videos is not None else None,
     )
     orchestrator = Orchestrator(
         store=store,
@@ -191,7 +200,18 @@ async def posting_loop(posting: Posting, interval_seconds: float = 2.0) -> None:
         await posting.renew_addresses()
     except Exception as error:
         logger.error("Renewing the addresses of posts failed (%s).", type(error).__name__)
-    await run_posting(posting.sender, posting.readings, interval_seconds)
+    await asyncio.gather(
+        run_posting(posting.sender, posting.readings, interval_seconds), _tell_of_claims(posting, interval_seconds)
+    )
+
+
+async def _tell_of_claims(posting: Posting, interval_seconds: float) -> None:
+    while True:
+        try:
+            await posting.tell_of_claims()
+        except Exception as error:
+            logger.error("Looking at what the posts say failed (%s).", type(error).__name__)
+        await asyncio.sleep(interval_seconds * _TELL_EVERY)
 
 
 async def run_forever(runtime: BaseRuntime, interval_seconds: float = 2.0) -> None:

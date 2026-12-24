@@ -1,6 +1,6 @@
 # The base contract
 
-The base is the part of Salience every other feature goes through: who is acting, what the goal is, how much the system may decide alone, who approved each step, and a record a person can read. It runs one content cycle from research to publication unattended, or with a person deciding at each gate, on the same machinery. Fixture mode only; nothing here enables external effects.
+The base is the part of Salience every other feature goes through: who is acting, what the goal is, how much the system may decide alone, who approved each step, and a record a person can read. It runs one content cycle from research to publication unattended, or with a person deciding at each gate, on the same machinery. As it is set up here, everything is a fixture: nothing is paid and nothing is posted. A stack that is given a paid tool (`STUDIO_TOOLS`) or an outside place (`POSTING_PLACES`) with its keys pays and posts for real, each time with a person's yes, given then or [ahead of time](#allowing-ahead-of-time). `SALIENCE_EFFECTS_ENABLED=false` holds neither back: it is about the older publication lane.
 
 ## Operating modes
 
@@ -165,10 +165,10 @@ A cycle researches once. With no claims, or with every claim turned down or cont
 A person answering an evidence request may add `rejected_claim_ids`. Each id must be a claim in that request, and only evidence requests take them; otherwise the decision is refused with 422.
 
 - `approve` with ids: those claims are turned down, the rest approved. Turning every claim down this way is refused ("Approve at least one claim, or reject the request.").
-- `reject` with ids: those claims are turned down; the others go back to unchecked. The cycle ends `rejected`. The kept claims are asked again only when a later research run proposes them again.
+- `reject` with ids: those claims are turned down. Nothing was said of the others, so they stay as they are: what was kept before stays kept, also for the videos of other goals, and what was unchecked stays unchecked. The cycle ends `rejected`. A later cycle that finds the others again asks about them as its goal's mode says.
 - `reject` without ids: the cycle ends `rejected` and nothing is marked ("Nothing was marked; these claims are asked again only if later research finds them again.").
 
-A turned-down claim is final. Nobody is asked about it again, and no rule, AI reviewer or later research run can verify it. Research on judged sources knows it by its words alone: in every later cycle of the program, whatever article they come from and whatever the capitals, spaces and quotation marks, they are not proposed again. Only a person's rejection marks claims. Claims are marked when the person decides, not when the cycle next moves, so ending or stopping the cycle first, or a cycle parked and resumed in between, loses nothing. When another cycle of the program is asking about the same claim, that request is withdrawn and asked again without it, so nobody answers the same claim twice. The timeline names the claims kept and turned down by their text. When none of the claims this cycle's research found is unchecked or verified, nothing is asked and the cycle is held at the evidence gate: "Every claim this cycle's research found was turned down." when all were turned down, "Every claim this cycle's research found was contradicted by its sources." when research found all of them contradicted, and "Every claim this cycle's research found was turned down or contradicted by its sources." for a mix. A contradicted claim is never asked about or verified either.
+A turned-down claim is final. No video goes out that says it, also one that was finished or allowed before ([what may still be said](#what-may-still-be-said)). Nobody is asked about it again, and no rule, AI reviewer or later research run can verify it. Research on judged sources knows it by its words alone: in every later cycle of the program, whatever article they come from and whatever the capitals, spaces and quotation marks, they are not proposed again. Only a person's rejection marks claims. Claims are marked when the person decides, not when the cycle next moves, so ending or stopping the cycle first, or a cycle parked and resumed in between, loses nothing. When another cycle of the program is asking about the same claim, that request is withdrawn and asked again without it, so nobody answers the same claim twice. The timeline names the claims kept and turned down by their text. When none of the claims this cycle's research found is unchecked or verified, nothing is asked and the cycle is held at the evidence gate: "Every claim this cycle's research found was turned down." when all were turned down, "Every claim this cycle's research found was contradicted by its sources." when research found all of them contradicted, and "Every claim this cycle's research found was turned down or contradicted by its sources." for a mix. A contradicted claim is never asked about or verified either.
 
 ## The brief step
 
@@ -232,6 +232,12 @@ Each place is named once. A goal has either `places` or `publish`, not both, and
 
 **A yes covers exactly that.** A yes that was given before an update stays good for what was shown then. When the title, the words, the picture, an account, a place or a time would be another one, nothing is sent and it is asked again. The same happens when the goal's mode was made stricter while a post waits for its time.
 
+<a id="what-may-still-be-said"></a>**A claim that falls keeps the video back.** Whether a claim may still be said is one rule, [`why_not_said`](../../src/salience/intelligence/claims.py). It is asked for the brief, before the lines are spoken, when the finished video is checked, at the publish gate, before the posts are planned, in the database step that begins each send, and once more right before a post is made. No yes and no permission stands above it. The cycle is held with the line, the claim and who turned it down. An open publish request is withdrawn, so nobody answers without knowing.
+
+- Turned down by a person: change the line (`content base video change`).
+- Contradicted by a source since, or not compared as it has to be by now: change the line, or answer for the words (`content base video confirm-words`) where a person decides in this goal. A line that says itself that sources disagree may go out.
+- A post that is live already stays. The owner is told once, with the command that takes it down.
+
 **What is there already** is not asked about or checked again. The request names it under `already_there`, and so do a hold, a no and the end of the cycle.
 
 **Sending** goes on beside the base's own steps, so a slow upload holds up nothing, and the 15 minutes above do not count. The status says what is waited for: "Waiting to post to Mastodon at 18:00 on 24 December (Europe/Berlin)." The cycle ends when every post has its final state:
@@ -245,7 +251,7 @@ Each place is named once. A goal has either `places` or `publish`, not both, and
 
 A post is sent once. After a lost answer the place is asked before anything is sent again, and what cannot be told for sure is asked of you.
 
-**A stop** cancels what was not sent and takes nothing down. `GET /status` and stop-all list under `posts` what is on its way, there or not known, each with its `address` and `what_to_do`, the command for it. While one is on its way or not known, `all_quiet` is false.
+**A stop** cancels what was not sent and takes nothing down. It also reaches an upload that has begun: right before the call that makes the post, the place asks whether it may still be made, and after a no it makes none and gives the upload up where the service allows that. Until then the status says that the send still goes on. `GET /status` and stop-all list under `posts` what is on its way, there or not known, each with its `address` and `what_to_do`, the command for it. While one is on its way or not known, `all_quiet` is false.
 
 **Taking down** is a command of its own. The post is `removed` only when the place no longer has it.
 
@@ -703,4 +709,4 @@ Then an `autonomous` goal on the same program, with nobody involved. Its researc
 
 ## Not in the base
 
-A user interface, multiple teams, a real model provider, real platform publishing, and account or budget setup. Each of these sits on top and uses the routes above.
+A user interface, multiple teams, a real model provider, and account or budget setup. Posting to real places is there ([posting](#posting)), and has only been tried against stand-ins. Each of these sits on top and uses the routes above.

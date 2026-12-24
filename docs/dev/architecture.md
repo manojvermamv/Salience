@@ -1,6 +1,6 @@
 # Architecture
 
-Salience is a FastAPI control plane, a Temporal server and worker, and PostgreSQL. Fixture mode only: external effects and real publication are disabled.
+Salience is a FastAPI control plane, a Temporal server and worker, and PostgreSQL. As it is set up here, everything is a fixture: nothing is paid and nothing is posted. A stack that is given a paid tool (`STUDIO_TOOLS`) or an outside place (`POSTING_PLACES`) with its keys pays and posts for real, each time with a person's yes, given then or [ahead of time](base-contract.md#allowing-ahead-of-time). `SALIENCE_EFFECTS_ENABLED=false` holds neither back: it is about the older publication lane.
 
 ## Services
 

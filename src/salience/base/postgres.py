@@ -644,6 +644,21 @@ class PostgresBaseStore(_Postgres):
 
         return await self._run(work)
 
+    async def who_turned_down(self, claim_ids: Sequence[str]) -> dict[str, str]:
+        ids = [one for one in map(_uuid_or_none, claim_ids) if one is not None]
+
+        def work(connection: Conn) -> dict[str, str]:
+            rows = connection.execute(
+                """
+                SELECT claim_id::text AS claim_id, decided_by FROM base_claim_decisions
+                WHERE claim_id = ANY(%s::uuid[]) AND decision = 'rejected' ORDER BY decided_at
+                """,
+                (ids,),
+            ).fetchall()
+            return {row["claim_id"]: row["decided_by"] for row in rows}
+
+        return await self._run(work)
+
     async def escalate_approval(self, approval_id: str) -> Approval:
         def work(connection: Conn) -> Approval:
             row = _lookup(
@@ -796,6 +811,12 @@ class PostgresBaseStore(_Postgres):
         await self._run(work)
 
 
+def _hold_claims(connection: Conn, claim_ids: Sequence[str]) -> None:
+    """Everybody who holds more than one claim takes them in this order, as the step that begins a send does, so that no
+    two wait for each other in a circle."""
+    connection.execute("SELECT 1 FROM claims WHERE id = ANY(%s::uuid[]) ORDER BY id FOR UPDATE", (list(claim_ids),))
+
+
 class PostgresEvidence(_Postgres):
     async def claims_for(
         self, workspace_id: str, content_program_id: str, claim_ids: Sequence[str]
@@ -843,6 +864,25 @@ class PostgresEvidence(_Postgres):
 
         return await self._run(work)
 
+    async def stored_claims(
+        self, workspace_id: str, content_program_id: str, claim_ids: Sequence[str]
+    ) -> dict[str, dict[str, Any]]:
+        return await self._run(lambda connection: self.stored_in(connection, workspace_id, content_program_id, claim_ids))
+
+    @staticmethod
+    def stored_in(
+        connection: Conn, workspace_id: str, content_program_id: str, claim_ids: Sequence[str], lock: str = ""
+    ) -> dict[str, dict[str, Any]]:
+        ids = [one for one in map(_uuid_or_none, claim_ids) if one is not None]
+        rows = connection.execute(
+            f"""
+            SELECT id::text AS id, claim_text AS text, verification_status, provenance FROM claims
+            WHERE workspace_id = %s AND content_program_id = %s AND id = ANY(%s::uuid[]) ORDER BY id{lock}
+            """,
+            (workspace_id, content_program_id, ids),
+        ).fetchall()
+        return {row["id"]: dict(row) for row in rows}
+
     async def verify_claims(
         self, workspace_id: str, content_program_id: str, claim_ids: Sequence[str], reviewed_by: str
     ) -> int:
@@ -850,6 +890,7 @@ class PostgresEvidence(_Postgres):
             return 0
 
         def work(connection: Conn) -> int:
+            _hold_claims(connection, claim_ids)
             cursor = connection.execute(
                 """
                 UPDATE claims
@@ -882,6 +923,7 @@ class PostgresEvidence(_Postgres):
 
         def work(connection: Conn) -> int:
             try:
+                _hold_claims(connection, ids)
                 cursor = connection.execute(
                     f"""
                     UPDATE claims SET verification_status = %(new)s, updated_at = CURRENT_TIMESTAMP

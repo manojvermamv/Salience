@@ -369,14 +369,16 @@ async def test_how_a_run_ends_when_it_is_stopped_or_out_of_time() -> None:
     stopped.cancel()
     await asyncio.wait([broken, stopped])
     # Whoever stops it does not have to hear what went wrong because of that.
-    assert _how_it_ended(broken, stop_asked=True, out_of_time=False) == ("cancelled", None)
-    assert _how_it_ended(broken, stop_asked=False, out_of_time=False) == ("denied", "Shot 1 was not ordered.")
+    assert _how_it_ended(broken, stop_asked=True, out_of_time=False, missing="Shot 2 is missing.") == ("cancelled", None)
+    assert _how_it_ended(broken, stop_asked=False, out_of_time=False, missing="Shot 2 is missing.") == ("denied", "Shot 1 was not ordered.")
     # A computer that slept uses up the time too. Nothing is broken then.
-    assert _how_it_ended(stopped, stop_asked=False, out_of_time=True) == (
-        "denied",
+    late = (
         "The video was not finished within 2 hours, so it was stopped. "
-        "What is made already is kept: start it again, and it goes on where it was.",
+        "What is made already is kept: start it again, and it goes on where it was."
     )
+    assert _how_it_ended(stopped, stop_asked=False, out_of_time=True, missing="") == ("denied", late)
+    missing = "Shot 2 is missing."
+    assert _how_it_ended(stopped, stop_asked=False, out_of_time=True, missing=missing) == ("denied", f"{late} {missing}")
 
 
 async def test_a_request_names_a_video_and_a_phase() -> None:

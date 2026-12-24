@@ -16,7 +16,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Any, Protocol, TypeVar
 
-from salience.posting.contracts import PlaceBroken, PlaceCard, Usable
+from salience.posting.contracts import NotAllowedNow, PlaceBroken, PlaceCard, Usable
 from salience.posting.ledger import Ledger, LoanLost, Notice, Purpose, Row
 
 T = TypeVar("T")
@@ -143,6 +143,15 @@ class Loan:
         if self.over:
             raise LoanLost
 
+    async def may_post(self) -> None:
+        """Raises NotAllowedNow when the post that is being sent may not be made any more, and LoanLost as `check` does."""
+        await self.check()
+        leave = await self._ledger.may_go_on(self.row)
+        if self.over:
+            raise LoanLost
+        if leave != "open":
+            raise NotAllowedNow(is_over=leave == "over")
+
     async def save(self, row: Row, notice: Notice | None = None) -> None:
         """Write down what was found out, and give the row back."""
         if self.over:
@@ -246,6 +255,9 @@ class LoanNotes:
         await self._loan.note(name, value)
         self._kept[name] = value
 
+    async def may_post(self) -> None:
+        await self._loan.may_post()
+
 
 class NoNotes:
     """For a look about a post that is not known to be ours: there is nothing to remember yet."""
@@ -255,3 +267,6 @@ class NoNotes:
 
     async def write(self, name: str, value: str) -> None:
         return None
+
+    async def may_post(self) -> None:
+        raise NotAllowedNow(is_over=True)  # A look never posts.

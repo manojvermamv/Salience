@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from salience.posting.contracts import PlaceBroken, Post, Standing
+from salience.posting.contracts import NotAllowedNow, PlaceBroken, Post, Standing
 from salience.posting.places import BUILT_IN
 from salience.posting.places.outside import Web
 from salience.posting.places.youtube import YouTube
@@ -1038,3 +1038,29 @@ def test_a_test_address_must_be_on_this_machine() -> None:
     for address in ("https://youtube.example", "http://127.0.0.1.example", "http://10.0.0.1"):
         with pytest.raises(ValueError, match="on this machine"):
             YouTube({}, test_url=address)
+
+
+@pytest.mark.asyncio
+async def test_told_no_before_the_last_part_it_makes_no_video_and_gives_the_upload_up(
+    service: YouTubeStandIn, place: YouTube, post: Post
+) -> None:
+    notes = KeptNotes()
+    notes.no = NotAllowedNow(is_over=True)
+    with pytest.raises(NotAllowedNow) as no:
+        await place.send(post, "one", notes)
+    assert (no.value.may_have_sent, service.videos, service.sessions, notes.asked) == (False, {}, {}, 1)
+    notes.no = None
+    await sent(place, post, notes)
+    assert len(service.videos) == 1
+
+
+@pytest.mark.asyncio
+async def test_an_upload_that_cannot_be_given_up_makes_no_video_either(
+    service: YouTubeStandIn, place: YouTube, post: Post
+) -> None:
+    notes = KeptNotes()
+    notes.no = NotAllowedNow(is_over=True)
+    service.upset("DELETE", "/upload", Reply(503))
+    with pytest.raises(NotAllowedNow) as no:
+        await place.send(post, "one", notes)
+    assert not no.value.may_have_sent and service.videos == {}

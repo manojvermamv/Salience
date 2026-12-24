@@ -966,3 +966,48 @@ async def test_a_good_script_with_another_opening_is_better_than_a_bad_one(tmp_p
     bad = script(("Can this arm weld in 14 hours?", [1], 1), ("The plant uses 13 arms.", [2], 2))
     video, _ = await written(tmp_path, [GOOD, bad], settings=VideoSettings(opening="question"))
     assert said(video) == [FIRST[0], SECOND_TOLD]
+
+
+# --- A claim that fell after the lines were written
+
+
+def fell(at: Any, claim_id: str, status: str) -> None:
+    """As `StoredClaims` tells it: gone from the brief's checked claims, and still under the line."""
+    given = at.bench.claims
+    text = {claim.claim_id: claim.text for claim in CLAIMS}[claim_id]
+    given.claims = tuple(claim for claim in given.claims if claim.claim_id != claim_id)
+    before = given.under
+
+    async def under(video: Production) -> Any:
+        stored = {"id": claim_id, "text": text, "verification_status": status, "provenance": {}}
+        return {**await before(video), claim_id: stored}
+
+    given.under = under
+
+
+async def test_a_person_answers_once_for_words_about_a_claim_that_is_only_disputed(tmp_path: Path) -> None:
+    world = World(tmp_path, GOOD)
+    at = await world.begin()
+    await write(at)
+    at.a_person_decides = True
+    fell(at, "c1", "contradicted")
+    with pytest.raises(Held, match="cannot be said any more as it is.*sources disagree about it.*confirm-words VIDEO 1") as held:
+        await write(at)
+    words = said(await at.video())[0]
+    await persons_change(at, ConfirmWords(line_id="line-1", text=words, objection=str(held.value)))
+    assert said(await write(at))[0] == words
+
+
+async def test_nobody_can_answer_for_words_about_a_claim_that_a_person_turned_down(tmp_path: Path) -> None:
+    world = World(tmp_path, GOOD)
+    at = await world.begin()
+    await write(at)
+    at.a_person_decides = True
+    fell(at, "c1", "rejected")
+    for _ in range(2):
+        with pytest.raises(Held, match="Line 1 says “The arm learned to weld in 40 hours”. .* that is final") as held:
+            await write(at)
+        words = said(await at.video())[0]
+        await persons_change(at, ConfirmWords(line_id="line-1", text=words, objection=str(held.value)))
+    await persons_change(at, SetLine(line_id="line-1", text="Look at this.", claim_ids=()))
+    assert said(await write(at))[0] == "Look at this."

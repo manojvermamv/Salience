@@ -24,7 +24,7 @@ from typing import Any, Self
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
-from salience.posting.contracts import Post
+from salience.posting.contracts import NotAllowedNow, Post
 
 MP4 = b"\0\0\0\x18ftypmp42\0\0\0\0mp42isom"
 CAPTIONS = "WEBVTT\n\n00:00.000 --> 00:02.000\nThe sky scatters blue light.\n"
@@ -70,6 +70,8 @@ class KeptNotes:
         self.kept: dict[str, str] = {}
         self.written: list[str] = []
         self.die_after = die_after
+        self.no: NotAllowedNow | None = None  # what it says when a place asks whether it may still post
+        self.asked = 0
 
     async def read(self) -> dict[str, str]:
         return dict(self.kept)
@@ -80,6 +82,11 @@ class KeptNotes:
         if name == self.die_after:
             self.die_after = None
             raise CutOff
+
+    async def may_post(self) -> None:
+        self.asked += 1
+        if self.no is not None:
+            raise self.no
 
 
 # --- A web server that lives for one test
@@ -303,6 +310,9 @@ class YouTubeStandIn(StandIn):
         if token not in self._tokens:
             return youtube_error(401, "authError")
         if asked.path == "/upload/youtube/v3/videos":
+            if asked.method == "DELETE":
+                # How an upload is given up at other services of Google. The documents of YouTube do not say it.
+                return Reply(499 if self.sessions.pop(asked.query.get("upload_id", ""), None) else 404)
             return self._start(asked) if asked.method == "POST" else self._part(asked)
         routes: dict[tuple[str, str], Callable[[Asked], Reply]] = {
             ("GET", "/youtube/v3/videos"): self._list,
@@ -579,6 +589,7 @@ class MastodonStandIn(StandIn):
             ("GET", "apps"): ("", lambda *_: answer({"name": "An app", "scopes": self.scopes})),
             ("POST", "media"): ("write:media", self._upload),
             ("GET", "media"): ("write:media", self._media),
+            ("DELETE", "media"): ("write:media", self._drop_media),
             ("POST", "statuses"): ("write:statuses", self._post),
             ("GET", "statuses"): ("read:statuses", self._status),
             ("DELETE", "statuses"): ("write:statuses", self._delete),
@@ -615,6 +626,13 @@ class MastodonStandIn(StandIn):
             "used": False,
         }
         return answer({"id": media, "type": "video", "url": None}, 202)
+
+    def _drop_media(self, asked: Asked, one: str) -> Reply:
+        media = self.media.get(one)
+        if media is None or media["used"]:
+            return mastodon_error(404 if media is None else 422, "Record not found")
+        del self.media[one]
+        return answer({})
 
     def _media(self, asked: Asked, one: str) -> Reply:
         media = self.media.get(one)

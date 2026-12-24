@@ -9,13 +9,13 @@ import logging
 import shutil
 import tempfile
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import datetime
 from functools import cached_property
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol
 from uuid import uuid4
 from weakref import WeakValueDictionary
 
@@ -89,6 +89,11 @@ class BriefClaims(Protocol):
     async def of(self, video: Production) -> tuple[BriefClaim, ...]:
         """The checked claims of the video's brief, in the brief's order. `said_by` is set only where a line that uses
         the claim has to say who says it."""
+        ...
+
+    async def under(self, video: Production) -> Mapping[str, Mapping[str, Any]]:
+        """The claims of the brief that the video's lines rest on, by their ids, as they are stored now, whether they may
+        still be said or not."""
         ...
 
 

@@ -15,6 +15,12 @@ logger = logging.getLogger("salience.base.approvals")
 
 # Why a request about claims is withdrawn. Its cycle then asks anew, without the claims that were decided.
 CLAIMS_WERE_DECIDED = "A claim in this request was decided in another one."
+VIDEO_SAYS_TOO_MUCH = "The video says what may not be said any more."
+# Withdrawn by the program, so that the gate looks at everything anew. The cycle goes on.
+ASKED_ANEW = {
+    CLAIMS_WERE_DECIDED: f"{CLAIMS_WERE_DECIDED} Only what is still open is asked again.",
+    VIDEO_SAYS_TOO_MUCH: f"{VIDEO_SAYS_TOO_MUCH} So the question was withdrawn.",
+}
 _NO_ALLOWANCE = "This cycle has no spending allowance."
 
 
@@ -116,8 +122,9 @@ async def apply_claim_decision(
 
     `rejected_ids` are the claims a person turned down; only a person's decision carries any.
     Approved: those are rejected and the rest verified by whoever decided. Rejected with claims
-    turned down: those are rejected and the rest go back to unverified, to be asked again. Any other
-    rejection, and any other gate, marks nothing.
+    turned down: those are rejected, and nothing was said of the rest, so they stay as they are now. What was kept
+    before stays kept, since another goal may have made a video of it; what was unchecked, or fell meanwhile, stays so.
+    Any other rejection, and any other gate, marks nothing.
     """
     if approval.gate != "evidence":
         return
@@ -127,8 +134,6 @@ async def apply_claim_decision(
         await evidence.reject_claims(workspace_id, program_id, sorted(rejected_ids))
     if approval.status == "approved":
         await evidence.verify_claims(workspace_id, program_id, kept, approval.decided_by or "")
-    elif approval.status == "rejected" and rejected_ids:
-        await evidence.unverify_claims(workspace_id, program_id, kept)
 
 
 class ApprovalService:

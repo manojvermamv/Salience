@@ -44,6 +44,14 @@ class GivenClaims:
         )
 
 
+    async def under(self, video: Production) -> dict[str, dict[str, Any]]:
+        """All of them stand."""
+        return {
+            one.claim_id: {"id": one.claim_id, "text": one.text, "verification_status": "verified", "provenance": {}}
+            for one in self.claims
+        }
+
+
 def media() -> Media:
     where = shutil.which
     return Media(Path(where("ffmpeg") or "/missing"), Path(where("ffprobe") or "/missing"))

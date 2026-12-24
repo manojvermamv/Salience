@@ -11,7 +11,7 @@ import asyncio
 import json
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from datetime import UTC, date, datetime, timedelta
 from functools import partial
 from secrets import token_hex
@@ -20,6 +20,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from salience.posting.contracts import (
     Limit,
+    NotAllowedNow,
     Notes,
     Numbers,
     PlaceBroken,
@@ -261,6 +262,11 @@ class YouTube:
                 raise unreadable("video") from None
             last = begun + len(part) >= size
             if last:
+                try:
+                    await notes.may_post()
+                except NotAllowedNow:
+                    await self._drop(upload, notes)
+                    raise
                 await notes.write("finishing", upload.address)  # from here on there can be a video
             answer = await self._put(upload.address, part, f"bytes {begun}-{begun + len(part) - 1}/{size}")
             if answer.status in (200, 201):
@@ -274,6 +280,12 @@ class YouTube:
             if received <= begun:
                 raise Trouble("YouTube did not take the next part of the video.")
             begun = received
+
+    async def _drop(self, upload: _Upload, notes: Notes) -> None:
+        """Give up an upload of which no video was made. YouTube forgets it anyway after a while."""
+        await notes.write("ended", upload.address)
+        with suppress(PlaceBroken):
+            await self._signed("DELETE", upload.address, headers={"Content-Length": "0"})
 
     async def _refused_part(
         self, answer: Answer, upload: _Upload, post: Post, notes: Notes, *, last: bool

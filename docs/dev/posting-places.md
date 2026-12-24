@@ -27,7 +27,7 @@ The text of an error decides nothing. `wait_seconds` on `PlaceBroken`, or beside
 1. **`not_there` is a promise.** It leads to a new send. Say it only when the service was asked, could answer and has no such post. A refused key, an error page, a list that may be late: `PlaceBroken` or `unknown`.
 2. **Never adopt a look-alike**, also not after a send of yours was cut off. The same title or length proves nothing. Answer `unknown` with its address in `could_be`.
 3. **Note first, then call.** Write down each address or number the service gives before the next call. Your program can end between any two lines.
-4. **Turn to the notes right before the call that makes the post**, with `read` or `write`. The computer may have slept, and another worker may be at it. Then the notes raise an error, and nothing may be posted. Let that error through.
+4. **Ask `await notes.may_post()` right before the call that makes the post.** It raises `NotAllowedNow` after a stop, when the yes no longer covers the post, or when the video says what may not be said any more. Make no post then, give up what was uploaded where the service allows it, and let the error through. It also raises when the computer slept and another worker may be at it. `read` and `write` do not ask this, so the number of a post that was just made can always be noted.
 5. **Say `may_have_sent=True`** whenever the call that makes the post was made and its answer did not arrive.
 6. **`same_key_seconds` starts with the first send.** Name less than the service promises. Use 0 when it promises nothing.
 7. **Let yourself be cancelled.** Each call has a time limit: 30 minutes for `send`, 1 minute for the others. Do not hold back `CancelledError`, do not block the event loop, and do not make the post in a thread, which goes on after the call was ended. `own-page` may, because its key can never make a second page.
@@ -61,7 +61,7 @@ async def test_my_place() -> None:
     assert left_out == ()
 ```
 
-`Case` says what to fill in. What your service cannot stage raises `CannotStage` and is returned by name, so a test shows what was not checked. `pass_time` has to add up and to forget keys and uploads when the real service would; the time on your card is held against it. The suite does not check rule 4, nor threads.
+`Case` says what to fill in. What your service cannot stage raises `CannotStage` and is returned by name, so a test shows what was not checked. `pass_time` has to add up and to forget keys and uploads when the real service would; the time on your card is held against it. The suite checks that a place asks, and makes nothing after a no. It cannot check that nothing slow lies between the question and the call, nor threads.
 
 `PaperPlace` and `KeyedPaperPlace` in `tests/support/places.py` are two complete examples: one goes on with a noted draft, the other relies on a key.
 

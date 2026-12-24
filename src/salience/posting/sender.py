@@ -21,8 +21,18 @@ from typing import TypeVar
 from salience.base.store import utcnow
 from salience.posting import outcomes
 from salience.posting.checks import NOT_SET_UP, Checks, Obstacle, Problem, is_address
-from salience.posting.contracts import Notes, Place, PlaceBroken, PlaceCard, Post, Standing
-from salience.posting.ledger import STOPPED, InTheWay, Ledger, LoanLost, Purpose, Row, cancelled, with_new_key
+from salience.posting.contracts import Notes, NotAllowedNow, Place, PlaceBroken, PlaceCard, Post, Standing
+from salience.posting.ledger import (
+    STOPPED,
+    STOPPED_ON_THE_WAY,
+    InTheWay,
+    Ledger,
+    LoanLost,
+    Purpose,
+    Row,
+    cancelled,
+    with_new_key,
+)
 from salience.posting.loans import Ask, Asking, Loan, LoanNotes, NoNotes, lent, once
 from salience.posting.outcomes import SOME_PLACE, Written
 from salience.told import Refused
@@ -361,6 +371,13 @@ class Sender:
         self._sending.add(row.row_id)
         try:
             standing = await loan.ask(place.card, lambda: place.send(row.post, row.key, LoanNotes(loan)), seconds)
+        except NotAllowedNow as no:
+            sentence = str(no)
+            if certain and not no.may_have_sent and not loan.over:
+                # Nothing was made of it, and what was uploaded belongs to the old key.
+                if no.is_over:
+                    return await loan.save(cancelled(with_new_key(row), STOPPED_ON_THE_WAY))
+                return await loan.save(*self._unsent(with_new_key(row), before, name, no))
         except PlaceBroken as broken:
             sentence, wait_seconds = str(broken), broken.wait_seconds
             if certain and not broken.may_have_sent and not loan.over:

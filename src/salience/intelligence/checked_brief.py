@@ -4,7 +4,7 @@ A research run persists the opportunity, the selected package, the strategy vers
 first brief written while its claims were still unchecked. Since then only the claims' statuses
 have changed, so the checked brief is the same assembly with each claim's current status:
 verified claims become required; rejected, contradicted or unchecked claims become prohibited. So does one that no
-person kept and that a later cycle could not fully compare (`usable_status`).
+person kept and that a later cycle could not fully compare (`why_not_said`).
 Nothing is fetched again.
 
 Inputs are taken so the checked brief's content matches the first brief's except for the
@@ -34,7 +34,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 from uuid import UUID
@@ -42,7 +42,7 @@ from uuid import UUID
 from pydantic import ValidationError
 
 from salience.intelligence.briefs import ContentBriefAssembler
-from salience.intelligence.claims import usable_status
+from salience.intelligence.claims import why_not_said
 from salience.intelligence.contracts import ClaimInput, ContentBriefInput, OpportunityInput, PackageInput
 from salience.intelligence.packages import about_the_goal
 from salience.intelligence.repository import IntelligenceRepository
@@ -206,8 +206,15 @@ async def _still_verified(repository: IntelligenceRepository, research: _Researc
     rows = await repository.claims_by_ids(
         workspace_id=research.workspace_id, program_id=research.program_id, claim_ids=required
     )
-    statuses = {row["id"]: usable_status(row["verification_status"], row["provenance"]) for row in rows}
-    return all(statuses.get(claim_id) == "verified" for claim_id in required)
+    stand = {row["id"] for row in rows if why_not_said(row["verification_status"], row["provenance"]) is None}
+    return stand.issuperset(required)
+
+
+def _status_now(row: Mapping[str, Any]) -> str:
+    """A brief is made from the verified claims, so one that may not be said any more is not called so."""
+    status: str = row["verification_status"]
+    may_be_said = why_not_said(status, row["provenance"]) is None
+    return status if may_be_said or status != "verified" else "unverified"
 
 
 async def _current_claims(
@@ -230,9 +237,7 @@ async def _current_claims(
             ClaimInput(
                 fingerprint=rows[claim_id]["fingerprint"],
                 text=rows[claim_id]["text"],
-                verification_status=usable_status(
-                    rows[claim_id]["verification_status"], rows[claim_id]["provenance"]
-                ),
+                verification_status=_status_now(rows[claim_id]),
                 confidence=rows[claim_id]["confidence"],
                 provenance=rows[claim_id]["provenance"],
             ),

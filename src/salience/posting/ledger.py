@@ -7,7 +7,7 @@ overwrite what another has found out since.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Coroutine, Mapping
+from collections.abc import Awaitable, Callable, Coroutine, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, Protocol
@@ -39,6 +39,7 @@ Leave = Literal["open", "not_yet", "over"]
 NOT_ALLOWED_WAIT = timedelta(minutes=1)
 
 STOPPED = "This was stopped or has ended, so the video was not sent."
+STOPPED_ON_THE_WAY = "This was stopped while the video was on its way, so no post was made of it."
 REPLACED = "A newer version took its place."
 
 
@@ -95,6 +96,8 @@ class Row:
 # Whether the yes that a cycle has now covers this very post, as the goal is set now. Asked in the step that begins a
 # send. Without a yes there is none to ask.
 Allows = Callable[[GoalSpec, Approval | None, Row], bool]
+# Whether what a video says may still be said, by its id. Asked in the same step.
+Stands = Callable[[GoalSpec, str], Awaitable[bool]]
 
 
 @dataclass(frozen=True)
@@ -176,6 +179,11 @@ class Ledger(Protocol):
         sent, and the row was given back. Raises InTheWay when another row of the same video got there first, and
         LoanLost when the loan is over.
         """
+        ...
+
+    async def may_go_on(self, row: Row) -> Leave:
+        """Whether the holder may still make the post that it is sending: all that `start` asks, asked once more. Raises
+        LoanLost when the loan is over."""
         ...
 
     async def note(self, row: Row, name: str, value: str) -> None:
@@ -302,11 +310,17 @@ class InMemoryLedger:
     """
 
     def __init__(
-        self, store: BaseStore, clock: Callable[[], datetime] = utcnow, *, allows: Allows | None = None
+        self,
+        store: BaseStore,
+        clock: Callable[[], datetime] = utcnow,
+        *,
+        allows: Allows | None = None,
+        stands: Stands | None = None,
     ) -> None:
         self._store = store
         self._clock = clock
         self._allows = allows
+        self._stands = stands
         self._rows: dict[str, Row] = {}
 
     async def plan(
@@ -399,14 +413,16 @@ class InMemoryLedger:
         return leave_to_send(goal.stopped, cycle.state, cycle.stage)
 
     async def _leave_for(self, row: Row) -> Leave:
-        """As `_leave`, and whether the yes covers this post now."""
+        """As `_leave`, and whether the yes covers this post now and all that its video says may still be said."""
         leave = await self._leave(row.goal_id, row.cycle_id)
         if leave != "open" or self._allows is None:
             return leave
         goal, cycle = await self._store.get_goal(row.goal_id), await self._store.get_cycle(row.cycle_id)
         approval_id = cycle.data.get("publish_approval_id")
         approval = await self._store.get_approval(approval_id) if approval_id else None
-        return "open" if self._allows(goal.spec, approval, row) else "not_yet"
+        production_id = cycle.data.get("production_id")
+        stands = production_id is None or self._stands is None or await self._stands(goal.spec, production_id)
+        return "open" if stands and self._allows(goal.spec, approval, row) else "not_yet"
 
     async def may_be_sent(self, row: Row) -> bool:
         return await self._leave_for(row) == "open"
@@ -462,6 +478,11 @@ class InMemoryLedger:
                 taken_until=self._clock() + timedelta(seconds=seconds),
             )
         )
+
+    async def may_go_on(self, row: Row) -> Leave:
+        leave = await self._leave_for(row)
+        self._held_by(row)
+        return leave
 
     async def note(self, row: Row, name: str, value: str) -> None:
         stored = self._held_by(row)

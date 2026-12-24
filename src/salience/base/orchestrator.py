@@ -25,7 +25,7 @@ from salience.api.dependencies import (
     research_relevance,
 )
 from salience.base import checks, choices, going_out, policy, post_words, spending, tries, videos
-from salience.base.approvals import CLAIMS_WERE_DECIDED, Answer, ApprovalService, apply_claim_decision
+from salience.base.approvals import ASKED_ANEW, VIDEO_SAYS_TOO_MUCH, Answer, ApprovalService, apply_claim_decision
 from salience.base.budgets import (
     BudgetPort,
     CycleBudget,
@@ -90,10 +90,11 @@ from salience.base.permissions import (
 )
 from salience.base.posting import CannotPost, NotAsAllowed, PostingPort, Problems
 from salience.base.record import Note
+from salience.base.said import StillSaid, a_person_decides
 from salience.base.setup import SetupCheck
 from salience.base.store import BaseStore, Conflict, EvidencePort, NewEvent, NotFound, utcnow
 from salience.base.videos import Progress
-from salience.intelligence.claims import checked_by_person
+from salience.intelligence.claims import checked_by_person, is_disputed
 from salience.posting.ledger import Row
 from salience.studio.accepting import is_as_it_was, why_not_acceptable
 from salience.studio.production import (
@@ -284,10 +285,8 @@ def _refusal_sentence(prefix: str, reason: str) -> str:
     return plain_sentence(prefix, text)
 
 
-def _a_person_decides(spec: GoalSpec) -> bool:
-    """Whether somebody looks at a video of this goal, at its plan or when it is finished."""
-    gates: tuple[Gate, Gate] = ("create", "publish")
-    return any(policy.approver_for(spec.mode, gate, spec.overrides) == "person" for gate in gates)
+def _may_not_say(why: str) -> Hold:
+    return Hold("needs_owner", f"{why} {checks.LOOK_AGAIN}")
 
 
 def _without_ids(sentence: str) -> str:
@@ -792,6 +791,11 @@ class Orchestrator:
             if approval.status in ("pending", "approved") and await self._was_changed(data):
                 # The video was changed, and the program ended before its cycle went back.
                 return self._plan_again(cycle, data)
+            if approval.status == "pending" and cycle.stage in ("create_gate", "publish_gate"):
+                gone = await self._not_said_any_more(goal, data)
+                if gone is not None:  # whoever answers has to know, so they are not left with the question as it was
+                    await self._approvals.cancel(approval.approval_id, VIDEO_SAYS_TOO_MUCH)
+                    return self._held(replace(cycle, pending_approval_id=None), data, _may_not_say(gone))
             return await self._on_decision(cycle, goal, data, approval)
         if "change" in data:
             return (await self._finish_change(cycle, goal, data))[0]
@@ -1076,12 +1080,13 @@ class Orchestrator:
             return self._brief_refused(cycle, data, RECORD_NOT_FOUND_REASON)
         except (PermissionError, ValueError) as exc:
             return self._brief_refused(cycle, data, self._why(cycle, exc))
-        if not brief.claim_ids:
-            # A cycle that has a video already is not ended over the heads of whoever changes it.
-            cause = "needs_owner" if "production_id" in data else cause_of("brief", "no_verified_claims")
-            hold = Hold(cause, NO_VERIFIED_CLAIMS_SENTENCE)
+        if brief.claim_ids:
+            data["brief_id"] = brief.brief_id
+        elif "production_id" not in data:
+            hold = Hold(cause_of("brief", "no_verified_claims"), NO_VERIFIED_CLAIMS_SENTENCE)
             return self._held(cycle, data, hold)
-        data["brief_id"] = brief.brief_id
+        # A video that is there keeps its own brief. Whether its lines may still be said is asked line by line, so that a
+        # person can change them, or answer for words about a claim that is only disputed.
         if self._videos is not None and goal.spec.video_intent is not None:
             return await self._order_video(cycle, goal, data, self._videos)
         return self._to(cycle, data, stage="create_gate", kind="stage_finished", summary=BRIEF_WRITTEN_SENTENCE)
@@ -1346,7 +1351,7 @@ class Orchestrator:
             dry_run=spec.max_cycle_spend_micros == 0,
             plan_job_id=plan_job_id,
             # A clip that no tool can judge is only kept for a person where one answers.
-            a_person_decides=_a_person_decides(spec),
+            a_person_decides=a_person_decides(spec),
         )
 
     async def _planned(self, data: CycleData) -> tuple[Production | None, Mapping[str, Any] | None]:
@@ -1469,7 +1474,7 @@ class Orchestrator:
                 )
             if video.revision != expected_revision:
                 raise Conflict(CHANGED_MEANWHILE)
-            if any(isinstance(one, ConfirmWords) for one in changes) and not _a_person_decides(goal.spec):
+            if any(isinstance(one, ConfirmWords) for one in changes) and not a_person_decides(goal.spec):
                 raise Conflict(videos.NOBODY_ANSWERS)
             await self._look_at_accepting(goal.spec, video, changes)
             await self._try_change(video, changes)
@@ -1500,7 +1505,7 @@ class Orchestrator:
         accept = next((one for one in changes if isinstance(one, AcceptVideo)), None)
         if accept is None:
             return
-        if not _a_person_decides(spec):
+        if not a_person_decides(spec):
             raise Conflict(videos.NOBODY_ACCEPTS)
         if len(changes) > 1:
             raise Conflict(videos.ACCEPTED_ALONE)
@@ -1648,17 +1653,36 @@ class Orchestrator:
         if self._posting is None:
             return self._held(cycle, data, _NOWHERE)
         allowed = await self._allowed_posts(goal, data)
+        gone = await self._not_said_any_more(goal, data)
         if "post_ids" not in data:
+            if gone is not None:
+                return self._hold_for_posts(cycle, data, gone)
             if allowed is None:
                 return self._ask_anew(cycle, data, NOT_ALLOWED_YET)
             return await self._plan_posts(cycle, goal, data, allowed, self._posting)
         posts = await self._posting.standing(goal, cycle.cycle_id)
+        if gone is not None and posts.some_planned:
+            return self._hold_for_posts(cycle, data, gone)
         why_ask = await self._why_not_allowed(goal, data, posts)
         if why_ask is not None:
             # The mode has become stricter since the yes, or a post that may have been there turned out not to be. The
             # ledger would refuse it in every round. What was sent by then is waited for all the same.
             return self._ask_anew(cycle, data, why_ask)
         return self._after_posts(cycle, data, posts)
+
+    async def _not_said_any_more(self, goal: Goal, data: CycleData) -> str | None:
+        """Why the finished video may not go out as it is, since a claim that it says was turned down or contradicted; and
+        what its owner can do. None when it may. It is kept with the video as well, where `confirm-words` finds it."""
+        production_id = data.get("production_id")
+        if self._videos is None or production_id is None:
+            return None
+        doubts = await StillSaid(self._videos, self._evidence, self._store).doubts(goal.spec, production_id)
+        if not doubts:
+            return None
+        says = " ".join(dict.fromkeys(one.says for one in doubts))
+        if (await self._videos.get(production_id)).doing != says:
+            await self._videos.progress(production_id, says)
+        return says
 
     async def _allowed_posts(self, goal: Goal, data: CycleData) -> PostSubject | None:
         """What the yes was for, as long as it is one that the goal's mode asks for now."""
@@ -1837,6 +1861,9 @@ class Orchestrator:
             step: Step | None = None
             if posts.some_planned and self._beyond_mode(cycle, goal, data):
                 step = self._mode_gone(cycle, data, await self._left_by(cycle))
+            elif posts.some_planned and (gone := await self._not_said_any_more(goal, data)) is not None:
+                if data.get("posts_hold") != gone:
+                    step = self._hold_for_posts(cycle, data, gone)
             elif (why_ask := await self._why_not_allowed(goal, data, posts)) is not None:
                 step = self._ask_anew(cycle, data, why_ask)
             elif "posts_hold" in data and "post_ids" in data:  # otherwise it was parked for another reason, and the owner resumes it
@@ -1948,6 +1975,10 @@ class Orchestrator:
         if gate != "evidence" and await self._was_changed(data):
             # Nobody is asked about what the video no longer is.
             return self._plan_again(cycle, data)
+        gone = await self._not_said_any_more(goal, data) if gate != "evidence" else None
+        if gone is not None:
+            await self._withdraw_left_over(cycle, "")
+            return self._held(cycle, data, _may_not_say(gone))
         extra: Detail = {}
         told: list[NewEvent] = []
         answer: Answer | None = None
@@ -2354,10 +2385,10 @@ class Orchestrator:
         await apply_claim_decision(self._evidence, spec, approval, rejected_ids)
         if by_person:
             await self._approvals.withdraw_what_was_decided(approval, rejected_ids)
-        if approval.status == "cancelled" and approval.reason == CLAIMS_WERE_DECIDED:
+        if approval.status == "cancelled" and approval.reason in ASKED_ANEW:
             return self._to(
                 replace(cycle, pending_approval_id=None), data, state="running", kind="asked_anew",
-                summary=f"{CLAIMS_WERE_DECIDED} Only what is still open is asked again.", detail=detail,
+                summary=ASKED_ANEW[approval.reason], detail=detail,
             )
         listed = subject_claims(approval.subject)
         kept = [c for c in listed if c["claim_id"] not in rejected_ids]
@@ -2569,7 +2600,7 @@ def _short(text: str, limit: int = 80) -> str:
 
 def _is_disputed(claim: ClaimRecord) -> bool:
     """Whether a source contradicts the claim. Such a claim is never put to anybody, and never used."""
-    return claim["verification_status"] == "contradicted" or claim.get("label") == "disputed"
+    return is_disputed(claim["verification_status"], claim.get("label"))
 
 
 def _disputed_view(claim: ClaimRecord) -> DisputedClaim:

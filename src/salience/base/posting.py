@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -23,6 +24,7 @@ from salience.base.holds import Hold, cause_of
 from salience.base.payloads import PostSubject, PostView
 from salience.base.post_words import NO_TITLE, CyclePosts, already_there, in_a_sentence, sources_of, still_there, title_of, when
 from salience.base.store import EvidencePort, utcnow
+from salience.base.said import StillSaid
 from salience.base.studio import Studio, ToolsUnavailable
 from salience.base.timetable import Timetable, next_start
 from salience.posting import rules
@@ -30,10 +32,11 @@ from salience.posting.checks import Problem
 from salience.posting.contracts import Place, PlaceBroken, Post, Shown, WhoCanSee
 from salience.posting.digests import post_digest
 from salience.posting.learning import Opening
-from salience.posting.ledger import InTheWay, Ledger, Row, State, is_replaced
+from salience.posting.ledger import InTheWay, Ledger, Notice, Row, State, is_replaced
+from salience.posting.loans import once
 from salience.posting.outcomes import capital
 from salience.posting.readings import Readings
-from salience.posting.records import KeptChoice, PostRecords
+from salience.posting.records import TAKE_DOWN, KeptChoice, PostRecords
 from salience.posting.sender import Sender
 from salience.studio.files import FileTrouble
 from salience.studio.production import Production, Render
@@ -47,6 +50,8 @@ GOES_ON_BY_ITSELF = "This is looked at every 5 minutes, and once it is mended th
 # What of a place's limits is known before there is a file.
 _KNOWN_BEFORE = frozenset({"min_seconds", "max_seconds", "aspects", "who_can_see"})
 _CALL_SECONDS = 60.0
+# Where the ways on begin in what is said of a line. A post that is there has one of its own.
+_WAYS_ON = re.compile(r" (?:If you answer for|That somebody answers for|Change the line|Otherwise change)")
 
 
 @dataclass(frozen=True)
@@ -179,6 +184,7 @@ class Posting:
         records: PostRecords,
         evidence: EvidencePort,
         studio: Studio | None,
+        said: StillSaid | None = None,
         clock: Callable[[], datetime] = utcnow,
     ) -> None:
         self.places = places
@@ -188,6 +194,7 @@ class Posting:
         self.readings = Readings(ledger, places, records, clock, look=sender.look)
         self._evidence = evidence
         self._studio = studio
+        self._said = said
         self._clock = clock
 
     def name(self, place_id: str) -> str:
@@ -570,6 +577,34 @@ class Posting:
                 continue
             await self.sender.look(row.row_id)
 
+    async def tell_of_claims(self) -> int:
+        """Tell the owner, once for each post that is there, that it says what somebody turned down or a source
+        contradicts by now. Nothing is taken down. Gives how many were told."""
+        told = 0
+        for row in await self.records.live_with_fallen_claims():
+            try:
+                told += await self._tell_of_claims_in(row)
+            except Exception as error:
+                # One post that cannot be looked at keeps none of the others from being told.
+                logger.error("Looking at what a post says failed (%s).", type(error).__name__)
+        return told
+
+    async def _tell_of_claims_in(self, row: Row) -> bool:
+        if self._said is None:
+            return False
+        doubts = await self._said.of_cycle(row.goal_id, row.cycle_id)
+        doubt = next((one for one in doubts if one.why in ("turned_down", "disputed")), None)
+        taken = await self.ledger.take(row.row_id, _CALL_SECONDS, to="look") if doubt is not None else None
+        if doubt is None or taken is None:
+            return False  # nothing to tell, or somebody has it just now and the next round comes to it
+        says = (
+            f"“{row.post.title}” is on {in_a_sentence(self.name(row.place_id))}, and it says what may not be said any "
+            f"more. {_WAYS_ON.split(doubt.says)[0]} It stays there until you take it down: `{TAKE_DOWN}{row.row_id}`."
+        )
+        is_there = taken.state == "live"
+        await self.ledger.save(*once(taken, Notice("post_says_doubtful", says) if is_there else None))
+        return is_there
+
     # --- After a stop
 
     async def after_stop(self, workspace_id: str) -> list[LivePost]:
@@ -581,7 +616,10 @@ class Posting:
         said: dict[State, str] = {
             "live": f"“{row.post.title}” is on {name}. It stays there until you take it down.",
             "delivered": f"{capital(name)} has “{row.post.title}” and is working on it. Taking it down is possible.",
-            "sending": f"“{row.post.title}” was being sent to {name}. Whether it is there is asked until it is known.",
+            "sending": f"“{row.post.title}” is being sent to {name} just now, and that still goes on. Right before the "
+            "post is made it is asked once more whether it may be."
+            if row.under_way
+            else f"“{row.post.title}” was being sent to {name}. Whether it is there is asked until it is known.",
             "removing": f"“{row.post.title}” is being taken down from {name}.",
             "unknown": row.reason or f"It is not known whether “{row.post.title}” is on {name}.",
         }

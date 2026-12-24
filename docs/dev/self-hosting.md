@@ -1,6 +1,6 @@
 # Self-hosting the Salience development stack
 
-Run the fixture API, worker, mock effect provider, PostgreSQL and Temporal on one Docker host with `scripts/self-host.sh`. External effects and real publication are disabled; use fixture data only. Only the API publishes a port, bound to `127.0.0.1`.
+Run the fixture API, worker, mock effect provider, PostgreSQL and Temporal on one Docker host with `scripts/self-host.sh`. This stack is given no paid tool and no place to post, so nothing outside is paid or posted; use fixture data only. The [local stack](#places-to-post) can be given both, and then pays and posts for real after a yes. Only the API publishes a port, bound to `127.0.0.1`.
 
 ## Requirements
 
@@ -160,8 +160,8 @@ Tools on this machine, and programs that name no service, are asked every minute
 - `content base places` says as whom each place posts, or why it cannot be used. Keys are read from the API's environment and are never shown or stored.
 - YouTube and Mastodon have only been tried against stand-ins, never against the real services.
 - `/watch` needs no login. Whoever can reach the API can see the pages that are for everyone, so do not publish its port. Pages for only you ask for the control token.
-- Posts for outside places always wait for a person ([posting](base-contract.md#posting)).
-- **Your own page counts as outside when `OWN_PAGE_ADDRESS` is any other address than this computer's own** (127.0.0.1, `localhost`, `[::1]`), since others can reach it then. Every post there waits for a person, sandbox mode does not allow it, and a goal that does not say who can see it posts for only you.
+- Posts for outside places wait for a person, unless the owner allowed them [ahead of time](base-contract.md#allowing-ahead-of-time) ([posting](base-contract.md#posting)).
+- **Your own page counts as outside when `OWN_PAGE_ADDRESS` is any other address than this computer's own** (127.0.0.1, `localhost`, `[::1]`), since others can reach it then. Every post there needs a person's yes, then or ahead of time, sandbox mode does not allow it, and a goal that does not say who can see it posts for only you.
 - **When your own page moves to a public address, only posts that were allowed for that address are shown there.** Older ones ask for the control token there, like pages for only you. `take-down` works on them all the same. When the page is back at this computer's own address, everything is shown again.
 - The local stack's `up` keeps the places, the folder and an address that somebody chose when it has to start the API again, until `down`. An address that nobody chose follows `API_PORT`, and posts that are there get the new one. What this shell sets counts instead, and a change is said.
 

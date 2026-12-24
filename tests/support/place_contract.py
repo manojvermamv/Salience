@@ -26,7 +26,7 @@ from uuid import uuid4
 from salience.base.contracts import GoalSpec
 from salience.base.store import InMemoryBaseStore
 from salience.posting import rules
-from salience.posting.contracts import Numbers, Place, PlaceBroken, Post, Shown, Standing, Usable
+from salience.posting.contracts import NotAllowedNow, Numbers, Place, PlaceBroken, Post, Shown, Standing, Usable
 from salience.posting.ledger import InMemoryLedger, Notice, Row
 from salience.posting.sender import Sender
 
@@ -140,12 +140,19 @@ class _Seen(logging.Handler):
 class _DictNotes:
     def __init__(self) -> None:
         self.kept: dict[str, str] = {}
+        self.no: NotAllowedNow | None = None
+        self.asked = 0
 
     async def read(self) -> dict[str, str]:
         return dict(self.kept)
 
     async def write(self, name: str, value: str) -> None:
         self.kept[name] = value
+
+    async def may_post(self) -> None:
+        self.asked += 1
+        if self.no is not None:
+            raise self.no
 
 
 class _Watched:
@@ -300,6 +307,24 @@ async def _sent_once(stage: _Stage) -> None:
         for again in (place, await stage.place()):
             await stage.send(again)
             _must(case.posts() == 1, "The same key and notes made a second post within the time the card names.")
+
+
+async def _no_at_the_last_moment(stage: _Stage) -> None:
+    """Told no right before the post is made, a place makes none, and says that none can be there."""
+    place = await stage.place()
+    stage.notes.no = NotAllowedNow(is_over=True)
+    try:
+        await stage.send(place)
+    except NotAllowedNow as no:
+        _must(not no.may_have_sent, "The place says that there may be a post, although it was told not to make one.")
+    else:
+        _must(False, "The place did not ask its notes whether it may still post, so a stop cannot reach it.")
+    await stage.case.finish()
+    _must(stage.case.posts() == 0, "The place made a post after it was told not to.")
+    _must((await stage.look(place)).state != "live", "The place says that a post is there which was never made.")
+    stage.notes.no = None
+    await stage.sent(await stage.place())
+    _must(stage.case.posts() == 1, "After a no at the last moment, a new send did not make one post.")
 
 
 async def _safe_key(stage: _Stage) -> None:
@@ -628,6 +653,7 @@ async def _cuts(make: Make, cases: Cases, *, alike: bool) -> tuple[str, ...]:
 _CHECKS: dict[str, Callable[[_Stage], Awaitable[None]]] = {
     "free calls": _free_calls,
     "sending once": _sent_once,
+    "a no at the last moment": _no_at_the_last_moment,
     "the time a key is safe": _safe_key,
     "live only when it is": _live_when_it_is,
     "the address of a post": _address,

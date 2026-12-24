@@ -10,10 +10,11 @@ from psycopg.types.json import Jsonb
 from salience.base import postgres as base
 from salience.base.postgres import Conn, _lookup, _Postgres, _required, _uuid_or_none
 from salience.base.store import NotFound
+from salience.intelligence.claims import CONTRADICTED, DISPUTED, TURNED_DOWN
 from salience.posting.contracts import Numbers
 from salience.posting.ledger import PUBLISHING, Row, State
 from salience.posting.postgres import _COLUMNS, _row
-from salience.posting.records import WAS_THERE, Choose, KeptChoice, Reading, Tries
+from salience.posting.records import TAKE_DOWN, WAS_THERE, Choose, KeptChoice, Reading, Tries
 
 _CHOICE = """
     cycle_id::text AS cycle_id, number, opening, pace, why, made_at, post_id::text AS post_id, standing, standing_at
@@ -75,6 +76,26 @@ class PostgresPostRecords(_Postgres):
     async def live_since(self, since: datetime) -> list[Row]:
         return await self._posts(
             "WHERE p.state = 'live' AND p.live_at > %(since)s ORDER BY p.live_at, p.id", {"since": since}
+        )
+
+    async def live_with_fallen_claims(self) -> list[Row]:
+        # It starts from the claims that fell, which are few, and reads no video that says none of them.
+        return await self._posts(
+            """
+            JOIN base_cycles c ON c.id = p.cycle_id
+            JOIN base_productions v ON v.cycle_id = c.id AND v.id::text = c.data->>'production_id'
+            WHERE p.state = 'live' AND position(%(take_down)s || p.id::text IN COALESCE(p.told, '')) = 0
+              AND v.id IN (
+                  SELECT said.id FROM claims fell
+                  JOIN base_productions said
+                    ON said.content_program_id = fell.content_program_id AND said.workspace_id = fell.workspace_id
+                  CROSS JOIN LATERAL jsonb_array_elements(said.document->'lines') AS line
+                  WHERE (fell.verification_status = ANY(%(statuses)s) OR fell.provenance->'proof'->>'label' = %(label)s)
+                    AND line->'claim_ids' ? fell.id::text
+              )
+            ORDER BY p.live_at, p.id
+            """,
+            {"take_down": TAKE_DOWN, "statuses": [TURNED_DOWN, CONTRADICTED], "label": DISPUTED},
         )
 
     async def readings(self, post_id: str) -> list[Reading]:

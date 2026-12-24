@@ -133,6 +133,7 @@ class ScriptedPlace:
         self.keys.append(key)
         self.notes_seen.append(await notes.read())
         await notes.write("try", str(len(self.keys)))
+        await notes.may_post()
         return await self._answer("send")
 
     async def look(self, post: Post, key: str, notes: Notes, handle: str | None, since: datetime) -> Standing:
@@ -271,7 +272,7 @@ class PaperPlace:
             raise PlaceBroken("Paper cannot be reached.") from None
         try:
             if made is None:
-                await notes.read()  # Raises when another worker may be at it by now.
+                await notes.may_post()  # Raises after a stop, and when another worker may be at it by now.
                 made = self.service.publish(self.token, post.title, draft=draft)
         except PaperDown:
             raise PlaceBroken("Paper stopped answering.", may_have_sent=True) from None
@@ -322,7 +323,7 @@ class KeyedPaperPlace(PaperPlace):
         super().__init__(service, **{"same_key_seconds": 3000, **card})
 
     async def send(self, post: Post, key: str, notes: Notes) -> Standing:
-        await notes.read()  # Raises when another worker may be at it by now.
+        await notes.may_post()  # Raises after a stop, and when another worker may be at it by now.
         try:
             return self._standing(self.service.publish(self.token, post.title, key=key))
         except PaperDown:

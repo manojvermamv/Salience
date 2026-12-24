@@ -16,7 +16,7 @@ import pytest
 from fastapi import FastAPI
 
 from salience.api.routes.watch import watch_router
-from salience.posting.contracts import PlaceBroken
+from salience.posting.contracts import NotAllowedNow, PlaceBroken
 from salience.posting.places import BUILT_IN
 from salience.posting.places.own_page import OwnPage
 from tests.support.place_services import CutOff, KeptNotes, a_post
@@ -673,3 +673,14 @@ async def test_a_look_after_a_move_gives_no_address_that_shows_nothing(
     made = await place.send(post, "one", KeptNotes())
     found = await moved_to(folder, PUBLIC).look(post, "one", KeptNotes(), made.handle, SINCE)
     assert (found.state, found.address) == ("live", None)
+
+
+@pytest.mark.asyncio
+async def test_told_no_at_the_end_it_shows_no_page_and_leaves_nothing(
+    place: OwnPage, folder: Path, tmp_path: Path
+) -> None:
+    notes = KeptNotes()
+    notes.no = NotAllowedNow(is_over=True)
+    with pytest.raises(NotAllowedNow):
+        await place.send(a_post(tmp_path / "made"), "one", notes)
+    assert pages_in(folder) == [] and list((folder / "unfinished").iterdir()) == []
