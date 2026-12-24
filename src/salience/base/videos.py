@@ -42,6 +42,10 @@ STOOD_STILL = (
 POSTING_NOT_CONNECTED = "Posting is not connected yet; the video is saved."
 ALLOWED_BEFORE = "The plan is the one that was allowed before, so nobody is asked again."
 TURNED_DOWN = "This video was just turned down, so it is not changed. Start a new cycle for another one."
+NOBODY_ANSWERS = (
+    "The words of a line can only be confirmed where a person decides, and in this goal nobody does. Let a person "
+    "decide on its videos, or change the line."
+)
 OWNER_CHANGED = "The owner changed the video, so it is planned again."
 PLANNED_AGAIN = "The video is planned again."
 RESUMING_HELPS = "Resume the cycle to try again."

@@ -545,6 +545,16 @@ async def test_planning_that_is_tried_again_starts_from_the_video_as_it_is() -> 
 
 
 @pytest.mark.asyncio
+async def test_where_nobody_decides_a_confirmation_is_refused_at_once() -> None:
+    env = await build("autonomous")
+    cycle = await env.start()
+    video = await env.video(cycle)
+    with pytest.raises(Conflict, match="only be confirmed where a person decides, and in this goal nobody does"):
+        await env.change(cycle, ConfirmWords(line_id="line-1", text=video.lines[0].text))
+    assert await env.video(cycle) == video
+
+
+@pytest.mark.asyncio
 async def test_a_refused_change_leaves_the_cycle_as_it_is() -> None:
     env, cycle = await ended()
     video = await env.video(cycle)

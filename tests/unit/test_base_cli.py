@@ -4,7 +4,9 @@ import argparse
 import json
 import unicodedata
 from collections.abc import Sequence
+from io import StringIO
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -419,3 +421,36 @@ def test_bad_publish_file_says_what_is_wrong(tmp_path: Path, monkeypatch, capsys
         cli.main(["base", "run", *GOAL_FLAGS, "--publish-json", str(unknown)])
     err = capsys.readouterr().err
     assert "cannot use publish JSON" in err and "bogus" in err and "Traceback" not in err
+
+
+def test_the_words_of_a_line_are_confirmed_after_they_and_all_against_them_were_shown(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = FakeClient()
+    objects = "Line 2 cannot be said as it was changed. It has the number 9. If you answer for these very words, ..."
+    lines = [{"number": 1, "line_id": "line-1", "text": "One."}, {"number": 2, "line_id": "x", "text": "Nine."}]
+    video = SimpleNamespace(production_id="v1", revision=4, lines=lines, doing=objects)
+    sent: list[Any] = []
+    client.get_video = lambda production_id: video  # type: ignore[attr-defined]
+    client.change_video = lambda production_id, **what: sent.append((production_id, what))  # type: ignore[attr-defined]
+
+    def refused(*more: str, answer: str = "") -> str:
+        monkeypatch.setattr("sys.stdin", StringIO(answer))
+        with pytest.raises(SystemExit):
+            _run(["video", "confirm-words", "v1", *more], client)
+        return capsys.readouterr().err
+
+    for answer in ("", "n\n"):
+        shown = refused("2", answer=answer)
+        assert "“Nine.”" in shown and objects in shown and "nothing was confirmed" in shown
+    assert "nothing is said against line 1 just now" in refused("1", "--yes")
+    assert "this video has no line 3" in refused("3", "--yes")
+    assert sent == []
+    monkeypatch.setattr("sys.stdin", StringIO("y\n"))
+    _run(["video", "confirm-words", "v1", "2"], client)
+    _run(["video", "confirm-words", "v1", "2", "--yes"], client)
+    assert "“Nine.”" in capsys.readouterr().err
+    (production_id, what), again = sent
+    (change,) = what["changes"]
+    assert again == (production_id, what) and (production_id, what["expected_revision"]) == ("v1", 4)
+    assert (change.line_id, change.text, change.objection) == ("x", "Nine.", objects)

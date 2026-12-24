@@ -9,6 +9,7 @@ from salience.intelligence.claims import checked_by_person, claim_source, usable
 from salience.studio.bench import Held
 from salience.studio.own_words import LONGEST_LINE, BriefClaim, brief_claim
 from salience.studio.production import Production
+from salience.studio.sites import as_said
 
 
 class _Briefs(Protocol):
@@ -69,11 +70,14 @@ def _told(claim_id: str, claim: Mapping[str, Any], language: str) -> BriefClaim:
     # Worked out now and in this language: what was noted when the claim was found can be out of date.
     told = claim_source(provenance, language) if isinstance(provenance, dict) else {}
     is_named = isinstance(said_by, str)  # `None` is nobody's name
+    name = " ".join(told.get("said_by", "").split())[:200] if is_named else ""
+    spoken = as_said(name, language)
     return brief_claim(
         claim_id,
         claim["text"],
         language,
-        said_by=" ".join(told.get("said_by", "").split())[:200] if is_named else "",
+        said_by=spoken,
+        said_at=name if name != spoken else "",
         said_when=told.get("said_when", "")[:60],
         is_disputed=label == "disputed",
         blames=isinstance(proof, dict) and proof.get("blames") is True,
