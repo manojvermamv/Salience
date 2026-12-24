@@ -146,6 +146,14 @@ async def test_no_film_costs_more_than_a_fixed_number_of_pictures(
     assert not found.good and len(one.asked) == 24 and "after 24 pictures" in found.reason
 
 
+async def test_it_is_said_when_doubt_about_harm_is_what_stood_in_the_way(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    one = Film([(4.0, {}), *[(4.0, {"harm": "unclear"})] * 3, (4.0, NO)])
+    reason = (await judged(tmp_path, monkeypatch, one)).reason
+    assert "3 more scenes show it, but harm in them could not be ruled out." in reason
+
+
 async def test_scenes_that_look_like_one_that_showed_it_come_first(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -166,13 +174,24 @@ async def test_what_fades_into_a_scene_is_cut_off(tmp_path: Path, monkeypatch: p
     assert not (await judged(tmp_path, monkeypatch, one)).good
 
 
-async def test_an_unbroken_scene_that_is_long_enough_is_taken_whole(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_pieces_that_touch_are_one_unbroken_stretch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     one = Film([(4.0, NO), (13.0, {}), (4.0, NO)])
     found = await judged(tmp_path, monkeypatch, one)
-    assert found.good and found.pieces == () and len(one.asked) <= 6
+    assert found.good and found.pieces == () and len(one.asked) <= 14
     assert 4 <= found.start_seconds and found.start_seconds + (found.seconds or 0) <= 17
+    assert "one unbroken stretch" in check(found, "pieces").says
+
+
+async def test_what_comes_right_after_a_good_piece_is_tried_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It is the likeliest to show the same, and the scene goes on without a jump."""
+    one = Film([(4.0, {}), (9.6, {}), (4.0, {}), (4.0, {})])
+    found = await judged(tmp_path, monkeypatch, one)
+    assert found.good
+    ends = [piece.start_seconds + piece.seconds for piece in found.pieces]
+    scenes = [one.scene(piece.start_seconds) for piece in found.pieces]
+    assert len(scenes) == len(set(scenes)), ends  # no scene jumps
 
 
 async def test_what_a_tool_made_stays_one_stretch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -213,6 +232,10 @@ async def test_doubt_about_a_piece_is_a_persons_question(tmp_path: Path, monkeyp
     # Pieces without doubt go first.
     found = await judged(tmp_path, monkeypatch, Film([(4.0, {}), (4.0, doubt), (4.0, {}), (4.0, {})]), decides=True)
     assert found.good and len(found.pieces) == 3
+    # Once those with a doubt fill the shot too, no more than a few others are looked for.
+    one = Film([(4.0, doubt)] * 40)
+    found = await judged(tmp_path, monkeypatch, one, decides=True)
+    assert not found.good and found.seconds and found.seconds >= 11.1 and len(one.asked) <= 16
 
 
 async def test_what_another_shot_shows_is_not_shown_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -227,9 +250,8 @@ async def test_a_long_scene_gives_several_pieces_when_there_is_nothing_else(
 ) -> None:
     one = Film([(9.0, {}), (4.0, {})])
     found = await judged(tmp_path, monkeypatch, one)
-    assert found.good and [one.scene(piece.start_seconds) for piece in found.pieces] == [0, 0, 1]
-    ends = [piece.start_seconds + piece.seconds for piece in found.pieces]
-    assert all(end <= later.start_seconds + 1e-6 for end, later in zip(ends, found.pieces[1:], strict=False))
+    assert found.good and [one.scene(piece.start_seconds) for piece in found.pieces] == [0, 1]
+    assert found.pieces[0].seconds == pytest.approx(8.9) and found.seconds == pytest.approx(12.8)
 
 
 async def test_a_shot_that_four_pieces_cannot_fill_says_so(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
