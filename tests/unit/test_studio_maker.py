@@ -667,7 +667,7 @@ async def test_a_choice_does_not_cover_what_nobody_was_told_of(tmp_path: Path) -
         studio, maker, step = await with_chosen_line(tmp_path / str(number), hears=hears)
         studio.ear.hears = OTHER_NUMBER
         checks, why = await speech_of(maker, step)
-        assert checks["speech_is_the_script"].status == "fail" and "in 14 hours" in str(why)
+        assert checks["speech_is_the_script"].status == "fail" and "“in 40” is heard as “in 14”" in str(why)
 
 
 @pytest.mark.asyncio
