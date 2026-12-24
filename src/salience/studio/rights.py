@@ -33,16 +33,20 @@ def why_not_usable(source: Source, allowed: Collection[Licence]) -> str | None:
 
 
 def credits_of(video: Production, used: Mapping[str, Take]) -> tuple[str, ...]:
-    """One line for each recorded find, with all that its licence asks for, and one for each tool that made parts."""
-    found: list[str] = []
+    """One line for each recorded find, with all that its licence asks for and every shot that shows it, and one for
+    each tool that made parts."""
+    found: dict[str, list[str]] = {}
     made: dict[str, list[str]] = {}
     for part, take in used.items():
         where = _where(video, part)
         if take.source is None:
             made.setdefault(take.tool_name, []).append(where)
         else:
-            found.append(f"{where}: {_credit(take.source)}")
-    return (*found, *(f"{_listed(parts)}: made with {tool}." for tool, parts in made.items()))
+            found.setdefault(_credit(take.source), []).append(where)
+    return (
+        *(f"{_listed(parts)}: {credit}" for credit, parts in found.items()),
+        *(f"{_listed(parts)}: made with {tool}." for tool, parts in made.items()),
+    )
 
 
 def _credit(source: Source) -> str:

@@ -22,7 +22,7 @@ from salience.studio.jobs import (
     until_it_ends,
 )
 from salience.studio.money import NotEnoughLeft
-from salience.studio.production import Production, Take, current_take, recipe
+from salience.studio.production import Piece, Production, Take, current_take, recipe
 from salience.studio.store import Ending
 
 TRIES = 3  # takes for one wish, before a person is asked
@@ -37,6 +37,7 @@ class Verdict:
     seconds: float | None = None
     start_seconds: float = 0
     focus: tuple[float, float] | None = None
+    pieces: tuple[Piece, ...] = ()
     words: tuple[WordTime, ...] = ()
     checks: tuple[Check, ...] = ()
 
@@ -154,6 +155,7 @@ async def keep(step: Step, video: Production, take: Take, job: Job, judge: Judge
             seconds=found.seconds,
             start_seconds=found.start_seconds,
             focus=found.focus,
+            pieces=found.pieces,
             words=found.words,
             checks=found.checks,
             reason=cut_to_a_sentence(found.reason) or None,

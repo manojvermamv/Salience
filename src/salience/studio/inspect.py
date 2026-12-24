@@ -23,6 +23,7 @@ from salience.studio.jobs import cut_to_a_sentence, part_name
 from salience.studio.lettering import DRAWN
 from salience.studio.line_checks import confirmed_words
 from salience.studio.orders import put_off
+from salience.studio.pieces import shared_out
 from salience.studio.production import (
     MUSIC,
     NOBODY_IS_HARMED,
@@ -172,22 +173,26 @@ def _finding(name: str, good: bool | None, says: str, by: str = "studio") -> Che
 
 
 async def _shots(step: Step, assembly: Assembly, path: Path, folder: Path) -> tuple[list[Check], dict[int, list[Seen]]]:
-    """Whether every shot shows what was wanted for it where it is now, cropped and joined, and every required action
-    is seen. Also all that was looked at for that, by the number of the shot."""
+    """Whether every shot shows what was wanted for it where it is now, each piece of it, cropped and joined, and every
+    required action is seen. Also all that was looked at for that, by the number of the shot."""
     fps, seen = assembly.laid.places.fps, dict[int, list[Seen]]()
     places = {place.shot_id: place for place in assembly.laid.places.shots}
 
     async def shows(shot: Shot, wanted: str) -> bool | None:
         place = places[shot.shot_id]
-        start, length = place.start_frame / fps, place.frames / fps
-        to = folder / shot.shot_id
-        # Its own captions are in these pictures. Foreign lettering was looked for in the clips.
-        # What may be harm is told further on.
-        proof = await prove(
-            step, assembly.video, path, start, length, wanted, to, may_be_lettered=True, may_be_doubtful=True
-        )
-        seen.setdefault(assembly.video.shots.index(shot) + 1, []).extend(proof.seen)
-        return proof.shows
+        take, start, to = assembly.takes[shot_part(shot.shot_id)], place.start_frame, folder / shot.shot_id
+        told: list[bool | None] = []
+        for _, frames in shared_out(take, place.frames, fps):
+            begins, lasts = start / fps, frames / fps
+            start += frames
+            # Its own captions are in these pictures: foreign lettering was looked for in the clips. What may be harm is
+            # told further on.
+            proof = await prove(
+                step, assembly.video, path, begins, lasts, wanted, to, may_be_lettered=True, may_be_doubtful=True
+            )
+            seen.setdefault(assembly.video.shots.index(shot) + 1, []).extend(proof.seen)
+            told.append(proof.shows)
+        return False if False in told else None if None in told else True
 
     each = {}
     for number, shot in enumerate(assembly.video.shots, 1):

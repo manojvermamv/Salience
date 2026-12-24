@@ -20,6 +20,7 @@ from salience.studio.files import FileLost, NoRoom
 from salience.studio.jobs import part_name
 from salience.studio.lettering import DRAWN, Shown, drawn_in, letter
 from salience.studio.orders import made_already
+from salience.studio.pieces import shared_out
 from salience.studio.production import MUSIC, Production, Render, Take, current_take, line_part, shot_part
 from salience.studio.rights import credits_of, used_takes
 from salience.studio.shoot import seconds_of
@@ -143,20 +144,25 @@ async def edit_list(step: Step, assembly: Assembly, folder: Path) -> EditList:
     video, laid = assembly.video, assembly.laid
     joins = {shot.shot_id: shot.join for shot in video.shots}
     shots = []
-    for place in laid.places.shots:
+    for number, place in enumerate(laid.places.shots, 1):
         take = assembly.takes[shot_part(place.shot_id)]
         assert take.file_sha256 is not None
-        shots.append(
-            CutShot(
-                clip=await _file_of(step, video, take),
-                clip_sha256=take.file_sha256,
-                start_seconds=take.start_seconds,
-                frames=place.frames,
-                focus=take.focus or (0.5, 0.5),
-                join=joins[place.shot_id],
-                join_frames=_JOIN_FRAMES[joins[place.shot_id]],
+        clip = await _file_of(step, video, take)
+        for at, (piece, frames) in enumerate(shared_out(take, place.frames, laid.places.fps)):
+            # The shot's own join leads into its first piece. Within a shot one follows the other with a plain cut.
+            join = "cut" if at else joins[place.shot_id]
+            shots.append(
+                CutShot(
+                    clip=clip,
+                    clip_sha256=take.file_sha256,
+                    start_seconds=piece.start_seconds,
+                    frames=frames,
+                    focus=piece.focus,
+                    join=join,
+                    join_frames=_JOIN_FRAMES[join],
+                    number=number,
+                )
             )
-        )
     speech = []
     for line in laid.places.lines:
         sound = await _file_of(step, video, assembly.takes[line_part(line.line_id)])

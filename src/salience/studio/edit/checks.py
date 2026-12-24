@@ -56,7 +56,7 @@ async def check_master(media: Media, path: Path, edit: EditList) -> tuple[Check,
         _exact_length(len(small), heard.seconds if heard else 0.0, edit),
         loudness,
         _not_black(small, planned, edit.frame.fps),
-        _clean_joins(small, planned, {at for item in edit.lettering for at in edit.shown(item)}, edit.frame.fps),
+        _clean_joins(small, planned, {at for item in edit.lettering for at in edit.shown(item)}, edit),
         speech,
     )
 
@@ -149,12 +149,13 @@ def _not_black(small: Sequence[bytes], joins: Sequence[_Planned], fps: int) -> C
     )
 
 
-def _clean_joins(small: Sequence[bytes], joins: Sequence[_Planned], lettered: Set[int], fps: int) -> Check:
+def _clean_joins(small: Sequence[bytes], joins: Sequence[_Planned], lettered: Set[int], edit: EditList) -> Check:
     """Whether the picture changes only once at each join, at the very picture that was planned.
 
     A stray picture of another scene, or a black one, makes it change a second time a moment earlier or later. On the
     pictures in `lettered`, lettering comes or goes, which is a sudden change as well.
     """
+    fps = edit.frame.fps
     steps = [0.0, *(change(one, other) for one, other in pairwise(small))]
     ends = [0, *(join.at for join in joins), len(small)]
     flashes = []
@@ -166,13 +167,18 @@ def _clean_joins(small: Sequence[bytes], joins: Sequence[_Planned], lettered: Se
             _jumps([steps[at] for at in side if at not in lettered], [steps[at] for at in near if at not in lettered])
             for side, near in ((before, before[-_NEAR:]), (after, after[:_NEAR]))
         ):
-            flashes.append(f"where shot {number + 1} begins, after {join.at / fps:.1f} seconds")
+            flashes.append(f"where {_which(edit, number)} begins, after {join.at / fps:.1f} seconds")
     return verdict(
         "clean_joins",
         not flashes,
         "Every shot follows the one before without a flash.",
         f"The picture flashes {'; '.join(flashes[:5])}.",
     )
+
+
+def _which(edit: EditList, at: int) -> str:
+    number = edit.number_of(at)
+    return f"another piece of shot {number}" if number == edit.number_of(at - 1) else f"shot {number}"
 
 
 def _jumps(side: Sequence[float], near: Sequence[float]) -> bool:

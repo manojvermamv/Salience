@@ -256,6 +256,14 @@ def recipe(production: Production, part: str) -> str:
 # --- What was tried
 
 
+class Piece(_Model):
+    """A stretch of a film that a shot shows. `focus` is what matters in the picture, from 0 to 1 across and down."""
+
+    start_seconds: float = Field(ge=0)
+    seconds: float = Field(gt=0)
+    focus: tuple[float, float] = (0.5, 0.5)
+
+
 class Take(_Model):
     """One attempt at one part, and one start of a tool. `take_id` is the key the tool is given.
 
@@ -290,6 +298,9 @@ class Take(_Model):
     seconds: float | None = Field(default=None, ge=0)  # how much of the file can be used, from `start_seconds` on
     start_seconds: float = Field(default=0, ge=0)
     focus: tuple[float, float] | None = None  # what matters in the picture, from 0 to 1 across and down
+    # Several stretches of its file, in the order of the film, which the edit puts one after the other. Empty for one
+    # alone, which the three above tell. Then `seconds` is all of them together, and the others are of the first.
+    pieces: tuple[Piece, ...] = ()
     words: tuple[WordTime, ...] = ()
     source: Source | None = None
     checks: tuple[Check, ...] = ()
@@ -305,6 +316,12 @@ class Take(_Model):
         if self.unfinished == (self.charged_micros is not None):
             raise ValueError("a take has a charge when it has ended, and not before")
         return self
+
+    @property
+    def stretches(self) -> tuple[Piece, ...]:
+        """What a shot shows of its file, one stretch or several."""
+        focus = self.focus or (0.5, 0.5)
+        return self.pieces or (Piece(start_seconds=self.start_seconds, seconds=self.seconds or 1, focus=focus),)
 
     @property
     def paid(self) -> bool:
