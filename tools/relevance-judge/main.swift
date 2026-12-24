@@ -56,7 +56,7 @@ let describe = " Answer with one short sentence that says what the topic is, and
 // refuse half of the articles about the topic, for not fitting the plan.
 let nameKind = """
   You are given a name and what it means. Answer with only the kind of thing it is, in one to four words, without any \
-  details.
+  details. For a country, a city or another place, add where it lies, such as: a city in Kenya.
   """
 
 let compare = """
@@ -142,7 +142,7 @@ func definition(of name: String, plan: String, program: String) async -> Definit
 /// What kind of thing the topic is, or nil when the answer is no kind: a sentence may be a refusal.
 func kind(of name: String, meaning: String) async -> String? {
   let answer = await inTime { try await askInWords(nameKind, "Name: \(name)\nMeaning: \(meaning)") }
-  guard let answer, (1...5).contains(answer.split(separator: " ").count) else { return nil }
+  guard let answer, (1...6).contains(answer.split(separator: " ").count) else { return nil }
   return answer
 }
 
@@ -193,6 +193,21 @@ func mayName(_ topic: String, in title: String) -> Bool {
     || (wanted.count == 1 && wanted[0].count > 2 && found.joined(separator: " ").contains(wanted[0]))
 }
 
+/// The numbers in a text that tell the members of a series apart: "3", "787", "S26", and "II" as "2".
+func seriesNumbers(_ text: String) -> Set<String> {
+  let roman = ["I": "1", "II": "2", "III": "3", "IV": "4", "V": "5", "VI": "6", "VII": "7", "VIII": "8", "IX": "9", "X": "10"]
+  let words = text.split { !$0.isLetter && !$0.isNumber }.map(String.init)
+  return Set(words.compactMap { roman[$0] ?? ($0.contains(where: \.isNumber) ? $0.lowercased() : nil) })
+}
+
+/// Whether an article shows none of the number that belongs to the topic's name. It is then about another member of the
+/// series, or nobody can tell: the model takes Chandrayaan-2 and Falcon Heavy for Chandrayaan-3 and Falcon 9. The text
+/// counts only for a title without numbers, because news of one member often mentions the others.
+func lacksNumber(of topic: String, title: String, text: String) -> Bool {
+  let shown = seriesNumbers(title)
+  return !seriesNumbers(topic).isSubset(of: shown.isEmpty ? seriesNumbers(text) : shown)
+}
+
 let started = ContinuousClock.now
 let arguments = CommandLine.arguments.dropFirst()
 if arguments == ["--check"] {
@@ -239,6 +254,7 @@ for (index, source) in request.sources.enumerated() {
   let first: Article?
   var verdict = "not_about"
   if mayName(name, in: title) {
+    guard !lacksNumber(of: name, title: title, text: text) else { continue }
     // With the name, the model tells the topic from its rivals and from other versions of it. Without it, it tells the
     // topic from its namesakes, but only as well as it knows the kind. So a no to the kind alone shows nothing.
     first = await answer(compareNamed, "Topic: \(name)\n\n\(article)")

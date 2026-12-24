@@ -471,6 +471,60 @@ RIVALS = {
             ),
         ],
     ),
+    # Less famous series, which the model alone takes for one another.
+    "Chandrayaan-3": (
+        "People cheer in a control room as a lander touches down.",
+        [
+            (
+                "How Chandrayaan-3 found sulphur near the Moon's south pole",
+                "The Indian rover fired a laser at the soil and read the light that came back.",
+            ),
+            (
+                "A year after Chandrayaan-3: what the lander still tells us",
+                "Its small mirror helps craft in orbit to find their place above the Moon.",
+            ),
+        ],
+        [
+            (
+                "Chandrayaan-2 orbiter starts its seventh year",
+                "India's craft still maps the Moon, though its lander was lost in 2019.",
+            ),
+            (
+                "Chandrayaan-4 will bring back soil from the Moon",
+                "The Indian space agency plans to join five modules in orbit for the trip.",
+            ),
+        ],
+    ),
+    "Falcon 9": (
+        "A tall rocket comes back and lands on a ship.",
+        [
+            (
+                "Falcon 9 lands for the five hundredth time",
+                "The first stage came down on a ship off the coast of Florida.",
+            ),
+        ],
+        [
+            (
+                "Falcon Heavy lifts a weather satellite for NOAA",
+                "SpaceX's larger rocket sent two of its three boosters back to land.",
+            ),
+        ],
+    ),
+    "Georgia": (
+        "A shepherd drives his flock through a high Caucasus pass.",
+        [
+            (
+                "Georgia opens a new road over the Caucasus",
+                "The tunnel cuts the trip from Tbilisi to the ski villages by an hour.",
+            ),
+        ],
+        [
+            (
+                "Peach harvest is late in Georgia",
+                "Growers south of Macon blame a cold April for the small fruit.",
+            ),
+        ],
+    ),
 }
 
 
@@ -598,13 +652,25 @@ def series(judge) -> dict[str, tuple[list[str], list[str]]]:
 
 def test_most_texts_that_use_a_short_name_are_about_the_thing(series):
     about = [verdict for on_topic, _ in series.values() for verdict in on_topic]
-    assert len(about) == 13
-    assert about.count("about") >= 11
+    assert len(about) == 17
+    assert about.count("about") >= 14
 
 
 @pytest.mark.parametrize("topic", RIVALS)
 def test_another_of_its_kind_or_series_is_not_about_it(topic, series):
     assert "about" not in series[topic][1]
+
+
+@pytest.mark.xfail(strict=True, reason="The on-device model takes the governor of the US state for news of the country.")
+def test_two_places_with_one_name_are_told_apart_by_what_is_in_them(judge):
+    texts = [
+        (
+            "Georgia's governor signs a tax cut",
+            "The law passed the statehouse in Atlanta last week and takes effect in July.",
+        )
+    ]
+    report = ask(judge, "Georgia", RIVALS["Georgia"][0], texts)
+    assert report["verdicts"][0]["verdict"] != "about"
 
 
 def test_the_plan_shows_what_a_topic_means(judge):
