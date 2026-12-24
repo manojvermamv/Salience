@@ -104,9 +104,12 @@ class Film:
         return self._put_together(both) if _seconds(both) >= self._needed else self._not_enough()
 
     def _with_doubtful(self) -> list[Verdict]:
-        """Only a person can answer for those with a doubt, so they come in where the others are not enough."""
-        most = _MOST_PIECES - len(self._good)
-        return [*self._good, *sorted(self._doubtful, key=lambda one: -(one.seconds or 0))[:most]]
+        """Only a person can answer for those with a doubt, so no more of them come in than are needed."""
+        both = list(self._good)
+        for one in sorted(self._doubtful, key=lambda one: -(one.seconds or 0)):
+            if len(both) < _MOST_PIECES and _seconds(both) < self._needed:
+                both.append(one)
+        return both
 
     def _may_go_on(self) -> bool:
         most = _MOST_PICTURES if True in self._answers.values() else _MOST_IN_VAIN
@@ -118,13 +121,14 @@ class Film:
         """The place that is most likely to show it: one that looks like one that did, or else unlike those that did
         not. The first is one that many others look like, since a film comes back to what it is about. What would leave
         too much for the pieces after it is not tried."""
-        slots, missing = _MOST_PIECES - len(self._good), self._needed - _seconds(self._good)
+        proved = [*self._good, *self._doubtful]
+        have = proved if len(proved) < _MOST_PIECES else self._good
+        slots, missing = _MOST_PIECES - len(have), max(SHORTEST_PIECE, self._needed - _seconds(have))
         # What still fills the shot when all after it are as long as can be.
         fits = [place for place in self._left if place.seconds + (slots - 1) * LONGEST_PIECE >= missing]
         if not fits:
             return None
         fair = min(LONGEST_PIECE, missing / math.ceil(missing / LONGEST_PIECE))
-        proved = [*self._good, *self._doubtful]
         edges = [edge for one in proved for edge in (one.start_seconds, one.start_seconds + (one.seconds or 0))]
 
         def unlike(one: _Place, other: _Place) -> float:
@@ -154,7 +158,7 @@ class Film:
             found = await self._proved(place, rest[0], rest[1] - rest[0]) if is_enough else None
         if found is not None and found.good:
             self._good.append(found)
-        elif found is not None and is_a_doubt(found.checks, found.reason):
+        elif found is not None and self._wish.step.a_person_decides and is_a_doubt(found.checks, found.reason):
             self._doubtful.append(found)
 
     async def _proved(self, place: _Place, start: float, length: float) -> Verdict | None:
