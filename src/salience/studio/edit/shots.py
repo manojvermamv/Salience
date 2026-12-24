@@ -13,7 +13,7 @@ import re
 import time
 from collections.abc import Callable
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from secrets import token_hex
 
@@ -39,6 +39,9 @@ _KEPT = re.compile(r"[0-9a-f]{64}-(\d+)-(\d+)-(\d+)-(\d+)-([0-9a-f]{64})\.mp4")
 HD_COLOURS = "setsar=1,setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709"
 
 
+_BLUR, _DARK = 0.05, 0.42  # of the copy behind a whole picture: a share of its width, and of its brightness
+
+
 @dataclass(frozen=True)
 class Cut:
     """A kept file and what is in it, in pictures: some to skip, spare ones, the shot's own, and spare ones again.
@@ -58,8 +61,22 @@ async def cut_shot(
     media: Media, shot: CutShot, frame: Frame, cache: Path, on_progress: Callable[[float], None] | None = None
 ) -> Cut:
     """The shot at the video's size and rate, from `cache` when it is there. Raises FileRefused for an unfit clip."""
+    cut = await _cut_or_kept(media, shot, frame, cache, on_progress)
+    if shot.proved is None:
+        return cut
+    begins, ends = shot.proved
+    before = min(cut.before, max(0, int((shot.start_seconds - begins) * frame.fps + 1e-3)))
+    after = min(cut.after, max(0, int((ends - shot.start_seconds) * frame.fps + 1e-3) - cut.own))
+    return replace(cut, skip=cut.skip + cut.before - before, before=before, after=after)
+
+
+async def _cut_or_kept(
+    media: Media, shot: CutShot, frame: Frame, cache: Path, on_progress: Callable[[float], None] | None
+) -> Cut:
     decides = [_MADE_AS, shot.clip_sha256, round(shot.start_seconds * 1e6), shot.frames]
     decides += [round(place * 1e6) for place in shot.focus]
+    if shot.framing != "fill":  # so that cuts from before there were others stay valid
+        decides += [shot.framing, *([shot.top] if shot.top is not None else [])]
     recipe = hashlib.sha256(json.dumps([*decides, frame.width, frame.height, frame.fps]).encode()).hexdigest()
     kept = await asyncio.to_thread(_kept, cache, recipe)
     if kept is not None:
@@ -105,18 +122,59 @@ async def _cut(
     begins = max(0.0, shot.start_seconds - before / frame.fps)
     lines = await mend_lines(media, clip, shot.clip, begins, wanted / frame.fps)
     inputs, stretched = stretch(clip, shot.clip, begins, wanted, frame.fps, first=lines)
-    size = f"scale={frame.width}:{frame.height}:flags=lanczos{clip.colours}:out_color_matrix=bt709:out_range=tv"
-    look = f"{stretched},{_crop(clip.facts, frame, shot.focus)},{size},format=yuv420p,{HD_COLOURS},{SCENES}"
+    shown = as_shown(clip, frame, shot.focus) if shot.framing == "fill" else shown_whole(clip, frame, shot.top)
+    look = f"{stretched},{shown},{SCENES}"
     hard = 120 + clip.facts.seconds + 30 * wanted / frame.fps
     save = ["-map", "0:V:0", "-vf", look, *_ENCODE, "-g", str(frame.fps), "-map_metadata", "-1", "-bitexact"]
     ran = await media.run(["-xerror", *inputs, *save, out], hard_seconds=hard, on_progress=on_progress)
     return before, ran.frames, ran.said
 
 
-def _crop(clip: ClipFacts, frame: Frame, focus: tuple[float, float]) -> str:
-    """The largest part of the clip's picture with the video's shape, as near to what matters as it can be."""
+def kept_share(clip: ClipFacts, frame: Frame) -> tuple[float, float]:
+    """How much of the clip's picture a video keeps, across and down: the largest part that has the video's shape."""
     wide = min(1.0, frame.width / frame.height * clip.height / clip.width)
     high = min(1.0, frame.height / frame.width * clip.width / clip.height)
+    return wide, high
+
+
+def as_shown(clip: Track, frame: Frame, focus: tuple[float, float]) -> str:
+    """The filters that make a clip's picture into the video's: its part, its size and its colours. The eye is shown
+    what these make too, in a smaller frame, so that it judges what will be seen."""
+    return f"{crop_at(clip.facts, frame, focus)},{sized(clip, frame.width, frame.height)}"
+
+
+def whole_size(clip: ClipFacts, frame: Frame) -> tuple[int, int]:
+    """How large all of a clip's picture is in a video that shows it whole."""
+    wide, high = kept_share(clip, frame)  # what does not fit across makes it less high, and the other way round
+    return 2 * round(frame.width * high / 2), 2 * round(frame.height * wide / 2)
+
+
+def shown_whole(clip: Track, frame: Frame, top: int | None = None) -> str:
+    """The filters that show all of a clip's picture in the middle, or with its first line at `top`, over an enlarged,
+    soft and dark copy of itself that fills the frame. So nothing is lost, and nothing but the picture itself draws
+    the eye."""
+    width, height = whole_size(clip.facts, frame)
+    # The copy is blurred while it is small, which takes a fraction of the time and looks the same.
+    small = Frame(max(2, 2 * round(frame.width / 16)), max(2, 2 * round(frame.height / 16)))
+    fills = f"crop='min(iw,ih*{frame.width}/{frame.height})':'min(ih,iw*{frame.height}/{frame.width})'"
+    soft = f"scale={small.width}:{small.height}:flags=area,gblur=sigma={_BLUR * small.width:.2f}"
+    dark = f"lutyuv=y=16+(val-16)*{_DARK}"
+    return (
+        f"{sized(clip, width, height)},split[front][copy];"
+        f"[copy]{fills},{soft},{dark},scale={frame.width}:{frame.height}:flags=bicubic,setsar=1[behind];"
+        f"[behind][front]overlay=(W-w)/2:{'(H-h)/2' if top is None else top}:format=yuv420,format=yuv420p,{HD_COLOURS}"
+    )
+
+
+def sized(clip: Track, width: int, height: int) -> str:
+    """The filters that give a clip's picture its size and the colours of the video, whatever it says of its own."""
+    size = f"scale={width}:{height}:flags=lanczos{clip.colours}:out_color_matrix=bt709:out_range=tv"
+    return f"{size},format=yuv420p,{HD_COLOURS}"
+
+
+def crop_at(clip: ClipFacts, frame: Frame, focus: tuple[float, float]) -> str:
+    """The filter for that part, as near to what matters as it can be."""
+    wide, high = kept_share(clip, frame)
     left = min(max(0.0, focus[0] - wide / 2), 1 - wide)
     top = min(max(0.0, focus[1] - high / 2), 1 - high)
     # In shares, because the stored picture can have other numbers than the shown one.

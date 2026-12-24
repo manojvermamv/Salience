@@ -11,7 +11,7 @@ import hashlib
 import json
 import math
 import unicodedata
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from fractions import Fraction
@@ -47,6 +47,8 @@ Phrase = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, m
 Search = Annotated[tuple[Phrase, ...], Field(max_length=6)]
 Wanted = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=400)]
 NOBODY_IS_HARMED = "nobody_is_harmed"  # the check of whether a clip has anything that must not be shown
+HARM_IN_DOUBT = "It cannot be ruled out that someone is hurt in it, or that it shows something shocking."
+FROM_HERE = "kept-"  # how the job number of a take begins that no tool was asked for, as its film was here already
 SAYS_THE_WORDS = "says_the_words"  # the check of whether a line's take is heard as it was written
 Spoken = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=600)]
 Note = Annotated[str, StringConstraints(strip_whitespace=True, max_length=400)]
@@ -258,6 +260,22 @@ def recipe(production: Production, part: str) -> str:
 # --- What was tried
 
 
+Framing = Literal["fill", "whole"]
+
+
+class Piece(_Model):
+    """A stretch of a film that a shot shows. `focus` is what matters in the picture, from 0 to 1 across and down.
+
+    `framing` is how a picture of another shape than the video's is shown: "fill" cuts off what is too much around the
+    focus, and "whole" shows all of it over a dark and blurred copy of itself.
+    """
+
+    start_seconds: float = Field(ge=0)
+    seconds: float = Field(gt=0)
+    focus: tuple[float, float] = (0.5, 0.5)
+    framing: Framing = "fill"
+
+
 class Take(_Model):
     """One attempt at one part, and one start of a tool. `take_id` is the key the tool is given.
 
@@ -292,6 +310,9 @@ class Take(_Model):
     seconds: float | None = Field(default=None, ge=0)  # how much of the file can be used, from `start_seconds` on
     start_seconds: float = Field(default=0, ge=0)
     focus: tuple[float, float] | None = None  # what matters in the picture, from 0 to 1 across and down
+    # Several stretches of its file, in the order of the film, which the edit puts one after the other. Empty for one
+    # alone that fills the picture, which the three above tell. Then `seconds` is all of them together, and the others are of the first.
+    pieces: tuple[Piece, ...] = ()
     words: tuple[WordTime, ...] = ()
     source: Source | None = None
     checks: tuple[Check, ...] = ()
@@ -307,6 +328,12 @@ class Take(_Model):
         if self.unfinished == (self.charged_micros is not None):
             raise ValueError("a take has a charge when it has ended, and not before")
         return self
+
+    @property
+    def stretches(self) -> tuple[Piece, ...]:
+        """What a shot shows of its file, one stretch or several."""
+        focus = self.focus or (0.5, 0.5)
+        return self.pieces or (Piece(start_seconds=self.start_seconds, seconds=self.seconds or 1, focus=focus),)
 
     @property
     def paid(self) -> bool:
@@ -339,6 +366,12 @@ class Render(_Model):
     made_at: datetime
 
 
+def is_unchanged(one: Production, other: Production) -> bool:
+    """Whether two copies are the same video. How far its making is tells nothing about that."""
+    progress = {"doing": other.doing, "progress_at": other.progress_at}
+    return one.model_copy(update=progress) == other
+
+
 def current_take(production: Production, part: str, takes: Sequence[Take], *, at_least: float = 0) -> Take | None:
     """The take that counts for a part now, or None when it has to be made.
 
@@ -364,10 +397,66 @@ def current_take(production: Production, part: str, takes: Sequence[Take], *, at
 def is_only_doubtful(take: Take) -> bool:
     """Whether a clip was refused for nothing but that harm in it could not be ruled out. A person who looks at it can
     tell. What the eye did see is no question for anyone."""
-    harm = next((check for check in take.checks if check.name == NOBODY_IS_HARMED), None)
-    # The reason is what weighs most, and a doubt weighs least. So nothing else can be wrong with it.
-    is_all = harm is not None and harm.status == "not_checked" and harm.says == take.reason
+    is_all = is_a_doubt(take.checks, take.reason)
     return take.state == "refused" and is_all and take.seconds is not None and take.file_sha256 is not None
+
+
+def is_a_doubt(checks: Sequence[Check], reason: str | None) -> bool:
+    """Whether nothing but a doubt about harm speaks against a clip with these checks, refused for this reason."""
+    harm = next((check for check in checks if check.name == NOBODY_IS_HARMED), None)
+    # The reason is what weighs most, and a doubt weighs least. So nothing else can be wrong with it.
+    return harm is not None and harm.says == reason and (harm.status == "not_checked" or reason == HARM_IN_DOUBT)
+
+
+def has_harm(take: Take) -> bool:
+    """Whether harm was seen in its film. A doubt is about one picture and the eye that had it, and says nothing of
+    the film. It was once kept as a no."""
+    return any(
+        check.name == NOBODY_IS_HARMED and check.status == "fail" and check.says != HARM_IN_DOUBT
+        for check in take.checks
+    )
+
+
+def harm_was_seen(take: Take, takes: Sequence[Take]) -> bool:
+    """Whether harm was seen in the file or the film of a take, by any eye and for whichever part."""
+
+    def is_same(other: Take) -> bool:
+        if take.source is not None and other.source is not None and take.source.item == other.source.item:
+            return True
+        return other.file_sha256 is not None and other.file_sha256 == take.file_sha256
+
+    return has_harm(take) or any(has_harm(one) for one in takes if is_same(one))
+
+
+def notes_on_harm(production: Production, used: Mapping[str, Take], takes: Sequence[Take]) -> list[str]:
+    """What whoever says yes has to know of shots whose film turned out to have harm in it. The clip itself was found
+    free of it, or a person took it, so it stays. `used` are the takes by their parts."""
+    parts_ = [(number, used.get(shot_part(shot.shot_id))) for number, shot in enumerate(production.shots, 1)]
+    return [
+        f"Harm was seen in the film that shot {number} is from. Look at the shot again before you say yes."
+        for number, take in parts_
+        if take is not None and harm_was_seen(take, takes)
+    ]
+
+
+def is_a_clear_no(check: Check) -> bool:
+    """Whether an eye said that a picture shows something else, is drawn, or has harm in it. A look that ended at a
+    limit, and what was only measured, say no such thing."""
+    is_told = check.name in ("shows_what_was_asked", "is_filmed", NOBODY_IS_HARMED)
+    return is_told and check.by == "eye" and check.status == "fail" and check.says != HARM_IN_DOUBT
+
+
+def was_turned_down(take: Take, takes: Sequence[Take]) -> bool:
+    """Whether a later look at the same file, for the same wish, ended in a clear no. `takes` are in the order in which
+    they were claimed."""
+    later = takes[next((at for at, one in enumerate(takes, 1) if one.take_id == take.take_id), len(takes)) :]
+    wish = (take.part, take.recipe, take.file_sha256)
+    return any(
+        is_a_clear_no(check)
+        for one in later
+        if (one.part, one.recipe, one.file_sha256) == wish and one.state == "refused"
+        for check in one.checks
+    )
 
 
 def says_other_words(line: Line, take: Take) -> bool:
@@ -547,7 +636,7 @@ def _changed(production: Production, change: Change, takes: Sequence[Take]) -> P
             new = {"note": change.note, "redone": shot.redone + 1, "chosen": None}
             return _with_shot(production, shot.model_copy(update=new))
         case ChooseTake():
-            return _with_choice(production, _take(takes, change.take_id))
+            return _with_choice(production, _take(takes, change.take_id), takes)
         case LockShot():
             shot = _shot(production, change.shot_id)
             if not change.locked:
@@ -661,11 +750,15 @@ def _reshaped(production: Production, shot: Shot, change: SetShot) -> Shot:
     return shot.model_copy(update=new)
 
 
-def _with_choice(production: Production, take: Take) -> Production:
+def _with_choice(production: Production, take: Take, takes: Sequence[Take]) -> Production:
+    if harm_was_seen(take, takes):
+        raise ChangeRefused("Harm was seen in that clip, so it cannot be chosen.")
     failed = {check.name for check in take.checks if check.status == "fail"}
     # A transcriber can mishear a good line, and a person who listened to it knows better.
     was_misheard = take.state == "refused" and failed == {SAYS_THE_WORDS}
     a_person_may = was_misheard or is_only_doubtful(take)
+    if is_only_doubtful(take) and was_turned_down(take, takes):
+        raise ChangeRefused("An eye that looked at that clip again turned it down, so it cannot be chosen.")
     if take.state == "refused" and not a_person_may:
         raise ChangeRefused("That take did not pass its checks, so it cannot be chosen.")
     if take.state != "ready" and not a_person_may:

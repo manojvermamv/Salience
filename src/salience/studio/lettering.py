@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from salience.studio.bench import Step, Trouble
 from salience.studio.contracts import Check, TitleCard, TitlesOrder
@@ -32,13 +33,16 @@ class Shown:
 
     text: str
     piece: Lettering
+    role: Literal["caption", "headline"] = "caption"
 
 
 async def letter(
     step: Step, video: Production, captions: Sequence[Cue], frame: Frame, folder: Path
 ) -> tuple[Shown, ...]:
     """The headline and every caption as a picture. One in which nothing is drawn is refused."""
-    shown = [(TitleCard(text=cue.text, role="caption"), cue.start_ms, cue.end_ms) for cue in captions]
+    shown: list[tuple[TitleCard, int, int]] = [
+        (TitleCard(text=cue.text, role="caption"), cue.start_ms, cue.end_ms) for cue in captions
+    ]
     if video.headline:
         end = min(_HEADLINE_MS, video.intent.duration_seconds * 1000)
         shown.insert(0, (TitleCard(text=video.headline, role="headline"), 0, end))
@@ -55,12 +59,15 @@ async def letter(
     for card, path in made.items():
         if not 0 < await _covered(step.media, path, folder) < _MOST_COVERED:
             raise Trouble(f"The tool that letters captions drew nothing for “{shortened(card.text, 100)}”.")
-    return tuple(Shown(card.text, Lettering(made[card], start, end)) for card, start, end in shown)
+    return tuple(
+        Shown(card.text, Lettering(made[card], start, end), "headline" if card.role == "headline" else "caption")
+        for card, start, end in shown
+    )
 
 
 async def _covered(media: Media, card: Path, folder: Path) -> float:
     """The share of a card on which something is drawn."""
-    drawn = await _grey(media, _opened(card), f"[0:V:0]{_ALPHA}", folder)
+    drawn = await grey(media, opened(card), f"[0:V:0]{_ALPHA}", folder)
     return sum(drawn) / 255 / max(1, len(drawn))
 
 
@@ -93,17 +100,17 @@ async def _change(media: Media, picture: Path, card: Path, folder: Path) -> floa
         "[laid][there]blend=all_mode=difference,format=gray[differs];"
         "[mask]alphaextract,format=gray[covers];[differs][covers]vstack"
     )
-    both = await _grey(media, [*_opened(picture), *_opened(card)], graph, folder)
+    both = await grey(media, [*opened(picture), *opened(card)], graph, folder)
     half = len(both) // 2
     return 255 * sum(both[:half]) / max(1, sum(both[half:]))
 
 
-def _opened(picture: Path) -> list[str | Path]:
+def opened(picture: Path) -> list[str | Path]:
     """A picture as an input that can lead FFmpeg to no other file and no address."""
     return ["-protocol_whitelist", "file", "-f", "image2", "-pattern_type", "none", "-i", picture]
 
 
-async def _grey(media: Media, inputs: Sequence[str | Path], graph: str, folder: Path) -> bytes:
+async def grey(media: Media, inputs: Sequence[str | Path], graph: str, folder: Path) -> bytes:
     """The one picture that a graph makes, as a byte for each point."""
     out = folder / "grey.raw"
     save = ["-frames:v", "1", "-pix_fmt", "gray", "-f", "rawvideo"]

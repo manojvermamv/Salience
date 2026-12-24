@@ -780,7 +780,8 @@ async def test_nasa_items_of_unknown_length_or_size_are_left_out(space, nasa, tm
         item["data"][0].pop("secondary_creator", None)
     for about in nasa.metadata.values():
         about.pop("AVAIL:SecondaryCreator", None)
-    found = items(await space.plan(shot("circuit board", wanted="a circuit board"), tmp_path))
+    # These are animations, so they are only offered to somebody who asks for one.
+    found = items(await space.plan(shot("circuit board", wanted="an animation of a circuit board"), tmp_path))
     # The third, ksc_120805_lsp_yunis, does not say how long it is.
     assert sorted(found) == ["GSFC_20080520_HST_m10224_ACS_Repair1", "GSFC_20080819_HST_m10271_Change_Out"]
 
@@ -845,6 +846,28 @@ async def test_an_item_of_nasa_and_its_centres_is_used(name, value, space, nasa,
     plan = await space.plan(shot("robotic arm", wanted="a robotic arm moves"), tmp_path)
     source = next(o.source for o in plan.options if o.source and o.source.item == item["nasa_id"])
     assert source.author.startswith("NASA")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("field", "text", "is_offered"),
+    [
+        ("title", "Robotic Arm Animation", False),
+        ("title", "Visualization: how the robotic arm will move", False),
+        ("description", "Engineers compare the robotic arm with a visualization.", True),
+        ("description", "An artist's concept of the robotic arm.", False),
+        ("title", "A simulation of the robotic arm", False),
+        ("description", "The robotic arm is tested in a simulation of low gravity.", True),
+        ("description", "Engineers test the robotic arm in the space simulator.", True),
+    ],
+)
+async def test_what_says_that_it_is_drawn_is_no_footage(field, text, is_offered, space, nasa, tmp_path) -> None:
+    item = nasa.item("robotic arm", "Mars Report")
+    item[field] = text
+    order = shot("robotic arm", wanted="a robotic arm moves")
+    assert (item["nasa_id"] in items(await space.plan(order, tmp_path))) is is_offered
+    order = order.model_copy(update={"wanted": "an animation of a robotic arm"})
+    assert item["nasa_id"] in items(await space.plan(order, tmp_path))
 
 
 @pytest.mark.asyncio

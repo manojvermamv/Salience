@@ -7,7 +7,7 @@ import pytest
 
 from salience.studio.contracts import Check
 from salience.studio.edit.ffmpeg import EditFailed, Media
-from salience.studio.edit.measure import check_clip, cuts, facts, mend_lines, pictures, stretch, track
+from salience.studio.edit.measure import check_clip, cuts, dissolves, facts, mend_lines, pictures, stretch, track
 from support.studio_clips import (
     FFMPEG,
     FFPROBE,
@@ -420,3 +420,16 @@ async def test_colours_of_an_unmarked_hd_clip_stay_what_they_are(tmp_path: Path)
     (made,) = await pictures(MEDIA, clip, [0.5], tmp_path / "out")
 
     assert colour_at(made, 0.5, 0.5) == pytest.approx((0x20, 0x60, 0xC0), abs=4)
+
+
+@pytest.mark.asyncio
+async def test_a_slow_dissolve_is_found_and_a_moving_camera_is_none(tmp_path: Path) -> None:
+    film, pan, cut = tmp_path / "film.mp4", tmp_path / "pan.mp4", tmp_path / "cut.mp4"
+    scenes = "color=white:s=320x180:r=30:d=4[a];testsrc2=s=320x180:r=30:d=4[b]"
+    ffmpeg("-f", "lavfi", "-i", f"{scenes};[a][b]xfade=duration=1:offset=3", *H264, film)
+    ffmpeg("-f", "lavfi", "-i", "testsrc2=s=1280x180:r=30:d=6,crop=320:180:160*t:0", *H264, pan)
+    ffmpeg("-f", "lavfi", "-i", f"{scenes};[a][b]concat=n=2", *H264, cut)
+    ((begins, ends),) = await dissolves(MEDIA, film)
+    # It runs from 3 to 4 seconds. No more than a fifth of a second of what is clean goes with it.
+    assert 2.8 <= begins <= 3.1 and 3.9 <= ends <= 4.2
+    assert await dissolves(MEDIA, pan) == () and await dissolves(MEDIA, cut) == ()

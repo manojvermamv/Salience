@@ -1,4 +1,5 @@
-"""What the search saw inside a stretch counts for it, whatever it was. FFmpeg and the eye are stand-ins here."""
+"""What the search saw inside a stretch counts for it, whatever it was. FFmpeg and the eye are stand-ins here, and the
+clip is one that a tool made, which is always one stretch."""
 
 from __future__ import annotations
 
@@ -9,8 +10,9 @@ from typing import Any
 
 import pytest
 
-from salience.studio import clips, eyes
+from salience.studio import clips, eyes, proving
 from salience.studio.contracts import Check, ShotOrder
+from salience.studio.edit.measure import ClipFacts
 from salience.studio.eyes import Look, Seen
 from salience.studio.takes import Verdict
 from support.studio_bench import bench, step
@@ -44,14 +46,15 @@ async def judged(
         return given
 
     well = Check(name="plays", status="pass", says="It plays.", by="ffmpeg")
-    stand_ins = {"cuts": [], "facts": SimpleNamespace(seconds=seconds), "check_clip": [well], "_cut_out": Path("/part")}
+    stand_ins = {"cuts": [], "dissolves": (), "facts": ClipFacts(seconds, 1080, 1920, 30.0, True, "h264"), "check_clip": [well]}
     for name, answer in stand_ins.items():
         patch.setattr(clips, name, always(answer))
-    for module in (clips, eyes):
+    patch.setattr(proving, "_cut_out", always(Path("/part")))
+    for module in (eyes, proving):
         patch.setattr(module, "pictures", pictures)
         patch.setattr(module, "look_at", look)
     video = production()
-    at = step(bench(folder, [Footage([]), Eye()]), video)
+    at = step(bench(folder, [Footage([], origin="generated"), Eye()]), video)
     at.a_person_decides = decides
     order = ShotOrder(wanted="A robot arm welds", seconds=6.25, aspect="9:16")
     take: Any = SimpleNamespace(order=order, tool_id="stand-in-shot", source=None, tool_name="Library", part="shot:arm")

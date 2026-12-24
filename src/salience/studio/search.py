@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Collection, Iterable
+from itertools import pairwise
 from pathlib import Path
 from typing import Literal
 
@@ -37,35 +38,39 @@ async def ask_writer[Answer: BaseModel](
 async def search_words(
     step: Step, video: Production, wanted: str, tried: Collection[str], folder: Path
 ) -> tuple[str, ...]:
-    """New words to search footage with. Empty when there are none that were not tried."""
+    """New words to search footage with. Empty when there are none that were not tried. One word alone is only ever
+    searched for when the wish itself has no other."""
     given = SearchWordsGiven(wanted=wanted, tried=tuple(tried)[:40])
     phrases: tuple[str, ...] = ()
     try:
         phrases = tidy((await ask_writer(step, video, "search_words", given, SearchWordsAnswer, folder)).phrases, tried)
     except Trouble:
         pass  # the wish's own words will do
-    return phrases or tidy(_pairs(wanted), tried)
+    words = _words(wanted)
+    if len(words) == 1 and not tried:
+        return phrases or tuple(words)
+    return phrases or tidy([" ".join(pair) for pair in pairwise(words)], tried)
 
 
 def tidy(phrases: Iterable[str], tried: Collection[str] = ()) -> tuple[str, ...]:
-    """At most three phrases of at most three words. A source wants all words to match, so a long one finds nothing."""
+    """At most three phrases of two or three words. A source wants all words to match, so a long one finds nothing. One
+    word alone finds what has nothing to do with the wish: "works" brought films of a space station."""
     known = {phrase.casefold() for phrase in tried}
     kept: dict[str, str] = {}
     for phrase in phrases:
         short = " ".join(phrase.split()[:_PHRASE_WORDS])[:80].strip()
-        if short and short.casefold() not in known:
+        if " " in short and short.casefold() not in known:
             kept.setdefault(short.casefold(), short)
     return tuple(kept.values())[:_PHRASES]
 
 
 def without_last_words(phrases: Iterable[str], tried: Collection[str] = ()) -> tuple[str, ...]:
-    """The same phrases, each with its last word left out. Phrases of one word cannot be made any wider."""
-    return tidy([phrase.rsplit(" ", 1)[0] for phrase in phrases if " " in phrase], tried)
+    """The same phrases, each with its last word left out. Phrases of two words cannot be made any wider."""
+    return tidy([phrase.rsplit(" ", 1)[0] for phrase in phrases], tried)
 
 
-def _pairs(wanted: str) -> list[str]:
-    words = [word for word in re.findall(r"[^\W\d_]+", wanted) if word.casefold() not in _SMALL_WORDS]
-    return [" ".join(words[at : at + 2]) for at in range(0, len(words), 2)]
+def _words(wanted: str) -> list[str]:
+    return [word for word in re.findall(r"[^\W\d_]+", wanted) if word.casefold() not in _SMALL_WORDS]
 
 
 def shortened(text: str, most: int) -> str:

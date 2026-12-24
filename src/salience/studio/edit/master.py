@@ -106,13 +106,13 @@ async def render_master(
             work=work,
         )
         cuts = []
-        for number, shot in enumerate(edit.shots, 1):
+        for number, shot in enumerate(edit.shots):
             lasts = shot.frames / fps
             try:
                 cuts.append(await cut_shot(media, shot, edit.frame, cache, progress.step(lasts, seconds=lasts)))
             except FileRefused as refused:
-                raise EditFailed(f"Shot {number} could not be cut. {refused}") from None
-        joins, plain = _joins(edit.shots, cuts, fps)
+                raise EditFailed(f"Shot {edit.number_of(number)} could not be cut. {refused}") from None
+        joins, plain = _joins(edit, cuts, fps)
         lanes = [
             await _lane_file(media, lane, edit.frame, work, f"lane-{at}") for at, lane in enumerate(_lanes(cards))
         ]
@@ -158,8 +158,9 @@ def _opening(video: Path) -> list[str | Path]:
 # --- The picture
 
 
-def _joins(shots: Sequence[CutShot], cuts: Sequence[Cut], fps: int) -> tuple[list[_Join], list[str]]:
+def _joins(edit: EditList, cuts: Sequence[Cut], fps: int) -> tuple[list[_Join], list[str]]:
     """How each shot joins the one before without moving anything, and a note for each that has to be a plain cut."""
+    shots = edit.shots
     joins = [_Join()]
     notes = []
     for number in range(1, len(shots)):
@@ -185,7 +186,7 @@ def _joins(shots: Sequence[CutShot], cuts: Sequence[Cut], fps: int) -> tuple[lis
             joins.append(_Join(shot.join, early, wanted - early))
         else:
             joins.append(_Join())
-            notes.append(f"Shot {number + 1} follows with a plain cut: {why}.")
+            notes.append(f"Shot {edit.number_of(number)} follows with a plain cut: {why}.")
     return joins, notes
 
 

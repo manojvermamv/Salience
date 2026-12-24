@@ -11,9 +11,9 @@ import hashlib
 import json
 import os
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 from uuid import uuid4
@@ -24,12 +24,16 @@ from salience.studio.bench import Step, Trouble
 from salience.studio.contracts import Check, EyeAnswer, EyeOrder, PictureFile, SeenMotion, SeenPicture
 from salience.studio.edit.measure import pictures
 from salience.studio.edit.shots import file_sha256
-from salience.studio.production import NOBODY_IS_HARMED, Production
+from salience.studio.production import HARM_IN_DOUBT, NOBODY_IS_HARMED, Production
 
 _BY_WEIGHT = ("none", "unclear", "seen")
+LOOKED_AT_BY = "looked_at_by"  # the name of the finding that tells which eye it was
 MOVES = 0.005  # the share of the picture that must move by itself; stills were measured at up to 0.0021
 _PICTURES = 4  # that a stretch is judged by
 _MUST_SHOW = 3  # of them
+MOST_FOR_A_SHOT = 60  # pictures of all films together that are looked at for one shot in one step
+_SAME_MOMENT = 0.02  # seconds; two pictures that are nearer to each other are the same one
+_LOOK_SECONDS = 60.0  # one picture was seen to take up to 35
 _KEPT_SECONDS = 30 * 86_400
 
 
@@ -67,6 +71,32 @@ class Seen(SeenPicture):
         return self.judged and not self.matches
 
 
+class NoMoreLooks(Exception):
+    """As many pictures were looked at for this shot as may be."""
+
+
+@dataclass(frozen=True)
+class Looks:
+    """The pictures of one clip that are looked at for one shot. Those of films are counted over all films. A clip that
+    a tool made is looked at in any case, since it may have cost money."""
+
+    step: Step
+    part: str
+    is_film: bool
+    seen: list[Seen] = field(default_factory=list)  # in the order in which they were asked about
+
+    def one_more(self) -> None:
+        """Raises NoMoreLooks when there may be none."""
+        if self.is_film:
+            if are_used_up(self.step, self.part):
+                raise NoMoreLooks
+            self.step.looked[self.part] = self.step.looked.get(self.part, 0) + 1
+
+
+def are_used_up(step: Step, part: str) -> bool:
+    return step.looked.get(part, 0) >= MOST_FOR_A_SHOT
+
+
 @dataclass(frozen=True)
 class Look:
     seen: Seen
@@ -93,6 +123,11 @@ async def look_at(
     kept = _kept_at(step, video, order, await asyncio.to_thread(file_sha256, clip) if clip else None)
     with suppress(OSError, ValidationError):
         return _look(_Answer.model_validate_json(kept.read_bytes()))
+    if not step.has_time_for(_LOOK_SECONDS):
+        raise Trouble(
+            "The time of this step is nearly over, too little to look at another picture. What was seen is kept, so "
+            "another try goes on from there."
+        )
     job = await step.ask(order, video.settings, folder)
     try:
         answer = _Answer.model_validate(job.answer)
@@ -151,6 +186,15 @@ def forget_old_answers(folder: Path) -> None:
                 path.unlink()
 
 
+def looked_at_by(step: Step, video: Production) -> Check:
+    """Which eye looks at pictures for a video now, to be kept with what it said."""
+    listed = video.settings.tools.get("eye")
+    eyes = [tool.card for tool in step.bench.toolbox.with_ability("eye")]
+    used = [f"{card.name}, version {card.version}" for card in eyes if listed is None or card.tool_id in listed]
+    says = f"Its pictures were shown to {' or '.join(used)}."
+    return Check(name=LOOKED_AT_BY, status="pass", says=says[:400], by="studio")
+
+
 # --- Judging a stretch
 
 
@@ -206,6 +250,12 @@ async def prove(
     must_be_filmed: bool = False,
     may_be_doubtful: bool = False,
     known: Mapping[float, Seen] | None = None,
+    asked: dict[float, Seen] | None = None,
+    begin: float | None = None,
+    only_begin: bool = False,
+    looks: Looks | None = None,
+    all_must_show: bool = False,
+    asked_before: Collection[float] = (),
 ) -> Proof:
     """Look at four pictures from a stretch, and at others in the place of those that the eye would not judge.
 
@@ -213,7 +263,11 @@ async def prove(
     may have, or, unless it `may_be_lettered`, with somebody else's lettering, at a drawn one where it
     `must_be_filmed`, and where nothing moves that has to. `known` are pictures from it by their moment that
     were judged before: all of them count, and they take the place of the nearest ones. One is always asked anew, with
-    the clip.
+    the clip. What is asked anew goes into `asked`. The first is the one at `begin`,
+    when that is given, and nothing more is asked when it does not show what is wanted, or
+    with `only_begin`. `looks` counts them, and may allow no more. With
+    `all_must_show` it stops at the first that does not show what is wanted. None of `known`, or of the moments that
+    were `asked_before` in vain, is asked about again.
     """
     first = [start + length * (at + 0.5) / _PICTURES for at in range(_PICTURES)]
     seen: list[Seen] = []
@@ -221,16 +275,30 @@ async def prove(
         if len(first) > 1:
             first.remove(min(first, key=lambda other: abs(other - moment)))
         seen.append(one)
+    if begin is not None:
+        first.remove(min(first, key=lambda other: abs(other - begin)))
+        first.insert(0, begin)
     others = [start + length * (at + 1) / (_PICTURES + 1) for at in range(_PICTURES)]
+    # Between all of these, in case that most of them were asked about before.
+    others += [start + length * (at + 0.5) / (4 * _PICTURES) for at in range(4 * _PICTURES)]
+    done = {*(known or {}), *asked_before}
+    first = [moment for moment in first if _is_new(moment, done)]
+    others = [moment for moment in others if _is_new(moment, {*done, *first})][: _PICTURES + (not first)]
     motion: SeenMotion | None = None
     overlay: Literal["none", "seen", "unclear"] = "none"
     for at, moment in enumerate((*first, *others)):
         judged = sum(one.judged for one in seen)
         if at and (judged >= _PICTURES or (at == len(first) and judged >= _MUST_SHOW)):
             break
+        if looks is not None:
+            looks.one_more()
         (picture,) = await pictures(step.media, path, [moment], folder / "proof")
         look = await look_at(step, video, picture, wanted, folder, clip=None if at else clip)
         seen.append(look.seen)
+        if asked is not None:
+            asked[moment] = look.seen
+        if looks is not None:
+            looks.seen.append(look.seen)
         motion = motion or look.motion
         stands_still = must_move and motion is not None and motion.by_itself < MOVES
         if at == 0 or (clip is None and _BY_WEIGHT.index(look.seen.overlay) > _BY_WEIGHT.index(overlay)):
@@ -239,9 +307,16 @@ async def prove(
         is_drawn = must_be_filmed and so_far.made == "drawn"
         is_harmful = look.seen.is_harmful or (look.seen.is_doubtful and not may_be_doubtful)
         is_lettered = overlay == "seen" and not may_be_lettered
-        if is_harmful or is_lettered or is_drawn or stands_still or so_far.shows is False:
+        is_useless = begin is not None and at == 0 and not look.seen.shows_it
+        is_ruled_out = is_harmful or is_lettered or is_drawn or stands_still or is_useless
+        is_lost = so_far.shows is False or (all_must_show and look.seen.is_wrong)
+        if is_ruled_out or is_lost or only_begin:
             break
     return Proof(tuple(seen), motion, overlay)
+
+
+def _is_new(moment: float, done: Collection[float]) -> bool:
+    return all(abs(moment - other) >= _SAME_MOMENT for other in done)
 
 
 def other_than_asked(wrong: Sequence[Seen]) -> str:
@@ -289,7 +364,7 @@ def harm_check(seen: Sequence[Seen]) -> Check:
         status, says = "fail", "It may show someone being hurt, blood, a weapon being fired, or nudity."
     elif any(one.is_doubtful for one in seen):
         status = "not_checked"
-        says = "It cannot be ruled out that someone is hurt in it, or that it shows something shocking."
+        says = HARM_IN_DOUBT
     elif not seen:
         status, says = "not_checked", "No picture of it was looked at for harm."
     return Check.model_validate({"name": NOBODY_IS_HARMED, "status": status, "says": says, "by": "eye"})

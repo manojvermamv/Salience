@@ -23,6 +23,7 @@ from salience.studio.jobs import cut_to_a_sentence, part_name
 from salience.studio.lettering import DRAWN
 from salience.studio.line_checks import confirmed_words
 from salience.studio.orders import put_off
+from salience.studio.pieces import shared_out
 from salience.studio.production import (
     MUSIC,
     NOBODY_IS_HARMED,
@@ -36,12 +37,14 @@ from salience.studio.production import (
     is_only_doubtful,
     recipe,
     line_part,
+    notes_on_harm,
     shot_part,
 )
 from salience.studio.rights import why_not_usable
 from salience.studio.swapped import all_answered, as_planned
 from salience.studio.voices import said_otherwise, told_apart
 
+_HARM_IN_FILM = "harm_in_its_film"  # the name of one that tells of a shot whose film no other shot may use
 MADE = "made_by_a_tool"  # the name of a finding that only tells which clips nobody filmed
 
 # Which findings answer each thing that a goal can require.
@@ -103,6 +106,7 @@ async def inspect(step: Step) -> Render:
                 *_from_the_clips(assembly, made, took, harm_check(_left_to_judge(seen, took))),
                 *_told_who_took(took),
                 *_made_by_tools(made),
+                *(_finding(_HARM_IN_FILM, True, says) for says in notes_on_harm(assembly.video, assembly.takes, takes)),
                 await _characters(step, assembly, path, folder),
                 *await _speech(step, assembly, path, folder),
                 _captions(assembly, next((check for check in render.checks if check.name == DRAWN), None)),
@@ -127,10 +131,11 @@ def why_not_ready(video: Production, checks: Iterable[Check]) -> str | None:
 
 def notes(video: Production, checks: Iterable[Check]) -> list[str]:
     """What a person has to know before they say yes to a video that is ready: whatever failed or could not be checked
-    and did not stop it, what the edit made otherwise than wished, and which clips a tool made."""
+    and did not stop it, what the edit made otherwise than wished, which clips a tool made, and which are from a film with
+    harm in it."""
     required = _required(video)
     decides = {*_ALWAYS, *required, *(part for name in required for part in _ANSWERS[name])}
-    told = (one for one in checks if one.status != "pass" or one.name in (NOTE, MADE))
+    told = (one for one in checks if one.status != "pass" or one.name in (NOTE, MADE, _HARM_IN_FILM))
     return list(dict.fromkeys(one.says for one in told if one.name not in decides))
 
 
@@ -172,22 +177,26 @@ def _finding(name: str, good: bool | None, says: str, by: str = "studio") -> Che
 
 
 async def _shots(step: Step, assembly: Assembly, path: Path, folder: Path) -> tuple[list[Check], dict[int, list[Seen]]]:
-    """Whether every shot shows what was wanted for it where it is now, cropped and joined, and every required action
-    is seen. Also all that was looked at for that, by the number of the shot."""
+    """Whether every shot shows what was wanted for it where it is now, each piece of it, cropped and joined, and every
+    required action is seen. Also all that was looked at for that, by the number of the shot."""
     fps, seen = assembly.laid.places.fps, dict[int, list[Seen]]()
     places = {place.shot_id: place for place in assembly.laid.places.shots}
 
     async def shows(shot: Shot, wanted: str) -> bool | None:
         place = places[shot.shot_id]
-        start, length = place.start_frame / fps, place.frames / fps
-        to = folder / shot.shot_id
-        # Its own captions are in these pictures. Foreign lettering was looked for in the clips.
-        # What may be harm is told further on.
-        proof = await prove(
-            step, assembly.video, path, start, length, wanted, to, may_be_lettered=True, may_be_doubtful=True
-        )
-        seen.setdefault(assembly.video.shots.index(shot) + 1, []).extend(proof.seen)
-        return proof.shows
+        take, start, to = assembly.takes[shot_part(shot.shot_id)], place.start_frame, folder / shot.shot_id
+        told: list[bool | None] = []
+        for _, frames in shared_out(take, place.frames, fps):
+            begins, lasts = start / fps, frames / fps
+            start += frames
+            # Its own captions are in these pictures: foreign lettering was looked for in the clips. What may be harm is
+            # told further on.
+            proof = await prove(
+                step, assembly.video, path, begins, lasts, wanted, to, may_be_lettered=True, may_be_doubtful=True
+            )
+            seen.setdefault(assembly.video.shots.index(shot) + 1, []).extend(proof.seen)
+            told.append(proof.shows)
+        return False if False in told else None if None in told else True
 
     each = {}
     for number, shot in enumerate(assembly.video.shots, 1):

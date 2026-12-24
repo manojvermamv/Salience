@@ -31,8 +31,13 @@ class CutShot:
     start_seconds: float
     frames: int
     focus: tuple[float, float] = (0.5, 0.5)
+    framing: Literal["fill", "whole"] = "fill"  # whether the picture is cropped, or shown whole over a dark copy
+    top: int | None = None  # where a whole picture begins, in pixels of the video from above; None for the middle
     join: Literal["cut", "crossfade", "dip"] = "cut"
     join_frames: int = 0
+    # From when to when the clip was looked at and found good. A crossfade shows nothing beyond it. None for all of it.
+    proved: tuple[float, float] | None = None
+    number: int | None = None  # which shot of the video it is a piece of; None when each cut is a shot
 
     def __post_init__(self) -> None:
         if self.start_seconds < 0 or self.frames < 1 or self.join_frames < 0:
@@ -85,6 +90,10 @@ class EditList:
     @property
     def frames(self) -> int:
         return sum(shot.frames for shot in self.shots)
+
+    def number_of(self, at: int) -> int:
+        """Which shot of the video a cut belongs to, for a sentence to a person."""
+        return self.shots[at].number or at + 1
 
     def shown(self, item: Lettering) -> tuple[int, int]:
         """The picture of the video that a lettering is first on, and the one that it is gone from."""

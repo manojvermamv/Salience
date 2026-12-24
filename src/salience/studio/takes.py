@@ -9,7 +9,7 @@ from pathlib import Path
 
 from salience.base.store import Conflict
 from salience.studio.bench import CHANGED, Held, Step, Trouble
-from salience.studio.contracts import Check, Job, Option, Order, Tool, WordTime
+from salience.studio.contracts import Charge, Check, Job, Option, Order, Tool, WordTime
 from salience.studio.files import FileTrouble, NoRoom
 from salience.studio.jobs import (
     alone_with,
@@ -22,7 +22,7 @@ from salience.studio.jobs import (
     until_it_ends,
 )
 from salience.studio.money import NotEnoughLeft
-from salience.studio.production import Production, Take, current_take, recipe
+from salience.studio.production import FROM_HERE, Framing, Piece, Production, Take, current_take, recipe
 from salience.studio.store import Ending
 
 TRIES = 3  # takes for one wish, before a person is asked
@@ -37,6 +37,8 @@ class Verdict:
     seconds: float | None = None
     start_seconds: float = 0
     focus: tuple[float, float] | None = None
+    framing: Framing = "fill"  # of a single stretch; each of the `pieces` has its own
+    pieces: tuple[Piece, ...] = ()
     words: tuple[WordTime, ...] = ()
     checks: tuple[Check, ...] = ()
 
@@ -84,31 +86,57 @@ Attempt = Callable[[Sequence[Take], Sequence[Take]], Awaitable[None]]
 
 
 async def part_made(
-    step: Step, video: Production, part: str, judge: Judge, attempt: Attempt, *, at_least: float = 0
+    step: Step,
+    video: Production,
+    part: str,
+    judge: Judge,
+    attempt: Attempt,
+    *,
+    made: Callable[[Sequence[Take]], Take | None] | None = None,
+    take_up: Callable[[Take, Sequence[Take]], Awaitable[bool]] | None = None,
+    look_again: Callable[[Sequence[Take]], Awaitable[bool]] | None = None,
+    is_no_try: Callable[[Take], bool] = lambda _: False,
 ) -> Take:
-    """The take that counts for a part, made now when there is none that lasts `at_least` so many seconds.
+    """The take that counts for a part, made now when there is none. `made` tells which one it is, and else it is the
+    current one.
 
-    What a worker before left unfinished is brought to its end first. `attempt` makes one more take. It hears of all
-    takes of the video, and of those for this very wish that did not turn out well.
+    What a worker before left unfinished is brought to its end first, by `take_up` when that can do it without a tool.
+    `look_again` finds out whether a clip that is there will do after all, before the tries are counted and before
+    anything is bought. `attempt` makes one more take. It hears of all takes of the video, and of those for this very
+    wish that did not turn out well. Those that are `is_no_try` do not count against the wish.
     """
+    made = made or (lambda takes: current_take(video, part, takes))
     wanted = recipe(video, part)
     while True:
         takes = await step.takes()
-        made = current_take(video, part, takes, at_least=at_least)
-        if made is not None:
-            return made
+        if (there := made(takes)) is not None:
+            return there
         mine = [take for take in takes if (take.part, take.recipe) == (part, wanted)]
         unfinished = next((take for take in mine if take.unfinished), None)
         if unfinished is not None:
-            await finish(step, video, unfinished, judge)
+            if take_up is None or not await take_up(unfinished, takes):
+                await finish(step, video, unfinished, judge)
             continue
-        failed = [take for take in mine if take.state != "cancelled"]
+        if look_again is not None and await look_again(takes):
+            continue
+        failed = [take for take in mine if take.state != "cancelled" and not is_no_try(take)]
         # A free source that is busy says nothing about the part. But nobody is asked for ever.
         counted = [take for take in failed if take.paid or take.again != "later"]
         if len(counted) >= TRIES or len(failed) >= 2 * TRIES:
             why = failed[-1].reason or "None of them is long enough."
-            raise Held(f"{part_name(video, part)} could not be made in {len(failed)} tries. {why}")
+            raise Held(f"{part_name(video, part)} could not be made{_how_often(part, failed)} {why}")
         await attempt(takes, failed)
+
+
+def _how_often(part: str, failed: Sequence[Take]) -> str:
+    """How many clips there were, which can be fewer than the tries: one can be looked at again by another eye."""
+    count = len({take.file_sha256 for take in failed if take.file_sha256 is not None})
+    if not count:
+        return f" in {len(failed)} tries."
+    what = {"shot": "clip", "line": "recording"}.get(part.partition(":")[0], "tune")
+    if count == 1:
+        return f". 1 {what} was tried for it, and it will not do."
+    return f". {count} {what}s were tried for it, and none will do."
 
 
 async def finish(step: Step, video: Production, take: Take, judge: Judge, *, claimed_now: bool = False) -> Take:
@@ -146,24 +174,67 @@ async def keep(step: Step, video: Production, take: Take, job: Job, judge: Judge
         ending = Ending(state="failed", charged_micros=charged, reason=cut_to_a_sentence(str(error)))
     else:
         path = await step.kept_file(found_file)
-        found = await judge(step, video, take, path, job)
-        ending = Ending(
-            state="ready" if found.good else "refused",
-            charged_micros=charged,
-            file_sha256=found_file,
-            seconds=found.seconds,
-            start_seconds=found.start_seconds,
-            focus=found.focus,
-            words=found.words,
-            checks=found.checks,
-            reason=cut_to_a_sentence(found.reason) or None,
-        )
+        ending = _as_judged(await judge(step, video, take, path, job), found_file, charged)
     ended = await step.store.take_ended(take.take_id, ending, job_id=take.job_id)
     if ended.unfinished:
         return ended  # by now another job makes it, and this one's end says nothing
     await step.bench.rests.worked(take.tool_id)
     clear(step, take)
     return ended
+
+
+def _as_judged(found: Verdict, file_sha256: str, charged_micros: int | None) -> Ending:
+    return Ending(
+        state="ready" if found.good else "refused",
+        charged_micros=charged_micros,
+        file_sha256=file_sha256,
+        seconds=found.seconds,
+        start_seconds=found.start_seconds,
+        focus=found.focus,
+        pieces=found.pieces,
+        words=found.words,
+        checks=found.checks,
+        reason=cut_to_a_sentence(found.reason) or None,
+    )
+
+
+async def take_from_here(
+    step: Step, video: Production, part: str, film: Take, order: Order, tool: Tool, found: Verdict
+) -> None:
+    """A take of a film that another take of this video fetched already, or of a clip that was bought before, as it was
+    judged for this part. Its tool is not asked for anything, so it costs nothing."""
+    wanted = recipe(video, part)
+    assert film.file_sha256 is not None
+    card = tool.card.model_copy(update={"charge": Charge(kind="free")})
+    await step.video()
+    tries = [take for take in await step.takes() if (take.part, take.recipe) == (part, wanted)]
+    try:
+        take, mine = await step.store.claim_take(
+            video.production_id,
+            part,
+            wanted,
+            try_number=len(tries) + 1,
+            card=card,
+            order=order,
+            option=film.option.model_copy(update={"price_micros": 0}),
+            run_job_id=step.run_job_id,
+            most_micros=step.most_micros,
+        )
+        if mine:
+            await end_from_here(step, take, film.file_sha256, found)
+    except Conflict:
+        raise Held(CHANGED) from None
+    except NotEnoughLeft as error:
+        raise Held(f"{part_name(video, part)} was not made. {error}") from None
+
+
+async def end_from_here(step: Step, take: Take, file_sha256: str, found: Verdict) -> None:
+    """End a take of a film that is here. Whoever comes after a crash between two of these can do it all again."""
+    job_id = f"{FROM_HERE}{take.take_id}"
+    if take.job_id is None:
+        await step.store.start_begun(take.take_id)
+        await step.store.job_started(take.take_id, job_id)
+    await step.store.take_ended(take.take_id, _as_judged(found, file_sha256, 0), job_id=job_id)
 
 
 class _WrongKind(FileTrouble):

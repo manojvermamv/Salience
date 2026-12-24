@@ -36,6 +36,10 @@ SCENES = "scdet=t=10"
 _SCENE_CHANGE = re.compile(r"^\[Parsed_scdet_\d+ @ .*lavfi\.scd\.time: *([0-9.]+)")
 _LINES = re.compile(r"^\[Parsed_idet_\d+ @ .*Single frame detection: *TFF: *(\d+) *BFF: *(\d+) *Progressive: *(\d+)")
 _TWO_MOMENTS = 0.3
+# Slow dissolves, as measured in eleven real films: 24 by 24 greys, ten a second, compared over 0.8 seconds.
+_TINY, _SLOW_FPS, _AROUND = 24, 10, 4
+_MUCH_CHANGE, _UNEVEN = 25.0, 0.2  # of 255, and as a share of that change
+_PART_OF_IT = 0.3  # of the fastest step; slower ones before and after it belong to the scenes
 _BY = "ffmpeg"
 
 
@@ -216,6 +220,43 @@ async def cuts(media: Media, path: Path) -> tuple[float, ...]:
     return scene_changes(ran.said)
 
 
+async def dissolves(media: Media, path: Path) -> tuple[tuple[float, float], ...]:
+    """From when to when one scene comes slowly out of another, which is no sudden change. It takes about as long as to
+    find the cuts. A camera that sweeps past something can look the same, which costs only that moment."""
+    clip = await track(media, path)
+    hard = 120 + 10 * clip.facts.seconds
+    small = f"scale={_TINY}:{_TINY}:flags=area,format=gray"
+    inputs = [*reading(path)]
+    _, found = await small_pictures(media, inputs, f"fps={_SLOW_FPS}", hard, small=small, size=_TINY * _TINY)
+    # In a thread, since a long film has many thousand pictures.
+    return await asyncio.to_thread(_slow_changes, found)
+
+
+def _slow_changes(tiny: Sequence[bytes]) -> tuple[tuple[float, float], ...]:
+    """Halfway through a dissolve the picture is the mean of those before and after it, and it changes at an even pace.
+    When something moves instead, it is no mean, and at a cut all of the change comes at once."""
+    around, found = _AROUND, list[tuple[int, int]]()
+    for at in range(around, len(tiny) - around):
+        before, here, after = tiny[at - around], tiny[at], tiny[at + around]
+        whole = change(before, after)
+        if whole < _MUCH_CHANGE:
+            continue
+        off = sum(abs(2 * b - a - c) for a, b, c in zip(before, here, after, strict=True)) / 2 / len(here)
+        fastest = max(change(tiny[one], tiny[one + 1]) for one in range(at - around, at + around))
+        if max(off, fastest) < _UNEVEN * whole:
+            if found and at - around <= found[-1][1]:
+                found[-1] = found[-1][0], at + around
+            else:
+                found.append((at - around, at + around))
+    exact = []
+    for first, last in found:
+        # What was compared reaches beyond the dissolve on both sides, where hardly anything changes.
+        steps = [change(tiny[one], tiny[one + 1]) for one in range(first, last)]
+        fast = [first + number for number, step in enumerate(steps) if step >= _PART_OF_IT * max(steps)]
+        exact.append((fast[0] / _SLOW_FPS, (fast[-1] + 1) / _SLOW_FPS))
+    return tuple(exact)
+
+
 async def pictures(
     media: Media, path: Path, at_seconds: Sequence[float], out_dir: Path, *, width: int = 512
 ) -> tuple[Path, ...]:
@@ -235,6 +276,19 @@ async def pictures(
         await media.run([*inputs, *save, "-update", "1", out], hard_seconds=120 + clip.facts.seconds)
         made.append(out)
     return tuple(made)
+
+
+async def looks(media: Media, path: Path, at_seconds: Sequence[float]) -> list[bytes]:
+    """The colours of one picture for each moment, as a few bytes, to tell which scenes look alike."""
+    clip = await track(media, path)
+    colours = f"scale=8:8:flags=area{clip.colours},format=rgb24"
+    found = []
+    for moment in at_seconds:
+        inputs, stretched = stretch(clip, path, moment, 1, _FPS)
+        hard = 120 + clip.facts.seconds
+        _, small = await small_pictures(media, inputs, stretched, hard, small=colours, size=8 * 8 * 3)
+        found.append(small[0] if small else bytes(8 * 8 * 3))
+    return found
 
 
 async def small_pictures(

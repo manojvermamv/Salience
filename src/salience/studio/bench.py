@@ -26,7 +26,7 @@ from salience.studio.edit.ffmpeg import Media
 from salience.studio.files import StudioFiles
 from salience.studio.money import DRY_RUN, NOT_APPROVED, spent_micros
 from salience.studio.own_words import BriefClaim
-from salience.studio.production import Production, Take, VideoSettings
+from salience.studio.production import Production, Take, VideoSettings, is_unchanged
 from salience.studio.pulse import Pulse, heard_by
 from salience.studio.router import Choice, PassedOver, Router, ToolRests, ToolRules, _dollars
 from salience.studio.store import StudioStore
@@ -128,6 +128,7 @@ class Step:
     is_dry: bool = False  # nothing is paid for in a dry run
     approval: Approval | None = None  # what somebody said yes to; None for no limit but the budget
     a_person_decides: bool = False  # whether somebody is there to look at what no tool can judge
+    looked: dict[str, int] = field(default_factory=dict)  # how many pictures of films were looked at for a part
     ends: float | None = None  # when its time is over, by `time.monotonic`; None for no limit
 
     @cached_property
@@ -150,7 +151,9 @@ class Step:
         return video
 
     async def save(self, video: Production) -> Production:
-        """Keep what the plan needs, as a new revision that this run goes on with."""
+        """Keep what the plan needs, as a new revision that this run goes on with. Without a change there is none."""
+        if is_unchanged(video, there := await self.video()):
+            return there
         try:
             # Copies are not validated, so what goes into the store is.
             saved = await self.store.save(Production.model_validate(video.model_dump()))

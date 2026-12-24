@@ -39,6 +39,7 @@ from salience.studio.production import (
     Change,
     ChangeRecord,
     ChangeRefused,
+    Piece,
     Production,
     Render,
     SettleUnknown,
@@ -76,6 +77,7 @@ class Ending(BaseModel):
     seconds: float | None = Field(default=None, ge=0)
     start_seconds: float = Field(default=0, ge=0)
     focus: tuple[float, float] | None = None
+    pieces: tuple[Piece, ...] = ()
     words: tuple[WordTime, ...] = ()
     source: Source | None = None  # when it differs from the option's
     checks: tuple[Check, ...] = ()

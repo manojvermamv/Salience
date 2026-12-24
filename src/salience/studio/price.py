@@ -29,8 +29,10 @@ from salience.studio.production import (
     Line,
     Production,
     Shot,
+    Take,
     current_take,
     line_part,
+    notes_on_harm,
     shot_part,
     timeline,
 )
@@ -235,10 +237,12 @@ async def _planned(step: Step, video: Production, folder: Path) -> dict[str, Any
     laid = laid_out(video, takes)
     seconds = seconds_of(laid)
     shots: list[tuple[Shot, _Part]] = []
+    used: dict[str, Take] = {}
     for number, shot in enumerate(video.shots, 1):
         await step.pulse.doing(f"Planning shot {number} of {len(video.shots)}.")
         take = made_already(video, shot_part(shot.shot_id), takes, seconds)
         if take is not None:
+            used[take.part] = take
             shots.append((shot, _Part(take.tool_name, kept_take_id=take.take_id)))  # it costs nothing more
         else:
             shots.append(await _plan_a_shot(step, video, shot, seconds[shot.shot_id], folder))
@@ -264,7 +268,7 @@ async def _planned(step: Step, video: Production, folder: Path) -> dict[str, Any
         "headline": video.headline,
         "seconds": video.intent.duration_seconds,
         "speech_speed": laid.speed,
-        "notes": _notes(laid.speed),
+        "notes": [*_notes(laid.speed), *notes_on_harm(video, used, takes)],
         "lines": [
             {
                 "line_id": line.line_id,
@@ -304,6 +308,7 @@ async def _plan_a_shot(
     takes = await step.takes()
     others = items_of_others(video, shot_part(shot.shot_id), takes)
     words, rules = Words(step, video, shot), rules_for_shots(step, video, takes)
+    await words.begin(folder)
     while True:
         order = await shot_order(step, video, shot, seconds, search=words.now, refused=others)
         choice = await _choose(step, order, rules, folder)

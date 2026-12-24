@@ -159,7 +159,7 @@ async def choose_voices(step: Step, video: Production) -> Production:
             )
             settings = settings.model_copy(update={"cast": cast})
         video = video.model_copy(update={"settings": settings})
-    return video if video == await step.video() else await step.save(video)
+    return await step.save(video)
 
 
 async def _choose_voice(step: Step, video: Production, line: Line, folder: Path) -> dict[str, str]:

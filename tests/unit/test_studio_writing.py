@@ -211,11 +211,20 @@ def test_a_line_must_name_who_says_a_claim_that_needs_it():
         ("Nvidia", "According to Nvidia & Partners, its new chip cuts power use.", False),
         ("Nvidia Research", "According to Nvidia Research, its new chip cuts power use.", True),
         ("Nvidia", "According to Nvidia Research and according to Nvidia, its new chip cuts power use.", True),
+        # What follows the name can make it another one, also with a small letter.
+        ("Nvidia", "According to Nvidia analysts, its new chip cuts power use.", False),
+        ("Nvidia", "According to Nvidia critics: Its new chip wastes power.", False),
+        ("Nvidia", "According to Nvidia.com, its new chip cuts power use.", False),
+        ("Nvidia", "According to Nvidia research, its new chip cuts power use.", True),
+        ("Nvidia", "According to Nvidia figures from the spring, its new chip cuts power use.", True),
+        ("Nvidia", "According to Nvidia in December 2026: Its new chip cuts power use.", True),
+        ("Nvidia", "According to Nvidia in part, its new chip cuts power use.", False),
         ("AP", "The rapid test works, according to an AP reporter.", False),
         ("Wired", "The firm said wired networks lose fewer packets.", False),
         ("the state water office", "The state water office warns: The river is low.", True),
         ("the state water office", "The state says that the water office is closed.", False),
-        ("Bosch", "Laut Bosch prüft die Kamera jedes Teil.", True),
+        ("Bosch", "Laut Bosch: Die Kamera prüft jedes Teil.", True),
+        ("Bosch", "Laut Bosch Kritikern prüft die Kamera nichts.", False),
     ],
 )
 def test_the_name_of_a_source_is_not_yet_who_says_it(said_by, line, names_it):

@@ -587,10 +587,6 @@ async def test_money_is_spent_only_within_the_yes_and_from_the_cycles_budget(tmp
         assert len(service.orders) == 3
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="studio/voices.py takes a new progress time for a change of the video, and saves it while it is made",
-)
 async def test_words_that_a_person_wrote_are_what_is_said(tmp_path: Path, clips: list[Path]) -> None:
     async with making(tmp_path, clips) as here:
         cycle = await here.go_on(await here.start())

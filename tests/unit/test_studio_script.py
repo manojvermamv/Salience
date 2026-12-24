@@ -914,9 +914,10 @@ async def test_who_says_it_is_said_in_the_videos_language() -> None:
 
 async def test_search_phrases_are_short_and_at_most_three() -> None:
     long = ["small industrial robot arm", "Robot", "robot", "car door", "", "welding sparks", "night shift"]
-    assert tidy(long) == ("small industrial robot", "Robot", "car door")
-    assert tidy(long, tried=("ROBOT", "car door")) == ("small industrial robot", "welding sparks", "night shift")
-    assert without_last_words(("small industrial robot", "car door", "robot")) == ("small industrial", "car")
+    # One word alone finds everything and nothing: "works" brought films of the space station.
+    assert tidy(long) == ("small industrial robot", "car door", "welding sparks")
+    assert tidy(long, tried=("CAR DOOR",)) == ("small industrial robot", "welding sparks", "night shift")
+    assert without_last_words(("small industrial robot", "car door", "robot")) == ("small industrial",)
 
 
 # --- How it opens

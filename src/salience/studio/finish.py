@@ -7,6 +7,7 @@ import time
 from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
+from itertools import combinations
 from pathlib import Path
 
 from salience.studio.bench import Held, Step, Trouble, clear_left_overs
@@ -18,8 +19,10 @@ from salience.studio.edit.master import clear_unused, render_master
 from salience.studio.eyes import forget_old_answers
 from salience.studio.files import FileLost, NoRoom
 from salience.studio.jobs import part_name
-from salience.studio.lettering import DRAWN, Shown, drawn_in, letter
-from salience.studio.orders import made_already
+from salience.studio.lettering import DRAWN, drawn_in, letter
+from salience.studio.orders import made_already, show_the_same
+from salience.studio.pieces import shared_out
+from salience.studio.placing import arranged
 from salience.studio.production import MUSIC, Production, Render, Take, current_take, line_part, shot_part
 from salience.studio.rights import credits_of, used_takes
 from salience.studio.shoot import seconds_of
@@ -102,7 +105,8 @@ async def edit(step: Step) -> Render:
         try:
             await step.pulse.doing("Putting the video together.")
             shown = await letter(step, assembly.video, assembly.captions, _frame(assembly.video), folder)
-            render = render or await _made(step, assembly, shown, folder)
+            whole, shown = await arranged(step.media, await edit_list(step, assembly, folder), shown, folder)
+            render = render or await _made(step, assembly, whole, folder)
             await step.pulse.doing("Looking whether the lettering is in the video.")
             drawn = await drawn_in(step, await step.kept_file(render.file_sha256), shown, folder)
         except (EditFailed, NoRoom) as error:
@@ -110,10 +114,8 @@ async def edit(step: Step) -> Render:
     return await step.store.render_checked(render.render_id, (*render.checks, drawn))
 
 
-async def _made(step: Step, assembly: Assembly, shown: Sequence[Shown], folder: Path) -> Render:
+async def _made(step: Step, assembly: Assembly, whole: EditList, folder: Path) -> Render:
     video = assembly.video
-    plain = await edit_list(step, assembly, folder)
-    whole = EditList(plain.frame, plain.shots, plain.speech, plain.music, tuple(one.piece for one in shown))
     out = folder / "video.mp4"
     await step.pulse.doing("Putting the video together.")
     made = await render_master(step.media, whole, out, _cuts(step), on_progress=lambda _: step.pulse.moved())
@@ -131,7 +133,28 @@ async def _made(step: Step, assembly: Assembly, shown: Sequence[Shown], folder: 
         credits=credits_of(video, assembly.takes),
     )
     notes = [Check(name=NOTE, status="pass", says=note[:400], by="ffmpeg") for note in made.notes]
+    shared = notes_on_films(video, assembly.takes)
+    notes += [Check(name=NOTE, status="pass", says=note[:400], by="studio") for note in shared]
     return await step.store.render_checked(render.render_id, notes) if notes and not render.checks else render
+
+
+def notes_on_films(video: Production, takes: Mapping[str, Take]) -> list[str]:
+    """What to tell whoever approves the video about films that more than one shot shows."""
+    notes = []
+    films: dict[str, list[tuple[int, Take]]] = {}
+    for number, shot in enumerate(video.shots, 1):
+        take = takes[shot_part(shot.shot_id)]
+        if take.source is not None:
+            films.setdefault(take.source.item, []).append((number, take))
+    for shown in films.values():
+        title = shown[0][1].source.title[:120] if shown[0][1].source else ""
+        same = [(a, b) for (a, one), (b, other) in combinations(shown, 2) if show_the_same(one, other)]
+        notes += [f"Shots {a} and {b} show the same seconds of “{title}”. A person chose both." for a, b in same]
+        if len(shown) > 1 and not same:
+            numbers = [str(number) for number, _ in shown]
+            told = f"{', '.join(numbers[:-1])} and {numbers[-1]}"
+            notes.append(f"Shots {told} show different parts of one film, “{title}”.")
+    return notes
 
 
 def _frame(video: Production) -> Frame:
@@ -143,20 +166,27 @@ async def edit_list(step: Step, assembly: Assembly, folder: Path) -> EditList:
     video, laid = assembly.video, assembly.laid
     joins = {shot.shot_id: shot.join for shot in video.shots}
     shots = []
-    for place in laid.places.shots:
+    for number, place in enumerate(laid.places.shots, 1):
         take = assembly.takes[shot_part(place.shot_id)]
         assert take.file_sha256 is not None
-        shots.append(
-            CutShot(
-                clip=await _file_of(step, video, take),
-                clip_sha256=take.file_sha256,
-                start_seconds=take.start_seconds,
-                frames=place.frames,
-                focus=take.focus or (0.5, 0.5),
-                join=joins[place.shot_id],
-                join_frames=_JOIN_FRAMES[joins[place.shot_id]],
+        clip = await _file_of(step, video, take)
+        for at, (piece, frames) in enumerate(shared_out(take, place.frames, laid.places.fps)):
+            # The shot's own join leads into its first piece. Within a shot one follows the other with a plain cut.
+            join = "cut" if at else joins[place.shot_id]
+            shots.append(
+                CutShot(
+                    clip=clip,
+                    clip_sha256=take.file_sha256,
+                    start_seconds=piece.start_seconds,
+                    frames=frames,
+                    focus=piece.focus,
+                    framing=piece.framing,
+                    join=join,
+                    join_frames=_JOIN_FRAMES[join],
+                    proved=(piece.start_seconds, piece.start_seconds + piece.seconds),
+                    number=number,
+                )
             )
-        )
     speech = []
     for line in laid.places.lines:
         sound = await _file_of(step, video, assembly.takes[line_part(line.line_id)])

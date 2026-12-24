@@ -2,138 +2,204 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 
 from salience.studio.bench import Step
 from salience.studio.contracts import Check, Job
+from salience.studio.edit.editlist import frame_for
 from salience.studio.edit.ffmpeg import FileRefused
-from salience.studio.edit.measure import check_clip, cuts, facts, pictures, stretch, track
+from salience.studio.edit.measure import check_clip, cuts, dissolves, facts
+from salience.studio.edit.shots import kept_share
 from salience.studio.eyes import (
-    MOVES,
-    Proof,
+    MOST_FOR_A_SHOT,
+    Looks,
+    NoMoreLooks,
     Seen,
-    filmed_check,
     harm_check,
-    look_at,
+    looked_at_by,
     other_than_asked,
-    overlay_check,
-    prove,
 )
+from salience.studio.film import KEPT_SECONDS, LONGEST_PIECE, MOST_PIECES, SHORTEST_PIECE, Film, scenes_of
 from salience.studio.jobs import part_name
 from salience.studio.orders import SPARE_SECONDS
-from salience.studio.production import Production, Take, current_take, recipe, shot_part
+from salience.studio.production import (
+    NOBODY_IS_HARMED,
+    Piece,
+    Production,
+    Take,
+    current_take,
+    has_harm,
+    recipe,
+    shot_part,
+)
+from salience.studio.proving import AS_CROPPED, SHOWN_WHOLE, Crops, Wish, prove_stretch, verdict_of, wrong_with
 from salience.studio.takes import Verdict
 
 ELSEWHERE = "Another shot of this video already shows this footage."
+_HARMFUL = "Something that must not be shown was seen in this film when it was looked at before."
 _MOMENTS = 8  # pictures that a clip is searched with
-# Kept beyond what the shot needs, so that a small change of the timeline does not ask for another take.
-_KEPT_SECONDS = 0.5
 _STRETCHES = 3  # of one film that are tried
-_EDGE_SECONDS = 0.1  # kept away from a cut, whose moment is only known to the picture
-_FPS = 30
 
 
 async def judge_clip(step: Step, video: Production, take: Take, path: Path, job: Job) -> Verdict:
     """Find the best stretch for the shot and check it. Raises Trouble only for what is not the clip's fault."""
-    if await _is_elsewhere(step, video, take):
+    taken = await shown_elsewhere(step, video, take)
+    if taken is None:
         return Verdict(False, ELSEWHERE)
+    if await _has_known_harm(step, take):
+        return Verdict(False, _HARMFUL)
     name = part_name(video, take.part)
     await step.pulse.doing(f"Making {name[0].lower()}{name[1:]}: looking at take {take.try_number}.")
     try:
         async with step.scratch() as folder:
-            found = await _judged(step, video, take, path, folder)
+            found = await _judged(step, video, take, path, folder, taken=taken)
     except FileRefused as refused:
         return _bad("plays", str(refused))
-    if found.good and await _is_elsewhere(step, video, take):
+    if found.good and overlaps(found, await shown_elsewhere(step, video, take)):
         return replace(found, good=False, reason=ELSEWHERE)
-    return found
+    # Another shot may have looked at the same film meanwhile.
+    return replace(found, good=False, reason=_HARMFUL) if found.good and await _has_known_harm(step, take) else found
 
 
-async def _judged(step: Step, video: Production, take: Take, path: Path, folder: Path) -> Verdict:
+async def judge_film(
+    step: Step, video: Production, take: Take, path: Path, *, kept: Sequence[Verdict] = ()
+) -> Verdict:
+    """Look through a film that is here already for the shot of this take, in what no other shot shows of it. `kept` are
+    the pieces of it that the shot shows already."""
+    taken = await shown_elsewhere(step, video, take)
+    if taken is None:
+        return Verdict(False, ELSEWHERE)
+    try:
+        async with step.scratch() as folder:
+            return await _judged(step, video, take, path, folder, taken=taken, kept=kept)
+    except FileRefused as refused:
+        return _bad("plays", str(refused))
+
+
+async def _judged(
+    step: Step,
+    video: Production,
+    take: Take,
+    path: Path,
+    folder: Path,
+    *,
+    taken: Sequence[tuple[float, float]] = (),
+    kept: Sequence[Verdict] = (),
+) -> Verdict:
+    """`taken` are the parts of the film that other shots show, and `kept` the pieces that this one shows already."""
     # A photograph that the camera moves over passes every other check, so where stills are not allowed this one counts.
     order, must_move = take.order, video.intent.requires_subject_motion or not video.intent.allow_still_fallback
     assert order.ability == "shot"
-    must_be_filmed = not video.intent.allow_still_fallback or not is_made_by_a_tool(step, take)
-    needed, wanted = order.seconds - SPARE_SECONDS, order.wanted
-    scenes = _scenes(await cuts(step.media, path), (await facts(step.media, path)).seconds, needed)
+    is_made = is_made_by_a_tool(step, take)
+    clip = await facts(step.media, path)
+    wish = Wish(
+        step,
+        video,
+        path,
+        order.wanted,
+        folder,
+        must_move,
+        must_be_filmed=not video.intent.allow_still_fallback or not is_made,
+        made_by=take.tool_name if is_made else None,
+        looks=Looks(step, take.part, is_film=not is_made),
+        kept=kept_share(clip, frame_for(video.settings.aspect)),
+    )
+    if wish.is_cropped:
+        # What was proved before the crop was looked at may not have the wanted thing in it.
+        known = (AS_CROPPED, SHOWN_WHOLE)
+        kept = [one for one in kept if any(text in check.says for check in one.checks for text in known)]
+    found = await _found(wish, order.seconds - SPARE_SECONDS, taken, kept)
+    if found.framing == "whole" and not found.pieces and found.seconds:
+        # How it is shown is told of each piece, so also of the only one.
+        only = Piece(
+            start_seconds=found.start_seconds,
+            seconds=found.seconds,
+            focus=found.focus or (0.5, 0.5),
+            framing="whole",
+        )
+        found = replace(found, pieces=(only,))
+    # An eye that is changed later may say otherwise.
+    was_looked_at = bool(wish.looks.seen) or any(check.by == "eye" for check in found.checks)
+    return replace(found, checks=(*found.checks, looked_at_by(step, video))) if was_looked_at else found
+
+
+async def _found(
+    wish: Wish, needed: float, taken: Sequence[tuple[float, float]], kept: Sequence[Verdict]
+) -> Verdict:
+    step, path, is_made = wish.step, wish.path, wish.made_by is not None
+    changes, lasts = await cuts(step.media, path), (await facts(step.media, path)).seconds
+    slow = () if is_made else await dissolves(step.media, path)
+    # Pieces cannot fill a very long shot, but one unbroken scene can.
+    missing = needed - sum(one.seconds or 0 for one in kept)
+    is_too_long = missing > (MOST_PIECES - len(kept)) * LONGEST_PIECE
+    in_pieces = not is_made and LONGEST_PIECE < needed and not is_too_long
+    least = SHORTEST_PIECE if in_pieces else needed
+    if in_pieces:
+        taken = [*taken, *((one.start_seconds, one.start_seconds + (one.seconds or 0)) for one in kept)]
+    scenes = scenes_of(changes, lasts, least, [*taken, *slow])
+    if not scenes and taken and not kept and scenes_of(changes, lasts, least, slow):
+        return Verdict(False, ELSEWHERE)
+    if not scenes and not is_made and is_too_long:
+        says = (
+            f"It has no unbroken scene of the {needed:.1f} seconds that are needed, and at most {MOST_PIECES} pieces "
+            f"of at most {LONGEST_PIECE:.0f} seconds are put together."
+        )
+        return _bad("long_enough", says)
+    if in_pieces:
+        return await Film(wish, needed, scenes, kept).pieces()
+    try:
+        return await _one_stretch(wish, needed, scenes)
+    except NoMoreLooks:
+        if any(one.is_harmful for one in wish.looks.seen):
+            return verdict_of([harm_check(wish.looks.seen)])
+        says = f"No more than {MOST_FOR_A_SHOT} pictures are looked at for one shot, so it is not known what it shows."
+        return verdict_of([Check(name="shows_what_was_asked", status="not_checked", says=says, by="eye")])
+
+
+async def _one_stretch(wish: Wish, needed: float, scenes: Sequence[tuple[float, float]]) -> Verdict:
     if not scenes:
         return _bad("long_enough", f"It has no scene that lasts the {needed:.1f} seconds that are needed.")
-    start, end = scenes[0]
-    search: _Search | None = None
-    if sum(b - a for a, b in scenes) > needed + 2 * _KEPT_SECONDS:
-        search = _Search(step, video, path, scenes, needed, wanted, folder, must_be_filmed)
+    step, start, end = wish.step, *scenes[0]
+    search = _Search(wish, scenes, needed) if sum(b - a for a, b in scenes) > needed + 2 * KEPT_SECONDS else None
     checks: Sequence[Check] = ()
     before: dict[float, Seen] = {}
-    length = 0.0
+    failed: Verdict | None = None
+    crops: Crops = {}
+    asked: dict[float, Seen] = {}  # whole pictures beside those of the search
     for left in reversed(range(_STRETCHES)):
         if search is not None:
             found = await search.best()
             searched = tuple(search.seen.values())
             if any(one.is_harmful for one in searched):
-                return _verdict([harm_check(searched)])
+                return verdict_of([harm_check(searched)])
             if found is None and not checks:
-                return _verdict([harm_check(searched) if search.is_only_doubtful else _shows_it_nowhere(searched)])
+                return verdict_of([harm_check(searched) if search.is_only_doubtful else _shows_it_nowhere(searched)])
             if found is None:
-                return _verdict(checks)
+                return failed or verdict_of(checks)
             start, end = found
-        length = min(end - start, needed + _KEPT_SECONDS)
-        measured = await check_clip(step.media, path, start_seconds=start, seconds=length, needs_motion=must_move)
+        length = min(end - start, needed + KEPT_SECONDS)
+        measured = await check_clip(
+            step.media, wish.path, start_seconds=start, seconds=length, needs_motion=wish.must_move
+        )
         before = search.inside(start, length) if search is not None else {}
-        seen_wrong = _wrong_with(before.values(), must_be_filmed, may_be_doubtful=step.a_person_decides)
+        before |= {moment: one for moment, one in asked.items() if start <= moment <= start + length}
+        seen_wrong = wrong_with(before.values(), wish.must_be_filmed, may_be_doubtful=step.a_person_decides)
         checks = (*measured, *seen_wrong)
         if all(check.status == "pass" for check in checks):
-            break
+            failed = await prove_stretch(wish, start, length, measured=checks, seen=before, asked=asked, crops=crops)
+            is_harmless = all(check.status == "pass" for check in failed.checks if check.name == NOBODY_IS_HARMED)
+            # In another stretch the wanted thing may stay in when it is cropped.
+            if failed.good or not wish.is_cropped or not is_harmless:
+                return failed
+        else:
+            failed = verdict_of(checks)
         if search is None or not left:
-            return _verdict(checks)
+            return failed
         # A film is minutes long. To look further in it costs far less than to fetch another one.
         search.leave_out(start, length)
-    part = await _cut_out(step, path, start, length, folder)
-    proof = await prove(
-        step,
-        video,
-        path,
-        start,
-        length,
-        wanted,
-        folder,
-        clip=part,
-        must_move=must_move,
-        must_be_filmed=must_be_filmed,
-        may_be_doubtful=step.a_person_decides,
-        known={moment: one for moment, one in before.items() if one.judged},
-    )
-    harm, lettering, motion = harm_check((*before.values(), *proof.seen)), overlay_check(proof), _moves(proof)
-    filmed = (filmed_check(proof, take.tool_name if is_made_by_a_tool(step, take) else None),) if must_be_filmed else ()
-    for ruled_out in (harm, lettering, *filmed):
-        if ruled_out.status == "fail":
-            return _verdict((*checks, ruled_out))
-    if harm.status != "pass" and not step.a_person_decides:
-        return _verdict((*checks, harm))  # it was not looked at any further
-    # What is not asked of this clip is told as it is, and does not decide.
-    needed_too = (motion,) if must_move else ()
-    only_told = (*(() if must_move else (motion,)), lettering, *filmed)
-    result = _verdict((*checks, _shows(proof), *needed_too, harm), told=only_told)
-    good = [seen.focus for seen in proof.seen if seen.shows_it] or [(0.5, 0.5)]
-    focus = (sum(x for x, _ in good) / len(good), sum(y for _, y in good) / len(good))
-    return replace(result, seconds=length, start_seconds=start, focus=focus)
-
-
-def _wrong_with(seen: Iterable[Seen], must_be_filmed: bool, *, may_be_doubtful: bool) -> list[Check]:
-    """What the pictures that the search saw in a stretch already say against it. Those that the proof asks about lie
-    between them, and can look right all the same."""
-    seen = tuple(seen)
-    lettered = Proof((), None, "seen" if any(one.overlay == "seen" for one in seen) else "none")
-    proof = Proof(tuple(one for one in seen if one.judged), None)
-    found = [overlay_check(lettered)]
-    if must_be_filmed and proof.made == "drawn":
-        found.append(filmed_check(proof))
-    if proof.shows is False:
-        found.append(_shows(proof))
-    if any(one.is_doubtful for one in seen) and not may_be_doubtful:
-        found.append(harm_check(seen))
-    return [check for check in found if check.status != "pass"]
+    raise AssertionError("the last round always answers")
 
 
 def is_made_by_a_tool(step: Step, take: Take) -> bool:
@@ -142,59 +208,28 @@ def is_made_by_a_tool(step: Step, take: Take) -> bool:
     return origins[take.tool_id] != "recorded" if take.tool_id in origins else take.source is None
 
 
-async def _cut_out(step: Step, path: Path, start: float, seconds: float, folder: Path) -> Path:
-    """The stretch as a small file of its own, since an eye measures motion through a whole file."""
-    inputs, look = stretch(await track(step.media, path), path, start, round(seconds * _FPS), _FPS)
-    out = folder / "stretch.mp4"
-    save = ["-map", "0:V:0", "-vf", f"{look},scale=640:-2,format=yuv420p", "-c:v", "libx264", "-preset", "veryfast"]
-    await step.media.run([*inputs, *save, "-crf", "18", out], hard_seconds=120 + 20 * seconds)
-    return out
-
-
 # --- Which stretch
 
 
-def _scenes(changes: Sequence[float], length: float, needed: float) -> list[tuple[float, float]]:
-    """The parts of a clip without a cut that are long enough, as start and end."""
-    edges = [0.0, *changes, length]
-    scenes = [
-        (start + (_EDGE_SECONDS if start else 0), end - (_EDGE_SECONDS if end < length else 0))
-        for start, end in zip(edges, edges[1:], strict=False)
-    ]
-    return [(start, end) for start, end in scenes if end - start >= needed]
-
-
 def _spread(scenes: Sequence[tuple[float, float]], count: int) -> list[float]:
-    """Moments at equal distances over all scenes together."""
-    whole = sum(end - start for start, end in scenes)
-    moments = []
-    for at in range(count):
-        rest = whole * (at + 0.5) / count
-        for start, end in scenes:
-            if rest <= end - start:
-                moments.append(start + rest)
-                break
-            rest -= end - start
-    return moments
+    """One moment for each scene, of which the longest come first, and what is left at equal distances in the longest.
+    At equal distances over the whole film the short scenes would be missed."""
+    chosen = sorted(sorted(scenes, key=lambda scene: scene[0] - scene[1])[:count])
+    many = [1] * len(chosen)
+    for _ in range(count - len(chosen)):
+        many[max(range(len(chosen)), key=lambda at: (chosen[at][1] - chosen[at][0]) / many[at])] += 1
+    return [
+        start + (end - start) * (at + 0.5) / number
+        for (start, end), number in zip(chosen, many, strict=True)
+        for at in range(number)
+    ]
 
 
 class _Search:
     """Looks for the stretch of a clip that shows what is wanted, one picture at a time and from the middle outwards."""
 
-    def __init__(
-        self,
-        step: Step,
-        video: Production,
-        path: Path,
-        scenes: Sequence[tuple[float, float]],
-        needed: float,
-        wanted: str,
-        folder: Path,
-        must_be_filmed: bool,
-    ) -> None:
-        self._must_be_filmed = must_be_filmed
-        self._step, self._video, self._path, self._folder = step, video, path, folder
-        self._scenes, self._needed, self._wanted = scenes, needed, wanted
+    def __init__(self, wish: Wish, scenes: Sequence[tuple[float, float]], needed: float) -> None:
+        self._wish, self._scenes, self._needed = wish, scenes, needed
         self._moments = _spread(scenes, _MOMENTS)
         self._may_be_doubtful = False
         self._left_out: set[int] = set()
@@ -204,7 +239,7 @@ class _Search:
         """Where the stretch starts, and where its scene ends. None when no picture that was judged shows it, or shows
         it without somebody else's lettering and, where that is asked for, as real footage."""
         found = await self._best()
-        if found is None and self.is_only_doubtful and self._step.a_person_decides:
+        if found is None and self.is_only_doubtful and self._wish.step.a_person_decides:
             self._may_be_doubtful = True
             found = await self._best()
         return found
@@ -256,24 +291,17 @@ class _Search:
 
     async def _shows(self, at: int) -> bool:
         if at not in self.seen:
-            (picture,) = await pictures(self._step.media, self._path, [self._moments[at]], self._folder / "search")
-            self.seen[at] = (await look_at(self._step, self._video, picture, self._wanted, self._folder)).seen
+            self.seen[at] = await self._wish.look(self._moments[at])
         return self.is_right(self.seen[at])
 
     def _would_do(self, seen: Seen) -> bool:
-        is_ruled_out = seen.overlay == "seen" or (self._must_be_filmed and seen.made == "drawn")
-        return seen.shows_it and not seen.is_harmful and not is_ruled_out
+        return self._wish.is_met_by(seen)
 
     def is_right(self, seen: Seen) -> bool:
         return self._would_do(seen) and (self._may_be_doubtful or not seen.is_doubtful)
 
 
 # --- What was found
-
-
-def _shows(proof: Proof) -> Check:
-    status = {True: "pass", False: "fail", None: "not_checked"}[proof.shows]
-    return Check.model_validate({"name": "shows_what_was_asked", "status": status, "says": proof.says, "by": "eye"})
 
 
 def _shows_it_nowhere(seen: Sequence[Seen]) -> Check:
@@ -299,48 +327,46 @@ def _shows_it_nowhere(seen: Sequence[Seen]) -> Check:
     return Check.model_validate({"name": name, "status": status, "says": says, "by": "eye"})
 
 
-def _moves(proof: Proof) -> Check:
-    """The number that was measured. It is a first line and no proof, so the finding does not claim more."""
-    if proof.motion is None:
-        status, says = "not_checked", "It could not be measured whether something in it moves by itself."
-    else:
-        share = proof.motion.by_itself
-        status = "pass" if share >= MOVES else "fail"
-        says = f"The part of its picture that moves by itself was measured as {share:.1%}."
-        if status == "fail":
-            says = f"{says[:-1]}, and at least {MOVES:.1%} is needed."
-    return Check.model_validate({"name": "moves_by_itself", "status": status, "says": says, "by": "eye"})
-
-
-def _verdict(checks: Sequence[Check], told: Sequence[Check] = ()) -> Verdict:
-    """`told` are findings that decide nothing."""
-    # What failed says more than what could not be checked because of it.
-    wrong = sorted((check for check in checks if check.status != "pass"), key=lambda check: check.status != "fail")
-    return Verdict(not wrong, wrong[0].says if wrong else "", checks=(*checks, *told))
-
-
 def _bad(name: str, says: str) -> Verdict:
     return Verdict(False, says, checks=(Check(name=name, status="fail", says=says, by="ffmpeg"),))
 
 
-async def _is_elsewhere(step: Step, video: Production, take: Take) -> bool:
-    """Whether another shot has the same footage. Of two that were picked at the same moment, the later one yields."""
+async def _has_known_harm(step: Step, take: Take) -> bool:
+    """Whether harm was seen in the film of a take, for whichever shot and at whatever time."""
     if take.source is None:
         return False
-    takes = await step.takes()
+    others = [other for other in await step.takes() if other.take_id != take.take_id and other.source is not None]
+    return any(other.source.item == take.source.item and has_harm(other) for other in others if other.source)
+
+
+async def shown_elsewhere(step: Step, video: Production, take: Take) -> list[tuple[float, float]] | None:
+    """The parts of a take's film that other shots show, as start and end. None when it may be all of it: another shot
+    picked the same film at the same moment and is not done with it. Of those two the later one yields."""
+    if take.source is None:
+        return []
+    takes, taken = await step.takes(), []
     for shot in video.shots:
         part = shot_part(shot.shot_id)
         if part == take.part:
             continue
         there = current_take(video, part, takes)
         for other in takes:
-            is_live = other.unfinished and other.recipe == recipe(video, part)
-            if (
-                other.part == part
-                and (other == there or is_live)
-                and other.source is not None
-                and other.source.item == take.source.item
-                and (other.made_at, other.take_id) < (take.made_at, take.take_id)
-            ):
-                return True
-    return False
+            is_earlier = (other.made_at, other.take_id) < (take.made_at, take.take_id)
+            is_same = other.source is not None and other.source.item == take.source.item
+            if other.part != part or not is_earlier or not is_same:
+                continue
+            if other == there:
+                taken += [(piece.start_seconds, piece.start_seconds + piece.seconds) for piece in other.stretches]
+            elif other.unfinished and other.recipe == recipe(video, part):
+                return None
+    return taken
+
+
+def overlaps(found: Verdict, taken: Sequence[tuple[float, float]] | None) -> bool:
+    """Whether something of what was found is shown by another shot."""
+    if taken is None:
+        return True
+    start = found.start_seconds
+    mine = [(one.start_seconds, one.start_seconds + one.seconds) for one in found.pieces]
+    mine = mine or [(start, start + (found.seconds or 0))]
+    return any(begins < to and from_ < ends for begins, ends in mine for from_, to in taken)
