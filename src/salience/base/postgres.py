@@ -28,7 +28,15 @@ from salience.base.contracts import (
 )
 from salience.base.holds import LONGEST_WAIT
 from salience.base.payloads import ClaimRecord, Subject, is_about_posts, proof_of
-from salience.base.store import Conflict, CycleLimitReached, NewEvent, Notification, NotFound
+from salience.base.store import (
+    Conflict,
+    CycleLimitReached,
+    NewEvent,
+    Notification,
+    NotFound,
+    with_a_timetable,
+    with_timetable,
+)
 
 T = TypeVar("T")
 Row = dict[str, Any]
@@ -188,6 +196,20 @@ def _append_events(
             )
 
 
+def _new_cycle(connection: Conn, goal: Goal, events: Sequence[NewEvent]) -> Cycle:
+    row = connection.execute(
+        f"""
+        INSERT INTO base_cycles (workspace_id, goal_id, state, stage, data)
+        VALUES (%s, %s, 'running', 'research', %s)
+        RETURNING {_CYCLE_COLUMNS}
+        """,
+        (goal.spec.workspace_id, goal.goal_id, Jsonb({"attempts": {}})),
+    ).fetchone()
+    cycle = _cycle(_required(row))
+    _append_events(connection, goal.spec.workspace_id, cycle.cycle_id, events)
+    return cycle
+
+
 class PostgresBaseStore(_Postgres):
     async def create_goal(self, spec: GoalSpec) -> Goal:
         def work(connection: Conn) -> Goal:
@@ -275,9 +297,42 @@ class PostgresBaseStore(_Postgres):
                 return current
             row = connection.execute(
                 f"""
-                UPDATE base_goals SET stopped = %s, revision = revision + 1 WHERE id = %s RETURNING {_GOAL_COLUMNS}
+                UPDATE base_goals SET stopped = %s, next_start_at = NULL, revision = revision + 1 WHERE id = %s RETURNING {_GOAL_COLUMNS}
                 """,
                 (stopped, goal_id),
+            ).fetchone()
+            return _goal(_required(row))
+
+        return await self._run(work)
+
+    async def set_timetable(
+        self, goal_id: str, *, every: str | None, at: str | None, time_zone: str | None, month_limit_micros: int | None
+    ) -> Goal:
+        def change(goal: Goal) -> tuple[GoalSpec, str | None, bool]:
+            return with_timetable(goal.spec, every, at, time_zone, month_limit_micros), None, True
+
+        return await self._change_timetable(goal_id, change)
+
+    async def pause_timetable(self, goal_id: str, reason: str) -> Goal:
+        return await self._change_timetable(goal_id, lambda goal: (with_a_timetable(goal).spec, reason, False))
+
+    async def unpause_timetable(self, goal_id: str) -> Goal:
+        return await self._change_timetable(goal_id, lambda goal: (with_a_timetable(goal).spec, None, True))
+
+    async def _change_timetable(
+        self, goal_id: str, change: Callable[[Goal], tuple[GoalSpec, str | None, bool]]
+    ) -> Goal:
+        """`change` gives the settings, why the timetable is paused, and whether counting its starts begins anew."""
+
+        def work(connection: Conn) -> Goal:
+            spec, reason, anew = change(_goal(self._load_goal(connection, goal_id, lock=True)))
+            row = connection.execute(
+                f"""
+                UPDATE base_goals SET spec = %s, timetable_paused_reason = %s, next_start_at = NULL,
+                    last_starts = CASE WHEN %s THEN '[]'::jsonb ELSE last_starts END, revision = revision + 1
+                WHERE id = %s RETURNING {_GOAL_COLUMNS}
+                """,
+                (Jsonb(stored_spec(spec)), reason, anew, goal_id),
             ).fetchone()
             return _goal(_required(row))
 
@@ -293,17 +348,7 @@ class PostgresBaseStore(_Postgres):
                 ).fetchone()
                 if _required(counted)["n"] >= limit:
                     raise CycleLimitReached()
-            row = connection.execute(
-                f"""
-                INSERT INTO base_cycles (workspace_id, goal_id, state, stage, data)
-                VALUES (%s, %s, 'running', 'research', %s)
-                RETURNING {_CYCLE_COLUMNS}
-                """,
-                (goal.spec.workspace_id, goal_id, Jsonb({"attempts": {}})),
-            ).fetchone()
-            cycle = _cycle(_required(row))
-            _append_events(connection, goal.spec.workspace_id, cycle.cycle_id, events)
-            return cycle
+            return _new_cycle(connection, goal, events)
 
         return await self._run(work)
 

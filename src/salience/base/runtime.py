@@ -19,8 +19,10 @@ from salience.base.posting import Posting
 from salience.base.postgres import PostgresBaseStore, PostgresEvidence
 from salience.base.postgres_budgets import PostgresBudgets
 from salience.base.postgres_permissions import PostgresPermissions
+from salience.base.postgres_starts import PostgresStarts
 from salience.base.setup import SetupCheck
 from salience.base.store import BaseStore, EvidencePort, InMemoryBaseStore, InMemoryEvidence, utcnow
+from salience.base.starts import InMemoryStarts, Starts
 from salience.base.studio import Studio
 from salience.posting.contracts import Place
 from salience.posting.ledger import InMemoryLedger, Row
@@ -44,6 +46,7 @@ class BaseRuntime:
     studio: Studio | None = None  # None on a stack without tools that make videos
     posting: Posting | None = None
     permissions: PermissionStore | None = None
+    starts: Starts | None = None
 
 
 def in_memory_runtime(
@@ -111,6 +114,7 @@ def in_memory_runtime(
         posting=posting,
         studio=studio,
         permissions=permissions,
+        starts=InMemoryStarts(store, budgets),
     )
 
 
@@ -169,6 +173,7 @@ def postgres_runtime(
         posting=posting,
         studio=studio,
         permissions=permissions,
+        starts=PostgresStarts(database_url),
     )
 
 
@@ -184,6 +189,11 @@ async def posting_loop(posting: Posting, interval_seconds: float = 2.0) -> None:
 async def run_forever(runtime: BaseRuntime, interval_seconds: float = 2.0) -> None:
     while True:
         # Separate guards: a failed tick must not skip delivery, and a failed delivery must not skip the next tick.
+        try:
+            if runtime.starts is not None:
+                await runtime.starts.start_due(utcnow())
+        except Exception:
+            logger.exception("Starting cycles by their timetable failed; continuing")
         try:
             await runtime.orchestrator.tick()
         except Exception:

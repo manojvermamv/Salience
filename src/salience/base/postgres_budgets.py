@@ -4,6 +4,7 @@ Spend is read with the ledger's own definition of committed money
 (`CostReservationRepository._committed_micros`), so the base and the reservation path never disagree.
 """
 
+from collections.abc import Collection
 from datetime import datetime
 
 import psycopg
@@ -29,6 +30,23 @@ def _committed(connection: Conn, budget_id: str) -> int:
     """Reserved plus settled micros on one budget, exactly as the reservation path counts them."""
     with connection.cursor(row_factory=tuple_row) as cursor:
         return CostReservationRepository._committed_micros(cursor, budget_id)
+
+
+def held_or_spent(connection: Conn, cycle_ids: Collection[str], since: datetime) -> int:
+    """What these cycles have spent or may still spend, of those whose budget was opened at or after `since`."""
+    rows = connection.execute(
+        """
+        SELECT cb.budget_id::text AS budget_id, cb.limit_micros, b.status
+        FROM base_cycle_budgets cb JOIN budgets b ON b.id = cb.budget_id
+        WHERE cb.cycle_id = ANY(%s::uuid[]) AND cb.created_at >= %s
+        """,
+        (list(cycle_ids), since),
+    ).fetchall()
+    total = 0
+    for row in rows:
+        committed = _committed(connection, row["budget_id"])
+        total += max(row["limit_micros"], committed) if row["status"] == "active" else committed
+    return total
 
 
 class PostgresBudgets(_Postgres):
@@ -160,6 +178,9 @@ class PostgresBudgets(_Postgres):
             return cursor.rowcount
 
         return await self._run(work)
+
+    async def held_or_spent(self, cycle_ids: Collection[str], since: datetime) -> int:
+        return await self._run(lambda connection: held_or_spent(connection, cycle_ids, since))
 
     async def workspace_spend(self, workspace_id: str, since: datetime) -> int:
         workspace = _uuid_or_none(workspace_id)

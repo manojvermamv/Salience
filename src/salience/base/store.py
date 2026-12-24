@@ -19,6 +19,7 @@ from salience.base.contracts import (
     read_spec,
     stored_spec,
     subject_digest,
+    timetable_of,
 )
 from salience.base.holds import is_due
 from salience.base.payloads import ClaimRecord, Detail, Subject, proof_of
@@ -66,6 +67,22 @@ class Notification:
     attempts: int
 
 
+def with_timetable(
+    spec: GoalSpec, every: str | None, at: str | None, time_zone: str | None, month_limit_micros: int | None
+) -> GoalSpec:
+    """The goal's settings with this timetable. Raises ValueError when it makes no sense."""
+    changes = {"every": every, "at": at, "time_zone": time_zone, "month_limit_micros": month_limit_micros}
+    changed = read_spec(stored_spec(spec) | changes)
+    timetable_of(changed)
+    return changed
+
+
+def with_a_timetable(goal: Goal) -> Goal:
+    if goal.spec.every is None:
+        raise ValueError("This goal has no timetable. Give it one with `content base goal every`.")
+    return goal
+
+
 class BaseStore(Protocol):
     async def create_goal(self, spec: GoalSpec) -> Goal: ...
     async def get_goal(self, goal_id: str) -> Goal: ...
@@ -76,6 +93,15 @@ class BaseStore(Protocol):
     async def stop_goal(self, goal_id: str) -> Goal: ...
     async def reactivate_goal(self, goal_id: str) -> Goal:
         """Let a stopped goal start cycles again; a goal that is not stopped is returned unchanged."""
+        ...
+    async def set_timetable(
+        self, goal_id: str, *, every: str | None, at: str | None, time_zone: str | None, month_limit_micros: int | None
+    ) -> Goal:
+        """Give the goal another timetable, or none without `every`. Counting its starts begins anew."""
+        ...
+    async def pause_timetable(self, goal_id: str, reason: str) -> Goal: ...
+    async def unpause_timetable(self, goal_id: str) -> Goal:
+        """Let the timetable go on from now. What became of the starts before the pause does not count any more."""
         ...
     async def create_cycle(self, goal_id: str, events: Sequence[NewEvent]) -> Cycle: ...
     async def get_cycle(self, cycle_id: str) -> Cycle: ...
@@ -196,9 +222,35 @@ class InMemoryBaseStore:
         goal = await self.get_goal(goal_id)
         if goal.stopped == stopped:
             return goal
-        updated = replace(goal, stopped=stopped, revision=goal.revision + 1)
+        updated = replace(goal, stopped=stopped, next_start_at=None, revision=goal.revision + 1)
         self._goals[goal_id] = updated
         return updated
+
+    async def set_timetable(
+        self, goal_id: str, *, every: str | None, at: str | None, time_zone: str | None, month_limit_micros: int | None
+    ) -> Goal:
+        goal = await self.get_goal(goal_id)
+        spec = with_timetable(goal.spec, every, at, time_zone, month_limit_micros)
+        return self._timetable(goal, spec=spec, timetable_paused_reason=None, last_starts=())
+
+    async def pause_timetable(self, goal_id: str, reason: str) -> Goal:
+        goal = with_a_timetable(await self.get_goal(goal_id))
+        return self._timetable(goal, timetable_paused_reason=reason)
+
+    async def unpause_timetable(self, goal_id: str) -> Goal:
+        goal = with_a_timetable(await self.get_goal(goal_id))
+        return self._timetable(goal, timetable_paused_reason=None, last_starts=())
+
+    def _timetable(self, goal: Goal, **changes: Any) -> Goal:
+        updated = replace(goal, next_start_at=None, revision=goal.revision + 1, **changes)
+        self._goals[goal.goal_id] = updated
+        return updated
+
+    def goals_with_a_timetable(self) -> list[str]:
+        return [goal.goal_id for goal in self._goals.values() if goal.spec.every is not None]
+
+    def keep_timetable(self, goal: Goal) -> None:
+        self._goals[goal.goal_id] = goal
 
     def _notify(self, workspace_id: str, cycle_id: str | None, kind: str, summary: str, detail: Detail) -> None:
         notification = Notification(

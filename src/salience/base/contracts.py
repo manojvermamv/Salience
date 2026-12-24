@@ -128,6 +128,21 @@ class GoalFields(BaseModel):
         return self
 
 
+    @model_validator(mode="after")
+    def timetable_fits(self) -> Self:
+        if self.every is None:
+            if (self.at, self.time_zone, self.month_limit_micros) != (None, None, None):
+                raise ValueError(
+                    "A time of day, a time zone and a limit for a month go only with how often a cycle starts."
+                )
+            return self
+        if self.at is not None and self.time_zone is None:
+            raise ValueError("A time of day needs its time zone, such as Europe/Berlin.")
+        # Whether the zone is known is asked when it is given and not here: a stored goal has to be readable anywhere.
+        Timetable(self.every, self.at, "UTC")
+        return self
+
+
 class GoalSpec(GoalFields):
     max_cycles: int | None = Field(default=None, ge=1)
 
@@ -167,6 +182,12 @@ def check_new_goal(spec: GoalSpec) -> None:
     for wish in spec.places:
         if wish.at is not None and wish.time_zone is not None:
             Timetable("1d", wish.at, wish.time_zone)
+    timetable_of(spec)
+
+
+def timetable_of(spec: GoalFields) -> Timetable | None:
+    """When the goal's cycles start by themselves; None when they do not. Raises ValueError for an unknown time zone."""
+    return None if spec.every is None else Timetable(spec.every, spec.at, spec.time_zone or "UTC")
 
 
 class RunRequest(GoalFields):
@@ -177,6 +198,8 @@ class RunRequest(GoalFields):
     def no_cycle_limit(cls, data: object) -> object:
         if isinstance(data, Mapping) and "max_cycles" in data:
             raise ValueError("max_cycles is set by a run.")
+        if isinstance(data, Mapping) and data.get("every") is not None:
+            raise ValueError("A one-off run has no timetable. Create a goal for that.")
         return data
 
     def to_spec(self) -> GoalSpec:
