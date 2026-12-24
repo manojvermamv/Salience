@@ -12,7 +12,7 @@ from typing import Any
 from salience.studio.bench import CHANGED, Held, NotMade, SaysNo, Step, WaitsForOthers, nobody_can
 from salience.studio.clips import judge_clip
 from salience.studio.contracts import Licence, Option, ShotOrder, Tool
-from salience.studio.eyes import MOST_FOR_A_SHOT, are_used_up, is_plain, look_at
+from salience.studio.eyes import MOST_FOR_A_SHOT, are_used_up, harm_check, is_plain, look_at
 from salience.studio.jobs import part_name
 from salience.studio.money import PAYS_NO_MORE
 from salience.studio.orders import (
@@ -40,7 +40,7 @@ from salience.studio.production import (
 from salience.studio.reuse import FilmsHere
 from salience.studio.rights import why_not_usable
 from salience.studio.search import search_words, without_last_words
-from salience.studio.takes import make_take, part_made
+from salience.studio.takes import make_take, note_harm, part_made
 from salience.studio.tools.recorded import says_it_is_drawn
 from salience.studio.voices import Laid, laid_out
 
@@ -299,6 +299,7 @@ class _Crew:
         without = await self._not_to_be_asked()
         while True:
             await self._doing("asking the next tool" if without else "looking for footage")
+            takes = await step.takes()  # harm may have been seen in a film since
             order = await shot_order(
                 step,
                 video,
@@ -416,6 +417,9 @@ class _Crew:
                 # about harm in it says nothing.
                 if seen.is_harmful or seen.overlay == "seen" or seen.made == "drawn":
                     unfit.add(_item(option))
+                    if seen.is_harmful:
+                        check = harm_check([seen])
+                        await note_harm(self._step, self._video, self._part, option, order, tool, check)
                 elif seen.shows_it:
                     return _Pick(tool, option, order, True)
                 elif seen.judged:

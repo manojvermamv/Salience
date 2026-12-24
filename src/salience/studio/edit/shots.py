@@ -150,6 +150,14 @@ def whole_size(clip: ClipFacts, frame: Frame, share: float = 1.0) -> tuple[int, 
     return 2 * round(frame.width * high * share / 2), 2 * round(frame.height * wide * share / 2)
 
 
+def sharp_part(
+    clip: ClipFacts, frame: Frame, top: int | None = None, share: float = 1.0
+) -> tuple[int, int, int, int]:
+    """Where in the video `shown_whole` puts the picture itself: from which point across and down, how wide and high."""
+    width, height = whole_size(clip, frame, share)
+    return (frame.width - width) // 2, (frame.height - height) // 2 if top is None else top, width, height
+
+
 def shown_whole(clip: Track, frame: Frame, top: int | None = None, share: float = 1.0) -> str:
     """The filters that show all of a clip's picture in the middle, or with its first line at `top`, over an enlarged,
     soft and dark copy of itself that fills the frame. So nothing is lost, and nothing but the picture itself draws

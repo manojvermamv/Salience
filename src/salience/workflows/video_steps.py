@@ -24,7 +24,7 @@ from salience.studio.bench import Held, NotMade, Step, Trouble, WaitsForOthers
 from salience.studio.contracts import ToolBroken
 from salience.studio.edit.ffmpeg import EditFailed
 from salience.studio.files import FileTrouble
-from salience.studio.inspect import notes, why_not_ready
+from salience.studio.inspect import how_to_accept, notes, why_not_ready
 from salience.studio.maker import Maker
 from salience.studio.production import Production, Render
 from salience.studio.shoot import may_be_taken
@@ -180,7 +180,9 @@ class VideoActivities:
             render = await self._maker.inspect(step)
             # What was made is told in any case. But nobody wants it any more when it was changed meanwhile.
             await step.video()
-            return why_not_ready(video, render.checks)
+            why_not = why_not_ready(video, render.checks)
+            offers = how_to_accept(video, render.checks) if why_not and step.a_person_decides else ""
+            return f"{why_not}{offers}" if why_not else None
 
         return await self._step("inspect", request, work)
 

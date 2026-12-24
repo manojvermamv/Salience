@@ -27,6 +27,7 @@ from salience.studio.production import (
     line_part,
     parts,
     shot_part,
+    show_the_same,
 )
 from salience.studio.router import ToolRules
 
@@ -199,17 +200,6 @@ def gives_way(video: Production, takes: Sequence[Take], seconds: Mapping[str, fl
         else:
             late[take.part] = other.part
     return late
-
-
-def show_the_same(one: Take, other: Take) -> bool:
-    """Whether two takes share some seconds of one film."""
-    if one.source is None or other.source is None or one.source.item != other.source.item:
-        return False
-    return any(
-        mine.start_seconds < its.start_seconds + its.seconds and its.start_seconds < mine.start_seconds + mine.seconds
-        for mine in one.stretches
-        for its in other.stretches
-    )
 
 
 def _long_enough(video: Production, part: str, takes: Sequence[Take], seconds: Mapping[str, float]) -> Take | None:

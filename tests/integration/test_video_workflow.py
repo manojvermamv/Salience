@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import gc
 from collections.abc import AsyncIterator
+from functools import partial
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -20,7 +21,7 @@ from salience.studio.contracts import Job, ToolBroken
 from salience.studio.edit.master import check_master
 from salience.studio.finish import assembled, edit_list
 from salience.studio.maker import Maker
-from salience.studio.production import RedoShot, VideoSettings
+from salience.studio.production import AcceptVideo, RedoShot, VideoSettings
 from salience.workflows.intelligence import HEARTBEAT_THROTTLE
 from salience.workflows.video import VideoEnding, VideoRequest, VideoResult, VideoWorkflow
 from support.studio_clips import ffprobe, needs_ffmpeg
@@ -373,6 +374,33 @@ async def test_a_worker_that_was_lost_pays_nothing_after_a_shot_had_failed(world
         output = (await asyncio.wait_for(handle.result(), 120)).output
     assert [order.wanted[:7] for order in service.orders] == ["A robot"]
     assert output["denial_reason"].startswith("Shot 2 (") and "nothing more is paid for" in output["denial_reason"]
+
+
+async def test_a_person_takes_the_finished_file_and_nothing_in_it_is_looked_at_again(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("support.studio_runs.VideoRequest", partial(VideoRequest, a_person_decides=True))
+    video = await world.order(settings=VideoSettings(aspect="1:1"))
+    async with world.worker():
+        await world.run(video, "plan")
+        world.studio.eye.sees = lambda wanted, picture: not picture.parent.parent.name.startswith("shot-")
+        refused = await world.run(video, "make")
+        assert refused["state"] == "denied" and "not clearly seen" in refused["denial_reason"]
+        assert "content base video accept VIDEO --reason" in refused["denial_reason"]
+        now = await world.rows.store.get(video.production_id)
+        changed = await world.rows.store.change(
+            video.production_id,
+            expected_revision=now.revision,
+            changes=[AcceptVideo(file_sha256=refused["video_sha256"], reason="I see them.")],
+            changed_by="owner",
+        )
+        looked = len(world.studio.eye.orders)
+        plan = await world.run(changed, "plan")
+        made = await world.run(changed, "make", plan["revision"])
+    assert (made["state"], made["video_sha256"]) == ("succeeded", refused["video_sha256"])
+    assert len(world.studio.eye.orders) == looked
+    told = " ".join(made["notes"])
+    assert "took it as it is: “I see them.”" in told and "not clearly seen in it" in told
 
 
 async def test_an_outage_ends_the_run_and_the_other_shot(world: World, monkeypatch: pytest.MonkeyPatch) -> None:

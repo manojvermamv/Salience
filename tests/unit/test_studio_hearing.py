@@ -6,7 +6,14 @@ from typing import Any
 
 import pytest
 
-from salience.studio.hearing import beyond, compared, difference, spoken_words
+from salience.studio.hearing import beyond, compared, spoken_words
+
+
+def difference(script: str, heard: str) -> float:
+    """The share of the script's words that were heard otherwise, left out or added; 0 when all are the same."""
+    (whole,) = compared([script], heard)
+    words = len(whole.meant.split())
+    return whole.wrong / words if words else float(bool(whole.heard))
 
 
 @pytest.mark.parametrize(

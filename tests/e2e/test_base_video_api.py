@@ -25,7 +25,7 @@ from salience.sdk.base import BaseApiError, BaseClient
 from salience.sdk.saving import Saving
 from salience.studio.contracts import Check
 from salience.studio.files import StudioFiles
-from salience.studio.inspect import _ALWAYS, _required
+from salience.studio.accepting import ALWAYS, required
 from salience.studio.production import recipe, shot_part
 from salience.studio.router import InMemoryRests
 from salience.studio.store import Ending, InMemoryStudioStore
@@ -93,7 +93,7 @@ class Here:
                 video, file_sha256=sha, seconds=12, takes={}, credits=["Speech: X."], captions_sha256=words
             )
             if passed:
-                names = (*_ALWAYS, *_required(video))
+                names = (*ALWAYS, *required(video))
                 checks = [Check(name=name, status="pass", says="Fine.", by="t") for name in names]
                 await self.videos.render_checked(render.render_id, checks)
             return sha

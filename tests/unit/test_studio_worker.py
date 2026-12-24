@@ -131,7 +131,7 @@ async def test_a_worker_with_a_studio_takes_on_video_runs(tmp_path: Path, monkey
     assert {one.__name__ for one in built["workflows"]} - plain == {"VideoWorkflow", "VideoFollowUpWorkflow"}
     # Every step that the runs ask for by its name, or they would wait for a worker that never comes.
     source = inspect.getsource(video)
-    asked = set(re.findall(r'(?:_execute|_do)\(\s*"(\w+)"|"salience\.video\.(\w+)"|\("(shoot|music)", ', source))
+    asked = set(re.findall(r'(?:_execute|_do)\(\s*"(\w+)"|"salience\.video\.(\w+)"|else "(shoot)",', source))
     needed = {f"salience.video.{name}" for found in asked for name in found if name}
     steps = {activity._Definition.must_from_callable(one).name for one in built["activities"]}
     assert len(needed) == 14 and needed <= steps

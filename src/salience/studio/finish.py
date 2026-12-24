@@ -10,20 +10,33 @@ from dataclasses import dataclass
 from itertools import combinations
 from pathlib import Path
 
+from salience.studio.accepting import accepted, as_taken
 from salience.studio.bench import Held, Step, Trouble, clear_left_overs
 from salience.studio.contracts import Check
 from salience.studio.edit.captions import Cue, SpokenPiece, cues, webvtt
 from salience.studio.edit.editlist import CutShot, EditList, Frame, Music, Speech, frame_for
 from salience.studio.edit.ffmpeg import EditFailed, reading
 from salience.studio.edit.master import clear_unused, render_master
+from salience.studio.edit.measure import facts
+from salience.studio.edit.shots import sharp_part
 from salience.studio.eyes import forget_old_answers
 from salience.studio.files import FileLost, NoRoom
 from salience.studio.jobs import part_name
-from salience.studio.lettering import DRAWN, drawn_in, letter
-from salience.studio.orders import made_already, show_the_same
+from salience.studio.lettering import DRAWN, drawn_in, letter, Shown
+from salience.studio.orders import made_already
 from salience.studio.pieces import shared_out
 from salience.studio.placing import arranged
-from salience.studio.production import MUSIC, Production, Render, Take, current_take, line_part, shot_part
+from salience.studio.production import (
+    MUSIC,
+    ChangeRecord,
+    Production,
+    Render,
+    Take,
+    current_take,
+    line_part,
+    shot_part,
+    show_the_same,
+)
 from salience.studio.rights import credits_of, used_takes
 from salience.studio.shoot import seconds_of
 from salience.studio.voices import Laid, laid_out
@@ -98,20 +111,57 @@ async def current_render(step: Step, assembly: Assembly) -> Render | None:
 async def edit(step: Step) -> Render:
     """Make the finished file and keep it, unless it is there already, and look whether its lettering is in it."""
     assembly = assembled(await step.video(), await step.takes())
+    taken = await accepted(step)
+    if taken is not None and taken[0].takes == assembly.ids:
+        return await _the_same_file(step, assembly.video, *taken)
     render = await current_render(step, assembly)
     if render is not None and any(check.name == DRAWN for check in render.checks):
         return render
     async with step.scratch() as folder:
         try:
             await step.pulse.doing("Putting the video together.")
-            shown = await letter(step, assembly.video, assembly.captions, _frame(assembly.video), folder)
-            whole, shown = await arranged(step.media, await edit_list(step, assembly, folder), shown, folder)
+            whole, shown = await laid_over(step, assembly, folder)
             render = render or await _made(step, assembly, whole, folder)
             await step.pulse.doing("Looking whether the lettering is in the video.")
             drawn = await drawn_in(step, await step.kept_file(render.file_sha256), shown, folder)
         except (EditFailed, NoRoom) as error:
             raise Trouble(f"The video could not be put together. {error}") from None
     return await step.store.render_checked(render.render_id, (*render.checks, drawn))
+
+
+async def _the_same_file(step: Step, video: Production, before: Render, record: ChangeRecord) -> Render:
+    """The file that a person took, as the one of the video as it is now, with what was found in it. Nothing in it is
+    looked at or listened to again."""
+    render = await step.store.add_render(
+        video,
+        file_sha256=before.file_sha256,
+        seconds=before.seconds,
+        takes=before.takes,
+        captions_sha256=before.captions_sha256,
+        credits=before.credits,
+    )
+    return await step.store.render_checked(render.render_id, as_taken(before, record))
+
+
+async def laid_over(step: Step, assembly: Assembly, folder: Path) -> tuple[EditList, tuple[Shown, ...]]:
+    """The whole edit, with its lettering and every picture that is shown whole in their places."""
+    shown = await letter(step, assembly.video, assembly.captions, _frame(assembly.video), folder)
+    return await arranged(step.media, await edit_list(step, assembly, folder), shown, folder)
+
+
+async def sharp_parts(step: Step, assembly: Assembly, folder: Path) -> list[tuple[int, int, int, int] | None]:
+    """For each cut of the finished file, in their order, where its picture is sharp: None when it fills the frame, and
+    nothing at all when every one does."""
+    clips = [assembly.takes[shot_part(shot.shot_id)] for shot in assembly.video.shots]
+    if not any(piece.framing == "whole" for take in clips for piece in take.stretches):
+        return []
+    whole, _ = await laid_over(step, assembly, folder)
+    parts: list[tuple[int, int, int, int] | None] = []
+    for cut in whole.shots:
+        is_whole = cut.framing == "whole"
+        clip = await facts(step.media, cut.clip)
+        parts.append(sharp_part(clip, whole.frame, cut.top, cut.share) if is_whole else None)
+    return parts
 
 
 async def _made(step: Step, assembly: Assembly, whole: EditList, folder: Path) -> Render:

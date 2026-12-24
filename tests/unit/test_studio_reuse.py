@@ -280,7 +280,12 @@ async def test_what_a_person_chose_stays_and_is_told(world: Make) -> None:
     await wish(at, "A a thing")
     # Only the one that nobody chose gives way.
     assert await shots_to_make(at) == ("a", "c")
-    await change(at, ChooseTake(take_id=first.take_id))
+    with pytest.raises(ChangeRefused, match="Shot 2 already shows the same seconds of that film"):
+        await change(at, ChooseTake(take_id=first.take_id))
+    # A video from before that was refused can have both.
+    video = await at.video()
+    shots = (video.shots[0].model_copy(update={"chosen": first.take_id}), *video.shots[1:])
+    await at.store.save(video.model_copy(update={"shots": shots}))
     assert await shots_to_make(at) == ("c",)
     await shoot(at, "c")
     made = assembled(await at.video(), await at.takes())

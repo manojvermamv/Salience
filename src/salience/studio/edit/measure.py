@@ -266,15 +266,24 @@ def _slow_changes(tiny: Sequence[bytes]) -> tuple[tuple[float, float], ...]:
 
 
 async def pictures(
-    media: Media, path: Path, at_seconds: Sequence[float], out_dir: Path, *, width: int = 512
+    media: Media,
+    path: Path,
+    at_seconds: Sequence[float],
+    out_dir: Path,
+    *,
+    width: int = 512,
+    part: tuple[int, int, int, int] | None = None,
 ) -> tuple[Path, ...]:
-    """One JPEG for each asked moment, in the same order. A moment past the end gives the last picture."""
+    """One JPEG for each asked moment, in the same order. A moment past the end gives the last picture. With `part` it
+    is only that part of each: from which point across and down, and how wide and high."""
     clip = await track(media, path)
     out_dir.mkdir(parents=True, exist_ok=True)
+    left, top, wide, high = part or (0, 0, clip.facts.width, clip.facts.height)
+    cut = f"crop={wide}:{high}:{left}:{top}," if part is not None else ""
     # Whole pairs of lines, as JPEG stores colour for two at a time.
-    height = max(2, 2 * round(width * clip.facts.height / clip.facts.width / 2))
+    height = max(2, 2 * round(width * high / wide / 2))
     last = max(0.0, clip.facts.seconds - 1.5 / clip.facts.fps)
-    look = f"scale={width}:{height}{clip.colours}:out_color_matrix=bt601:out_range=pc,format=yuvj420p"
+    look = f"{cut}scale={width}:{height}{clip.colours}:out_color_matrix=bt601:out_range=pc,format=yuvj420p"
     made = []
     for moment in at_seconds:
         moment = min(max(0.0, moment), last)

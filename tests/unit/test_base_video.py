@@ -16,6 +16,7 @@ from salience.base.store import Conflict, CycleLimitReached, InMemoryBaseStore
 from salience.studio.money import InMemoryTakeMoney
 from salience.studio.production import (
     ChangeRefused,
+    AcceptVideo,
     ConfirmWords,
     RedoShot,
     SetLine,
@@ -552,6 +553,50 @@ async def test_where_nobody_decides_a_confirmation_is_refused_at_once() -> None:
     with pytest.raises(Conflict, match="only be confirmed where a person decides, and in this goal nobody does"):
         await env.change(cycle, ConfirmWords(line_id="line-1", text=video.lines[0].text))
     assert await env.video(cycle) == video
+
+
+async def not_seen(mode: str = "approval") -> tuple[Any, Any]:
+    """A cycle that is held since the eye did not find a shot in the finished file."""
+    env = await build(mode, publish=PUBLISH)
+    cycle = await env.start()
+    if mode == "approval":
+        env.pipeline.failed = {"shots_show_it": "This is not clearly seen in it: Shot 1."}
+        cycle = await env.answer(await env.answer(cycle))
+    return env, cycle
+
+
+@pytest.mark.asyncio
+async def test_a_finished_video_is_taken_as_it_is_only_when_only_the_eye_objects() -> None:
+    env, cycle = await not_seen()
+    video = await env.video(cycle)
+    (render,) = await env.pipeline.videos.renders(video.production_id)
+    accept = AcceptVideo(file_sha256=render.file_sha256, reason="I see it.")
+    for change, why in (
+        ([accept.model_copy(update={"file_sha256": "f" * 64})], "not the newest finished file"),
+        ([accept, RedoShot(shot_id="shot-1")], "by itself"),
+    ):
+        with pytest.raises(Conflict, match=why):
+            await env.change(cycle, *change)
+    harm = {"status": "fail", "says": "Harm was seen."}
+    checks = tuple(
+        check.model_copy(update=harm) if check.name == "nobody_is_harmed" else check for check in render.checks
+    )
+    await env.pipeline.videos.render_checked(render.render_id, checks)
+    with pytest.raises(Conflict, match="Harm was seen."):
+        await env.change(cycle, accept)
+    await env.pipeline.videos.render_checked(render.render_id, render.checks)
+    await env.change(cycle, accept)
+    assert [one.change for one in await env.pipeline.videos.changes(video.production_id)] == [accept]
+
+
+@pytest.mark.asyncio
+async def test_a_video_is_not_taken_where_nobody_decides_or_when_it_is_ready() -> None:
+    env, cycle = await not_seen("autonomous")
+    video = await env.video(cycle)
+    (render,) = await env.pipeline.videos.renders(video.production_id)
+    accept = AcceptVideo(file_sha256=render.file_sha256, reason="I see it.")
+    with pytest.raises(Conflict, match="in this goal nobody does"):
+        await env.change(cycle, accept)
 
 
 @pytest.mark.asyncio

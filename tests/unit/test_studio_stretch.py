@@ -31,7 +31,8 @@ async def judged(
     """A film of one scene, and the pictures that were asked about. `says` tells what one of them is unlike `GOOD`."""
     asked: list[tuple[str, float]] = []
 
-    async def pictures(_: Any, path: Path, moments: list[float], to: Path) -> list[Path]:
+    async def pictures(_: Any, path: Path, moments: list[float], to: Path, part: Any = None) -> list[Path]:
+        assert part is None, "only a finished file is judged by a part of its picture"
         return [Path(f"/{to.name}/{moment:.3f}") for moment in moments]
 
     async def look(_: Any, video: Any, picture: Path, wanted: str, to: Path, clip: Path | None = None) -> Look:

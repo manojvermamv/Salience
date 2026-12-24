@@ -87,7 +87,9 @@ from salience.base.store import BaseStore, Conflict, EvidencePort, NewEvent, Not
 from salience.base.videos import Progress
 from salience.intelligence.claims import checked_by_person
 from salience.posting.ledger import Row
+from salience.studio.accepting import is_as_it_was, why_not_acceptable
 from salience.studio.production import (
+    AcceptVideo,
     Change,
     ChangeRefused,
     ConfirmWords,
@@ -1422,6 +1424,7 @@ class Orchestrator:
                 raise Conflict(CHANGED_MEANWHILE)
             if any(isinstance(one, ConfirmWords) for one in changes) and not _a_person_decides(goal.spec):
                 raise Conflict(videos.NOBODY_ANSWERS)
+            await self._look_at_accepting(goal.spec, video, changes)
             await self._try_change(video, changes)
             data = copy.deepcopy(cycle.data)
             await self._find_lost_run(cycle.stage, data)
@@ -1443,6 +1446,25 @@ class Orchestrator:
             return await self._store.save_cycle(cycle, events)
         except Conflict:
             raise _MovedOn from None
+
+    async def _look_at_accepting(self, spec: GoalSpec, video: Production, changes: Sequence[Change]) -> None:
+        """Raise Conflict when a person wants to take a finished video as it is, and cannot."""
+        assert self._videos is not None
+        accept = next((one for one in changes if isinstance(one, AcceptVideo)), None)
+        if accept is None:
+            return
+        if not _a_person_decides(spec):
+            raise Conflict(videos.NOBODY_ACCEPTS)
+        if len(changes) > 1:
+            raise Conflict(videos.ACCEPTED_ALONE)
+        renders = await self._videos.renders(video.production_id)
+        there = await self._videos.changes(video.production_id)
+        newest = renders[-1] if renders else None
+        if newest is None or newest.file_sha256 != accept.file_sha256 or not is_as_it_was(newest.revision, there):
+            raise Conflict(videos.NOT_THE_NEWEST)
+        why_not = why_not_acceptable(video, newest.checks)
+        if why_not is not None:
+            raise Conflict(why_not)
 
     async def _try_change(self, video: Production, changes: Sequence[Change]) -> None:
         """Raise ChangeRefused when these changes make no sense for the video. Writes nothing."""

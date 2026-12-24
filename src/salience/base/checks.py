@@ -16,6 +16,7 @@ from salience.base.contracts import Gate, Goal
 from salience.base.holds import Hold
 from salience.base.payloads import Subject, is_about_posts, subject_claims
 from salience.base.timetable import dollars
+from salience.studio.accepting import what_was_taken
 from salience.studio.inspect import why_not_ready
 from salience.studio.production import NOBODY_IS_HARMED, Production, Render, Take, shot_part
 
@@ -152,9 +153,10 @@ def _publish(subject: Subject, results: Results, may_go_ahead: bool) -> Verdict:
     rights = found.get(_RIGHTS)
     if rights is None or rights.status != "pass":
         return _no(rights.says if rights is not None else "It is not known whether everything in it may be used.")
-    harm = _harm(video, render, results.takes)
-    if harm is not None:
-        return AskPerson(harm)
+    # Whoever took a file as it is said yes to the file, and not to where it goes.
+    for_a_person = [what_was_taken(render.checks), _harm(video, render, results.takes)]
+    if any(for_a_person):
+        return AskPerson(" ".join(filter(None, for_a_person)))
     passed = [check.says for check in render.checks if check.status == "pass"]
     basis = (f"{len(passed)} checks of this very file passed.", rights.says)
     where = ("Every place can take it as it is.",) if is_about_posts(subject) else ()

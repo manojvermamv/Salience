@@ -145,7 +145,8 @@ async def test_a_known_picture_is_not_asked_about_in_the_place_of_another(
     """When the eye will not judge the first ones, others take their place, and one of those can be known already."""
     asked: list[float] = []
 
-    async def pictures(_: Any, path: Path, moments: list[float], to: Path) -> list[Path]:
+    async def pictures(_: Any, path: Path, moments: list[float], to: Path, part: Any = None) -> list[Path]:
+        assert part is None, "only a finished file is judged by a part of its picture"
         asked.extend(moments)
         return [Path("/one")]
 

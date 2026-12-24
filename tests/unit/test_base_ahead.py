@@ -3,6 +3,7 @@ step that begins the paid run or the send."""
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -11,7 +12,9 @@ import pytest
 
 from salience.base.contracts import Cycle
 from salience.base.permissions import BY_PERMISSION, Permission, goal_digest
-from salience.studio.production import ConfirmWords, RedoShot
+from salience.studio.accepting import as_taken
+from salience.studio.inspect import notes, why_not_ready
+from salience.studio.production import AcceptVideo, LockShot, RedoShot
 from support.places import ScriptedPlace
 from support.posting_pipeline import OWNER, OwnPaper, PostingEnv
 from support.video_pipeline import BUDGET
@@ -358,8 +361,8 @@ async def test_nobody_is_asked_again_about_a_plan_that_did_not_change(tmp_path: 
         cycle = await env.answer(cycle)
     assert (cycle.state, len(await env.requests(cycle, "create"))) == ("held", 1)
     video = await env.videos.get(cycle.data["production_id"])
-    words = ConfirmWords(line_id=video.lines[0].line_id, text=video.lines[0].text)
-    await env.orch.change_video(video.production_id, OWNER, expected_revision=video.revision, changes=[words])
+    nothing = LockShot(shot_id=video.shots[0].shot_id, locked=False)  # it was not locked
+    await env.orch.change_video(video.production_id, OWNER, expected_revision=video.revision, changes=[nothing])
     cycle = await env.orch.run_until_blocked(cycle.cycle_id)
     assert (len(await env.requests(cycle, "create")), env.makes()) == (1, 2)
 
@@ -371,3 +374,71 @@ async def test_a_stop_does_not_name_a_permission_that_was_used_up(tmp_path: Path
     await env.again()
     assert await env.used() == [1]
     assert (await env.orch.stop_goal(env.goal_id, OWNER)).ended_permissions == ()
+
+
+# --- A finished video that a person took as it is
+
+
+def takes_over(env: Env) -> None:
+    """The run after an accept does what `edit` and `inspect` do: the same file, with what was found in it."""
+    finish = env.pipeline.finish
+
+    async def finished(job_id: str, phase: str, order: Any, **answer: Any) -> Any:
+        run = await finish(job_id, phase, order, **answer)
+        if phase != "make":
+            return run
+        video = await env.videos.get(order.production_id)
+        renders = await env.videos.renders(video.production_id)
+        accepts = [one for one in await env.videos.changes(video.production_id) if one.change.kind == "accept_video"]
+        render = renders[-1]
+        if accepts:
+            before = next(one for one in renders if one.file_sha256 == accepts[-1].change.file_sha256)
+            render = await env.videos.add_render(
+                video, file_sha256=before.file_sha256, seconds=12.0, takes=before.takes, credits=before.credits
+            )
+            render = await env.videos.render_checked(render.render_id, as_taken(before, accepts[-1]))
+        why = why_not_ready(video, render.checks)
+        output = run.output | {"video_sha256": render.file_sha256, "notes": notes(video, render.checks)}
+        run = replace(run, state="denied" if why else "succeeded", output=output | {"denial_reason": why})
+        env.pipeline._creative_runs[job_id] = run
+        return run
+
+    env.pipeline.finish = finished  # type: ignore[method-assign]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("mode", "place", "more"),
+    [("approval", "paper", {}), ("autonomous", "own-page", {"overrides": {"create": "person"}})],
+)
+async def test_a_video_that_was_taken_as_it_is_goes_nowhere_without_a_yes_to_that(
+    tmp_path: Path, mode: str, place: str, more: dict[str, Any]
+) -> None:
+    env = Env(tmp_path)
+    takes_over(env)
+    await env.goal(mode, places=(place,), **more)
+    env.pipeline.failed = {"shots_show_it": "This is not clearly seen in it: Shot 1."}
+    if mode == "approval":
+        await env.allow("publish", place)
+    cycle = await env.again()
+    while cycle.state == "waiting":
+        cycle = await env.answer(cycle)
+    assert cycle.state == "held" and "not clearly seen" in await env.last(cycle)
+    video = await env.videos.get(cycle.data["production_id"])
+    sha256 = (await env.videos.renders(video.production_id))[-1].file_sha256
+    await env.orch.change_video(
+        video.production_id,
+        OWNER,
+        expected_revision=video.revision,
+        changes=[AcceptVideo(file_sha256=sha256, reason="I see it.")],
+    )
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    while cycle.state == "waiting" and cycle.stage != "publish_gate":
+        cycle = await env.answer(cycle)
+    assert (cycle.state, cycle.stage) == ("waiting", "publish_gate"), await env.last(cycle)
+    request = await env.request(cycle)
+    assert (request.approver_kind, request.status) == ("person", "pending")
+    told = " ".join(request.subject["notes"])  # type: ignore[typeddict-item]
+    assert "not clearly seen in it: Shot 1" in told and "took it as it is: “I see it.”" in told
+    assert not [row for row in await env.rows(cycle) if row.state != "planned"]
+    assert not any("passed every check" in (one.reason or "") for one in await env.requests(cycle, "publish"))
