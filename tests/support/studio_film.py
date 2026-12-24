@@ -33,6 +33,8 @@ class Film:
     with_clip: int = 0
     size: tuple[int, int] = (1080, 1920)  # of its pictures; the video is upright, so nothing of these is cut off
     crops: list[tuple[float, float]] = field(default_factory=list)  # the moment and the place across of each crop
+    not_judged: int | None = None  # which crop of the first scene the eye will not judge, counted from 1
+    refused: list[float] = field(default_factory=list)  # and when that was
     clips: list[float | None] = field(default_factory=list)  # where each piece that the eye was given lies across
 
     @property
@@ -89,6 +91,10 @@ async def judged(
             place = says.get("stands_at", across)
             place = place(into) if callable(place) else place
             told = {**(told if abs(place - across) < 0.158 else NO), **says.get("in_crop", {})}
+        if across is not None and one.scene(moment) == 0:
+            if sum(one.scene(at) == 0 for at, _ in one.crops) == one.not_judged:
+                one.refused.append(moment)
+                told = {"judged": False, "matches": False, "harm": "unclear"}
         seen = Seen.model_validate(GOOD | told)
         by_itself = says.get("by_itself", 0.4)
         return Look(seen, SimpleNamespace(by_itself=by_itself, camera=0) if clip else None)  # type: ignore[arg-type]

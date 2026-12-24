@@ -117,8 +117,7 @@ async def _cut(
     begins = max(0.0, shot.start_seconds - before / frame.fps)
     lines = await mend_lines(media, clip, shot.clip, begins, wanted / frame.fps)
     inputs, stretched = stretch(clip, shot.clip, begins, wanted, frame.fps, first=lines)
-    size = f"scale={frame.width}:{frame.height}:flags=lanczos{clip.colours}:out_color_matrix=bt709:out_range=tv"
-    look = f"{stretched},{crop_at(clip.facts, frame, shot.focus)},{size},format=yuv420p,{HD_COLOURS},{SCENES}"
+    look = f"{stretched},{as_shown(clip, frame, shot.focus)},{SCENES}"
     hard = 120 + clip.facts.seconds + 30 * wanted / frame.fps
     save = ["-map", "0:V:0", "-vf", look, *_ENCODE, "-g", str(frame.fps), "-map_metadata", "-1", "-bitexact"]
     ran = await media.run(["-xerror", *inputs, *save, out], hard_seconds=hard, on_progress=on_progress)
@@ -132,8 +131,15 @@ def kept_share(clip: ClipFacts, frame: Frame) -> tuple[float, float]:
     return wide, high
 
 
+def as_shown(clip: Track, frame: Frame, focus: tuple[float, float]) -> str:
+    """The filters that make a clip's picture into the video's: its part, its size and its colours. The eye is shown
+    what these make too, in a smaller frame, so that it judges what will be seen."""
+    size = f"scale={frame.width}:{frame.height}:flags=lanczos{clip.colours}:out_color_matrix=bt709:out_range=tv"
+    return f"{crop_at(clip.facts, frame, focus)},{size},format=yuv420p,{HD_COLOURS}"
+
+
 def crop_at(clip: ClipFacts, frame: Frame, focus: tuple[float, float]) -> str:
-    """The filter for that part, as near to what matters as it can be. What is judged is cut with it too."""
+    """The filter for that part, as near to what matters as it can be."""
     wide, high = kept_share(clip, frame)
     left = min(max(0.0, focus[0] - wide / 2), 1 - wide)
     top = min(max(0.0, focus[1] - high / 2), 1 - high)

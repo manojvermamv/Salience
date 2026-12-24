@@ -8,9 +8,9 @@ from typing import Any
 import pytest
 
 from salience.studio import proving
-from salience.studio.edit.editlist import frame_for
-from salience.studio.edit.measure import ClipFacts, facts, looks
-from salience.studio.edit.shots import crop_at, kept_share
+from salience.studio.edit.editlist import CutShot, frame_for
+from salience.studio.edit.measure import ClipFacts, change, facts, looks
+from salience.studio.edit.shots import crop_at, cut_shot, file_sha256, kept_share
 from salience.studio.eyes import Looks
 from salience.studio.proving import Wish
 from support.studio_bench import bench, step
@@ -120,6 +120,21 @@ async def test_crops_count_as_pictures(tmp_path: Path, monkeypatch: pytest.Monke
     assert not found.good and len(one.asked) == 3 and len(one.crops) == 9  # eight in vain, and the third scene to its end
 
 
+@pytest.mark.parametrize("spell", [(3.9, 4.9), (0, 0.9), (0, 1.3), (4.2, 4.9)])
+async def test_a_crop_that_was_not_judged_stays_known_when_its_piece_is_cut_shorter(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spell: tuple[float, float]
+) -> None:
+    told = 0
+    for number in range(1, 7):
+        one = wide((4.9, {"wrong_at": [spell]}), *[(4.9, {})] * 3, not_judged=number)
+        found = await judged(tmp_path, monkeypatch, one, decides=True)
+        shown = [(piece.start_seconds, piece.start_seconds + piece.seconds) for piece in found.pieces]
+        if any(begins <= at <= ends for at in one.refused for begins, ends in shown):
+            assert not found.good and check(found, "nobody_is_harmed").status == "not_checked", number
+            told += 1
+    assert told
+
+
 async def test_a_short_shot_is_judged_as_cropped_too(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     one = wide((4.6, {"stands_at": -1.0}), (4.6, {"stands_at": 0.8}), (4.6, NO))
     found = await judged(tmp_path, monkeypatch, one, seconds=4.0)
@@ -139,6 +154,22 @@ async def test_the_part_that_is_judged_is_the_part_that_is_cut() -> None:
     upright, same = frame_for("9:16"), frame_for("16:9")
     assert kept_share(clip, same) == (1.0, 1.0) and kept_share(clip, upright)[0] == pytest.approx(0.3164, abs=1e-4)
     assert crop_at(clip, upright, (0.1, 0.5)).startswith("crop=iw*0.316406:ih*1.000000:iw*0.000000:")
+
+
+@needs_ffmpeg
+async def test_the_eye_sees_the_colours_of_the_edit(tmp_path: Path) -> None:
+    """The film does not say which colours it uses, as with most that are old."""
+    film = tmp_path / "film.mp4"
+    ffmpeg("-f", "lavfi", "-i", "testsrc2=s=1280x720:r=30:d=3,select=eq(n\\,0),loop=90:1", *H264, film)
+    at, upright = step(bench(tmp_path, [Eye()]), production()), frame_for("9:16")
+    kept = kept_share(await facts(at.media, film), upright)
+    wish = Wish(at, production(), film, "x", tmp_path, False, False, None, Looks(at, "shot:arm", True), kept)
+    for across in (0.1582, 0.5, 0.8418):
+        part = await proving._cut_out(wish, 0.5, 2.0, (across, 0.5))
+        shot = CutShot(film, file_sha256(film), 0.5, 60, (across, 0.5))
+        cut = await cut_shot(at.media, shot, upright, tmp_path)
+        (seen,), (shown,) = await looks(at.media, part, [1.0]), await looks(at.media, cut.path, [1.2])
+        assert change(seen, shown) < 1.5  # it was 12 when each had colours of its own
 
 
 @needs_ffmpeg

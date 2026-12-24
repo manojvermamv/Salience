@@ -877,6 +877,95 @@ async def test_a_paid_clip_that_nobody_could_check_is_not_bought_again(tmp_path:
     assert len(maker.orders) == 1
 
 
+def unclear(picture: Path) -> str:
+    return "unclear"
+
+
+@pytest.mark.parametrize("decides", [False, True])
+async def test_a_paid_clip_in_doubt_is_bought_once_however_often_the_eye_changes(
+    tmp_path: Path, clips: dict[str, Path], decides: bool
+) -> None:
+    maker = PaidClips([clips["red"]])
+    here = World(tmp_path, [maker])
+    here.eye.harm = unclear
+    at = await here.begin(DOLLAR, settings=paid())
+    at.a_person_decides = decides
+    asked = 0
+    for version in "1234":
+        here.eye.card = here.eye.card.model_copy(update={"version": version})
+        with pytest.raises(Held, match="was made but could not be checked"):
+            await shoot(at, "a")
+        # Each eye is shown the clip that is there, and nothing is bought for that.
+        assert len(maker.orders) == 1 and len(here.eye.orders) > asked
+        asked = len(here.eye.orders)
+    here.eye.harm = lambda _: "none"
+    here.eye.card = here.eye.card.model_copy(update={"version": "5"})
+    take = await shoot(at, "a")
+    first = (await at.takes())[0]
+    assert take.state == "ready" and take.file_sha256 == first.file_sha256 and not take.paid
+    assert len(maker.orders) == 1 and await at.store.left_micros(at.production_id) == DOLLAR - DOLLAR // 10
+
+
+async def test_three_paid_clips_in_doubt_are_shown_to_a_new_eye_too(tmp_path: Path, clips: dict[str, Path]) -> None:
+    """The limit of three keeps a fourth from being bought. It does not keep one that is there from being used."""
+    maker = PaidClips([clips["red"]])
+    here = World(tmp_path, [maker])
+    here.eye.harm = unclear
+    at = await here.begin(DOLLAR, settings=paid())
+    with pytest.raises(Held):
+        await shoot(at, "a")
+    (first,) = await at.takes()
+    for number in (2, 3):
+        again = first.model_copy(update={"take_id": f"more-{number}", "try_number": number})
+        at.store._takes[again.take_id] = again  # type: ignore[attr-defined]
+    here.eye.card = here.eye.card.model_copy(update={"version": "2"})
+    with pytest.raises(Held, match="could not be made in 3 tries"):
+        await shoot(at, "a")
+    here.eye.harm = lambda _: "none"
+    here.eye.card = here.eye.card.model_copy(update={"version": "3"})
+    assert (await shoot(at, "a")).state == "ready" and len(maker.orders) == 1
+
+
+async def test_a_new_eye_that_sees_harm_in_a_paid_clip_says_so_once(tmp_path: Path, clips: dict[str, Path]) -> None:
+    maker = PaidClips([clips["red"], clips["green"]])
+    here = World(tmp_path, [maker])
+    here.eye.harm = unclear
+    at = await here.begin(DOLLAR, settings=paid())
+    with pytest.raises(Held):
+        await shoot(at, "a")
+    here.eye.card = here.eye.card.model_copy(update={"version": "2"})
+    here.eye.harm = lambda _: "seen" if len(maker.orders) == 1 else "none"
+    assert (await shoot(at, "a")).state == "ready"
+    first, seen, second = await at.takes()
+    assert (seen.state, seen.file_sha256, seen.paid) == ("refused", first.file_sha256, False)
+    assert "being hurt" in (seen.reason or "") and second.paid and len(maker.orders) == 2
+
+
+@pytest.mark.parametrize("where", ["start_begun", "job_started", "take_ended"])
+async def test_a_crash_while_a_paid_clip_is_used_after_all_buys_nothing(
+    tmp_path: Path, clips: dict[str, Path], monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    maker = PaidClips([clips["red"]])
+    here = World(tmp_path, [maker])
+    here.eye.harm = unclear
+    at = await here.begin(DOLLAR, settings=paid())
+    with pytest.raises(Held):
+        await shoot(at, "a")
+    here.eye.harm = lambda _: "none"
+    here.eye.card = here.eye.card.model_copy(update={"version": "2"})
+
+    async def dies(*_: Any, **__: Any) -> Any:
+        raise KeyError("gone")
+
+    with monkeypatch.context() as crash:
+        crash.setattr(at.store, where, dies)
+        with pytest.raises(KeyError):
+            await shoot(at, "a")
+    claimed = (await at.takes())[-1]
+    made = await shoot(at, "a")
+    assert (made.take_id, made.state, len(maker.orders)) == (claimed.take_id, "ready", 1)
+
+
 async def test_an_eye_that_is_out_leaves_the_paid_clip_to_be_checked_later(
     tmp_path: Path, clips: dict[str, Path]
 ) -> None:

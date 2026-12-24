@@ -84,6 +84,7 @@ async def shoot(step: Step, shot_id: str) -> Take:
             crew.attempt,
             made=lambda takes: made_already(video, part, takes, seconds),
             take_up=crew.films.take_up,
+            look_again=crew.films.look_again,
             is_no_try=crew.films.is_no_try,
         )
     except Held as held:
@@ -107,7 +108,10 @@ def _doubtful(video: Production, shot: Shot, takes: Sequence[Take]) -> list[Take
     """The clips of a shot, as it is wished for now, of which only a person can say whether they may be shown."""
     part = shot_part(shot.shot_id)
     wanted = recipe(video, part)
-    return [take for take in takes if (take.part, take.recipe) == (part, wanted) and is_only_doubtful(take)]
+    # Another eye may have seen harm in the same clip since.
+    harmful = {take.file_sha256 for take in takes if has_harm(take)}
+    mine = [take for take in takes if (take.part, take.recipe) == (part, wanted)]
+    return [take for take in mine if is_only_doubtful(take) and take.file_sha256 not in harmful]
 
 
 def may_be_taken(video: Production, takes: Sequence[Take]) -> list[dict[str, Any]]:

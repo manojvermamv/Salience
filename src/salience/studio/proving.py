@@ -10,9 +10,9 @@ from typing import Any
 
 from salience.studio.bench import Step
 from salience.studio.contracts import Check
-from salience.studio.edit.editlist import frame_for
+from salience.studio.edit.editlist import Frame, frame_for
 from salience.studio.edit.measure import pictures, stretch, track
-from salience.studio.edit.shots import crop_at
+from salience.studio.edit.shots import as_shown, kept_share
 from salience.studio.eyes import (
     MOVES,
     Looks,
@@ -29,6 +29,7 @@ from salience.studio.takes import Verdict
 
 AS_CROPPED = "as it is cropped for this video"
 _FPS = 30
+_WIDEST = 720  # of what the eye is shown, which it makes smaller itself
 _NEARLY_ALL = 0.98  # of the picture; what lies beyond that is no loss
 _OTHER_PLACE = 1 / 3  # of the part that is kept; so far apart, two of them show something else
 
@@ -104,11 +105,13 @@ async def prove_stretch(
         if isinstance(whole, Verdict):
             return whole
         looked = [*seen.values(), *(whole.seen if whole is not None else ())]
-        at, proof, more = await _best_part(wish, start, length, looked, begin, crops, focus)
+        at, proof = await _best_part(wish, start, length, looked, begin, crops, focus)
         if whole is not None and whole.overlay == "unclear" and proof.overlay == "none":
             proof = replace(proof, overlay="unclear")
-        # Harm in any picture counts, whichever part of it the video keeps.
-        return _judged(wish, start, length, measured, (*looked, *more), proof, at)
+        # Harm and doubt in any picture count, whichever part of it the video keeps. A crop that the eye would not judge
+        # is not in the proof when the stretch is a part of a longer one, but it is a doubt all the same.
+        in_crops = [one for (_, when), one in crops.items() if start <= when <= start + length]
+        return _judged(wish, start, length, measured, (*looked, *in_crops), proof, at)
     part = await _cut_out(wish, start, length)
     known = {moment: one for moment, one in seen.items() if one.judged}
     proof = await _prove(wish, wish.path, start, length, clip=part, known=known, asked=asked, begin=begin)
@@ -145,11 +148,10 @@ async def _best_part(
     begin: float | None,
     crops: Crops,
     focus: Focus | None,
-) -> tuple[Focus, Proof, list[Seen]]:
+) -> tuple[Focus, Proof]:
     """The focus that keeps the wanted thing in from end to end, or else the first that does so in the picture asked
-    first. With what was seen around it, and all that was looked at."""
+    first. With what was seen around it."""
     first = (start + length / 2 if begin is None else begin) - start
-    looked: list[Seen] = []
     second_best: tuple[Focus, Proof] | None = None
     for at in [focus] if focus is not None else _places_to_look(wish, _middle_of(whole)):
         known = {when - start: one for (place, when), one in crops.items() if place == at and one.judged}
@@ -160,14 +162,13 @@ async def _best_part(
             wish, part, 0, length, clip=part, known=known, asked=new, begin=None if known else first
         )
         crops |= {(at, start + when): one for when, one in new.items()}
-        looked += proof.seen
         wrong = [when for when, one in sorted((known | new).items()) if one.is_wrong]
         if not wrong or any(one.is_harmful for one in proof.seen) or (wish.made_by is not None and proof.shows):
-            return at, proof, looked
+            return at, proof
         if proof.seen[0].shows_it:
             second_best = second_best or (at, proof)
             first = wrong[0]  # where another place has to be better
-    return *(second_best or (at, proof)), looked
+    return second_best or (at, proof)
 
 
 async def _prove(wish: Wish, path: Path, start: float, length: float, **asking: Any) -> Proof:
@@ -240,12 +241,13 @@ async def _cut_out(wish: Wish, start: float, seconds: float, focus: Focus | None
     media = wish.step.media
     clip = await track(media, wish.path)
     inputs, look = stretch(clip, wish.path, start, round(seconds * _FPS), _FPS)
-    size = "scale=640:-2"
-    out = wish.folder / "stretch.mp4"
+    made, out = "scale=640:-2,format=yuv420p", wish.folder / "stretch.mp4"
     if focus is not None:
-        look = f"{look},{crop_at(clip.facts, frame_for(wish.video.settings.aspect), focus)}"
-        size, out = "scale='min(720,trunc(iw/2)*2)':-2", wish.folder / "cropped.mp4"
-    save = ["-map", "0:V:0", "-vf", f"{look},{size},format=yuv420p", "-c:v", "libx264", "-preset", "veryfast"]
+        whole = frame_for(wish.video.settings.aspect)
+        width = 2 * max(1, round(min(_WIDEST, clip.facts.width * kept_share(clip.facts, whole)[0]) / 2))
+        frame = Frame(width, 2 * max(1, round(width * whole.height / whole.width / 2)), _FPS)
+        made, out = as_shown(clip, frame, focus), wish.folder / "cropped.mp4"
+    save = ["-map", "0:V:0", "-vf", f"{look},{made}", "-c:v", "libx264", "-preset", "veryfast"]
     await media.run([*inputs, *save, "-crf", "18", out], hard_seconds=120 + 20 * seconds)
     return out
 

@@ -9,7 +9,7 @@ from pathlib import Path
 
 from salience.base.store import Conflict
 from salience.studio.bench import CHANGED, Held, Step, Trouble
-from salience.studio.contracts import Check, Job, Option, Order, Tool, WordTime
+from salience.studio.contracts import Charge, Check, Job, Option, Order, Tool, WordTime
 from salience.studio.files import FileTrouble, NoRoom
 from salience.studio.jobs import (
     alone_with,
@@ -93,13 +93,15 @@ async def part_made(
     *,
     made: Callable[[Sequence[Take]], Take | None] | None = None,
     take_up: Callable[[Take, Sequence[Take]], Awaitable[bool]] | None = None,
+    look_again: Callable[[Sequence[Take]], Awaitable[bool]] | None = None,
     is_no_try: Callable[[Take], bool] = lambda _: False,
 ) -> Take:
     """The take that counts for a part, made now when there is none. `made` tells which one it is, and else it is the
     current one.
 
     What a worker before left unfinished is brought to its end first, by `take_up` when that can do it without a tool.
-    `attempt` makes one more take. It hears of all takes of the video, and of those for this very wish that did not
+    `look_again` finds out whether a clip that is there will do after all, before the tries are counted and before
+    anything is bought. `attempt` makes one more take. It hears of all takes of the video, and of those for this very wish that did not
     turn out well. Those that are `is_no_try` do not count against the wish.
     """
     made = made or (lambda takes: current_take(video, part, takes))
@@ -113,6 +115,8 @@ async def part_made(
         if unfinished is not None:
             if take_up is None or not await take_up(unfinished, takes):
                 await finish(step, video, unfinished, judge)
+            continue
+        if look_again is not None and await look_again(takes):
             continue
         failed = [take for take in mine if take.state != "cancelled" and not is_no_try(take)]
         # A free source that is busy says nothing about the part. But nobody is asked for ever.
@@ -185,10 +189,11 @@ def _as_judged(found: Verdict, file_sha256: str, charged_micros: int | None) -> 
 async def take_from_here(
     step: Step, video: Production, part: str, film: Take, order: Order, tool: Tool, found: Verdict
 ) -> None:
-    """A take of a film that another take of this video fetched already, as it was judged for this part. Its tool is
-    not asked for anything."""
+    """A take of a film that another take of this video fetched already, or of a clip that was bought before, as it was
+    judged for this part. Its tool is not asked for anything, so it costs nothing."""
     wanted = recipe(video, part)
-    assert film.file_sha256 is not None and tool.card.free
+    assert film.file_sha256 is not None
+    card = tool.card.model_copy(update={"charge": Charge(kind="free")})
     await step.video()
     tries = [take for take in await step.takes() if (take.part, take.recipe) == (part, wanted)]
     try:
@@ -197,9 +202,9 @@ async def take_from_here(
             part,
             wanted,
             try_number=len(tries) + 1,
-            card=tool.card,
+            card=card,
             order=order,
-            option=film.option,
+            option=film.option.model_copy(update={"price_micros": 0}),
             run_job_id=step.run_job_id,
             most_micros=step.most_micros,
         )

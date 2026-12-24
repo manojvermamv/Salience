@@ -22,6 +22,7 @@ from salience.studio.production import (
     current_take,
     has_harm,
     is_a_doubt,
+    recipe,
     shot_part,
 )
 from salience.studio.rights import why_not_usable
@@ -48,6 +49,7 @@ class FilmsHere:
         self._step, self._video, self._shot, self._seconds, self._doing = step, video, shot, seconds, doing
         self._part = shot_part(shot.shot_id)
         self.looked_through: dict[str, str] = {}  # by their files, with what they are called
+        self._shown_again: set[str] = set()  # the files of clips that were only in doubt
 
     async def serve(self, takes: Sequence[Take]) -> bool:
         """Whether a film that is here made a take: the shot's own when it has become too short, and then the newest.
@@ -82,14 +84,43 @@ class FilmsHere:
             return await self.serve(await step.takes())
         return False
 
+    async def look_again(self, takes: Sequence[Take]) -> bool:
+        """Show the clips of this very wish that only another eye was in doubt about to the one of today. Whether that
+        made a take: one that can be used now, or one that says what is wrong. Free films are looked through by
+        `serve`, which looks at more of them than what this shot was to show."""
+        step, video, part = self._step, self._video, self._part
+        allowed = allowed_tools(step, video, "shot")
+        tools = {tool.card.tool_id: tool for tool in step.bench.toolbox.with_ability("shot")}
+        mine = [take for take in reversed(takes) if (take.part, take.recipe) == (part, recipe(video, part))]
+        known = {take.file_sha256 for take in mine if looked_at_by(step, video) in take.checks} | self._shown_again
+        order = await shot_order(step, video, self._shot, self._seconds[self._shot.shot_id])
+        for clip in mine:
+            tool = tools.get(clip.tool_id) if clip.tool_id in allowed else None
+            if tool is None or clip.file_sha256 is None or clip.file_sha256 in known:
+                continue
+            if _is_a_free_film(tool) or not self._is_of_another_eye(clip):
+                continue
+            self._shown_again.add(clip.file_sha256)
+            known.add(clip.file_sha256)
+            try:
+                path = await step.kept_file(clip.file_sha256)
+            except FileLost:
+                continue
+            await self._doing("looking at a clip that is here already")
+            found = await judge_film(step, video, clip.model_copy(update={"order": order, "made_at": _LAST}), path)
+            # What is in doubt for this eye too is no news. The clip can be offered to a person as it is.
+            if found.good or _is_clearly_wrong(found):
+                await take_from_here(step, video, part, clip, order, tool, found)
+                return True
+        return False
+
     async def take_up(self, take: Take, takes: Sequence[Take]) -> bool:
         """Bring a take to its end that a worker before began and whose film is here. False when a tool has to."""
-        if take.source is None or take.paid or take.state == "unknown":
+        if take.paid or take.state == "unknown":
             return False
         if take.job_id is not None and not take.job_id.startswith(FROM_HERE):
             return False
-        same = (one for one in reversed(takes) if one.source is not None and one.source.item == take.source.item)
-        film = next((one for one in same if one.tool_id == take.tool_id and one.file_sha256 is not None), None)
+        film = next((one for one in reversed(takes) if _is_its_film(one, take)), None)
         if film is None or film.file_sha256 is None:
             return False
         try:
@@ -97,19 +128,23 @@ class FilmsHere:
         except FileLost:
             return False
         found = None
-        if take.source.item not in _harmful(takes):
+        if take.source is None or take.source.item not in _harmful(takes):
             found = await self._looked_at(take.model_copy(update={"made_at": _LAST}), path, takes)
-        if found is not None and self._is_kept(found):
+        is_settled = found is not None and (found.good or _is_clearly_wrong(found))
+        if found is not None and (self._is_kept(found) if take.source is not None else is_settled):
             await end_from_here(self._step, take, film.file_sha256, found)
         else:
-            self.looked_through[film.file_sha256] = take.source.item
+            if take.source is not None:
+                self.looked_through[film.file_sha256] = take.source.item
             ending = Ending(state="cancelled", charged_micros=0, reason="Its film does not do for this shot any more.")
             await self._step.store.take_ended(take.take_id, ending, job_id=take.job_id)
         return True
 
     def is_no_try(self, take: Take) -> bool:
         """Whether a take says nothing about how well the wish can be met: it only keeps that harm was seen in a film
-        that was here, or another eye than today's was in doubt about it."""
+        that was here, or another eye than today's was in doubt about it. What was paid for always counts."""
+        if take.paid or take.source is None:
+            return False
         is_from_here = take.job_id is not None and take.job_id.startswith(FROM_HERE)
         return (is_from_here and has_harm(take)) or self._is_of_another_eye(take)
 
@@ -121,7 +156,7 @@ class FilmsHere:
         step, video = self._step, self._video
         tools = {tool.card.tool_id: tool for tool in step.bench.toolbox.with_ability("shot")}
         allowed = [tools[one] for one in allowed_tools(step, video, "shot") if one in tools]
-        sources = {tool.card.tool_id: tool for tool in allowed if tool.card.origin == "recorded" and tool.card.free}
+        sources = {tool.card.tool_id: tool for tool in allowed if _is_a_free_film(tool)}
         own, harmful = current_take(video, self._part, takes), _harmful(takes)
         had = set(items_had([take for take in takes if not self._is_of_another_eye(take)], self._part))
         films: dict[str, tuple[Take, Tool]] = {}
@@ -159,6 +194,25 @@ class FilmsHere:
             return True
         is_a_question = self._step.a_person_decides and is_a_doubt(found.checks, found.reason)
         return found.seconds is not None and (found.good or is_a_question)
+
+
+def _is_a_free_film(tool: Tool) -> bool:
+    return tool.card.origin == "recorded" and tool.card.free
+
+
+def _is_clearly_wrong(found: Verdict) -> bool:
+    return any(check.status == "fail" and check.says == found.reason for check in found.checks)
+
+
+def _is_its_film(film: Take, take: Take) -> bool:
+    """Whether an unfinished take was to use the file of this one again. A clip that a tool made is only used again by
+    its own shot, once it was paid for."""
+    if film.file_sha256 is None or film.tool_id != take.tool_id:
+        return False
+    if take.source is not None:
+        return film.source is not None and film.source.item == take.source.item
+    is_same_wish = (film.part, film.recipe, film.option.settings) == (take.part, take.recipe, take.option.settings)
+    return is_same_wish and (film.paid or (take.job_id or "").startswith(FROM_HERE))
 
 
 def _harmful(takes: Sequence[Take]) -> set[str]:
