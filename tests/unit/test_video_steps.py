@@ -395,7 +395,8 @@ async def test_jobs_are_looked_at_often_at_first_and_then_seldom() -> None:
 async def test_the_time_limit_of_a_run_is_not_changed_without_a_patch_marker() -> None:
     """A run that began before keeps its old timer. With another number in the code its replay breaks, again and again,
     until the new limit is over too."""
-    source = Path(video.__file__).read_text(encoding="utf-8")
-    assert video.VIDEO_LIMIT == timedelta(hours=2) or 'workflow.patched("video-limit' in source, (
+    lines = Path(video.__file__).read_text(encoding="utf-8").splitlines()
+    is_marked = any('workflow.patched("video-limit' in line.partition("#")[0] for line in lines)
+    assert video.VIDEO_LIMIT == timedelta(hours=2) or is_marked, (
         "Runs that are under way have a timer of 2 hours. Keep it for them, with workflow.patched(\"video-limit-...\")."
     )
