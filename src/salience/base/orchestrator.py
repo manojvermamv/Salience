@@ -10,6 +10,8 @@ from datetime import datetime, timedelta
 from typing import Any, Literal, TypeIs, cast, get_args
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from pydantic import ValidationError
+
 from salience.api.dependencies import (
     PRE_UPDATE_RESEARCH,
     ControlCreativeRun,
@@ -265,6 +267,14 @@ def plain_sentence(prefix: str, reason: Any) -> str:
     return f"{prefix}: {text}." if text else f"{prefix}."
 
 
+def _own_words(error: Exception) -> str:
+    """What a refusal of our own says. What the system or a check of data says in its place is for the log only."""
+    if isinstance(error, ValidationError) or getattr(error, "errno", None) is not None:
+        logger.warning("a step was refused: %s", type(error).__name__, exc_info=error)
+        return "it was given something that it cannot use"
+    return str(error)
+
+
 def _refusal_sentence(prefix: str, reason: str) -> str:
     """A refusal that is already a sentence (capitalised, ending in ".", "!" or "?") as it stands; a fragment
     after `prefix`.
@@ -486,7 +496,7 @@ class Orchestrator:
                     step = self._hold_as(cycle, data, comes, detail={"error": type(error).__name__})
                 else:
                     hold = Hold("needs_owner", PARKED_SENTENCE)
-                    step = self._held(cycle, data, hold, {"error": f"{type(error).__name__}: {error}"})
+                    step = self._held(cycle, data, hold, {"error": type(error).__name__})
                     if cycle.state == "waiting":
                         tries.park(data, cycle.state, self._clock())  # its request stays open, and an answer counts
                 await self._store.save_cycle(*step)
@@ -932,7 +942,7 @@ class Orchestrator:
             # A KeyError's message is the missing key, usually an id; summaries never carry ids.
             raise _StartFailed(RECORD_NOT_FOUND_REASON) from exc
         except (PermissionError, ValueError) as exc:
-            raise _StartFailed(str(exc)) from exc
+            raise _StartFailed(_own_words(exc)) from exc
         data[job_key] = run.job_id
         data["stage_started_at"] = self._clock().isoformat()
         return run, True
@@ -966,7 +976,7 @@ class Orchestrator:
         reason = run.output.get("denial_reason")
         code = run.output.get("failure_code") or reason
         prefix = f"The {word} step was refused" if run.state == "denied" else f"The {word} step did not finish"
-        hold = Hold(cause_of(cycle.stage, code), plain_sentence(prefix, reason), part=_PART_OF.get(str(code)))
+        hold = Hold(cause_of(cycle.stage, code), _refusal_sentence(prefix, str(reason or "")), part=_PART_OF.get(str(code)))
         return self._held(cycle, data, hold, {"reason": reason, **(detail or {})})
 
     async def _research(self, cycle: Cycle, goal: Goal, data: CycleData) -> Step | None:
@@ -1045,7 +1055,7 @@ class Orchestrator:
             # and summaries never carry ids.
             return self._brief_refused(cycle, data, RECORD_NOT_FOUND_REASON)
         except (PermissionError, ValueError) as exc:
-            return self._brief_refused(cycle, data, str(exc))
+            return self._brief_refused(cycle, data, _own_words(exc))
         if not brief.claim_ids:
             # A cycle that has a video already is not ended over the heads of whoever changes it.
             cause = "needs_owner" if "production_id" in data else cause_of("brief", "no_verified_claims")

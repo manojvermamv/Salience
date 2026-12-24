@@ -10,7 +10,12 @@ class NetworkScopeDenied(PermissionError):
 
 
 class SourceFetchError(RuntimeError):
-    """A bounded source failure that cannot be converted into a signal."""
+    """A bounded source failure that cannot be converted into a signal. `says` goes on after a source's name, for a
+    person: the error's own text is for the log."""
+
+    def __init__(self, text: str = "", *, says: str = "gave an answer that cannot be used") -> None:
+        super().__init__(text)
+        self.says = says
 
 
 # Only the name of what was raised comes out of the worker's step, so each kind of failure has a class of its own.

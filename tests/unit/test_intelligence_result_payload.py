@@ -249,8 +249,8 @@ def test_failure_reason_of_a_stage_temporal_gave_up_waiting_for_is_plain(
     assert _failure_reason(error) == reason
 
 
-def test_failure_reason_without_an_application_error_is_the_innermost_type() -> None:
-    assert _failure_reason(_activity_error()) == "ActivityError"
+def test_failure_reason_without_an_application_error_names_no_type() -> None:
+    assert _failure_reason(_activity_error()) == "it met an error of its own"
 
 
 async def _run_out_of_time() -> None:
@@ -275,7 +275,7 @@ async def _fail_without_words() -> None:
     [
         (_run_out_of_time, "it took too long"),
         (_run_out_of_time_with_words, "structured RSS search exceeded its total time budget"),
-        (_fail_without_words, "AssertionError"),
+        (_fail_without_words, "it met an error of its own"),
     ],
 )
 def test_failure_reason_of_what_an_activity_raised_as_temporal_hands_it_over(
@@ -293,14 +293,27 @@ def test_failure_reason_of_what_an_activity_raised_as_temporal_hands_it_over(
     assert _failure_reason(_activity_error(handed_over)) == reason
 
 
-def test_failure_reason_without_any_words_is_the_raised_types_name() -> None:
+def test_failure_reason_without_any_words_names_no_type() -> None:
     # A bare assert reaches the workflow as an ApplicationError with no message and the raised type's name.
     error = _activity_error(
         ApplicationError("", type="RuntimeError"),
         ApplicationError("", type="AssertionError"),
     )
 
-    assert _failure_reason(error) == "AssertionError"
+    assert _failure_reason(error) == "it met an error of its own"
+
+
+@pytest.mark.parametrize(
+    ("text", "kind", "reason"),
+    [
+        ("[Errno 8] nodename nor servname provided", "ConnectError", "something that it needs could not be reached"),
+        ("connection to 10.0.0.5 failed", "OperationalError", "something that it needs could not be reached"),
+        ("", "ReadTimeout", "something that it needs could not be reached"),
+        ("[Errno 28] No space left on device: '/x'", "OSError", "a file that it needs could not be used"),
+    ],
+)
+def test_failure_reason_never_has_the_words_of_the_system(text: str, kind: str, reason: str) -> None:
+    assert _failure_reason(_activity_error(ApplicationError(text, type=kind))) == reason
 
 
 def test_failure_reason_quotes_a_url_without_its_query_or_fragment() -> None:

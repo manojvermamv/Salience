@@ -842,7 +842,7 @@ async def test_one_failing_cycle_does_not_stall_the_others_and_is_parked() -> No
     assert bad.state == "held"
     events = await env.store.list_events(bad.cycle_id)
     assert events[-1].summary == PARKED
-    assert "control plane exploded" in events[-1].detail["error"]
+    assert events[-1].detail["error"] == "RuntimeError"  # its own words are in the log
     assert (await env.store.list_notifications())[-1].summary == PARKED
 
 

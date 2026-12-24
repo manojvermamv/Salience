@@ -275,7 +275,7 @@ async def test_stop_all_continues_past_one_failure() -> None:
 
     result = await env.panic.stop_all(WS, OWNER, "panic")
 
-    assert result.failures == ["One goal could not be stopped: the database lost goal a record."]
+    assert result.failures == ["One goal could not be stopped: there was an error inside this system."]
     assert_plain(result.failures)
     assert result.goals_stopped == 1
     assert (await env.store.get_goal(fine)).stopped

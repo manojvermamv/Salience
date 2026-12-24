@@ -290,12 +290,17 @@ def _spec(parsed: argparse.Namespace, fail: Fail) -> dict[str, Any]:
     return spec
 
 
+def _why(error: OSError | ValueError) -> str:
+    """Without the number that the system has for it."""
+    return (isinstance(error, OSError) and error.strerror) or str(error)
+
+
 def _places(path: Path, fail: Fail) -> list[dict[str, Any]]:
     known: TypeAdapter[list[PlaceWish]] = TypeAdapter(list[PlaceWish])
     try:
         wishes = known.validate_python(json.loads(path.read_text(encoding="utf-8")))
     except (OSError, ValueError) as error:
-        fail(f"cannot use places JSON: {error}")
+        fail(f"cannot use places JSON: {_why(error)}")
     return [wish.model_dump(mode="json", exclude_none=True) for wish in wishes]
 
 
@@ -306,7 +311,7 @@ def _json_file(path: Path, model: type[BaseModel], what: str, fail: Fail) -> dic
         # What a file leaves open stays open: the pace of a video, for one, may be chosen from results.
         return read.model_dump(mode="json", exclude_unset=isinstance(read, VideoSettings))
     except (OSError, ValueError) as error:  # pydantic's ValidationError is a ValueError
-        fail(f"cannot use {what} JSON: {error}")
+        fail(f"cannot use {what} JSON: {_why(error)}")
 
 
 def _fail(parsed: argparse.Namespace) -> Fail:
@@ -444,7 +449,7 @@ def _video(parsed: argparse.Namespace, client: BaseClient, fail: Fail) -> object
         try:
             content = parsed.file.read_bytes()
         except OSError as error:
-            fail(f"cannot read the picture: {error}")
+            fail(f"cannot read the picture: {_why(error)}")
         return client.add_file(content)
     production_id = parsed.production_id
     if sub == "save":
@@ -519,7 +524,7 @@ def _changes(path: Path, fail: Fail) -> list[Change]:
     try:
         return known.validate_python(json.loads(path.read_text(encoding="utf-8")))
     except (OSError, ValueError) as error:
-        fail(f"cannot use changes JSON: {error}")
+        fail(f"cannot use changes JSON: {_why(error)}")
 
 
 def _save(parsed: argparse.Namespace, client: BaseClient, fail: Fail) -> dict[str, object]:

@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import re
 from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -1245,31 +1246,42 @@ def _result_payload(result: IntelligenceLoopResult) -> dict[str, object]:
     }
 
 
+# How the system, HTTP and the database name a connection that failed.
+_OUT_OF_REACH = frozenset(
+    "ConnectionError ConnectionRefusedError ConnectionResetError ConnectionAbortedError BrokenPipeError gaierror "
+    "SSLError SSLCertVerificationError ConnectError ReadError WriteError CloseError ProxyError RemoteProtocolError "
+    "ConnectTimeout ReadTimeout WriteTimeout PoolTimeout OperationalError InterfaceError RPCError".split()
+)
+_FROM_THE_SYSTEM = re.compile(r"\[Errno -?\d+\]")
+
+
 def _failure_reason(error: BaseException) -> str:
     """Why a stage failed, to follow "did not finish:". A stage Temporal gave up waiting for took too long, unless
     it was the heartbeats that stopped: then its worker is gone or stuck, however little time had passed.
     Otherwise the failure's own words: the innermost application error with a message (the exception an activity
-    raised, or what it wrapped). Without words, a time limit of the activity's own that ran out took too long, and
-    anything else is named by the type the innermost error says was raised, or by its own type."""
-    reason = ""
+    raised, or what it wrapped). Without words, a time limit of the activity's own that ran out took too long.
+
+    What the system or a library says in its own words is not for a person. The worker's log has it."""
+    reason, raised_as = "", ""
     raised_types: list[str] = []
-    innermost = error
     cause: BaseException | None = error
     while cause is not None:
-        innermost = cause
         if isinstance(cause, StageTimeoutError):
             return STOPPED_RESPONDING if cause.type == TimeoutType.HEARTBEAT else TOOK_TOO_LONG
         if isinstance(cause, ApplicationError):
             if cause.message != _NO_MESSAGE:
                 reason = cause.message or reason
+                raised_as = (cause.type if cause.message else raised_as) or ""
             if cause.type:
                 raised_types.append(cause.type)
         cause = cause.__cause__
-    if reason:
-        return without_url_secrets(reason)
-    if "TimeoutError" in raised_types:
+    if not reason and "TimeoutError" in raised_types:
         return TOOK_TOO_LONG
-    return raised_types[-1] if raised_types else type(innermost).__name__
+    if (raised_as if reason else (raised_types or [""])[-1]) in _OUT_OF_REACH:
+        return "something that it needs could not be reached"
+    if _FROM_THE_SYSTEM.search(reason):
+        return "a file that it needs could not be used"
+    return without_url_secrets(reason) or "it met an error of its own"
 
 
 def _failure_code(error: BaseException) -> str | None:

@@ -15,6 +15,9 @@ from salience.research.contracts import (
 )
 
 
+NOT_A_FEED = "gave something that is not a feed"
+
+
 def assert_network_scope(
     url: str,
     allowed_domains: frozenset[str],
@@ -57,19 +60,27 @@ async def bounded_get(
             location = response.headers.get("location")
             if location:
                 assert_network_scope(urljoin(request.url, location), request.allowed_domains)
-            raise SourceFetchError("redirected source fetches require an explicit configured URL")
+            raise SourceFetchError(
+                "redirected source fetches require an explicit configured URL",
+                says="sends on to another address, which has to be set instead",
+            )
         if response.is_error:
             passes = response.status_code >= 500 or response.status_code in (408, 429)
             failure = FeedsUnreachable if passes else SourceFetchError
-            raise failure(f"source request failed with HTTP {response.status_code}")
+            raise failure(
+                f"source request failed with HTTP {response.status_code}",
+                says=f"answered with an error (HTTP {response.status_code})",
+            )
         content_type = response.headers.get("content-type", "").split(";", 1)[0].lower()
         if content_type and content_type not in accepted_content_types:
-            raise SourceFetchError(f"unexpected source content type: {content_type}")
+            raise SourceFetchError(f"unexpected source content type: {content_type}", says=NOT_A_FEED)
 
         body = bytearray()
         async for chunk in response.aiter_bytes():
             if len(body) + len(chunk) > request.max_response_bytes:
-                raise SourceFetchError("source response exceeded configured byte limit")
+                raise SourceFetchError(
+                    "source response exceeded configured byte limit", says="gave more than is read at once"
+                )
             body.extend(chunk)
 
         # Restore transport headers after constructing the already decoded body.

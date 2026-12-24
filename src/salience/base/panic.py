@@ -17,6 +17,7 @@ from salience.api.dependencies import (
     ControlPlane,
     ControlPublicationRun,
 )
+from salience.base import tries
 from salience.base.budgets import BudgetPort
 from salience.base.contracts import TERMINAL_STATES, Actor, Approval, Cycle, CycleState, Goal, Stage
 from salience.base.open_work import OpenRun, OpenWork, StoresOpenWork
@@ -31,7 +32,7 @@ from salience.base.orchestrator import (
 from salience.base.post_words import verdict
 from salience.base.permissions import ended_sentence
 from salience.base.posting import LivePost, PostingPort
-from salience.base.store import BaseStore, NotFound, utcnow
+from salience.base.store import BaseStore, Conflict, NotFound, utcnow
 from salience.base.timetable import dollars
 from salience.studio.production import Take
 from salience.studio.store import StudioStore
@@ -173,10 +174,12 @@ def _of_post(post: LivePost) -> Work:
 
 
 def _error_text(error: Exception) -> str:
+    """Why something failed, for a person. The error's own words are in the log."""
     if isinstance(error, KeyError):
-        # A KeyError's message is the missing key, usually an id.
         return "a record it needs was not found"
-    return str(error) or type(error).__name__
+    if tries.is_outage(error):
+        return "the database or the program that runs the steps could not be reached"
+    return str(error) if isinstance(error, Conflict) else "there was an error inside this system"
 
 
 class PanicService:
