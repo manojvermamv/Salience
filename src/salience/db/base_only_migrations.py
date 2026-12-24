@@ -15,11 +15,17 @@ from types import MappingProxyType
 from typing import Final
 
 FROZEN_HEAD: Final = "0067_base_contract"
-BASE_ONLY_MIGRATIONS: Final[frozenset[str]] = frozenset({"0068_base_safety", "0069_base_studio"})
+BASE_ONLY_MIGRATIONS: Final[frozenset[str]] = frozenset(
+    {"0068_base_safety", "0069_base_studio", "0070_base_posts"}
+)
 # Each base-only revision's down_revision, for checks that see only a database
 # head and no migration files. The migration walk test keeps it equal to the files.
 BASE_ONLY_PARENTS: Final[Mapping[str, str]] = MappingProxyType(
-    {"0068_base_safety": FROZEN_HEAD, "0069_base_studio": "0068_base_safety"}
+    {
+        "0068_base_safety": FROZEN_HEAD,
+        "0069_base_studio": "0068_base_safety",
+        "0070_base_posts": "0069_base_studio",
+    }
 )
 
 

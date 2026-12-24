@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -18,6 +18,7 @@ from salience.base.contracts import Actor
 from salience.base.runtime import postgres_runtime
 from salience.base.store import utcnow
 from salience.intelligence.repository import IntelligenceRepository
+from salience.posting.contracts import Place
 from salience.studio.claims import StoredClaims
 from salience.studio.maker import Maker
 from salience.studio.postgres import PostgresStudioStore
@@ -120,7 +121,10 @@ class Making:
 
 @asynccontextmanager
 async def making(
-    folder: Path, clips: list[Path], change: Callable[[Studio], None] = lambda _: None
+    folder: Path,
+    clips: list[Path],
+    change: Callable[[Studio], None] = lambda _: None,
+    places: Mapping[str, Place] | None = None,
 ) -> AsyncIterator[Making]:
     tools = Studio(clips)
     tools.writer.answers["script"] = script
@@ -131,7 +135,7 @@ async def making(
     here = bench(folder, tools.tools, store=PostgresStudioStore(DATABASE_URL), clock=utcnow)
     maker = Maker(replace(here, claims=StoredClaims(IntelligenceRepository(DATABASE_URL))))
     state = VideoWorkflowState(CanonicalJobStore(DATABASE_URL), maker, beat_seconds=0.2)
-    async with base_stack(NICHE, desk_plant_rss_connector(), desk_plant_judge(), video_state=state) as stack:
+    async with base_stack(NICHE, desk_plant_rss_connector(), desk_plant_judge(), video_state=state, places=places) as stack:
         yield Making(stack, tools, maker)
 
 

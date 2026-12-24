@@ -417,6 +417,8 @@ def test_stop_all_route_owner_only(client: TestClient) -> None:
         "spent_today_micros": 0,
         "waiting_on_person": 0,
         "all_quiet": True,
+        "posts": [],
+        "posts_note": None,
     }
     assert client.get(f"/v1/base/cycles/{cycle['cycle_id']}", headers=OWNER).json()["state"] == "stopped"
     assert client.get(f"/v1/base/approvals/{approval_id}", headers=OWNER).json()["status"] == "cancelled"
@@ -452,6 +454,8 @@ def test_status_route_for_reviewer(client: TestClient) -> None:
         "spent_today_micros": 0,
         "waiting_on_person": 1,
         "all_quiet": False,
+        "posts": [],
+        "posts_note": None,
     }
     assert client.get(f"/v1/base/status?workspace_id={WS}").status_code == 401
     assert client.get("/v1/base/status?workspace_id=abc", headers=OWNER).status_code == 422

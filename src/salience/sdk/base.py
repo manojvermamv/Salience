@@ -15,6 +15,7 @@ from salience.base.contracts import (
     ApproverKind,
     CycleState,
     Gate,
+    GoalFields,
     GoalSpec,
     Mode,
     RunRequest,
@@ -147,12 +148,82 @@ class WorkingCycle(_View):
     spent_micros: int | None = None
 
 
+class LivePostView(_View):
+    """A post that is there, may be there or is on its way. No stop takes one down."""
+
+    post_id: str
+    cycle_id: str
+    place: str
+    title: str
+    state: str
+    address: str | None = None
+    sentence: str
+    what_to_do: str | None = None  # the command for it
+
+
+class PlaceView(_View):
+    place_id: str
+    name: str
+    outside: bool  # whether what is posted there leaves this computer
+    account: str | None = None
+    works: bool
+    why_not: str | None = None
+    can_take_down: bool
+    judged_by: str | None = None
+    limits: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class PostReadingView(_View):
+    """A post's numbers at one age. `numbers` is None while they could not be read; what a place does not say is left
+    out, and is not zero."""
+
+    age_hours: int
+    read_at: str | None = None
+    counted_until: str | None = None
+    numbers: dict[str, Any] | None = None
+    failed_tries: int = 0
+
+
+class PostedView(_View):
+    post_id: str
+    goal_id: str
+    cycle_id: str
+    place_id: str
+    place: str
+    account: str
+    title: str
+    text: str
+    made_with_ai: bool
+    video_sha256: str
+    state: str
+    sentence: str
+    address: str | None = None
+    meant_for: str
+    who_can_see: str | None = None
+    again: str | None = None
+    send_at: str | None = None
+    sent_at: str | None = None  # what an answer about an unknown post has to name
+    live_at: str | None = None
+    numbers: list[PostReadingView] = Field(default_factory=list)
+    numbers_note: str | None = None  # which ages are left out, and why
+
+
+class LearnedView(_View):
+    """What a goal's results have shown so far. A lesson's `winner` is None as long as nothing is clearly ahead."""
+
+    note: str
+    lessons: list[dict[str, Any]] = Field(default_factory=list)
+    choices: list[dict[str, Any]] = Field(default_factory=list)
+
+
 class StatusView(_View):
     counts: dict[str, int] = Field(default_factory=dict)
     working: list[WorkingCycle] = Field(default_factory=list)
     spent_today_micros: int = 0
     waiting_on_person: int = 0
     all_quiet: bool = False
+    posts: list[LivePostView] = Field(default_factory=list)
+    posts_note: str | None = None
 
 
 class StopAllView(_View):
@@ -211,6 +282,9 @@ def _field_message(item: dict[str, Any]) -> str:
 
 def _body(spec: BaseModel | Mapping[str, Any]) -> dict[str, Any]:
     """A request body: a contract model as its JSON form, a mapping as given."""
+    if isinstance(spec, GoalFields) and spec.video is not None:
+        # What was left open about the video is not sent, so that it stays open.
+        return spec.model_dump(mode="json") | {"video": spec.video.model_dump(mode="json", exclude_unset=True)}
     return spec.model_dump(mode="json") if isinstance(spec, BaseModel) else dict(spec)
 
 
@@ -243,6 +317,10 @@ _TOOLS: TypeAdapter[list[ToolView]] = TypeAdapter(list[ToolView])
 _VIDEO: TypeAdapter[VideoView] = TypeAdapter(VideoView)
 _VIDEO_CHANGED: TypeAdapter[VideoChangedView] = TypeAdapter(VideoChangedView)
 _KEPT_FILE: TypeAdapter[KeptFileView] = TypeAdapter(KeptFileView)
+_PLACES: TypeAdapter[list[PlaceView]] = TypeAdapter(list[PlaceView])
+_POST: TypeAdapter[PostedView] = TypeAdapter(PostedView)
+_POSTS: TypeAdapter[list[PostedView]] = TypeAdapter(list[PostedView])
+_LEARNED: TypeAdapter[LearnedView] = TypeAdapter(LearnedView)
 _REVIEWER: TypeAdapter[ReviewerView] = TypeAdapter(ReviewerView)
 
 
@@ -434,6 +512,44 @@ class BaseClient:
     def add_file(self, content: bytes) -> KeptFileView:
         """Keep a character's picture. Its hash is what a goal's cast names."""
         return _parse(self._request("POST", "/files", content=content), _KEPT_FILE)
+
+    def places(self) -> list[PlaceView]:
+        """Where this installation can post, as whom, and why a place cannot be used now."""
+        return _parse(self._request("GET", "/places", timeout=60), _PLACES)
+
+    def goal_posts(self, goal_id: str) -> list[PostedView]:
+        return _parse(self._request("GET", f"/goals/{_segment(goal_id)}/posts"), _POSTS)
+
+    def goal_learned(self, goal_id: str) -> LearnedView:
+        """What the goal's results have shown so far, and what each video tried and why."""
+        return _parse(self._request("GET", f"/goals/{_segment(goal_id)}/learned"), _LEARNED)
+
+    def get_post(self, post_id: str) -> PostedView:
+        return _parse(self._request("GET", f"/posts/{_segment(post_id)}"), _POST)
+
+    def take_down_post(self, post_id: str) -> PostedView:
+        """Its state is `removed` only once the place no longer has it."""
+        return self._post_command(post_id, "take-down")
+
+    def look_at_post(self, post_id: str) -> PostedView:
+        """Ask the place now where the post stands."""
+        return self._post_command(post_id, "look")
+
+    def try_post_again(self, post_id: str) -> PostedView:
+        return self._post_command(post_id, "try-again")
+
+    def cancel_post(self, post_id: str) -> PostedView:
+        return self._post_command(post_id, "cancel")
+
+    def settle_post(self, post_id: str, *, asked_about: str, address: str | None) -> PostedView:
+        """Say where an unknown post is, or with None that it is not there, which sends it once more. `asked_about` is
+        the `sent_at` that the post showed."""
+        body = {"there": address is not None, "address": address, "asked_about": asked_about}
+        return self._post_command(post_id, "settle", body)
+
+    def _post_command(self, post_id: str, command: str, body: Any = None) -> PostedView:
+        # A place may take a minute to answer, and an answer that is not waited for leaves the owner in doubt.
+        return _parse(self._request("POST", f"/posts/{_segment(post_id)}/{command}", body=body, timeout=200), _POST)
 
     def add_reviewer(self, name: str) -> ReviewerView:
         return _parse(self._request("POST", "/reviewers", body={"name": name}), _REVIEWER)

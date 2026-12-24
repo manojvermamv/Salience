@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, Protocol
 from uuid import uuid4
 
-from salience.base.contracts import TERMINAL_STATES, CycleState, Stage
+from salience.base.contracts import TERMINAL_STATES, Approval, CycleState, GoalSpec, Stage
 from salience.base.store import BaseStore, NotFound, utcnow
 from salience.posting.contracts import Post, WhoCanSee
 from salience.posting.digests import post_digest
@@ -34,6 +34,9 @@ PUBLISHING: Stage = "publication"
 AT_WORK: tuple[CycleState, ...] = ("running", "waiting", "held")
 # `not_yet` also covers a state this code does not know: nothing is sent, and nothing is cancelled either.
 Leave = Literal["open", "not_yet", "over"]
+
+# A cut-off send that may not be repeated for now is looked at again after this.
+NOT_ALLOWED_WAIT = timedelta(minutes=1)
 
 STOPPED = "This was stopped or has ended, so the video was not sent."
 REPLACED = "A newer version took its place."
@@ -73,6 +76,7 @@ class Row:
     key_since: datetime | None = None  # when the key was first sent with
     sent_at: datetime | None = None  # the start of the newest try
     delivered_at: datetime | None = None
+    not_yet_at: datetime | None = None  # when the place last said that it has the post and does not show it yet
     live_at: datetime | None = None
     notes: Mapping[str, str] = field(default_factory=dict[str, str], repr=False)
 
@@ -80,6 +84,17 @@ class Row:
     def held(self) -> bool:
         """Not sent, and not going to be unless it is given a new time."""
         return self.state == "planned" and self.next_look_at is None
+
+    @property
+    def there_since_at_the_earliest(self) -> datetime | None:
+        """Before this moment the post was not to be seen. `live_at` is when it was found, which can be much later."""
+        known = [at for at in (self.sent_at, self.not_yet_at) if at is not None]
+        return min(max(known), self.live_at) if known and self.live_at is not None else self.live_at
+
+
+# Whether the yes that a cycle has now covers this very post, as the goal is set now. Asked in the step that begins a
+# send. Without a yes there is none to ask.
+Allows = Callable[[GoalSpec, Approval | None, Row], bool]
 
 
 @dataclass(frozen=True)
@@ -138,6 +153,10 @@ class Ledger(Protocol):
         """Whether nothing may be sent any more: the goal or the cycle was stopped, has ended or is gone."""
         ...
 
+    async def may_be_sent(self, row: Row) -> bool:
+        """Whether a send of this post could begin now, as its cycle, its goal and its yes are."""
+        ...
+
     async def take(self, row_id: str, seconds: float, *, to: Purpose = "send") -> Row | None:
         """Lend the row to the caller, or None when another has it or there is nothing to do.
 
@@ -191,6 +210,10 @@ class Ledger(Protocol):
         """When posts were sent to a place, oldest first."""
         ...
 
+    async def there_in(self, place_id: str) -> list[Row]:
+        """The rows whose post is in this place, or may be."""
+        ...
+
 
 def new_key() -> str:
     return uuid4().hex
@@ -201,11 +224,14 @@ def with_new_key(row: Row) -> Row:
     return replace(row, key=new_key(), key_since=None)
 
 
-def leave_to_send(goal_stopped: bool | None, state: CycleState | None, stage: Stage | None) -> Leave:
-    """Whether a cycle's posts may be sent. None stands for a goal or a cycle that is gone."""
+def leave_to_send(
+    goal_stopped: bool | None, state: CycleState | None, stage: Stage | None, allowed: bool = True
+) -> Leave:
+    """Whether a cycle's posts may be sent. None stands for a goal or a cycle that is gone. A post that is not allowed
+    stays as it is, until its cycle has asked again."""
     if goal_stopped is None or goal_stopped or state is None or state in TERMINAL_STATES:
         return "over"
-    return "open" if stage == PUBLISHING and state in AT_WORK else "not_yet"
+    return "open" if stage == PUBLISHING and state in AT_WORK and allowed else "not_yet"
 
 
 def first_look(now: datetime, send_at: datetime | None) -> datetime:
@@ -244,17 +270,28 @@ def newest_yes(row: Row, account: str, send_at: datetime | None, now: datetime) 
     )
 
 
+def planned_anew(row: Row, now: datetime) -> Row:
+    """A row that a newer version had replaced, when that version is taken back. It was not sent."""
+    row = replace(with_new_key(row), state="planned", planned_at=now, reason=None, send_at=None, next_look_at=now)
+    return replace(row, again=None, told=None, tries=0, looks=0, faults=0, loan=row.loan + 1, taken_until=None)
+
+
+def is_replaced(row: Row) -> bool:
+    return row.state == "cancelled" and row.reason == REPLACED
+
+
 def cancelled(row: Row, reason: str) -> Row:
     return replace(row, state="cancelled", reason=reason, next_look_at=None)
 
 
-def not_begun(stored: Row, row: Row, leave: Leave) -> Row:
+def not_begun(stored: Row, row: Row, leave: Leave, now: datetime) -> Row:
     """What stays on record when a send may not begin.
 
     `row` says what its holder knows by now: after a look that found nothing there, it is only planned again.
     """
     if row.state != "planned":
-        return replace(stored, under_way=False)
+        at = stored.next_look_at if leave == "over" else now + NOT_ALLOWED_WAIT
+        return replace(stored, under_way=False, next_look_at=at)
     return cancelled(stored, STOPPED) if leave == "over" else replace(stored, state="planned", under_way=False)
 
 
@@ -264,9 +301,12 @@ class InMemoryLedger:
     No step gives way to another between reading a row and writing it, so concurrent callers cannot both succeed.
     """
 
-    def __init__(self, store: BaseStore, clock: Callable[[], datetime] = utcnow) -> None:
+    def __init__(
+        self, store: BaseStore, clock: Callable[[], datetime] = utcnow, *, allows: Allows | None = None
+    ) -> None:
         self._store = store
         self._clock = clock
+        self._allows = allows
         self._rows: dict[str, Row] = {}
 
     async def plan(
@@ -284,17 +324,17 @@ class InMemoryLedger:
         if (await self._store.get_cycle(cycle_id)).goal_id != goal_id:
             raise NotFound(cycle_id)
         now = self._clock()
-        planned_before: list[Row] = []
-        for row in self._rows.values():
-            if (row.cycle_id, row.place_id) == (cycle_id, place_id):
-                if row.post_sha256 == digest:
-                    return self._put(newest_yes(row, account, send_at, now))
-                if row.state == "planned":
-                    planned_before.append(row)
-        if self._in_the_way(place_id, post.video_sha256):
+        mine = [row for row in self._rows.values() if (row.cycle_id, row.place_id) == (cycle_id, place_id)]
+        existing = next((row for row in mine if row.post_sha256 == digest), None)
+        if (existing is None or is_replaced(existing)) and self._in_the_way(place_id, post.video_sha256):
             raise InTheWay
-        for row in planned_before:
-            self._put(replace(cancelled(row, REPLACED), loan=row.loan + 1, taken_until=None))
+        for row in mine:
+            if row.state == "planned" and row is not existing:
+                self._put(replace(cancelled(row, REPLACED), loan=row.loan + 1, taken_until=None))
+        if existing is not None:
+            if is_replaced(existing):
+                existing = planned_anew(existing, now)
+            return self._put(newest_yes(existing, account, send_at, now))
         return self._put(
             Row(
                 row_id=str(uuid4()),
@@ -358,12 +398,29 @@ class InMemoryLedger:
             return "over"
         return leave_to_send(goal.stopped, cycle.state, cycle.stage)
 
+    async def _leave_for(self, row: Row) -> Leave:
+        """As `_leave`, and whether the yes covers this post now."""
+        leave = await self._leave(row.goal_id, row.cycle_id)
+        if leave != "open" or self._allows is None:
+            return leave
+        goal, cycle = await self._store.get_goal(row.goal_id), await self._store.get_cycle(row.cycle_id)
+        approval_id = cycle.data.get("publish_approval_id")
+        approval = await self._store.get_approval(approval_id) if approval_id else None
+        return "open" if self._allows(goal.spec, approval, row) else "not_yet"
+
+    async def may_be_sent(self, row: Row) -> bool:
+        return await self._leave_for(row) == "open"
+
     async def stopped(self, goal_id: str, cycle_id: str) -> bool:
         return await self._leave(goal_id, cycle_id) == "over"
 
     async def take(self, row_id: str, seconds: float, *, to: Purpose = "send") -> Row | None:
         row = await self.get(row_id)
-        leave = await self._leave(row.goal_id, row.cycle_id) if to == "send" else "open"
+        leave: Leave = "open"
+        if to == "send":
+            # What was begun already may be looked for, whatever is allowed now. `start` asks before it is sent again.
+            may_be_there = row.state != "planned"
+            leave = await (self._leave(row.goal_id, row.cycle_id) if may_be_there else self._leave_for(row))
         row = self._rows[row_id]
         if row.state not in LENT_FOR[to] or self._lent(row):
             return None
@@ -389,10 +446,10 @@ class InMemoryLedger:
         self._put(replace(stored, taken_until=self._clock() + timedelta(seconds=seconds)))
 
     async def start(self, row: Row, seconds: float) -> Row | None:
-        leave = await self._leave(row.goal_id, row.cycle_id)
+        leave = await self._leave_for(row)
         stored = self._held_by(row)
         if leave != "open":
-            self._put(replace(not_begun(stored, row, leave), taken_until=None))
+            self._put(replace(not_begun(stored, row, leave, self._clock()), taken_until=None))
             return None
         if stored.state not in ACTIVE and self._in_the_way(row.place_id, row.post.video_sha256):
             raise InTheWay
@@ -446,3 +503,6 @@ class InMemoryLedger:
             for row in self._rows.values()
             if row.place_id == place_id and row.sent_at is not None and row.sent_at >= since
         )
+
+    async def there_in(self, place_id: str) -> list[Row]:
+        return [row for row in self._rows.values() if row.place_id == place_id and row.state in ACTIVE]

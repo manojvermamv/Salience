@@ -918,3 +918,42 @@ async def test_search_phrases_are_short_and_at_most_three() -> None:
     assert tidy(long) == ("small industrial robot", "car door", "welding sparks")
     assert tidy(long, tried=("CAR DOOR",)) == ("small industrial robot", "welding sparks", "night shift")
     assert without_last_words(("small industrial robot", "car door", "robot")) == ("small industrial",)
+
+
+# --- How it opens
+
+QUESTION = ("Can an arm learn to weld?", [], 1)
+SHOTS_3 = [SHOTS[0], *SHOTS]
+
+
+async def test_the_writer_is_told_how_the_video_opens(tmp_path: Path) -> None:
+    asked = script(QUESTION, FIRST, SECOND)
+    video, world = await written(tmp_path, asked, settings=VideoSettings(opening="question"))
+    assert said(video)[0] == QUESTION[0]
+    (given,) = world.writer.asked("script")
+    assert given["opening"] == "question"
+    # Without a wish the order says nothing of it, for a writer that does not know the word.
+    _, world = await written(tmp_path / "b", GOOD)
+    assert "opening" not in world.writer.asked("script")[0]
+
+
+@pytest.mark.parametrize(
+    ("opening", "wrong", "right"),
+    [
+        ("question", GOOD, script(QUESTION, FIRST, SECOND)),
+        ("fact", script(QUESTION, FIRST, SECOND), GOOD),
+        ("scene", GOOD, script(("This arm learned to weld in 40 hours.", [1], 2), (SECOND[0], [2], 3), shots=SHOTS_3)),
+    ],
+)
+async def test_a_script_that_opens_otherwise_is_written_again(
+    tmp_path: Path, opening: Any, wrong: Any, right: Any
+) -> None:
+    video, world = await written(tmp_path, [wrong, right], settings=VideoSettings(opening=opening))
+    assert len(world.writer.asked("script")) == 2
+    assert said(video) == said((await written(tmp_path / "b", right))[0])
+
+
+async def test_a_good_script_with_another_opening_is_better_than_a_bad_one(tmp_path: Path) -> None:
+    bad = script(("Can this arm weld in 14 hours?", [1], 1), ("The plant uses 13 arms.", [2], 2))
+    video, _ = await written(tmp_path, [GOOD, bad], settings=VideoSettings(opening="question"))
+    assert said(video) == [FIRST[0], SECOND_TOLD]

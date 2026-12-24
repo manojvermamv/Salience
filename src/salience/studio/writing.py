@@ -11,13 +11,21 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Iterator
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    StringConstraints,
+    model_serializer,
+)
 
 from salience.studio.figures import new_numbers
 
 WORDS_A_SECOND = 2.4
+SCENE_FIRST_SECONDS = 2.0  # how long a video that goes straight into the scene shows it before the first word
 
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=600)]
 SearchPhrase = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
@@ -54,7 +62,17 @@ class ScriptGiven(_Model):
     seconds: float = Field(gt=0, le=600)
     style: str = Field(default="", max_length=400)
     pace: Literal["calm", "steady", "brisk"] = "steady"
+    # How the video begins: a first line that asks something, one that tells a claim, or a shot without a word.
+    opening: Literal["question", "fact", "scene"] | None = None
     rule: str = LEFT_TO_CODE  # for a writer that takes instructions
+
+    @model_serializer(mode="wrap")
+    def only_what_is_wished(self, serialize: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """A writer is told of the opening only when there is a wish for it."""
+        given: dict[str, Any] = serialize(self)
+        if given.get("opening") is None:
+            given.pop("opening", None)
+        return given
 
 
 class ScriptLine(_Model):
@@ -126,6 +144,7 @@ def check_script(given: ScriptGiven, answer: ScriptAnswer, *, finds_names: bool 
         *(wrong for number, line in lines for wrong in _line_wrong(given, answer, number, line, finds_names)),
         *_order_wrong(answer),
         *_length_wrong(given, answer),
+        *opening_wrong(given, answer),
         *_headline_wrong(given, answer, finds_names),
     )
 
@@ -168,6 +187,26 @@ def _order_wrong(answer: ScriptAnswer) -> Iterator[str]:
     shots = [line.shot for line in answer.lines]
     if shots != sorted(shots):
         yield "The lines do not follow the order of the shots."
+
+
+def opening_wrong(given: ScriptGiven, answer: ScriptAnswer) -> tuple[str, ...]:
+    """Whether the script begins otherwise than was wished."""
+    if given.opening is None or not answer.lines:
+        return ()
+    first = answer.lines[0]
+    asks = first.text.rstrip().endswith("?")
+    shows_first = (first.shot - 1) * given.seconds / len(answer.shots) >= SCENE_FIRST_SECONDS
+    if given.opening == "scene":
+        if shows_first:
+            return ()
+        return (f"No shot of at least {SCENE_FIRST_SECONDS:g} seconds comes before the first word.",)
+    if shows_first:
+        return ("The scene is shown before the first line is said.",)
+    if given.opening == "question" and not asks:
+        return ("The first line does not ask a question.",)
+    if given.opening == "fact" and (asks or not first.claims):
+        return ("The first line does not tell a fact.",)
+    return ()
 
 
 def _length_wrong(given: ScriptGiven, answer: ScriptAnswer) -> Iterator[str]:

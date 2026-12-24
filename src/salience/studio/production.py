@@ -39,6 +39,7 @@ from salience.studio.contracts import (
 
 Pace = Literal["calm", "steady", "brisk"]
 Join = Literal["cut", "crossfade", "dip"]
+Opening = Literal["question", "fact", "scene"]
 MusicKind = Literal["none", "quiet", "lively"]
 TakeState = Literal["starting", "working", "ready", "refused", "failed", "cancelled", "unknown"]
 
@@ -80,6 +81,7 @@ class VideoSettings(_Model):
     aspect: Aspect = "9:16"
     look: Note = ""
     pace: Pace = "steady"
+    opening: Opening | None = None  # with a question, with a fact, or straight into the scene; None leaves it open
     voices: dict[Name, Voice] = {}  # the narrator's voice, by the id of the tool it belongs to
     voice_manner: Manner = ""  # how every line is spoken
     cast: tuple[Character, ...] = ()

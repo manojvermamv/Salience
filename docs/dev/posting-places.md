@@ -38,6 +38,15 @@ The text of an error decides nothing. `wait_seconds` on `PlaceBroken`, or beside
 
 On the card, `tags` is how many tags are allowed. Put other rules, such as a limit on the length of all tags together, in `problems`. `shown` gives the lengths as the service counts them, credits and links included; the limits are compared with those.
 
+## Connect it
+
+Add the place to `BUILT_IN` in [places/\_\_init\_\_.py](../../src/salience/posting/places/__init__.py). `POSTING_PLACES` turns it on by that name, and it is made from the API's environment. Then a goal can name it under `places` ([posting](base-contract.md#posting)).
+
+- `outside=False` lets it post without a person's yes in automated modes. It is only for a place on the owner's own machine.
+- The publish request shows `shown(post)` word for word. Give the same answer each time for the same post, or the yes no longer fits and it is asked again.
+- A text that is too long is shortened by leaving out sources, as long as `problems` or a limit on the card says that something is wrong.
+- `judged_by` lets the place decide what a goal learns from, when it is the first of the goal's places that has one.
+
 ## Prove it
 
 Write a stand-in for the service from its official documents, and never talk to the real one in a test. Then run the shared suite in `tests/support/place_contract.py`:

@@ -619,6 +619,10 @@ class YouTube:
             comments=whole(shown, "statistics", "commentCount"),
         )
 
+    async def there_since(self, handle: str) -> datetime | None:
+        """When YouTube says that the video was published."""
+        return _time(word(await self._video(handle.rpartition("/")[2], "snippet"), "snippet", "publishedAt"))
+
     async def _video(self, video: str, part: str) -> object:
         """A video as YouTube describes it, or None when this channel sees none."""
         data = self._readable(await self._api("GET", "/youtube/v3/videos", {"id": video, "part": part}))

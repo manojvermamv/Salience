@@ -23,6 +23,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from secrets import token_hex
 from typing import NamedTuple
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
@@ -44,6 +45,8 @@ AI_LABEL = "Made with AI"
 CREDITS = "Credits"
 SHORTEST_PLAY_SECONDS = 3.0
 
+HERE = "Your own page on this computer"
+ELSEWHERE = "Your own page at "
 _DEFAULT_ADDRESS = "http://127.0.0.1:8000"
 _SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,79}")
 _NUMBER_HALF = 32  # letters of a one-time number that are chance; as many again show that this page gave it out
@@ -69,7 +72,22 @@ class Page(BaseModel):
     captions: bool
     picture: bool
     posted_at: datetime
+    address: str = ""  # the public address that it was allowed for; empty when it was for this computer
     number_secret: str  # proves that a one-time number was given out by this page
+
+
+def is_on_this_computer(address: str) -> bool:
+    """An address of any other name means that the owner has put the page where others can reach it."""
+    try:
+        return urlsplit(address).hostname in ("127.0.0.1", "localhost", "::1")
+    except ValueError:
+        return False
+
+
+def is_shown_at(page: Page, address: str) -> bool:
+    """Whether a page may be shown to others at this address of the site. A yes for this computer, or for another public
+    address, is none for this one."""
+    return is_on_this_computer(address) or page.address == address
 
 
 class Plays(NamedTuple):
@@ -156,14 +174,21 @@ class OwnPage:
             judged_by="views",
             has_ai_label=True,
             price_micros=0,
-            outside=False,
+            outside=not is_on_this_computer(self._address),
         )
+
+    def is_also(self, account: str) -> bool:
+        """It is the same folder at every address, so what is in it can always be looked at and taken down."""
+        return account == HERE or account.startswith(ELSEWHERE)
 
     async def check(self) -> Usable:
         problem = await asyncio.to_thread(self._folder_problem)
         if problem is not None:
             return Usable(problem=problem, cause="needs_setup")
-        return Usable(account=f"Your own page at {self._address}")
+        if is_on_this_computer(self._address):
+            # The same page at whatever port, so what was allowed for it still is, and it can still be taken down.
+            return Usable(account=HERE)
+        return Usable(account=f"{ELSEWHERE}{self._address}")
 
     def shown(self, post: Post) -> Shown:
         text = words(post)
@@ -191,6 +216,11 @@ class OwnPage:
 
     async def numbers(self, handle: str) -> Numbers:
         return await asyncio.to_thread(self._numbers, handle)
+
+    async def there_since(self, handle: str) -> datetime | None:
+        """When the page was put there."""
+        page = await asyncio.to_thread(self._usable_pages().find, handle)
+        return None if page is None else page.posted_at
 
     async def aclose(self) -> None:
         pass
@@ -277,6 +307,7 @@ class OwnPage:
             captions=post.captions is not None,
             picture=post.picture is not None,
             posted_at=self._clock(),
+            address="" if is_on_this_computer(self._address) else self._address.removesuffix("/watch"),
             number_secret=token_hex(32),
         )
         (making / "post.json").write_text(page.model_dump_json(), encoding="utf-8")
@@ -312,8 +343,12 @@ class OwnPage:
         page = pages.find(slug)
         if page is None:
             return Standing(state="not_there")
+        shown = is_shown_at(page, self._address.removesuffix("/watch"))
         return Standing(
-            state="live", handle=slug, address=f"{self._address}/{slug}", who_can_see=page.who_can_see
+            state="live",
+            handle=slug,
+            address=f"{self._address}/{slug}" if shown else None,
+            who_can_see=page.who_can_see,
         )
 
     def _remove(self, slug: str) -> Standing:

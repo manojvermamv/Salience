@@ -26,7 +26,7 @@ from salience.base.payloads import (
     StepIn,
 )
 from salience.base.timetable import dollars
-from salience.studio.production import Change, ChangeRecord, Production, Shot, VideoSettings
+from salience.studio.production import Change, ChangeRecord, Opening, Production, Shot, VideoSettings
 
 NO_TOOLS_ANY_MORE = (
     "This installation has no tools to make videos any more. Set them up again and resume the cycle, or end it."
@@ -59,8 +59,11 @@ def production_id_of(cycle_id: str) -> str:
     return str(uuid5(NAMESPACE_URL, f"base-video:{cycle_id}"))
 
 
-def ordered(goal: Goal, cycle: Cycle, *, brief_id: str, budget_id: str | None) -> Production:
-    """The video that a cycle orders, with nothing written yet."""
+def ordered(
+    goal: Goal, cycle: Cycle, *, brief_id: str, budget_id: str | None, settings: VideoSettings | None = None
+) -> Production:
+    """The video that a cycle orders, with nothing written yet. `settings` are the goal's, with what was chosen for this
+    video."""
     spec = goal.spec
     if spec.video_intent is None:
         raise ValueError("only a goal with a video intent orders a video")
@@ -71,7 +74,7 @@ def ordered(goal: Goal, cycle: Cycle, *, brief_id: str, budget_id: str | None) -
         brief_id=brief_id,
         cycle_id=cycle.cycle_id,
         budget_id=budget_id,
-        settings=spec.video or VideoSettings(),
+        settings=settings or spec.video or VideoSettings(),
         topic=spec.niche,
         intent=spec.video_intent,
     )
@@ -114,6 +117,12 @@ _NOT_THE_RESULT: dict[str, Any] = {
     "lines": {"__all__": {"chosen"}},
     "shots": {"__all__": {"chosen", "locked"}},
 }
+# What a video does by its opening, to end a sentence.
+OPENS: dict[Opening, str] = {
+    "question": "opens with a question",
+    "fact": "opens with a fact",
+    "scene": "goes straight into the scene",
+}
 _SHAPES = {"9:16": "upright, 9 by 16", "16:9": "wide, 16 by 9", "1:1": "square", "4:5": "upright, 4 by 5"}
 
 
@@ -131,6 +140,7 @@ def _how(video: Production) -> list[str]:
         f"Look: {settings.look.rstrip('.') or 'nothing special was asked for'}.",
         f"Style: {style}.",
         f"Pace: {settings.pace}.",
+        *([f"It {OPENS[settings.opening]}."] if settings.opening is not None else []),
         *(f"The narrator's voice: {voice}." for voice in settings.voices.values()),
         f"How it is spoken: {settings.voice_manner.rstrip('.') or 'as the voice speaks by itself'}.",
     ]
@@ -244,10 +254,12 @@ def going_back(data: CycleData) -> dict[str, object]:
     they were. The files that they made stay with the video."""
     before: dict[str, object] = {}
     stored = cast(dict[str, Any], data)
-    for key in ("plan_job_id", "creative_job_id", "video_sha256", "publish_approval_id"):
+    for key in ("plan_job_id", "creative_job_id", "video_sha256", "publish_approval_id", "post_ids"):
         if key in stored:
             before[key] = stored.pop(key)
-    for key in ("video_revision", "run_key", "stage_started_at", "held_reason"):
+    for key in (
+        "video_revision", "run_key", "stage_started_at", "held_reason", "post_from", "posts_again", "posts_hold"
+    ):
         stored.pop(key, None)
     # What was resumed was the video as it was.
     for stage in ("brief", "create_gate", "creative", "publish_gate"):

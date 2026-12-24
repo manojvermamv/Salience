@@ -7,7 +7,7 @@ the owner and by reviewers.
 
 import logging
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
 from salience.api.dependencies import (
@@ -26,6 +26,8 @@ from salience.base.orchestrator import (
     stop_not_sent,
     waiting_sentence,
 )
+from salience.base.post_words import verdict
+from salience.base.posting import LivePost, PostingPort
 from salience.base.store import BaseStore, NotFound, utcnow
 from salience.studio.store import StudioStore
 
@@ -39,6 +41,9 @@ BUDGETS_NOT_CLOSED = "The stopped cycles' budgets could not be closed yet; the r
 NOTIFICATION_NOT_SAVED = "The notification about this stop could not be saved."
 AUTOMATED_WAIT = "Waiting for the automated reviewer."
 ANSWER_IN = "An answer came in; this cycle moves on at its next step."
+
+MOST_LIVE_POSTS = 10  # that a status lists. All of what is on its way or not known is always listed
+POSTS_NOT_READ = "The posts could not be read, so some of them may still be on their way."
 
 _UNFINISHED: frozenset[CycleState] = frozenset({"running", "waiting", "held"})
 _DOING: dict[Stage, str] = {
@@ -88,6 +93,8 @@ class WorkspaceStatus:
     spent_today_micros: int
     waiting_on_person: int
     all_quiet: bool
+    posts: list[LivePost] = field(default_factory=list)  # on their way, there or not known; no stop takes one down
+    posts_note: str | None = None  # what of them is not listed
 
 
 def _step_sentence(stage: Stage, cycle: Cycle) -> str:
@@ -120,6 +127,7 @@ class PanicService:
         control: ControlPlane,
         budgets: BudgetPort,
         videos: StudioStore | None = None,
+        posting: PostingPort | None = None,
         clock: Callable[[], datetime] = utcnow,
     ) -> None:
         self._store = store
@@ -127,6 +135,7 @@ class PanicService:
         self._control = control
         self._budgets = budgets
         self._videos = videos
+        self._posting = posting
         self._clock = clock
 
     async def stop_all(self, workspace_id: str, actor: Actor, reason: str) -> StopAllResult:
@@ -248,7 +257,7 @@ class PanicService:
             for cycle in await self._store.list_cycles(goal.goal_id):
                 cycle_ids.add(cycle.cycle_id)
                 counts[cycle.state] = counts.get(cycle.state, 0) + 1
-                sentence = await self._doing(cycle, pending, now)
+                sentence = await self._doing(goal, cycle, pending, now)
                 if sentence is None:
                     continue
                 working.append(
@@ -264,21 +273,42 @@ class PanicService:
         waiting_on_person = sum(
             1 for a in pending.values() if a.approver_kind == "person" and a.cycle_id in cycle_ids
         )
+        posts, note = await self._posts(workspace_id)
         start_of_today = now.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
         return WorkspaceStatus(
             counts=counts,
             working=working,
             spent_today_micros=await self._budgets.workspace_spend(workspace_id, since=start_of_today),
             waiting_on_person=waiting_on_person,
-            all_quiet=not working,
+            all_quiet=not working and note != POSTS_NOT_READ and all(post.state == "live" for post in posts),
+            posts=posts,
+            posts_note=note,
         )
 
-    async def _doing(self, cycle: Cycle, pending: dict[str, Approval], now: datetime) -> str | None:
+    async def _posts(self, workspace_id: str) -> tuple[list[LivePost], str | None]:
+        if self._posting is None:
+            return [], None
+        try:
+            posts = await self._posting.after_stop(workspace_id)
+        except Exception:
+            # The status is asked for when something is wrong, so it has to come all the same.
+            logger.exception("Reading the posts of workspace %s failed", workspace_id)
+            return [], POSTS_NOT_READ
+        live = [post for post in posts if post.state == "live"]
+        listed = [post for post in posts if post.state != "live"] + live[:MOST_LIVE_POSTS]
+        more = len(posts) - len(listed)
+        note = f"{more} more {'post is' if more == 1 else 'posts are'} live. `content base posts GOAL_ID` lists them."
+        return listed, note if more else None
+
+    async def _doing(
+        self, goal: Goal, cycle: Cycle, pending: dict[str, Approval], now: datetime
+    ) -> str | None:
         """What the cycle is doing, as one sentence; None when it is finished and nothing of it still runs."""
         if cycle.state == "running" and "change" in cycle.data:
             return "Changing the video."
         if cycle.state == "running":
-            return await self._said_of_the_video(cycle) or _step_sentence(cycle.stage, cycle)
+            said = await self._said_of_the_video(cycle) or await self._said_of_the_posts(goal, cycle)
+            return said or _step_sentence(cycle.stage, cycle)
         if cycle.state == "waiting":
             approval = pending.get(cycle.pending_approval_id or "")
             if approval is None:
@@ -308,6 +338,16 @@ class PanicService:
         if video.progress_at is None or video.progress_at < datetime.fromisoformat(started):
             return None
         return video.doing or None
+
+    async def _said_of_the_posts(self, goal: Goal, cycle: Cycle) -> str | None:
+        """Which posts are waited for, and until when; None when none is planned yet."""
+        if self._posting is None or cycle.stage != "publication" or "post_ids" not in cycle.data:
+            return None
+        try:
+            return verdict(await self._posting.standing(goal, cycle.cycle_id)).sentence
+        except Exception:
+            logger.exception("Reading the posts of cycle %s failed", cycle.cycle_id)
+            return None
 
     async def _stop_request(self, cycle: Cycle, now: datetime) -> tuple[Stage, str] | None:
         """The stage and a phrase such as "asked to stop 2 minutes ago", for a run asked to stop in the

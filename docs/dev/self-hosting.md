@@ -43,6 +43,9 @@ Set before the first `up`; saved in `deployment.env`. Empty uses the Compose def
 | `RESEARCH_READ_ARTICLES` | `0` | `1` lets research read the articles that its sources link to, on any public site. It has no effect without `CLAIM_JUDGE_COMMAND` |
 | `STUDIO_TOOLS` | not passed by Compose | The tools that make videos ([below](#tools-that-make-videos)) |
 | `STUDIO_FILES_DIR` | not passed by Compose | Absolute path of the folder for videos; required with `STUDIO_TOOLS` |
+| `POSTING_PLACES` | not passed by Compose | Where finished videos can be posted ([below](#places-to-post)) |
+| `OWN_PAGE_DIR` | not passed by Compose | Absolute path of the folder of your own page; required with `own-page` |
+| `OWN_PAGE_ADDRESS` | `http://127.0.0.1:8000` | Where the API answers in your browser, for the addresses of your own page |
 
 With both URL lists empty, research uses offline fixtures. Only the API container gets `CONTROL_PLANE_TOKEN`. Other settings come from [compose.yaml](../../compose.yaml) and the [single-host overlay](../../deployment/v4/compose.single-host.yaml). The CLI reads `SALIENCE_CONTROL_URL` (include any prefix) and `CONTROL_PLANE_TOKEN`; see [api.md](api.md).
 
@@ -143,6 +146,24 @@ And to say whether a claim blames somebody:
 | `wikimedia-footage`, `wikimedia-music`, `nasa-footage` | whether the archive answers, without a key |
 
 Tools on this machine, and programs that name no service, are asked every minute. While a video is planned or made, its tools are asked as often as that needs.
+
+### Places to post
+
+`POSTING_PLACES` lists where this installation can post, separated by commas. Empty or `none` means nowhere. The API does not start with a name that it does not know. Only the API posts, so only it needs these settings; it must reach `STUDIO_FILES_DIR`.
+
+| Place | Needs | Outside this computer |
+| --- | --- | --- |
+| `own-page` | `OWN_PAGE_DIR` | not at 127.0.0.1, `localhost` or `[::1]`: a list, a page for each video and a feed under `/watch` of the API |
+| `youtube` | `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, `YOUTUBE_REFRESH_TOKEN` | yes |
+| `mastodon` | `MASTODON_SERVER`, `MASTODON_TOKEN` | yes |
+
+- `content base places` says as whom each place posts, or why it cannot be used. Keys are read from the API's environment and are never shown or stored.
+- YouTube and Mastodon have only been tried against stand-ins, never against the real services.
+- `/watch` needs no login. Whoever can reach the API can see the pages that are for everyone, so do not publish its port. Pages for only you ask for the control token.
+- Posts for outside places always wait for a person ([posting](base-contract.md#posting)).
+- **Your own page counts as outside when `OWN_PAGE_ADDRESS` is any other address than this computer's own** (127.0.0.1, `localhost`, `[::1]`), since others can reach it then. Every post there waits for a person, sandbox mode does not allow it, and a goal that does not say who can see it posts for only you.
+- **When your own page moves to a public address, only posts that were allowed for that address are shown there.** Older ones ask for the control token there, like pages for only you. `take-down` works on them all the same. When the page is back at this computer's own address, everything is shown again.
+- The local stack's `up` keeps the places, the folder and an address that somebody chose when it has to start the API again, until `down`. An address that nobody chose follows `API_PORT`, and posts that are there get the new one. What this shell sets counts instead, and a change is said.
 
 ## Verify
 

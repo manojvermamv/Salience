@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import errno
+import json
 import os
 import re
 import time
@@ -73,7 +74,7 @@ def test_it_is_listed_as_a_free_place_on_this_machine(folder: Path) -> None:
 @pytest.mark.asyncio
 async def test_check_names_the_page_and_writes_nothing(place: OwnPage, folder: Path) -> None:
     usable = await place.check()
-    assert usable.account == "Your own page at http://127.0.0.1:8000/watch"
+    assert usable.account == "Your own page on this computer"
     assert not folder.exists()
 
 
@@ -594,3 +595,66 @@ async def test_other_people_on_this_machine_cannot_read_the_folder(
 ) -> None:
     await put(place, tmp_path, who_can_see="only_me")
     assert os.stat(folder).st_mode & 0o077 == 0
+
+
+# --- A move to an address that others can reach
+
+PUBLIC = "https://videos.example.com"
+
+
+def moved_to(folder: Path, address: str) -> OwnPage:
+    return OwnPage({"OWN_PAGE_DIR": str(folder), "OWN_PAGE_ADDRESS": address})
+
+
+def at(folder: Path, address: str) -> httpx.AsyncClient:
+    app = FastAPI()
+    app.state.control_token = TOKEN
+    app.include_router(watch_router(folder, address))
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=ADDRESS)
+
+
+@pytest.mark.asyncio
+async def test_after_a_move_only_what_was_allowed_there_is_shown(place: OwnPage, folder: Path, tmp_path: Path) -> None:
+    before = await put(place, tmp_path, "one", title="For this computer")
+    linked = await put(place, tmp_path, "two", title="With a link", who_can_see="with_link")
+    made = await moved_to(folder, PUBLIC).send(a_post(tmp_path / "made", title="For all"), "three", KeptNotes())
+    after = (made.address or "").removeprefix(PUBLIC)
+    owner = {"Authorization": f"Bearer {TOKEN}"}
+    async with at(folder, PUBLIC) as public:
+        for path in ("/watch", "/watch/feed.xml"):
+            text = (await public.get(path)).text
+            assert "For all" in text and "For this computer" not in text
+        assert (await public.get(after)).status_code == 200
+        for path in (before, linked):
+            for part in ("", "/video.mp4", "/captions.vtt", "/picture.jpg"):
+                assert (await public.get(path + part)).status_code == 401
+            assert (await public.post(path + "/plays", content=b"{}")).status_code == 401
+        assert (await public.get(before, headers=owner)).status_code == 200
+    # One public address is not another, and at home everything is shown.
+    async with at(folder, "https://other.example.com") as elsewhere:
+        assert (await elsewhere.get(after)).status_code == 401
+    async with at(folder, "http://localhost:9000") as home:
+        assert [(await home.get(path)).status_code for path in (before, linked, after)] == [200, 200, 200]
+
+
+@pytest.mark.asyncio
+async def test_a_page_from_before_addresses_were_kept_is_only_for_this_computer(
+    place: OwnPage, folder: Path, tmp_path: Path
+) -> None:
+    path = await put(place, tmp_path)
+    file = folder / "videos" / path.rpartition("/")[2] / "post.json"
+    old = json.loads(file.read_text())
+    del old["address"]
+    file.write_text(json.dumps(old))
+    async with at(folder, PUBLIC) as public, at(folder, "") as home:
+        assert (await public.get(path)).status_code == 401 and (await home.get(path)).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_a_look_after_a_move_gives_no_address_that_shows_nothing(
+    place: OwnPage, folder: Path, tmp_path: Path
+) -> None:
+    post = a_post(tmp_path / "made")
+    made = await place.send(post, "one", KeptNotes())
+    found = await moved_to(folder, PUBLIC).look(post, "one", KeptNotes(), made.handle, SINCE)
+    assert (found.state, found.address) == ("live", None)

@@ -558,7 +558,8 @@ async def test_everything_a_worker_or_a_command_changes_is_kept(bench: Bench) ->
         **{
             name: moment + timedelta(hours=number)
             for number, name in enumerate(
-                ("planned_at", "send_at", "next_look_at", "key_since", "sent_at", "delivered_at", "live_at"), start=1
+                ("planned_at", "send_at", "next_look_at", "key_since", "sent_at", "delivered_at", "not_yet_at", "live_at"),
+                start=1
             )
         },
     }
@@ -771,3 +772,20 @@ async def test_a_notice_names_its_cycle_and_row(database: Bench) -> None:
         n for n in await database.store.list_notifications() if n.cycle_id == database.cycle.cycle_id
     ]
     assert notification.detail == {"post": taken.row_id, "addresses": ["https://example.org/1"]}
+
+
+@pytest.mark.asyncio
+async def test_a_text_that_changes_back_is_planned_again_and_replaces_the_other(bench: Bench) -> None:
+    first = make_post(bench.folder)
+    second = first.model_copy(update={"text": "Another text."})
+    row = await bench.plan(first)
+    other = await bench.plan(second)
+    at = bench.clock() + timedelta(hours=3)
+    again = await bench.plan(first, account="Other Channel", send_at=at)
+    assert (again.row_id, again.state, again.reason) == (row.row_id, "planned", None)
+    assert (again.account, again.send_at) == ("Other Channel", at)
+    assert (await bench.ledger.get(other.row_id)).state == "cancelled"
+    assert await bench.plan(first, account="Other Channel", send_at=at) == again
+    # What somebody cancelled stays so.
+    await Sender({}, bench.ledger, bench.clock).cancel(row.row_id)
+    assert (await bench.plan(first)).state == "cancelled"
