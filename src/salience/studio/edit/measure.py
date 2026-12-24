@@ -39,6 +39,7 @@ _TWO_MOMENTS = 0.3
 # Slow dissolves, as measured in eleven real films: 24 by 24 greys, ten a second, compared over 0.8 seconds.
 _TINY, _SLOW_FPS, _AROUND = 24, 10, 4
 _MUCH_CHANGE, _UNEVEN = 25.0, 0.2  # of 255, and as a share of that change
+_LONGEST_DISSOLVE, _SHORTEST_SCENE = 2.5, 0.5  # seconds
 _PART_OF_IT = 0.3  # of the fastest step; slower ones before and after it belong to the scenes
 _BY = "ffmpeg"
 
@@ -222,7 +223,8 @@ async def cuts(media: Media, path: Path) -> tuple[float, ...]:
 
 async def dissolves(media: Media, path: Path) -> tuple[tuple[float, float], ...]:
     """From when to when one scene comes slowly out of another, which is no sudden change. It takes about as long as to
-    find the cuts. A camera that sweeps past something can look the same, which costs only that moment."""
+    find the cuts. A camera that sweeps past something can look the same for a moment, which costs only that. What
+    lasts longer than any dissolve is movement, and is left alone."""
     clip = await track(media, path)
     hard = 120 + 10 * clip.facts.seconds
     small = f"scale={_TINY}:{_TINY}:flags=area,format=gray"
@@ -248,13 +250,19 @@ def _slow_changes(tiny: Sequence[bytes]) -> tuple[tuple[float, float], ...]:
                 found[-1] = found[-1][0], at + around
             else:
                 found.append((at - around, at + around))
-    exact = []
+    rows: list[list[tuple[int, int]]] = []
     for first, last in found:
         # What was compared reaches beyond the dissolve on both sides, where hardly anything changes.
         steps = [change(tiny[one], tiny[one + 1]) for one in range(first, last)]
         fast = [first + number for number, step in enumerate(steps) if step >= _PART_OF_IT * max(steps)]
-        exact.append((fast[0] / _SLOW_FPS, (fast[-1] + 1) / _SLOW_FPS))
-    return tuple(exact)
+        begins, ends = fast[0], fast[-1] + 1
+        if rows and begins - rows[-1][-1][1] < _SHORTEST_SCENE * _SLOW_FPS:
+            rows[-1].append((begins, ends))
+        else:
+            rows.append([(begins, ends)])
+    # Hardly apart they are one movement, such as a lamp that goes on and off.
+    short = [row for row in rows if row[-1][1] - row[0][0] <= _LONGEST_DISSOLVE * _SLOW_FPS]
+    return tuple((begins / _SLOW_FPS, ends / _SLOW_FPS) for row in short for begins, ends in row)
 
 
 async def pictures(

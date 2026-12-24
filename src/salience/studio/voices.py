@@ -29,7 +29,17 @@ from salience.studio.jobs import cut_to_a_sentence
 from salience.studio.line_checks import check_lines
 from salience.studio.takes import Verdict, make_take, part_made
 
+
+class NotHeard(Held):
+    """A line is spoken, and what is heard are other words. `reason` tells the two apart."""
+
+    def __init__(self, says: str, reason: str) -> None:
+        super().__init__(says)
+        self.reason = reason
+
+
 FASTEST = 1.12  # faster speech sounds hurried
+_PARTS_SHOWN = 3  # of a line that was heard otherwise
 _SPOKEN_AT_MOST = 2  # how often a line that is heard otherwise is spoken, before a person is asked
 
 
@@ -54,9 +64,9 @@ async def speak_line(step: Step, video: Production, number: int) -> None:
     async def attempt(takes: Sequence[Take], failed: Sequence[Take]) -> None:
         misheard = [take for take in failed if said_otherwise(take)]
         if len(misheard) >= _SPOKEN_AT_MOST:
-            raise Held(
-                f"Line {number} was spoken {len(misheard)} times and not heard as it is written. {misheard[-1].reason}"
-            )
+            reason = misheard[-1].reason or ""
+            says = f"Line {number} was spoken {len(misheard)} times and not heard as it is written. {reason}"
+            raise NotHeard(says, reason)
         async with step.scratch() as folder:
             ((tool_id, voice),) = voices_of(video, line.speaker).items()
             order = voice_order(video, line, voice)
@@ -122,7 +132,11 @@ def told_apart(heard: Heard) -> str:
     if not heard.heard:
         return f"Nothing is heard of “{shortened(heard.meant, 300)}”."
     fault = f": {heard.fault}" if heard.fault else ""
-    return f"“{shortened(heard.meant, 150)}” is heard as “{shortened(heard.heard, 150)}”{fault}."
+    parts = [
+        f"“{shortened(meant, 150)}” is heard as “{shortened(other, 150)}”" if other else f"“{meant}” is not heard"
+        for meant, other in heard.apart[:_PARTS_SHOWN]
+    ]
+    return f"{', and '.join(parts) or 'It is heard rightly'}{fault}."
 
 
 def _not_heard(why: str) -> Verdict:

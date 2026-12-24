@@ -173,8 +173,7 @@ async def test_a_line_that_is_heard_otherwise_is_spoken_once_more(tmp_path: Path
     assert (first.state, first.part) == ("refused", "line:one")
     assert checked(first) == (
         "fail",
-        "“this arm has never welded before” is heard as “this arm has welded before”: "
-        "a word like “not” is lost or added.",
+        "“never” is not heard: a word like “not” is lost or added.",
     )
     assert (second.state, second.part) == ("ready", "line:one")
     assert {checked(take)[0] for take in (second, *others)} == {"pass"}
@@ -186,7 +185,7 @@ async def test_after_a_second_time_a_person_is_told_what_was_heard(tmp_path: Pat
     at = await world.begin()
     with pytest.raises(Held) as held:
         await speak(at)
-    assert str(held.value).startswith("Line 1 was spoken 2 times and not heard as it is written. “this arm has never")
+    assert str(held.value).startswith("Line 1 was spoken 2 times and not heard as it is written. “never” is not heard:")
     assert len(world.voices[0].orders) == 2
     # Whoever listens to it can say that it is right all the same.
     video, takes = await at.video(), await at.takes()

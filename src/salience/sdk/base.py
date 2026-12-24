@@ -24,6 +24,7 @@ from salience.base.contracts import (
     Stage,
 )
 from salience.sdk.saving import Saving
+from salience.studio.production import ConfirmWords
 
 
 class _View(BaseModel):
@@ -169,6 +170,15 @@ class VideoView(_View):
     file: VideoFileView | None = None
     earlier_files: list[dict[str, Any]] = Field(default_factory=list)
     changes: list[dict[str, Any]] = Field(default_factory=list)
+
+
+def words_to_confirm(video: VideoView, number: int) -> ConfirmWords | None:
+    """The change with which a person answers for the present words of a line, with all that was said against them. Show
+    them both before it is sent. None when the video is not held for this line."""
+    line = next((one for one in video.lines if one["number"] == number), None)
+    if line is None or not video.doing.startswith(f"Line {number} cannot be said "):
+        return None
+    return ConfirmWords(line_id=line["line_id"], text=line["text"], objection=video.doing)
 
 
 class VideoChangedView(_View):

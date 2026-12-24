@@ -22,7 +22,8 @@ from pydantic import (
     model_serializer,
 )
 
-from salience.studio.figures import new_numbers
+from salience.studio.figures import new_dates, new_numbers
+from salience.studio.sites import site_named
 
 WORDS_A_SECOND = 2.4
 SCENE_FIRST_SECONDS = 2.0  # how long a video that goes straight into the scene shows it before the first word
@@ -230,6 +231,8 @@ def _new_in(text: str, known: Iterable[str], finds_names: bool) -> Iterator[str]
     known = list(known)
     for number in new_numbers(text, known):
         yield f"number {number}"
+    for date in new_dates(text, known):
+        yield f"date {date}"
     if not finds_names:
         return
     names = {_plain(word) for source in known for word in _words(source)}
@@ -262,6 +265,11 @@ _SAYS = (
 _BY = r"according to|laut|selon|d['’]après|según|secondo|segundo"
 
 
+def source_sentence(speaker: str, in_when: str = "") -> str:
+    """Who says it in a sentence of its own, for in front of what is said. In English only."""
+    return f"{speaker[:1].upper()}{speaker[1:]} reported this{f' {in_when}' if in_when else ''}. "
+
+
 def holds_its_source(speaker: str, text: str) -> bool:
     """Whether a text has "according to" before this name. Then nobody else needs to say whose word it is.
 
@@ -286,13 +294,16 @@ _AFTER_A_SOURCE = re.compile(
 def is_said_by(speaker: str, text: str) -> bool:
     """Whether a line gives this name as the one who says it: with "according to", or as "CIO says: ..." with a colon,
     which leaves no doubt."""
+    opening = source_sentence(speaker).removesuffix(". ") if speaker else ""
+    if opening and re.match(rf"{re.escape(opening)}(?: in \w+ \d{{4}})?\. \S", text):
+        return True
     name = _name(speaker)
     says = rf"^\W*{name}\s+(?:also\s+)?(?:{_SAYS})(?:\s+(?:in|im|en|a|em)\s+\w+(?:\s+de)?(?:\s+\d{{4}})?)?\s?:"
     return holds_its_source(speaker, text) or (bool(name) and re.search(says, text) is not None)
 
 
 def without_month(speaker: str, in_when: str, text: str) -> str | None:
-    """The text without the month in which its source said it, or None when it does not say that. Only the front that
+    """The text without the month in which its source said it, or None when it does not say that. Only a front that
     code writes counts, or "CIO says in May 2026:", both with the colon. Anywhere else, also beside a comma, a month can
     be the date of what happened.
 
@@ -301,6 +312,9 @@ def without_month(speaker: str, in_when: str, text: str) -> str | None:
     name = _name(speaker)
     if not name:
         return None
+    opening = source_sentence(speaker, in_when)
+    if text.startswith(opening):
+        return source_sentence(speaker) + text.removeprefix(opening)
     month = rf"(?P<month>\s+{re.escape(in_when)})"
     by = rf"^(?i:{_BY})\s+{name}{month}(?=\s?:)"
     says = rf"^{name}\s+(?:also\s+)?(?:{_SAYS}){month}(?=\s?:)"
@@ -310,6 +324,11 @@ def without_month(speaker: str, in_when: str, text: str) -> str | None:
 
 def _name(speaker: str) -> str:
     """How a source's name is found in a text."""
+    site = site_named(speaker.strip())
+    if site:
+        # With or without "the website", and with whatever stands before it in the address.
+        before = re.escape(speaker.strip().removesuffix(site).strip())
+        return rf"(?:(?i:{before})\s+)?(?i:(?:[\w-]+\.)*{re.escape(site)})"
     words = _words(re.sub(r"^[Tt]he\s+", "", speaker.strip()))
     return rf"(?:[Tt]he\s+)?{r'\W+'.join(map(re.escape, words))}" if words else ""
 

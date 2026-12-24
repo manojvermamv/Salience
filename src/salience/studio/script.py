@@ -18,13 +18,10 @@ from pathlib import Path
 from salience.research.blame import names_a_wrong
 from salience.studio.bench import Held, SaysNo, Step
 from salience.studio.fronts import each_in_its_own, with_fronts, without_months_said_twice
+from salience.studio.objections import MOST_CLAIMS, added, capitals_are_names, line_fault
 from salience.studio.line_checks import (
-    MOST_CLAIMS,
-    added,
-    capitals_are_names,
     check_lines,
     claims_before,
-    line_fault,
     persons_lines,
     told_rightly,
 )

@@ -15,7 +15,7 @@ from pydantic import Field
 from salience.research.blame import names_a_wrong
 from salience.research.reserve import has_reserve
 from salience.research.reserve_marks import SMALL_WORDS
-from salience.studio.writing import ScriptClaim, holds_its_source, is_said_by, without_month
+from salience.studio.writing import ScriptClaim, holds_its_source, is_said_by, source_sentence, without_month
 
 LONGEST_LINE = 600  # letters, as `Line.text`
 
@@ -75,6 +75,7 @@ class BriefClaim(ScriptClaim):
     is_compared: bool = True  # False when nobody compared it with other sources, and a person kept it all the same
     # The month that has to be said with it, such as "March 2025", in the video's language and without "in".
     said_when: str = Field(default="", max_length=60)
+    said_at: str = Field(default="", max_length=200)  # the source's name in full, where `said_by` is a shorter one
 
 
 def brief_claim(
@@ -84,6 +85,7 @@ def brief_claim(
     *,
     said_by: str = "",
     said_when: str = "",
+    said_at: str = "",
     is_disputed: bool = False,
     blames: bool = False,
     is_compared: bool = True,
@@ -95,6 +97,7 @@ def brief_claim(
         text=text,
         said_by=said_by,
         said_when=said_when,
+        said_at=said_at,
         holds_back=is_disputed or blames or has_reserve(text) or names_a_wrong(text, language),
         is_disputed=is_disputed,
         is_compared=is_compared,
@@ -104,6 +107,10 @@ def brief_claim(
 def can_be_told_in(language: str) -> bool:
     """Whether it is known how to say in this language whose word something is."""
     return _plain(language) in _TOLD
+
+
+def in_english(language: str) -> bool:
+    return _plain(language) == "en"
 
 
 def own_words(claim: ScriptClaim, language: str, after: Sequence[ScriptClaim] = ()) -> str:
@@ -149,7 +156,24 @@ def without_front(line: str, claims: Sequence[ScriptClaim], language: str) -> st
             for text in (rest, rest[:1].upper() + rest[1:]):
                 if text and line.startswith(front) and fronted(text, claim, language, after) == line:
                     return text
+        opening = _own_sentence(claim, language, after)
+        if opening and line.startswith(opening) and line != opening:
+            return line.removeprefix(opening)
     return None
+
+
+def with_its_source_first(text: str, claim: BriefClaim, language: str, after: Sequence[ScriptClaim] = ()) -> str | None:
+    """A text about the claim with who says it, and from when it is, in a sentence of its own. None where that cannot
+    be said."""
+    opening = _own_sentence(claim, language, after)
+    return f"{opening}{text}" if opening and not holds_its_source(claim.said_by, text) else None
+
+
+def _own_sentence(claim: ScriptClaim, language: str, after: Sequence[ScriptClaim]) -> str:
+    if not claim.said_by or _plain(language) != "en" or (isinstance(claim, BriefClaim) and claim.is_disputed):
+        return ""
+    when = "" if not isinstance(claim, BriefClaim) or _is_known_from(after, claim) else claim.said_when
+    return source_sentence(claim.said_by, _in(when, language) if when else "")
 
 
 def have_one_front(claims: Sequence[ScriptClaim]) -> bool:

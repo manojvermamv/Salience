@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -40,9 +41,22 @@ def test_the_picture_moves_no_further_than_the_text_needs() -> None:
     assert middle is not None and abs(middle.top - (1350 - 608) / 2) <= 2
 
 
-@pytest.mark.parametrize("size", [(1080, 1080), (1080, 810), (608, 1080)])
-def test_where_the_bands_are_too_small_everything_stays_in_its_place(size: tuple[int, int]) -> None:
+@pytest.mark.parametrize("size", [(1080, 720), (1080, 810), (1080, 864)])  # films in 3:2, 4:3 and 5:4
+def test_a_higher_picture_is_made_as_much_smaller_as_the_text_needs(size: tuple[int, int]) -> None:
+    layout = layout_for(frame_for("9:16"), size, HEADLINE, CAPTION)
+    assert layout is not None and 0.7 <= layout.share < 1 and layout.scale >= 0.69
+    height = size[1] * layout.share
+    assert 268 <= layout.headline_bottom - HEADLINE * layout.scale and layout.headline_bottom < layout.top
+    assert layout.top + height < layout.caption_top and layout.caption_top + CAPTION * layout.scale <= 1248
+    # Without a headline there is more room for both.
+    alone = layout_for(frame_for("9:16"), size, 0, CAPTION)
+    assert alone is not None and alone.share > layout.share
+
+
+@pytest.mark.parametrize("size", [(1080, 1080), (608, 1080)])
+def test_where_even_that_does_not_help_everything_stays_in_its_place(size: tuple[int, int]) -> None:
     assert layout_for(frame_for("9:16"), size, HEADLINE, CAPTION) is None
+    assert layout_for(frame_for("9:16"), size, 0, CAPTION) is not None  # a caption alone has room beside it
 
 
 def lettered(folder: Path) -> tuple[Path, Path]:
@@ -94,6 +108,89 @@ async def test_a_caption_moves_only_at_the_cut_between_two_framings(tmp_path: Pa
     # It can be read in both: it is as large as it was, or not much smaller.
     rows = await drawn_rows(media(), placed[1].piece.picture, tmp_path)
     assert rows[1] - rows[0] > 0.7 * CAPTION
+
+
+@needs_ffmpeg
+@pytest.mark.asyncio
+async def test_a_headline_takes_room_only_in_the_shots_in_which_it_shows(tmp_path: Path) -> None:
+    headline, caption = lettered(tmp_path)
+    shown = (
+        Shown("Headline", Lettering(headline, 0, 900), "headline"),
+        Shown("First", Lettering(caption, 0, 2000)),
+        Shown("Second", Lettering(caption, 2000, 3000)),
+    )
+    first, second, third = cuts(tmp_path, "whole", "whole", "whole")
+    # The first two are pieces of one shot, so the picture keeps its place from one to the other.
+    shots = (replace(first, number=1), replace(second, number=1), replace(third, number=2))
+    placed_edit, placed = await arranged(media(), EditList(frame_for("9:16"), shots), shown, tmp_path)
+    tops = [one.top for one in placed_edit.shots]
+    assert tops[0] == tops[1] and None not in tops and len(placed) == 3
+    rows = [await drawn_rows(media(), one.piece.picture, tmp_path) for one in placed]
+    # All captions have one size, though only the first shot needs it to be smaller.
+    assert rows[2][1] - rows[2][0] == rows[1][1] - rows[1][0] < 0.9 * CAPTION
+
+
+@needs_ffmpeg
+@pytest.mark.asyncio
+async def test_captions_have_one_size_beside_pictures_of_every_shape(tmp_path: Path) -> None:
+    _, caption = lettered(tmp_path)
+    wide, tall = tmp_path / "wide.mp4", tmp_path / "tall.mp4"
+    for clip, size in ((wide, "1280x720"), (tall, "640x512")):
+        ffmpeg("-f", "lavfi", "-i", f"color=green:s={size}:r=30:d=2", *H264, clip)
+    shots = tuple(CutShot(clip, file_sha256(clip), 0, 30, framing="whole") for clip in (wide, tall, wide))
+    shown = tuple(Shown(f"{at}", Lettering(caption, at * 1000, at * 1000 + 1000)) for at in range(3))
+    _, placed = await arranged(media(), EditList(frame_for("9:16"), shots), shown, tmp_path)
+    rows = [await drawn_rows(media(), one.piece.picture, tmp_path) for one in placed]
+    (height,) = {last - first for first, last in rows}
+    assert 0.69 * CAPTION < height < 0.95 * CAPTION
+
+
+@needs_ffmpeg
+@pytest.mark.asyncio
+async def test_a_smaller_picture_is_shown_as_small_as_it_was_placed(tmp_path: Path) -> None:
+    headline, caption = lettered(tmp_path)
+    clip = tmp_path / "old.mp4"
+    ffmpeg("-f", "lavfi", "-i", "color=green:s=640x480:r=30:d=2", *H264, clip)
+    shown = (
+        Shown("Headline", Lettering(headline, 0, 1000), "headline"),
+        Shown("A caption", Lettering(caption, 0, 1000)),
+    )
+    plain = EditList(frame_for("9:16"), (CutShot(clip, file_sha256(clip), 0, 30, framing="whole"),))
+    placed_edit, placed = await arranged(media(), plain, shown, tmp_path)
+    (shot,) = placed_edit.shots
+    assert shot.top is not None and 0.7 <= shot.share < 1
+    above, below = [await drawn_rows(media(), one.piece.picture, tmp_path) for one in placed]
+    assert above[1] <= shot.top and shot.top + 810 * shot.share <= below[0]
+    out = tmp_path / "out.mp4"
+    await render_master(media(), placed_edit, out, tmp_path / "cache")
+    ffmpeg("-i", out, "-vf", "scale=108:192:flags=area,format=gray", "-frames:v", 1, "-f", "rawvideo", tmp_path / "g")
+    grey = (tmp_path / "g").read_bytes()
+    line = grey[108 * round(shot.top / 10 + 30) :][:108]
+    # Bright green in the middle, and its dark copy on both sides.
+    left = round(108 * (1 - shot.share) / 2)
+    assert min(line[left + 2 : 108 - left - 2]) > 1.3 * max(*line[: left - 2], *line[108 - left + 2 :])
+
+
+@needs_ffmpeg
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("framings", "span", "expected"),
+    [
+        (("whole", "fill"), (0, 1200), [(0, 36)]),  # it keeps its place over the shot that fills the frame
+        (("fill", "whole"), (0, 1200), [(0, 30)]),  # there it would lie on the picture, so it ends at the cut
+        (("whole", "fill"), (800, 2000), [(30, 60)]),  # or its first place would be on the picture
+        (("whole", "fill"), (0, 1400), [(0, 30), (30, 42)]),  # long enough to be read in its other place
+    ],
+)
+async def test_a_text_does_not_flicker_at_a_cut(
+    tmp_path: Path, framings: tuple[str, str], span: tuple[int, int], expected: list[tuple[int, int]]
+) -> None:
+    # Its own place is one in which it lies on a whole picture.
+    caption = png(tmp_path / "caption.png", 1080, 1920, WHITE, box=(100, 940, 980, 940 + CAPTION))
+    plain = EditList(frame_for("9:16"), cuts(tmp_path, *framings))
+    shown = (Shown("A caption", Lettering(caption, *span)),)
+    placed_edit, placed = await arranged(media(), plain, shown, tmp_path)
+    assert [placed_edit.shown(one.piece) for one in placed] == expected
 
 
 @needs_ffmpeg

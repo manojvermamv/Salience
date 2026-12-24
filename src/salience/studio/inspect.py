@@ -21,7 +21,7 @@ from salience.studio.finish import NOTE, Assembly, assembled, current_render, ed
 from salience.studio.hearing import Heard, beyond, compared, difference
 from salience.studio.jobs import cut_to_a_sentence, part_name
 from salience.studio.lettering import DRAWN
-from salience.studio.line_checks import confirmed_words
+from salience.studio.line_checks import answered_for
 from salience.studio.orders import put_off
 from salience.studio.pieces import shared_out
 from salience.studio.production import (
@@ -376,12 +376,9 @@ async def _speech(step: Step, assembly: Assembly, path: Path, folder: Path) -> l
     spoken = [lines[place.line_id] for place in assembly.laid.places.lines]
     if not spoken:
         return [_finding(name, True, "Nobody speaks in this video.")]
-    confirmed = confirmed_words(await step.store.changes(step.production_id))
-    told = [
-        f"Line {number} is said in the words of a person who answers for them: “{line.text}”"
-        for number, line in spoken
-        if (line.line_id, line.text) in confirmed
-    ]
+    claims = await step.bench.claims.of(assembly.video)
+    answered = answered_for(assembly.video, claims, await step.store.changes(step.production_id))
+    told = [note for _, line in spoken for note in answered.get(line.line_id, ())]
     await step.pulse.doing("Checking the finished video: listening to it.")
     try:
         text = await written_down(step, assembly.video, path, folder, "sound")

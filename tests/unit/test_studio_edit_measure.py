@@ -1,13 +1,25 @@
 from __future__ import annotations
 
+import math
 import re
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
 from salience.studio.contracts import Check
 from salience.studio.edit.ffmpeg import EditFailed, Media
-from salience.studio.edit.measure import check_clip, cuts, dissolves, facts, mend_lines, pictures, stretch, track
+from salience.studio.edit.measure import (
+    _slow_changes,
+    check_clip,
+    cuts,
+    dissolves,
+    facts,
+    mend_lines,
+    pictures,
+    stretch,
+    track,
+)
 from support.studio_clips import (
     FFMPEG,
     FFPROBE,
@@ -433,3 +445,26 @@ async def test_a_slow_dissolve_is_found_and_a_moving_camera_is_none(tmp_path: Pa
     # It runs from 3 to 4 seconds. No more than a fifth of a second of what is clean goes with it.
     assert 2.8 <= begins <= 3.1 and 3.9 <= ends <= 4.2
     assert await dissolves(MEDIA, pan) == () and await dissolves(MEDIA, cut) == ()
+
+
+def _light(at: Callable[[int], float], count: int) -> list[bytes]:
+    """Small pictures of a soft slope whose light changes, ten a second."""
+    return [bytes(round(at(one) * (40 + 6 * (spot % 24))) for spot in range(24 * 24)) for one in range(count)]
+
+
+def test_what_lasts_longer_than_a_dissolve_is_movement() -> None:
+    lamp = _light(lambda at: 0.3 + 0.7 * abs((at % 60) / 30 - 1), 90)  # on and off again, three seconds each way
+    assert _slow_changes(lamp) == ()
+    blinks = _light(lambda at: 0.6 + 0.35 * math.sin(2 * math.pi * at / 30), 90)  # each change is short by itself
+    assert _slow_changes(blinks) == ()
+    fade = _light(lambda at: min(1.0, max(0.1, (at - 20) / 20)), 60)
+    ((begins, ends),) = _slow_changes(fade)
+    assert 1.8 <= begins <= 2.4 and 3.8 <= ends <= 4.2
+
+
+def test_a_slow_pan_over_large_soft_shapes_is_movement() -> None:
+    def shape(x: float) -> int:
+        return round(128 + 110 * math.sin(x / 9))
+
+    pan = [bytes(shape(spot % 24 + one * 0.9) for spot in range(24 * 24)) for one in range(140)]
+    assert sum(ends - begins for begins, ends in _slow_changes(pan)) <= 2.5
