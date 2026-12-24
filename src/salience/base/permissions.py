@@ -93,6 +93,11 @@ class Permission:
             return False
         return now < min(self.until, self.given_at + LONGEST)
 
+    def was_of_use(self) -> bool:
+        """Whether one more request could have used it until it was taken back."""
+        ended = self.taken_back_at
+        return ended is not None and self.used < self.uses and replace(self, taken_back_at=None).stands(ended)
+
 
 def goal_digest(spec: GoalSpec) -> str:
     """Every setting of the goal but its timetable.
@@ -400,13 +405,16 @@ class InMemoryPermissions:
         return next((self._kept[one] for one in used), None)
 
     def end_all(self, goal_id: str) -> tuple[str, ...]:
-        """End every permission of a goal that is changed or stopped, and give their gates."""
-        ended = [one for one in self._kept.values() if one.goal_id == goal_id and one.taken_back_at is None]
-        for one in ended:
-            taken_back = self._put(replace(one, taken_back_at=in_utc(self._clock())))
+        """End every permission of a goal that is changed or stopped, and give the gates of those that were still of
+        use. Only these are told. The others end too, since a request that they answered may not have begun yet."""
+        now = in_utc(self._clock())
+        open_ones = [one for one in self._kept.values() if one.goal_id == goal_id and one.taken_back_at is None]
+        ended = [self._put(replace(one, taken_back_at=now)) for one in open_ones]
+        told = [one for one in ended if one.was_of_use()]
+        for one in told:
             if self._store is not None:
-                self._store.note(goal_id, of_permission(taken_back, "owner"))
-        return tuple(one.gate for one in ended)
+                self._store.note(goal_id, of_permission(one, "owner"))
+        return tuple(one.gate for one in told)
 
     async def take_back(self, permission_id: str) -> Permission:
         permission = self._kept.get(permission_id)

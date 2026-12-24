@@ -2,13 +2,22 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
+import re
 from dataclasses import replace
 from datetime import timedelta
+from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
+import psycopg
 import pytest
+from temporalio import workflow
+from temporalio.client import Client
+from temporalio.service import RPCError
+from temporalio.worker import UnsandboxedWorkflowRunner, Worker
 
 pytest.register_assert_rewrite("support.studio_store_cases")
 
@@ -62,24 +71,101 @@ async def test_open_runs_and_paid_jobs_are_found_in_cycles_of_every_state() -> N
     assert await work.takes((await PostgresWorld.make()).workspace_id) == []
 
 
-@pytest.mark.parametrize("kind", ["intelligence_research", "creative_production"])
-async def test_a_run_that_temporal_does_not_know_is_ended_unless_it_was_booked_just_now(kind: str) -> None:
-    world = await PostgresWorld.make()
-    job_id = world.run_job_id
-    sql("UPDATE jobs SET job_type = %s WHERE id = %s", (kind, job_id))
-    control = TemporalControlPlane(
-        database_url=URL, temporal_target=os.environ.get("TEST_TEMPORAL_TARGET", ""), task_queue=f"lost-{uuid4().hex}"
-    )
-    is_research = kind == "intelligence_research"
-    cancel = control.cancel_intelligence if is_research else control.cancel_creative
-    assert await cancel(job_id) is None
-    assert sql("SELECT state FROM jobs WHERE id = %s", (job_id,)) == [("running",)]
+@workflow.defn(name="Idle")
+class Idle:
+    @workflow.run
+    async def run(self) -> None:
+        await workflow.wait_condition(lambda: False)
+
+
+@pytest.mark.parametrize("kind", ["intelligence_research", "creative_production", "video_production"])
+@pytest.mark.parametrize("where", ["its own service", "another namespace", "a service without a worker"])
+async def test_only_a_service_that_runs_the_work_can_say_that_a_run_is_lost(
+    kind: str, where: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world, target = await PostgresWorld.make(), os.environ.get("TEST_TEMPORAL_TARGET", "")
+    job_id, queue = world.run_job_id, f"lost-{uuid4().hex}"
+    workflow_id = f"{'control-video-' if kind == 'video_production' else 'control-'}{uuid4()}"
+    sql("UPDATE jobs SET job_type = %s, workflow_run_id = %s WHERE id = %s", (kind, workflow_id, job_id))
     sql("UPDATE jobs SET created_at = created_at - interval '2 minutes' WHERE id = %s", (job_id,))
-    ended = await cancel(job_id)
+    control = TemporalControlPlane(database_url=URL, temporal_target=target, task_queue=queue)
+    cancel = control.cancel_intelligence if kind == "intelligence_research" else control.cancel_creative
+    real = await Client.connect(target)
+    worker = Worker(real, task_queue=queue, workflows=[Idle], workflow_runner=UnsandboxedWorkflowRunner())
+    if where == "another namespace":
+        elsewhere = await Client.connect(target, namespace="no-such-namespace", lazy=True)
+        monkeypatch.setattr("salience.api.dependencies.Client.connect", AsyncMock(return_value=elsewhere))
+    if where == "a service without a worker":
+        with pytest.raises(RuntimeError, match="not known"):
+            await cancel(job_id)
+        assert sql("SELECT state FROM jobs WHERE id = %s", (job_id,))[0][0] in ("running", "stopping")
+        return
+    async with worker:
+        async with asyncio.timeout(20):
+            while not await control._has_a_worker(real):
+                await asyncio.sleep(0.1)
+        if where == "another namespace":
+            with pytest.raises(RPCError):
+                await cancel(job_id)
+            assert sql("SELECT state FROM jobs WHERE id = %s", (job_id,))[0][0] in ("running", "stopping")
+            return
+        if kind != "video_production":
+            sql("UPDATE jobs SET created_at = now() WHERE id = %s", (job_id,))
+            assert await cancel(job_id) is None  # it may still be on its way there
+            sql("UPDATE jobs SET created_at = now() - interval '2 minutes' WHERE id = %s", (job_id,))
+        ended = await cancel(job_id)
     assert ended is not None and (ended.state, ended.output["lost"]) == ("cancelled", True)
     assert sql("SELECT state FROM jobs WHERE id = %s", (job_id,)) == [("cancelled",)]
     again = await cancel(job_id)
     assert again is not None and "lost" not in again.output
+
+
+async def test_a_run_that_was_ended_by_force_is_not_given_up() -> None:
+    world, target = await PostgresWorld.make(), os.environ.get("TEST_TEMPORAL_TARGET", "")
+    queue, workflow_id = f"lost-{uuid4().hex}", f"control-{uuid4()}"
+    sql(
+        "UPDATE jobs SET job_type = 'intelligence_research', workflow_run_id = %s, "
+        "created_at = created_at - interval '2 minutes' WHERE id = %s", (workflow_id, world.run_job_id),
+    )
+    handle = await (await Client.connect(target)).start_workflow("Idle", id=workflow_id, task_queue=queue)
+    await handle.terminate("by hand")
+    control = TemporalControlPlane(database_url=URL, temporal_target=target, task_queue=queue)
+    with pytest.raises(RuntimeError, match="not known"):
+        await control.cancel_intelligence(world.run_job_id)
+    assert sql("SELECT state FROM jobs WHERE id = %s", (world.run_job_id,)) == [("running",)]
+
+
+@pytest.mark.parametrize("over", ["used up", "its time is over", "neither"])
+async def test_a_stop_names_and_records_only_what_could_still_be_used(over: str) -> None:
+    goal = await goal_in(await PostgresWorld.make())
+    permission_id = await allow(goal)
+    if over == "used up":
+        sql("UPDATE base_permissions SET used = uses WHERE id = %s", (permission_id,))
+    elif over == "its time is over":
+        sql("UPDATE base_permissions SET given_at = given_at - interval '2 days', until = until - interval '2 days'"
+            " WHERE id = %s", (permission_id,))
+    ended = (await STORE.stop_goal(goal.goal_id)).ended_permissions
+    assert ended == (("create",) if over == "neither" else ())
+    kinds = [entry.kind for entry in await PostgresRecord(URL).entries(goal.spec.workspace_id)]
+    assert kinds.count("permission") == (2 if over == "neither" else 1)
+    # Either way it is over, also for a request that it has answered already.
+    (kept,) = await PostgresPermissions(URL).of_goal(goal.goal_id)
+    assert kept.taken_back_at is not None
+
+
+async def test_terms_begin_where_no_earlier_yes_can_match_them() -> None:
+    """As after the migration went down and up again: the column is new, and the answered requests are old."""
+    goal = await goal_in(await PostgresWorld.make(), mode="approval")
+    cycle = await STORE.create_cycle(goal.goal_id, [])
+    await STORE.resolve_approval(await ask(goal, cycle), status="approved", decided_by="owner", reason="Looked")
+    source = Path(__file__).parents[2] / "migrations/versions/0071_base_steady.py"
+    (column,) = re.findall(r"^\s*ADD COLUMN (terms .*)$", source.read_text(), re.M)
+    with psycopg.connect(URL) as connection:
+        connection.execute("CREATE TEMP TABLE goals_again AS SELECT id FROM base_goals")
+        connection.execute(f"ALTER TABLE goals_again ADD COLUMN {column}")
+        ((terms,),) = connection.execute("SELECT terms FROM goals_again WHERE id = %s", (goal.goal_id,)).fetchall()
+    requests = await STORE.list_approvals(cycle_id=cycle.cycle_id)
+    assert yes_that_counts(requests, goal.terms) is not None and yes_that_counts(requests, terms) is None
 
 
 async def allow(goal: Goal) -> str:

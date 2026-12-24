@@ -9,6 +9,10 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from fastapi import HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict, Field, NonNegativeInt, ValidationError, model_validator
+from temporalio.api.enums.v1 import TaskQueueType
+from temporalio.api.errordetails.v1 import NotFoundFailure
+from temporalio.api.taskqueue.v1 import TaskQueue
+from temporalio.api.workflowservice.v1 import DescribeTaskQueueRequest
 from temporalio.client import Client, WorkflowExecutionStatus
 from temporalio.common import WorkflowIDReusePolicy
 from temporalio.exceptions import WorkflowAlreadyStartedError
@@ -1149,19 +1153,38 @@ class TemporalControlPlane:
         return True
 
     async def _end_if_lost(self, job_id: str) -> bool:
-        """End the job of a run that Temporal says itself it does not run: it knows no such workflow, or it is over
-        without having told its end. One that was only just booked may still be on its way there, and stays."""
+        """End the job of a run whose workflow the service that runs them does not know. One that was only just booked may
+        still be on its way there, and stays. Raises when it is not known what became of the run."""
         workflow_id = await self._store.workflow_run_id_for_job(job_id)
         if workflow_id is None:
             return False
         client = await Client.connect(self._temporal_target)
-        try:
-            if (await client.get_workflow_handle(workflow_id).describe()).status == WorkflowExecutionStatus.RUNNING:
-                return False
-        except RPCError as error:
-            if error.status != RPCStatusCode.NOT_FOUND:
-                raise
+        if await self._what_temporal_says(client, workflow_id) is not None:
+            # It goes on after all, or was ended by force, and then the work of its last step may still go on.
+            raise RuntimeError(f"what became of workflow {workflow_id} is not known")
         return await self._store.end_lost_run(workflow_id)
+
+    async def _what_temporal_says(self, client: Client, workflow_id: str) -> WorkflowExecutionStatus | None:
+        """The state of a workflow, or None when there is no such workflow. Only the service that runs our work can say
+        that there is none, so a worker of ours has to be there. Every other answer raises: an unknown namespace, too, is
+        told as "not found"."""
+        try:
+            return (await client.get_workflow_handle(workflow_id).describe()).status
+        except RPCError as error:
+            is_about_the_workflow = any(one.Is(NotFoundFailure.DESCRIPTOR) for one in error.grpc_status.details)
+            if error.status != RPCStatusCode.NOT_FOUND or not is_about_the_workflow:
+                raise
+        if not await self._has_a_worker(client):
+            raise RuntimeError(f"what became of workflow {workflow_id} is not known: no worker is at this Temporal")
+        return None
+
+    async def _has_a_worker(self, client: Client) -> bool:
+        asked = DescribeTaskQueueRequest(
+            namespace=client.namespace,
+            task_queue=TaskQueue(name=self._task_queue),
+            task_queue_type=TaskQueueType.TASK_QUEUE_TYPE_WORKFLOW,
+        )
+        return bool((await client.workflow_service.describe_task_queue(asked)).pollers)
 
     async def get_publication(self, job_id: str) -> ControlPublicationRun | None:
         snapshot = await self._store.job_snapshot(job_id)
@@ -1218,12 +1241,7 @@ class TemporalControlPlane:
         try:
             client = await Client.connect(self._temporal_target)
             handle = client.get_workflow_handle(workflow_id)
-            is_there = (await handle.describe()).status == WorkflowExecutionStatus.RUNNING
-        except RPCError as error:
-            if error.status != RPCStatusCode.NOT_FOUND:
-                await self._store.mark_video_run_ending(run)
-                raise
-            is_there = False
+            is_there = await self._what_temporal_says(client, workflow_id) == WorkflowExecutionStatus.RUNNING
         except Exception:
             await self._store.mark_video_run_ending(run)
             raise

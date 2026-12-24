@@ -28,7 +28,9 @@ def upgrade() -> None:
             ADD COLUMN timetable_paused_reason TEXT,
             ADD COLUMN last_starts JSONB NOT NULL DEFAULT '[]'::jsonb,
             -- Rises whenever something changes that a yes to paying rests on: the settings, or what is allowed ahead.
-            ADD COLUMN terms INTEGER NOT NULL DEFAULT 1
+            -- Answered requests keep the number they were given with, also when this column is removed and made again. So
+            -- it begins at the time in millionths of a second, and none of them can match it.
+            ADD COLUMN terms BIGINT NOT NULL DEFAULT (extract(epoch FROM clock_timestamp()) * 1000000)::bigint
     """)
     op.execute("""
         CREATE TABLE base_permissions (

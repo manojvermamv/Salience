@@ -238,7 +238,7 @@ class Goal:
     timetable_paused_reason: str | None = None
     last_starts: tuple[PastStart, ...] = ()  # oldest first
     # Rises whenever something changes that a yes to paying rests on: the settings, what is allowed ahead of time, or
-    # a stop.
+    # a stop. The database begins at a number that no goal had before.
     terms: int = 1
     ended_permissions: tuple[str, ...] = ()  # only in the answer of a stop: the gates of the permissions it ended
 

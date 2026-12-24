@@ -30,6 +30,7 @@ def cancel(kind: str, workflow_run_id: str | None, state: str = "running") -> Ca
         workflow_run_id_for_job=AsyncMock(return_value=workflow_run_id),
         end_lost_run=AsyncMock(return_value=False),  # it was booked just now
     )
+    control._has_a_worker = AsyncMock(return_value=True)
     return getattr(control, f"cancel_{kind}")
 
 

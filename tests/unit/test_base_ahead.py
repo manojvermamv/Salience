@@ -11,7 +11,7 @@ import pytest
 
 from salience.base.contracts import Cycle
 from salience.base.permissions import BY_PERMISSION, Permission, goal_digest
-from salience.studio.production import RedoShot
+from salience.studio.production import ConfirmWords, RedoShot
 from support.places import ScriptedPlace
 from support.posting_pipeline import OWNER, OwnPaper, PostingEnv
 from support.video_pipeline import BUDGET
@@ -335,3 +335,39 @@ async def test_a_yes_counts_again_only_while_nothing_came_in_between(tmp_path: P
         assert (len(await env.requests(cycle, "create")), env.makes()) == (1, 2)
     else:
         assert (cycle.state, cycle.stage, env.makes()) == ("waiting", "create_gate", 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["draft", "autonomous", "approval"])
+async def test_nobody_is_asked_again_about_a_plan_that_did_not_change(tmp_path: Path, mode: str) -> None:
+    env = await paid(tmp_path, mode)
+    plan = env.pipeline._plan
+
+    def nothing_left(video: Any) -> Any:
+        """Free first tools, and a paid one that may step in."""
+        made = plan(video) | {"price_micros": 0, "most_micros": 0}
+        for shot in made["shots"]:
+            shot["price_micros"] = 0
+        made["shots"][0]["may_step_in"] = [{"tool": "Dear", "price_micros": 500_000}]
+        return made
+
+    env.pipeline._plan = nothing_left  # type: ignore[method-assign]
+    env.pipeline.answers = [{}, {"state": "denied", "denial_reason": "No clip."}]
+    cycle = await env.again()
+    while cycle.state == "waiting":
+        cycle = await env.answer(cycle)
+    assert (cycle.state, len(await env.requests(cycle, "create"))) == ("held", 1)
+    video = await env.videos.get(cycle.data["production_id"])
+    words = ConfirmWords(line_id=video.lines[0].line_id, text=video.lines[0].text)
+    await env.orch.change_video(video.production_id, OWNER, expected_revision=video.revision, changes=[words])
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    assert (len(await env.requests(cycle, "create")), env.makes()) == (1, 2)
+
+
+@pytest.mark.asyncio
+async def test_a_stop_does_not_name_a_permission_that_was_used_up(tmp_path: Path) -> None:
+    env = await paid(tmp_path)
+    await env.allow("create", uses=1)
+    await env.again()
+    assert await env.used() == [1]
+    assert (await env.orch.stop_goal(env.goal_id, OWNER)).ended_permissions == ()

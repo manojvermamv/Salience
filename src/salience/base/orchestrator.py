@@ -1948,10 +1948,8 @@ class Orchestrator:
             approver = spending.who_is_asked(approver, most)
             if most > 0:
                 summary = f"{summary} {spending.ONLY_A_PERSON}"
-            if "production_id" in data and approver == "person":
-                if await self._allowed_before(goal, cycle, subject, data):
-                    summary = videos.ALLOWED_BEFORE
-                    return self._to(cycle, data, stage="creative", kind="approval_reused", summary=summary)
+            if approver == "person" and await self._allowed_before(goal, cycle, subject, data):
+                return self._go_on_as_allowed(cycle, data)
         elif spec.places:
             asked = await self._posts_request(cycle, goal, data, approver)
             if isinstance(asked, Hold):
@@ -1997,6 +1995,9 @@ class Orchestrator:
             if isinstance(seen, checks.Failed):
                 return _after(told, self._held(cycle, data, seen.hold), extra)
             if isinstance(seen, checks.AskPerson):
+                asked_for = cast(CreateSubject, subject)
+                if gate == "create" and await self._allowed_before(goal, cycle, asked_for, data):
+                    return self._go_on_as_allowed(cycle, data)
                 approver = "person"
                 told.append(NewEvent("a_person_is_asked", seen.says, {"stage": cycle.stage}))
             else:
@@ -2029,6 +2030,9 @@ class Orchestrator:
             return _after(told, waiting, extra)
         decided = await self._on_decision(cycle, goal, data, approval)
         return _after(told, decided, extra) if decided is not None else None
+
+    def _go_on_as_allowed(self, cycle: Cycle, data: CycleData) -> Step:
+        return self._to(cycle, data, stage="creative", kind="approval_reused", summary=videos.ALLOWED_BEFORE)
 
     async def _is_unjudged_fixture(self, goal: Goal, gate: Gate, data: CycleData) -> bool:
         """Whether this is the offline fixture, where there is nothing that a check could look at. Its sources have no
@@ -2097,8 +2101,10 @@ class Orchestrator:
         return yes is not None and _covers(yes, subject, data)
 
     async def _allowed_before(self, goal: Goal, cycle: Cycle, subject: CreateSubject, data: CycleData) -> bool:
-        """Whether a yes that a person gave covers this too, so that they are not asked the same twice. What was allowed
-        ahead of time answers each request by itself."""
+        """Whether a yes that a person gave covers this video too, so that they are not asked the same twice. What was
+        allowed ahead of time answers each request by itself."""
+        if "production_id" not in data:
+            return False
         yes = spending.yes_that_counts(await self._store.list_approvals(cycle_id=cycle.cycle_id), goal.terms)
         return yes is not None and _covers(yes, subject, data)
 

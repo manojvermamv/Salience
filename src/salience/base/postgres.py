@@ -137,8 +137,9 @@ def read_permission(row: dict[str, Any]) -> Permission:
 
 
 def _end_permissions(connection: Conn, goal: Goal) -> tuple[str, ...]:
-    """End every permission of a goal that is being changed or stopped, in that transaction, and give their gates. Call it
-    last, since it writes into the record."""
+    """End every permission of a goal that is being changed or stopped, in that transaction, and give the gates of
+    those that were still of use. Only these are told. The others end too, since a request that they answered may not
+    have begun yet. Call it last, since it writes into the record."""
     rows = connection.execute(
         f"""
         UPDATE base_permissions p SET taken_back_at = clock_timestamp() WHERE goal_id = %s AND taken_back_at IS NULL
@@ -146,7 +147,7 @@ def _end_permissions(connection: Conn, goal: Goal) -> tuple[str, ...]:
         """,
         (goal.goal_id,),
     ).fetchall()
-    ended = [read_permission(row) for row in rows]
+    ended = [one for one in map(read_permission, rows) if one.was_of_use()]
     for permission in ended:
         note(connection, goal.spec.workspace_id, of_permission(permission, "owner"))
     return tuple(permission.gate for permission in ended)
