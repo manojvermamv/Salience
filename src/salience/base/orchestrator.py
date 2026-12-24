@@ -153,6 +153,7 @@ IS_POSTED = (
     "This video is posted, or may be, so it cannot be changed. Take it down first, or start a new cycle for another one."
 )
 NOT_ALLOWED_YET = "This goal's posts still need a yes for the way it is set now, so nothing more is sent until then."
+SAME_AS_BEFORE = "This is exactly what was allowed before, so nobody is asked again."
 NOTHING_LEFT_TO_ASK = "No post is left that needs a yes."
 NOT_AS_ALLOWED = "What would be posted has changed since the yes, so it is asked about again."
 KEEPS_CHANGING = (
@@ -1322,21 +1323,28 @@ class Orchestrator:
                 return self._ask_anew(cycle, data, NOT_ALLOWED_YET)
             return await self._plan_posts(cycle, goal, data, allowed, self._posting)
         posts = await self._posting.standing(goal, cycle.cycle_id)
-        if await self._some_not_allowed(goal, data, posts):
+        why_ask = await self._why_not_allowed(goal, data, posts)
+        if why_ask is not None:
             # The mode has become stricter since the yes, or a post that may have been there turned out not to be. The
             # ledger would refuse it in every round. What was sent by then is waited for all the same.
-            return self._ask_anew(cycle, data, NOT_ALLOWED_YET)
+            return self._ask_anew(cycle, data, why_ask)
         return self._after_posts(cycle, data, posts)
 
     async def _allowed_posts(self, goal: Goal, data: CycleData) -> PostSubject | None:
         """What the yes was for, as long as it is one that the goal's mode asks for now."""
         return going_out.allowed(goal.spec, await self._yes(data))
 
-    async def _some_not_allowed(self, goal: Goal, data: CycleData, posts: post_words.CyclePosts) -> bool:
-        """Whether a post is still to be sent that the ledger will not let out. It is asked by the ledger's own rule, so
-        that none waits without anybody being asked."""
+    async def _why_not_allowed(self, goal: Goal, data: CycleData, posts: post_words.CyclePosts) -> str | None:
+        """Why it has to be asked anew: a post is still to be sent that the ledger will not let out. It is asked by the
+        ledger's own rule, so that none waits without anybody being asked. None when there is none."""
         request = await self._yes(data)
-        return any(row.state == "planned" and not going_out.allows(goal.spec, request, row) for row in posts.rows)
+        planned = [row for row in posts.rows if row.state == "planned"]
+        refused = [row for row in planned if not going_out.allows(goal.spec, request, row)]
+        if not refused:
+            return None
+        if going_out.allowed(goal.spec, request) is None:
+            return NOT_ALLOWED_YET
+        return post_words.not_there(posts, refused)
 
     async def _yes(self, data: CycleData) -> Approval | None:
         approval_id = data.get("publish_approval_id")
@@ -1363,9 +1371,12 @@ class Orchestrator:
         except CannotPost as cannot:
             where = post_words.and_what_goes_on(await posting.standing(goal, cycle.cycle_id))
             return self._hold_for_posts(cycle, data, f"{cannot} {where} {post_words.TRY_AGAIN}")
+        posts = await posting.standing(goal, cycle.cycle_id)
+        asked = data.get("asked_anew")
         for key in _ONLY_UNTIL_PLANNED:
             data.pop(key, None)
-        posts = await posting.standing(goal, cycle.cycle_id)
+        if asked is not None and await self._why_not_allowed(goal, data, posts) is not None:
+            data["asked_anew"] = asked  # Planning did not settle it, so this still counts towards the limit.
         summary = _without_ids(post_words.planned(posts))
         step = self._to(cycle, data, kind="posts_planned", summary=summary, detail=post_words.told_of(posts))
         not_counted = await posting.why_not_counted(cycle.cycle_id, video) if video is not None else None
@@ -1494,8 +1505,8 @@ class Orchestrator:
             step: Step | None = None
             if posts.some_planned and self._beyond_mode(cycle, goal, data):
                 step = self._mode_gone(cycle, data, await self._left_by(cycle))
-            elif await self._some_not_allowed(goal, data, posts):
-                step = self._ask_anew(cycle, data, NOT_ALLOWED_YET)
+            elif (why_ask := await self._why_not_allowed(goal, data, posts)) is not None:
+                step = self._ask_anew(cycle, data, why_ask)
             elif "posts_hold" in data and "post_ids" in data:  # otherwise it was parked for another reason, and the owner resumes it
                 step = self._after_posts(cycle, data, posts)
             if step is None:
@@ -1533,7 +1544,10 @@ class Orchestrator:
                         raise Conflict("This goal's mode does not post any more, so nothing of it is sent.")
                     step = self._mode_gone(cycle, data, await self._left_by(cycle))
                 else:
-                    step = self._ask_anew(cycle, data, NOT_ALLOWED_YET)
+                    why_ask = NOT_ALLOWED_YET
+                    if self._posting is not None and await self._allowed_posts(goal, data) is not None:
+                        why_ask = post_words.not_there(await self._posting.standing(goal, cycle.cycle_id), [row])
+                    step = self._ask_anew(cycle, data, why_ask)
                 await self._store.save_cycle(*step)
             elif cycle.state == "completed":
                 event = NewEvent("posts_go_on", "The owner had a post sent once more.", {"stage": cycle.stage})
@@ -1729,6 +1743,11 @@ class Orchestrator:
                 summary += " Read its notes first: they say what nobody could check."
         if "production_id" in data:
             await self._withdraw_left_over(cycle, subject_digest(subject))
+        if gate == "publish" and spec.places and approver == "person":
+            before = await self._same_yes_before(cycle, data, subject_digest(subject))
+            if before is not None:
+                data["publish_approval_id"], data["post_from"] = before.approval_id, self._clock().isoformat()
+                return self._to(cycle, data, stage="publication", kind="approval_reused", summary=SAME_AS_BEFORE)
         approval = await self._reusable_approval(cycle, data, gate, subject_digest(subject), approver)
         if approval is None:
             approval = await self._approvals.open(goal, cycle.cycle_id, gate, subject, summary, approver=approver)
@@ -1749,6 +1768,14 @@ class Orchestrator:
             return _after(told, waiting, extra)
         decided = await self._on_decision(cycle, goal, data, approval)
         return _after(told, decided, extra) if decided is not None else None
+
+    async def _same_yes_before(self, cycle: Cycle, data: CycleData, digest: str) -> Approval | None:
+        """The yes that a person gave in this cycle to exactly these posts, when it was already used once."""
+        for approval in reversed(await self._store.list_approvals("approved", cycle_id=cycle.cycle_id)):
+            is_the_same = approval.subject_sha256 == digest and going_out.is_enough(approval, "person")
+            if is_the_same and approval.approval_id in data.get("used_approval_ids", []):
+                return approval
+        return None
 
     async def _allowed_before(self, cycle: Cycle, subject: CreateSubject, data: CycleData) -> bool:
         """Whether the last yes that a person gave to a plan of this cycle covers this one too."""

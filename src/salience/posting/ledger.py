@@ -270,6 +270,16 @@ def newest_yes(row: Row, account: str, send_at: datetime | None, now: datetime) 
     )
 
 
+def planned_anew(row: Row, now: datetime) -> Row:
+    """A row that a newer version had replaced, when that version is taken back. It was not sent."""
+    row = replace(with_new_key(row), state="planned", planned_at=now, reason=None, send_at=None, next_look_at=now)
+    return replace(row, again=None, told=None, tries=0, looks=0, faults=0, loan=row.loan + 1, taken_until=None)
+
+
+def is_replaced(row: Row) -> bool:
+    return row.state == "cancelled" and row.reason == REPLACED
+
+
 def cancelled(row: Row, reason: str) -> Row:
     return replace(row, state="cancelled", reason=reason, next_look_at=None)
 
@@ -314,17 +324,17 @@ class InMemoryLedger:
         if (await self._store.get_cycle(cycle_id)).goal_id != goal_id:
             raise NotFound(cycle_id)
         now = self._clock()
-        planned_before: list[Row] = []
-        for row in self._rows.values():
-            if (row.cycle_id, row.place_id) == (cycle_id, place_id):
-                if row.post_sha256 == digest:
-                    return self._put(newest_yes(row, account, send_at, now))
-                if row.state == "planned":
-                    planned_before.append(row)
-        if self._in_the_way(place_id, post.video_sha256):
+        mine = [row for row in self._rows.values() if (row.cycle_id, row.place_id) == (cycle_id, place_id)]
+        existing = next((row for row in mine if row.post_sha256 == digest), None)
+        if (existing is None or is_replaced(existing)) and self._in_the_way(place_id, post.video_sha256):
             raise InTheWay
-        for row in planned_before:
-            self._put(replace(cancelled(row, REPLACED), loan=row.loan + 1, taken_until=None))
+        for row in mine:
+            if row.state == "planned" and row is not existing:
+                self._put(replace(cancelled(row, REPLACED), loan=row.loan + 1, taken_until=None))
+        if existing is not None:
+            if is_replaced(existing):
+                existing = planned_anew(existing, now)
+            return self._put(newest_yes(existing, account, send_at, now))
         return self._put(
             Row(
                 row_id=str(uuid4()),

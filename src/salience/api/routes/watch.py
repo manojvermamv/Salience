@@ -31,6 +31,7 @@ from salience.posting.places.own_page import (
     SHORTEST_PLAY_SECONDS,
     Page,
     Pages,
+    is_shown_at,
     words,
 )
 
@@ -69,8 +70,13 @@ class _PlainRoute(APIRoute):
         return careful
 
 
-def watch_router(folder: Path) -> APIRouter:
-    """The pages in `folder`. The app's `control_token` is the owner's; without one, nobody is the owner."""
+def watch_router(folder: Path, address: str = "") -> APIRouter:
+    """The pages in `folder`. The app's `control_token` is the owner's; without one, nobody is the owner.
+
+    `address` is where the site can be reached; empty is this computer. At a public one, a page that was not allowed for
+    it is only for the owner.
+    """
+    address = address.rstrip("/") or "http://127.0.0.1"
     router = APIRouter(prefix="/watch", tags=["watch"], route_class=_PlainRoute, include_in_schema=False)
     pages = Pages(folder)
 
@@ -78,7 +84,8 @@ def watch_router(folder: Path) -> APIRouter:
         page = await run_in_threadpool(pages.find, slug)
         if page is None:
             raise HTTPException(404, "There is no such page.")
-        if page.who_can_see == "only_me" and not _is_owner(request):
+        is_for_owner = page.who_can_see == "only_me" or not is_shown_at(page, address)
+        if is_for_owner and not _is_owner(request):
             # Basic as well as a bearer token, because that is how a browser can ask its user without a cookie.
             how = {"WWW-Authenticate": 'Basic realm="Your own page", charset="UTF-8"'}
             raise HTTPException(401, "Only the owner can see this.", how)
@@ -90,12 +97,13 @@ def watch_router(folder: Path) -> APIRouter:
         media_type = kind or await run_in_threadpool(picture_type, path)
         if media_type is None or not path.is_file():
             raise HTTPException(404, "There is no such file.")
-        keeping = "private, no-store" if page.who_can_see == "only_me" else "no-cache"
+        is_for_owner = page.who_can_see == "only_me" or not is_shown_at(page, address)
+        keeping = "private, no-store" if is_for_owner else "no-cache"
         return FileResponse(path, media_type=media_type, headers={"Cache-Control": keeping})
 
     async def public() -> list[tuple[str, Page]]:
         every = await run_in_threadpool(pages.every)
-        return [(slug, page) for slug, page in every if page.who_can_see == "everyone"]
+        return [(slug, page) for slug, page in every if page.who_can_see == "everyone" and is_shown_at(page, address)]
 
     @router.get("")
     async def all_videos() -> Response:

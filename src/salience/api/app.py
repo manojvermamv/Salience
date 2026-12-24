@@ -183,7 +183,7 @@ def create_configured_app() -> FastAPI:
     )
     if settings.own_page_dir is not None:
         # Also when no goal may post there any more, so that what is there can still be watched.
-        app.include_router(watch_router(settings.own_page_dir))
+        app.include_router(watch_router(settings.own_page_dir, settings.own_page_address))
     _run_base_in_background(app)
 
     if "SALIENCE_PROJECT_ROOT" in os.environ:

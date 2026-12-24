@@ -29,7 +29,7 @@ from salience.posting.checks import Problem
 from salience.posting.contracts import Place, PlaceBroken, Post, Shown, WhoCanSee
 from salience.posting.digests import post_digest
 from salience.posting.learning import Opening
-from salience.posting.ledger import InTheWay, Ledger, Row, State
+from salience.posting.ledger import InTheWay, Ledger, Row, State, is_replaced
 from salience.posting.outcomes import capital
 from salience.posting.readings import Readings
 from salience.posting.records import KeptChoice, PostRecords
@@ -290,8 +290,9 @@ class Posting:
         }
 
     async def _versions(self, cycle_id: str) -> list[Row]:
-        """The newest version for each place, and every older one that may still be there."""
-        rows = await self.ledger.of_cycle(cycle_id)
+        """The version for each place that counts, and every older one that may still be there. One that was replaced
+        never counts: another took its place."""
+        rows = [row for row in await self.ledger.of_cycle(cycle_id) if not is_replaced(row)]
         newest = {row.place_id: row.row_id for row in rows}
         return [row for row in rows if row.row_id == newest[row.place_id] or row.state in ON_THEIR_WAY_OR_THERE]
 
