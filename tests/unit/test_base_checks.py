@@ -38,7 +38,7 @@ def test_claims_with_their_proof_pass_and_the_yes_says_what_it_rests_on() -> Non
     passed = evidence(claim(), claim(label="one_source", supporting=1))
     assert isinstance(passed, Passed)
     assert passed.basis == (
-        "Each claim has the exact words of an article that is about the topic.",
+        "Each claim has the exact words of an article that the topic check took to be about the topic.",
         "One claim is reported by more than one source that did not copy the other.",
         "1 from one source only, which the video names.",
     )

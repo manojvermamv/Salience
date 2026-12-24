@@ -92,7 +92,7 @@ def _evidence(subject: Subject, results: Results) -> Verdict:
     ):
         return _no("A claim has no source with its words, or a source contradicts it.")
     confirmed = sum(claim.get("label") == "confirmed" for claim in claims)
-    basis = ["Each claim has the exact words of an article that is about the topic."]
+    basis = ["Each claim has the exact words of an article that the topic check took to be about the topic."]
     if confirmed:
         basis.append(f"{_claims(confirmed)} by more than one source that did not copy the other.")
     if confirmed < len(claims):

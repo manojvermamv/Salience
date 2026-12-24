@@ -30,6 +30,7 @@ async def test_content_brief_repository_persists_selected_package_and_claim_line
         niche="Urban gardening",
     )
     repository = IntelligenceRepository(os.environ["TEST_DATABASE_URL"])
+    assert await repository.program_name(program.content_program_id) == "Loop"
     source_id = await repository.record_source(
         workspace_id=workspace.workspace_id,
         program_id=program.content_program_id,

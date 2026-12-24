@@ -73,7 +73,7 @@ RESEARCH_STOP_PATCH = "research-stop-v1"
 PROVEN_CLAIMS_PATCH = "research-proven-claims-v1"
 # Fetching reads the sources and has them judged, which takes a while; the heartbeats show it is still going, so a
 # worker that died is noticed long before the time is up.
-FETCH_TIMEOUT_SECONDS = 120
+FETCH_TIMEOUT_SECONDS = 270
 FETCH_HEARTBEAT_TIMEOUT_SECONDS = 10
 FETCH_HEARTBEAT_SECONDS = 3
 # A stop reaches a fetch in the answer to a heartbeat, so a worker sends each one instead of saving them up.
@@ -165,7 +165,10 @@ class IntelligenceActivities:
         lead_run = await self._state.agents.invoke(
             AgentInvocation(agent_id="lead_content_agent", input={"niche": request.niche})
         )
-        research_input: dict[str, Any] = {"niche": request.niche}
+        research_input: dict[str, Any] = {
+            "niche": request.niche,
+            "program_name": await self._state.repository.program_name(request.content_program_id),
+        }
         if request.video_intent is not None:
             research_input["video_intent"] = request.video_intent
         research_run = await self._state.agents.invoke_from_parent(

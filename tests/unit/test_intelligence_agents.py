@@ -230,6 +230,16 @@ async def test_the_judge_is_given_the_intent_language() -> None:
 
 
 @pytest.mark.asyncio
+async def test_the_judge_is_given_the_name_of_the_owners_program() -> None:
+    judge = ScriptedJudge(lambda source: True)
+    service = fixture_agent_service(research_connector=_Feed(COMPUTING), relevance_judge=judge)
+
+    await service.invoke(AgentInvocation("research_agent", {"niche": "Edge AI", "program_name": "Small chips"}))
+
+    assert judge.asked[0][0] == RelevanceTopic("Edge AI", "", "en", program="Small chips")
+
+
+@pytest.mark.asyncio
 async def test_a_goal_without_a_video_intent_is_checked_against_its_niche() -> None:
     judge = ScriptedJudge(lambda source: "devices" in source.text)
 
@@ -728,7 +738,8 @@ def test_the_time_limits_of_a_fetch_fit_inside_each_other() -> None:
     judging = judge["time_budget_seconds"].default + judge["grace_seconds"].default
     agent = fixture_agent_service().describe_agent("research_agent").timeout_seconds
 
-    assert judge["time_budget_seconds"].default == 40
+    # A busy Mac needs about 7 seconds for an article, and at most 20 are judged.
+    assert judge["time_budget_seconds"].default == 180
     # Reading the feeds, judging, and ending the judge's program; then the stage still has to store what was found.
     assert rss._TOTAL_FETCH_SECONDS + judging + 2 * relevance._REAP_SECONDS < agent
     assert agent + 5 < FETCH_TIMEOUT_SECONDS

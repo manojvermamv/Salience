@@ -49,8 +49,8 @@ def fixture_agent_service(
             effect_classification="read",
             supports_sync=True,
             supports_async=True,
-            # Reading the feeds may take 60 seconds and judging their sources 43 more.
-            timeout_seconds=110,
+            # Reading the feeds may take 60 seconds and judging their sources 183 more.
+            timeout_seconds=255,
         )
     )
     registry.register(

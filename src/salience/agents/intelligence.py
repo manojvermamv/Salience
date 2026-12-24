@@ -63,7 +63,12 @@ class ResearchAgentRuntime:
             findings = await self._connector.research(niche)
             found_status = "topic_only"
         findings, relevance = await self._about_topic(
-            RelevanceTopic(niche, intent.objective if intent else "", intent.language if intent else "en"),
+            RelevanceTopic(
+                niche,
+                intent.objective if intent else "",
+                intent.language if intent else "en",
+                program=invocation.input.get("program_name", ""),
+            ),
             findings,
         )
         plan_status = found_status if findings else "no_findings"
