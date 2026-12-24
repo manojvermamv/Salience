@@ -314,7 +314,7 @@ class VideoWorkflow:
         if any(one["goes_on"] for one in stopped):
             await workflow.start_child_workflow(
                 VideoFollowUpWorkflow.run,
-                args=[request.production_id, 0, not_stopped],
+                args=[request.production_id, 0, not_stopped, request.a_person_decides],
                 id=f"{workflow_id}-jobs",
                 parent_close_policy=workflow.ParentClosePolicy.ABANDON,
             )
@@ -364,10 +364,14 @@ def _why(error: BaseException | None) -> tuple[str, str]:
 class VideoFollowUpWorkflow:
     """Watches the paid jobs of a stopped video until they end, so that their cost is known and their files are kept.
 
-    `not_stopped` is the workflow of a run that could not ask the services to stop. Then that is done first."""
+    `not_stopped` is the workflow of a run that could not ask the services to stop. Then that is done first.
+    `a_person_decides` is as in the run, so that a clip which only a person can judge is kept for them to take."""
 
     @workflow.run
-    async def run(self, production_id: str, looks: int, not_stopped: str | None = None) -> None:
+    async def run(
+        self, production_id: str, looks: int, not_stopped: str | None = None, a_person_decides: bool = False
+    ) -> None:
+        followed = VideoRequest(production_id, "make", a_person_decides=a_person_decides)
         for _ in range(_LOOKS_IN_ONE_RUN):
             await asyncio.sleep(_pause(looks))
             looks += 1
@@ -379,14 +383,14 @@ class VideoFollowUpWorkflow:
                     if is_cancelled_exception(error):
                         raise
             try:
-                goes_on = await _execute("follow_up", production_id)
+                goes_on = await _execute("follow_up", followed)
             except ActivityError as error:
                 if is_cancelled_exception(error):
                     raise
                 goes_on = True
             if not (goes_on or not_stopped) or looks >= _FOLLOWED_AT_MOST:
                 return
-        workflow.continue_as_new(args=[production_id, looks, not_stopped])
+        workflow.continue_as_new(args=[production_id, looks, not_stopped, a_person_decides])
 
 
 def _pause(looks: int) -> float:

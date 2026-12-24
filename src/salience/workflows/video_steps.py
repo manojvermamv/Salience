@@ -205,9 +205,8 @@ class VideoActivities:
         await self._step("stop_late", VideoRequest(late.production_id, "make"), work, has_a_run=False)
 
     @activity.defn(name="salience.video.follow_up")
-    async def follow_up(self, production_id: str) -> bool:
+    async def follow_up(self, request: VideoRequest) -> bool:
         """Whether any job of the video still goes on."""
-        request = VideoRequest(production_id, "make")
         return await self._step("follow_up", request, self._maker.follow_up, has_a_run=False)
 
     @activity.defn(name="salience.video.complete")
@@ -260,6 +259,8 @@ class VideoActivities:
         pulse = Pulse(status.tell if has_a_run else None)
         key = f"{activity.info().workflow_id}:{name}"
         limit = (activity.info().start_to_close_timeout or VIDEO_LIMIT).total_seconds()
+        hard_seconds = max(limit / 2, limit - _END_ROOM_SECONDS)
+        ends = time.monotonic() + hard_seconds
 
         async def alone() -> Answer:
             earlier = self._running.get(key)
@@ -272,7 +273,9 @@ class VideoActivities:
             assert this is not None
             self._running[key] = this
             try:
-                return await work(await self._as_allowed(request, pulse, has_a_run))
+                step = await self._as_allowed(request, pulse, has_a_run)
+                step.ends = ends
+                return await work(step)
             finally:
                 if self._running.get(key) is this:
                     del self._running[key]
@@ -283,7 +286,7 @@ class VideoActivities:
                 pulse,
                 beat=status.beat,
                 every=self._state.beat_seconds,
-                hard_seconds=max(limit / 2, limit - _END_ROOM_SECONDS),
+                hard_seconds=hard_seconds,
             )
         except (Held, CannotRead) as error:
             raise _told(error, "Held", non_retryable=True) from None

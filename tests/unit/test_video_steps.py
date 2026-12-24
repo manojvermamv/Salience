@@ -21,7 +21,7 @@ from salience.studio.contracts import ToolBroken
 from salience.studio.maker import Maker
 from salience.studio.production import SetLook
 from salience.studio.pulse import Pulse
-from salience.workflows import video_steps
+from salience.workflows import video, video_steps
 from salience.workflows.video import ShotRequest, VideoRequest, _how_it_ended, _pause, _was_lost, _why
 from salience.workflows.video_steps import VideoActivities, VideoWorkflowState
 from support.studio_bench import bench
@@ -242,9 +242,69 @@ async def test_what_is_looked_at_after_a_stop_is_told_to_nobody(folder: Path, mo
         return False
 
     monkeypatch.setattr(world.maker, "follow_up", looks)
-    assert await ActivityEnvironment().run(world.activities.follow_up, world.production_id) is False
+    assert await ActivityEnvironment().run(
+        world.activities.follow_up, VideoRequest(world.production_id, "make")
+    ) is False
     video = await world.maker.bench.store.get(world.production_id)
     assert (video.doing, video.progress_at) == ("", None)
+
+
+async def test_a_clip_that_comes_after_a_stop_can_still_be_a_persons_to_take(
+    folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Else they would have to have it made, and paid for, again."""
+    world = await World(folder).begin()
+    decides: list[bool] = []
+
+    async def looks(step: Step) -> bool:
+        decides.append(step.a_person_decides)
+        return False
+
+    monkeypatch.setattr(world.maker, "follow_up", looks)
+    asked: list[Any] = []
+
+    async def execute(name: str, argument: Any, *_: Any) -> Any:
+        asked.append(argument)
+        return await ActivityEnvironment().run(getattr(world.activities, name), argument)
+
+    async def at_once(_: float) -> None:
+        pass
+
+    monkeypatch.setattr(video, "_execute", execute)
+    monkeypatch.setattr(video.asyncio, "sleep", at_once)
+    for a_person in (True, False):
+        await video.VideoFollowUpWorkflow().run(world.production_id, 0, None, a_person)
+    assert decides == [True, False]
+
+
+async def test_the_run_tells_its_follow_up_whether_a_person_decides(monkeypatch: pytest.MonkeyPatch) -> None:
+    given: list[Any] = []
+
+    async def still_runs(*_: Any) -> Any:
+        return [{"goes_on": True}]
+
+    async def start(_: Any, *, args: list[Any], **__: Any) -> None:
+        given.append(args)
+
+    monkeypatch.setattr(video, "_execute", still_runs)
+    monkeypatch.setattr(video.workflow, "info", lambda: SimpleNamespace(workflow_id="w"))
+    monkeypatch.setattr(video.workflow, "start_child_workflow", start)
+    await video.VideoWorkflow()._stop_what_still_runs(VideoRequest("p", "make", a_person_decides=True))
+    assert given == [["p", 0, None, True]]
+
+
+async def test_a_step_gives_up_waiting_for_a_busy_tool_before_its_time_is_over(
+    folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = await World(folder).begin()
+    told: list[tuple[bool, bool]] = []
+
+    async def looks(step: Step) -> None:
+        told.append((step.has_time_for(60), step.has_time_for(3600)))
+
+    making(world, monkeypatch, looks)
+    await world.shoot(limit=timedelta(minutes=30))
+    assert told == [(True, False)]
 
 
 async def test_a_video_that_is_not_there_is_no_reason_to_try_again(folder: Path) -> None:

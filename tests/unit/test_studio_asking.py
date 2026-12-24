@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
+import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -9,7 +12,8 @@ import pytest
 
 from salience.studio.bench import Trouble
 from salience.studio.contracts import EyeOrder, Job, PictureFile
-from support.studio_bench import bench, step
+from salience.studio.eyes import look_at
+from support.studio_bench import NO_WAITS, bench, step
 from support.studio_productions import production
 from support.studio_standins import Eye
 
@@ -41,6 +45,60 @@ async def test_a_busy_tool_is_waited_for_and_not_called_broken(tmp_path: Path) -
 async def test_a_tool_that_stays_busy_is_said_to_be(tmp_path: Path) -> None:
     with pytest.raises(Trouble, match="It is too busy."):
         await asked(tmp_path, busy=99)
+
+
+async def test_others_may_ask_the_eye_while_one_waits_for_it(tmp_path: Path) -> None:
+    """A pause can last for minutes, and the eye has nothing to do in it."""
+    eye = Eye()
+    on = bench(tmp_path, [eye], waits=replace(NO_WAITS, busy_here=(0.3,)))
+    video = await on.store.create(production())
+    ended: list[str] = []
+    picture = tmp_path / "a.jpg"
+    picture.write_bytes(b"a picture")
+
+    async def hook(order: Any) -> Job | None:
+        is_first_try = order.wanted == "slow" and len([one for one in eye.orders if one.wanted == "slow"]) == 1
+        return Job(job_id="x", state="failed", reason="Busy.", again="later") if is_first_try else None
+
+    async def ask(wanted: str, after: float) -> None:
+        await asyncio.sleep(after)
+        await look_at(step(on, video), video, picture, wanted, tmp_path)
+        ended.append(wanted)
+
+    eye.hook = hook
+    await asyncio.gather(ask("slow", 0), ask("quick", 0.05))
+    assert ended == ["quick", "slow"] and not on.eye.locked()
+
+
+@pytest.mark.parametrize("resting", [False, True])
+async def test_no_wait_goes_beyond_the_time_of_its_step(tmp_path: Path, resting: bool) -> None:
+    eye = Eye()
+
+    async def busy(_: Any) -> Job:
+        return Job(job_id="x", state="failed", reason="It is too busy.", again="later")
+
+    eye.hook = busy
+    on = bench(tmp_path, [eye], waits=replace(NO_WAITS, busy=(300.0,), busy_here=(300.0,)))
+    if resting:
+        await on.rests.failed(eye.card.tool_id, 3600)
+    video = await on.store.create(production())
+    at = step(on, video)
+    at.ends = time.monotonic() + 120
+    order = EyeOrder(pictures=(PictureFile(sha256="a" * 64, path=tmp_path / "a.jpg"),), wanted="A robot")
+    async with asyncio.timeout(5):
+        with pytest.raises(Trouble):
+            await at.ask(order, video.settings, tmp_path)
+
+
+async def test_a_turn_with_the_eye_is_not_waited_for_beyond_that_time_either(tmp_path: Path) -> None:
+    on = bench(tmp_path, [Eye()])
+    video = await on.store.create(production())
+    at = step(on, video)
+    at.ends = time.monotonic() + 60.2
+    order = EyeOrder(pictures=(PictureFile(sha256="a" * 64, path=tmp_path / "a.jpg"),), wanted="A robot")
+    async with on.eye, asyncio.timeout(5):
+        with pytest.raises(Trouble, match="busy with another"):
+            await at.ask(order, video.settings, tmp_path)
 
 
 async def test_a_tool_that_breaks_is_not_waited_for(tmp_path: Path) -> None:

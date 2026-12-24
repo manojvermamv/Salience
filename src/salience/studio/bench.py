@@ -36,6 +36,8 @@ _LONGEST_START_SECONDS = 600.0
 _START_ROOM_SECONDS = 15.0  # a tool's own limit comes first, since it can say more
 _LEFT_OVER_SECONDS = 86_400  # no step is ever a day long
 _ASKED_AT_MOST = 2
+_LONGEST_TURN_SECONDS = 1800.0  # to wait for others that ask the eye, who are watched by pulses of their own
+_WORK_SECONDS = 60.0  # of a step's time that no wait may use up
 _CANCEL_SECONDS = 60.0
 # How long to wait for a tool that is busy or resting, and how often.
 _BUSY_PAUSES = (15.0, 30.0, 60.0, 60.0, 60.0)
@@ -126,6 +128,7 @@ class Step:
     is_dry: bool = False  # nothing is paid for in a dry run
     approval: Approval | None = None  # what somebody said yes to; None for no limit but the budget
     a_person_decides: bool = False  # whether somebody is there to look at what no tool can judge
+    ends: float | None = None  # when its time is over, by `time.monotonic`; None for no limit
 
     @cached_property
     def media(self) -> Media:
@@ -214,6 +217,31 @@ class Step:
         finally:
             shutil.rmtree(folder, ignore_errors=True)
 
+    def has_time_for(self, seconds: float) -> bool:
+        """Whether so long a wait still leaves some time for work. A step that waits beyond its end is called hung,
+        though it could have said what it waited for."""
+        return self.ends is None or time.monotonic() + seconds + _WORK_SECONDS <= self.ends
+
+    @asynccontextmanager
+    async def _turn(self, ability: Ability) -> AsyncIterator[None]:
+        """One question at a time to the eye in a worker: the model on this machine is one, and two at once are both
+        answered late."""
+        if ability != "eye":
+            yield
+            return
+        left = _LONGEST_TURN_SECONDS
+        if self.ends is not None:
+            left = min(left, max(0.0, self.ends - _WORK_SECONDS - time.monotonic()))
+        try:
+            with self.pulse.patience(left + 60):
+                await asyncio.wait_for(self.bench.eye.acquire(), left)
+        except TimeoutError:
+            raise Trouble("The tool that looks at pictures is busy with another video.") from None
+        try:
+            yield
+        finally:
+            self.bench.eye.release()
+
     # --- Choosing and asking
 
     async def choose(
@@ -233,7 +261,8 @@ class Step:
                 choice = await self.bench.router.choose(
                     order, rules, left_micros=left_micros, out_dir=folder, only=only
                 )
-            if choice.tool is not None or pause is None or not any(tool.ask_again for tool in choice.passed_over):
+            may_pass = any(tool.ask_again for tool in choice.passed_over)
+            if choice.tool is not None or pause is None or not may_pass or not self.has_time_for(pause):
                 return choice
             with self.pulse.patience(pause + 60):
                 await asyncio.sleep(pause)
@@ -243,8 +272,9 @@ class Step:
         """The finished job of a tool that answers for free: an eye, an ear, a writer or lettering.
 
         Nothing is recorded, since asking again costs nothing. One that is only busy is waited for, and not counted as
-        broken: it rests for up to half an hour then, and nothing else could go on. Raises SaysNo when the tool cannot do this one thing,
-        Held when there is no tool for it, and Trouble when it may work another time.
+        broken: it would rest for up to half an hour then, and nothing else could go on. Meanwhile others may ask it.
+        Raises SaysNo when the tool cannot do this one thing, Held when there is no tool for it, and Trouble when it may
+        work another time.
         """
         rules = self._free_only(order.ability, settings)
         why, broke, pauses = "", 0, iter(self.bench.waits.busy_here)
@@ -256,7 +286,8 @@ class Step:
                 raise nobody_can(order.ability, choice.passed_over)
             tool, option = choice.tool, choice.plan.options[0]
             try:
-                job = await self._asked(tool, order, option, asked)
+                async with self._turn(order.ability):
+                    job = await self._asked(tool, order, option, asked)
             except ToolBroken as error:
                 await self.bench.rests.failed(tool.card.tool_id, None)
                 why = str(error)
@@ -270,7 +301,7 @@ class Step:
                 raise SaysNo(why)
             if job.state == "failed" and job.again == "later" and job.wait_seconds is None:
                 pause = next(pauses, None)
-                if pause is None:
+                if pause is None or not self.has_time_for(pause):
                     raise Trouble(why)
                 with self.pulse.patience(pause + 60):
                     await asyncio.sleep(pause)
