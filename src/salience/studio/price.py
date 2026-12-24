@@ -73,7 +73,7 @@ async def price(step: Step) -> dict[str, Any]:
     lone = [f"Nobody compared this with other sources: “{text}”" for text in alone]
     answered = answered_for(now, claims, await step.store.changes(video.production_id))
     return plan | {
-        "notes": [*plan["notes"], *answered.values(), *lone],
+        "notes": [*plan["notes"], *(note for notes in answered.values() for note in notes), *lone],
         "limit_micros": left,
         "most_micros": min(plan["most_micros"], left),
         "not_told": not_told(now, claims),

@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import shlex
+import sys
 import unicodedata
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -29,7 +30,7 @@ from salience.sdk.base import (
     words_to_confirm,
 )
 from salience.sdk.saving import Saving
-from salience.studio.production import Change, ChooseTake, RedoShot, VideoSettings
+from salience.studio.production import Change, ChooseTake, ConfirmWords, RedoShot, VideoSettings
 
 MODES = list(get_args(Mode))
 APPROVAL_STATUSES = list(get_args(ApprovalStatus))
@@ -201,6 +202,7 @@ def _video_commands(video: argparse.ArgumentParser) -> None:
     add("choose-take", "use this take of a shot, a line or the music").add_argument("take_id")
     confirm = add("confirm-words", "answer for the words of a line, whatever the check of it says against them")
     confirm.add_argument("line", type=int, help="its number")
+    confirm.add_argument("--yes", action="store_true", help="without being asked, for scripts")
     picture = commands.add_parser("add-picture", help="keep a character's picture; its hash is for the goal's cast")
     picture.add_argument("file", type=Path)
 
@@ -457,11 +459,28 @@ def _video(parsed: argparse.Namespace, client: BaseClient, fail: Fail) -> object
     if sub == "choose-take":
         return _changed(client, video, [ChooseTake(take_id=parsed.take_id)])
     if sub == "confirm-words":
-        words = words_to_confirm(video, parsed.line)
-        if words is None:
-            fail(f"this video has no line {parsed.line}")
-        return _changed(client, video, [words])
+        return _changed(client, video, [_confirmed(video, parsed, fail)])
     return video
+
+
+def _confirmed(video: VideoView, parsed: argparse.Namespace, fail: Fail) -> ConfirmWords:
+    """The words of a line and what is said against them, once a person has read both and said yes."""
+    if parsed.line not in [line["number"] for line in video.lines]:
+        fail(f"this video has no line {parsed.line}")
+    words = words_to_confirm(video, parsed.line)
+    if words is None:
+        fail(
+            f"nothing is said against line {parsed.line} just now, so there is nothing to confirm. If its cycle is "
+            "held, resume it, and it says what is wrong"
+        )
+    # Beside the answer, which a script reads.
+    for says in (f"Line {parsed.line}: “{words.text}”", words.objection):
+        print(_printable(says), file=sys.stderr)
+    if not parsed.yes:
+        print("Do you answer for these words? [y/N] ", end="", file=sys.stderr, flush=True)
+        if sys.stdin.readline().strip().casefold() not in ("y", "yes"):
+            fail("nothing was confirmed")
+    return words
 
 
 def _changed(client: BaseClient, video: VideoView, changes: list[Change]) -> VideoChangedView:

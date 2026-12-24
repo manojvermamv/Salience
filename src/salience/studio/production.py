@@ -567,12 +567,13 @@ class ConfirmCharacters(_Model):
 
 class ConfirmWords(_Model):
     """A person answers for the words of a line, whatever the check of it says against them. It counts for this text and
-    no other, and only where a person decides."""
+    no other, for what they were told in `objection`, and only where a person decides. When more is wrong with it later,
+    they are asked again."""
 
     kind: Literal["confirm_words"] = "confirm_words"
     line_id: str
     text: Spoken
-    objection: str = Field(default="", max_length=600)  # what they were told is wrong with it
+    objection: str = Field(default="", max_length=20_000)  # all they were told against it
 
 
 Change = Annotated[

@@ -12,6 +12,7 @@ from salience.studio.bench import Held, Step
 from salience.studio.claims import StoredClaims
 from salience.studio.figures import dates_as_in, new_dates, new_numbers
 from salience.studio.hearing import compared
+from salience.studio.line_checks import answered_for
 from salience.studio.maker import Maker
 from salience.studio.own_words import BriefClaim, brief_claim, own_words
 from salience.studio.production import ConfirmWords, SetLine
@@ -112,11 +113,26 @@ def test_only_the_part_that_differs_is_shown() -> None:
         (HOST, "indiatimes.com"),
         ("www.bbc.co.uk", "bbc.co.uk"),
         ("news.bbc.co.uk", "bbc.co.uk"),
-        ("cs.stanford.edu", "stanford.edu"),
+        ("m.reuters.com", "reuters.com"),
+        # Nobody knows here whose part that is.
+        ("cs.stanford.edu", "cs.stanford.edu"),
+        ("news.bbb.de", "news.bbb.de"),
         # Here the site's own name is that of whoever hosts it, who said nothing.
+        ("robots.blogspot.co.uk", "robots.blogspot.co.uk"),
+        ("www.robots.blogspot.de", "robots.blogspot.de"),
+        ("news.blogspot.in", "news.blogspot.in"),
+        ("docs.google.com", "docs.google.com"),
+        ("storage.googleapis.com", "storage.googleapis.com"),
+        ("blog.naver.com", "blog.naver.com"),
+        ("ada.over-blog.com", "ada.over-blog.com"),
+        ("news.tistory.com", "news.tistory.com"),
+        ("ada.neocities.org", "ada.neocities.org"),
+        ("news.gitbook.io", "news.gitbook.io"),
+        ("news.uk.com", "news.uk.com"),
+        ("ada.eu.org", "ada.eu.org"),
         ("someone.substack.com", "someone.substack.com"),
         ("www.acme.github.io", "acme.github.io"),
-        ("blog.acme.wordpress.com", "acme.wordpress.com"),
+        ("blog.acme.wordpress.com", "blog.acme.wordpress.com"),
         ("pib.nic.in", "pib.nic.in"),
         ("localhost", "localhost"),
     ],
@@ -215,32 +231,52 @@ async def test_lines_from_before_get_the_name_that_can_be_said(tmp_path: Path) -
 
 @pytest.mark.parametrize("decides", [False, True])
 @pytest.mark.asyncio
-async def test_another_wording_is_tried_before_a_video_is_held(tmp_path: Path, decides: bool) -> None:
+async def test_the_date_in_its_other_form_is_tried_first(tmp_path: Path, decides: bool) -> None:
     studio, maker, at = await begun(tmp_path, decides=decides)
     studio.ear.mishears = lambda said: said.replace("on 3 December 2026", "on")
     plan = await maker.price(at)
-    line = plan["lines"][0]["text"]
-    assert "3 December 2026" not in line and line.startswith(f"According to {SITE} in December 2026: ")
-    assert new_dates(line, [FIRST]) == [] and "December 3, 2026" in line
+    now = FIRST.replace("3 December 2026", "December 3, 2026")
+    assert plan["lines"][0]["text"] == f"According to {SITE} in December 2026: {now}"
     assert plan["revision"] == (await at.video()).revision
 
 
 @pytest.mark.asyncio
-async def test_when_no_wording_is_heard_the_video_is_held_with_what_differs(tmp_path: Path) -> None:
+async def test_then_the_source_is_said_in_a_sentence_of_its_own(tmp_path: Path) -> None:
     studio, maker, at = await begun(tmp_path)
-    studio.ear.mishears = lambda said: said.replace("3", "13").replace("Rapidise", "Rapid eyes")
-    with pytest.raises(Held) as held:
+    studio.ear.mishears = lambda said: "Something else" if "According" in said and "announced" in said else said
+    plan = await maker.price(at)
+    says = f"The website indiatimes.com reported this in December 2026. {FIRST}"
+    assert plan["lines"][0]["text"] == says
+    # The next line may leave the month out, as before, and it is still right when it is looked at again.
+    await maker.write(at)
+    assert [line.text for line in (await at.video()).lines][0] == says
+    assert "December 2026" not in (await at.video()).lines[1].text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Acme showed a chip built on December 3, 2026 in Leeds.",
+        "Acme sells the phone it launched on December 3, 2026.",
+        "The company fired the manager hired on December 3, 2026.",
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_date_is_never_moved_to_another_deed(tmp_path: Path, text: str) -> None:
+    told = brief_claim("c1", text, "en", said_by=SITE, said_when="December 2026")
+    studio, maker, at = await begun(tmp_path, claims=(told, CLAIMS[1]))
+    studio.ear.mishears = lambda said: "Something else"
+    with pytest.raises(Held, match="Line 1 was not heard as it is written, in 3 wordings."):
         await maker.price(at)
-    says = str(held.value)
-    assert says.startswith("Line 1 was not heard as it is written, in ") and "13 December" in says
-    assert len(says) < 200 and says.count("collaboration") == 0
     spoken = {take.order.text for take in await at.takes() if take.part == "line:line-1"}  # type: ignore[union-attr]
-    assert len(spoken) > 2 and (await at.video()).lines[0].text in spoken
-    # Held once more, nothing is spoken again.
+    assert len(spoken) == 3
+    for one in spoken:
+        other = text.replace("December 3, 2026", "3 December 2026")
+        assert one.casefold().endswith((text.casefold(), other.casefold()))
     before = len(await at.takes())
-    with pytest.raises(Held, match=re.escape(says)):
+    with pytest.raises(Held):
         await maker.price(at)
-    assert len(await at.takes()) == before
+    assert len(await at.takes()) == before  # held once more, nothing is spoken again
 
 
 @pytest.mark.asyncio
@@ -296,7 +332,7 @@ async def test_what_a_person_confirms_is_said_and_told(tmp_path: Path, text: str
     plan = await maker.price(at)
     assert plan["lines"][0]["text"] == text
     (note,) = [one for one in plan["notes"] if one.startswith("Line 1 ")]
-    assert "a person who answers for them" in note and objection in note and "Begin it" not in note
+    assert "a person answers for it" in note and objection in note and "Begin it" not in note
     # It counts for that text only.
     await change(at, SetLine(line_id="line-1", text=text.replace("Rapidise", "Rapidise Inc").replace("It", "That")))
     with pytest.raises(Held):
@@ -316,6 +352,107 @@ async def test_the_line_after_a_line_without_its_month_says_it(tmp_path: Path) -
     _, maker, at = await begun(tmp_path)
     assert "December 2026" not in (await at.video()).lines[1].text  # the first line has just said it
     text = "Rapidise and Qualcomm Technologies work together."
-    await change(at, SetLine(line_id="line-1", text=text), ConfirmWords(line_id="line-1", text=text))
+    await change(at, SetLine(line_id="line-1", text=text))
+    await change(at, ConfirmWords(line_id="line-1", text=text, objection=await asked(maker, at)))
     await maker.write(at)
     assert (await at.video()).lines[1].text.startswith(f"According to {SITE} in December 2026: ")
+
+
+HELD_BACK = brief_claim(
+    "c2", "Prosecutors accuse Acme of bribing officials in Leeds.", "en", said_by="CIO", said_when="December 2026"
+)
+BAD = "Acme bribed 40 officials in Paris, Reuters found."
+
+
+async def asked(maker: Maker, at: Step) -> str:
+    with pytest.raises(Held) as held:
+        await maker.write(at)
+    return str(held.value)
+
+
+async def notes_on(maker: Maker, at: Step) -> str:
+    return " ".join(note for note in (await maker.price(at))["notes"] if "line 1" in note.casefold())
+
+
+@pytest.mark.asyncio
+async def test_a_person_hears_every_objection_at_once_and_the_note_names_them_all(tmp_path: Path) -> None:
+    studio, maker, at = await begun(tmp_path, claims=(CLAIMS[0], HELD_BACK))
+    studio.writer.answers["same_meaning"] = {"adds_nothing": False, "added": "that it is proven"}
+    await change(at, SetLine(line_id="line-1", text=BAD, claim_ids=("c2",)))
+    says = await asked(maker, at)
+    every = ("not settled", "comes from CIO", "number 40", "name Paris", "name Reuters", "that it is proven")
+    assert [one for one in every if one not in says] == []
+    # That its source is missing is told already, so the writer is not asked to find that.
+    assert studio.writer.asked("same_meaning")[-1]["claims"] == [HELD_BACK.text]
+    # A yes to words whose objections nobody saw is none.
+    await change(at, ConfirmWords(line_id="line-1", text=BAD))
+    assert await asked(maker, at) == says
+    await change(at, ConfirmWords(line_id="line-1", text=BAD, objection=says))
+    await maker.write(at)
+    notes = await notes_on(maker, at)
+    assert [one for one in every if one not in notes] == []
+
+
+@pytest.mark.parametrize("later", ["turned down", "disputed", "changed", "another claim"])
+@pytest.mark.asyncio
+async def test_a_yes_does_not_cover_what_became_known_later(tmp_path: Path, later: str) -> None:
+    _, maker, at = await begun(tmp_path)
+    await change(at, SetLine(line_id="line-1", text=NO_SOURCE))
+    says = await asked(maker, at)
+    await change(at, ConfirmWords(line_id="line-1", text=NO_SOURCE, objection=says))
+    await maker.write(at)
+    first, new = CLAIMS[0], ""
+    claims = {
+        "turned down": CLAIMS[1:],
+        "disputed": (first.model_copy(update={"is_disputed": True, "holds_back": True}), CLAIMS[1]),
+        "changed": (first.model_copy(update={"text": first.text.replace("a strategic", "one")}), CLAIMS[1]),
+        "another claim": CLAIMS,
+    }[later]
+    maker.bench.claims.claims = claims  # type: ignore[attr-defined]
+    if later == "another claim":
+        await change(at, SetLine(line_id="line-1", claim_ids=("c2",)))
+    new = await asked(maker, at)
+    assert new != says
+    with pytest.raises(Held):
+        await maker.speak(at)  # also when it became known only after the plan
+    await change(at, ConfirmWords(line_id="line-1", text=NO_SOURCE, objection=new))
+    await maker.write(at)
+
+
+@pytest.mark.asyncio
+async def test_the_note_of_a_long_line_keeps_what_is_said_against_it(tmp_path: Path) -> None:
+    _, maker, at = await begun(tmp_path)
+    text = f"Rapidise and Qualcomm Technologies work together{', and they go on' * 24}."
+    await change(at, SetLine(line_id="line-1", text=text))
+    await change(at, ConfirmWords(line_id="line-1", text=text, objection=await asked(maker, at)))
+    video, claims = await at.video(), await at.bench.claims.of(await at.video())
+    (notes,) = answered_for(video, claims, await at.store.changes(at.production_id)).values()
+    assert all(len(note) <= 400 for note in notes)
+    begins = "Line 1 is said because a person answers for it. This is said against it: It does not say"
+    assert notes[0].startswith(begins)
+
+
+@pytest.mark.parametrize(
+    ("heard", "language", "is_right"),
+    [
+        ("12/3/2026", "en-US", True),
+        ("3/12/2026", "en-GB", True),
+        ("3/12/2026", "en-US", False),
+        ("12/4/2026", "en-US", False),
+        ("12/3/2025", "en-US", False),
+    ],
+)
+def test_a_date_with_slashes_is_heard_as_that_date(heard: str, language: str, is_right: bool) -> None:
+    (line,) = compared(["It opened on December 3, 2026 in Pune."], f"It opened on {heard} in Pune.", language)
+    assert (line.fault is None) == is_right
+
+
+def test_words_that_the_ear_runs_together_are_heard_rightly() -> None:
+    """As the Mac's ear wrote them down."""
+    said = "According to the website robots.blogspot.co.uk in May 2026: The arm welds doors."
+    heard = "According to the website, robotsblogspot.co.uk in May, 2026, the armweldsdoors."
+    (line,) = compared([said], heard)
+    assert (line.wrong, line.fault) == (0, None)
+    # What turns a sentence round is never taken as said.
+    (line,) = compared(["They are not able to weld."], "They are notable to weld.")
+    assert line.fault is not None

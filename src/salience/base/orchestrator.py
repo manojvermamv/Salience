@@ -87,7 +87,15 @@ from salience.base.store import BaseStore, Conflict, EvidencePort, NewEvent, Not
 from salience.base.videos import Progress
 from salience.intelligence.claims import checked_by_person
 from salience.posting.ledger import Row
-from salience.studio.production import Change, ChangeRefused, Opening, Production, SettleUnknown, apply
+from salience.studio.production import (
+    Change,
+    ChangeRefused,
+    ConfirmWords,
+    Opening,
+    Production,
+    SettleUnknown,
+    apply,
+)
 from salience.studio.store import CHANGED_MEANWHILE, StudioStore
 
 logger = logging.getLogger("salience.base.orchestrator")
@@ -256,6 +264,12 @@ def _refusal_sentence(prefix: str, reason: str) -> str:
     if text[:1].isupper() and text.endswith((".", "!", "?")):
         return text
     return plain_sentence(prefix, text)
+
+
+def _a_person_decides(spec: GoalSpec) -> bool:
+    """Whether somebody looks at a video of this goal, at its plan or when it is finished."""
+    gates: tuple[Gate, Gate] = ("create", "publish")
+    return any(policy.approver_for(spec.mode, gate, spec.overrides) == "person" for gate in gates)
 
 
 def _without_ids(sentence: str) -> str:
@@ -1274,7 +1288,6 @@ class Orchestrator:
         self, goal: Goal, data: CycleData, revision: int, key: str, plan_job_id: str | None = None
     ) -> VideoOrder:
         spec = goal.spec
-        gates: tuple[Gate, Gate] = ("create", "publish")
         return VideoOrder(
             workspace_id=spec.workspace_id,
             content_program_id=spec.content_program_id,
@@ -1284,7 +1297,7 @@ class Orchestrator:
             dry_run=spec.max_cycle_spend_micros == 0,
             plan_job_id=plan_job_id,
             # A clip that no tool can judge is only kept for a person where one answers.
-            a_person_decides=any(policy.approver_for(spec.mode, gate, spec.overrides) == "person" for gate in gates),
+            a_person_decides=_a_person_decides(spec),
         )
 
     async def _planned(self, data: CycleData) -> tuple[Production | None, Mapping[str, Any] | None]:
@@ -1407,6 +1420,8 @@ class Orchestrator:
                 )
             if video.revision != expected_revision:
                 raise Conflict(CHANGED_MEANWHILE)
+            if any(isinstance(one, ConfirmWords) for one in changes) and not _a_person_decides(goal.spec):
+                raise Conflict(videos.NOBODY_ANSWERS)
             await self._try_change(video, changes)
             data = copy.deepcopy(cycle.data)
             await self._find_lost_run(cycle.stage, data)

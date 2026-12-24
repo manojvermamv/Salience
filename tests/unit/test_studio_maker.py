@@ -695,7 +695,7 @@ async def test_a_line_in_a_persons_own_words_is_told_as_such(
     plan = ScriptClaim(claim_id="c1", text="Acme expects to replace 40 welders.", said_by="Weld News")
     _, maker, step = await small(tmp_path, claims=(plan, CLAIMS[1]))
     mine = "Weld News writes: Acme expects to replace 40 welders."
-    await change(step, SetLine(line_id="line-1", text=mine), ConfirmWords(line_id="line-1", text=mine))
+    await change(step, SetLine(line_id="line-1", text=mine))
     begins = maker.step
 
     def with_a_person(*args: Any, **more: Any) -> Step:
@@ -704,9 +704,14 @@ async def test_a_line_in_a_persons_own_words_is_told_as_such(
         return begun
 
     monkeypatch.setattr(maker, "step", with_a_person)
+    with pytest.raises(Held) as held:
+        await maker.write(with_a_person(step.production_id))
+    await change(step, ConfirmWords(line_id="line-1", text=mine, objection=str(held.value)))
     checks, _ = await speech_of(maker, step)
-    told = f"Line 1 is said in the words of a person who answers for them: “{mine}” This is said against it: "
-    assert checks["a_persons_word"].says.startswith(f"{told}It is about something that is not settled")
+    assert checks["a_persons_word"].says == (
+        "Line 1 is said because a person answers for it. This is said against it: It is about something that is not "
+        f"settled. The line: “{mine}”"
+    )
 
 
 @pytest.mark.asyncio

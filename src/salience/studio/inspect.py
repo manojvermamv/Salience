@@ -378,7 +378,7 @@ async def _speech(step: Step, assembly: Assembly, path: Path, folder: Path) -> l
         return [_finding(name, True, "Nobody speaks in this video.")]
     claims = await step.bench.claims.of(assembly.video)
     answered = answered_for(assembly.video, claims, await step.store.changes(step.production_id))
-    told = [answered[line.line_id] for _, line in spoken if line.line_id in answered]
+    told = [note for _, line in spoken for note in answered.get(line.line_id, ())]
     await step.pulse.doing("Checking the finished video: listening to it.")
     try:
         text = await written_down(step, assembly.video, path, folder, "sound")

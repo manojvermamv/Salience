@@ -4,6 +4,7 @@ import argparse
 import json
 import unicodedata
 from collections.abc import Sequence
+from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -422,8 +423,8 @@ def test_bad_publish_file_says_what_is_wrong(tmp_path: Path, monkeypatch, capsys
     assert "cannot use publish JSON" in err and "bogus" in err and "Traceback" not in err
 
 
-def test_confirming_the_words_of_a_line_sends_that_very_text_and_what_was_said_against_it(
-    capsys: pytest.CaptureFixture[str],
+def test_the_words_of_a_line_are_confirmed_after_they_and_all_against_them_were_shown(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     client = FakeClient()
     objects = "Line 2 cannot be said as it was changed. It has the number 9. If you answer for these very words, ..."
@@ -432,14 +433,24 @@ def test_confirming_the_words_of_a_line_sends_that_very_text_and_what_was_said_a
     sent: list[Any] = []
     client.get_video = lambda production_id: video  # type: ignore[attr-defined]
     client.change_video = lambda production_id, **what: sent.append((production_id, what))  # type: ignore[attr-defined]
+
+    def refused(*more: str, answer: str = "") -> str:
+        monkeypatch.setattr("sys.stdin", StringIO(answer))
+        with pytest.raises(SystemExit):
+            _run(["video", "confirm-words", "v1", *more], client)
+        return capsys.readouterr().err
+
+    for answer in ("", "n\n"):
+        shown = refused("2", answer=answer)
+        assert "“Nine.”" in shown and objects in shown and "nothing was confirmed" in shown
+    assert "nothing is said against line 1 just now" in refused("1", "--yes")
+    assert "this video has no line 3" in refused("3", "--yes")
+    assert sent == []
+    monkeypatch.setattr("sys.stdin", StringIO("y\n"))
     _run(["video", "confirm-words", "v1", "2"], client)
-    ((production_id, what),) = sent
+    _run(["video", "confirm-words", "v1", "2", "--yes"], client)
+    assert "“Nine.”" in capsys.readouterr().err
+    (production_id, what), again = sent
     (change,) = what["changes"]
-    assert (production_id, what["expected_revision"]) == ("v1", 4)
+    assert again == (production_id, what) and (production_id, what["expected_revision"]) == ("v1", 4)
     assert (change.line_id, change.text, change.objection) == ("x", "Nine.", objects)
-    # What the video is doing now says nothing against another line.
-    _run(["video", "confirm-words", "v1", "1"], client)
-    assert sent[1][1]["changes"][0].objection == ""
-    with pytest.raises(SystemExit):
-        _run(["video", "confirm-words", "v1", "3"], client)
-    assert "this video has no line 3" in capsys.readouterr().err and len(sent) == 2

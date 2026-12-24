@@ -173,13 +173,12 @@ class VideoView(_View):
 
 
 def words_to_confirm(video: VideoView, number: int) -> ConfirmWords | None:
-    """The change with which a person answers for the present words of a line, with what was said against them when the
-    video was held for that. None when there is no such line."""
+    """The change with which a person answers for the present words of a line, with all that was said against them. Show
+    them both before it is sent. None when the video is not held for this line."""
     line = next((one for one in video.lines if one["number"] == number), None)
-    if line is None:
+    if line is None or not video.doing.startswith(f"Line {number} cannot be said "):
         return None
-    says = video.doing if video.doing.startswith(f"Line {number} cannot be said ") else ""
-    return ConfirmWords(line_id=line["line_id"], text=line["text"], objection=says[:600])
+    return ConfirmWords(line_id=line["line_id"], text=line["text"], objection=video.doing)
 
 
 class VideoChangedView(_View):

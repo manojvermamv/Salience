@@ -419,10 +419,11 @@ async def test_a_person_answers_for_their_own_words_about_what_is_not_settled(tm
         await write(at)
     assert str(held.value) == (
         "Line 1 cannot be said as it was changed. It is about something that is not settled, which may only be said in "
-        f"these words: “{OWN}” If you answer for these very words, confirm them: "
+        f"these words: “{OWN}” It rests on “Acme expects to replace 300 welders with robots by 2030.” (Weld News). "
+        "If you answer for these very words, confirm them: "
         "“content base video confirm-words VIDEO 1”."
     )
-    await persons_change(at, ConfirmWords(line_id="line-1", text=mine))
+    await persons_change(at, ConfirmWords(line_id="line-1", text=mine, objection=str(held.value)))
     assert said(await write(at))[0] == mine
     # It counts for this text only.
     await persons_change(at, SetLine(line_id="line-1", text=mine.replace("300", "all")))
@@ -442,9 +443,9 @@ async def test_a_person_is_told_all_that_is_said_against_their_words_before_they
 ) -> None:
     at = await person_says(tmp_path, text)
     at.a_person_decides = True
-    with pytest.raises(Held, match=f"is not settled.*{why}"):
+    with pytest.raises(Held, match=f"is not settled.*{why}") as held:
         await write(at)
-    await persons_change(at, ConfirmWords(line_id="line-1", text=text))
+    await persons_change(at, ConfirmWords(line_id="line-1", text=text, objection=str(held.value)))
     assert said(await write(at))[0] == text
 
 
@@ -713,12 +714,12 @@ async def test_a_person_says_it_without_its_source_only_when_they_answer_for_tha
     at.a_person_decides = True
     text = f"{'As reported in May 2026: ' if claim_ids else ''}{ONE_SOURCE.text}"
     changes = [SetLine(line_id="line-1", text=text, claim_ids=claim_ids)]
-    await persons_change(at, *changes, *([ConfirmWords(line_id="line-1", text=text)] if confirms else []))
-    if confirms:
-        assert said(await write(at))[0] == text
-        return
-    with pytest.raises(Held, match="It says what comes from Wired, so it has to rest on that claim"):
+    await persons_change(at, *changes)
+    with pytest.raises(Held, match="It says what comes from Wired, so it has to rest on that claim") as held:
         await write(at)
+    if confirms:
+        await persons_change(at, ConfirmWords(line_id="line-1", text=text, objection=str(held.value)))
+        assert said(await write(at))[0] == text
 
 
 OPENS = brief_claim("c1", "The plant opens next to a school.", "en", said_by="CIO", said_when="December 2026")
