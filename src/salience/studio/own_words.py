@@ -75,6 +75,7 @@ class BriefClaim(ScriptClaim):
     is_compared: bool = True  # False when nobody compared it with other sources, and a person kept it all the same
     # The month that has to be said with it, such as "March 2025", in the video's language and without "in".
     said_when: str = Field(default="", max_length=60)
+    said_at: str = Field(default="", max_length=200)  # the source's name in full, where `said_by` is a shorter one
 
 
 def brief_claim(
@@ -84,6 +85,7 @@ def brief_claim(
     *,
     said_by: str = "",
     said_when: str = "",
+    said_at: str = "",
     is_disputed: bool = False,
     blames: bool = False,
     is_compared: bool = True,
@@ -95,6 +97,7 @@ def brief_claim(
         text=text,
         said_by=said_by,
         said_when=said_when,
+        said_at=said_at,
         holds_back=is_disputed or blames or has_reserve(text) or names_a_wrong(text, language),
         is_disputed=is_disputed,
         is_compared=is_compared,

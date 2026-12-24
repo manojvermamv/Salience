@@ -22,7 +22,8 @@ from pydantic import (
     model_serializer,
 )
 
-from salience.studio.figures import new_numbers
+from salience.studio.figures import new_dates, new_numbers
+from salience.studio.sites import site_named
 
 WORDS_A_SECOND = 2.4
 SCENE_FIRST_SECONDS = 2.0  # how long a video that goes straight into the scene shows it before the first word
@@ -230,6 +231,8 @@ def _new_in(text: str, known: Iterable[str], finds_names: bool) -> Iterator[str]
     known = list(known)
     for number in new_numbers(text, known):
         yield f"number {number}"
+    for date in new_dates(text, known):
+        yield f"date {date}"
     if not finds_names:
         return
     names = {_plain(word) for source in known for word in _words(source)}
@@ -310,6 +313,11 @@ def without_month(speaker: str, in_when: str, text: str) -> str | None:
 
 def _name(speaker: str) -> str:
     """How a source's name is found in a text."""
+    site = site_named(speaker.strip())
+    if site:
+        # With or without "the website", and with whatever stands before it in the address.
+        before = re.escape(speaker.strip().removesuffix(site).strip())
+        return rf"(?:(?i:{before})\s+)?(?i:(?:[\w-]+\.)*{re.escape(site)})"
     words = _words(re.sub(r"^[Tt]he\s+", "", speaker.strip()))
     return rf"(?:[Tt]he\s+)?{r'\W+'.join(map(re.escape, words))}" if words else ""
 
