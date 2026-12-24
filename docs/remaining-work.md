@@ -18,7 +18,11 @@ Not built or not proven yet. Each item is something a developer can pick up.
 - [ ] Spend line is shown only after a successful creative step; show it when a spending step fails, is refused or is stopped.
 - [ ] Money display uses floats and a hard-coded $; use Decimal and the budget currency before real spending.
 - [ ] Production plan from a video intent on offline sources. Offline fixture sources propose no claims for a video intent, so the cycle is held at the brief and never reaches the creative step that returns the plan.
-- [ ] Videos: connect posting. A yes at the publish gate ends with "Posting is not connected yet; the video is saved."
+- [ ] Posting: a person's yes ahead of time ([permissions.py](../src/salience/base/permissions.py)). Until then every post that leaves this computer is asked about one by one, in automated modes too.
+- [ ] Posting: a writer that opens a video as it is asked to. The Mac's own tells claims in their own words, so nothing is learned about openings with it.
+- [ ] Posting: changing a goal's places. A wrong one needs a new goal.
+- [ ] Posting: a picture shown before the video plays, tags, and what YouTube asks about videos for children.
+- [ ] The older `publish` account: with a video, a yes ends with "Posting is not connected yet; the video is saved." Remove it once nothing uses it.
 - [ ] Videos: delete kept clips that nothing needs any more. Each can be 150 MB.
 - [ ] A brief reused because its verified claims did not change keeps its first-written prohibited claims and claim review queue; only its required claims are guaranteed current.
 - [ ] Idempotency key for one-off runs (a retried `content base run` after a timeout creates a second run).
@@ -26,6 +30,8 @@ Not built or not proven yet. Each item is something a developer can pick up.
 ## Not proven
 
 - [ ] Videos: prove whole cycles on the real stack, unattended and with a person ([videos](dev/base-contract.md#videos)). Tests use stand-in tools.
+- [ ] Posting: the own page on the real stack, and any post to the real YouTube or Mastodon. Tests use stand-ins on this machine.
+- [ ] Posting: how much real numbers vary, which decides whether anything can be learned from them.
 - [ ] Videos: a real paid tool with the owner's own account. Only stand-ins have been used.
 - [ ] Real creative runs. The fixture API refuses non-dry-run creative work without an explicitly enabled worker policy, so a goal with a spending limit above zero parks.
 - [ ] The publish gate and publication stage against the live local stack. They are covered only by tests with stand-in stages and a database test of the approval row.

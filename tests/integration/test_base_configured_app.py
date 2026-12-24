@@ -11,6 +11,7 @@ from salience.base.contracts import Actor, GoalSpec, PublishTarget
 from salience.base.postgres import PostgresBaseStore
 from salience.base.runtime import postgres_runtime
 from salience.base.store import InMemoryEvidence
+from salience.config import ConfigurationError
 from salience.workflows.persistence import CanonicalJobStore
 from support.base_fakes import FakePipeline
 
@@ -103,3 +104,32 @@ def test_the_configured_app_has_a_studio_only_with_tools(monkeypatch, tmp_path) 
         assert answer.status_code == 503 and answer.json()["detail"].endswith(".")
         unknown = client.get(f"/v1/base/videos/{uuid4()}", headers=OWNER)
         assert (unknown.status_code, unknown.json()["detail"]) == (404, "Not found.")
+
+
+def test_the_configured_app_posts_where_its_settings_say(monkeypatch, tmp_path) -> None:
+    configure(monkeypatch, "true")
+    for name in ("POSTING_PLACES", "OWN_PAGE_DIR", "OWN_PAGE_ADDRESS"):
+        monkeypatch.delenv(name, raising=False)
+    with TestClient(create_configured_app()) as client:
+        assert client.get("/v1/base/places", headers=OWNER).json() == []
+        assert client.get("/watch").status_code == 404
+    monkeypatch.setenv("POSTING_PLACES", "own-page")
+    monkeypatch.setenv("OWN_PAGE_DIR", str(tmp_path / "page"))
+    app = create_configured_app()
+    with TestClient(app) as client:
+        (own,) = client.get("/v1/base/places", headers=OWNER).json()
+        assert (own["place_id"], own["works"], own["account"]) == (
+            "own-page", True, "Your own page at http://127.0.0.1:8000/watch"
+        )
+        assert client.get("/watch").status_code == 200
+        posting = app.state.posting_task
+        assert isinstance(posting, asyncio.Task) and not posting.done()
+    assert posting.cancelled()
+
+
+def test_a_place_that_is_not_known_stops_the_start(monkeypatch, tmp_path) -> None:
+    configure(monkeypatch, "false")
+    monkeypatch.setenv("POSTING_PLACES", "own-page,tiktok")
+    monkeypatch.setenv("OWN_PAGE_DIR", str(tmp_path / "page"))
+    with pytest.raises(ConfigurationError, match="names tiktok, which is no place that can be used here"):
+        create_configured_app()

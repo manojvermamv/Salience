@@ -574,3 +574,40 @@ tell "" ""
         "api already running",
         again, "stopped api", "started api with nothing", ready,
     ], result.stderr
+
+
+# --- Where the stack posts
+
+PLACES_STEP = """
+refuse_if_foreign() { :; }
+wait_for() { :; }
+start_proc() { shift; echo "started with ${POSTING_PLACES:-nothing} in $OWN_PAGE_DIR at $OWN_PAGE_ADDRESS"; }
+mkdir -p "$PIDS" "$LOGS"
+echo t >"$TOKEN_FILE"
+"""
+
+
+def test_the_stack_posts_to_the_own_page_and_nowhere_else_by_itself(tmp_path):
+    result = shell(tmp_path, PLACES_STEP + "check_places; api_up; places_line")
+    page = tmp_path / "state" / "page"
+    assert result.stdout.splitlines() == [
+        f"started with own-page in {page} at http://127.0.0.1:55597", "api ready on 55597",
+        "posting: own-page (http://127.0.0.1:55597/watch)",
+    ], result.stderr
+
+
+def test_posting_can_be_turned_off_or_named(tmp_path):
+    off = shell(tmp_path, PLACES_STEP + "check_places; api_up; places_line", POSTING_PLACES="none")
+    assert off.stdout.splitlines()[-1] == "posting: none, so finished videos stay in the studio"
+    more = shell(tmp_path, PLACES_STEP + "check_places; api_up; places_line", POSTING_PLACES="own-page, youtube")
+    assert more.stdout.splitlines()[-1] == (
+        "posting: own-page, youtube (http://127.0.0.1:55597/watch); outside this computer: youtube"
+    )
+    assert more.returncode == off.returncode == 0
+
+
+def test_a_place_that_is_not_known_stops_the_stack_before_it_starts(tmp_path):
+    result = shell(tmp_path, PLACES_STEP + "check_places; echo went on", POSTING_PLACES="own-page,tiktok")
+    assert result.returncode == 1 and "went on" not in result.stdout
+    assert "POSTING_PLACES names tiktok, which is no place that can be used here" in result.stderr
+    assert "Traceback" not in result.stderr

@@ -8,6 +8,9 @@
 # Videos are made with this Mac's own tools, which up builds. Real footage and music come from the internet, so only
 # with SALIENCE_DEV_LIVE_STUDIO=1. STUDIO_TOOLS names other tools instead, and STUDIO_TOOLS=none turns the studio off.
 # "studio" builds and lists them, and starts nothing.
+# Videos are posted to the owner's own page, http://127.0.0.1:$API_PORT/watch, which only this computer can open. Its
+# folder is OWN_PAGE_DIR, or "page" in STATE_DIR. POSTING_PLACES names other places too, which need their own keys, and
+# POSTING_PLACES=none turns posting off. What goes outside this computer always waits for a person's yes.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -41,6 +44,8 @@ WORKER_RESEARCH="$STATE_DIR/worker-research"
 # there are none. The API is given the same, and what it was given stands in the second file.
 WORKER_STUDIO="$STATE_DIR/worker-studio"
 API_STUDIO="$STATE_DIR/api-studio"
+# Where the running API posts, written when up starts it.
+API_PLACES="$STATE_DIR/api-places"
 DB_URL_BASE="postgresql+asyncpg://salience:$PG_PASSWORD@127.0.0.1:$PG_PORT"
 
 export LC_ALL=en_US.UTF-8
@@ -324,6 +329,36 @@ running_studio_line() {  # what the running worker makes videos with, as recorde
   fi
 }
 
+check_places() {  # a wrong name is told before anything starts, since the API would refuse to
+  export POSTING_PLACES="${POSTING_PLACES:-own-page}" OWN_PAGE_DIR="${OWN_PAGE_DIR:-$STATE_DIR/page}"
+  export OWN_PAGE_ADDRESS="${OWN_PAGE_ADDRESS:-http://127.0.0.1:$API_PORT}"
+  case "$POSTING_PLACES" in own-page | none) return 0 ;; esac
+  PYTHONPATH="$REPO/src" "$PY" -c '
+import os, sys
+from salience.config import ConfigurationError, Settings
+from salience.posting.runtime import open_places
+try:
+    open_places(Settings.for_worker(), os.environ)
+except ConfigurationError as error:
+    sys.exit(str(error))
+' || exit 1
+}
+
+places_line() {  # where the running API posts, as recorded when up started it
+  local places outside
+  if [ ! -f "$API_PLACES" ]; then
+    echo "posting: unknown"
+    return 0
+  fi
+  places="$(list_items "$(sed -n 1p "$API_PLACES")" | paste -s -d , - | sed 's/,/, /g')"
+  if [ -z "$places" ] || [ "$places" = none ]; then
+    echo "posting: none, so finished videos stay in the studio"
+    return 0
+  fi
+  outside="$(list_items "$places" | grep -v '^own-page$' | paste -s -d , - | sed 's/,/, /g' || true)"
+  echo "posting: $places ($(sed -n 2p "$API_PLACES")/watch)${outside:+; outside this computer: $outside}"
+}
+
 app_env() {
   DATABASE_URL="$DB_URL_BASE/salience" \
   TEMPORAL_TARGET="127.0.0.1:$TEMPORAL_PORT" \
@@ -354,6 +389,7 @@ api_up() {
     STUDIO_TOOLS="$(sed -n 1p "$WORKER_STUDIO")"
     STUDIO_FILES_DIR="$(sed -n 2p "$WORKER_STUDIO")"
   fi
+  printf '%s\n' "${POSTING_PLACES:-none}" "${OWN_PAGE_ADDRESS:-}" >"$API_PLACES"
   app_env start_proc api "$PY" -m uvicorn salience.api.app:create_configured_app --factory \
     --host 127.0.0.1 --port "$API_PORT" --no-access-log
   printf '%s\n' "$STUDIO_TOOLS" "$STUDIO_FILES_DIR" >"$API_STUDIO"
@@ -369,6 +405,10 @@ up() {
   fi
   chmod 600 "$TOKEN_FILE"
 
+  if owned_pid api >/dev/null && [ -n "${POSTING_PLACES:-}" ]; then
+    echo "api already running; it keeps its places to post until down"
+  fi
+  check_places
   # Before anything starts, so a refusal leaves nothing running. A running worker keeps the one it has.
   if ! owned_pid worker >/dev/null; then prepare_checks; fi
 
@@ -469,13 +509,14 @@ up() {
     echo "live research: search only; goals without a video intent need a fixed feed"
   fi
   running_studio_line
+  places_line
   echo "token file: $TOKEN_FILE"
 }
 
 down() {
   stop_proc api
   stop_proc worker
-  rm -f "$WORKER_RESEARCH" "$WORKER_STUDIO" "$API_STUDIO"
+  rm -f "$WORKER_RESEARCH" "$WORKER_STUDIO" "$API_STUDIO" "$API_PLACES"
   stop_proc mock
   stop_proc temporal
   if [ -f "$PGDATA/postmaster.pid" ]; then
@@ -500,6 +541,7 @@ status() {
     research_line
     running_studio_line
   fi
+  if owned_pid api >/dev/null; then places_line; fi
 }
 
 case "$CMD" in
