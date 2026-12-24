@@ -340,7 +340,7 @@ It looks only at what is on record, and plain code decides ([checks.py](../../sr
 | --- | --- | --- |
 | `evidence` | each claim has its exact words, and no source that was compared contradicts it. Disputed claims, and those that only a person may keep, are taken out before | without a claim judge a person is asked |
 | `create` | every part has a tool, all of them are free, and the plan says so | what costs is for a person; a plan that does not fit is held |
-| `publish` | every required check of this very file passed, its rights are known, and every place can take it | what goes outside is for a person; a failed check holds the cycle, so the finished video is kept |
+| `publish` | every required check of this very file passed, its rights are known, and every place can take it | what goes outside is for a person, and so is a video with a clip from a film in which harm was seen, or in which it could not be ruled out, also on your own page; a failed check holds the cycle, so the finished video is kept |
 
 A yes is recorded as decided by `checks`, and its reason names what it rests on. A no never ends a cycle; only a person's does. The offline fixture has nothing to look at: its sources have no text and its packages are stand-ins. There a stand-in says yes to everything, recorded as `ai:no-checks`.
 

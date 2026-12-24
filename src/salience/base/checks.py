@@ -7,7 +7,7 @@ computer: such a step is always for a person, or for what the owner allowed ahea
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -17,7 +17,7 @@ from salience.base.holds import Hold
 from salience.base.payloads import Subject, is_about_posts, subject_claims
 from salience.base.timetable import dollars
 from salience.studio.inspect import why_not_ready
-from salience.studio.production import Production, Render
+from salience.studio.production import NOBODY_IS_HARMED, Production, Render, Take, shot_part
 
 BY_CHECKS = "checks"
 LOOK_AGAIN = "Resume the cycle to have it looked at again."
@@ -25,6 +25,7 @@ NOT_COMPARED = "No program has compared these claims with other sources, so a pe
 NOT_KNOWN = "Nothing has checked this step, so a person decides."
 NO_FILE = "The finished file that would go out is not the one that was checked, or it is not known any more."
 _RIGHTS = "rights_known"
+_A_PERSONS_WORD = "a_persons_word"  # the studio's finding for a clip in doubt that a person took
 
 
 @dataclass(frozen=True)
@@ -35,6 +36,7 @@ class Results:
     plan: Mapping[str, Any] | None = None  # what planning the video came to
     video: Production | None = None
     render: Render | None = None  # the finished file that would go out
+    takes: tuple[Take, ...] = ()  # everything that was ever tried for the video
 
 
 @dataclass(frozen=True)
@@ -143,7 +145,43 @@ def _publish(subject: Subject, results: Results, may_go_ahead: bool) -> Verdict:
     rights = found.get(_RIGHTS)
     if rights is None or rights.status != "pass":
         return _no(rights.says if rights is not None else "It is not known whether everything in it may be used.")
+    harm = _harm(video, render, results.takes)
+    if harm is not None:
+        return AskPerson(harm)
     passed = [check.says for check in render.checks if check.status == "pass"]
     basis = (f"{len(passed)} checks of this very file passed.", rights.says)
     where = ("Every place can take it as it is.",) if is_about_posts(subject) else ()
     return Passed("The finished video passed every check that it has to pass.", (*basis, *where))
+
+
+def _harm(video: Production, render: Render, takes: Sequence[Take]) -> str | None:
+    """What a person has to look at before the video goes anywhere, also to a page on this computer: harm that was seen in
+    the film of a clip, and harm that could not be ruled out. None when there is neither.
+
+    The clip itself passed, or a person chose it, so the file counts as ready. Harm can be found later, in another part
+    of the same film. This goes by the findings of the takes, since the notes of a finished video are only words.
+    """
+    word = next((check for check in render.checks if check.name == _A_PERSONS_WORD), None)
+    if word is not None:
+        return word.says
+    known = {take.take_id: take for take in takes}
+    for number, shot in enumerate(video.shots, 1):
+        take_id = render.takes.get(shot_part(shot.shot_id))
+        if take_id is None:
+            continue
+        used = known.get(take_id)
+        if used is not None and any(_harm_in(one) == "fail" for one in takes if _is_same_film(used, one)):
+            return f"Harm was seen in the film that shot {number} is from. Look at the shot again before you say yes."
+        if used is None or _harm_in(used) != "pass":
+            return f"It could not be ruled out that someone is hurt in shot {number}. Look at it before you say yes."
+    return None
+
+
+def _harm_in(take: Take) -> str | None:
+    return next((check.status for check in take.checks if check.name == NOBODY_IS_HARMED), None)
+
+
+def _is_same_film(take: Take, other: Take) -> bool:
+    if take.source is not None and other.source is not None and take.source.item == other.source.item:
+        return True
+    return other.file_sha256 is not None and other.file_sha256 == take.file_sha256

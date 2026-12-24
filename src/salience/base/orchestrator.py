@@ -1991,7 +1991,8 @@ class Orchestrator:
             return checks.Results(plan=plan, video=video)
         renders = await self._videos.renders(video.production_id)
         file = next((one for one in reversed(renders) if one.file_sha256 == data.get("video_sha256")), None)
-        return checks.Results(plan=plan, video=video, render=file)
+        takes = await self._videos.takes(video.production_id)
+        return checks.Results(plan=plan, video=video, render=file, takes=takes)
 
     async def _allowed_ahead(self, goal: Goal, approval: Approval, data: CycleData) -> tuple[Approval, str | None]:
         """Answer a request that waits for a person with what the owner allowed ahead of time, when the checks say yes too

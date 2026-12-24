@@ -11,8 +11,9 @@ from salience.base.checks import AskPerson, Failed, Passed, Results, look
 from salience.base.contracts import Goal, GoalSpec
 from salience.base.payloads import CreateSubject, EvidenceSubject, PostSubject
 from salience.intelligence.claims import checked_by_person
-from salience.studio.production import Render
-from support.studio_productions import intent
+from salience.studio.contracts import Check, Source
+from salience.studio.production import NOBODY_IS_HARMED, Render, Take, shot_part
+from support.studio_productions import intent, take
 from support.video_pipeline import PROG, WS, VideoPipeline, build
 
 NOW = datetime(2026, 12, 24, tzinfo=UTC)
@@ -139,3 +140,73 @@ async def test_another_file_than_the_checked_one_is_a_no() -> None:
 def test_the_checks_are_no_person() -> None:
     assert not checked_by_person("checks")
     assert not checked_by_person("allowed ahead by owner")
+
+
+# --- Harm that a person has to look at
+
+
+async def with_harm(kind: str, *, ahead: bool = False) -> Any:
+    """A finished video whose first clip is well, but for what `kind` says."""
+    env = await build("draft")
+    video = await env.video(await env.start())
+    part = shot_part("shot-1")
+
+    def film(item: str) -> Source:
+        return Source(
+            title="Welding", item=item, page_url="https://c.example/1", author="Ada", licence="cc-by", read_at=NOW,
+        )
+
+    def clip(name: str, status: str, item: str = "film-1", sha: str = "c" * 64) -> Take:
+        ready = status == "pass"
+        return take(
+            video, part, "d" * 64, "ready" if ready else "refused", take_id=name, source=film(item), file_sha256=sha,
+            seconds=6, reason=None if ready else "No.",
+            checks=(Check(name=NOBODY_IS_HARMED, status=status, says="Seen.", by="eye"),),  # type: ignore[arg-type]
+        )
+
+    used = clip("used", "not_checked" if kind == "a doubt in the clip" else "pass")
+    others = {
+        "harm elsewhere in the film": [clip("other", "fail", sha="e" * 64)],
+        "harm in the same file": [clip("other", "fail", item="film-2")],
+        "harm in another film": [clip("other", "fail", item="film-2", sha="e" * 64)],
+    }.get(kind, [])
+    findings = env.pipeline.findings(video)
+    if kind == "a person took it":
+        says = "It could not be ruled out that someone is hurt in shot 1. A person looked at that clip and took it."
+        findings += (Check(name="a_persons_word", status="not_checked", says=says, by="owner"),)
+    render = Render(
+        render_id="r", production_id=video.production_id, revision=1, file_sha256="a" * 64, seconds=12,
+        takes={part: "lost" if kind == "a clip that is not known" else "used"}, checks=findings, made_at=NOW,
+    )
+    post = {"place_id": "p", "name": "Your own page", "outside": False}
+    subject = PostSubject(
+        production_id=video.production_id, video_sha256="a" * 64, title="t", captions_sha256=None, made_with_ai=True,
+        posts=[post], already_there=[], notes=[],  # type: ignore[list-item]
+    )
+    results = Results(video=video, render=render, takes=(used, *others))
+    return look("publish", goal(), subject, results, may_go_ahead=ahead)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ahead", [False, True])
+@pytest.mark.parametrize(
+    ("kind", "says"),
+    [
+        ("harm elsewhere in the film", "Harm was seen in the film that shot 1 is from."),
+        ("harm in the same file", "Harm was seen in the film that shot 1 is from."),
+        ("a doubt in the clip", "It could not be ruled out that someone is hurt in shot 1."),
+        ("a clip that is not known", "It could not be ruled out that someone is hurt in shot 1."),
+        ("a person took it", "It could not be ruled out that someone is hurt in shot 1. A person looked"),
+    ],
+)
+async def test_harm_that_was_seen_or_not_ruled_out_is_for_a_person_also_on_the_own_page(
+    kind: str, says: str, ahead: bool
+) -> None:
+    asks = await with_harm(kind, ahead=ahead)
+    assert isinstance(asks, AskPerson) and asks.says.startswith(says)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["nothing", "harm in another film"])
+async def test_a_video_without_harm_in_its_films_needs_nobody(kind: str) -> None:
+    assert isinstance(await with_harm(kind), Passed)
