@@ -37,6 +37,7 @@ from salience.studio.production import (
     Take,
     VideoSettings,
 )
+from salience.studio.pulse import Pulse
 from salience.studio.rights import credits_of, why_not_usable
 from salience.studio.writing import ScriptClaim
 from support.studio_bench import bench
@@ -696,6 +697,41 @@ async def test_a_line_in_a_persons_own_words_is_told_as_such(tmp_path: Path) -> 
     checks, _ = await speech_of(maker, step)
     told = f"Line 1 is said in the words of a person who answers for them: “{mine}”"
     assert checks["a_persons_word"].says == told
+
+
+@pytest.mark.asyncio
+async def test_a_status_is_no_change_to_the_video(tmp_path: Path) -> None:
+    """Checking a person's line tells how far the step is. That must not look as if somebody had changed the video."""
+    _, maker, step = await small(tmp_path)
+    await change(step, SetLine(line_id="line-1", text="This arm learned to weld in just 40 hours."))
+    approved = (await step.video()).revision
+    store = maker.bench.store
+
+    async def tell(sentence: str) -> None:
+        await store.progress(step.production_id, sentence)
+
+    def run() -> Step:  # as the worker does it: each step tells its status, and works on the revision of the run
+        return replace(maker.step(step.production_id, Pulse(tell), "run"), revision=approved)
+
+    await maker.speak(run())
+    assert (await step.video()).revision == approved and (await step.video()).doing
+    for shot_id in await maker.shots_to_make(run()):
+        await maker.shoot(run(), shot_id)
+    await maker.edit(run())
+    render = await maker.inspect(run())
+    assert render.revision == (await step.video()).revision == approved
+
+
+@pytest.mark.asyncio
+async def test_saving_what_is_there_makes_no_revision(tmp_path: Path) -> None:
+    store = bench(tmp_path, []).store
+    at = Step(bench(tmp_path, [], store=store), (await store.create(production())).production_id)
+    video = await at.video()
+    await store.progress(video.production_id, "Speaking line 1 of 2.")
+    assert (await at.save(video)).revision == video.revision
+    changed = video.model_copy(update={"headline": "Another headline"})
+    saved = await at.save(changed)
+    assert (saved.revision, saved.headline) == (video.revision + 1, "Another headline")
 
 
 def test_the_notes_are_what_did_not_stop_the_video() -> None:

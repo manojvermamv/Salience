@@ -26,7 +26,7 @@ from salience.studio.edit.ffmpeg import Media
 from salience.studio.files import StudioFiles
 from salience.studio.money import DRY_RUN, NOT_APPROVED, spent_micros
 from salience.studio.own_words import BriefClaim
-from salience.studio.production import Production, Take, VideoSettings
+from salience.studio.production import Production, Take, VideoSettings, is_unchanged
 from salience.studio.pulse import Pulse, heard_by
 from salience.studio.router import Choice, PassedOver, Router, ToolRests, ToolRules, _dollars
 from salience.studio.store import StudioStore
@@ -151,7 +151,9 @@ class Step:
         return video
 
     async def save(self, video: Production) -> Production:
-        """Keep what the plan needs, as a new revision that this run goes on with."""
+        """Keep what the plan needs, as a new revision that this run goes on with. Without a change there is none."""
+        if is_unchanged(video, there := await self.video()):
+            return there
         try:
             # Copies are not validated, so what goes into the store is.
             saved = await self.store.save(Production.model_validate(video.model_dump()))

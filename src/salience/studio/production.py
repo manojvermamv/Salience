@@ -356,6 +356,12 @@ class Render(_Model):
     made_at: datetime
 
 
+def is_unchanged(one: Production, other: Production) -> bool:
+    """Whether two copies are the same video. How far its making is tells nothing about that."""
+    progress = {"doing": other.doing, "progress_at": other.progress_at}
+    return one.model_copy(update=progress) == other
+
+
 def current_take(production: Production, part: str, takes: Sequence[Take], *, at_least: float = 0) -> Take | None:
     """The take that counts for a part now, or None when it has to be made.
 
