@@ -34,6 +34,7 @@ class Film:
     size: tuple[int, int] = (1080, 1920)  # of its pictures; the video is upright, so nothing of these is cut off
     crops: list[tuple[float, float]] = field(default_factory=list)  # the moment and the place across of each crop
     not_judged: int | None = None  # which crop of the first scene the eye will not judge, counted from 1
+    dissolves: tuple[tuple[float, float], ...] = ()  # from when to when one scene comes slowly out of another
     refused: list[float] = field(default_factory=list)  # and when that was
     clips: list[float | None] = field(default_factory=list)  # where each piece that the eye was given lies across
 
@@ -85,7 +86,8 @@ async def judged(
         into = moment - begins
         is_early = into < says.get("fades_in", 0) or into > says.get("is_shown_until", 99)
         is_early = is_early or any(from_ <= into < to for from_, to in says.get("wrong_at", ()))
-        ours = ("names", "after_the_first", "wrong_at", "fades_in", "is_shown_until", "look", "by_itself", "stands_at", "in_crop")
+        ours = {"names", "after_the_first", "wrong_at", "fades_in", "is_shown_until", "look", "by_itself"}
+        ours |= {"stands_at", "in_crop"}
         told = NO if is_early else {name: value for name, value in says.items() if name not in ours}
         if across is not None and not is_early:
             place = says.get("stands_at", across)
@@ -112,7 +114,11 @@ async def judged(
             found.append(bytes([look(moment) if callable(look) else look] * 12))
         return found
 
+    async def dissolves(*_: Any) -> tuple[tuple[float, float], ...]:
+        return one.dissolves
+
     patch.setattr(film, "looks", looks)
+    patch.setattr(clips, "dissolves", dissolves)
     for name, stand_in in (("cuts", cuts), ("facts", facts), ("check_clip", check_clip)):
         patch.setattr(clips, name, stand_in)
     patch.setattr(proving, "_cut_out", cut_out)

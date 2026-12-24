@@ -46,7 +46,7 @@ async def judged(
         return given
 
     well = Check(name="plays", status="pass", says="It plays.", by="ffmpeg")
-    stand_ins = {"cuts": [], "facts": ClipFacts(seconds, 1080, 1920, 30.0, True, "h264"), "check_clip": [well]}
+    stand_ins = {"cuts": [], "dissolves": (), "facts": ClipFacts(seconds, 1080, 1920, 30.0, True, "h264"), "check_clip": [well]}
     for name, answer in stand_ins.items():
         patch.setattr(clips, name, always(answer))
     patch.setattr(proving, "_cut_out", always(Path("/part")))

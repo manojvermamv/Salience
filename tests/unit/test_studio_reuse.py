@@ -184,6 +184,24 @@ async def test_a_film_that_a_later_eye_turned_down_is_not_offered_as_one_in_doub
     assert item(await shoot(at, "a")) == "red"
 
 
+async def test_a_look_that_was_cut_short_takes_no_clip_from_a_person(world: Make) -> None:
+    here = world("film")
+    here.eye.harm = lambda picture: "none" if "preview" in picture.name else "unclear"
+    at = await here.begin(intent=intent(duration_seconds=36))
+    at.a_person_decides = True
+    with pytest.raises(Held, match="Nothing is wrong with"):
+        await shoot(at, "a")
+    here.eye.card = here.eye.card.model_copy(update={"version": "2"})
+    again = step(at.bench, await at.video())
+    again.a_person_decides, again.looked["shot:a"] = True, 58  # an eye that is in doubt too, and 2 pictures left
+    with pytest.raises(Held, match="Nothing is wrong with"):
+        await shoot(again, "a")
+    video, takes = await at.video(), await at.takes()
+    (offered,) = may_be_taken(video, takes)
+    assert len(takes) == 1 and offered["take_id"] == takes[0].take_id
+    assert apply(video, ChooseTake(take_id=takes[0].take_id), takes).shots[0].chosen == takes[0].take_id
+
+
 # --- What says that it is drawn
 
 

@@ -11,7 +11,7 @@ import hashlib
 import json
 import os
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -32,6 +32,7 @@ MOVES = 0.005  # the share of the picture that must move by itself; stills were 
 _PICTURES = 4  # that a stretch is judged by
 _MUST_SHOW = 3  # of them
 MOST_FOR_A_SHOT = 60  # pictures of all films together that are looked at for one shot in one step
+_SAME_MOMENT = 0.02  # seconds; two pictures that are nearer to each other are the same one
 _LOOK_SECONDS = 60.0  # one picture was seen to take up to 35
 _KEPT_SECONDS = 30 * 86_400
 
@@ -254,6 +255,7 @@ async def prove(
     only_begin: bool = False,
     looks: Looks | None = None,
     all_must_show: bool = False,
+    asked_before: Collection[float] = (),
 ) -> Proof:
     """Look at four pictures from a stretch, and at others in the place of those that the eye would not judge.
 
@@ -264,7 +266,8 @@ async def prove(
     the clip. What is asked anew goes into `asked`. The first is the one at `begin`,
     when that is given, and nothing more is asked when it does not show what is wanted, or
     with `only_begin`. `looks` counts them, and may allow no more. With
-    `all_must_show` it stops at the first that does not show what is wanted.
+    `all_must_show` it stops at the first that does not show what is wanted. None of `known`, or of the moments that
+    were `asked_before` in vain, is asked about again.
     """
     first = [start + length * (at + 0.5) / _PICTURES for at in range(_PICTURES)]
     seen: list[Seen] = []
@@ -276,6 +279,11 @@ async def prove(
         first.remove(min(first, key=lambda other: abs(other - begin)))
         first.insert(0, begin)
     others = [start + length * (at + 1) / (_PICTURES + 1) for at in range(_PICTURES)]
+    # Between all of these, in case that most of them were asked about before.
+    others += [start + length * (at + 0.5) / (4 * _PICTURES) for at in range(4 * _PICTURES)]
+    done = {*(known or {}), *asked_before}
+    first = [moment for moment in first if _is_new(moment, done)]
+    others = [moment for moment in others if _is_new(moment, {*done, *first})][: _PICTURES + (not first)]
     motion: SeenMotion | None = None
     overlay: Literal["none", "seen", "unclear"] = "none"
     for at, moment in enumerate((*first, *others)):
@@ -305,6 +313,10 @@ async def prove(
         if is_ruled_out or is_lost or only_begin:
             break
     return Proof(tuple(seen), motion, overlay)
+
+
+def _is_new(moment: float, done: Collection[float]) -> bool:
+    return all(abs(moment - other) >= _SAME_MOMENT for other in done)
 
 
 def other_than_asked(wrong: Sequence[Seen]) -> str:

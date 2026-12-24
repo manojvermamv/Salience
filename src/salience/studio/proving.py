@@ -110,14 +110,27 @@ async def prove_stretch(
     """
     whole, crops = dict(seen or {}), crops if crops is not None else {}
     new: dict[float, Seen] = {}
+
+    def ruled_out() -> Verdict | None:
+        """What was seen in any picture of it counts, however it is shown: all of a crop is in the whole picture too,
+        where a small mark is easier to miss."""
+        if not wish.is_cropped:
+            return None
+        against = _against(wish, [*whole.values(), *new.values(), *_inside(crops, start, length)])
+        return verdict_of((*measured, against)) if against is not None else None
+
     try:
+        if (no := ruled_out()) is not None:
+            return no
         if wish.is_cropped and framing != "whole":
             if not is_again:
                 first = await _whole_picture(wish, start, length, measured, whole, new, begin)
                 if isinstance(first, Verdict):
                     return first
                 whole |= new
-            part = await _best_part(wish, start, length, whole, new, begin, crops, focus)
+            part = await _best_part(wish, start, length, whole, new, begin, crops, focus, framing == "fill")
+            if (no := ruled_out()) is not None:
+                return no
             if part is not None:
                 at, proof = part
                 if not is_again and any(one.overlay == "unclear" for one in new.values()) and proof.overlay == "none":
@@ -129,8 +142,19 @@ async def prove_stretch(
                 return verdict_of((*measured, harm))  # more pictures would not rule it out
         clip = await _cut_out(wish, start, length)
         known = {moment: one for moment, one in whole.items() if one.judged}
-        start_with = begin if begin not in whole else None
-        proof = await _prove(wish, wish.path, start, length, clip=clip, known=known, asked=new, begin=start_with)
+        proof = await _prove(
+            wish,
+            wish.path,
+            start,
+            length,
+            clip=clip,
+            known=known,
+            asked=new,
+            begin=begin if begin not in whole else None,
+            asked_before=tuple(whole),
+        )
+        if (no := ruled_out()) is not None:
+            return no
         # Harm and doubt in any picture count, whichever way it is shown. A crop that the eye would not judge is not in
         # the proof when the stretch is a part of a longer one, but it is a doubt all the same.
         looked = [*whole.values(), *proof.seen, *_inside(crops, start, length)]
@@ -144,6 +168,17 @@ async def prove_stretch(
 
 def _inside(crops: Crops, start: float, length: float) -> list[Seen]:
     return [one for (_, when), one in crops.items() if start <= when <= start + length]
+
+
+def _against(wish: Wish, looked: Sequence[Seen]) -> Check | None:
+    """What one picture alone says against a stretch: harm, somebody else's lettering, or a drawing."""
+    if any(one.is_harmful for one in looked):
+        return harm_check(looked)
+    if any(one.overlay == "seen" for one in looked):
+        return overlay_check(Proof((), None, "seen"))
+    if wish.must_be_filmed and any(one.shows_it and one.made == "drawn" for one in looked):
+        return filmed_check(Proof(tuple(looked), None))
+    return None
 
 
 async def _whole_picture(
@@ -160,7 +195,17 @@ async def _whole_picture(
     if any(one.shows_it for one in seen.values()):
         return None
     part, first = await _cut_out(wish, start, length), start + length / 2 if begin is None else begin
-    proof = await _prove(wish, wish.path, start, length, clip=part, asked=asked, begin=first, only_begin=True)
+    proof = await _prove(
+        wish,
+        wish.path,
+        start,
+        length,
+        clip=part,
+        asked=asked,
+        begin=first if first not in seen else None,
+        only_begin=True,
+        asked_before=tuple(seen),
+    )
     found = _judged(wish, start, length, measured, (*seen.values(), *proof.seen), proof, None, "fill")
     # Of a clip that a tool made the parts decide: one picture is no reason to have it made again.
     is_useless = begin is not None and not any(one.shows_it for one in proof.seen)
@@ -177,14 +222,16 @@ async def _best_part(
     begin: float | None,
     crops: Crops,
     focus: Focus | None,
+    must_be_cropped: bool,
 ) -> tuple[Focus, Proof] | None:
     """The focus around which to crop, with what was seen around it. None when the whole picture shows the wish where
     the crop does not. `whole` are the whole pictures that are known, and one that is asked here goes into `new` too."""
     first = (start + length / 2 if begin is None else begin) - start
     found: tuple[Focus, Proof] | None = None
     for at in [focus] if focus is not None else _places_to_look(wish, whole.values()):
-        known = {when - start: one for (place, when), one in crops.items() if place == at and one.judged}
-        known = {when: one for when, one in known.items() if 0 <= when <= length}
+        there = {when - start: one for (place, when), one in crops.items() if place == at}
+        there = {when: one for when, one in there.items() if 0 <= when <= length}
+        known = {when: one for when, one in there.items() if one.judged}
         part = await _cut_out(wish, start, length, at)
         asked: dict[float, Seen] = {}
         proof = await _prove(
@@ -195,8 +242,9 @@ async def _best_part(
             clip=part,
             known=known,
             asked=asked,
-            begin=None if known else first,
+            begin=None if known or first in there else first,
             all_must_show=wish.made_by is None,
+            asked_before=tuple(there),
         )
         crops |= {(at, start + when): one for when, one in asked.items()}
         wrong = [when for when, one in sorted((known | asked).items()) if one.is_wrong]
@@ -212,7 +260,7 @@ async def _best_part(
             whole[moment] = new[moment] = await wish.look(moment)
         if whole[moment].is_wrong or whole[moment].is_harmful:
             return at, proof
-    return None if wish.may_be_whole else found
+    return None if wish.may_be_whole and not must_be_cropped else found
 
 
 async def _prove(wish: Wish, path: Path, start: float, length: float, **asking: Any) -> Proof:

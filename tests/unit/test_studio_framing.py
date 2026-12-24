@@ -2,19 +2,21 @@
 
 from __future__ import annotations
 
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from salience.studio import film
+from salience.studio import eyes, film
 from salience.studio.edit.editlist import CutShot, Frame
 from salience.studio.edit.measure import facts, looks, small_pictures
 from salience.studio.edit.shots import cut_shot, file_sha256
+from salience.studio.eyes import Look, Seen
 from salience.studio.production import Piece, Take
-from support.studio_bench import media
+from support.studio_bench import bench, media, step
 from support.studio_clips import H264, ffmpeg, needs_ffmpeg
-from support.studio_film import NO, Film, check, judged
+from support.studio_film import GOOD, NO, Film, check, judged
 from support.studio_productions import production, take
 
 WIDE = (1920, 1080)
@@ -41,8 +43,8 @@ async def test_what_no_crop_shows_is_shown_whole(tmp_path: Path, monkeypatch: py
     one = wide(*[(4.0, NOWHERE)] * 4)
     found = await judged(tmp_path, monkeypatch, one)
     assert found.good and framings(found) == ["whole"] * 3
-    # A crop is tried for the first two. Then it is clear that the shot is shown whole, so none is tried any more.
-    assert [looks_in(one, piece)[0] for piece in found.pieces] == [4, 4, 4] and len(one.crops) == 2
+    # A crop is tried for the first. Then it is clear that the shot is shown whole, so none is tried any more.
+    assert [looks_in(one, piece)[0] for piece in found.pieces] == [4, 4, 4] and len(one.crops) == 1
     assert "shown whole" in check(found, "shows_what_was_asked").says
 
 
@@ -50,15 +52,18 @@ async def test_what_no_crop_shows_is_shown_whole(tmp_path: Path, monkeypatch: py
 async def test_a_crop_that_shows_it_is_preferred(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     one = wide((4.0, {}), (4.0, NOWHERE), (4.0, {}))
     found = await judged(tmp_path, monkeypatch, one)
-    assert found.good and framings(found) == ["fill", "whole", "fill"]
+    assert found.good and framings(found) == ["whole"] * 3  # but one shot has one framing
+    one = wide(*[(4.0, {})] * 3)
+    assert framings(await judged(tmp_path, monkeypatch, one)) == ["fill"] * 3
 
 
 @pytest.mark.asyncio
-async def test_a_shot_with_more_than_one_whole_piece_is_shown_whole_throughout(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("nowhere", [0, 1, 2])
+async def test_a_shot_with_one_whole_piece_is_shown_whole_throughout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, nowhere: int
 ) -> None:
     monkeypatch.setattr(film, "change", lambda one, other: 0.0)  # in their order
-    one = wide((4.0, {}), (4.0, NOWHERE), (4.0, NOWHERE))
+    one = wide(*[(4.0, NOWHERE if at == nowhere else {}) for at in range(3)])
     found = await judged(tmp_path, monkeypatch, one)
     assert found.good and framings(found) == ["whole"] * 3
     # What was only proved as cropped is proved whole before it is shown so.
@@ -74,6 +79,77 @@ async def test_a_cropped_piece_that_is_wrong_when_shown_whole_is_left_out(
     one = wide((4.0, lettered), (4.0, NOWHERE), (4.0, NOWHERE), (4.0, NOWHERE))
     found = await judged(tmp_path, monkeypatch, one)
     assert found.good and [one.scene(piece.start_seconds) for piece in found.pieces] == [1, 2, 3]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad", [{"overlay": "seen"}, {"harm": "seen"}, {"made": "drawn", "matches": True}])
+async def test_what_a_crop_showed_counts_however_the_piece_is_framed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bad: dict[str, Any]
+) -> None:
+    """All that a crop shows is in the whole picture too, where a small mark is easier to miss."""
+    one = wide(*[(4.0, NOWHERE | {"in_crop": bad})] * 4)
+    found = await judged(tmp_path, monkeypatch, one)
+    assert not found.good and found.pieces == ()
+    # It is refused before the whole picture is tried.
+    assert len(one.asked) == len(one.crops)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fails", ["whole", "limit"])
+async def test_a_shot_that_was_found_is_not_lost_while_it_is_turned_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fails: str
+) -> None:
+    monkeypatch.setattr(film, "change", lambda one, other: 0.0)
+    cropped = {"stands_at": 0.5}
+    if fails == "whole":  # beside the crop the eye sees something else, from the second look at the whole picture on
+        cropped |= {"after_the_first": NO}
+    one = wide((4.0, cropped), (4.0, NOWHERE), (4.0, cropped))
+    # The three pieces take 5, 5 and 4 pictures. One more is left for turning the first of them whole.
+    looked = {"shot:arm": 60 - 15} if fails == "limit" else {}
+    found = await judged(tmp_path, monkeypatch, one, looked=looked)
+    assert found.good and sorted(framings(found)) == (
+        ["fill", "fill", "whole"] if fails == "whole" else ["fill", "whole", "whole"]
+    )
+    # Then it changes only once, though the pieces are not in the order of the film.
+    assert sum(a != b for a, b in pairwise(framings(found))) == 1
+    assert {one.scene(piece.start_seconds) for piece in found.pieces} == {0, 1, 2}
+
+
+@pytest.mark.asyncio
+async def test_no_picture_is_asked_about_twice(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The stand-in eye refuses to be asked twice, whatever is cut off and proved again."""
+    for tenths in range(0, 49, 3):
+        for width in (3, 7, 12):
+            spell = {"wrong_at": [(tenths / 10, (tenths + width) / 10)]}
+            for kind in ({}, NOWHERE, {"stands_at": lambda into: 0.5 if into < 2.4 else 0.95}):
+                for decides in (False, True):
+                    one = wide(*[(4.9, spell | kind)] * 5, not_judged=3)
+                    found = await judged(tmp_path, monkeypatch, one, decides=decides)
+                    for piece in found.pieces:
+                        inside = [at for at in one.asked if 0 <= at - piece.start_seconds <= piece.seconds]
+                        assert len({round(at, 1) for at in inside}) == len(inside)
+
+
+@pytest.mark.asyncio
+async def test_a_known_picture_is_not_asked_about_in_the_place_of_another(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When the eye will not judge the first ones, others take their place, and one of those can be known already."""
+    asked: list[float] = []
+
+    async def pictures(_: Any, path: Path, moments: list[float], to: Path) -> list[Path]:
+        asked.extend(moments)
+        return [Path("/one")]
+
+    async def look(*_: Any, **__: Any) -> Look:
+        return Look(Seen.model_validate(GOOD | {"judged": False, "matches": False}), None)
+
+    monkeypatch.setattr(eyes, "pictures", pictures)
+    monkeypatch.setattr(eyes, "look_at", look)
+    at = step(bench(tmp_path, []), production())
+    known, before = {0.8: Seen.model_validate(GOOD)}, (1.6, 3.5)
+    await eyes.prove(at, production(), Path("/film"), 0, 4, "x", tmp_path, known=known, asked_before=before)
+    assert not {0.8, 1.6, 3.5} & {round(one, 2) for one in asked} and len(set(asked)) == len(asked) >= 4
 
 
 @pytest.mark.asyncio
@@ -97,7 +173,7 @@ async def test_what_fades_in_does_not_cost_the_crop(tmp_path: Path, monkeypatch:
 async def test_what_leaves_the_crop_is_shown_whole(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     leaves = {"stands_at": lambda into: 0.5 if into < 2.4 else 0.95}
     found = await judged(tmp_path, monkeypatch, wide((4.0, leaves), (4.0, {}), (4.0, {})))
-    assert found.good and framings(found) == ["whole", "fill", "fill"] and found.pieces[0].seconds > 3.8
+    assert found.good and framings(found) == ["whole"] * 3 and found.pieces[0].seconds > 3.8
 
 
 @pytest.mark.asyncio
@@ -108,7 +184,7 @@ async def test_one_crop_without_the_wish_is_enough_to_leave_the_crop(
     one = wide(*[(4.0, middle_only)] * 4)
     found = await judged(tmp_path, monkeypatch, one)
     assert found.good and framings(found) == ["whole"] * 3
-    assert [looks_in(one, piece) for piece in found.pieces][:1] == [(4, 2)] and len(one.crops) == 4
+    assert sorted(looks_in(one, piece) for piece in found.pieces) == [(4, 0), (4, 0), (4, 2)]
 
 
 @pytest.mark.asyncio

@@ -148,6 +148,32 @@ async def test_pieces_are_counted_as_the_video_shows_them(tmp_path: Path, monkey
     assert "Piece 2:" in check(found, "moves_by_itself").says and "Piece 3:" not in str(found.checks)
 
 
+async def test_a_slow_dissolve_is_in_no_piece(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fades = ((3.5, 4.6), (8.4, 9.5))
+    one = Film([(4.0, {}), (5.0, {}), (6.0, {})], dissolves=fades)
+    found = await judged(tmp_path, monkeypatch, one)
+    assert found.good and len(found.pieces) >= 3
+    for piece in found.pieces:
+        ends = piece.start_seconds + piece.seconds
+        assert all(ends <= begins or piece.start_seconds >= stops for begins, stops in fades)
+    # So also in a short shot.
+    short = await judged(tmp_path, monkeypatch, Film([(8.0, {})], dissolves=((3.0, 4.0),)), seconds=3.5)
+    assert short.good and short.start_seconds >= 4.0
+
+
+async def test_a_look_that_ended_at_a_limit_is_no_clear_no(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def status(one: Film, **more: Any) -> str:
+        return check(await judged(tmp_path, monkeypatch, one, **more), "shows_what_was_asked").status
+
+    assert await status(Film([(4.0, NO)] * 5)) == "fail"  # all of it was looked at
+    assert await status(Film([(4.0, NO)] * 20)) == "not_checked"  # eight in vain
+    assert await status(Film([(4.0, NO)] * 5), looked={"shot:arm": 58}) == "not_checked"
+    assert await status(Film([(8.0, NO)]), looked={"shot:arm": 58}, seconds=4.0) == "not_checked"
+    assert await status(Film([(4.0, {}), (4.0, {"by_itself": 0.001})])) == "not_checked"  # nothing shows something else
+    monkeypatch.setattr(film, "_MOST_PICTURES", 3)
+    assert await status(Film([(4.0, NO)] * 5)) == "not_checked"
+
+
 async def test_what_comes_right_after_a_good_piece_is_tried_first(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

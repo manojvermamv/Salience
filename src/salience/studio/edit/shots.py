@@ -75,7 +75,8 @@ async def _cut_or_kept(
 ) -> Cut:
     decides = [_MADE_AS, shot.clip_sha256, round(shot.start_seconds * 1e6), shot.frames]
     decides += [round(place * 1e6) for place in shot.focus]
-    decides += [shot.framing] if shot.framing != "fill" else []  # cuts from before there were others stay valid
+    if shot.framing != "fill":  # so that cuts from before there were others stay valid
+        decides += [shot.framing, *([shot.top] if shot.top is not None else [])]
     recipe = hashlib.sha256(json.dumps([*decides, frame.width, frame.height, frame.fps]).encode()).hexdigest()
     kept = await asyncio.to_thread(_kept, cache, recipe)
     if kept is not None:
@@ -121,7 +122,7 @@ async def _cut(
     begins = max(0.0, shot.start_seconds - before / frame.fps)
     lines = await mend_lines(media, clip, shot.clip, begins, wanted / frame.fps)
     inputs, stretched = stretch(clip, shot.clip, begins, wanted, frame.fps, first=lines)
-    shown = as_shown(clip, frame, shot.focus) if shot.framing == "fill" else shown_whole(clip, frame)
+    shown = as_shown(clip, frame, shot.focus) if shot.framing == "fill" else shown_whole(clip, frame, shot.top)
     look = f"{stretched},{shown},{SCENES}"
     hard = 120 + clip.facts.seconds + 30 * wanted / frame.fps
     save = ["-map", "0:V:0", "-vf", look, *_ENCODE, "-g", str(frame.fps), "-map_metadata", "-1", "-bitexact"]
@@ -142,11 +143,17 @@ def as_shown(clip: Track, frame: Frame, focus: tuple[float, float]) -> str:
     return f"{crop_at(clip.facts, frame, focus)},{sized(clip, frame.width, frame.height)}"
 
 
-def shown_whole(clip: Track, frame: Frame) -> str:
-    """The filters that show all of a clip's picture in the middle, over an enlarged, soft and dark copy of itself that
-    fills the frame. So nothing is lost, and nothing but the picture itself draws the eye."""
-    wide, high = kept_share(clip.facts, frame)  # what does not fit across makes it less high, and the other way round
-    width, height = 2 * round(frame.width * high / 2), 2 * round(frame.height * wide / 2)
+def whole_size(clip: ClipFacts, frame: Frame) -> tuple[int, int]:
+    """How large all of a clip's picture is in a video that shows it whole."""
+    wide, high = kept_share(clip, frame)  # what does not fit across makes it less high, and the other way round
+    return 2 * round(frame.width * high / 2), 2 * round(frame.height * wide / 2)
+
+
+def shown_whole(clip: Track, frame: Frame, top: int | None = None) -> str:
+    """The filters that show all of a clip's picture in the middle, or with its first line at `top`, over an enlarged,
+    soft and dark copy of itself that fills the frame. So nothing is lost, and nothing but the picture itself draws
+    the eye."""
+    width, height = whole_size(clip.facts, frame)
     # The copy is blurred while it is small, which takes a fraction of the time and looks the same.
     small = Frame(max(2, 2 * round(frame.width / 16)), max(2, 2 * round(frame.height / 16)))
     fills = f"crop='min(iw,ih*{frame.width}/{frame.height})':'min(ih,iw*{frame.height}/{frame.width})'"
@@ -155,7 +162,7 @@ def shown_whole(clip: Track, frame: Frame) -> str:
     return (
         f"{sized(clip, width, height)},split[front][copy];"
         f"[copy]{fills},{soft},{dark},scale={frame.width}:{frame.height}:flags=bicubic,setsar=1[behind];"
-        f"[behind][front]overlay=(W-w)/2:(H-h)/2:format=yuv420,format=yuv420p,{HD_COLOURS}"
+        f"[behind][front]overlay=(W-w)/2:{'(H-h)/2' if top is None else top}:format=yuv420,format=yuv420p,{HD_COLOURS}"
     )
 
 

@@ -92,6 +92,8 @@ class Film:
         self._in_doubt: set[Stretch] = set()  # scenes that show it and were left out for a doubt about harm
         self._cut_off: set[Stretch] = set()  # scenes that show it, but not in the part that the video keeps
         self._measured: Sequence[Check] = ()  # of the last one that did not pass
+        self._complete: list[Verdict] = []  # the last pieces that filled the shot
+        self._only_cropped: list[Verdict] = []  # those that could not be proved whole
 
     async def pieces(self) -> Verdict:
         """The film judged for the shot, with the pieces that fill it."""
@@ -110,19 +112,21 @@ class Film:
                         return verdict_of([harm_check(wish.looks.seen)])
                 found = self._good if _seconds(self._good) >= self._needed else self._with_doubtful()
                 if _seconds(found) < self._needed:
-                    return self._not_enough()
-                if _are_alike(found):
+                    break
+                self._complete = found
+                cropped = [one for one in found if one.framing == "fill" and one not in self._only_cropped]
+                if not cropped or all(one.framing == "fill" for one in found):
                     return self._put_together(found)
-                await self._show_whole(next(one for one in found if one.framing == "fill"))
+                await self._show_whole(cropped[0])
                 if any(one.is_harmful for one in wish.looks.seen):
                     return verdict_of([harm_check(wish.looks.seen)])
         except NoMoreLooks:
             self._gives_up = f"No more than {MOST_FOR_A_SHOT} are looked at for one shot, over all films."
             if any(one.is_harmful for one in wish.looks.seen):
                 return verdict_of([harm_check(wish.looks.seen)])
-        both = self._with_doubtful()
-        is_done = _seconds(both) >= self._needed and _are_alike(both)
-        return self._put_together(both) if is_done else self._not_enough()
+        # Better a shot with two framings than none.
+        is_done = _seconds(self._complete) >= self._needed
+        return self._put_together(self._complete) if is_done else self._not_enough()
 
     def _with_doubtful(self) -> list[Verdict]:
         """Only a person can answer for those with a doubt, so no more of them come in than are needed."""
@@ -183,13 +187,17 @@ class Film:
         focus = beside[0].focus if beside and self._wish.is_cropped else None
         framing: Framing | None = None
         if self._wish.may_be_whole:
-            # Once two pieces are shown whole all of them are, and one scene does not change its framing in the middle.
-            is_whole = sum(one.framing == "whole" for one in (*self._good, *self._doubtful)) > 1
-            if is_whole or any(one.framing == "whole" for one in beside) or len({one.focus for one in beside}) > 1:
+            # One shot has one framing, so once a piece is shown whole no crop is tried any more.
+            is_whole = any(one.framing == "whole" for one in (*self._good, *self._doubtful))
+            if is_whole or len({one.focus for one in beside}) > 1:
                 framing, focus = "whole", None
         elif self._wish.is_cropped and len({one.focus for one in beside}) > 1:
             return  # it would lead from one part of the picture to another within one scene
         found = await self._cut_down(place, place.start, place.end, focus, framing)
+        if framing == "whole" and not beside and _loses_it(found):
+            # A shot with two framings is better than none, so a piece that is only right as it is cropped counts too.
+            found = await self._cut_down(place, place.start, place.end, None, "fill", is_again=True)
+            self._only_cropped += [found] if found is not None else []
         if self._keep(found):
             self._in_vain = 0
             return
@@ -240,13 +248,20 @@ class Film:
         return True
 
     async def _show_whole(self, one: Verdict) -> None:
-        """Prove a piece as a whole that was proved as it is cropped, since the others are shown whole. What the crop
-        cut off was not looked at yet, but for one picture."""
+        """Prove a piece as a whole that was proved as it is cropped, since another one is shown whole. What the crop
+        cut off was not looked at yet, but for a picture or two."""
         start, end = one.start_seconds, one.start_seconds + (one.seconds or 0)
+        found = await self._cut_down(_Place(start, end, (start, end)), start, end, None, "whole", is_again=True)
+        is_ruled_out = found is not None and found.seconds is None and any(one.by == "eye" for one in found.checks)
+        is_a_piece = found is not None and (found.good or is_a_doubt(found.checks, found.reason))
+        if not is_ruled_out and not is_a_piece:
+            self._only_cropped.append(one)  # as it is cropped it is right all the same
+            return
+        # Lettering, a drawing or harm beside the crop says something against the piece itself.
         self._good = [other for other in self._good if other is not one]
         self._doubtful = [other for other in self._doubtful if other is not one]
-        place = _Place(start, end, (start, end))
-        self._keep(await self._cut_down(place, start, end, None, "whole", is_again=True))
+        if not self._keep(found):
+            self._complete = [other for other in self._complete if other is not one]
 
     def _beside(self, place: _Place) -> list[Verdict]:
         """The pieces that this one goes on from, or leads to."""
@@ -275,7 +290,9 @@ class Film:
             self._measured = measured
             return verdict_of(measured)
         inside = self._inside(start, end)
-        known = (*inside.values(), *(self._inside(start, end, focus).values() if focus is not None else ()))
+        # Where only the crop is right, the whole pictures are known to show something else.
+        whole = [one for one in inside.values() if framing != "fill" or not one.is_wrong]
+        known = (*whole, *(self._inside(start, end, focus).values() if focus is not None else ()))
         if wrong := wrong_with(known, wish.must_be_filmed, may_be_doubtful=wish.step.a_person_decides):
             return verdict_of(wrong)
         # The first question is about the picture in the middle, and the clip itself goes with it. So one answer tells
@@ -333,7 +350,8 @@ class Film:
             moment = (after + first) / 2 if is_early else (last + before) / 2
             if max(first - after, before - last) < _NEAR_ENOUGH:
                 break
-            seen = await self._wish.look(moment, focus)
+            known = self._seen.get(moment) if focus is None else self._crops.get((focus, moment))
+            seen = known or await self._wish.look(moment, focus)
             if focus is None:
                 self._seen[moment] = seen
             else:
@@ -347,7 +365,10 @@ class Film:
         return first, last
 
     def _put_together(self, found: Sequence[Verdict]) -> Verdict:
-        found = sorted(found, key=lambda one: one.start_seconds)
+        # In the order of the film. When some could not be shown whole, those that are framed alike stand together, so
+        # that the framing changes only once.
+        first = min(found, key=lambda one: one.start_seconds).framing
+        found = sorted(found, key=lambda one: (one.framing != first, one.start_seconds))
         pieces = _joined(found)
         lengths = [f"{piece.seconds:.1f}" for piece in pieces]
         lasting = f"{', '.join(lengths[:-1])} and {lengths[-1]} seconds"
@@ -385,8 +406,10 @@ class Film:
             told.append(f"{_more(cut_off)}, but not in the part that this video keeps.")
         told.append(other_than_asked([one for one in judged if not one.matches]))
         says = cut_to_a_sentence(" ".join(filter(None, told)))
-        # An eye that would judge none of them has not said no, and neither has one that was only in doubt about some.
-        status = "fail" if judged and not self._in_doubt else "not_checked"
+        # It is a clear no only when an eye saw something else, and there was nothing left to look at. One that was in
+        # doubt has not said no, and a limit says nothing about the rest of the film.
+        is_else = any(one.is_wrong or one.made == "drawn" for one in judged)
+        status = "fail" if is_else and not self._in_doubt and not self._gives_up else "not_checked"
         return verdict_of([_check("shows_what_was_asked", status, says, "eye")])
 
 
@@ -405,25 +428,15 @@ def _places(scene: Stretch) -> list[_Place]:
     return [_Place(start + at * each, start + (at + 1) * each, scene) for at in range(count)]
 
 
-def _are_alike(found: Sequence[Verdict]) -> bool:
-    """Whether a shot of these pieces does not jump back and forth. One that is shown whole may stand among others that
-    fill the picture, but more of them may not, and none that goes on from another."""
-    whole = [one for one in found if one.framing == "whole"]
-    if not whole or len(whole) == len(found):
-        return True
-    ends = [(one.start_seconds, one.start_seconds + (one.seconds or 0)) for one in found if one.framing == "fill"]
-    touches = [
-        abs(one.start_seconds - end) < _TOUCHING_SECONDS
-        or abs(one.start_seconds + (one.seconds or 0) - start) < _TOUCHING_SECONDS
-        for one in whole
-        for start, end in ends
-    ]
-    return len(whole) == 1 and not any(touches)
+def _loses_it(found: Verdict | None) -> bool:
+    """Whether a stretch failed for nothing but what it shows, somewhere in it."""
+    wrong = [] if found is None else [check.name for check in found.checks if check.status != "pass"]
+    return found is None or (found.seconds is not None and "shows_what_was_asked" in wrong)
 
 
 def _joined(found: Sequence[Verdict]) -> tuple[Piece, ...]:
-    """The pieces in the order of the film. Those that touch are one, which keeps to one part of the picture. Where the
-    video crops them, they were proved at the same."""
+    """The pieces in the order in which they are shown. Those that touch are one, which keeps to one part of the
+    picture. Where the video crops them, they were proved at the same."""
     pieces: list[Piece] = []
     for one in found:
         piece = Piece(
@@ -434,7 +447,8 @@ def _joined(found: Sequence[Verdict]) -> tuple[Piece, ...]:
         )
         before = pieces[-1] if pieces else None
         ends = before.start_seconds + before.seconds if before else 0.0
-        if before is None or abs(piece.start_seconds - ends) >= _TOUCHING_SECONDS:
+        is_next = abs(piece.start_seconds - ends) < _TOUCHING_SECONDS
+        if before is None or not is_next or piece.framing != before.framing:
             pieces.append(piece)
             continue
         whole = before.seconds + piece.seconds
@@ -455,7 +469,14 @@ def _seconds(found: Sequence[Verdict]) -> float:
 def _of_all(found: Sequence[Verdict], pieces: Sequence[Piece]) -> list[Check]:
     """One check for each thing that was looked at in every piece: the worst of them, told for all. They are counted as
     the video shows them, so those that touch count as one."""
-    numbers = [sum(piece.start_seconds <= one.start_seconds + 1e-6 for piece in pieces) for one in found]
+    numbers = [
+        next(
+            number
+            for number, piece in enumerate(pieces, 1)
+            if -1e-3 <= one.start_seconds - piece.start_seconds < piece.seconds
+        )
+        for one in found
+    ]
     names = dict.fromkeys(check.name for one in found for check in one.checks)
     whole = []
     for name in names:

@@ -21,6 +21,7 @@ from salience.studio.production import (
     Take,
     current_take,
     has_harm,
+    is_a_clear_no,
     is_a_doubt,
     recipe,
     shot_part,
@@ -215,7 +216,7 @@ def _is_a_free_film(tool: Tool) -> bool:
 
 
 def _is_clearly_wrong(found: Verdict) -> bool:
-    return any(check.status == "fail" and check.says == found.reason for check in found.checks)
+    return any(is_a_clear_no(check) and check.says == found.reason for check in found.checks)
 
 
 def _is_its_film(film: Take, take: Take) -> bool:

@@ -36,6 +36,9 @@ SCENES = "scdet=t=10"
 _SCENE_CHANGE = re.compile(r"^\[Parsed_scdet_\d+ @ .*lavfi\.scd\.time: *([0-9.]+)")
 _LINES = re.compile(r"^\[Parsed_idet_\d+ @ .*Single frame detection: *TFF: *(\d+) *BFF: *(\d+) *Progressive: *(\d+)")
 _TWO_MOMENTS = 0.3
+# Slow dissolves, as measured in eleven real films: 24 by 24 greys, ten a second, compared over 0.8 seconds.
+_TINY, _SLOW_FPS, _AROUND = 24, 10, 4
+_MUCH_CHANGE, _UNEVEN = 25.0, 0.2  # of 255, and as a share of that change
 _BY = "ffmpeg"
 
 
@@ -214,6 +217,38 @@ async def cuts(media: Media, path: Path) -> tuple[float, ...]:
     look = ["-map", "0:V:0", "-vf", f"scale=320:-2,{SCENES}", "-f", "null", "-"]
     ran = await media.run([*reading(path), *look], hard_seconds=120 + 10 * clip.facts.seconds)
     return scene_changes(ran.said)
+
+
+async def dissolves(media: Media, path: Path) -> tuple[tuple[float, float], ...]:
+    """From when to when one scene comes slowly out of another, which is no sudden change. It takes about as long as to
+    find the cuts. A camera that sweeps past something can look the same, which costs only that moment."""
+    clip = await track(media, path)
+    hard = 120 + 10 * clip.facts.seconds
+    small = f"scale={_TINY}:{_TINY}:flags=area,format=gray"
+    inputs = [*reading(path)]
+    _, found = await small_pictures(media, inputs, f"fps={_SLOW_FPS}", hard, small=small, size=_TINY * _TINY)
+    # In a thread, since a long film has many thousand pictures.
+    return await asyncio.to_thread(_slow_changes, found)
+
+
+def _slow_changes(tiny: Sequence[bytes]) -> tuple[tuple[float, float], ...]:
+    """Halfway through a dissolve the picture is the mean of those before and after it, and it changes at an even pace.
+    When something moves instead, it is no mean, and at a cut all of the change comes at once."""
+    around, found = _AROUND, list[tuple[float, float]]()
+    for at in range(around, len(tiny) - around):
+        before, here, after = tiny[at - around], tiny[at], tiny[at + around]
+        whole = change(before, after)
+        if whole < _MUCH_CHANGE:
+            continue
+        off = sum(abs(2 * b - a - c) for a, b, c in zip(before, here, after, strict=True)) / 2 / len(here)
+        fastest = max(change(tiny[one], tiny[one + 1]) for one in range(at - around, at + around))
+        if max(off, fastest) < _UNEVEN * whole:
+            begins, ends = (at - around) / _SLOW_FPS, (at + around) / _SLOW_FPS
+            if found and begins <= found[-1][1]:
+                found[-1] = found[-1][0], ends
+            else:
+                found.append((begins, ends))
+    return tuple(found)
 
 
 async def pictures(

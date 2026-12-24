@@ -19,9 +19,10 @@ from salience.studio.edit.master import clear_unused, render_master
 from salience.studio.eyes import forget_old_answers
 from salience.studio.files import FileLost, NoRoom
 from salience.studio.jobs import part_name
-from salience.studio.lettering import DRAWN, Shown, drawn_in, letter
+from salience.studio.lettering import DRAWN, drawn_in, letter
 from salience.studio.orders import made_already, show_the_same
 from salience.studio.pieces import shared_out
+from salience.studio.placing import arranged
 from salience.studio.production import MUSIC, Production, Render, Take, current_take, line_part, shot_part
 from salience.studio.rights import credits_of, used_takes
 from salience.studio.shoot import seconds_of
@@ -104,7 +105,8 @@ async def edit(step: Step) -> Render:
         try:
             await step.pulse.doing("Putting the video together.")
             shown = await letter(step, assembly.video, assembly.captions, _frame(assembly.video), folder)
-            render = render or await _made(step, assembly, shown, folder)
+            whole, shown = await arranged(step.media, await edit_list(step, assembly, folder), shown, folder)
+            render = render or await _made(step, assembly, whole, folder)
             await step.pulse.doing("Looking whether the lettering is in the video.")
             drawn = await drawn_in(step, await step.kept_file(render.file_sha256), shown, folder)
         except (EditFailed, NoRoom) as error:
@@ -112,10 +114,8 @@ async def edit(step: Step) -> Render:
     return await step.store.render_checked(render.render_id, (*render.checks, drawn))
 
 
-async def _made(step: Step, assembly: Assembly, shown: Sequence[Shown], folder: Path) -> Render:
+async def _made(step: Step, assembly: Assembly, whole: EditList, folder: Path) -> Render:
     video = assembly.video
-    plain = await edit_list(step, assembly, folder)
-    whole = EditList(plain.frame, plain.shots, plain.speech, plain.music, tuple(one.piece for one in shown))
     out = folder / "video.mp4"
     await step.pulse.doing("Putting the video together.")
     made = await render_master(step.media, whole, out, _cuts(step), on_progress=lambda _: step.pulse.moved())

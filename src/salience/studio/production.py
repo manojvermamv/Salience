@@ -439,13 +439,20 @@ def notes_on_harm(production: Production, used: Mapping[str, Take], takes: Seque
     ]
 
 
+def is_a_clear_no(check: Check) -> bool:
+    """Whether an eye said that a picture shows something else, is drawn, or has harm in it. A look that ended at a
+    limit, and what was only measured, say no such thing."""
+    is_told = check.name in ("shows_what_was_asked", "is_filmed", NOBODY_IS_HARMED)
+    return is_told and check.by == "eye" and check.status == "fail" and check.says != HARM_IN_DOUBT
+
+
 def was_turned_down(take: Take, takes: Sequence[Take]) -> bool:
     """Whether a later look at the same file, for the same wish, ended in a clear no. `takes` are in the order in which
     they were claimed."""
     later = takes[next((at for at, one in enumerate(takes, 1) if one.take_id == take.take_id), len(takes)) :]
     wish = (take.part, take.recipe, take.file_sha256)
     return any(
-        check.status == "fail" and check.says != HARM_IN_DOUBT
+        is_a_clear_no(check)
         for one in later
         if (one.part, one.recipe, one.file_sha256) == wish and one.state == "refused"
         for check in one.checks

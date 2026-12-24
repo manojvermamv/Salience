@@ -10,7 +10,7 @@ from salience.studio.bench import Step
 from salience.studio.contracts import Check, Job
 from salience.studio.edit.editlist import frame_for
 from salience.studio.edit.ffmpeg import FileRefused
-from salience.studio.edit.measure import check_clip, cuts, facts
+from salience.studio.edit.measure import check_clip, cuts, dissolves, facts
 from salience.studio.edit.shots import kept_share
 from salience.studio.eyes import (
     MOST_FOR_A_SHOT,
@@ -130,6 +130,7 @@ async def _found(
 ) -> Verdict:
     step, path, is_made = wish.step, wish.path, wish.made_by is not None
     changes, lasts = await cuts(step.media, path), (await facts(step.media, path)).seconds
+    slow = () if is_made else await dissolves(step.media, path)
     # Pieces cannot fill a very long shot, but one unbroken scene can.
     missing = needed - sum(one.seconds or 0 for one in kept)
     is_too_long = missing > (MOST_PIECES - len(kept)) * LONGEST_PIECE
@@ -137,8 +138,8 @@ async def _found(
     least = SHORTEST_PIECE if in_pieces else needed
     if in_pieces:
         taken = [*taken, *((one.start_seconds, one.start_seconds + (one.seconds or 0)) for one in kept)]
-    scenes = scenes_of(changes, lasts, least, taken)
-    if not scenes and taken and not kept and scenes_of(changes, lasts, least):
+    scenes = scenes_of(changes, lasts, least, [*taken, *slow])
+    if not scenes and taken and not kept and scenes_of(changes, lasts, least, slow):
         return Verdict(False, ELSEWHERE)
     if not scenes and not is_made and is_too_long:
         says = (
@@ -153,7 +154,8 @@ async def _found(
     except NoMoreLooks:
         if any(one.is_harmful for one in wish.looks.seen):
             return verdict_of([harm_check(wish.looks.seen)])
-        return _bad("shows_what_was_asked", f"No more than {MOST_FOR_A_SHOT} pictures are looked at for one shot.")
+        says = f"No more than {MOST_FOR_A_SHOT} pictures are looked at for one shot, so it is not known what it shows."
+        return verdict_of([Check(name="shows_what_was_asked", status="not_checked", says=says, by="eye")])
 
 
 async def _one_stretch(wish: Wish, needed: float, scenes: Sequence[tuple[float, float]]) -> Verdict:
