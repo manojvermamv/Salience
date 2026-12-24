@@ -87,7 +87,7 @@ class CyclePosts:
         return tuple(row for row in self.rows if row.state in _MAY_BE_THERE)
 
     @property
-    def only_planned(self) -> bool:
+    def some_planned(self) -> bool:
         """Whether some post was not sent yet, so that a yes is still needed for it."""
         return any(row.state == "planned" for row in self.rows)
 

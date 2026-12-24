@@ -269,8 +269,10 @@ class Posting:
             return Problems((str(broken),), passing=True)
         except TimeoutError:
             return Problems((f"{name} did not answer in time.",), passing=True)
-        except ValueError as missing:  # a file of the post, as a sentence
-            return Problems((str(missing),))
+        except Exception as error:
+            # Only the type: the text of an error can hold an address or a key.
+            logger.error("Looking at a post for a place had a fault of its own (%s).", type(error).__name__)
+            return Problems((f"{name} could not be checked because of a fault in this system.",))
         if usable.problem is not None or usable.account is None:
             return Problems(
                 (usable.problem or f"{name} does not say as whom it posts.",), passing=usable.cause == "passing"

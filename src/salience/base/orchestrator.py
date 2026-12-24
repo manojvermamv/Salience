@@ -24,7 +24,7 @@ from salience.api.dependencies import (
     research_relevance,
 )
 from salience.base import choices, going_out, policy, post_words, spending, videos
-from salience.base.approvals import ApprovalService, apply_claim_decision
+from salience.base.approvals import ApprovalService, apply_claim_decision, publish_rule
 from salience.base.budgets import (
     BudgetPort,
     CycleBudget,
@@ -1292,17 +1292,27 @@ class Orchestrator:
         """
         if self._posting is None:
             return self._held(cycle, data, NO_PLACES)
-        spec = goal.spec
-        approval_id = data.get("publish_approval_id")
-        request = await self._store.get_approval(approval_id) if approval_id else None
-        approver = policy.approver_for(spec.mode, "publish", spec.overrides)
-        if request is None or approver is None or not going_out.is_enough(request, approver):
-            # The mode can have become stricter since the yes. What was sent by then is waited for all the same.
-            if "post_ids" not in data or (await self._posting.standing(goal, cycle.cycle_id)).only_planned:
+        allowed = await self._allowed_posts(goal, data)
+        if "post_ids" not in data:
+            if allowed is None:
                 return self._ask_anew(cycle, data, NOT_ALLOWED_YET)
-        elif "post_ids" not in data and is_about_posts(request.subject):
-            return await self._plan_posts(cycle, goal, data, request.subject, self._posting)
-        return self._after_posts(cycle, data, await self._posting.standing(goal, cycle.cycle_id))
+            return await self._plan_posts(cycle, goal, data, allowed, self._posting)
+        posts = await self._posting.standing(goal, cycle.cycle_id)
+        if allowed is None and posts.some_planned:
+            # The mode has become stricter since the yes. What was sent by then is waited for all the same.
+            return self._ask_anew(cycle, data, NOT_ALLOWED_YET)
+        return self._after_posts(cycle, data, posts)
+
+    async def _allowed_posts(self, goal: Goal, data: CycleData) -> PostSubject | None:
+        """What the yes was for, as long as it is one that the goal's mode asks for now."""
+        spec, approval_id = goal.spec, data.get("publish_approval_id")
+        if not approval_id:
+            return None
+        request = await self._store.get_approval(approval_id)
+        approver = policy.approver_for(spec.mode, "publish", spec.overrides)
+        if approver is None or not going_out.is_enough(request, approver) or not is_about_posts(request.subject):
+            return None
+        return request.subject if publish_rule(spec, request.subject) is None else None
 
     async def _plan_posts(
         self, cycle: Cycle, goal: Goal, data: CycleData, subject: PostSubject, posting: PostingPort
@@ -1420,27 +1430,42 @@ class Orchestrator:
         after all."""
         if self._posting is None:
             return 0
-        moved = 0
         try:
-            for cycle_id in await self._posting.held_cycles():
+            held = await self._posting.held_cycles()
+        except Exception:
+            logger.exception("Listing the cycles that are held for their posts failed")
+            return 0
+        moved = 0
+        for cycle_id in held:
+            try:
                 before = await self._store.get_cycle(cycle_id)
                 moved += (await self.posts_moved(cycle_id)).revision != before.revision
-        except Exception:
-            logger.exception("Looking after cycles that are held for their posts failed")
+            except Exception:
+                logger.exception("Looking after the posts of cycle %s failed", cycle_id)
         return moved
 
     async def posts_moved(self, cycle_id: str) -> Cycle:
-        """Look again at a cycle that is held for its posts. Any other cycle is left alone."""
+        """Look again at a cycle that is held at the step that posts. Any other cycle is left alone.
+
+        Its other posts still go out at their times, so what the goal's mode allows now counts here too.
+        """
         async with self._lock(cycle_id):
             cycle = await self._store.get_cycle(cycle_id)
             data = copy.deepcopy(cycle.data)
-            is_held_for_them = cycle.state == "held" and cycle.stage == "publication" and "post_ids" in data
-            if self._posting is None or not is_held_for_them or "posts_hold" not in data:
+            is_held_with_posts = cycle.state == "held" and cycle.stage == "publication" and "post_ids" in data
+            if self._posting is None or not is_held_with_posts:
                 return cycle
             goal = await self._store.get_goal(cycle.goal_id)
             if goal.stopped:
                 return cycle
-            step = self._after_posts(cycle, data, await self._posting.standing(goal, cycle_id))
+            posts = await self._posting.standing(goal, cycle_id)
+            step: Step | None = None
+            if posts.some_planned and self._beyond_mode(cycle, goal, data):
+                step = self._mode_gone(cycle, data, await self._left_by(cycle))
+            elif posts.some_planned and await self._allowed_posts(goal, data) is None:
+                step = self._ask_anew(cycle, data, NOT_ALLOWED_YET)
+            elif "posts_hold" in data:  # otherwise it was parked for another reason, and the owner resumes it
+                step = self._after_posts(cycle, data, posts)
             if step is None:
                 return cycle
             try:

@@ -15,7 +15,7 @@ from salience.posting.sender import Sender
 
 logger = logging.getLogger(__name__)
 
-MOST_AT_ONCE = 4  # rounds of sending that go on beside each other
+MOST_AT_ONCE = 16  # rounds of sending that go on beside each other. Only one with a slow upload lasts
 _READ_EVERY = 15  # intervals: numbers are due in minutes, and the first of them is fair for only six
 
 

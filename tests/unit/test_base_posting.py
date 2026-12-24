@@ -672,6 +672,84 @@ async def test_a_mode_that_now_asks_a_person_does_so_before_the_post_is_sent(tmp
     assert cycle.state == "completed" and own.count("send") == 1
 
 
+LATER = {"place_id": "own-page", "at": "18:00", "time_zone": "UTC"}
+
+
+async def held_with_one_to_come(env: PostingEnv, paper: ScriptedPlace, **fields: Any) -> Cycle:
+    """Held for a question about one post, while another one waits for its time."""
+    paper.now_send(CUT_OFF)
+    paper.now_look(UNKNOWN)
+    cycle = await env.go_on(await env.allowed("autonomous", [LATER, PAPER], **fields))
+    cycle = await env.go_on(cycle, minutes=6)
+    assert cycle.state == "held" and [row.state for row in await env.rows(cycle)] == ["planned", "unknown"]
+    return cycle
+
+
+@pytest.mark.asyncio
+async def test_a_held_cycle_does_not_send_what_the_mode_no_longer_allows(tmp_path: Path) -> None:
+    env, own, paper = two(tmp_path)
+    cycle = await held_with_one_to_come(env, paper)
+    await env.store.set_mode(env.goal_id, "draft", {})
+    await env.orch.tick()
+    cycle = await env.go_on(cycle, hours=6)
+    assert cycle.state == "ended_at_ceiling" and own.count("send") == 0
+    # The open question is not lost with it.
+    assert "It may be on, or on its way to, Paper." in await env.last(cycle)
+    assert [post.state for post in (await env.panic.status(WS)).posts] == ["unknown"]
+
+
+@pytest.mark.asyncio
+async def test_a_held_cycle_asks_again_when_the_mode_became_stricter(tmp_path: Path) -> None:
+    env = PostingEnv(tmp_path, {"own-page": (own := OwnPaper()), "paper": (paper := OwnPaper(place_id="paper", name="Paper"))})
+    cycle = await held_with_one_to_come(env, paper)
+    assert all(one.approver_kind == "auto" for one in await env.store.list_approvals())
+    await env.store.set_mode(env.goal_id, "approval", {})
+    await env.orch.tick()
+    cycle = await env.go_on(cycle, hours=6)
+    assert (cycle.state, cycle.stage) == ("waiting", "publish_gate") and own.count("send") == 0
+
+
+@pytest.mark.asyncio
+async def test_a_goal_put_into_sandbox_mode_sends_nothing_outside_any_more(tmp_path: Path) -> None:
+    env, _, paper = two(tmp_path)
+    cycle = await env.allowed("approval", [{**PAPER, "at": "18:00", "time_zone": "UTC"}])
+    await env.store.set_mode(env.goal_id, "sandbox_publish", {})
+    await env.orch.tick()
+    cycle = await env.go_on(cycle, hours=6)
+    assert (cycle.state, cycle.stage) == ("held", "publish_gate") and paper.count("send") == 0
+    assert "Sandbox mode posts only to places on this computer" in await env.last(cycle)
+
+
+@pytest.mark.asyncio
+async def test_one_faulty_cycle_does_not_keep_other_held_ones_waiting(tmp_path: Path) -> None:
+    env, _, paper = two(tmp_path)
+    first = await held_with_one_to_come(env, paper)
+    second = await held_with_one_to_come(env, paper)
+    paper.now_look(LIVE)
+    await env.posting.sender.look((await env.rows(second))[1].row_id)
+    standing = env.posting.standing
+
+    async def faulty(goal: Any, cycle_id: str) -> Any:
+        if cycle_id == first.cycle_id:
+            raise RuntimeError("a fault")
+        return await standing(goal, cycle_id)
+
+    env.posting.standing = faulty  # type: ignore[method-assign]
+    await env.orch.tick()
+    assert (await env.store.get_cycle(first.cycle_id)).state == "held"
+    assert (await env.store.get_cycle(second.cycle_id)).state == "running"
+
+
+@pytest.mark.asyncio
+async def test_a_fault_in_a_place_is_told_without_its_words(tmp_path: Path) -> None:
+    env, _, paper = two(tmp_path)
+    paper.says = RuntimeError("https://paper.example/?token=secret")
+    cycle = await to_the_gate(env, "approval", [PAPER])
+    assert cycle.state == "held"
+    assert (await env.last(cycle)).startswith("Paper could not be checked because of a fault in this system.")
+    assert "secret" not in str(await env.store.list_events(cycle.cycle_id))
+
+
 @pytest.mark.asyncio
 async def test_a_video_that_is_posted_is_not_changed_until_it_is_taken_down(tmp_path: Path) -> None:
     env, own, _ = two(tmp_path)

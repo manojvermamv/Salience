@@ -298,3 +298,15 @@ def test_what_was_learned_is_told_with_every_choice(here: Here) -> None:
     assert "None of this goal's places gives a number" in here.command("learned", quiet["goal_id"])["note"]
     here.paper.card = here.paper.card.model_copy(update={"judged_by": "likes"})
     assert "Only you can see this goal's posts on Paper" in here.command("learned", quiet["goal_id"])["note"]
+
+
+def test_a_place_that_can_never_work_is_told_when_the_goal_is_made(here: Here) -> None:
+    for path in ("goals", "runs"):
+        for body, why in (
+            (here.body({"place_id": "nowhere"}), "“nowhere” is not set up on this installation"),
+            (here.body(PAPER, mode="sandbox_publish"), "Sandbox mode posts only to places on this computer"),
+        ):
+            answer = here.http.post(f"/v1/base/{path}", json=body)
+            assert answer.status_code == 422 and why in answer.json()["detail"]
+    # A mode that does not post says nothing of it.
+    assert here.http.post("/v1/base/goals", json=here.body({"place_id": "nowhere"}, mode="draft")).status_code == 201

@@ -10,7 +10,7 @@ from typing import Any, ParamSpec, TypeVar
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
-from salience.api.routes.base import _advance_saved, _errors, _id, _runtime, actor, owner_only
+from salience.api.routes.base import _errors, _id, _look_at_posts, _runtime, actor, owner_only
 from salience.base.contracts import Actor
 from salience.base.post_view import learned_view, places_view, post_view
 from salience.base.posting import Posting
@@ -62,9 +62,7 @@ async def _view(request: Request, row: Row) -> dict[str, Any]:
 
 async def _after(request: Request, row: Row) -> dict[str, Any]:
     """The post after a command, once its cycle has taken note of it."""
-    runtime = _runtime(request)
-    await runtime.orchestrator.posts_moved(row.cycle_id)
-    await _advance_saved(runtime, row.cycle_id)
+    await _look_at_posts(_runtime(request), row.cycle_id)
     return await _view(request, await _posting(request).ledger.get(row.row_id))
 
 
