@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 import salience
+from salience.posting.places import BUILT_IN as PLACES
 from salience.studio.contracts import MadeFile, Option, Plan, ShotOrder, ToolBroken
 from salience.studio.program import ProgramTool, _is_the_workers
 from support.studio_tools import write_program
@@ -148,6 +149,13 @@ async def test_a_program_gets_only_the_secrets_its_card_names(tmp_path: Path) ->
     assert "MAKER_KEY" not in for_card
     assert for_check["MAKER_KEY"] == SECRET
     assert not {"OTHER_KEY", "DATABASE_URL"} & (set(for_card) | set(for_check))
+
+
+def test_no_tool_can_ask_for_the_keys_of_a_posting_place() -> None:
+    """With those it could post. A place that is added later is held against this too."""
+    names = {name for place in PLACES.values() for name in place({}).card.secrets}
+    assert {"YOUTUBE_REFRESH_TOKEN", "MASTODON_TOKEN"} <= names
+    assert [name for name in sorted(names) if not _is_the_workers(name, {})] == []
 
 
 @pytest.mark.asyncio
