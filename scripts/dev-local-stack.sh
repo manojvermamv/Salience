@@ -44,7 +44,7 @@ WORKER_RESEARCH="$STATE_DIR/worker-research"
 # there are none. The API is given the same, and what it was given stands in the second file.
 WORKER_STUDIO="$STATE_DIR/worker-studio"
 API_STUDIO="$STATE_DIR/api-studio"
-# Where the running API posts, written when up starts it.
+# Where the running API posts, written when up starts it: its POSTING_PLACES, OWN_PAGE_ADDRESS and OWN_PAGE_DIR.
 API_PLACES="$STATE_DIR/api-places"
 DB_URL_BASE="postgresql+asyncpg://salience:$PG_PASSWORD@127.0.0.1:$PG_PORT"
 
@@ -329,9 +329,25 @@ running_studio_line() {  # what the running worker makes videos with, as recorde
   fi
 }
 
-check_places() {  # a wrong name is told before anything starts, since the API would refuse to
-  export POSTING_PLACES="${POSTING_PLACES:-own-page}" OWN_PAGE_DIR="${OWN_PAGE_DIR:-$STATE_DIR/page}"
-  export OWN_PAGE_ADDRESS="${OWN_PAGE_ADDRESS:-http://127.0.0.1:$API_PORT}"
+posts_at() {  # line of the record: what the API that up started last has there; nothing after down
+  sed -n "$1p" "$API_PLACES" 2>/dev/null || true
+}
+
+check_places() {  # a wrong name, folder or address is told before anything starts, since the API would refuse to
+  # What this shell does not name stays as it was, also when the API has to be started again for another reason.
+  local address folder
+  address="$(posts_at 2)"
+  folder="$(posts_at 3)"
+  POSTING_PLACES="${POSTING_PLACES:-$(posts_at 1)}"
+  export POSTING_PLACES="${POSTING_PLACES:-own-page}"
+  export OWN_PAGE_DIR="${OWN_PAGE_DIR:-${folder:-$STATE_DIR/page}}"
+  export OWN_PAGE_ADDRESS="${OWN_PAGE_ADDRESS:-${address:-http://127.0.0.1:$API_PORT}}"
+  case "$OWN_PAGE_DIR" in /*) ;; *) echo "OWN_PAGE_DIR must be an absolute path" >&2; exit 1 ;; esac
+  case "$OWN_PAGE_ADDRESS" in
+    http://* | https://*) ;;
+    *) echo "OWN_PAGE_ADDRESS must begin with http:// or https://" >&2; exit 1 ;;
+  esac
+  # These two need nothing more. Any other name is looked up as the API will.
   case "$POSTING_PLACES" in own-page | none) return 0 ;; esac
   PYTHONPATH="$REPO/src" "$PY" -c '
 import os, sys
@@ -345,7 +361,7 @@ except ConfigurationError as error:
 }
 
 places_line() {  # where the running API posts, as recorded when up started it
-  local places outside
+  local places outside inside='^own-page$'
   if [ ! -f "$API_PLACES" ]; then
     echo "posting: unknown"
     return 0
@@ -355,7 +371,13 @@ places_line() {  # where the running API posts, as recorded when up started it
     echo "posting: none, so finished videos stay in the studio"
     return 0
   fi
-  outside="$(list_items "$places" | grep -v '^own-page$' | paste -s -d , - | sed 's/,/, /g' || true)"
+  # A page at another address than this computer's is outside too, as salience/posting/places/own_page.py has it.
+  case "$(posts_at 2)/" in
+    http://127.0.0.1[:/]* | http://localhost[:/]* | "http://[::1]"[:/]*) ;;
+    https://127.0.0.1[:/]* | https://localhost[:/]* | "https://[::1]"[:/]*) ;;
+    *) inside='^$' ;;
+  esac
+  outside="$(list_items "$places" | grep -v "$inside" | paste -s -d , - | sed 's/,/, /g' || true)"
   echo "posting: $places ($(sed -n 2p "$API_PLACES")/watch)${outside:+; outside this computer: $outside}"
 }
 
@@ -389,7 +411,10 @@ api_up() {
     STUDIO_TOOLS="$(sed -n 1p "$WORKER_STUDIO")"
     STUDIO_FILES_DIR="$(sed -n 2p "$WORKER_STUDIO")"
   fi
-  printf '%s\n' "${POSTING_PLACES:-none}" "${OWN_PAGE_ADDRESS:-}" >"$API_PLACES"
+  if [ -f "$API_PLACES" ] && [ "$(posts_at 1)" != "${POSTING_PLACES:-none}" ]; then
+    echo "the api posts to other places now: ${POSTING_PLACES:-none} (before: $(posts_at 1))"
+  fi
+  printf '%s\n' "${POSTING_PLACES:-none}" "${OWN_PAGE_ADDRESS:-}" "${OWN_PAGE_DIR:-}" >"$API_PLACES"
   app_env start_proc api "$PY" -m uvicorn salience.api.app:create_configured_app --factory \
     --host 127.0.0.1 --port "$API_PORT" --no-access-log
   printf '%s\n' "$STUDIO_TOOLS" "$STUDIO_FILES_DIR" >"$API_STUDIO"
@@ -405,8 +430,8 @@ up() {
   fi
   chmod 600 "$TOKEN_FILE"
 
-  if owned_pid api >/dev/null && [ -n "${POSTING_PLACES:-}" ]; then
-    echo "api already running; it keeps its places to post until down"
+  if owned_pid api >/dev/null && [ -n "${POSTING_PLACES:-}" ] && [ "$POSTING_PLACES" != "$(posts_at 1)" ]; then
+    echo "api already running; it keeps its places to post until it is started again"
   fi
   check_places
   # Before anything starts, so a refusal leaves nothing running. A running worker keeps the one it has.
