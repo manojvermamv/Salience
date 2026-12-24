@@ -38,6 +38,7 @@ from salience.base.store import (
     NewEvent,
     Notification,
     NotFound,
+    TimetableChanges,
     with_a_timetable,
     with_timetable,
 )
@@ -330,10 +331,10 @@ class PostgresBaseStore(_Postgres):
                 return current
             row = connection.execute(
                 f"""
-                UPDATE base_goals SET stopped = %s, next_start_at = NULL, revision = revision + 1 WHERE id = %s
-                RETURNING {_GOAL_COLUMNS}
+                UPDATE base_goals SET stopped = %s, next_start_at = NULL, revision = revision + 1, terms = terms + %s
+                WHERE id = %s RETURNING {_GOAL_COLUMNS}
                 """,
-                (stopped, goal_id),
+                (stopped, int(stopped), goal_id),
             ).fetchone()
             if stopped:
                 note(connection, current.spec.workspace_id, of_goal_stop(goal_id, who))
@@ -342,11 +343,9 @@ class PostgresBaseStore(_Postgres):
 
         return await self._run(work)
 
-    async def set_timetable(
-        self, goal_id: str, *, every: str | None, at: str | None, time_zone: str | None, month_limit_micros: int | None
-    ) -> Goal:
+    async def set_timetable(self, goal_id: str, changes: TimetableChanges) -> Goal:
         def change(goal: Goal) -> tuple[GoalSpec, str | None, bool]:
-            return with_timetable(goal.spec, every, at, time_zone, month_limit_micros), None, True
+            return with_timetable(goal.spec, changes), None, True
 
         return await self._change_timetable(goal_id, change)
 
@@ -584,8 +583,9 @@ class PostgresBaseStore(_Postgres):
                 UPDATE approval_requests
                 SET status = %(status)s, decided_by = %(by)s, decided_at = clock_timestamp(),
                     decision_reason = %(reason)s, updated_at = clock_timestamp(),
-                    -- What the goal was like when a yes to paying was given is kept with it.
-                    request_context = CASE WHEN effect_type <> 'base.create' THEN request_context ELSE jsonb_set(
+                    -- What the goal was like when a yes to paying was given is kept with it. What the frozen publication
+                    -- code reads stays as it is.
+                    request_context = CASE WHEN effect_type NOT LIKE 'base.%%' THEN request_context ELSE jsonb_set(
                         request_context, '{{base,terms}}', COALESCE((
                             SELECT to_jsonb(g.terms) FROM base_cycles c JOIN base_goals g ON g.id = c.goal_id
                             WHERE c.id::text = request_context->'base'->>'cycle_id'
@@ -671,6 +671,18 @@ class PostgresBaseStore(_Postgres):
                 {"schema": BASE_APPROVAL_SCHEMA, "now": now},
             ).fetchall()
             return [_approval(r) for r in rows]
+
+        return await self._run(work)
+
+    async def was_recorded(self, workspace_id: str) -> bool:
+        def work(connection: Conn) -> bool:
+            # Only an answer from before the record has no `terms`.
+            row = connection.execute(
+                f"SELECT 1 FROM approval_requests WHERE workspace_id = %(workspace)s AND {_BASE_ONLY} "
+                "AND request_context->'base' ? 'terms' LIMIT 1",
+                {"workspace": _uuid_or_none(workspace_id), "schema": BASE_APPROVAL_SCHEMA},
+            ).fetchone()
+            return row is not None
 
         return await self._run(work)
 

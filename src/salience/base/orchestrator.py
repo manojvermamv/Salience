@@ -134,6 +134,8 @@ DOES_NOT_STOP = (
     "The earlier run of this step was asked to stop and still goes on after an hour, so no new one was begun. "
     "Look whether the worker is running, then resume the cycle. Or end it and start a new one."
 )
+RUN_LOST = "The run of the {} step was lost: the program that runs the steps does not know it any more, so it has stopped."
+ASK_AGAIN_AFTER = timedelta(minutes=10)  # a run that was asked to stop and is still there after this may have been lost
 CANNOT_BE_STOPPED = (
     "The earlier run of this step could not be asked to stop for an hour, so no new one was begun. "
     "Look whether Temporal and the worker are running, then resume the cycle. Or end it and start a new one."
@@ -506,14 +508,14 @@ class Orchestrator:
                 if cycle.hold_cause == "needs_setup" and await self._is_set_up(part, goal) is False:
                     return await self._look_later(replace(cycle, retry_at=now + tries.LOOK_AT_SETUP))
                 if cycle.stage == "research":
-                    not_yet = await self._begin_anew(cycle, data)
+                    not_yet, events = await self._begin_anew(cycle, data)
                     if not_yet is not None:
-                        return await self._look_later(*not_yet)
+                        return await self._look_later(not_yet, events)
                 tries.count_try(data, cycle.stage)
                 data.pop("held_reason", None)
                 goes_on = replace(cycle, state="running", data=data)
                 if cycle.hold_cause == "needs_setup":
-                    events = [NewEvent("tried_again", SETUP_LOOKED_AT, {"stage": cycle.stage})]
+                    events = [*events, NewEvent("tried_again", SETUP_LOOKED_AT, {"stage": cycle.stage})]
             try:
                 await self._store.save_cycle(goes_on, events)
             except Conflict:
@@ -527,25 +529,46 @@ class Orchestrator:
             pass
         return 0
 
-    async def _begin_anew(self, cycle: Cycle, data: CycleData) -> Step | None:
+    async def _begin_anew(self, cycle: Cycle, data: CycleData) -> tuple[Cycle | None, list[NewEvent]]:
         """Forget the run of a research step, so that the next one is begun. One that has succeeded meanwhile is kept.
-        None when it is done; otherwise what to save, because the run was asked to stop and still goes on."""
+        No cycle when it is done; otherwise the one to save, because the run was asked to stop and still goes on."""
+        events: list[NewEvent] = []
         run = await self._earlier_run(cycle.stage, data.get("research_job_id"))
         if run is not None and run.state not in RUN_TERMINAL:
             events = await self._ask_to_stop("research", data, again=True)
-            later = tries.next_look_at_a_stop(data, self._clock())
-            if later is None:
-                sentence = CANNOT_BE_STOPPED if data.get("halt_failed") else DOES_NOT_STOP
-                held, told = self._held(cycle, data, Hold("needs_owner", sentence))
-                return held, [*events, *told]
-            return replace(cycle, data=data, retry_at=later), events
+            run = await self._earlier_run(cycle.stage, run.job_id)
+            if run is not None and run.state not in RUN_TERMINAL:
+                return self._look_at_the_stop_later(cycle, data, events)
         if run is None or run.state != "succeeded":
             data.pop("research_job_id", None)
             data.pop("stage_started_at", None)
         for key in HALT_KEYS:
             data.pop(key, None)
         data.pop("stop_looks", None)
-        return None
+        return None, events
+
+    def _look_at_the_stop_later(self, cycle: Cycle, data: CycleData, events: list[NewEvent]) -> Step:
+        """Wait a little longer each time for a run that goes on although it has to stop. In the end its owner is asked."""
+        later = tries.next_look_at_a_stop(data, self._clock())
+        if later is not None:
+            return replace(cycle, data=data, retry_at=later), events
+        sentence = CANNOT_BE_STOPPED if data.get("halt_failed") else DOES_NOT_STOP
+        held, told = self._held(cycle, data, Hold("needs_owner", sentence))
+        return held, [*events, *told]
+
+    def _was_asked_long_ago(self, data: CycleData) -> bool:
+        asked = data.get("halt_requested_at")
+        return asked is not None and self._clock() - datetime.fromisoformat(asked) >= ASK_AGAIN_AFTER
+
+    def may_be_asked_again(self, cycle: Cycle) -> bool:
+        """Whether stopping a stopped cycle once more can do anything: its run was never asked, or has not ended since."""
+        return stop_not_sent(cycle) or (cycle.state == "stopped" and self._was_asked_long_ago(cycle.data))
+
+    async def stop_left_over(self, cycle_id: str, stage: Stage, job_id: str) -> None:
+        """Ask a run to stop whose cycle is over already."""
+        cycle = await self._store.get_cycle(cycle_id)
+        if _has_a_run(stage) and cycle.data.get("halted_stage") != stage:
+            await self._cancel_run(stage, job_id)
 
     def _can_look(self, part: str | None) -> bool:
         return part is not None and (part in self._setup or part in ("studio", "places") or part.startswith("place:"))
@@ -671,7 +694,7 @@ class Orchestrator:
         _require_owner(actor)
         async with self._lock(cycle_id):
             cycle = await self._store.get_cycle(cycle_id)
-            again = stop_not_sent(cycle)
+            again = self.may_be_asked_again(cycle)
             if cycle.state in TERMINAL_STATES and not again:
                 return cycle
             data, events = await self._halt_in_flight(cycle, summary)
@@ -782,11 +805,13 @@ class Orchestrator:
 
         The run may take a while to stop, so the line only says it was asked. When asking failed the
         halt is still recorded (with `halt_failed`), so the status keeps listing the run until a read
-        shows it ended, and the next stop asks again. A request that went out is not repeated.
+        shows it ended, and the next stop asks again. A request that went out is only repeated after a while,
+        because its run may have been lost, and only asking finds that out.
         `again`: nobody asked for this, so a try that fails like the one before is not told once more.
         """
         failed_before = again and data.get("halt_failed", False)
-        if "halt_requested_at" in data and not data.get("halt_failed"):
+        went_out = "halt_requested_at" in data and not data.get("halt_failed")
+        if went_out and not again and not self._was_asked_long_ago(data):
             return []
         outcome = await self._cancel_run(stage, stage_job_id(stage, data))
         if outcome is None:
@@ -794,11 +819,15 @@ class Orchestrator:
             for key in HALT_KEYS:
                 data.pop(key, None)
             return []
-        if outcome == "failed" and failed_before:
-            return []
+        word = _STEP_WORDS[stage]
+        if outcome == "gone":
+            for key in HALT_KEYS:
+                data.pop(key, None)
+            return [NewEvent("run_lost", RUN_LOST.format(word), {"stage": stage})]
+        if went_out or (outcome == "failed" and failed_before):
+            return []  # it says nothing new
         data["halt_requested_at"] = self._clock().isoformat()
         data["halted_stage"] = stage
-        word = _STEP_WORDS[stage]
         if outcome == "failed":
             data["halt_failed"] = True
             summary = f"The {word} step could not be asked to stop; it may still be running."
@@ -806,11 +835,12 @@ class Orchestrator:
         data.pop("halt_failed", None)
         return [NewEvent("stop_requested", f"The {word} step was asked to stop.", {"stage": stage})]
 
-    async def _cancel_run(self, stage: HaltableStage, job_id: str | None) -> Literal["asked", "failed"] | None:
+    async def _cancel_run(self, stage: HaltableStage, job_id: str | None) -> Literal["asked", "failed", "gone"] | None:
         """Ask a step's run to stop. Never raises: a stop must always stop the cycle.
 
         None when there was nothing to ask (no run, a finished run, or the control plane sent
-        nothing), "asked" when the request went out, "failed" when sending it failed.
+        nothing), "asked" when the request went out, "failed" when sending it failed, "gone" when the program that runs
+        the steps surely has no such run any more, so that it counts as ended.
         """
         if not job_id:
             return None
@@ -839,7 +869,9 @@ class Orchestrator:
         except Exception:
             logger.exception("Asking the %s run %s to stop failed; the cycle stops anyway", stage, job_id)
             return "failed"
-        return "asked" if sent is not None else None
+        if sent is None:
+            return None
+        return "gone" if sent.output.get("lost") else "asked"
 
     @staticmethod
     def _beyond_mode(cycle: Cycle, goal: Goal, data: CycleData) -> bool:

@@ -11,19 +11,21 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstrai
 from salience.api.routes.base import _errors, _goal_view, _id, _runtime, actor, owner_only
 from salience.base.contracts import Actor
 from salience.base.permissions import Permission, PermissionStore, PermittedGate, goal_digest
-from salience.base.record import Head, check_all
+from salience.base.record import Broken, Head, check_all
 from salience.base.starts import OWNER_PAUSED
-from salience.base.store import NotFound, utcnow
+from salience.base.panic import UnknownWorkspace
+from salience.base.store import TimetableChanges, utcnow
 
 router = APIRouter(prefix="/v1/base", tags=["base"])
 
 
 class TimetableRequest(BaseModel):
-    """`every` is `1h` to `720h` or `1d` to `31d`; None ends the timetable."""
+    """Only what is given is changed. `every` is `1h` to `720h` or `1d` to `31d`; null ends the timetable and keeps the
+    rest for later. Another setting that is null is taken away."""
 
     model_config = ConfigDict(extra="forbid")
 
-    every: str | None
+    every: str | None = None
     at: str | None = None
     time_zone: str | None = Field(default=None, max_length=100)
     month_limit_micros: int | None = Field(default=None, ge=0)
@@ -69,7 +71,10 @@ async def set_timetable(
     goal_id: str, body: TimetableRequest, request: Request, _: Actor = Depends(owner_only)
 ) -> dict[str, Any]:
     """The first cycle starts one step from now, or at the next `at`."""
-    return _goal_view(await _runtime(request).store.set_timetable(_id(goal_id), **body.model_dump()))
+    given = TimetableChanges(**body.model_dump(exclude_unset=True))  # type: ignore[typeddict-item]
+    if not given:
+        raise ValueError("Say what is to be changed of the timetable.")
+    return _goal_view(await _runtime(request).store.set_timetable(_id(goal_id), given))
 
 
 @router.post("/goals/{goal_id}/timetable/pause")
@@ -138,14 +143,19 @@ async def check_record(
 ) -> dict[str, Any]:
     """Whether the workspace's record is as it was written. `seq` and `sha256` are an entry as it was noted somewhere
     else, such as in the log or a notification. Only they show that the whole record was written anew."""
-    record = _runtime(request).record
+    runtime = _runtime(request)
+    record = runtime.record
     if record is None:
-        raise NotFound("record")
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "This installation keeps no record.")
+    if not await runtime.store.list_goals(str(workspace_id)):
+        raise UnknownWorkspace()  # a mistyped id must not read as a record that fits
     if (seq is None) != (sha256 is None):
         raise ValueError("Give both the number and the hash of the entry that you noted.")
     outside = Head(seq, sha256) if seq is not None and sha256 is not None else None
     broken = await check_all(record, str(workspace_id), outside)
     newest = await record.latest(str(workspace_id))
+    if broken is None and newest is None and await runtime.store.was_recorded(str(workspace_id)):
+        broken = Broken(1, "missing", "Decisions were made in this workspace, and the whole record of them is missing.")
     if broken is not None:
         says = broken.sentence
     elif newest is None:

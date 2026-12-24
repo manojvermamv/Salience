@@ -159,14 +159,14 @@ async def test_a_goal_whose_cycles_are_used_up_says_so_once() -> None:
 async def test_the_owner_changes_pauses_and_ends_the_timetable() -> None:
     env = Env()
     await env.goal()
-    await env.store.set_timetable(env.goal_id, every="1d", at="09:30", time_zone="Europe/Berlin", month_limit_micros=None)
+    await env.store.set_timetable(env.goal_id, {"every": "1d", "at": "09:30", "time_zone": "Europe/Berlin"})
     await round_(env)
     goal = await env.store.get_goal(env.goal_id)
     assert goal.next_start_at is not None and (goal.next_start_at.hour, goal.next_start_at.minute) == (8, 30)
     assert "The owner paused it." == (await env.store.pause_timetable(env.goal_id, "The owner paused it.")).timetable_paused_reason
     goal = await hours(env, 30)
     assert goal.next_start_at is None and await env.store.list_cycles(env.goal_id) == []
-    goal = await env.store.set_timetable(env.goal_id, every=None, at=None, time_zone=None, month_limit_micros=None)
+    goal = await env.store.set_timetable(env.goal_id, {"every": None})
     assert (goal.spec.every, goal.timetable_paused_reason) == (None, None)
 
 
@@ -187,7 +187,7 @@ async def test_a_zone_that_this_computer_does_not_know_asks_instead_of_failing()
 )
 def test_a_timetable_that_makes_no_sense_is_refused(wrong: dict[str, Any]) -> None:
     with pytest.raises(ValueError):
-        GoalSpec(workspace_id=WS, content_program_id=PROG, niche="n", **wrong)
+        check_new_goal(GoalSpec(workspace_id=WS, content_program_id=PROG, niche="n", **wrong))
 
 
 def test_a_new_goal_needs_a_known_zone_and_a_run_has_no_timetable() -> None:

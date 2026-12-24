@@ -26,6 +26,7 @@ from salience.base.store import Conflict, NewEvent, utcnow  # noqa: E402
 from salience.posting.ledger import Notice  # noqa: E402
 from salience.posting.postgres import PostgresLedger  # noqa: E402
 from salience.studio.money import NotEnoughLeft  # noqa: E402
+from salience.studio.production import SettleUnknown  # noqa: E402
 from salience.workflows.persistence import CanonicalJobStore  # noqa: E402
 from support.places import make_post  # noqa: E402
 from support.studio_postgres import PostgresWorld  # noqa: E402
@@ -155,6 +156,58 @@ async def test_a_send_and_what_became_of_it_are_recorded(spec: GoalSpec, tmp_pat
     assert told(found) == [("public_start", "posting"), ("public_outcome", "posting"), ("public_outcome", "owner")]
     assert [one.detail["state"] for one in found] == ["sending", "live", "removing"]
     assert found[1].detail["post_id"] == live.row_id and found[1].detail["handle"] == "h1"
+
+
+@pytest.mark.asyncio
+async def test_a_cut_off_send_that_ends_as_cancelled_has_an_end_in_the_record(spec: GoalSpec, tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    store, ledger = PostgresBaseStore(URL), PostgresLedger(URL)
+    goal = await store.create_goal(spec)
+    cycle = await store.create_cycle(goal.goal_id, [])
+    await store.save_cycle(replace(cycle, stage="publication"), [])
+    row = await ledger.plan(
+        goal_id=goal.goal_id, cycle_id=cycle.cycle_id, place_id="paper", account="Bee Channel", post=make_post(tmp_path)
+    )
+    taken = await ledger.take(row.row_id, 60)
+    assert taken is not None
+    begun = await ledger.start(taken, 60)
+    assert begun is not None
+    await store.stop_goal(goal.goal_id)
+    # The place said that nothing is there, so it would be sent again, but the goal is stopped.
+    assert await ledger.start(replace(begun, state="planned"), 60) is None
+    assert (await ledger.get(row.row_id)).state == "cancelled"
+    found = await entries(spec.workspace_id)
+    assert [one.kind for one in found] == ["public_start", "stop", "public_outcome"]
+    assert found[-1].detail["state"] == "cancelled"
+
+
+@pytest.mark.asyncio
+async def test_what_the_owner_says_about_a_lost_job_is_recorded_as_theirs() -> None:
+    world = await PostgresWorld.make()
+    video = await world.video(limit_micros=DOLLAR)
+    lost, _ = await claim(world, video, CHECK, micros=200_000)
+    await world.store.take_outcome_unknown(lost.take_id, "The service forgot it.")
+    video = await world.store.get(video.production_id)
+    await world.store.change(
+        video.production_id, expected_revision=video.revision, changed_by="owner",
+        changes=[SettleUnknown(take_id=lost.take_id, charged_micros=100_000)],
+    )
+    assert told(await entries(world.workspace_id))[-1] == ("paid_outcome", "owner")
+
+
+@pytest.mark.asyncio
+async def test_a_record_that_is_gone_as_a_whole_is_noticed_by_the_decisions(spec: GoalSpec) -> None:
+    store = PostgresBaseStore(URL)
+    cycle = await store.create_cycle((await store.create_goal(spec)).goal_id, [])
+    assert await store.was_recorded(spec.workspace_id) is False
+    asked = await store.create_approval(
+        workspace_id=spec.workspace_id, cycle_id=cycle.cycle_id, gate="create", approver_kind="auto",
+        subject={"brief_id": "b", "dry_run": True, "max_cycle_spend_micros": 0}, summary="Allow it.",
+        expires_at=utcnow() + timedelta(hours=1),
+    )
+    await store.resolve_approval(asked.approval_id, status="approved", decided_by="checks", reason="All passed.")
+    assert await store.was_recorded(spec.workspace_id) is True
 
 
 @pytest.mark.asyncio

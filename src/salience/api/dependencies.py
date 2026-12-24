@@ -1111,7 +1111,9 @@ class TemporalControlPlane:
         if research is None or research.state in _FINISHED:
             return research
         if not await self._signal_stop(job_id, IntelligenceLoopWorkflow.request_cancellation):
-            return None
+            is_lost = await self._end_if_lost(job_id)
+            ended = await self.get_intelligence(job_id) if is_lost else None
+            return replace(ended, output={**ended.output, "lost": True}) if ended is not None else None
         return await self.get_intelligence(job_id) or research
 
     async def cancel_creative(self, job_id: str) -> ControlCreativeRun | None:
@@ -1127,7 +1129,9 @@ class TemporalControlPlane:
         if workflow_id is not None and workflow_id.startswith(_VIDEO_RUN):
             return await self._cancel_video(job_id, workflow_id)
         if not await self._signal_stop(job_id, CreativeProductionWorkflow.request_cancellation):
-            return None
+            is_lost = await self._end_if_lost(job_id)
+            ended = await self.get_creative(job_id) if is_lost else None
+            return replace(ended, output={**ended.output, "lost": True}) if ended is not None else None
         return await self.get_creative(job_id) or creative
 
     async def _signal_stop(self, job_id: str, signal: Callable[..., None]) -> bool:
@@ -1143,6 +1147,21 @@ class TemporalControlPlane:
                 return False
             raise
         return True
+
+    async def _end_if_lost(self, job_id: str) -> bool:
+        """End the job of a run that Temporal says itself it does not run: it knows no such workflow, or it is over
+        without having told its end. One that was only just booked may still be on its way there, and stays."""
+        workflow_id = await self._store.workflow_run_id_for_job(job_id)
+        if workflow_id is None:
+            return False
+        client = await Client.connect(self._temporal_target)
+        try:
+            if (await client.get_workflow_handle(workflow_id).describe()).status == WorkflowExecutionStatus.RUNNING:
+                return False
+        except RPCError as error:
+            if error.status != RPCStatusCode.NOT_FOUND:
+                raise
+        return await self._store.end_lost_run(workflow_id)
 
     async def get_publication(self, job_id: str) -> ControlPublicationRun | None:
         snapshot = await self._store.job_snapshot(job_id)
@@ -1211,10 +1230,11 @@ class TemporalControlPlane:
         if is_there:
             await self._store.mark_video_run_ending(run)
             await handle.signal(VideoWorkflow.request_cancellation)
-        else:
-            # It was never started, or ended without a word, as Temporal says itself. It cannot begin any more.
-            await self._store.end_lost_video_run(workflow_id)
-        return await self.get_creative(job_id)
+            return await self.get_creative(job_id)
+        # It was never started, or ended without a word, as Temporal says itself. It cannot begin any more.
+        is_lost = await self._store.end_lost_video_run(workflow_id)
+        ended = await self.get_creative(job_id)
+        return replace(ended, output={**ended.output, "lost": True}) if is_lost and ended is not None else ended
 
     async def cancel_publication(self, job_id: str) -> ControlPublicationRun | None:
         publication = await self.get_publication(job_id)

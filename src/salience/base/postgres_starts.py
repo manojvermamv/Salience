@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Collection
 from datetime import datetime
 from functools import partial
 
 import psycopg
 from psycopg.types.json import Jsonb
 
-from salience.base.postgres import Conn, PostgresBaseStore, _goal, _new_cycle, _Postgres
+from salience.base.contracts import CycleState, Goal
+from salience.base.postgres import _GOAL_COLUMNS, Conn, PostgresBaseStore, _goal, _new_cycle, _Postgres
 from salience.base.postgres_budgets import held_or_spent
-from salience.base.starts import STARTED, _month, decide, started_as, stored_starts
+from salience.base.starts import STARTED, _month, decide, has_nothing_new, started_as, stored_starts, unsettled
 
 logger = logging.getLogger("salience.base.starts")
 
@@ -25,22 +27,33 @@ class PostgresStarts(_Postgres):
 
     async def start_due(self, now: datetime) -> int:
         started = 0
-        for goal_id in await self._run(self._with_a_timetable):
+        for goal in await self._run(self._with_a_timetable):
             try:
-                started += await self._run(partial(self._one, goal_id=goal_id, now=now))
+                if has_nothing_new(goal, now, await self._run(partial(self._states, of=unsettled(goal)))):
+                    continue  # in nearly every round, so nothing is locked and no old cycle is read
+                started += await self._run(partial(self._one, goal_id=goal.goal_id, now=now))
             except psycopg.OperationalError:
                 raise  # the database is away, for the others too
             except Exception:
-                logger.exception("Looking at the timetable of goal %s failed", goal_id)
+                logger.exception("Looking at the timetable of goal %s failed", goal.goal_id)
         return started
 
     @staticmethod
-    def _with_a_timetable(connection: Conn) -> list[str]:
+    def _with_a_timetable(connection: Conn) -> list[Goal]:
         rows = connection.execute(
-            "SELECT id::text AS id FROM base_goals WHERE NOT stopped AND timetable_paused_reason IS NULL "
+            f"SELECT {_GOAL_COLUMNS} FROM base_goals WHERE NOT stopped AND timetable_paused_reason IS NULL "
             "AND spec->>'every' IS NOT NULL ORDER BY created_at, id"
         )
-        return [row["id"] for row in rows]
+        return [_goal(row) for row in rows]
+
+    @staticmethod
+    def _states(connection: Conn, of: Collection[str]) -> dict[str, CycleState]:
+        if not of:
+            return {}
+        rows = connection.execute(
+            "SELECT id::text AS id, state FROM base_cycles WHERE id = ANY(%s::uuid[])", (list(of),)
+        )
+        return {row["id"]: row["state"] for row in rows}
 
     @staticmethod
     def _one(connection: Conn, goal_id: str, now: datetime) -> int:

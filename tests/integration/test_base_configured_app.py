@@ -10,9 +10,10 @@ from salience.api.app import create_configured_app
 from salience.base.contracts import Actor, GoalSpec, PublishTarget
 from salience.base.postgres import PostgresBaseStore
 from salience.base.runtime import postgres_runtime
-from salience.base.store import InMemoryEvidence
+from salience.base.store import InMemoryEvidence, utcnow
 from salience.config import ConfigurationError
 from salience.workflows.persistence import CanonicalJobStore
+from support.allowed import allow_paying
 from support.base_fakes import FakePipeline
 
 DATABASE_URL = os.environ.get("TEST_DATABASE_URL", "")
@@ -50,6 +51,7 @@ async def test_postgres_runtime_runs_an_autonomous_cycle_to_a_terminal_state() -
             creative_budget_id=creative_budget_id,
         )
     )
+    await allow_paying(runtime.permissions, goal, utcnow)
     # The orchestrator reads claims through its own evidence port; the fake pipeline shares ours.
     runtime.orchestrator._evidence = evidence
     cycle = await runtime.orchestrator.start_cycle(goal.goal_id, Actor("owner"))

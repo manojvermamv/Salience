@@ -2,7 +2,7 @@ from copy import deepcopy
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from typing import Any, Literal, Protocol
+from typing import Any, Literal, Protocol, TypedDict
 from uuid import uuid4
 
 from salience.base.contracts import (
@@ -23,6 +23,7 @@ from salience.base.contracts import (
 )
 from salience.base.holds import is_due
 from salience.base.payloads import ClaimRecord, Detail, Subject, proof_of
+from salience.base.timetable import dollars
 from salience.base.record import InMemoryRecord, Note, of_decision, of_goal_stop
 
 
@@ -69,14 +70,36 @@ class Notification:
     attempts: int
 
 
-def with_timetable(
-    spec: GoalSpec, every: str | None, at: str | None, time_zone: str | None, month_limit_micros: int | None
-) -> GoalSpec:
-    """The goal's settings with this timetable. Raises ValueError when it makes no sense."""
-    changes = {"every": every, "at": at, "time_zone": time_zone, "month_limit_micros": month_limit_micros}
-    changed = read_spec(stored_spec(spec) | changes)
+class TimetableChanges(TypedDict, total=False):
+    """What is to be changed. A setting that is not here stays; one that is None is taken away."""
+
+    every: str | None
+    at: str | None
+    time_zone: str | None
+    month_limit_micros: int | None
+
+
+def with_timetable(spec: GoalSpec, changes: TimetableChanges) -> GoalSpec:
+    """The goal's settings with these changes. Raises ValueError when they make no sense."""
+    wanted: dict[str, Any] = {**changes}
+    every = wanted.get("every")
+    if every is not None and not every.endswith("d") and "at" not in wanted:
+        wanted["at"] = None  # A time of day goes only with days. The answer says how the timetable reads now.
+    changed = read_spec(stored_spec(spec) | wanted)
     timetable_of(changed)
     return changed
+
+
+def timetable_says(spec: GoalSpec) -> str:
+    """How a goal's timetable reads now, with the limit that stands."""
+    limit = spec.month_limit_micros
+    most = f"Its cycles may cost up to {dollars(limit)} in a month." if limit is not None else "It has no limit for a month."
+    if spec.every is None:
+        return f"No cycle starts by itself. {most}" if limit is not None else "No cycle starts by itself."
+    count, unit = spec.every[:-1], "day" if spec.every.endswith("d") else "hour"
+    often = f"every {unit}" if count == "1" else f"every {count} {unit}s"
+    at = f" at {spec.at} in {spec.time_zone}" if spec.at is not None else ""
+    return f"A cycle starts {often}{at}. {most}"
 
 
 def with_a_timetable(goal: Goal) -> Goal:
@@ -99,10 +122,8 @@ class BaseStore(Protocol):
     async def reactivate_goal(self, goal_id: str) -> Goal:
         """Let a stopped goal start cycles again; a goal that is not stopped is returned unchanged."""
         ...
-    async def set_timetable(
-        self, goal_id: str, *, every: str | None, at: str | None, time_zone: str | None, month_limit_micros: int | None
-    ) -> Goal:
-        """Give the goal another timetable, or none without `every`. Counting its starts begins anew."""
+    async def set_timetable(self, goal_id: str, changes: TimetableChanges) -> Goal:
+        """Change what `changes` names of the goal's timetable, and nothing else. Counting its starts begins anew."""
         ...
     async def pause_timetable(self, goal_id: str, reason: str) -> Goal: ...
     async def unpause_timetable(self, goal_id: str) -> Goal:
@@ -149,6 +170,9 @@ class BaseStore(Protocol):
         ...
     async def escalate_approval(self, approval_id: str) -> Approval: ...
     async def list_due_approvals(self, now: datetime) -> list[Approval]: ...
+    async def was_recorded(self, workspace_id: str) -> bool:
+        """Whether a request of this workspace was answered since answers are written into the record."""
+        ...
     async def add_member(self, name: str, token_sha256: str) -> str: ...
     async def find_member(self, token_sha256: str) -> str | None: ...
     async def add_notification(self, workspace_id: str, kind: str, summary: str) -> None:
@@ -235,18 +259,17 @@ class InMemoryBaseStore:
         goal = await self.get_goal(goal_id)
         if goal.stopped == stopped:
             return goal
-        updated = replace(goal, stopped=stopped, next_start_at=None, revision=goal.revision + 1)
+        terms = goal.terms + stopped
+        updated = replace(goal, stopped=stopped, next_start_at=None, revision=goal.revision + 1, terms=terms)
         self._goals[goal_id] = updated
         if stopped:
             self.record.add(goal.spec.workspace_id, of_goal_stop(goal_id, who))
             return replace(updated, ended_permissions=self.end_permissions(goal_id))
         return updated
 
-    async def set_timetable(
-        self, goal_id: str, *, every: str | None, at: str | None, time_zone: str | None, month_limit_micros: int | None
-    ) -> Goal:
+    async def set_timetable(self, goal_id: str, changes: TimetableChanges) -> Goal:
         goal = await self.get_goal(goal_id)
-        spec = with_timetable(goal.spec, every, at, time_zone, month_limit_micros)
+        spec = with_timetable(goal.spec, changes)
         return self._timetable(goal, spec=spec, timetable_paused_reason=None, last_starts=())
 
     async def pause_timetable(self, goal_id: str, reason: str) -> Goal:
@@ -405,7 +428,7 @@ class InMemoryBaseStore:
         if approval.status != "pending":
             raise Conflict(f"approval {approval_id} is already {approval.status}")
         cycle = self._cycles.get(approval.cycle_id)
-        terms = self._goals[cycle.goal_id].terms if cycle is not None and approval.gate == "create" else None
+        terms = self._goals[cycle.goal_id].terms if cycle is not None else None
         resolved = replace(
             approval, status=status, decided_by=decided_by, decided_at=self._clock(), reason=reason, terms=terms
         )
@@ -432,6 +455,9 @@ class InMemoryBaseStore:
 
     async def list_due_approvals(self, now: datetime) -> list[Approval]:
         return [_copy_approval(a) for a in self._approvals.values() if a.status == "pending" and a.expires_at <= now]
+
+    async def was_recorded(self, workspace_id: str) -> bool:
+        return any(a.workspace_id == workspace_id and a.status != "pending" for a in self._approvals.values())
 
     async def add_member(self, name: str, token_sha256: str) -> str:
         if name in self._members.values():

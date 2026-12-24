@@ -36,8 +36,12 @@ class GoalView(_View):
     stopped: bool
     next_start_at: str | None = None  # with a timetable that is not paused
     timetable_paused_reason: str | None = None
+    timetable: str = ""  # how it reads now, with the limit for a month that stands
     last_starts: list[dict[str, Any]] = Field(default_factory=list)  # oldest first, with why one was left out
-    permissions_ended: str = ""  # in the answer of a stop: what is no longer allowed ahead of time
+
+
+class StoppedGoalView(GoalView):
+    permissions_ended: str = ""  # what is no longer allowed ahead of time, as a sentence
 
 
 class PermissionView(_View):
@@ -351,6 +355,7 @@ _NOT_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.UnsupportedProtocol
 
 T = TypeVar("T")
 _GOAL: TypeAdapter[GoalView] = TypeAdapter(GoalView)
+_STOPPED_GOAL: TypeAdapter[StoppedGoalView] = TypeAdapter(StoppedGoalView)
 _GOALS: TypeAdapter[list[GoalView]] = TypeAdapter(list[GoalView])
 _CYCLE: TypeAdapter[CycleView] = TypeAdapter(CycleView)
 _CYCLE_SUMMARIES: TypeAdapter[list[CycleSummaryView]] = TypeAdapter(list[CycleSummaryView])
@@ -445,8 +450,8 @@ class BaseClient:
             body["overrides"] = dict(overrides)
         return _parse(self._request("POST", f"/goals/{_segment(goal_id)}/mode", body=body), _GOAL)
 
-    def stop_goal(self, goal_id: str) -> GoalView:
-        return _parse(self._request("POST", f"/goals/{_segment(goal_id)}/stop"), _GOAL)
+    def stop_goal(self, goal_id: str) -> StoppedGoalView:
+        return _parse(self._request("POST", f"/goals/{_segment(goal_id)}/stop"), _STOPPED_GOAL)
 
     def start_goal(self, goal_id: str) -> GoalView:
         return _parse(self._request("POST", f"/goals/{_segment(goal_id)}/start"), _GOAL)
@@ -459,9 +464,14 @@ class BaseClient:
         at: str | None = None,
         time_zone: str | None = None,
         month_limit_micros: int | None = None,
+        no_month_limit: bool = False,
     ) -> GoalView:
-        """Start a cycle by itself every so many hours or days, or with None no more."""
-        body = {"every": every, "at": at, "time_zone": time_zone, "month_limit_micros": month_limit_micros}
+        """Start a cycle by itself every so many hours or days, or with None no more. What is not given stays as it is;
+        the month's limit is only taken away with `no_month_limit`."""
+        given = {"at": at, "time_zone": time_zone, "month_limit_micros": month_limit_micros}
+        body: dict[str, Any] = {"every": every, **{name: value for name, value in given.items() if value is not None}}
+        if no_month_limit:
+            body["month_limit_micros"] = None
         return _parse(self._request("POST", f"/goals/{_segment(goal_id)}/timetable", body=body), _GOAL)
 
     def pause_timetable(self, goal_id: str) -> GoalView:

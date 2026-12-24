@@ -60,7 +60,7 @@ def yes_that_counts(requests: Sequence[Approval], terms: int, ahead: Ahead | Non
 
     Only the newest request at the create gate can be one. So a yes ends with any request after it, however that ended:
     turned down, expired, withdrawn or still open. A person's yes also ends when the goal's `terms` are others than when
-    it was given: its mode, another setting, or what is allowed ahead of time was changed, even if it was changed back.
+    it was given: its mode, another setting, or what is allowed ahead of time was changed, even if it was changed back, or it was stopped.
     What was allowed ahead of time is looked at as it is now instead.
     """
     newest = next((one for one in reversed(requests) if one.gate == "create"), None)

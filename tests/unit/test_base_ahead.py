@@ -290,3 +290,48 @@ async def test_a_file_that_failed_a_check_goes_out_on_no_permission(tmp_path: Pa
     while cycle.state == "waiting" and cycle.stage != "publish_gate":
         cycle = await env.answer(cycle)
     assert (await env.request(cycle)).approver_kind == "person" and await env.used() == [0]
+
+
+# --- A stop, and what came after a yes
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("how", ["the goal", "everything"])
+async def test_a_stop_takes_back_what_was_allowed_and_a_start_does_not_bring_it_back(tmp_path: Path, how: str) -> None:
+    env = await paid(tmp_path)
+    await env.allow("create")
+    if how == "the goal":
+        goal = await env.orch.stop_goal(env.goal_id, OWNER)
+        assert goal.ended_permissions == ("create",)
+    else:
+        workspace = (await env.store.get_goal(env.goal_id)).spec.workspace_id
+        says = (await env.panic.stop_all(workspace, OWNER, "Enough")).permissions_ended
+        assert says is not None and "for making a video was taken back" in says
+    assert env.runtime.permissions is not None
+    (given,) = await env.runtime.permissions.of_goal(env.goal_id)
+    assert given.taken_back_at is not None
+    with pytest.raises(ValueError, match="is stopped"):
+        await env.allow("create")
+    await env.store.reactivate_goal(env.goal_id)
+    cycle = await env.again()
+    assert (cycle.state, cycle.stage, env.makes()) == ("waiting", "create_gate", 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("between", ["nothing", "another mode", "a permission taken back"])
+async def test_a_yes_counts_again_only_while_nothing_came_in_between(tmp_path: Path, between: str) -> None:
+    env = await paid(tmp_path, "approval")
+    env.pipeline.answers = [{}, {"state": "denied", "denial_reason": "No clip."}]
+    cycle = await env.answer(await env.answer(await env.again()))
+    assert (cycle.state, env.makes()) == ("held", 1)
+    if between == "another mode":
+        await env.store.set_mode(env.goal_id, "sandbox_publish", {})
+        await env.store.set_mode(env.goal_id, "approval", {})
+    elif between == "a permission taken back":
+        await env.take_back(await env.allow("create", most=1))
+    await env.orch.resume(cycle.cycle_id, OWNER)
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    if between == "nothing":
+        assert (len(await env.requests(cycle, "create")), env.makes()) == (1, 2)
+    else:
+        assert (cycle.state, cycle.stage, env.makes()) == ("waiting", "create_gate", 1)

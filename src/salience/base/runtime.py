@@ -12,6 +12,7 @@ from salience.base.approvals import ApprovalService, NoChecksReviewer
 from salience.base.budgets import BudgetPort, InMemoryBudgets
 from salience.base.contracts import Approval, GoalSpec
 from salience.base.notifications import LogNotifier, Notifier, WebhookNotifier, deliver_pending
+from salience.base.open_work import PostgresOpenWork
 from salience.base.orchestrator import Orchestrator
 from salience.base.panic import PanicService
 from salience.base.permissions import Ahead, InMemoryPermissions, PermissionStore, goal_digest
@@ -173,6 +174,7 @@ def postgres_runtime(
             budgets=budgets,
             videos=videos,
             posting=posting,
+            open_work=PostgresOpenWork(database_url),
         ),
         posting=posting,
         studio=studio,

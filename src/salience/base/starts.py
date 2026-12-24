@@ -85,6 +85,18 @@ def decide(goal: Goal, now: datetime, cycles: Mapping[str, CycleState], month_co
     return Decision(goal, notices=notices)
 
 
+def unsettled(goal: Goal) -> list[str]:
+    """The cycles of past starts of which it is not known yet what became of them."""
+    return [one.cycle_id for one in goal.last_starts if one.result == "unfinished" and one.cycle_id is not None]
+
+
+def has_nothing_new(goal: Goal, now: datetime, states: Mapping[str, CycleState]) -> bool:
+    """Whether `decide` would change nothing, by the goal and the `states` of its unsettled cycles alone."""
+    if goal.next_start_at is None or goal.next_start_at <= now:
+        return False
+    return decide(goal, now, states, 0) == Decision(goal)
+
+
 def _settled(start: PastStart, cycles: Mapping[str, CycleState]) -> PastStart:
     """A past start with what became of its cycle by now. Once that is known it stays."""
     if start.result != "unfinished" or start.cycle_id is None:

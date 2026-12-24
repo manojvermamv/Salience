@@ -74,10 +74,11 @@ def add_base_parser(parser: argparse.ArgumentParser) -> None:
     _timetable_flags(create)
     for name in ("show", "cycles", "stop", "start"):
         goal_commands.add_parser(name).add_argument("goal_id")
-    every = goal_commands.add_parser("every", help="have a cycle start by itself every so many hours or days")
+    every = goal_commands.add_parser("every", help="have a cycle start by itself every so many hours or days; what is not given stays as it is")
     every.add_argument("goal_id")
     every.add_argument("every", help="1h to 720h, 1d to 31d, or never")
-    _timetable_flags(every)
+    limit = _timetable_flags(every)
+    limit.add_argument("--no-month-limit", action="store_true", help="take the limit for a month away")
     for name, help in (
         ("pause", "start no cycle by the timetable for now; what has started goes on"),
         ("unpause", "let the timetable go on from now"),
@@ -146,10 +147,13 @@ def add_base_parser(parser: argparse.ArgumentParser) -> None:
     reviewer_commands.add_parser("add").add_argument("name")
 
 
-def _timetable_flags(parser: argparse.ArgumentParser) -> None:
+def _timetable_flags(parser: argparse.ArgumentParser) -> argparse._MutuallyExclusiveGroup:
+    """Gives the group that the limit for a month is in."""
     parser.add_argument("--at", help="with days: the time of day, such as 09:00")
     parser.add_argument("--time-zone", help="such as Europe/Berlin; without one it is UTC")
-    parser.add_argument("--month-limit-micros", type=int, help="the most that its cycles may cost in a month")
+    limit = parser.add_mutually_exclusive_group()
+    limit.add_argument("--month-limit-micros", type=int, help="the most that its cycles may cost in a month")
+    return limit
 
 
 def _post_commands(post: argparse.ArgumentParser) -> None:
@@ -352,6 +356,7 @@ def _dispatch(parsed: argparse.Namespace, client: BaseClient, fail: Fail) -> obj
                 at=parsed.at,
                 time_zone=parsed.time_zone,
                 month_limit_micros=parsed.month_limit_micros,
+                no_month_limit=parsed.no_month_limit,
             )
         if sub == "pause":
             return client.pause_timetable(parsed.goal_id)
@@ -381,6 +386,8 @@ def _dispatch(parsed: argparse.Namespace, client: BaseClient, fail: Fail) -> obj
             rejected_claim_ids=parsed.reject_claim,
         )
     if command == "allow":
+        if not 0 < parsed.days <= 90:  # also not for `nan`
+            fail("--days: this can be allowed for more than 0 and 90 days at most")
         return client.allow(
             parsed.goal_id,
             parsed.gate,

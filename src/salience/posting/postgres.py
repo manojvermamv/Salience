@@ -409,7 +409,9 @@ class PostgresLedger(_Postgres):
             leave = _leave_for(connection, row, self._allows)
             stored = self._held_in_time(connection, row)
             if leave != "open":
-                _write(connection, replace(not_begun(stored, row, leave, self._now(connection)), taken_until=None))
+                left = _write(connection, replace(not_begun(stored, row, leave, self._now(connection)), taken_until=None))
+                if left.state != stored.state:
+                    _tell_the_record(connection, left, "posting")
                 return None
             until = self._now(connection) + timedelta(seconds=seconds)
             try:

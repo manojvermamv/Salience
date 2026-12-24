@@ -89,6 +89,24 @@ def test_a_goal_is_put_on_a_timetable_paused_and_let_go_on(here: Here) -> None:
     assert here.do("goal", "every", goal_id, "never")["spec"]["every"] is None
 
 
+def test_only_what_is_given_changes_and_the_answer_shows_the_limit_that_stands(here: Here) -> None:
+    goal_id = here.goal("--every", "1d", "--at", "09:00", "--time-zone", "Europe/Berlin", "--month-limit-micros", "5000000")
+    made = here.do("goal", "every", goal_id, "1h")
+    spec = made["spec"]
+    assert (spec["every"], spec["at"], spec["month_limit_micros"]) == ("1h", None, 5_000_000)
+    assert "$5.00" in made["timetable"]
+    assert here.do("goal", "every", goal_id, "never")["spec"]["month_limit_micros"] == 5_000_000
+    made = here.do("goal", "every", goal_id, "2h", "--no-month-limit")
+    assert made["spec"]["month_limit_micros"] is None and "no limit" in made["timetable"].lower()
+
+
+@pytest.mark.parametrize("days", ["nan", "1e12", "0", "-1", "inf"])
+def test_a_number_of_days_that_makes_no_sense_is_refused_plainly(here: Here, days: str, capsys: Any) -> None:
+    with pytest.raises(SystemExit):
+        here.do("allow", here.goal(), "create", "--most-micros", "5", "--times", "1", f"--days={days}")
+    assert "90 days at most" in capsys.readouterr().err
+
+
 def test_a_goal_can_be_made_with_its_timetable(here: Here) -> None:
     goal_id = here.goal("--every", "1d", "--at", "09:00", "--time-zone", "Europe/Berlin")
     spec = here.client.get_goal(goal_id).spec
@@ -121,9 +139,11 @@ def test_a_held_cycle_says_why_when_it_is_tried_again_and_what_the_owner_can_do(
 
 
 def test_the_record_is_checked_and_compared_with_what_was_noted(here: Here) -> None:
+    with pytest.raises(BaseApiError, match="has no goals"):  # as with an id that was mistyped
+        here.client.check_record(WS)
+    goal_id = here.goal()
     empty = here.do("record", "check", "--workspace-id", WS)
     assert (empty["fits"], empty["newest"]) == (True, None) and "Nothing is in the record yet." == empty["says"]
-    goal_id = here.goal()
     here.client.stop_goal(goal_id)
     good = here.do("record", "check", "--workspace-id", WS)
     assert good["fits"] and good["newest"]["seq"] == 1 and good["says"] == "The record fits together, up to entry 1."

@@ -41,6 +41,7 @@ class Pipeline(FakePipeline):
         super().__init__(evidence)
         self.research: list[dict[str, Any]] = []
         self.research_keys: list[str] = []
+        self.lost: set[str] = set()  # jobs whose workflow Temporal does not know any more
 
     async def start_intelligence(self, **asked: Any) -> Any:
         known = {run.job_id for run in self._intelligence_runs.values()}
@@ -53,6 +54,14 @@ class Pipeline(FakePipeline):
             run = replace(run, state=end.pop("state"), output={**run.output, **end})
             self._intelligence_runs[run.job_id] = run
         return run
+
+
+    async def cancel_intelligence(self, job_id: str) -> Any:
+        if job_id not in self.lost:
+            return await super().cancel_intelligence(job_id)
+        run = replace(self._intelligence_runs[job_id], state="cancelled")
+        self._intelligence_runs[job_id] = run
+        return replace(run, output={**run.output, "lost": True})
 
 
 class Away:

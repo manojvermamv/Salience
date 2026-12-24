@@ -201,10 +201,28 @@ class CanonicalJobStore:
         """See to it that a run whose workflow is not there cannot begin any more."""
         await asyncio.to_thread(self._end_video_run_as, "cancelled", workflow_id)
 
-    async def end_lost_video_run(self, workflow_id: str) -> None:
+    async def end_lost_video_run(self, workflow_id: str) -> bool:
         """End the job of a run whose workflow is gone and never told its end, also one that was being stopped. Only
-        for a caller who has made sure that no such workflow is running."""
-        await asyncio.to_thread(self._end_video_run_as, "cancelled", workflow_id, ("queued", "running", "stopping"))
+        for a caller who has made sure that no such workflow is running. False when there was none to end."""
+        return await asyncio.to_thread(self._end_video_run_as, "cancelled", workflow_id, ("queued", "running", "stopping"))
+
+    async def end_lost_run(self, workflow_id: str) -> bool:
+        """End the job of a research or creative run whose workflow is gone and never told its end. Only for a caller who
+        has made sure of that. False when there was none to end: it has told its end, or was booked just now."""
+        return await asyncio.to_thread(self._end_lost_run, workflow_id)
+
+    def _end_lost_run(self, workflow_id: str) -> bool:
+        with self._connect() as connection:
+            ended = connection.execute(
+                """
+                UPDATE jobs SET state = 'cancelled'
+                WHERE workflow_run_id = %s AND job_type NOT IN ('video_production', 'publication')
+                  AND state IN ('queued', 'running') AND output_payload IS NULL
+                  AND created_at < clock_timestamp() - interval '1 minute'
+                """,
+                (workflow_id,),
+            )
+            return ended.rowcount == 1
 
     async def mark_video_run_ending(self, run: CanonicalRun) -> None:
         """From here on the studio's store claims nothing for this run. Its state is told once it has ended."""
@@ -798,7 +816,7 @@ class CanonicalJobStore:
 
     def _end_video_run_as(
         self, state: str, workflow_id: str, among: tuple[str, ...] = ("queued", "running")
-    ) -> None:
+    ) -> bool:
         with self._connect() as connection, connection.cursor() as cursor:
             cursor.execute(
                 """
@@ -808,6 +826,7 @@ class CanonicalJobStore:
                 """,
                 (state, workflow_id, list(among)),
             )
+            return cursor.rowcount == 1
 
     def _create_publication_run(
         self,

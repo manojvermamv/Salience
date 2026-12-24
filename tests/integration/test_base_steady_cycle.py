@@ -157,6 +157,18 @@ async def test_two_programs_that_see_the_same_time_start_one_cycle(seeded: Any) 
 
 
 @pytest.mark.asyncio
+async def test_a_round_in_which_nothing_is_due_waits_for_no_lock(seeded: Any) -> None:
+    here = Two(seeded)
+    goal_id = await here.goal(every="1h")
+    starts, now = PostgresStarts(URL), utcnow()
+    await starts.start_due(now)
+    with psycopg.connect(URL) as busy:
+        busy.execute("SELECT 1 FROM base_goals WHERE id = %s FOR UPDATE", (goal_id,))
+        await asyncio.wait_for(starts.start_due(now + timedelta(minutes=1)), 5)
+    await here.store.stop_goal(goal_id)
+
+
+@pytest.mark.asyncio
 async def test_a_stop_between_the_time_and_the_start_wins(seeded: Any) -> None:
     here = Two(seeded)
     goal_id = await here.goal(every="1h")
@@ -178,11 +190,17 @@ async def test_changing_and_pausing_a_timetable_is_kept(seeded: Any) -> None:
     goal_id = await Two(seeded).goal()
     with pytest.raises(ValueError, match="has no timetable"):
         await store.pause_timetable(goal_id, "x")
-    goal = await store.set_timetable(goal_id, every="2d", at="09:00", time_zone="Asia/Kolkata", month_limit_micros=5)
+    goal = await store.set_timetable(
+        goal_id, {"every": "2d", "at": "09:00", "time_zone": "Asia/Kolkata", "month_limit_micros": 5}
+    )
     assert (goal.spec.every, goal.spec.month_limit_micros, goal.next_start_at) == ("2d", 5, None)
     assert (await store.pause_timetable(goal_id, "The owner paused it.")).timetable_paused_reason
     assert await store.get_goal(goal_id) == await store.get_goal(goal_id)
     assert (await store.unpause_timetable(goal_id)).timetable_paused_reason is None
+    # What is not said stays, and a time of day goes when hours are given.
+    spec = (await store.set_timetable(goal_id, {"every": "1h"})).spec
+    assert (spec.every, spec.at, spec.time_zone, spec.month_limit_micros) == ("1h", None, "Asia/Kolkata", 5)
+    assert (await store.set_timetable(goal_id, {"month_limit_micros": None})).spec.month_limit_micros is None
     # A goal from before this has none of it.
     sql("UPDATE base_goals SET spec = spec - 'every' - 'at' - 'time_zone' - 'month_limit_micros' WHERE id = %s", (goal_id,))
     assert (await store.get_goal(goal_id)).spec.every is None

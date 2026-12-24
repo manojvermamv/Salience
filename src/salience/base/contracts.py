@@ -131,11 +131,7 @@ class GoalFields(BaseModel):
     @model_validator(mode="after")
     def timetable_fits(self) -> Self:
         if self.every is None:
-            if (self.at, self.time_zone, self.month_limit_micros) != (None, None, None):
-                raise ValueError(
-                    "A time of day, a time zone and a limit for a month go only with how often a cycle starts."
-                )
-            return self
+            return self  # the rest may stay for when it starts by itself again
         if self.at is not None and self.time_zone is None:
             raise ValueError("A time of day needs its time zone, such as Europe/Berlin.")
         # Whether the zone is known is asked when it is given and not here: a stored goal has to be readable anywhere.
@@ -182,6 +178,8 @@ def check_new_goal(spec: GoalSpec) -> None:
     for wish in spec.places:
         if wish.at is not None and wish.time_zone is not None:
             Timetable("1d", wish.at, wish.time_zone)
+    if spec.every is None and (spec.at, spec.time_zone, spec.month_limit_micros) != (None, None, None):
+        raise ValueError("A time of day, a time zone and a limit for a month go only with how often a cycle starts.")
     timetable_of(spec)
 
 
@@ -239,7 +237,8 @@ class Goal:
     next_start_at: datetime | None = None  # None without a timetable, and while it is paused or the goal stopped
     timetable_paused_reason: str | None = None
     last_starts: tuple[PastStart, ...] = ()  # oldest first
-    # Rises whenever something changes that a yes to paying rests on: the settings, or what is allowed ahead of time.
+    # Rises whenever something changes that a yes to paying rests on: the settings, what is allowed ahead of time, or
+    # a stop.
     terms: int = 1
     ended_permissions: tuple[str, ...] = ()  # only in the answer of a stop: the gates of the permissions it ended
 
@@ -287,7 +286,7 @@ class Approval:
     decided_by: str | None = None
     decided_at: datetime | None = None
     reason: str | None = None
-    terms: int | None = None  # the goal's `terms` when a request at the create gate was answered
+    terms: int | None = None  # the goal's `terms` when the request was answered
 
 
 def subject_digest(subject: Mapping[str, object]) -> str:

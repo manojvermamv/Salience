@@ -18,13 +18,14 @@ from salience.api.dependencies import (
     ControlPublicationRun,
 )
 from salience.base.budgets import BudgetPort
-from salience.base.contracts import Actor, Approval, Cycle, CycleState, Goal, Stage
+from salience.base.contracts import TERMINAL_STATES, Actor, Approval, Cycle, CycleState, Goal, Stage
+from salience.base.open_work import OpenRun, OpenWork, StoresOpenWork
 from salience.base.orchestrator import (
+    ASK_AGAIN_AFTER,
     RUN_TERMINAL,
     Orchestrator,
     plain_sentence,
     stage_job_id,
-    stop_not_sent,
     waiting_sentence,
 )
 from salience.base.post_words import verdict
@@ -47,6 +48,7 @@ AUTOMATED_WAIT = "Waiting for the automated reviewer."
 ANSWER_IN = "An answer came in; this cycle moves on at its next step."
 
 MOST_LIVE_POSTS = 10  # that a status lists. All of what is on its way or not known is always listed
+OPEN_WORK_NOT_READ = "What still goes on could not be read, so some of it may."
 POSTS_NOT_READ = "The posts could not be read, so some of them may still be on their way."
 
 _UNFINISHED: frozenset[CycleState] = frozenset({"running", "waiting", "held"})
@@ -147,9 +149,15 @@ def _tried_again(at: datetime, now: datetime) -> str:
 _PARTS = {"shot": "a shot", "line": "a line", "music": "the music"}
 
 
-def _not_known(niche: str, what: str) -> Work:
-    says = f"“{niche}”: {what} could not be read, so some of it may still go on."
-    return Work(f"“{niche}”", "cannot_stop", 0, None, says)
+def _open_take(whose: str, take: Take) -> Work:
+    knows = (
+        "Nobody knows whether it was done."
+        if take.state == "unknown"
+        else f"{take.tool_name} has it, and it cannot be stopped from here."
+    )
+    what = f"{whose}: {_PARTS.get(take.part.split(':')[0], 'a part')} by {take.tool_name}"
+    most = f"It may still cost up to {dollars(take.price_micros)}."
+    return Work(what, "cannot_stop", take.price_micros, None, f"{what}. {knows} {most}")
 
 
 def _of_post(post: LivePost) -> Work:
@@ -180,6 +188,7 @@ class PanicService:
         budgets: BudgetPort,
         videos: StudioStore | None = None,
         posting: PostingPort | None = None,
+        open_work: OpenWork | None = None,
         clock: Callable[[], datetime] = utcnow,
     ) -> None:
         self._store = store
@@ -188,6 +197,7 @@ class PanicService:
         self._budgets = budgets
         self._videos = videos
         self._posting = posting
+        self._open_work = open_work or StoresOpenWork(store, control, videos)
         self._clock = clock
 
     async def stop_all(self, workspace_id: str, actor: Actor, reason: str) -> StopAllResult:
@@ -226,6 +236,7 @@ class PanicService:
             cycles_stopped += ended
             if end_error is not None:
                 errors.setdefault(goal.goal_id, end_error)
+        await self._stop_left_over_runs(workspace_id)
         failures = [
             plain_sentence("One goal could not be stopped", _error_text(errors[g.goal_id]))
             for g in goals
@@ -252,6 +263,14 @@ class PanicService:
             work=work,
             permissions_ended=ended_sentence(sorted(ended_gates)),
         )
+
+    async def _stop_left_over_runs(self, workspace_id: str) -> None:
+        """Ask runs to stop whose cycle was over before, and not by a stop. What does not hear is told as open work."""
+        try:
+            for run in await self._open_work.runs(workspace_id):
+                await self._orchestrator.stop_left_over(run.cycle_id, run.stage, run.job_id)
+        except Exception:
+            logger.exception("Stopping the runs that are left over in workspace %s failed", workspace_id)
 
     async def _goals(self, workspace_id: str) -> list[Goal]:
         goals = await self._store.list_goals(workspace_id)
@@ -290,7 +309,7 @@ class PanicService:
         ended = 0
         for cycle in cycles:
             unfinished = cycle.state in _UNFINISHED
-            if not unfinished and not stop_not_sent(cycle):
+            if not unfinished and not self._orchestrator.may_be_asked_again(cycle):
                 ended += cycle.cycle_id in at_work and cycle.state == "stopped"
                 continue
             try:
@@ -356,19 +375,38 @@ class PanicService:
     async def _work(
         self, workspace_id: str, goals: list[Goal], now: datetime, stopped_now: set[str] | None = None
     ) -> list[Work]:
-        """What stopped cycles and the places still have, for each piece of work. What goes on comes first. With
-        `stopped_now`, the cycles that a stop has just ended are told too when nothing is left of them."""
+        """What still goes on or has got out, for each piece of work, of cycles that are over in whatever way. What goes
+        on comes first. With `stopped_now`, the cycles that a stop has just ended are told too when nothing is left of
+        them. Never raises."""
         found: list[Work] = []
+        try:
+            runs = {run.cycle_id: run for run in await self._open_work.runs(workspace_id)}
+            takes = await self._open_work.takes(workspace_id)
+        except Exception:
+            logger.exception("Reading the open work of workspace %s failed", workspace_id)
+            runs, takes = {}, []
+            found.append(Work("open work", "cannot_stop", 0, None, OPEN_WORK_NOT_READ))
+        told: set[str] = set()
         for goal in goals:
             try:
                 cycles = await self._store.list_cycles(goal.goal_id)
             except Exception:
                 logger.exception("Listing the cycles of goal %s failed", goal.goal_id)
-                found.append(_not_known(goal.spec.niche, "What its cycles do"))
+                says = f"“{goal.spec.niche}”: What its cycles do could not be read, so some of it may still go on."
+                found.append(Work(f"“{goal.spec.niche}”", "cannot_stop", 0, None, says))
                 continue
             for cycle in cycles:
-                if cycle.state == "stopped":
-                    found += await self._left_of(goal, cycle, now, stopped_now)
+                if cycle.state not in TERMINAL_STATES:
+                    told.add(cycle.cycle_id)  # what it does is told as work of its own
+                    continue
+                mine = [one.take for one in takes if one.cycle_id == cycle.cycle_id]
+                left = [
+                    *await self._run_left(goal.spec.niche, cycle, now, runs.get(cycle.cycle_id)),
+                    *(_open_take(f"“{goal.spec.niche}”", take) for take in mine),
+                ]
+                told.add(cycle.cycle_id)
+                found += left or await self._how_it_stopped(goal.spec.niche, cycle, now, stopped_now)
+        found += [_open_take("A video of no cycle", one.take) for one in takes if one.cycle_id not in told]
         posts, note = await self._posts(workspace_id)
         if note == POSTS_NOT_READ:
             found.append(Work("posts", "cannot_stop", 0, None, POSTS_NOT_READ))
@@ -376,40 +414,45 @@ class PanicService:
         order = ("cannot_stop", "already_out", "stopped")
         return sorted(found, key=lambda one: order.index(one.state))
 
-    async def _left_of(self, goal: Goal, cycle: Cycle, now: datetime, stopped_now: set[str] | None) -> list[Work]:
-        """A stopped cycle's run that has not confirmed its end, and its paid jobs that nobody can stop. Never raises."""
-        niche = goal.spec.niche
-        found: list[Work] = []
-        stopping = await self._stop_request(cycle, now)
+    async def _run_left(self, niche: str, cycle: Cycle, now: datetime, run: OpenRun | None) -> list[Work]:
+        """The run of a cycle that is over, as long as it has not confirmed its end."""
+        stopping = await self._stop_request(cycle, now) if cycle.state == "stopped" else None
+        if stopping is None and run is None:
+            return []
         if stopping is not None:
             stage, asked = stopping
-            doing = _step_sentence(stage, cycle).rstrip(".")
-            may_cost = await self._older_run_may_cost(cycle, stage)
-            costs = f" It may still cost up to {dollars(may_cost)}." if may_cost else ""
-            says = f"“{niche}”: {doing}; {asked}. It has not said yet that it stopped."
-            found.append(Work(f"“{niche}”: {doing.lower()}", "cannot_stop", may_cost, None, says + costs))
+            asks = f"{asked}. It has not said yet that it stopped."
+            asked_at = cycle.data.get("halt_requested_at")
+            if asked_at is not None and now - datetime.fromisoformat(asked_at) > ASK_AGAIN_AFTER:
+                asks = f"{asks} Stop it again to have it looked for."
+        else:
+            assert run is not None
+            stage, asks = run.stage, "this goes on although its cycle is over. Stop everything to have it stopped."
+        doing = _step_sentence(stage, cycle).rstrip(".")
+        may_cost = await self._older_run_may_cost(cycle, stage)
+        costs = f" It may still cost up to {dollars(may_cost)}." if may_cost else ""
+        what = f"“{niche}”: {doing.lower()}"
+        return [Work(what, "cannot_stop", may_cost, None, f"“{niche}”: {doing}; {asks}{costs}")]
+
+    async def _how_it_stopped(
+        self, niche: str, cycle: Cycle, now: datetime, stopped_now: set[str] | None
+    ) -> list[Work]:
+        """That nothing is left of a stopped cycle, and what it has cost: right after the stop, and for a day after it
+        when it has cost something."""
+        if cycle.state != "stopped" or not (
+            self._is_new(cycle, now) if stopped_now is None else cycle.cycle_id in stopped_now
+        ):
+            return []
         try:
-            takes = await self._paid_takes(cycle)
+            cost = sum(take.charged_micros or 0 for take in await self._paid_takes(cycle))
         except Exception:
             logger.exception("Reading the paid work of cycle %s failed", cycle.cycle_id)
-            return [*found, _not_known(niche, "Its paid work")]
-        for take in takes:
-            if take.charged_micros is not None:
-                continue
-            knows = (
-                "Nobody knows whether it was done."
-                if take.state == "unknown"
-                else f"{take.tool_name} has it, and it cannot be stopped from here."
-            )
-            most = f"It may still cost up to {dollars(take.price_micros)}."
-            what = f"“{niche}”: {_PARTS.get(take.part.split(':')[0], 'a part')} by {take.tool_name}"
-            found.append(Work(what, "cannot_stop", take.price_micros, None, f"{what}. {knows} {most}"))
-        cost = sum(take.charged_micros or 0 for take in takes)
-        is_told = cycle.cycle_id in stopped_now if stopped_now is not None else cost > 0 and self._is_new(cycle, now)
-        if not found and is_told:
-            has_cost = f" It has cost {dollars(cost)}." if cost else ""
-            found.append(Work(f"“{niche}”", "stopped", 0, None, f"“{niche}” was stopped.{has_cost}"))
-        return found
+            says = f"“{niche}”: What its paid work has cost could not be read."
+            return [Work(f"“{niche}”", "cannot_stop", 0, None, says)]
+        if not cost and stopped_now is None:
+            return []
+        has_cost = f" It has cost {dollars(cost)}." if cost else ""
+        return [Work(f"“{niche}”", "stopped", 0, None, f"“{niche}” was stopped.{has_cost}")]
 
     @staticmethod
     def _is_new(cycle: Cycle, now: datetime) -> bool:
