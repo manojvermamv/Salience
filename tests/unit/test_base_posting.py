@@ -2,18 +2,27 @@
 
 from __future__ import annotations
 
+import re
+from datetime import date, datetime
+from pathlib import Path
 from typing import Any
 
 import pytest
 from pydantic import ValidationError
 
 from salience.base import going_out
-from salience.base.contracts import Approval, GoalSpec, PlaceWish, RunRequest, check_new_goal
-from salience.base.payloads import PostSubject, PostView
+from salience.base.contracts import Approval, Cycle, GoalSpec, PlaceWish, RunRequest, check_new_goal
+from salience.base.payloads import PostSubject, PostView, is_about_posts
 from salience.base.policy import publish_block_reason
-from salience.base.store import utcnow
-from salience.studio.production import VideoSettings
-from support.studio_productions import intent
+from salience.base.post_words import sources_of
+from salience.base.posting import send_at
+from salience.base.store import Conflict, utcnow
+from salience.posting.contracts import Limit, Shown, Usable
+from salience.studio.production import Line, RedoShot, VideoSettings
+from support.desk import CUT_OFF
+from support.places import ACCOUNT, DELIVERED, LIVE, NOT_THERE, UNKNOWN, ScriptedPlace, refused
+from support.posting_pipeline import OWNER, SOURCE, OwnPaper, PostingEnv, proof
+from support.studio_productions import intent, production
 from support.video_pipeline import PROG, PUBLISH, WS
 
 OWN = {"place_id": "own-page"}
@@ -151,3 +160,581 @@ def test_the_wait_names_where_it_goes() -> None:
     more = subject(OUTSIDE, view(place_id="wall", name="Wall", outside=True))
     assert "posting to Paper and Wall, because" in (going_out.waits_for_a_person(more) or "")
     assert going_out.waits_for_a_person(subject(view())) is None
+
+
+# --- What is asked at the gate
+
+
+PAPER = {"place_id": "paper", "who_can_see": "everyone"}
+
+
+def two(tmp_path: Path, **paper: Any) -> tuple[PostingEnv, OwnPaper, ScriptedPlace]:
+    own, outside = OwnPaper(), ScriptedPlace(**paper)
+    return PostingEnv(tmp_path, {"own-page": own, "paper": outside}), own, outside
+
+
+async def shown(env: PostingEnv, cycle: Cycle) -> PostSubject:
+    subject = (await env.request(cycle)).subject
+    assert is_about_posts(subject)
+    return subject
+
+
+async def to_the_gate(env: PostingEnv, *args: Any, **fields: Any) -> Cycle:
+    cycle = await env.start(*args, **fields)
+    while cycle.state == "waiting" and cycle.stage != "publish_gate":
+        cycle = await env.answer(cycle)
+    return cycle
+
+
+@pytest.mark.asyncio
+async def test_a_person_sees_each_post_as_it_will_read(tmp_path: Path) -> None:
+    env, _, _ = two(tmp_path)
+    cycle = await to_the_gate(
+        env, "approval", ["own-page", {"place_id": "paper", "at": "18:00", "time_zone": "Europe/Berlin"}]
+    )
+    request = await env.request(cycle)
+    asked = await shown(env, cycle)
+    assert (asked["title"], asked["made_with_ai"], asked["video_sha256"]) == (
+        "Robots that weld", True, cycle.data["video_sha256"]
+    )
+    own, paper = asked["posts"]
+    assert (own["name"], own["who_can_see"], own["send_at"], own["outside"]) == (
+        "Your own page", "everyone", "At once after the yes.", False
+    )
+    assert own["title"] == "Robots that weld" and SOURCE in own["text"]
+    # Outside nothing is public unless the goal says so.
+    assert (paper["account"], paper["who_can_see"], paper["outside"]) == (ACCOUNT, "only_me", True)
+    assert paper["send_at"] == "At the next 18:00 in Europe/Berlin after the yes."
+    assert request.summary == (
+        "Allow “Robots that weld” to be posted: your own page for everyone; Paper for only you as Bee Channel. "
+        "Only a person can allow what goes outside this computer."
+    )
+    assert await env.last(cycle) == (
+        "Waiting for a person to allow posting to Paper, because that goes outside this computer."
+    )
+    assert await env.rows(cycle) == []
+
+
+@pytest.mark.asyncio
+async def test_the_notes_of_the_video_are_in_the_request(tmp_path: Path) -> None:
+    env, _, _ = two(tmp_path)
+    env.pipeline.notes = ["Nobody checked whether a logo of somebody else is in it."]
+    cycle = await to_the_gate(env, "approval")
+    assert (await shown(env, cycle))["notes"] == env.pipeline.notes
+    assert (await env.request(cycle)).summary.endswith("Read its notes first: they say what nobody could check.")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["autonomous", "sandbox_publish"])
+async def test_the_own_page_goes_on_unattended(tmp_path: Path, mode: str) -> None:
+    env, own, _ = two(tmp_path)
+    cycle = await env.start(mode)
+    assert (cycle.state, cycle.stage) == ("running", "publication")
+    cycle = await env.go_on(cycle)
+    assert (cycle.state, await env.last(cycle)) == ("completed", "On your own page.")
+    assert own.count("send") == 1 and all(one.approver_kind == "auto" for one in await env.store.list_approvals())
+
+
+@pytest.mark.asyncio
+async def test_in_an_automated_mode_what_goes_outside_waits_for_a_person(tmp_path: Path) -> None:
+    env, own, paper = two(tmp_path)
+    cycle = await env.start("autonomous", ["own-page", PAPER])
+    assert (cycle.state, cycle.stage) == ("waiting", "publish_gate")
+    assert (await env.request(cycle)).approver_kind == "person"
+    waits = "Waiting for a person to allow posting to Paper, because that goes outside this computer."
+    assert await env.last(cycle) == (await env.panic.status(WS)).working[0].sentence == waits
+    for _ in range(3):
+        cycle = await env.go_on(cycle, minutes=5)
+    assert cycle.state == "waiting" and own.count("send") == paper.count("send") == 0
+    cycle = await env.go_on(await env.answer(cycle))
+    assert (cycle.state, await env.last(cycle)) == ("completed", "On your own page. On Paper.")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("by", ["ai:fixture-approver", "rule:publish_rule", "system"])
+async def test_a_yes_that_no_person_gave_sends_nothing_outside(tmp_path: Path, by: str) -> None:
+    env, _, paper = two(tmp_path)
+    cycle = await env.start("autonomous", [PAPER])
+    asked = await env.request(cycle)
+    # As if the gate had let it through, or an older version had.
+    await env.store.resolve_approval(asked.approval_id, status="approved", decided_by=by, reason="Fine")
+    for _ in range(3):
+        cycle = await env.go_on(cycle)
+    assert (cycle.state, cycle.stage) == ("waiting", "publish_gate")
+    assert (await env.request(cycle)).approval_id != asked.approval_id
+    assert await env.rows(cycle) == [] and paper.count("send") == 0
+    cycle = await env.go_on(await env.answer(cycle))
+    assert cycle.state == "completed" and paper.count("send") == 1
+
+
+@pytest.mark.asyncio
+async def test_sandbox_mode_posts_only_on_this_computer(tmp_path: Path) -> None:
+    env, _, paper = two(tmp_path)
+    cycle = await env.start("sandbox_publish", [PAPER])
+    assert (cycle.state, cycle.stage) == ("held", "brief")
+    assert await env.last(cycle) == "Sandbox mode posts only to places on this computer, and Paper is not one."
+    assert env.pipeline.orders == [] and paper.calls == []
+
+
+@pytest.mark.asyncio
+async def test_what_a_place_can_never_take_is_told_before_the_video_is_planned(tmp_path: Path) -> None:
+    limit = Limit(name="max_seconds", value=10, source_url="https://paper.example/rules", checked_on=date(2026, 12, 1))
+    env, _, _ = two(tmp_path, limits=(limit,))
+    cycle = await env.start("autonomous", [PAPER, "nowhere"])
+    assert (cycle.state, cycle.stage) == ("held", "brief") and env.pipeline.orders == []
+    told = await env.last(cycle)
+    assert "The place “nowhere” is not set up on this installation." in told
+    assert "The video is 12 seconds long; Paper allows 10." in told
+
+
+@pytest.mark.asyncio
+async def test_a_problem_at_the_gate_holds_the_cycle_and_asks_nobody(tmp_path: Path) -> None:
+    env, _, paper = two(tmp_path)
+    paper.usable = Usable(problem="Paper no longer accepts the connection. Connect it again.", cause="needs_setup")
+    cycle = await to_the_gate(env, "approval", ["own-page", PAPER])
+    assert (cycle.state, cycle.stage) == ("held", "publish_gate")
+    assert await env.last(cycle) == (
+        "Paper no longer accepts the connection. Connect it again. Nothing was posted. Resume the cycle to check again."
+    )
+    assert await env.requests(cycle) == []
+    for _ in range(5):  # as often as it takes, since looking starts nothing
+        cycle = await env.orch.resume(cycle.cycle_id, OWNER)
+        assert cycle.state == "held"
+    paper.usable = Usable(account=ACCOUNT)
+    assert (await env.orch.resume(cycle.cycle_id, OWNER)).state == "waiting"
+
+
+@pytest.mark.asyncio
+async def test_sources_are_left_out_until_the_text_fits_and_credits_never(tmp_path: Path) -> None:
+    env, own, _ = two(tmp_path)
+    more = env.evidence.add(WS, PROG, "Seams are checked.", supporting=1, proof=proof("Seam Post", "https://seam.example/1"))
+    env.pipeline.stable_claims.add(more)
+    first, second = env.pipeline.lines
+    env.pipeline.lines = (first, second.model_copy(update={"claim_ids": (more,)}))
+    both = f"{SOURCE}\nSource: Seam Post, 2026-12-21, https://seam.example/1"
+
+    def allows(characters: int) -> None:
+        limit = Limit(
+            name="text_characters", value=characters, source_url="https://own.example", checked_on=date(2026, 12, 1)
+        )
+        own.card = own.card.model_copy(update={"limits": (limit,)})
+        own.shown = lambda post: Shown(  # type: ignore[method-assign]
+            title=post.title, text=f"{post.text}|{post.credits}", title_length=1,
+            text_length=len(post.text) + len(post.credits),
+        )
+
+    credits = env.pipeline.credits[0]
+    allows(len(both) + len(credits))
+    assert (await shown(env, await to_the_gate(env, "approval")))["posts"][0]["text"] == f"{both}|{credits}"
+    allows(len(both) + len(credits) - 1)
+    assert (await shown(env, await to_the_gate(env, "approval")))["posts"][0]["text"] == f"{SOURCE}|{credits}"
+    allows(len(credits))
+    assert (await shown(env, await to_the_gate(env, "approval")))["posts"][0]["text"] == f"|{credits}"
+    allows(len(credits) - 1)
+    cycle = await to_the_gate(env, "approval")
+    assert cycle.state == "held" and "The text is 49 characters long; Your own page allows 48." in await env.last(cycle)
+
+
+@pytest.mark.asyncio
+async def test_what_a_post_that_fits_was_shown_as_is_what_is_planned(tmp_path: Path) -> None:
+    """The number of sources that fitted is found again without asking the place once more."""
+    env, own, _ = two(tmp_path)
+    limit = Limit(name="text_characters", value=5, source_url="https://own.example", checked_on=date(2026, 12, 1))
+    own.card = own.card.model_copy(update={"limits": (limit,)})
+    cycle = await env.allowed("approval")
+    asked = own.count("problems")
+    assert cycle.stage == "publication"
+    row = await env.row(cycle)
+    assert row.post.text == "" and row.post.credits == env.pipeline.credits[0]
+    assert own.count("problems") == asked
+
+
+@pytest.mark.asyncio
+async def test_a_video_without_a_headline_is_called_by_its_first_line(tmp_path: Path) -> None:
+    env, _, _ = two(tmp_path)
+    env.pipeline.headline = ""
+    cycle = await to_the_gate(env, "approval")
+    assert (await shown(env, cycle))["title"] == "This arm learned to weld in 40 hours."
+    first, second = env.pipeline.lines
+    env.pipeline.lines = (first.model_copy(update={"text": "Very " * 25 + "long."}), second)
+    cycle = await to_the_gate(env, "approval")
+    assert cycle.state == "held" and "it has nothing to be posted under" in await env.last(cycle)
+
+
+@pytest.mark.asyncio
+async def test_without_places_set_up_a_goal_with_places_says_so(tmp_path: Path) -> None:
+    env = PostingEnv(tmp_path, {})
+    cycle = await env.start()
+    assert cycle.state == "held" and "“own-page” is not set up on this installation" in await env.last(cycle)
+    env.orch._posting = None
+    assert await env.last(await env.start()) == (
+        "No place to post is set up on this installation. Set POSTING_PLACES, start it again and resume the cycle."
+    )
+
+
+# --- After the yes
+
+
+@pytest.mark.asyncio
+async def test_the_cycle_is_at_its_step_before_anything_is_planned(tmp_path: Path) -> None:
+    env, _, _ = two(tmp_path)
+    plan, seen = env.posting.ledger.plan, []
+
+    async def watched(**fields: Any) -> Any:
+        cycle = await env.store.get_cycle(fields["cycle_id"])
+        seen.append((cycle.state, cycle.stage))
+        return await plan(**fields)
+
+    env.posting.ledger.plan = watched  # type: ignore[method-assign]
+    await env.start("autonomous")
+    assert seen == [("running", "publication")]
+
+
+@pytest.mark.asyncio
+async def test_two_places_of_which_one_refuses(tmp_path: Path) -> None:
+    env, _, paper = two(tmp_path)
+    paper.now_send(refused())
+    cycle = await env.go_on(await env.allowed("approval", ["own-page", PAPER]))
+    assert cycle.state == "completed"
+    assert await env.last(cycle) == "On your own page. Paper refused it: Paper does not take videos of bees."
+    assert "The video goes to your own page now and to Paper now." in await env.summaries(cycle)
+    assert await env.last(cycle) in await env.notices()
+
+
+@pytest.mark.asyncio
+async def test_when_every_place_refuses_the_cycle_is_held_and_resuming_tries_again(tmp_path: Path) -> None:
+    env, own, _ = two(tmp_path)
+    own.now_send([refused("The disk is full.", again="never"), LIVE])
+    cycle = await env.go_on(await env.start())
+    assert (cycle.state, cycle.stage) == ("held", "publication")
+    assert await env.last(cycle) == (
+        "Your own page refused it: The disk is full. Resume the cycle to try again, or end it."
+    )
+    before = await env.row(cycle)
+    # Nothing goes on by itself.
+    for _ in range(3):
+        assert (await env.go_on(cycle, hours=1)).state == "held"
+    assert own.count("send") == 1
+    cycle = await env.orch.resume(cycle.cycle_id, OWNER)
+    assert cycle.state == "running"
+    cycle = await env.go_on(await env.go_on(cycle))
+    assert (cycle.state, await env.last(cycle)) == ("completed", "On your own page.")
+    assert (await env.row(cycle)).row_id == before.row_id and len(await env.requests(cycle)) == 1
+
+
+@pytest.mark.asyncio
+async def test_another_account_needs_another_yes(tmp_path: Path) -> None:
+    env, _, paper = two(tmp_path)
+    cycle = await env.allowed("approval", [PAPER])
+    paper.usable = Usable(account="Wasp Channel")
+    cycle = await env.go_on(cycle)
+    assert cycle.state == "held" and "connected as Wasp Channel now, but the yes was for Bee Channel" in await env.last(cycle)
+    assert paper.count("send") == 0
+    cycle = await env.orch.run_until_blocked((await env.orch.resume(cycle.cycle_id, OWNER)).cycle_id)
+    assert (cycle.state, cycle.stage) == ("waiting", "publish_gate")
+    assert (await shown(env, cycle))["posts"][0]["account"] == "Wasp Channel"
+    cycle = await env.answer(cycle)
+    cycle = await env.go_on(cycle)
+    assert cycle.state == "completed" and paper.count("send") == 1
+
+
+@pytest.mark.asyncio
+async def test_an_unknown_post_is_asked_about_once_and_the_answer_goes_on(tmp_path: Path) -> None:
+    env, _, paper = two(tmp_path)
+    paper.now_send([CUT_OFF, LIVE])
+    paper.now_look(UNKNOWN)
+    cycle = await env.go_on(await env.allowed("approval", [PAPER]))
+    for _ in range(4):
+        cycle = await env.go_on(cycle, minutes=6)
+    question = "It is not known whether the video is on Paper. Please look there and say whether it is."
+    assert cycle.state == "held" and question in await env.last(cycle)
+    assert sum(question in notice for notice in await env.notices()) == 1
+    assert sum(question in line for line in await env.summaries(cycle)) == 1
+    with pytest.raises(ValueError, match="Say first whether the video is there"):
+        await env.orch.resume(cycle.cycle_id, OWNER)
+    row = await env.row(cycle)
+    await env.posting.sender.settle_unknown(row.row_id, address=None, sent_at=row.sent_at)
+    cycle = await env.go_on(cycle)
+    assert cycle.state in ("running", "completed")
+    paper.now_look(LIVE)
+    cycle = await env.go_on(cycle)
+    assert (cycle.state, await env.last(cycle)) == ("completed", "On Paper.") and paper.count("send") == 2
+
+
+@pytest.mark.asyncio
+async def test_a_place_that_can_tell_after_all_ends_the_wait(tmp_path: Path) -> None:
+    env, _, paper = two(tmp_path)
+    paper.now_send(CUT_OFF)
+    paper.now_look(UNKNOWN)
+    cycle = await env.go_on(await env.allowed("approval", [PAPER]))
+    cycle = await env.go_on(cycle, minutes=6)
+    assert cycle.state == "held"
+    paper.now_look(LIVE)
+    cycle = await env.go_on(cycle, hours=1)
+    assert (cycle.state, await env.last(cycle)) == ("completed", "On Paper.")
+
+
+@pytest.mark.asyncio
+async def test_a_place_that_takes_its_time_is_waited_for(tmp_path: Path) -> None:
+    env, _, paper = two(tmp_path)
+    paper.now_send(DELIVERED)
+    paper.now_look(DELIVERED)
+    cycle = await env.go_on(await env.allowed("approval", [PAPER]))
+    for _ in range(5):
+        cycle = await env.go_on(cycle, hours=2)
+        assert cycle.state == "running"
+    assert "Paper has had the video for more than 6 hours" in (await env.panic.status(WS)).working[0].sentence
+    paper.now_look(LIVE)
+    assert (await env.go_on(cycle, hours=1)).state == "completed"
+
+
+@pytest.mark.asyncio
+async def test_a_changed_title_after_the_yes_needs_a_new_one(tmp_path: Path) -> None:
+    env, _, paper = two(tmp_path)
+    cycle = await to_the_gate(env, "approval", [PAPER])
+    request = await env.request(cycle)
+    video = await env.videos.get(cycle.data["production_id"])
+    # Not a change of the video that would have it planned again: only what it is called.
+    env.videos._productions[video.production_id] = video.model_copy(update={"headline": "Another name"})
+    await env.runtime.approvals.decide(
+        request.approval_id, actor=OWNER, action="approve", reason="Fine", subject_sha256=request.subject_sha256
+    )
+    cycle = await env.go_on(await env.go_on(cycle))
+    assert (cycle.state, cycle.stage) == ("waiting", "publish_gate")
+    assert "What would be posted has changed since the yes, so it is asked about again." in await env.summaries(cycle)
+    assert (await shown(env, cycle))["title"] == "Another name"
+    assert await env.rows(cycle) == [] and paper.count("send") == 0
+    assert (await env.go_on(await env.answer(cycle))).state == "completed"
+
+
+@pytest.mark.asyncio
+async def test_posts_that_never_come_out_as_shown_do_not_go_round_for_ever(tmp_path: Path) -> None:
+    env, own, _ = two(tmp_path)
+    count = iter(range(1000))
+    own.shown = lambda post: Shown(title=None, text=str(next(count)), title_length=0, text_length=1)  # type: ignore[method-assign]
+    cycle = await env.go_on(await env.start())
+    assert cycle.state == "held" and "came out different each time" in await env.last(cycle)
+    assert len(await env.requests(cycle)) <= 5 and own.count("send") == 0
+
+
+class LosesSaves:
+    """A store whose saves of a cycle at this step fail as often as it is told."""
+
+    def __init__(self, env: PostingEnv, stage: str) -> None:
+        self.save, self.stage, self.times = env.store.save_cycle, stage, 1
+        env.store.save_cycle = self  # type: ignore[method-assign, assignment]
+
+    async def __call__(self, cycle: Cycle, events: Any) -> Cycle:
+        if cycle.stage == self.stage and self.times and "post_ids" in cycle.data:
+            self.times -= 1
+            raise RuntimeError("the connection was lost")
+        return await self.save(cycle, events)
+
+
+@pytest.mark.asyncio
+async def test_a_save_that_is_lost_after_planning_makes_no_second_post(tmp_path: Path) -> None:
+    env, own, _ = two(tmp_path)
+    LosesSaves(env, "publication")
+    with pytest.raises(RuntimeError):
+        await env.start("autonomous", [{"place_id": "own-page", "at": "18:00", "time_zone": "UTC"}])
+    (cycle,) = await env.store.list_cycles(env.goal_id)
+    planned_at = (await env.row(cycle)).send_at
+    cycle = await env.go_on(cycle, hours=1)
+    assert cycle.state == "running" and (await env.row(cycle)).send_at == planned_at
+    cycle = await env.go_on(await env.go_on(cycle, hours=6))
+    assert cycle.state == "completed" and own.count("send") == 1 and len(await env.rows(cycle)) == 1
+
+
+# --- When
+
+
+BERLIN = {"at": "02:30", "time_zone": "Europe/Berlin"}
+
+
+@pytest.mark.parametrize(
+    ("since", "at"),
+    [
+        # The night of 28 March 2027 has no 02:30: the clocks jump from 2 to 3, so it is the first moment after.
+        ("2027-03-27T12:00:00+00:00", "2027-03-28T01:00:00+00:00"),
+        # The night of 31 October 2027 has two; the first of them counts.
+        ("2027-10-30T12:00:00+00:00", "2027-10-31T00:30:00+00:00"),
+        # A yes right at the time is for the next day.
+        ("2027-06-01T00:30:00+00:00", "2027-06-02T00:30:00+00:00"),
+    ],
+)
+def test_a_time_of_day_is_the_next_one_after_the_yes_also_when_the_clocks_change(since: str, at: str) -> None:
+    wish = PlaceWish(place_id="own-page", **BERLIN)
+    assert send_at(wish, datetime.fromisoformat(since)) == datetime.fromisoformat(at)
+    assert send_at(PlaceWish(place_id="own-page"), datetime.fromisoformat(since)) is None
+
+
+@pytest.mark.asyncio
+async def test_a_post_waits_for_its_time_and_the_status_says_until_when(tmp_path: Path) -> None:
+    env, own, _ = two(tmp_path)
+    cycle = await env.start("autonomous", [{"place_id": "own-page", "at": "18:00", "time_zone": "Europe/Berlin"}])
+    waits = "Waiting to post to your own page at 18:00 on 23 December (Europe/Berlin)."
+    assert await env.last(cycle) == "The video goes to your own page at 18:00 on 23 December (Europe/Berlin)."
+    assert (await env.panic.status(WS)).working[0].sentence == waits
+    for _ in range(4):
+        cycle = await env.go_on(cycle, hours=1)
+    assert cycle.state == "running" and own.count("send") == 0  # 17:00 in Berlin, long past any 15 minutes
+    cycle = await env.go_on(cycle, hours=1)
+    assert cycle.state == "completed" and own.count("send") == 1
+
+
+@pytest.mark.asyncio
+async def test_a_time_that_passed_while_the_system_was_off_is_told_and_gets_the_next_one(tmp_path: Path) -> None:
+    env, own, _ = two(tmp_path)
+    cycle = await env.start("autonomous", [{"place_id": "own-page", "at": "18:00", "time_zone": "UTC"}])
+    cycle = await env.go_on(cycle, hours=9)
+    assert cycle.state == "held" and own.count("send") == 0
+    assert "passed more than 2 hours ago, so the video was not sent" in await env.last(cycle)
+    assert sum("passed more than 2 hours ago" in notice for notice in await env.notices()) == 1
+    cycle = await env.go_on(await env.orch.resume(cycle.cycle_id, OWNER))
+    assert cycle.state == "running"
+    assert (await env.row(cycle)).send_at == datetime.fromisoformat("2026-12-24T18:00:00+00:00")
+    cycle = await env.go_on(await env.go_on(cycle, hours=20), hours=1)
+    assert cycle.state == "completed" and own.count("send") == 1
+
+
+# --- Changing one's mind
+
+
+@pytest.mark.asyncio
+async def test_a_goal_stopped_after_the_yes_sends_nothing(tmp_path: Path) -> None:
+    env, own, paper = two(tmp_path)
+    cycle = await env.allowed("approval", ["own-page", PAPER])
+    assert [row.state for row in await env.rows(cycle)] == ["planned", "planned"]
+    await env.store.stop_goal(env.goal_id)
+    cycle = await env.go_on(cycle)
+    assert cycle.state == "stopped" and own.count("send") == paper.count("send") == 0
+    assert [row.state for row in await env.rows(cycle)] == ["cancelled", "cancelled"]
+    await env.store.reactivate_goal(env.goal_id)
+    await env.go_on(cycle, hours=5)
+    assert own.count("send") == 0
+
+
+@pytest.mark.asyncio
+async def test_a_stop_says_what_is_there_and_takes_nothing_down(tmp_path: Path) -> None:
+    env, own, _ = two(tmp_path)
+    cycle = await env.start("autonomous", ["own-page"])
+    cycle = await env.go_on(cycle)
+    await env.panic.stop_all(WS, OWNER, "Trying it")
+    status = await env.panic.status(WS)
+    (post,) = status.posts
+    row = await env.row(cycle)
+    assert (post.state, post.address, post.place) == ("live", LIVE.address, "Your own page")
+    assert post.sentence == "“Robots that weld” is on your own page. It stays there until you take it down."
+    assert post.what_to_do == f"content base post take-down {row.row_id}"
+    assert status.all_quiet and own.count("remove") == 0
+
+
+@pytest.mark.asyncio
+async def test_a_stop_while_a_post_is_on_its_way_is_not_called_quiet(tmp_path: Path) -> None:
+    env, _, paper = two(tmp_path)
+    paper.now_send(DELIVERED)
+    paper.now_look(DELIVERED)
+    cycle = await env.go_on(await env.allowed("approval", [PAPER]))
+    await env.panic.stop_all(WS, OWNER, "Trying it")
+    status = await env.panic.status(WS)
+    assert not status.all_quiet and [post.state for post in status.posts] == ["delivered"]
+    assert await env.last(cycle) == "It may be on, or on its way to, Paper. A stop takes nothing down."
+
+
+@pytest.mark.asyncio
+async def test_a_mode_that_no_longer_publishes_ends_the_wait_and_sends_nothing(tmp_path: Path) -> None:
+    env, own, _ = two(tmp_path)
+    cycle = await env.start("autonomous", [{"place_id": "own-page", "at": "18:00", "time_zone": "UTC"}])
+    await env.store.set_mode(env.goal_id, "draft", {})
+    await env.orch.tick()
+    cycle = await env.go_on(cycle, hours=7)
+    assert cycle.state == "ended_at_ceiling" and own.count("send") == 0
+    assert (await env.row(cycle)).state == "cancelled"
+
+
+@pytest.mark.asyncio
+async def test_a_mode_that_now_asks_a_person_does_so_before_the_post_is_sent(tmp_path: Path) -> None:
+    env, own, _ = two(tmp_path)
+    wish = {"place_id": "own-page", "at": "18:00", "time_zone": "UTC"}
+    cycle = await env.start("autonomous", [wish])
+    await env.store.set_mode(env.goal_id, "approval", {})
+    await env.orch.tick()
+    cycle = await env.go_on(cycle, hours=7)
+    assert (cycle.state, cycle.stage) == ("waiting", "publish_gate") and own.count("send") == 0
+    cycle = await env.answer(cycle)
+    # The time of day counts from the new yes.
+    assert (await env.row(cycle)).send_at == datetime.fromisoformat("2026-12-24T18:00:00+00:00")
+    cycle = await env.go_on(await env.go_on(cycle, hours=22, minutes=30), minutes=30)
+    assert cycle.state == "completed" and own.count("send") == 1
+
+
+@pytest.mark.asyncio
+async def test_a_video_that_is_posted_is_not_changed_until_it_is_taken_down(tmp_path: Path) -> None:
+    env, own, _ = two(tmp_path)
+    cycle = await env.start("autonomous", [{"place_id": "own-page", "at": "18:00", "time_zone": "UTC"}])
+    video = await env.videos.get(cycle.data["production_id"])
+
+    async def redo() -> None:
+        now = await env.videos.get(video.production_id)
+        await env.orch.change_video(
+            now.production_id, OWNER, expected_revision=now.revision, changes=[RedoShot(shot_id="shot-1")]
+        )
+
+    with pytest.raises(Conflict, match="about to be posted. Cancel its posts"):
+        await redo()
+    cycle = await env.go_on(cycle, hours=6)
+    assert cycle.state == "completed"
+    with pytest.raises(Conflict, match="Take it down first"):
+        await redo()
+    own.now_look([LIVE, NOT_THERE])
+    first = await env.row(cycle)
+    assert (await env.posting.sender.take_down(first.row_id)).state == "removed"
+    own.now_look(LIVE)
+    await redo()
+    cycle = await env.go_on(await env.orch.run_until_blocked(cycle.cycle_id))
+    assert cycle.stage == "publication"
+    rows = await env.rows(cycle)
+    assert len(rows) == 2 and rows[1].post.video_sha256 != rows[0].post.video_sha256
+
+
+@pytest.mark.asyncio
+async def test_a_refused_post_of_a_cycle_that_ended_is_sent_again_with_the_cycle_open(tmp_path: Path) -> None:
+    env, _, paper = two(tmp_path)
+    paper.now_send([refused(), LIVE])
+    cycle = await env.go_on(await env.allowed("approval", ["own-page", PAPER]))
+    assert cycle.state == "completed"
+    row = (await env.rows(cycle))[1]
+
+    async def send() -> None:
+        await env.posting.sender.try_again(row.row_id)
+
+    await env.orch.send_again(cycle.cycle_id, OWNER, send)
+    cycle = await env.go_on(cycle)
+    assert (cycle.state, await env.last(cycle)) == ("completed", "On your own page. On Paper.")
+    await env.store.stop_goal(env.goal_id)
+    with pytest.raises(Conflict, match="goal is stopped"):
+        await env.orch.send_again(cycle.cycle_id, OWNER, send)
+
+
+@pytest.mark.asyncio
+async def test_no_line_of_the_timeline_has_an_id(tmp_path: Path) -> None:
+    env, _, paper = two(tmp_path)
+    paper.now_send(refused())
+    cycle = await env.go_on(await env.allowed("approval", ["own-page", PAPER]))
+    for line in await env.summaries(cycle):
+        assert line.endswith((".", "!", "?")) and not re.search(r"[0-9a-f]{8}-[0-9a-f]{4}-", line), line
+
+
+def test_sources_are_named_once_each_and_in_the_videos_language() -> None:
+    line = Line(line_id="one", shot_id="arm", text="x", claim_ids=("a", "b", "gone"))
+    video = production(
+        lines=(line, line.model_copy(update={"line_id": "two"})), intent=intent(language="de"),
+        settings=VideoSettings(), shots=production().shots[:1],
+    )
+    known: Any = {"text": "t", "verification_status": "verified", "reviewed_by": None, "supporting": 1, "contradicting": 0}
+    claims: list[Any] = [
+        {**known, "claim_id": "b", "said_by": "", "published": None, "address": "https://b.example/2"},
+        {**known, "claim_id": "a", "said_by": "A", "published": "2026-12-01T00:00:00Z", "address": "https://a.example/1"},
+    ]
+    assert sources_of(video, claims) == ["Quelle: A, 2026-12-01, https://a.example/1", "Quelle: https://b.example/2"]
+    assert sources_of(video, [{**known, "claim_id": "a"}]) == []

@@ -12,10 +12,17 @@ from salience.base.budgets import BudgetPort, InMemoryBudgets
 from salience.base.notifications import LogNotifier, Notifier, WebhookNotifier, deliver_pending
 from salience.base.orchestrator import Orchestrator
 from salience.base.panic import PanicService
+from salience.base.posting import Posting
 from salience.base.postgres import PostgresBaseStore, PostgresEvidence
 from salience.base.postgres_budgets import PostgresBudgets
 from salience.base.store import BaseStore, EvidencePort, InMemoryBaseStore, InMemoryEvidence, utcnow
 from salience.base.studio import Studio
+from salience.posting.contracts import Place
+from salience.posting.ledger import InMemoryLedger
+from salience.posting.postgres import PostgresLedger
+from salience.posting.postgres_records import PostgresPostRecords
+from salience.posting.records import InMemoryPostRecords
+from salience.posting.sender import Sender
 
 logger = logging.getLogger("salience.base.runtime")
 
@@ -29,6 +36,7 @@ class BaseRuntime:
     budgets: BudgetPort
     panic: PanicService
     studio: Studio | None = None  # None on a stack without tools that make videos
+    posting: Posting | None = None
 
 
 def in_memory_runtime(
@@ -37,14 +45,26 @@ def in_memory_runtime(
     evidence: EvidencePort | None = None,
     goal_budgets: Mapping[str, int] | None = None,
     studio: Studio | None = None,
+    places: Mapping[str, Place] | None = None,
     clock: Callable[[], datetime] = utcnow,
 ) -> BaseRuntime:
-    """`goal_budgets` maps a goal budget id to its limit in micros; without it no cycle can spend."""
+    """`goal_budgets` maps a goal budget id to its limit in micros; without it no cycle can spend. Without `places`
+    nothing can be posted."""
     store = InMemoryBaseStore(clock=clock)
     evidence = evidence if evidence is not None else InMemoryEvidence()
     approvals = ApprovalService(store, ai=FixtureAIReviewer(), evidence=evidence, clock=clock)
     budgets = InMemoryBudgets(goal_budgets or {}, store=store, clock=clock)
     videos = studio.videos if studio is not None else None
+    ledger = InMemoryLedger(store, clock)
+    posting = Posting(
+        places=places or {},
+        ledger=ledger,
+        sender=Sender(places or {}, ledger, clock),
+        records=InMemoryPostRecords(store, ledger),
+        evidence=evidence,
+        studio=studio,
+        clock=clock,
+    )
     orchestrator = Orchestrator(
         store=store,
         control=control,
@@ -52,6 +72,7 @@ def in_memory_runtime(
         evidence=evidence,
         budgets=budgets,
         videos=videos,
+        posting=posting,
         clock=clock,
     )
     return BaseRuntime(
@@ -61,20 +82,41 @@ def in_memory_runtime(
         notifiers=[LogNotifier()],
         budgets=budgets,
         panic=PanicService(
-            store=store, orchestrator=orchestrator, control=control, budgets=budgets, videos=videos, clock=clock
+            store=store,
+            orchestrator=orchestrator,
+            control=control,
+            budgets=budgets,
+            videos=videos,
+            posting=posting,
+            clock=clock,
         ),
+        posting=posting,
         studio=studio,
     )
 
 
 def postgres_runtime(
-    control: ControlPlane, database_url: str, *, webhook_url: str | None = None, studio: Studio | None = None
+    control: ControlPlane,
+    database_url: str,
+    *,
+    webhook_url: str | None = None,
+    studio: Studio | None = None,
+    places: Mapping[str, Place] | None = None,
 ) -> BaseRuntime:
     store = PostgresBaseStore(database_url)
     evidence = PostgresEvidence(database_url)
     approvals = ApprovalService(store, ai=FixtureAIReviewer(), evidence=evidence)
     budgets = PostgresBudgets(database_url)
     videos = studio.videos if studio is not None else None
+    ledger = PostgresLedger(database_url)
+    posting = Posting(
+        places=places or {},
+        ledger=ledger,
+        sender=Sender(places or {}, ledger),
+        records=PostgresPostRecords(database_url),
+        evidence=evidence,
+        studio=studio,
+    )
     orchestrator = Orchestrator(
         store=store,
         control=control,
@@ -82,6 +124,7 @@ def postgres_runtime(
         evidence=evidence,
         budgets=budgets,
         videos=videos,
+        posting=posting,
     )
     notifiers: list[Notifier] = [LogNotifier()]
     if webhook_url:
@@ -93,8 +136,14 @@ def postgres_runtime(
         notifiers=notifiers,
         budgets=budgets,
         panic=PanicService(
-            store=store, orchestrator=orchestrator, control=control, budgets=budgets, videos=videos
+            store=store,
+            orchestrator=orchestrator,
+            control=control,
+            budgets=budgets,
+            videos=videos,
+            posting=posting,
         ),
+        posting=posting,
         studio=studio,
     )
 

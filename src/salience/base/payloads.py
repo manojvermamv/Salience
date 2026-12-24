@@ -122,6 +122,7 @@ class CycleData(TypedDict, total=False):
     go_ahead_used: bool  # a video was finished with the last yes, so making it again for money needs another one
     post_from: str  # ISO time that a post's time of day is counted from: when the yes came, or the owner resumed
     post_ids: list[str]  # one row of the ledger for each place; there once all of them are planned
+    asked_anew: int  # how often in a row the posts did not come out as they were shown
     posts_again: bool  # the owner resumed: posts that were refused are sent once more
     posts_hold: str  # the sentence that the cycle is held with because of its posts. It goes on when that is settled
 

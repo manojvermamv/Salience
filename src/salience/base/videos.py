@@ -244,10 +244,12 @@ def going_back(data: CycleData) -> dict[str, object]:
     they were. The files that they made stay with the video."""
     before: dict[str, object] = {}
     stored = cast(dict[str, Any], data)
-    for key in ("plan_job_id", "creative_job_id", "video_sha256", "publish_approval_id"):
+    for key in ("plan_job_id", "creative_job_id", "video_sha256", "publish_approval_id", "post_ids"):
         if key in stored:
             before[key] = stored.pop(key)
-    for key in ("video_revision", "run_key", "stage_started_at", "held_reason"):
+    for key in (
+        "video_revision", "run_key", "stage_started_at", "held_reason", "post_from", "posts_again", "posts_hold"
+    ):
         stored.pop(key, None)
     # What was resumed was the video as it was.
     for stage in ("brief", "create_gate", "creative", "publish_gate"):

@@ -22,7 +22,7 @@ from salience.base.contracts import (
     Mode,
     subject_digest,
 )
-from salience.base.payloads import ClaimRecord, Subject, proof_of
+from salience.base.payloads import ClaimRecord, Subject, is_about_posts, proof_of
 from salience.base.store import Conflict, CycleLimitReached, NewEvent, Notification, NotFound
 
 T = TypeVar("T")
@@ -396,7 +396,8 @@ class PostgresBaseStore(_Postgres):
                 "expires_at": expires_at.isoformat(),
             },
         }
-        effect_type = "publication" if gate == "publish" else f"base.{gate}"
+        # Only what the frozen publication code can read has its name.
+        effect_type = "publication" if gate == "publish" and not is_about_posts(subject) else f"base.{gate}"
 
         def work(connection: Conn) -> Approval:
             row = connection.execute(

@@ -1,0 +1,146 @@
+"""The base with a studio that makes nothing real, a folder with real files, and places that are only stand-ins."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+from salience.base.contracts import Actor, Approval, Cycle, GoalSpec
+from salience.base.runtime import BaseRuntime, in_memory_runtime
+from salience.base.store import InMemoryEvidence
+from salience.base.studio import Studio, ToolBoard
+from salience.posting.contracts import Place
+from salience.posting.ledger import Row
+from salience.studio.files import StudioFiles
+from salience.studio.production import Line
+from salience.studio.store import InMemoryStudioStore
+from support.places import Clock, ScriptedPlace
+from support.studio_productions import intent
+from support.video_pipeline import PROG, WS, VideoPipeline
+
+OWNER = Actor("owner")
+CLAIM = "The arm learned to weld in 40 hours."
+SOURCE = "Source: Weld News, 2026-12-21, https://weld.example/arm"
+VTT = b"WEBVTT\n\n00:00.000 --> 00:03.000\nThis arm learned to weld in 40 hours.\n"
+
+
+def proof(said_by: str = "Weld News", address: str = "https://weld.example/arm") -> dict[str, Any]:
+    return {
+        "label": "one_source", "quote": CLAIM, "said_by": said_by, "published_at": "2026-12-21T08:00:00+00:00",
+        "address": address, "sources": [],
+    }
+
+
+class OwnPaper(ScriptedPlace):
+    """A place on this computer."""
+
+    def __init__(self, **changes: Any) -> None:
+        super().__init__(
+            **{"place_id": "own-page", "name": "Your own page", "outside": False, "judged_by": "views", **changes}
+        )
+
+
+class PostingPipeline(VideoPipeline):
+    """Its finished videos are real files, each another one."""
+
+    def __init__(self, evidence: InMemoryEvidence, videos: InMemoryStudioStore, files: StudioFiles, folder: Path) -> None:
+        super().__init__(evidence, videos)
+        self.files, self.folder = files, folder
+        self.credits: tuple[str, ...] = ("Shot 1: “Welding” by Ada Example. Licence: CC BY.",)
+        self.headline = "Robots that weld"
+
+    async def made_file(self) -> tuple[str, dict[str, Any]]:
+        video, words = self.folder / "made.mp4", self.folder / "made.vtt"
+        video.write_bytes(b"\0\0\0\x18ftypmp42" + str(len(self.orders)).encode() * 200)
+        words.write_bytes(VTT)
+        more = {"captions_sha256": await self.files.keep(words), "credits": self.credits}
+        return await self.files.keep(video), more
+
+
+class PostingEnv:
+    def __init__(self, folder: Path, places: Mapping[str, Place]) -> None:
+        self.clock = Clock()
+        self.places = places
+        self.evidence = InMemoryEvidence()
+        claim = self.evidence.add(WS, PROG, CLAIM, supporting=1, proof=proof())
+        self.videos = InMemoryStudioStore(clock=self.clock)
+        self.files = StudioFiles(folder / "files")
+        self.pipeline = PostingPipeline(self.evidence, self.videos, self.files, folder)
+        self.pipeline.register(WS, PROG, "Robots that weld")
+        self.pipeline.stable_claims.add(claim)  # every cycle finds it again
+        self.pipeline.lines = (
+            Line(line_id="line-1", shot_id="shot-1", text="This arm learned to weld in 40 hours.", claim_ids=(claim,)),
+            Line(line_id="line-2", shot_id="shot-2", text="A person checks every seam."),
+        )
+        studio = Studio(self.videos, self.files, ToolBoard(folder / "tools.json"))
+        self.runtime: BaseRuntime = in_memory_runtime(
+            self.pipeline, evidence=self.evidence, studio=studio, places=places, clock=self.clock
+        )
+        self.store, self.orch, self.panic = self.runtime.store, self.runtime.orchestrator, self.runtime.panic
+        assert self.runtime.posting is not None
+        self.posting = self.runtime.posting
+        self.goal_id = ""
+
+    async def goal(self, mode: str = "autonomous", places: Any = ("own-page",), **fields: Any) -> str:
+        wishes = [{"place_id": one} if isinstance(one, str) else one for one in places]
+        spec = GoalSpec(
+            workspace_id=WS, content_program_id=PROG, niche="Robots that weld", mode=mode,  # type: ignore[arg-type]
+            **{"video_intent": intent(), "places": wishes, **fields},
+        )
+        self.goal_id = (await self.store.create_goal(spec)).goal_id
+        return self.goal_id
+
+    async def start(self, *args: Any, **fields: Any) -> Cycle:
+        """A new goal's first cycle, as far as it goes by itself."""
+        await self.goal(*args, **fields)
+        return await self.again()
+
+    async def again(self) -> Cycle:
+        cycle = await self.orch.start_cycle(self.goal_id, OWNER)
+        return await self.orch.run_until_blocked(cycle.cycle_id)
+
+    async def go_on(self, cycle: Cycle, **time: float) -> Cycle:
+        """What the two runners do in one round, after this time."""
+        self.clock.forward(**time)
+        await self.posting.sender.send_due()
+        await self.posting.sender.look_due()
+        await self.orch.tick()
+        return await self.store.get_cycle(cycle.cycle_id)
+
+    async def request(self, cycle: Cycle) -> Approval:
+        assert cycle.state == "waiting" and cycle.pending_approval_id is not None, await self.last(cycle)
+        return await self.store.get_approval(cycle.pending_approval_id)
+
+    async def answer(self, cycle: Cycle, action: Any = "approve") -> Cycle:
+        request = await self.request(cycle)
+        await self.runtime.approvals.decide(
+            request.approval_id, actor=OWNER, action=action, reason="Looked at it", subject_sha256=request.subject_sha256
+        )
+        return await self.orch.run_until_blocked(cycle.cycle_id)
+
+    async def allowed(self, *args: Any, **fields: Any) -> Cycle:
+        """A new goal's first cycle with a person's yes at every gate that asks one."""
+        cycle = await self.start(*args, **fields)
+        while cycle.state == "waiting":
+            cycle = await self.answer(cycle)
+        return cycle
+
+    async def rows(self, cycle: Cycle) -> list[Row]:
+        return await self.posting.ledger.of_cycle(cycle.cycle_id)
+
+    async def row(self, cycle: Cycle) -> Row:
+        (row,) = await self.rows(cycle)
+        return row
+
+    async def summaries(self, cycle: Cycle) -> list[str]:
+        return [event.summary for event in await self.store.list_events(cycle.cycle_id)]
+
+    async def last(self, cycle: Cycle) -> str:
+        return (await self.summaries(cycle))[-1]
+
+    async def requests(self, cycle: Cycle, gate: str = "publish") -> list[Approval]:
+        return [one for one in await self.store.list_approvals(cycle_id=cycle.cycle_id) if one.gate == gate]
+
+    async def notices(self) -> list[str]:
+        return [one.summary for one in await self.store.list_notifications()]
