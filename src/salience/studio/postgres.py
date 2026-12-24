@@ -33,6 +33,7 @@ from salience.studio.money import (
     require_approved,
     require_going,
     require_left,
+    require_nobody_missing,
     with_charge,
 )
 from salience.studio.production import Change, ChangeRecord, Production, Render, Take
@@ -120,7 +121,9 @@ def _selected(columns: Mapping[str, str]) -> str:
     return ", ".join([*(f"{column} AS {field}" for field, column in columns.items()), "document"])
 
 
-_PRODUCTION_ROW, _TAKE_ROW = _selected(_PRODUCTION), _selected(_TAKE)
+# Which shots were given up, by run, stands beside what the video is. It is no part of that, so it is not read with it.
+_GIVEN_UP = "given_up"
+_PRODUCTION_ROW, _TAKE_ROW = f"{_selected(_PRODUCTION)} - '{_GIVEN_UP}'::text AS document", _selected(_TAKE)
 _CHANGE_ROW, _RENDER_ROW = _selected(_CHANGE), _selected(_RENDER)
 
 
@@ -449,6 +452,7 @@ class PostgresStudioStore(_OneByOne, TakeSteps):
                     """,
                     (production_id, after.revision, _storable(changed_by), _document(record, _CHANGE)),
                 )
+            connection.execute("UPDATE base_productions SET doing = '' WHERE id = %s", (production_id,))
             return self._write(connection, made[-1], made[-1].revision)
 
         return await self._run(work)
@@ -529,6 +533,7 @@ class PostgresStudioStore(_OneByOne, TakeSteps):
                 # The one that was in the way ended between the two statements, and it was another try.
             take = _read(Take, row)
             if take.paid:
+                require_nobody_missing(part, self._given_up(connection, production_id).get(str(run_job_id), ()))
                 if most_micros is not None:
                     require_approved(take.price_micros, before, most_micros)
                 money.hold(take, take.price_micros)
@@ -545,6 +550,33 @@ class PostgresStudioStore(_OneByOne, TakeSteps):
             undoing.add_done_callback(self._undoing.discard)
             await asyncio.shield(undoing)
             raise
+
+    async def give_up(self, production_id: str, part: str, run_job_id: str) -> None:
+        def work(connection: Conn) -> None:
+            # A claim holds the same row while it looks, so each of the two sees the other or comes before it.
+            self._load(connection, production_id, "FOR UPDATE")
+            given_up = self._given_up(connection, production_id)
+            given_up[run_job_id] = sorted({*given_up.get(run_job_id, ()), part})
+            connection.execute(
+                "UPDATE base_productions SET document = document || %s WHERE id = %s",
+                (Jsonb({_GIVEN_UP: given_up}), production_id),
+            )
+
+        await self._run(work)
+
+    async def given_up(self, production_id: str, run_job_id: str) -> frozenset[str]:
+        def work(connection: Conn) -> frozenset[str]:
+            self._load(connection, production_id)
+            return frozenset(self._given_up(connection, production_id).get(run_job_id, ()))
+
+        return await self._run(work)
+
+    @staticmethod
+    def _given_up(connection: Conn, production_id: str) -> dict[str, list[str]]:
+        row = connection.execute(
+            "SELECT document -> %s::text AS given_up FROM base_productions WHERE id = %s", (_GIVEN_UP, production_id)
+        ).fetchone()
+        return dict(_required(row)["given_up"] or {})
 
     async def _undo(self, claiming: asyncio.Future[tuple[Take, bool]]) -> None:
         """Give a claim back that nobody will hear about. The database finishes it even when its caller is stopped, and

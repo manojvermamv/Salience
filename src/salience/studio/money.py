@@ -16,12 +16,17 @@ NO_BUDGET = "This video has no money of its own, so only free tools can be used.
 CLOSED = "This video's budget is closed, so nothing more can be paid for."
 NOT_APPROVED = "No money was approved for this video, so only free tools can be used."
 RUN_IS_OVER = "The run that wanted this has been stopped, so it begins nothing more."
+PAYS_NO_MORE = "It costs money, and nothing more is paid for until the shots that could not be made are settled."
 DRY_RUN = "This is a dry run, so nothing is paid for."
 
 
 class NotEnoughLeft(Exception):
     """A paid take cannot be started: there is no money for it, or its run may not spend any. `str()` is a sentence
     for a person."""
+
+
+class OthersMissing(NotEnoughLeft):
+    """Another shot of the run could not be made, so the video may never be finished, and nothing more is paid for."""
 
 
 class TakeMoney(Protocol):
@@ -78,6 +83,12 @@ def require_going(*, is_over: bool, is_dry: bool) -> None:
         raise NotEnoughLeft(RUN_IS_OVER)
     if is_dry:
         raise NotEnoughLeft(DRY_RUN)
+
+
+def require_nobody_missing(part: str, given_up: Iterable[str]) -> None:
+    """Refuse to pay for one part when another one could not be made. What it needs itself is another matter."""
+    if any(other != part for other in given_up):
+        raise OthersMissing(PAYS_NO_MORE)
 
 
 def require_approved(micros: int, takes: Iterable[Take], most_micros: int) -> None:

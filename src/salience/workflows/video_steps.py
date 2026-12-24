@@ -20,7 +20,7 @@ from temporalio.service import RPCError, RPCStatusCode
 
 from salience.base.store import NotFound
 from salience.studio.approval import Approval
-from salience.studio.bench import Held, NotMade, Step, Trouble
+from salience.studio.bench import Held, NotMade, Step, Trouble, WaitsForOthers
 from salience.studio.contracts import ToolBroken
 from salience.studio.edit.ffmpeg import EditFailed
 from salience.studio.files import FileTrouble
@@ -36,6 +36,7 @@ from salience.workflows.video import (
     ASKS,
     NOT_MADE,
     VIDEO_LIMIT,
+    WAITS,
     LateStop,
     ShotRequest,
     VideoEnding,
@@ -299,7 +300,8 @@ class VideoActivities:
                 hard_seconds=hard_seconds,
             )
         except NotMade as error:
-            raise _told(error, ASKS if error.asks else NOT_MADE, non_retryable=True) from None
+            kind = WAITS if isinstance(error, WaitsForOthers) else ASKS if error.asks else NOT_MADE
+            raise _told(error, kind, non_retryable=True) from None
         except (Held, CannotRead) as error:
             raise _told(error, "Held", non_retryable=True) from None
         except NotFound:
@@ -319,7 +321,7 @@ class VideoActivities:
         """The step, with what its run may do and pay for."""
         step = self._maker.step(request.production_id, pulse)
         step.revision, step.is_planning, step.approval = request.revision, request.phase == "plan", Approval()
-        step.a_person_decides, step.may_pay = request.a_person_decides, request.may_pay
+        step.a_person_decides = request.a_person_decides
         if has_a_run:
             run = await self._run()
             step.run_job_id, step.is_dry = str(run.job_id), run.dry_run

@@ -9,11 +9,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from salience.studio.bench import CHANGED, Held, NotMade, SaysNo, Step, nobody_can
+from salience.studio.bench import CHANGED, Held, NotMade, SaysNo, Step, WaitsForOthers, nobody_can
 from salience.studio.clips import judge_clip
 from salience.studio.contracts import Licence, Option, ShotOrder, Tool
 from salience.studio.eyes import MOST_FOR_A_SHOT, are_used_up, look_at
 from salience.studio.jobs import part_name
+from salience.studio.money import PAYS_NO_MORE
 from salience.studio.orders import (
     allowed_tools,
     gives_way,
@@ -46,8 +47,6 @@ from salience.studio.takes import make_take, part_made
 from salience.studio.tools.recorded import says_it_is_drawn
 from salience.studio.voices import Laid, laid_out
 
-_WHAT_HELPS = "Let it show something else, or allow another tool for it."
-_PAYS_NO_MORE = "It costs money, and nothing more is paid for until the shots that could not be made are settled."
 _PREVIEWED = 6  # finds whose small pictures are looked at
 _NEW_WORDS = 2  # further sets of search words for one take
 # What to keep out of the next clip, by the check that the last one failed.
@@ -114,10 +113,9 @@ async def shoot(step: Step, shot_id: str) -> Take:
             held = NotMade(says) if is_only_this else Held(says)
             doubtful = []
         if not doubtful:
-            if not is_only_this or _PAYS_NO_MORE in str(held):
-                raise held from None  # it waits for the others, or for something else than this shot
-            step.give_up(part)
-            raise NotMade(f"{held} {_WHAT_HELPS}") from None
+            if is_only_this and not isinstance(held, WaitsForOthers):
+                await step.give_up(part)
+            raise held from None
         why = next(check.says for check in doubtful[0].checks if check.name == NOBODY_IS_HARMED)
         clips = " and ".join(dict.fromkeys(f"“{_title(take)}”" for take in doubtful))
         # What held it is told too: it can be a question about money, which no clip answers.
@@ -253,8 +251,6 @@ class _Crew:
                     if await self.films.last_look(await step.takes()):
                         return
                     raise
-                if step.pays_no_more(self._part) and not pick.tool.card.free:
-                    continue  # another shot failed while this one was planned
                 item = pick.option.source.item if pick.option.source else None
                 takes = await step.takes()
                 # Choosing takes minutes, so another shot may have picked the same meanwhile. From this look on to the
@@ -269,6 +265,9 @@ class _Crew:
                 await make_take(
                     step, video, self._part, pick.tool, pick.order, pick.option, judge_clip, instead_of=why
                 )
+            except WaitsForOthers:
+                # Another shot failed while this one was planned. A free tool may still make it.
+                return await self.attempt(await step.takes(), failed)
             finally:
                 if item is not None:
                     reserved.pop(item, None)
@@ -299,7 +298,7 @@ class _Crew:
         await words.begin(folder)
         second_best: _Pick | None = None
         lacking: list[int] = []  # what tools would take that could make it, were there money left
-        without = self._not_to_be_asked()
+        without = await self._not_to_be_asked()
         while True:
             await self._doing("asking the next tool" if without else "looking for footage")
             order = await shot_order(
@@ -337,10 +336,10 @@ class _Crew:
                 why = f"{why} No search words of two words or more are left for it.".strip()
             says = f"{part_name(video, self._part)} could not be made. {why} {await step.what_was_approved()}".strip()
             # What is only kept for the other shots is not spent.
-            is_spent = bool(lacking) and min(lacking) > await step.left_micros()
+            is_spent = bool(lacking) and min(lacking) > await step.left_micros() and await step.can_pay()
             raise Held(says) if is_spent else NotMade(says)
 
-    def _not_to_be_asked(self) -> set[str]:
+    async def _not_to_be_asked(self) -> set[str]:
         """The sources of footage, when no more pictures of films may be looked at for this shot, and what costs money,
         when nothing more is paid for. Raises NotMade when no other tool is allowed."""
         step = self._step
@@ -350,11 +349,13 @@ class _Crew:
         if are_used_up(step, self._part):
             why = f"{MOST_FOR_A_SHOT} pictures of films were looked at for it, which is the most for one shot."
             without |= {card.tool_id: why for card in allowed if card.origin == "recorded"}
-        if step.pays_no_more(self._part):
-            without |= {card.tool_id: _PAYS_NO_MORE for card in allowed if not card.free}
+        pays_no_more = await step.pays_no_more(self._part)
+        if pays_no_more:
+            without |= {card.tool_id: PAYS_NO_MORE for card in allowed if not card.free}
         if without and len(without) == len(allowed):
             why = " ".join(dict.fromkeys(without.values()))
-            raise NotMade(f"{part_name(self._video, self._part)} could not be made. {why}")
+            says = f"{part_name(self._video, self._part)} could not be made. {why}"
+            raise WaitsForOthers(says) if pays_no_more else NotMade(says)
         names = {card.tool_id: card.name for card in allowed}
         self._why_not |= {tool_id: f"{names[tool_id]}: {why}" for tool_id, why in without.items()}
         return set(without)

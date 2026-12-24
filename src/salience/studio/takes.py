@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from salience.base.store import Conflict
-from salience.studio.bench import CHANGED, Held, NotMade, Step, Trouble
+from salience.studio.bench import CHANGED, Held, NotMade, Step, Trouble, WaitsForOthers
 from salience.studio.contracts import Charge, Check, Job, Option, Order, Tool, WordTime
 from salience.studio.files import FileTrouble, NoRoom
 from salience.studio.jobs import (
@@ -21,7 +21,7 @@ from salience.studio.jobs import (
     tool_of,
     until_it_ends,
 )
-from salience.studio.money import NotEnoughLeft
+from salience.studio.money import NotEnoughLeft, OthersMissing
 from salience.studio.production import FROM_HERE, Framing, Piece, Production, Take, current_take, recipe
 from salience.studio.store import Ending
 
@@ -77,6 +77,8 @@ async def make_take(
         )
     except Conflict:
         raise Held(CHANGED) from None
+    except OthersMissing as error:
+        raise WaitsForOthers(f"{part_name(video, part)} could not be made. {error}") from None
     except NotEnoughLeft as error:
         raise Held(f"{part_name(video, part)} was not ordered. {error}") from None
     return await finish(step, video, take, judge, claimed_now=mine)

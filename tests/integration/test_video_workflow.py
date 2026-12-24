@@ -16,7 +16,7 @@ from temporalio.client import Client, WorkflowExecutionStatus
 from temporalio.worker import Worker
 
 from salience.studio.bench import Held, NotMade
-from salience.studio.contracts import ToolBroken
+from salience.studio.contracts import Job, ToolBroken
 from salience.studio.edit.master import check_master
 from salience.studio.finish import assembled, edit_list
 from salience.studio.maker import Maker
@@ -292,7 +292,7 @@ async def test_a_shot_that_cannot_be_made_is_told_once_the_others_are(world: Wor
         output = await world.run(video, "make")
     assert (output["state"], output["video_sha256"]) == ("denied", None)
     assert output["denial_reason"].startswith("Shot 1 (A robot arm welds a car door) could not be made.")
-    assert "Let it show something else, or allow another tool for it." in output["denial_reason"]
+    assert "show something else, or allow another tool for it." in output["denial_reason"]
     assert output["took"].keys() == {"speak", "shot-1", "shot-2", "music"}
     ready = {take.part for take in await world.rows.store.takes(video.production_id) if take.state == "ready"}
     assert {"shot:shot-2", "music"} <= ready and "shot:shot-1" not in ready
@@ -306,22 +306,22 @@ async def test_every_shot_that_needs_something_is_told_at_once(world: World) -> 
         output = await world.run(video, "make")
     says = output["denial_reason"]
     assert output["state"] == "denied" and says.startswith("2 shots need something")
-    assert says.index("Shot 1 (") < says.index("Shot 2 (") and says.count("Let it show something else") == 2
+    assert says.index("Shot 1 (") < says.index("Shot 2 (") and says.count("show something else") == 1
 
 
 async def test_one_list_of_shots_goes_one_by_one_and_a_failure_stops_the_paying(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     video = await world.order(settings=VideoSettings(aspect="1:1"))
-    told: list[tuple[str, str, bool]] = []
+    told: list[tuple[str, str]] = []
 
     async def together(self: Maker, step: Any) -> tuple[tuple[str, ...], ...]:
         return (("shot-1", "shot-3"), ("shot-2",))
 
     async def shoot(self: Maker, step: Any, shot_id: str) -> None:
-        told.append(("begins", shot_id, step.may_pay))
+        told.append(("begins", shot_id))
         await asyncio.sleep(0.5 if shot_id == "shot-2" else 0.2)
-        told.append(("ends", shot_id, step.may_pay))
+        told.append(("ends", shot_id))
         if shot_id != "shot-2":
             raise NotMade(f"Shot {shot_id[-1]} waits.", asks=shot_id == "shot-3")
 
@@ -330,9 +330,49 @@ async def test_one_list_of_shots_goes_one_by_one_and_a_failure_stops_the_paying(
         monkeypatch.setattr(Maker, "shots_by_wish", together)
         monkeypatch.setattr(Maker, "shoot", shoot)
         output = await world.run(video, "make")
-    assert output["denial_reason"] == "2 shots need something. All else is made. Shot 1 waits. Shot 3 waits."
-    assert told.index(("ends", "shot-1", True)) < told.index(("begins", "shot-3", False))
-    assert told.index(("begins", "shot-2", True)) < told.index(("ends", "shot-1", True))
+    assert output["denial_reason"] == (
+        "2 shots need something. All other shots are made. Shot 1 waits. Shot 3 waits. "
+        "Let what cannot be made show something else, or allow another tool for it."
+    )
+    assert told.index(("ends", "shot-1")) < told.index(("begins", "shot-3"))
+    assert told.index(("begins", "shot-2")) < told.index(("ends", "shot-1"))
+
+
+async def test_a_line_that_cannot_be_spoken_is_told_as_such(world: World) -> None:
+    video = await world.order(settings=VideoSettings(aspect="1:1"))
+    async with world.worker():
+        await world.run(video, "plan")
+        text = "Another line."
+        await world.rows.store.save(
+            (now := await world.rows.store.get(video.production_id)).model_copy(
+                update={"lines": (now.lines[0].model_copy(update={"text": text}), *now.lines[1:])}
+            )
+        )
+        world.plans.clear()
+        world.studio.voice.hook = _has_no_words
+        output = await world.run(video, "make")
+    assert output["state"] == "denied"
+    assert output["denial_reason"] == "Line 1 could not be made in 3 tries. It has no words for this."
+
+
+async def _has_no_words(_: Any) -> Job:
+    return Job(job_id="no", state="failed", reason="It has no words for this.", again="never", charged_micros=0)
+
+
+async def test_a_worker_that_was_lost_pays_nothing_after_a_shot_had_failed(world: World, clips: list[Path]) -> None:
+    """The step that goes on afterwards is given the request from before."""
+    service = PaidMaker(clips)
+    service.finished.set()
+    video = await paid_video(world, service)
+    async with world.worker():
+        await world.run(video, "plan")
+    # No worker is there. The one that is gone had given up the first shot.
+    handle, run = await world.begin(video, "make")
+    await world.rows.store.give_up(video.production_id, "shot:shot-1", str(run.job_id))
+    async with world.worker():
+        output = (await asyncio.wait_for(handle.result(), 120)).output
+    assert [order.wanted[:7] for order in service.orders] == ["A robot"]
+    assert output["denial_reason"].startswith("Shot 2 (") and "nothing more is paid for" in output["denial_reason"]
 
 
 async def test_an_outage_ends_the_run_and_the_other_shot(world: World, monkeypatch: pytest.MonkeyPatch) -> None:

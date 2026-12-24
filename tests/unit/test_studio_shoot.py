@@ -1209,7 +1209,7 @@ async def test_what_cannot_be_made_is_told_apart_from_what_ends_the_run(
     world: Make, tmp_path: Path, clips: dict[str, Path]
 ) -> None:
     at = await world("still").begin()
-    with pytest.raises(NotMade, match="Let it show something else, or allow another tool for it.") as held:
+    with pytest.raises(NotMade, match="Shot 1 .* could not be made") as held:
         await shoot(at, "a")
     assert not held.value.asks
     # No money left is no matter of one shot.
@@ -1227,7 +1227,7 @@ async def test_a_clip_that_waits_for_a_word_is_no_failure(world: Make) -> None:
     at.a_person_decides = True
     with pytest.raises(NotMade) as held:
         await shoot(at, "a")
-    assert held.value.asks and not at.pays_no_more("shot:b")
+    assert held.value.asks and not await at.pays_no_more("shot:b")
 
 
 async def test_nothing_more_is_paid_for_once_a_shot_has_failed(tmp_path: Path, clips: dict[str, Path]) -> None:
@@ -1237,13 +1237,43 @@ async def test_nothing_more_is_paid_for_once_a_shot_has_failed(tmp_path: Path, c
     with pytest.raises(NotMade, match="Shot 1 "):
         await shoot(at, "a")
     maker.clips, before = [clips["red"]], len(maker.orders)
+    # Another worker, which remembers nothing, is told so by the store.
+    at.bench = bench(tmp_path / "other", [maker, here.eye, here.writer], store=at.store)
     with pytest.raises(NotMade, match="nothing more is paid for until the shots that could not be made are settled"):
         await shoot(at, "b")
     assert len(maker.orders) == before
-    # The next run begins anew, and one that was told so by its run pays nothing either.
-    at.run_job_id = "another"
-    at.may_pay = False
-    with pytest.raises(NotMade, match="nothing more is paid for"):
-        await shoot(at, "b")
-    at.may_pay = True
+    at.run_job_id = "another"  # the next run begins anew
     assert (await shoot(at, "b")).state == "ready"
+
+
+async def test_a_shot_that_fails_right_before_the_claim_stops_the_paying(
+    tmp_path: Path, clips: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    maker = PaidClips([clips["red"]])
+    at = await World(tmp_path, [maker]).begin(9 * DOLLAR, settings=paid())
+    claims = at.store.claim_take
+
+    async def another_fails_first(*args: Any, **more: Any) -> Any:
+        await at.store.give_up(at.production_id, "shot:b", at.run_job_id)
+        return await claims(*args, **more)
+
+    monkeypatch.setattr(at.store, "claim_take", another_fails_first)
+    with pytest.raises(NotMade, match="nothing more is paid for"):
+        await shoot(at, "a")
+    assert maker.orders == [] and await at.store.takes(at.production_id) == ()
+
+
+@pytest.mark.parametrize("why", ["dry", "not approved", "no budget"])
+async def test_where_nothing_may_be_paid_one_shot_stops_no_other(
+    tmp_path: Path, clips: dict[str, Path], why: str
+) -> None:
+    source, maker = Footage([]), PaidClips([clips["red"]])
+    settings = paid(shot=(source.card.tool_id, "paid-maker"))
+    at = await World(tmp_path, [source, maker]).begin(0 if why == "no budget" else 9 * DOLLAR, settings=settings)
+    at.is_dry = why == "dry"
+    if why == "not approved":
+        at.approval = Approval()
+    with pytest.raises(NotMade, match="Shot 1 .* could not be made"):
+        await shoot(at, "a")
+    source.clips = [clips["red"]]
+    assert (await shoot(at, "b")).state == "ready" and maker.orders == []

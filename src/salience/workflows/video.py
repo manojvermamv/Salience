@@ -28,7 +28,8 @@ VIDEO_WORKFLOW_TYPE = "VideoWorkflow"
 FOLLOW_UP_WORKFLOW_TYPE = "VideoFollowUpWorkflow"
 PHASES = ("plan", "make")
 
-NOT_MADE, ASKS = "NotMade", "Asks"  # how a step says that its shot is missing, and that only a person's word is
+# How a step says that its shot is missing: for good, for a person's word, or since nothing is paid beside another one.
+NOT_MADE, ASKS, WAITS = "NotMade", "Asks", "Waits"
 
 VIDEO_LIMIT = timedelta(hours=2)
 _AT_ONCE = 2  # shots, or a shot and the music
@@ -68,7 +69,6 @@ class VideoRequest:
     plan_job_id: str | None = None
     # Whether a person looks at this video before it goes out. Then a clip that no tool can judge is offered to them.
     a_person_decides: bool = False
-    may_pay: bool = True  # False for what is made after a shot could not be: the video may never be finished
     contract_version: str = "VideoRunRequest@v1"
 
     def __post_init__(self) -> None:
@@ -174,7 +174,7 @@ class VideoWorkflow:
         self._revision: int | None = None  # that the run works on, once it was let begin
         self._plan: dict[str, Any] | None = None
         self._missing: dict[str, str] = {}  # the shots that could not be made, with why and what helps
-        self._may_pay = True
+        self._is_given_up = False  # whether one of them needs more than a person's word
         self._took: dict[str, float] = {}  # seconds by part, further tries and waiting included
 
     @workflow.signal
@@ -278,7 +278,7 @@ class VideoWorkflow:
                 break
             await self._two_at_a_time(request, work)
         if self._missing:
-            return _what_is_missing(self._missing.values())
+            return _what_is_missing(self._missing.values(), self._is_given_up)
         await self._do("edit", request)
         why_not: str | None = await self._do("inspect", request)
         return why_not
@@ -291,11 +291,10 @@ class VideoWorkflow:
         async def one(shots: list[str | None]) -> None:
             for shot_id in shots:
                 async with free:
-                    now = replace(request, may_pay=self._may_pay)
                     try:
                         await self._do(
                             "music" if shot_id is None else "shoot",
-                            now if shot_id is None else ShotRequest(now, shot_id),
+                            request if shot_id is None else ShotRequest(request, shot_id),
                             group,
                         )
                     except ActivityError as error:
@@ -322,10 +321,10 @@ class VideoWorkflow:
 
     def _is_missing(self, shot_id: str, cause: BaseException | None) -> bool:
         """Whether a step ended because this one shot cannot be made, and not the video. Then that is kept."""
-        if not isinstance(cause, ApplicationError) or cause.type not in (NOT_MADE, ASKS):
+        if not isinstance(cause, ApplicationError) or cause.type not in (NOT_MADE, ASKS, WAITS):
             return False
         self._missing[shot_id] = cause.message
-        self._may_pay = self._may_pay and cause.type == ASKS
+        self._is_given_up = self._is_given_up or cause.type == NOT_MADE
         return True
 
     async def _stop_what_still_runs(self, request: VideoRequest) -> list[dict[str, Any]]:
@@ -357,12 +356,12 @@ async def _end_all(tasks: list[asyncio.Task[None]]) -> None:
             task.exception()  # read, or it is written to the log in full when the task is thrown away
 
 
-def _what_is_missing(told: Iterable[str]) -> str:
+def _what_is_missing(told: Iterable[str], is_given_up: bool) -> str:
     """All shots that need something, in their order, each with its own sentences."""
     says = sorted(told, key=lambda one: int(found[1]) if (found := re.match(r"Shot (\d+)", one)) else 0)
-    if len(says) == 1:
-        return says[0]
-    return f"{len(says)} shots need something. All else is made. {' '.join(says)}"
+    helps = "Let what cannot be made show something else, or allow another tool for it."
+    count = f"{len(says)} shots need something. All other shots are made."
+    return " ".join([*([count] if len(says) > 1 else []), *says, *([helps] if is_given_up else [])])
 
 
 def _how_it_ended(steps: asyncio.Task[str | None], *, stop_asked: bool, out_of_time: bool) -> tuple[str, str | None]:
@@ -389,8 +388,8 @@ def _why(error: BaseException | None) -> tuple[str, str]:
             return "failed", "The worker that made the video stopped again and again."
         if isinstance(cause, StepTimeout):
             return "failed", "A step of making the video took too long."
-        if isinstance(cause, ApplicationError) and cause.type in ("Held", "Trouble"):
-            return ("denied" if cause.type == "Held" else "failed"), cause.message
+        if isinstance(cause, ApplicationError) and cause.type in ("Held", NOT_MADE, ASKS, WAITS, "Trouble"):
+            return ("failed" if cause.type == "Trouble" else "denied"), cause.message
         cause = cause.__cause__
     return "failed", "Making the video stopped with an error."
 
