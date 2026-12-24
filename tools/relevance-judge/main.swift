@@ -28,7 +28,7 @@ struct Report: Encodable {
   let verdicts: [Verdict]
 }
 
-// Articles are first compared with the meaning alone. When the model also sees the topic's name it can match the word:
+// An article that does not name the topic is first compared with the meaning alone. When the model also sees the topic's name it can match the word:
 // "Jaguar: a car maker" let in articles about the animal, "a car maker" did not. The price is some missed articles.
 let define = """
   You write encyclopedia definitions. You are given a topic and the plan of a video about it. The plan only shows \
@@ -41,6 +41,16 @@ let define = """
   @Guide(description: "what the topic is, in one short sentence as an encyclopedia would put it, without repeating its name")
   var meaning: String
 }
+
+let describe = " Answer with one short sentence that says what the topic is, and nothing else."
+
+// The details of a meaning can be made up, and wrong ones shut out the very thing that was asked for: a telescope was
+// said to study something that it does not, so news of its pictures was "about something else". What kind of thing the
+// topic is, is right far more often, and is enough to tell a planet from a metal of the same name.
+let nameKind = """
+  You are given a name and what it means. Answer with only the kind of thing it is, in one to four words, without any \
+  details.
+  """
 
 let compare = """
   You pick articles for a reader who wants only articles about one topic. First say what the article is about. Then \
@@ -81,6 +91,22 @@ func ask<Answer: Generable>(_ instructions: String, _ prompt: String) async thro
     to: prompt, generating: Answer.self,
     options: GenerationOptions(samplingMode: .greedy, maximumResponseTokens: 200)
   ).content
+}
+
+/// Ask for plain text. The model declines to give some well-known people a structured answer, but does describe them.
+func askInWords(_ instructions: String, _ prompt: String) async throws -> String {
+  let model = SystemLanguageModel(guardrails: .permissiveContentTransformations)
+  return line(
+    try await LanguageModelSession(model: model, instructions: instructions).respond(
+      to: prompt, options: GenerationOptions(samplingMode: .greedy, maximumResponseTokens: 100)
+    ).content)
+}
+
+/// What the topic is, from its name and the plan.
+func definition(of name: String, plan: String) async throws -> Definition {
+  let prompt = "Topic: \(name)\nPlan: \(plan)"
+  if let structured: Definition = try? await ask(define, prompt) { return structured }
+  return Definition(name: name, meaning: try await askInWords(define + describe, prompt))
 }
 
 /// Ask about one source. Nil when the model declines, fails, or takes more than 8 seconds, so that one slow answer
@@ -126,6 +152,22 @@ func withoutAnswers(_ text: String) -> String {
     of: #"informsTopic|(?<!\p{L})subject(?!\p{L})"#, with: " ", options: [.regularExpression, .caseInsensitive])
 }
 
+/// The words that carry a name, without case, possessive or plural endings, so that "Jaguars" is found in "Jaguar's".
+func nameWords(_ text: String) -> Set<String> {
+  let small: Set = ["a", "an", "and", "at", "by", "for", "from", "in", "is", "of", "on", "or", "the", "to", "with"]
+  let plain = text.lowercased().replacingOccurrences(of: #"['’]s(?!\p{L})"#, with: "", options: .regularExpression)
+  let words = plain.split { !$0.isLetter && !$0.isNumber }.map(String.init)
+  return Set(words.map { $0.count > 3 && $0.hasSuffix("s") ? String($0.dropLast()) : $0 }).subtracting(small)
+}
+
+/// Whether a title names the topic: more than half of its words, since titles shorten long names, and since half would
+/// let one shared word join two things of a kind, such as two rovers. Only the title counts, because a text can mention
+/// a topic, or claim to be about it, and be about something else.
+func names(_ topic: String, in title: String) -> Bool {
+  let wanted = nameWords(topic)
+  return wanted.intersection(nameWords(title)).count * 2 > wanted.count
+}
+
 let started = ContinuousClock.now
 let arguments = CommandLine.arguments.dropFirst()
 if arguments == ["--check"] {
@@ -157,9 +199,13 @@ Task {
   finish()
 }
 
+let name = line(request.topic)
 do {
-  topic = try await ask(define, "Topic: \(line(request.topic))\nPlan: \(line(request.objective))")
+  topic = try await definition(of: name, plan: line(request.objective))
 } catch { fail("the on-device model could not say what the topic means") }
+let meaning = topic!.meaning
+// Without a kind, every article is held against the meaning.
+let kind = (try? await askInWords(nameKind, "Name: \(name)\nMeaning: \(meaning)")) ?? ""
 
 // Each source is finished before the next is started, because the strongest are sent first. One that the model
 // declines, fails on or takes too long over stays unchecked, whichever question it was. So does one with nothing to read.
@@ -168,12 +214,23 @@ for (index, source) in request.sources.enumerated() {
   let text = line(withoutAnswers(source.text))
   guard (title + text).contains(where: { $0.isLetter || $0.isNumber }) else { continue }
   let article = "Article title: \(title)\nArticle text: \(text)"
-  guard let first = await answer(compare, "Topic: \(topic!.meaning)\n\n\(article)") else { continue }
+  // An article that names the topic is held against the name and its kind, any other against the meaning. Both have to
+  // pass with the name, which tells the topic from others of its kind, and without it, which tells it from its namesakes.
+  let first: Article
+  let second: (instructions: String, topic: String)
+  if !kind.isEmpty, names(name, in: title) {
+    guard let named = await answer(compareNamed, "Topic: \(name) (\(kind))\n\n\(article)") else { continue }
+    first = named
+    second = (compare, kind)
+  } else {
+    guard let nameless = await answer(compare, "Topic: \(meaning)\n\n\(article)") else { continue }
+    first = nameless
+    second = (compareNamed, "\(name), \(meaning)")
+  }
   var about = first.informsTopic
   if about {
-    let named = "Topic: \(line(request.topic)), \(topic!.meaning)\n\n\(article)"
-    guard let second = await answer(compareNamed, named) else { continue }
-    about = second.informsTopic
+    guard let again = await answer(second.instructions, "Topic: \(second.topic)\n\n\(article)") else { continue }
+    about = again.informsTopic
   }
   verdicts[index] = .init(verdict: about ? "about" : "not_about", subject: first.subject)
 }

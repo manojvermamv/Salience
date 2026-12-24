@@ -208,6 +208,104 @@ CASES = {
 }
 
 
+# The name of one thing. Each has texts about it, then texts about its rivals and about others that share its name.
+NAMES = {
+    "a telescope": (
+        "NASA Roman Space Telescope",
+        "Show how engineers build and test a spacecraft in a clean room.",
+        [
+            (
+                "NASA's Roman Space Telescope sends home its first pictures",
+                "The pictures are so large that no screen in the hall could show one of them whole.",
+            ),
+            (
+                "Roman Space Telescope counts stars near the heart of the Milky Way",
+                "Nancy Grace Roman, after whom the observatory is named, was the agency's first head of astronomy.",
+            ),
+            (
+                "How long will the Roman Space Telescope last?",
+                "It carries enough fuel for ten years, and engineers hope to stretch that by turning it less often.",
+            ),
+            (
+                "A quiet half hour with the Roman Space Telescope",
+                "The agency has set the new pictures of dust and stars to slow music for anyone who needs a rest.",
+            ),
+        ],
+        [
+            (
+                "Euclid space telescope maps another strip of sky",
+                "The European observatory has now measured the shapes of a billion galaxies.",
+            ),
+            (
+                "Roman road found under a supermarket car park",
+                "Builders in the north of England uncovered paving stones and a row of coins from the second century.",
+            ),
+            (
+                "A Roman holiday on a small budget",
+                "Three days of pasta, fountains and long walks, with a bed near the station for forty euros.",
+            ),
+        ],
+    ),
+    "a country": (
+        "Jordan",
+        "Show a guide walking through a canyon of red stone.",
+        [
+            (
+                "Jordan opens a new railway to the Red Sea",
+                "The line from Amman to Aqaba should take thousands of lorries off the desert road.",
+            ),
+            (
+                "Water is rationed again in Jordan",
+                "Homes in the capital get it one day a week after a second dry winter in the kingdom.",
+            ),
+            (
+                "What to eat on a first visit to Jordan",
+                "Start with mansaf, lamb cooked in dried yoghurt, which families serve on one large plate.",
+            ),
+        ],
+        [
+            (
+                "Michael Jordan sells his house at last",
+                "The basketball player had waited twelve years for a buyer who liked the indoor court.",
+            ),
+            (
+                "Jordan shoes from 1985 fetch a record price",
+                "The pair was worn in one match and still has the player's name inside.",
+            ),
+            (
+                "Lebanon reopens its northern airport",
+                "The first flights will carry families who come home to Tripoli for the summer.",
+            ),
+        ],
+    ),
+    # Apple's model declines to define some well-known people in a structured answer.
+    "a person": (
+        "Michael Jordan",
+        "A boy practises alone in a gym until dark.",
+        [
+            (
+                "Michael Jordan sells his house at last",
+                "The basketball player had waited twelve years for a buyer who liked the indoor court.",
+            ),
+            (
+                "How Michael Jordan trained after his first lost final",
+                "He lifted weights before breakfast every day, and his team mates began to join him.",
+            ),
+        ],
+        [
+            (
+                "Water is rationed again in Jordan",
+                "Homes in the capital get it one day a week after a second dry winter in the kingdom.",
+            ),
+            (
+                "Michael Phelps opens a swimming school",
+                "The Olympic champion wants every child in the city to learn before the age of eight.",
+            ),
+        ],
+    ),
+}
+
+
 def run(program: Path, *arguments: str, request: str = "") -> subprocess.CompletedProcess[str]:
     return subprocess.run([program, *arguments], input=request, capture_output=True, text=True, timeout=60)
 
@@ -286,20 +384,34 @@ def verdicts_on_topic(verdicts) -> list[str]:
     return [verdicts[name][title]["verdict"] for name, case in CASES.items() for title, _ in case[2]]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="The on-device model keeps 6 of the 13 texts on the topic. A stronger model behind the same setting, "
-    "RELEVANCE_JUDGE_COMMAND, is the way to meet this.",
-)
 def test_most_texts_on_the_topic_are_about_it(verdicts):
     on_topic = verdicts_on_topic(verdicts)
+    assert len(on_topic) == 13
     assert on_topic.count("about") >= len(on_topic) * 2 / 3
 
 
-def test_no_fewer_texts_on_the_topic_are_kept_than_measured(verdicts):
-    on_topic = verdicts_on_topic(verdicts)
-    assert len(on_topic) == 13
-    assert on_topic.count("about") >= 6
+@pytest.fixture(scope="module")
+def named(judge) -> dict[str, tuple[list[str], list[str]]]:
+    """For each name, the verdicts on the texts about that thing and on the others."""
+    judged = {}
+    for name, (topic, objective, about, others) in NAMES.items():
+        report = ask(judge, topic, objective, about + others, seconds=55)
+        print(f"\n{name}: {report['topic_meaning']}", *report["verdicts"], sep="\n  ")
+        verdicts = [verdict["verdict"] for verdict in report["verdicts"]]
+        judged[name] = verdicts[: len(about)], verdicts[len(about) :]
+    return judged
+
+
+def test_the_name_of_one_thing_finds_the_texts_about_it(named):
+    # The one it misses is about a basketball player's house, which is not about a basketball player to the model.
+    about = [verdict for on_topic, _ in named.values() for verdict in on_topic]
+    assert len(about) == 9
+    assert about.count("about") >= 8
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_a_rival_or_a_namesake_is_not_about_the_thing(name, named):
+    assert "about" not in named[name][1]
 
 
 def test_a_topic_without_an_objective_is_judged_by_its_own_words(judge):
