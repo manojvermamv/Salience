@@ -10,6 +10,7 @@ import textwrap
 import time
 import tracemalloc
 from contextlib import suppress
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -100,12 +101,28 @@ async def test_sends_the_request_and_returns_the_report(tmp_path: Path) -> None:
         "topic": "Edge AI",
         "objective": "Explain AI that runs on devices",
         "language": "en",
-        "time_budget_seconds": 40,
+        "time_budget_seconds": 180,
         "sources": [
             {"title": "On-device models", "text": "Chips now run models locally."},
             {"title": "A hiring edge", "text": "Job skills."},
         ],
     }
+
+
+@pytest.mark.asyncio
+async def test_the_program_is_told_the_name_of_the_owners_program_when_there_is_one(tmp_path: Path) -> None:
+    seen = tmp_path / "request.json"
+    command = program(
+        tmp_path,
+        f"""
+        open({str(seen)!r}, "w").write(sys.stdin.read())
+        sys.stdout.write({json.dumps(GOOD)!r})
+        """,
+    )
+
+    await CommandRelevanceJudge(command).judge(replace(TOPIC, program="Chips\0 " + "x" * 300), SOURCES)
+
+    assert json.loads(seen.read_text())["program"] == ("Chips " + "x" * 300)[:200]
 
 
 @pytest.mark.asyncio

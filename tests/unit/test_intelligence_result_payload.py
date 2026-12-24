@@ -32,6 +32,7 @@ from temporalio.testing import ActivityEnvironment
 from temporalio.worker import Replayer
 from temporalio.workflow import ActivityCancellationType
 
+from salience.agents.execution import AgentInvocation
 from salience.workflows import intelligence
 from salience.workflows.intelligence import (
     IntelligenceActivities,
@@ -332,10 +333,14 @@ def _request(video: bool = False) -> IntelligenceLoopRequest:
     )
 
 
-def _fetching(research: Callable[[], Awaitable[dict[str, Any]]]) -> IntelligenceActivities:
-    """The activities over stand-in stores, whose research agent answers with `research`."""
+def _fetching(
+    research: Callable[[], Awaitable[dict[str, Any]]], asked: list[dict[str, Any]] | None = None
+) -> IntelligenceActivities:
+    """The activities over stand-in stores, whose research agent answers with `research` and keeps what it is `asked`."""
+    asked = [] if asked is None else asked
 
-    async def invoke_from_parent(parent: str, invocation: object) -> SimpleNamespace:
+    async def invoke_from_parent(parent: str, invocation: AgentInvocation) -> SimpleNamespace:
+        asked.append(invocation.input)
         return SimpleNamespace(output=await research())
 
     agents = SimpleNamespace(
@@ -344,6 +349,7 @@ def _fetching(research: Callable[[], Awaitable[dict[str, Any]]]) -> Intelligence
         describe_agent=lambda agent_id: {"agent_id": agent_id},
     )
     repository = AsyncMock()
+    repository.program_name.return_value = "Small gardens"
     repository.record_source.return_value = "source-1"
     repository.record_fetch.return_value = "fetch-1"
     repository.record_evidence.return_value = "evidence-1"
@@ -362,6 +368,19 @@ def _fetch(output: dict[str, Any]) -> dict[str, Any]:
 
     # Outside a Temporal activity, as tests and tools may call it.
     return asyncio.run(_fetching(research).fetch(_request()))
+
+
+def test_fetch_gives_the_research_agent_the_name_of_the_program() -> None:
+    asked: list[dict[str, Any]] = []
+
+    async def research() -> dict[str, Any]:
+        return {"findings": []}
+
+    activities = _fetching(research, asked)
+    asyncio.run(activities.fetch(_request()))
+
+    assert [item["program_name"] for item in asked] == ["Small gardens"]
+    activities._state.repository.program_name.assert_awaited_once_with(_request().content_program_id)  # type: ignore[attr-defined]
 
 
 def test_fetch_copies_which_sources_were_about_the_topic() -> None:
@@ -469,7 +488,7 @@ async def test_fetch_that_was_asked_to_stop_stores_nothing_it_read() -> None:
         await environment.run(activities.fetch, _request())
 
     assert stopped.value.non_retryable
-    assert activities._state.repository.mock_calls == []  # type: ignore[attr-defined]
+    assert [name for name, *_ in activities._state.repository.mock_calls] == ["program_name"]  # type: ignore[attr-defined]
 
 
 @pytest.mark.asyncio
@@ -678,14 +697,14 @@ def test_a_run_without_a_relevance_record_takes_the_old_path(monkeypatch: pytest
 
 
 @pytest.mark.parametrize("video", [False, True], ids=["standard", "video"])
-def test_fetch_may_take_two_minutes_but_never_goes_quiet_for_ten_seconds(
+def test_fetch_may_take_four_and_a_half_minutes_but_never_goes_quiet_for_ten_seconds(
     monkeypatch: pytest.MonkeyPatch, video: bool
 ) -> None:
     stages = _Stages(monkeypatch, {"observations": [{"evidence_id": "e"}]})
     stages.run(video=video)
 
     fetch = stages.options["fetch"]
-    assert fetch["start_to_close_timeout"] == timedelta(seconds=120)
+    assert fetch["start_to_close_timeout"] == timedelta(seconds=270)
     assert fetch["heartbeat_timeout"] == timedelta(seconds=10)
     assert intelligence.FETCH_HEARTBEAT_SECONDS == 3
     # The other stages do not send heartbeats, so none is expected of them.
@@ -806,7 +825,9 @@ SIGNALLED = "signalled"
 CANCELLED = object()
 
 
-def _recorded_history(request: IntelligenceLoopRequest, steps: list[tuple[str, Any]]) -> WorkflowHistory:
+def _recorded_history(
+    request: IntelligenceLoopRequest, steps: list[tuple[str, Any]], *, fetch_seconds: int = 10
+) -> WorkflowHistory:
     """A finished research run's history as Temporal keeps it: each stage it scheduled, with that stage's result.
 
     A `(PATCHED, name)` step is the marker the workflow left there for that patch. After `(SIGNALLED, None)` the
@@ -869,7 +890,7 @@ def _recorded_history(request: IntelligenceLoopRequest, steps: list[tuple[str, A
                 "activityId": str(scheduled_stages),
                 "activityType": {"name": f"salience.intelligence.{stage}"},
                 "taskQueue": {"name": "q"},
-                "startToCloseTimeout": "10s",
+                "startToCloseTimeout": f"{fetch_seconds if stage == 'fetch' else 10}s",
                 "workflowTaskCompletedEventId": turn,
             },
         )
@@ -914,6 +935,18 @@ async def test_a_standard_run_from_before_this_record_still_replays(observations
     # Such a run went through every stage whatever its fetch found.
     stages = [(stage, {"observations": observations}) for stage in ALL_STAGES[:-1]]
     history = _recorded_history(_request(), [*stages, ("complete", OLD_RESULT)])
+
+    await Replayer(workflows=[IntelligenceLoopWorkflow]).replay_workflow(history)
+
+
+@pytest.mark.asyncio
+async def test_a_run_whose_fetch_had_two_minutes_still_replays() -> None:
+    stages = [(stage, A_SOURCE) for stage in ALL_STAGES[:-1]]
+    history = _recorded_history(
+        _request(), [(PATCHED, intelligence.RESEARCH_STOP_PATCH), *stages, ("complete", OLD_RESULT)], fetch_seconds=120
+    )
+    recorded = [e.activity_task_scheduled_event_attributes for e in history.events if e.event_type == 10]
+    assert recorded[0].start_to_close_timeout.seconds == 120 != intelligence.FETCH_TIMEOUT_SECONDS
 
     await Replayer(workflows=[IntelligenceLoopWorkflow]).replay_workflow(history)
 

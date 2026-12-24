@@ -29,6 +29,15 @@ class IntelligenceRepository:
     def __init__(self, database_url: str) -> None:
         self._database_url = database_url
 
+    async def program_name(self, program_id: str) -> str:
+        return await asyncio.to_thread(self._program_name, program_id)
+
+    def _program_name(self, program_id: str) -> str:
+        with self._connect() as connection, connection.cursor() as cursor:
+            cursor.execute("SELECT name FROM content_programs WHERE id = %s", (program_id,))
+            row = cursor.fetchone()
+        return "" if row is None else str(row[0])
+
     async def record_source(
         self, *, workspace_id: str, program_id: str, source: SourceInput, trace_id: str
     ) -> str:

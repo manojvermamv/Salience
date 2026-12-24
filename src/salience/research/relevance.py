@@ -22,11 +22,13 @@ Verdict = Literal["about", "not_about", "unchecked"]
 
 @dataclass(frozen=True)
 class RelevanceTopic:
-    """What a goal is about. The objective shows which sense of the topic's words is meant."""
+    """What a goal is about. The objective and the program's name are the owner's own words, and show which sense of
+    the topic's words is meant."""
 
     topic: str
     objective: str
     language: str
+    program: str = ""
 
 
 @dataclass(frozen=True)
@@ -69,6 +71,7 @@ _RESULT_VERSION = "RelevanceResult@v1"
 _PASSED_ENVIRONMENT = PASSED_ENVIRONMENT
 # Ending the judge's program can take this long on top of its time. The step around it leaves room for that.
 _REAP_SECONDS = REAP_SECONDS
+_PROGRAM_LIMIT = 200
 _TITLE_LIMIT = 300
 _TEXT_LIMIT = 1200
 _JUDGE_ID_LIMIT = 200
@@ -98,7 +101,7 @@ class CommandRelevanceJudge(RelevanceJudge):
     Any model can sit behind the program. It is run without a shell and is not trusted to behave.
     """
 
-    def __init__(self, command: Path, *, time_budget_seconds: int = 40, grace_seconds: int = 3) -> None:
+    def __init__(self, command: Path, *, time_budget_seconds: int = 180, grace_seconds: int = 3) -> None:
         self._command = command
         self._time_budget_seconds = time_budget_seconds
         self._grace_seconds = grace_seconds
@@ -111,6 +114,8 @@ class CommandRelevanceJudge(RelevanceJudge):
             "topic": topic.topic,
             "objective": topic.objective,
             "language": topic.language,
+            # Left out when there is none, so that a program written before this field sees what it always saw.
+            **({"program": _cut(topic.program, _PROGRAM_LIMIT)} if topic.program else {}),
             "time_budget_seconds": self._time_budget_seconds,
             "sources": [
                 {"title": source.title[:_TITLE_LIMIT], "text": source.text[:_TEXT_LIMIT]} for source in sources
