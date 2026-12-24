@@ -1,3 +1,5 @@
+import hashlib
+import json
 from datetime import date
 from pathlib import Path
 from typing import Any, get_args
@@ -6,6 +8,8 @@ import pytest
 
 from salience.posting import rules
 from salience.posting.contracts import Limit, PlaceCard, Post, Shown
+from salience.posting.digests import post_digest
+from support.places import make_post
 
 
 def card(*limits: tuple[str, Any]) -> PlaceCard:
@@ -166,3 +170,14 @@ def test_a_limit_of_the_wrong_kind_is_an_error_and_not_passed_over() -> None:
         rules.problems(card(("title_characters", ("100",))), post(), sent_last_day=0)
     with pytest.raises(TypeError):
         rules.problems(card(("aspects", 9)), post(), sent_last_day=0)
+
+
+def test_where_the_captions_are_belongs_to_the_yes_and_older_posts_keep_theirs(tmp_path: Path) -> None:
+    post = make_post(tmp_path)
+    in_picture = post.model_copy(update={"captions_in_picture": True})
+    assert post_digest(post) != post_digest(in_picture)
+    # As a post was named before this was told of it.
+    before = post.model_dump(mode="json", exclude={"video", "captions", "picture", "captions_in_picture"})
+    before |= {"captions": None, "picture": None}
+    named = hashlib.sha256(json.dumps(before, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    assert post_digest(post) == named

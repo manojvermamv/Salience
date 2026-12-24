@@ -442,3 +442,9 @@ async def test_a_video_that_was_taken_as_it_is_goes_nowhere_without_a_yes_to_tha
     assert "not clearly seen in it: Shot 1" in told and "took it as it is: “I see it.”" in told
     assert not [row for row in await env.rows(cycle) if row.state != "planned"]
     assert not any("passed every check" in (one.reason or "") for one in await env.requests(cycle, "publish"))
+    if mode == "approval":
+        (why,) = [one for one in await env.summaries(cycle) if "allowed ahead of time" in one]
+        assert why.startswith("What was allowed ahead of time was not used, because a person has to look at this one.")
+        assert "took it as it is: “I see it.”" in why and await env.used() == [0]
+    else:
+        assert not any("allowed ahead of time" in one for one in await env.summaries(cycle))

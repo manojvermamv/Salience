@@ -311,6 +311,20 @@ async def test_files_a_browser_could_not_use_are_problems(place: OwnPage, tmp_pa
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("in_picture", [True, False])
+async def test_captions_that_are_in_the_picture_are_offered_but_not_shown_twice(
+    place: OwnPage, folder: Path, tmp_path: Path, in_picture: bool
+) -> None:
+    words = tmp_path / "words.vtt"
+    words.write_text("WEBVTT\n")
+    path = await put(place, tmp_path, captions=words, captions_in_picture=in_picture)
+    async with browser(folder) as client:
+        page = (await client.get(path)).text
+    track = re.search(r"<track [^>]*>", page)
+    assert track is not None and (" default" in track[0]) is not in_picture
+
+
+@pytest.mark.asyncio
 async def test_numbers_of_a_page_nobody_watched(place: OwnPage, tmp_path: Path) -> None:
     sent = await place.send(a_post(tmp_path / "made"), "one", KeptNotes())
     assert sent.handle is not None

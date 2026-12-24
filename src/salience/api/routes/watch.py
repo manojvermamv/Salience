@@ -245,8 +245,9 @@ def _html(title: str, body: str, *, head: str = "", script: str = "", status: in
 def _video(slug: str, page: Page, number: str) -> Response:
     language = escape(page.language)
     poster = f' poster="{slug}/picture.jpg"' if page.picture else ""
+    shown = "" if page.captions_in_picture else " default"
     track = (
-        f'<track kind="captions" src="{slug}/captions.vtt" srclang="{language}" label="Captions" default>\n'
+        f'<track kind="captions" src="{slug}/captions.vtt" srclang="{language}" label="Captions"{shown}>\n'
         if page.captions
         else ""
     )

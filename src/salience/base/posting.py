@@ -592,6 +592,8 @@ def _post(wish: PlaceWish, place: Place, video: Production, material: _Material,
         seconds=material.render.seconds,
         aspect=video.settings.aspect,
         captions=material.captions,
+        # The studio letters every caption of a video into its picture.
+        captions_in_picture=material.captions is not None,
         title=material.title,
         text="\n".join(material.sources[:sources]),
         credits="\n".join(material.render.credits),

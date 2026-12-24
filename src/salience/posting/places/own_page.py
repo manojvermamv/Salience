@@ -70,6 +70,7 @@ class Page(BaseModel):
     size: int  # of the video, in bytes
     aspect: Aspect
     captions: bool
+    captions_in_picture: bool = False  # so they are offered, and not shown a second time by themselves
     picture: bool
     posted_at: datetime
     address: str = ""  # the public address that it was allowed for; empty when it was for this computer
@@ -305,6 +306,7 @@ class OwnPage:
             size=(making / "video.mp4").stat().st_size,
             aspect=post.aspect,
             captions=post.captions is not None,
+            captions_in_picture=post.captions_in_picture,
             picture=post.picture is not None,
             posted_at=self._clock(),
             address="" if is_on_this_computer(self._address) else self._address.removesuffix("/watch"),

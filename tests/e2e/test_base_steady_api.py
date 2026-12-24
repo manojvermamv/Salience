@@ -227,5 +227,5 @@ def test_a_stop_lists_each_piece_of_work(studio: Here) -> None:
     assert studio.client.start_cycle(goal_id).state == "running"
     stopped = studio.do("stop-all", "--workspace-id", WS, "--reason", "Enough")
     (work,) = stopped["stopped"]["work"]
-    assert work["state"] == "cannot_stop" and "has not said yet that it stopped" in work["says"]
+    assert work["state"] == "asked" and "has not said yet that it stopped" in work["says"]
     assert stopped["status"]["all_quiet"] is False and stopped["status"]["work"] == [work]

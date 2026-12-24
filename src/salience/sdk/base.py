@@ -74,7 +74,7 @@ class WorkView(_View):
     """One piece of work and what a stop did to it."""
 
     what: str
-    state: Literal["stopped", "cannot_stop", "already_out"]
+    state: Literal["stopped", "asked", "cannot_stop", "already_out"]
     may_cost_micros: int = 0
     address: str | None = None
     says: str

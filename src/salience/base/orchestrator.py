@@ -79,7 +79,15 @@ from salience.base.payloads import (
     is_about_posts,
     subject_claims,
 )
-from salience.base.permissions import BY_PERMISSION, Ahead, Permission, PermissionStore, goal_digest
+from salience.base.permissions import (
+    BY_PERMISSION,
+    Ahead,
+    Permission,
+    PermissionStore,
+    PermittedGate,
+    goal_digest,
+    refusal,
+)
 from salience.base.posting import CannotPost, NotAsAllowed, PostingPort, Problems
 from salience.base.record import Note
 from salience.base.setup import SetupCheck
@@ -185,6 +193,7 @@ _PART_OF = {"feeds_not_usable": "feeds", "no_judge": "relevance_judge"}
 _NO_STUDIO = Hold("needs_setup", videos.NO_TOOLS_ANY_MORE, part="studio")
 _NOWHERE_TO_POST = Problems((NO_PLACES,), part="places")
 _NOWHERE = _NOWHERE_TO_POST.hold()
+NOT_USED_AHEAD = "What was allowed ahead of time was not used, because a person has to look at this one."
 NOT_ALLOWED_YET = "This goal's posts still need a yes for the way it is set now, so nothing more is sent until then."
 NOTHING_LEFT_TO_ASK = "No post is left that needs a yes."
 NOT_AHEAD_ANY_MORE = "What was allowed ahead of time does not cover this any more, so a person is asked."
@@ -2113,6 +2122,8 @@ class Orchestrator:
         elif not places:
             return approval, None
         seen = checks.look(gate, goal, subject, await self._results(gate, data, False), may_go_ahead=True)
+        if isinstance(seen, checks.AskPerson):
+            return approval, await self._why_not_ahead(goal, gate, seen.says, price, places)
         if not isinstance(seen, checks.Passed):
             return approval, None
         used = await self._permissions.use_on(goal, gate, approval.approval_id, price_micros=price, places=places)
@@ -2121,6 +2132,21 @@ class Orchestrator:
         times = f"This is use {used.used} of {used.uses}, until {used.until:%Y-%m-%d}."
         reason = f"The owner allowed this ahead of time. {times} {seen.reason}"
         return await self._approvals.answer_ahead(approval, Answer(BY_PERMISSION, reason)), None
+
+    async def _why_not_ahead(
+        self, goal: Goal, gate: PermittedGate, says: str, price: int, places: list[str]
+    ) -> str | None:
+        """Why what the owner allowed ahead of time is no use where a person has to look; None when nothing was allowed."""
+        assert self._permissions is not None
+        given = [one for one in await self._permissions.of_goal(goal.goal_id) if one.gate == gate]
+        standing = next((one for one in given if one.taken_back_at is None), None)
+        if standing is None:
+            return None
+        digest = goal_digest(goal.spec)
+        why_not = refusal(
+            standing, gate=gate, price_micros=price, places=places, goal_sha256=digest, now=self._clock()
+        )
+        return why_not or f"{NOT_USED_AHEAD} {says}"
 
     async def _ahead(self, goal: Goal, approval: Approval | None) -> Ahead | None:
         """The permission behind a yes that was given ahead of time, as it is at this moment."""

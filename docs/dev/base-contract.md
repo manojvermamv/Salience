@@ -363,7 +363,7 @@ content base allowed GOAL_ID
 content base take-back PERMISSION_ID
 ```
 
-It answers a request only when the reviewer above would say yes too, the cycle costs no more than `--most-micros` with everything its video has cost before, and for publishing every place of the request is named. It is recorded as decided by `allowed ahead by owner`. Each request counts as one use, however often it comes. 90 days are the most.
+It answers a request only when the reviewer above would say yes too, the cycle costs no more than `--most-micros` with everything its video has cost before, and for publishing every place of the request is named. When it is not used, the timeline says why: also when a person has to look, as after a video was taken as it is. It is recorded as decided by `allowed ahead by owner`. Each request counts as one use, however often it comes. 90 days are the most.
 
 It ends when it is used up, when its time is over, when it is taken back, when a newer one is given for the same gate, when the goal's settings change, and when the goal is stopped. A stopped goal can be allowed nothing. It is asked again in the very step that begins the paid run or the send. So a post that waits for its time is not sent once the permission has ended; a person is asked instead. A paid run that has begun goes on; stop the cycle to end it. A request that waits already is not answered by a new permission. Claims cannot be allowed ahead.
 
@@ -393,7 +393,7 @@ The record holds chosen fields and never keys. Free takes, posts that were only 
 
 Each goal is handled on its own, so one failure does not leave the rest running; failures are listed as plain sentences. A second call stops nothing more and reports zeros; it only asks again the runs that could not be asked to stop before, or were asked more than 10 minutes ago and have not ended. It also asks runs that go on although their cycle ended in another way. A workspace id with no goals (for example a program or goal id pasted by mistake) is refused with 404 "This workspace has no goals. Check the workspace id." by both this route and `/status`, so a wrong id never reads as all quiet. Each ended cycle's timeline says "The owner stopped everything in this workspace: <reason>."
 
-The response is `{"stopped": {"goals_stopped", "cycles_stopped", "failures", "work", "permissions_ended"}, "status": ...}`. `work` says for each piece of work what became of it: `stopped`; `cannot_stop`, which goes on or has not confirmed its end, with `may_cost_micros`; or `already_out`, a post that others can see, with its `address` and the command that takes it down. The `status` part is what `GET /v1/base/status?workspace_id=...` (owner or reviewer) returns:
+The response is `{"stopped": {"goals_stopped", "cycles_stopped", "failures", "work", "permissions_ended"}, "status": ...}`. `work` says for each piece of work what became of it: `stopped`; `asked`, a run that was asked to stop less than 10 minutes ago and has not answered yet; `cannot_stop`, which goes on, could not be asked, or has not confirmed its end in that time (both with `may_cost_micros`); or `already_out`, a post that others can see, with its `address` and the command that takes it down. The `status` part is what `GET /v1/base/status?workspace_id=...` (owner or reviewer) returns:
 
 | Field | Meaning |
 | --- | --- |

@@ -52,11 +52,11 @@ async def test_a_paid_job_that_cannot_be_stopped_is_listed_and_later_what_it_cos
     env.pipeline.slow_cancel = True
     cycle, take = await making_with_a_paid_job(env)
     result = await env.panic.stop_all(WS, OWNER, "Enough")
-    run, paid = of(result.work, "cannot_stop")
+    (run,), (paid,) = of(result.work, "asked"), of(result.work, "cannot_stop")
     assert "asked to stop just now" in run.says and "has not said yet that it stopped" in run.says
     assert paid.may_cost_micros == 400_000 and paid.says.endswith("may still cost up to $0.40.")
     status = await env.panic.status(WS)
-    assert status.all_quiet is False and of(status.work, "cannot_stop") == [run, paid]
+    assert status.all_quiet is False and status.work == [paid, run]
 
     # The service finishes its job all the same, and the run confirms its stop.
     await env.videos.take_ended(
@@ -97,9 +97,12 @@ async def test_a_stop_is_confirmed_only_by_the_worker_however_long_that_takes() 
     env.pipeline.slow_cancel = True
     await env.start()
     result = await env.panic.stop_all(WS, OWNER, "Enough")
-    assert [one.state for one in result.work] == ["cannot_stop"] and result.work[0].may_cost_micros == 0
-    env.clock.forward(days=3)
+    # Whether it can be stopped is not known yet.
+    assert [one.state for one in result.work] == ["asked"] and result.work[0].may_cost_micros == 0
     assert (await env.panic.status(WS)).all_quiet is False
+    env.clock.forward(days=3)
+    status = await env.panic.status(WS)
+    assert status.all_quiet is False and [one.state for one in status.work] == ["cannot_stop"]
     env.pipeline.slow_cancel = False
     (job_id,) = env.pipeline._intelligence_runs
     await env.pipeline.cancel_intelligence(job_id)
