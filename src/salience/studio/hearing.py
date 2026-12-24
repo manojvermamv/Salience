@@ -8,11 +8,11 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Iterator, Sequence
+from collections.abc import Collection, Iterator, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 
-from salience.studio.figures import with_years
+from salience.studio.figures import dates, with_years
 
 MOST_DIFFERENT = 1 / 3  # of a line's words
 
@@ -93,6 +93,10 @@ _NUMBER_WORDS = {
 _SOUND_ALIKE = {("to", "2"), ("too", "2"), ("for", "4"), ("won", "1"), ("ate", "8")}
 
 
+_LONG_NAME = 6  # letters from which two words can be one name
+_DATE_SIGN = "\u2010"  # joins a date to one word; no text is compared with it
+_MONTHS = "january february march april may june july august september october november december".split()
+_SURELY_MONTHS = frozenset(_MONTHS) - {"march", "may"}  # those are other words too
 _Pair = tuple[str | None, str | None]  # a word of the script, and what was heard in its place
 
 
@@ -106,6 +110,7 @@ class Heard:
     fault: str | None  # what makes it another line, as a clause, or None
     is_sure: bool = True  # False when it has a number that could not be compared
     slips: tuple[_Pair, ...] = ()  # each word that was heard otherwise, left out or added
+    apart: tuple[tuple[str, str], ...] = ()  # the parts that decide, as they were meant and as they were heard
 
 
 @dataclass(frozen=True)
@@ -121,15 +126,32 @@ def compared(lines: Sequence[str], heard: str, language: str = "en") -> list[Hea
     if not lines:
         return []
     script = [spoken_words(line) for line in lines]
+    heard_words = _as_one_word(spoken_words(heard), {word for words in script for word in words})
     whose = [number for number, words in enumerate(script) for _ in words]
     beside: list[list[_Pair]] = [[] for _ in script]
     at = 0
-    for meant, other in _aligned([word for words in script for word in words], spoken_words(heard)):
+    for meant, other in _aligned([word for words in script for word in words], heard_words):
         at += meant is not None
         # A word that no line has belongs to the one that was being said.
         beside[whose[max(at, 1) - 1] if whose else 0].append((meant, other))
     known = _known(language)
     return [_judged(pairs, known) for pairs in beside]
+
+
+def _as_one_word(heard: Sequence[str], meant: Collection[str]) -> list[str]:
+    """What was heard, where "dragon wing" is the script's "Dragonwing". Names are written in many ways."""
+    words, found, at = list(heard), list[str](), 0
+    while at < len(words):
+        for count in (3, 2):
+            whole = "".join(words[at : at + count])
+            if at + count <= len(words) and whole.isalpha() and len(whole) >= _LONG_NAME and whole in meant:
+                found.append(whole)
+                at += count
+                break
+        else:
+            found.append(words[at])
+            at += 1
+    return found
 
 
 def beyond(heard: Heard, before: Heard, language: str = "en") -> Heard:
@@ -161,14 +183,52 @@ def _judged(pairs: Sequence[_Pair], known: _Known) -> Heard:
     heard = [other for _, other in pairs if other is not None]
     slips = tuple(pair for pair in pairs if pair[0] != pair[1])
     wrong, fault = len(slips), None
-    numbers = [_other_number(one, other, known) for one, other in slips]
-    if True in numbers:
-        fault = "another number is heard"
+    numbers = {pair: _other_number(*pair, known) for pair in slips}
+    decides = {pair for pair in slips if numbers[pair]}
+    if decides:
+        is_date = any(word is not None and _is_date(word) for pair in decides for word in pair)
+        fault = f"another {'date' if is_date else 'number'} is heard"
     elif _turns(meant) != _turns(heard):
         fault = "a word like “not” is lost or added"
+        decides = {pair for pair in slips if _turns([word for word in pair if word is not None])}
     elif wrong > MOST_DIFFERENT * len(meant):
         fault = f"{wrong} of its {len(meant)} words are heard otherwise"
-    return Heard(" ".join(meant), " ".join(heard), wrong, fault, None not in numbers, slips)
+        decides = set(slips)
+    else:
+        decides = {pair for pair in slips if numbers[pair] is None}
+    is_sure = None not in numbers.values()
+    return Heard(" ".join(meant), " ".join(heard), wrong, fault, is_sure, slips, _apart(pairs, decides))
+
+
+def _apart(pairs: Sequence[_Pair], decides: Collection[_Pair]) -> tuple[tuple[str, str], ...]:
+    """The parts of a line that decide, each with whatever else is wrong beside it, and with one word
+    before it unless nothing was heard there."""
+    found: list[tuple[str, str]] = []
+    at = 0
+    while at < len(pairs):
+        if pairs[at] not in decides:
+            at += 1
+            continue
+        first, last = at, at
+        while first and pairs[first - 1][0] != pairs[first - 1][1]:
+            first -= 1
+        while last + 1 < len(pairs) and pairs[last + 1][0] != pairs[last + 1][1]:
+            last += 1
+        is_lost = all(pair[1] is None for pair in pairs[first : last + 1])
+        part = pairs[first if is_lost else max(0, first - 1) : last + 1]
+        meant, heard = (" ".join(_shown(pair[side]) for pair in part if pair[side] is not None) for side in (0, 1))
+        found.append((meant, heard))
+        at = last + 1
+    return tuple(found)
+
+
+def _shown(word: str | None) -> str:
+    """A word as a person reads it."""
+    return " ".join(part.title() if part in _MONTHS else part for part in (word or "").split(_DATE_SIGN))
+
+
+def _is_date(word: str) -> bool:
+    return _DATE_SIGN in word or word in _MONTHS
 
 
 def _other_number(one: str | None, other: str | None, known: _Known) -> bool | None:
@@ -189,6 +249,8 @@ def _amount(word: str | None) -> str:
     """What a word says of how much there is, or nothing. "Twice" and "double" are the same."""
     if word is None:
         return ""
+    if _DATE_SIGN in word or word in _SURELY_MONTHS:
+        return word
     return word if word[0].isdigit() else _AMOUNTS.get(word, "")
 
 
@@ -231,8 +293,20 @@ def _way_back(table: Sequence[Sequence[int]], one: Sequence[str], other: Sequenc
 
 def spoken_words(text: str) -> list[str]:
     """The words of a text as they are compared: "$5", "5 dollars" and "five dollars" are the same, and
-    so are "2026" and "twenty twenty six"."""
-    text = re.sub(r"(?<=\d)[,\u00a0\u202f](?=\d{3}(?!\d))", "", with_years(text.casefold()))
+    so are "2026" and "twenty twenty six". A date is one word, however it is said."""
+    text = with_years(text)
+    words: list[str] = []
+    at = 0
+    for date in dates(text):
+        parts = (date.day, _MONTHS[date.month - 1], date.year)
+        words += [*_words_of(text[at : date.start]), _DATE_SIGN.join(str(part) for part in parts if part is not None)]
+        at = date.end
+    return [*words, *_words_of(text[at:])]
+
+
+def _words_of(text: str) -> list[str]:
+    text = re.sub(r"(?<=\w)\s+dot\s+(?=(?:com|org|net|co|io|gov|edu|in|uk|eu|de|fr)\b)", ".", text.casefold())
+    text = re.sub(r"(?<=\d)[,\u00a0\u202f](?=\d{3}(?!\d))", "", text)
     text = re.sub(r"\bcannot\b", "can not", re.sub(r"n['’]t\b", " not", text))  # "doesn't" is "does not"
     text = re.sub(r"['’]", "", text)
     for sign, name in _MONEY.items():

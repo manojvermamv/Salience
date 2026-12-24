@@ -49,7 +49,7 @@ def test_a_year_in_words_is_one_number(year: int, words: str) -> None:
 @pytest.mark.parametrize("words", ["twenty twenty seven", "twenty sixteen", "two thousand twenty", "twenty six"])
 def test_another_year_is_another_number(words: str) -> None:
     (found,) = compared(["It opened in May 2026."], f"It opened in May {words}.")
-    assert found.fault == "another number is heard"
+    assert found.fault == "another date is heard"
     assert new_numbers(f"It opened in May {words}.", ["It opened in May 2026."])
 
 

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from decimal import Decimal
 from fractions import Fraction
 from typing import NamedTuple
@@ -50,6 +50,143 @@ _TOKEN = re.compile(
 )
 
 
+_MONTHS = "january february march april may june july august september october november december".split()
+_PLACES = (
+    "first second third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth thirteenth fourteenth fifteenth "
+    "sixteenth seventeenth eighteenth nineteenth twentieth"
+).split()
+_DAYS = {word: day for day, word in enumerate(_PLACES, 1)} | {"thirtieth": 30, "thirty first": 31}
+_DAYS |= {f"twenty {word}": 20 + day for day, word in enumerate(_PLACES[:9], 1)}
+_DAY_WORDS = "|".join(sorted((word.replace(" ", r"[\s-]") for word in _DAYS), key=len, reverse=True))
+_MONTH = rf"(?P<month>{'|'.join(_MONTHS)}|(?:jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)\b\.?)"
+_DAY = rf"(?P<day>[0-3]?\d)(?:st|nd|rd|th)?(?!\w)|(?P<day_word>{_DAY_WORDS})\b"
+_IN_YEAR = r"(?P<year>(?:1[5-9]|20|21)\d\d)(?![\w%]|[.,]\d|\s(?:percent|hundred|thousand|million|billion)\b)"
+_BEFORE_A_DATE = re.compile(r"\b(?:in|of|on|since|until|by|from|before|after)\s+(?:\S+\s+of\s+)?$", re.IGNORECASE)
+_NO_AMOUNT = r"(?![.,:]?\d|\s?%|\s(?:percent|hundred|thousand|million|billion)\b)"
+_LOW = "|".join(sorted((word for word, value in _SMALL.items() if 0 < value < 20), key=len, reverse=True))
+# "May two thousand and five". Behind a month such a number is a year.
+_YEAR_IN_FULL = re.compile(
+    rf"(?P<before>(?<!\w){_MONTH}(?:\s+(?:the\s+)?(?:{_DAY}))?,?\s+(?:of\s+)?)(?:twenty\s+hundred|two\s+thousand"
+    rf"(?:\s+(?:and\s+)?(?:(?P<tens>{'|'.join(_TENS)})(?:[\s-]+(?P<unit>{_UNIT}))?|(?P<low>{_LOW}))\b)?)"
+    r"(?!\w|[\s-]+(?:hundred|thousand|million|billion|percent)\b)",
+    re.IGNORECASE,
+)
+_DATES = tuple(
+    re.compile(one, re.IGNORECASE)
+    for one in (
+        rf"(?<![\w.,-])(?P<year>\d{{4}})-(?P<number>[01]\d)-(?P<day>[0-3]\d)(?![\w-])",
+        rf"(?<![\w.,])(?:the\s+)?(?:{_DAY})\s+(?P<of>of\s+)?{_MONTH}(?!\w)(?:,?\s+{_IN_YEAR})?",
+        rf"(?<!\w){_MONTH}\s+(?:the\s+)?(?:{_DAY}){_NO_AMOUNT}(?:,?\s+{_IN_YEAR})?",
+        rf"(?<!\w){_MONTH},?\s+(?:of\s+)?{_IN_YEAR}",
+    )
+)
+
+
+class Date(NamedTuple):
+    """A date that a text says, and where. Without a day it is a month."""
+
+    day: int | None
+    month: int
+    year: int | None
+    start: int
+    end: int
+
+    @property
+    def is_whole(self) -> bool:
+        return self.day is not None and self.year is not None
+
+    def fits(self, other: Date) -> bool:
+        """Whether the other one says all that this one does."""
+        return (
+            self.month == other.month and self.day in (None, other.day) and self.year in (None, other.year)
+        )
+
+
+def dates(text: str) -> list[Date]:
+    """Every date in a text, in order, however it is written in English."""
+    found: list[Date] = []
+    for shape in _DATES:
+        for match in shape.finditer(text):
+            date = _date(match)
+            if date is not None and all(date.end <= one.start or one.end <= date.start for one in found):
+                found.append(date)
+    return sorted(found, key=lambda one: one.start)
+
+
+def _date(match: re.Match[str]) -> Date | None:
+    parts = match.groupdict()
+    year = int(parts["year"]) if parts.get("year") else None
+    word, day = parts.get("day_word"), None
+    if parts.get("day"):
+        day = int(parts["day"])
+    elif word:
+        day = _DAYS[" ".join(re.split(r"[\s-]", word.casefold()))]
+    if parts.get("number"):
+        month = int(parts["number"])
+    else:
+        name = match["month"]
+        month = next(at for at, one in enumerate(_MONTHS, 1) if one.startswith(name.casefold().rstrip(".")[:3]))
+        # "They may march": in small letters these are months only as in "on may first". "A third May" is no date.
+        if name in ("may", "march", "mar") and not _BEFORE_A_DATE.search(match.string[: match.start()]):
+            return None
+        if word and not parts.get("of") and year is None and match.start("day_word") < match.start("month"):
+            return None
+    is_one = 1 <= month <= 12 and (day is None or 1 <= day <= 31)
+    return Date(day, month, year, match.start(), match.end()) if is_one else None
+
+
+def in_plain_figures(text: str) -> str:
+    """The text with every date as its month and figures, so that "the third of December" is no third part."""
+
+    def plain(one: Date) -> str:
+        return " ".join(str(part) for part in (_MONTHS[one.month - 1].title(), one.day, one.year) if part)
+
+    return _with(text, plain)
+
+
+def new_dates(text: str, known: Sequence[str]) -> list[str]:
+    """The dates in a text that no known text has, as they are written. Its day, its month and its year can each be
+    known from other dates, and still it is another one."""
+    there = [date for source in known for date in dates(with_years(source))]
+    text = with_years(text)
+    return [text[one.start : one.end] for one in dates(text) if not any(one.fits(other) for other in there)]
+
+
+def dates_as_in(text: str, known: Sequence[str]) -> str:
+    """The text with each date written as the first known text has it that says the same one."""
+    forms = [(date, source[date.start : date.end]) for source in known for date in dates(source)]
+
+    def form(one: Date) -> str | None:
+        return next((written for date, written in forms if date[:3] == one[:3]), None)
+
+    return _with(text, form)
+
+
+def in_the_other_form(text: str, *, always: str = "") -> str:
+    """The text with each whole date the other way round: "December 3, 2026" for "3 December 2026", and back. With
+    `always` each gets the form with the month first."""
+
+    def form(one: Date) -> str | None:
+        if not one.is_whole:
+            return None
+        month = _MONTHS[one.month - 1].title()
+        if always or not text[one.start].isalpha() or text[one.start :].casefold().startswith("the "):
+            follows = text[one.end :]
+            comma = "," if re.match(r"\s+\w", follows) else ""  # as in "On December 3, 2026, it opened"
+            return f"{month} {one.day}, {one.year}{comma}"
+        return f"{one.day} {month} {one.year}"
+
+    return _with(text, form)
+
+
+def _with(text: str, form: Callable[[Date], str | None]) -> str:
+    for one in reversed(dates(text)):
+        written = form(one)
+        if written is not None:
+            text = text[: one.start] + written + text[one.end :]
+    return text
+
+
 class Said(NamedTuple):
     """One number of a text."""
 
@@ -73,18 +210,22 @@ class _Token(NamedTuple):
 
 
 def with_years(text: str) -> str:
-    """The text with every year that is said in two pairs as one figure."""
+    """The text with every year that is said in two pairs, or in full behind a month, as one figure."""
 
     def figure(match: re.Match[str]) -> str:
         rest = sum(_SMALL[word.casefold()] for word in match.group("low", "teen", "tens", "unit") if word)
         return str(100 * _SMALL[match["hundreds"].casefold()] + rest)
 
-    return _YEAR.sub(figure, text)
+    def in_full(match: re.Match[str]) -> str:
+        rest = sum(_SMALL[word.casefold()] for word in match.group("tens", "unit", "low") if word)
+        return f"{match['before']}{2000 + rest}"
+
+    return _YEAR_IN_FULL.sub(in_full, _YEAR.sub(figure, text))
 
 
 def numbers(text: str) -> list[Said]:
     """Every number in the text, in order."""
-    tokens = _tokens(with_years(text))
+    tokens = _tokens(in_plain_figures(with_years(text)))
     found: list[Said] = []
     at = 0
     while at < len(tokens):
