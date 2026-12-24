@@ -20,7 +20,7 @@ from salience.studio.edit.measure import change, check_clip, looks
 from salience.studio.eyes import MOST_FOR_A_SHOT, NoMoreLooks, Seen, harm_check, other_than_asked
 from salience.studio.jobs import cut_to_a_sentence
 from salience.studio.production import Framing, Piece, is_a_doubt
-from salience.studio.proving import MOVES_BY_ITSELF, Crops, Focus, Wish, prove_stretch, verdict_of, wrong_with
+from salience.studio.proving import Crops, Focus, Wish, prove_stretch, verdict_of, wrong_with
 from salience.studio.takes import Verdict
 
 SHORTEST_PIECE, LONGEST_PIECE = 2.0, 5.0  # seconds
@@ -87,7 +87,7 @@ class Film:
         self._crops: Crops = {}  # and every one that was looked at as the video crops it
         self._good: list[Verdict] = list(kept)
         self._doubtful: list[Verdict] = []  # nothing else is wrong with them
-        self._in_vain = 0  # whole pictures since the last piece that did not show it, or not as it must be
+        self._in_vain = 0  # whole pictures since the last piece that did not show it
         self._gives_up = ""  # why no more is looked at
         self._in_doubt: set[Stretch] = set()  # scenes that show it and were left out for a doubt about harm
         self._cut_off: set[Stretch] = set()  # scenes that show it, but not in the part that the video keeps
@@ -178,7 +178,7 @@ class Film:
 
     async def _try(self, place: _Place) -> None:
         """Prove the piece at a place, or what is left of it without something else that fades into it."""
-        before, looked = len(self._seen), len(self._wish.looks.seen)
+        before = len(self._seen)
         beside = self._beside(place)
         focus = beside[0].focus if beside and self._wish.is_cropped else None
         framing: Framing | None = None
@@ -194,10 +194,8 @@ class Film:
             self._in_vain = 0
             return
         decides, new = self._wish.step.a_person_decides, list(self._seen.values())[before:]
-        wrong = sum(not self._wish.is_met_by(one) for one in new)
-        # What stands still was looked at in vain too. A doubt, or a crop that loses it, says nothing against the film.
-        is_still = found is not None and any(one.name == MOVES_BY_ITSELF for one in found.checks if one.status == "fail")
-        self._in_vain += max(wrong, int(is_still and len(self._wish.looks.seen) > looked))
+        # A doubt, somebody's lettering, a scene that stands still, or a crop that loses it say nothing against the film.
+        self._in_vain += sum(not one.shows_it for one in new)
         if self._wish.is_cropped and self._answers.get(place) and (found is None or found.seconds is not None):
             if decides or not any(one.is_doubtful for one in new):
                 # Scenes that look like this one are most likely framed like it too.

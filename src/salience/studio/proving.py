@@ -27,7 +27,6 @@ from salience.studio.eyes import (
 from salience.studio.production import Framing, Production
 from salience.studio.takes import Verdict
 
-MOVES_BY_ITSELF = "moves_by_itself"  # the name of a check
 AS_CROPPED = "as it is cropped for this video"
 _FPS = 30
 _WHOLE_WIDE = 640
@@ -345,7 +344,7 @@ def _moves(proof: Proof) -> Check:
         says = f"The part of its picture that moves by itself was measured as {share:.1%}."
         if status == "fail":
             says = f"{says[:-1]}, and at least {MOVES:.1%} is needed."
-    return Check.model_validate({"name": MOVES_BY_ITSELF, "status": status, "says": says, "by": "eye"})
+    return Check.model_validate({"name": "moves_by_itself", "status": status, "says": says, "by": "eye"})
 
 
 def verdict_of(checks: Sequence[Check], told: Sequence[Check] = ()) -> Verdict:

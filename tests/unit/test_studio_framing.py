@@ -164,6 +164,9 @@ async def test_only_pictures_without_the_wish_are_in_vain(tmp_path: Path, monkey
     # Ten scenes in doubt and two that no crop shows do not keep it from what comes after them.
     one = Film([*[(4.0, doubt)] * 10, *[(4.0, {})] * 3])
     assert (await judged(tmp_path, monkeypatch, one)).good
+    # Neither do scenes that stand still, or have somebody's lettering.
+    kinds = [(4.0, {"by_itself": 0.001}), (4.0, {"overlay": "seen"})]
+    assert (await judged(tmp_path, monkeypatch, Film([*kinds * 5, *[(4.0, {})] * 3]))).good
     one = Film([(4.0, doubt)] * 60)
     found = await judged(tmp_path, monkeypatch, one)
     assert not found.good and len(one.asked) == 40 and "No more than 40" in found.reason
