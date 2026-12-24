@@ -32,7 +32,7 @@ from salience.base.orchestrator import (
 from salience.base.post_words import verdict
 from salience.base.permissions import ended_sentence
 from salience.base.posting import LivePost, PostingPort
-from salience.base.store import BaseStore, NotFound, utcnow
+from salience.base.store import BaseStore, NotFound, Notification, utcnow
 from salience.base.timetable import dollars
 from salience.studio.production import Take
 from salience.studio.store import StudioStore
@@ -45,6 +45,7 @@ STOPPED_ALL_KIND = "stopped_all"
 # How long the status tells of a stopped cycle what it has cost. What still goes on is told for as long as it does.
 TOLD_FOR = timedelta(hours=24)
 BUDGETS_NOT_CLOSED = "The stopped cycles' budgets could not be closed yet; the runner will close them."
+NOT_DELIVERED_FOR = timedelta(days=30)
 NOTIFICATION_NOT_SAVED = "The notification about this stop could not be saved."
 AUTOMATED_WAIT = "Waiting for the automated reviewer."
 ANSWER_IN = "An answer came in; this cycle moves on at its next step."
@@ -123,6 +124,24 @@ class WorkspaceStatus:
     posts_note: str | None = None  # what of them is not listed
     held_by_cause: dict[str, int] = field(default_factory=dict)  # `needs_owner` is what waits for you
     work: list[Work] = field(default_factory=list)  # of stopped cycles: what goes on, is out, or has cost something
+    undelivered: int = 0  # notifications of the last 30 days that have not reached the owner, though it was tried
+    undelivered_says: str = ""
+
+
+def _not_delivered(notifications: list[Notification]) -> str:
+    """What the owner has to know of notifications that did not arrive."""
+    count = len(notifications)
+    if not count:
+        return ""
+    has = "1 notification has" if count == 1 else f"{count} notifications have"
+    waits = sum(one.next_try_at is not None for one in notifications)
+    if waits == count:
+        next_ = "It is tried again by itself." if count == 1 else "They are tried again by themselves."
+    elif waits:
+        next_ = f"{waits} of them {'is' if waits == 1 else 'are'} tried again; the others were given up after five days."
+    else:
+        next_ = "It was tried for five days and given up." if count == 1 else "They were tried for five days and given up."
+    return f"{has} not reached you. {next_} Read {'it' if count == 1 else 'them'} with `content base notifications`."
 
 
 def _step_sentence(stage: Stage, cycle: Cycle) -> str:
@@ -174,7 +193,7 @@ def _of_post(post: LivePost) -> Work:
     return Work(f"“{post.title}” for {post.place}", "cannot_stop", 0, post.address, says)
 
 
-def _error_text(error: Exception) -> str:
+def error_text(error: Exception) -> str:
     """Why something failed, for a person. The error's own words are in the log."""
     if isinstance(error, KeyError):
         return "a record it needs was not found"
@@ -243,7 +262,7 @@ class PanicService:
                 errors.setdefault(goal.goal_id, end_error)
         await self._stop_left_over_runs(workspace_id)
         failures = [
-            plain_sentence("One goal could not be stopped", _error_text(errors[g.goal_id]))
+            plain_sentence("One goal could not be stopped", error_text(errors[g.goal_id]))
             for g in goals
             if g.goal_id in errors
         ]
@@ -364,6 +383,11 @@ class PanicService:
         )
         posts, note = await self._posts(workspace_id)
         work = await self._work(workspace_id, goals, now)
+        undelivered = [
+            one
+            for one in await self._store.list_notifications(undelivered_only=True)
+            if one.workspace_id == workspace_id and one.attempts and now - one.created_at <= NOT_DELIVERED_FOR
+        ]
         start_of_today = now.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
         return WorkspaceStatus(
             counts=counts,
@@ -375,6 +399,8 @@ class PanicService:
             posts_note=note,
             held_by_cause=held_by_cause,
             work=work,
+            undelivered=len(undelivered),
+            undelivered_says=_not_delivered(undelivered),
         )
 
     async def _work(

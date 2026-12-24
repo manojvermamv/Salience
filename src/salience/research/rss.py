@@ -26,7 +26,7 @@ from salience.research.contracts import (
     SourceFetchRequest,
     SourceOutOfReach,
     VideoResearchRequest,
-    without_url_secrets,
+    with_hosts_only,
 )
 from salience.research.http import NOT_A_FEED, bounded_get, rate_limit_metadata
 
@@ -160,7 +160,7 @@ class ConfiguredRssResearchConnector:
         self, niche: str, sources: list[tuple[int, str]], *, allow_empty: bool = False,
     ) -> list[ResearchFinding]:
         findings: list[ResearchFinding] = []
-        failures: list[tuple[str, str]] = []
+        failures: list[tuple[int, str]] = []
         told: list[str] = []
         out_of_reach = False
         async with self._client_factory() as client:
@@ -183,7 +183,8 @@ class ConfiguredRssResearchConnector:
                     # source; the others are still read.
                     out_of_reach |= isinstance(error, SourceOutOfReach | httpx.HTTPError)
                     told.append(self._told(url, error))
-                    failures.append((without_url_secrets(url), without_url_secrets(str(error)) or type(error).__name__))
+                    says = with_hosts_only(str(error)) or type(error).__name__
+                    failures.append((number, f"{with_hosts_only(url)}: {says}"))
                     continue
                 findings.extend(_research_finding(item, niche) for item in items)
         if not findings and (failures or not allow_empty):
@@ -192,11 +193,11 @@ class ConfiguredRssResearchConnector:
                 raise FeedsEmpty("There is nothing in any of the news sources.")
             # One that is only out of reach may have had something, so it decides.
             failure = FeedsUnreachable if out_of_reach else FeedsNotUsable
-            for address, reason in failures:
-                logger.warning("research could not read %s: %s", address, reason)
+            for number, reason in failures:
+                logger.warning("research could not read news source %s, %s", number, reason)
             raise failure(_together(told))
-        for address, reason in failures:
-            logger.warning("research went on without %s: %s", address, reason)
+        for number, reason in failures:
+            logger.warning("research went on without news source %s, %s", number, reason)
         return findings
 
 

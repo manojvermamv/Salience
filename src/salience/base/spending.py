@@ -8,6 +8,7 @@ it is given here as it is at this moment (`Ahead`).
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from typing import Any
 
 from salience.base.contracts import Approval, ApproverKind
 from salience.base.permissions import BY_PERMISSION, Ahead
@@ -29,6 +30,13 @@ def most_micros(plan: Mapping[str, object]) -> int:
     if not isinstance(most, int) or most < 0:
         raise ValueError("a plan says what it can cost")
     return most
+
+
+def can_cost(request: Mapping[str, Any]) -> bool:
+    """Whether a yes to this can come to cost something: now, or later by a paid tool that may step in."""
+    parts = [*request.get("lines", ()), *request.get("shots", ()), request.get("music") or {}]
+    steps_in = any(one["price_micros"] for part in parts for one in part.get("may_step_in", ()))
+    return steps_in or most_micros(request) > 0
 
 
 def who_is_asked(approver: ApproverKind, most: int) -> ApproverKind:

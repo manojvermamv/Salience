@@ -19,9 +19,10 @@ from salience.base.postgres import PostgresBaseStore
 from salience.base.store import BaseStore, InMemoryBaseStore, NotFound
 from salience.posting.contracts import PlaceBroken, Post
 from salience.posting.ledger import InMemoryLedger, InTheWay, Ledger, LoanLost, Notice, Row
-from salience.posting.postgres import TABLES, PostgresLedger
+from salience.posting.postgres import PostgresLedger
 from salience.posting.sender import Sender
 from salience.workflows.persistence import CanonicalJobStore
+from support.migrated import new_schema
 from support.places import DELIVERED, LIVE, NOT_THERE, UNKNOWN, Clock, ScriptedPlace, make_post
 
 DATABASE_URL = os.environ.get("TEST_DATABASE_URL", "")
@@ -72,13 +73,8 @@ class Bench:
 
 
 async def postgres_bench(folder: Path, options: str = "") -> tuple[Bench, str]:
-    """A bench whose posting tables live in a schema of their own, so nothing is left in the shared database."""
-    schema = f"posting_{uuid4().hex}"
-    with psycopg.connect(DATABASE_URL) as connection:
-        connection.execute(f"CREATE SCHEMA {schema}")
-        connection.execute(f"SET search_path TO {schema}, public")
-        for statement in TABLES:
-            connection.execute(statement)
+    """A bench whose tables live in a schema of their own, so nothing is left in the shared database."""
+    schema = new_schema(DATABASE_URL, "posting")
     url = f"{DATABASE_URL}?options=-c%20search_path%3D{schema},public{options}"
     jobs = CanonicalJobStore(DATABASE_URL)
     workspace = await jobs.create_workspace(slug=f"posting-{uuid4().hex}", display_name="Posting")
@@ -699,7 +695,7 @@ async def test_a_stop_being_written_is_waited_for(tmp_path: Path, step: str) -> 
     try:
         row = await bench.plan(make_post(bench.folder))
         taken = await bench.ledger.take(row.row_id, 60) if step == "start" else None
-        with psycopg.connect(DATABASE_URL) as stopping:
+        with psycopg.connect(bench.database_url) as stopping:
             stopping.execute("UPDATE base_goals SET stopped = true WHERE id = %s", (bench.goal.goal_id,))
             waiting = asyncio.create_task(
                 bench.ledger.start(taken, 60) if taken is not None else bench.ledger.take(row.row_id, 60)

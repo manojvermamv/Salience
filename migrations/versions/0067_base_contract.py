@@ -92,6 +92,13 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    # Older code does not know these requests, and nothing would come of an answer.
+    op.execute("""
+        UPDATE approval_requests
+        SET status = 'cancelled', decided_by = 'system', decided_at = clock_timestamp(), updated_at = clock_timestamp(),
+            decision_reason = 'The base was taken out of this database.'
+        WHERE status = 'pending' AND request_context->>'schema_version' = 'salience.base-approval.v1'
+    """)
     op.execute("DROP TABLE base_notifications")
     op.execute("DROP TABLE base_members")
     op.execute("DROP TRIGGER trg_base_cycle_events_append_only ON base_cycle_events")

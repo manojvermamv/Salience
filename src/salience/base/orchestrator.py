@@ -25,7 +25,7 @@ from salience.api.dependencies import (
     research_relevance,
 )
 from salience.base import checks, choices, going_out, policy, post_words, spending, tries, videos
-from salience.base.approvals import Answer, ApprovalService, apply_claim_decision
+from salience.base.approvals import CLAIMS_WERE_DECIDED, Answer, ApprovalService, apply_claim_decision
 from salience.base.budgets import (
     BudgetPort,
     CycleBudget,
@@ -517,7 +517,7 @@ class Orchestrator:
         if cycle.pending_approval_id is None:
             return False
         request = await self._store.get_approval(cycle.pending_approval_id)
-        return request.status in ("approved", "rejected")
+        return request.status != "pending" and request.status != "expired"
 
     async def _try_again(self, cycle_id: str) -> int:
         """Go on by itself with a held cycle whose time has come. Returns 1 when it goes on.
@@ -2337,6 +2337,13 @@ class Orchestrator:
         rejected_ids = set(await self._store.rejected_claim_ids(approval.approval_id)) if by_person else set()
         # A person's decision was already applied when it was made; applying it again is harmless.
         await apply_claim_decision(self._evidence, spec, approval, rejected_ids)
+        if by_person:
+            await self._approvals.withdraw_what_was_decided(approval, rejected_ids)
+        if approval.status == "cancelled" and approval.reason == CLAIMS_WERE_DECIDED:
+            return self._to(
+                replace(cycle, pending_approval_id=None), data, state="running", kind="asked_anew",
+                summary=f"{CLAIMS_WERE_DECIDED} Only what is still open is asked again.", detail=detail,
+            )
         listed = subject_claims(approval.subject)
         kept = [c for c in listed if c["claim_id"] not in rejected_ids]
         turned_down = [c for c in listed if c["claim_id"] in rejected_ids]

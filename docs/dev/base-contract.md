@@ -168,7 +168,7 @@ A person answering an evidence request may add `rejected_claim_ids`. Each id mus
 - `reject` with ids: those claims are turned down; the others go back to unchecked. The cycle ends `rejected`. The kept claims are asked again only when a later research run proposes them again.
 - `reject` without ids: the cycle ends `rejected` and nothing is marked ("Nothing was marked; these claims are asked again only if later research finds them again.").
 
-A turned-down claim is final. Nobody is asked about it again, and no rule, AI reviewer or later research run can verify it. Research on judged sources knows it by its words alone: in every later cycle of the program, whatever article they come from and whatever the capitals, spaces and quotation marks, they are not proposed again. Only a person's rejection marks claims. Claims are marked when the person decides, not when the cycle next moves, so ending or stopping the cycle first, or a cycle parked and resumed in between, loses nothing. The timeline names the claims kept and turned down by their text. When none of the claims this cycle's research found is unchecked or verified, nothing is asked and the cycle is held at the evidence gate: "Every claim this cycle's research found was turned down." when all were turned down, "Every claim this cycle's research found was contradicted by its sources." when research found all of them contradicted, and "Every claim this cycle's research found was turned down or contradicted by its sources." for a mix. A contradicted claim is never asked about or verified either.
+A turned-down claim is final. Nobody is asked about it again, and no rule, AI reviewer or later research run can verify it. Research on judged sources knows it by its words alone: in every later cycle of the program, whatever article they come from and whatever the capitals, spaces and quotation marks, they are not proposed again. Only a person's rejection marks claims. Claims are marked when the person decides, not when the cycle next moves, so ending or stopping the cycle first, or a cycle parked and resumed in between, loses nothing. When another cycle of the program is asking about the same claim, that request is withdrawn and asked again without it, so nobody answers the same claim twice. The timeline names the claims kept and turned down by their text. When none of the claims this cycle's research found is unchecked or verified, nothing is asked and the cycle is held at the evidence gate: "Every claim this cycle's research found was turned down." when all were turned down, "Every claim this cycle's research found was contradicted by its sources." when research found all of them contradicted, and "Every claim this cycle's research found was turned down or contradicted by its sources." for a mix. A contradicted claim is never asked about or verified either.
 
 ## The brief step
 
@@ -405,6 +405,7 @@ The response is `{"stopped": {"goals_stopped", "cycles_stopped", "failures", "wo
 | `waiting_on_person` | requests waiting for a person |
 | `held_by_cause` | held cycles by [cause](#when-a-step-cannot-go-on); `needs_owner` is what waits for you |
 | `work` | what still goes on of cycles that are over, however they ended: runs, and paid jobs that are not done or whose cost nobody knows. For stopped cycles also what they have cost, for a day |
+| `undelivered`, `undelivered_says` | notifications that were tried and have not reached you, as a number and as a sentence; empty when all arrived |
 | `all_quiet` | true only when every worker has confirmed: `working` is empty, no run and no paid job goes on or is unknown in any cycle, whatever its state, and no post is on its way or unknown |
 
 A stopped cycle stays in `working` until its run reports an end, however long that takes. A held cycle whose run was asked to stop says so while the run may still be going, for example "Held: The creative step has not finished after 15 minutes; asked to stop 3 minutes ago." A run whose state cannot be read counts as still running.
@@ -414,7 +415,18 @@ Nothing restarts on its own. `POST /v1/base/goals/{id}/start` (owner) lets a sto
 ## People
 
 - **Owner:** holds `CONTROL_PLANE_TOKEN`. Can do everything.
-- **Reviewer:** invited by the owner with `POST /v1/base/reviewers`. The token is shown once and stored only as a hash. A reviewer can read cycles and the workspace status, and decide requests, nothing else.
+- **Reviewer:** invited by the owner with `POST /v1/base/reviewers`. The token is shown once and stored only as a hash. A reviewer can read cycles and the workspace status, and decide requests, nothing else. They do that in every workspace of this installation.
+
+A reviewer's yes counts for claims, for what is free, and for your own page on this computer. For what costs money, or can come to cost some, and for posts that go outside this computer it counts only when you invited them for that. Their no always counts.
+
+```bash
+content base reviewer add robin                              # shows the token once
+content base reviewer add ann --may-spend --may-publish      # their yes also pays, and posts in public
+content base reviewer list
+content base reviewer remove robin
+```
+
+Removing somebody ends their token at once. What they have decided stays, and what a yes of theirs has started goes on; stop the goal to end that. Somebody who lost their token is removed and invited again. Who was invited before this version keeps both rights, and the list shows it. Each invitation and each removal is in [the record](#the-record).
 
 ## API
 
@@ -428,7 +440,7 @@ All routes are under `/v1/base` and take `Authorization: Bearer <token>`.
 | `GET /goals/{id}` | any | read it |
 | `GET /goals/{id}/cycles` | any | the goal's cycles, newest first, without timelines |
 | `POST /goals/{id}/mode` | owner | change mode or overrides |
-| `POST /goals/{id}/stop` | owner | stop the goal and all its unfinished cycles, held ones included |
+| `POST /goals/{id}/stop` | owner | stop the goal and all its unfinished cycles, held ones included; `failures` has a sentence for each that could not be ended |
 | `POST /goals/{id}/start` | owner | let a stopped goal start cycles again |
 | `POST /goals/{id}/cycles` | owner | start a cycle |
 | `POST /goals/{id}/timetable` | owner | [start cycles by itself](#timetable): `{"every", "at", "time_zone", "month_limit_micros"}`, each only when it changes; `every: null` ends it |
@@ -460,8 +472,10 @@ All routes are under `/v1/base` and take `Authorization: Bearer <token>`.
 | `POST /posts/{id}/try-again` | owner | send a refused post once more |
 | `POST /posts/{id}/cancel` | owner | do not send a planned post |
 | `POST /posts/{id}/settle` | owner | say whether an unknown post is there: `{"there": true, "address": ...}` or `{"there": false}`, which sends it once more. `asked_about` is the post's `sent_at` as you saw it; an answer about an earlier try is a 409 |
-| `POST /reviewers` | owner | invite a reviewer |
-| `GET /notifications` | owner | what was sent |
+| `POST /reviewers` | owner | [invite a reviewer](#people): `{"name", "may_spend", "may_publish"}`; both rights are off when left out |
+| `GET /reviewers` | owner | who can review, and what their yes counts for |
+| `POST /reviewers/remove` | owner | end a reviewer's token now: `{"name"}` |
+| `GET /notifications` | owner | what was sent, how often it was tried, and when the next try is |
 
 A goal spec can also carry `max_cycles` (at least 1; a one-off run sets it to 1) and `video_intent` (a `VideoIntent@v1`, passed to the research step). With an intent it can also carry `video`, how the video is wanted: `aspect`, `look`, `pace`, `opening`, `voices`, `voice_manner`, `cast`, `music`, `tools` for each ability in the order they are tried, `item_limit_micros` and `licences`. Everything has a default; a tool that costs money is used only when `tools` names it, `item_limit_micros` allows its price and the cycle has money. Starting a cycle past `max_cycles` is refused with 422 "This goal has used all its cycles." Lists are not paged yet.
 
@@ -469,7 +483,11 @@ A cycle view has `outputs`: whichever of `research_job_id`, `research_brief_id` 
 
 Path ids are UUIDs: a malformed or unknown one is a 404. The `workspace_id` of `/stop-all` and `/status` must be a UUID (422 otherwise), and a workspace with no goals is a 404. A goal is refused with 422 if its workspace, program or budget id is not a UUID, or its workspace or content program does not exist (or the program belongs to another workspace). The routes exist only when the app has a control token. A saved decision or new cycle is reported as saved even if moving the cycle forward then fails; the runner retries.
 
-Set `BASE_NOTIFY_WEBHOOK_URL` (https, or http on loopback) to post notifications to a webhook as well as log them. The webhook also gets the event's detail, which for a cycle held at research includes the titles and addresses of up to 20 sources left out; they are outside text. Set `BASE_RUNNER_ENABLED=false` to stop the background runner that moves cycles forward.
+Set `BASE_NOTIFY_WEBHOOK_URL` (https, or http on loopback) to post notifications to a webhook as well as log them. The webhook also gets the event's detail, which for a cycle held at research includes the titles and addresses of up to 20 sources left out; they are outside text.
+
+Whoever has the webhook's address can write to its channel, so it never stands in the log. When a notification cannot be delivered, it is tried again after 2 seconds, 1 minute, 10 minutes and 1 hour, and then every 6 hours for five days. The status says how many of the last 30 days have not reached you, and `content base notifications` shows them.
+
+Set `BASE_RUNNER_ENABLED=false` to stop the background runner that moves cycles forward.
 
 ## Driving the base from the command line
 
@@ -498,6 +516,18 @@ content base status --workspace-id "$workspace"
 If a command reports "No answer from the Salience API ... the request may have been applied", the request may have reached the API before the connection dropped. Check `content base goals` or `content base status` before retrying: a retried `run` creates a second one-off goal. "Could not reach the Salience API" means nothing was sent.
 
 ## After upgrading
+
+Make a copy of the database first. Taking migrations back removes what they added, with its rows, and going forward again brings none of it back:
+
+| Down to below | What is forgotten |
+| --- | --- |
+| `0072` | what each reviewer's yes counts for, so all of them have both rights again; the next try of each notification |
+| `0071` | timetables, what was allowed ahead of time, the record |
+| `0070` | the posts: which are live, where, and their numbers. They stay public, and nothing here can take them down any more |
+| `0069` | the videos, their takes and what is known about what they cost |
+| `0067` | all goals, cycles, timelines, reviewers and notifications |
+
+So stop everything, wait until the status is quiet, and take down what should not stay before you go back. Below `0067` the base's open requests are withdrawn, since nothing would come of an answer.
 
 Goals no longer get a yes from a stand-in. A cycle that an older version held has no cause and waits for its owner, as before. A goal in an automated mode without a claim judge asks a person about its claims. A cycle with nothing to work with now ends as `ended_empty` and cannot be resumed.
 

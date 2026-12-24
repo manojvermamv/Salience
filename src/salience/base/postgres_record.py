@@ -15,34 +15,7 @@ from salience.base.record import Entry, Head
 from salience.base.store import utcnow
 from salience.base.timetable import in_utc
 
-__all__ = ["TABLES", "PostgresRecord", "append"]
-
-# Text for the migration.
-TABLES: tuple[str, ...] = (
-    # `detail` is JSON and not JSONB, which writes some numbers in another way than they were hashed.
-    """
-    CREATE TABLE base_record (
-        workspace_id UUID NOT NULL REFERENCES workspaces(id) ON DELETE RESTRICT,
-        seq BIGINT NOT NULL CHECK (seq >= 1),
-        at TIMESTAMPTZ NOT NULL,
-        kind TEXT NOT NULL,
-        who TEXT NOT NULL,
-        says TEXT NOT NULL,
-        detail JSON NOT NULL,
-        before_sha256 TEXT NOT NULL,
-        sha256 TEXT NOT NULL,
-        PRIMARY KEY (workspace_id, seq)
-    )
-    """,
-    # The newest entry of each chain. Writers take turns on this row, and it shows when the end of a chain was removed.
-    """
-    CREATE TABLE base_record_heads (
-        workspace_id UUID PRIMARY KEY REFERENCES workspaces(id) ON DELETE RESTRICT,
-        seq BIGINT NOT NULL,
-        sha256 TEXT NOT NULL
-    )
-    """,
-)
+__all__ = ["PostgresRecord", "append"]
 
 # A time that Python has no room for comes as NULL, and `detail` as the text that was written.
 _COLUMNS = """

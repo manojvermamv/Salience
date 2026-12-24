@@ -30,10 +30,11 @@ async def test_save_cycle_stale_revision_conflicts() -> None:
 @pytest.mark.asyncio
 async def test_members() -> None:
     store, _, _ = await make()
-    assert await store.add_member("ann", "h1") == "ann"
+    assert (await store.add_member("ann", "h1")).name == "ann"
     with pytest.raises(Conflict):
         await store.add_member("ann", "h2")
-    assert await store.find_member("h1") == "ann"
+    found = await store.find_member("h1")
+    assert found is not None and (found.name, found.may_spend, found.may_publish) == ("ann", False, False)
     assert await store.find_member("nope") is None
 
 

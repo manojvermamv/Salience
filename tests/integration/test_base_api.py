@@ -144,6 +144,70 @@ def test_reviewer_can_decide_but_not_administer(client: TestClient) -> None:
     assert response.json()["decided_by"] == "reviewer:robin"
 
 
+def test_a_reviewer_who_was_removed_is_out_at_once(client: TestClient) -> None:
+    token = client.post("/v1/base/reviewers", headers=OWNER, json={"name": "robin"}).json()["token"]
+    client.post("/v1/base/reviewers", headers=OWNER, json={"name": "ann", "may_spend": True})
+    listed = client.get("/v1/base/reviewers", headers=OWNER).json()
+    assert [(one["name"], one["may_spend"], one["may_publish"]) for one in listed] == [
+        ("robin", False, False), ("ann", True, False),
+    ]
+    assert "token" not in listed[0]
+    cycle, approval_id = waiting_approval(client)
+    assert decide(client, approval_id, headers=bearer(token)).status_code == 200
+    assert client.post("/v1/base/reviewers/remove", headers=bearer(token), json={"name": "ann"}).status_code == 403
+    assert client.get("/v1/base/reviewers", headers=bearer(token)).status_code == 403
+    left = client.post("/v1/base/reviewers/remove", headers=OWNER, json={"name": "robin"})
+    assert [one["name"] for one in left.json()] == ["ann"]
+    assert client.get("/v1/base/approvals", headers=bearer(token)).status_code == 401
+    # What they decided stays.
+    decided = client.get(f"/v1/base/approvals/{approval_id}", headers=OWNER).json()
+    assert (decided["status"], decided["decided_by"]) == ("approved", "reviewer:robin")
+    again = client.post("/v1/base/reviewers/remove", headers=OWNER, json={"name": "robin"})
+    assert (again.status_code, again.json()["detail"]) == (404, "There is no reviewer by that name.")
+
+
+def test_a_reviewer_needs_the_right_to_let_money_be_spent(client: TestClient) -> None:
+    tokens = {
+        name: client.post("/v1/base/reviewers", headers=OWNER, json={"name": name, "may_spend": may}).json()["token"]
+        for name, may in (("robin", False), ("ann", True))
+    }
+    goal_id = make_goal(client, mode="approval", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id=BUDGET)
+    cycle = start_cycle(client, goal_id)
+    assert decide(client, cycle["pending_approval_id"], headers=bearer(tokens["robin"])).status_code == 200
+    asked = client.get(f"/v1/base/cycles/{cycle['cycle_id']}", headers=OWNER).json()["pending_approval_id"]
+    refused = decide(client, asked, headers=bearer(tokens["robin"]))
+    assert refused.status_code == 403 and "not invited to allow what costs money" in refused.json()["detail"]
+    assert decide(client, asked, headers=bearer(tokens["ann"])).status_code == 200
+
+
+def test_stopping_a_goal_goes_on_when_one_cycle_cannot_be_ended() -> None:
+    client, pipeline, runtime = pipeline_client()
+    goal_id = make_goal(client, mode="draft")
+    pipeline.start_errors = {"start_creative": ValueError("the renderer is offline")}
+    held = [start_cycle(client, goal_id)["cycle_id"] for _ in range(3)]
+    end = runtime.orchestrator.end
+
+    async def breaks_once(cycle_id: str, *args, **kwargs):
+        if cycle_id == held[0]:
+            raise RuntimeError("secret words of the system")
+        return await end(cycle_id, *args, **kwargs)
+
+    def states() -> list[str]:
+        return [client.get(f"/v1/base/cycles/{one}", headers=OWNER).json()["state"] for one in held]
+
+    assert states() == ["held"] * 3
+    runtime.orchestrator.end = breaks_once
+    answer = client.post(f"/v1/base/goals/{goal_id}/stop", headers=OWNER)
+    assert answer.status_code == 200 and answer.json()["stopped"] is True
+    assert answer.json()["failures"] == [
+        "One cycle could not be ended: there was an error inside this system. Stop the goal again to try once more."
+    ]
+    assert states() == ["held", "stopped", "stopped"]
+    runtime.orchestrator.end = end
+    assert client.post(f"/v1/base/goals/{goal_id}/stop", headers=OWNER).json()["failures"] == []
+    assert states() == ["stopped"] * 3
+
+
 def test_duplicate_reviewer_name_is_a_conflict(client: TestClient) -> None:
     assert client.post("/v1/base/reviewers", headers=OWNER, json={"name": "robin"}).status_code == 201
     assert client.post("/v1/base/reviewers", headers=OWNER, json={"name": "robin"}).status_code == 409
@@ -439,6 +503,8 @@ def test_stop_all_route_owner_only(client: TestClient) -> None:
         "posts": [],
         "posts_note": None,
         "held_by_cause": {},
+        "undelivered": 0,
+        "undelivered_says": "",
         "work": [],
     }
     assert client.get(f"/v1/base/cycles/{cycle['cycle_id']}", headers=OWNER).json()["state"] == "stopped"
@@ -478,6 +544,8 @@ def test_status_route_for_reviewer(client: TestClient) -> None:
         "posts": [],
         "posts_note": None,
         "held_by_cause": {},
+        "undelivered": 0,
+        "undelivered_says": "",
         "work": [],
     }
     assert client.get(f"/v1/base/status?workspace_id={WS}").status_code == 401

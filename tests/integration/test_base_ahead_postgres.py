@@ -54,14 +54,15 @@ async def test_many_requests_at_once_use_it_only_as_often_as_allowed(goal: Goal)
 
 @pytest.mark.asyncio
 async def test_what_it_does_not_cover_is_not_counted(goal: Goal) -> None:
+    request = str(uuid4())  # what is counted stays in the database
     permissions = PostgresPermissions(URL)
-    assert await permissions.use_on(goal, "create", "r", price_micros=1, places=()) is None
+    assert await permissions.use_on(goal, "create", request, price_micros=1, places=()) is None
     given = await give(goal)
-    assert "may cost up to" in str(await permissions.use_on(goal, "create", "r", price_micros=101, places=()))
-    assert await permissions.use_on(goal, "publish", "r", price_micros=0, places=("p",)) is None
-    assert await permissions.behind("r") is None and not await permissions.use(str(uuid4()), "r")
-    assert await permissions.use(given.permission_id, "r") and await permissions.counted(given.permission_id, "r")
-    assert (await permissions.behind("r")) == (await permissions.of_goal(goal.goal_id))[0]
+    assert "may cost up to" in str(await permissions.use_on(goal, "create", request, price_micros=101, places=()))
+    assert await permissions.use_on(goal, "publish", request, price_micros=0, places=("p",)) is None
+    assert await permissions.behind(request) is None and not await permissions.use(str(uuid4()), request)
+    assert await permissions.use(given.permission_id, request) and await permissions.counted(given.permission_id, request)
+    assert (await permissions.behind(request)) == (await permissions.of_goal(goal.goal_id))[0]
 
 
 @pytest.mark.asyncio
@@ -73,11 +74,11 @@ async def test_a_changed_goal_a_newer_one_and_taking_it_back_all_end_it(goal: Go
     # The digest is the same again, but the goal was changed in between.
     await store.set_mode(goal.goal_id, "autonomous", {})
     await store.set_mode(goal.goal_id, goal.spec.mode, {})
-    assert await permissions.use_on(goal, "create", "r", price_micros=1, places=()) is None
+    assert await permissions.use_on(goal, "create", str(uuid4()), price_micros=1, places=()) is None
     third = await give(goal)
     taken = await permissions.take_back(third.permission_id)
     assert taken.taken_back_at is not None and await permissions.take_back(third.permission_id) == taken
-    assert not await permissions.use(second.permission_id, "r")
+    assert not await permissions.use(second.permission_id, str(uuid4()))
     with pytest.raises(NotFound):
         await permissions.take_back(str(uuid4()))
 

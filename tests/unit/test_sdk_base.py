@@ -109,7 +109,9 @@ def test_panic_and_admin(calls: list[dict[str, Any]]) -> None:
                         "created_at": "t", "delivered_at": None, "attempts": 0}], lambda b: b.notifications())
     assert n[0].notification_id == "n1" and c["url"].endswith("/notifications")
     r, c = run(calls, {"name": "ann", "token": "t"}, lambda b: b.add_reviewer("ann"))
-    assert (c["json"], r.token) == ({"name": "ann"}, "t")
+    assert (c["json"], r.token) == ({"name": "ann", "may_spend": False, "may_publish": False}, "t")
+    left, c = run(calls, [{"name": "bo", "may_spend": True}], lambda b: b.remove_reviewer("ann"))
+    assert c["url"].endswith("/reviewers/remove") and c["json"] == {"name": "ann"} and left[0].may_spend
 
 
 def test_non_2xx_raises_base_api_error_with_detail(calls: list[dict[str, Any]]) -> None:

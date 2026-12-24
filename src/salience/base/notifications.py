@@ -1,15 +1,21 @@
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import replace
+from datetime import datetime, timedelta
 from typing import Protocol
 from urllib.parse import urlsplit
 
 import httpx
 
 from salience.base.record import Record
-from salience.base.store import BaseStore, Notification
+from salience.base.store import BaseStore, Notification, utcnow
+from salience.told import kind_and_place
 
-MAX_ATTEMPTS = 5
+_LONGEST = timedelta(hours=6)
+# How long to wait after each try that failed. All of them together are a little more than five days.
+WAITS = (timedelta(seconds=2), timedelta(minutes=1), timedelta(minutes=10), timedelta(hours=1), *(_LONGEST,) * 20)
+MAX_ATTEMPTS = len(WAITS) + 1
+_CLOCKS_DIFFER = timedelta(minutes=5)
 _log = logging.getLogger("salience.base.notify")
 
 
@@ -46,6 +52,8 @@ class WebhookNotifier:
         _check_url(url)
         self._url = url
         self._client = client
+        # Whoever has the address can write to the channel, and httpx tells the log each address that it asks.
+        logging.getLogger("httpx").addFilter(lambda entry: url not in entry.getMessage())
 
     async def send(self, notification: Notification) -> None:
         payload = {
@@ -70,6 +78,20 @@ async def _with_the_record(notification: Notification, record: Record | None) ->
     return replace(notification, detail={**notification.detail, "record": {"seq": head.seq, "sha256": head.sha256}})
 
 
+def _is_due(notification: Notification, now: datetime) -> bool:
+    """Whether to try it now. A time further ahead than the longest wait was written by a clock that was wrong."""
+    at = notification.next_try_at
+    if at is None:
+        return False
+    return notification.attempts == 0 or at <= now or at > now + _LONGEST + _CLOCKS_DIFFER
+
+
+def _why(error: Exception) -> str:
+    """For the log. Never the error's own words: they have the whole address in them."""
+    status = f", status {error.response.status_code}" if isinstance(error, httpx.HTTPStatusError) else ""
+    return f"{kind_and_place(error)}{status}"
+
+
 # (notification_id, notifier index) pairs already sent by this process, so a retry skips them.
 _SENT: set[tuple[str, int]] = set()
 
@@ -80,8 +102,10 @@ async def deliver_pending(
     *,
     sent: set[tuple[str, int]] | None = None,
     record: Record | None = None,
+    clock: Callable[[], datetime] = utcnow,
 ) -> int:
-    """Send undelivered notifications; one is marked delivered only once every notifier has taken it.
+    """Send undelivered notifications; one is marked delivered only once every notifier has taken it. One that failed is
+    tried again after growing waits, for several days.
 
     Each carries the number and hash of the record's newest entry. Noted by whoever gets it, they show later whether the
     record was written anew.
@@ -89,7 +113,7 @@ async def deliver_pending(
     sent = _SENT if sent is None else sent
     delivered = 0
     for notification in await store.list_notifications(undelivered_only=True):
-        if notification.attempts >= MAX_ATTEMPTS:
+        if not _is_due(notification, clock()):
             continue
         notification = await _with_the_record(notification, record)
         ok = True
@@ -99,13 +123,15 @@ async def deliver_pending(
                 continue
             try:
                 await notifier.send(notification)
-            except Exception:
-                _log.exception("Notification %s failed", notification.notification_id)
+            except Exception as error:
+                _log.error("Notification %s could not be delivered: %s", notification.notification_id, _why(error))
                 ok = False
             else:
                 sent.add(key)
-        await store.mark_notification(notification.notification_id, delivered=ok)
-        if ok:
+        tried = notification.attempts + 1
+        again = None if ok or tried > len(WAITS) else clock() + WAITS[tried - 1]
+        await store.mark_notification(notification.notification_id, delivered=ok, next_try_at=again)
+        if again is None:
             sent.difference_update({(notification.notification_id, i) for i in range(len(notifiers))})
         delivered += ok
     return delivered
