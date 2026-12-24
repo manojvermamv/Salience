@@ -612,7 +612,7 @@ async def test_other_words_are_searched_for_when_nothing_is_found(world: Make, c
     # A phrase that finds nothing is first tried without its last word, since a source wants all words to match.
     searched = [order.search for order in here.footage.planned]
     assert searched == [("a thing",), ("big welding robot",), ("big welding",), ("car factory",)]
-    assert here.writer.asked("search_words")[1]["tried"] == ["a", "big welding", "big welding robot"]
+    assert here.writer.asked("search_words")[1]["tried"] == ["a thing", "big welding", "big welding robot"]
     # The wish itself is as it was, so the approved video has not changed.
     assert (await at.video()).revision == 1
 

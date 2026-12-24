@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from salience.studio.bench import Step
+from salience.studio.eyes import LOOKED_AT_BY
 from salience.studio.production import Shot, Take, VideoSettings
 from support.studio_bench import bench, step
 from support.studio_clips import H264, ffmpeg
@@ -52,7 +53,8 @@ class World:
 
 
 def names(take: Take) -> dict[str, str]:
-    return {check.name: check.status for check in take.checks}
+    """What was found out about its clip. Which eye it was is no finding about that."""
+    return {check.name: check.status for check in take.checks if check.name != LOOKED_AT_BY}
 
 
 def item(take: Take) -> str:
