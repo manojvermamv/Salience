@@ -10,11 +10,12 @@ from pathlib import Path
 from collections.abc import Callable
 from typing import Any, NoReturn, get_args
 
-from pydantic import BaseModel
+from pydantic import BaseModel, TypeAdapter
 
 from salience.base.contracts import ApprovalStatus, Gate, Mode, PublishTarget
 from salience.intelligence.video_intent import VideoIntent
-from salience.sdk.base import BaseApiError, BaseClient
+from salience.sdk.base import BaseApiError, BaseClient, ToolView, VideoChangedView, VideoView
+from salience.studio.production import Change, ChooseTake, RedoShot, VideoSettings
 
 MODES = list(get_args(Mode))
 APPROVAL_STATUSES = list(get_args(ApprovalStatus))
@@ -32,6 +33,9 @@ def _spec_flags(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--max-cycle-spend-micros", type=int)
     parser.add_argument("--creative-budget-id")
     parser.add_argument("--video-intent-json", type=Path)
+    parser.add_argument(
+        "--video-json", type=Path, help="VideoSettings: aspect, look, pace, voices, cast, music, tools and limits"
+    )
     parser.add_argument("--publish-json", type=Path, help="a PublishTarget: publisher account, budget, destination")
     parser.add_argument(
         "--person-gate", action="append", choices=GATES, default=[], dest="person_gates",
@@ -79,6 +83,9 @@ def add_base_parser(parser: argparse.ArgumentParser) -> None:
     decide.add_argument("--reason", required=True)
     decide.add_argument("--reject-claim", action="append", default=[], dest="reject_claim")
 
+    commands.add_parser("tools", help="the tools that make videos here, and whether each works")
+    _video_commands(commands.add_parser("video"))
+
     stop_all = commands.add_parser("stop-all")
     stop_all.add_argument("--workspace-id", required=True)
     stop_all.add_argument("--reason", required=True)
@@ -87,6 +94,28 @@ def add_base_parser(parser: argparse.ArgumentParser) -> None:
     reviewer = commands.add_parser("reviewer")
     reviewer_commands = reviewer.add_subparsers(dest="reviewer_command", required=True)
     reviewer_commands.add_parser("add").add_argument("name")
+
+
+def _video_commands(video: argparse.ArgumentParser) -> None:
+    commands = video.add_subparsers(dest="video_command", required=True)
+
+    def add(name: str, help: str) -> argparse.ArgumentParser:
+        command = commands.add_parser(name, help=help)
+        command.add_argument("production_id")
+        return command
+
+    add("show", "its words, shots, takes, checks and spend")
+    save = add("save", "save the finished file with its captions and credits, or the file of one take")
+    save.add_argument("--to", type=Path, required=True)
+    save.add_argument("--take", help="save the file of this take, to look at it before it is chosen")
+    change = add("change", "make the changes in a file, all of them or none")
+    change.add_argument("--changes-json", type=Path, required=True, help="a list of changes")
+    redo = add("redo-shot", "have one shot made again; all the others stay as they are")
+    redo.add_argument("shot", help="its number or its id")
+    redo.add_argument("--note", default="", help="what should be different")
+    add("choose-take", "use this take of a shot, a line or the music").add_argument("take_id")
+    picture = commands.add_parser("add-picture", help="keep a character's picture; its hash is for the goal's cast")
+    picture.add_argument("file", type=Path)
 
 
 # What a timeline line's detail says about research's sources: the topic's meaning, and each source left out.
@@ -99,6 +128,9 @@ _REORDERING = frozenset({"LRE", "RLE", "LRO", "RLO", "PDF", "LRI", "RLI", "FSI",
 def _plain(value: object) -> object:
     if isinstance(value, BaseModel):
         reply = value.model_dump(mode="json")
+        if isinstance(value, (VideoView, VideoChangedView, ToolView)):
+            # Titles and authors of footage, and what a tool says, come from outside.
+            return _printable(reply)
         # A one-off run's reply holds its cycle; any other reply with a timeline is the cycle.
         cycle = reply.get("cycle", reply)
         for entry in cycle.get("timeline", ()):
@@ -143,6 +175,8 @@ def _spec(parsed: argparse.Namespace, fail: Fail) -> dict[str, Any]:
         spec["overrides"] = {gate: "person" for gate in parsed.person_gates}
     if parsed.video_intent_json is not None:
         spec["video_intent"] = _json_file(parsed.video_intent_json, VideoIntent, "video intent", fail)
+    if parsed.video_json is not None:
+        spec["video"] = _json_file(parsed.video_json, VideoSettings, "video", fail)
     if parsed.publish_json is not None:
         spec["publish"] = _json_file(parsed.publish_json, PublishTarget, "publish", fail)
     return spec
@@ -226,4 +260,75 @@ def _dispatch(parsed: argparse.Namespace, client: BaseClient, fail: Fail) -> obj
             subject_sha256=current.subject_sha256,
             rejected_claim_ids=parsed.reject_claim,
         )
+    if command == "tools":
+        return client.tools()
+    if command == "video":
+        return _video(parsed, client, fail)
     return client.add_reviewer(parsed.name)
+
+
+def _video(parsed: argparse.Namespace, client: BaseClient, fail: Fail) -> object:
+    sub = parsed.video_command
+    if sub == "add-picture":
+        try:
+            content = parsed.file.read_bytes()
+        except OSError as error:
+            fail(f"cannot read the picture: {error}")
+        return client.add_file(content)
+    production_id = parsed.production_id
+    if sub == "save":
+        return _save(parsed, client, fail)
+    if sub == "change":
+        changes = _changes(parsed.changes_json, fail)
+        return _changed(client, client.get_video(production_id), changes)
+    video = client.get_video(production_id)
+    if sub == "redo-shot":
+        named = [shot["shot_id"] for shot in video.shots if parsed.shot in (shot["shot_id"], str(shot["number"]))]
+        if not named:
+            fail(f"this video has no shot {parsed.shot}")
+        return _changed(client, video, [RedoShot(shot_id=named[0], note=parsed.note)])
+    if sub == "choose-take":
+        return _changed(client, video, [ChooseTake(take_id=parsed.take_id)])
+    return video
+
+
+def _changed(client: BaseClient, video: VideoView, changes: list[Change]) -> VideoChangedView:
+    return client.change_video(video.production_id, expected_revision=video.revision, changes=changes)
+
+
+def _changes(path: Path, fail: Fail) -> list[Change]:
+    known: TypeAdapter[list[Change]] = TypeAdapter(list[Change])
+    try:
+        return known.validate_python(json.loads(path.read_text(encoding="utf-8")))
+    except (OSError, ValueError) as error:
+        fail(f"cannot use changes JSON: {error}")
+
+
+def _save(parsed: argparse.Namespace, client: BaseClient, fail: Fail) -> dict[str, list[str]]:
+    """Save the video with its captions and credits beside it, or one take. Nothing that is there is replaced."""
+    to: Path = parsed.to
+    video = client.get_video(parsed.production_id)
+    texts: dict[Path, Callable[[str], str]] = {}
+    sha256 = None
+    if parsed.take:
+        parts = [*video.lines, *video.shots, *([video.music] if video.music else [])]
+        takes = [*(take for part in parts for take in part["takes"]), *video.other_takes]
+        sha256 = next((take["file_sha256"] for take in takes if take["take_id"] == parsed.take), None)
+        if sha256 is None:
+            fail("this video has no such take with a file")
+    else:
+        if video.file is None:
+            fail("this video has no finished file yet")
+        if video.file.has_captions:
+            texts[to.with_suffix(".vtt")] = client.video_captions
+        texts[to.with_suffix(".credits.txt")] = client.video_credits
+    for path in (to, *texts):
+        if path.exists():
+            fail(f"{path} is already there; choose another name")
+    try:
+        client.save_video_file(video.production_id, to, sha256=sha256)
+        for path, text in texts.items():
+            path.write_text(text(video.production_id), encoding="utf-8")
+    except OSError as error:
+        fail(f"cannot save the file: {error}")
+    return {"saved": [str(path) for path in (to, *texts)]}

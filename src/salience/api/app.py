@@ -8,10 +8,11 @@ from collections.abc import Mapping
 from fastapi import FastAPI
 
 from salience.api.dependencies import ControlPlane, InMemoryControlPlane, TemporalControlPlane
-from salience.api.routes import agents, base, control, creative, health, intelligence, publication
+from salience.api.routes import agents, base, control, creative, health, intelligence, publication, videos
 from salience.agents.execution import AgentService
 from salience.agents.fixtures import fixture_agent_service
 from salience.base.runtime import BaseRuntime, in_memory_runtime, postgres_runtime, run_forever
+from salience.base.studio import configured_studio
 from salience.config import Settings
 from salience.creative.providers import CreativeProvider
 from salience.creative.repository import CreativeRepository
@@ -75,6 +76,7 @@ def create_app(
     app.include_router(health.router)
     if base_enabled:
         app.include_router(base.router)
+        app.include_router(videos.router)
     app.include_router(legacy_control_router or control.router)
     app.include_router(agents.router)
     app.include_router(legacy_intelligence_router or intelligence.router)
@@ -99,6 +101,8 @@ def _run_base_in_background(app: FastAPI) -> None:
             finally:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
+                if application.state.base.studio is not None:
+                    await application.state.base.studio.tools.aclose()
 
     app.router.lifespan_context = lifespan
 
@@ -163,6 +167,9 @@ def create_configured_app() -> FastAPI:
             control_plane,
             settings.database_url,
             webhook_url=os.environ.get("BASE_NOTIFY_WEBHOOK_URL") or None,
+            studio=configured_studio(
+                settings.database_url, settings.studio_tools, settings.studio_files_dir, os.environ
+            ),
         ),
     )
     _run_base_in_background(app)

@@ -58,6 +58,7 @@ follow_imports = "silent"
 module = [
   "salience.base.*",
   "salience.api.routes.base",
+  "salience.api.routes.videos",
   "salience.sdk.base",
   "salience.base_cli",
   "salience.intelligence.checked_brief",
