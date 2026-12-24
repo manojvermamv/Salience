@@ -60,6 +60,7 @@ module = [
   "salience.api.routes.base",
   "salience.api.routes.videos",
   "salience.sdk.base",
+  "salience.sdk.saving",
   "salience.base_cli",
   "salience.intelligence.checked_brief",
   "salience.research.relevance",

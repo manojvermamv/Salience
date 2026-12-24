@@ -161,6 +161,8 @@ def _optional_absolute_path(values: Mapping[str, str], name: str) -> Path | None
 def _studio_tools(values: Mapping[str, str]) -> tuple[str, ...]:
     """The tools that make videos, by built-in name or full path. None of them means that no videos are made."""
     tools = tuple(tool for value in values.get("STUDIO_TOOLS", "").split(",") if (tool := value.strip()))
+    if tools == ("none",):  # turned off, where a script would otherwise fill it in
+        return ()
     if tools and _optional_value(values, "STUDIO_FILES_DIR") is None:
         raise ConfigurationError("STUDIO_FILES_DIR must name the folder for videos when STUDIO_TOOLS is set")
     return tools

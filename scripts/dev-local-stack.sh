@@ -6,8 +6,8 @@
 # one is empty, up builds this Mac's own. With its own claim check it also reads articles, unless
 # RESEARCH_READ_ARTICLES=0.
 # Videos are made with this Mac's own tools, which up builds. Real footage and music come from the internet, so only
-# with SALIENCE_DEV_LIVE_STUDIO=1. STUDIO_TOOLS names other tools instead. "studio" builds and lists them, and starts
-# nothing.
+# with SALIENCE_DEV_LIVE_STUDIO=1. STUDIO_TOOLS names other tools instead, and STUDIO_TOOLS=none turns the studio off.
+# "studio" builds and lists them, and starts nothing.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -29,7 +29,7 @@ TEMPORAL_PORT="${TEMPORAL_PORT:-7233}"
 MOCK_PORT="${MOCK_PORT:-8081}"
 API_PORT="${API_PORT:-8000}"
 PG_PASSWORD=salience
-PY="$REPO/.venv/bin/python"
+PY="${STACK_PYTHON:-$REPO/.venv/bin/python}"
 PGDATA="$STATE_DIR/pgdata"
 PIDS="$STATE_DIR/pids"
 LOGS="$STATE_DIR/logs"
@@ -37,9 +37,10 @@ TOKEN_FILE="$STATE_DIR/token"
 # The hosts the running worker may fetch research from, written when up starts it; empty when it is offline. A second
 # line, "articles", when it also reads the pages that sources link to.
 WORKER_RESEARCH="$STATE_DIR/worker-research"
-# What the running worker makes videos with, written when up starts it: its STUDIO_TOOLS, then its STUDIO_FILES_DIR. The
-# API is given the same, also when it is started later. Empty when there are none.
+# What the running worker makes videos with, written when up starts it: its STUDIO_TOOLS, its STUDIO_FILES_DIR, and why
+# there are none. The API is given the same, and what it was given stands in the second file.
 WORKER_STUDIO="$STATE_DIR/worker-studio"
+API_STUDIO="$STATE_DIR/api-studio"
 DB_URL_BASE="postgresql+asyncpg://salience:$PG_PASSWORD@127.0.0.1:$PG_PORT"
 
 export LC_ALL=en_US.UTF-8
@@ -239,41 +240,65 @@ no_studio() {  # why
   STUDIO_WHY_NOT="$1"
 }
 
-build_mac_tools() {  # build the tools in tools/studio-mac, unless they were built from this very source
-  local out="$STATE_DIR/bin/studio" from="$REPO/tools/studio-mac" new
-  new="$out.new.$$"
+build_mac_tools() {  # sets MAC_TOOLS to the folder with the tools of this very source, and builds them if need be
+  # The folder is named by its source, so another checkout never replaces what a running worker uses. Nothing here is
+  # deleted for the same reason.
+  local from="$REPO/tools/studio-mac" name new
+  name="$(cat "$from/build.sh" "$from"/*.swift | openssl dgst -sha256 | sed 's/.* //' | cut -c1-16)"
+  MAC_TOOLS="$STATE_DIR/bin/studio-$name"
+  if [ -d "$MAC_TOOLS" ]; then return 0; fi
   mkdir -p "$STATE_DIR/bin" "$LOGS"
-  cat "$from/build.sh" "$from"/*.swift >"$new.sources"
-  if ! [ -d "$out" ] || ! cmp -s "$new.sources" "$out.sources"; then
-    if ! bash "$from/build.sh" "$new" >"$LOGS/studio-mac.log" 2>&1; then
-      rm -rf "$new" "$new.sources"
-      return 1
-    fi
-    rm -rf "$out"
-    mv "$new" "$out"
-    mv "$new.sources" "$out.sources"
+  new="new.$$"
+  if ! bash "$from/build.sh" "$STATE_DIR/bin/$new" >"$LOGS/studio-mac.log" 2>&1; then
+    rm -rf "$STATE_DIR/bin/$new"
+    return 1
   fi
-  rm -f "$new.sources"
+  # Not with mv, which would put it inside the folder of another up that was first by a hair.
+  if ! "$PY" -c 'import os, sys; os.rename(*sys.argv[1:])' "$STATE_DIR/bin/$new" "$MAC_TOOLS" 2>/dev/null; then
+    rm -rf "$STATE_DIR/bin/$new"
+    [ -d "$MAC_TOOLS" ]
+  fi
 }
 
 prepare_studio() {  # what a worker started now makes videos with; without it the stack does all the rest
-  local tool
+  local tool said
   STUDIO_WHY_NOT=""
   export STUDIO_FILES_DIR="${STUDIO_FILES_DIR:-$STATE_DIR/studio}"
-  if [ -n "$(list_items "${STUDIO_TOOLS:-}")" ]; then return 0; fi
+  case "${SALIENCE_DEV_LIVE_STUDIO:-0}" in
+    0 | 1) ;;
+    *)
+      # The worker refuses such a flag, and all the rest of the stack should not have to do without a worker.
+      export SALIENCE_DEV_LIVE_STUDIO=0
+      no_studio "SALIENCE_DEV_LIVE_STUDIO must be unset, '0' or '1'"
+      return 0
+      ;;
+  esac
+  if [ "$(list_items "${STUDIO_TOOLS:-}")" = none ]; then
+    no_studio "STUDIO_TOOLS is none"
+    return 0
+  fi
   if ! program_there "${STUDIO_FFMPEG:-ffmpeg}" || ! program_there "${STUDIO_FFPROBE:-ffprobe}"; then
     no_studio "FFmpeg or FFprobe was not found"
-  elif [ "$(uname -s)" != Darwin ] || ! program_there swiftc; then
-    no_studio "the Mac's tools cannot be built here"
-  elif ! build_mac_tools; then
-    no_studio "the Mac's tools could not be built; see $LOGS/studio-mac.log"
-  else
+    return 0
+  fi
+  if [ -z "$(list_items "${STUDIO_TOOLS:-}")" ]; then
+    if [ "$(uname -s)" != Darwin ] || ! program_there swiftc; then
+      no_studio "the Mac's tools cannot be built here"
+      return 0
+    elif ! build_mac_tools; then
+      no_studio "the Mac's tools could not be built; see $LOGS/studio-mac.log"
+      return 0
+    fi
     STUDIO_TOOLS=""
-    for tool in voice eye ear writer titles; do STUDIO_TOOLS="$STUDIO_TOOLS,$STATE_DIR/bin/studio/mac-$tool"; done
+    for tool in voice eye ear writer titles; do STUDIO_TOOLS="$STUDIO_TOOLS,$MAC_TOOLS/mac-$tool"; done
     if [ "${SALIENCE_DEV_LIVE_STUDIO:-}" = 1 ]; then
       STUDIO_TOOLS="$STUDIO_TOOLS,wikimedia-footage,nasa-footage,wikimedia-music"
     fi
     export STUDIO_TOOLS="${STUDIO_TOOLS#,}"
+  fi
+  # Opened here as the worker will open them, since a worker whose tools cannot be opened does not start.
+  if ! said="$(PYTHONPATH="$REPO/src" "$PY" "$REPO/scripts/dev_local_worker.py" --check-studio 2>/dev/null)"; then
+    no_studio "${said:-the tools could not be opened}"
   fi
 }
 
@@ -292,7 +317,7 @@ studio_line() {  # tools [why there are none]
 
 running_studio_line() {  # what the running worker makes videos with, as recorded when up started it
   if [ -f "$WORKER_STUDIO" ]; then
-    studio_line "$(sed -n 1p "$WORKER_STUDIO")" "${STUDIO_WHY_NOT:-}"
+    studio_line "$(sed -n 1p "$WORKER_STUDIO")" "$(sed -n 3p "$WORKER_STUDIO")"
   else
     echo "studio: unknown"
   fi
@@ -308,6 +333,31 @@ app_env() {
   SALIENCE_DEPLOYMENT_MODE=fixture \
   PYTHONPATH="$REPO/src" \
   "$@"
+}
+
+api_up() {
+  # The API shows what the worker makes, so it has the worker's tools and folder and not those of this shell.
+  if owned_pid api >/dev/null && [ -f "$WORKER_STUDIO" ] \
+    && [ "$(sed -n 1,2p "$WORKER_STUDIO")" != "$(sed -n 1,2p "$API_STUDIO" 2>/dev/null)" ]; then
+    echo "the api had another studio than the worker, so it is started again"
+    stop_proc api
+  fi
+  if owned_pid api >/dev/null; then
+    echo "api already running"
+    return 0
+  fi
+  drop_stale api
+  refuse_if_foreign api "$API_PORT"
+  export STUDIO_TOOLS="" STUDIO_FILES_DIR=""
+  if [ -f "$WORKER_STUDIO" ]; then
+    STUDIO_TOOLS="$(sed -n 1p "$WORKER_STUDIO")"
+    STUDIO_FILES_DIR="$(sed -n 2p "$WORKER_STUDIO")"
+  fi
+  app_env start_proc api "$PY" -m uvicorn salience.api.app:create_configured_app --factory \
+    --host 127.0.0.1 --port "$API_PORT" --no-access-log
+  printf '%s\n' "$STUDIO_TOOLS" "$STUDIO_FILES_DIR" >"$API_STUDIO"
+  wait_for api 60 curl -fsS "http://127.0.0.1:$API_PORT/health/ready"
+  echo "api ready on $API_PORT"
 }
 
 up() {
@@ -388,7 +438,7 @@ up() {
     if [ "${SALIENCE_DEV_LIVE_RESEARCH:-}" = 1 ]; then
       echo "worker already running; it keeps its research settings until down"
     fi
-    if [ "${SALIENCE_DEV_LIVE_STUDIO:-}" = 1 ] || [ -n "${STUDIO_TOOLS:-}" ]; then
+    if [ -n "${SALIENCE_DEV_LIVE_STUDIO:-}${STUDIO_TOOLS:-}" ]; then
       echo "worker already running; it keeps its studio until down"
     fi
   else
@@ -402,7 +452,7 @@ up() {
       echo "worker exited at startup; see $LOGS/worker.log" >&2
       exit 1
     fi
-    printf '%s\n%s\n' "$STUDIO_TOOLS" "$STUDIO_FILES_DIR" >"$WORKER_STUDIO"
+    printf '%s\n' "$STUDIO_TOOLS" "$STUDIO_FILES_DIR" "$STUDIO_WHY_NOT" >"$WORKER_STUDIO"
     started_research_hosts >"$WORKER_RESEARCH"
     if [ -s "$WORKER_RESEARCH" ] && reads_articles; then echo articles >>"$WORKER_RESEARCH"; fi
     if [ -s "$WORKER_RESEARCH" ] && [ -z "$(list_items "${RESEARCH_RSS_FEED_URLS:-}")" ]; then
@@ -412,22 +462,7 @@ up() {
   fi
 
   # API
-  if owned_pid api >/dev/null; then
-    echo "api already running"
-  else
-    drop_stale api
-    refuse_if_foreign api "$API_PORT"
-    # The API shows what the worker makes, so it has the worker's tools and folder and not those of this shell.
-    export STUDIO_TOOLS="" STUDIO_FILES_DIR=""
-    if [ -f "$WORKER_STUDIO" ]; then
-      STUDIO_TOOLS="$(sed -n 1p "$WORKER_STUDIO")"
-      STUDIO_FILES_DIR="$(sed -n 2p "$WORKER_STUDIO")"
-    fi
-    app_env start_proc api "$PY" -m uvicorn salience.api.app:create_configured_app --factory \
-      --host 127.0.0.1 --port "$API_PORT" --no-access-log
-    wait_for api 60 curl -fsS "http://127.0.0.1:$API_PORT/health/ready"
-    echo "api ready on $API_PORT"
-  fi
+  api_up
   research_line
   if [ -n "$search_only" ]; then
     echo "live research: search only; goals without a video intent need a fixed feed"
@@ -439,7 +474,7 @@ up() {
 down() {
   stop_proc api
   stop_proc worker
-  rm -f "$WORKER_RESEARCH" "$WORKER_STUDIO"
+  rm -f "$WORKER_RESEARCH" "$WORKER_STUDIO" "$API_STUDIO"
   stop_proc mock
   stop_proc temporal
   if [ -f "$PGDATA/postmaster.pid" ]; then
@@ -474,5 +509,6 @@ case "$CMD" in
     prepare_studio
     studio_line "$STUDIO_TOOLS" "$STUDIO_WHY_NOT"
     ;;
+  functions) ;;  # for tests, which read this file and call its functions
   *) usage ;;
 esac

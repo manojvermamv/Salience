@@ -15,6 +15,7 @@ from pydantic import BaseModel, TypeAdapter
 from salience.base.contracts import ApprovalStatus, Gate, Mode, PublishTarget
 from salience.intelligence.video_intent import VideoIntent
 from salience.sdk.base import BaseApiError, BaseClient, ToolView, VideoChangedView, VideoView
+from salience.sdk.saving import Saving
 from salience.studio.production import Change, ChooseTake, RedoShot, VideoSettings
 
 MODES = list(get_args(Mode))
@@ -107,7 +108,10 @@ def _video_commands(video: argparse.ArgumentParser) -> None:
     add("show", "its words, shots, takes, checks and spend")
     save = add("save", "save the finished file with its captions and credits, or the file of one take")
     save.add_argument("--to", type=Path, required=True)
-    save.add_argument("--take", help="save the file of this take, to look at it before it is chosen")
+    which = save.add_mutually_exclusive_group()
+    which.add_argument("--take", help="save the file of this take, to look at it before it is chosen")
+    which.add_argument("--file", help="save the finished file with this hash, such as an earlier one")
+    save.add_argument("--anyway", action="store_true", help="also when it did not pass its checks or is out of date")
     change = add("change", "make the changes in a file, all of them or none")
     change.add_argument("--changes-json", type=Path, required=True, help="a list of changes")
     redo = add("redo-shot", "have one shot made again; all the others stay as they are")
@@ -304,31 +308,86 @@ def _changes(path: Path, fail: Fail) -> list[Change]:
         fail(f"cannot use changes JSON: {error}")
 
 
-def _save(parsed: argparse.Namespace, client: BaseClient, fail: Fail) -> dict[str, list[str]]:
-    """Save the video with its captions and credits beside it, or one take. Nothing that is there is replaced."""
+def _save(parsed: argparse.Namespace, client: BaseClient, fail: Fail) -> dict[str, object]:
+    """Save the video with its captions and credits beside it, or one take. All of it or nothing, and nothing that is
+    there is replaced."""
     to: Path = parsed.to
+    if not to.name or to.is_dir():
+        fail(f"{to} is a folder; name the file to save")
     video = client.get_video(parsed.production_id)
-    texts: dict[Path, Callable[[str], str]] = {}
-    sha256 = None
     if parsed.take:
-        parts = [*video.lines, *video.shots, *([video.music] if video.music else [])]
-        takes = [*(take for part in parts for take in part["takes"]), *video.other_takes]
-        sha256 = next((take["file_sha256"] for take in takes if take["take_id"] == parsed.take), None)
-        if sha256 is None:
+        take = _take(video, parsed.take)
+        if take is None:
             fail("this video has no such take with a file")
-    else:
-        if video.file is None:
-            fail("this video has no finished file yet")
-        if video.file.has_captions:
-            texts[to.with_suffix(".vtt")] = client.video_captions
-        texts[to.with_suffix(".credits.txt")] = client.video_credits
-    for path in (to, *texts):
-        if path.exists():
+        _write_all(client, video.production_id, {to: take["file_sha256"]}, {}, fail)
+        return {"saved": [str(to)], "state": take["state"], "reason": take["reason"]}
+    file = _file(video, parsed.file, fail)
+    if not parsed.anyway:
+        _refuse_unfit(video, file, parsed, fail)
+    texts: dict[Path, Callable[[], str]] = {}
+    if file["has_captions"]:
+        texts[to.with_suffix(".vtt")] = lambda: client.video_captions(video.production_id, sha256=file["file_sha256"])
+    texts[to.with_suffix(".credits.txt")] = lambda: client.video_credits(
+        video.production_id, sha256=file["file_sha256"]
+    )
+    # Many disks take two names for one that differ only in capitals.
+    if to.name.casefold() in {path.name.casefold() for path in texts}:
+        fail(f"{to.name} is the name for the captions or the credits; choose another one, such as video.mp4")
+    _write_all(client, video.production_id, {to: file["file_sha256"]}, texts, fail)
+    told = {key: file[key] for key in ("is_ready", "why_not", "is_current", "notes")}
+    return {"saved": [str(path) for path in (to, *texts)], **told}
+
+
+def _take(video: VideoView, take_id: str) -> dict[str, Any] | None:
+    parts = [*video.lines, *video.shots, *([video.music] if video.music else [])]
+    takes = [*(take for part in parts for take in part["takes"]), *video.other_takes]
+    return next((take for take in takes if take["take_id"] == take_id and take["file_sha256"]), None)
+
+
+def _file(video: VideoView, sha256: str | None, fail: Fail) -> dict[str, Any]:
+    """The newest finished file, or the one with this hash."""
+    if video.file is None:
+        fail("this video has no finished file yet")
+    newest = video.file.model_dump(mode="json")
+    if sha256 in (None, newest["file_sha256"]):
+        return newest
+    found = next((one for one in reversed(video.earlier_files) if one["file_sha256"] == sha256), None)
+    if found is None:
+        fail("this video has no such finished file")
+    return {**found, "is_current": False}
+
+
+def _refuse_unfit(video: VideoView, file: dict[str, Any], parsed: argparse.Namespace, fail: Fail) -> None:
+    """Hand over no file that did not pass, and none that the video has left behind, unless that very one was named."""
+    why = []
+    if not file["is_ready"]:
+        why.append(str(file["why_not"]))
+    elif not file["is_current"] and not parsed.file:
+        why.append("The video was changed after this file was made, and the new one is not finished.")
+    if not why:
+        return
+    good = next((one for one in reversed(video.earlier_files) if one["is_ready"]), None)
+    if good is not None and not file["is_ready"]:
+        command = f"content base video save {video.production_id} --file {good['file_sha256']} --to {parsed.to}"
+        why.append(f"An earlier file, of {good['made_at']}, passed its checks. To save that one: {command}")
+    fail(" ".join([*why, "Add --anyway to save this one as it is."]))
+
+
+def _write_all(
+    client: BaseClient, production_id: str, files: dict[Path, str], texts: dict[Path, Callable[[], str]], fail: Fail
+) -> None:
+    """The texts first: a video without its credits may not be shown."""
+    for path in (*files, *texts):
+        if os.path.lexists(path):
             fail(f"{path} is already there; choose another name")
     try:
-        client.save_video_file(video.production_id, to, sha256=sha256)
-        for path, text in texts.items():
-            path.write_text(text(video.production_id), encoding="utf-8")
+        with Saving() as saving:
+            for path, text in texts.items():
+                saving.new(path).write_text(text(), encoding="utf-8")
+            for path, sha256 in files.items():
+                client.fetch_video_file(production_id, sha256, saving.new(path))
+            saving.give_names()
+    except FileExistsError as error:
+        fail(f"a name was taken meanwhile, so nothing was saved: {error.filename2 or error.filename}")
     except OSError as error:
-        fail(f"cannot save the file: {error}")
-    return {"saved": [str(path) for path in (to, *texts)]}
+        fail(f"cannot save the file: {error.strerror or error}")

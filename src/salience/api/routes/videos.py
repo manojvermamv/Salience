@@ -1,36 +1,40 @@
 """Videos of the base: the tools that make them, what was made, and a person's changes."""
 
 import asyncio
+import logging
 import os
 import tempfile
 from collections.abc import Awaitable, Callable
-from dataclasses import asdict
 from functools import wraps
 from pathlib import Path
 from typing import Annotated, Any, ParamSpec, TypeVar
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.responses import FileResponse, PlainTextResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from salience.api.routes.base import _advance_saved, _cycle_view, _errors, _id, _runtime, actor, owner_only
 from salience.base.contracts import Actor
+from salience.base.pictures import picture_size
 from salience.base.store import NotFound
 from salience.base.studio import Studio, ToolsUnavailable
-from salience.base.video_view import file_of, video_view
+from salience.base.video_view import file_of, render_of, video_view
 from salience.studio.contracts import Sha256
-from salience.studio.files import FileLost, FileTrouble
-from salience.studio.production import Change
+from salience.studio.files import HALF_WRITTEN, FileLost, FileTrouble
+from salience.studio.production import Change, Render
 from salience.studio.store import CannotRead
 
 router = APIRouter(prefix="/v1/base", tags=["base"])
 
 NO_STUDIO = "This installation has no tools to make videos."
+STUDIO_FOLDER = "The studio's folder cannot be read or written here."
 NOTHING_MADE = "This video has no finished file yet."
 NOT_ITS_FILE = "This video has no such file."
 NOT_A_PICTURE = "Send a picture as PNG, JPEG or WebP."
 _LARGEST_PICTURE = 20_000_000  # bytes
 TOO_LARGE = f"A picture can have {_LARGEST_PICTURE // 1_000_000} MB at most."
+
+logger = logging.getLogger("salience.api.videos")
 
 P = ParamSpec("P")
 R = TypeVar("R")
@@ -56,6 +60,12 @@ def _studio_errors(handler: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable[
             raise HTTPException(status.HTTP_507_INSUFFICIENT_STORAGE, str(error)) from error
         except (CannotRead, ToolsUnavailable) as error:
             raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(error)) from error
+        except OSError as error:
+            if error.errno is None or isinstance(error, (ConnectionError, TimeoutError)):
+                raise  # not about a file
+            # Without the path, which is nobody's business: a wrong setting could make it that of a secret.
+            logger.error("the studio's folder: %s, %s", type(error).__name__, os.strerror(error.errno))
+            raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, STUDIO_FOLDER) from None
 
     return wrapper
 
@@ -71,9 +81,9 @@ def _studio(request: Request) -> Studio:
 @_errors
 @_studio_errors
 async def list_tools(request: Request, _: Actor = Depends(actor)) -> list[dict[str, Any]]:
-    """The tools that make videos here, and whether each can be used now. None on a stack without a studio."""
+    """The worker's tools and whether each can be used, as it found out last. None on a stack without a studio."""
     studio = _runtime(request).studio
-    return [] if studio is None else [asdict(state) for state in await studio.tools.states()]
+    return [] if studio is None else await studio.tools.states()
 
 
 @router.get("/videos/{production_id}")
@@ -89,40 +99,53 @@ async def get_video(production_id: str, request: Request, _: Actor = Depends(act
 async def get_file(
     production_id: str, request: Request, sha256: Sha256 | None = None, _: Actor = Depends(actor)
 ) -> FileResponse:
-    """The newest finished file, or with `sha256` an earlier one or the file of a take, to look at before choosing."""
+    """The newest finished file, whether it passed its checks or not, or with `sha256` an earlier one or the file of a
+    take, to look at before choosing. Whether a file passed is in the video's own view."""
     studio, production_id = _studio(request), _id(production_id)
     known = await file_of(studio.videos, production_id, sha256)
     if known is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, NOTHING_MADE if sha256 is None else NOT_ITS_FILE)
-    # The first look at a file reads all of it.
-    path = await asyncio.to_thread(studio.files.path, known)
-    media_type = await asyncio.to_thread(_media_type, path)
+    path, media_type = await asyncio.to_thread(_found, studio, known)
     return FileResponse(path, media_type=media_type, headers={"X-Content-Type-Options": "nosniff"})
 
 
 @router.get("/videos/{production_id}/captions")
 @_errors
 @_studio_errors
-async def get_captions(production_id: str, request: Request, _: Actor = Depends(actor)) -> FileResponse:
+async def get_captions(
+    production_id: str, request: Request, sha256: Sha256 | None = None, _: Actor = Depends(actor)
+) -> Response:
+    """Of the newest finished file, or of the one with this hash."""
     studio = _studio(request)
-    renders = await studio.videos.renders(_id(production_id))
-    if not renders:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, NOTHING_MADE)
-    if renders[-1].captions_sha256 is None:
+    render = await _render(studio, _id(production_id), sha256)
+    if render.captions_sha256 is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "This video has no captions, since nothing is said in it.")
-    path = await asyncio.to_thread(studio.files.path, renders[-1].captions_sha256)
-    return FileResponse(path, media_type="text/vtt")
+    path, _media = await asyncio.to_thread(_found, studio, render.captions_sha256)
+    return Response(await asyncio.to_thread(path.read_bytes), media_type="text/vtt")
 
 
 @router.get("/videos/{production_id}/credits")
 @_errors
 @_studio_errors
-async def get_credits(production_id: str, request: Request, _: Actor = Depends(actor)) -> PlainTextResponse:
+async def get_credits(
+    production_id: str, request: Request, sha256: Sha256 | None = None, _: Actor = Depends(actor)
+) -> PlainTextResponse:
     """Who made what is in the video, one sentence or more on each line. They belong wherever it is shown."""
-    renders = await _studio(request).videos.renders(_id(production_id))
-    if not renders:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, NOTHING_MADE)
-    return PlainTextResponse("".join(f"{line}\n" for line in renders[-1].credits))
+    render = await _render(_studio(request), _id(production_id), sha256)
+    return PlainTextResponse("".join(f"{line}\n" for line in render.credits))
+
+
+async def _render(studio: Studio, production_id: str, sha256: str | None) -> Render:
+    render = await render_of(studio.videos, production_id, sha256)
+    if render is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, NOTHING_MADE if sha256 is None else NOT_ITS_FILE)
+    return render
+
+
+def _found(studio: Studio, sha256: str) -> tuple[Path, str]:
+    """A kept file and what it is. The first look at a file reads all of it."""
+    path = studio.files.path(sha256)
+    return path, _media_type(path)
 
 
 @router.post("/videos/{production_id}/changes", status_code=status.HTTP_202_ACCEPTED)
@@ -148,7 +171,9 @@ async def change_video(
 async def add_file(request: Request, _: Actor = Depends(owner_only)) -> dict[str, str]:
     """Keep a character's picture, sent as the body. Its hash is what a goal's cast names."""
     studio = _studio(request)
-    descriptor, name = tempfile.mkstemp(prefix="picture-")
+    # In the studio's own folder, and by a name that is tidied up there after a crash.
+    studio.files.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    descriptor, name = tempfile.mkstemp(prefix=HALF_WRITTEN, dir=studio.files.root)
     path = Path(name)
     try:
         with os.fdopen(descriptor, "wb") as file:
@@ -158,7 +183,7 @@ async def add_file(request: Request, _: Actor = Depends(owner_only)) -> dict[str
                 if size > _LARGEST_PICTURE:
                     raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, TOO_LARGE)
                 file.write(chunk)
-        if not _media_type(path).startswith("image/"):
+        if await asyncio.to_thread(picture_size, path) is None:
             raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, NOT_A_PICTURE)
         return {"sha256": await studio.files.keep(path)}
     finally:

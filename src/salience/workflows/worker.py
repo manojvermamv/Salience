@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from hashlib import sha256
 import inspect
@@ -186,10 +187,26 @@ async def run_worker() -> None:
             publication_state=publication_state,
             video_state=video_state,
         )
-        await worker.run()
+        async with telling_tools(settings, video_state, os.environ):
+            await worker.run()
     finally:
         if video_state is not None:
             await video_state.maker.bench.toolbox.aclose()
+
+
+@asynccontextmanager
+async def telling_tools(
+    settings: Settings, video_state: "VideoWorkflowState | None", environment: Mapping[str, str]
+) -> AsyncIterator[None]:
+    """While the worker runs, write down for the API what each of its tools says of itself."""
+    if video_state is None or settings.studio_files_dir is None:
+        yield
+        return
+    from salience.base.studio import BOARD, ToolsTold
+
+    bench = video_state.maker.bench
+    async with ToolsTold(bench.toolbox, bench.rests, settings.studio_files_dir / BOARD, environment):
+        yield
 
 
 async def open_studio(settings: Settings, environment: Mapping[str, str]) -> "VideoWorkflowState | None":

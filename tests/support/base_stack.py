@@ -17,7 +17,7 @@ from salience.agents.fixtures import fixture_agent_service
 from salience.api.app import create_app
 from salience.api.dependencies import TemporalControlPlane
 from salience.base.runtime import BaseRuntime, postgres_runtime
-from salience.base.studio import Studio, ToolShelf
+from salience.base.studio import Studio, ToolBoard
 from salience.creative.repository import CreativeRepository
 from salience.intelligence.repository import IntelligenceRepository
 from salience.research.claim_judge import ClaimJudge
@@ -25,7 +25,6 @@ from salience.research.contracts import ResearchConnector
 from salience.research.proving import ReadsArticles
 from salience.research.relevance import RelevanceJudge
 from salience.studio.postgres import PostgresStudioStore
-from salience.studio.toolbox import Toolbox
 from salience.workflows.creative import CreativeWorkflowState
 from salience.workflows.intelligence import IntelligenceWorkflowState
 from salience.workflows.jobs import WorkflowScenarioState
@@ -79,10 +78,7 @@ async def base_stack(
     if video_state is not None:
         bench = video_state.maker.bench
 
-        async def tools() -> Toolbox:
-            return bench.toolbox
-
-        studio = Studio(PostgresStudioStore(database_url), bench.files, ToolShelf(tools, bench.rests))
+        studio = Studio(PostgresStudioStore(database_url), bench.files, ToolBoard(bench.folder.parent / "tools.json"))
     runtime = postgres_runtime(plane, database_url.replace("postgresql://", "postgresql+asyncpg://"), studio=studio)
     app = create_app(control_token=TOKEN, control_plane=plane, base_runtime=runtime)
     # One queue serves research and creative runs, as the deployable worker does.

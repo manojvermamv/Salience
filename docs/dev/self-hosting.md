@@ -129,10 +129,10 @@ And to say whether a claim blames somebody:
 
 `STUDIO_TOOLS` lists what this installation makes videos with, separated by commas: built-in tools by name (`wikimedia-footage`, `wikimedia-music`, `nasa-footage`, and the paid `higgsfield-video`, `elevenlabs-voice` and `elevenlabs-music`), and any program by its full path. Empty means that no videos are made, and goals behave as they do without a studio.
 
-- **The API and the worker need the same `STUDIO_TOOLS` and `STUDIO_FILES_DIR`,** and both must reach that folder. The worker makes videos; the API lists the tools and gives out the files. When only the API has them, a cycle is held after 10 minutes with "Look whether the worker is running and has the video tools".
+- **The API and the worker need the same `STUDIO_TOOLS` and `STUDIO_FILES_DIR`,** both must reach that folder, and both must run as the same user, since only that user can open it. The worker makes videos; the API gives out the files. When only the API has them, a cycle is held after 10 minutes with "Look whether the worker is running and has the video tools".
 - The worker needs FFmpeg and FFprobe on its path, or named in `STUDIO_FFMPEG` and `STUDIO_FFPROBE`. It does not start with a tool that cannot be opened, and its log says why.
 - A video needs a free writer, eye, ear and lettering tool, and something that makes shots. The built-in tools have none of the first four. The Mac's are programs for the [Docker-free Mac stack](base-contract.md#tools-that-make-videos) and do not run in a Linux container, so on Compose you have to bring your own. This has not been tried there, and the Compose files do not pass these settings.
-- A paid tool finds its key in the worker's environment, and is used only when a goal names it and allows its price. `content base tools` says for each tool whether it works.
+- A paid tool finds its key in the worker's environment, and is used only when a goal names it and allows its price. The API needs no key: the worker writes down once a minute what each tool says (`tools.json` in `STUDIO_FILES_DIR`, never with a key), and `content base tools` shows that. `STUDIO_TOOLS=none` is the same as empty.
 
 ## Verify
 

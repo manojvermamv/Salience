@@ -10,7 +10,8 @@ RELEVANCE_JUDGE_COMMAND that checks sources are about the topic. With
 RESEARCH_READ_ARTICLES=1 it also reads the public pages that those sources link to.
 It makes videos when STUDIO_TOOLS names programs on this machine, and with
 SALIENCE_DEV_LIVE_STUDIO=1 also with built-in tools, which reach the internet.
-Exit code 2 means a refused configuration.
+Exit code 2 means a refused configuration. With --check-studio it only opens the
+tools for videos as it would when it starts, and prints why it cannot.
 """
 import asyncio
 import os
@@ -115,6 +116,7 @@ def _studio_problems(environ: Mapping[str, str]) -> list[str]:
     if flag not in (None, "0", "1"):
         problems.append("SALIENCE_DEV_LIVE_STUDIO must be unset, '0' or '1'")
     tools = [tool.strip() for tool in environ.get("STUDIO_TOOLS", "").split(",") if tool.strip()]
+    tools = [] if tools == ["none"] else tools
     built_in = [tool for tool in tools if not os.path.isabs(tool)]
     if built_in and flag != "1":
         problems.append(
@@ -164,7 +166,35 @@ def guard(environ: Mapping[str, str] = os.environ) -> None:
         sys.exit(2)
 
 
+def check_studio(environ: Mapping[str, str] = os.environ) -> str | None:
+    """Why no videos can be made with these settings, or None. Starts nothing."""
+    from salience.studio.contracts import ToolBroken
+    from salience.studio.edit.ffmpeg import MediaMissing, find_media
+    from salience.studio.toolbox import load_toolbox
+
+    problems = _studio_problems(environ)
+    if problems:
+        return "; ".join(problems)
+
+    async def open_and_close() -> None:
+        tools = [tool.strip() for tool in environ.get("STUDIO_TOOLS", "").split(",") if tool.strip()]
+        await (await load_toolbox(tools, environ)).aclose()
+
+    try:
+        find_media(environ)
+        asyncio.run(open_and_close())
+    except (MediaMissing, ToolBroken, ValueError) as error:
+        return str(error)
+    return None
+
+
 def main() -> None:
+    if sys.argv[1:] == ["--check-studio"]:
+        why_not = check_studio()
+        if why_not is not None:
+            print(why_not)
+            sys.exit(1)
+        return
     guard()
     asyncio.run(_run())
 
@@ -218,7 +248,8 @@ async def _run() -> None:
     )
     print(f"dev worker polling {settings.worker_task_queue}", flush=True)
     try:
-        await worker.run()
+        async with w.telling_tools(settings, video_state, os.environ):
+            await worker.run()
     finally:
         if video_state is not None:
             await video_state.maker.bench.toolbox.aclose()

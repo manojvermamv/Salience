@@ -101,8 +101,6 @@ def _run_base_in_background(app: FastAPI) -> None:
             finally:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
-                if application.state.base.studio is not None:
-                    await application.state.base.studio.tools.aclose()
 
     app.router.lifespan_context = lifespan
 
@@ -167,9 +165,7 @@ def create_configured_app() -> FastAPI:
             control_plane,
             settings.database_url,
             webhook_url=os.environ.get("BASE_NOTIFY_WEBHOOK_URL") or None,
-            studio=configured_studio(
-                settings.database_url, settings.studio_tools, settings.studio_files_dir, os.environ
-            ),
+            studio=configured_studio(settings.database_url, settings.studio_tools, settings.studio_files_dir),
         ),
     )
     _run_base_in_background(app)

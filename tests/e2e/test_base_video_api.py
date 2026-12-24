@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import json
 from collections.abc import Iterator
 from pathlib import Path
@@ -16,11 +17,13 @@ from fastapi.testclient import TestClient
 from salience.api.app import create_app
 from salience.base.runtime import BaseRuntime, in_memory_runtime
 from salience.base.store import InMemoryEvidence
-from salience.base.studio import Studio, ToolShelf
+from salience.base.studio import Studio, ToolBoard, ToolsTold
 from salience.base_cli import add_base_parser, run_base_command
 from salience.sdk.base import BaseApiError, BaseClient
-from salience.studio.contracts import ToolBroken
+from salience.sdk.saving import Saving
+from salience.studio.contracts import Check
 from salience.studio.files import StudioFiles
+from salience.studio.inspect import _ALWAYS, _required
 from salience.studio.production import recipe, shot_part
 from salience.studio.router import InMemoryRests
 from salience.studio.store import Ending, InMemoryStudioStore
@@ -30,7 +33,9 @@ from support.studio_standins import Voice
 from support.video_pipeline import PROG, WS, Clock, VideoPipeline
 
 OWNER = {"Authorization": "Bearer t"}
-PNG = b"\x89PNG\r\n\x1a\n" + b"0" * 40
+PNG = b"\x89PNG\r\n\x1a\n" + b"\0\0\0\rIHDR" + (640).to_bytes(4) + (480).to_bytes(4) + b"\x08\x02\0\0\0" + b"0" * 40
+JPEG = b"\xff\xd8\xff\xe0\0\x04JF\xff\xc0\0\x11\x08" + (480).to_bytes(2) + (640).to_bytes(2) + b"\x03" + b"0" * 20
+WEBP = b"RIFF\0\0\0\0WEBPVP8X\x0a\0\0\0\0\0\0\0" + (639).to_bytes(3, "little") + (479).to_bytes(3, "little")
 MP4 = b"\x00\x00\x00\x18ftypmp42" + b"1" * 5000
 
 
@@ -43,12 +48,9 @@ class Here:
         self.pipeline.register(WS, PROG, "Robots that weld")
         self.files, self.folder = StudioFiles(folder / "files"), folder
         self.rests = InMemoryRests(clock)
-        self.tools: Any = lambda: Toolbox([Voice()])
-
-        async def load() -> Toolbox:
-            return self.tools()
-
-        studio = Studio(self.videos, self.files, ToolShelf(load, self.rests, clock=clock))
+        self.tools: list[Any] = [Voice()]
+        self.clock, self.board = clock, folder / "tools.json"
+        studio = Studio(self.videos, self.files, ToolBoard(self.board, clock=clock))
         self.runtime: BaseRuntime = in_memory_runtime(self.pipeline, evidence=evidence, studio=studio, clock=clock)
         app = create_app(control_token="t", control_plane=self.pipeline, base_runtime=self.runtime)
         self.http = TestClient(app, headers=OWNER)
@@ -73,6 +75,29 @@ class Here:
         assert shown.status_code == 200, shown.text
         view: dict[str, Any] = shown.json()
         return view
+
+    def worker_tells(self, environment: dict[str, str] | None = None) -> None:
+        """As a worker does once a minute."""
+        told = ToolsTold(Toolbox(self.tools), self.rests, self.board, environment or {}, clock=self.clock)
+        asyncio.run(told.tell())
+
+    def add_file(self, production_id: str, content: bytes, *, passed: bool, captions: bytes | None = None) -> str:
+        """Another finished file of the video as it is now. One that did not pass has no findings."""
+
+        async def add() -> str:
+            video = await self.videos.get(production_id)
+            render = await self.videos.add_render(
+                video, file_sha256=sha, seconds=12, takes={}, credits=["Speech: X."], captions_sha256=words
+            )
+            if passed:
+                names = (*_ALWAYS, *_required(video))
+                checks = [Check(name=name, status="pass", says="Fine.", by="t") for name in names]
+                await self.videos.render_checked(render.render_id, checks)
+            return sha
+
+        words = self.keep(captions, "c") if captions is not None else None
+        sha = self.keep(content)
+        return asyncio.run(add())
 
     def add_take(self, production_id: str, sha256: str) -> str:
         async def add() -> str:
@@ -99,12 +124,15 @@ def here(tmp_path: Path) -> Iterator[Here]:
 
 
 def test_the_tools_are_listed_with_whether_each_works(here: Here) -> None:
+    here.worker_tells()
     (tool,) = here.http.get("/v1/base/tools").json()
+    assert tool["checked_at"] == here.clock().isoformat()
     assert (tool["name"], tool["ability"], tool["free"], tool["works"], tool["why_not"]) == (
         "Stand-in voice", "voice", True, True, None
     )
     for _ in range(3):
         asyncio.run(here.rests.failed(tool["tool_id"], None))
+    here.worker_tells()
     (tool,) = here.http.get("/v1/base/tools").json()
     assert not tool["works"] and tool["why_not"].startswith("It has been failing, so it is left alone until ")
 
@@ -114,23 +142,67 @@ def test_a_tool_that_breaks_when_asked_is_told_as_that(here: Here) -> None:
         async def check(self) -> str | None:
             raise RuntimeError("secret-token-123")
 
-    here.tools = lambda: Toolbox([Broken()])
+    here.tools = [Broken()]
+    here.worker_tells()
     answer = here.http.get("/v1/base/tools")
     assert answer.json()[0]["why_not"] == "It stopped with an error when it was asked."
     assert "secret" not in answer.text
 
 
-def test_tools_that_cannot_be_opened_are_a_sentence_and_are_tried_again(here: Here) -> None:
-    good = here.tools
+def test_only_the_worker_knows_whether_a_key_is_there(here: Here) -> None:
+    class Paid(Voice):
+        said: str | None = "There is no key for it."
 
-    def broken() -> Toolbox:
-        raise ToolBroken("The program for speech gave no card.")
+        async def check(self) -> str | None:
+            return self.said
 
-    here.tools = broken
+    here.tools = [Paid()]
+    here.worker_tells()
+    assert here.http.get("/v1/base/tools").json()[0]["why_not"] == "There is no key for it."
+    here.tools[0].said = None
+    here.worker_tells()
+    assert here.http.get("/v1/base/tools").json()[0]["works"] is True
+
+
+NO_WORD = (
+    "No worker has said in the last 5 minutes which tools it has. "
+    "Look whether the worker is running and has STUDIO_TOOLS set."
+)
+
+
+@pytest.mark.parametrize("board", [None, "old", "ahead", "{", "[]", '{"checked_at": "soon", "tools": []}'])
+def test_without_a_fresh_word_from_a_worker_nothing_is_guessed(here: Here, board: str | None) -> None:
+    if board in ("old", "ahead"):
+        here.worker_tells()
+        here.clock.pass_minutes(6 if board == "old" else -6)
+    elif board is not None:
+        here.board.write_text(board)
     answer = here.http.get("/v1/base/tools")
-    assert (answer.status_code, answer.json()["detail"]) == (503, "The program for speech gave no card.")
-    here.tools = good
-    assert len(here.http.get("/v1/base/tools").json()) == 1
+    assert (answer.status_code, answer.json()["detail"]) == (503, NO_WORD)
+
+
+def test_a_key_is_never_written_down(here: Here) -> None:
+    key = "sk-live-0123456789abcdef"
+
+    class Leaky(Voice):
+        async def check(self) -> str | None:
+            return f"The service refused ...{key[-8:]}."
+
+    here.tools = [Leaky(secrets=("LEAKY_KEY",))]
+    here.worker_tells({"LEAKY_KEY": key, "OTHER": "x"})
+    assert key[-8:] not in here.board.read_text()
+    assert here.http.get("/v1/base/tools").json()[0]["why_not"] == "It gave an answer that cannot be shown."
+    assert here.board.stat().st_mode & 0o777 == 0o600
+
+
+def test_a_worker_that_stops_takes_its_word_back(here: Here) -> None:
+    async def work() -> None:
+        async with ToolsTold(Toolbox(here.tools), here.rests, here.board, {}, clock=here.clock):
+            while not here.board.exists():
+                await asyncio.sleep(0.01)
+
+    asyncio.run(work())
+    assert here.http.get("/v1/base/tools").status_code == 503
 
 
 # --- One video
@@ -231,6 +303,7 @@ def test_only_the_owner_changes_a_video_and_adds_files(here: Here) -> None:
     ann = {"Authorization": f"Bearer {token}"}
     address = f"/v1/base/videos/{video['production_id']}"
     assert here.http.get(address, headers=ann).status_code == 200
+    here.worker_tells()
     assert here.http.get("/v1/base/tools", headers=ann).status_code == 200
     body = {"expected_revision": 2, "changes": [{"kind": "redo_shot", "shot_id": "shot-1"}]}
     assert here.http.post(f"{address}/changes", headers=ann, json=body).status_code == 403
@@ -241,12 +314,36 @@ def test_only_the_owner_changes_a_video_and_adds_files(here: Here) -> None:
 def test_a_characters_picture_is_kept_by_its_hash(here: Here) -> None:
     kept = here.http.post("/v1/base/files", content=PNG)
     assert kept.status_code == 201 and here.files.path(kept.json()["sha256"]).read_bytes() == PNG
-    for content, status in ((b"GIF89a....", 415), (b"", 415), (PNG + b"0" * 20_000_001, 413)):
+    for good in (JPEG, WEBP):
+        assert here.http.post("/v1/base/files", content=good).status_code == 201
+    script, flat = PNG[:8] + b"<script>alert(1)</script>", PNG.replace((640).to_bytes(4), bytes(4))
+    no_pictures = (b"GIF89a....", b"", b"\xff\xd8\xff", script, flat)
+    for content, status in (*((one, 415) for one in no_pictures), (PNG + b"0" * 20_000_001, 413)):
         refused = here.http.post("/v1/base/files", content=content)
         assert refused.status_code == status and refused.json()["detail"].endswith(".")
-    assert [path for path in here.files.root.glob("**/*") if path.is_file()] == [
-        here.files.path(kept.json()["sha256"])
-    ]
+    assert len([path for path in here.files.root.glob("**/*") if path.is_file()]) == 3
+
+
+STUDIO_FOLDER = "The studio's folder cannot be read or written here."
+
+
+def test_a_folder_that_the_api_may_not_read_is_no_fault_of_the_person(
+    here: Here, caplog: pytest.LogCaptureFixture
+) -> None:
+    video_id = here.run()["outputs"]["production_id"]
+    here.add_file(video_id, MP4, passed=True, captions=b"WEBVTT\n")
+    here.files._checked.clear()
+    here.files.root.chmod(0)
+    try:
+        answers = [
+            here.http.get(f"/v1/base/videos/{video_id}/file"),
+            here.http.get(f"/v1/base/videos/{video_id}/captions"),
+            here.http.post("/v1/base/files", content=PNG),
+        ]
+    finally:
+        here.files.root.chmod(0o700)
+    assert [(one.status_code, one.json()["detail"]) for one in answers] == [(503, STUDIO_FOLDER)] * 3
+    assert "PermissionError" in caplog.text and str(here.folder) not in caplog.text
 
 
 def test_unknown_videos_are_not_found_and_a_stack_without_tools_says_so(here: Here) -> None:
@@ -286,6 +383,7 @@ def test_the_command_line_shows_changes_and_saves_a_video(
     def run(*words: str) -> Any:
         return command(here, monkeypatch, *words)
 
+    here.worker_tells()
     assert run("tools")[0]["works"] is True
     cycle = here.run()
     video_id = cycle["outputs"]["production_id"]
@@ -305,7 +403,7 @@ def test_the_command_line_shows_changes_and_saves_a_video(
     chosen = run("video", "choose-take", video_id, take_id)
     assert chosen["video"]["shots"][0]["chosen_take_id"] == take_id
     out = tmp_path / "out.mp4"
-    assert run("video", "save", video_id, "--to", str(out), "--take", take_id) == {"saved": [str(out)]}
+    assert run("video", "save", video_id, "--to", str(out), "--take", take_id) ["saved"] == [str(out)]
     assert out.read_bytes() == MP4
     with pytest.raises(SystemExit):
         run("video", "save", video_id, "--to", str(out), "--take", take_id)
@@ -318,23 +416,166 @@ def test_the_command_line_shows_changes_and_saves_a_video(
     assert "no shot 9" in capsys.readouterr().err
 
 
-def test_saving_a_video_brings_its_captions_and_credits(
-    here: Here, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    cycle = here.run()
-    video_id, sha, captions = cycle["outputs"]["production_id"], here.keep(MP4), here.keep(b"WEBVTT\n", "c")
+@pytest.fixture
+def run(here: Here, monkeypatch: pytest.MonkeyPatch) -> Any:
+    return lambda *words: command(here, monkeypatch, *map(str, words))
 
-    async def render() -> None:
-        video = await here.videos.get(video_id)
-        await here.videos.add_render(
-            video, file_sha256=sha, seconds=12, takes={}, captions_sha256=captions, credits=["Speech: X."]
-        )
 
-    asyncio.run(render())
+def finished(here: Here) -> tuple[str, str]:
+    video_id = here.run()["outputs"]["production_id"]
+    return video_id, here.add_file(video_id, MP4, passed=True, captions=b"WEBVTT\n")
+
+
+def test_saving_a_video_brings_its_captions_and_credits(here: Here, run: Any, tmp_path: Path) -> None:
+    video_id, _ = finished(here)
     out = tmp_path / "robots.mp4"
-    saved = command(here, monkeypatch, "video", "save", video_id, "--to", str(out))
-    assert saved == {"saved": [str(out), str(tmp_path / "robots.vtt"), str(tmp_path / "robots.credits.txt")]}
+    saved = run("video", "save", video_id, "--to", out)
+    assert saved["saved"] == [str(out), str(tmp_path / "robots.vtt"), str(tmp_path / "robots.credits.txt")]
+    assert (saved["is_ready"], saved["why_not"], saved["is_current"], saved["notes"]) == (True, None, True, [])
     assert (tmp_path / "robots.credits.txt").read_text() == "Speech: X.\n"
+    assert out.read_bytes() == MP4
+
+
+def test_a_video_that_did_not_pass_is_only_saved_when_that_is_asked_for(
+    here: Here, run: Any, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    video_id, good = finished(here)
+    here.add_file(video_id, MP4 + b"worse", passed=False)
+    out = tmp_path / "out.mp4"
+    with pytest.raises(SystemExit):
+        run("video", "save", video_id, "--to", out)
+    said = capsys.readouterr().err
+    assert "The video is not ready. Not everything in it was checked." in said and "--anyway" in said
+    # The older file that passed is named, with the command that saves it.
+    assert f"content base video save {video_id} --file {good} --to {out}" in said
+    assert not out.exists()
+    older = run("video", "save", video_id, "--file", good, "--to", out)
+    assert (older["is_ready"], older["is_current"]) == (True, False) and out.read_bytes() == MP4
+    assert (tmp_path / "out.vtt").read_text() == "WEBVTT\n"
+    anyway = run("video", "save", video_id, "--anyway", "--to", tmp_path / "worse.mp4")
+    assert anyway["is_ready"] is False and anyway["why_not"].startswith("The video is not ready.")
+    assert (tmp_path / "worse.mp4").read_bytes() == MP4 + b"worse"
+
+
+def test_a_video_that_was_changed_since_is_only_saved_when_that_is_asked_for(
+    here: Here, run: Any, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    video_id, _ = finished(here)
+    here.pipeline.answers = [{"state": "denied", "denial_reason": "No tool could make a shot."}]
+    run("video", "redo-shot", video_id, "1")
+    with pytest.raises(SystemExit):
+        run("video", "save", video_id, "--to", tmp_path / "out.mp4")
+    assert "was changed after this file was made" in capsys.readouterr().err
+    assert run("video", "save", video_id, "--anyway", "--to", tmp_path / "out.mp4")["is_current"] is False
+
+
+@pytest.mark.parametrize("fault", ["captions", "file", "name"])
+def test_a_save_that_fails_leaves_nothing_and_can_be_repeated(
+    here: Here, run: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    video_id, sha = finished(here)
+    folder = tmp_path / "mine"
+    folder.mkdir()
+    (folder / ".out.mp4.part").write_text("mine")
+    words = asyncio.run(here.videos.renders(video_id))[-1].captions_sha256
+    lost = here.files.path(sha if fault == "file" else str(words))
+    content = lost.read_bytes()
+    with monkeypatch.context() as patch, pytest.raises(SystemExit):
+        if fault == "name":
+            link = Path.hardlink_to
+
+            def taken(self: Path, target: Any) -> None:
+                if self.name.endswith(".txt"):
+                    self.write_text("somebody else's")
+                link(self, target)
+
+            patch.setattr(Path, "hardlink_to", taken)
+        else:
+            lost.unlink()
+        run("video", "save", video_id, "--to", folder / "out.mp4")
+    there = {path.name: path.read_text() for path in folder.iterdir()}
+    assert there == {".out.mp4.part": "mine"} | ({"out.credits.txt": "somebody else's"} if fault == "name" else {})
+    lost.write_bytes(content)
+    (folder / "out.credits.txt").unlink(missing_ok=True)
+    assert len(run("video", "save", video_id, "--to", folder / "out.mp4")["saved"]) == 3
+    assert (folder / ".out.mp4.part").read_text() == "mine"
+
+
+@pytest.mark.parametrize("to", [".", "/", "..", "x.vtt", "x.VTT", "no/such/folder/x.mp4"])
+def test_a_name_that_cannot_be_used_is_a_plain_error(
+    here: Here, run: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, to: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    video_id, _ = finished(here)
+    monkeypatch.chdir(tmp_path)
+    before = sorted(tmp_path.rglob("*"))
+    with pytest.raises(SystemExit):
+        run("video", "save", video_id, "--to", to)
+    assert "error:" in capsys.readouterr().err
+    assert sorted(tmp_path.rglob("*")) == before
+
+
+def test_files_get_their_names_also_on_a_disk_without_links(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def none(self: Path, target: Any) -> None:
+        raise PermissionError("no links here")
+
+    monkeypatch.setattr(Path, "hardlink_to", none)
+    first, second = tmp_path / "a", tmp_path / "b"
+    second.write_text("mine")
+    for taken in (True, False):
+        with Saving() as saving:
+            saving.new(first).write_text("new")
+            saving.new(second).write_text("new")
+            if taken:
+                with pytest.raises(FileExistsError):
+                    saving.give_names()
+                assert not first.exists() and second.read_text() == "mine"
+                second.unlink()
+                continue
+            saving.give_names()
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["a", "b"] and first.read_text() == "new"
+
+
+def test_two_saves_to_one_name_never_mix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The second begins while the first is still writing. One gets the name, whole, and the other is told."""
+    contents = {hashlib.sha256(letter * 4000).hexdigest(): letter * 4000 for letter in (b"A", b"B")}
+    first, second = contents
+    client, out = BaseClient("http://api", "t"), tmp_path / "out.mp4"
+
+    class Answer:
+        status_code = 200
+
+        def __init__(self, sha256: str) -> None:
+            self.sha256 = sha256
+
+        def __enter__(self) -> Any:
+            return self
+
+        def __exit__(self, *_: Any) -> None:
+            pass
+
+        def iter_bytes(self) -> Iterator[bytes]:
+            whole = contents[self.sha256]
+            yield whole[:1000]
+            if self.sha256 == first:
+                client.save_video_file("v", out, sha256=second)
+            yield whole[1000:]
+
+    monkeypatch.setattr(httpx, "stream", lambda *_, params, **__: Answer(params["sha256"]))
+    with pytest.raises(FileExistsError):
+        client.save_video_file("v", out, sha256=first)
+    assert out.read_bytes() == contents[second] and list(tmp_path.iterdir()) == [out]
+
+
+def test_a_file_that_comes_otherwise_than_it_was_kept_is_not_saved(
+    tmp_path: Path, here: Here, run: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    video_id, sha = finished(here)
+    path, real = here.files.path(sha), here.files.path
+    monkeypatch.setattr(here.files, "path", lambda name: path if name == sha else real(name))
+    path.write_bytes(MP4[:100])
+    with pytest.raises(SystemExit):
+        run("video", "save", video_id, "--to", tmp_path / "out.mp4")
+    assert not (tmp_path / "out.mp4").exists()
 
 
 def test_a_goal_takes_its_video_settings_from_a_file(
@@ -359,5 +600,5 @@ def test_a_goal_takes_its_video_settings_from_a_file(
 def test_a_lost_connection_while_saving_leaves_no_half_file(tmp_path: Path) -> None:
     out = tmp_path / "out.mp4"
     with pytest.raises(BaseApiError, match="Could not reach"):
-        BaseClient("http://127.0.0.1:9", "t").save_video_file("x", out)
+        BaseClient("http://127.0.0.1:9", "t").save_video_file("x", out, sha256="a" * 64)
     assert list(tmp_path.iterdir()) == []

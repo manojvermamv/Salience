@@ -17,6 +17,7 @@ def test_base_package_is_strictly_typed() -> None:
             "src/salience/api/routes/base.py",
             "src/salience/api/routes/videos.py",
             "src/salience/sdk/base.py",
+            "src/salience/sdk/saving.py",
             "src/salience/base_cli.py",
             "src/salience/intelligence/checked_brief.py",
             "src/salience/research/relevance.py",

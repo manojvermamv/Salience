@@ -75,6 +75,10 @@ async def video_view(store: StudioStore, production_id: str) -> dict[str, Any]:
                 "revision": render.revision,
                 "seconds": render.seconds,
                 "made_at": render.made_at.isoformat(),
+                "is_ready": why_not_ready(video, render.checks) is None,
+                "why_not": why_not_ready(video, render.checks),
+                "has_captions": render.captions_sha256 is not None,
+                "notes": notes(video, render.checks),
             }
             for render in renders[:-1]
         ],
@@ -133,8 +137,15 @@ def _file(video: Production, render: Render, changes: Sequence[ChangeRecord]) ->
     }
 
 
+async def render_of(store: StudioStore, production_id: str, sha256: str | None) -> Render | None:
+    """The newest finished file, ready or not, or the one with this hash."""
+    renders = await store.renders(production_id)
+    return next((one for one in reversed(renders) if sha256 in (None, one.file_sha256)), None)
+
+
 async def file_of(store: StudioStore, production_id: str, sha256: str | None) -> str | None:
-    """The hash of a file of this video: the newest whole one, or the one asked for if it is a file or a take of it."""
+    """The hash of a file of this video: the newest finished one, ready or not, or the one asked for if it is a finished
+    file or a take of it."""
     renders = await store.renders(production_id)
     if sha256 is None:
         return renders[-1].file_sha256 if renders else None

@@ -1,5 +1,6 @@
 """Typed client for the base contract (`/v1/base`). Every method maps to one route."""
 
+import hashlib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,6 +20,7 @@ from salience.base.contracts import (
     RunRequest,
     Stage,
 )
+from salience.sdk.saving import Saving
 
 
 class _View(BaseModel):
@@ -81,6 +83,7 @@ class ToolView(_View):
     free: bool
     works: bool
     why_not: str | None = None
+    checked_at: str | None = None  # when the worker found this out
 
 
 class VideoFileView(_View):
@@ -211,17 +214,8 @@ def _body(spec: BaseModel | Mapping[str, Any]) -> dict[str, Any]:
     return spec.model_dump(mode="json") if isinstance(spec, BaseModel) else dict(spec)
 
 
-def _name_it(half: Path, to: Path) -> None:
-    """Give a whole file its name, and never the name of a file that is there."""
-    try:
-        to.hardlink_to(half)  # refused when somebody took the name just now
-    except FileExistsError:
-        raise
-    except OSError:
-        # Some disks have no links.
-        if to.exists():
-            raise FileExistsError(f"{to} is already there") from None
-        half.rename(to)
+def _of(sha256: str | None) -> dict[str, str] | None:
+    return {"sha256": sha256} if sha256 else None
 
 
 def _segment(value: str) -> str:
@@ -378,8 +372,8 @@ class BaseClient:
         return _parse(self._request("GET", "/notifications"), _NOTIFICATIONS)
 
     def tools(self) -> list[ToolView]:
-        # Each tool is asked whether it works, which takes a moment.
-        return _parse(self._request("GET", "/tools", timeout=90), _TOOLS)
+        """What the worker says of its tools."""
+        return _parse(self._request("GET", "/tools"), _TOOLS)
 
     def get_video(self, production_id: str) -> VideoView:
         return _parse(self._request("GET", f"/videos/{_segment(production_id)}"), _VIDEO)
@@ -398,37 +392,44 @@ class BaseClient:
             self._request("POST", f"/videos/{_segment(production_id)}/changes", body=body), _VIDEO_CHANGED
         )
 
-    def video_credits(self, production_id: str) -> str:
-        return self._request("GET", f"/videos/{_segment(production_id)}/credits").text
+    def video_credits(self, production_id: str, *, sha256: str | None = None) -> str:
+        """Of the newest finished file, or of the one with this hash."""
+        return self._request("GET", f"/videos/{_segment(production_id)}/credits", params=_of(sha256)).text
 
-    def video_captions(self, production_id: str) -> str:
-        return self._request("GET", f"/videos/{_segment(production_id)}/captions").text
+    def video_captions(self, production_id: str, *, sha256: str | None = None) -> str:
+        return self._request("GET", f"/videos/{_segment(production_id)}/captions", params=_of(sha256)).text
 
-    def save_video_file(self, production_id: str, to: Path, *, sha256: str | None = None) -> None:
-        """Save the newest finished file, or with `sha256` another file of this video. `to` is there whole or not at
-        all, and a file that is already there is never replaced."""
-        half = to.with_name(f".{to.name}.part")
+    def fetch_video_file(self, production_id: str, sha256: str, into: Path) -> None:
+        """Write a file of this video into one that is there. Raises BaseApiError when its hash is another."""
+        digest = hashlib.sha256()
         try:
             with httpx.stream(
                 "GET",
                 self._address(f"/videos/{_segment(production_id)}/file"),
                 headers={"Authorization": f"Bearer {self.token}"},
-                params={"sha256": sha256} if sha256 else {},
+                params={"sha256": sha256},
                 timeout=60,
             ) as response:
                 if response.status_code != 200:
                     response.read()
                     raise BaseApiError(response.status_code, _detail_message(response))
-                with half.open("wb") as file:
+                with into.open("wb") as file:
                     for chunk in response.iter_bytes():
+                        digest.update(chunk)
                         file.write(chunk)
-            _name_it(half, to)
         except _NOT_SENT as error:
             raise self._unreachable() from error
         except httpx.HTTPError as error:
             raise BaseApiError(0, "The connection was lost while the file was fetched. Nothing was saved.") from error
-        finally:
-            half.unlink(missing_ok=True)
+        if digest.hexdigest() != sha256:
+            raise BaseApiError(0, "The file did not come as it was kept, so nothing was saved. Try again.")
+
+    def save_video_file(self, production_id: str, to: Path, *, sha256: str) -> None:
+        """Save one file of this video by its hash. `to` is there whole or not at all, and a file that is already there
+        is never replaced. Whether a finished file passed its checks is told by `get_video`."""
+        with Saving() as saving:
+            self.fetch_video_file(production_id, sha256, saving.new(to))
+            saving.give_names()
 
     def add_file(self, content: bytes) -> KeptFileView:
         """Keep a character's picture. Its hash is what a goal's cast names."""
