@@ -189,7 +189,15 @@ async def _best_part(
         part = await _cut_out(wish, start, length, at)
         asked: dict[float, Seen] = {}
         proof = await _prove(
-            wish, part, 0, length, clip=part, known=known, asked=asked, begin=None if known else first
+            wish,
+            part,
+            0,
+            length,
+            clip=part,
+            known=known,
+            asked=asked,
+            begin=None if known else first,
+            all_must_show=wish.made_by is None,
         )
         crops |= {(at, start + when): one for when, one in asked.items()}
         wrong = [when for when, one in sorted((known | asked).items()) if one.is_wrong]

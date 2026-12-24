@@ -253,6 +253,7 @@ async def prove(
     begin: float | None = None,
     only_begin: bool = False,
     looks: Looks | None = None,
+    all_must_show: bool = False,
 ) -> Proof:
     """Look at four pictures from a stretch, and at others in the place of those that the eye would not judge.
 
@@ -262,7 +263,8 @@ async def prove(
     were judged before: all of them count, and they take the place of the nearest ones. One is always asked anew, with
     the clip. What is asked anew goes into `asked`. The first is the one at `begin`,
     when that is given, and nothing more is asked when it does not show what is wanted, or
-    with `only_begin`. `looks` counts them, and may allow no more.
+    with `only_begin`. `looks` counts them, and may allow no more. With
+    `all_must_show` it stops at the first that does not show what is wanted.
     """
     first = [start + length * (at + 0.5) / _PICTURES for at in range(_PICTURES)]
     seen: list[Seen] = []
@@ -299,7 +301,8 @@ async def prove(
         is_lettered = overlay == "seen" and not may_be_lettered
         is_useless = begin is not None and at == 0 and not look.seen.shows_it
         is_ruled_out = is_harmful or is_lettered or is_drawn or stands_still or is_useless
-        if is_ruled_out or so_far.shows is False or only_begin:
+        is_lost = so_far.shows is False or (all_must_show and look.seen.is_wrong)
+        if is_ruled_out or is_lost or only_begin:
             break
     return Proof(tuple(seen), motion, overlay)
 

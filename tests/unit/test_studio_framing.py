@@ -101,6 +101,17 @@ async def test_what_leaves_the_crop_is_shown_whole(tmp_path: Path, monkeypatch: 
 
 
 @pytest.mark.asyncio
+async def test_one_crop_without_the_wish_is_enough_to_leave_the_crop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    middle_only = {"stands_at": lambda into: 0.5 if 1.6 < into < 2.4 else 0.95}
+    one = wide(*[(4.0, middle_only)] * 4)
+    found = await judged(tmp_path, monkeypatch, one)
+    assert found.good and framings(found) == ["whole"] * 3
+    assert [looks_in(one, piece) for piece in found.pieces][:1] == [(4, 2)] and len(one.crops) == 4
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("origin", ["recorded", "generated"])
 async def test_one_stretch_can_be_shown_whole_too(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, origin: str
