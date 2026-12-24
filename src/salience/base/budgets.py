@@ -84,7 +84,9 @@ class BudgetPort(Protocol):
     async def open_cycle_budget(self, *, goal: Goal, cycle_id: str) -> CycleBudget:
         """The cycle's budget, created on first call with limit min(ceiling, remaining).
 
-        Idempotent per cycle. Raises GoalBudgetUsedUp when the goal's budget has nothing left.
+        Idempotent per cycle while it is open. The one of a cycle that had ended and goes on is opened again, with no
+        more than the goal's budget still allows on top of what the cycle has spent. Raises GoalBudgetUsedUp when the
+        goal's budget has nothing left.
         """
         ...
 
@@ -99,6 +101,23 @@ class BudgetPort(Protocol):
     async def workspace_spend(self, workspace_id: str, since: datetime) -> int:
         """Committed micros across the workspace's cycle budgets created at or after `since`."""
         ...
+
+
+def reopened_micros(
+    ceiling: int, spent: int, goal_limit_micros: int, goal_committed_micros: int, drawn: Iterable[DrawnBudget]
+) -> int:
+    """The limit of a closed cycle budget that is opened again: what the cycle has `spent` and what the goal's budget
+    has left, but no more than its ceiling. `drawn` includes this one.
+
+    With nothing left, work that costs nothing can still go on, but only in a cycle that has spent something: a budget
+    of nothing at all is refused as it is for a new cycle.
+    """
+    budgets = list(drawn)
+    if spent > 0:
+        left = remaining_micros(goal_limit_micros, goal_committed_micros, budgets)
+    else:
+        left = available_micros(goal_limit_micros, goal_committed_micros, budgets)
+    return max(spent, min(ceiling, spent + left))
 
 
 def require_spending(goal: Goal) -> tuple[str, int]:
@@ -142,7 +161,7 @@ class InMemoryBudgets:
     async def open_cycle_budget(self, *, goal: Goal, cycle_id: str) -> CycleBudget:
         goal_budget_id, ceiling = require_spending(goal)
         existing = self._cycles.get(cycle_id)
-        if existing is not None:
+        if existing is not None and existing.open:
             return CycleBudget(cycle_id, existing.budget_id, existing.limit_micros)
         goal_limit = self._goal_limits.get(goal_budget_id)
         if goal_limit is None:
@@ -152,6 +171,10 @@ class InMemoryBudgets:
             for r in self._cycles.values()
             if r.goal_budget_id == goal_budget_id
         ]
+        if existing is not None:
+            existing.limit_micros = reopened_micros(ceiling, existing.committed_micros, goal_limit, 0, drawn)
+            existing.open = True
+            return CycleBudget(cycle_id, existing.budget_id, existing.limit_micros)
         # No await between reading what is left and recording the new budget, so concurrent opens cannot both take it.
         remaining = available_micros(goal_limit, 0, drawn)
         record = _Record(
