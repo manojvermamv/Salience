@@ -18,7 +18,7 @@ from salience.posting.contracts import Notes, Post, Standing
 from salience.sdk.base import words_to_confirm
 from salience.studio.production import SetLine
 from support.places import LIVE, ScriptedPlace
-from support.posting_pipeline import CLAIM, OWNER, OwnPaper, PostingEnv
+from support.posting_pipeline import CLAIM, OWNER, OwnPaper, PostingEnv, proof
 from support.video_pipeline import PROG, WS
 
 AT_18 = {"at": "18:00", "time_zone": "UTC"}
@@ -296,3 +296,156 @@ async def test_a_send_that_nobody_stops_makes_one_post(tmp_path: Path) -> None:
     paper.go_on.set()
     await sending
     assert (await env.row(cycle)).state == "live" and paper.count("send") == 1
+
+
+# --- A no that names other claims
+
+
+OTHER = "The arm costs ten euros."
+
+
+async def asked_beside(env: PostingEnv, mode: str = "approval") -> tuple[str, Any]:
+    """Another goal of the program is asked about the claim of the video and about one more."""
+    first = env.goal_id
+    other = env.evidence.add(WS, PROG, OTHER, supporting=1, proof=proof(address="https://weld.example/x"))
+    env.pipeline.stable_claims.add(other)
+    request = await env.request(await env.start(mode, ["own-page"]))
+    env.pipeline.stable_claims.discard(other)
+    env.goal_id = first
+    return other, request
+
+
+async def says_no(env: PostingEnv, request: Any, *claims: str) -> None:
+    await env.runtime.approvals.decide(
+        request.approval_id, actor=OWNER, action="reject", reason="This one is wrong.",
+        subject_sha256=request.subject_sha256, rejected_claim_ids=list(claims),
+    )
+
+
+async def status_of(env: PostingEnv, claim: str) -> tuple[str, str | None]:
+    (found,) = await env.evidence.claims_for(WS, PROG, [claim])
+    return found["verification_status"], found["reviewed_by"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asked_first", [False, True])
+async def test_a_no_to_one_claim_leaves_a_video_alone_that_says_another(tmp_path: Path, asked_first: bool) -> None:
+    own = OwnPaper()
+    env = PostingEnv(tmp_path, {"own-page": own})
+    claim = claim_of(env)
+    if asked_first:  # so the request lists the claim as unchecked, and it is kept by the checks only after that
+        other, request = await asked_beside(env)
+    env.pipeline.answers = [{}, {"state": "running"}]
+    cycle = await env.start("autonomous")
+    run = env.pipeline.orders[-1]
+    kept = await status_of(env, claim)
+    if not asked_first:
+        other, request = await asked_beside(env)
+    listed = {one["claim_id"]: "previously_reviewed_by" in one for one in request.subject["claims"]}
+    assert listed == {claim: not asked_first, other: False}
+    await says_no(env, request, other)
+    assert kept[0] == "verified" and await status_of(env, claim) == kept
+    assert (await status_of(env, other))[0] == "rejected"
+    await env.pipeline.finish(cycle.data["creative_job_id"], *run)
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    for _ in range(3):
+        cycle = await env.go_on(cycle, seconds=10)
+    assert cycle.state == "completed" and own.count("send") == 1, await env.last(cycle)
+    # The no is applied again whenever its cycle takes the step. That changes nothing either.
+    assert await status_of(env, claim) == kept
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fell", ["unchecked", "disputed"])
+async def test_a_no_to_one_claim_never_lifts_another_that_fell_meanwhile(tmp_path: Path, fell: str) -> None:
+    env = PostingEnv(tmp_path, {"own-page": OwnPaper()})
+    await env.start("autonomous")
+    other, request = await asked_beside(env)
+    if fell == "disputed":
+        await contradicted(env)
+    else:
+        await env.evidence.unverify_claims(WS, PROG, [claim_of(env)])
+    before = await status_of(env, claim_of(env))
+    await says_no(env, request, other)
+    assert before[0] == {"unchecked": "unverified", "disputed": "contradicted"}[fell]
+    assert await status_of(env, claim_of(env)) == before
+
+
+@pytest.mark.asyncio
+async def test_after_a_no_that_names_claims_each_goal_asks_as_its_mode_says_and_once(tmp_path: Path) -> None:
+    env = PostingEnv(tmp_path, {"own-page": OwnPaper()})
+    claim = claim_of(env)
+    await env.start("autonomous")
+    other, request = await asked_beside(env)
+    await says_no(env, request, other)
+    # Where a person decides, they are asked about what only a check has kept, and not about what was turned down.
+    cycle = await env.start("approval", ["own-page"])
+    again = await env.request(cycle)
+    assert again.gate == "evidence" and [one["claim_id"] for one in again.subject["claims"]] == [claim]  # type: ignore[typeddict-item]
+    cycle = await env.answer(cycle)
+    assert (await env.request(cycle)).gate == "create"
+    # Kept by a person now, so nobody is asked again, and the unattended goal asks nobody at all.
+    assert (await env.request(await env.start("approval", ["own-page"]))).gate == "create"
+    assert (await env.start("autonomous")).state != "waiting"
+
+
+# --- While a request waits
+
+
+async def at_gate(env: PostingEnv, gate: str) -> Cycle:
+    cycle = await env.start("approval")
+    while cycle.stage != gate:
+        cycle = await env.answer(cycle)
+    return cycle
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("gate", ["create_gate", "publish_gate"])
+@pytest.mark.parametrize("crash", [False, True])
+async def test_a_request_is_withdrawn_when_a_claim_falls_also_when_the_save_after_it_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gate: str, crash: bool
+) -> None:
+    env = PostingEnv(tmp_path, {"own-page": OwnPaper()})
+    cycle = await at_gate(env, gate)
+    request = await env.request(cycle)
+    await env.evidence.reject_claims(WS, PROG, [claim_of(env)])
+    if crash:
+        with monkeypatch.context() as broken:
+
+            async def away(*_: Any) -> Any:
+                raise ConnectionError
+
+            broken.setattr(env.store, "save_cycle", away)
+            await env.go_on(cycle, seconds=2)
+        assert (await env.store.get_approval(request.approval_id)).status == "cancelled"
+    cycle = await env.go_on(cycle, seconds=2)
+    assert (cycle.state, cycle.stage) == ("held", gate) and "turned this down" in await env.last(cycle)
+    assert (await env.store.get_approval(request.approval_id)).status == "cancelled"
+    # It can be mended: the line is changed, and the video is planned anew.
+    video = await env.videos.get(cycle.data["production_id"])
+    told = SetLine(line_id="line-1", text="Look at this arm.", claim_ids=())
+    await env.orch.change_video(video.production_id, OWNER, expected_revision=video.revision, changes=[told])
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    assert (cycle.state, cycle.stage) == ("waiting", "create_gate"), await env.last(cycle)
+
+
+# --- The look at posts that are there
+
+
+@pytest.mark.asyncio
+async def test_only_posts_whose_claim_fell_are_read(tmp_path: Path) -> None:
+    env = PostingEnv(tmp_path, {"own-page": OwnPaper()})
+    cycle = await env.go_on(await env.allowed("autonomous"), seconds=5)
+    assert (await env.row(cycle)).state == "live"
+    said, looked = env.posting._said, []
+    assert said is not None
+    of_cycle = said.of_cycle
+
+    async def counted(goal_id: str, cycle_id: str) -> Any:
+        looked.append(cycle_id)
+        return await of_cycle(goal_id, cycle_id)
+
+    said.of_cycle = counted  # type: ignore[method-assign]
+    assert await env.posting.tell_of_claims() == 0 and looked == []
+    await contradicted(env)
+    assert [await env.posting.tell_of_claims() for _ in range(3)] == [1, 0, 0] and looked == [cycle.cycle_id]

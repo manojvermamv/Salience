@@ -25,7 +25,7 @@ from salience.api.dependencies import (
     research_relevance,
 )
 from salience.base import checks, choices, going_out, policy, post_words, spending, tries, videos
-from salience.base.approvals import CLAIMS_WERE_DECIDED, Answer, ApprovalService, apply_claim_decision
+from salience.base.approvals import ASKED_ANEW, VIDEO_SAYS_TOO_MUCH, Answer, ApprovalService, apply_claim_decision
 from salience.base.budgets import (
     BudgetPort,
     CycleBudget,
@@ -791,10 +791,10 @@ class Orchestrator:
             if approval.status in ("pending", "approved") and await self._was_changed(data):
                 # The video was changed, and the program ended before its cycle went back.
                 return self._plan_again(cycle, data)
-            if approval.status == "pending" and cycle.stage == "publish_gate":
+            if approval.status == "pending" and cycle.stage in ("create_gate", "publish_gate"):
                 gone = await self._not_said_any_more(goal, data)
                 if gone is not None:  # whoever answers has to know, so they are not left with the question as it was
-                    await self._approvals.cancel(approval.approval_id, "The video says what may not be said any more.")
+                    await self._approvals.cancel(approval.approval_id, VIDEO_SAYS_TOO_MUCH)
                     return self._held(replace(cycle, pending_approval_id=None), data, _may_not_say(gone))
             return await self._on_decision(cycle, goal, data, approval)
         if "change" in data:
@@ -1975,7 +1975,7 @@ class Orchestrator:
         if gate != "evidence" and await self._was_changed(data):
             # Nobody is asked about what the video no longer is.
             return self._plan_again(cycle, data)
-        gone = await self._not_said_any_more(goal, data) if gate == "publish" else None
+        gone = await self._not_said_any_more(goal, data) if gate != "evidence" else None
         if gone is not None:
             await self._withdraw_left_over(cycle, "")
             return self._held(cycle, data, _may_not_say(gone))
@@ -2385,10 +2385,10 @@ class Orchestrator:
         await apply_claim_decision(self._evidence, spec, approval, rejected_ids)
         if by_person:
             await self._approvals.withdraw_what_was_decided(approval, rejected_ids)
-        if approval.status == "cancelled" and approval.reason == CLAIMS_WERE_DECIDED:
+        if approval.status == "cancelled" and approval.reason in ASKED_ANEW:
             return self._to(
                 replace(cycle, pending_approval_id=None), data, state="running", kind="asked_anew",
-                summary=f"{CLAIMS_WERE_DECIDED} Only what is still open is asked again.", detail=detail,
+                summary=ASKED_ANEW[approval.reason], detail=detail,
             )
         listed = subject_claims(approval.subject)
         kept = [c for c in listed if c["claim_id"] not in rejected_ids]

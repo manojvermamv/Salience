@@ -1491,7 +1491,7 @@ async def test_approve_with_some_claims_rejected_marks_only_those() -> None:
 
 
 @pytest.mark.asyncio
-async def test_reject_with_ids_unverifies_the_rest() -> None:
+async def test_reject_with_ids_leaves_the_rest_as_it_was() -> None:
     env = await build("autonomous", ordinary_topic=True, claims=2)
     first = await env.orch.start_cycle(env.goal_id, OWNER)
     await env.orch.run_until_blocked(first.cycle_id)
@@ -1504,8 +1504,8 @@ async def test_reject_with_ids_unverifies_the_rest() -> None:
     cycle = await env.orch.run_until_blocked(cycle.cycle_id)
     assert cycle.state == "rejected"
     assert env.evidence.rejected == {bad}
-    assert env.evidence.verified == set()
-    assert await _statuses(env, bad, keep) == {bad: "rejected", keep: "unverified"}
+    assert env.evidence.verified == {keep}
+    assert await _statuses(env, bad, keep) == {bad: "rejected", keep: "verified"}
     events = await env.store.list_events(cycle.cycle_id)
     rejected = next(e for e in events if e.kind == "rejected")
     assert len(rejected.detail["kept"]) == 1 and len(rejected.detail["turned_down"]) == 1
@@ -1649,7 +1649,7 @@ async def test_person_approval_with_rejections_survives_parking_and_resuming() -
 
 
 @pytest.mark.asyncio
-async def test_person_reject_with_ids_unverifies_the_rest_at_decision_time() -> None:
+async def test_person_reject_with_ids_leaves_the_rest_at_decision_time() -> None:
     env = await build("autonomous", ordinary_topic=True, claims=2)
     first = await env.orch.start_cycle(env.goal_id, OWNER)
     await env.orch.run_until_blocked(first.cycle_id)
@@ -1657,10 +1657,10 @@ async def test_person_reject_with_ids_unverifies_the_rest_at_decision_time() -> 
     cycle, approval = await _waiting_evidence(env)
     bad, keep = [c["claim_id"] for c in approval.subject["claims"]]
     await _decide(env, approval, "reject", [bad])
-    # Before the runner applies anything, the claim an automated reviewer verified is unverified again.
-    assert (env.evidence.rejected, env.evidence.verified) == ({bad}, set())
+    # Before the runner applies anything. The claim that an automated reviewer kept was not spoken of, so it stays kept.
+    assert (env.evidence.rejected, env.evidence.verified) == ({bad}, {keep})
     await env.orch.end(cycle.cycle_id, OWNER)
-    assert await _statuses(env, bad, keep) == {bad: "rejected", keep: "unverified"}
+    assert await _statuses(env, bad, keep) == {bad: "rejected", keep: "verified"}
 
 
 USED_UP = "The goal's budget is used up."
