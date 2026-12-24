@@ -114,6 +114,13 @@ _HARMLESS = re.compile(
     re.IGNORECASE,
 )
 
+# How a film says that nobody filmed what it shows. A studio of NASA has such a word in its name, and films too.
+_DRAWN = re.compile(
+    r"\b(?:animat(?:ions?|ed)|(?:artist|illustrator)['’]?s?['’]? (?:concept|impression|rendering|view)s?"
+    r"|visuali[sz]ations?(?! studio)|simulations?|computer[- ]generated|cgi)\b",
+    re.IGNORECASE,
+)
+
 _SMALL_WORDS = frozenset(
     "a an and are as at be by for from how in into is it its of on or over that the their them they this to up with "
     "while who shown shows showing seen video footage clip shot".split()
@@ -132,6 +139,12 @@ def names_harm(text: str, labels: Iterable[str] = ()) -> bool:
     labels = tuple(labels)
     whole = _HARMLESS.sub(" ", "\n".join([text, *labels]))
     return _HARM.search(whole) is not None or any(_HARM_LABELS.match(label) for label in labels)
+
+
+def says_it_is_drawn(text: str, order: ShotOrder | MusicOrder) -> bool:
+    """Whether a find says itself that it is no real footage, and nobody asked for something drawn."""
+    asked = f"{order.wanted} {order.style}" if isinstance(order, ShotOrder) else order.mood
+    return _DRAWN.search(text) is not None and _DRAWN.search(asked) is None
 
 
 def significant(text: str) -> list[str]:
@@ -433,6 +446,7 @@ def _may_be_used(candidate: Candidate, order: ShotOrder | MusicOrder, words: Wor
         and candidate.item not in order.already_refused
         and words.found_in(candidate.all_text) > 0
         and not names_harm(f"{candidate.title}\n{candidate.text}", candidate.labels)
+        and (isinstance(order, MusicOrder) or not says_it_is_drawn(f"{candidate.title}\n{candidate.text}", order))
     )
 
 

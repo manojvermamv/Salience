@@ -37,6 +37,7 @@ from salience.studio.production import (
 from salience.studio.rights import why_not_usable
 from salience.studio.search import search_words, without_last_words
 from salience.studio.takes import make_take, part_made
+from salience.studio.tools.recorded import says_it_is_drawn
 from salience.studio.voices import Laid, laid_out
 
 _PREVIEWED = 6  # finds whose small pictures are looked at
@@ -148,6 +149,7 @@ class Words:
         self._tried = {*shot.search, *(phrase for words in searches for phrase in words)}
         self._is_wider = False
         self._asked = 0
+        self.are_used_up = False  # whether there are no others of two words or more
 
     async def turn(self, folder: Path, *, found: bool) -> bool:
         """Go on to the next set. False when there is none."""
@@ -157,6 +159,7 @@ class Words:
         if not words and self._asked < _NEW_WORDS and _searches(self._step, self._video):
             self._asked += 1
             words = await search_words(self._step, self._video, self._shot.wanted, sorted(self._tried), folder)
+            self.are_used_up = not words
         if words:
             self.now, self._tried = words, self._tried | set(words)
         return bool(words)
@@ -258,6 +261,8 @@ class _Crew:
             if second_best is not None:
                 return second_best
             why = " ".join(list(self._why_not.values())[:3])
+            if words.are_used_up:
+                why = f"{why} No search words of two words or more are left for it.".strip()
             raise Held(
                 f"{part_name(video, self._part)} could not be made. {why} {await step.what_was_approved()}".strip()
             )
@@ -290,9 +295,14 @@ class _Crew:
         if not allowed:
             self._why_not[tool.card.tool_id] = f"{tool.card.name}: {_why_none(options, licences)}"
             return None
+        filmed = [one for one in allowed if one.source is None or not says_it_is_drawn(one.source.title, order)]
+        if tool.card.origin == "recorded" and not filmed:
+            title = allowed[0].source.title[:80] if allowed[0].source else ""
+            self._why_not[tool.card.tool_id] = f"{tool.card.name}: “{title}” says itself that it is drawn or computed."
+            return None
         if tool.card.origin != "recorded":
             return _Pick(tool, allowed[0], order, True)
-        return await self._seen_in_previews(tool, allowed[:_PREVIEWED], order, folder)
+        return await self._seen_in_previews(tool, filmed[:_PREVIEWED], order, folder)
 
     async def _seen_in_previews(
         self, tool: Tool, options: Sequence[Option], order: ShotOrder, folder: Path

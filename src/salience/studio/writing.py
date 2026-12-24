@@ -232,13 +232,16 @@ def holds_its_source(speaker: str, text: str) -> bool:
     """
     name = _name(speaker)
     found = re.finditer(rf"(?<!\w)(?i:{_BY})\s+{name}(?!\w|['’]s?\b)", text) if name else ()
-    return any(not _name_goes_on(text[one.end() :]) for one in found)
+    return any(_AFTER_A_SOURCE.match(text, one.end()) for one in found)
 
 
-def _name_goes_on(after: str) -> bool:
-    """Whether what follows a name makes it another one: "Nvidia Research", "Nvidia-Mellanox", "Nvidia & Partners"."""
-    joined = re.match(r"[-–]\w|\s+[&+]|\s+(?=\w)", after)
-    return joined is not None and (joined.group().strip() != "" or after[joined.end()].isupper())
+# What may follow the name of a source: the end, a sign that is not part of a longer name, the month that code puts there,
+# or a word for what the source itself put out. Anything else can make it somebody else: "Nvidia critics".
+_AFTER_A_SOURCE = re.compile(
+    r"\s*$|\s?[,;:!?)\]\"”’»…]|\.(?!\w)|\s[–—(]"
+    r"|\s+(?:in|im|en|a|em)\s+\w+(?:\s+de)?(?:\s+\d{4}\b|\s?:)"
+    r"|\s+(?:research|data|figures|stud(?:y|ies)|reports?)\b"
+)
 
 
 def is_said_by(speaker: str, text: str) -> bool:

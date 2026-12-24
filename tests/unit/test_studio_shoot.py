@@ -641,13 +641,14 @@ async def test_after_three_takes_a_person_is_told_why(world: Make) -> None:
 
 async def test_other_words_are_searched_for_when_nothing_is_found(world: Make, clips: dict[str, Path]) -> None:
     here = world()
-    here.writer.answers["search_words"] = [{"phrases": ["welding robot"]}, {"phrases": ["factory"]}]
-    here.footage.finds = lambda order: [clips["red"]] if order.search == ("factory",) else []
+    here.writer.answers["search_words"] = [{"phrases": ["big welding robot"]}, {"phrases": ["car factory"]}]
+    here.footage.finds = lambda order: [clips["red"]] if order.search == ("car factory",) else []
     at = await here.begin()
-    assert (await shoot(at, "a")).order.search == ("factory",)
+    assert (await shoot(at, "a")).order.search == ("car factory",)
     # A phrase that finds nothing is first tried without its last word, since a source wants all words to match.
-    assert [order.search for order in here.footage.planned] == [("a",), ("welding robot",), ("welding",), ("factory",)]
-    assert here.writer.asked("search_words")[1]["tried"] == ["a", "welding", "welding robot"]
+    searched = [order.search for order in here.footage.planned]
+    assert searched == [("a",), ("big welding robot",), ("big welding",), ("car factory",)]
+    assert here.writer.asked("search_words")[1]["tried"] == ["a", "big welding", "big welding robot"]
     # The wish itself is as it was, so the approved video has not changed.
     assert (await at.video()).revision == 1
 
@@ -686,10 +687,27 @@ async def test_a_source_that_offers_the_same_again_is_not_asked_for_ever(world: 
 
 async def test_when_no_words_find_anything_the_video_is_held(world: Make) -> None:
     here = world()
-    here.writer.answers["search_words"] = [{"phrases": ["one"]}, {"phrases": ["two"]}, {"phrases": ["three"]}]
+    here.writer.answers["search_words"] = [{"phrases": ["one arm"]}, {"phrases": ["two arms"]}, {"phrases": ["an arm"]}]
     with pytest.raises(Held, match=r"Shot 1 \(A a thing\) could not be made. Stand-in shot: It has nothing"):
         await shoot(await here.begin(), "a")
     assert len(here.footage.planned) == 3
+
+
+async def test_it_is_said_when_no_search_words_are_left(world: Make) -> None:
+    here = world()
+    here.writer.answers["search_words"] = {"phrases": ["thing", "welding"]}
+    with pytest.raises(Held, match="No search words of two words or more are left for it."):
+        await shoot(await here.begin(), "a")
+    assert all(order.search == ("a",) for order in here.footage.planned)
+
+
+@pytest.mark.parametrize("title", ["Mars Lander Animation", "An Artist’s Concept of a Rover", "Simulation of a Weld"])
+async def test_a_find_that_says_it_is_drawn_is_not_fetched(world: Make, title: str) -> None:
+    here = world("red")
+    here.footage.source = {"title": title}
+    with pytest.raises(Held, match="says itself that it is drawn or computed"):
+        await shoot(await here.begin(), "a")
+    assert here.footage.orders == [] and here.eye.orders == []
 
 
 async def test_a_source_that_is_busy_is_trouble_and_not_the_end(world: Make) -> None:
