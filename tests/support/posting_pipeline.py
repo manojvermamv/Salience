@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from salience.base.contracts import Actor, Approval, Cycle, GoalSpec
 from salience.base.runtime import BaseRuntime, in_memory_runtime
@@ -52,7 +53,8 @@ class PostingPipeline(VideoPipeline):
 
     async def made_file(self) -> tuple[str, dict[str, Any]]:
         video, words = self.folder / "made.mp4", self.folder / "made.vtt"
-        video.write_bytes(b"\0\0\0\x18ftypmp42" + str(len(self.orders)).encode() * 200)
+        # Unique in every run, since a database that is kept knows each video that it has posted.
+        video.write_bytes(b"\0\0\0\x18ftypmp42" + uuid4().bytes * 20)
         words.write_bytes(VTT)
         more = {"captions_sha256": await self.files.keep(words), "credits": self.credits}
         return await self.files.keep(video), more
