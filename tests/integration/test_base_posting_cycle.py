@@ -69,10 +69,13 @@ async def beside(*loops: Any) -> AsyncIterator[None]:
 async def test_an_unattended_goal_ends_with_its_video_on_the_own_page(tmp_path: Path) -> None:
     folder = tmp_path / "page"
     clips = moving_clips(tmp_path)
-    async with making(tmp_path / "studio", clips, places={"own-page": own_page(folder)}) as here:
+    # The stand-in tools make the same file in every run, and a database that is kept knows that it was posted. So each
+    # run has a place of its own.
+    place_id = f"page-{uuid4().hex[:8]}"
+    async with making(tmp_path / "studio", clips, places={place_id: own_page(folder)}) as here:
         posting = here.stack.runtime.posting
         assert posting is not None
-        cycle_id = await here.start(mode="autonomous", places=[OWN])
+        cycle_id = await here.start(mode="autonomous", places=[{"place_id": place_id}])
         async with beside(posting_loop(posting, 0.1)):
             cycle = await here.go_on(cycle_id)
             for _ in range(100):
