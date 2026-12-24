@@ -47,29 +47,32 @@ async def check_lines(step: Step, video: Production, claims: Sequence[BriefClaim
     persons, confirmed = persons_lines(changes), confirmed_words(changes)
     before, language = claims_before(video, {claim.claim_id: claim for claim in claims}), video.intent.language
     takes = {take.take_id: take for take in await step.takes()}
-    objections: list[str] = []
+    told: list[str] = []  # everything, so that a person hears of it once
     async with step.scratch() as folder:
         for number, line in enumerate(video.lines, 1):
             chosen = takes.get(line.chosen or "")
             if chosen is not None and says_other_words(line, chosen):
-                raise Held(
+                told.append(
                     f"The take that was chosen for line {number} says other words than the line does now. "
                     "Choose another take, or change the line."
                 )
             after = before[line.line_id]
             if line.line_id in persons:
                 if says := await _against_a_persons(step, video, number, claims, after, confirmed, folder):
-                    objections.append(says)
+                    told.append(says)
                 continue
             if not {*line.claim_ids} <= {claim.claim_id for claim in claims}:
-                raise Held(f"Line {number} rests on a claim that is not one of the brief's checked claims.")
+                told.append(f"Line {number} rests on a claim that is not one of the brief's checked claims.")
+                continue
             mine = of_line(line, claims)
             if own_words_needed(line.text, mine, claims, language, after):
-                raise Held(f"What line {number} tells is not settled any more, so plan the video again.")
-            if beside_fault(line.text, mine, claims, language, after) or _leaves_out(line.text, mine, language, after):
-                raise Held(f"What line {number} tells cannot be said like that any more, so plan the video again.")
-    if objections:
-        raise Held(" ".join(objections))
+                told.append(f"What line {number} tells is not settled any more, so plan the video again.")
+            elif _leaves_out(line.text, mine, language, after) or beside_fault(
+                line.text, mine, claims, language, after
+            ):
+                told.append(f"What line {number} tells cannot be said like that any more, so plan the video again.")
+    if told:
+        raise Held(" ".join(told))
 
 
 async def _against_a_persons(

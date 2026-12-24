@@ -13,7 +13,7 @@ from salience.studio.bench import Held, Step
 from salience.studio.claims import StoredClaims
 from salience.studio.figures import dates_as_in, new_dates, new_numbers
 from salience.studio.hearing import compared
-from salience.studio.line_checks import answered_for
+from salience.studio.line_checks import answered_for, check_lines
 from salience.studio.maker import Maker
 from salience.studio.own_words import BriefClaim, brief_claim, own_words
 from salience.studio.production import ConfirmWords, SetLine
@@ -518,3 +518,15 @@ async def test_all_objections_to_all_lines_are_told_at_once(tmp_path: Path) -> N
     ]
     await change(at, *(one for one in words if one))
     await maker.write(at)
+
+
+@pytest.mark.asyncio
+async def test_what_a_later_line_needs_does_not_hide_the_objections(tmp_path: Path) -> None:
+    studio, maker, at = await begun(tmp_path)
+    await change(at, SetLine(line_id="line-1", text="Rapidise has 9 plants."))
+    video = await at.video()
+    # The maker's own second line rests on a claim that is gone.
+    maker.bench.claims.claims = CLAIMS[:1]  # type: ignore[attr-defined]
+    with pytest.raises(Held) as held:
+        await check_lines(at, video, await maker.bench.claims.of(video))
+    assert "the number 9" in str(held.value) and "Line 2 rests on a claim" in str(held.value)
