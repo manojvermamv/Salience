@@ -383,3 +383,17 @@ def test_after_a_start_on_another_port_every_address_works(here: Here) -> None:
     (post_later,) = here.posts(later)
     assert post_later.state == "live" and post_later.address.startswith("http://127.0.0.1:8001/watch/")
     assert here.client.take_down_post(post.post_id).state == "removed"
+
+
+def test_after_a_move_to_a_public_address_a_post_is_taken_down_and_none_goes_there_unasked(here: Here) -> None:
+    cycle, later = here.run(OWN), here.run({**OWN, "at": "18:00", "time_zone": "UTC"})
+    here.rounds()
+    (post,) = here.posts(cycle)
+    here.env.places["own-page"] = OwnPage(  # type: ignore[index]
+        {"OWN_PAGE_DIR": str(here.page), "OWN_PAGE_ADDRESS": "https://videos.example.com"}
+    )
+    assert here.client.look_at_post(post.post_id).state == "live"
+    assert here.client.take_down_post(post.post_id).state == "removed"
+    here.rounds(hours=6)
+    # What was allowed for this computer does not go out to a public page.
+    assert here.posts(later)[0].state != "live" and list((here.page / "videos").iterdir()) == []

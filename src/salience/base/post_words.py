@@ -188,6 +188,15 @@ def asks(subject: PostSubject) -> str:
     return f"Allow “{subject['title']}” to be posted: {'; '.join(where)}.{already}"
 
 
+def not_there(posts: CyclePosts, rows: Iterable[Row]) -> str:
+    """Why it is asked anew about posts that may have been there when the last yes was given."""
+    where = " or ".join(in_a_sentence(posts.name(row)) for row in rows)
+    return (
+        f"It turned out that the video is not on {where}, so it is asked about again, together with what was not sent "
+        "yet."
+    )
+
+
 def told_of(posts: CyclePosts) -> Detail:
     """What of the posts goes into the detail of a line in the timeline."""
     return {

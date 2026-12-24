@@ -252,7 +252,9 @@ class Sender:
             raise _NeedsOwner(usable.problem, f"Connect {name} again", usable.wait_seconds)
         if usable.problem is not None:
             raise PlaceBroken(usable.problem, wait_seconds=usable.wait_seconds)
-        if usable.account != row.account:
+        # A place may say that another name of it is the same account, as the own page does after a move.
+        is_the_same = getattr(place, "is_also", None)
+        if usable.account != row.account and not (is_the_same is not None and is_the_same(row.account)):
             # Another account does not see the post, so "not there" would prove nothing.
             raise _NeedsOwner(
                 f"{name} is connected as {usable.account} now, but the video was sent as {row.account}.",

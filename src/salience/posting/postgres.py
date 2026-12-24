@@ -36,10 +36,12 @@ from salience.posting.ledger import (
     cancelled,
     first_look,
     in_utc,
+    is_replaced,
     leave_to_send,
     new_key,
     newest_yes,
     not_begun,
+    planned_anew,
 )
 
 
@@ -251,24 +253,26 @@ class PostgresLedger(_Postgres):
                 """,
                 (cycle_id, place_id, digest),
             ).fetchone()
-            if existing is not None:
-                row = _row(existing)
-                followed = newest_yes(row, account, send_at, now)
-                return row if followed is row else _write(connection, followed)
-            in_the_way = connection.execute(
-                "SELECT 1 FROM base_posts WHERE place_id = %s AND video_sha256 = %s AND state = ANY(%s)",
-                (place_id, post.video_sha256, list(ACTIVE)),
-            ).fetchone()
-            if in_the_way is not None:
-                raise InTheWay
+            there = _row(existing) if existing is not None else None
+            if there is None or is_replaced(there):
+                in_the_way = connection.execute(
+                    "SELECT 1 FROM base_posts WHERE place_id = %s AND video_sha256 = %s AND state = ANY(%s)",
+                    (place_id, post.video_sha256, list(ACTIVE)),
+                ).fetchone()
+                if in_the_way is not None:
+                    raise InTheWay
             connection.execute(
                 """
                 UPDATE base_posts
                 SET state = 'cancelled', reason = %s, next_look_at = NULL, loan = loan + 1, taken_until = NULL
-                WHERE cycle_id = %s AND place_id = %s AND state = 'planned'
+                WHERE cycle_id = %s AND place_id = %s AND state = 'planned' AND post_sha256 <> %s
                 """,
-                (REPLACED, cycle_id, place_id),
+                (REPLACED, cycle_id, place_id, digest),
             )
+            if there is not None:
+                row = planned_anew(there, now) if is_replaced(there) else there
+                followed = newest_yes(row, account, send_at, now)
+                return there if followed is there else _write(connection, followed)
             made = connection.execute(
                 f"""
                 INSERT INTO base_posts AS p (goal_id, cycle_id, place_id, account, post_sha256, video_sha256, key,
