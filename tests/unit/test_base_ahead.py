@@ -235,3 +235,58 @@ async def test_an_unattended_yes_names_what_it_rests_on(tmp_path: Path) -> None:
     assert "checks of this very file passed" in (publish.reason or "")
     told = [e.detail.get("rests_on") for e in await env.store.list_events(cycle.cycle_id) if e.kind == "approval_approved"]
     assert told[-2:] == [create.reason, publish.reason]
+
+
+# --- Places that pass by themselves, or have to be set up
+
+
+@pytest.mark.asyncio
+async def test_a_busy_place_is_asked_again_by_itself_and_not_before_it_said(tmp_path: Path) -> None:
+    from salience.posting.contracts import Usable
+
+    env = Env(tmp_path)
+    await env.goal("approval", places=["paper"])
+    env.paper.usable = Usable(problem="Paper is busy.", cause="passing", wait_seconds=1800)
+    cycle = await env.again()
+    while cycle.state == "waiting":
+        cycle = await env.answer(cycle)
+    assert (cycle.stage, cycle.hold_cause) == ("publish_gate", "passing")
+    assert cycle.retry_at == env.clock() + timedelta(minutes=30)
+    assert not [one for one in await env.notices() if "busy" in one]
+    env.paper.usable = ScriptedPlace().usable
+    assert (await env.go_on(cycle, minutes=29)).state == "held"
+    cycle = await env.go_on(cycle, minutes=2)
+    assert (cycle.state, (await env.request(cycle)).gate) == ("waiting", "publish")
+    assert env.makes() == 1
+
+
+@pytest.mark.asyncio
+async def test_a_place_that_was_connected_goes_on_by_itself(tmp_path: Path) -> None:
+    from salience.posting.contracts import Usable
+
+    env = Env(tmp_path)
+    await env.goal("approval", places=["paper"])
+    env.paper.usable = Usable(problem="Paper has no key.", cause="needs_setup")
+    cycle = await env.again()
+    while cycle.state == "waiting":
+        cycle = await env.answer(cycle)
+    assert (cycle.hold_cause, cycle.data["held_part"]) == ("needs_setup", "place:paper")
+    for _ in range(3):
+        cycle = await env.go_on(cycle, minutes=6)
+    assert cycle.state == "held" and len([one for one in await env.notices() if "no key" in one]) == 1
+    env.paper.usable = ScriptedPlace().usable
+    cycle = await env.go_on(cycle, minutes=6)
+    assert (cycle.state, cycle.stage) == ("waiting", "publish_gate")
+    assert env.makes() == 1
+
+
+@pytest.mark.asyncio
+async def test_a_file_that_failed_a_check_goes_out_on_no_permission(tmp_path: Path) -> None:
+    env = Env(tmp_path)
+    env.pipeline.failed = {"plays": "It stops after 3 seconds."}
+    await env.goal("approval", places=["paper"])
+    await env.allow("publish", "paper", most=0)
+    cycle = await env.again()
+    while cycle.state == "waiting" and cycle.stage != "publish_gate":
+        cycle = await env.answer(cycle)
+    assert (await env.request(cycle)).approver_kind == "person" and await env.used() == [0]

@@ -498,3 +498,89 @@ async def test_the_reminder_tells_the_time_in_the_goals_own_zone() -> None:
     cycle = await env.start("approval", every="1d", at="09:00", time_zone="Asia/Kolkata")
     await env.tick(cycle, hours=13)
     assert (await env.notices())[-1].endswith("runs out at 14:30 on 25 December.")
+
+
+@pytest.mark.asyncio
+async def test_a_cycle_that_another_process_has_put_off_again_is_left_alone() -> None:
+    env = Env()
+    env.pipeline.research = [FEED_DOWN]
+    cycle = await env.start()
+    assert await env.orch._try_again(cycle.cycle_id) == 0
+    assert await env.store.get_cycle(cycle.cycle_id) == cycle
+
+
+@pytest.mark.asyncio
+async def test_a_stopped_goal_that_waits_for_setup_is_stopped_all_the_same() -> None:
+    async def never(goal: Goal) -> bool:
+        return False
+
+    env = Env(setup={"feeds": never})
+    env.pipeline.research = [NOT_USABLE]
+    cycle = await env.start()
+    await env.orch.stop_goal(env.goal_id, OWNER)
+    assert (await env.tick(cycle, minutes=6)).state == "stopped"
+
+
+@pytest.mark.asyncio
+async def test_a_feed_that_fails_after_an_outage_is_begun_anew(monkeypatch) -> None:
+    env = Env()
+    env.pipeline.stall.add("research")
+    cycle = await env.start()
+    cycle = await parked(env, cycle, Away(monkeypatch), (env.pipeline, "get_intelligence"))
+    job_id = cycle.data["research_job_id"]
+    run = env.pipeline._intelligence_runs[job_id]
+    env.pipeline._intelligence_runs[job_id] = replace(
+        run, state="failed", output={**run.output, "denial_reason": "HTTP 503", "failure_code": "feeds_unreachable"}
+    )
+    env.pipeline.stall.clear()
+    cycle = await env.tick(cycle, minutes=1)
+    assert (cycle.hold_cause, "parked" in cycle.data) == ("passing", False)
+    cycle = await env.tick(cycle, minutes=2)
+    assert (cycle.state, len(env.pipeline.research_keys)) == ("completed", 2)
+
+
+# --- Who says yes to real research
+
+
+RELEVANCE = {
+    "outcome": "kept", "found": 3, "about": 2, "not_about": 1, "unchecked": 0, "not_considered": 0, "left_out": [],
+    "topic_meaning": "n", "judge_id": "j",
+}
+
+
+def with_proof(env: Env) -> None:
+    for claim in env.evidence._claims.values():
+        claim["proof"] = {
+            "label": "one_source", "quote": claim["text"], "said_by": "Herald", "address": "https://h.example/a",
+            "published_at": "2026-12-20T08:00:00+00:00", "sources": [],
+        }
+    env.pipeline.research_relevance = RELEVANCE
+    env.pipeline.research_reading = {
+        "has_judge": True, "from_pages": True, "read": 1, "headline_only": 0, "not_read": 0, "reasons": {},
+        "articles": [
+            {"title": "T", "publisher": "Herald", "address": "https://h.example/a", "state": "read", "reason": ""}
+        ],
+        "copies": 0, "not_considered": 0, "not_judged": 0, "already_turned_down": 0, "confirmed": 0, "one_source": 1,
+        "disputed": 0, "not_checked": 0,
+    }
+
+
+@pytest.mark.asyncio
+async def test_with_real_judges_the_checks_say_yes_and_the_older_step_that_pays_asks_a_person() -> None:
+    env = Env(goal_budgets={BUDGET: 1_000_000})
+    with_proof(env)
+    cycle = await env.start("autonomous", max_cycle_spend_micros=1000, creative_budget_id=BUDGET)
+    evidence, create = await env.store.list_approvals()
+    assert (evidence.gate, evidence.decided_by) == ("evidence", "checks"), await env.lines(cycle)
+    assert "Each claim has the exact words of an article" in (evidence.reason or "")
+    assert (create.gate, create.approver_kind, create.status) == ("create", "person", "pending")
+    assert [method for method, _ in env.pipeline.calls].count("start_creative") == 0
+
+
+@pytest.mark.asyncio
+async def test_the_older_step_that_costs_nothing_goes_on_with_real_research() -> None:
+    env = Env()
+    with_proof(env)
+    cycle = await env.start("autonomous")
+    assert cycle.state == "completed"
+    assert {one.decided_by for one in await env.store.list_approvals()} == {"checks"}

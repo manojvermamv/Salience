@@ -973,7 +973,9 @@ class Orchestrator:
         except (PermissionError, ValueError) as exc:
             return self._brief_refused(cycle, data, str(exc))
         if not brief.claim_ids:
-            hold = Hold(cause_of("brief", "no_verified_claims"), NO_VERIFIED_CLAIMS_SENTENCE)
+            # A cycle that has a video already is not ended over the heads of whoever changes it.
+            cause = "needs_owner" if "production_id" in data else cause_of("brief", "no_verified_claims")
+            hold = Hold(cause, NO_VERIFIED_CLAIMS_SENTENCE)
             return self._held(cycle, data, hold)
         data["brief_id"] = brief.brief_id
         if self._videos is not None and goal.spec.video_intent is not None:

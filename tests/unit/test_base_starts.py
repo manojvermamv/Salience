@@ -198,3 +198,16 @@ def test_a_new_goal_needs_a_known_zone_and_a_run_has_no_timetable() -> None:
     with pytest.raises(ValueError, match="one-off run"):
         RunRequest(workspace_id=WS, content_program_id=PROG, niche="n", every="1h")
     assert replace(Goal("g", known, False, 1), stopped=True).next_start_at is None
+
+
+def test_what_counts_towards_a_pause_is_not_lost_among_what_does_not() -> None:
+    from salience.base.contracts import PastStart
+    from salience.base.starts import _with
+
+    spec = GoalSpec(workspace_id=WS, content_program_id=PROG, niche="n", every="1h")
+    at = datetime.fromisoformat("2026-12-24T09:00:00+00:00")
+    goal = Goal("g", spec, False, 1)
+    for result in ("skipped", "skipped", *["month_limit"] * 40):
+        goal = _with(goal, PastStart(at, result, "x"))  # type: ignore[arg-type]
+    kept = [one.result for one in goal.last_starts]
+    assert kept == ["skipped"] * 2 + ["month_limit"] * 10
