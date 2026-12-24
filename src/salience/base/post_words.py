@@ -9,6 +9,7 @@ from typing import Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from salience.base.contracts import PlaceWish
+from salience.base.going_out import listed
 from salience.base.payloads import ClaimRecord, Detail, PostSubject
 from salience.posting.checks import is_address
 from salience.posting.ledger import Row, State
@@ -184,8 +185,10 @@ def asks(subject: PostSubject) -> str:
         + ("" if post["send_at"] == AT_ONCE else f", a{post['send_at'][1:].removesuffix(' after the yes.')}")
         for post in subject["posts"]
     ]
+    with_picture = [in_a_sentence(post["name"]) for post in subject["posts"] if post.get("has_picture")]
+    picture = f" On {listed(with_picture)} a picture from its first shot is shown before it plays." if with_picture else ""
     already = " ".join(["", *subject["already_there"]])
-    return f"Allow “{subject['title']}” to be posted: {'; '.join(where)}.{already}"
+    return f"Allow “{subject['title']}” to be posted: {'; '.join(where)}.{picture}{already}"
 
 
 def not_there(posts: CyclePosts, rows: Iterable[Row]) -> str:

@@ -174,6 +174,7 @@ class OwnPage:
             gives_numbers=True,
             judged_by="views",
             has_ai_label=True,
+            takes_picture=True,
             price_micros=0,
             outside=not is_on_this_computer(self._address),
         )

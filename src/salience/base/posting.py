@@ -155,6 +155,7 @@ class _Material:
     file: Path
     render: Render
     captions: Path | None
+    picture: Path | None
     title: str
     sources: tuple[str, ...]
     is_ai_made: bool
@@ -314,16 +315,20 @@ class Posting:
                 part=to_set_up[0] if to_set_up and not is_final else None,
                 wait_seconds=max((one.wait_seconds or 0 for one in problems), default=0) or None,
             )
-        return PostSubject(
+        posts = [one for one in ready if not isinstance(one, Problems)]
+        subject = PostSubject(
             production_id=video.production_id,
             video_sha256=material.render.file_sha256,
             title=material.title,
             captions_sha256=material.render.captions_sha256,
             made_with_ai=material.is_ai_made,
-            posts=[one for one in ready if not isinstance(one, Problems)],
+            posts=posts,
             already_there=already_there(over.values(), lambda row: self.name(row.place_id)),
             notes=[],
         )
+        if any(post.get("has_picture") for post in posts):
+            subject["picture_sha256"] = cycle.data["picture_sha256"]
+        return subject
 
     async def _over_and_done(self, cycle: Cycle) -> dict[str, Row]:
         """The places that are not asked about any more: the video is there, or may be, or it was taken down or cancelled
@@ -416,6 +421,8 @@ class Posting:
             captions = (
                 await asyncio.to_thread(files.path, render.captions_sha256) if render.captions_sha256 else None
             )
+            still = cycle.data.get("picture_sha256")
+            picture = await asyncio.to_thread(files.path, still) if still else None
         except FileTrouble as trouble:
             raise CannotPost(f"{trouble} Change the video to have it made again.") from None
         takes = {take.take_id: take for take in await self._studio.videos.takes(video.production_id)}
@@ -427,6 +434,7 @@ class Posting:
             file=file,
             render=render,
             captions=captions,
+            picture=picture,
             title=title,
             sources=tuple(sources_of(video, claims)),
             # What has no source of its own was made by a tool, and so was every voice. What is not known counts too.
@@ -594,6 +602,7 @@ def _post(wish: PlaceWish, place: Place, video: Production, material: _Material,
         captions=material.captions,
         # The studio letters every caption of a video into its picture.
         captions_in_picture=material.captions is not None,
+        picture=material.picture if place.card.takes_picture else None,
         title=material.title,
         text="\n".join(material.sources[:sources]),
         credits="\n".join(material.render.credits),
@@ -605,7 +614,7 @@ def _post(wish: PlaceWish, place: Place, video: Production, material: _Material,
 
 def _view(wish: PlaceWish, place: Place, post: Post, account: str) -> PostView:
     shown: Shown = place.shown(post)
-    return PostView(
+    view = PostView(
         place_id=wish.place_id,
         name=place.card.name,
         account=account,
@@ -616,3 +625,6 @@ def _view(wish: PlaceWish, place: Place, post: Post, account: str) -> PostView:
         outside=place.card.outside,
         post_sha256=post_digest(post),
     )
+    if post.picture is not None:
+        view["has_picture"] = True
+    return view

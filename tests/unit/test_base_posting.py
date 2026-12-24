@@ -1647,3 +1647,57 @@ async def test_the_timeline_says_which_post_turned_out_not_to_be_there(tmp_path:
         "It turned out that the video is not on your own page, so it is asked about again, together with what was not "
         "sent yet." in summaries
     )
+
+
+# --- The picture before it plays
+
+
+async def with_picture(env: PostingEnv, tmp_path: Path, content: bytes = b"one") -> bytes:
+    made = b"\xff\xd8\xff" + content
+    (tmp_path / "still.jpg").write_bytes(made)
+    env.pipeline.picture_sha256 = await env.files.keep(tmp_path / "still.jpg")
+    return made
+
+
+@pytest.mark.asyncio
+async def test_a_picture_goes_with_the_post_where_the_place_takes_one_and_the_request_says_so(tmp_path: Path) -> None:
+    own, paper = OwnPaper(takes_picture=True), ScriptedPlace()
+    env = PostingEnv(tmp_path, {"own-page": own, "paper": paper})
+    made = await with_picture(env, tmp_path)
+    cycle = await env.start("approval", ["own-page", PAPER])
+    while cycle.stage != "publish_gate":
+        cycle = await env.answer(cycle)
+    subject = await shown(env, cycle)
+    assert subject["picture_sha256"] == env.pipeline.picture_sha256
+    assert [one.get("has_picture") for one in subject["posts"]] == [True, None]
+    summary = (await env.request(cycle)).summary
+    assert "On your own page a picture from its first shot is shown before it plays." in summary
+    await env.answer(cycle)
+    posts = {row.place_id: row.post for row in await env.rows(cycle)}
+    assert posts["own-page"].picture is not None and posts["own-page"].picture.read_bytes() == made
+    assert posts["paper"].picture is None
+
+
+@pytest.mark.asyncio
+async def test_another_picture_is_not_what_was_allowed(tmp_path: Path) -> None:
+    env = PostingEnv(tmp_path, {"own-page": OwnPaper(takes_picture=True)})
+    await with_picture(env, tmp_path)
+    cycle = await env.start("approval", ["own-page"])
+    while cycle.stage != "publish_gate":
+        cycle = await env.answer(cycle)
+    request = await env.request(cycle)
+    await with_picture(env, tmp_path, b"two")
+    now = await env.store.get_cycle(cycle.cycle_id)
+    other = {**now.data, "picture_sha256": env.pipeline.picture_sha256}
+    await env.store.save_cycle(replace(now, data=other), [])  # type: ignore[arg-type]
+    cycle = await env.answer(now)
+    assert cycle.state == "waiting" and cycle.pending_approval_id != request.approval_id
+    assert await env.rows(cycle) == []
+
+
+@pytest.mark.asyncio
+async def test_a_video_without_a_picture_is_posted_without_one(tmp_path: Path) -> None:
+    env = PostingEnv(tmp_path, {"own-page": OwnPaper(takes_picture=True)})
+    cycle = await env.allowed("approval", ["own-page"])
+    assert (await env.row(cycle)).post.picture is None
+    assert "picture" not in (await env.requests(cycle))[-1].summary

@@ -166,6 +166,7 @@ class YouTube:
             gives_numbers=True,
             judged_by="views",
             has_ai_label=True,
+            takes_picture=True,
             price_micros=0,
             secrets=_SECRETS,
             hosts=(_API, _UPLOADS, _SIGN_IN),

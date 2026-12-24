@@ -138,6 +138,7 @@ class CycleData(TypedDict, total=False):
     run_key: str  # of a video's run from just before it is started until its id is saved, so that it can be found
     change: PendingChange
     video_sha256: str  # the finished and checked file
+    picture_sha256: str  # the picture that is shown before it plays, when one was made
     go_ahead_used: bool  # a video was finished with the last yes, so making it again for money needs another one
     post_from: str  # ISO time that a post's time of day is counted from: when the yes came, or the owner resumed
     post_ids: list[str]  # one row of the ledger for each place; there once all of them are planned
@@ -246,6 +247,7 @@ class PostView(TypedDict):
     who_can_see: WhoCanSee
     send_at: str  # a sentence: at once, or at the next time of day after the yes
     outside: bool  # whether it leaves this computer
+    has_picture: NotRequired[bool]  # there when a picture of its own goes with it, shown before it plays
     post_sha256: str  # of every word and file of it, also what a place shows nowhere
 
 
@@ -257,6 +259,7 @@ class PostSubject(TypedDict):
     video_sha256: str
     title: str
     captions_sha256: str | None
+    picture_sha256: NotRequired[str]  # a moment of its first shot, for the places that take a picture
     made_with_ai: bool
     posts: list[PostView]
     already_there: list[str]  # where this cycle's video is by now, as sentences. This is not asked about any more

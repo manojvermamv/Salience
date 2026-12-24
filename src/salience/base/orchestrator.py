@@ -1285,6 +1285,9 @@ class Orchestrator:
             no_video = "The creative step finished without a video. " + videos.RESUMING_HELPS
             return self._held(cycle, data, Hold("needs_owner", no_video))
         data["video_sha256"], data["go_ahead_used"] = file, True
+        data.pop("picture_sha256", None)
+        if isinstance(picture := run.output.get("picture_sha256"), str):
+            data["picture_sha256"] = picture
         spent, spend_detail = await self._spend_line(cycle, data)
         detail: Detail = {**(spend_detail or {}), "notes": videos.notes_of(run.output)}
         return self._made(cycle, goal, data, spent, detail, "The video is made and checked. ")
