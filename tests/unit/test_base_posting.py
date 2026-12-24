@@ -170,6 +170,7 @@ def test_the_wait_names_where_it_goes() -> None:
 
 
 PAPER = {"place_id": "paper", "who_can_see": "everyone"}
+LATER = {"place_id": "own-page", "at": "18:00", "time_zone": "UTC"}
 
 
 def two(tmp_path: Path, **paper: Any) -> tuple[PostingEnv, OwnPaper, ScriptedPlace]:
@@ -210,7 +211,8 @@ async def test_a_person_sees_each_post_as_it_will_read(tmp_path: Path) -> None:
     assert (paper["account"], paper["who_can_see"], paper["outside"]) == (ACCOUNT, "only_me", True)
     assert paper["send_at"] == "At the next 18:00 in Europe/Berlin after the yes."
     assert request.summary == (
-        "Allow “Robots that weld” to be posted: your own page for everyone; Paper for only you as Bee Channel. "
+        "Allow “Robots that weld” to be posted: your own page for everyone; Paper for only you as "
+        "Bee Channel, at the next 18:00 in Europe/Berlin. "
         "Only a person can allow what goes outside this computer."
     )
     assert await env.last(cycle) == (
@@ -634,6 +636,31 @@ async def test_a_stop_says_what_is_there_and_takes_nothing_down(tmp_path: Path) 
 
 
 @pytest.mark.asyncio
+async def test_ending_a_cycle_names_what_it_leaves_with_its_address(tmp_path: Path) -> None:
+    env, own, _ = two(tmp_path)
+    cycle = await env.go_on(await env.start("autonomous", ["own-page", {**LATER, "place_id": "wall"}]))
+    assert cycle.state == "held"  # there is no wall yet, so nothing was made
+    wall = OwnPaper(place_id="wall", name="Wall")
+    env = PostingEnv(tmp_path, {"own-page": own, "wall": wall})
+    cycle = await env.go_on(await env.start("autonomous", ["own-page", {**LATER, "place_id": "wall"}]))
+    cycle = await env.orch.end(cycle.cycle_id, OWNER)
+    assert await env.last(cycle) == f"It is on your own page ({LIVE.address}). A stop takes nothing down."
+    await env.go_on(cycle, hours=7)
+    assert wall.count("send") == 0
+
+
+@pytest.mark.asyncio
+async def test_resuming_speaks_only_of_the_posts_that_still_go_out(tmp_path: Path) -> None:
+    wall = OwnPaper(place_id="wall", name="Wall")
+    env = PostingEnv(tmp_path, {"own-page": OwnPaper(), "wall": wall})
+    cycle = await env.go_on(await env.start("autonomous", ["own-page", {**LATER, "place_id": "wall"}]))
+    cycle = await env.go_on(cycle, hours=9)
+    assert cycle.state == "held"
+    cycle = await env.go_on(await env.orch.resume(cycle.cycle_id, OWNER))
+    assert await env.last(cycle) == "The video goes to Wall at 18:00 on 24 December (UTC)."
+
+
+@pytest.mark.asyncio
 async def test_a_stop_while_a_post_is_on_its_way_is_not_called_quiet(tmp_path: Path) -> None:
     env, _, paper = two(tmp_path)
     paper.now_send(DELIVERED)
@@ -670,9 +697,6 @@ async def test_a_mode_that_now_asks_a_person_does_so_before_the_post_is_sent(tmp
     assert (await env.row(cycle)).send_at == datetime.fromisoformat("2026-12-24T18:00:00+00:00")
     cycle = await env.go_on(await env.go_on(cycle, hours=22, minutes=30), minutes=30)
     assert cycle.state == "completed" and own.count("send") == 1
-
-
-LATER = {"place_id": "own-page", "at": "18:00", "time_zone": "UTC"}
 
 
 async def held_with_one_to_come(env: PostingEnv, paper: ScriptedPlace, **fields: Any) -> Cycle:

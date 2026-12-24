@@ -60,10 +60,13 @@ def _day(published: str | None) -> str:
         return ""
 
 
+AT_ONCE = "At once after the yes."
+
+
 def when(wish: PlaceWish) -> str:
     """When a post is sent, as whoever says yes reads it."""
     if wish.at is None:
-        return "At once after the yes."
+        return AT_ONCE
     return f"At the next {wish.at} in {wish.time_zone} after the yes."
 
 
@@ -158,13 +161,17 @@ def doing(posts: CyclePosts, row: Row) -> str:
 
 
 def planned(posts: CyclePosts) -> str:
-    """The timeline's line when the posts are planned."""
+    """The timeline's line when the posts are planned. After a resume some can be there already."""
     parts = []
     for row in posts.rows:
+        if row.state not in _GOING_ON:
+            continue
         at = row.send_at if row.state == "planned" else None
         zone = posts.zones.get(row.place_id, "UTC")
         name = in_a_sentence(posts.name(row))
         parts.append(f"to {name} at {_moment(at, zone)}" if at is not None else f"to {name} now")
+    if not parts:
+        return " ".join(became(posts, row) for row in posts.rows)
     *others, last = parts
     return f"The video goes {', '.join(others) + ' and ' if others else ''}{last}."
 
@@ -174,6 +181,7 @@ def asks(subject: PostSubject) -> str:
     where = [
         f"{in_a_sentence(post['name'])} for {SEEN_BY[post['who_can_see']]}"
         + (f" as {post['account']}" if post["outside"] else "")
+        + ("" if post["send_at"] == AT_ONCE else f", a{post['send_at'][1:].removesuffix(' after the yes.')}")
         for post in subject["posts"]
     ]
     return f"Allow “{subject['title']}” to be posted: {'; '.join(where)}."
@@ -193,7 +201,7 @@ def still_there(rows: Iterable[Row], name: Callable[[Row], str]) -> str:
     """What a stop leaves as it is; empty when there is nothing."""
     told = [
         f"{'It is on' if row.state == 'live' else 'It may be on, or on its way to,'} {in_a_sentence(name(row))}"
-        + (f": {row.address}" if row.address else ".")
+        + (f" ({row.address})." if row.address else ".")
         for row in rows
         if row.state in _MAY_BE_THERE
     ]
