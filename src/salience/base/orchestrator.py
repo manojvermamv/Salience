@@ -23,7 +23,7 @@ from salience.api.dependencies import (
     research_reading,
     research_relevance,
 )
-from salience.base import going_out, policy, post_words, spending, videos
+from salience.base import choices, going_out, policy, post_words, spending, videos
 from salience.base.approvals import ApprovalService, apply_claim_decision
 from salience.base.budgets import (
     BudgetPort,
@@ -919,16 +919,29 @@ class Orchestrator:
                 return self._held(cycle, data, budget)
             data["cycle_budget_id"] = budget_id = budget.budget_id
         is_new = "production_id" not in data
-        video = await store.create(videos.ordered(goal, cycle, brief_id=data["brief_id"], budget_id=budget_id))
+        # Kept before the video is ordered with it, so a step that is repeated orders the same one.
+        choice = await self._posting.choice(goal, cycle.cycle_id) if self._posting is not None else None
+        video = await store.create(
+            videos.ordered(
+                goal,
+                cycle,
+                brief_id=data["brief_id"],
+                budget_id=budget_id,
+                settings=choices.chosen_settings(goal.spec, choice),
+            )
+        )
         if (video.brief_id, video.budget_id) != (data["brief_id"], budget_id):
             video = await store.save(
                 video.model_copy(update={"brief_id": data["brief_id"], "budget_id": budget_id})
             )
         data["production_id"], data["video_revision"] = video.production_id, video.revision
         data["run_key"] = self._video_key(cycle, data, video.revision)
-        return self._to(
+        ordered, events = self._to(
             cycle, data, kind="video_ordered", summary=BRIEF_WRITTEN_SENTENCE if is_new else videos.PLANNED_AGAIN
         )
+        if choice is not None and is_new:
+            events.append(NewEvent("choice_made", choice.why, {"opening": choice.opening, "pace": choice.pace}))
+        return ordered, events
 
     async def _plan_video(self, cycle: Cycle, goal: Goal, data: CycleData) -> Step | None:
         key = data.get("run_key") or self._video_key(cycle, data, data["video_revision"])
@@ -1314,7 +1327,11 @@ class Orchestrator:
             data.pop(key, None)
         posts = await posting.standing(goal, cycle.cycle_id)
         summary = _without_ids(post_words.planned(posts))
-        return self._to(cycle, data, kind="posts_planned", summary=summary, detail=post_words.told_of(posts))
+        step = self._to(cycle, data, kind="posts_planned", summary=summary, detail=post_words.told_of(posts))
+        not_counted = await posting.why_not_counted(cycle.cycle_id, video) if video is not None else None
+        if not_counted is not None:
+            step[1].insert(0, NewEvent("choice_not_made", not_counted))
+        return step
 
     def _after_posts(self, cycle: Cycle, data: CycleData, posts: post_words.CyclePosts) -> Step | None:
         """Where the cycle stands because of its posts. None while they go on and the cycle knows it."""

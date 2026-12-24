@@ -206,6 +206,14 @@ class PostedView(_View):
     numbers: list[PostReadingView] = Field(default_factory=list)
 
 
+class LearnedView(_View):
+    """What a goal's results have shown so far. A lesson's `winner` is None as long as nothing is clearly ahead."""
+
+    note: str
+    lessons: list[dict[str, Any]] = Field(default_factory=list)
+    choices: list[dict[str, Any]] = Field(default_factory=list)
+
+
 class StatusView(_View):
     counts: dict[str, int] = Field(default_factory=dict)
     working: list[WorkingCycle] = Field(default_factory=list)
@@ -307,6 +315,7 @@ _KEPT_FILE: TypeAdapter[KeptFileView] = TypeAdapter(KeptFileView)
 _PLACES: TypeAdapter[list[PlaceView]] = TypeAdapter(list[PlaceView])
 _POST: TypeAdapter[PostedView] = TypeAdapter(PostedView)
 _POSTS: TypeAdapter[list[PostedView]] = TypeAdapter(list[PostedView])
+_LEARNED: TypeAdapter[LearnedView] = TypeAdapter(LearnedView)
 _REVIEWER: TypeAdapter[ReviewerView] = TypeAdapter(ReviewerView)
 
 
@@ -505,6 +514,10 @@ class BaseClient:
 
     def goal_posts(self, goal_id: str) -> list[PostedView]:
         return _parse(self._request("GET", f"/goals/{_segment(goal_id)}/posts"), _POSTS)
+
+    def goal_learned(self, goal_id: str) -> LearnedView:
+        """What the goal's results have shown so far, and what each video tried and why."""
+        return _parse(self._request("GET", f"/goals/{_segment(goal_id)}/learned"), _LEARNED)
 
     def get_post(self, post_id: str) -> PostedView:
         return _parse(self._request("GET", f"/posts/{_segment(post_id)}"), _POST)

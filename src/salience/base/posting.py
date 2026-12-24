@@ -17,6 +17,7 @@ from typing import Protocol
 
 from pydantic import ValidationError
 
+from salience.base.choices import next_choice, pace_is_fixed, tries_something, why_not_counted
 from salience.base.contracts import Cycle, Goal, PlaceWish
 from salience.base.payloads import PostSubject, PostView
 from salience.base.post_words import NO_TITLE, CyclePosts, in_a_sentence, sources_of, still_there, title_of, when
@@ -30,7 +31,7 @@ from salience.posting.digests import post_digest
 from salience.posting.ledger import InTheWay, Ledger, Row, State
 from salience.posting.outcomes import capital
 from salience.posting.readings import Readings
-from salience.posting.records import PostRecords
+from salience.posting.records import KeptChoice, PostRecords
 from salience.posting.sender import Sender
 from salience.studio.files import FileTrouble
 from salience.studio.production import Production, Render
@@ -87,6 +88,11 @@ class PostingPort(Protocol):
         """What is known to keep the goal's video from being posted before it is even planned."""
         ...
 
+    async def choice(self, goal: Goal, cycle_id: str) -> KeptChoice | None:
+        """How the cycle's video opens and at what pace, chosen on the first call and the same ever after. None when the
+        goal leaves nothing to be tried."""
+        ...
+
     async def prepare(self, goal: Goal, cycle: Cycle, video: Production) -> PostSubject | Problems:
         """Exactly what would be posted, for whoever says yes, or everything known that stands in its way."""
         ...
@@ -97,6 +103,10 @@ class PostingPort(Protocol):
         With `again`, those that were refused are sent once more. Raises NotAsAllowed when a post would not be the one
         that was shown, and CannotPost when something else stands in the way. Then nothing new is planned.
         """
+        ...
+
+    async def why_not_counted(self, cycle_id: str, video: Production) -> str | None:
+        """Why the results of this video say nothing about what was chosen for it; None when they do, or nothing was."""
         ...
 
     async def standing(self, goal: Goal, cycle_id: str) -> CyclePosts: ...
@@ -198,6 +208,24 @@ class Posting:
                     "one."
                 )
         return found
+
+    async def choice(self, goal: Goal, cycle_id: str) -> KeptChoice | None:
+        if not tries_something(goal.spec):
+            return None
+        fixed = pace_is_fixed(goal.spec)
+        return await self.records.choose(
+            goal.goal_id,
+            cycle_id,
+            lambda history, number: next_choice(history, number, fixed_pace=fixed),
+            self._clock(),
+            pace_is_fixed=fixed,
+        )
+
+    async def why_not_counted(self, cycle_id: str, video: Production) -> str | None:
+        choice = await self.records.choice_of(cycle_id)
+        if choice is None or self._studio is None:
+            return None
+        return why_not_counted(choice, video, await self._studio.videos.takes(video.production_id))
 
     async def prepare(self, goal: Goal, cycle: Cycle, video: Production) -> PostSubject | Problems:
         blocked = self._not_allowed(goal)
@@ -325,7 +353,18 @@ class Posting:
         for wish, post in posts:
             row = await self._planned(goal, cycle, wish, post, views[wish.place_id]["account"], since, again)
             ids.append(row.row_id)
+        await self._say_who_decides(goal, cycle, video, ids)
         return ids
+
+    async def _say_who_decides(self, goal: Goal, cycle: Cycle, video: Production, ids: list[str]) -> None:
+        """The first of the goal's places that has a fair number says how the video did, if it turned out as chosen."""
+        judges = [
+            post_id
+            for wish, post_id in zip(goal.spec.places, ids, strict=True)
+            if self.places[wish.place_id].card.judged_by is not None
+        ]
+        counts = await self.why_not_counted(cycle.cycle_id, video) is None
+        await self.records.decided_by(cycle.cycle_id, judges[0] if judges and counts else None)
 
     def _as_shown(self, wish: PlaceWish, view: PostView, video: Production, material: _Material) -> Post:
         """The very post that was shown. How many sources fitted is found by trying, so no place is asked again."""

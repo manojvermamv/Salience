@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
@@ -11,13 +12,16 @@ import pytest
 from pydantic import ValidationError
 
 from salience.base import going_out
+from salience.base.choices import lessons, next_choice, opens_with
 from salience.base.contracts import Approval, Cycle, GoalSpec, PlaceWish, RunRequest, check_new_goal
 from salience.base.payloads import PostSubject, PostView, is_about_posts
 from salience.base.policy import publish_block_reason
 from salience.base.post_words import sources_of
+from salience.base.post_view import learned_view
 from salience.base.posting import send_at
 from salience.base.store import Conflict, utcnow
 from salience.posting.contracts import Limit, Shown, Usable
+from salience.posting.records import KeptChoice
 from salience.studio.production import Line, RedoShot, VideoSettings
 from support.desk import CUT_OFF
 from support.places import ACCOUNT, DELIVERED, LIVE, NOT_THERE, UNKNOWN, ScriptedPlace, refused
@@ -738,3 +742,160 @@ def test_sources_are_named_once_each_and_in_the_videos_language() -> None:
     ]
     assert sources_of(video, claims) == ["Quelle: A, 2026-12-01, https://a.example/1", "Quelle: https://b.example/2"]
     assert sources_of(video, [{**known, "claim_id": "a"}]) == []
+
+
+# --- What each video tries
+
+
+def lines(env: PostingEnv, first: str, *, claimed: bool = True, over: str = "shot-1") -> None:
+    one, two = env.pipeline.lines
+    ids = one.claim_ids if claimed else ()
+    env.pipeline.lines = (one.model_copy(update={"text": first, "claim_ids": ids, "shot_id": over}), two)
+
+
+@pytest.mark.asyncio
+async def test_a_goal_that_leaves_it_open_has_its_opening_and_pace_chosen(tmp_path: Path) -> None:
+    env, _, _ = two(tmp_path)
+    cycle = await env.start(video={"aspect": "1:1"})
+    (choice,) = await env.posting.records.choices(env.goal_id)
+    video = await env.videos.get(cycle.data["production_id"])
+    assert (video.settings.aspect, video.settings.opening, video.settings.pace) == ("1:1", choice.opening, choice.pace)
+    summaries = await env.summaries(cycle)
+    assert choice.why in summaries and "Not enough results yet" in choice.why
+    assert summaries.index(choice.why) < next(
+        at for at, line in enumerate(summaries) if line.startswith("The video is planned")
+    )
+
+
+class LosesTheOrder(LosesSaves):
+    async def __call__(self, cycle: Cycle, events: Any) -> Cycle:
+        if self.times and "video_revision" in cycle.data:
+            self.times -= 1
+            raise RuntimeError("the connection was lost")
+        return await self.save(cycle, events)
+
+
+@pytest.mark.asyncio
+async def test_a_repeated_step_gives_the_same_choice(tmp_path: Path) -> None:
+    env, _, _ = two(tmp_path)
+    await env.goal()
+    for _ in range(4):  # so that another choice would come out as another one
+        await env.again()
+    before = await env.posting.records.choices(env.goal_id)
+    LosesTheOrder(env, "brief")
+    with pytest.raises(RuntimeError):
+        await env.again()
+    kept = (await env.posting.records.choices(env.goal_id))[-1]
+    assert len(before) == 4 and kept.number == 5
+    await env.orch.tick()
+    cycle = await env.store.get_cycle(kept.cycle_id)
+    # Which post decides is written down later, and nothing else changes.
+    now = await env.posting.records.choices(env.goal_id)
+    assert [replace(one, post_id=None) for one in now] == [replace(one, post_id=None) for one in [*before, kept]]
+    video = await env.videos.get(cycle.data["production_id"])
+    assert (video.settings.opening, video.settings.pace) == (kept.opening, kept.pace)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("mode", "places", "video"),
+    [("draft", ["own-page"], None), ("autonomous", ["own-page"], {"opening": "scene"}), ("autonomous", [], None)],
+)
+async def test_nothing_is_chosen_where_nothing_could_be_learned(
+    tmp_path: Path, mode: str, places: list[Any], video: Any
+) -> None:
+    env, _, _ = two(tmp_path)
+    cycle = await env.start(mode, places, video=video)
+    assert await env.posting.records.choices(env.goal_id) == []
+    made = await env.videos.get(cycle.data["production_id"])
+    assert made.settings.opening == (video or {}).get("opening") and made.settings.pace == "steady"
+
+
+@pytest.mark.asyncio
+async def test_a_goal_that_fixed_its_pace_learns_only_about_openings(tmp_path: Path) -> None:
+    env, _, _ = two(tmp_path)
+    await env.goal(video={"pace": "brisk"})
+    for _ in range(3):
+        cycle = await env.again()
+        assert (await env.videos.get(cycle.data["production_id"])).settings.pace == "brisk"
+    kept = await env.posting.records.choices(env.goal_id)
+    assert {one.opening for one in kept} == {"question", "fact", "scene"} and {one.pace for one in kept} == {None}
+    assert all("pace" not in one.why for one in kept)
+
+
+def tried(opening: Any, number: int, standing: float) -> KeptChoice:
+    at = utcnow()
+    return KeptChoice(str(number), number, opening, None, "", at, standing=standing, standing_at=at)
+
+
+def test_with_a_fixed_pace_the_reason_and_the_lessons_never_speak_of_another() -> None:
+    history = [
+        tried(opening, 3 * turn + at, value + turn / 100)
+        for turn in range(1, 21)
+        for at, (opening, value) in enumerate((("question", 9.0), ("fact", 2.0), ("scene", 0.5)))
+    ]
+    openings = {next_choice(history, number, fixed_pace=True).opening for number in range(64, 84)}
+    whys = [next_choice(history, number, fixed_pace=True).why for number in range(64, 84)]
+    assert "question" in openings and len(openings) > 1  # one in five still tries another
+    assert not any("pace" in why for why in whys)
+    opening, pace = lessons(history, fixed_pace=True)
+    assert opening.winner == "question" and pace.says == "The goal fixes the pace, so nothing is tried there."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("follows", [True, False])
+async def test_a_result_counts_only_for_a_video_that_turned_out_as_chosen(tmp_path: Path, follows: bool) -> None:
+    env, _, _ = two(tmp_path)
+    await env.goal()
+    opening = (await env.posting.choice(await env.store.get_goal(env.goal_id), "x") or tried("fact", 1, 1)).opening
+    env.posting.records._choices.clear()  # type: ignore[attr-defined]
+    says = {
+        "question": ("Can an arm learn to weld?", False, "shot-1"),
+        "fact": ("This arm learned to weld.", True, "shot-1"),
+        "scene": ("This arm learned to weld.", True, "shot-2"),
+    }
+    wanted = opening if follows else {"question": "fact", "fact": "question", "scene": "fact"}[opening]
+    text, claimed, over = says[wanted]
+    lines(env, text, claimed=claimed, over=over)
+    cycle = await env.again()
+    choice = await env.posting.records.choice_of(cycle.cycle_id)
+    assert choice is not None and choice.opening == opening
+    told = [line for line in await env.summaries(cycle) if "does not count for what is learned" in line]
+    if follows:
+        assert choice.post_id == (await env.row(cycle)).row_id and told == []
+    else:
+        assert choice.post_id is None and len(told) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_first_place_with_a_fair_number_decides(tmp_path: Path) -> None:
+    env, own, _ = two(tmp_path, judged_by="likes")
+    own.card = own.card.model_copy(update={"judged_by": None})
+    goal = await env.store.get_goal(await env.goal("approval", ["own-page", PAPER]))
+    cycle = await env.again()
+    while cycle.state == "waiting":
+        cycle = await env.answer(cycle)
+    video = await env.videos.get(cycle.data["production_id"])
+    if await env.posting.why_not_counted(cycle.cycle_id, video) is None:
+        paper = next(row for row in await env.rows(cycle) if row.place_id == "paper")
+        choice = await env.posting.records.choice_of(cycle.cycle_id)
+        assert choice is not None and choice.post_id == paper.row_id
+    assert learned_view(env.posting, goal, [])["note"] == (
+        "Each video is judged by its likes on Paper 3 days after it was posted, against the goal's last 10 there."
+    )
+
+
+@pytest.mark.parametrize(
+    ("opening", "first", "over", "right"),
+    [
+        ("question", "Can it weld?", "arm", True),
+        ("question", "It can weld.", "arm", False),
+        ("fact", "It can weld.", "arm", True),
+        ("fact", "Can it weld?", "arm", False),
+        ("scene", "It can weld.", "arm", False),
+        ("scene", "It can weld.", "check", True),
+    ],
+)
+def test_how_a_video_really_opens(opening: Any, first: str, over: str, right: bool) -> None:
+    line = Line(line_id="one", shot_id=over, text=first, claim_ids=("c1",))
+    assert opens_with(opening, production(lines=(line,)), ()) is right

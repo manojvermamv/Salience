@@ -12,7 +12,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from salience.api.routes.base import _advance_saved, _errors, _id, _runtime, actor, owner_only
 from salience.base.contracts import Actor
-from salience.base.post_view import places_view, post_view
+from salience.base.post_view import learned_view, places_view, post_view
 from salience.base.posting import Posting
 from salience.base.store import Conflict
 from salience.posting.ledger import InTheWay, Row, State
@@ -83,6 +83,15 @@ async def list_posts(goal_id: str, request: Request, _: Actor = Depends(actor)) 
     goal_id = _id(goal_id)
     await _runtime(request).store.get_goal(goal_id)
     return [await _view(request, row) for row in await _posting(request).records.of_goal(goal_id)]
+
+
+@router.get("/goals/{goal_id}/learned")
+@_errors
+async def learned(goal_id: str, request: Request, _: Actor = Depends(actor)) -> dict[str, Any]:
+    """What the goal's results have shown so far, which is mostly that they do not say much yet, and every choice."""
+    goal = await _runtime(request).store.get_goal(_id(goal_id))
+    posting = _posting(request)
+    return learned_view(posting, goal, await posting.records.choices(goal.goal_id))
 
 
 @router.get("/posts/{post_id}")

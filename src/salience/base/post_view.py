@@ -6,12 +6,13 @@ import asyncio
 from datetime import datetime
 from typing import Any
 
-from salience.base.contracts import Goal
-from salience.base.post_words import CyclePosts, became, doing
-from salience.base.posting import Posting
+from salience.base.choices import lessons, pace_is_fixed, tries_something
+from salience.base.contracts import Goal, PlaceWish
+from salience.base.post_words import CyclePosts, became, doing, in_a_sentence
+from salience.base.posting import Posting, seen_by
 from salience.posting.contracts import Place, PlaceBroken
 from salience.posting.ledger import Row
-from salience.posting.records import Reading
+from salience.posting.records import KeptChoice, Reading
 
 _CHECK_SECONDS = 20.0
 
@@ -84,6 +85,49 @@ def post_view(posting: Posting, goal: Goal, row: Row, readings: list[Reading]) -
         "live_at": _iso(row.live_at),
         "numbers": [_reading(reading) for reading in readings],
     }
+
+
+def learned_view(posting: Posting, goal: Goal, history: list[KeptChoice]) -> dict[str, Any]:
+    fixed = pace_is_fixed(goal.spec)
+    judge = next(
+        (wish for wish in goal.spec.places if (place := posting.places.get(wish.place_id)) and place.card.judged_by), None
+    )
+    return {
+        "note": _what_counts(posting, goal, judge),
+        "lessons": [
+            {"kind": one.kind, "winner": one.winner, "says": one.says} for one in lessons(history, fixed_pace=fixed)
+        ],
+        "choices": [
+            {
+                "number": one.number,
+                "cycle_id": one.cycle_id,
+                "opening": one.opening,
+                "pace": one.pace,
+                "why": one.why,
+                "made_at": _iso(one.made_at),
+                "post_id": one.post_id,
+                "times_the_usual": one.standing,
+                "known_since": _iso(one.standing_at),
+            }
+            for one in history
+        ],
+    }
+
+
+def _what_counts(posting: Posting, goal: Goal, judge: PlaceWish | None) -> str:
+    """What a video is judged by, or why there is nothing to learn from."""
+    if not tries_something(goal.spec):
+        return "This goal tries nothing: it posts nowhere, or it fixes how its videos open."
+    if judge is None:
+        return "None of this goal's places gives a number that is fair to compare, so nothing can be learned."
+    place = posting.places[judge.place_id]
+    name = in_a_sentence(place.card.name)
+    number = {"views": "views", "watched_share": "how much of it is watched", "likes": "likes"}[
+        place.card.judged_by or "views"
+    ]
+    if seen_by(judge, place) == "only_me":
+        return f"Only you can see this goal's posts on {name}, so there is nothing to learn from yet."
+    return f"Each video is judged by its {number} on {name} 3 days after it was posted, against the goal's last 10 there."
 
 
 def _reading(reading: Reading) -> dict[str, Any]:

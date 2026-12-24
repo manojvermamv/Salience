@@ -283,3 +283,18 @@ def test_a_goal_that_makes_no_sense_is_refused_with_a_sentence(here: Here) -> No
 
     assert "also needs a video intent" in refusal(video_intent=None)
     assert "time zone by its name" in refusal(places=[{**OWN, "at": "18:00", "time_zone": "Mars/Base"}])
+
+
+def test_what_was_learned_is_told_with_every_choice(here: Here) -> None:
+    cycle = here.run(OWN)
+    told = here.command("learned", cycle["goal_id"])
+    assert [lesson["kind"] for lesson in told["lessons"]] == ["opening", "pace"]
+    assert all(lesson["winner"] is None for lesson in told["lessons"])
+    assert "Not enough results yet" in told["lessons"][0]["says"]
+    (choice,) = told["choices"]
+    assert (choice["number"], choice["cycle_id"], choice["times_the_usual"]) == (1, cycle["cycle_id"], None)
+    assert told["note"].startswith("Each video is judged by its views on your own page")
+    quiet = here.run(PAPER | {"who_can_see": "only_me"})
+    assert "None of this goal's places gives a number" in here.command("learned", quiet["goal_id"])["note"]
+    here.paper.card = here.paper.card.model_copy(update={"judged_by": "likes"})
+    assert "Only you can see this goal's posts on Paper" in here.command("learned", quiet["goal_id"])["note"]

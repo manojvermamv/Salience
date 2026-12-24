@@ -59,6 +59,7 @@ from salience.studio.writing import (
     ShortenAnswer,
     ShortenGiven,
     check_script,
+    opening_wrong,
 )
 
 _MOST_ACTIONS = 12  # that a writer takes at once
@@ -118,6 +119,7 @@ def _given(video: Production, claims: Sequence[BriefClaim]) -> ScriptGiven:
         seconds=intent.duration_seconds if intent.duration_seconds <= 600 else 600,
         style=shortened(style_of(settings, intent.visual_style), 400),
         pace=settings.pace,
+        opening=settings.opening,
     )
 
 
@@ -139,6 +141,7 @@ async def _script(
 ) -> ScriptAnswer:
     """The writer's script when all of it is right, and after a second try the script with its faults mended."""
     answer: ScriptAnswer | None = None
+    opens_otherwise: ScriptAnswer | None = None  # a right script, except that it does not begin as was wished
     bad: list[bool] = []
     language = video.intent.language
     asked = given.model_copy(update={"seconds": _seconds_to_write_for(given, claims, language)})
@@ -152,7 +155,12 @@ async def _script(
         await step.pulse.doing("Checking every line against its claims.")
         bad = [await line_fault(step, video, line, claims, folder) is not None for line in answer.lines]
         if not any(bad) and not _shape_faults(given, answer):
-            break
+            if not opening_wrong(given, answer):
+                break
+            opens_otherwise = answer
+    else:
+        if opens_otherwise is not None:
+            answer, bad = opens_otherwise, [False] * len(opens_otherwise.lines)
     if answer is None:
         answer = _in_the_claims_words(given, claims, language)
     elif any(bad) or _shape_faults(given, answer):
@@ -172,7 +180,7 @@ def _shape_faults(given: ScriptGiven, answer: ScriptAnswer) -> bool:
     over = [line.shot for line in answer.lines]
     shots_only = answer.model_copy(update={"headline": "", "lines": (ScriptLine(text=given.topic, claims=(), shot=1),)})
     return (
-        bool(check_script(given.model_copy(update={"seconds": 600}), shots_only))
+        bool(check_script(given.model_copy(update={"seconds": 600, "opening": None}), shots_only))
         or over != sorted(over)
         or not all(1 <= shot <= len(answer.shots) for shot in over)
     )

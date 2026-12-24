@@ -105,6 +105,7 @@ def add_base_parser(parser: argparse.ArgumentParser) -> None:
     commands.add_parser("places", help="where this installation can post, as whom, and whether each place works")
     commands.add_parser("posts", help="a goal's posts and their numbers, newest first").add_argument("goal_id")
     _post_commands(commands.add_parser("post"))
+    commands.add_parser("learned", help="what a goal's results have shown so far").add_argument("goal_id")
 
     stop_all = commands.add_parser("stop-all")
     stop_all.add_argument("--workspace-id", required=True)
@@ -330,6 +331,8 @@ def _dispatch(parsed: argparse.Namespace, client: BaseClient, fail: Fail) -> obj
         return client.goal_posts(parsed.goal_id)
     if command == "post":
         return _post(parsed, client)
+    if command == "learned":
+        return client.goal_learned(parsed.goal_id)
     return client.add_reviewer(parsed.name)
 
 
