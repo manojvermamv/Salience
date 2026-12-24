@@ -162,21 +162,34 @@ def dates_as_in(text: str, known: Sequence[str]) -> str:
     return _with(text, form)
 
 
-def in_the_other_form(text: str, *, always: str = "") -> str:
-    """The text with each whole date the other way round: "December 3, 2026" for "3 December 2026", and back. With
-    `always` each gets the form with the month first."""
+def in_the_other_form(text: str) -> str:
+    """The text with each whole date the other way round: "December 3, 2026" for "3 December 2026", and back."""
 
     def form(one: Date) -> str | None:
         if not one.is_whole:
             return None
         month = _MONTHS[one.month - 1].title()
-        if always or not text[one.start].isalpha() or text[one.start :].casefold().startswith("the "):
+        if not text[one.start].isalpha() or text[one.start :].casefold().startswith("the "):
             follows = text[one.end :]
             comma = "," if re.match(r"\s+\w", follows) else ""  # as in "On December 3, 2026, it opened"
             return f"{month} {one.day}, {one.year}{comma}"
         return f"{one.day} {month} {one.year}"
 
     return _with(text, form)
+
+
+_SLASHES = re.compile(r"(?<![\w/.,-])(\d{1,2})/(\d{1,2})/((?:19|20)\d\d)(?![\w/]|[.,]\d)")
+
+
+def without_slashes(text: str, *, month_first: bool) -> str:
+    """"12/3/2026" as the date that it is where the month is written first, or else the day."""
+
+    def plain(match: re.Match[str]) -> str:
+        first, second = int(match[1]), int(match[2])
+        month, day = (first, second) if (month_first and first <= 12) or second > 12 else (second, first)
+        return f"{day} {_MONTHS[month - 1].title()} {match[3]}" if 1 <= month <= 12 and 1 <= day <= 31 else match[0]
+
+    return _SLASHES.sub(plain, text)
 
 
 def _with(text: str, form: Callable[[Date], str | None]) -> str:

@@ -12,7 +12,7 @@ from collections.abc import Collection, Iterator, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 
-from salience.studio.figures import dates, with_years
+from salience.studio.figures import dates, with_years, without_slashes
 
 MOST_DIFFERENT = 1 / 3  # of a line's words
 
@@ -125,8 +125,11 @@ def compared(lines: Sequence[str], heard: str, language: str = "en") -> list[Hea
     """Each line of a script beside the part of what was heard that belongs to it."""
     if not lines:
         return []
-    script = [spoken_words(line) for line in lines]
-    heard_words = _as_one_word(spoken_words(heard), {word for words in script for word in words})
+    # The Mac's ear writes English dates as Americans do, unless it was asked for the English of another country.
+    is_american = re.split(r"[-_]", language.casefold()) in (["en"], ["en", "us"])
+    script = [spoken_words(without_slashes(line, month_first=is_american)) for line in lines]
+    told = spoken_words(without_slashes(heard, month_first=is_american))
+    heard_words = _apart_again(_as_one_word(told, {word for words in script for word in words}), script)
     whose = [number for number, words in enumerate(script) for _ in words]
     beside: list[list[_Pair]] = [[] for _ in script]
     at = 0
@@ -152,6 +155,24 @@ def _as_one_word(heard: Sequence[str], meant: Collection[str]) -> list[str]:
             found.append(words[at])
             at += 1
     return found
+
+
+def _apart_again(heard: Sequence[str], script: Sequence[Sequence[str]]) -> list[str]:
+    """What was heard, where "robotsblogspot" is the script's "robots.blogspot". Never where one of the words turns the
+    sentence round: "notable" is not "not able"."""
+    joined: dict[str, Sequence[str]] = {}
+    for words in script:
+        for count in (2, 3):
+            for at in range(len(words) - count + 1):
+                parts = words[at : at + count]
+                if all(part.isalpha() for part in parts) and not _turns(parts):
+                    joined.setdefault("".join(parts), parts)
+    known = {word for words in script for word in words}
+    return [
+        part
+        for word in heard
+        for part in (joined.get(word, (word,)) if len(word) >= _LONG_NAME and word not in known else (word,))
+    ]
 
 
 def beyond(heard: Heard, before: Heard, language: str = "en") -> Heard:

@@ -15,7 +15,7 @@ from pydantic import Field
 from salience.research.blame import names_a_wrong
 from salience.research.reserve import has_reserve
 from salience.research.reserve_marks import SMALL_WORDS
-from salience.studio.writing import ScriptClaim, holds_its_source, is_said_by, without_month
+from salience.studio.writing import ScriptClaim, holds_its_source, is_said_by, source_sentence, without_month
 
 LONGEST_LINE = 600  # letters, as `Line.text`
 
@@ -109,6 +109,10 @@ def can_be_told_in(language: str) -> bool:
     return _plain(language) in _TOLD
 
 
+def in_english(language: str) -> bool:
+    return _plain(language) == "en"
+
+
 def own_words(claim: ScriptClaim, language: str, after: Sequence[ScriptClaim] = ()) -> str:
     """The claim as a line, with who says it and from when it is where that has to be said. It can be longer than a
     line may be.
@@ -152,7 +156,24 @@ def without_front(line: str, claims: Sequence[ScriptClaim], language: str) -> st
             for text in (rest, rest[:1].upper() + rest[1:]):
                 if text and line.startswith(front) and fronted(text, claim, language, after) == line:
                     return text
+        opening = _own_sentence(claim, language, after)
+        if opening and line.startswith(opening) and line != opening:
+            return line.removeprefix(opening)
     return None
+
+
+def with_its_source_first(text: str, claim: BriefClaim, language: str, after: Sequence[ScriptClaim] = ()) -> str | None:
+    """A text about the claim with who says it, and from when it is, in a sentence of its own. None where that cannot
+    be said."""
+    opening = _own_sentence(claim, language, after)
+    return f"{opening}{text}" if opening and not holds_its_source(claim.said_by, text) else None
+
+
+def _own_sentence(claim: ScriptClaim, language: str, after: Sequence[ScriptClaim]) -> str:
+    if not claim.said_by or _plain(language) != "en" or (isinstance(claim, BriefClaim) and claim.is_disputed):
+        return ""
+    when = "" if not isinstance(claim, BriefClaim) or _is_known_from(after, claim) else claim.said_when
+    return source_sentence(claim.said_by, _in(when, language) if when else "")
 
 
 def have_one_front(claims: Sequence[ScriptClaim]) -> bool:

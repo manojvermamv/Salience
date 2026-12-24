@@ -265,6 +265,11 @@ _SAYS = (
 _BY = r"according to|laut|selon|d['’]après|según|secondo|segundo"
 
 
+def source_sentence(speaker: str, in_when: str = "") -> str:
+    """Who says it in a sentence of its own, for in front of what is said. In English only."""
+    return f"{speaker[:1].upper()}{speaker[1:]} reported this{f' {in_when}' if in_when else ''}. "
+
+
 def holds_its_source(speaker: str, text: str) -> bool:
     """Whether a text has "according to" before this name. Then nobody else needs to say whose word it is.
 
@@ -289,13 +294,16 @@ _AFTER_A_SOURCE = re.compile(
 def is_said_by(speaker: str, text: str) -> bool:
     """Whether a line gives this name as the one who says it: with "according to", or as "CIO says: ..." with a colon,
     which leaves no doubt."""
+    opening = source_sentence(speaker).removesuffix(". ") if speaker else ""
+    if opening and re.match(rf"{re.escape(opening)}(?: in \w+ \d{{4}})?\. \S", text):
+        return True
     name = _name(speaker)
     says = rf"^\W*{name}\s+(?:also\s+)?(?:{_SAYS})(?:\s+(?:in|im|en|a|em)\s+\w+(?:\s+de)?(?:\s+\d{{4}})?)?\s?:"
     return holds_its_source(speaker, text) or (bool(name) and re.search(says, text) is not None)
 
 
 def without_month(speaker: str, in_when: str, text: str) -> str | None:
-    """The text without the month in which its source said it, or None when it does not say that. Only the front that
+    """The text without the month in which its source said it, or None when it does not say that. Only a front that
     code writes counts, or "CIO says in May 2026:", both with the colon. Anywhere else, also beside a comma, a month can
     be the date of what happened.
 
@@ -304,6 +312,9 @@ def without_month(speaker: str, in_when: str, text: str) -> str | None:
     name = _name(speaker)
     if not name:
         return None
+    opening = source_sentence(speaker, in_when)
+    if text.startswith(opening):
+        return source_sentence(speaker) + text.removeprefix(opening)
     month = rf"(?P<month>\s+{re.escape(in_when)})"
     by = rf"^(?i:{_BY})\s+{name}{month}(?=\s?:)"
     says = rf"^{name}\s+(?:also\s+)?(?:{_SAYS}){month}(?=\s?:)"
