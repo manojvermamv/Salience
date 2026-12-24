@@ -28,8 +28,9 @@ struct Report: Encodable {
   let verdicts: [Verdict]
 }
 
-// An article that does not name the topic is first compared with the meaning alone. When the model also sees the topic's name it can match the word:
-// "Jaguar: a car maker" let in articles about the animal, "a car maker" did not. The price is some missed articles.
+// An article that does not name the topic is first compared with the meaning alone. When the model also sees the topic's
+// name it can match the word: "Jaguar: a car maker" let in articles about the animal, "a car maker" did not. The price is
+// some missed articles.
 let define = """
   You write encyclopedia definitions. You are given a topic and the plan of a video about it. The plan only shows \
   which sense of the topic's words is meant: define the topic itself, and leave the plan's details out.
