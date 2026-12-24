@@ -70,11 +70,15 @@ class FilmsHere:
             except FileLost:
                 continue
             found = await self._looked_at(mine, path, takes)
-            if not self._is_kept(found):
+            is_no = _is_clearly_wrong(found) and self._was_in_doubt(film, takes)
+            if not self._is_kept(found) and not is_no:
                 continue
             async with step.bench.locks.setdefault(f"films:{video.production_id}", asyncio.Lock()):
                 # Another shot may have looked through it at the same time.
                 now = await step.takes()
+                if not found.good and is_no:
+                    await take_from_here(step, video, self._part, film, order, tool, found)
+                    return True
                 if found.seconds is None or not (
                     overlaps(found, await shown_elsewhere(step, video, mine)) or film.source.item in _harmful(now)
                 ):
@@ -130,8 +134,10 @@ class FilmsHere:
         found = None
         if take.source is None or take.source.item not in _harmful(takes):
             found = await self._looked_at(take.model_copy(update={"made_at": _LAST}), path, takes)
-        is_settled = found is not None and (found.good or _is_clearly_wrong(found))
-        if found is not None and (self._is_kept(found) if take.source is not None else is_settled):
+        is_no = found is not None and _is_clearly_wrong(found)
+        if take.source is not None:
+            is_no = is_no and self._was_in_doubt(film, takes)
+        if found is not None and (found.good or is_no or (take.source is not None and self._is_kept(found))):
             await end_from_here(self._step, take, film.file_sha256, found)
         else:
             if take.source is not None:
@@ -141,12 +147,20 @@ class FilmsHere:
         return True
 
     def is_no_try(self, take: Take) -> bool:
-        """Whether a take says nothing about how well the wish can be met: it only keeps that harm was seen in a film
-        that was here, or another eye than today's was in doubt about it. What was paid for always counts."""
+        """Whether a take says nothing about how well the wish can be met: it only keeps the no to a film that was here,
+        or another eye than today's was in doubt about it. What was paid for always counts."""
         if take.paid or take.source is None:
             return False
         is_from_here = take.job_id is not None and take.job_id.startswith(FROM_HERE)
-        return (is_from_here and has_harm(take)) or self._is_of_another_eye(take)
+        is_no = take.state == "refused" and not is_a_doubt(take.checks, take.reason)
+        return (is_from_here and is_no) or self._is_of_another_eye(take)
+
+    def _was_in_doubt(self, film: Take, takes: Sequence[Take]) -> bool:
+        """Whether this shot, for this very wish, has a take of a film that was refused for nothing but a doubt. Then a
+        clear no is news, since a person could still take it."""
+        wish = (self._part, recipe(self._video, self._part), film.file_sha256)
+        mine = [take for take in takes if (take.part, take.recipe, take.file_sha256) == wish]
+        return any(take.state == "refused" and is_a_doubt(take.checks, take.reason) for take in mine)
 
     def _is_of_another_eye(self, take: Take) -> bool:
         is_in_doubt = take.state == "refused" and is_a_doubt(take.checks, take.reason)

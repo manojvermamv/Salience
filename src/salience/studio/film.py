@@ -331,8 +331,9 @@ class Film:
             told.append(f"{_more(cut_off)}, but not in the part that this video keeps.")
         told.append(other_than_asked([one for one in judged if not one.matches]))
         says = cut_to_a_sentence(" ".join(filter(None, told)))
-        # An eye that would judge none of them has not said no.
-        return verdict_of([_check("shows_what_was_asked", "fail" if judged else "not_checked", says, "eye")])
+        # An eye that would judge none of them has not said no, and neither has one that was only in doubt about some.
+        status = "fail" if judged and not self._in_doubt else "not_checked"
+        return verdict_of([_check("shows_what_was_asked", status, says, "eye")])
 
 
 def _more(scenes: int) -> str:

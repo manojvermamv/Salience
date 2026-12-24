@@ -14,8 +14,8 @@ import pytest
 from salience.studio.bench import Held, Step, Trouble
 from salience.studio.contracts import Check, ShotOrder
 from salience.studio.finish import assembled, edit_list, notes_on_films
-from salience.studio.production import ChooseTake, SetShot, Take
-from salience.studio.shoot import shoot, shots_to_make
+from salience.studio.production import ChangeRefused, ChooseTake, SetShot, Take, apply
+from salience.studio.shoot import may_be_taken, shoot, shots_to_make
 from salience.studio.tools.recorded import says_it_is_drawn
 from support.studio_bench import bench, step
 from support.studio_clips import H264, ffmpeg, needs_ffmpeg
@@ -154,6 +154,34 @@ async def test_a_doubt_goes_with_the_eye_that_had_it(world: Make) -> None:
     here.eye.card = here.eye.card.model_copy(update={"version": "2"})
     take = await shoot(at, "a")
     assert take.state == "ready" and len(here.footage.orders) == fetched
+
+
+@pytest.mark.parametrize("what", ["something else", "drawn"])
+async def test_a_film_that_a_later_eye_turned_down_is_not_offered_as_one_in_doubt(world: Make, what: str) -> None:
+    here = world("long")
+    here.eye.harm = lambda picture: "none" if "preview" in picture.name else "unclear"
+    at = await here.begin()
+    at.a_person_decides = True
+    with pytest.raises(Held, match="Nothing is wrong with"):
+        await shoot(at, "a")
+    (first,) = await at.takes()
+    here.eye.card = here.eye.card.model_copy(update={"version": "2"})
+    here.eye.harm = lambda _: "none"
+    if what == "drawn":
+        here.eye.made = lambda _: "drawn"
+    else:
+        here.eye.sees = lambda *_: False
+    with pytest.raises(Held) as held:
+        await shoot(at, "a")
+    assert "Nothing is wrong with" not in str(held.value)
+    video, takes = await at.video(), await at.takes()
+    assert may_be_taken(video, takes) == [] and [take.state for take in takes] == ["refused"] * 2
+    with pytest.raises(ChangeRefused, match="looked at that clip again turned it down"):
+        apply(video, ChooseTake(take_id=first.take_id), takes)
+    # That look was no try: three films can still be fetched.
+    here.eye.sees, here.eye.made = None, lambda _: "filmed"
+    here.footage.clips += [here.footage.clips[0].with_name(f"{name}.mp4") for name in ("still", "short", "red")]
+    assert item(await shoot(at, "a")) == "red"
 
 
 # --- What says that it is drawn

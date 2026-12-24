@@ -723,6 +723,28 @@ async def test_a_status_is_no_change_to_the_video(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_it_is_told_when_harm_was_seen_in_the_film_of_a_shot(tmp_path: Path) -> None:
+    """The clip stays, also one that a person chose. But whoever says yes to the video has to know."""
+    _, maker, step = await small(tmp_path)
+    await make_all(maker, step.production_id)
+    clips = [take for take in await step.takes() if take.part.startswith("shot:")]
+    await change(step, ChooseTake(take_id=clips[0].take_id))
+    says = "Harm was seen in the film that shot {} is from. Look at the shot again before you say yes."
+    assert not [note for note in (await maker.price(step))["notes"] if "Harm" in note]
+    harm = Check(name="nobody_is_harmed", status="fail", says="It may show someone being hurt.", by="eye")
+    for number, clip in enumerate(clips):
+        seen = {"take_id": f"seen-{number}", "state": "refused", "part": clips[1 - number].part, "checks": (harm,)}
+        step.store._takes[f"seen-{number}"] = clip.model_copy(update=seen)  # type: ignore[attr-defined]
+    plan = await maker.price(step)
+    assert [note for note in plan["notes"] if "Harm" in note] == [says.format(1), says.format(2)]
+    await make_all(maker, step.production_id)
+    render = (await step.store.renders(step.production_id))[-1]
+    told = notes(await step.video(), render.checks)
+    assert says.format(1) in told and says.format(2) in told
+    assert (await step.video()).shots[0].chosen == clips[0].take_id
+
+
+@pytest.mark.asyncio
 async def test_saving_what_is_there_makes_no_revision(tmp_path: Path) -> None:
     store = bench(tmp_path, []).store
     at = Step(bench(tmp_path, [], store=store), (await store.create(production())).production_id)

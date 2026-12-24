@@ -37,12 +37,14 @@ from salience.studio.production import (
     is_only_doubtful,
     recipe,
     line_part,
+    notes_on_harm,
     shot_part,
 )
 from salience.studio.rights import why_not_usable
 from salience.studio.swapped import all_answered, as_planned
 from salience.studio.voices import said_otherwise, told_apart
 
+_HARM_IN_FILM = "harm_in_its_film"  # the name of one that tells of a shot whose film no other shot may use
 MADE = "made_by_a_tool"  # the name of a finding that only tells which clips nobody filmed
 
 # Which findings answer each thing that a goal can require.
@@ -104,6 +106,7 @@ async def inspect(step: Step) -> Render:
                 *_from_the_clips(assembly, made, took, harm_check(_left_to_judge(seen, took))),
                 *_told_who_took(took),
                 *_made_by_tools(made),
+                *(_finding(_HARM_IN_FILM, True, says) for says in notes_on_harm(assembly.video, assembly.takes, takes)),
                 await _characters(step, assembly, path, folder),
                 *await _speech(step, assembly, path, folder),
                 _captions(assembly, next((check for check in render.checks if check.name == DRAWN), None)),
@@ -128,10 +131,11 @@ def why_not_ready(video: Production, checks: Iterable[Check]) -> str | None:
 
 def notes(video: Production, checks: Iterable[Check]) -> list[str]:
     """What a person has to know before they say yes to a video that is ready: whatever failed or could not be checked
-    and did not stop it, what the edit made otherwise than wished, and which clips a tool made."""
+    and did not stop it, what the edit made otherwise than wished, which clips a tool made, and which are from a film with
+    harm in it."""
     required = _required(video)
     decides = {*_ALWAYS, *required, *(part for name in required for part in _ANSWERS[name])}
-    told = (one for one in checks if one.status != "pass" or one.name in (NOTE, MADE))
+    told = (one for one in checks if one.status != "pass" or one.name in (NOTE, MADE, _HARM_IN_FILM))
     return list(dict.fromkeys(one.says for one in told if one.name not in decides))
 
 

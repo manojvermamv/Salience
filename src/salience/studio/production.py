@@ -11,7 +11,7 @@ import hashlib
 import json
 import math
 import unicodedata
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from fractions import Fraction
@@ -408,9 +408,25 @@ def has_harm(take: Take) -> bool:
 
 
 def harm_was_seen(take: Take, takes: Sequence[Take]) -> bool:
-    """Whether harm was seen in the file of a take, by any eye and for whichever part."""
-    same = [one for one in takes if one.file_sha256 is not None and one.file_sha256 == take.file_sha256]
-    return any(has_harm(one) for one in (take, *same))
+    """Whether harm was seen in the file or the film of a take, by any eye and for whichever part."""
+
+    def is_same(other: Take) -> bool:
+        if take.source is not None and other.source is not None and take.source.item == other.source.item:
+            return True
+        return other.file_sha256 is not None and other.file_sha256 == take.file_sha256
+
+    return has_harm(take) or any(has_harm(one) for one in takes if is_same(one))
+
+
+def notes_on_harm(production: Production, used: Mapping[str, Take], takes: Sequence[Take]) -> list[str]:
+    """What whoever says yes has to know of shots whose film turned out to have harm in it. The clip itself was found
+    free of it, or a person took it, so it stays. `used` are the takes by their parts."""
+    parts_ = [(number, used.get(shot_part(shot.shot_id))) for number, shot in enumerate(production.shots, 1)]
+    return [
+        f"Harm was seen in the film that shot {number} is from. Look at the shot again before you say yes."
+        for number, take in parts_
+        if take is not None and harm_was_seen(take, takes)
+    ]
 
 
 def was_turned_down(take: Take, takes: Sequence[Take]) -> bool:
