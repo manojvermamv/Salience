@@ -243,7 +243,7 @@ async def test_doubt_about_a_piece_is_a_persons_question(tmp_path: Path, monkeyp
     # What they leave is all that is still looked for, so a short scene will do.
     one = Film([(5.0, doubt), (5.0, doubt), *[(3.0, doubt | {"look": 90})] * 2, *[(5.0, NO)] * 9])
     found = await judged(tmp_path, monkeypatch, one, decides=True)
-    assert len(found.pieces) == 3 and len(one.asked) <= 16
+    assert len(found.pieces) == 3 and len(one.asked) <= 16 + 3  # a piece that was begun is proved to its end
     # Once those with a doubt fill the shot too, no more than a few others are looked for.
     one = Film([(4.0, doubt)] * 40)
     found = await judged(tmp_path, monkeypatch, one, decides=True)
