@@ -91,11 +91,21 @@ async def test_stop_all_status_and_restart_on_postgres(client: TestClient) -> No
     response = client.post("/v1/base/stop-all", headers=OWNER, json={"workspace_id": wid, "reason": "panic"})
 
     assert response.status_code == 200, response.text
-    assert response.json()["stopped"] == {"goals_stopped": 1, "cycles_stopped": 1, "failures": []}
+    assert response.json()["stopped"] == {
+        "goals_stopped": 1,
+        "cycles_stopped": 1,
+        "failures": [],
+        "work": [
+            {
+                "what": "“gardens”", "state": "stopped", "may_cost_micros": 0, "address": None,
+                "says": "“gardens” was stopped.",
+            }
+        ],
+    }
     assert response.json()["status"]["all_quiet"] is True
     assert _notifications(wid) == [(None, "stopped_all", "Everything in this workspace was stopped by owner: panic.")]
     again = client.post("/v1/base/stop-all", headers=OWNER, json={"workspace_id": wid, "reason": "panic"})
-    assert again.json()["stopped"] == {"goals_stopped": 0, "cycles_stopped": 0, "failures": []}
+    assert again.json()["stopped"] == {"goals_stopped": 0, "cycles_stopped": 0, "failures": [], "work": []}
     assert len(_notifications(wid)) == 1
     assert client.post(f"/v1/base/goals/{goal_id}/cycles", headers=OWNER).status_code == 422
 

@@ -59,6 +59,7 @@ module = [
   "salience.base.*",
   "salience.api.routes.base",
   "salience.api.routes.posts",
+  "salience.api.routes.steady",
   "salience.api.routes.videos",
   "salience.api.routes.watch",
   "salience.sdk.base",

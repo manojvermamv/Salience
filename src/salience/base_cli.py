@@ -7,8 +7,9 @@ import json
 import os
 import shlex
 import unicodedata
-from pathlib import Path
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any, NoReturn, get_args
 
 from pydantic import BaseModel, TypeAdapter
@@ -69,8 +70,19 @@ def add_base_parser(parser: argparse.ArgumentParser) -> None:
     create = goal_commands.add_parser("create")
     _spec_flags(create)
     create.add_argument("--max-cycles", type=int)
+    create.add_argument("--every", help="start a cycle by itself: 1h to 720h, or 1d to 31d")
+    _timetable_flags(create)
     for name in ("show", "cycles", "stop", "start"):
         goal_commands.add_parser(name).add_argument("goal_id")
+    every = goal_commands.add_parser("every", help="have a cycle start by itself every so many hours or days")
+    every.add_argument("goal_id")
+    every.add_argument("every", help="1h to 720h, 1d to 31d, or never")
+    _timetable_flags(every)
+    for name, help in (
+        ("pause", "start no cycle by the timetable for now; what has started goes on"),
+        ("unpause", "let the timetable go on from now"),
+    ):
+        goal_commands.add_parser(name, help=help).add_argument("goal_id")
     mode = goal_commands.add_parser("mode")
     mode.add_argument("goal_id")
     mode.add_argument("mode", choices=MODES)
@@ -107,6 +119,23 @@ def add_base_parser(parser: argparse.ArgumentParser) -> None:
     _post_commands(commands.add_parser("post"))
     commands.add_parser("learned", help="what a goal's results have shown so far").add_argument("goal_id")
 
+    allow = commands.add_parser("allow", help="allow a step of a goal ahead of time, within limits")
+    allow.add_argument("goal_id")
+    allow.add_argument("gate", choices=("create", "publish"))
+    allow.add_argument("--most-micros", type=int, help="the most that one cycle may cost, in millionths of a dollar")
+    allow.add_argument("--times", type=int, required=True, help="how often it may be used")
+    allow.add_argument("--days", type=float, required=True, help="for how long it counts, 90 at most")
+    allow.add_argument("--place", action="append", default=[], dest="places", help="where may be posted (repeatable)")
+    commands.add_parser("allowed", help="what was allowed ahead of time for a goal").add_argument("goal_id")
+    commands.add_parser("take-back", help="end a permission now").add_argument("permission_id")
+    record = commands.add_parser("record")
+    check = record.add_subparsers(dest="record_command", required=True).add_parser(
+        "check", help="whether the record of decisions, payments and posts is as it was written"
+    )
+    check.add_argument("--workspace-id", required=True)
+    check.add_argument("--seq", type=int, help="the number of an entry that you noted, from the log or a notification")
+    check.add_argument("--sha256", help="its hash")
+
     stop_all = commands.add_parser("stop-all")
     stop_all.add_argument("--workspace-id", required=True)
     stop_all.add_argument("--reason", required=True)
@@ -115,6 +144,12 @@ def add_base_parser(parser: argparse.ArgumentParser) -> None:
     reviewer = commands.add_parser("reviewer")
     reviewer_commands = reviewer.add_subparsers(dest="reviewer_command", required=True)
     reviewer_commands.add_parser("add").add_argument("name")
+
+
+def _timetable_flags(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--at", help="with days: the time of day, such as 09:00")
+    parser.add_argument("--time-zone", help="such as Europe/Berlin; without one it is UTC")
+    parser.add_argument("--month-limit-micros", type=int, help="the most that its cycles may cost in a month")
 
 
 def _post_commands(post: argparse.ArgumentParser) -> None:
@@ -225,7 +260,10 @@ def _spec(parsed: argparse.Namespace, fail: Fail) -> dict[str, Any]:
         "max_cycle_spend_micros": parsed.max_cycle_spend_micros,
         "creative_budget_id": parsed.creative_budget_id,
         "approval_ttl_seconds": parsed.approval_ttl_seconds,
-        "max_cycles": getattr(parsed, "max_cycles", None),
+        **{
+            name: getattr(parsed, name, None)
+            for name in ("max_cycles", "every", "at", "time_zone", "month_limit_micros")
+        },
     }
     spec.update({key: value for key, value in optional.items() if value is not None})
     if parsed.person_gates:
@@ -307,6 +345,18 @@ def _dispatch(parsed: argparse.Namespace, client: BaseClient, fail: Fail) -> obj
             return client.goal_cycles(parsed.goal_id)
         if sub == "mode":
             return client.set_mode(parsed.goal_id, parsed.mode)
+        if sub == "every":
+            return client.set_timetable(
+                parsed.goal_id,
+                None if parsed.every == "never" else parsed.every,
+                at=parsed.at,
+                time_zone=parsed.time_zone,
+                month_limit_micros=parsed.month_limit_micros,
+            )
+        if sub == "pause":
+            return client.pause_timetable(parsed.goal_id)
+        if sub == "unpause":
+            return client.unpause_timetable(parsed.goal_id)
         if sub == "stop":
             return client.stop_goal(parsed.goal_id)
         return client.start_goal(parsed.goal_id)
@@ -330,6 +380,21 @@ def _dispatch(parsed: argparse.Namespace, client: BaseClient, fail: Fail) -> obj
             subject_sha256=current.subject_sha256,
             rejected_claim_ids=parsed.reject_claim,
         )
+    if command == "allow":
+        return client.allow(
+            parsed.goal_id,
+            parsed.gate,
+            uses=parsed.times,
+            until=datetime.now(UTC) + timedelta(days=parsed.days),
+            most_micros=parsed.most_micros,
+            places=parsed.places,
+        )
+    if command == "allowed":
+        return client.allowed(parsed.goal_id)
+    if command == "take-back":
+        return client.take_back(parsed.permission_id)
+    if command == "record":
+        return client.check_record(parsed.workspace_id, seq=parsed.seq, sha256=parsed.sha256)
     if command == "tools":
         return client.tools()
     if command == "video":

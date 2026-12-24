@@ -32,7 +32,7 @@ flowchart LR
 ## Current limits
 
 - No user interface; everything goes through the HTTP API and the `content` CLI. Research, briefs, creative runs and publications start only through the base, with one exception: hosted creative project jobs.
-- The AI reviewer is a fixture stand-in that always approves. There are no schedules.
+- The automated reviewer rests on checks of claims, plans and finished videos. Older goals without a video have no such checks, so with real sources a person is asked.
 - A default run ends at a dry-run creative step; real creative runs and publication are disabled.
 - Formal qualification on a target environment has not been run.
 

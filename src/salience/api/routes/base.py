@@ -152,7 +152,24 @@ def _check_goal(runtime: BaseRuntime, spec: GoalSpec) -> None:
 
 
 def _goal_view(goal: Goal) -> dict[str, Any]:
-    return {"goal_id": goal.goal_id, "spec": goal.spec.model_dump(mode="json"), "stopped": goal.stopped}
+    return {
+        "goal_id": goal.goal_id,
+        "spec": goal.spec.model_dump(mode="json"),
+        "stopped": goal.stopped,
+        "next_start_at": _iso(goal.next_start_at),
+        "timetable_paused_reason": goal.timetable_paused_reason,
+        "last_starts": [
+            {"due_at": _iso(one.due_at), "result": one.result, "says": one.says, "cycle_id": one.cycle_id}
+            for one in goal.last_starts
+        ],
+    }
+
+
+def _answers(cycle: Cycle) -> list[str]:
+    """The commands that a held cycle waits for, when it waits for its owner."""
+    if cycle.state != "held" or cycle.hold_cause in ("passing", "needs_setup"):
+        return []
+    return [f"content base cycle {answer} {cycle.cycle_id}" for answer in ("resume", "end")]
 
 
 # Output name -> the cycle data key it is read from, in the order the cycle records them.
@@ -178,6 +195,9 @@ def _cycle_summary(cycle: Cycle) -> dict[str, Any]:
         "state": cycle.state,
         "stage": cycle.stage,
         "pending_approval_id": cycle.pending_approval_id,
+        "hold_cause": cycle.hold_cause,
+        "retry_at": _iso(cycle.retry_at),
+        "answers": _answers(cycle),
         "outputs": {name: data[key] for name, key in _OUTPUT_KEYS.items() if isinstance(data.get(key), str)},
     }
 

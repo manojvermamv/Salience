@@ -264,6 +264,7 @@ def test_a_worker_that_stops_takes_its_word_back(here: Here) -> None:
 
 
 def test_a_video_shows_its_words_shots_takes_and_file(here: Here) -> None:
+    here.pipeline.failed = {"plays": "It stops after a second."}
     cycle = here.run()
     assert set(cycle["outputs"]) >= {"plan_job_id", "production_id", "video_sha256", "creative_job_id"}
     sha = here.keep(MP4)
@@ -275,8 +276,7 @@ def test_a_video_shows_its_words_shots_takes_and_file(here: Here) -> None:
     assert (shot["number"], shot["shot_id"], shot["what"]) == (1, "shot-1", "A robot arm welds a car door")
     assert [(take["take_id"], take["counts"], take["file_sha256"]) for take in shot["takes"]] == [(take_id, True, sha)]
     assert view["file"]["file_sha256"] == cycle["outputs"]["video_sha256"] and view["file"]["is_current"]
-    # Nobody inspected it here, and that is never a pass.
-    assert view["file"]["is_ready"] is False and view["file"]["why_not"]
+    assert view["file"]["is_ready"] is False and "It stops after a second." in view["file"]["why_not"]
     assert view["earlier_files"] == [] and view["spent_micros"] == 0
 
 

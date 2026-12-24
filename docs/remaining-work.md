@@ -5,8 +5,7 @@ Not built or not proven yet. Each item is something a developer can pick up.
 ## Not built
 
 - [ ] A user interface. Everything goes through the API and CLI.
-- [ ] A real AI reviewer. The fixture stand-in always approves (`ai:fixture-approver`); connect a real one before offering `autonomous` outside a fixture.
-- [ ] Base schedules (recurring cycles). The base has none; recurring runs need a design on top of goals and cycles.
+- [ ] Checks for the older creative and publishing steps, which work without a video. A person is asked there, except in the offline fixture.
 - [ ] Starting a cycle from an existing brief or package. One-off runs and goals always start at research.
 - [ ] Paging for `GET /v1/base/goals` and `GET /v1/base/goals/{id}/cycles`.
 - [ ] Merge the P0 v4 goal system with the base. The signed-identity P0 app keeps its frozen legacy routers.

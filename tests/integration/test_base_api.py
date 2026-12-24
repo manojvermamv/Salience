@@ -410,7 +410,17 @@ def test_stop_all_route_owner_only(client: TestClient) -> None:
 
     assert response.status_code == 200, response.text
     body = response.json()
-    assert body["stopped"] == {"goals_stopped": 1, "cycles_stopped": 1, "failures": []}
+    assert body["stopped"] == {
+        "goals_stopped": 1,
+        "cycles_stopped": 1,
+        "failures": [],
+        "work": [
+            {
+                "what": "“n”", "state": "stopped", "may_cost_micros": 0, "address": None,
+                "says": "“n” was stopped.",
+            }
+        ],
+    }
     assert body["status"] == {
         "counts": {"stopped": 1},
         "working": [],
@@ -419,6 +429,8 @@ def test_stop_all_route_owner_only(client: TestClient) -> None:
         "all_quiet": True,
         "posts": [],
         "posts_note": None,
+        "held_by_cause": {},
+        "work": [],
     }
     assert client.get(f"/v1/base/cycles/{cycle['cycle_id']}", headers=OWNER).json()["state"] == "stopped"
     assert client.get(f"/v1/base/approvals/{approval_id}", headers=OWNER).json()["status"] == "cancelled"
@@ -429,7 +441,7 @@ def test_stop_all_route_owner_only(client: TestClient) -> None:
         (None, "Everything in this workspace was stopped by owner: the bill looked wrong.")
     ]
     again = client.post("/v1/base/stop-all", headers=OWNER, json=STOP_ALL).json()
-    assert again["stopped"] == {"goals_stopped": 0, "cycles_stopped": 0, "failures": []}
+    assert again["stopped"] == {"goals_stopped": 0, "cycles_stopped": 0, "failures": [], "work": []}
 
 
 def test_status_route_for_reviewer(client: TestClient) -> None:
@@ -456,6 +468,8 @@ def test_status_route_for_reviewer(client: TestClient) -> None:
         "all_quiet": False,
         "posts": [],
         "posts_note": None,
+        "held_by_cause": {},
+        "work": [],
     }
     assert client.get(f"/v1/base/status?workspace_id={WS}").status_code == 401
     assert client.get("/v1/base/status?workspace_id=abc", headers=OWNER).status_code == 422
