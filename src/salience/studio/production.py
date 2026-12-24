@@ -46,6 +46,7 @@ TakeState = Literal["starting", "working", "ready", "refused", "failed", "cancel
 Phrase = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
 Search = Annotated[tuple[Phrase, ...], Field(max_length=6)]
 Wanted = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=400)]
+IN_DOUBT = "scenes_in_doubt"  # the finding that scenes of a film were left out for a doubt about harm
 NOBODY_IS_HARMED = "nobody_is_harmed"  # the check of whether a clip has anything that must not be shown
 HARM_IN_DOUBT = "It cannot be ruled out that someone is hurt in it, or that it shows something shocking."
 FROM_HERE = "kept-"  # how the job number of a take begins that no tool was asked for, as its film was here already
@@ -431,6 +432,12 @@ def waiting_for_a_word(production: Production, part: str, takes: Sequence[Take])
         if not any(other.part != take.part and show_the_same(other, take) for other in (*there, *offered)):
             offered.append(take)
     return [take for take in offered if take.part == part]
+
+
+def has_doubt(take: Take) -> bool:
+    """Whether a clip was refused though it, or more of its film, could do but for a doubt about harm."""
+    is_some = any(check.name == IN_DOUBT for check in take.checks)
+    return take.state == "refused" and (is_some or is_a_doubt(take.checks, take.reason))
 
 
 def is_a_doubt(checks: Sequence[Check], reason: str | None) -> bool:

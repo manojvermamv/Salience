@@ -73,6 +73,38 @@ def _words(wanted: str) -> list[str]:
     return [word for word in re.findall(r"[^\W\d_]+", wanted) if word.casefold() not in _SMALL_WORDS]
 
 
+def names_the_wish(title: str, wanted: str) -> bool:
+    """Whether a film's own title shares at least two telling words with what is wished for, in whatever form they have:
+    "sewing blankets" and "sews a blanket". One is often chance, and a place or a body says nothing of what is seen."""
+    words = _words(wanted)
+    # In a sentence a capital means a name, such as that of a place. Where most words have one, it means nothing.
+    is_sentence = sum(word[0].isupper() for word in words) <= len(words) / 2
+    names = {_stem(word) for word in words[1:] if word[0].isupper() and is_sentence}
+    telling = {_stem(word) for word in words if len(word) > 2} - names - _NOT_TELLING
+    return len(telling & {_stem(word) for word in _words(title)}) >= 2
+
+
+def _stem(word: str) -> str:
+    """An English word without its ending: "sew" of "sewing", "sews" and "sewed"."""
+    word = word.casefold()
+    for ending in ("ing", "ed", "es", "s"):
+        if word.endswith(ending) and len(word) - len(ending) > 2:
+            word = word.removesuffix(ending)
+            break
+    word = word.removesuffix("e")
+    return word[:-1] if len(word) > 3 and word[-1] == word[-2] else word
+
+
+# Words that many titles have, whatever is seen, and places and bodies that are not always written as names.
+_NOT_TELLING = frozenset(
+    _stem(word)
+    for word in (
+        "person people man men woman women someone somebody work working video film footage clip scene shot show "
+        "new look make use first world nasa esa jaxa jpl iss space earth moon mars"
+    ).split()
+)
+
+
 def shortened(text: str, most: int) -> str:
     """At most so many characters, ending with a whole word."""
     text = " ".join(text.split())

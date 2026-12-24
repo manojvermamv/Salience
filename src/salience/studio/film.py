@@ -19,7 +19,7 @@ from salience.studio.contracts import Check
 from salience.studio.edit.measure import change, check_clip, looks
 from salience.studio.eyes import MOST_FOR_A_SHOT, NoMoreLooks, Seen, harm_check, other_than_asked
 from salience.studio.jobs import cut_to_a_sentence
-from salience.studio.production import Framing, Piece, is_a_doubt
+from salience.studio.production import IN_DOUBT, Framing, Piece, is_a_doubt
 from salience.studio.proving import Crops, Focus, Wish, prove_stretch, verdict_of, wrong_with
 from salience.studio.takes import Verdict
 
@@ -411,7 +411,11 @@ class Film:
         # doubt has not said no, and a limit says nothing about the rest of the film.
         is_else = any(one.is_wrong or one.made == "drawn" for one in judged)
         status = "fail" if is_else and not self._in_doubt and not self._gives_up else "not_checked"
-        return verdict_of([_check("shows_what_was_asked", status, says, "eye")])
+        found = verdict_of([_check("shows_what_was_asked", status, says, "eye")])
+        if not doubts:
+            return found
+        more = _check(IN_DOUBT, "not_checked", "Harm could not be ruled out in scenes that show it.", "eye")
+        return replace(found, checks=(*found.checks, more))
 
 
 def _more(scenes: int) -> str:

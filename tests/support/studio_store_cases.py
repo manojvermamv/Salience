@@ -987,7 +987,7 @@ class MoneyCases:
         video = await world.video(limit_micros=DOLLAR)
         first, _ = await claim(world, video, micros=300_000)
         await world.end_run(dry=dry)
-        with pytest.raises(NotEnoughLeft, match="dry run" if dry else "has been stopped"):
+        with pytest.raises(NotEnoughLeft, match="may spend nothing" if dry else "has been stopped"):
             await claim(world, video, CHECK, micros=300_000)
         assert await world.store.takes(video.production_id) == (first,)
         assert await world.committed(video) == 300_000
