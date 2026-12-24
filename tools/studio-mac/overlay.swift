@@ -27,23 +27,21 @@ struct Lettered {
   }
 }
 
-/// Everything written in a picture. That it cannot be read is not the same as that nothing is written. The neural
-/// engine now and then fails for the whole life of a program, and then the processor does the same work.
+/// Everything written in a picture. That it cannot be read is not the same as that nothing is written.
+///
+/// Always on the processor. The neural engine takes as long to get ready, and now and then it fails for the whole life of
+/// a program, and then the processor fails in that program too. Once ready, both take a tenth of a second.
 func lettering(in image: CGImage) throws -> [VNRecognizedTextObservation] {
-  func read(onProcessor: Bool) throws -> [VNRecognizedTextObservation] {
-    let request = VNRecognizeTextRequest()
-    request.recognitionLevel = .accurate
-    request.automaticallyDetectsLanguage = true
-    if onProcessor {
-      for (stage, devices) in try request.supportedComputeStageDevices {
-        for case .cpu(let processor) in devices { request.setComputeDevice(.cpu(processor), for: stage) }
-      }
+  let request = VNRecognizeTextRequest()
+  request.recognitionLevel = .accurate
+  request.automaticallyDetectsLanguage = true
+  do {
+    for (stage, devices) in try request.supportedComputeStageDevices {
+      for case .cpu(let processor) in devices { request.setComputeDevice(.cpu(processor), for: stage) }
     }
     try VNImageRequestHandler(cgImage: image).perform([request])
     return request.results ?? []
-  }
-  do { return try read(onProcessor: false) } catch { note(error) }
-  do { return try read(onProcessor: true) } catch {
+  } catch {
     note(error)
     throw Refusal("This Mac could not look for writing in a picture.", again: .later)
   }

@@ -52,7 +52,7 @@ struct Eye: StudioTool {
   static let mostQuestions = 16
 
   func card() async -> ToolCard {
-    ToolCard(tool_id: "mac-eye", version: "2", name: "The Mac's own eye", ability: "eye")
+    ToolCard(tool_id: "mac-eye", version: "3", name: "The Mac's own eye", ability: "eye")
   }
 
   func obstacle() async -> Refusal? { modelObstacle() }
@@ -79,12 +79,15 @@ struct Eye: StudioTool {
     var seen: [Seen] = []
     var origins: [Origin] = []
     var busy = 0
+    var unread: (any Error)?
     for picture in order.pictures {
       // Writing is not part of what happens in a picture, and the model believes it: under "A welder at work" it saw
       // a welder on an empty card.
       let whole = try load(picture.path, width: settings.width)
-      guard let image = try? withoutWriting(whole) else {
+      let image: CGImage
+      do { image = try withoutWriting(whole) } catch {
         busy += 1
+        unread = error
         seen.append(
           Seen(shows: "", matches: false, judged: false, harm: .unclear, focus: focus(in: whole), same: nil))
         continue
@@ -103,6 +106,7 @@ struct Eye: StudioTool {
     }
     // Asked again, a busy model can still answer; one that declines will not.
     if busy == seen.count {
+      if let unread { throw unread }
       throw Refusal("The model on this Mac is too busy to look at the pictures now.", again: .later)
     }
     let isUnclear = origins.isEmpty || origins.contains(.unclear)
@@ -115,8 +119,9 @@ struct Eye: StudioTool {
 /// in the picture: the word on a boy's shirt stayed where it was in all three.
 private func overlay(in clip: Clip?, or pictures: [PictureFile]) async -> Overlay {
   let images = await clip?.pictures(8) ?? pictures.compactMap { try? load($0.path, width: 1280) }
-  // Reading takes a moment, but up to 11 seconds a picture when the neural engine fails, and the questions need that
-  // time.
+  // The first reading can take most of a minute: macOS throws away what it once got ready, whenever it likes.
+  if let first = images.first { _ = try? lettering(in: first) }
+  // After that it takes a moment, but on a busy Mac longer, and the questions need that time.
   let end = ContinuousClock.now + .seconds(30)
   var read: [Lettered] = []
   for image in images {
