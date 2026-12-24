@@ -150,7 +150,7 @@ async def test_video_run_whose_research_finds_nothing_says_so() -> None:
         await drive(stack.runtime, cycle_id)
         cycle = (await stack.http.get(f"/v1/base/cycles/{cycle_id}")).json()
         summaries = [entry["summary"] for entry in cycle["timeline"]]
-        assert (cycle["state"], cycle["stage"]) == ("held", "research"), summaries[-1]
+        assert (cycle["state"], cycle["stage"]) == ("ended_empty", "research"), summaries[-1]
         assert summaries[-1] == NO_FINDINGS
         research = (await stack.http.get(f"/v1/intelligence/runs/{cycle['outputs']['research_job_id']}")).json()
         assert research["state"] == "denied"
@@ -189,7 +189,11 @@ async def test_video_run_whose_research_fetch_fails_is_held_at_once_with_the_cau
         first = cycle["outputs"]["research_job_id"]
         research = (await stack.http.get(f"/v1/intelligence/runs/{first}")).json()
         assert research["state"] == "failed"
-        assert research["output"] == {"denial_reason": "source request failed with HTTP 403"}
+        # The code came through Temporal, so the owner is told what has to be set up.
+        assert research["output"] == {
+            "denial_reason": "source request failed with HTTP 403", "failure_code": "feeds_not_usable",
+        }
+        assert cycle["hold_cause"] == "needs_setup"
 
         # The failed run has ended, so resume starts a new research attempt.
         resumed = await stack.http.post(f"/v1/base/cycles/{cycle_id}/resume")
@@ -438,10 +442,15 @@ async def test_research_with_no_source_to_use_is_held_and_stores_nothing(
     async with base_stack(NICHE, feed, judge(tmp_path)) as stack:
         cycle = await _edge_cycle(stack)
 
-        assert (cycle["state"], cycle["stage"]) == ("held", "research"), cycle["timeline"][-1]["summary"]
-        assert cycle["timeline"][-1]["summary"] == sentence
-        assert cycle["timeline"][-1]["detail"] == {
-            "state": "held",
+        # A check that failed may work later and a missing one can be set up. Otherwise there is nothing to work with.
+        cause = {"check_unavailable": "passing", "no_judge": "needs_setup"}.get(outcome)
+        state = "held" if cause else "ended_empty"
+        assert (cycle["state"], cycle["stage"]) == (state, "research"), cycle["timeline"][-1]["summary"]
+        assert cycle["hold_cause"] == cause
+        told = [entry for entry in cycle["timeline"] if entry["kind"] == state]
+        assert told[-1]["summary"] == sentence
+        assert told[-1]["detail"] == {
+            "state": state,
             "stage": "research",
             "reason": code,
             "outcome": outcome,
@@ -458,13 +467,16 @@ async def test_research_with_no_source_to_use_is_held_and_stores_nothing(
         research = (await stack.http.get(f"/v1/intelligence/runs/{first}")).json()
         assert (research["state"], research["output"]["denial_reason"]) == ("denied", code)
 
+        if cause is None:
+            assert await asyncio.to_thread(_stored, stack.program_id) == ([], [])
+            return
         # The refused run has ended, so a resume researches again; nothing has changed, so neither does the answer.
         resumed = await stack.http.post(f"/v1/base/cycles/{cycle['cycle_id']}/resume")
         assert resumed.status_code == 200, resumed.text
         await drive(stack.runtime, cycle["cycle_id"])
         cycle = (await stack.http.get(f"/v1/base/cycles/{cycle['cycle_id']}")).json()
         assert (cycle["state"], cycle["stage"]) == ("held", "research")
-        assert cycle["timeline"][-1]["summary"] == sentence
+        assert [entry["summary"] for entry in cycle["timeline"]].count(sentence) == 2
         assert cycle["outputs"]["research_job_id"] != first
         assert await asyncio.to_thread(_intelligence_jobs, stack.program_id) == 2
         assert await asyncio.to_thread(_stored, stack.program_id) == ([], [])
@@ -492,7 +504,7 @@ async def test_a_goal_without_a_video_intent_is_held_when_no_source_is_about_its
     async with base_stack(NICHE, _fixed_feed(ADVANTAGE, KNIFE), _scripted_judge(tmp_path)) as stack:
         cycle = await _edge_cycle(stack, video=False)
 
-        assert (cycle["state"], cycle["stage"]) == ("held", "research"), cycle["timeline"][-1]["summary"]
+        assert (cycle["state"], cycle["stage"]) == ("ended_empty", "research"), cycle["timeline"][-1]["summary"]
         assert cycle["timeline"][-1]["summary"] == NONE_ABOUT_TOPIC
         assert cycle["timeline"][-1]["detail"]["reason"] == "research_none_about_topic"
         assert await asyncio.to_thread(_stored, stack.program_id) == ([], [])
@@ -604,7 +616,7 @@ async def test_a_claim_turned_down_before_sources_were_judged_stays_turned_down(
         # Neither a person nor the automated reviewer is asked about the same headline again.
         for mode in ("approval", "draft"):
             cycle = await _edge_cycle(stack, video=False, mode=mode)
-            assert (cycle["state"], cycle["stage"]) == ("held", "evidence_gate"), cycle["timeline"][-1]["summary"]
+            assert (cycle["state"], cycle["stage"]) == ("ended_empty", "evidence_gate"), cycle["timeline"][-1]
             assert cycle["timeline"][-1]["summary"] == "Every claim this cycle's research found was turned down."
             assert await stack.runtime.store.list_approvals(cycle_id=cycle["cycle_id"]) == []
         assert await asyncio.to_thread(_claim_statuses, stack.program_id) == {claim["claim_id"]: "rejected"}
