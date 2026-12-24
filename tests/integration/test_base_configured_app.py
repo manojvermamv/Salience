@@ -88,3 +88,18 @@ def test_runner_task_starts_once_and_is_cancelled_on_shutdown(monkeypatch) -> No
         task = app.state.base_runner_task
         assert isinstance(task, asyncio.Task) and not task.done()
     assert task.cancelled()
+
+
+def test_the_configured_app_has_a_studio_only_with_tools(monkeypatch, tmp_path) -> None:
+    configure(monkeypatch, "false")
+    monkeypatch.delenv("STUDIO_TOOLS", raising=False)
+    assert create_configured_app().state.base.studio is None
+    # A tool that is not there keeps nobody from the rest of the API, and is told when the tools are asked for.
+    monkeypatch.setenv("STUDIO_TOOLS", str(tmp_path / "no-such-tool"))
+    monkeypatch.setenv("STUDIO_FILES_DIR", str(tmp_path / "studio"))
+    with TestClient(create_configured_app()) as client:
+        assert client.get("/v1/base/approvals", headers=OWNER).status_code == 200
+        answer = client.get("/v1/base/tools", headers=OWNER)
+        assert answer.status_code == 503 and answer.json()["detail"].endswith(".")
+        unknown = client.get(f"/v1/base/videos/{uuid4()}", headers=OWNER)
+        assert (unknown.status_code, unknown.json()["detail"]) == (404, "Not found.")

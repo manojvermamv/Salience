@@ -552,6 +552,38 @@ async def test_workspace_without_goals_is_refused_not_reported_quiet() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_tick_during_stop_all_keeps_the_owners_reason(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The tick may end a cycle first, since its goal is stopped already."""
+    env = build()
+    goal_id = await goal(env, "gardens", **SPENDING)
+    cycle = await making_the_video(env, goal_id)
+    stop_goal = env.orch.stop_goal
+
+    async def then_tick(*args: Any, **kwargs: Any) -> Any:
+        stopped = await stop_goal(*args, **kwargs)
+        await env.orch.tick()
+        return stopped
+
+    monkeypatch.setattr(env.orch, "stop_goal", then_tick)
+    notes_before = len(await env.store.list_notifications())
+
+    result = await env.panic.stop_all(WS, OWNER, "the bill looked wrong")
+
+    assert result == StopAllResult(goals_stopped=1, cycles_stopped=1, failures=[])
+    timeline = [e.summary for e in await env.store.list_events(cycle.cycle_id)]
+    assert timeline[-2:] == [
+        "The owner stopped everything in this workspace: the bill looked wrong.",
+        "The creative step was asked to stop.",
+    ]
+    assert [n.summary for n in (await env.store.list_notifications())[notes_before:]] == [STOPPED_ALL]
+
+    # The reason belongs to that stop only.
+    monkeypatch.undo()
+    await env.orch.stop_goal(goal_id, OWNER)
+    assert env.orch._stop_lines == {}
+
+
+@pytest.mark.asyncio
 async def test_stop_all_stops_every_goal_before_ending_cycles() -> None:
     env = build()
     first = await goal(env, "first", **SPENDING)

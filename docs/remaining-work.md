@@ -18,11 +18,15 @@ Not built or not proven yet. Each item is something a developer can pick up.
 - [ ] Spend line is shown only after a successful creative step; show it when a spending step fails, is refused or is stopped.
 - [ ] Money display uses floats and a hard-coded $; use Decimal and the budget currency before real spending.
 - [ ] Production plan from a video intent on offline sources. Offline fixture sources propose no claims for a video intent, so the cycle is held at the brief and never reaches the creative step that returns the plan.
+- [ ] Videos: connect posting. A yes at the publish gate ends with "Posting is not connected yet; the video is saved."
+- [ ] Videos: delete kept clips that nothing needs any more. Each can be 150 MB.
 - [ ] A brief reused because its verified claims did not change keeps its first-written prohibited claims and claim review queue; only its required claims are guaranteed current.
 - [ ] Idempotency key for one-off runs (a retried `content base run` after a timeout creates a second run).
 
 ## Not proven
 
+- [ ] Videos: prove whole cycles on the real stack, unattended and with a person ([videos](dev/base-contract.md#videos)). Tests use stand-in tools.
+- [ ] Videos: a real paid tool with the owner's own account. Only stand-ins have been used.
 - [ ] Real creative runs. The fixture API refuses non-dry-run creative work without an explicitly enabled worker policy, so a goal with a spending limit above zero parks.
 - [ ] The publish gate and publication stage against the live local stack. They are covered only by tests with stand-in stages and a database test of the approval row.
 - [ ] Evidence quality: the stand-in reviewer approves every claim it is shown, and `confirmed` rests on a small model that still takes some plans, fears and hearsay for facts ([what it means](dev/base-contract.md#claims-from-articles-that-were-read)).

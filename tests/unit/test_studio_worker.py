@@ -2,18 +2,23 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import os
 import re
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 from temporalio import activity
 
+from salience.base.store import utcnow
+from salience.base.studio import configured_studio
 from salience.config import ConfigurationError, Settings
+from salience.studio.router import InMemoryRests
 from salience.workflows import video
-from salience.workflows.worker import open_studio
+from salience.workflows.worker import open_studio, telling_tools
 from support.studio_clips import needs_ffmpeg
 from support.studio_tools import write_program
 
@@ -31,6 +36,7 @@ def settings(**values: str) -> Settings:
 def test_without_tools_there_is_no_studio() -> None:
     assert (settings().studio_tools, settings().studio_files_dir) == ((), None)
     assert settings(STUDIO_TOOLS=" , ").studio_tools == ()
+    assert settings(STUDIO_TOOLS=" none ").studio_tools == ()
 
 
 def test_tools_are_listed_in_order_and_need_a_folder(tmp_path: Path) -> None:
@@ -60,6 +66,25 @@ async def test_every_listed_tool_is_opened_with_its_own_key(tmp_path: Path) -> N
     assert toolbox.get("wikimedia-footage").card.free
     assert studio.maker.bench.files.root == tmp_path / "studio" / "files"
     await toolbox.aclose()
+
+
+@needs_ffmpeg
+@pytest.mark.asyncio
+async def test_a_worker_tells_the_api_which_of_its_tools_work(tmp_path: Path) -> None:
+    given = settings(STUDIO_TOOLS=str(write_program(tmp_path, VOICE)), STUDIO_FILES_DIR=str(tmp_path / "studio"))
+    with_the_key = {"PATH": os.environ["PATH"], "MY_VOICE_KEY": "secret-value"}
+    worker = await open_studio(given, with_the_key)
+    assert worker is not None
+    worker.maker.bench = replace(worker.maker.bench, rests=InMemoryRests(utcnow))
+    api = configured_studio("postgresql://nowhere/none", given.studio_tools, given.studio_files_dir)
+    assert api is not None
+    async with telling_tools(given, worker, with_the_key):
+        async with asyncio.timeout(20):
+            while not (tmp_path / "studio" / "tools.json").exists():
+                await asyncio.sleep(0.05)
+        (tool,) = await api.tools.states()
+    assert (tool["tool_id"], tool["works"], tool["why_not"]) == ("my-voice", True, None)
+    await worker.maker.bench.toolbox.aclose()
 
 
 @needs_ffmpeg

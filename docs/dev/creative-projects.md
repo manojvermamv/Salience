@@ -183,6 +183,8 @@ Personal generation stays disabled: preflight reports `isolation_blocked`, and t
 
 ## 10. Structured video intent and local render
 
+This section is about a stack without tools that make videos. Start the Mac stack with `STUDIO_TOOLS=none` to follow it there. With the tools and with footage (`SALIENCE_DEV_LIVE_STUDIO=1`) the same command ends in a finished video, and with the tools but without footage the cycle is held at the brief step: see [videos](base-contract.md#videos).
+
 On the effects-disabled fixture, send the topic as `niche` (1-160 characters) plus a separate `VideoIntent@v1` (see [video-intent.json](../../examples/video-intent.json) and [video_intent.py](../../src/salience/intelligence/video_intent.py)) through a one-off base run. It needs the owner token (`CONTROL_PLANE_TOKEN`); see [api.md](api.md) for URL and token and the [base contract](base-contract.md#driving-the-base-from-the-command-line) for the commands.
 
 ```bash

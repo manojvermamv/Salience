@@ -201,6 +201,11 @@ class CanonicalJobStore:
         """See to it that a run whose workflow is not there cannot begin any more."""
         await asyncio.to_thread(self._end_video_run_as, "cancelled", workflow_id)
 
+    async def end_lost_video_run(self, workflow_id: str) -> None:
+        """End the job of a run whose workflow is gone and never told its end, also one that was being stopped. Only
+        for a caller who has made sure that no such workflow is running."""
+        await asyncio.to_thread(self._end_video_run_as, "cancelled", workflow_id, ("queued", "running", "stopping"))
+
     async def mark_video_run_ending(self, run: CanonicalRun) -> None:
         """From here on the studio's store claims nothing for this run. Its state is told once it has ended."""
         await asyncio.to_thread(self._end_video_run_as, "stopping", run.workflow_run_id)
@@ -791,14 +796,17 @@ class CanonicalJobStore:
             )
             return "over" if cursor.fetchone() is None else "begun"
 
-    def _end_video_run_as(self, state: str, workflow_id: str) -> None:
+    def _end_video_run_as(
+        self, state: str, workflow_id: str, among: tuple[str, ...] = ("queued", "running")
+    ) -> None:
         with self._connect() as connection, connection.cursor() as cursor:
             cursor.execute(
                 """
                 UPDATE jobs SET state = %s
-                WHERE workflow_run_id = %s AND job_type = 'video_production' AND state IN ('queued', 'running')
+                WHERE workflow_run_id = %s AND job_type = 'video_production' AND state = ANY(%s)
+                  AND output_payload IS NULL
                 """,
-                (state, workflow_id),
+                (state, workflow_id, list(among)),
             )
 
     def _create_publication_run(

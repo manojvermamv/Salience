@@ -1,7 +1,9 @@
 """Typed client for the base contract (`/v1/base`). Every method maps to one route."""
 
+import hashlib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Literal, TypeVar
 from urllib.parse import quote
 
@@ -18,6 +20,7 @@ from salience.base.contracts import (
     RunRequest,
     Stage,
 )
+from salience.sdk.saving import Saving
 
 
 class _View(BaseModel):
@@ -69,6 +72,64 @@ class ApprovalView(_View):
     expires_at: str | None = None
     decided_by: str | None = None
     reason: str | None = None
+
+
+class ToolView(_View):
+    """A tool that makes or judges parts of videos."""
+
+    tool_id: str
+    name: str
+    ability: str
+    free: bool
+    works: bool
+    why_not: str | None = None
+    checked_at: str | None = None  # when the worker found this out
+
+
+class VideoFileView(_View):
+    """A finished file. `is_current` is False when the video was changed since."""
+
+    file_sha256: str
+    revision: int
+    is_current: bool
+    is_ready: bool
+    why_not: str | None = None
+    seconds: float
+    made_at: str
+    has_captions: bool
+    credits: list[str] = Field(default_factory=list)
+    notes: list[str] = Field(default_factory=list)
+    checks: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class VideoView(_View):
+    production_id: str
+    cycle_id: str | None = None
+    revision: int
+    topic: str
+    headline: str
+    seconds: int
+    settings: dict[str, Any] = Field(default_factory=dict)
+    doing: str = ""
+    progress_at: str | None = None
+    lines: list[dict[str, Any]] = Field(default_factory=list)
+    shots: list[dict[str, Any]] = Field(default_factory=list)
+    music: dict[str, Any] | None = None
+    other_takes: list[dict[str, Any]] = Field(default_factory=list)
+    spent_micros: int = 0
+    may_be_taken: list[dict[str, Any]] = Field(default_factory=list)
+    file: VideoFileView | None = None
+    earlier_files: list[dict[str, Any]] = Field(default_factory=list)
+    changes: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class VideoChangedView(_View):
+    video: VideoView
+    cycle: CycleView
+
+
+class KeptFileView(_View):
+    sha256: str
 
 
 class StopAllResult(_View):
@@ -153,12 +214,19 @@ def _body(spec: BaseModel | Mapping[str, Any]) -> dict[str, Any]:
     return spec.model_dump(mode="json") if isinstance(spec, BaseModel) else dict(spec)
 
 
+def _of(sha256: str | None) -> dict[str, str] | None:
+    return {"sha256": sha256} if sha256 else None
+
+
 def _segment(value: str) -> str:
     """A path id, quoted so it stays one path segment whatever it holds."""
     return quote(value, safe="")
 
 
 UNREADABLE_REPLY = "The API answered but the reply could not be read; check content base status."
+
+# Nothing was sent, so nothing was applied.
+_NOT_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.UnsupportedProtocol)
 
 T = TypeVar("T")
 _GOAL: TypeAdapter[GoalView] = TypeAdapter(GoalView)
@@ -171,6 +239,10 @@ _APPROVALS: TypeAdapter[list[ApprovalView]] = TypeAdapter(list[ApprovalView])
 _STOP_ALL: TypeAdapter[StopAllView] = TypeAdapter(StopAllView)
 _STATUS: TypeAdapter[StatusView] = TypeAdapter(StatusView)
 _NOTIFICATIONS: TypeAdapter[list[NotificationView]] = TypeAdapter(list[NotificationView])
+_TOOLS: TypeAdapter[list[ToolView]] = TypeAdapter(list[ToolView])
+_VIDEO: TypeAdapter[VideoView] = TypeAdapter(VideoView)
+_VIDEO_CHANGED: TypeAdapter[VideoChangedView] = TypeAdapter(VideoChangedView)
+_KEPT_FILE: TypeAdapter[KeptFileView] = TypeAdapter(KeptFileView)
 _REVIEWER: TypeAdapter[ReviewerView] = TypeAdapter(ReviewerView)
 
 
@@ -188,18 +260,26 @@ class BaseClient:
     token: str
 
     def _request(
-        self, method: str, path: str, *, body: Any = None, params: dict[str, str] | None = None
+        self,
+        method: str,
+        path: str,
+        *,
+        body: Any = None,
+        content: bytes | None = None,
+        params: dict[str, str] | None = None,
+        timeout: float = 30,
     ) -> httpx.Response:
-        kwargs: dict[str, Any] = {"headers": {"Authorization": f"Bearer {self.token}"}, "timeout": 30}
+        kwargs: dict[str, Any] = {"headers": {"Authorization": f"Bearer {self.token}"}, "timeout": timeout}
         if body is not None:
             kwargs["json"] = body
+        if content is not None:
+            kwargs["content"] = content
         if params:
             kwargs["params"] = params
         try:
-            response = httpx.request(method, f"{self.base_url.rstrip('/')}/v1/base{path}", **kwargs)
-        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.UnsupportedProtocol) as error:
-            # Nothing was sent, so nothing was applied.
-            raise BaseApiError(0, f"Could not reach the Salience API at {self.base_url}.") from error
+            response = httpx.request(method, self._address(path), **kwargs)
+        except _NOT_SENT as error:
+            raise self._unreachable() from error
         except httpx.HTTPError as error:
             # The request may have reached the API; only its answer was lost.
             raise BaseApiError(
@@ -210,6 +290,12 @@ class BaseClient:
         if not 200 <= response.status_code < 300:
             raise BaseApiError(response.status_code, _detail_message(response))
         return response
+
+    def _address(self, path: str) -> str:
+        return f"{self.base_url.rstrip('/')}/v1/base{path}"
+
+    def _unreachable(self) -> BaseApiError:
+        return BaseApiError(0, f"Could not reach the Salience API at {self.base_url}.")
 
     def create_goal(self, spec: GoalSpec | Mapping[str, Any]) -> GoalView:
         return _parse(self._request("POST", "/goals", body=_body(spec)), _GOAL)
@@ -284,6 +370,70 @@ class BaseClient:
 
     def notifications(self) -> list[NotificationView]:
         return _parse(self._request("GET", "/notifications"), _NOTIFICATIONS)
+
+    def tools(self) -> list[ToolView]:
+        """What the worker says of its tools."""
+        return _parse(self._request("GET", "/tools"), _TOOLS)
+
+    def get_video(self, production_id: str) -> VideoView:
+        return _parse(self._request("GET", f"/videos/{_segment(production_id)}"), _VIDEO)
+
+    def change_video(
+        self, production_id: str, *, expected_revision: int, changes: Sequence[BaseModel | Mapping[str, Any]]
+    ) -> VideoChangedView:
+        body = {
+            "expected_revision": expected_revision,
+            "changes": [
+                one.model_dump(mode="json", exclude_none=True) if isinstance(one, BaseModel) else dict(one)
+                for one in changes
+            ],
+        }
+        return _parse(
+            self._request("POST", f"/videos/{_segment(production_id)}/changes", body=body), _VIDEO_CHANGED
+        )
+
+    def video_credits(self, production_id: str, *, sha256: str | None = None) -> str:
+        """Of the newest finished file, or of the one with this hash."""
+        return self._request("GET", f"/videos/{_segment(production_id)}/credits", params=_of(sha256)).text
+
+    def video_captions(self, production_id: str, *, sha256: str | None = None) -> str:
+        return self._request("GET", f"/videos/{_segment(production_id)}/captions", params=_of(sha256)).text
+
+    def fetch_video_file(self, production_id: str, sha256: str, into: Path) -> None:
+        """Write a file of this video into one that is there. Raises BaseApiError when its hash is another."""
+        digest = hashlib.sha256()
+        try:
+            with httpx.stream(
+                "GET",
+                self._address(f"/videos/{_segment(production_id)}/file"),
+                headers={"Authorization": f"Bearer {self.token}"},
+                params={"sha256": sha256},
+                timeout=60,
+            ) as response:
+                if response.status_code != 200:
+                    response.read()
+                    raise BaseApiError(response.status_code, _detail_message(response))
+                with into.open("wb") as file:
+                    for chunk in response.iter_bytes():
+                        digest.update(chunk)
+                        file.write(chunk)
+        except _NOT_SENT as error:
+            raise self._unreachable() from error
+        except httpx.HTTPError as error:
+            raise BaseApiError(0, "The connection was lost while the file was fetched. Nothing was saved.") from error
+        if digest.hexdigest() != sha256:
+            raise BaseApiError(0, "The file did not come as it was kept, so nothing was saved. Try again.")
+
+    def save_video_file(self, production_id: str, to: Path, *, sha256: str) -> None:
+        """Save one file of this video by its hash. `to` is there whole or not at all, and a file that is already there
+        is never replaced. Whether a finished file passed its checks is told by `get_video`."""
+        with Saving() as saving:
+            self.fetch_video_file(production_id, sha256, saving.new(to))
+            saving.give_names()
+
+    def add_file(self, content: bytes) -> KeptFileView:
+        """Keep a character's picture. Its hash is what a goal's cast names."""
+        return _parse(self._request("POST", "/files", content=content), _KEPT_FILE)
 
     def add_reviewer(self, name: str) -> ReviewerView:
         return _parse(self._request("POST", "/reviewers", body={"name": name}), _REVIEWER)
