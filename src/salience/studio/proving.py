@@ -55,6 +55,7 @@ class Wish:
     must_be_filmed: bool
     made_by: str | None  # the tool that made it; None for recorded footage
     looks: Looks
+    is_named: bool = False  # whether the title of the film names what is wanted
     kept: tuple[float, float] = (1.0, 1.0)  # how much of its picture the video keeps, across and down
 
     @property

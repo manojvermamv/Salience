@@ -52,6 +52,25 @@ async def test_a_film_that_never_shows_it_is_soon_given_up(tmp_path: Path, monke
     assert min(other - look for look, other in pairwise(looks)) >= 12
 
 
+async def test_a_film_whose_title_names_the_wish_is_given_up_later(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A few short scenes of it can be among many others."""
+    for title, seconds, most in (
+        ("Robot Arms at Work", 11.1, 20),
+        ("A Visit to the Factory", 11.1, 8),
+        ("Robot Arms at Work", 3.0, 20),
+        ("A Visit to the Factory", 3.0, 8),
+    ):
+        one = Film([(4.0, NO)] * 40)
+        found = await judged(tmp_path, monkeypatch, one, title=title, seconds=seconds)
+        assert not found.good and len(one.asked) == most, (title, seconds)
+    # A film of a few scenes is not looked at more closely for that.
+    one = Film([(9.0, NO)] * 3)
+    await judged(tmp_path, monkeypatch, one, title="Robot Arms at Work", seconds=3.0)
+    assert len(one.asked) == 8
+
+
 async def test_a_film_is_looked_through_for_as_long_as_it_gives_pieces(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

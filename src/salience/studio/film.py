@@ -19,7 +19,7 @@ from salience.studio.contracts import Check
 from salience.studio.edit.measure import change, check_clip, looks
 from salience.studio.eyes import MOST_FOR_A_SHOT, NoMoreLooks, Seen, harm_check, other_than_asked
 from salience.studio.jobs import cut_to_a_sentence
-from salience.studio.production import IN_DOUBT, Framing, Piece, is_a_doubt
+from salience.studio.production import SCENES_IN_DOUBT, Framing, Piece, is_a_doubt
 from salience.studio.proving import Crops, Focus, Wish, prove_stretch, verdict_of, wrong_with
 from salience.studio.takes import Verdict
 
@@ -27,7 +27,8 @@ SHORTEST_PIECE, LONGEST_PIECE = 2.0, 5.0  # seconds
 MOST_PIECES = 4
 # A film is given up after so many pictures in vain since the last piece. A fixed number for the whole film gave up a
 # real one with 10.8 of 11.1 seconds found, and spent too much on one that had nothing to do with the wish.
-_MOST_IN_VAIN = 8
+MOST_IN_VAIN = 8
+IN_VAIN_WHEN_NAMED = 20  # when its title names the wish: a few short scenes of it can be among many others
 _MOST_PICTURES = 40  # in any case; a piece that was begun before that is proved to its end
 _MOST_PLACES = 200  # of a very long film that are looked through, evenly spread
 _NEAR_ENOUGH = 0.25  # seconds between a right and a wrong picture, when what lies between is looked for
@@ -87,6 +88,7 @@ class Film:
         self._crops: Crops = {}  # and every one that was looked at as the video crops it
         self._good: list[Verdict] = list(kept)
         self._doubtful: list[Verdict] = []  # nothing else is wrong with them
+        self._most_in_vain = IN_VAIN_WHEN_NAMED if wish.is_named else MOST_IN_VAIN
         self._in_vain = 0  # whole pictures since the last piece that did not show it
         self._gives_up = ""  # why no more is looked at
         self._in_doubt: set[Stretch] = set()  # scenes that show it and were left out for a doubt about harm
@@ -140,8 +142,8 @@ class Film:
         looked = len(self._wish.looks.seen)
         if _seconds(self._with_doubtful()) >= self._needed and looked >= _MOST_IN_DOUBT:
             return False
-        if self._in_vain >= _MOST_IN_VAIN:
-            self._gives_up = f"No more are looked at after {_MOST_IN_VAIN} in vain."
+        if self._in_vain >= self._most_in_vain:
+            self._gives_up = f"No more are looked at after {self._most_in_vain} in vain."
         elif looked >= _MOST_PICTURES:
             self._gives_up = f"No more than {_MOST_PICTURES} are looked at in one film."
         return not self._gives_up
@@ -414,8 +416,7 @@ class Film:
         found = verdict_of([_check("shows_what_was_asked", status, says, "eye")])
         if not doubts:
             return found
-        more = _check(IN_DOUBT, "not_checked", "Harm could not be ruled out in scenes that show it.", "eye")
-        return replace(found, checks=(*found.checks, more))
+        return replace(found, checks=(*found.checks, SCENES_IN_DOUBT))
 
 
 def _more(scenes: int) -> str:

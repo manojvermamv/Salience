@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import gc
 from collections.abc import AsyncIterator
+from datetime import timedelta
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -14,14 +15,15 @@ import pytest
 import pytest_asyncio
 from temporalio import activity
 from temporalio.client import Client, WorkflowExecutionStatus
-from temporalio.worker import Worker
+from temporalio.worker import UnsandboxedWorkflowRunner, Worker
 
-from salience.studio.bench import Held, NotMade
+from salience.studio.bench import Held, NotMade, Trouble, WaitsForOthers
 from salience.studio.contracts import Job, ToolBroken
 from salience.studio.edit.master import check_master
 from salience.studio.finish import assembled, edit_list
 from salience.studio.maker import Maker
 from salience.studio.production import AcceptVideo, RedoShot, VideoSettings
+from salience.studio.shoot import Offer
 from salience.workflows.intelligence import HEARTBEAT_THROTTLE
 from salience.workflows.video import VideoEnding, VideoRequest, VideoResult, VideoWorkflow
 from support.studio_clips import ffprobe, needs_ffmpeg
@@ -374,6 +376,55 @@ async def test_a_worker_that_was_lost_pays_nothing_after_a_shot_had_failed(world
         output = (await asyncio.wait_for(handle.result(), 120)).output
     assert [order.wanted[:7] for order in service.orders] == ["A robot"]
     assert output["denial_reason"].startswith("Shot 2 (") and "nothing more is paid for" in output["denial_reason"]
+
+
+async def test_clips_are_offered_after_every_shot_had_its_turn_while_there_is_time(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    told: list[str] = []
+
+    async def each(self: Maker, step: Any) -> tuple[tuple[str, ...], ...]:
+        return (("shot-1",), ("shot-2",), ("shot-3",), ("shot-4",))
+
+    async def shoot(self: Maker, step: Any, shot_id: str) -> None:
+        told.append(f"shoot {shot_id}")
+        if shot_id == "shot-4":
+            raise WaitsForOthers("Shot 4 waits for the others.")
+        raise NotMade(f"Shot {shot_id[-1]} is missing.")
+
+    async def offer(self: Maker, step: Any, shot_id: str) -> Offer:
+        told.append(f"offer {shot_id}")
+        if shot_id == "shot-2":
+            raise Trouble("The eye is away.")
+        return Offer(False, f"Look at it, then take it ({shot_id}).")
+
+    monkeypatch.setattr(Maker, "shots_by_wish", each)
+    monkeypatch.setattr(Maker, "shoot", shoot)
+    monkeypatch.setattr(Maker, "offer", offer)
+    monkeypatch.setattr("salience.workflows.video._TRIES", 1)
+    video = await world.order(settings=VideoSettings(aspect="1:1"))
+    async with world.worker(workflow_runner=UnsandboxedWorkflowRunner()):
+        await world.run(video, "plan")
+        says = (await world.run(video, "make"))["denial_reason"]
+        assert sorted(told[:4]) == ["shoot shot-1", "shoot shot-2", "shoot shot-3", "shoot shot-4"]
+        assert list(dict.fromkeys(told[4:])) == ["offer shot-1", "offer shot-2", "offer shot-3"]
+        assert says.startswith(
+            "4 shots need something. Shot 1 is missing. Look at it, then take it (shot-1). "
+            "Shot 2 is missing. Shot 3 is missing. Look at it, then take it (shot-3). "
+            "Shot 4 waits for the others. "
+        )
+        # How to do it is said once, for all of them.
+        assert says.count("choose-take VIDEO ID") == 1 and says.count("you are asked before the video goes out") == 1
+        # Without enough time, and where a person decides, nothing is looked at for that.
+        for path, value in (
+            ("salience.workflows.video._TIME_FOR_OFFERS", timedelta(hours=3)),
+            ("support.studio_runs.VideoRequest", partial(VideoRequest, a_person_decides=True)),
+        ):
+            told.clear()
+            with monkeypatch.context() as patch:
+                patch.setattr(path, value)
+                await world.run(video, "make")
+            assert not [one for one in told if one.startswith("offer")] and len(told) == 4
 
 
 async def test_a_person_takes_the_finished_file_and_nothing_in_it_is_looked_at_again(

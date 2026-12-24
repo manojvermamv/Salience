@@ -44,11 +44,6 @@ from salience.studio.takes import make_take, note_harm, part_made
 from salience.studio.tools.recorded import says_it_is_drawn
 from salience.studio.voices import Laid, laid_out
 
-_HOW_TO_TAKE = (
-    "“content base video show VIDEO” names its id. “content base video save VIDEO --take ID --to FILE.mp4” lets you "
-    "see it, and “content base video choose-take VIDEO ID” takes it."
-)
-_THEN_ASKED = "Then you answer for it, and you are asked before the video goes out."
 _PREVIEWED = 6  # finds whose small pictures are looked at
 _NEW_WORDS = 2  # further sets of search words for one take
 # What to keep out of the next clip, by the check that the last one failed.
@@ -118,32 +113,59 @@ async def shoot(step: Step, shot_id: str) -> Take:
             raise
         is_only_this = isinstance(held, NotMade)  # and says nothing of the others
         is_missing = is_only_this and not isinstance(held, WaitsForOthers)
-        if not step.a_person_decides and is_missing and goes_before is None:
-            await crew.films.judge_what_is_in_doubt()
         doubtful = waiting_for_a_word(video, part, await step.takes()) if step.a_person_decides or is_missing else []
         if goes_before is not None and not (isinstance(held, NotMade) and held.asks):
             number = 1 + [shot_part(one.shot_id) for one in video.shots].index(goes_before)
             says = f"{held} Its clip shows the same seconds of a film as shot {number}, so it needs another one."
             held = NotMade(says) if is_only_this else Held(says)
             doubtful = []
+        if is_missing and not (doubtful and step.a_person_decides):
+            # Where nobody decides nobody may ever answer, so the others are not paid for meanwhile.
+            await step.give_up(part)
         if not doubtful:
-            if is_missing:
-                await step.give_up(part)
-            raise held from None
-        why = next(check.says for check in doubtful[0].checks if check.name == NOBODY_IS_HARMED)
-        clips = " and ".join(dict.fromkeys(f"“{_title(take)}”" for take in doubtful))
+            left_out = crew.films.left_out_for_a_doubt(await step.takes()) if is_missing and goes_before is None else []
+            if step.a_person_decides or not left_out:
+                raise held from None
+            clips = " and ".join(dict.fromkeys(f"“{_title(take)}”" for take in left_out))
+            was, them = ("was", "it") if len({_title(take) for take in left_out}) == 1 else ("were", "them")
+            raise NotMade(f"{held} {clips} {was} left out, since harm in {them} could not be ruled out.") from None
         # What held it is told too: it can be a question about money, which no clip answers.
-        says = (
-            f"{held} Nothing is wrong with {clips} but this: {why} "
-            f"Look at it, then take it or have the shot made again. {_HOW_TO_TAKE}"
-        )
+        says = f"{held} {_offers(doubtful)}"
         if not step.a_person_decides:
-            # Nobody may ever answer, so the others are not paid for meanwhile.
-            if is_missing:
-                await step.give_up(part)
-            says = f"{says} {_THEN_ASKED}"
             raise NotMade(says) if is_only_this else Held(says) from None
         raise NotMade(says, asks=True) if is_only_this else Held(says) from None
+
+
+def _offers(doubtful: Sequence[Take]) -> str:
+    """That a person can take these clips. The run says once for all shots how that is done."""
+    why = next(check.says for check in doubtful[0].checks if check.name == NOBODY_IS_HARMED)
+    clips = " and ".join(dict.fromkeys(f"“{_title(take)}”" for take in doubtful))
+    return f"Nothing is wrong with {clips} but this: {why} Look at it, then take it or have the shot made again."
+
+
+@dataclass(frozen=True)
+class Offer:
+    """What became of a shot that was held, after the clips in doubt were looked at to their end."""
+
+    is_made: bool  # one of them turned out right
+    says: str = ""  # which one a person can take, if any
+
+
+async def offer(step: Step, shot_id: str) -> Offer:
+    """Where nobody decides: look whether a clip that was left out for a doubt about harm can be offered to a person.
+    Without their word it stays out."""
+    video = await step.video()
+    seconds, part = seconds_of(_laid(video, await step.takes())), shot_part(shot_id)
+    shot = next(one for one in video.shots if one.shot_id == shot_id)
+    if part in gives_way(video, await step.takes(), seconds):
+        return Offer(is_made=False)  # its own clip is right, but another shot shows the same seconds
+    if not waiting_for_a_word(video, part, await step.takes()):
+        await _Crew(step, video, shot, seconds).films.judge_what_is_in_doubt()
+    takes = await step.takes()
+    if made_already(video, part, takes, seconds) is not None:
+        return Offer(is_made=True)
+    doubtful = waiting_for_a_word(video, part, takes)
+    return Offer(is_made=False, says=_offers(doubtful) if doubtful else "")
 
 
 def may_be_taken(video: Production, takes: Sequence[Take]) -> list[dict[str, Any]]:

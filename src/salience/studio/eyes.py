@@ -131,6 +131,10 @@ async def look_at(
             "The time of this step is nearly over, too little to look at another picture. What was seen is kept, so "
             "another try goes on from there."
         )
+    if step.may_ask_anew is not None:
+        if step.may_ask_anew < 1:
+            raise NoMoreLooks
+        step.may_ask_anew -= 1
     job = await step.ask(order, video.settings, folder)
     try:
         answer = _Answer.model_validate(job.answer)
