@@ -14,6 +14,7 @@ from salience.intelligence.video_intent import VideoIntent
 from salience.posting.contracts import WhoCanSee
 from salience.studio.contracts import Name
 from salience.studio.production import VideoSettings
+from salience.told import Refused
 
 Mode = Literal["research_only", "draft", "approval", "sandbox_publish", "autonomous"]
 Gate = Literal["evidence", "create", "publish"]
@@ -44,7 +45,7 @@ def _uuid_string(value: str | None) -> str | None:
     try:
         return str(UUID(value))
     except (TypeError, ValueError):
-        raise ValueError("must be a UUID") from None
+        raise Refused("must be a UUID") from None
 
 
 class PublishTarget(BaseModel):
@@ -77,10 +78,10 @@ class PlaceWish(BaseModel):
     @model_validator(mode="after")
     def says_when(self) -> Self:
         if self.at is None and self.time_zone is not None:
-            raise ValueError("A time zone goes only with a time of day.")
+            raise Refused("A time zone goes only with a time of day.")
         if self.at is not None:
             if self.time_zone is None:
-                raise ValueError("A time of day needs its time zone, such as Europe/Berlin.")
+                raise Refused("A time of day needs its time zone, such as Europe/Berlin.")
             Timetable("1d", self.at, "UTC")  # says what is wrong with the time
         return self
 
@@ -116,15 +117,15 @@ class GoalFields(BaseModel):
     @model_validator(mode="after")
     def spend_needs_budget(self) -> Self:
         if self.max_cycle_spend_micros > 0 and not self.creative_budget_id:
-            raise ValueError("a creative budget is required when spending is allowed")
+            raise Refused("a creative budget is required when spending is allowed")
         return self
 
     @model_validator(mode="after")
     def places_fit(self) -> Self:
         if self.places and self.publish is not None:
-            raise ValueError("A goal has either places or a publishing account, not both.")
+            raise Refused("A goal has either places or a publishing account, not both.")
         if len({wish.place_id for wish in self.places}) < len(self.places):
-            raise ValueError("Name each place once.")
+            raise Refused("Name each place once.")
         return self
 
 
@@ -133,7 +134,7 @@ class GoalFields(BaseModel):
         if self.every is None:
             return self  # the rest may stay for when it starts by itself again
         if self.at is not None and self.time_zone is None:
-            raise ValueError("A time of day needs its time zone, such as Europe/Berlin.")
+            raise Refused("A time of day needs its time zone, such as Europe/Berlin.")
         # Whether the zone is known is asked when it is given and not here: a stored goal has to be readable anywhere.
         Timetable(self.every, self.at, "UTC")
         return self
@@ -172,14 +173,14 @@ def check_new_goal(spec: GoalSpec) -> None:
     if spec.video_intent is not None:
         spec.video_intent.validate_research_topic(spec.niche)
     elif spec.video is not None:
-        raise ValueError("A goal with video settings also needs a video intent, which says what the video is for.")
+        raise Refused("A goal with video settings also needs a video intent, which says what the video is for.")
     elif spec.places:
-        raise ValueError("A goal with places also needs a video intent, since only a video is posted there.")
+        raise Refused("A goal with places also needs a video intent, since only a video is posted there.")
     for wish in spec.places:
         if wish.at is not None and wish.time_zone is not None:
             Timetable("1d", wish.at, wish.time_zone)
     if spec.every is None and (spec.at, spec.time_zone, spec.month_limit_micros) != (None, None, None):
-        raise ValueError("A time of day, a time zone and a limit for a month go only with how often a cycle starts.")
+        raise Refused("A time of day, a time zone and a limit for a month go only with how often a cycle starts.")
     timetable_of(spec)
 
 
@@ -195,9 +196,9 @@ class RunRequest(GoalFields):
     @classmethod
     def no_cycle_limit(cls, data: object) -> object:
         if isinstance(data, Mapping) and "max_cycles" in data:
-            raise ValueError("max_cycles is set by a run.")
+            raise Refused("max_cycles is set by a run.")
         if isinstance(data, Mapping) and data.get("every") is not None:
-            raise ValueError("A one-off run has no timetable. Create a goal for that.")
+            raise Refused("A one-off run has no timetable. Create a goal for that.")
         return data
 
     def to_spec(self) -> GoalSpec:

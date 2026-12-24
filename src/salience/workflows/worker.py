@@ -38,6 +38,7 @@ from salience.workflows.intelligence import (
     IntelligenceActivities,
     IntelligenceLoopWorkflow,
     IntelligenceWorkflowState,
+    PlainFailures,
 )
 from salience.workflows.creative import (
     CreativeActivities,
@@ -353,6 +354,7 @@ def build_deployable_worker(
         client,
         task_queue=task_queue,
         max_heartbeat_throttle_interval=HEARTBEAT_THROTTLE,
+        interceptors=[PlainFailures()],
         workflows=workflows,
         activities=activities,
     )

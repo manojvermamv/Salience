@@ -9,6 +9,7 @@ from salience.base.contracts import Actor, Approval, ApproverKind, Gate, Goal, G
 from salience.base.payloads import Subject, is_about_posts, subject_claims
 from salience.base.store import BaseStore, Conflict, EvidencePort, utcnow
 from salience.base.timetable import dollars
+from salience.told import NotAllowed, Refused
 
 logger = logging.getLogger("salience.base.approvals")
 
@@ -237,11 +238,11 @@ class ApprovalService:
         rejected_claim_ids: Sequence[str] = (),
     ) -> Approval:
         if not actor.is_person:
-            raise PermissionError("Only a person can answer an approval request.")
+            raise NotAllowed("Only a person can answer an approval request.")
         if not reason or not reason.strip():
-            raise ValueError("A reason is required.")
+            raise Refused("A reason is required.")
         if action not in ("approve", "reject"):
-            raise ValueError("Action must be approve or reject.")
+            raise Refused("Action must be approve or reject.")
         approval = await self._store.get_approval(approval_id)
         if approval.status != "pending":
             raise Conflict(f"This request is already {approval.status}.")
@@ -255,12 +256,12 @@ class ApprovalService:
         rejected = list(dict.fromkeys(rejected_claim_ids))
         if rejected:
             if approval.gate != "evidence":
-                raise ValueError("Only an evidence request can reject single claims.")
+                raise Refused("Only an evidence request can reject single claims.")
             subject_ids = {c["claim_id"] for c in subject_claims(approval.subject)}
             if any(claim_id not in subject_ids for claim_id in rejected):
-                raise ValueError("A rejected claim is not part of this request.")
+                raise Refused("A rejected claim is not part of this request.")
             if action == "approve" and subject_ids <= set(rejected):
-                raise ValueError("Approve at least one claim, or reject the request.")
+                raise Refused("Approve at least one claim, or reject the request.")
         resolved = await self._store.resolve_approval(
             approval_id,
             status="approved" if action == "approve" else "rejected",

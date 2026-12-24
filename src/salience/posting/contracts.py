@@ -47,6 +47,7 @@ class PlaceCard(_Model):
     # The number that says how well a post did here; None when the place has none that is fair to compare.
     judged_by: Literal["views", "watched_share", "likes"] | None = None
     has_ai_label: bool
+    takes_picture: bool = False  # whether a post there can have a picture of its own, shown before it plays
     price_micros: int | None = Field(ge=0)  # the most one post costs; None when unknown, which means it is not used
     outside: bool = True  # False only for a place on the owner's own machine
     secrets: tuple[Annotated[str, StringConstraints(pattern=r"^[A-Z][A-Z0-9_]{2,63}$")], ...] = ()
@@ -70,6 +71,8 @@ class Post(_Model):
     seconds: float = Field(gt=0)
     aspect: Aspect
     captions: Path | None = None  # WebVTT
+    # Whether the same words can be read in the video itself. None: nobody said, as in posts from before this was told.
+    captions_in_picture: bool | None = None
     picture: Path | None = None  # shown before it plays
     title: str = Field(min_length=1, max_length=300)
     text: str = Field(default="", max_length=10_000)

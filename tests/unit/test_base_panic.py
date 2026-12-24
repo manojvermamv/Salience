@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 from temporalio.service import RPCError, RPCStatusCode
 
+from salience.told import Refused
 from salience.base.approvals import ApprovalService, NoChecksReviewer
 from salience.base.budgets import InMemoryBudgets
 from salience.base.contracts import Actor, Cycle, GoalSpec, PublishTarget
@@ -116,7 +117,7 @@ async def waiting_for_person(env: Env, goal_id: str) -> Cycle:
 
 
 async def held_at_research(env: Env, goal_id: str) -> Cycle:
-    env.pipeline.start_errors = {"start_intelligence": ValueError("the program is paused")}
+    env.pipeline.start_errors = {"start_intelligence": Refused("the program is paused")}
     cycle = await run(env, goal_id)
     env.pipeline.start_errors = {}
     assert (cycle.state, cycle.stage) == ("held", "research")
@@ -275,7 +276,7 @@ async def test_stop_all_continues_past_one_failure() -> None:
 
     result = await env.panic.stop_all(WS, OWNER, "panic")
 
-    assert result.failures == ["One goal could not be stopped: the database lost goal a record."]
+    assert result.failures == ["One goal could not be stopped: there was an error inside this system."]
     assert_plain(result.failures)
     assert result.goals_stopped == 1
     assert (await env.store.get_goal(fine)).stopped

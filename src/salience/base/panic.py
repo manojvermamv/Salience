@@ -17,6 +17,7 @@ from salience.api.dependencies import (
     ControlPlane,
     ControlPublicationRun,
 )
+from salience.base import tries
 from salience.base.budgets import BudgetPort
 from salience.base.contracts import TERMINAL_STATES, Actor, Approval, Cycle, CycleState, Goal, Stage
 from salience.base.open_work import OpenRun, OpenWork, StoresOpenWork
@@ -35,6 +36,7 @@ from salience.base.store import BaseStore, NotFound, utcnow
 from salience.base.timetable import dollars
 from salience.studio.production import Take
 from salience.studio.store import StudioStore
+from salience.told import NotAllowed, Refused, kind_and_place, words_of
 
 logger = logging.getLogger("salience.base.panic")
 
@@ -79,12 +81,13 @@ class UnknownWorkspace(NotFound):
 class Work:
     """One piece of work and what a stop did to it.
 
-    `stopped`: whoever did it has confirmed that nothing of it goes on. `cannot_stop`: it goes on, or nobody has said yet
-    that it does not, and it may still cost this much. `already_out`: it can be seen by others, and no stop takes it down.
+    `stopped`: whoever did it has confirmed that nothing of it goes on. `asked`: it was only just asked to stop, and has
+    not answered yet. `cannot_stop`: it goes on, or nobody knows. Both may still cost this much. `already_out`: it can be
+    seen by others, and no stop takes it down.
     """
 
     what: str
-    state: Literal["stopped", "cannot_stop", "already_out"]
+    state: Literal["stopped", "asked", "cannot_stop", "already_out"]
     may_cost_micros: int
     address: str | None
     says: str
@@ -172,10 +175,12 @@ def _of_post(post: LivePost) -> Work:
 
 
 def _error_text(error: Exception) -> str:
+    """Why something failed, for a person. The error's own words are in the log."""
     if isinstance(error, KeyError):
-        # A KeyError's message is the missing key, usually an id.
         return "a record it needs was not found"
-    return str(error) or type(error).__name__
+    if tries.is_outage(error):
+        return "the database or the program that runs the steps could not be reached"
+    return words_of(error) or "there was an error inside this system"
 
 
 class PanicService:
@@ -209,10 +214,10 @@ class PanicService:
         never leaves the rest running. Raises UnknownWorkspace when the workspace has no goals.
         """
         if actor.kind != "owner":
-            raise PermissionError("Only the owner can do this.")
+            raise NotAllowed("Only the owner can do this.")
         reason = reason.strip()
         if not reason:
-            raise ValueError("Say why everything is being stopped.")
+            raise Refused("Say why everything is being stopped.")
         goals = await self._goals(workspace_id)
         line = plain_sentence("The owner stopped everything in this workspace", reason)
         errors: dict[str, Exception] = {}
@@ -225,7 +230,7 @@ class PanicService:
             try:
                 stopped = await self._orchestrator.stop_goal(goal.goal_id, actor, line=line)
             except Exception as error:
-                logger.exception("Stopping goal %s failed", goal.goal_id)
+                logger.error("Stopping goal %s failed: %s", goal.goal_id, kind_and_place(error))
                 errors[goal.goal_id] = error
                 continue
             goals_stopped += 1
@@ -304,7 +309,7 @@ class PanicService:
         try:
             cycles = await self._store.list_cycles(goal.goal_id)
         except Exception as error:
-            logger.exception("Listing the cycles of goal %s failed", goal.goal_id)
+            logger.error("Listing the cycles of goal %s failed: %s", goal.goal_id, kind_and_place(error))
             return 0, error
         ended = 0
         for cycle in cycles:
@@ -315,7 +320,7 @@ class PanicService:
             try:
                 after = await self._orchestrator.end(cycle.cycle_id, actor, summary=line, notify=False)
             except Exception as error:
-                logger.exception("Ending cycle %s failed", cycle.cycle_id)
+                logger.error("Ending cycle %s failed: %s", cycle.cycle_id, kind_and_place(error))
                 first_error = first_error or error
                 continue
             if (unfinished or cycle.cycle_id in at_work) and after.state == "stopped":
@@ -365,7 +370,7 @@ class PanicService:
             working=working,
             spent_today_micros=await self._budgets.workspace_spend(workspace_id, since=start_of_today),
             waiting_on_person=waiting_on_person,
-            all_quiet=not working and note != POSTS_NOT_READ and all(one.state != "cannot_stop" for one in work),
+            all_quiet=not working and note != POSTS_NOT_READ and all(one.state not in ("asked", "cannot_stop") for one in work),
             posts=posts,
             posts_note=note,
             held_by_cause=held_by_cause,
@@ -411,7 +416,7 @@ class PanicService:
         if note == POSTS_NOT_READ:
             found.append(Work("posts", "cannot_stop", 0, None, POSTS_NOT_READ))
         found += [_of_post(post) for post in posts]
-        order = ("cannot_stop", "already_out", "stopped")
+        order = ("cannot_stop", "asked", "already_out", "stopped")
         return sorted(found, key=lambda one: order.index(one.state))
 
     async def _run_left(self, niche: str, cycle: Cycle, now: datetime, run: OpenRun | None) -> list[Work]:
@@ -419,20 +424,31 @@ class PanicService:
         stopping = await self._stop_request(cycle, now) if cycle.state == "stopped" else None
         if stopping is None and run is None:
             return []
+        state: Literal["asked", "cannot_stop"] = "cannot_stop"
         if stopping is not None:
             stage, asked = stopping
             asks = f"{asked}. It has not said yet that it stopped."
             asked_at = cycle.data.get("halt_requested_at")
             if asked_at is not None and now - datetime.fromisoformat(asked_at) > ASK_AGAIN_AFTER:
                 asks = f"{asks} Stop it again to have it looked for."
+            elif asked_at is not None and not cycle.data.get("halt_failed") and not cycle.data.get("run_key"):
+                state = "asked"
         else:
             assert run is not None
             stage, asks = run.stage, "this goes on although its cycle is over. Stop everything to have it stopped."
+            left_asked = cycle.data.get("left_over_asked", {}).get(run.job_id)
+            if left_asked is not None:
+                age = now - datetime.fromisoformat(left_asked)
+                asks = f"asked to stop {_ago(age)}. It has not said yet that it stopped."
+                if age <= ASK_AGAIN_AFTER:
+                    state = "asked"
+                else:
+                    asks = f"{asks} Stop it again to have it looked for."
         doing = _step_sentence(stage, cycle).rstrip(".")
         may_cost = await self._older_run_may_cost(cycle, stage)
         costs = f" It may still cost up to {dollars(may_cost)}." if may_cost else ""
         what = f"“{niche}”: {doing.lower()}"
-        return [Work(what, "cannot_stop", may_cost, None, f"“{niche}”: {doing}; {asks}{costs}")]
+        return [Work(what, state, may_cost, None, f"“{niche}”: {doing}; {asks}{costs}")]
 
     async def _how_it_stopped(
         self, niche: str, cycle: Cycle, now: datetime, stopped_now: set[str] | None

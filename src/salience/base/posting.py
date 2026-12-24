@@ -128,6 +128,11 @@ class PostingPort(Protocol):
         """
         ...
 
+    async def fits(self, goal: Goal, cycle: Cycle, subject: PostSubject) -> bool:
+        """Whether the posts would still be the very ones that `subject` was shown with, also when an older version of
+        this program showed them."""
+        ...
+
     async def why_not_counted(self, cycle_id: str, video: Production) -> str | None:
         """Why the results of this video say nothing about what was chosen for it; None when they do, or nothing was."""
         ...
@@ -155,6 +160,7 @@ class _Material:
     file: Path
     render: Render
     captions: Path | None
+    picture: Path | None
     title: str
     sources: tuple[str, ...]
     is_ai_made: bool
@@ -314,16 +320,23 @@ class Posting:
                 part=to_set_up[0] if to_set_up and not is_final else None,
                 wait_seconds=max((one.wait_seconds or 0 for one in problems), default=0) or None,
             )
-        return PostSubject(
+        posts = [one for one in ready if not isinstance(one, Problems)]
+        subject = PostSubject(
             production_id=video.production_id,
             video_sha256=material.render.file_sha256,
             title=material.title,
             captions_sha256=material.render.captions_sha256,
             made_with_ai=material.is_ai_made,
-            posts=[one for one in ready if not isinstance(one, Problems)],
+            posts=posts,
             already_there=already_there(over.values(), lambda row: self.name(row.place_id)),
             notes=[],
         )
+        if any(post.get("has_picture") for post in posts):
+            subject["picture_sha256"] = cycle.data["picture_sha256"]
+            subject["to_see_the_picture"] = (
+                f"content base video save {video.production_id} --file {material.render.file_sha256} --to video.mp4"
+            )
+        return subject
 
     async def _over_and_done(self, cycle: Cycle) -> dict[str, Row]:
         """The places that are not asked about any more: the video is there, or may be, or it was taken down or cancelled
@@ -418,6 +431,14 @@ class Posting:
             )
         except FileTrouble as trouble:
             raise CannotPost(f"{trouble} Change the video to have it made again.") from None
+        still = cycle.data.get("picture_sha256")
+        picture = None
+        if still:
+            try:
+                picture = await asyncio.to_thread(files.path, still)
+            except FileTrouble:
+                # The video is as good without it. It is another post then, so it is asked about as one.
+                logger.warning("the picture of cycle %s is lost, so its posts go without one", cycle.cycle_id)
         takes = {take.take_id: take for take in await self._studio.videos.takes(video.production_id)}
         used = [takes.get(take_id) for take_id in render.takes.values()]
         spec = goal.spec
@@ -427,6 +448,7 @@ class Posting:
             file=file,
             render=render,
             captions=captions,
+            picture=picture,
             title=title,
             sources=tuple(sources_of(video, claims)),
             # What has no source of its own was made by a tool, and so was every voice. What is not known counts too.
@@ -435,7 +457,18 @@ class Posting:
 
     # --- After the yes
 
-    async def plan(self, goal: Goal, cycle: Cycle, subject: PostSubject, *, again: bool = False) -> list[str]:
+    async def fits(self, goal: Goal, cycle: Cycle, subject: PostSubject) -> bool:
+        try:
+            await self._as_allowed(goal, cycle, subject)
+        except (NotAsAllowed, CannotPost):
+            return False
+        return True
+
+    async def _as_allowed(
+        self, goal: Goal, cycle: Cycle, subject: PostSubject
+    ) -> tuple[Production, dict[str, Row], list[tuple[PlaceWish, Post, PostView]]]:
+        """The very posts that were shown, but for the places that are done with. Raises NotAsAllowed when one would be
+        another, and CannotPost when something else stands in the way."""
         over = await self._over_and_done(cycle)
         wishes = [wish for wish in goal.spec.places if wish.place_id not in over]
         blocked = self._not_allowed(goal, wishes)
@@ -450,15 +483,19 @@ class Posting:
             raise NotAsAllowed
         if any(wish.place_id not in views for wish in wishes):
             raise NotAsAllowed
-        since = datetime.fromisoformat(cycle.data["post_from"]) if "post_from" in cycle.data else self._clock()
+        posts = []
+        for wish in wishes:
+            view = views[wish.place_id]
+            posts.append((wish, await asyncio.to_thread(self._as_shown, wish, view, video, material), view))
+        return video, over, posts
+
+    async def plan(self, goal: Goal, cycle: Cycle, subject: PostSubject, *, again: bool = False) -> list[str]:
         # All of them are put together before the first is planned, so that a change stops every one.
-        posts = [
-            (wish, await asyncio.to_thread(self._as_shown, wish, views[wish.place_id], video, material))
-            for wish in wishes
-        ]
+        video, over, posts = await self._as_allowed(goal, cycle, subject)
+        since = datetime.fromisoformat(cycle.data["post_from"]) if "post_from" in cycle.data else self._clock()
         ids = {place_id: row.row_id for place_id, row in over.items()}
-        for wish, post in posts:
-            row = await self._planned(goal, cycle, wish, post, views[wish.place_id]["account"], since, again)
+        for wish, post, view in posts:
+            row = await self._planned(goal, cycle, wish, post, view["account"], since, again)
             ids[wish.place_id] = row.row_id
         await self._say_who_decides(goal, cycle, video, ids)
         return [ids[wish.place_id] for wish in goal.spec.places]
@@ -478,9 +515,16 @@ class Posting:
         place = self.places[wish.place_id]
         for sources in range(len(material.sources), -1, -1):
             post = _post(wish, place, video, material, sources)
-            if post_digest(post) == view["post_sha256"]:
-                if _view(wish, place, post, view["account"]) == view:
-                    return post
+            # What was shown before a place was told of the captions in the picture is still the same post.
+            for told in dict.fromkeys((post.captions_in_picture, None)):
+                one = post.model_copy(update={"captions_in_picture": told})
+                if post_digest(one) != view["post_sha256"]:
+                    continue
+                made = _view(wish, place, one, view["account"])
+                if "has_picture" not in view:
+                    made.pop("has_picture", None)
+                if made == view:
+                    return one
         raise NotAsAllowed
 
     async def _planned(
@@ -592,6 +636,9 @@ def _post(wish: PlaceWish, place: Place, video: Production, material: _Material,
         seconds=material.render.seconds,
         aspect=video.settings.aspect,
         captions=material.captions,
+        # The studio letters every caption of a video into its picture.
+        captions_in_picture=material.captions is not None,
+        picture=material.picture if place.card.takes_picture else None,
         title=material.title,
         text="\n".join(material.sources[:sources]),
         credits="\n".join(material.render.credits),
@@ -603,7 +650,7 @@ def _post(wish: PlaceWish, place: Place, video: Production, material: _Material,
 
 def _view(wish: PlaceWish, place: Place, post: Post, account: str) -> PostView:
     shown: Shown = place.shown(post)
-    return PostView(
+    view = PostView(
         place_id=wish.place_id,
         name=place.card.name,
         account=account,
@@ -614,3 +661,6 @@ def _view(wish: PlaceWish, place: Place, post: Post, account: str) -> PostView:
         outside=place.card.outside,
         post_sha256=post_digest(post),
     )
+    if place.card.takes_picture:
+        view["has_picture"] = post.picture is not None
+    return view

@@ -25,6 +25,7 @@ from salience.base.holds import is_due
 from salience.base.payloads import ClaimRecord, Detail, Subject, proof_of
 from salience.base.timetable import dollars
 from salience.base.record import InMemoryRecord, Note, of_decision, of_goal_stop
+from salience.told import ForAPerson, Refused
 
 
 def _copy_approval(approval: Approval) -> Approval:
@@ -35,7 +36,10 @@ def utcnow() -> datetime:
     return datetime.now(UTC)
 
 
-class Conflict(Exception):
+MOVED_ON = "This cycle has moved on meanwhile. Look at it again, then try once more."
+
+
+class Conflict(ForAPerson):
     pass
 
 
@@ -43,7 +47,7 @@ class NotFound(KeyError):
     pass
 
 
-class CycleLimitReached(ValueError):
+class CycleLimitReached(ForAPerson, ValueError):
     def __init__(self) -> None:
         super().__init__("This goal has used all its cycles.")
 
@@ -104,7 +108,7 @@ def timetable_says(spec: GoalSpec) -> str:
 
 def with_a_timetable(goal: Goal) -> Goal:
     if goal.spec.every is None:
-        raise ValueError("This goal has no timetable. Give it one with `content base goal every`.")
+        raise Refused("This goal has no timetable. Give it one with `content base goal every`.")
     return goal
 
 
@@ -352,7 +356,7 @@ class InMemoryBaseStore:
     async def save_cycle(self, cycle: Cycle, events: Sequence[NewEvent]) -> Cycle:
         stored = await self.get_cycle(cycle.cycle_id)
         if stored.revision != cycle.revision:
-            raise Conflict(f"cycle {cycle.cycle_id} changed since it was read")
+            raise Conflict(MOVED_ON)
         saved = replace(only_when_held(cycle), revision=cycle.revision + 1)
         self._cycles[cycle.cycle_id] = saved
         self._append_events(saved, events)
@@ -426,7 +430,7 @@ class InMemoryBaseStore:
     ) -> Approval:
         approval = await self.get_approval(approval_id)
         if approval.status != "pending":
-            raise Conflict(f"approval {approval_id} is already {approval.status}")
+            raise Conflict(f"This request is already {approval.status}.")
         cycle = self._cycles.get(approval.cycle_id)
         terms = self._goals[cycle.goal_id].terms if cycle is not None else None
         resolved = replace(
@@ -448,7 +452,7 @@ class InMemoryBaseStore:
     async def escalate_approval(self, approval_id: str) -> Approval:
         approval = await self.get_approval(approval_id)
         if approval.status != "pending":
-            raise Conflict(f"approval {approval_id} is already {approval.status}")
+            raise Conflict(f"This request is already {approval.status}.")
         escalated = replace(approval, approver_kind="person")
         self._approvals[approval_id] = escalated
         return _copy_approval(escalated)
@@ -461,7 +465,7 @@ class InMemoryBaseStore:
 
     async def add_member(self, name: str, token_sha256: str) -> str:
         if name in self._members.values():
-            raise Conflict(f"member {name} already exists")
+            raise Conflict(f"There is somebody called {name} already.")
         self._members[token_sha256] = name
         return name
 

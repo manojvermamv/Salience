@@ -25,7 +25,7 @@ from salience.posting.records import KeptChoice
 from salience.studio.production import Line, RedoShot, VideoSettings
 from support.desk import CUT_OFF
 from support.places import ACCOUNT, DELIVERED, LIVE, NOT_THERE, UNKNOWN, ScriptedPlace, refused
-from support.posting_pipeline import OWNER, SOURCE, OwnPaper, PostingEnv, proof
+from support.posting_pipeline import OWNER, SOURCE, OwnPaper, PostingEnv, proof, as_before
 from support.studio_productions import intent, production
 from support.video_pipeline import PROG, PUBLISH, WS
 
@@ -1647,3 +1647,130 @@ async def test_the_timeline_says_which_post_turned_out_not_to_be_there(tmp_path:
         "It turned out that the video is not on your own page, so it is asked about again, together with what was not "
         "sent yet." in summaries
     )
+
+
+# --- The picture before it plays
+
+
+async def with_picture(env: PostingEnv, tmp_path: Path, content: bytes = b"one") -> bytes:
+    made = b"\xff\xd8\xff" + content
+    (tmp_path / "still.jpg").write_bytes(made)
+    env.pipeline.picture_sha256 = await env.files.keep(tmp_path / "still.jpg")
+    return made
+
+
+@pytest.mark.asyncio
+async def test_a_picture_goes_with_the_post_where_the_place_takes_one_and_the_request_says_so(tmp_path: Path) -> None:
+    own, paper = OwnPaper(takes_picture=True), ScriptedPlace()
+    env = PostingEnv(tmp_path, {"own-page": own, "paper": paper})
+    made = await with_picture(env, tmp_path)
+    cycle = await env.start("approval", ["own-page", PAPER])
+    while cycle.stage != "publish_gate":
+        cycle = await env.answer(cycle)
+    subject = await shown(env, cycle)
+    assert subject["picture_sha256"] == env.pipeline.picture_sha256
+    assert [one.get("has_picture") for one in subject["posts"]] == [True, None]
+    summary = (await env.request(cycle)).summary
+    assert "On your own page a picture from its first shot is shown before it plays." in summary
+    assert "`content base video save` writes it beside the video" in summary
+    video_id, file = subject["production_id"], subject["video_sha256"]
+    assert subject["to_see_the_picture"] == f"content base video save {video_id} --file {file} --to video.mp4"
+    await env.answer(cycle)
+    posts = {row.place_id: row.post for row in await env.rows(cycle)}
+    assert posts["own-page"].picture is not None and posts["own-page"].picture.read_bytes() == made
+    assert posts["paper"].picture is None
+
+
+@pytest.mark.asyncio
+async def test_another_picture_is_not_what_was_allowed(tmp_path: Path) -> None:
+    env = PostingEnv(tmp_path, {"own-page": OwnPaper(takes_picture=True)})
+    await with_picture(env, tmp_path)
+    cycle = await env.start("approval", ["own-page"])
+    while cycle.stage != "publish_gate":
+        cycle = await env.answer(cycle)
+    request = await env.request(cycle)
+    await with_picture(env, tmp_path, b"two")
+    now = await env.store.get_cycle(cycle.cycle_id)
+    other = {**now.data, "picture_sha256": env.pipeline.picture_sha256}
+    await env.store.save_cycle(replace(now, data=other), [])  # type: ignore[arg-type]
+    cycle = await env.answer(now)
+    assert cycle.state == "waiting" and cycle.pending_approval_id != request.approval_id
+    assert await env.rows(cycle) == []
+
+
+@pytest.mark.asyncio
+async def test_a_video_without_a_picture_is_posted_without_one(tmp_path: Path) -> None:
+    env = PostingEnv(tmp_path, {"own-page": OwnPaper(takes_picture=True)})
+    cycle = await env.allowed("approval", ["own-page"])
+    assert (await env.row(cycle)).post.picture is None
+    request = (await env.requests(cycle))[-1]
+    assert "No picture goes with it, so your own page may show none before it plays." in request.summary
+    assert "to_see_the_picture" not in request.subject
+
+
+@pytest.mark.asyncio
+async def test_a_picture_that_is_lost_is_asked_about_and_does_not_hold_the_video_up(tmp_path: Path) -> None:
+    env = PostingEnv(tmp_path, {"own-page": OwnPaper(takes_picture=True)})
+    await with_picture(env, tmp_path)
+    cycle = await env.start("approval", ["own-page"])
+    while cycle.stage != "publish_gate":
+        cycle = await env.answer(cycle)
+    assert env.pipeline.picture_sha256 is not None
+    env.files.path(env.pipeline.picture_sha256).unlink()
+    cycle = await env.answer(cycle)
+    assert cycle.state == "waiting" and "No picture goes with it" in (await env.request(cycle)).summary
+    cycle = await env.answer(cycle)
+    assert (await env.row(cycle)).post.picture is None
+
+
+# --- What was asked and allowed before captions and pictures were told
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("at", [{}, AT_18])
+async def test_a_yes_to_a_request_of_the_older_code_is_enough(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, at: dict[str, str]
+) -> None:
+    env = PostingEnv(tmp_path, {"own-page": OwnPaper(takes_picture=True)})
+    with monkeypatch.context() as older:
+        as_before(older)
+        cycle = await env.start("approval", [{"place_id": "own-page", **at}])
+        while cycle.stage != "publish_gate":
+            cycle = await env.answer(cycle)
+    cycle = await env.answer(cycle)
+    assert cycle.state == "running" and len(await env.requests(cycle)) == 1, await env.last(cycle)
+    for _ in range(4):
+        cycle = await env.go_on(cycle, hours=2)
+    assert cycle.state == "completed" and (await env.row(cycle)).state == "live"
+
+
+@pytest.mark.asyncio
+async def test_a_post_that_the_older_code_planned_goes_out_on_its_yes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = PostingEnv(tmp_path, {"own-page": OwnPaper(takes_picture=True)})
+    with monkeypatch.context() as older:
+        as_before(older)
+        cycle = await env.allowed("approval", [{"place_id": "own-page", **AT_18}])
+        assert (await env.row(cycle)).state == "planned"
+    for _ in range(4):
+        cycle = await env.go_on(cycle, hours=2)
+    assert cycle.state == "completed" and len(await env.requests(cycle)) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_request_of_the_older_code_whose_save_was_lost_is_used(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = PostingEnv(tmp_path, {"own-page": OwnPaper(takes_picture=True)})
+    with monkeypatch.context() as older:
+        as_before(older)
+        cycle = await env.start("approval", ["own-page"])
+        while cycle.stage != "publish_gate":
+            cycle = await env.answer(cycle)
+    first = cycle.pending_approval_id
+    await env.store.save_cycle(replace(cycle, state="running", pending_approval_id=None), [])
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    assert (cycle.state, cycle.pending_approval_id) == ("waiting", first) and len(await env.requests(cycle)) == 1
+    cycle = await env.answer(cycle)
+    assert "post_ids" in cycle.data

@@ -7,6 +7,9 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+import pytest
+
+from salience.base import posting as posting_module
 from salience.base.contracts import Actor, Approval, Cycle, GoalSpec
 from salience.base.runtime import BaseRuntime, in_memory_runtime
 from salience.base.store import InMemoryEvidence
@@ -162,3 +165,18 @@ class PostingEnv:
 
     async def notices(self) -> list[str]:
         return [one.summary for one in await self.store.list_notifications()]
+
+
+def as_before(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
+    """The code as it was: it told a place nothing of the captions in the picture, and had no picture."""
+    post, view = posting_module._post, posting_module._view
+
+    def older_post(*args: Any) -> Any:
+        return post(*args).model_copy(update={"captions_in_picture": None, "picture": None})
+
+    def older_view(*args: Any) -> Any:
+        return {key: value for key, value in view(*args).items() if key != "has_picture"}
+
+    monkeypatch.setattr(posting_module, "_post", older_post)
+    monkeypatch.setattr(posting_module, "_view", older_view)
+    return monkeypatch

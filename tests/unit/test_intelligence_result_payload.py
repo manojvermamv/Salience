@@ -206,31 +206,6 @@ def _activity_error(*causes: BaseException) -> ActivityError:
     return error
 
 
-def test_failure_reason_is_the_activity_errors_own_words() -> None:
-    error = _activity_error(ApplicationError("source request failed with HTTP 403", type="SourceFetchError"))
-
-    assert _failure_reason(error) == "source request failed with HTTP 403"
-
-
-def test_failure_reason_is_the_innermost_application_error() -> None:
-    error = _activity_error(
-        ApplicationError("research failed", type="RuntimeError"),
-        ApplicationError("source request failed with HTTP 429", type="SourceFetchError"),
-    )
-
-    assert _failure_reason(error) == "source request failed with HTTP 429"
-
-
-def test_failure_reason_skips_an_inner_error_without_words() -> None:
-    # A time budget that ran out wraps Python's TimeoutError, which has no message.
-    error = _activity_error(
-        ApplicationError("structured RSS search exceeded its total time budget", type="SourceFetchError"),
-        ApplicationError("", type="TimeoutError"),
-    )
-
-    assert _failure_reason(error) == "structured RSS search exceeded its total time budget"
-
-
 @pytest.mark.parametrize(
     ("kind", "reason"),
     [
@@ -247,74 +222,6 @@ def test_failure_reason_of_a_stage_temporal_gave_up_waiting_for_is_plain(
     error = _activity_error(TimeoutError("activity timeout", type=kind, last_heartbeat_details=[]))
 
     assert _failure_reason(error) == reason
-
-
-def test_failure_reason_without_an_application_error_is_the_innermost_type() -> None:
-    assert _failure_reason(_activity_error()) == "ActivityError"
-
-
-async def _run_out_of_time() -> None:
-    """Fail as an agent that uses up its own time does."""
-    async with asyncio.timeout(0):
-        await asyncio.sleep(1)
-
-
-async def _run_out_of_time_with_words() -> None:
-    try:
-        await _run_out_of_time()
-    except builtins.TimeoutError as error:
-        raise RuntimeError("structured RSS search exceeded its total time budget") from error
-
-
-async def _fail_without_words() -> None:
-    raise AssertionError
-
-
-@pytest.mark.parametrize(
-    ("fail", "reason"),
-    [
-        (_run_out_of_time, "it took too long"),
-        (_run_out_of_time_with_words, "structured RSS search exceeded its total time budget"),
-        (_fail_without_words, "AssertionError"),
-    ],
-)
-def test_failure_reason_of_what_an_activity_raised_as_temporal_hands_it_over(
-    fail: Callable[[], Awaitable[None]], reason: str
-) -> None:
-    # Temporal's SDK gives a failure that had no message one of its own, "Application error".
-    converter = DataConverter.default
-    failure = Failure()
-    try:
-        asyncio.run(fail())  # type: ignore[arg-type]
-    except Exception as raised:
-        converter.failure_converter.to_failure(raised, converter.payload_converter, failure)
-    handed_over = converter.failure_converter.from_failure(failure, converter.payload_converter)
-
-    assert _failure_reason(_activity_error(handed_over)) == reason
-
-
-def test_failure_reason_without_any_words_is_the_raised_types_name() -> None:
-    # A bare assert reaches the workflow as an ApplicationError with no message and the raised type's name.
-    error = _activity_error(
-        ApplicationError("", type="RuntimeError"),
-        ApplicationError("", type="AssertionError"),
-    )
-
-    assert _failure_reason(error) == "AssertionError"
-
-
-def test_failure_reason_quotes_a_url_without_its_query_or_fragment() -> None:
-    error = _activity_error(
-        ApplicationError(
-            "research URL is outside the configured network scope: "
-            "https://user:secret@consent.example/agree?key=secret#secret",
-            type="NetworkScopeDenied",
-        )
-    )
-
-    assert _failure_reason(error) == (
-        "research URL is outside the configured network scope: https://consent.example/agree"
-    )
 
 
 FINDING: dict[str, Any] = {

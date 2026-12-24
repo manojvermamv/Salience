@@ -48,6 +48,7 @@ from salience.intelligence.checked_brief import (
 )
 from salience.intelligence.repository import IntelligenceRepository
 from salience.publication.repository import PublicationRepository
+from salience.told import NotAllowed, Refused
 
 
 @dataclass(frozen=True)
@@ -308,7 +309,7 @@ def _research_brief_and_claims(
         raise KeyError(research_job_id)
     claim_ids = research_claim_ids(run.output)
     if claim_ids is None:
-        raise ValueError(PRE_UPDATE_RESEARCH)
+        raise Refused(PRE_UPDATE_RESEARCH)
     brief_id = run.output.get("content_brief_id")
     if not brief_id:
         raise CheckedBriefUnavailable("The research run wrote no brief.")
@@ -934,9 +935,7 @@ class TemporalControlPlane:
         max_variants: int = 1,
     ) -> ControlCreativeRun:
         if not dry_run and not self._creative_effects_enabled:
-            raise PermissionError(
-                "non-dry-run creative effects require an explicitly enabled worker policy"
-            )
+            raise NotAllowed("Only dry runs are switched on here, so nothing is made for real.")
         if not dry_run and budget_id is None:
             raise ValueError("non-dry creative runs require a budget identity")
         workflow_id = f"control-creative-{uuid4()}"

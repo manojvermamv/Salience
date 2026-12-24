@@ -34,6 +34,7 @@ from salience.base.postgres_append import note, tell_the_log
 from salience.base.record import of_decision, of_goal_stop
 from salience.base.store import (
     Conflict,
+    MOVED_ON,
     CycleLimitReached,
     NewEvent,
     Notification,
@@ -42,6 +43,7 @@ from salience.base.store import (
     with_a_timetable,
     with_timetable,
 )
+from salience.told import Refused
 
 T = TypeVar("T")
 Row = dict[str, Any]
@@ -257,14 +259,14 @@ class PostgresBaseStore(_Postgres):
                 (spec.content_program_id, spec.workspace_id),
             ).fetchone()
             if program is None:
-                raise ValueError("workspace or program does not exist")
+                raise Refused("workspace or program does not exist")
             try:
                 row = connection.execute(
                     f"INSERT INTO base_goals (workspace_id, spec) VALUES (%s, %s) RETURNING {_GOAL_COLUMNS}",
                     (spec.workspace_id, Jsonb(stored_spec(spec))),
                 ).fetchone()
             except psycopg.errors.ForeignKeyViolation:
-                raise ValueError("workspace or program does not exist") from None
+                raise Refused("workspace or program does not exist") from None
             return _goal(_required(row))
 
         return await self._run(work)
@@ -429,7 +431,7 @@ class PostgresBaseStore(_Postgres):
                 ),
             ).fetchone()
             if row is None:
-                raise Conflict(f"cycle {cycle.cycle_id} changed since it was read")
+                raise Conflict(MOVED_ON)
             _append_events(connection, row["workspace_id"], cycle.cycle_id, events)
             for told in (told for new in events for told in new.recorded):
                 note(connection, row["workspace_id"], told)
@@ -605,7 +607,7 @@ class PostgresBaseStore(_Postgres):
             ).fetchone()
             if row is None:
                 current = self._load_approval(connection, approval_id)
-                raise Conflict(f"approval {approval_id} is already {current.status}")
+                raise Conflict(f"This request is already {current.status}.")
             # Same connection and transaction as the status change: both commit or neither does.
             for claim_id in sorted(set(rejected_claim_ids)):
                 connection.execute(
@@ -655,7 +657,7 @@ class PostgresBaseStore(_Postgres):
             ).fetchone()
             if row is None:
                 current = self._load_approval(connection, approval_id)
-                raise Conflict(f"approval {approval_id} is already {current.status}")
+                raise Conflict(f"This request is already {current.status}.")
             return _approval(row)
 
         return await self._run(work)
@@ -693,14 +695,14 @@ class PostgresBaseStore(_Postgres):
                 "SELECT workspace_id::text AS workspace_id FROM base_goals ORDER BY created_at, id LIMIT 1"
             ).fetchone()
             if goal is None:
-                raise ValueError("create a goal first")
+                raise Refused("create a goal first")
             try:
                 connection.execute(
                     "INSERT INTO base_members (workspace_id, name, token_sha256) VALUES (%s, %s, %s)",
                     (goal["workspace_id"], name, token_sha256),
                 )
             except psycopg.errors.UniqueViolation:
-                raise Conflict(f"member {name} already exists") from None
+                raise Conflict(f"There is somebody called {name} already.") from None
             return name
 
         return await self._run(work)

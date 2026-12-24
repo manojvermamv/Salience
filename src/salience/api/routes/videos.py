@@ -15,13 +15,15 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from salience.api.routes.base import _advance_saved, _cycle_view, _errors, _id, _runtime, actor, owner_only
 from salience.base.contracts import Actor
+from salience.base.payloads import is_about_posts
 from salience.base.pictures import picture_size
+from salience.base.runtime import BaseRuntime
 from salience.base.store import NotFound
 from salience.base.studio import Studio, ToolsUnavailable
 from salience.base.video_view import file_of, render_of, video_view
 from salience.studio.contracts import Sha256
 from salience.studio.files import HALF_WRITTEN, FileLost, FileTrouble
-from salience.studio.production import Change, Render
+from salience.studio.production import Change, ChangeRefused, Render
 from salience.studio.store import CannotRead
 
 router = APIRouter(prefix="/v1/base", tags=["base"])
@@ -54,6 +56,8 @@ def _studio_errors(handler: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable[
     async def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
         try:
             return await handler(*args, **kwargs)
+        except ChangeRefused as error:
+            raise HTTPException(422, str(error)) from error
         except FileLost as error:
             raise HTTPException(status.HTTP_404_NOT_FOUND, str(error)) from error
         except FileTrouble as error:
@@ -90,7 +94,7 @@ async def list_tools(request: Request, _: Actor = Depends(actor)) -> list[dict[s
 @_errors
 @_studio_errors
 async def get_video(production_id: str, request: Request, _: Actor = Depends(actor)) -> dict[str, Any]:
-    return await video_view(_studio(request).videos, _id(production_id))
+    return await _view(_runtime(request), _studio(request), _id(production_id))
 
 
 @router.get("/videos/{production_id}/file")
@@ -100,9 +104,11 @@ async def get_file(
     production_id: str, request: Request, sha256: Sha256 | None = None, _: Actor = Depends(actor)
 ) -> FileResponse:
     """The newest finished file, whether it passed its checks or not, or with `sha256` an earlier one or the file of a
-    take, to look at before choosing. Whether a file passed is in the video's own view."""
+    take, to look at before choosing, or the picture that is shown before it plays. Whether a file passed is in the video's own view."""
     studio, production_id = _studio(request), _id(production_id)
     known = await file_of(studio.videos, production_id, sha256)
+    if known is None and sha256 in (await _pictures(_runtime(request), studio, production_id)).values():
+        known = sha256
     if known is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, NOTHING_MADE if sha256 is None else NOT_ITS_FILE)
     path, media_type = await asyncio.to_thread(_found, studio, known)
@@ -142,6 +148,24 @@ async def _render(studio: Studio, production_id: str, sha256: str | None) -> Ren
     return render
 
 
+async def _view(runtime: BaseRuntime, studio: Studio, production_id: str) -> dict[str, Any]:
+    return await video_view(studio.videos, production_id, await _pictures(runtime, studio, production_id))
+
+
+async def _pictures(runtime: BaseRuntime, studio: Studio, production_id: str) -> dict[str, str]:
+    """The picture that is shown before it plays, by the finished file that it was made of: the one of now, and each that
+    somebody was asked about."""
+    cycle_id = (await studio.videos.get(production_id)).cycle_id
+    if cycle_id is None:
+        return {}
+    cycle = await runtime.store.get_cycle(cycle_id)
+    requests = await runtime.store.list_approvals(cycle_id=cycle_id)
+    asked = [one.subject for one in requests if is_about_posts(one.subject)]
+    named = [(one["video_sha256"], one.get("picture_sha256")) for one in asked]
+    named.append((cycle.data.get("video_sha256", ""), cycle.data.get("picture_sha256")))
+    return {file: picture for file, picture in named if picture is not None}
+
+
 def _found(studio: Studio, sha256: str) -> tuple[Path, str]:
     """A kept file and what it is. The first look at a file reads all of it."""
     path = studio.files.path(sha256)
@@ -162,7 +186,7 @@ async def change_video(
     if changed.cycle_id is None:
         raise NotFound(production_id)
     cycle = await _advance_saved(runtime, changed.cycle_id) or await runtime.store.get_cycle(changed.cycle_id)
-    return {"video": await video_view(studio.videos, production_id), "cycle": await _cycle_view(runtime, cycle)}
+    return {"video": await _view(runtime, studio, production_id), "cycle": await _cycle_view(runtime, cycle)}
 
 
 @router.post("/files", status_code=status.HTTP_201_CREATED)

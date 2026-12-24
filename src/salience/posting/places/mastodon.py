@@ -100,6 +100,7 @@ class Mastodon:
             gives_numbers=True,
             judged_by="likes",  # it counts no views
             has_ai_label=False,
+            takes_picture=True,
             price_micros=0,
             secrets=_SECRETS,
             hosts=(self._host,) if self._host else (),

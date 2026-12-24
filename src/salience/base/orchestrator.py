@@ -79,7 +79,15 @@ from salience.base.payloads import (
     is_about_posts,
     subject_claims,
 )
-from salience.base.permissions import BY_PERMISSION, Ahead, Permission, PermissionStore, goal_digest
+from salience.base.permissions import (
+    BY_PERMISSION,
+    Ahead,
+    Permission,
+    PermissionStore,
+    PermittedGate,
+    goal_digest,
+    refusal,
+)
 from salience.base.posting import CannotPost, NotAsAllowed, PostingPort, Problems
 from salience.base.record import Note
 from salience.base.setup import SetupCheck
@@ -99,6 +107,7 @@ from salience.studio.production import (
     apply,
 )
 from salience.studio.store import CHANGED_MEANWHILE, StudioStore
+from salience.told import NotAllowed, Refused, kind_and_place, stopped, words_of
 
 logger = logging.getLogger("salience.base.orchestrator")
 
@@ -185,6 +194,7 @@ _PART_OF = {"feeds_not_usable": "feeds", "no_judge": "relevance_judge"}
 _NO_STUDIO = Hold("needs_setup", videos.NO_TOOLS_ANY_MORE, part="studio")
 _NOWHERE_TO_POST = Problems((NO_PLACES,), part="places")
 _NOWHERE = _NOWHERE_TO_POST.hold()
+NOT_USED_AHEAD = "What was allowed ahead of time was not used, because a person has to look at this one."
 NOT_ALLOWED_YET = "This goal's posts still need a yes for the way it is set now, so nothing more is sent until then."
 NOTHING_LEFT_TO_ASK = "No post is left that needs a yes."
 NOT_AHEAD_ANY_MORE = "What was allowed ahead of time does not cover this any more, so a person is asked."
@@ -254,6 +264,11 @@ def plain_sentence(prefix: str, reason: Any) -> str:
     """Build a summary from outside text; ids in that text are replaced so summaries never carry them."""
     text = _UUID.sub("a record", str(reason or "")).strip().rstrip(".").strip()
     return f"{prefix}: {text}." if text else f"{prefix}."
+
+
+def _accounts(subject: PostSubject) -> set[tuple[str, str]]:
+    """Where the posts of a request go, and as whom."""
+    return {(post["place_id"], post["account"]) for post in subject["posts"]}
 
 
 def _refusal_sentence(prefix: str, reason: str) -> str:
@@ -384,7 +399,7 @@ class Orchestrator:
         _require_owner(actor)
         goal = await self._store.get_goal(goal_id)
         if goal.stopped:
-            raise ValueError("goal is stopped")
+            raise Refused("goal is stopped")
         return await self._store.create_cycle(goal_id, [NewEvent("cycle_started", "A new cycle started.")])
 
     async def advance(self, cycle_id: str) -> Cycle:
@@ -448,7 +463,7 @@ class Orchestrator:
             try:
                 after = await self.run_until_blocked(cycle.cycle_id)
             except Exception as error:
-                logger.exception("Advancing cycle %s failed", cycle.cycle_id)
+                logger.error("Advancing cycle %s failed: %s", cycle.cycle_id, kind_and_place(error))
                 touched += await self._count_failure(cycle.cycle_id, error)
                 continue
             self._failures.pop(cycle.cycle_id, None)
@@ -477,7 +492,7 @@ class Orchestrator:
                     step = self._hold_as(cycle, data, comes, detail={"error": type(error).__name__})
                 else:
                     hold = Hold("needs_owner", PARKED_SENTENCE)
-                    step = self._held(cycle, data, hold, {"error": f"{type(error).__name__}: {error}"})
+                    step = self._held(cycle, data, hold, {"error": type(error).__name__})
                     if cycle.state == "waiting":
                         tries.park(data, cycle.state, self._clock())  # its request stays open, and an answer counts
                 await self._store.save_cycle(*step)
@@ -583,8 +598,16 @@ class Orchestrator:
     async def stop_left_over(self, cycle_id: str, stage: Stage, job_id: str) -> None:
         """Ask a run to stop whose cycle is over already."""
         cycle = await self._store.get_cycle(cycle_id)
-        if _has_a_run(stage) and cycle.data.get("halted_stage") != stage:
-            await self._cancel_run(stage, job_id)
+        if not _has_a_run(stage) or cycle.data.get("halted_stage") == stage:
+            return
+        if await self._cancel_run(stage, job_id) == "asked":
+            # So that it is told as asked, and for how long: asking again does not make it younger.
+            async with self._lock(cycle_id):
+                cycle = await self._store.get_cycle(cycle_id)
+                if job_id not in cycle.data.get("left_over_asked", {}):
+                    data = copy.deepcopy(cycle.data)
+                    data["left_over_asked"] = {job_id: self._clock().isoformat()}
+                    await self._store.save_cycle(replace(cycle, data=data), [])
 
     def _can_look(self, part: str | None) -> bool:
         return part is not None and (part in self._setup or part in ("studio", "places") or part.startswith("place:"))
@@ -610,7 +633,7 @@ class Orchestrator:
         async with self._lock(cycle_id):
             cycle = await self._store.get_cycle(cycle_id)
             if cycle.state != "held":
-                raise ValueError("only a held cycle can be resumed")
+                raise Refused("only a held cycle can be resumed")
             if "parked" in cycle.data:
                 # Nothing failed but the look. So nothing is begun anew, and it is none of the owner's three tries.
                 back = self._as_it_was(cycle, copy.deepcopy(cycle.data))
@@ -635,13 +658,13 @@ class Orchestrator:
                 # begins one that was booked and never began. A start that is only slow then is this very run.
                 data = ordered
             elif earlier is not None and earlier.state not in RUN_TERMINAL:
-                raise ValueError("The earlier run of this step has not stopped yet.")
+                raise Refused("The earlier run of this step has not stopped yet.")
             elif earlier is None or earlier.state != "succeeded":
                 # Retry under the next attempt. A run that succeeded meanwhile is kept for the next advance.
                 used = attempts.get(cycle.stage, 0)
                 # Asking whether a place can be used starts nothing, so it may be done as often as the owner likes.
                 if used >= MAX_RESUMES and not (has_places and cycle.stage == "publish_gate"):
-                    raise ValueError("this step has been resumed too many times")
+                    raise Refused("this step has been resumed too many times")
                 attempts[cycle.stage] = used + 1
                 if job_key:
                     data.pop(job_key, None)
@@ -780,7 +803,7 @@ class Orchestrator:
             return await self._publication(cycle, goal, data)
         except _StartFailed as failed:
             word = _STEP_WORDS[cycle.stage]
-            summary = plain_sentence(f"The {word} step could not start", failed.message)
+            summary = _refusal_sentence(f"The {word} step could not start", failed.message)
             return self._held(cycle, data, Hold("needs_owner", summary), {"reason": failed.message})
 
     async def _halt_in_flight(self, cycle: Cycle, reason: str) -> tuple[CycleData, list[NewEvent]]:
@@ -923,7 +946,7 @@ class Orchestrator:
             # A KeyError's message is the missing key, usually an id; summaries never carry ids.
             raise _StartFailed(RECORD_NOT_FOUND_REASON) from exc
         except (PermissionError, ValueError) as exc:
-            raise _StartFailed(str(exc)) from exc
+            raise _StartFailed(self._why(cycle, exc)) from exc
         data[job_key] = run.job_id
         data["stage_started_at"] = self._clock().isoformat()
         return run, True
@@ -957,7 +980,7 @@ class Orchestrator:
         reason = run.output.get("denial_reason")
         code = run.output.get("failure_code") or reason
         prefix = f"The {word} step was refused" if run.state == "denied" else f"The {word} step did not finish"
-        hold = Hold(cause_of(cycle.stage, code), plain_sentence(prefix, reason), part=_PART_OF.get(str(code)))
+        hold = Hold(cause_of(cycle.stage, code), _refusal_sentence(prefix, str(reason or "")), part=_PART_OF.get(str(code)))
         return self._held(cycle, data, hold, {"reason": reason, **(detail or {})})
 
     async def _research(self, cycle: Cycle, goal: Goal, data: CycleData) -> Step | None:
@@ -1036,7 +1059,7 @@ class Orchestrator:
             # and summaries never carry ids.
             return self._brief_refused(cycle, data, RECORD_NOT_FOUND_REASON)
         except (PermissionError, ValueError) as exc:
-            return self._brief_refused(cycle, data, str(exc))
+            return self._brief_refused(cycle, data, self._why(cycle, exc))
         if not brief.claim_ids:
             # A cycle that has a video already is not ended over the heads of whoever changes it.
             cause = "needs_owner" if "production_id" in data else cause_of("brief", "no_verified_claims")
@@ -1046,6 +1069,11 @@ class Orchestrator:
         if self._videos is not None and goal.spec.video_intent is not None:
             return await self._order_video(cycle, goal, data, self._videos)
         return self._to(cycle, data, stage="create_gate", kind="stage_finished", summary=BRIEF_WRITTEN_SENTENCE)
+
+    @staticmethod
+    def _why(cycle: Cycle, error: Exception) -> str:
+        """Why a step could not start: in the error's own words only when they are ours."""
+        return words_of(error) or stopped(f"{_STEP_WORDS[cycle.stage]} step", error, logger)
 
     def _brief_refused(self, cycle: Cycle, data: CycleData, reason: str) -> Step:
         summary = _refusal_sentence("The brief step could not start", reason)
@@ -1266,6 +1294,9 @@ class Orchestrator:
             no_video = "The creative step finished without a video. " + videos.RESUMING_HELPS
             return self._held(cycle, data, Hold("needs_owner", no_video))
         data["video_sha256"], data["go_ahead_used"] = file, True
+        data.pop("picture_sha256", None)
+        if isinstance(picture := run.output.get("picture_sha256"), str):
+            data["picture_sha256"] = picture
         spent, spend_detail = await self._spend_line(cycle, data)
         detail: Detail = {**(spend_detail or {}), "notes": videos.notes_of(run.output)}
         return self._made(cycle, goal, data, spent, detail, "The video is made and checked. ")
@@ -1647,7 +1678,7 @@ class Orchestrator:
                 if not ready.passing:  # What passes by itself is waited for by whoever sends.
                     where = post_words.and_what_goes_on(await posting.standing(goal, cycle.cycle_id))
                     return self._hold_for_posts(cycle, data, f"{ready} {where} {post_words.TRY_AGAIN}")
-            elif any(post not in subject["posts"] for post in ready["posts"]):  # what is there is not asked about
+            elif not _accounts(ready) <= _accounts(subject):  # `plan` looks at the rest, and what is there is not asked about
                 return self._ask_anew(cycle, data, NOT_AS_ALLOWED)
         try:
             data["post_ids"] = await posting.plan(goal, replace(cycle, data=data), subject, again=again)
@@ -1745,7 +1776,7 @@ class Orchestrator:
                 row for row in (await self._posting.standing(goal, cycle.cycle_id)).rows if row.state == "unknown"
             ]
             if unknown:
-                raise ValueError(f"Say first whether the video is there. {unknown[0].reason or ''}".strip())
+                raise Refused(f"Say first whether the video is there. {unknown[0].reason or ''}".strip())
         for key in _HELD_KEYS:
             data.pop(key, None)
         data["posts_again"], data["post_from"] = True, self._clock().isoformat()
@@ -2039,9 +2070,12 @@ class Orchestrator:
                 told.append(NewEvent("a_person_is_asked", seen.says, {"stage": cycle.stage}))
             else:
                 answer = Answer(checks.BY_CHECKS, seen.reason)
+        digest = subject_digest(subject)
+        if is_about_posts(subject):
+            digest = await self._asked_by_older_code(goal, cycle, data, subject) or digest
         if "production_id" in data:
-            await self._withdraw_left_over(cycle, subject_digest(subject))
-        approval = await self._reusable_approval(cycle, data, gate, subject_digest(subject), approver)
+            await self._withdraw_left_over(cycle, digest)
+        approval = await self._reusable_approval(cycle, data, gate, digest, approver)
         if approval is None:
             approval = await self._approvals.open(
                 goal, cycle.cycle_id, gate, subject, summary, approver=approver, answer=answer
@@ -2113,6 +2147,8 @@ class Orchestrator:
         elif not places:
             return approval, None
         seen = checks.look(gate, goal, subject, await self._results(gate, data, False), may_go_ahead=True)
+        if isinstance(seen, checks.AskPerson):
+            return approval, await self._why_not_ahead(goal, gate, seen.says, price, places)
         if not isinstance(seen, checks.Passed):
             return approval, None
         used = await self._permissions.use_on(goal, gate, approval.approval_id, price_micros=price, places=places)
@@ -2121,6 +2157,21 @@ class Orchestrator:
         times = f"This is use {used.used} of {used.uses}, until {used.until:%Y-%m-%d}."
         reason = f"The owner allowed this ahead of time. {times} {seen.reason}"
         return await self._approvals.answer_ahead(approval, Answer(BY_PERMISSION, reason)), None
+
+    async def _why_not_ahead(
+        self, goal: Goal, gate: PermittedGate, says: str, price: int, places: list[str]
+    ) -> str | None:
+        """Why what the owner allowed ahead of time is no use where a person has to look; None when nothing was allowed."""
+        assert self._permissions is not None
+        given = [one for one in await self._permissions.of_goal(goal.goal_id) if one.gate == gate]
+        standing = next((one for one in given if one.taken_back_at is None), None)
+        if standing is None:
+            return None
+        digest = goal_digest(goal.spec)
+        why_not = refusal(
+            standing, gate=gate, price_micros=price, places=places, goal_sha256=digest, now=self._clock()
+        )
+        return why_not or f"{NOT_USED_AHEAD} {says}"
 
     async def _ahead(self, goal: Goal, approval: Approval | None) -> Ahead | None:
         """The permission behind a yes that was given ahead of time, as it is at this moment."""
@@ -2144,6 +2195,24 @@ class Orchestrator:
             return False
         yes = spending.yes_that_counts(await self._store.list_approvals(cycle_id=cycle.cycle_id), goal.terms)
         return yes is not None and _covers(yes, subject, data)
+
+    async def _asked_by_older_code(
+        self, goal: Goal, cycle: Cycle, data: CycleData, subject: PostSubject
+    ) -> str | None:
+        """The digest of an open request for the very same posts from before their pictures were told, if there is one."""
+        if self._posting is None:
+            return None
+        now, used = replace(cycle, data=data), data.get("used_approval_ids", [])
+        for approval in await self._store.list_approvals(cycle_id=cycle.cycle_id):
+            older = approval.subject
+            if approval.status not in ("pending", "approved") or approval.approval_id in used or not is_about_posts(older):
+                continue
+            if any("has_picture" in post for post in older["posts"]) or _accounts(older) != _accounts(subject):
+                continue
+            is_the_same = all(older[key] == subject[key] for key in ("video_sha256", "already_there", "notes"))
+            if is_the_same and await self._posting.fits(goal, now, older):
+                return approval.subject_sha256
+        return None
 
     async def _withdraw_left_over(self, cycle: Cycle, digest: str) -> None:
         """Withdraw what still asks about an earlier version of the video, after a failure kept it from being done."""
@@ -2683,4 +2752,4 @@ def _person_evidence_summary(pending: int, automated: int) -> str:
 
 def _require_owner(actor: Actor) -> None:
     if actor.kind != "owner":
-        raise PermissionError("Only the owner can do this.")
+        raise NotAllowed("Only the owner can do this.")

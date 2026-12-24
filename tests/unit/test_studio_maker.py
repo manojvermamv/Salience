@@ -12,6 +12,9 @@ from typing import Any
 
 import pytest
 
+from salience.studio.edit.ffmpeg import EditFailed
+from salience.workflows import video_steps
+from salience.workflows.video_steps import picture_for
 from salience.studio.bench import Held, Step, Trouble
 from salience.studio.contracts import Character, Check, Job, MadeFile, Source
 from salience.studio.edit.editlist import Frame
@@ -151,6 +154,26 @@ def test_captions_and_credits_stand_beside_the_video(finished: World) -> None:
             "Source: https://tunes.example/tune. It was cut to fit this video.",
             "Speech: made with Stand-in voice.",
         )
+
+    asyncio.run(look())
+
+
+def test_the_finished_file_gives_a_picture_of_its_first_shot(finished: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def look() -> None:
+        render = await finished.render()
+        sha256 = await picture_for(finished.step, render)
+        assert sha256 is not None and sha256 == await picture_for(finished.step, render)
+        path = await finished.step.kept_file(sha256)
+        assert path.read_bytes()[:3] == b"\xff\xd8\xff" and ffprobe(path, "stream=width,height") == ["1080", "1080"]
+
+        # A video is finished all the same without one, whatever goes wrong.
+        for error in (EditFailed("The disk is full."), ValueError("x"), RuntimeError("x"), KeyError("x")):
+
+            async def broken(*_: Any, fault: Exception = error, **__: Any) -> None:
+                raise fault
+
+            monkeypatch.setattr(video_steps, "still_of", broken)
+            assert await picture_for(finished.step, render) is None
 
     asyncio.run(look())
 

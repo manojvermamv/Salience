@@ -64,6 +64,7 @@ class VideoPipeline(FakePipeline):
         self.failed: dict[str, str] = {}  # checks that the finished file does not pass, and what they say
         self.notes: list[str] = []  # what the finished video comes with
         self.plan_changes: dict[str, Any] = {}
+        self.picture_sha256: str | None = None  # of the picture that stands for it before it plays
         self.headline = ""  # that the script gives the video
         self.lines, self.shots = LINES, SHOTS
         self.away = False  # Temporal cannot be reached: a run is booked, and then its start fails
@@ -110,6 +111,7 @@ class VideoPipeline(FakePipeline):
             render = await self.videos.add_render(video, file_sha256=sha, seconds=12.0, takes={}, **more)
             await self.videos.render_checked(render.render_id, self.findings(video))
             output |= {"revision": video.revision, "video_sha256": sha, "seconds": 12.0, "notes": self.notes}
+            output |= {"picture_sha256": self.picture_sha256}
         run = replace(self._creative_runs[job_id], state=state, output=output | answer)
         self._creative_runs[job_id] = run
         return run

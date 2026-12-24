@@ -12,11 +12,12 @@ import pytest
 
 from salience.base.contracts import Cycle
 from salience.base.permissions import BY_PERMISSION, Permission, goal_digest
+from salience.base.posting import CannotPost
 from salience.studio.accepting import as_taken
 from salience.studio.inspect import notes, why_not_ready
 from salience.studio.production import AcceptVideo, LockShot, RedoShot
 from support.places import ScriptedPlace
-from support.posting_pipeline import OWNER, OwnPaper, PostingEnv
+from support.posting_pipeline import OWNER, OwnPaper, PostingEnv, as_before
 from support.video_pipeline import BUDGET
 
 PRICE = 600_000  # the most that the stand-in plan costs
@@ -442,3 +443,55 @@ async def test_a_video_that_was_taken_as_it_is_goes_nowhere_without_a_yes_to_tha
     assert "not clearly seen in it: Shot 1" in told and "took it as it is: “I see it.”" in told
     assert not [row for row in await env.rows(cycle) if row.state != "planned"]
     assert not any("passed every check" in (one.reason or "") for one in await env.requests(cycle, "publish"))
+    if mode == "approval":
+        (why,) = [one for one in await env.summaries(cycle) if "allowed ahead of time" in one]
+        assert why.startswith("What was allowed ahead of time was not used, because a person has to look at this one.")
+        assert "took it as it is: “I see it.”" in why and await env.used() == [0]
+    else:
+        assert not any("allowed ahead of time" in one for one in await env.summaries(cycle))
+
+
+@pytest.mark.asyncio
+async def test_a_permission_that_the_older_code_used_is_not_used_up_twice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = Env(tmp_path)
+    await env.goal("autonomous", ["paper"])
+    await env.allow("publish", "paper", uses=1)
+    with monkeypatch.context() as older:
+        as_before(older)
+
+        async def away(*_: Any, **__: Any) -> Any:
+            raise ConnectionError
+
+        older.setattr(env.posting, "plan", away)
+        with pytest.raises(ConnectionError):
+            await env.again()
+        assert await env.used() == [1]
+    (cycle,) = await env.store.list_cycles(env.goal_id)
+    for _ in range(4):
+        cycle = await env.go_on(cycle, minutes=1)
+    assert (cycle.state, await env.used()) == ("completed", [1]) and len(await env.requests(cycle)) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_post_that_the_older_code_held_is_not_asked_about_again_when_the_owner_resumes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = Env(tmp_path)
+    paper = env.places["paper"]
+    paper.card = paper.card.model_copy(update={"takes_picture": True})  # type: ignore[attr-defined]
+    await env.goal("autonomous", ["paper"])
+    await env.allow("publish", "paper", uses=2)
+    with monkeypatch.context() as older:
+        as_before(older)
+
+        async def cannot(*_: Any, **__: Any) -> Any:
+            raise CannotPost("The connection to Paper is not set up.")
+
+        older.setattr(env.posting, "plan", cannot)
+        cycle = await env.again()
+    assert (cycle.state, await env.used()) == ("held", [1])
+    cycle = await env.orch.run_until_blocked((await env.orch.resume(cycle.cycle_id, OWNER)).cycle_id)
+    assert "post_ids" in cycle.data, await env.last(cycle)
+    assert await env.used() == [1] and len(await env.requests(cycle)) == 1

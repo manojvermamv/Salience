@@ -25,6 +25,7 @@ from salience.posting.contracts import Notes, Place, PlaceBroken, PlaceCard, Pos
 from salience.posting.ledger import STOPPED, InTheWay, Ledger, LoanLost, Purpose, Row, cancelled, with_new_key
 from salience.posting.loans import Ask, Asking, Loan, LoanNotes, NoNotes, lent, once
 from salience.posting.outcomes import SOME_PLACE, Written
+from salience.told import Refused
 
 __all__ = ["Problem", "Sender"]
 
@@ -161,20 +162,20 @@ class Sender:
     async def _post_at(self, row: Row, address: str) -> Callable[[Row], Row]:
         """What the row becomes when its post is the one at `address`."""
         if not is_address(address):
-            raise ValueError("Give the whole address of the post, starting with https:// or http://.")
+            raise Refused("Give the whole address of the post, starting with https:// or http://.")
         place = self._places.get(row.place_id)
         if place is None:
-            raise ValueError(NOT_SET_UP)
+            raise Refused(NOT_SET_UP)
         name = place.card.name
         handle = place.handle_at(address)
         if handle is None:
-            raise ValueError(f"This is not the address of a post on {name}.")
+            raise Refused(f"This is not the address of a post on {name}.")
         try:
             standing = await self._where(place, replace(row, handle=handle), self._asking.ask, NoNotes())
         except PlaceBroken:
             standing = Standing(state="unknown")
         if standing.state in GONE:
-            raise ValueError(f"{name} has no post at this address.")
+            raise Refused(f"{name} has no post at this address.")
         if standing.state == "unknown":
             standing = Standing(state="live", handle=handle)  # The place cannot say, so the owner's word counts.
         for other in await self._ledger.there_in(row.place_id):
@@ -183,7 +184,7 @@ class Sender:
                 other.address is not None and place.handle_at(other.address) == handle
             )
             if same and other.row_id != row.row_id:
-                raise ValueError(
+                raise Refused(
                     f"This is the address of another post of yours, “{other.post.title}”. Give the one of this post."
                 )
         now = self._clock()

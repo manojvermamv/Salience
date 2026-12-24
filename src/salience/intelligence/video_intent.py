@@ -5,6 +5,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from salience.research.contracts import VideoResearchRequest
+from salience.told import Refused
 
 
 Action = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)]
@@ -27,14 +28,14 @@ class VideoIntent(BaseModel):
     @model_validator(mode="after")
     def require_consistent_motion(self) -> "VideoIntent":
         if self.requires_subject_motion and self.allow_still_fallback:
-            raise ValueError("required subject motion cannot fall back to still images")
+            raise Refused("required subject motion cannot fall back to still images")
         return self
 
 
     @staticmethod
     def validate_research_topic(topic: str) -> None:
         if not topic.strip() or len(topic) > 160:
-            raise ValueError("structured video requests require a research topic of 1–160 characters")
+            raise Refused("structured video requests require a research topic of 1–160 characters")
 
 
 def research_plan(topic: str, intent: VideoIntent) -> VideoResearchRequest:

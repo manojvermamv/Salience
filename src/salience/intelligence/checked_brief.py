@@ -47,6 +47,7 @@ from salience.intelligence.contracts import ClaimInput, ContentBriefInput, Oppor
 from salience.intelligence.packages import about_the_goal
 from salience.intelligence.repository import IntelligenceRepository
 from salience.intelligence.video_intent import VideoIntent
+from salience.told import ForAPerson
 
 # What the research run's brief step states for the opportunity it selected.
 OPPORTUNITY_EXPLANATION = "Selected from the deterministic source-grounded opportunity ranking."
@@ -62,7 +63,7 @@ PACKAGE_NOT_FOUND = "the research run's package was not found in its program"
 CLAIM_NOT_FOUND = "a claim of the research run was not found in its program"
 
 
-class CheckedBriefUnavailable(ValueError):
+class CheckedBriefUnavailable(ForAPerson, ValueError):
     """The research run's records cannot give a checked brief."""
 
 

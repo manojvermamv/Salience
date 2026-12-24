@@ -15,6 +15,7 @@ from salience.base.record import Broken, Head, check_all
 from salience.base.starts import OWNER_PAUSED
 from salience.base.panic import UnknownWorkspace
 from salience.base.store import TimetableChanges, utcnow
+from salience.told import Refused
 
 router = APIRouter(prefix="/v1/base", tags=["base"])
 
@@ -73,7 +74,7 @@ async def set_timetable(
     """The first cycle starts one step from now, or at the next `at`."""
     given = TimetableChanges(**body.model_dump(exclude_unset=True))  # type: ignore[typeddict-item]
     if not given:
-        raise ValueError("Say what is to be changed of the timetable.")
+        raise Refused("Say what is to be changed of the timetable.")
     return _goal_view(await _runtime(request).store.set_timetable(_id(goal_id), given))
 
 
@@ -99,11 +100,11 @@ async def allow(
     permissions = _permissions(request)
     goal = await _runtime(request).store.get_goal(_id(goal_id))
     if body.gate == "create" and body.most_micros is None:
-        raise ValueError("Say the most that one cycle may cost.")
+        raise Refused("Say the most that one cycle may cost.")
     known = {wish.place_id for wish in goal.spec.places}
     for place in body.places:
         if place not in known:
-            raise ValueError(f"This goal does not post to {place}.")
+            raise Refused(f"This goal does not post to {place}.")
     given = await permissions.give(
         goal_id=goal.goal_id,
         gate=body.gate,
@@ -150,7 +151,7 @@ async def check_record(
     if not await runtime.store.list_goals(str(workspace_id)):
         raise UnknownWorkspace()  # a mistyped id must not read as a record that fits
     if (seq is None) != (sha256 is None):
-        raise ValueError("Give both the number and the hash of the entry that you noted.")
+        raise Refused("Give both the number and the hash of the entry that you noted.")
     outside = Head(seq, sha256) if seq is not None and sha256 is not None else None
     broken = await check_all(record, str(workspace_id), outside)
     newest = await record.latest(str(workspace_id))

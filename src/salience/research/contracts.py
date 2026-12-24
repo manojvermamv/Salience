@@ -4,25 +4,36 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Protocol, runtime_checkable
 
+from salience.told import ForAPerson
+
 
 class NetworkScopeDenied(PermissionError):
     """Raised before a connector leaves its configured network allowlist."""
 
 
 class SourceFetchError(RuntimeError):
-    """A bounded source failure that cannot be converted into a signal."""
+    """A bounded source failure that cannot be converted into a signal. `says` goes on after a source's name, for a
+    person: the error's own text is for the log."""
+
+    def __init__(self, text: str = "", *, says: str = "gave an answer that cannot be used") -> None:
+        super().__init__(text)
+        self.says = says
+
+
+class SourceOutOfReach(SourceFetchError):
+    """One source is down or busy. Asking it again later may help."""
 
 
 # Only the name of what was raised comes out of the worker's step, so each kind of failure has a class of its own.
-class FeedsUnreachable(SourceFetchError):
+class FeedsUnreachable(ForAPerson, SourceFetchError):
     """A feed is down, busy or slow. Asking again later may help."""
 
 
-class FeedsNotUsable(SourceFetchError):
+class FeedsNotUsable(ForAPerson, SourceFetchError):
     """Every feed that failed gave an answer that waiting does not change."""
 
 
-class FeedsEmpty(SourceFetchError):
+class FeedsEmpty(ForAPerson, SourceFetchError):
     """The feeds were read, and nothing is in them."""
 
 

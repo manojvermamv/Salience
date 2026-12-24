@@ -34,7 +34,7 @@ from support.video_fixtures import (
 
 TOPIC_ONLY = "This cycle's research source cannot search for a video's topic, so there was no text to draft claims from."
 NO_FINDINGS = "Research found nothing for this topic, so there were no claims to check."
-FETCH_REFUSED = "The research step did not finish: source request failed with HTTP 403."
+FETCH_REFUSED = "The news source feeds.example answered with an error (HTTP 403)."
 
 
 @dataclass
@@ -191,7 +191,7 @@ async def test_video_run_whose_research_fetch_fails_is_held_at_once_with_the_cau
         assert research["state"] == "failed"
         # The code came through Temporal, so the owner is told what has to be set up.
         assert research["output"] == {
-            "denial_reason": "source request failed with HTTP 403", "failure_code": "feeds_not_usable",
+            "denial_reason": FETCH_REFUSED, "failure_code": "feeds_not_usable",
         }
         assert cycle["hold_cause"] == "needs_setup"
 

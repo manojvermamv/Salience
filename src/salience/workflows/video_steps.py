@@ -23,6 +23,7 @@ from salience.studio.approval import Approval
 from salience.studio.bench import Held, NotMade, Step, Trouble, WaitsForOthers
 from salience.studio.contracts import ToolBroken
 from salience.studio.edit.ffmpeg import EditFailed
+from salience.studio.edit.still import HEADLINE_SECONDS, still_of
 from salience.studio.files import FileTrouble
 from salience.studio.inspect import how_to_accept, notes, why_not_ready
 from salience.studio.maker import Maker
@@ -30,7 +31,8 @@ from salience.studio.production import Production, Render
 from salience.studio.shoot import may_be_taken
 from salience.studio.pulse import NothingMoved, Pulse, watched
 from salience.studio.store import CannotRead
-from salience.studio.voices import has_all_voices
+from salience.studio.voices import has_all_voices, laid_out
+from salience.told import kind_and_place
 from salience.workflows.persistence import CanonicalJobStore, CanonicalRun
 from salience.workflows.video import (
     ASKS,
@@ -46,6 +48,8 @@ from salience.workflows.video import (
 
 _END_ROOM_SECONDS = 30.0  # a step ends itself this long before Temporal would give it to another worker
 _STATUS_SECONDS = 20.0
+_PICTURE_SECONDS = 60.0  # the last step has two minutes
+_JOIN_SECONDS = 0.6  # a shot can come out of the one before it this much earlier
 
 _ANOTHER = (
     "Another run of this video is still going, or still being stopped. "
@@ -235,7 +239,8 @@ class VideoActivities:
                 await store.progress(video.production_id, says)
             render = await _last_render(step, ending.revision) if ending.phase == "make" else None
             offered = may_be_taken(video, await step.takes()) if ending.phase == "make" else []
-            return _output(ending, video, render, says, await self._maker.spent_micros(step), offered)
+            picture = await picture_for(step, render) if render is not None and ending.state == "succeeded" else None
+            return _output(ending, video, render, says, await self._maker.spent_micros(step), offered, picture)
 
         try:
             output = await self._step("complete", VideoRequest(ending.production_id, ending.phase), work)
@@ -243,7 +248,7 @@ class VideoActivities:
             if error.type != "Held":
                 raise
             # There is no such video, or it cannot be read. The run ends all the same, saying so.
-            output = _output(ending, None, None, str(error), 0, [])
+            output = _output(ending, None, None, str(error), 0, [], None)
         await self._state.store.complete_with_output(run, status=str(output["state"]), output=output)
         return VideoResult(
             state=str(output["state"]), job_id=str(run.job_id), trace_id=run.trace_context.trace_id, output=output
@@ -389,6 +394,25 @@ async def _last_render(step: Step, revision: int | None) -> Render | None:
     return next((one for one in reversed(renders) if one.revision == revision), None)
 
 
+async def picture_for(step: Step, render: Render) -> str | None:
+    """A clear moment of the first shot, kept as a picture that stands for the video before it plays. The video is as good
+    without one, so what goes wrong here is only logged."""
+    try:
+        async with asyncio.timeout(_PICTURE_SECONDS):
+            video = await step.video()
+            shots = laid_out(video, await step.takes()).places
+            until = shots.shots[0].frames / shots.fps if shots.shots else HEADLINE_SECONDS
+            if len(video.shots) > 1 and video.shots[1].join != "cut":
+                until -= _JOIN_SECONDS
+            async with step.scratch() as folder:
+                file = await step.kept_file(render.file_sha256)
+                picture = await still_of(step.media, file, folder, until=until)
+                return await step.bench.files.keep(picture) if picture is not None else None
+    except Exception as error:
+        logger.warning("a video has no picture, because making it stopped with %s", kind_and_place(error))
+        return None
+
+
 def _output(
     ending: VideoEnding,
     video: Production | None,
@@ -396,6 +420,7 @@ def _output(
     says: str,
     spent_micros: int,
     offered: list[dict[str, Any]],
+    picture_sha256: str | None,
 ) -> dict[str, Any]:
     state = ending.state if video is not None else "failed"
     return {
@@ -406,6 +431,7 @@ def _output(
         "revision": ending.revision,
         "video_sha256": render.file_sha256 if render else None,
         "captions_sha256": render.captions_sha256 if render else None,
+        "picture_sha256": picture_sha256,  # what stands for it before it plays
         "credits": list(render.credits) if render else [],
         "seconds": render.seconds if render else None,
         "checks": [check.model_dump(mode="json") for check in render.checks] if render else [],

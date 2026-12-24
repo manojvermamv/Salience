@@ -5,7 +5,7 @@ import gzip
 import httpx
 import pytest
 
-from salience.research.contracts import SourceFetchError, SourceFetchRequest
+from salience.research.contracts import FeedsUnreachable, SourceFetchError, SourceFetchRequest
 from salience.research.hacker_news import HackerNewsConnector
 from salience.research.http import bounded_get
 from salience.research.rss import ConfiguredRssResearchConnector, RssAtomConnector
@@ -319,7 +319,7 @@ async def test_one_feed_that_fails_does_not_hide_the_others(serve) -> None:
 
 
 @pytest.mark.asyncio
-async def test_every_feed_failing_names_each_cause() -> None:
+async def test_every_feed_failing_is_told_in_plain_words_and_the_log_has_each_cause(caplog) -> None:
     def route(request: httpx.Request) -> httpx.Response:
         if request.url.host == "bad.example":
             raise httpx.ConnectError("connection refused", request=request)
@@ -336,8 +336,47 @@ async def test_every_feed_failing_names_each_cause() -> None:
     with pytest.raises(SourceFetchError) as failed:
         await connector.research("garden")
     assert str(failed.value) == (
-        "connection refused; research URL is outside the configured network scope: https://consent.example/agree"
+        "The news source bad.example could not be reached. "
+        "The news source good.example sends on to a site that is not in RESEARCH_ALLOWED_DOMAINS."
     )
+    assert "connection refused" in caplog.text and "https://consent.example/agree" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_source_out_of_reach_is_told_without_the_words_of_the_system(caplog) -> None:
+    def route(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("[Errno 8] nodename nor servname provided, or not known", request=request)
+
+    connector = ConfiguredRssResearchConnector(
+        feed_urls=("https://feeds.example/rss.xml",),
+        allowed_domains=frozenset({"feeds.example"}),
+        timeout_seconds=2,
+        max_response_bytes=10_000,
+        client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(route)),
+    )
+    with pytest.raises(FeedsUnreachable) as failed:
+        await connector.research("garden")
+    assert str(failed.value) == "The news source feeds.example could not be reached."
+    assert "[Errno 8] nodename nor servname provided" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_many_failed_sources_are_not_all_told() -> None:
+    def route(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(503)
+
+    hosts = [f"feed-{number}.example" for number in range(6)]
+    connector = ConfiguredRssResearchConnector(
+        feed_urls=tuple(f"https://{host}/rss.xml" for host in hosts),
+        allowed_domains=frozenset(hosts),
+        timeout_seconds=2,
+        max_response_bytes=10_000,
+        client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(route)),
+    )
+    with pytest.raises(FeedsUnreachable) as failed:
+        await connector.research("garden")
+    assert str(failed.value).startswith("The news source feed-0.example answered with an error (HTTP 503). ")
+    assert str(failed.value).endswith(" 3 more news sources could not be read either.")
 
 
 @pytest.mark.asyncio
@@ -352,20 +391,28 @@ async def test_every_feed_failing_names_each_cause() -> None:
     ],
     ids=["query", "fragment", "query-with-spaces", "user-info"],
 )
-async def test_a_refused_redirect_is_quoted_without_what_could_be_a_credential(location: str, quoted: str) -> None:
+async def test_a_refused_redirect_is_logged_without_what_could_be_a_credential(
+    location: str, quoted: str, caplog
+) -> None:
     connector = _feeds(lambda request: httpx.Response(302, headers={"location": location}))
     connector._feed_urls = ("https://bad.example/rss.xml", "https://bad.example/other.xml")
 
     with pytest.raises(SourceFetchError) as failed:
         await connector.research("garden")
 
-    # Each failed URL is still named.
-    refusal = f"research URL is outside the configured network scope: {quoted}"
-    assert str(failed.value) == f"{refusal}; {refusal}"
+    # A person reads the site's name once. Each failed URL is in the log.
+    assert str(failed.value) == (
+        "The news source bad.example sends on to a site that is not in RESEARCH_ALLOWED_DOMAINS."
+    )
+    assert [record.getMessage() for record in caplog.records if record.name.startswith("salience.")] == [
+        f"research could not read https://bad.example/{name}.xml: "
+        f"research URL is outside the configured network scope: {quoted}"
+        for name in ("rss", "other")
+    ]
 
 
 @pytest.mark.asyncio
-async def test_a_transport_error_without_a_message_is_named_by_its_type() -> None:
+async def test_a_source_that_is_silent_is_said_to_be_slow() -> None:
     def route(request: httpx.Request) -> httpx.Response:
         raise httpx.ReadTimeout("", request=request)
 
@@ -377,7 +424,7 @@ async def test_a_transport_error_without_a_message_is_named_by_its_type() -> Non
         client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(route)),
     )
 
-    with pytest.raises(SourceFetchError, match="^ReadTimeout$"):
+    with pytest.raises(SourceFetchError, match="^The news source bad.example did not answer in time.$"):
         await connector.research("garden")
 
 
@@ -399,7 +446,7 @@ async def test_a_video_search_that_failed_next_to_an_empty_feed_is_not_nothing_f
         client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(route)),
     )
 
-    with pytest.raises(SourceFetchError, match="^connection refused$"):
+    with pytest.raises(SourceFetchError, match="^The news source search.example could not be reached.$"):
         await connector.research_video(VideoResearchRequest(
             topic="Bicycle chain", audience="beginners", language="en", region="GB", questions=(),
         ))
@@ -443,8 +490,8 @@ async def test_a_feed_that_failed_next_to_one_with_sources_is_logged_without_sec
 @pytest.mark.parametrize(
     ("video", "message"),
     [
-        (True, "structured RSS search exceeded its total time budget"),
-        (False, "RSS research exceeded its total time budget"),
+        (True, "The news sources took too long to answer."),
+        (False, "The news sources took too long to answer."),
     ],
     ids=["video", "standard"],
 )

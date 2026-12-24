@@ -74,7 +74,7 @@ class WorkView(_View):
     """One piece of work and what a stop did to it."""
 
     what: str
-    state: Literal["stopped", "cannot_stop", "already_out"]
+    state: Literal["stopped", "asked", "cannot_stop", "already_out"]
     may_cost_micros: int = 0
     address: str | None = None
     says: str
@@ -147,6 +147,7 @@ class VideoFileView(_View):
     seconds: float
     made_at: str
     has_captions: bool
+    picture_sha256: str | None = None  # what is shown before it plays
     credits: list[str] = Field(default_factory=list)
     notes: list[str] = Field(default_factory=list)
     checks: list[dict[str, Any]] = Field(default_factory=list)
@@ -340,7 +341,7 @@ def _field_message(item: dict[str, Any]) -> str:
     parts = [str(part) for part in loc] if isinstance(loc, list) else []
     if parts[:1] == ["body"]:
         parts = parts[1:]
-    message = str(item["msg"])
+    message = str(item["msg"]).removeprefix("Value error, ")
     return f"{'.'.join(parts)}: {message}" if parts else message
 
 

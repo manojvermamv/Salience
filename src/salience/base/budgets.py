@@ -13,6 +13,7 @@ from uuid import uuid4
 
 from salience.base.contracts import TERMINAL_STATES, Goal
 from salience.base.store import BaseStore, NotFound, utcnow
+from salience.told import Refused
 
 
 @dataclass(frozen=True)
@@ -128,7 +129,7 @@ def require_spending(goal: Goal) -> tuple[str, int]:
     """The goal's budget id and per-cycle ceiling; a dry-run goal has no cycle budget to open."""
     spec = goal.spec
     if spec.max_cycle_spend_micros <= 0 or spec.creative_budget_id is None:
-        raise ValueError("This goal does not allow spending.")
+        raise Refused("This goal does not allow spending.")
     return spec.creative_budget_id, spec.max_cycle_spend_micros
 
 
