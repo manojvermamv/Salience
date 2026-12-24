@@ -363,7 +363,7 @@ def _what_is_missing(told: Iterable[str], is_given_up: bool) -> str:
     """All shots that need something, in their order, each with its own sentences."""
     says = sorted(told, key=lambda one: int(found[1]) if (found := re.match(r"Shot (\d+)", one)) else 0)
     helps = "Let what cannot be made show something else, or allow another tool for it."
-    count = f"{len(says)} shots need something. All other shots are made."
+    count = f"{len(says)} shots need something."
     return " ".join([*([count] if len(says) > 1 else []), *says, *([helps] if is_given_up else [])])
 
 

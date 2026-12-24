@@ -331,7 +331,7 @@ async def test_one_list_of_shots_goes_one_by_one_and_a_failure_stops_the_paying(
         monkeypatch.setattr(Maker, "shoot", shoot)
         output = await world.run(video, "make")
     assert output["denial_reason"] == (
-        "2 shots need something. All other shots are made. Shot 1 waits. Shot 3 waits. "
+        "2 shots need something. Shot 1 waits. Shot 3 waits. "
         "Let what cannot be made show something else, or allow another tool for it."
     )
     assert told.index(("ends", "shot-1")) < told.index(("begins", "shot-3"))
