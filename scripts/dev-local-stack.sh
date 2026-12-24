@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 # Local fixture stack without Docker: PostgreSQL 17, Temporal dev server, mock provider,
-# worker and API, all on loopback. Usage: dev-local-stack.sh up|down|status [STATE_DIR]
+# worker and API, all on loopback. Usage: dev-local-stack.sh up|down|status|studio [STATE_DIR]
 # Optional env: PG_BIN, PG_PORT (55432), TEMPORAL_PORT (7233), MOCK_PORT (8081), API_PORT (8000).
 # Live research also needs RELEVANCE_JUDGE_COMMAND, and CLAIM_JUDGE_COMMAND to compare claims with other sources; when
 # one is empty, up builds this Mac's own. With its own claim check it also reads articles, unless
 # RESEARCH_READ_ARTICLES=0.
+# Videos are made with this Mac's own tools, which up builds. Real footage and music come from the internet, so only
+# with SALIENCE_DEV_LIVE_STUDIO=1. STUDIO_TOOLS names other tools instead. "studio" builds and lists them, and starts
+# nothing.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -34,11 +37,14 @@ TOKEN_FILE="$STATE_DIR/token"
 # The hosts the running worker may fetch research from, written when up starts it; empty when it is offline. A second
 # line, "articles", when it also reads the pages that sources link to.
 WORKER_RESEARCH="$STATE_DIR/worker-research"
+# What the running worker makes videos with, written when up starts it: its STUDIO_TOOLS, then its STUDIO_FILES_DIR. The
+# API is given the same, also when it is started later. Empty when there are none.
+WORKER_STUDIO="$STATE_DIR/worker-studio"
 DB_URL_BASE="postgresql+asyncpg://salience:$PG_PASSWORD@127.0.0.1:$PG_PORT"
 
 export LC_ALL=en_US.UTF-8
 
-usage() { echo "usage: $0 up|down|status [STATE_DIR]" >&2; exit 2; }
+usage() { echo "usage: $0 up|down|status|studio [STATE_DIR]" >&2; exit 2; }
 
 port_busy() { lsof -nP -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1; }
 
@@ -224,6 +230,74 @@ prepare_checks() {  # live research only: what checks that sources are about the
   if reads_articles; then reading_line on; else reading_line off; fi
 }
 
+program_there() {  # name-or-path: whether it can be run
+  command -v "$1" >/dev/null 2>&1
+}
+
+no_studio() {  # why
+  export STUDIO_TOOLS=""
+  STUDIO_WHY_NOT="$1"
+}
+
+build_mac_tools() {  # build the tools in tools/studio-mac, unless they were built from this very source
+  local out="$STATE_DIR/bin/studio" from="$REPO/tools/studio-mac" new
+  new="$out.new.$$"
+  mkdir -p "$STATE_DIR/bin" "$LOGS"
+  cat "$from/build.sh" "$from"/*.swift >"$new.sources"
+  if ! [ -d "$out" ] || ! cmp -s "$new.sources" "$out.sources"; then
+    if ! bash "$from/build.sh" "$new" >"$LOGS/studio-mac.log" 2>&1; then
+      rm -rf "$new" "$new.sources"
+      return 1
+    fi
+    rm -rf "$out"
+    mv "$new" "$out"
+    mv "$new.sources" "$out.sources"
+  fi
+  rm -f "$new.sources"
+}
+
+prepare_studio() {  # what a worker started now makes videos with; without it the stack does all the rest
+  local tool
+  STUDIO_WHY_NOT=""
+  export STUDIO_FILES_DIR="${STUDIO_FILES_DIR:-$STATE_DIR/studio}"
+  if [ -n "$(list_items "${STUDIO_TOOLS:-}")" ]; then return 0; fi
+  if ! program_there "${STUDIO_FFMPEG:-ffmpeg}" || ! program_there "${STUDIO_FFPROBE:-ffprobe}"; then
+    no_studio "FFmpeg or FFprobe was not found"
+  elif [ "$(uname -s)" != Darwin ] || ! program_there swiftc; then
+    no_studio "the Mac's tools cannot be built here"
+  elif ! build_mac_tools; then
+    no_studio "the Mac's tools could not be built; see $LOGS/studio-mac.log"
+  else
+    STUDIO_TOOLS=""
+    for tool in voice eye ear writer titles; do STUDIO_TOOLS="$STUDIO_TOOLS,$STATE_DIR/bin/studio/mac-$tool"; done
+    if [ "${SALIENCE_DEV_LIVE_STUDIO:-}" = 1 ]; then
+      STUDIO_TOOLS="$STUDIO_TOOLS,wikimedia-footage,nasa-footage,wikimedia-music"
+    fi
+    export STUDIO_TOOLS="${STUDIO_TOOLS#,}"
+  fi
+}
+
+studio_line() {  # tools [why there are none]
+  local tools
+  tools="$(list_items "$1" | sed 's|.*/||' | paste -s -d , - | sed 's/,/, /g')"
+  if [ -z "$tools" ]; then
+    echo "studio: none, so no videos are made${2:+ ($2)}"
+    return 0
+  fi
+  echo "studio: $tools"
+  if [ -z "$(list_items "$1" | sed 's|.*/||' | grep -v '^mac-' || true)" ]; then
+    echo "studio: no footage, so it can make no shot; set SALIENCE_DEV_LIVE_STUDIO=1 to let it fetch real footage and music"
+  fi
+}
+
+running_studio_line() {  # what the running worker makes videos with, as recorded when up started it
+  if [ -f "$WORKER_STUDIO" ]; then
+    studio_line "$(sed -n 1p "$WORKER_STUDIO")" "${STUDIO_WHY_NOT:-}"
+  else
+    echo "studio: unknown"
+  fi
+}
+
 app_env() {
   DATABASE_URL="$DB_URL_BASE/salience" \
   TEMPORAL_TARGET="127.0.0.1:$TEMPORAL_PORT" \
@@ -314,15 +388,21 @@ up() {
     if [ "${SALIENCE_DEV_LIVE_RESEARCH:-}" = 1 ]; then
       echo "worker already running; it keeps its research settings until down"
     fi
+    if [ "${SALIENCE_DEV_LIVE_STUDIO:-}" = 1 ] || [ -n "${STUDIO_TOOLS:-}" ]; then
+      echo "worker already running; it keeps its studio until down"
+    fi
   else
     drop_stale worker
-    rm -f "$WORKER_RESEARCH"
+    rm -f "$WORKER_RESEARCH" "$WORKER_STUDIO"
+    # Built here and not before PostgreSQL: it can take a minute, and the stack is of use without it.
+    prepare_studio
     app_env start_proc worker "$PY" "$REPO/scripts/dev_local_worker.py"
     sleep 3
     if ! owned_pid worker >/dev/null; then
       echo "worker exited at startup; see $LOGS/worker.log" >&2
       exit 1
     fi
+    printf '%s\n%s\n' "$STUDIO_TOOLS" "$STUDIO_FILES_DIR" >"$WORKER_STUDIO"
     started_research_hosts >"$WORKER_RESEARCH"
     if [ -s "$WORKER_RESEARCH" ] && reads_articles; then echo articles >>"$WORKER_RESEARCH"; fi
     if [ -s "$WORKER_RESEARCH" ] && [ -z "$(list_items "${RESEARCH_RSS_FEED_URLS:-}")" ]; then
@@ -337,6 +417,12 @@ up() {
   else
     drop_stale api
     refuse_if_foreign api "$API_PORT"
+    # The API shows what the worker makes, so it has the worker's tools and folder and not those of this shell.
+    export STUDIO_TOOLS="" STUDIO_FILES_DIR=""
+    if [ -f "$WORKER_STUDIO" ]; then
+      STUDIO_TOOLS="$(sed -n 1p "$WORKER_STUDIO")"
+      STUDIO_FILES_DIR="$(sed -n 2p "$WORKER_STUDIO")"
+    fi
     app_env start_proc api "$PY" -m uvicorn salience.api.app:create_configured_app --factory \
       --host 127.0.0.1 --port "$API_PORT" --no-access-log
     wait_for api 60 curl -fsS "http://127.0.0.1:$API_PORT/health/ready"
@@ -346,13 +432,14 @@ up() {
   if [ -n "$search_only" ]; then
     echo "live research: search only; goals without a video intent need a fixed feed"
   fi
+  running_studio_line
   echo "token file: $TOKEN_FILE"
 }
 
 down() {
   stop_proc api
   stop_proc worker
-  rm -f "$WORKER_RESEARCH"
+  rm -f "$WORKER_RESEARCH" "$WORKER_STUDIO"
   stop_proc mock
   stop_proc temporal
   if [ -f "$PGDATA/postmaster.pid" ]; then
@@ -373,12 +460,19 @@ status() {
       echo "$name: stopped"
     fi
   done
-  if owned_pid worker >/dev/null; then research_line; fi
+  if owned_pid worker >/dev/null; then
+    research_line
+    running_studio_line
+  fi
 }
 
 case "$CMD" in
   up) up ;;
   down) down ;;
   status) status ;;
+  studio)
+    prepare_studio
+    studio_line "$STUDIO_TOOLS" "$STUDIO_WHY_NOT"
+    ;;
   *) usage ;;
 esac

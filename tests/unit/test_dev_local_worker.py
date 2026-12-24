@@ -381,3 +381,88 @@ def test_up_checks_and_builds_nothing_offline(tmp_path, offline):
         said = result.stdout + result.stderr
         assert not any(word in said for word in ("topic check", "claim check", "reading articles", "JUDGE_COMMAND"))
     assert not (tmp_path / "swiftc-calls").exists()
+
+
+# --- The studio
+
+MAC_TOOLS = ["mac-voice", "mac-eye", "mac-ear", "mac-writer", "mac-titles"]
+FOOTAGE = ["wikimedia-footage", "nasa-footage", "wikimedia-music"]
+FOOTAGE_OFF = (
+    "studio: no footage, so it can make no shot; set SALIENCE_DEV_LIVE_STUDIO=1 to let it fetch real footage and music\n"
+)
+
+
+@pytest.mark.parametrize("flag", [{}, {"SALIENCE_DEV_LIVE_STUDIO": "0"}])
+def test_tools_that_reach_the_internet_need_the_flag(flag):
+    own = {"STUDIO_FILES_DIR": "/somewhere", **flag}
+    assert problems(**own, STUDIO_TOOLS=f"{sys.executable}, wikimedia-footage") == [
+        "STUDIO_TOOLS may name only programs on this Mac unless SALIENCE_DEV_LIVE_STUDIO=1 (got wikimedia-footage)"
+    ]
+    assert problems(**own, STUDIO_TOOLS=sys.executable) == problems(**own, STUDIO_TOOLS="") == []
+    assert problems(STUDIO_FILES_DIR="/s", SALIENCE_DEV_LIVE_STUDIO="1", STUDIO_TOOLS="wikimedia-footage") == []
+
+
+def test_the_studio_settings_are_checked():
+    assert problems(SALIENCE_DEV_LIVE_STUDIO="yes") == ["SALIENCE_DEV_LIVE_STUDIO must be unset, '0' or '1'"]
+    assert problems(STUDIO_FILES_DIR="/s", STUDIO_TOOLS="/nowhere/tool") == [
+        "STUDIO_TOOLS names /nowhere/tool, which is no program that can be run"
+    ]
+    assert problems(STUDIO_TOOLS=sys.executable) == ["STUDIO_FILES_DIR must be an absolute path when STUDIO_TOOLS is set"]
+
+
+def studio(tmp_path: Path, **settings: str) -> subprocess.CompletedProcess[str]:
+    """What `up` does for the studio, by itself. It starts nothing."""
+    for name in ("ffmpeg", "ffprobe"):
+        program(tmp_path / "tools" / name, "exit 0")
+    environ = {"HOME": str(tmp_path), "PATH": f"{tmp_path / 'tools'}:{os.environ['PATH']}"}
+    return subprocess.run(
+        ["bash", str(SCRIPTS / "dev-local-stack.sh"), "studio", str(tmp_path / "state")],
+        env=environ | settings,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+
+MAKES_A_FILE = 'while [ "$1" != -o ]; do shift; done\necho made >"$2"'
+
+
+def test_the_mac_tools_are_built_once_and_listed_without_footage(tmp_path):
+    compiler(tmp_path, MAKES_A_FILE)
+    for _ in range(2):
+        result = studio(tmp_path)
+        assert result.stdout == f"studio: {', '.join(MAC_TOOLS)}\n{FOOTAGE_OFF}", result.stderr
+    assert (tmp_path / "swiftc-calls").read_text() == "called\n"
+    assert all((tmp_path / "state" / "bin" / "studio" / name).is_file() for name in MAC_TOOLS)
+    (tmp_path / "state" / "bin" / "studio.sources").write_text("// from another checkout\n")
+    studio(tmp_path)
+    assert (tmp_path / "swiftc-calls").read_text() == "called\ncalled\n"
+    assert sorted(path.name for path in (tmp_path / "state" / "bin").iterdir()) == ["studio", "studio.sources"]
+
+
+def test_footage_comes_with_the_flag_only(tmp_path):
+    compiler(tmp_path, MAKES_A_FILE)
+    assert studio(tmp_path, SALIENCE_DEV_LIVE_STUDIO="1").stdout == f"studio: {', '.join(MAC_TOOLS + FOOTAGE)}\n"
+
+
+@pytest.mark.parametrize("lacks", ["build", "ffprobe"])
+def test_the_stack_goes_on_without_a_studio_and_says_why(tmp_path, lacks):
+    compiler(tmp_path, MAKES_A_FILE if lacks == "ffprobe" else "echo no such module >&2; exit 1")
+    settings = {"STUDIO_FFPROBE": "/nowhere/ffprobe"} if lacks == "ffprobe" else {}
+    result = studio(tmp_path, **settings)
+    why = (
+        "FFmpeg or FFprobe was not found"
+        if lacks == "ffprobe"
+        else f"the Mac's tools could not be built; see {tmp_path}/state/logs/studio-mac.log"
+    )
+    assert (result.returncode, result.stdout) == (0, f"studio: none, so no videos are made ({why})\n")
+    assert not (tmp_path / "state" / "bin" / "studio").exists()
+
+
+def test_tools_that_are_named_are_used_as_they_are(tmp_path):
+    compiler(tmp_path, MAKES_A_FILE)
+    assert studio(tmp_path, STUDIO_TOOLS="/opt/tools/my-voice, wikimedia-footage").stdout == (
+        "studio: my-voice, wikimedia-footage\n"
+    )
+    assert not (tmp_path / "swiftc-calls").exists()
