@@ -469,3 +469,20 @@ async def test_an_address_that_another_post_has_is_refused(world: World) -> None
         await world.sender.settle_unknown(row.row_id, address="https://paper.example/1")
     await world.sender.settle_unknown(row.row_id, address="https://paper.example/2")
     assert (await world.ledger.get(row.row_id)).handle == "2"
+
+
+async def test_a_place_that_was_asked_all_the_while_leaves_no_doubt(world: World) -> None:
+    world.place.now_send(DELIVERED)
+    world.place.now_look(DELIVERED)
+    row = await world.ledger.plan(
+        goal_id=await goal_of(world), cycle_id=await world.cycle(), place_id="paper", account="Bee Channel",
+        post=make_post(world.folder),
+    )
+    await world.sender.send_due()
+    world.clock.forward(hours=30)
+    await world.sender.look_due()
+    world.place.now_look(LIVE)
+    world.clock.forward(minutes=5)
+    await world.sender.look_due()
+    row = await world.ledger.get(row.row_id)
+    assert row.state == "live" and left_out_ages(row) == ()

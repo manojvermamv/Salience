@@ -1471,3 +1471,23 @@ async def test_a_new_try_asks_whether_it_is_allowed_first(tmp_path: Path) -> Non
     await env.store.set_mode(env.goal_id, "draft", {})
     with pytest.raises(Conflict):
         await env.orch.send_again(row, OWNER, send)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", [{"account": "Wasp Channel"}, {"post_sha256": "0" * 64}, {"place_id": "wall"}, {}])
+async def test_a_yes_covers_only_the_very_post_that_was_shown(tmp_path: Path, change: dict[str, str]) -> None:
+    env, _, paper = two(tmp_path)
+    cycle = await env.allowed("autonomous", [PAPER])
+    row, goal = await env.row(cycle), await env.store.get_goal(env.goal_id)
+    request = (await env.requests(cycle))[0]
+    assert going_out.allows(goal.spec, request, replace(row, **change)) is (change == {})
+    assert not going_out.allows(goal.spec, None, row)
+
+
+def test_videos_of_another_writer_are_not_mixed_in() -> None:
+    at = utcnow()
+    before = [KeptChoice(str(n), n, "scene", "steady", "", at) for n in range(1, 6)]
+    since = [KeptChoice(str(n), n, None, "calm", "", at) for n in range(6, 8)]
+    assert "2 of 2 videos" not in next_choice([*before, *since], 8, about=("pace",), can_open=()).why
+    assert "(0 of 2 videos that compare paces)" in next_choice([*before, *since], 8, about=("pace",), can_open=()).why
+    assert "(0 of 5 videos)" in next_choice([*before, *since], 8, about=("opening", "pace"), can_open=ALL).why
