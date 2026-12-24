@@ -266,9 +266,10 @@ def plain_sentence(prefix: str, reason: Any) -> str:
     return f"{prefix}: {text}." if text else f"{prefix}."
 
 
-def _accounts(subject: PostSubject) -> set[tuple[str, str]]:
-    """Where the posts of a request go, and as whom."""
-    return {(post["place_id"], post["account"]) for post in subject["posts"]}
+def _as_read(subject: PostSubject) -> set[tuple[str, str, str | None, str]]:
+    """Where the posts of a request go, as whom and with which words. The words can differ for the same video: a place
+    may take less text than before, and then fewer sources fit."""
+    return {(post["place_id"], post["account"], post["title"], post["text"]) for post in subject["posts"]}
 
 
 def _refusal_sentence(prefix: str, reason: str) -> str:
@@ -1678,7 +1679,7 @@ class Orchestrator:
                 if not ready.passing:  # What passes by itself is waited for by whoever sends.
                     where = post_words.and_what_goes_on(await posting.standing(goal, cycle.cycle_id))
                     return self._hold_for_posts(cycle, data, f"{ready} {where} {post_words.TRY_AGAIN}")
-            elif not _accounts(ready) <= _accounts(subject):  # `plan` looks at the rest, and what is there is not asked about
+            elif not _as_read(ready) <= _as_read(subject):  # `plan` looks at the rest, and what is there is not asked about
                 return self._ask_anew(cycle, data, NOT_AS_ALLOWED)
         try:
             data["post_ids"] = await posting.plan(goal, replace(cycle, data=data), subject, again=again)
@@ -2207,7 +2208,7 @@ class Orchestrator:
             older = approval.subject
             if approval.status not in ("pending", "approved") or approval.approval_id in used or not is_about_posts(older):
                 continue
-            if any("has_picture" in post for post in older["posts"]) or _accounts(older) != _accounts(subject):
+            if any("has_picture" in post for post in older["posts"]) or _as_read(older) != _as_read(subject):
                 continue
             is_the_same = all(older[key] == subject[key] for key in ("video_sha256", "already_there", "notes"))
             if is_the_same and await self._posting.fits(goal, now, older):
