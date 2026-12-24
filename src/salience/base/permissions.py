@@ -268,6 +268,20 @@ class PermissionStore(Protocol):
         ...
 
 
+def require_started(goal: Goal) -> None:
+    if goal.stopped:
+        raise ValueError("This goal is stopped. Start it again before you allow something ahead of time.")
+
+
+def ended_sentence(gates: Sequence[str]) -> str:
+    """What the answer of a stop says about permissions; empty when it ended none."""
+    if not gates:
+        return ""
+    steps = [words for gate, words in _STEP.items() if gate in gates]
+    ended = f"What was allowed ahead of time for {' and '.join(steps)} was taken back."
+    return f"{ended} Starting a goal again does not bring it back."
+
+
 def of_permission(permission: Permission, who: str) -> Note:
     """What the record says when one is given or taken back."""
     step = _STEP[permission.gate]
@@ -308,6 +322,8 @@ class InMemoryPermissions:
         goal_sha256: str,
         given_by: str,
     ) -> Permission:
+        if self._store is not None:
+            require_started(await self._store.get_goal(goal_id))
         given = new_permission(
             goal_id=goal_id,
             gate=gate,
@@ -330,6 +346,8 @@ class InMemoryPermissions:
         if self._store is not None:
             goal = await self._store.get_goal(permission.goal_id)
             self._store.record.add(goal.spec.workspace_id, of_permission(permission, who))
+            if permission.gate == "create":
+                self._store.terms_change(permission.goal_id)
 
     def _put(self, permission: Permission) -> Permission:
         self._kept[permission.permission_id] = permission
@@ -381,10 +399,14 @@ class InMemoryPermissions:
         used = (one for one, requests in self._requests.items() if request_id in requests)
         return next((self._kept[one] for one in used), None)
 
-    def goal_was_changed(self, goal_id: str) -> None:
-        for one in list(self._kept.values()):
-            if one.goal_id == goal_id and one.taken_back_at is None:
-                self._put(replace(one, taken_back_at=in_utc(self._clock())))
+    def end_all(self, goal_id: str) -> tuple[str, ...]:
+        """End every permission of a goal that is changed or stopped, and give their gates."""
+        ended = [one for one in self._kept.values() if one.goal_id == goal_id and one.taken_back_at is None]
+        for one in ended:
+            taken_back = self._put(replace(one, taken_back_at=in_utc(self._clock())))
+            if self._store is not None:
+                self._store.note(goal_id, of_permission(taken_back, "owner"))
+        return tuple(one.gate for one in ended)
 
     async def take_back(self, permission_id: str) -> Permission:
         permission = self._kept.get(permission_id)

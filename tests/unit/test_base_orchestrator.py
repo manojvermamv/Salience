@@ -14,10 +14,12 @@ from salience.base.budgets import InMemoryBudgets
 from salience.base.contracts import Actor, Cycle, GoalSpec, PublishTarget
 from salience.base.orchestrator import Orchestrator
 from salience.base.panic import PanicService
+from salience.base.permissions import BY_PERMISSION
 from salience.base.store import Conflict, CycleLimitReached, InMemoryBaseStore, InMemoryEvidence
 from salience.intelligence.checked_brief import BRIEF_NOT_FOUND, CheckedBriefUnavailable, issue_checked_brief
 from salience.intelligence.video_intent import VideoIntent
 from salience.workflows.intelligence import TOOK_TOO_LONG
+from support.allowed import PaysAsItLikes
 from support.base_fakes import FakePipeline
 
 OWNER = Actor("owner")
@@ -136,7 +138,8 @@ async def build(
     approvals = ApprovalService(store, ai=NoChecksReviewer(), evidence=evidence, clock=clock)
     budgets = InMemoryBudgets({BUDGET: goal_limit}, store=store, clock=clock)
     orch = Orchestrator(
-        store=store, control=pipeline, approvals=approvals, evidence=evidence, budgets=budgets, clock=clock
+        store=store, control=pipeline, approvals=approvals, evidence=evidence, budgets=budgets, clock=clock,
+        permissions=PaysAsItLikes(clock),
     )
     spec = GoalSpec(workspace_id=WS, content_program_id=PROG, niche="n", mode=mode, **spec_kwargs)
     goal = await store.create_goal(spec)
@@ -174,7 +177,11 @@ async def test_autonomous_runs_to_published_with_ai_approvals() -> None:
     assert await env.last_summary(cycle.cycle_id) == "Published."
     approvals = await env.store.list_approvals()
     assert sorted(a.gate for a in approvals) == ["create", "evidence", "publish"]
-    assert all(a.status == "approved" and a.decided_by == "ai:no-checks" for a in approvals)
+    # Money needs what the owner allowed ahead of time, also in the offline fixture.
+    assert {a.gate: (a.status, a.decided_by) for a in approvals} == {
+        "evidence": ("approved", "ai:no-checks"), "create": ("approved", BY_PERMISSION),
+        "publish": ("approved", "ai:no-checks"),
+    }
     assert await env.store.list_approvals("pending") == []
     assert env.methods().count("start_publication") == 1
     publication = next(key for method, key in env.pipeline.calls if method == "start_publication")

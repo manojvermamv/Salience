@@ -113,6 +113,7 @@ class CycleData(TypedDict, total=False):
     failing_since: str  # ISO time of the first failure of this stage that passes by itself
     held_part: str  # what has to be set up before it goes on
     told_setup: str  # what the owner was told to set up, so that they are told once
+    stop_looks: int  # how often it was looked at whether an earlier run has stopped
     parked: Parked
     reminded: str  # the request that its owner was reminded of
     research_job_id: str

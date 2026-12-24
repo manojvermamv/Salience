@@ -70,7 +70,7 @@ def in_memory_runtime(
     budgets = InMemoryBudgets(goal_budgets or {}, store=store, clock=clock)
     videos = studio.videos if studio is not None else None
     permissions = InMemoryPermissions(clock, store)
-    store.when_settings_change.append(permissions.goal_was_changed)
+    store.end_permissions = permissions.end_all
 
     def allows(spec: GoalSpec, approval: Approval | None, row: Row) -> bool:
         behind = permissions.behind_now(approval.approval_id) if approval is not None else None

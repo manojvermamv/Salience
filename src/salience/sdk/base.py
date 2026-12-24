@@ -37,6 +37,7 @@ class GoalView(_View):
     next_start_at: str | None = None  # with a timetable that is not paused
     timetable_paused_reason: str | None = None
     last_starts: list[dict[str, Any]] = Field(default_factory=list)  # oldest first, with why one was left out
+    permissions_ended: str = ""  # in the answer of a stop: what is no longer allowed ahead of time
 
 
 class PermissionView(_View):
@@ -180,6 +181,7 @@ class StopAllResult(_View):
     cycles_stopped: int
     failures: list[str] = Field(default_factory=list)
     work: list[WorkView] = Field(default_factory=list)
+    permissions_ended: str = ""
 
 
 class WorkingCycle(_View):

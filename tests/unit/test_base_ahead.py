@@ -231,7 +231,7 @@ async def test_an_unattended_yes_names_what_it_rests_on(tmp_path: Path) -> None:
     cycle = await env.again()
     create, publish = (await env.requests(cycle, "create"))[0], (await env.requests(cycle))[0]
     assert create.decided_by == publish.decided_by == "checks"
-    assert "Every tool in it is free." in (create.reason or "")
+    assert "It can cost nothing now." in (create.reason or "")
     assert "checks of this very file passed" in (publish.reason or "")
     told = [e.detail.get("rests_on") for e in await env.store.list_events(cycle.cycle_id) if e.kind == "approval_approved"]
     assert told[-2:] == [create.reason, publish.reason]

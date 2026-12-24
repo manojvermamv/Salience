@@ -26,7 +26,9 @@ def upgrade() -> None:
         ALTER TABLE base_goals
             ADD COLUMN next_start_at TIMESTAMPTZ,
             ADD COLUMN timetable_paused_reason TEXT,
-            ADD COLUMN last_starts JSONB NOT NULL DEFAULT '[]'::jsonb
+            ADD COLUMN last_starts JSONB NOT NULL DEFAULT '[]'::jsonb,
+            -- Rises whenever something changes that a yes to paying rests on: the settings, or what is allowed ahead.
+            ADD COLUMN terms INTEGER NOT NULL DEFAULT 1
     """)
     op.execute("""
         CREATE TABLE base_permissions (
@@ -94,6 +96,6 @@ def downgrade() -> None:
     op.execute("DROP TABLE base_record")
     op.execute("DROP TABLE base_permission_uses")
     op.execute("DROP TABLE base_permissions")
-    op.execute("ALTER TABLE base_goals DROP COLUMN last_starts, DROP COLUMN timetable_paused_reason, DROP COLUMN next_start_at")
+    op.execute("ALTER TABLE base_goals DROP COLUMN terms, DROP COLUMN last_starts, DROP COLUMN timetable_paused_reason, DROP COLUMN next_start_at")
     op.execute("DROP INDEX ix_base_cycles_retry")
     op.execute("ALTER TABLE base_cycles DROP COLUMN retry_at, DROP COLUMN hold_cause")

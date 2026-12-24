@@ -239,6 +239,9 @@ class Goal:
     next_start_at: datetime | None = None  # None without a timetable, and while it is paused or the goal stopped
     timetable_paused_reason: str | None = None
     last_starts: tuple[PastStart, ...] = ()  # oldest first
+    # Rises whenever something changes that a yes to paying rests on: the settings, or what is allowed ahead of time.
+    terms: int = 1
+    ended_permissions: tuple[str, ...] = ()  # only in the answer of a stop: the gates of the permissions it ended
 
 
 @dataclass(frozen=True)
@@ -284,6 +287,7 @@ class Approval:
     decided_by: str | None = None
     decided_at: datetime | None = None
     reason: str | None = None
+    terms: int | None = None  # the goal's `terms` when a request at the create gate was answered
 
 
 def subject_digest(subject: Mapping[str, object]) -> str:

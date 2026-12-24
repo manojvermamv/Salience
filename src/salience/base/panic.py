@@ -28,6 +28,7 @@ from salience.base.orchestrator import (
     waiting_sentence,
 )
 from salience.base.post_words import verdict
+from salience.base.permissions import ended_sentence
 from salience.base.posting import LivePost, PostingPort
 from salience.base.store import BaseStore, NotFound, utcnow
 from salience.base.timetable import dollars
@@ -93,6 +94,7 @@ class StopAllResult:
     cycles_stopped: int
     failures: list[str]  # plain sentences, never ids
     work: list[Work] = field(default_factory=list)
+    permissions_ended: str = ""  # what was allowed ahead of time and is no longer, as a sentence
 
 
 @dataclass(frozen=True)
@@ -205,17 +207,19 @@ class PanicService:
         line = plain_sentence("The owner stopped everything in this workspace", reason)
         errors: dict[str, Exception] = {}
         goals_stopped = 0
+        ended_gates: set[str] = set()
         at_work = await self._at_work(goals)
         for goal in goals:
             if goal.stopped:
                 continue
             try:
-                await self._orchestrator.stop_goal(goal.goal_id, actor, line=line)
+                stopped = await self._orchestrator.stop_goal(goal.goal_id, actor, line=line)
             except Exception as error:
                 logger.exception("Stopping goal %s failed", goal.goal_id)
                 errors[goal.goal_id] = error
                 continue
             goals_stopped += 1
+            ended_gates.update(stopped.ended_permissions)
         cycles_stopped = 0
         for goal in goals:
             ended, end_error = await self._end_cycles(goal, actor, line, at_work)
@@ -242,7 +246,11 @@ class PanicService:
                 failures.append(NOTIFICATION_NOT_SAVED)
         work = await self._work(workspace_id, goals, self._clock(), stopped_now=at_work)
         return StopAllResult(
-            goals_stopped=goals_stopped, cycles_stopped=cycles_stopped, failures=failures, work=work
+            goals_stopped=goals_stopped,
+            cycles_stopped=cycles_stopped,
+            failures=failures,
+            work=work,
+            permissions_ended=ended_sentence(sorted(ended_gates)),
         )
 
     async def _goals(self, workspace_id: str) -> list[Goal]:

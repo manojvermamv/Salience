@@ -13,6 +13,7 @@ from salience.base.contracts import Actor, Cycle, GoalSpec, PublishTarget
 from salience.base.orchestrator import Orchestrator
 from salience.base.panic import PanicService, StopAllResult, UnknownWorkspace, WorkingCycle, WorkspaceStatus
 from salience.base.store import InMemoryBaseStore, InMemoryEvidence
+from support.allowed import PaysAsItLikes
 from support.base_fakes import FakePipeline
 
 OWNER = Actor("owner")
@@ -66,7 +67,8 @@ def build(store_cls: type = InMemoryBaseStore) -> Env:
     approvals = ApprovalService(store, ai=NoChecksReviewer(), evidence=evidence, clock=clock)
     budgets = InMemoryBudgets({BUDGET: 100_000_000}, store=store, clock=clock)
     orch = Orchestrator(
-        store=store, control=pipeline, approvals=approvals, evidence=evidence, budgets=budgets, clock=clock
+        store=store, control=pipeline, approvals=approvals, evidence=evidence, budgets=budgets, clock=clock,
+        permissions=PaysAsItLikes(clock),
     )
     panic = PanicService(store=store, orchestrator=orch, control=pipeline, budgets=budgets, clock=clock)
     return Env(clock, store, pipeline, budgets, orch, panic, evidence, approvals)

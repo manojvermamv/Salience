@@ -75,7 +75,7 @@ def create(plan: dict[str, Any], *, ahead: bool = False, limit: int = 0) -> Any:
 async def test_a_free_plan_passes_and_one_that_costs_is_never_paid_on_its_word() -> None:
     _, plan = await planned()
     passed = create(plan)
-    assert isinstance(passed, Passed) and "Every tool in it is free." in passed.basis
+    assert isinstance(passed, Passed) and "It can cost nothing now." in passed.basis
     paid = plan | {"price_micros": 200, "most_micros": 600}
     assert isinstance(create(paid, limit=600), AskPerson)
     # Where the owner allowed it ahead of time, the checks still have to pass.
@@ -96,8 +96,20 @@ def test_the_older_step_passes_only_when_it_costs_nothing() -> None:
     subject = CreateSubject(brief_id="b", dry_run=True, max_cycle_spend_micros=0)
     assert isinstance(look("create", goal(), subject, Results()), Passed)
     spends = goal(max_cycle_spend_micros=5, creative_budget_id=WS)
-    assert isinstance(look("create", spends, subject, Results()), AskPerson)
-    assert isinstance(look("create", spends, subject, Results(), may_go_ahead=True), AskPerson)
+    dear = CreateSubject(brief_id="b", dry_run=False, max_cycle_spend_micros=5, cycle_limit_micros=3)
+    assert isinstance(look("create", spends, dear, Results()), AskPerson)
+    # Its cost is only known by its money, which is what the owner allows ahead of time.
+    passed = look("create", spends, dear, Results(), may_go_ahead=True)
+    assert isinstance(passed, Passed) and "It cannot cost more than $0.000003." in passed.basis
+
+
+@pytest.mark.asyncio
+async def test_a_paid_tool_that_may_step_in_when_nothing_is_left_is_for_a_person() -> None:
+    _, plan = await planned()
+    first, *rest = plan["shots"]
+    steps_in = plan | {"shots": [{**first, "may_step_in": [{"tool": "Paid maker", "price_micros": 5}]}, *rest]}
+    assert isinstance(create(steps_in, limit=600), AskPerson)
+    assert isinstance(create(steps_in), Passed)  # a dry run pays for nothing, whatever steps in
 
 
 async def publish(*, outside: bool = False, ahead: bool = False, sha: str | None = None, **failed: str) -> Any:
@@ -168,6 +180,9 @@ async def with_harm(kind: str, *, ahead: bool = False) -> Any:
     others = {
         "harm elsewhere in the film": [clip("other", "fail", sha="e" * 64)],
         "harm in the same file": [clip("other", "fail", item="film-2")],
+        "a doubt elsewhere in the film": [clip("other", "not_checked", sha="e" * 64)],
+        "a doubt in the same file": [clip("other", "not_checked", item="film-2")],
+        "a take that broke": [take(video, part, "d" * 64, "failed", source=film("film-1"), reason="It broke.")],
         "harm in another film": [clip("other", "fail", item="film-2", sha="e" * 64)],
     }.get(kind, [])
     findings = env.pipeline.findings(video)
@@ -194,6 +209,8 @@ async def with_harm(kind: str, *, ahead: bool = False) -> Any:
     [
         ("harm elsewhere in the film", "Harm was seen in the film that shot 1 is from."),
         ("harm in the same file", "Harm was seen in the film that shot 1 is from."),
+        ("a doubt elsewhere in the film", "It could not be ruled out that someone is hurt in shot 1."),
+        ("a doubt in the same file", "It could not be ruled out that someone is hurt in shot 1."),
         ("a doubt in the clip", "It could not be ruled out that someone is hurt in shot 1."),
         ("a clip that is not known", "It could not be ruled out that someone is hurt in shot 1."),
         ("a person took it", "It could not be ruled out that someone is hurt in shot 1. A person looked"),
@@ -207,6 +224,6 @@ async def test_harm_that_was_seen_or_not_ruled_out_is_for_a_person_also_on_the_o
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("kind", ["nothing", "harm in another film"])
+@pytest.mark.parametrize("kind", ["nothing", "harm in another film", "a take that broke"])
 async def test_a_video_without_harm_in_its_films_needs_nobody(kind: str) -> None:
     assert isinstance(await with_harm(kind), Passed)

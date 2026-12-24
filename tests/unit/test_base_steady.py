@@ -11,6 +11,7 @@ from temporalio.service import RPCError, RPCStatusCode
 
 from salience.base import tries
 from salience.base.contracts import TERMINAL_STATES, Cycle, Goal
+from salience.base.permissions import BY_PERMISSION
 from salience.base.store import Conflict
 from salience.workflows.intelligence import TOOK_TOO_LONG
 from support.steady import BUDGET, FEED_DOWN, OWNER, Away, Env
@@ -84,13 +85,13 @@ async def test_a_run_that_was_asked_to_stop_has_ended_before_the_next_one_begins
     cycle = await env.start()
     cycle = await env.tick(cycle, minutes=16)
     assert (cycle.hold_cause, cycle.data["halted_stage"]) == ("passing", "research")
-    for _ in range(3):
-        cycle = await env.tick(cycle, minutes=2)
+    for minutes in (2, 5):  # each time it is looked at a little later
+        cycle = await env.tick(cycle, minutes=minutes)
         assert (cycle.state, len(env.pipeline.research_keys)) == ("held", 1)
     env.pipeline.stall.clear()
     job_id = cycle.data["research_job_id"]
     env.pipeline._intelligence_runs[job_id] = replace(env.pipeline._intelligence_runs[job_id], state="cancelled")
-    cycle = await env.tick(cycle, minutes=2)
+    cycle = await env.tick(cycle, minutes=16)
     assert (cycle.state, len(env.pipeline.research_keys)) == ("completed", 2)
 
 
@@ -434,15 +435,16 @@ async def test_a_whole_cycle_leaves_a_chain_that_fits_with_who_decided_what() ->
     record = env.runtime.record
     assert record is not None and await check_all(record, WS) is None
     assert [(one.kind, one.who) for one in await record.entries(WS)] == [
-        ("decision", "ai:no-checks"), ("decision", "ai:no-checks"), ("paid_start", "base"), ("paid_outcome", "base"),
+        ("permission", "owner"), ("decision", "ai:no-checks"), ("decision", BY_PERMISSION), ("paid_start", "base"), ("paid_outcome", "base"),
         ("decision", "ai:no-checks"), ("public_start", "base"), ("public_outcome", "base"),
     ]
     env.pipeline.stall.add("research")
     second = await env.orch.start_cycle(env.goal_id, OWNER)
     await env.orch.end(second.cycle_id, OWNER)
     await env.orch.stop_goal(env.goal_id, OWNER)
-    assert [(one.kind, one.who, one.says) for one in (await record.entries(WS))[-2:]] == [
+    assert [(one.kind, one.who, one.says) for one in (await record.entries(WS))[-3:]] == [
         ("stop", "owner", "The owner ended this cycle."), ("stop", "owner", "The goal was stopped."),
+        ("permission", "owner", "What was allowed ahead of time for making a video was taken back."),
     ]
 
 
@@ -569,7 +571,7 @@ def with_proof(env: Env) -> None:
 async def test_with_real_judges_the_checks_say_yes_and_the_older_step_that_pays_asks_a_person() -> None:
     env = Env(goal_budgets={BUDGET: 1_000_000})
     with_proof(env)
-    cycle = await env.start("autonomous", max_cycle_spend_micros=1000, creative_budget_id=BUDGET)
+    cycle = await env.start("autonomous", may_pay=False, max_cycle_spend_micros=1000, creative_budget_id=BUDGET)
     evidence, create = await env.store.list_approvals()
     assert (evidence.gate, evidence.decided_by) == ("evidence", "checks"), await env.lines(cycle)
     assert "Each claim has the exact words of an article" in (evidence.reason or "")

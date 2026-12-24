@@ -25,6 +25,7 @@ from salience.base.contracts import (
 )
 from salience.base.orchestrator import GOAL_STOPPED_SENTENCE, stop_not_sent
 from salience.base.panic import UnknownWorkspace
+from salience.base.permissions import ended_sentence
 from salience.base.policy import last_stage
 from salience.base.runtime import BaseRuntime
 from salience.base.store import Conflict, NotFound
@@ -304,7 +305,7 @@ async def stop_goal(goal_id: str, request: Request, who: Actor = Depends(owner_o
         await runtime.budgets.close_finished()
     except Exception:
         logger.exception("Closing the budgets of stopped goal %s failed; the runner will close them", goal_id)
-    return _goal_view(goal)
+    return {**_goal_view(goal), "permissions_ended": ended_sentence(goal.ended_permissions)}
 
 
 @router.post("/goals/{goal_id}/start")

@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, TypeVar, cast
 from uuid import UUID
@@ -28,6 +29,7 @@ from salience.base.contracts import (
 )
 from salience.base.holds import LONGEST_WAIT
 from salience.base.payloads import ClaimRecord, Subject, is_about_posts, proof_of
+from salience.base.permissions import Permission, of_permission
 from salience.base.postgres_append import note, tell_the_log
 from salience.base.record import of_decision, of_goal_stop
 from salience.base.store import (
@@ -55,7 +57,7 @@ _CYCLE_COLUMNS = """
     id::text AS id, goal_id::text AS goal_id, state, stage, data, revision,
     pending_approval_id::text AS pending_approval_id, hold_cause, retry_at
 """
-_GOAL_COLUMNS = "id::text AS id, spec, stopped, revision, next_start_at, timetable_paused_reason, last_starts"
+_GOAL_COLUMNS = "id::text AS id, spec, stopped, revision, next_start_at, timetable_paused_reason, last_starts, terms"
 
 
 def _required(row: Row | None) -> Row:
@@ -118,7 +120,35 @@ def _goal(row: dict[str, Any]) -> Goal:
             PastStart(datetime.fromisoformat(one["due_at"]), one["result"], one["says"], one["cycle_id"])
             for one in row["last_starts"]
         ),
+        terms=row["terms"],
     )
+
+
+PERMISSION_COLUMNS = """
+    p.id::text AS permission_id, p.goal_id::text AS goal_id, p.gate, p.most_micros, p.uses, p.used, p.until, p.places,
+    p.goal_sha256, p.given_by, p.given_at, p.taken_back_at
+"""
+
+
+def read_permission(row: dict[str, Any]) -> Permission:
+    times = {name: _utc(row[name]) for name in ("until", "given_at", "taken_back_at")}
+    return Permission(**{**row, **times, "places": tuple(row["places"])})
+
+
+def _end_permissions(connection: Conn, goal: Goal) -> tuple[str, ...]:
+    """End every permission of a goal that is being changed or stopped, in that transaction, and give their gates. Call it
+    last, since it writes into the record."""
+    rows = connection.execute(
+        f"""
+        UPDATE base_permissions p SET taken_back_at = clock_timestamp() WHERE goal_id = %s AND taken_back_at IS NULL
+        RETURNING {PERMISSION_COLUMNS}
+        """,
+        (goal.goal_id,),
+    ).fetchall()
+    ended = [read_permission(row) for row in rows]
+    for permission in ended:
+        note(connection, goal.spec.workspace_id, of_permission(permission, "owner"))
+    return tuple(permission.gate for permission in ended)
 
 
 def _cycle(row: dict[str, Any]) -> Cycle:
@@ -154,6 +184,7 @@ def _approval(row: dict[str, Any]) -> Approval:
         decided_by=row["decided_by"],
         decided_at=row["decided_at"],
         reason=row["decision_reason"],
+        terms=base.get("terms"),
     )
 
 
@@ -275,15 +306,13 @@ class PostgresBaseStore(_Postgres):
             spec = read_spec(stored_spec(spec))
             row = connection.execute(
                 f"""
-                UPDATE base_goals SET spec = %s, revision = revision + 1 WHERE id = %s RETURNING {_GOAL_COLUMNS}
+                UPDATE base_goals SET spec = %s, revision = revision + 1, terms = terms + 1 WHERE id = %s
+                RETURNING {_GOAL_COLUMNS}
                 """,
                 (Jsonb(stored_spec(spec)), goal_id),
             ).fetchone()
             # What was allowed ahead of time was allowed for the goal as it was.
-            connection.execute(
-                "UPDATE base_permissions SET taken_back_at = clock_timestamp() WHERE goal_id = %s AND taken_back_at IS NULL",
-                (goal_id,),
-            )
+            _end_permissions(connection, current)
             return _goal(_required(row))
 
         return await self._run(work)
@@ -301,12 +330,14 @@ class PostgresBaseStore(_Postgres):
                 return current
             row = connection.execute(
                 f"""
-                UPDATE base_goals SET stopped = %s, next_start_at = NULL, revision = revision + 1 WHERE id = %s RETURNING {_GOAL_COLUMNS}
+                UPDATE base_goals SET stopped = %s, next_start_at = NULL, revision = revision + 1 WHERE id = %s
+                RETURNING {_GOAL_COLUMNS}
                 """,
                 (stopped, goal_id),
             ).fetchone()
             if stopped:
                 note(connection, current.spec.workspace_id, of_goal_stop(goal_id, who))
+                return replace(_goal(_required(row)), ended_permissions=_end_permissions(connection, current))
             return _goal(_required(row))
 
         return await self._run(work)
@@ -552,7 +583,14 @@ class PostgresBaseStore(_Postgres):
                 f"""
                 UPDATE approval_requests
                 SET status = %(status)s, decided_by = %(by)s, decided_at = clock_timestamp(),
-                    decision_reason = %(reason)s, updated_at = clock_timestamp()
+                    decision_reason = %(reason)s, updated_at = clock_timestamp(),
+                    -- What the goal was like when a yes to paying was given is kept with it.
+                    request_context = CASE WHEN effect_type <> 'base.create' THEN request_context ELSE jsonb_set(
+                        request_context, '{{base,terms}}', COALESCE((
+                            SELECT to_jsonb(g.terms) FROM base_cycles c JOIN base_goals g ON g.id = c.goal_id
+                            WHERE c.id::text = request_context->'base'->>'cycle_id'
+                        ), 'null'::jsonb)
+                    ) END
                 WHERE id = %(id)s AND status = 'pending' AND {_BASE_ONLY}
                 RETURNING {_APPROVAL_COLUMNS}
                 """,

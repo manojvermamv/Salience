@@ -9,7 +9,6 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from datetime import datetime
-from typing import Any
 
 import psycopg
 
@@ -24,28 +23,27 @@ from salience.base.permissions import (
     new_permission,
     of_permission,
     refusal,
+    require_started,
 )
-from salience.base.postgres import Conn, _lookup, _Postgres, _utc, _uuid_or_none
+from salience.base.postgres import PERMISSION_COLUMNS, Conn, _lookup, _Postgres, _uuid_or_none, read_permission
 from salience.base.postgres_append import note
 from salience.base.store import NotFound, utcnow
 from salience.posting.ledger import Row
 
-_COLUMNS = """
-    p.id::text AS permission_id, p.goal_id::text AS goal_id, p.gate, p.most_micros, p.uses, p.used, p.until, p.places,
-    p.goal_sha256, p.given_by, p.given_at, p.taken_back_at
-"""
-
-
-def _permission(row: dict[str, Any]) -> Permission:
-    times = {name: _utc(row[name]) for name in ("until", "given_at", "taken_back_at")}
-    return Permission(**{**row, **times, "places": tuple(row["places"])})
-
-
-def _lock_goal(connection: Conn, goal_id: str) -> GoalSpec:
-    row = _lookup(connection, goal_id, "SELECT spec FROM base_goals WHERE id = %s FOR UPDATE", (goal_id,)).fetchone()
+def _lock_goal(connection: Conn, goal_id: str, *, to_allow: bool = False) -> GoalSpec:
+    statement = "SELECT spec, stopped FROM base_goals WHERE id = %s FOR UPDATE"
+    row = _lookup(connection, goal_id, statement, (goal_id,)).fetchone()
     if row is None:
         raise NotFound(goal_id)
+    if to_allow:
+        require_started(Goal(goal_id, read_spec(row["spec"]), row["stopped"], 0))
     return read_spec(row["spec"])
+
+
+def _terms_change(connection: Conn, permission: Permission) -> None:
+    """An earlier yes to paying does not outlive a change of what is allowed ahead of time."""
+    if permission.gate == "create":
+        connection.execute("UPDATE base_goals SET terms = terms + 1 WHERE id = %s", (permission.goal_id,))
 
 
 class PostgresPermissions(_Postgres):
@@ -72,7 +70,7 @@ class PostgresPermissions(_Postgres):
         given_by: str,
     ) -> Permission:
         def work(connection: Conn) -> Permission:
-            spec = _lock_goal(connection, goal_id)
+            spec = _lock_goal(connection, goal_id, to_allow=True)
             given = new_permission(
                 goal_id=goal_id,
                 gate=gate,
@@ -99,6 +97,7 @@ class PostgresPermissions(_Postgres):
                     given_by, given.given_at,
                 ),
             )
+            _terms_change(connection, given)
             note(connection, spec.workspace_id, of_permission(given, given_by))
             return given
 
@@ -118,9 +117,9 @@ class PostgresPermissions(_Postgres):
     @staticmethod
     def _load(connection: Conn, permission_id: str) -> Permission | None:
         row = connection.execute(
-            f"SELECT {_COLUMNS} FROM base_permissions p WHERE p.id = %s", (_uuid_or_none(permission_id),)
+            f"SELECT {PERMISSION_COLUMNS} FROM base_permissions p WHERE p.id = %s", (_uuid_or_none(permission_id),)
         ).fetchone()
-        return None if row is None else _permission(row)
+        return None if row is None else read_permission(row)
 
     def _locked(self, connection: Conn, permission_id: str) -> Permission | None:
         """The permission as it is once its goal is locked."""
@@ -157,12 +156,12 @@ class PostgresPermissions(_Postgres):
         def work(connection: Conn) -> Permission | str | None:
             spec = _lock_goal(connection, goal.goal_id)
             row = connection.execute(
-                f"SELECT {_COLUMNS} FROM base_permissions p WHERE goal_id = %s AND gate = %s AND taken_back_at IS NULL",
+                f"SELECT {PERMISSION_COLUMNS} FROM base_permissions p WHERE goal_id = %s AND gate = %s AND taken_back_at IS NULL",
                 (goal.goal_id, gate),
             ).fetchone()
             if row is None:
                 return None
-            standing = _permission(row)
+            standing = read_permission(row)
             why_not = refusal(
                 standing,
                 gate=gate,
@@ -185,12 +184,12 @@ class PostgresPermissions(_Postgres):
     def _behind(connection: Conn, request_id: str) -> Permission | None:
         row = connection.execute(
             f"""
-            SELECT {_COLUMNS} FROM base_permissions p JOIN base_permission_uses u ON u.permission_id = p.id
+            SELECT {PERMISSION_COLUMNS} FROM base_permissions p JOIN base_permission_uses u ON u.permission_id = p.id
             WHERE u.request_id = %s ORDER BY p.given_at DESC LIMIT 1
             """,
             (request_id,),
         ).fetchone()
-        return None if row is None else _permission(row)
+        return None if row is None else read_permission(row)
 
     async def take_back(self, permission_id: str) -> Permission:
         def work(connection: Conn) -> Permission:
@@ -204,6 +203,7 @@ class PostgresPermissions(_Postgres):
             taken_back = self._load(connection, permission_id)
             assert taken_back is not None
             if permission.taken_back_at is None:
+                _terms_change(connection, permission)
                 spec = _lock_goal(connection, permission.goal_id)
                 note(connection, spec.workspace_id, of_permission(taken_back, "owner"))
             return taken_back
@@ -213,10 +213,10 @@ class PostgresPermissions(_Postgres):
     async def of_goal(self, goal_id: str) -> list[Permission]:
         def work(connection: Conn) -> list[Permission]:
             rows = connection.execute(
-                f"SELECT {_COLUMNS} FROM base_permissions p WHERE goal_id = %s ORDER BY given_at, id",
+                f"SELECT {PERMISSION_COLUMNS} FROM base_permissions p WHERE goal_id = %s ORDER BY given_at, id",
                 (_uuid_or_none(goal_id),),
             )
-            return [_permission(row) for row in rows]
+            return [read_permission(row) for row in rows]
 
         return await self._run(work)
 

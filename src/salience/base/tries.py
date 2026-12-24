@@ -23,6 +23,8 @@ LOOK_AT_SETUP = timedelta(minutes=5)  # between two questions whether something 
 SETUP_UNSEEN = timedelta(hours=1)  # where nobody here can tell, so that the step itself has to be tried
 _SAME_OUTAGE = timedelta(minutes=5)  # a look that fails this soon after the last one belongs to the same outage
 
+_STOP_WAITS = tuple(timedelta(minutes=minutes) for minutes in (1, 4, 15, 40))  # an hour in all
+
 OUT_OF_REACH = "The database or the program that runs the steps could not be reached."
 # What Temporal answers while it is away or too busy. Everything else that it refuses is refused for good.
 _AWAY = frozenset(
@@ -91,7 +93,9 @@ def is_outage(error: BaseException) -> bool:
     cause: BaseException | None = error
     while cause is not None and id(cause) not in seen:
         seen.add(id(cause))
-        if isinstance(cause, psycopg.OperationalError | ConnectionError | TimeoutError):
+        if isinstance(cause, psycopg.errors.DiskFull):
+            return False  # it answers, and somebody has to make room
+        if isinstance(cause, psycopg.OperationalError | psycopg.InterfaceError | ConnectionError | TimeoutError):
             return True
         if isinstance(cause, RPCError) and cause.status in _AWAY:
             return True
@@ -115,6 +119,7 @@ def owner_goes_on(data: CycleData, stage: Stage) -> None:
         before[stage] = before.get(stage, 0) + made
     data.pop("failing_since", None)
     data.pop("told_setup", None)
+    data.pop("stop_looks", None)
 
 
 def tries_so_far(data: CycleData, stage: Stage) -> int:
@@ -123,10 +128,20 @@ def tries_so_far(data: CycleData, stage: Stage) -> int:
     return sum(tries.get(stage, 0) for tries in counted)
 
 
-_OF_A_STAGE: tuple[Literal["auto_tries", "failing_since", "told_setup", "parked"], ...] = (
+def next_look_at_a_stop(data: CycleData, now: datetime) -> datetime | None:
+    """When it is looked at again whether an earlier run has stopped, a little later each time. None after the last."""
+    looks = data.get("stop_looks", 0)
+    if looks >= len(_STOP_WAITS):
+        return None
+    data["stop_looks"] = looks + 1
+    return now + _STOP_WAITS[looks]
+
+
+_OF_A_STAGE: tuple[Literal["auto_tries", "failing_since", "told_setup", "stop_looks", "parked"], ...] = (
     "auto_tries",
     "failing_since",
     "told_setup",
+    "stop_looks",
     "parked",
 )
 

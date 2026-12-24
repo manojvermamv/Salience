@@ -107,8 +107,12 @@ def _claims(count: int) -> str:
 def _create(goal: Goal, subject: Subject, results: Results, may_go_ahead: bool) -> Verdict:
     plan = results.plan
     if plan is None:
-        if goal.spec.max_cycle_spend_micros > 0:
-            return AskPerson("What this step will cost cannot be known before it is done, so a person decides.")
+        dear = spending.most_micros(subject)
+        if dear > 0 and not may_go_ahead:
+            return AskPerson(spending.ONLY_A_PERSON)
+        if dear > 0:
+            known = "What it will cost is not known before it is done."
+            return Passed("This step stays within its money.", (known, f"It cannot cost more than {dollars(dear)}."))
         return Passed("This step costs nothing.", ("It writes a script from the checked claims, and makes no video.",))
     most, price = spending.most_micros(plan), int(plan["price_micros"])
     if most > 0 and not may_go_ahead:
@@ -118,11 +122,14 @@ def _create(goal: Goal, subject: Subject, results: Results, may_go_ahead: bool) 
         return _no("The plan of this video has a part that no tool can make.")
     if most == 0 and any(part["price_micros"] for part in parts):
         return _no("The plan of this video names a tool that costs money, and says that it costs nothing.")
+    dear_ones = [one for part in (*parts, plan.get("music") or {}) for one in part.get("may_step_in", ()) if one["price_micros"]]
+    if most == 0 and goal.spec.max_cycle_spend_micros > 0 and dear_ones:
+        return AskPerson("A tool that costs money may step in, and nothing is left to pay it with, so a person decides.")
     left = max(0, goal.spec.max_cycle_spend_micros - int(plan["spent_micros"]))
     if price > left:
         return _no(f"One take of everything would cost {dollars(price)}, but only {dollars(left)} is left.")
     costs = (
-        "Every tool in it is free."
+        "It can cost nothing now."
         if most == 0
         else f"One take of everything costs {dollars(price)}, and {dollars(left)} is left for this video."
     )
@@ -156,7 +163,7 @@ def _publish(subject: Subject, results: Results, may_go_ahead: bool) -> Verdict:
 
 def _harm(video: Production, render: Render, takes: Sequence[Take]) -> str | None:
     """What a person has to look at before the video goes anywhere, also to a page on this computer: harm that was seen in
-    the film of a clip, and harm that could not be ruled out. None when there is neither.
+    the film of a clip, and harm that could not be ruled out, in whatever part of it. None when there is neither.
 
     The clip itself passed, or a person chose it, so the file counts as ready. Harm can be found later, in another part
     of the same film. This goes by the findings of the takes, since the notes of a finished video are only words.
@@ -170,9 +177,11 @@ def _harm(video: Production, render: Render, takes: Sequence[Take]) -> str | Non
         if take_id is None:
             continue
         used = known.get(take_id)
-        if used is not None and any(_harm_in(one) == "fail" for one in takes if _is_same_film(used, one)):
+        # A take that broke before anybody looked at it says nothing.
+        found = {_harm_in(one) for one in takes if used is not None and _is_same_film(used, one)} - {None}
+        if "fail" in found:
             return f"Harm was seen in the film that shot {number} is from. Look at the shot again before you say yes."
-        if used is None or _harm_in(used) != "pass":
+        if used is None or _harm_in(used) != "pass" or found != {"pass"}:
             return f"It could not be ruled out that someone is hurt in shot {number}. Look at it before you say yes."
     return None
 

@@ -92,7 +92,10 @@ class BaseStore(Protocol):
         """The workspace's goals, oldest first; an unknown or malformed workspace id has none."""
         ...
     async def set_mode(self, goal_id: str, mode: Mode, overrides: dict[Gate, Literal["person"]]) -> Goal: ...
-    async def stop_goal(self, goal_id: str, *, who: str = "owner") -> Goal: ...
+    async def stop_goal(self, goal_id: str, *, who: str = "owner") -> Goal:
+        """Stop the goal and end what was allowed ahead of time for it, in one step. Starting it again brings none of
+        that back. The answer names what was ended."""
+        ...
     async def reactivate_goal(self, goal_id: str) -> Goal:
         """Let a stopped goal start cycles again; a goal that is not stopped is returned unchanged."""
         ...
@@ -187,8 +190,9 @@ class InMemoryBaseStore:
         self._notifications: dict[str, Notification] = {}
         self._notification_order: list[str] = []
         self._claim_rejections: dict[str, set[str]] = {}
-        # Told of a goal whose settings change, in the same step. PostgreSQL does it in the same transaction.
-        self.when_settings_change: list[Callable[[str], None]] = []
+        # Ends what was allowed ahead of time for a goal, in the same step in which the goal is changed or stopped, and
+        # gives the gates. PostgreSQL does it in the same transaction.
+        self.end_permissions: Callable[[str], tuple[str, ...]] = lambda goal_id: ()
 
     async def create_goal(self, spec: GoalSpec) -> Goal:
         goal = Goal(goal_id=str(uuid4()), spec=spec, stopped=False, revision=1)
@@ -206,11 +210,17 @@ class InMemoryBaseStore:
         spec = goal.spec.model_copy(update={"mode": mode, "overrides": overrides})
         # Re-validate so invalid overrides cannot slip in through the update.
         spec = read_spec(stored_spec(spec))
-        updated = replace(goal, spec=spec, revision=goal.revision + 1)
+        updated = replace(goal, spec=spec, revision=goal.revision + 1, terms=goal.terms + 1)
         self._goals[goal_id] = updated
-        for tell in self.when_settings_change:
-            tell(goal_id)
+        self.end_permissions(goal_id)
         return updated
+
+    def note(self, goal_id: str, told: Note) -> None:
+        self.record.add(self._goals[goal_id].spec.workspace_id, told)
+
+    def terms_change(self, goal_id: str) -> None:
+        goal = self._goals[goal_id]
+        self._goals[goal_id] = replace(goal, terms=goal.terms + 1)
 
     async def list_goals(self, workspace_id: str) -> list[Goal]:
         return [g for g in self._goals.values() if g.spec.workspace_id == workspace_id]
@@ -229,6 +239,7 @@ class InMemoryBaseStore:
         self._goals[goal_id] = updated
         if stopped:
             self.record.add(goal.spec.workspace_id, of_goal_stop(goal_id, who))
+            return replace(updated, ended_permissions=self.end_permissions(goal_id))
         return updated
 
     async def set_timetable(
@@ -393,8 +404,10 @@ class InMemoryBaseStore:
         approval = await self.get_approval(approval_id)
         if approval.status != "pending":
             raise Conflict(f"approval {approval_id} is already {approval.status}")
+        cycle = self._cycles.get(approval.cycle_id)
+        terms = self._goals[cycle.goal_id].terms if cycle is not None and approval.gate == "create" else None
         resolved = replace(
-            approval, status=status, decided_by=decided_by, decided_at=self._clock(), reason=reason
+            approval, status=status, decided_by=decided_by, decided_at=self._clock(), reason=reason, terms=terms
         )
         self._approvals[approval_id] = resolved
         if rejected_claim_ids:

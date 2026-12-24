@@ -13,6 +13,7 @@ import psycopg
 from salience.base.contracts import Actor, Approval, Cycle, GoalSpec
 from salience.base.runtime import BaseRuntime, in_memory_runtime
 from salience.base.store import InMemoryEvidence
+from support.allowed import allow_paying
 from support.base_fakes import FakePipeline
 
 OWNER = Actor("owner")
@@ -86,9 +87,12 @@ class Env:
         self.approvals, self.panic = self.runtime.approvals, self.runtime.panic
         self.goal_id = ""
 
-    async def goal(self, mode: str = "draft", **fields: Any) -> str:
+    async def goal(self, mode: str = "draft", *, may_pay: bool = True, **fields: Any) -> str:
         spec = GoalSpec(workspace_id=WS, content_program_id=PROG, niche="n", mode=mode, **fields)  # type: ignore[arg-type]
-        self.goal_id = (await self.store.create_goal(spec)).goal_id
+        goal = await self.store.create_goal(spec)
+        self.goal_id = goal.goal_id
+        if spec.max_cycle_spend_micros and may_pay and mode != "approval":
+            await allow_paying(self.runtime.permissions, goal, self.clock)
         return self.goal_id
 
     async def start(self, mode: str = "draft", **fields: Any) -> Cycle:
