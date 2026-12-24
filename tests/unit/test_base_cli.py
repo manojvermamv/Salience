@@ -427,7 +427,10 @@ def test_the_words_of_a_line_are_confirmed_after_they_and_all_against_them_were_
     capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     client = FakeClient()
-    objects = "Line 2 cannot be said as it was changed. It has the number 9. If you answer for these very words, ..."
+    objects = (
+        "Line 2 cannot be said as it was changed. It has the number 9. If you answer for these very words, confirm "
+        "them: “content base video confirm-words VIDEO 2”."
+    )
     lines = [{"number": 1, "line_id": "line-1", "text": "One."}, {"number": 2, "line_id": "x", "text": "Nine."}]
     video = SimpleNamespace(production_id="v1", revision=4, lines=lines, doing=objects)
     sent: list[Any] = []

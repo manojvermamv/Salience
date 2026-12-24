@@ -47,6 +47,7 @@ async def check_lines(step: Step, video: Production, claims: Sequence[BriefClaim
     persons, confirmed = persons_lines(changes), confirmed_words(changes)
     before, language = claims_before(video, {claim.claim_id: claim for claim in claims}), video.intent.language
     takes = {take.take_id: take for take in await step.takes()}
+    objections: list[str] = []
     async with step.scratch() as folder:
         for number, line in enumerate(video.lines, 1):
             chosen = takes.get(line.chosen or "")
@@ -57,7 +58,8 @@ async def check_lines(step: Step, video: Production, claims: Sequence[BriefClaim
                 )
             after = before[line.line_id]
             if line.line_id in persons:
-                await _check_a_persons(step, video, number, claims, after, confirmed, folder)
+                if says := await _against_a_persons(step, video, number, claims, after, confirmed, folder):
+                    objections.append(says)
                 continue
             if not {*line.claim_ids} <= {claim.claim_id for claim in claims}:
                 raise Held(f"Line {number} rests on a claim that is not one of the brief's checked claims.")
@@ -66,9 +68,11 @@ async def check_lines(step: Step, video: Production, claims: Sequence[BriefClaim
                 raise Held(f"What line {number} tells is not settled any more, so plan the video again.")
             if beside_fault(line.text, mine, claims, language, after) or _leaves_out(line.text, mine, language, after):
                 raise Held(f"What line {number} tells cannot be said like that any more, so plan the video again.")
+    if objections:
+        raise Held(" ".join(objections))
 
 
-async def _check_a_persons(
+async def _against_a_persons(
     step: Step,
     video: Production,
     number: int,
@@ -76,18 +80,17 @@ async def _check_a_persons(
     after: Sequence[BriefClaim],
     confirmed: Mapping[tuple[str, str], str],
     folder: Path,
-) -> None:
-    """Tell all that is wrong with a person's words at once, unless they answer for them knowing it."""
+) -> str | None:
+    """All that is wrong with a person's words, unless they answer for them knowing it."""
     line = video.lines[number - 1]
     await step.pulse.doing(f"Checking the changed line {number}.")
     shown = confirmed.get((line.line_id, line.text))
     faults = all_faults(video, line, claims, after)
     if shown is not None and step.a_person_decides and is_covered(line, claims, faults, shown):
-        return
+        return None
     more = await more_than_claims(step, video, line, claims, after, folder)
-    if faults or more:
-        says = [*(fault.says for fault in faults), *([more] if more else [])]
-        raise Held(objects_to(number, says, line, claims, step.a_person_decides))
+    says = [*(fault.says for fault in faults), *([more] if more else [])]
+    return objects_to(number, says, line, claims, step.a_person_decides) if says else None
 
 
 def answered_for(

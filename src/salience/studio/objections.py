@@ -35,6 +35,7 @@ from salience.studio.writing import (
     ScriptShot,
     check_script,
     is_said_by,
+    without_source_at_end,
 )
 
 MOST_CLAIMS = 12  # that a writer takes at once
@@ -108,6 +109,8 @@ def _behind_the_front(
     """What is left to compare, and with what. Code put the front there from the claims, so it is right by itself, and
     a name or month in it must not excuse the same one in the rest."""
     rest = without_front(text, mine, language)
+    if rest is None and len({claim.said_by for claim in mine}) == 1:
+        rest = without_source_at_end(mine[0].said_by, text)
     return (without_months(text, mine, language), mine) if rest is None else (rest, bare(mine))
 
 

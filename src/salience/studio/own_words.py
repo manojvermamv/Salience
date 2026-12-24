@@ -15,6 +15,7 @@ from pydantic import Field
 from salience.research.blame import names_a_wrong
 from salience.research.reserve import has_reserve
 from salience.research.reserve_marks import SMALL_WORDS
+from salience.studio.figures import dates
 from salience.studio.writing import ScriptClaim, holds_its_source, is_said_by, source_sentence, without_month
 
 LONGEST_LINE = 600  # letters, as `Line.text`
@@ -238,8 +239,18 @@ def month_left_out(
     text: str, claims: Iterable[ScriptClaim], language: str, after: Sequence[ScriptClaim] = ()
 ) -> str:
     """The first month that a text leaves out though the line before does not say it either, or nothing."""
-    needed = (claim for claim in claims if not _is_known_from(after, claim))
+    needed = (claim for claim in claims if not _is_known_from(after, claim) and not _has_its_month(claim, text))
     return next(filter(None, (_month_to_say(claim, text, language) for claim in needed)), "")
+
+
+def _has_its_month(claim: ScriptClaim, text: str) -> bool:
+    """Whether a text gives the claim's own date, and that is from the month in which the source said it: then it is
+    clear how new this is. A date that the claim does not have can be anything's."""
+    when = dates(claim.said_when) if isinstance(claim, BriefClaim) else []
+    if len(when) != 1:
+        return False
+    same = [one for one in dates(claim.text) if one.is_whole and when[0].fits(one)]
+    return any(one.is_whole and one.fits(other) for one in dates(text) for other in same)
 
 
 def source_left_out(text: str, claims: Iterable[ScriptClaim]) -> str:
