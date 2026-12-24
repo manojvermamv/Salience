@@ -105,3 +105,31 @@ async def test_a_claim_that_no_line_can_hold_is_left_out() -> None:
 async def test_a_brief_of_another_program_holds_the_video() -> None:
     with pytest.raises(Held, match="is not in its program any more"):
         await StoredClaims(Briefs()).of(production(brief_id="another"))
+
+
+@pytest.mark.parametrize(
+    "proof",
+    [
+        {"label": "not_checked", "said_by": "Weld News", "published_at": "2025-03-04T09:00:00+00:00"},
+        {
+            "label": "one_source",
+            "said_by": "Weld News",
+            "published_at": "2025-03-04T09:00:00+00:00",
+            "partly_compared": True,
+        },
+        {"label": "one_source", "said_by": "Weld News", "published_at": None},
+    ],
+)
+async def test_a_claim_that_was_not_fully_checked_is_told_only_when_a_person_kept_it(proof: dict[str, Any]) -> None:
+    """A later cycle can mark a claim so after the brief was written."""
+    for keeper, told in ((None, 0), ("automated-approver", 0), ("owner", 1), ("reviewer:7", 1)):
+        one = claim("a", **proof)
+        one["provenance"]["reviewed_by"] = keeper
+        assert len(await StoredClaims(Briefs(one)).of(production())) == told
+
+
+async def test_a_claim_that_nobody_compared_is_known_as_such() -> None:
+    alone, checked = claim("a", label="not_checked", said_by="Weld News"), claim("b", label="confirmed")
+    alone["provenance"]["reviewed_by"] = "owner"
+    found = await StoredClaims(Briefs(alone, checked)).of(production())
+    assert [one.is_compared for one in found] == [False, True]

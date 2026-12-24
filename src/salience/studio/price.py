@@ -65,7 +65,10 @@ async def price(step: Step) -> dict[str, Any]:
             f"but only {_dollars(left)} may be spent on this video."
         )
     now = await step.video()  # a plan for what somebody has changed meanwhile is none
+    told = {claim_id for line in now.lines for claim_id in line.claim_ids}
+    alone = [one.text for one in claims if one.claim_id in told and not one.is_compared]
     return plan | {
+        "notes": [*plan["notes"], *(f"Nobody compared this with other sources: “{text}”" for text in alone)],
         "limit_micros": left,
         "most_micros": min(plan["most_micros"], left),
         "not_told": not_told(now, claims),

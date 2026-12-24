@@ -443,6 +443,19 @@ async def test_whole_lines_are_left_out_rather_than_words(tmp_path: Path) -> Non
     assert said(await step.video()) == before[:1]
 
 
+async def test_the_plan_names_what_nobody_compared(tmp_path: Path) -> None:
+    claims = [
+        brief_claim("c1", CLAIMS[0].text, "en", is_compared=False),
+        brief_claim("c2", CLAIMS[1].text, "en", said_by="Weld News"),
+        brief_claim("c3", "The hall is tall.", "en", is_compared=False),  # no line tells it
+    ]
+    world = World(tmp_path)
+    maker, step = await world.written(claims=tuple(claims))
+    notes = (await maker.price(step))["notes"]
+    assert notes == [f"Nobody compared this with other sources: “{CLAIMS[0].text}”"]
+    assert "compared" not in str(world.studio.writer.asked("script"))
+
+
 async def test_a_writer_that_shortens_nothing_is_no_reason_to_stop(tmp_path: Path) -> None:
     maker, step = await long(tmp_path, 18)
     writer = step.bench.toolbox.with_ability("writer")[0]

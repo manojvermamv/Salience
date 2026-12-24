@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any, Protocol
 
-from salience.intelligence.claims import claim_source
+from salience.intelligence.claims import checked_by_person, claim_source, usable_status
 from salience.studio.bench import Held
 from salience.studio.own_words import LONGEST_LINE, BriefClaim, brief_claim
 from salience.studio.production import Production
@@ -22,7 +22,8 @@ class _Briefs(Protocol):
 
 
 class StoredClaims:
-    """Reads them anew each time, so a claim that was turned down since is not said any more."""
+    """Reads them anew each time, so a claim is not said any more that was turned down since, or that a later cycle
+    could not fully check and no person kept."""
 
     def __init__(self, briefs: _Briefs) -> None:
         self._briefs = briefs
@@ -39,9 +40,24 @@ class StoredClaims:
             _told(claim_id, found[claim_id], video.intent.language)
             for claim_id in claim_ids
             if claim_id in found
-            and found[claim_id]["verification_status"] == "verified"
+            and _may_be_told(found[claim_id])
             and 0 < len(found[claim_id]["text"].strip()) <= LONGEST_LINE
         )
+
+
+def _may_be_told(claim: Mapping[str, Any]) -> bool:
+    """By the rule for briefs, and what nobody compared with other sources only when a person kept it."""
+    provenance = claim.get("provenance")
+    if usable_status(claim["verification_status"], provenance) != "verified":
+        return False
+    return _is_compared(provenance) or (
+        isinstance(provenance, dict) and checked_by_person(provenance.get("reviewed_by"))
+    )
+
+
+def _is_compared(provenance: object) -> bool:
+    proof = provenance.get("proof") if isinstance(provenance, dict) else None
+    return not (isinstance(proof, dict) and proof.get("label") == "not_checked")
 
 
 def _told(claim_id: str, claim: Mapping[str, Any], language: str) -> BriefClaim:
@@ -61,4 +77,5 @@ def _told(claim_id: str, claim: Mapping[str, Any], language: str) -> BriefClaim:
         said_when=told.get("said_when", "")[:60],
         is_disputed=label == "disputed",
         blames=isinstance(proof, dict) and proof.get("blames") is True,
+        is_compared=_is_compared(provenance),
     )

@@ -231,7 +231,14 @@ def holds_its_source(speaker: str, text: str) -> bool:
     beside leaving it out.
     """
     name = _name(speaker)
-    return bool(name) and re.search(rf"(?<!\w)(?i:{_BY})\s+{name}(?!\w|['’]s?\b)", text) is not None
+    found = re.finditer(rf"(?<!\w)(?i:{_BY})\s+{name}(?!\w|['’]s?\b)", text) if name else ()
+    return any(not _name_goes_on(text[one.end() :]) for one in found)
+
+
+def _name_goes_on(after: str) -> bool:
+    """Whether what follows a name makes it another one: "Nvidia Research", "Nvidia-Mellanox", "Nvidia & Partners"."""
+    joined = re.match(r"[-–]\w|\s+[&+]|\s+(?=\w)", after)
+    return joined is not None and (joined.group().strip() != "" or after[joined.end()].isupper())
 
 
 def is_said_by(speaker: str, text: str) -> bool:
@@ -244,8 +251,8 @@ def is_said_by(speaker: str, text: str) -> bool:
 
 def without_month(speaker: str, in_when: str, text: str) -> str | None:
     """The text without the month in which its source said it, or None when it does not say that. Only the front that
-    code writes counts, or "CIO says in May 2026:" with the colon. Anywhere else, also behind a comma, a month can be
-    the date of what happened.
+    code writes counts, or "CIO says in May 2026:", both with the colon. Anywhere else, also beside a comma, a month can
+    be the date of what happened.
 
     `in_when` is the month as it is said, such as "in May 2026".
     """
@@ -253,7 +260,7 @@ def without_month(speaker: str, in_when: str, text: str) -> str | None:
     if not name:
         return None
     month = rf"(?P<month>\s+{re.escape(in_when)})"
-    by = rf"^(?i:{_BY})\s+{name}{month}(?=\s?[,:])"
+    by = rf"^(?i:{_BY})\s+{name}{month}(?=\s?:)"
     says = rf"^{name}\s+(?:also\s+)?(?:{_SAYS}){month}(?=\s?:)"
     found = re.search(by, text) or re.search(says, text)
     return None if found is None else text[: found.start("month")] + text[found.end("month") :]

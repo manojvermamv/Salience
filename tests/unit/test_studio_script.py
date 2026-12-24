@@ -721,7 +721,10 @@ OPENS = brief_claim("c1", "The plant opens next to a school.", "en", said_by="CI
     [
         ("According to CIO, the plant opens next to a school in December 2026.", "is from December 2026"),
         ("In December 2026 the plant opens next to a school, according to CIO.", "is from December 2026"),
-        ("According to CIO in December 2026, the plant opens in December 2026.", "the number 2026"),
+        ("According to CIO in December 2026: The plant opens in December 2026.", "the number 2026"),
+        # Behind a comma more can be said about that month.
+        ("According to CIO in December 2026, when it opened, the plant is next to a school.", "is from December 2026"),
+        ("According to CIO in December 2026, the plant opens next to a school.", "is from December 2026"),
         ("CIO says in December 2026: The plant opens next to a school in 2026.", "the number 2026"),
         # After a comma, or without a colon, the month can belong to what follows.
         ("According to CIO, in December 2026 the plant opens next to a school.", "is from December 2026"),
@@ -731,7 +734,7 @@ OPENS = brief_claim("c1", "The plant opens next to a school.", "en", said_by="CI
         ("In December 2026, CIO said the plant opens next to a school.", "comes from CIO"),
         ("The plant opens next to a school, according to CIO in December 2026.", "is from December 2026"),
         ("CIO says in December 2026: The plant opens next to a school.", None),
-        ("According to CIO in December 2026, the plant opens next to a school.", None),
+        ("According to CIO in December 2026: Next to a school the plant opens.", None),
     ],
 )
 async def test_the_month_of_the_source_is_not_the_date_of_the_event(

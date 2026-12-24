@@ -72,6 +72,7 @@ class BriefClaim(ScriptClaim):
 
     holds_back: bool = False  # it may only be said in its own words
     is_disputed: bool = False  # sources disagree about it, and a person kept it all the same
+    is_compared: bool = True  # False when nobody compared it with other sources, and a person kept it all the same
     # The month that has to be said with it, such as "March 2025", in the video's language and without "in".
     said_when: str = Field(default="", max_length=60)
 
@@ -85,6 +86,7 @@ def brief_claim(
     said_when: str = "",
     is_disputed: bool = False,
     blames: bool = False,
+    is_compared: bool = True,
 ) -> BriefClaim:
     """Whether it holds something back is worked out here, once for all who tell it. `blames` is what the claim check
     found: that somebody is said to have done wrong, in words that no list has."""
@@ -95,6 +97,7 @@ def brief_claim(
         said_when=said_when,
         holds_back=is_disputed or blames or has_reserve(text) or names_a_wrong(text, language),
         is_disputed=is_disputed,
+        is_compared=is_compared,
     )
 
 
