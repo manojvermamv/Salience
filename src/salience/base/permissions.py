@@ -16,11 +16,12 @@ from datetime import datetime, timedelta
 from typing import Literal, Protocol
 from uuid import uuid4
 
-from salience.base.contracts import GoalSpec
+from salience.base.contracts import Goal, GoalSpec
 from salience.base.store import NotFound, utcnow
 from salience.base.timetable import dollars, in_utc
 
 PermittedGate = Literal["create", "publish"]
+BY_PERMISSION = "allowed ahead by owner"  # who decided a request that a permission answered
 LONGEST = timedelta(days=90)
 _CLOCKS_DIFFER = timedelta(minutes=5)
 _MOST_USES, _MOST_MICROS = 2**31 - 1, 2**63 - 1  # what the columns hold
@@ -142,6 +143,28 @@ def refusal(
     return None
 
 
+@dataclass(frozen=True)
+class Ahead:
+    """The permission that a request was answered with, as it is at this moment. A yes that rests on one counts only while
+    this does: it is asked for anew each time, and never kept."""
+
+    permission: Permission
+    goal_sha256: str  # of the goal as it is now
+    now: datetime
+
+    def covers(self, gate: PermittedGate, price_micros: int, places: Sequence[str] = ()) -> bool:
+        why_not = refusal(
+            self.permission,
+            gate=gate,
+            price_micros=price_micros,
+            places=places,
+            goal_sha256=self.goal_sha256,
+            now=self.now,
+            counted=True,
+        )
+        return why_not is None
+
+
 def new_permission(
     *,
     goal_id: str,
@@ -221,6 +244,20 @@ class PermissionStore(Protocol):
         """
         ...
 
+    async def use_on(
+        self, goal: Goal, gate: PermittedGate, request_id: str, *, price_micros: int, places: Sequence[str]
+    ) -> Permission | str | None:
+        """Answer one request with the permission that the goal has for this gate now, counting it as one use.
+
+        None: it has none. A sentence: it does not cover this, and nothing was counted. In one step with a look at the
+        goal as it is stored, so that neither a change of the goal nor another request comes in between.
+        """
+        ...
+
+    async def behind(self, request_id: str) -> Permission | None:
+        """The permission that this request was counted for, as it is now."""
+        ...
+
     async def take_back(self, permission_id: str) -> Permission:
         """End it now. Doing it again changes nothing. Raises NotFound when there is none."""
         ...
@@ -286,6 +323,41 @@ class InMemoryPermissions:
         requests.add(request_id)
         self._put(replace(permission, used=len(requests)))
         return True
+
+    async def use_on(
+        self, goal: Goal, gate: PermittedGate, request_id: str, *, price_micros: int, places: Sequence[str]
+    ) -> Permission | str | None:
+        standing = next(
+            (one for one in self._kept.values() if (one.goal_id, one.gate, one.taken_back_at) == (goal.goal_id, gate, None)),
+            None,
+        )
+        if standing is None:
+            return None
+        why_not = refusal(
+            standing,
+            gate=gate,
+            price_micros=price_micros,
+            places=places,
+            goal_sha256=goal_digest(goal.spec),
+            now=self._clock(),
+            counted=request_id in self._requests[standing.permission_id],
+        )
+        if why_not is not None:
+            return why_not
+        await self.use(standing.permission_id, request_id)  # it gives way to nothing
+        return self._kept[standing.permission_id]
+
+    async def behind(self, request_id: str) -> Permission | None:
+        return self.behind_now(request_id)
+
+    def behind_now(self, request_id: str) -> Permission | None:
+        used = (one for one, requests in self._requests.items() if request_id in requests)
+        return next((self._kept[one] for one in used), None)
+
+    def goal_was_changed(self, goal_id: str) -> None:
+        for one in list(self._kept.values()):
+            if one.goal_id == goal_id and one.taken_back_at is None:
+                self._put(replace(one, taken_back_at=in_utc(self._clock())))
 
     async def take_back(self, permission_id: str) -> Permission:
         permission = self._kept.get(permission_id)

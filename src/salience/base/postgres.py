@@ -253,6 +253,11 @@ class PostgresBaseStore(_Postgres):
                 """,
                 (Jsonb(stored_spec(spec)), goal_id),
             ).fetchone()
+            # What was allowed ahead of time was allowed for the goal as it was.
+            connection.execute(
+                "UPDATE base_permissions SET taken_back_at = clock_timestamp() WHERE goal_id = %s AND taken_back_at IS NULL",
+                (goal_id,),
+            )
             return _goal(_required(row))
 
         return await self._run(work)

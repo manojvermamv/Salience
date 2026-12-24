@@ -1,0 +1,237 @@
+"""What the owner allowed ahead of time: used within its limits, counted once for each request, and asked again in the
+step that begins the paid run or the send."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from salience.base.contracts import Cycle
+from salience.base.permissions import BY_PERMISSION, Permission, goal_digest
+from salience.studio.production import RedoShot
+from support.places import ScriptedPlace
+from support.posting_pipeline import OWNER, OwnPaper, PostingEnv
+from support.video_pipeline import BUDGET
+
+PRICE = 600_000  # the most that the stand-in plan costs
+SPENDS = {"max_cycle_spend_micros": 1_000_000, "creative_budget_id": BUDGET}
+
+
+class Env(PostingEnv):
+    def __init__(self, folder: Path) -> None:
+        self.paper = ScriptedPlace()
+        super().__init__(folder, {"own-page": OwnPaper(), "paper": self.paper}, goal_budgets={BUDGET: 50_000_000})
+
+    async def allow(self, gate: Any, *places: str, most: int = PRICE, uses: int = 5, days: float = 30) -> Permission:
+        goal = await self.store.get_goal(self.goal_id)
+        assert self.runtime.permissions is not None
+        return await self.runtime.permissions.give(
+            goal_id=self.goal_id, gate=gate, most_micros=most, uses=uses, places=places,
+            until=self.clock() + timedelta(days=days), goal_sha256=goal_digest(goal.spec), given_by="owner",
+        )
+
+    async def used(self) -> list[int]:
+        assert self.runtime.permissions is not None
+        return [one.used for one in await self.runtime.permissions.of_goal(self.goal_id)]
+
+    async def take_back(self, permission: Permission) -> None:
+        assert self.runtime.permissions is not None
+        await self.runtime.permissions.take_back(permission.permission_id)
+
+    def makes(self) -> int:
+        return [phase for phase, _ in self.pipeline.orders].count("make")
+
+
+async def paid(folder: Path, mode: str = "draft", **fields: Any) -> Env:
+    env = Env(folder)
+    env.pipeline.shot_micros = 100_000
+    await env.goal(mode, places=(), **SPENDS, **fields)
+    return env
+
+
+# --- Paying
+
+
+@pytest.mark.asyncio
+async def test_a_paid_video_is_made_without_asking_within_the_limits(tmp_path: Path) -> None:
+    env = await paid(tmp_path)
+    await env.allow("create", uses=2)
+    for _ in range(2):
+        cycle = await env.again()
+        assert cycle.state == "ended_at_ceiling", await env.last(cycle)
+        (request,) = await env.requests(cycle, "create")
+        assert (request.decided_by, request.approver_kind) == (BY_PERMISSION, "person")
+        assert "The owner allowed this ahead of time." in (request.reason or "")
+        assert "The go-ahead to create was allowed ahead of time by the owner." in await env.summaries(cycle)
+    assert (await env.used(), env.makes()) == ([2], 2)
+    # Just past the number of uses a person is asked, and told why.
+    cycle = await env.again()
+    assert (await env.request(cycle)).approver_kind == "person" and env.makes() == 2
+    assert "This was allowed 2 times, and that is used up." in await env.summaries(cycle)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("past", ["price", "date", "taken back", "goal changed", "gate"])
+async def test_just_past_a_limit_a_person_is_asked(tmp_path: Path, past: str) -> None:
+    env = await paid(tmp_path)
+    if past == "gate":
+        await env.allow("publish", "own-page")
+    else:
+        permission = await env.allow("create", most=PRICE - (past == "price"), days=1)
+    if past == "date":
+        env.clock.forward(days=1)
+    elif past == "taken back":
+        await env.take_back(permission)
+    elif past == "goal changed":
+        await env.store.set_mode(env.goal_id, "autonomous", {})
+        await env.store.set_mode(env.goal_id, "draft", {})  # and back: it was still changed
+    cycle = await env.again()
+    assert (cycle.state, cycle.stage) == ("waiting", "create_gate")
+    assert (await env.used(), env.makes()) == ([0], 0)
+
+
+@pytest.mark.asyncio
+async def test_a_goal_that_asks_a_person_is_answered_too(tmp_path: Path) -> None:
+    env = await paid(tmp_path, "approval")
+    await env.allow("create")
+    cycle = await env.again()
+    assert cycle.stage == "evidence_gate"  # claims are never allowed ahead
+    cycle = await env.answer(cycle)
+    assert (env.makes(), await env.used()) == (1, [1])
+    assert cycle.state == "completed"
+
+
+@pytest.mark.asyncio
+async def test_a_failed_check_is_not_helped_by_it(tmp_path: Path) -> None:
+    env = await paid(tmp_path)
+    await env.allow("create", most=9_000_000)
+    env.pipeline.plan_changes = {"price_micros": 2_000_000, "most_micros": 3_000_000}
+    cycle = await env.again()
+    assert cycle.state == "held" and "is left for this video" in await env.last(cycle)
+    assert (await env.used(), env.makes()) == ([0], 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("when", ["before the order", "in the very step"])
+async def test_taken_back_before_the_paid_run_begins_nothing_is_started(tmp_path: Path, when: str) -> None:
+    env = await paid(tmp_path)
+    permission = await env.allow("create")
+    cycle = await env.orch.start_cycle(env.goal_id, OWNER)
+    while cycle.stage != "creative":
+        cycle = await env.orch.advance(cycle.cycle_id)
+    if when == "in the very step":
+        cycle = await env.orch.advance(cycle.cycle_id)
+        assert "run_key" in cycle.data and env.makes() == 0
+    await env.take_back(permission)
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    assert (cycle.state, cycle.stage, env.makes()) == ("waiting", "create_gate", 0)
+    assert "What was allowed ahead of time does not cover this any more, so a person is asked." in await env.summaries(cycle)
+    assert (await env.answer(cycle)).state == "ended_at_ceiling" and env.makes() == 1
+
+
+@pytest.mark.asyncio
+async def test_a_request_whose_answer_was_lost_takes_no_second_use(tmp_path: Path, monkeypatch: Any) -> None:
+    env = await paid(tmp_path)
+    await env.allow("create", uses=1)
+    resolve, lost = env.store.resolve_approval, []
+
+    async def loses(approval_id: str, **answer: Any) -> Any:
+        if answer["decided_by"] == BY_PERMISSION and not lost:
+            lost.append(approval_id)
+            raise RuntimeError("the program ended")
+        return await resolve(approval_id, **answer)
+
+    monkeypatch.setattr(env.store, "resolve_approval", loses)
+    cycle = await env.orch.start_cycle(env.goal_id, OWNER)
+    with pytest.raises(RuntimeError):
+        await env.orch.run_until_blocked(cycle.cycle_id)
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    assert cycle.state == "ended_at_ceiling" and lost
+    assert (await env.used(), len(await env.requests(cycle, "create"))) == ([1], 1)
+
+
+@pytest.mark.asyncio
+async def test_a_changed_video_is_another_request_and_an_old_yes_is_not_taken_again(tmp_path: Path) -> None:
+    env = await paid(tmp_path)
+    permission = await env.allow("create", most=9_000_000)
+    cycle = await env.again()
+
+    async def redo(cycle: Cycle) -> Cycle:
+        video = await env.videos.get(cycle.data["production_id"])
+        await env.orch.change_video(
+            video.production_id, OWNER, expected_revision=video.revision, changes=[RedoShot(shot_id="shot-1")]
+        )
+        return await env.orch.run_until_blocked(cycle.cycle_id)
+
+    cycle = await redo(cycle)
+    assert (cycle.state, await env.used()) == ("ended_at_ceiling", [2])
+    await env.take_back(permission)
+    cycle = await redo(cycle)
+    assert (cycle.state, cycle.stage, env.makes()) == ("waiting", "create_gate", 2)
+
+
+# --- Posting
+
+
+@pytest.mark.asyncio
+async def test_a_post_goes_outside_only_to_the_places_that_were_allowed(tmp_path: Path) -> None:
+    env = Env(tmp_path)
+    await env.goal("autonomous", places=["paper"])
+    await env.allow("publish", "paper", most=0)
+    cycle = await env.again()
+    assert (await env.requests(cycle))[0].decided_by == BY_PERMISSION
+    cycle = await env.go_on(cycle)
+    assert env.paper.count("send") == 1 and await env.used() == [1]
+
+    env = Env(tmp_path)
+    await env.goal("autonomous", places=["own-page", "paper"])
+    await env.allow("publish", "paper", most=0)
+    cycle = await env.again()
+    assert (cycle.state, await env.used()) == ("waiting", [0])
+    assert "This would go to a place that was not allowed ahead of time." in await env.summaries(cycle)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ends", ["taken back", "run out"])
+async def test_a_post_that_waits_for_its_time_is_asked_about_when_the_permission_ends(tmp_path: Path, ends: str) -> None:
+    env = Env(tmp_path)
+    at = (env.clock() + timedelta(hours=5)).strftime("%H:%M")
+    await env.goal("autonomous", places=[{"place_id": "paper", "at": at, "time_zone": "UTC"}])
+    permission = await env.allow("publish", "paper", most=0, days=0.1)
+    cycle = await env.go_on(await env.again())
+    assert (cycle.stage, (await env.row(cycle)).state) == ("publication", "planned")
+    if ends == "taken back":
+        await env.take_back(permission)
+        row = await env.row(cycle)
+        assert not await env.posting.ledger.may_be_sent(row)  # the ledger's own rule, before any step of the cycle
+    for _ in range(3):
+        cycle = await env.go_on(cycle, hours=2)
+    assert env.paper.count("send") == 0
+    assert (cycle.state, cycle.stage) == ("waiting", "publish_gate")
+
+
+@pytest.mark.asyncio
+async def test_a_finished_video_that_failed_a_check_is_kept_and_nobody_is_asked(tmp_path: Path) -> None:
+    env = Env(tmp_path)
+    env.pipeline.failed = {"rights_known": "Nobody knows whose music this is."}
+    await env.goal("autonomous", places=["own-page"])
+    cycle = await env.again()
+    assert (cycle.state, cycle.stage, cycle.hold_cause) == ("held", "publish_gate", "needs_owner")
+    assert "Nobody knows whose music this is." in await env.last(cycle) and await env.requests(cycle) == []
+    assert cycle.data["video_sha256"]
+
+
+@pytest.mark.asyncio
+async def test_an_unattended_yes_names_what_it_rests_on(tmp_path: Path) -> None:
+    env = Env(tmp_path)
+    await env.goal("autonomous", places=["own-page"])
+    cycle = await env.again()
+    create, publish = (await env.requests(cycle, "create"))[0], (await env.requests(cycle))[0]
+    assert create.decided_by == publish.decided_by == "checks"
+    assert "Every tool in it is free." in (create.reason or "")
+    assert "checks of this very file passed" in (publish.reason or "")
+    told = [e.detail.get("rests_on") for e in await env.store.list_events(cycle.cycle_id) if e.kind == "approval_approved"]
+    assert told[-2:] == [create.reason, publish.reason]

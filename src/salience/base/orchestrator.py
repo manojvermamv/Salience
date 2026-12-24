@@ -23,8 +23,8 @@ from salience.api.dependencies import (
     research_reading,
     research_relevance,
 )
-from salience.base import choices, going_out, policy, post_words, spending, tries, videos
-from salience.base.approvals import ApprovalService, apply_claim_decision
+from salience.base import checks, choices, going_out, policy, post_words, spending, tries, videos
+from salience.base.approvals import Answer, ApprovalService, apply_claim_decision
 from salience.base.budgets import (
     BudgetPort,
     CycleBudget,
@@ -77,6 +77,7 @@ from salience.base.payloads import (
     is_about_posts,
     subject_claims,
 )
+from salience.base.permissions import BY_PERMISSION, Ahead, Permission, PermissionStore, goal_digest
 from salience.base.posting import CannotPost, NotAsAllowed, PostingPort, Problems
 from salience.base.setup import SetupCheck
 from salience.base.store import BaseStore, Conflict, EvidencePort, NewEvent, NotFound, utcnow
@@ -168,6 +169,7 @@ _NOWHERE_TO_POST = Problems((NO_PLACES,), part="places")
 _NOWHERE = _NOWHERE_TO_POST.hold()
 NOT_ALLOWED_YET = "This goal's posts still need a yes for the way it is set now, so nothing more is sent until then."
 NOTHING_LEFT_TO_ASK = "No post is left that needs a yes."
+NOT_AHEAD_ANY_MORE = "What was allowed ahead of time does not cover this any more, so a person is asked."
 NOT_AS_ALLOWED = "What would be posted has changed since the yes, so it is asked about again."
 KEEPS_CHANGING = (
     "What would be posted came out different each time it was looked at, so nothing more was sent. "
@@ -324,6 +326,7 @@ class Orchestrator:
         videos: StudioStore | None = None,
         posting: PostingPort | None = None,
         setup: Mapping[str, SetupCheck] | None = None,
+        permissions: PermissionStore | None = None,
         clock: Callable[[], datetime] = utcnow,
     ) -> None:
         """`videos` is None on a stack without tools that make videos. Then no goal gets one. Without `posting` no video
@@ -337,6 +340,7 @@ class Orchestrator:
         self._videos = videos
         self._posting = posting
         self._setup = dict(setup or {})
+        self._permissions = permissions
         self._zones: dict[str, str] = {}  # each goal's time zone, for the times that its timeline tells
         self._progress = Progress()
         self._locks: dict[str, asyncio.Lock] = {}
@@ -1142,7 +1146,9 @@ class Orchestrator:
                 return self._plan_again(cycle, data)
             most = spending.most_micros(plan)
             subject = self._create_request(goal, data, video, plan)
-            if most > 0 and not await self._allowed_before(cycle, subject, data):
+            if most > 0 and not await self._may_pay(goal, cycle, subject, data):
+                if await self._was_ahead(cycle):
+                    return self._no_longer_ahead(cycle, data)
                 # The gate asks a person about every such plan. This holds however the cycle came here without it.
                 hold = Hold("needs_owner", spending.nobody_allowed(most))
                 return self._held(replace(cycle, stage="create_gate"), data, hold)
@@ -1153,6 +1159,15 @@ class Orchestrator:
             # Saved before the run is started, so that a stop finds it whatever happens to the save after it.
             data["run_key"] = self._video_key(cycle, data, plan["revision"])
             return replace(cycle, data=data), []
+        if "creative_job_id" not in data and spending.most_micros(plan) > 0 and await self._was_ahead(cycle):
+            # Asked once more in the very step that begins the paid run, since it can be taken back at any moment. A run
+            # that was booked by then has begun.
+            subject = self._create_request(goal, data, video, plan)
+            if await self._control.find_video(data["run_key"]) is None and not await self._may_pay(
+                goal, cycle, subject, data
+            ):
+                del data["run_key"]
+                return self._no_longer_ahead(cycle, data)
         order = self._video_order(goal, data, plan["revision"], data.get("run_key", ""), data["plan_job_id"])
         run, started = await self._job(
             cycle, data, lambda _: self._control.start_video(order, "make"), self._control.get_creative
@@ -1168,6 +1183,14 @@ class Orchestrator:
         spent, spend_detail = await self._spend_line(cycle, data)
         detail: Detail = {**(spend_detail or {}), "notes": videos.notes_of(run.output)}
         return self._made(cycle, goal, data, spent, detail, "The video is made and checked. ")
+
+    async def _was_ahead(self, cycle: Cycle) -> bool:
+        """Whether the last yes to a plan of this cycle was given ahead of time."""
+        plans = [one for one in await self._store.list_approvals(cycle_id=cycle.cycle_id) if one.gate == "create"]
+        return bool(plans) and plans[-1].decided_by == BY_PERMISSION
+
+    def _no_longer_ahead(self, cycle: Cycle, data: CycleData) -> Step:
+        return self._to(cycle, data, stage="create_gate", kind="asked_anew", summary=NOT_AHEAD_ANY_MORE)
 
     def _video_key(self, cycle: Cycle, data: CycleData, revision: int) -> str:
         """What tells one run of a video from every other. It holds the revision, so a change starts a new run."""
@@ -1481,17 +1504,19 @@ class Orchestrator:
 
     async def _allowed_posts(self, goal: Goal, data: CycleData) -> PostSubject | None:
         """What the yes was for, as long as it is one that the goal's mode asks for now."""
-        return going_out.allowed(goal.spec, await self._yes(data))
+        request = await self._yes(data)
+        return going_out.allowed(goal.spec, request, await self._ahead(goal, request))
 
     async def _why_not_allowed(self, goal: Goal, data: CycleData, posts: post_words.CyclePosts) -> str | None:
         """Why it has to be asked anew: a post is still to be sent that the ledger will not let out. It is asked by the
         ledger's own rule, so that none waits without anybody being asked. None when there is none."""
         request = await self._yes(data)
+        ahead = await self._ahead(goal, request)
         planned = [row for row in posts.rows if row.state == "planned"]
-        refused = [row for row in planned if not going_out.allows(goal.spec, request, row)]
+        refused = [row for row in planned if not going_out.allows(goal.spec, request, row, ahead)]
         if not refused:
             return None
-        if going_out.allowed(goal.spec, request) is None:
+        if going_out.allowed(goal.spec, request, ahead) is None:
             return NOT_ALLOWED_YET
         return post_words.not_there(posts, refused)
 
@@ -1687,7 +1712,8 @@ class Orchestrator:
             if is_over or cycle.stage != "publication":
                 raise Conflict("This cycle is not at the step that posts any more, so nothing of it is sent.")
             data = copy.deepcopy(cycle.data)
-            if not going_out.allows(goal.spec, await self._yes(data), row):
+            request = await self._yes(data)
+            if not going_out.allows(goal.spec, request, row, await self._ahead(goal, request)):
                 if self._beyond_mode(cycle, goal, data):
                     if not is_answer:
                         raise Conflict("This goal's mode does not post any more, so nothing of it is sent.")
@@ -1766,6 +1792,8 @@ class Orchestrator:
             return self._plan_again(cycle, data)
         extra: Detail = {}
         told: list[NewEvent] = []
+        answer: Answer | None = None
+        were_compared = False
         if gate == "evidence":
             # Only this cycle's research claims are checked here: they are the claims its brief is written from.
             research = await self._research_claims(spec, data)
@@ -1774,7 +1802,7 @@ class Orchestrator:
             if isinstance(research, _NoClaims):
                 # Nothing to check or write from: held here with why, like the other holds above and below.
                 return self._held(cycle, data, Hold(cause_of("evidence_gate", research.code), research.sentence))
-            found = research.claims
+            found, were_compared = research.claims, research.were_compared
             disputed = [_disputed_view(c) for c in found if _is_disputed(c)]
             if disputed:
                 extra = {"disputed": disputed}
@@ -1892,13 +1920,32 @@ class Orchestrator:
             summary = "Allow the finished video to be published."
             if publish.get("notes"):
                 summary += " Read its notes first: they say what nobody could check."
+        broken = self._approvals.refused_by_rule(goal, gate, subject)
+        if broken is not None:
+            # Nobody is asked about what may not be done. Nothing finished is lost, since only a person's no ends it.
+            return _after(told, self._held(cycle, data, Hold("needs_owner", f"{broken} {checks.LOOK_AGAIN}")), extra)
+        if approver == "auto" and not await self._is_unjudged_fixture(goal, gate, data):
+            seen = checks.look(gate, goal, subject, await self._results(gate, data, were_compared))
+            if isinstance(seen, checks.Failed):
+                return _after(told, self._held(cycle, data, seen.hold), extra)
+            if isinstance(seen, checks.AskPerson):
+                approver = "person"
+                told.append(NewEvent("a_person_is_asked", seen.says, {"stage": cycle.stage}))
+            else:
+                answer = Answer(checks.BY_CHECKS, seen.reason)
         if "production_id" in data:
             await self._withdraw_left_over(cycle, subject_digest(subject))
         approval = await self._reusable_approval(cycle, data, gate, subject_digest(subject), approver)
         if approval is None:
-            approval = await self._approvals.open(goal, cycle.cycle_id, gate, subject, summary, approver=approver)
+            approval = await self._approvals.open(
+                goal, cycle.cycle_id, gate, subject, summary, approver=approver, answer=answer
+            )
         else:
-            approval = await self._approvals.review_pending(approval, goal)
+            approval = await self._approvals.review_pending(approval, goal, answer)
+        if approval.status == "pending" and approval.approver_kind == "person":
+            approval, why_not = await self._allowed_ahead(goal, approval, data)
+            if why_not is not None:
+                told.append(NewEvent("not_allowed_ahead", why_not, {"stage": cycle.stage}))
         cycle = replace(cycle, pending_approval_id=approval.approval_id)
         if approval.status == "pending":
             needs_person = approval.approver_kind == "person"
@@ -1914,6 +1961,75 @@ class Orchestrator:
             return _after(told, waiting, extra)
         decided = await self._on_decision(cycle, goal, data, approval)
         return _after(told, decided, extra) if decided is not None else None
+
+    async def _is_unjudged_fixture(self, goal: Goal, gate: Gate, data: CycleData) -> bool:
+        """Whether this is the offline fixture, where there is nothing that a check could look at. Its sources have no
+        text, its packages are stand-ins, and its account is one too. A planned or finished video is looked at always."""
+        if gate != "evidence" and "production_id" in data:
+            return False
+        job_id = data.get("research_job_id")
+        run = await self._control.get_intelligence(job_id) if job_id else None
+        if run is None or run.output.get("research_relevance") is not None or research_reading(run.output) is not None:
+            return False
+        target = goal.spec.publish
+        return gate == "evidence" or (
+            goal.spec.target_profile_key.startswith("fixture") and (target is None or target.platform == "fixture")
+        )
+
+    async def _results(self, gate: Gate, data: CycleData, were_compared: bool) -> checks.Results:
+        """What ran before this gate, read now."""
+        if gate == "evidence":
+            return checks.Results(were_compared=were_compared)
+        video, plan = await self._planned(data)
+        if gate == "create" or video is None or self._videos is None:
+            return checks.Results(plan=plan, video=video)
+        renders = await self._videos.renders(video.production_id)
+        file = next((one for one in reversed(renders) if one.file_sha256 == data.get("video_sha256")), None)
+        return checks.Results(plan=plan, video=video, render=file)
+
+    async def _allowed_ahead(self, goal: Goal, approval: Approval, data: CycleData) -> tuple[Approval, str | None]:
+        """Answer a request that waits for a person with what the owner allowed ahead of time, when the checks say yes too
+        and the permission covers it. Otherwise it goes on waiting, and the sentence says why it was not used.
+
+        The use is counted for this very request. If the answer after it is lost, the same request comes again and is
+        answered without a second use.
+        """
+        gate, subject = approval.gate, approval.subject
+        if gate == "evidence" or self._permissions is None:
+            return approval, None
+        price, places = 0, going_out.places_of(subject) if is_about_posts(subject) else []
+        if gate == "create":
+            if "most_micros" not in subject:
+                return approval, None  # what the older step costs is not known before it is done
+            price = spending.for_the_cycle(subject)
+        elif not places:
+            return approval, None
+        seen = checks.look(gate, goal, subject, await self._results(gate, data, False), may_go_ahead=True)
+        if not isinstance(seen, checks.Passed):
+            return approval, None
+        used = await self._permissions.use_on(goal, gate, approval.approval_id, price_micros=price, places=places)
+        if not isinstance(used, Permission):
+            return approval, used
+        times = f"This is use {used.used} of {used.uses}, until {used.until:%Y-%m-%d}."
+        reason = f"The owner allowed this ahead of time. {times} {seen.reason}"
+        return await self._approvals.answer_ahead(approval, Answer(BY_PERMISSION, reason)), None
+
+    async def _ahead(self, goal: Goal, approval: Approval | None) -> Ahead | None:
+        """The permission behind a yes that was given ahead of time, as it is at this moment."""
+        if approval is None or approval.decided_by != BY_PERMISSION or self._permissions is None:
+            return None
+        permission = await self._permissions.behind(approval.approval_id)
+        return None if permission is None else Ahead(permission, goal_digest(goal.spec), self._clock())
+
+    async def _may_pay(self, goal: Goal, cycle: Cycle, subject: CreateSubject, data: CycleData) -> bool:
+        """Whether a person's yes covers this plan now: one that they gave to it, or what the owner allowed ahead of time.
+        The second counts only for the request that it answered, and only while the permission still stands."""
+        if await self._allowed_before(cycle, subject, data):
+            return True
+        plans = [one for one in await self._store.list_approvals(cycle_id=cycle.cycle_id) if one.gate == "create"]
+        if not plans or not videos.was_allowed_before(plans[-1].subject, subject, data):
+            return False
+        return spending.may_spend(plans[-1], await self._ahead(goal, plans[-1]))
 
     async def _allowed_before(self, cycle: Cycle, subject: CreateSubject, data: CycleData) -> bool:
         """Whether the last yes that a person gave to a plan of this cycle covers this one too."""
@@ -2042,6 +2158,10 @@ class Orchestrator:
         turned_down = [c for c in listed if c["claim_id"] in rejected_ids]
         if approval.status == "approved":
             summary = f"The {words} was approved."
+            if approval.decided_by == BY_PERMISSION:
+                summary = f"The {words} was allowed ahead of time by the owner."
+            if approval.decided_by in (BY_PERMISSION, checks.BY_CHECKS):
+                detail["rests_on"] = approval.reason
             if gate == "evidence":
                 if turned_down:
                     summary = f"The {words} was approved; {len(kept)} claims kept, {len(turned_down)} turned down."

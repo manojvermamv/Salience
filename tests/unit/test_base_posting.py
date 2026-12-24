@@ -148,7 +148,7 @@ def test_only_a_person_lets_a_post_leave_this_computer() -> None:
     assert going_out.who_is_asked("auto", own) == "auto"
     assert going_out.who_is_asked("person", own) == "person"
     assert going_out.who_is_asked("auto", both) == "person"
-    for nobody in ("ai:fixture-approver", "rule:publish_rule", "system", None):
+    for nobody in ("ai:no-checks", "rule:publish_rule", "system", None):
         assert not going_out.is_enough(approval(both, nobody), "auto")
         assert going_out.is_enough(approval(own, nobody), "auto") and not going_out.is_enough(approval(own, nobody), "person")
     for person in ("owner", "reviewer:ana"):
@@ -263,7 +263,7 @@ async def test_in_an_automated_mode_what_goes_outside_waits_for_a_person(tmp_pat
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("by", ["ai:fixture-approver", "rule:publish_rule", "system"])
+@pytest.mark.parametrize("by", ["ai:no-checks", "rule:publish_rule", "system"])
 async def test_a_yes_that_no_person_gave_sends_nothing_outside(tmp_path: Path, by: str) -> None:
     env, _, paper = two(tmp_path)
     cycle = await env.start("autonomous", [PAPER])

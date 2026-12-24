@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 from temporalio.service import RPCError, RPCStatusCode
 
-from salience.base.approvals import AIVerdict, ApprovalService, FixtureAIReviewer, spend_rule
+from salience.base.approvals import AIVerdict, ApprovalService, NoChecksReviewer, spend_rule
 from salience.base.budgets import InMemoryBudgets
 from salience.base.contracts import Actor, Cycle, GoalSpec, PublishTarget
 from salience.base.orchestrator import Orchestrator
@@ -133,7 +133,7 @@ async def build(
     if ordinary_topic:
         pipeline.stable_claims.update(added)
     pipeline.register(WS, PROG, "n")
-    approvals = ApprovalService(store, ai=FixtureAIReviewer(), evidence=evidence, clock=clock)
+    approvals = ApprovalService(store, ai=NoChecksReviewer(), evidence=evidence, clock=clock)
     budgets = InMemoryBudgets({BUDGET: goal_limit}, store=store, clock=clock)
     orch = Orchestrator(
         store=store, control=pipeline, approvals=approvals, evidence=evidence, budgets=budgets, clock=clock
@@ -174,7 +174,7 @@ async def test_autonomous_runs_to_published_with_ai_approvals() -> None:
     assert await env.last_summary(cycle.cycle_id) == "Published."
     approvals = await env.store.list_approvals()
     assert sorted(a.gate for a in approvals) == ["create", "evidence", "publish"]
-    assert all(a.status == "approved" and a.decided_by == "ai:fixture-approver" for a in approvals)
+    assert all(a.status == "approved" and a.decided_by == "ai:no-checks" for a in approvals)
     assert await env.store.list_approvals("pending") == []
     assert env.methods().count("start_publication") == 1
     publication = next(key for method, key in env.pipeline.calls if method == "start_publication")
@@ -696,9 +696,9 @@ async def test_second_cycle_continues_when_claims_already_verified_autonomous() 
     own = [a for a in await env.store.list_approvals() if a.cycle_id == second.cycle_id]
     assert "evidence" not in [a.gate for a in own]
     events = await env.store.list_events(second.cycle_id)
-    checked = [e for e in events if e.summary == "The research claims were already checked by ai:fixture-approver."]
+    checked = [e for e in events if e.summary == "The research claims were already checked by ai:no-checks."]
     assert len(checked) == 1
-    assert checked[0].detail["verified_by"] == ["ai:fixture-approver"]
+    assert checked[0].detail["verified_by"] == ["ai:no-checks"]
     await env.assert_clean_summaries(second.cycle_id)
 
 
@@ -732,7 +732,7 @@ async def test_approval_mode_rechecks_claims_an_ai_verified_earlier() -> None:
     first = await env.orch.run_until_blocked(first.cycle_id)
     assert first.state == "completed"
     (claim_id,) = env.evidence.verified
-    assert env.evidence.reviewed_by[claim_id] == "ai:fixture-approver"
+    assert env.evidence.reviewed_by[claim_id] == "ai:no-checks"
     await env.store.set_mode(env.goal_id, "approval", {})
     second = await env.orch.start_cycle(env.goal_id, OWNER)
     second = await env.orch.run_until_blocked(second.cycle_id)
@@ -747,7 +747,7 @@ async def test_approval_mode_rechecks_claims_an_ai_verified_earlier() -> None:
                 "text": "claim 0",
                 "supporting": 1,
                 "contradicting": 0,
-                "previously_reviewed_by": "ai:fixture-approver",
+                "previously_reviewed_by": "ai:no-checks",
             }
         ]
     }
@@ -1026,7 +1026,7 @@ async def test_person_evidence_request_includes_claims_an_ai_verified_earlier() 
     assert approval.summary == "Check the 2 claims research found, including 1 an automated reviewer approved earlier."
     claims = {c["claim_id"]: c for c in approval.subject["claims"]}
     assert set(claims) == {ai_claim, new_claim}
-    assert claims[ai_claim]["previously_reviewed_by"] == "ai:fixture-approver"
+    assert claims[ai_claim]["previously_reviewed_by"] == "ai:no-checks"
     assert "previously_reviewed_by" not in claims[new_claim]
     await approve_pending(env, second.cycle_id, "evidence")
     second = await env.orch.run_until_blocked(second.cycle_id)
@@ -1053,7 +1053,7 @@ async def test_ai_approval_from_a_lost_save_is_not_reused_for_a_person_gate() ->
     assert env.store.lost == 1
     assert (cycle.state, cycle.stage) == ("running", "evidence_gate")
     (ai_approval,) = await env.store.list_approvals()
-    assert (ai_approval.status, ai_approval.decided_by) == ("approved", "ai:fixture-approver")
+    assert (ai_approval.status, ai_approval.decided_by) == ("approved", "ai:no-checks")
     await env.store.set_mode(env.goal_id, "approval", {})
     cycle = await env.orch.advance(cycle.cycle_id)
     assert (cycle.state, cycle.stage) == ("waiting", "evidence_gate")
@@ -2230,7 +2230,7 @@ async def test_person_gate_does_not_recheck_another_goals_ai_approved_claim() ->
     env = await build("approval", claims=0)
     theirs = env.evidence.add(WS, PROG, "a claim another goal's AI approved")
     assert (await _other_goal_cycle(env, "autonomous")).state == "completed"
-    assert env.evidence.reviewed_by == {theirs: "ai:fixture-approver"}
+    assert env.evidence.reviewed_by == {theirs: "ai:no-checks"}
     mine = env.evidence.add(WS, PROG, "this run's claim")
     cycle, approval = await _waiting_evidence(env)
     assert approval.summary == "Check the 1 claims research found before a brief is written."
@@ -2238,7 +2238,7 @@ async def test_person_gate_does_not_recheck_another_goals_ai_approved_claim() ->
     await _decide(env, approval, "approve")
     cycle = await env.orch.run_until_blocked(cycle.cycle_id)
     assert (cycle.state, cycle.stage) == ("waiting", "create_gate")
-    assert env.evidence.reviewed_by == {theirs: "ai:fixture-approver", mine: "owner"}
+    assert env.evidence.reviewed_by == {theirs: "ai:no-checks", mine: "owner"}
     await env.assert_clean_summaries(cycle.cycle_id)
 
 

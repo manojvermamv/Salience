@@ -2,7 +2,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from salience.base.approvals import AIVerdict, ApprovalService, FixtureAIReviewer
+from salience.base.approvals import AIVerdict, ApprovalService, NoChecksReviewer
 from salience.base.contracts import Actor, GoalSpec
 from salience.base.store import Conflict, InMemoryBaseStore, InMemoryEvidence
 
@@ -43,7 +43,7 @@ async def setup(mode="autonomous", ai=None, **spec_kwargs):
     spec = GoalSpec(workspace_id=WS, content_program_id=PROG, niche="n", mode=mode, **spec_kwargs)
     goal = await store.create_goal(spec)
     cycle = await store.create_cycle(goal.goal_id, [])
-    ai = ai or FixtureAIReviewer()
+    ai = ai or NoChecksReviewer()
     return clock, store, goal, cycle, ai, ApprovalService(store, ai=ai, evidence=InMemoryEvidence(), clock=clock)
 
 
@@ -52,7 +52,7 @@ async def test_autonomous_supported_claim_is_approved_by_ai() -> None:
     _, _, goal, cycle, _, svc = await setup()
     a = await svc.open(goal, cycle.cycle_id, "evidence", GOOD, "Check claims")
     assert a.status == "approved"
-    assert a.decided_by == "ai:fixture-approver"
+    assert a.decided_by == "ai:no-checks"
 
 
 @pytest.mark.asyncio
@@ -219,7 +219,7 @@ async def test_review_pending_resolves_the_same_row() -> None:
     _, store, goal, cycle, _, svc = await setup()
     orphan = await _orphan(store, goal, cycle)
     done = await svc.review_pending(orphan, goal)
-    assert (done.approval_id, done.status, done.decided_by) == (orphan.approval_id, "approved", "ai:fixture-approver")
+    assert (done.approval_id, done.status, done.decided_by) == (orphan.approval_id, "approved", "ai:no-checks")
     assert len(await store.list_approvals()) == 1
 
 

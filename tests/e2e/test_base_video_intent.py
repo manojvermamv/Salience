@@ -563,7 +563,7 @@ async def test_a_judged_claim_does_not_rest_on_evidence_from_before_sources_were
             [_address(COMPUTING)], [_address(COMPUTING)],
         )
         # The earlier check of the claim rested on those articles, so the new claim is checked for itself.
-        assert "The research claims were already checked by ai:fixture-approver." not in summaries
+        assert "The research claims were already checked by ai:no-checks." not in summaries
         _, claims = await asyncio.to_thread(_stored, stack.program_id)
         assert sorted(uris for _, uris in claims) == sorted([everything, [_address(COMPUTING)]])
 

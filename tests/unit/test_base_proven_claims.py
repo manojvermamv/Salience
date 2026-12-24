@@ -11,7 +11,7 @@ import pytest
 
 from salience.api.dependencies import ResearchReading, research_reading
 from salience.base import claim_sentences
-from salience.base.approvals import AIVerdict, ApprovalService, FixtureAIReviewer, evidence_rule
+from salience.base.approvals import AIVerdict, ApprovalService, NoChecksReviewer, evidence_rule
 from salience.base.budgets import InMemoryBudgets
 from salience.base.claim_sentences import no_claims_sentence, reading_lines, sources_say
 from salience.base.contracts import Actor, Approval, Cycle, GoalSpec
@@ -99,7 +99,7 @@ class Env:
         return await self.store.get_approval(cycle.pending_approval_id)
 
 
-class _Reviewer(FixtureAIReviewer):
+class _Reviewer(NoChecksReviewer):
     """Approves everything, and remembers which claims it was shown."""
 
     def __init__(self, asked: list[list[str]]) -> None:
@@ -224,7 +224,7 @@ async def test_a_judged_run_that_never_compared_its_claims_goes_to_a_person(mode
     env = await build(mode)
     claim_id = env.evidence.add(WS, PROG, BRIBE)
     if kept_by_ai:
-        await env.evidence.verify_claims(WS, PROG, [claim_id], "ai:fixture-approver")
+        await env.evidence.verify_claims(WS, PROG, [claim_id], "ai:no-checks")
     env.pipeline.research_relevance = JUDGED
     cycle = await env.run()
 
@@ -287,7 +287,7 @@ async def test_a_claim_that_was_not_compared_needs_one_answer_from_a_person_and_
     env = await build("draft")
     claim_id = env.evidence.add(WS, PROG, "Acme opened a plant.", proof=proof("not_checked"))
     # The automated reviewer's yes is not a person's.
-    await env.evidence.verify_claims(WS, PROG, [claim_id], "ai:fixture-approver")
+    await env.evidence.verify_claims(WS, PROG, [claim_id], "ai:no-checks")
     assert (await env.request(await env.run())).approver_kind == "person"
 
     await env.evidence.verify_claims(WS, PROG, [claim_id], "owner")
@@ -350,7 +350,7 @@ async def test_a_person_decides_about_a_claim_that_blames_someone() -> None:
 async def test_a_claim_that_only_the_automated_reviewer_kept_is_left_out_once_it_may_blame_someone() -> None:
     env = await build("draft")
     claim_id = env.evidence.add(WS, PROG, BRIBE, proof=proof(blames=True))
-    await env.evidence.verify_claims(WS, PROG, [claim_id], "ai:fixture-approver")
+    await env.evidence.verify_claims(WS, PROG, [claim_id], "ai:no-checks")
     plain = env.evidence.add(WS, PROG, "Birch sold cameras.", proof=proof())
     cycle = await env.run()
     assert cycle.state == "completed"
@@ -377,7 +377,7 @@ async def test_an_automated_goal_leaves_out_claims_that_were_not_fully_compared(
     env = await build(mode)
     partly = env.evidence.add(WS, PROG, "Acme opened a plant.", proof=proof(partly=True))
     if kept_by_ai:
-        await env.evidence.verify_claims(WS, PROG, [partly], "ai:fixture-approver")
+        await env.evidence.verify_claims(WS, PROG, [partly], "ai:no-checks")
     plain = env.evidence.add(WS, PROG, "Birch sold cameras.", proof=proof())
     cycle = await env.run()
     assert env.evidence.verified == {plain} and env.asked == [["Birch sold cameras."]]
@@ -392,7 +392,7 @@ async def test_an_automated_goal_leaves_out_a_claim_whose_date_is_not_known(labe
     undated = {**proof(label), "published_at": None}
     claim_id = env.evidence.add(WS, PROG, "Acme opened a plant.", proof=undated)
     if kept_by_ai:
-        await env.evidence.verify_claims(WS, PROG, [claim_id], "ai:fixture-approver")
+        await env.evidence.verify_claims(WS, PROG, [claim_id], "ai:no-checks")
     env.evidence.add(WS, PROG, "Birch sold cameras.", proof=proof())
     cycle = await env.run()
     assert env.asked == [["Birch sold cameras."]]

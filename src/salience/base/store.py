@@ -158,6 +158,8 @@ class InMemoryBaseStore:
         self._notifications: dict[str, Notification] = {}
         self._notification_order: list[str] = []
         self._claim_rejections: dict[str, set[str]] = {}
+        # Told of a goal whose settings change, in the same step. PostgreSQL does it in the same transaction.
+        self.when_settings_change: list[Callable[[str], None]] = []
 
     async def create_goal(self, spec: GoalSpec) -> Goal:
         goal = Goal(goal_id=str(uuid4()), spec=spec, stopped=False, revision=1)
@@ -177,6 +179,8 @@ class InMemoryBaseStore:
         spec = read_spec(stored_spec(spec))
         updated = replace(goal, spec=spec, revision=goal.revision + 1)
         self._goals[goal_id] = updated
+        for tell in self.when_settings_change:
+            tell(goal_id)
         return updated
 
     async def list_goals(self, workspace_id: str) -> list[Goal]:

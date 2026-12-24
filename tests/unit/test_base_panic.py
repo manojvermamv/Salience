@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 from temporalio.service import RPCError, RPCStatusCode
 
-from salience.base.approvals import ApprovalService, FixtureAIReviewer
+from salience.base.approvals import ApprovalService, NoChecksReviewer
 from salience.base.budgets import InMemoryBudgets
 from salience.base.contracts import Actor, Cycle, GoalSpec, PublishTarget
 from salience.base.orchestrator import Orchestrator
@@ -63,7 +63,7 @@ def build(store_cls: type = InMemoryBaseStore) -> Env:
         # An ordinary topic: every research run proposes this claim again.
         pipeline.stable_claims.add(evidence.add(workspace, program, "a supported claim", supporting=1))
         pipeline.register(workspace, program, "n")
-    approvals = ApprovalService(store, ai=FixtureAIReviewer(), evidence=evidence, clock=clock)
+    approvals = ApprovalService(store, ai=NoChecksReviewer(), evidence=evidence, clock=clock)
     budgets = InMemoryBudgets({BUDGET: 100_000_000}, store=store, clock=clock)
     orch = Orchestrator(
         store=store, control=pipeline, approvals=approvals, evidence=evidence, budgets=budgets, clock=clock
