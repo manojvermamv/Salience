@@ -89,7 +89,7 @@ async def learned(goal_id: str, request: Request, _: Actor = Depends(actor)) -> 
     """What the goal's results have shown so far, which is mostly that they do not say much yet, and every choice."""
     goal = await _runtime(request).store.get_goal(_id(goal_id))
     posting = _posting(request)
-    return learned_view(posting, goal, await posting.records.choices(goal.goal_id))
+    return learned_view(posting, goal, await posting.records.choices(goal.goal_id), await posting.openings(goal))
 
 
 @router.get("/posts/{post_id}")
@@ -128,7 +128,7 @@ async def try_again(post_id: str, request: Request, who: Actor = Depends(owner_o
     async def send() -> None:
         await posting.sender.try_again(row.row_id)
 
-    await _runtime(request).orchestrator.send_again(row.cycle_id, who, send)
+    await _runtime(request).orchestrator.send_again(row, who, send)
     return await _after(request, row)
 
 
@@ -148,7 +148,7 @@ async def cancel(post_id: str, request: Request, _: Actor = Depends(owner_only))
 @router.post("/posts/{post_id}/settle")
 @_errors
 async def settle(
-    post_id: str, body: SettleRequest, request: Request, _: Actor = Depends(owner_only)
+    post_id: str, body: SettleRequest, request: Request, who: Actor = Depends(owner_only)
 ) -> dict[str, Any]:
     """Say whether an unknown post is there. When it is not, it is sent once more."""
     posting = _posting(request)
@@ -158,10 +158,16 @@ async def settle(
     if not body.there and body.address:
         raise ValueError("A post that is not there has no address.")
     _require_open_question(row, body.asked_about)
-    # The sender looks at the time once more in the step that writes the answer down.
-    await posting.sender.settle_unknown(
-        row.row_id, address=body.address if body.there else None, sent_at=body.asked_about
-    )
+
+    async def answer() -> None:
+        # The sender looks at the time once more in the step that writes the answer down.
+        address = body.address if body.there else None
+        await posting.sender.settle_unknown(row.row_id, address=address, sent_at=body.asked_about)
+
+    if body.there:
+        await answer()
+    else:
+        await _runtime(request).orchestrator.send_again(row, who, answer, is_answer=True)
     return await _after(request, row)
 
 

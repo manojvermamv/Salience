@@ -364,6 +364,13 @@ class Mastodon:
             shares=whole(status, "reblogs_count"),
         )
 
+    async def there_since(self, handle: str) -> datetime | None:
+        """When the server says that the post was made."""
+        try:
+            return datetime.fromisoformat(word(await self._status(handle), "created_at") or "")
+        except ValueError:
+            return None
+
     async def _rights(self) -> set[str] | None:
         """What the connection may do, or None where a server does not say, as before version 4.3."""
         try:

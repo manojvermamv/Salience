@@ -88,6 +88,7 @@ class PendingChange(TypedDict):
     changes: list[dict[str, Any]]
     changed_by: str
     approval_id: str | None  # the request that was open, which has to be withdrawn first
+    stage_before: NotRequired[str]
     state_before: str  # what the cycle goes back to when the change turns out to be impossible
 
 
@@ -240,6 +241,7 @@ class PostSubject(TypedDict):
     captions_sha256: str | None
     made_with_ai: bool
     posts: list[PostView]
+    already_there: list[str]  # where this cycle's video is by now, as sentences. This is not asked about any more
     notes: list[str]  # what nobody could check, or was made otherwise than planned
 
 

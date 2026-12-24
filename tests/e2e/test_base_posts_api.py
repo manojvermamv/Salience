@@ -19,7 +19,7 @@ from salience.posting.contracts import PlaceBroken, Usable
 from salience.posting.places.own_page import OwnPage
 from salience.sdk.base import BaseApiError, BaseClient
 from support.desk import CUT_OFF
-from support.places import LIVE, NOT_THERE, UNKNOWN, ScriptedPlace, refused
+from support.places import DELIVERED, LIVE, NOT_THERE, UNKNOWN, ScriptedPlace, refused
 from support.posting_pipeline import PostingEnv
 from support.studio_productions import intent
 from support.video_pipeline import PROG, WS
@@ -32,18 +32,18 @@ class Here:
     def __init__(self, folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         self.page = folder / "page"
         self.paper = ScriptedPlace()
-        own = OwnPage({"OWN_PAGE_DIR": str(self.page), "OWN_PAGE_ADDRESS": "http://testserver"})
+        own = OwnPage({"OWN_PAGE_DIR": str(self.page), "OWN_PAGE_ADDRESS": "http://127.0.0.1"})
         self.env = PostingEnv(folder, {"own-page": own, "paper": self.paper})
         app = create_app(control_token="t", control_plane=self.env.pipeline, base_runtime=self.env.runtime)
         app.include_router(watch_router(self.page))
-        self.http = TestClient(app, headers=OWNER)
+        self.http = TestClient(app, headers=OWNER, base_url="http://127.0.0.1")
 
         def forward(method: str, url: str, **kwargs: Any) -> httpx.Response:
             kwargs.pop("timeout")
             return self.http.request(method, url, **kwargs)
 
         monkeypatch.setattr("salience.sdk.base.httpx.request", forward)
-        self.client = BaseClient("http://testserver", "t")
+        self.client = BaseClient("http://127.0.0.1", "t")
 
     def body(self, *places: Any, mode: str = "autonomous", **fields: Any) -> dict[str, Any]:
         return {
@@ -123,7 +123,7 @@ def test_the_places_say_whether_they_work(here: Here) -> None:
     here.paper.usable = Usable(problem="Connect Paper again.", cause="needs_setup")
     own, paper = here.client.places()
     assert (own.place_id, own.works, own.outside, own.account) == (
-        "own-page", True, False, "Your own page at http://testserver/watch"
+        "own-page", True, False, "Your own page at http://127.0.0.1/watch"
     )
     assert (paper.works, paper.why_not, paper.outside) == (False, "Connect Paper again.", True)
     here.paper.usable = PlaceBroken("Paper is down.")
@@ -326,3 +326,32 @@ def test_a_post_that_is_sent_at_the_moment_of_the_cancel_is_not_called_cancelled
     sender.cancel = too_late  # type: ignore[method-assign]
     with pytest.raises(BaseApiError, match="is there already. Take it down instead"):
         here.client.cancel_post(post.post_id)
+
+
+def test_the_command_shows_a_posts_text_line_by_line(here: Here) -> None:
+    cycle = here.run(OWN)
+    here.rounds()
+    (post,) = here.posts(cycle)
+    assert post.text.count("\n") > 3
+    for shown in (here.command("post", "show", post.post_id), here.command("posts", cycle["goal_id"])[0]):
+        assert shown["text"] == post.text
+
+
+def test_a_post_found_late_says_which_numbers_are_left_out(here: Here) -> None:
+    here.paper.now_send(DELIVERED)
+    here.paper.now_look(LIVE)
+    cycle = here.run(PAPER)
+    asyncio.run(here.env.posting.sender.send_due())
+    here.rounds(hours=5)
+    (post,) = here.posts(cycle)
+    assert post.numbers_note == (
+        "It is not known closely enough since when this post is there, so its numbers at 1 hour, 6 hours and 24 hours "
+        "are not read."
+    )
+
+
+def test_the_answers_show_every_setting_of_the_video(here: Here) -> None:
+    body = here.body(OWN, video={"aspect": "1:1"})
+    goal = here.http.post("/v1/base/goals", json=body).json()
+    assert goal["spec"]["video"]["pace"] == "steady" and goal["spec"]["video"]["aspect"] == "1:1"
+    assert "video_given" not in goal["spec"]

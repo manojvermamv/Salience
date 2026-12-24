@@ -184,7 +184,8 @@ def asks(subject: PostSubject) -> str:
         + ("" if post["send_at"] == AT_ONCE else f", a{post['send_at'][1:].removesuffix(' after the yes.')}")
         for post in subject["posts"]
     ]
-    return f"Allow “{subject['title']}” to be posted: {'; '.join(where)}."
+    already = " ".join(["", *subject["already_there"]])
+    return f"Allow “{subject['title']}” to be posted: {'; '.join(where)}.{already}"
 
 
 def told_of(posts: CyclePosts) -> Detail:
@@ -197,15 +198,32 @@ def told_of(posts: CyclePosts) -> Detail:
     }
 
 
-def still_there(rows: Iterable[Row], name: Callable[[Row], str]) -> str:
-    """What a stop leaves as it is; empty when there is nothing."""
-    told = [
+def already_there(rows: Iterable[Row], name: Callable[[Row], str]) -> list[str]:
+    """Where the video is now, or may be, one sentence for each place."""
+    return [
         f"{'It is on' if row.state == 'live' else 'It may be on, or on its way to,'} {in_a_sentence(name(row))}"
         + (f" ({row.address})." if row.address else ".")
         for row in rows
         if row.state in _MAY_BE_THERE
     ]
-    return " ".join([*told, "A stop takes nothing down."]) if told else ""
+
+
+def still_there(rows: Iterable[Row], name: Callable[[Row], str]) -> str:
+    """What the end of a cycle leaves as it is; empty when there is nothing."""
+    told = already_there(rows, name)
+    return " ".join([*told, "Nothing is taken down by this."]) if told else ""
+
+
+def and_where_it_is(posts: CyclePosts) -> str:
+    """To end a sentence about something that keeps posts from being sent."""
+    return " ".join(already_there(posts.rows, posts.name)) or "Nothing was posted."
+
+
+def and_what_goes_on(posts: CyclePosts) -> str:
+    """The same while the cycle is held at the step that posts, from where its other posts still go out."""
+    goes_out = [doing(posts, row) for row in posts.rows if row.state == "planned" and not row.held]
+    there = already_there(posts.rows, posts.name)
+    return " ".join([*there, *goes_out]) or "Nothing was posted."
 
 
 def in_a_sentence(name: str) -> str:

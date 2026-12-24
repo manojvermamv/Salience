@@ -189,7 +189,7 @@ def faulty(row: Row, name: str, now: datetime) -> Written:
 def recorded(row: Row, name: str, now: datetime, standing: Standing) -> Written:
     row = known(row, standing)
     if standing.state == "delivered":
-        return delivered(row, name, now, standing.wait_seconds)
+        return delivered(replace(row, not_yet_at=now), name, now, standing.wait_seconds)
     if standing.state == "live":
         return live(row, name, now, standing.wait_seconds)
     if standing.state == "removed":

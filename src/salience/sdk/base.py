@@ -15,6 +15,7 @@ from salience.base.contracts import (
     ApproverKind,
     CycleState,
     Gate,
+    GoalFields,
     GoalSpec,
     Mode,
     RunRequest,
@@ -204,6 +205,7 @@ class PostedView(_View):
     sent_at: str | None = None  # what an answer about an unknown post has to name
     live_at: str | None = None
     numbers: list[PostReadingView] = Field(default_factory=list)
+    numbers_note: str | None = None  # which ages are left out, and why
 
 
 class LearnedView(_View):
@@ -280,6 +282,9 @@ def _field_message(item: dict[str, Any]) -> str:
 
 def _body(spec: BaseModel | Mapping[str, Any]) -> dict[str, Any]:
     """A request body: a contract model as its JSON form, a mapping as given."""
+    if isinstance(spec, GoalFields) and spec.video is not None:
+        # What was left open about the video is not sent, so that it stays open.
+        return spec.model_dump(mode="json") | {"video": spec.video.model_dump(mode="json", exclude_unset=True)}
     return spec.model_dump(mode="json") if isinstance(spec, BaseModel) else dict(spec)
 
 

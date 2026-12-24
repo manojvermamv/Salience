@@ -7,7 +7,7 @@ import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
-from typing import Any, Literal, TypeIs, cast
+from typing import Any, Literal, TypeIs, cast, get_args
 
 from salience.api.dependencies import (
     PRE_UPDATE_RESEARCH,
@@ -24,7 +24,7 @@ from salience.api.dependencies import (
     research_relevance,
 )
 from salience.base import choices, going_out, policy, post_words, spending, videos
-from salience.base.approvals import ApprovalService, apply_claim_decision, publish_rule
+from salience.base.approvals import ApprovalService, apply_claim_decision
 from salience.base.budgets import (
     BudgetPort,
     CycleBudget,
@@ -80,7 +80,8 @@ from salience.base.posting import CHECK_AGAIN, CannotPost, NotAsAllowed, Posting
 from salience.base.store import BaseStore, Conflict, EvidencePort, NewEvent, NotFound, utcnow
 from salience.base.videos import Progress
 from salience.intelligence.claims import checked_by_person
-from salience.studio.production import Change, ChangeRefused, Production, SettleUnknown, apply
+from salience.posting.ledger import Row
+from salience.studio.production import Change, ChangeRefused, Opening, Production, SettleUnknown, apply
 from salience.studio.store import CHANGED_MEANWHILE, StudioStore
 
 logger = logging.getLogger("salience.base.orchestrator")
@@ -148,10 +149,14 @@ NO_PLACES = (
     "No place to post is set up on this installation. Set POSTING_PLACES, start it again and resume the cycle."
 )
 ONLY_A_VIDEO = "Only a video can be posted to this goal's places, and this installation has no tools to make one."
+IS_POSTED = (
+    "This video is posted, or may be, so it cannot be changed. Take it down first, or start a new cycle for another one."
+)
 NOT_ALLOWED_YET = "This goal's posts still need a yes for the way it is set now, so nothing more is sent until then."
+NOTHING_LEFT_TO_ASK = "No post is left that needs a yes."
 NOT_AS_ALLOWED = "What would be posted has changed since the yes, so it is asked about again."
 KEEPS_CHANGING = (
-    "What would be posted came out different each time it was looked at, so nothing was sent. "
+    "What would be posted came out different each time it was looked at, so nothing more was sent. "
     "Resume the cycle to try again."
 )
 _ASKS_ANEW = 3  # in a row, before a cycle whose posts never come out as they were shown is held
@@ -929,13 +934,15 @@ class Orchestrator:
         is_new = "production_id" not in data
         # Kept before the video is ordered with it, so a step that is repeated orders the same one.
         choice = await self._posting.choice(goal, cycle.cycle_id) if self._posting is not None else None
+        known = await self._posting.openings(goal) if self._posting is not None else None
+        can_open = get_args(Opening) if known is None else known
         video = await store.create(
             videos.ordered(
                 goal,
                 cycle,
                 brief_id=data["brief_id"],
                 budget_id=budget_id,
-                settings=choices.chosen_settings(goal.spec, choice),
+                settings=choices.chosen_settings(goal.spec, choice, can_open),
             )
         )
         if (video.brief_id, video.budget_id) != (data["brief_id"], budget_id):
@@ -947,6 +954,9 @@ class Orchestrator:
         ordered, events = self._to(
             cycle, data, kind="video_ordered", summary=BRIEF_WRITTEN_SENTENCE if is_new else videos.PLANNED_AGAIN
         )
+        wished = goal.spec.video.opening if goal.spec.video is not None else None
+        if wished is not None and wished not in can_open and is_new:
+            events.append(NewEvent("opening_not_asked_for", choices.NOT_ASKED_FOR))
         if choice is not None and is_new:
             events.append(NewEvent("choice_made", choice.why, {"opening": choice.opening, "pace": choice.pace}))
         return ordered, events
@@ -1153,8 +1163,13 @@ class Orchestrator:
             await self._try_change(video, changes)
             data = copy.deepcopy(cycle.data)
             await self._find_lost_run(cycle.stage, data)
+            wanted["stage_before"] = cycle.stage
             data["change"] = wanted
-            cycle = await self._save_change(replace(cycle, state="running", pending_approval_id=None, data=data), [])
+            # Posts are sent only from the last step. So from the moment the change is noted none is, and
+            # `_finish_change` sees every one that was begun before.
+            stage: Stage = "publish_gate" if cycle.stage == "publication" else cycle.stage
+            noted = replace(cycle, state="running", stage=stage, pending_approval_id=None, data=data)
+            cycle = await self._save_change(noted, [])
         step, video, refused = await self._finish_change(cycle, goal, copy.deepcopy(cycle.data))
         await self._save_change(*step)
         if refused is not None:
@@ -1200,6 +1215,9 @@ class Orchestrator:
         if videos.is_made(pending, await self._videos.changes(production_id)):
             video = await self._videos.get(production_id)
         else:
+            if self._posting is not None and (await self._posting.standing(goal, cycle.cycle_id)).there:
+                posted = Conflict(IS_POSTED)
+                return self._take_back(cycle, data, posted), await self._videos.get(production_id), posted
             try:
                 video = await self._videos.change(
                     production_id,
@@ -1221,9 +1239,10 @@ class Orchestrator:
     def _take_back(self, cycle: Cycle, data: CycleData, error: Exception) -> Step:
         """The cycle as it was before a change that another process made impossible. Its request was withdrawn, so a
         gate asks again."""
-        before = cast(CycleState, data.pop("change")["state_before"])
+        change = data.pop("change")
+        before = cast(CycleState, change["state_before"])
         return self._to(
-            cycle,
+            replace(cycle, stage=cast(Stage, change.get("stage_before", cycle.stage))),
             data,
             state="running" if before == "waiting" else before,
             kind="change_refused",
@@ -1248,10 +1267,7 @@ class Orchestrator:
         if self._posting is not None and goal.spec.places:
             posts = await self._posting.standing(goal, cycle_id=cycle.cycle_id)
             if posts.there:
-                return (
-                    "This video is posted, or may be, so it cannot be changed. Take it down first, or start a new cycle "
-                    "for another one."
-                )
+                return IS_POSTED
             if cycle.stage == "publication" and cycle.state == "running":
                 return "This video is about to be posted. Cancel its posts before you change it."
         if cycle.state == "running":
@@ -1313,14 +1329,11 @@ class Orchestrator:
 
     async def _allowed_posts(self, goal: Goal, data: CycleData) -> PostSubject | None:
         """What the yes was for, as long as it is one that the goal's mode asks for now."""
-        spec, approval_id = goal.spec, data.get("publish_approval_id")
-        if not approval_id:
-            return None
-        request = await self._store.get_approval(approval_id)
-        approver = policy.approver_for(spec.mode, "publish", spec.overrides)
-        if approver is None or not going_out.is_enough(request, approver) or not is_about_posts(request.subject):
-            return None
-        return request.subject if publish_rule(spec, request.subject) is None else None
+        return going_out.allowed(goal.spec, await self._yes(data))
+
+    async def _yes(self, data: CycleData) -> Approval | None:
+        approval_id = data.get("publish_approval_id")
+        return await self._store.get_approval(approval_id) if approval_id else None
 
     async def _plan_posts(
         self, cycle: Cycle, goal: Goal, data: CycleData, subject: PostSubject, posting: PostingPort
@@ -1332,15 +1345,17 @@ class Orchestrator:
             ready = await posting.prepare(goal, replace(cycle, data=data), video)
             if isinstance(ready, Problems):
                 if not ready.passing:  # What passes by itself is waited for by whoever sends.
-                    return self._hold_for_posts(cycle, data, f"{ready} {post_words.TRY_AGAIN}")
-            elif ready["posts"] != subject["posts"]:
+                    where = post_words.and_what_goes_on(await posting.standing(goal, cycle.cycle_id))
+                    return self._hold_for_posts(cycle, data, f"{ready} {where} {post_words.TRY_AGAIN}")
+            elif any(post not in subject["posts"] for post in ready["posts"]):  # what is there is not asked about
                 return self._ask_anew(cycle, data, NOT_AS_ALLOWED)
         try:
             data["post_ids"] = await posting.plan(goal, replace(cycle, data=data), subject, again=again)
         except NotAsAllowed:
             return self._ask_anew(cycle, data, NOT_AS_ALLOWED)
         except CannotPost as cannot:
-            return self._hold_for_posts(cycle, data, f"{cannot} {post_words.TRY_AGAIN}")
+            where = post_words.and_what_goes_on(await posting.standing(goal, cycle.cycle_id))
+            return self._hold_for_posts(cycle, data, f"{cannot} {where} {post_words.TRY_AGAIN}")
         for key in _ONLY_UNTIL_PLANNED:
             data.pop(key, None)
         posts = await posting.standing(goal, cycle.cycle_id)
@@ -1386,8 +1401,8 @@ class Orchestrator:
         return self._held(cycle, data, _without_ids(sentence), detail, notify=notify)
 
     def _ask_anew(self, cycle: Cycle, data: CycleData, summary: str) -> Step:
-        """Back to the publish gate. Posts that were planned are not sent from there, and follow the new yes. That the
-        owner wants refused ones sent once more is kept until then."""
+        """Back to the publish gate. Posts that were planned are not sent from there, and follow the new yes. It is asked
+        about refused ones as well, so the new yes has them sent once more."""
         asked = data.get("asked_anew", 0) + 1
         data.pop("publish_approval_id", None)
         data.pop("post_ids", None)
@@ -1395,7 +1410,7 @@ class Orchestrator:
         gate = replace(cycle, stage="publish_gate", pending_approval_id=None)
         if asked > _ASKS_ANEW:
             return self._held(gate, data, KEEPS_CHANGING)
-        data["asked_anew"] = asked
+        data["asked_anew"], data["posts_again"] = asked, True
         return self._to(gate, data, state="running", kind="asked_anew", summary=summary)
 
     async def _posts_request(
@@ -1409,7 +1424,8 @@ class Orchestrator:
             return videos.NO_TOOLS_ANY_MORE
         ready = await self._posting.prepare(goal, replace(cycle, data=data), video)
         if isinstance(ready, Problems):
-            return f"{ready} {CHECK_AGAIN}"
+            where = post_words.and_where_it_is(await self._posting.standing(goal, cycle.cycle_id))
+            return f"{ready} {where} {CHECK_AGAIN}"
         made = await self._control.get_creative(data["creative_job_id"])
         ready["notes"] = videos.notes_of(made.output) if made is not None else []
         summary = post_words.asks(ready)
@@ -1460,19 +1476,20 @@ class Orchestrator:
         async with self._lock(cycle_id):
             cycle = await self._store.get_cycle(cycle_id)
             data = copy.deepcopy(cycle.data)
-            is_held_with_posts = cycle.state == "held" and cycle.stage == "publication" and "post_ids" in data
-            if self._posting is None or not is_held_with_posts:
+            if self._posting is None or (cycle.state, cycle.stage) != ("held", "publication"):
                 return cycle
             goal = await self._store.get_goal(cycle.goal_id)
-            if goal.stopped:
+            if goal.stopped or not goal.spec.places:
                 return cycle
+            # The ledger's rows say what still goes out. What the cycle remembers of them can be missing, as after a
+            # resume that was held once more.
             posts = await self._posting.standing(goal, cycle_id)
             step: Step | None = None
             if posts.some_planned and self._beyond_mode(cycle, goal, data):
                 step = self._mode_gone(cycle, data, await self._left_by(cycle))
             elif posts.some_planned and await self._allowed_posts(goal, data) is None:
                 step = self._ask_anew(cycle, data, NOT_ALLOWED_YET)
-            elif "posts_hold" in data:  # otherwise it was parked for another reason, and the owner resumes it
+            elif "posts_hold" in data and "post_ids" in data:  # otherwise it was parked for another reason, and the owner resumes it
                 step = self._after_posts(cycle, data, posts)
             if step is None:
                 return cycle
@@ -1481,29 +1498,49 @@ class Orchestrator:
             except Conflict:
                 return await self._store.get_cycle(cycle_id)
 
-    async def send_again(self, cycle_id: str, actor: Actor, send: Callable[[], Awaitable[None]]) -> None:
-        """Carry out an owner's command that sends a post anew, with its cycle open for it.
+    async def send_again(
+        self, row: Row, actor: Actor, send: Callable[[], Awaitable[None]], *, is_answer: bool = False
+    ) -> None:
+        """Carry out an owner's command that has a post sent anew, with its cycle open for it.
 
-        A post is only sent while its cycle is at work, so one that had ended by itself is opened first. Raises Conflict
-        when the cycle was ended otherwise.
+        First it is asked whether the yes still covers this post. If not, the cycle goes back to ask before the post is
+        touched. A post is only sent while its cycle is at work, so one that had ended by itself is opened. Raises
+        Conflict when the cycle was ended otherwise. `is_answer`: the owner says that an unknown post is not there. That
+        is written down in any case, and nothing is sent when the cycle is over.
         """
         _require_owner(actor)
-        async with self._lock(cycle_id):
-            cycle = await self._store.get_cycle(cycle_id)
+        async with self._lock(row.cycle_id):
+            cycle = await self._store.get_cycle(row.cycle_id)
             goal = await self._store.get_goal(cycle.goal_id)
+            is_over = cycle.state in TERMINAL_STATES and cycle.state != "completed"
+            if is_answer and (goal.stopped or is_over or cycle.stage != "publication"):
+                return await send()
             if goal.stopped:
                 raise Conflict("This goal is stopped, so nothing of it is sent. Start it again first.")
-            is_over = cycle.state in TERMINAL_STATES and cycle.state != "completed"
-            if is_over or cycle.stage != "publication" or "post_ids" not in cycle.data:
+            if is_over or cycle.stage != "publication":
                 raise Conflict("This cycle is not at the step that posts any more, so nothing of it is sent.")
-            if cycle.state == "completed":
+            data = copy.deepcopy(cycle.data)
+            if not going_out.allows(goal.spec, await self._yes(data), row):
+                if self._beyond_mode(cycle, goal, data):
+                    if not is_answer:
+                        raise Conflict("This goal's mode does not post any more, so nothing of it is sent.")
+                    step = self._mode_gone(cycle, data, await self._left_by(cycle))
+                else:
+                    step = self._ask_anew(cycle, data, NOT_ALLOWED_YET)
+                await self._store.save_cycle(*step)
+            elif cycle.state == "completed":
                 event = NewEvent("posts_go_on", "The owner had a post sent once more.", {"stage": cycle.stage})
                 await self._store.save_cycle(replace(cycle, state="running"), [event])
             await send()
 
+    async def _and_what_stays(self, cycle: Cycle, step: Step) -> Step:
+        """The end of a cycle, with where its video stays."""
+        left = await self._left_by(cycle)
+        return step[0], [*step[1], *([NewEvent("posts_stay", _without_ids(left))] if left else [])]
+
     async def _left_by(self, cycle: Cycle) -> str:
         """What a cycle that ends now leaves at the places. Never raises: a stop must always stop the cycle."""
-        if self._posting is None or cycle.stage != "publication":
+        if self._posting is None or cycle.stage not in ("publish_gate", "publication"):
             return ""
         try:
             return await self._posting.left_by(await self._store.get_goal(cycle.goal_id), cycle.cycle_id)
@@ -1653,6 +1690,10 @@ class Orchestrator:
                 await self._withdraw_left_over(cycle, "")
                 return self._held(cycle, data, _without_ids(asked))
             subject, summary, approver = asked
+            if not subject["posts"]:
+                # What was still to be asked about is there by now, or was cancelled.
+                data["post_ids"] = []
+                return self._to(cycle, data, stage="publication", kind="posts_go_on", summary=NOTHING_LEFT_TO_ASK)
             if subject["notes"]:
                 summary += " Read its notes first: they say what nobody could check."
         else:
@@ -1866,10 +1907,12 @@ class Orchestrator:
             )
             if by_person and not rejected_ids:
                 step[1].append(NewEvent("rejected", NOTHING_MARKED_SENTENCE, {"stage": cycle.stage, "state": "rejected"}))
-            return step
+            return await self._and_what_stays(cycle, step)
         if approval.status == "expired":
-            return self._held(cycle, data, f"The request for the {words} expired before anyone answered.", detail)
-        return self._to(
+            where = await self._left_by(cycle)
+            expired = f"The request for the {words} expired before anyone answered."
+            return self._held(cycle, data, _without_ids(f"{expired} {where}".rstrip()), detail)
+        step = self._to(
             cycle,
             data,
             state="stopped",
@@ -1878,6 +1921,7 @@ class Orchestrator:
             notify=True,
             detail=detail,
         )
+        return await self._and_what_stays(cycle, step)
 
     # Transitions
 

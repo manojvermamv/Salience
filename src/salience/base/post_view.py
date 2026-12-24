@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime
-from typing import Any
+from typing import Any, get_args
 
-from salience.base.choices import lessons, pace_is_fixed, tries_something
+from salience.base.choices import lessons, tries
 from salience.base.contracts import Goal, PlaceWish
 from salience.base.post_words import CyclePosts, became, doing, in_a_sentence
 from salience.base.posting import Posting, seen_by
 from salience.posting.contracts import Place, PlaceBroken
+from salience.posting.learning import Opening
 from salience.posting.ledger import Row
+from salience.posting.readings import left_out_ages
 from salience.posting.records import KeptChoice, Reading
 
 _CHECK_SECONDS = 20.0
@@ -84,19 +86,39 @@ def post_view(posting: Posting, goal: Goal, row: Row, readings: list[Reading]) -
         "sent_at": _iso(row.sent_at),
         "live_at": _iso(row.live_at),
         "numbers": [_reading(reading) for reading in readings],
+        "numbers_note": _left_out(row),
     }
 
 
-def learned_view(posting: Posting, goal: Goal, history: list[KeptChoice]) -> dict[str, Any]:
-    fixed = pace_is_fixed(goal.spec)
+def _left_out(row: Row) -> str | None:
+    """Which numbers are not read because the post was found late; None when all are."""
+    ages = [f"{hours} hours" if hours < 100 else f"{hours // 24} days" for hours in left_out_ages(row)]
+    if not ages:
+        return None
+    *others, last = ["1 hour" if age == "1 hours" else age for age in ages]
+    listed = f"{', '.join(others)} and {last}" if others else last
+    return f"It is not known closely enough since when this post is there, so its numbers at {listed} are not read."
+
+
+def learned_view(
+    posting: Posting, goal: Goal, history: list[KeptChoice], openings: tuple[Opening, ...] | None
+) -> dict[str, Any]:
+    """`openings` are those that the writer can be asked for, or None when nobody has said lately. Then it is taken to be
+    as it was for the last video."""
+    if openings is None:
+        openings = get_args(Opening) if not history or history[-1].opening is not None else ()
+    about = tries(goal.spec, openings)
     judge = next(
         (wish for wish in goal.spec.places if (place := posting.places.get(wish.place_id)) and place.card.judged_by), None
     )
     return {
-        "note": _what_counts(posting, goal, judge),
+        "note": _what_counts(posting, goal, judge, bool(about)),
         "lessons": [
-            {"kind": one.kind, "winner": one.winner, "says": one.says} for one in lessons(history, fixed_pace=fixed)
-        ],
+            {"kind": one.kind, "winner": one.winner, "says": one.says}
+            for one in lessons(history, about=about, can_open=openings)
+        ]
+        if about
+        else [],
         "choices": [
             {
                 "number": one.number,
@@ -114,10 +136,10 @@ def learned_view(posting: Posting, goal: Goal, history: list[KeptChoice]) -> dic
     }
 
 
-def _what_counts(posting: Posting, goal: Goal, judge: PlaceWish | None) -> str:
+def _what_counts(posting: Posting, goal: Goal, judge: PlaceWish | None, tries_something: bool) -> str:
     """What a video is judged by, or why there is nothing to learn from."""
-    if not tries_something(goal.spec):
-        return "This goal tries nothing: it posts nowhere, or it fixes how its videos open."
+    if not tries_something:
+        return "This goal tries nothing: it posts nowhere, or what could be tried is fixed."
     if judge is None:
         return "None of this goal's places gives a number that is fair to compare, so nothing can be learned."
     place = posting.places[judge.place_id]

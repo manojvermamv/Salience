@@ -219,18 +219,20 @@ A goal says where its videos go with `places`, a list of:
 | Field | Meaning |
 | --- | --- |
 | `place_id` | `own-page`, `youtube` or `mastodon`, as far as the installation has them (`POSTING_PLACES`, [settings](self-hosting.md#places-to-post)) |
-| `who_can_see` | `only_me`, `with_link` or `everyone`. Left out it is only you, and everyone on your own page, which nobody outside this computer can reach |
+| `who_can_see` | `only_me`, `with_link` or `everyone`. Left out it is only you, and everyone on your own page as long as nobody outside this computer can reach it |
 | `at`, `time_zone` | a time of day such as `18:00` in a zone such as `Europe/Berlin`: the next one after the yes. Left out it is at once |
 
 Each place is named once. A goal has either `places` or `publish`, not both, and with places it needs a `video_intent`.
 
-**Only a person lets a post leave this computer,** in every mode, because the automated reviewer is a stand-in that approves everything. When one of a goal's places is outside, the publish gate waits for a person and says why: "Waiting for a person to allow posting to YouTube, because that goes outside this computer." One request covers all of the goal's places, so its own page waits with the others. It is looked at once more before anything is planned. A goal that posts only to your own page goes on unattended. The rule is in one place, [going_out.py](../../src/salience/base/going_out.py).
+**Only a person lets a post leave this computer,** in every mode, because the automated reviewer is a stand-in that approves everything. When one of a goal's places is outside, the publish gate waits for a person and says why: "Waiting for a person to allow posting to YouTube, because that goes outside this computer." One request covers all of the goal's places, so its own page waits with the others. It is looked at once more before anything is planned, and by the database in the very step that begins each send: there the goal's mode as it is then, and the yes, have to cover that post. A goal that posts only to your own page goes on unattended. The rule is in one place, [going_out.py](../../src/salience/base/going_out.py).
 
 **Before the video is planned** the cycle is held when a place is not set up, when sandbox mode does not allow it, or when the place can never take such a video (its length, shape or who can see it).
 
 **What is asked.** The publish request lists each post as it will read: `account`, `title`, `text` with sources, credits and the label that AI made it, `who_can_see` and `send_at`. The title is the video's headline. The text names the source of what is said, one line for each article. When that is too long for a place, the last sources are left out, never the credits. Before it is opened, each place is asked whether it can be used and would take the post. If not, the cycle is held with the reasons, and nobody is asked: "Paper no longer accepts the connection. Connect it again. Nothing was posted. Resume the cycle to check again."
 
 **A yes covers exactly that.** When the title, the words, an account, a place or a time would be another one, nothing is sent and it is asked again. The same happens when the goal's mode was made stricter while a post waits for its time.
+
+**What is there already** is not asked about or checked again. The request names it under `already_there`, and so do a hold, a no and the end of the cycle.
 
 **Sending** goes on beside the base's own steps, so a slow upload holds up nothing, and the 15 minutes above do not count. The status says what is waited for: "Waiting to post to Mastodon at 18:00 on 24 December (Europe/Berlin)." The cycle ends when every post has its final state:
 
@@ -251,11 +253,13 @@ A video that is posted cannot be changed. Take it down first, or start a new cyc
 
 ### Learning from the results
 
-Each post's numbers are read when it is 1, 6, 24 and 72 hours, 7 and 28 days old. A failed reading is tried again and never shown as zero.
+Each post's numbers are read when it is 1, 6, 24 and 72 hours, 7 and 28 days old. A failed reading is tried again and never shown as zero. The age counts from when the post went live. When it was found late, as after the computer slept, the place is asked since when it is there. If it cannot say closely enough, the numbers for that age are left out, and `numbers_note` of the post says so.
+
+The writer has to be one that can be asked for an opening. **The Mac's own tells claims in their own words and takes no such wish, so with it only the pace is tried,** and an opening that the goal fixes is not asked of it; the timeline says so.
 
 A goal with places tries two things, one at a time: how a video opens (`question`, `fact` or straight into the `scene`), and then its pace. `video.opening` or `video.pace` in the goal fixes them. A goal that fixes the opening tries nothing; one that fixes the pace tries only openings. The choice and its reason are in the timeline before the video is planned.
 
-The first of the goal's places that gives a fair number decides, by its value at 72 hours against the goal's last 10 posts there. Posts that only you can see do not count, and neither does a video that did not turn out as chosen: "This video was meant to be one that opens with a question, and it does not. It does not count for what is learned from the results." **The Mac's own writer tells claims in their own words and takes no such wish, so with it nearly every video opens with a fact, and nothing can be learned about openings.**
+The first of the goal's places that gives a fair number decides, by its value at 72 hours against the goal's last 10 posts there. Posts that only you can see do not count, and neither does a video that did not turn out as chosen: "This video was meant to be one that opens with a question, and it does not. It does not count for what is learned from the results."
 
 `GET /goals/{id}/learned` says what the results show. That takes long: the first comparison needs 10 results of each opening, about 5 weeks at one video a day, and until then the answer is that there are not enough yet.
 

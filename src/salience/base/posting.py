@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
@@ -17,17 +17,18 @@ from typing import Protocol
 
 from pydantic import ValidationError
 
-from salience.base.choices import next_choice, pace_is_fixed, tries_something, why_not_counted
+from salience.base.choices import next_choice, openings_of, tries, why_not_counted
 from salience.base.contracts import Cycle, Goal, PlaceWish
 from salience.base.payloads import PostSubject, PostView
-from salience.base.post_words import NO_TITLE, CyclePosts, in_a_sentence, sources_of, still_there, title_of, when
+from salience.base.post_words import NO_TITLE, CyclePosts, already_there, in_a_sentence, sources_of, still_there, title_of, when
 from salience.base.store import EvidencePort, utcnow
-from salience.base.studio import Studio
+from salience.base.studio import Studio, ToolsUnavailable
 from salience.base.timetable import Timetable, next_start
 from salience.posting import rules
 from salience.posting.checks import Problem
 from salience.posting.contracts import Place, PlaceBroken, Post, Shown, WhoCanSee
 from salience.posting.digests import post_digest
+from salience.posting.learning import Opening
 from salience.posting.ledger import InTheWay, Ledger, Row, State
 from salience.posting.outcomes import capital
 from salience.posting.readings import Readings
@@ -40,7 +41,7 @@ logger = logging.getLogger("salience.base.posting")
 
 NO_STUDIO = "This installation has no studio any more, so the finished video cannot be read."
 NO_FILE = "The finished file of this video is not known any more. Change the video to have it made again."
-CHECK_AGAIN = "Nothing was posted. Resume the cycle to check again."
+CHECK_AGAIN = "Resume the cycle to check again."
 # What of a place's limits is known before there is a file.
 _KNOWN_BEFORE = frozenset({"min_seconds", "max_seconds", "aspects", "who_can_see"})
 _CALL_SECONDS = 60.0
@@ -86,6 +87,10 @@ class LivePost:
 class PostingPort(Protocol):
     def expected_problems(self, goal: Goal) -> Problems | None:
         """What is known to keep the goal's video from being posted before it is even planned."""
+        ...
+
+    async def openings(self, goal: Goal) -> tuple[Opening, ...] | None:
+        """The openings that the goal's writer can be asked for, or None when that is not known now."""
         ...
 
     async def choice(self, goal: Goal, cycle_id: str) -> KeptChoice | None:
@@ -168,7 +173,7 @@ class Posting:
     # --- Before the yes
 
     def expected_problems(self, goal: Goal) -> Problems | None:
-        found = list(self._not_allowed(goal))
+        found = list(self._not_allowed(goal, goal.spec.places))
         intent, spec = goal.spec.video_intent, goal.spec
         for wish in spec.places:
             place = self.places.get(wish.place_id)
@@ -192,10 +197,10 @@ class Posting:
             found += rules.problems(known, post, sent_last_day=0)
         return Problems(tuple(found)) if found else None
 
-    def _not_allowed(self, goal: Goal) -> list[str]:
-        """Places that are not here, or that the goal's mode does not allow."""
+    def _not_allowed(self, goal: Goal, wishes: Sequence[PlaceWish]) -> list[str]:
+        """Which of these places are not here, or not allowed by the goal's mode."""
         found = []
-        for wish in goal.spec.places:
+        for wish in wishes:
             place = self.places.get(wish.place_id)
             if place is None:
                 found.append(
@@ -210,16 +215,36 @@ class Posting:
         return found
 
     async def choice(self, goal: Goal, cycle_id: str) -> KeptChoice | None:
-        if not tries_something(goal.spec):
+        can_open = await self.openings(goal)
+        if can_open is None:
             return None
-        fixed = pace_is_fixed(goal.spec)
+        about = tries(goal.spec, can_open)
+        if not about:
+            return None
         return await self.records.choose(
             goal.goal_id,
             cycle_id,
-            lambda history, number: next_choice(history, number, fixed_pace=fixed),
+            lambda history, number: next_choice(history, number, about=about, can_open=can_open),
             self._clock(),
-            pace_is_fixed=fixed,
+            tries=about,
         )
+
+    async def openings(self, goal: Goal) -> tuple[Opening, ...] | None:
+        """The openings that the goal's writer can be asked for. None when no worker has said lately which writer it
+        has, and then nothing is chosen."""
+        if self._studio is None:
+            return None
+        try:
+            tools = await self._studio.tools.states()
+        except ToolsUnavailable:
+            return None
+        named = goal.spec.video.tools.get("writer") if goal.spec.video is not None else None
+        writers = [
+            str(tool["tool_id"])
+            for tool in tools
+            if tool["ability"] == "writer" and (tool["free"] if named is None else tool["tool_id"] in named)
+        ]
+        return openings_of(writers) if writers else None
 
     async def why_not_counted(self, cycle_id: str, video: Production) -> str | None:
         choice = await self.records.choice_of(cycle_id)
@@ -228,14 +253,16 @@ class Posting:
         return why_not_counted(choice, video, await self._studio.videos.takes(video.production_id))
 
     async def prepare(self, goal: Goal, cycle: Cycle, video: Production) -> PostSubject | Problems:
-        blocked = self._not_allowed(goal)
+        over = await self._over_and_done(cycle)
+        wishes = [wish for wish in goal.spec.places if wish.place_id not in over]
+        blocked = self._not_allowed(goal, wishes)
         if blocked:
             return Problems(tuple(blocked))
         try:
             material = await self._material(goal, cycle, video)
         except CannotPost as cannot:
             return Problems((str(cannot),))
-        ready = await asyncio.gather(*(self._ready(wish, video, material) for wish in goal.spec.places))
+        ready = await asyncio.gather(*(self._ready(wish, video, material) for wish in wishes))
         problems = [one for one in ready if isinstance(one, Problems)]
         if problems:
             sentences = tuple(sentence for one in problems for sentence in one.sentences)
@@ -247,8 +274,26 @@ class Posting:
             captions_sha256=material.render.captions_sha256,
             made_with_ai=material.is_ai_made,
             posts=[one for one in ready if not isinstance(one, Problems)],
+            already_there=already_there(over.values(), lambda row: self.name(row.place_id)),
             notes=[],
         )
+
+    async def _over_and_done(self, cycle: Cycle) -> dict[str, Row]:
+        """The places that are not asked about any more: the video is there, or may be, or it was taken down or cancelled
+        by the owner."""
+        video = cycle.data.get("video_sha256")
+        return {
+            row.place_id: row
+            for row in await self._versions(cycle.cycle_id)
+            if row.state in ON_THEIR_WAY_OR_THERE
+            or (row.state in ("removed", "cancelled") and row.post.video_sha256 == video)
+        }
+
+    async def _versions(self, cycle_id: str) -> list[Row]:
+        """The newest version for each place, and every older one that may still be there."""
+        rows = await self.ledger.of_cycle(cycle_id)
+        newest = {row.place_id: row.row_id for row in rows}
+        return [row for row in rows if row.row_id == newest[row.place_id] or row.state in ON_THEIR_WAY_OR_THERE]
 
     async def _ready(self, wish: PlaceWish, video: Production, material: _Material) -> PostView | Problems:
         """The post for one place with as many of its sources as fit there, looked over by the place and the sender."""
@@ -335,7 +380,9 @@ class Posting:
     # --- After the yes
 
     async def plan(self, goal: Goal, cycle: Cycle, subject: PostSubject, *, again: bool = False) -> list[str]:
-        blocked = self._not_allowed(goal)
+        over = await self._over_and_done(cycle)
+        wishes = [wish for wish in goal.spec.places if wish.place_id not in over]
+        blocked = self._not_allowed(goal, wishes)
         if blocked:
             raise CannotPost(" ".join(blocked))
         if self._studio is None:
@@ -343,27 +390,29 @@ class Posting:
         video = await self._studio.videos.get(subject["production_id"])
         material = await self._material(goal, cycle, video)
         views = {view["place_id"]: view for view in subject["posts"]}
-        if [wish.place_id for wish in goal.spec.places] != list(views):
+        if not set(views) <= {wish.place_id for wish in goal.spec.places}:
+            raise NotAsAllowed
+        if any(wish.place_id not in views for wish in wishes):
             raise NotAsAllowed
         since = datetime.fromisoformat(cycle.data["post_from"]) if "post_from" in cycle.data else self._clock()
         # All of them are put together before the first is planned, so that a change stops every one.
         posts = [
             (wish, await asyncio.to_thread(self._as_shown, wish, views[wish.place_id], video, material))
-            for wish in goal.spec.places
+            for wish in wishes
         ]
-        ids = []
+        ids = {place_id: row.row_id for place_id, row in over.items()}
         for wish, post in posts:
             row = await self._planned(goal, cycle, wish, post, views[wish.place_id]["account"], since, again)
-            ids.append(row.row_id)
+            ids[wish.place_id] = row.row_id
         await self._say_who_decides(goal, cycle, video, ids)
-        return ids
+        return [ids[wish.place_id] for wish in goal.spec.places]
 
-    async def _say_who_decides(self, goal: Goal, cycle: Cycle, video: Production, ids: list[str]) -> None:
+    async def _say_who_decides(self, goal: Goal, cycle: Cycle, video: Production, ids: Mapping[str, str]) -> None:
         """The first of the goal's places that has a fair number says how the video did, if it turned out as chosen."""
         judges = [
-            post_id
-            for wish, post_id in zip(goal.spec.places, ids, strict=True)
-            if self.places[wish.place_id].card.judged_by is not None
+            ids[wish.place_id]
+            for wish in goal.spec.places
+            if (place := self.places.get(wish.place_id)) is not None and place.card.judged_by is not None
         ]
         counts = await self.why_not_counted(cycle.cycle_id, video) is None
         await self.records.decided_by(cycle.cycle_id, judges[0] if judges and counts else None)
@@ -401,12 +450,11 @@ class Posting:
         return row
 
     async def standing(self, goal: Goal, cycle_id: str) -> CyclePosts:
-        # Of several versions for one place the newest counts. None is planned while an older one may be there.
-        newest = {row.place_id: row for row in await self.ledger.of_cycle(cycle_id)}
+        rows = await self._versions(cycle_id)
         order = {wish.place_id: at for at, wish in enumerate(goal.spec.places)}
         return CyclePosts(
-            rows=tuple(sorted(newest.values(), key=lambda row: order.get(row.place_id, len(order)))),
-            names={place_id: self.name(place_id) for place_id in newest},
+            rows=tuple(sorted(rows, key=lambda row: order.get(row.place_id, len(order)))),
+            names={row.place_id: self.name(row.place_id) for row in rows},
             zones={wish.place_id: wish.time_zone for wish in goal.spec.places if wish.time_zone},
         )
 

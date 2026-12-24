@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Any, Literal, Self
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from salience.base.payloads import CycleData, Detail, Subject
 from salience.base.timetable import Timetable
@@ -118,14 +118,30 @@ class GoalFields(BaseModel):
             raise ValueError("Name each place once.")
         return self
 
-    @field_serializer("video")
-    def as_it_was_given(self, video: VideoSettings | None) -> dict[str, Any] | None:
-        """Only what somebody set. What is left open, such as the pace, may be chosen from results."""
-        return None if video is None else video.model_dump(mode="json", exclude_unset=True)
-
 
 class GoalSpec(GoalFields):
     max_cycles: int | None = Field(default=None, ge=1)
+
+
+_VIDEO_GIVEN = "video_given"  # beside a stored spec: the settings of the video that somebody gave
+
+
+def stored_spec(spec: GoalSpec) -> dict[str, Any]:
+    """A spec with all its settings, as every answer shows it. For a goal with places also which settings of the video
+    its owner gave, since what was left open may be chosen from results."""
+    stored = spec.model_dump(mode="json")
+    if spec.places and spec.video is not None:
+        stored[_VIDEO_GIVEN] = sorted(spec.video.model_fields_set)
+    return stored
+
+
+def read_spec(stored: Mapping[str, Any]) -> GoalSpec:
+    """A stored spec. One that does not say what was given counts as given whole."""
+    given = stored.get(_VIDEO_GIVEN)
+    spec = GoalSpec.model_validate({key: value for key, value in stored.items() if key != _VIDEO_GIVEN})
+    if given is None or spec.video is None:
+        return spec
+    return spec.model_copy(update={"video": VideoSettings.model_construct(set(given), **dict(spec.video))})
 
 
 def check_new_goal(spec: GoalSpec) -> None:
@@ -155,7 +171,7 @@ class RunRequest(GoalFields):
         return data
 
     def to_spec(self) -> GoalSpec:
-        return GoalSpec.model_validate({**self.model_dump(), "max_cycles": 1})
+        return GoalSpec.model_validate({**dict(self), "max_cycles": 1})  # as it is, so what was left open stays open
 
 
 @dataclass(frozen=True)

@@ -10,7 +10,7 @@ from uuid import uuid4
 from salience.base.contracts import Actor, Approval, Cycle, GoalSpec
 from salience.base.runtime import BaseRuntime, in_memory_runtime
 from salience.base.store import InMemoryEvidence
-from salience.base.studio import Studio, ToolBoard
+from salience.base.studio import Studio, ToolBoard, ToolsUnavailable
 from salience.posting.contracts import Place
 from salience.posting.ledger import Row
 from salience.studio.files import StudioFiles
@@ -31,6 +31,18 @@ def proof(said_by: str = "Weld News", address: str = "https://weld.example/arm")
         "label": "one_source", "quote": CLAIM, "said_by": said_by, "published_at": "2026-12-21T08:00:00+00:00",
         "address": address, "sources": [],
     }
+
+
+class Writers(ToolBoard):
+    """What a worker says of its tools, as a test wants it."""
+
+    def __init__(self, *writers: str) -> None:
+        self.writers = writers
+
+    async def states(self) -> list[dict[str, object]]:
+        if not self.writers:
+            raise ToolsUnavailable("No worker has said anything.")
+        return [{"tool_id": one, "ability": "writer", "free": True} for one in self.writers]
 
 
 class OwnPaper(ScriptedPlace):
@@ -75,7 +87,8 @@ class PostingEnv:
             Line(line_id="line-1", shot_id="shot-1", text="This arm learned to weld in 40 hours.", claim_ids=(claim,)),
             Line(line_id="line-2", shot_id="shot-2", text="A person checks every seam."),
         )
-        studio = Studio(self.videos, self.files, ToolBoard(folder / "tools.json"))
+        self.writers = Writers("stand-in-writer")
+        studio = Studio(self.videos, self.files, self.writers)
         self.runtime: BaseRuntime = in_memory_runtime(
             self.pipeline, evidence=self.evidence, studio=studio, places=places, clock=self.clock
         )

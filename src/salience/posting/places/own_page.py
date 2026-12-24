@@ -23,6 +23,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from secrets import token_hex
 from typing import NamedTuple
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
@@ -156,8 +157,15 @@ class OwnPage:
             judged_by="views",
             has_ai_label=True,
             price_micros=0,
-            outside=False,
+            outside=not self._is_on_this_computer(),
         )
+
+    def _is_on_this_computer(self) -> bool:
+        """An address of any other name means that the owner has put the page where others can reach it."""
+        try:
+            return urlsplit(self._address).hostname in ("127.0.0.1", "localhost", "::1")
+        except ValueError:
+            return False
 
     async def check(self) -> Usable:
         problem = await asyncio.to_thread(self._folder_problem)
@@ -191,6 +199,11 @@ class OwnPage:
 
     async def numbers(self, handle: str) -> Numbers:
         return await asyncio.to_thread(self._numbers, handle)
+
+    async def there_since(self, handle: str) -> datetime | None:
+        """When the page was put there."""
+        page = await asyncio.to_thread(self._usable_pages().find, handle)
+        return None if page is None else page.posted_at
 
     async def aclose(self) -> None:
         pass

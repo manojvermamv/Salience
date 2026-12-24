@@ -170,12 +170,16 @@ _SOURCE_DETAIL = ("topic_meaning", "judge_id", "left_out")
 _REORDERING = frozenset({"LRE", "RLE", "LRO", "RLO", "PDF", "LRI", "RLI", "FSI", "PDI"})
 
 
-_FROM_OUTSIDE = (VideoView, VideoChangedView, ToolView, PlaceView, PostedView, StatusView, StopAllView)
+_FROM_OUTSIDE = (VideoView, VideoChangedView, ToolView, PlaceView, StatusView, StopAllView)
 
 
 def _plain(value: object) -> object:
     if isinstance(value, BaseModel):
         reply = value.model_dump(mode="json")
+        if isinstance(value, PostedView):
+            # Its text is shown line by line, as it reads at the place and in the request.
+            lines = [str(_printable(line)) for line in value.text.splitlines()]
+            return {**_fields(_printable(reply)), "text": "\n".join(lines)}
         if isinstance(value, _FROM_OUTSIDE):
             # Titles and authors of footage, and what a tool or a place says, come from outside.
             return _printable(reply)
@@ -187,6 +191,11 @@ def _plain(value: object) -> object:
         return reply
     if isinstance(value, list):
         return [_plain(item) for item in value]
+    return value
+
+
+def _fields(value: object) -> dict[str, object]:
+    assert isinstance(value, dict)
     return value
 
 

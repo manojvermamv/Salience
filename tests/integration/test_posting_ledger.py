@@ -558,7 +558,8 @@ async def test_everything_a_worker_or_a_command_changes_is_kept(bench: Bench) ->
         **{
             name: moment + timedelta(hours=number)
             for number, name in enumerate(
-                ("planned_at", "send_at", "next_look_at", "key_since", "sent_at", "delivered_at", "live_at"), start=1
+                ("planned_at", "send_at", "next_look_at", "key_since", "sent_at", "delivered_at", "not_yet_at", "live_at"),
+                start=1
             )
         },
     }

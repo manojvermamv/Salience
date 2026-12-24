@@ -195,13 +195,17 @@ def opening_wrong(given: ScriptGiven, answer: ScriptAnswer) -> tuple[str, ...]:
         return ()
     first = answer.lines[0]
     asks = first.text.rstrip().endswith("?")
+    shows_first = (first.shot - 1) * given.seconds / len(answer.shots) >= SCENE_FIRST_SECONDS
+    if given.opening == "scene":
+        if shows_first:
+            return ()
+        return (f"No shot of at least {SCENE_FIRST_SECONDS:g} seconds comes before the first word.",)
+    if shows_first:
+        return ("The scene is shown before the first line is said.",)
     if given.opening == "question" and not asks:
         return ("The first line does not ask a question.",)
     if given.opening == "fact" and (asks or not first.claims):
         return ("The first line does not tell a fact.",)
-    before = (first.shot - 1) * given.seconds / len(answer.shots)
-    if given.opening == "scene" and before < SCENE_FIRST_SECONDS:
-        return (f"No shot of at least {SCENE_FIRST_SECONDS:g} seconds comes before the first word.",)
     return ()
 
 

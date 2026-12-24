@@ -19,7 +19,7 @@ Not built or not proven yet. Each item is something a developer can pick up.
 - [ ] Money display uses floats and a hard-coded $; use Decimal and the budget currency before real spending.
 - [ ] Production plan from a video intent on offline sources. Offline fixture sources propose no claims for a video intent, so the cycle is held at the brief and never reaches the creative step that returns the plan.
 - [ ] Posting: a person's yes ahead of time ([permissions.py](../src/salience/base/permissions.py)). Until then every post that leaves this computer is asked about one by one, in automated modes too.
-- [ ] Posting: a writer that opens a video as it is asked to. The Mac's own tells claims in their own words, so nothing is learned about openings with it.
+- [ ] Posting: a writer that opens a video as it is asked to. The Mac's own takes no such wish, so nothing is tried about openings with it. A writer's card should say what it can be asked for; now a small table in [choices.py](../src/salience/base/choices.py) does.
 - [ ] Posting: changing a goal's places. A wrong one needs a new goal.
 - [ ] Posting: a picture shown before the video plays, tags, and what YouTube asks about videos for children.
 - [ ] The older `publish` account: with a video, a yes ends with "Posting is not connected yet; the video is saved." Remove it once nothing uses it.

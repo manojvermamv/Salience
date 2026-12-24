@@ -81,14 +81,15 @@ class Lesson(_Model):
     says: Sentence
 
 
-def choose(history: Sequence[Tried], *, number: int) -> Choice:
-    """The opening and pace for video `number` of a goal, and why.
+def choose(history: Sequence[Tried], *, number: int, can_open: Sequence[Opening] = _OPENINGS) -> Choice:
+    """The opening and pace for video `number` of a goal, and why. `can_open` are the openings that can be made. With only one,
+    nothing is tried about openings, and the pace is tried from the start.
 
     Only videos with a lower number count, so asking again gives the same answer even when this video or later ones
     were written down since. A result that came in between can change it, so the choice is to be kept once made.
     """
     before = _in_order(tried for tried in history if tried.number < number)
-    openings, paces = _review(before)
+    openings, paces = _review(before, can_open)
     # Seeded with a text, which gives the same order in every process.
     shuffle = random.Random(f"{_SHUFFLE} {len(before)}")
     if openings.best is None:
@@ -102,12 +103,15 @@ def choose(history: Sequence[Tried], *, number: int) -> Choice:
         return Choice(
             opening=openings.best,
             pace=paces.winner,
-            why=f"This video {_does(paces.winner)}, which {_did_better(paces, paces.winner)}. {_why_opening(openings)}",
+            why=(
+                f"This video {_does(paces.winner)}, which {_did_better(paces, paces.winner)}. {_why_opening(openings)}"
+            ).rstrip(),
         )
     # Trying paces starts with one that is not steady, which marks where it began (see `_review`).
-    turns = paces.tried if any(paces.tried.values()) else {one: 0 for one in _PACES if one != _USUAL_PACE}
+    begins = len(can_open) > 1 and not any(paces.tried.values())
+    turns = paces.tried if not begins else {one: 0 for one in _PACES if one != _USUAL_PACE}
     pace = _least_tried(turns, shuffle)
-    why = f"{_because_least_tried(paces, pace)} {_unclear(paces)} {_why_opening(openings)}"
+    why = f"{_because_least_tried(paces, pace)} {_unclear(paces)} {_why_opening(openings)}".rstrip()
     return Choice(opening=openings.best, pace=pace, why=why)
 
 
@@ -125,9 +129,15 @@ def _another(openings: _Known[Opening], paces: _Known[Pace], shuffle: random.Ran
     return min(others, key=lambda other: other[0])[1] if others else None
 
 
-def learned(history: Sequence[Tried]) -> tuple[Lesson, ...]:
+def learned(history: Sequence[Tried], can_open: Sequence[Opening] = _OPENINGS) -> tuple[Lesson, ...]:
     """What a goal's results say so far: one lesson about openings and one about pace."""
-    openings, paces = _review(_in_order(history))
+    openings, paces = _review(_in_order(history), can_open)
+    if len(can_open) == 1:
+        one_way = "Videos can only be opened in one way here, so nothing is tried there."
+        return (
+            Lesson(kind="opening", winner=None, says=one_way),
+            Lesson(kind="pace", winner=paces.winner, says=_lesson(paces)),
+        )
     about_pace = _lesson(paces) if openings.best is not None else (
         "The pace has not been varied yet. Only one thing changes at a time, and the opening comes first."
     )
@@ -154,7 +164,10 @@ class _Known[K: str]:
 
     @property
     def best(self) -> K | None:
-        """What to go on with: the winner, or after the last comparison the highest middle result. None until then."""
+        """What to go on with: the only one, the winner, or after the last comparison the highest middle result. None
+        until then."""
+        if len(self.tried) == 1:
+            return next(iter(self.tried))
         if self.winner is not None or self.each < RESULTS_OF_EACH[-1]:
             return self.winner
         middles = self.middles
@@ -170,7 +183,7 @@ class _Known[K: str]:
         return [one for one in self.tried if one != self.winner] if self.winner is not None else []
 
 
-def _review(before: Sequence[Tried]) -> tuple[_Known[Opening], _Known[Pace]]:
+def _review(before: Sequence[Tried], can_open: Sequence[Opening]) -> tuple[_Known[Opening], _Known[Pace]]:
     """What is known about openings, from steady videos, and about paces, from those with the best opening.
 
     Steady videos from before the pace was varied are left out of the second: they had their own time and company.
@@ -180,14 +193,16 @@ def _review(before: Sequence[Tried]) -> tuple[_Known[Opening], _Known[Pace]]:
     results = [(tried, tried.standing) for tried in sorted(before, key=_known_at) if tried.standing is not None]
     openings = _compare(
         "opening",
-        _OPENINGS,
-        (tried.opening for tried in before),
-        ((tried.opening, standing) for tried, standing in results if tried.pace == _USUAL_PACE),
+        can_open,
+        (tried.opening for tried in before if tried.opening in can_open),
+        ((tried.opening, standing) for tried, standing in results if tried.pace == _USUAL_PACE and tried.opening in can_open),
     )
     best = openings.best
     began = next((tried.number for tried in before if tried.pace != _USUAL_PACE), None)
 
     def compares_pace(tried: Tried) -> bool:
+        if len(can_open) == 1:
+            return tried.opening == best
         return began is not None and tried.number >= began and tried.opening == best
 
     paces = _compare(
@@ -216,7 +231,7 @@ def _compare[K: str](
     found: dict[tuple[K, K], int] = {}
     winner: K | None = None
     for look, wanted in enumerate(RESULTS_OF_EACH, start=1):
-        if winner is not None or min(map(len, results.values())) < wanted:
+        if len(choices) < 2 or winner is not None or min(map(len, results.values())) < wanted:
             break
         each = wanted
         for one, other in combinations(choices, 2):
@@ -292,6 +307,8 @@ def _times_usual[K: str](known: _Known[K], best: K) -> str:
 
 def _why_opening(openings: _Known[Opening]) -> str:
     assert openings.best is not None
+    if len(openings.tried) == 1:
+        return ""
     if openings.winner is not None:
         return f"It {_does(openings.winner)}, which {_did_better(openings, openings.winner)}."
     return (
@@ -315,15 +332,16 @@ def _lesson[K: str](known: _Known[K]) -> str:
     if each == 0:
         has = [len(values) for values in known.results.values()]
         return (
-            f"Not enough results yet to say which {kind} works: {names[0]} has {has[0]}, {names[1]} {has[1]} and "
-            f"{names[2]} {has[2]}, and each needs {RESULTS_OF_EACH[0]}."
+            f"Not enough results yet to say which {kind} works: {names[0]} has {has[0]}, "
+            f"{_and([f'{name} {count}' for name, count in zip(names[1:], has[1:], strict=True)])}, "
+            f"and each needs {RESULTS_OF_EACH[0]}."
         )
     after, middles = f"After {each} results of each", known.middles
     if known.winner is not None:
-        one, other = (_times(middles[beaten]) for beaten in known.beaten_by(known.winner))
+        others = _and([_times(middles[beaten]) for beaten in known.beaten_by(known.winner)])
         return (
             f"{_pairs(known)} {after}, its middle result is {_times(middles[known.winner])} times the goal's usual, "
-            f"against {one} and {other}. The real difference may be smaller."
+            f"against {others}. The real difference may be smaller."
         )
     again = next((wanted for wanted in RESULTS_OF_EACH if wanted > each), None)
     if known.found:
@@ -331,7 +349,8 @@ def _lesson[K: str](known: _Known[K]) -> str:
         then = "comparing has stopped" if again is None else f"the next comparison is at {again} of each"
         return (
             f"{_pairs(known)} {after}, the middle results are {times[0]} times the goal's usual for {names[0]}, "
-            f"{times[1]} for {names[1]} and {times[2]} for {names[2]}. None is clearly ahead of both others, and "
+            f"{_and([f'{time} for {name}' for time, name in zip(times[1:], names[1:], strict=True)])}. "
+            f"None is clearly ahead of {'both others' if len(names) > 2 else 'the other'}, and "
             f"{then}."
         )
     if again is None:
@@ -348,6 +367,11 @@ def _pairs[K: str](known: _Known[K]) -> str:
         if known.beaten_by(better):
             sentences.append(f"{_name(better).capitalize()} did better than {_beaten(known, better)}.")
     return " ".join(sentences)
+
+
+def _and(parts: Sequence[str]) -> str:
+    *others, last = parts
+    return f"{', '.join(others)} and {last}" if others else last
 
 
 def _name(choice: str) -> str:

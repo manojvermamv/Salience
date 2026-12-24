@@ -13,7 +13,7 @@ from salience.base.store import NotFound
 from salience.posting.contracts import Numbers
 from salience.posting.ledger import PUBLISHING, Row, State
 from salience.posting.postgres import _COLUMNS, _row
-from salience.posting.records import WAS_THERE, Choose, KeptChoice, Reading
+from salience.posting.records import WAS_THERE, Choose, KeptChoice, Reading, Tries
 
 _CHOICE = """
     cycle_id::text AS cycle_id, number, opening, pace, why, made_at, post_id::text AS post_id, standing, standing_at
@@ -46,14 +46,14 @@ class PostgresPostRecords(_Postgres):
 
     async def of_goal(self, goal_id: str) -> list[Row]:
         return await self._posts(
-            "WHERE p.goal_id = %(goal)s ORDER BY p.planned_at DESC, p.id", {"goal": _uuid_or_none(goal_id)}
+            "WHERE p.goal_id = %(goal)s ORDER BY p.seq DESC", {"goal": _uuid_or_none(goal_id)}
         )
 
     async def of_workspace(self, workspace_id: str, states: Sequence[State]) -> list[Row]:
         return await self._posts(
             """
             JOIN base_goals g ON g.id = p.goal_id
-            WHERE g.workspace_id = %(workspace)s AND p.state = ANY(%(states)s) ORDER BY p.planned_at DESC, p.id
+            WHERE g.workspace_id = %(workspace)s AND p.state = ANY(%(states)s) ORDER BY p.seq DESC
             """,
             {"workspace": _uuid_or_none(workspace_id), "states": list(states)},
         )
@@ -145,7 +145,7 @@ class PostgresPostRecords(_Postgres):
         return await self._run(work)
 
     async def choose(
-        self, goal_id: str, cycle_id: str, choose: Choose, now: datetime, *, pace_is_fixed: bool = False
+        self, goal_id: str, cycle_id: str, choose: Choose, now: datetime, *, tries: Tries = ("opening", "pace")
     ) -> KeptChoice:
         def work(connection: Conn) -> KeptChoice:
             # Holding the goal makes two cycles of it choose one after the other, so each knows what the other tries.
@@ -165,7 +165,15 @@ class PostgresPostRecords(_Postgres):
                 INSERT INTO base_choices (goal_id, cycle_id, number, opening, pace, why, made_at)
                 VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING {_CHOICE}
                 """,
-                (goal_id, cycle_id, number, made.opening, None if pace_is_fixed else made.pace, made.why, now),
+                (
+                    goal_id,
+                    cycle_id,
+                    number,
+                    made.opening if "opening" in tries else None,
+                    made.pace if "pace" in tries else None,
+                    made.why,
+                    now,
+                ),
             ).fetchone()
             return _choice(_required(found))
 

@@ -20,6 +20,8 @@ from salience.base.contracts import (
     Goal,
     GoalSpec,
     Mode,
+    read_spec,
+    stored_spec,
     subject_digest,
 )
 from salience.base.payloads import ClaimRecord, Subject, is_about_posts, proof_of
@@ -83,7 +85,7 @@ class _Postgres:
 def _goal(row: dict[str, Any]) -> Goal:
     return Goal(
         goal_id=row["id"],
-        spec=GoalSpec.model_validate(row["spec"]),
+        spec=read_spec(row["spec"]),
         stopped=row["stopped"],
         revision=row["revision"],
     )
@@ -183,7 +185,7 @@ class PostgresBaseStore(_Postgres):
                     INSERT INTO base_goals (workspace_id, spec) VALUES (%s, %s)
                     RETURNING id::text AS id, spec, stopped, revision
                     """,
-                    (spec.workspace_id, Jsonb(spec.model_dump(mode="json"))),
+                    (spec.workspace_id, Jsonb(stored_spec(spec))),
                 ).fetchone()
             except psycopg.errors.ForeignKeyViolation:
                 raise ValueError("workspace or program does not exist") from None
@@ -227,13 +229,13 @@ class PostgresBaseStore(_Postgres):
             current = _goal(self._load_goal(connection, goal_id, lock=True))
             spec = current.spec.model_copy(update={"mode": mode, "overrides": overrides})
             # Re-validate so invalid overrides cannot slip in through the update.
-            spec = GoalSpec.model_validate(spec.model_dump())
+            spec = read_spec(stored_spec(spec))
             row = connection.execute(
                 """
                 UPDATE base_goals SET spec = %s, revision = revision + 1 WHERE id = %s
                 RETURNING id::text AS id, spec, stopped, revision
                 """,
-                (Jsonb(spec.model_dump(mode="json")), goal_id),
+                (Jsonb(stored_spec(spec)), goal_id),
             ).fetchone()
             return _goal(_required(row))
 

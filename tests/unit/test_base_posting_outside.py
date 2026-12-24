@@ -10,10 +10,12 @@ import pytest
 
 from salience.base.contracts import Cycle
 from salience.base.payloads import PostView, is_about_posts
+from salience.base.store import utcnow
 from salience.posting.places.mastodon import Mastodon
+from salience.posting.places.own_page import OwnPage
 from salience.posting.places.youtube import YouTube
 from salience.studio.production import Line
-from support.place_services import MastodonStandIn, YouTubeStandIn
+from support.place_services import KeptNotes, MastodonStandIn, YouTubeStandIn, a_post
 from support.posting_pipeline import OWNER, SOURCE, PostingEnv, proof
 from support.studio_productions import intent
 from support.video_pipeline import PROG, WS
@@ -118,3 +120,39 @@ async def test_a_refused_key_is_told_at_the_gate_without_the_key(tmp_path: Path,
     services[1].scopes = ["read", "write"]
     assert (await out.env.orch.resume(cycle.cycle_id, OWNER)).state == "waiting"
     await out.close()
+
+
+async def test_the_places_say_since_when_a_post_is_there(tmp_path: Path, services: Any) -> None:
+    youtube, mastodon = services
+    video, post = youtube.add_video("Robots"), mastodon.add_post("Robots")
+    out = Outside(tmp_path, youtube, mastodon)
+    assert await YouTube.there_since(out.env.places["youtube"], f"UCown/{video}") == youtube.now  # type: ignore[arg-type]
+    place = out.env.places["mastodon"]
+    assert isinstance(place, Mastodon)
+    handle = place.handle_at(mastodon.posts[post]["url"])
+    assert handle is not None and await place.there_since(handle) == mastodon.now
+    page = OwnPage({"OWN_PAGE_DIR": str(tmp_path / "page")})
+    (tmp_path / "files").mkdir(exist_ok=True)
+    made = await page.send(a_post(tmp_path / "files"), "key", KeptNotes())
+    since = await page.there_since(made.handle or "")
+    assert since is not None and abs((utcnow() - since).total_seconds()) < 60
+    await out.close()
+
+
+@pytest.mark.parametrize(
+    ("address", "outside"),
+    [
+        ("", False), ("http://127.0.0.1:8000", False), ("http://localhost:9000", False), ("http://[::1]:8000", False),
+        ("https://videos.example.com", True), ("http://127.0.0.1.example.com", True), ("http://192.168.1.4:8000", True),
+        ("http://localhost@example.com", True), ("http://[broken", True),
+    ],
+)
+async def test_an_own_page_that_others_can_reach_is_outside(tmp_path: Path, address: str, outside: bool) -> None:
+    page = OwnPage({"OWN_PAGE_DIR": str(tmp_path / "page"), "OWN_PAGE_ADDRESS": address})
+    assert page.card.outside is outside
+    env = PostingEnv(tmp_path, {"own-page": page})
+    cycle = await env.start("autonomous")
+    assert cycle.state == ("waiting" if outside else "running")
+    if outside:
+        subject = (await env.request(cycle)).subject
+        assert is_about_posts(subject) and subject["posts"][0]["who_can_see"] == "only_me"

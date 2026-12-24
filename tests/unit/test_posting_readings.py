@@ -23,11 +23,11 @@ from salience.posting.learning import Choice
 from salience.posting.ledger import InMemoryLedger, Ledger, Row
 from salience.posting.postgres import PostgresLedger
 from salience.posting.postgres_records import PostgresPostRecords
-from salience.posting.readings import Readings, due_age
+from salience.posting.readings import Readings, due_age, left_out_ages
 from salience.posting.records import InMemoryPostRecords, KeptChoice, PostRecords, Reading
 from salience.posting.sender import Sender
 from salience.workflows.persistence import CanonicalJobStore
-from support.places import LIVE, NOT_THERE, Clock, ScriptedPlace, make_post
+from support.places import DELIVERED, LIVE, NOT_THERE, Clock, ScriptedPlace, make_post, refused
 
 pytestmark = pytest.mark.asyncio
 DATABASE_URL = os.environ.get("TEST_DATABASE_URL", "")
@@ -288,10 +288,15 @@ async def test_a_choice_is_made_once_for_each_cycle(world: World) -> None:
     assert await chosen(world, first, "scene") == made
     other = await world.records.choose(
         world.goal_id, second, lambda history, number: Choice(opening="scene", pace="calm", why=str(len(history))),
-        world.clock(), pace_is_fixed=True,
+        world.clock(), tries=("opening",),
     )
     assert (other.number, other.opening, other.pace, other.why) == (2, "scene", None, "1")
-    assert await world.records.choices(world.goal_id) == [made, other]
+    third = await world.records.choose(
+        world.goal_id, await world.cycle(), lambda history, number: Choice(opening="fact", pace="calm", why="So."),
+        world.clock(), tries=("pace",),
+    )
+    assert (third.number, third.opening, third.pace) == (3, None, "calm")
+    assert await world.records.choices(world.goal_id) == [made, other, third]
     assert await world.records.choice_of(str(uuid4())) is None
 
 
@@ -313,3 +318,154 @@ async def test_a_held_cycle_with_posts_is_found(world: World) -> None:
     await world.store.save_cycle(replace(cycle, state="held"), [])
     found = await world.records.held_cycles()
     assert held.cycle_id in found and running.cycle_id not in found
+
+
+# --- Since when a post is there
+
+
+async def found_late(world: World, **time: float) -> Row:
+    """The place took the video, and nobody could look for this long. Then it was there."""
+    world.place.now_send(DELIVERED)
+    world.place.now_look(LIVE)
+    cycle_id = await world.cycle()
+    await chosen(world, cycle_id)
+    row = await world.ledger.plan(
+        goal_id=world.goal_id, cycle_id=cycle_id, place_id="paper", account="Bee Channel", post=make_post(world.folder)
+    )
+    await world.sender.send_due()
+    world.clock.forward(**time)
+    await world.sender.look_due()
+    await world.records.decided_by(cycle_id, row.row_id)
+    world.place.now_send(LIVE)
+    row = await world.ledger.get(row.row_id)
+    assert row.state == "live"
+    return row
+
+
+async def test_an_age_that_nobody_knows_is_not_read(world: World) -> None:
+    for views in (100, 200, 300):
+        await result(world, views)
+    row = await found_late(world, hours=30)
+    assert left_out_ages(row) == (1, 6, 24, 72, 168)
+    for hours in (1.02, 5, 18, 48, 96):
+        await world.after(hours=hours)
+    assert await world.records.readings(row.row_id) == []
+    choice = await world.records.choice_of(row.cycle_id)
+    assert choice is not None and choice.standing is None  # a doubtful age never decides
+    await world.after(hours=28 * 24 - 168.02)
+    assert [one.age_hours for one in await world.records.readings(row.row_id)] == [672]
+
+
+async def test_a_reading_is_fair_for_the_longest_time_that_the_post_can_have_been_there(world: World) -> None:
+    row = await found_late(world, minutes=4)
+    assert left_out_ages(row) == ()
+    # It was found 4 minutes ago at the latest, so after 62 minutes it can be 66 minutes old.
+    assert due_age(row.live_at or world.clock(), [], world.clock() + timedelta(minutes=61), row.there_since_at_the_earliest) == 1
+    late = world.clock() + timedelta(minutes=63)
+    assert due_age(row.live_at or world.clock(), [], late, row.there_since_at_the_earliest) is None
+    assert await world.after(minutes=61) == 1
+
+
+async def test_the_places_own_word_is_taken_when_it_gives_one(world: World) -> None:
+    row = await found_late(world, hours=30)
+    since = world.clock() - timedelta(hours=29)
+    asked = []
+
+    async def there_since(handle: str) -> datetime:
+        asked.append(handle)
+        return since
+
+    world.place.there_since = there_since  # type: ignore[attr-defined]
+    assert await world.after(hours=1) == 0  # 30 hours old
+    now = await world.ledger.get(row.row_id)
+    assert (now.live_at, left_out_ages(now)) == (since, ())
+    assert await world.after(hours=42.1) == 1
+    assert [one.age_hours for one in await world.records.readings(row.row_id)] == [72]
+    assert asked == ["1"]
+
+
+async def test_a_post_that_the_owner_found_later_is_not_new(world: World) -> None:
+    world.place.now_send(PlaceBroken("Paper stopped answering.", may_have_sent=True))
+    world.place.now_look(Standing(state="unknown"))
+    cycle_id = await world.cycle()
+    row = await world.ledger.plan(
+        goal_id=world.goal_id, cycle_id=cycle_id, place_id="paper", account="Bee Channel", post=make_post(world.folder)
+    )
+    await world.sender.send_due()
+    world.clock.forward(minutes=6)
+    await world.sender.send_due()
+    world.clock.forward(hours=30)
+    world.place.now_look(LIVE)
+    row = await world.sender.settle_unknown(row.row_id, address="https://paper.example/1")
+    assert row.state == "live" and 1 in left_out_ages(row)
+    assert await world.after(minutes=61) == 0
+
+
+async def test_a_look_that_takes_too_long_leaves_the_reading_out(world: World) -> None:
+    row = await world.post()
+    look = world.readings._look
+
+    async def slow(row_id: str) -> Row:
+        found = await look(row_id)
+        world.clock.forward(minutes=5)
+        return found
+
+    world.readings._look = slow
+    assert await world.after(minutes=65) == 0
+    assert await world.records.readings(row.row_id) == []
+
+
+async def test_numbers_that_come_too_late_are_left_out(world: World) -> None:
+    row = await world.post()
+    numbers = world.place.numbers
+
+    async def slow(handle: str) -> Numbers:
+        world.clock.forward(minutes=5)
+        return await numbers(handle)
+
+    world.place.numbers = slow  # type: ignore[method-assign]
+    assert await world.after(minutes=65) == 0
+    assert await world.records.readings(row.row_id) == []
+
+
+async def test_a_goals_posts_keep_their_order_when_one_is_tried_again(world: World) -> None:
+    world.place.now_send(refused())
+    first = await world.ledger.plan(
+        goal_id=await goal_of(world), cycle_id=await world.cycle(), place_id="paper", account="Bee Channel",
+        post=make_post(world.folder),
+    )
+    await world.sender.send_due()
+    world.place.now_send(LIVE)
+    world.clock.forward(minutes=1)
+    second = await world.post()
+    world.clock.forward(minutes=1)
+    await world.sender.try_again(first.row_id)
+    assert [row.row_id for row in await world.records.of_goal(world.goal_id)] == [second.row_id, first.row_id]
+
+
+async def goal_of(world: World) -> str:
+    await world.cycle()
+    return world.goal_id
+
+
+async def test_an_address_that_another_post_has_is_refused(world: World) -> None:
+    there = await world.post(title="The first one")
+    world.place.now_send(PlaceBroken("Paper stopped answering.", may_have_sent=True))
+    world.place.now_look(Standing(state="unknown"))
+    row = await world.ledger.plan(
+        goal_id=world.goal_id, cycle_id=await world.cycle(), place_id="paper", account="Bee Channel",
+        post=make_post(world.folder),
+    )
+    await world.sender.send_due()
+    world.clock.forward(minutes=6)
+    await world.sender.send_due()
+    world.place.now_look(LIVE)
+    with pytest.raises(ValueError, match="address of another post of yours, “The first one”"):
+        await world.sender.settle_unknown(row.row_id, address="https://paper.example/1")
+    assert (await world.ledger.get(row.row_id)).state == "unknown"
+    assert there.handle == "1"
+    world.place.now_look(PlaceBroken("Paper is down."))  # then only the address can tell
+    with pytest.raises(ValueError, match="address of another post of yours"):
+        await world.sender.settle_unknown(row.row_id, address="https://paper.example/1")
+    await world.sender.settle_unknown(row.row_id, address="https://paper.example/2")
+    assert (await world.ledger.get(row.row_id)).handle == "2"

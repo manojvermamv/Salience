@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
-from typing import Protocol
+from typing import Literal, Protocol
 
 from salience.base.store import InMemoryBaseStore
 from salience.posting.contracts import Numbers
@@ -36,7 +36,7 @@ class KeptChoice:
 
     cycle_id: str
     number: int  # of the goal's videos, from 1
-    opening: Opening
+    opening: Opening | None  # None when nothing was tried about it
     pace: Pace | None  # None when the goal fixed it, so that nothing was tried
     why: str
     made_at: datetime
@@ -45,6 +45,8 @@ class KeptChoice:
     standing_at: datetime | None = None
 
 
+# What a choice is about. The rest of it is not kept, since nothing was tried there.
+Tries = tuple[Literal["opening", "pace"], ...]
 Choose = Callable[[Sequence[KeptChoice], int], Choice]
 
 
@@ -85,7 +87,7 @@ class PostRecords(Protocol):
         ...
 
     async def choose(
-        self, goal_id: str, cycle_id: str, choose: Choose, now: datetime, *, pace_is_fixed: bool = False
+        self, goal_id: str, cycle_id: str, choose: Choose, now: datetime, *, tries: Tries = ("opening", "pace")
     ) -> KeptChoice:
         """The choice for a cycle's video, made on the first call and the same ever after."""
         ...
@@ -169,14 +171,15 @@ class InMemoryPostRecords:
         return [numbers for _, numbers in sorted(found, key=lambda one: one[0])]
 
     async def choose(
-        self, goal_id: str, cycle_id: str, choose: Choose, now: datetime, *, pace_is_fixed: bool = False
+        self, goal_id: str, cycle_id: str, choose: Choose, now: datetime, *, tries: Tries = ("opening", "pace")
     ) -> KeptChoice:
         if cycle_id not in self._choices:
             history = [choice for goal, choice in self._choices.values() if goal == goal_id]
             number = len(history) + 1
             made = choose(history, number)
-            pace = None if pace_is_fixed else made.pace
-            self._choices[cycle_id] = goal_id, KeptChoice(cycle_id, number, made.opening, pace, made.why, now)
+            opening = made.opening if "opening" in tries else None
+            pace = made.pace if "pace" in tries else None
+            self._choices[cycle_id] = goal_id, KeptChoice(cycle_id, number, opening, pace, made.why, now)
         return self._choices[cycle_id][1]
 
     async def choices(self, goal_id: str) -> list[KeptChoice]:

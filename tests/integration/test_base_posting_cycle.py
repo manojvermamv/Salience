@@ -7,6 +7,8 @@ import asyncio
 import os
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from dataclasses import replace
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -19,14 +21,14 @@ from fastapi import FastAPI
 from salience.api.routes.watch import watch_router
 from salience.base.contracts import Actor, Approval, Cycle, GoalSpec
 from salience.base.runtime import BaseRuntime, posting_loop, postgres_runtime, run_forever
-from salience.base.store import InMemoryEvidence
+from salience.base.store import Conflict, InMemoryEvidence, utcnow
 from salience.base.studio import Studio, ToolBoard
-from salience.posting.contracts import Place
+from salience.posting.contracts import Place, Usable
 from salience.posting.ledger import Row
 from salience.posting.places.own_page import OwnPage
 from salience.posting.postgres import TABLES
 from salience.studio.files import StudioFiles
-from salience.studio.production import Line
+from salience.studio.production import Line, RedoShot
 from salience.studio.store import InMemoryStudioStore
 from salience.workflows.persistence import CanonicalJobStore
 from support.places import LIVE, ScriptedPlace, refused
@@ -44,7 +46,7 @@ OWN: dict[str, Any] = {"place_id": "own-page"}
 
 
 def own_page(folder: Path) -> OwnPage:
-    return OwnPage({"OWN_PAGE_DIR": str(folder), "OWN_PAGE_ADDRESS": "http://page"})
+    return OwnPage({"OWN_PAGE_DIR": str(folder), "OWN_PAGE_ADDRESS": "http://127.0.0.1"})
 
 
 async def until(what: Callable[[], Awaitable[bool]], seconds: float = 20.0) -> None:
@@ -95,7 +97,7 @@ async def test_an_unattended_goal_ends_with_its_video_on_the_own_page(tmp_path: 
         page = FastAPI()
         page.state.control_token = "t"
         page.include_router(watch_router(folder))
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=page), base_url="http://page") as browser:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=page), base_url="http://127.0.0.1") as browser:
             shown = await browser.get(post["address"])
             assert shown.status_code == 200 and "Made with AI" in shown.text and "by Ada Example" in shown.text
             assert (await browser.get(f"{post['address']}/video.mp4")).content[4:8] == b"ftyp"
@@ -299,3 +301,117 @@ async def test_the_migration_makes_the_table_that_the_ledger_writes_to() -> None
             connection.execute(statement)
         assert shape(connection, schema) == shape(connection, "public")
         connection.rollback()
+
+
+# --- The last check, in the transaction that begins a send
+
+
+async def due_now(runtime: BaseRuntime, row: Row) -> None:
+    """As if the row's time had come."""
+    assert runtime.posting is not None
+    now = utcnow()
+    await runtime.posting.ledger.change(
+        row.row_id, ("planned",), lambda one: replace(one, send_at=now, next_look_at=now)
+    )
+
+
+async def paper_to_come(installation: Installation, paper: ScriptedPlace) -> tuple[BaseRuntime, Cycle, Row]:
+    """A person allowed Paper for later. The cycle is held, and remembers nothing of its posts."""
+    # A place of its own, since a database that is kept can have posts of earlier runs that are due by now.
+    place_id = f"paper-{uuid4().hex[:8]}"
+    installation.places[place_id] = paper
+    runtime = installation.program_starts()
+    at = f"{utcnow() + timedelta(hours=12):%H:%M}"
+    wish = {"place_id": place_id, "who_can_see": "everyone", "at": at, "time_zone": "UTC"}
+    cycle = await allowed(runtime, await installation.start(runtime, wish))
+    (row,) = await rows(runtime, cycle)
+    data = {key: value for key, value in cycle.data.items() if key != "post_ids"}
+    held = await runtime.store.save_cycle(replace(cycle, state="held", data=data), [])  # type: ignore[arg-type]
+    return runtime, held, row
+
+
+@pytest.mark.parametrize("mode", ["sandbox_publish", "research_only"])
+async def test_the_database_lets_no_forbidden_post_begin(installation: Installation, mode: Any) -> None:
+    paper = ScriptedPlace()
+    runtime, cycle, row = await paper_to_come(installation, paper)
+    assert runtime.posting is not None
+    await runtime.store.set_mode(cycle.goal_id, mode, {})
+    await due_now(runtime, row)
+    await runtime.posting.sender.send_due()
+    assert paper.count("send") == 0 and (await rows(runtime, cycle))[0].state == "planned"
+    # The runner then finds the cycle by the ledger's rows.
+    await runtime.orchestrator.posts_moved(cycle.cycle_id)
+    after = await runtime.store.get_cycle(cycle.cycle_id)
+    assert (after.state, after.stage) == (
+        ("running", "publish_gate") if mode == "sandbox_publish" else ("ended_at_ceiling", "publication")
+    )
+
+
+async def test_the_database_lets_an_allowed_post_begin(installation: Installation) -> None:
+    paper = ScriptedPlace()
+    runtime, _, row = await paper_to_come(installation, paper)
+    assert runtime.posting is not None
+    await due_now(runtime, row)
+    await runtime.posting.sender.send_due()
+    assert paper.count("send") == 1
+
+
+async def test_a_mode_that_changes_while_a_place_is_checked_stops_the_send(installation: Installation) -> None:
+    paper = ScriptedPlace()
+    runtime, cycle, row = await paper_to_come(installation, paper)
+    assert runtime.posting is not None
+    check = paper.check
+
+    async def and_the_owner_changes_it() -> Usable:
+        await runtime.store.set_mode(cycle.goal_id, "sandbox_publish", {})
+        return await check()
+
+    paper.check = and_the_owner_changes_it  # type: ignore[method-assign]
+    await due_now(runtime, row)
+    await runtime.posting.sender.send_due()
+    assert paper.count("check") >= 1 and paper.count("send") == 0
+
+
+async def test_a_change_of_the_video_and_a_send_at_once_leave_one_of_them(installation: Installation) -> None:
+    for turn in range(6):
+        paper = ScriptedPlace()
+        runtime, cycle, row = await paper_to_come(installation, paper)
+        assert runtime.posting is not None
+        video = await installation.videos.get(cycle.data["production_id"])
+        await due_now(runtime, row)
+
+        async def later(seconds: float, work: Any) -> Any:
+            await asyncio.sleep(seconds)
+            return await work
+
+        change = runtime.orchestrator.change_video(
+            video.production_id, OWNER, expected_revision=video.revision, changes=[RedoShot(shot_id="shot-1")]
+        )
+        changed, _ = await asyncio.gather(
+            later(0.0, change), later(turn * 0.006, runtime.posting.sender.send_due()), return_exceptions=True
+        )
+        sent = paper.count("send")
+        refused_it = isinstance(changed, Conflict)
+        assert (sent, refused_it) in ((0, False), (1, True)), (turn, sent, changed)
+
+
+async def test_an_answer_never_sends_what_is_no_longer_allowed(installation: Installation) -> None:
+    paper = ScriptedPlace()
+    runtime, cycle, row = await paper_to_come(installation, paper)
+    posting = runtime.posting
+    assert posting is not None
+    sent_at = utcnow()
+    unknown = await posting.ledger.change(
+        row.row_id, ("planned",), lambda one: replace(one, state="unknown", sent_at=sent_at, next_look_at=None)
+    )
+    assert unknown is not None
+    await runtime.store.set_mode(cycle.goal_id, "sandbox_publish", {})
+
+    async def answer() -> None:
+        await posting.sender.settle_unknown(row.row_id, address=None, sent_at=unknown.sent_at)
+
+    async with beside(posting_loop(posting, 0.01)):
+        await runtime.orchestrator.send_again(unknown, OWNER, answer, is_answer=True)
+        await asyncio.sleep(0.5)
+    assert paper.count("send") == 0 and (await rows(runtime, cycle))[0].state == "planned"
+    assert (await runtime.store.get_cycle(cycle.cycle_id)).stage == "publish_gate"

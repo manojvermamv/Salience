@@ -70,8 +70,8 @@ def spend_rule(spec: GoalSpec, subject: Subject) -> str | None:
 
 
 def publish_rule(spec: GoalSpec, subject: Subject) -> str | None:
-    if is_about_posts(subject) and spec.mode == "sandbox_publish" and going_out.outside(subject):
-        return "Sandbox mode posts only to places on this computer."
+    if is_about_posts(subject) and (why_not := going_out.not_in_this_mode(spec, subject)) is not None:
+        return why_not
     return policy.publish_block_reason(spec)
 
 

@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from salience.api.dependencies import ControlPlane
+from salience.base import going_out
 from salience.base.approvals import ApprovalService, FixtureAIReviewer
 from salience.base.budgets import BudgetPort, InMemoryBudgets
 from salience.base.notifications import LogNotifier, Notifier, WebhookNotifier, deliver_pending
@@ -56,7 +57,7 @@ def in_memory_runtime(
     approvals = ApprovalService(store, ai=FixtureAIReviewer(), evidence=evidence, clock=clock)
     budgets = InMemoryBudgets(goal_budgets or {}, store=store, clock=clock)
     videos = studio.videos if studio is not None else None
-    ledger = InMemoryLedger(store, clock)
+    ledger = InMemoryLedger(store, clock, allows=going_out.allows)
     posting = Posting(
         places=places or {},
         ledger=ledger,
@@ -109,7 +110,7 @@ def postgres_runtime(
     approvals = ApprovalService(store, ai=FixtureAIReviewer(), evidence=evidence)
     budgets = PostgresBudgets(database_url)
     videos = studio.videos if studio is not None else None
-    ledger = PostgresLedger(database_url)
+    ledger = PostgresLedger(database_url, allows=going_out.allows)
     posting = Posting(
         places=places or {},
         ledger=ledger,

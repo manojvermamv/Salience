@@ -47,7 +47,9 @@ def upgrade() -> None:
             key_since TIMESTAMPTZ,
             sent_at TIMESTAMPTZ,
             delivered_at TIMESTAMPTZ,
+            not_yet_at TIMESTAMPTZ,
             live_at TIMESTAMPTZ,
+            seq BIGINT GENERATED ALWAYS AS IDENTITY,
             notes JSONB NOT NULL DEFAULT '{}'::jsonb,
             CONSTRAINT uq_base_posts_post UNIQUE (cycle_id, place_id, post_sha256)
         )
@@ -59,7 +61,7 @@ def upgrade() -> None:
     """)
     op.execute("CREATE INDEX ix_base_posts_due ON base_posts (next_look_at) WHERE next_look_at IS NOT NULL")
     op.execute("CREATE INDEX ix_base_posts_sent ON base_posts (place_id, sent_at)")
-    op.execute("CREATE INDEX ix_base_posts_goal ON base_posts (goal_id, planned_at)")
+    op.execute("CREATE INDEX ix_base_posts_goal ON base_posts (goal_id, seq)")
     # One row for each post and age. Until it was read it only holds the tries that failed.
     op.execute("""
         CREATE TABLE base_post_numbers (
@@ -75,7 +77,7 @@ def upgrade() -> None:
             CONSTRAINT ck_base_post_numbers_failed CHECK ((failures = 0) = (last_failed_at IS NULL))
         )
     """)
-    # `pace` is empty when the goal fixed it. `post_id` is the post whose numbers decide, and is empty while there is
+    # `opening` is empty when none was tried, and `pace` when the goal fixed it. `post_id` is the post whose numbers decide, and is empty while there is
     # none, or when the video turned out other than was chosen.
     op.execute("""
         CREATE TABLE base_choices (
@@ -83,7 +85,7 @@ def upgrade() -> None:
             goal_id UUID NOT NULL REFERENCES base_goals(id) ON DELETE RESTRICT,
             cycle_id UUID NOT NULL UNIQUE REFERENCES base_cycles(id) ON DELETE RESTRICT,
             number INTEGER NOT NULL CHECK (number >= 1),
-            opening TEXT NOT NULL CHECK (opening IN ('question', 'fact', 'scene')),
+            opening TEXT CHECK (opening IN ('question', 'fact', 'scene')),
             pace TEXT CHECK (pace IN ('calm', 'steady', 'brisk')),
             why TEXT NOT NULL,
             made_at TIMESTAMPTZ NOT NULL,
