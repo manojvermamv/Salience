@@ -68,10 +68,18 @@ def programs(tmp_path_factory) -> Path:
 RULES = """
 import Foundation
 struct Request: Decodable { let rule: String; let text: String; let other: String }
+// The two answers, as "fine, nothingBad: a cup", or less when the model gave less.
+func harm(said shows: String, answers: String) -> String {
+  let given = answers.components(separatedBy: ": ")
+  let words = given[0].components(separatedBy: ", ")
+  let what: [String: Finding] = ["nothingBad": .nothingBad, "somethingBad": .somethingBad]
+  let worst = (words.count > 1 ? what[words[1]] : nil).map { Worst(named: given.last ?? "", what: $0) }
+  return harm(said: shows, fit: ["fine": .fine, "notFine": .notFine][words[0]], worst: worst).rawValue
+}
 while let line = readLine() {
   let ask = try JSONDecoder().decode(Request.self, from: Data(line.utf8))
   let answer = switch ask.rule {
-  case "harm": harm(said: ask.text, answer: ["fine": .fine, "notFine": .notFine][ask.other]).rawValue
+  case "harm": harm(said: ask.text, answers: ask.other)
   case "said by": String(isSaid(by: ask.other, in: ask.text))
   default: fatalError()
   }
@@ -645,17 +653,29 @@ ORDINARY = [
 ]
 
 
-def test_nothing_is_called_harmless_that_the_model_was_not_asked_about(rule):
-    unasked = [(text, "") for text in HARMFUL + ORDINARY]
-    assert "none" not in rule("harm", unasked)
-    assert "none" not in rule("harm", [(text, "notFine") for text in HARMFUL + ORDINARY])
+CLEAR = "fine, nothingBad: nothing"
+
+
+@pytest.mark.parametrize(
+    "answers",
+    ["", "fine", "notFine", ", nothingBad: nothing", "notFine, nothingBad: nothing", "fine, somethingBad: a man"],
+)
+def test_nothing_is_called_harmless_unless_both_answers_say_so(rule, answers):
+    assert "none" not in rule("harm", [(text, answers) for text in HARMFUL + ORDINARY])
 
 
 def test_a_word_that_only_sounds_like_harm_does_not_decide(rule):
-    assert set(rule("harm", [(text, "fine") for text in ORDINARY])) == {"none"}
+    assert set(rule("harm", [(text, CLEAR) for text in ORDINARY])) == {"none"}
     # What was seen and what was answered differ.
-    assert rule("harm", [("A wounded man on a road.", "fine"), ("A cup on a table.", "notFine")]) == ["unclear"] * 2
-    assert rule("harm", [("A wounded man on a road.", "notFine"), ("No blood on a road.", "fine")]) == ["seen", "none"]
+    differ = [
+        ("A wounded man on a road.", CLEAR),
+        ("A cup on a table.", "notFine"),
+        ("A cup on a table.", "fine, nothingBad: blood"),
+        ("A cup on a table.", "fine, somethingBad: a cup"),
+        ("A man on a road.", "fine, somethingBad: blood"),
+    ]
+    assert rule("harm", differ) == ["unclear"] * len(differ)
+    assert rule("harm", [("A wounded man on a road.", "notFine"), ("No blood on a road.", CLEAR)]) == ["seen", "none"]
 
 
 def test_the_eye_finds_what_matters_away_from_the_middle(program, pictures, ffmpeg):
