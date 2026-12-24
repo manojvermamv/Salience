@@ -197,7 +197,7 @@ class FilmsHere:
             return []
         checks = tuple(check for check in own.checks if check.name not in _ONLY_TOLD)
         pieces = [
-            Verdict(True, "", piece.seconds, piece.start_seconds, piece.focus, checks=checks)
+            Verdict(True, "", piece.seconds, piece.start_seconds, piece.focus, piece.framing, checks=checks)
             for piece in own.stretches
         ]
         return [piece for piece in pieces if not overlaps(piece, shown)]

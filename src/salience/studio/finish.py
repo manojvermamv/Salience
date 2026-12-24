@@ -180,6 +180,7 @@ async def edit_list(step: Step, assembly: Assembly, folder: Path) -> EditList:
                     start_seconds=piece.start_seconds,
                     frames=frames,
                     focus=piece.focus,
+                    framing=piece.framing,
                     join=join,
                     join_frames=_JOIN_FRAMES[join],
                     proved=(piece.start_seconds, piece.start_seconds + piece.seconds),

@@ -63,7 +63,7 @@ async def test_a_film_is_looked_through_for_as_long_as_it_gives_pieces(
     found = await judged(tmp_path, monkeypatch, one)
     assert found.good and len(one.asked) == 33
     # After eight in a row that gave none it is given up, and after forty in any case.
-    one = Film([(4.0, {}), *[(4.0, doubt)] * 30])
+    one = Film([(4.0, {}), *[(4.0, NO)] * 30])
     found = await judged(tmp_path, monkeypatch, one)
     assert not found.good and len(one.asked) == 4 + 8
     monkeypatch.setattr(film, "_MOST_PICTURES", 20)

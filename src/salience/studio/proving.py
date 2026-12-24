@@ -24,14 +24,17 @@ from salience.studio.eyes import (
     overlay_check,
     prove,
 )
-from salience.studio.production import Production
+from salience.studio.production import Framing, Production
 from salience.studio.takes import Verdict
 
+MOVES_BY_ITSELF = "moves_by_itself"  # the name of a check
 AS_CROPPED = "as it is cropped for this video"
 _FPS = 30
 _WHOLE_WIDE = 640
 _WIDEST = 720  # of what the eye is shown, which it makes smaller itself
+SHOWN_WHOLE = "It is shown whole, over a dark copy of itself."
 _NEARLY_ALL = 0.98  # of the picture; what lies beyond that is no loss
+_MUCH_IS_LOST = 0.85  # when a video keeps less of it than this
 _OTHER_PLACE = 1 / 3  # of the part that is kept; so far apart, two of them show something else
 
 
@@ -58,6 +61,12 @@ class Wish:
     @property
     def is_cropped(self) -> bool:
         return min(self.kept) < _NEARLY_ALL
+
+    @property
+    def may_be_whole(self) -> bool:
+        """Whether its picture can be shown whole. One that nearly fits would have narrow bars, which look like a
+        mistake."""
+        return min(self.kept) < _MUCH_IS_LOST
 
     async def look(self, moment: float, focus: Focus | None = None) -> Seen:
         """What one picture of the clip shows. With a `focus`, what the part shows that the video keeps around it."""
@@ -86,37 +95,56 @@ async def prove_stretch(
     begin: float | None = None,
     crops: Crops | None = None,
     focus: Focus | None = None,
+    framing: Framing | None = None,
     is_again: bool = False,
 ) -> Verdict:
-    """Cut the stretch out and show it to the eye, as the video will show it. `measured` are the checks that it has
-    passed already, and `seen` what was seen in it before, by its moment. What is asked anew goes into `asked`,
-    beginning with the one at `begin`.
+    """Cut the stretch out and show it to the eye. `measured` are the checks that it has passed already, and `seen`
+    what was seen in it before, by its moment. What is asked anew goes into `asked`, beginning with the one at `begin`.
 
-    Where the video keeps only a part of the picture, that part decides. It is looked at around the place that the eye
-    names for the whole picture, and else around others, or only around `focus` when that is given. `crops` keeps what
-    was seen of the parts. The verdict has the focus that was judged, for the edit to use. With `is_again` the stretch
-    is a part of one whose whole picture was looked at.
+    Where the video keeps only a part of the picture, the stretch is proved as it will be cropped: around the place that
+    the eye names for the whole picture, or around `focus` when that is given. Where the crop loses what the whole
+    picture shows, it is proved as a whole, to be shown so. `framing` leaves no choice. `crops` keeps what was seen of
+    the parts. With `is_again` the stretch is a part of one whose whole picture was looked at.
 
-    The verdict has no `seconds` when something else than what it shows rules the stretch out.
+    The verdict has the focus and the framing that were judged, for the edit to use. It has no `seconds` when something
+    else than what it shows rules the stretch out.
     """
-    seen = seen or {}
-    if wish.is_cropped:
-        crops = crops if crops is not None else {}
-        whole = None if is_again else await _whole_picture(wish, start, length, measured, seen, asked, begin)
-        if isinstance(whole, Verdict):
-            return whole
-        looked = [*seen.values(), *(whole.seen if whole is not None else ())]
-        at, proof = await _best_part(wish, start, length, looked, begin, crops, focus)
-        if whole is not None and whole.overlay == "unclear" and proof.overlay == "none":
-            proof = replace(proof, overlay="unclear")
-        # Harm and doubt in any picture count, whichever part of it the video keeps. A crop that the eye would not judge
-        # is not in the proof when the stretch is a part of a longer one, but it is a doubt all the same.
-        in_crops = [one for (_, when), one in crops.items() if start <= when <= start + length]
-        return _judged(wish, start, length, measured, (*looked, *in_crops), proof, at)
-    part = await _cut_out(wish, start, length)
-    known = {moment: one for moment, one in seen.items() if one.judged}
-    proof = await _prove(wish, wish.path, start, length, clip=part, known=known, asked=asked, begin=begin)
-    return _judged(wish, start, length, measured, (*seen.values(), *proof.seen), proof, _middle_of(proof.seen))
+    whole, crops = dict(seen or {}), crops if crops is not None else {}
+    new: dict[float, Seen] = {}
+    try:
+        if wish.is_cropped and framing != "whole":
+            if not is_again:
+                first = await _whole_picture(wish, start, length, measured, whole, new, begin)
+                if isinstance(first, Verdict):
+                    return first
+                whole |= new
+            part = await _best_part(wish, start, length, whole, new, begin, crops, focus)
+            if part is not None:
+                at, proof = part
+                if not is_again and any(one.overlay == "unclear" for one in new.values()) and proof.overlay == "none":
+                    proof = replace(proof, overlay="unclear")
+                looked = [*whole.values(), *_inside(crops, start, length)]
+                return _judged(wish, start, length, measured, looked, proof, at, "fill")
+            harm = harm_check([*whole.values(), *_inside(crops, start, length)])
+            if harm.status == "not_checked" and not wish.step.a_person_decides:
+                return verdict_of((*measured, harm))  # more pictures would not rule it out
+        clip = await _cut_out(wish, start, length)
+        known = {moment: one for moment, one in whole.items() if one.judged}
+        start_with = begin if begin not in whole else None
+        proof = await _prove(wish, wish.path, start, length, clip=clip, known=known, asked=new, begin=start_with)
+        # Harm and doubt in any picture count, whichever way it is shown. A crop that the eye would not judge is not in
+        # the proof when the stretch is a part of a longer one, but it is a doubt all the same.
+        looked = [*whole.values(), *proof.seen, *_inside(crops, start, length)]
+        return _judged(
+            wish, start, length, measured, looked, proof, _middle_of(proof.seen), "whole" if wish.is_cropped else "fill"
+        )
+    finally:
+        if asked is not None:
+            asked |= new
+
+
+def _inside(crops: Crops, start: float, length: float) -> list[Seen]:
+    return [one for (_, when), one in crops.items() if start <= when <= start + length]
 
 
 async def _whole_picture(
@@ -127,49 +155,57 @@ async def _whole_picture(
     seen: Mapping[float, Seen],
     asked: dict[float, Seen] | None,
     begin: float | None,
-) -> Proof | Verdict | None:
-    """One look at the whole picture, with the whole clip. It tells whether the stretch is worth more, and where to
-    look. A verdict when it is not, and None when that is known already."""
+) -> Verdict | None:
+    """One look at the whole picture, with the whole clip, unless one is known. It tells whether the stretch is worth
+    more, and where to look. A verdict when it is not."""
     if any(one.shows_it for one in seen.values()):
         return None
     part, first = await _cut_out(wish, start, length), start + length / 2 if begin is None else begin
     proof = await _prove(wish, wish.path, start, length, clip=part, asked=asked, begin=first, only_begin=True)
-    found = _judged(wish, start, length, measured, (*seen.values(), *proof.seen), proof, None)
+    found = _judged(wish, start, length, measured, (*seen.values(), *proof.seen), proof, None, "fill")
     # Of a clip that a tool made the parts decide: one picture is no reason to have it made again.
     is_useless = begin is not None and not any(one.shows_it for one in proof.seen)
     is_still = wish.must_move and proof.motion is not None and proof.motion.by_itself < MOVES
-    return replace(found, seconds=None) if found.seconds is None or is_useless or is_still else proof
+    return replace(found, seconds=None) if found.seconds is None or is_useless or is_still else None
 
 
 async def _best_part(
     wish: Wish,
     start: float,
     length: float,
-    whole: Sequence[Seen],
+    whole: dict[float, Seen],
+    new: dict[float, Seen],
     begin: float | None,
     crops: Crops,
     focus: Focus | None,
-) -> tuple[Focus, Proof]:
-    """The focus that keeps the wanted thing in from end to end, or else the first that does so in the picture asked
-    first. With what was seen around it."""
+) -> tuple[Focus, Proof] | None:
+    """The focus around which to crop, with what was seen around it. None when the whole picture shows the wish where
+    the crop does not. `whole` are the whole pictures that are known, and one that is asked here goes into `new` too."""
     first = (start + length / 2 if begin is None else begin) - start
-    second_best: tuple[Focus, Proof] | None = None
-    for at in [focus] if focus is not None else _places_to_look(wish, _middle_of(whole)):
+    found: tuple[Focus, Proof] | None = None
+    for at in [focus] if focus is not None else _places_to_look(wish, whole.values()):
         known = {when - start: one for (place, when), one in crops.items() if place == at and one.judged}
         known = {when: one for when, one in known.items() if 0 <= when <= length}
         part = await _cut_out(wish, start, length, at)
-        new: dict[float, Seen] = {}
+        asked: dict[float, Seen] = {}
         proof = await _prove(
-            wish, part, 0, length, clip=part, known=known, asked=new, begin=None if known else first
+            wish, part, 0, length, clip=part, known=known, asked=asked, begin=None if known else first
         )
-        crops |= {(at, start + when): one for when, one in new.items()}
-        wrong = [when for when, one in sorted((known | new).items()) if one.is_wrong]
+        crops |= {(at, start + when): one for when, one in asked.items()}
+        wrong = [when for when, one in sorted((known | asked).items()) if one.is_wrong]
         if not wrong or any(one.is_harmful for one in proof.seen) or (wish.made_by is not None and proof.shows):
             return at, proof
-        if proof.seen[0].shows_it:
-            second_best = second_best or (at, proof)
-            first = wrong[0]  # where another place has to be better
-    return second_best or (at, proof)
+        if found is None or (proof.seen[0].shows_it and not found[1].seen[0].shows_it):
+            found = at, proof
+        if not proof.seen[0].shows_it:
+            continue
+        # Something else that fades in is wrong in the whole picture too. Then it is cut off, and the crop is right.
+        moment = start + wrong[0]
+        if moment not in whole:
+            whole[moment] = new[moment] = await wish.look(moment)
+        if whole[moment].is_wrong or whole[moment].is_harmful:
+            return at, proof
+    return None if wish.may_be_whole else found
 
 
 async def _prove(wish: Wish, path: Path, start: float, length: float, **asking: Any) -> Proof:
@@ -199,6 +235,7 @@ def _judged(
     looked: Sequence[Seen],
     proof: Proof,
     focus: Focus | None,
+    framing: Framing,
 ) -> Verdict:
     """`looked` is all that was seen of the stretch, whole or in part. Without a `focus` the proof is of the whole
     picture, though the video keeps a part."""
@@ -213,9 +250,13 @@ def _judged(
     # What is not asked of this clip is told as it is, and does not decide.
     needed_too = (motion,) if wish.must_move else ()
     only_told = (*(() if wish.must_move else (motion,)), lettering, *filmed)
-    shows = _shows_as_cropped(proof, wish) if wish.is_cropped and focus is not None else _shows(proof)
+    shows = _shows(proof)
+    if framing == "whole":
+        shows = shows.model_copy(update={"says": f"{shows.says} {SHOWN_WHOLE}"})
+    elif wish.is_cropped and focus is not None:
+        shows = _shows_as_cropped(proof, wish)
     result = verdict_of((*measured, shows, *needed_too, harm), told=only_told)
-    return replace(result, seconds=length, start_seconds=start, focus=focus)
+    return replace(result, seconds=length, start_seconds=start, focus=focus, framing=framing)
 
 
 def _middle_of(seen: Sequence[Seen]) -> Focus:
@@ -224,16 +265,17 @@ def _middle_of(seen: Sequence[Seen]) -> Focus:
     return sum(x for x, _ in good) / len(good), sum(y for _, y in good) / len(good)
 
 
-def _places_to_look(wish: Wish, hint: Focus) -> list[Focus]:
-    """Where to crop, the likeliest place first: around what the eye named, and then around the two nearest of the
-    middle and both ends that show something else. What is named is what catches the eye, and need not be what was
-    asked for."""
+def _places_to_look(wish: Wish, whole: Iterable[Seen]) -> list[Focus]:
+    """Where to crop: around what the eye named in the whole pictures, and around a second place when it named one that
+    is clearly another."""
+    named = [one.focus for one in whole if one.shows_it] or [(0.5, 0.5)]
     axis = 0 if wish.kept[0] <= wish.kept[1] else 1
     half = wish.kept[axis] / 2
-    first = round(min(max(half, hint[axis]), 1 - half), 4)
-    others = [round(place, 4) for place in (half, 0.5, 1 - half) if abs(place - first) >= _OTHER_PLACE * 2 * half]
-    places = [first, *sorted(others, key=lambda place: abs(place - first))[:2]]
-    return [(place, 0.5) if axis == 0 else (0.5, place) for place in places]
+    places = [round(min(max(half, focus[axis]), 1 - half), 4) for focus in named]
+    first = round(sum(places) / len(places), 4)
+    second = max(places, key=lambda place: abs(place - first))
+    found = [first, second] if abs(second - first) >= _OTHER_PLACE * 2 * half else [first]
+    return [(place, 0.5) if axis == 0 else (0.5, place) for place in found]
 
 
 async def _cut_out(wish: Wish, start: float, seconds: float, focus: Focus | None = None) -> Path:
@@ -295,7 +337,7 @@ def _moves(proof: Proof) -> Check:
         says = f"The part of its picture that moves by itself was measured as {share:.1%}."
         if status == "fail":
             says = f"{says[:-1]}, and at least {MOVES:.1%} is needed."
-    return Check.model_validate({"name": "moves_by_itself", "status": status, "says": says, "by": "eye"})
+    return Check.model_validate({"name": MOVES_BY_ITSELF, "status": status, "says": says, "by": "eye"})
 
 
 def verdict_of(checks: Sequence[Check], told: Sequence[Check] = ()) -> Verdict:

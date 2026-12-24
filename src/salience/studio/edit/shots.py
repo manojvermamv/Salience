@@ -39,6 +39,9 @@ _KEPT = re.compile(r"[0-9a-f]{64}-(\d+)-(\d+)-(\d+)-(\d+)-([0-9a-f]{64})\.mp4")
 HD_COLOURS = "setsar=1,setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709"
 
 
+_BLUR, _DARK = 0.05, 0.42  # of the copy behind a whole picture: a share of its width, and of its brightness
+
+
 @dataclass(frozen=True)
 class Cut:
     """A kept file and what is in it, in pictures: some to skip, spare ones, the shot's own, and spare ones again.
@@ -72,6 +75,7 @@ async def _cut_or_kept(
 ) -> Cut:
     decides = [_MADE_AS, shot.clip_sha256, round(shot.start_seconds * 1e6), shot.frames]
     decides += [round(place * 1e6) for place in shot.focus]
+    decides += [shot.framing] if shot.framing != "fill" else []  # cuts from before there were others stay valid
     recipe = hashlib.sha256(json.dumps([*decides, frame.width, frame.height, frame.fps]).encode()).hexdigest()
     kept = await asyncio.to_thread(_kept, cache, recipe)
     if kept is not None:
@@ -117,7 +121,8 @@ async def _cut(
     begins = max(0.0, shot.start_seconds - before / frame.fps)
     lines = await mend_lines(media, clip, shot.clip, begins, wanted / frame.fps)
     inputs, stretched = stretch(clip, shot.clip, begins, wanted, frame.fps, first=lines)
-    look = f"{stretched},{as_shown(clip, frame, shot.focus)},{SCENES}"
+    shown = as_shown(clip, frame, shot.focus) if shot.framing == "fill" else shown_whole(clip, frame)
+    look = f"{stretched},{shown},{SCENES}"
     hard = 120 + clip.facts.seconds + 30 * wanted / frame.fps
     save = ["-map", "0:V:0", "-vf", look, *_ENCODE, "-g", str(frame.fps), "-map_metadata", "-1", "-bitexact"]
     ran = await media.run(["-xerror", *inputs, *save, out], hard_seconds=hard, on_progress=on_progress)
@@ -135,6 +140,23 @@ def as_shown(clip: Track, frame: Frame, focus: tuple[float, float]) -> str:
     """The filters that make a clip's picture into the video's: its part, its size and its colours. The eye is shown
     what these make too, in a smaller frame, so that it judges what will be seen."""
     return f"{crop_at(clip.facts, frame, focus)},{sized(clip, frame.width, frame.height)}"
+
+
+def shown_whole(clip: Track, frame: Frame) -> str:
+    """The filters that show all of a clip's picture in the middle, over an enlarged, soft and dark copy of itself that
+    fills the frame. So nothing is lost, and nothing but the picture itself draws the eye."""
+    wide, high = kept_share(clip.facts, frame)  # what does not fit across makes it less high, and the other way round
+    width, height = 2 * round(frame.width * high / 2), 2 * round(frame.height * wide / 2)
+    # The copy is blurred while it is small, which takes a fraction of the time and looks the same.
+    small = Frame(max(2, 2 * round(frame.width / 16)), max(2, 2 * round(frame.height / 16)))
+    fills = f"crop='min(iw,ih*{frame.width}/{frame.height})':'min(ih,iw*{frame.height}/{frame.width})'"
+    soft = f"scale={small.width}:{small.height}:flags=area,gblur=sigma={_BLUR * small.width:.2f}"
+    dark = f"lutyuv=y=16+(val-16)*{_DARK}"
+    return (
+        f"{sized(clip, width, height)},split[front][copy];"
+        f"[copy]{fills},{soft},{dark},scale={frame.width}:{frame.height}:flags=bicubic,setsar=1[behind];"
+        f"[behind][front]overlay=(W-w)/2:(H-h)/2:format=yuv420,format=yuv420p,{HD_COLOURS}"
+    )
 
 
 def sized(clip: Track, width: int, height: int) -> str:

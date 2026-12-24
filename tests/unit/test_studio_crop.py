@@ -28,6 +28,11 @@ def wide(*scenes: tuple[float, dict[str, Any]], **more: Any) -> Film:
     return Film(list(scenes), size=WIDE, **more)
 
 
+def narrow(*scenes: tuple[float, dict[str, Any]]) -> Film:
+    """A film that nearly fits, so that it is cropped or not used, and never shown whole."""
+    return Film(list(scenes), size=(700, 1080))
+
+
 async def test_a_piece_is_judged_as_it_will_be_cropped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     one = wide((4.0, {}), (4.0, {}), (4.0, {}))
     found = await judged(tmp_path, monkeypatch, one)
@@ -50,35 +55,34 @@ async def test_a_film_of_the_videos_own_shape_costs_no_more(tmp_path: Path, monk
 
 
 @pytest.mark.parametrize("at", [0.2, 0.8])
-async def test_another_place_is_tried_when_the_wanted_thing_is_cropped_out(
+async def test_the_crop_is_where_the_eye_saw_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, at: float
 ) -> None:
-    one = wide(*[(4.0, {"stands_at": at})] * 3)
+    one = wide(*[(4.0, {"stands_at": at, "names": lambda _: at})] * 3)
     found = await judged(tmp_path, monkeypatch, one)
     assert found.good and all(abs(piece.focus[0] - at) < 0.158 for piece in found.pieces)
-    # A wrong place costs one picture, not four.
-    assert len(one.crops) <= 3 * (4 + 2)
+    assert len(one.crops) == 3 * 4 and found.pieces[0].framing == "fill"
 
 
 async def test_a_piece_that_no_place_keeps_fails_and_another_scene_is_tried(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     nowhere = {"stands_at": -1.0}
-    one = wide((4.0, {}), (4.0, nowhere), (4.0, {}), (4.0, {}))
+    one = narrow((4.0, {}), (4.0, nowhere), (4.0, {}), (4.0, {}))
     found = await judged(tmp_path, monkeypatch, one)
     assert found.good and [one.scene(piece.start_seconds) for piece in found.pieces] == [0, 2, 3]
-    refused = await judged(tmp_path, monkeypatch, wide((4.0, {}), (4.0, nowhere), (4.0, {})))
+    refused = await judged(tmp_path, monkeypatch, narrow((4.0, {}), (4.0, nowhere), (4.0, {})))
     assert not refused.good and "1 more scene shows it, but not in the part that this video keeps." in refused.reason
 
 
 async def test_it_stays_in_through_the_whole_piece(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Somebody walks out of the part that is kept. What is left of the piece ends with them still in it."""
     leaves = {"stands_at": lambda into: 0.5 if into < 3.2 else 0.95}
-    one = wide((4.9, leaves), (4.9, {}), (4.9, {}))
+    one = narrow((4.9, leaves), (4.9, {}), (4.9, {}))
     found = await judged(tmp_path, monkeypatch, one)
     assert found.good and found.pieces[0].start_seconds + found.pieces[0].seconds <= 3.2
     soon = {"stands_at": lambda into: 0.5 if 1.2 < into < 2.8 else 0.95}
-    assert not (await judged(tmp_path, monkeypatch, wide((4.0, soon), (4.0, {}), (4.0, {})))).good
+    assert not (await judged(tmp_path, monkeypatch, narrow((4.0, soon), (4.0, {}), (4.0, {})))).good
 
 
 @pytest.mark.parametrize(
@@ -106,7 +110,7 @@ async def test_what_the_whole_picture_shows_counts_as_before(
 
 async def test_pieces_that_touch_keep_one_place(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """An unbroken scene must not jump from one part of the picture to another in the middle."""
-    one = wide((12.0, {"stands_at": 0.75}))
+    one = wide((12.0, {"stands_at": 0.75, "names": lambda into: 0.7 + into / 100}))
     found = await judged(tmp_path, monkeypatch, one)
     assert found.good and found.pieces == () and found.focus is not None
     assert {across for at, across in one.crops if across == found.focus[0]} and abs(found.focus[0] - 0.75) < 0.158
@@ -115,9 +119,9 @@ async def test_pieces_that_touch_keep_one_place(tmp_path: Path, monkeypatch: pyt
 
 
 async def test_crops_count_as_pictures(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    one = wide(*[(4.0, {"stands_at": -1.0})] * 40)
+    one = narrow(*[(4.0, {"stands_at": -1.0})] * 40)
     found = await judged(tmp_path, monkeypatch, one)
-    assert not found.good and len(one.asked) == 3 and len(one.crops) == 9  # eight in vain, and the third scene to its end
+    assert not found.good and len(one.asked) + len(one.crops) == 40 and "No more than 40" in found.reason
 
 
 @pytest.mark.parametrize("spell", [(3.9, 4.9), (0, 0.9), (0, 1.3), (4.2, 4.9)])
@@ -136,16 +140,16 @@ async def test_a_crop_that_was_not_judged_stays_known_when_its_piece_is_cut_shor
 
 
 async def test_a_short_shot_is_judged_as_cropped_too(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    one = wide((4.6, {"stands_at": -1.0}), (4.6, {"stands_at": 0.8}), (4.6, NO))
+    one = wide((4.6, NO), (4.6, {"stands_at": 0.8, "names": lambda _: 0.8}), (4.6, NO))
     found = await judged(tmp_path, monkeypatch, one, seconds=4.0)
     assert found.good and found.focus is not None and abs(found.focus[0] - 0.8) < 0.158
     assert one.scene(found.start_seconds) == 1
 
 
 async def test_a_made_clip_is_judged_as_cropped_too(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    kept = await judged(tmp_path, monkeypatch, wide((6.3, {"stands_at": 0.2})), seconds=6.0, origin="generated")
+    kept = await judged(tmp_path, monkeypatch, wide((6.3, {"stands_at": 0.2, "names": lambda _: 0.2})), seconds=6.0, origin="generated")
     assert kept.good and kept.focus is not None and abs(kept.focus[0] - 0.2) < 0.158
-    lost = await judged(tmp_path, monkeypatch, wide((6.3, {"stands_at": -1.0})), seconds=6.0, origin="generated")
+    lost = await judged(tmp_path, monkeypatch, narrow((6.3, {"stands_at": -1.0})), seconds=6.0, origin="generated")
     assert not lost.good and check(lost, "shows_what_was_asked").status == "fail"
 
 

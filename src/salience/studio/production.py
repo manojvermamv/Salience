@@ -258,12 +258,20 @@ def recipe(production: Production, part: str) -> str:
 # --- What was tried
 
 
+Framing = Literal["fill", "whole"]
+
+
 class Piece(_Model):
-    """A stretch of a film that a shot shows. `focus` is what matters in the picture, from 0 to 1 across and down."""
+    """A stretch of a film that a shot shows. `focus` is what matters in the picture, from 0 to 1 across and down.
+
+    `framing` is how a picture of another shape than the video's is shown: "fill" cuts off what is too much around the
+    focus, and "whole" shows all of it over a dark and blurred copy of itself.
+    """
 
     start_seconds: float = Field(ge=0)
     seconds: float = Field(gt=0)
     focus: tuple[float, float] = (0.5, 0.5)
+    framing: Framing = "fill"
 
 
 class Take(_Model):
@@ -301,7 +309,7 @@ class Take(_Model):
     start_seconds: float = Field(default=0, ge=0)
     focus: tuple[float, float] | None = None  # what matters in the picture, from 0 to 1 across and down
     # Several stretches of its file, in the order of the film, which the edit puts one after the other. Empty for one
-    # alone, which the three above tell. Then `seconds` is all of them together, and the others are of the first.
+    # alone that fills the picture, which the three above tell. Then `seconds` is all of them together, and the others are of the first.
     pieces: tuple[Piece, ...] = ()
     words: tuple[WordTime, ...] = ()
     source: Source | None = None

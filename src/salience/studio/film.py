@@ -19,8 +19,8 @@ from salience.studio.contracts import Check
 from salience.studio.edit.measure import change, check_clip, looks
 from salience.studio.eyes import MOST_FOR_A_SHOT, NoMoreLooks, Seen, harm_check, other_than_asked
 from salience.studio.jobs import cut_to_a_sentence
-from salience.studio.production import Piece, is_a_doubt
-from salience.studio.proving import Crops, Focus, Wish, prove_stretch, verdict_of, wrong_with
+from salience.studio.production import Framing, Piece, is_a_doubt
+from salience.studio.proving import MOVES_BY_ITSELF, Crops, Focus, Wish, prove_stretch, verdict_of, wrong_with
 from salience.studio.takes import Verdict
 
 SHORTEST_PIECE, LONGEST_PIECE = 2.0, 5.0  # seconds
@@ -87,7 +87,7 @@ class Film:
         self._crops: Crops = {}  # and every one that was looked at as the video crops it
         self._good: list[Verdict] = list(kept)
         self._doubtful: list[Verdict] = []  # nothing else is wrong with them
-        self._in_vain = 0  # pictures since the last piece that did not show it, or not as it must be
+        self._in_vain = 0  # whole pictures since the last piece that did not show it, or not as it must be
         self._gives_up = ""  # why no more is looked at
         self._in_doubt: set[Stretch] = set()  # scenes that show it and were left out for a doubt about harm
         self._cut_off: set[Stretch] = set()  # scenes that show it, but not in the part that the video keeps
@@ -99,20 +99,30 @@ class Film:
         colours = await looks(wish.step.media, wish.path, [place.middle for place in self._left])
         self._looks = dict(zip(self._left, colours, strict=True))
         try:
-            # In a thread, since all places are compared with each other, and other work must go on.
-            while self._may_go_on() and (place := await asyncio.to_thread(self._next)) is not None:
-                self._left.remove(place)
-                await self._try(place)
+            while True:
+                # In a thread, since all places are compared with each other, and other work must go on.
+                while _seconds(self._good) < self._needed and self._may_go_on():
+                    if (place := await asyncio.to_thread(self._next)) is None:
+                        break
+                    self._left.remove(place)
+                    await self._try(place)
+                    if any(one.is_harmful for one in wish.looks.seen):
+                        return verdict_of([harm_check(wish.looks.seen)])
+                found = self._good if _seconds(self._good) >= self._needed else self._with_doubtful()
+                if _seconds(found) < self._needed:
+                    return self._not_enough()
+                if _are_alike(found):
+                    return self._put_together(found)
+                await self._show_whole(next(one for one in found if one.framing == "fill"))
                 if any(one.is_harmful for one in wish.looks.seen):
                     return verdict_of([harm_check(wish.looks.seen)])
-                if _seconds(self._good) >= self._needed:
-                    return self._put_together(self._good)
         except NoMoreLooks:
             self._gives_up = f"No more than {MOST_FOR_A_SHOT} are looked at for one shot, over all films."
             if any(one.is_harmful for one in wish.looks.seen):
                 return verdict_of([harm_check(wish.looks.seen)])
         both = self._with_doubtful()
-        return self._put_together(both) if _seconds(both) >= self._needed else self._not_enough()
+        is_done = _seconds(both) >= self._needed and _are_alike(both)
+        return self._put_together(both) if is_done else self._not_enough()
 
     def _with_doubtful(self) -> list[Verdict]:
         """Only a person can answer for those with a doubt, so no more of them come in than are needed."""
@@ -168,53 +178,96 @@ class Film:
 
     async def _try(self, place: _Place) -> None:
         """Prove the piece at a place, or what is left of it without something else that fades into it."""
-        before = len(self._wish.looks.seen)
-        beside = self._focus_beside(place)
-        if len(beside) > 1:
+        before, looked = len(self._seen), len(self._wish.looks.seen)
+        beside = self._beside(place)
+        focus = beside[0].focus if beside and self._wish.is_cropped else None
+        framing: Framing | None = None
+        if self._wish.may_be_whole:
+            # Once two pieces are shown whole all of them are, and one scene does not change its framing in the middle.
+            is_whole = sum(one.framing == "whole" for one in (*self._good, *self._doubtful)) > 1
+            if is_whole or any(one.framing == "whole" for one in beside) or len({one.focus for one in beside}) > 1:
+                framing, focus = "whole", None
+        elif self._wish.is_cropped and len({one.focus for one in beside}) > 1:
             return  # it would lead from one part of the picture to another within one scene
-        start, end = place.start, place.end
-        found: Verdict | None = await self._proved(place, start, end, next(iter(beside), None))
+        found = await self._cut_down(place, place.start, place.end, focus, framing)
+        if self._keep(found):
+            self._in_vain = 0
+            return
+        decides, new = self._wish.step.a_person_decides, list(self._seen.values())[before:]
+        wrong = sum(not self._wish.is_met_by(one) for one in new)
+        # What stands still was looked at in vain too. A doubt, or a crop that loses it, says nothing against the film.
+        is_still = found is not None and any(one.name == MOVES_BY_ITSELF for one in found.checks if one.status == "fail")
+        self._in_vain += max(wrong, int(is_still and len(self._wish.looks.seen) > looked))
+        if self._wish.is_cropped and self._answers.get(place) and (found is None or found.seconds is not None):
+            if decides or not any(one.is_doubtful for one in new):
+                # Scenes that look like this one are most likely framed like it too.
+                self._answers[place] = False
+                self._cut_off.add(place.scene)
+
+    async def _cut_down(
+        self,
+        place: _Place,
+        start: float,
+        end: float,
+        focus: Focus | None,
+        framing: Framing | None,
+        *,
+        is_again: bool = False,
+    ) -> Verdict | None:
+        """The verdict on a stretch, or on what is left of it without what is wrong at its edges. None when that is too
+        little."""
+        found = await self._proved(place, start, end, focus, framing, is_again=is_again)
         # Each new proof asks about pictures that nobody saw before, so there can be something wrong in them too.
-        while found is not None and found.seconds is not None:
-            focus = found.focus if self._wish.is_cropped else None
+        while found.seconds is not None:
+            focus = found.focus if self._wish.is_cropped and found.framing == "fill" else None
             rest = await self._without_what_is_wrong(start, end, focus)
             if rest is None:
                 break
             start, end = rest
-            is_enough = end - start >= SHORTEST_PIECE
-            found = await self._proved(place, start, end, focus, is_again=True) if is_enough else None
-        decides, new = self._wish.step.a_person_decides, self._wish.looks.seen[before:]
+            if end - start < SHORTEST_PIECE:
+                return None
+            found = await self._proved(
+                place, start, end, focus, "whole" if found.framing == "whole" else None, is_again=True
+            )
+        return found
+
+    def _keep(self, found: Verdict | None) -> bool:
+        """Whether it is a piece, and be it one that only a person can answer for."""
         if found is not None and found.good:
             self._good.append(found)
-        elif found is not None and decides and is_a_doubt(found.checks, found.reason):
+        elif found is not None and self._wish.step.a_person_decides and is_a_doubt(found.checks, found.reason):
             self._doubtful.append(found)
         else:
-            if new:
-                passed = sum(self._wish.is_met_by(one) and (decides or not one.is_doubtful) for one in new)
-                self._in_vain += max(1, len(new) - passed)
-            if self._wish.is_cropped and self._answers.get(place) and (found is None or found.seconds is not None):
-                # Scenes that look like this one are most likely framed like it too.
-                self._answers[place] = False
-                self._cut_off.add(place.scene)
-            return
-        self._in_vain = 0
+            return False
+        return True
 
-    def _focus_beside(self, place: _Place) -> set[Focus]:
-        """Which part of the picture the pieces keep that this one goes on from, or leads to."""
-        if not self._wish.is_cropped:
-            return set()
-        return {
-            one.focus
+    async def _show_whole(self, one: Verdict) -> None:
+        """Prove a piece as a whole that was proved as it is cropped, since the others are shown whole. What the crop
+        cut off was not looked at yet, but for one picture."""
+        start, end = one.start_seconds, one.start_seconds + (one.seconds or 0)
+        self._good = [other for other in self._good if other is not one]
+        self._doubtful = [other for other in self._doubtful if other is not one]
+        place = _Place(start, end, (start, end))
+        self._keep(await self._cut_down(place, start, end, None, "whole", is_again=True))
+
+    def _beside(self, place: _Place) -> list[Verdict]:
+        """The pieces that this one goes on from, or leads to."""
+        return [
+            one
             for one in (*self._good, *self._doubtful)
-            if one.focus is not None
-            and (
-                abs(one.start_seconds - place.end) < _TOUCHING_SECONDS
-                or abs(one.start_seconds + (one.seconds or 0) - place.start) < _TOUCHING_SECONDS
-            )
-        }
+            if abs(one.start_seconds - place.end) < _TOUCHING_SECONDS
+            or abs(one.start_seconds + (one.seconds or 0) - place.start) < _TOUCHING_SECONDS
+        ]
 
     async def _proved(
-        self, place: _Place, start: float, end: float, focus: Focus | None, *, is_again: bool = False
+        self,
+        place: _Place,
+        start: float,
+        end: float,
+        focus: Focus | None,
+        framing: Framing | None,
+        *,
+        is_again: bool = False,
     ) -> Verdict:
         wish, length = self._wish, end - start
         measured = await check_clip(
@@ -229,7 +282,7 @@ class Film:
             return verdict_of(wrong)
         # The first question is about the picture in the middle, and the clip itself goes with it. So one answer tells
         # whether anything else about this place is worth asking.
-        begin = place.middle if place.middle not in self._seen else None
+        begin = place.middle if place.middle not in self._seen and not is_again else None
         found = await prove_stretch(
             wish,
             start,
@@ -240,8 +293,11 @@ class Film:
             begin=begin,
             crops=self._crops,
             focus=focus,
+            framing=framing,
             is_again=is_again,
         )
+        if place not in self._looks:
+            return found  # it was a piece already
         first = self._seen[place.middle]
         self._answers[place] = first.shows_it and not (wish.must_be_filmed and first.made == "drawn")
         # Doubt says nothing against the scenes that look like this one.
@@ -307,7 +363,7 @@ class Film:
             reason=next((one.reason for one in found if one.reason), ""),
             seconds=_seconds(found),
             focus=pieces[0].focus,
-            pieces=pieces if len(pieces) > 1 else (),
+            pieces=pieces if len(pieces) > 1 or pieces[0].framing == "whole" else (),
             checks=(*checks, _check("pieces", "pass", says)),
         )
 
@@ -351,12 +407,33 @@ def _places(scene: Stretch) -> list[_Place]:
     return [_Place(start + at * each, start + (at + 1) * each, scene) for at in range(count)]
 
 
+def _are_alike(found: Sequence[Verdict]) -> bool:
+    """Whether a shot of these pieces does not jump back and forth. One that is shown whole may stand among others that
+    fill the picture, but more of them may not, and none that goes on from another."""
+    whole = [one for one in found if one.framing == "whole"]
+    if not whole or len(whole) == len(found):
+        return True
+    ends = [(one.start_seconds, one.start_seconds + (one.seconds or 0)) for one in found if one.framing == "fill"]
+    touches = [
+        abs(one.start_seconds - end) < _TOUCHING_SECONDS
+        or abs(one.start_seconds + (one.seconds or 0) - start) < _TOUCHING_SECONDS
+        for one in whole
+        for start, end in ends
+    ]
+    return len(whole) == 1 and not any(touches)
+
+
 def _joined(found: Sequence[Verdict]) -> tuple[Piece, ...]:
     """The pieces in the order of the film. Those that touch are one, which keeps to one part of the picture. Where the
     video crops them, they were proved at the same."""
     pieces: list[Piece] = []
     for one in found:
-        piece = Piece(start_seconds=one.start_seconds, seconds=one.seconds or 0, focus=one.focus or (0.5, 0.5))
+        piece = Piece(
+            start_seconds=one.start_seconds,
+            seconds=one.seconds or 0,
+            focus=one.focus or (0.5, 0.5),
+            framing=one.framing,
+        )
         before = pieces[-1] if pieces else None
         ends = before.start_seconds + before.seconds if before else 0.0
         if before is None or abs(piece.start_seconds - ends) >= _TOUCHING_SECONDS:
@@ -369,7 +446,7 @@ def _joined(found: Sequence[Verdict]) -> tuple[Piece, ...]:
         middle = [
             (a * before.seconds + b * piece.seconds) / whole for a, b in zip(before.focus, piece.focus, strict=True)
         ]
-        pieces[-1] = Piece(start_seconds=before.start_seconds, seconds=whole, focus=(middle[0], middle[1]))
+        pieces[-1] = before.model_copy(update={"seconds": whole, "focus": (middle[0], middle[1])})
     return tuple(pieces)
 
 

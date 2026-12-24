@@ -85,12 +85,16 @@ async def judged(
         into = moment - begins
         is_early = into < says.get("fades_in", 0) or into > says.get("is_shown_until", 99)
         is_early = is_early or any(from_ <= into < to for from_, to in says.get("wrong_at", ()))
-        ours = ("wrong_at", "fades_in", "is_shown_until", "look", "by_itself", "stands_at", "in_crop")
+        ours = ("names", "after_the_first", "wrong_at", "fades_in", "is_shown_until", "look", "by_itself", "stands_at", "in_crop")
         told = NO if is_early else {name: value for name, value in says.items() if name not in ours}
         if across is not None and not is_early:
             place = says.get("stands_at", across)
             place = place(into) if callable(place) else place
             told = {**(told if abs(place - across) < 0.158 else NO), **says.get("in_crop", {})}
+        if across is None and "names" in says:
+            told["focus"] = (says["names"](into), 0.5)
+        if across is None and "after_the_first" in says and sum(one.scene(at) == one.scene(moment) for at in one.asked) > 1:
+            told |= says["after_the_first"]
         if across is not None and one.scene(moment) == 0:
             if sum(one.scene(at) == 0 for at, _ in one.crops) == one.not_judged:
                 one.refused.append(moment)

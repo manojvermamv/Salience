@@ -22,7 +22,7 @@ from salience.studio.jobs import (
     until_it_ends,
 )
 from salience.studio.money import NotEnoughLeft
-from salience.studio.production import FROM_HERE, Piece, Production, Take, current_take, recipe
+from salience.studio.production import FROM_HERE, Framing, Piece, Production, Take, current_take, recipe
 from salience.studio.store import Ending
 
 TRIES = 3  # takes for one wish, before a person is asked
@@ -37,6 +37,7 @@ class Verdict:
     seconds: float | None = None
     start_seconds: float = 0
     focus: tuple[float, float] | None = None
+    framing: Framing = "fill"  # of a single stretch; each of the `pieces` has its own
     pieces: tuple[Piece, ...] = ()
     words: tuple[WordTime, ...] = ()
     checks: tuple[Check, ...] = ()

@@ -31,6 +31,7 @@ class CutShot:
     start_seconds: float
     frames: int
     focus: tuple[float, float] = (0.5, 0.5)
+    framing: Literal["fill", "whole"] = "fill"  # whether the picture is cropped, or shown whole over a dark copy
     join: Literal["cut", "crossfade", "dip"] = "cut"
     join_frames: int = 0
     # From when to when the clip was looked at and found good. A crossfade shows nothing beyond it. None for all of it.

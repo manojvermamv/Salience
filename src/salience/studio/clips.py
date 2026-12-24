@@ -26,6 +26,7 @@ from salience.studio.jobs import part_name
 from salience.studio.orders import SPARE_SECONDS
 from salience.studio.production import (
     NOBODY_IS_HARMED,
+    Piece,
     Production,
     Take,
     current_take,
@@ -33,7 +34,7 @@ from salience.studio.production import (
     recipe,
     shot_part,
 )
-from salience.studio.proving import AS_CROPPED, Crops, Wish, prove_stretch, verdict_of, wrong_with
+from salience.studio.proving import AS_CROPPED, SHOWN_WHOLE, Crops, Wish, prove_stretch, verdict_of, wrong_with
 from salience.studio.takes import Verdict
 
 ELSEWHERE = "Another shot of this video already shows this footage."
@@ -107,8 +108,18 @@ async def _judged(
     )
     if wish.is_cropped:
         # What was proved before the crop was looked at may not have the wanted thing in it.
-        kept = [one for one in kept if any(AS_CROPPED in check.says for check in one.checks)]
+        known = (AS_CROPPED, SHOWN_WHOLE)
+        kept = [one for one in kept if any(text in check.says for check in one.checks for text in known)]
     found = await _found(wish, order.seconds - SPARE_SECONDS, taken, kept)
+    if found.framing == "whole" and not found.pieces and found.seconds:
+        # How it is shown is told of each piece, so also of the only one.
+        only = Piece(
+            start_seconds=found.start_seconds,
+            seconds=found.seconds,
+            focus=found.focus or (0.5, 0.5),
+            framing="whole",
+        )
+        found = replace(found, pieces=(only,))
     # An eye that is changed later may say otherwise.
     was_looked_at = bool(wish.looks.seen) or any(check.by == "eye" for check in found.checks)
     return replace(found, checks=(*found.checks, looked_at_by(step, video))) if was_looked_at else found
@@ -154,6 +165,7 @@ async def _one_stretch(wish: Wish, needed: float, scenes: Sequence[tuple[float, 
     before: dict[float, Seen] = {}
     failed: Verdict | None = None
     crops: Crops = {}
+    asked: dict[float, Seen] = {}  # whole pictures beside those of the search
     for left in reversed(range(_STRETCHES)):
         if search is not None:
             found = await search.best()
@@ -170,10 +182,11 @@ async def _one_stretch(wish: Wish, needed: float, scenes: Sequence[tuple[float, 
             step.media, wish.path, start_seconds=start, seconds=length, needs_motion=wish.must_move
         )
         before = search.inside(start, length) if search is not None else {}
+        before |= {moment: one for moment, one in asked.items() if start <= moment <= start + length}
         seen_wrong = wrong_with(before.values(), wish.must_be_filmed, may_be_doubtful=step.a_person_decides)
         checks = (*measured, *seen_wrong)
         if all(check.status == "pass" for check in checks):
-            failed = await prove_stretch(wish, start, length, measured=checks, seen=before, crops=crops)
+            failed = await prove_stretch(wish, start, length, measured=checks, seen=before, asked=asked, crops=crops)
             is_harmless = all(check.status == "pass" for check in failed.checks if check.name == NOBODY_IS_HARMED)
             # In another stretch the wanted thing may stay in when it is cropped.
             if failed.good or not wish.is_cropped or not is_harmless:
