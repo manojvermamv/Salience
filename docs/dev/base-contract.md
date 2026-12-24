@@ -188,7 +188,7 @@ On a stack with tools that make videos (`STUDIO_TOOLS`, [below](#tools-that-make
 
 **Allowed.** The create request shows what is about to be made, and exactly that is made: `lines` (words, speaker, tool), `shots` (`what`, `seconds`, `tool`), `music`, `price_micros` (one take of everything), `most_micros` (the most that all of it can cost, with every further try and every tool that `may_step_in`), `notes`, and the checked claims that are `not_told`. `how` says in sentences what else decides the result: shape, look, pace, voices, people and music for the whole video, and camera, people, join and note for each shot. A yes allows `most_micros` and no more. A plan whose one take of everything is above what is left is refused with both amounts.
 
-**Only a person can allow what costs money,** in every mode. When `most_micros` is above zero the create gate waits for one, and says so: "Waiting for a person to allow the video to be made, because it costs money: at most $0.60." It is looked at once more before the run that pays is started; without a person's yes on record the cycle is held, and resuming it asks. The owner can [allow it ahead of time](#allowing-ahead-of-time). A plan that costs nothing goes on as the mode says, so an unattended goal with free tools never waits here.
+**Only a person can allow what costs money,** in every mode. When `most_micros` is above zero the create gate waits for one, and says so: "Waiting for a person to allow the video to be made, because it costs money: at most $0.60." It is looked at once more before the run that pays is started; without a person's yes on record the cycle is held, and resuming it asks. The owner can [allow it ahead of time](#allowing-ahead-of-time). The same holds for a goal without a video whose creative step has money: its cost is only known when it is done, so its whole limit is what is asked about. An earlier yes counts again, for example when a held cycle is resumed, only while nothing came in between: no later request, however it ended, no change of the goal's settings or of what is allowed ahead, and no stop. A plan that costs nothing goes on as the mode says, so an unattended goal with free tools never waits here.
 
 **Made.** The creative step makes it from that plan and that revision. `video_sha256` is the finished file, and it is only there when every required check passed. With a spending limit of zero only free tools are used, and a video is really made.
 
@@ -269,7 +269,9 @@ The first of the goal's places that gives a fair number decides, by its value at
 - An automatic try repeats nothing that was paid, posted or finished, and asks no question that was answered.
 
 - Stopping a goal or ending a cycle cancels open requests, starts no further stage, and asks a running research, creative or publication run to stop. A creative or publication run checks for that between its own stages, so a provider call already under way finishes its current stage first; unused reservations are then released. The timeline says "The creative step was asked to stop." and never claims the run stopped. `GET /status` lists it until it has.
-- If the request to stop cannot be sent, the cycle still stops, the error is logged, and the timeline says "The creative step could not be asked to stop; it may still be running." (or "The research step ...", "The publishing step ..."). `GET /status` lists it the same way until the run reads as ended. Stopping again (ending the cycle, stopping its goal or stop-all) asks again, and the timeline gets a line for each try. A request that went out is not repeated, so pressing more often adds nothing.
+- If the request to stop cannot be sent, the cycle still stops, the error is logged, and the timeline says "The creative step could not be asked to stop; it may still be running." (or "The research step ...", "The publishing step ..."). `GET /status` lists it the same way until the run reads as ended. Stopping again (ending the cycle, stopping its goal or stop-all) asks again, and the timeline gets a line for each try. A request that went out is not repeated in the first 10 minutes, so pressing more often adds nothing.
+- A run can be lost, for example when Temporal's data was set back. Stopping again after 10 minutes looks for it. Only when Temporal itself says that no such run is going, and the run is older than a minute, does it count as ended, and the timeline says "The run of the research step was lost: the program that runs the steps does not know it any more, so it has stopped." A run of the older publication step is never ended this way, since its post may be out.
+- Stopping a goal takes back everything that was [allowed ahead of time](#allowing-ahead-of-time) for it, in the same step, and the answer says so in `permissions_ended`. Starting it again does not bring it back.
 - Stopping a goal ends every unfinished cycle of it, held ones included, and closes their budgets at once.
 - A research run asked to stop gives up what it is reading: the program that checks the sources, or searches the articles for claims, is ended, usually within a few seconds, nothing it was given is stored, and the run ends as `cancelled`. In between, the research stage in progress finishes, which takes moments, and no other starts, so evidence or a claim it was recording stays. A worker that is killed outright cannot end that program. The run still ends as `cancelled`, about 10 seconds later or once a worker is back, and the status goes quiet, but the program goes on until it ends by itself; its answer is not used. What the checking program costs, if anything, is in no budget.
 - Stopping relies on one API process running the background runner. Steps on a cycle are serialised by a lock inside that process, so a stop waits for a step already under way; a runner in a second process could start a step the stop never waits for.
@@ -306,7 +308,7 @@ Only research is begun anew, since it costs nothing and has asked nobody. The ne
 
 The times are kept in the database, so a restart changes nothing. The owner can always resume (up to three times per stage; automatic tries do not count) or end the cycle. `content base status` counts held cycles by cause in `held_by_cause`.
 
-- A stage still running 15 minutes after it started (but not [a video's run](#videos)) is held with "The <step> step has not finished after 15 minutes." (research is then tried again by itself). The run is asked to stop first, and the timeline says so as it does for a stop. A step whose earlier run is still going cannot be resumed; if it never stops, end the cycle and start a new one. If the earlier run has succeeded by then, resuming uses its result; otherwise it starts the step again under a new attempt.
+- A stage still running 15 minutes after it started (but not [a video's run](#videos)) is held with "The <step> step has not finished after 15 minutes." (research is then tried again by itself). The run is asked to stop first, and the timeline says so as it does for a stop. While that run does not stop, research waits 1, 4, 15 and then 40 minutes before it looks and asks again; after that its owner is told once what to do. A step whose earlier run is still going cannot be resumed; if it never stops, end the cycle and start a new one. If the earlier run has succeeded by then, resuming uses its result; otherwise it starts the step again under a new attempt.
 - A research run that ran out of time is held with "The research step did not finish: it took too long." When its worker died or hung on the last of its three tries, the line is "The research step did not finish: its worker stopped responding."
 - Research that found nothing while a feed or search failed is held with that failure, for example "The research step did not finish: source request failed with HTTP 403." When other feeds gave sources, research goes on with those and the worker's log names the one that failed; the timeline does not.
 - When the database or Temporal cannot be reached three rounds in a row, the cycle is put aside with "The database or the program that runs the steps could not be reached." and looked at again as `passing`.
@@ -322,8 +324,14 @@ A goal with `every` (`1h` to `720h`, or `1d` to `31d`) starts its cycles by itse
 content base goal every GOAL_ID 1d --at 09:00 --time-zone Europe/Berlin --month-limit-micros 20000000
 content base goal pause GOAL_ID      # start none for now; what has started goes on
 content base goal unpause GOAL_ID
+content base goal every GOAL_ID 2d                 # the rest stays as it was
+content base goal every GOAL_ID 2d --no-month-limit
 content base goal every GOAL_ID never
 ```
+
+Only what you name changes, and `timetable` in the answer says how it reads now, with the limit that stands. Only `--no-month-limit` (`month_limit_micros: null` in the API) takes the limit away. A time of day goes when you give hours.
+
+Days with a time of day are days of the goal's zone, so a change of the clock neither adds a start nor moves one.
 
 - One cycle at a time: while an earlier one is not finished, a time is left out. So is one that was missed by more than an hour, as when the computer slept. Missed times are never caught up. `last_starts` says what became of each.
 - `month_limit_micros` is the most that its cycles may cost in a month. When it does not cover another cycle, none starts until the next month. The owner is told once, and the timetable goes on by itself.
@@ -339,7 +347,7 @@ It looks only at what is on record, and plain code decides ([checks.py](../../sr
 | Gate | It says yes when | Otherwise |
 | --- | --- | --- |
 | `evidence` | each claim has its exact words, and no source that was compared contradicts it. Disputed claims, and those that only a person may keep, are taken out before | without a claim judge a person is asked |
-| `create` | every part has a tool, all of them are free, and the plan says so | what costs is for a person; a plan that does not fit is held |
+| `create` | every part has a tool, and it can cost nothing now: all of them are free, or it is a dry run | what costs is for a person; a plan that does not fit is held |
 | `publish` | every required check of this very file passed, its rights are known, and every place can take it | what goes outside is for a person, and so is a video with a clip from a film in which harm was seen, or in which it could not be ruled out, also on your own page; a failed check holds the cycle, so the finished video is kept |
 
 A yes is recorded as decided by `checks`, and its reason names what it rests on. A no never ends a cycle; only a person's does. The offline fixture has nothing to look at: its sources have no text and its packages are stand-ins. There a stand-in says yes to everything, recorded as `ai:no-checks`.
@@ -357,7 +365,7 @@ content base take-back PERMISSION_ID
 
 It answers a request only when the reviewer above would say yes too, the cycle costs no more than `--most-micros` with everything its video has cost before, and for publishing every place of the request is named. It is recorded as decided by `allowed ahead by owner`. Each request counts as one use, however often it comes. 90 days are the most.
 
-It ends when it is used up, when its time is over, when it is taken back, when a newer one is given for the same gate, and when the goal's settings change. It is asked again in the very step that begins the paid run or the send. So a post that waits for its time is not sent once the permission has ended; a person is asked instead. A paid run that has begun goes on; stop the cycle to end it. A request that waits already is not answered by a new permission. Claims cannot be allowed ahead.
+It ends when it is used up, when its time is over, when it is taken back, when a newer one is given for the same gate, when the goal's settings change, and when the goal is stopped. A stopped goal can be allowed nothing. It is asked again in the very step that begins the paid run or the send. So a post that waits for its time is not sent once the permission has ended; a person is asked instead. A paid run that has begun goes on; stop the cycle to end it. A request that waits already is not answered by a new permission. Claims cannot be allowed ahead.
 
 ## The record
 
@@ -367,6 +375,8 @@ Each decision, each start of something paid or public, what came of it, each per
 content base record check --workspace-id WORKSPACE_ID
 content base record check --workspace-id WORKSPACE_ID --seq 41 --sha256 HASH
 ```
+
+A workspace without goals is a 404, so a mistyped id never reads as a record that fits. When requests were answered and no entry is there at all, the answer is that the whole record is missing.
 
 The first says which entry was changed, removed or added. Whoever can write to the whole database could write the chain anew, and only something noted outside shows that: the API's log names each new entry with its number and hash ("Record of workspace ...: entry 41 is ..."), and each notification carries the newest one in `detail.record`. Give such a pair to the second form.
 
@@ -381,9 +391,9 @@ The record holds chosen fields and never keys. Free takes, posts that were only 
 3. closes those cycles' budgets at once;
 4. sends one notification: "Everything in this workspace was stopped by owner: <reason>."
 
-Each goal is handled on its own, so one failure does not leave the rest running; failures are listed as plain sentences. A second call stops nothing more and reports zeros; it only asks again the runs that could not be asked to stop before. A workspace id with no goals (for example a program or goal id pasted by mistake) is refused with 404 "This workspace has no goals. Check the workspace id." by both this route and `/status`, so a wrong id never reads as all quiet. Each ended cycle's timeline says "The owner stopped everything in this workspace: <reason>."
+Each goal is handled on its own, so one failure does not leave the rest running; failures are listed as plain sentences. A second call stops nothing more and reports zeros; it only asks again the runs that could not be asked to stop before, or were asked more than 10 minutes ago and have not ended. It also asks runs that go on although their cycle ended in another way. A workspace id with no goals (for example a program or goal id pasted by mistake) is refused with 404 "This workspace has no goals. Check the workspace id." by both this route and `/status`, so a wrong id never reads as all quiet. Each ended cycle's timeline says "The owner stopped everything in this workspace: <reason>."
 
-The response is `{"stopped": {"goals_stopped", "cycles_stopped", "failures", "work"}, "status": ...}`. `work` says for each piece of work what became of it: `stopped`; `cannot_stop`, which goes on or has not confirmed its end, with `may_cost_micros`; or `already_out`, a post that others can see, with its `address` and the command that takes it down. The `status` part is what `GET /v1/base/status?workspace_id=...` (owner or reviewer) returns:
+The response is `{"stopped": {"goals_stopped", "cycles_stopped", "failures", "work", "permissions_ended"}, "status": ...}`. `work` says for each piece of work what became of it: `stopped`; `cannot_stop`, which goes on or has not confirmed its end, with `may_cost_micros`; or `already_out`, a post that others can see, with its `address` and the command that takes it down. The `status` part is what `GET /v1/base/status?workspace_id=...` (owner or reviewer) returns:
 
 | Field | Meaning |
 | --- | --- |
@@ -393,8 +403,8 @@ The response is `{"stopped": {"goals_stopped", "cycles_stopped", "failures", "wo
 | `spent_today_micros` | spend committed by the workspace's cycle budgets opened since midnight UTC |
 | `waiting_on_person` | requests waiting for a person |
 | `held_by_cause` | held cycles by [cause](#when-a-step-cannot-go-on); `needs_owner` is what waits for you |
-| `work` | what stopped cycles still have going, and for a day what they have cost |
-| `all_quiet` | true only when every worker has confirmed: `working` is empty, no paid job is going or unknown, and no post is on its way or unknown |
+| `work` | what still goes on of cycles that are over, however they ended: runs, and paid jobs that are not done or whose cost nobody knows. For stopped cycles also what they have cost, for a day |
+| `all_quiet` | true only when every worker has confirmed: `working` is empty, no run and no paid job goes on or is unknown in any cycle, whatever its state, and no post is on its way or unknown |
 
 A stopped cycle stays in `working` until its run reports an end, however long that takes. A held cycle whose run was asked to stop says so while the run may still be going, for example "Held: The creative step has not finished after 15 minutes; asked to stop 3 minutes ago." A run whose state cannot be read counts as still running.
 
@@ -420,7 +430,7 @@ All routes are under `/v1/base` and take `Authorization: Bearer <token>`.
 | `POST /goals/{id}/stop` | owner | stop the goal and all its unfinished cycles, held ones included |
 | `POST /goals/{id}/start` | owner | let a stopped goal start cycles again |
 | `POST /goals/{id}/cycles` | owner | start a cycle |
-| `POST /goals/{id}/timetable` | owner | [start cycles by itself](#timetable): `{"every", "at", "time_zone", "month_limit_micros"}`; `every: null` ends it |
+| `POST /goals/{id}/timetable` | owner | [start cycles by itself](#timetable): `{"every", "at", "time_zone", "month_limit_micros"}`, each only when it changes; `every: null` ends it |
 | `POST /goals/{id}/timetable/pause`, `/unpause` | owner | pause the timetable, or let it go on from now |
 | `POST /goals/{id}/permissions` | owner | [allow a step ahead of time](#allowing-ahead-of-time): `{"gate", "most_micros", "uses", "until", "places"}` |
 | `GET /goals/{id}/permissions` | any | what was allowed ahead of time, newest first |
