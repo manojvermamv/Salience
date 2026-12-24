@@ -3,6 +3,7 @@
 import hashlib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal, TypeVar
 from urllib.parse import quote
@@ -13,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 from salience.base.contracts import (
     ApprovalStatus,
     ApproverKind,
+    Cause,
     CycleState,
     Gate,
     GoalFields,
@@ -32,6 +34,48 @@ class GoalView(_View):
     goal_id: str
     spec: dict[str, Any]
     stopped: bool
+    next_start_at: str | None = None  # with a timetable that is not paused
+    timetable_paused_reason: str | None = None
+    timetable: str = ""  # how it reads now, with the limit for a month that stands
+    last_starts: list[dict[str, Any]] = Field(default_factory=list)  # oldest first, with why one was left out
+
+
+class StoppedGoalView(GoalView):
+    permissions_ended: str = ""  # what is no longer allowed ahead of time, as a sentence
+
+
+class PermissionView(_View):
+    """What the owner allowed ahead of time. It is only used while it `stands` and the goal is as it was."""
+
+    permission_id: str
+    goal_id: str
+    gate: Gate
+    most_micros: int
+    uses: int
+    used: int
+    until: str
+    places: list[str] = Field(default_factory=list)
+    given_by: str
+    given_at: str
+    taken_back_at: str | None = None
+    stands: bool
+
+
+class RecordCheckView(_View):
+    fits: bool
+    says: str
+    newest: dict[str, Any] | None = None  # `seq` and `sha256` of the newest entry, to be noted outside the database
+    broken: dict[str, Any] | None = None  # the first entry that does not fit
+
+
+class WorkView(_View):
+    """One piece of work and what a stop did to it."""
+
+    what: str
+    state: Literal["stopped", "cannot_stop", "already_out"]
+    may_cost_micros: int = 0
+    address: str | None = None
+    says: str
 
 
 class TimelineEntry(_View):
@@ -49,6 +93,9 @@ class CycleSummaryView(_View):
     state: CycleState
     stage: Stage
     pending_approval_id: str | None = None
+    hold_cause: Cause | None = None
+    retry_at: str | None = None  # when a held cycle is looked at again by itself
+    answers: list[str] = Field(default_factory=list)  # the commands that a held cycle waits for from its owner
     outputs: dict[str, str] = Field(default_factory=dict)
 
 
@@ -137,6 +184,8 @@ class StopAllResult(_View):
     goals_stopped: int
     cycles_stopped: int
     failures: list[str] = Field(default_factory=list)
+    work: list[WorkView] = Field(default_factory=list)
+    permissions_ended: str = ""
 
 
 class WorkingCycle(_View):
@@ -224,6 +273,8 @@ class StatusView(_View):
     all_quiet: bool = False
     posts: list[LivePostView] = Field(default_factory=list)
     posts_note: str | None = None
+    held_by_cause: dict[str, int] = Field(default_factory=dict)
+    work: list[WorkView] = Field(default_factory=list)
 
 
 class StopAllView(_View):
@@ -304,6 +355,7 @@ _NOT_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.UnsupportedProtocol
 
 T = TypeVar("T")
 _GOAL: TypeAdapter[GoalView] = TypeAdapter(GoalView)
+_STOPPED_GOAL: TypeAdapter[StoppedGoalView] = TypeAdapter(StoppedGoalView)
 _GOALS: TypeAdapter[list[GoalView]] = TypeAdapter(list[GoalView])
 _CYCLE: TypeAdapter[CycleView] = TypeAdapter(CycleView)
 _CYCLE_SUMMARIES: TypeAdapter[list[CycleSummaryView]] = TypeAdapter(list[CycleSummaryView])
@@ -321,6 +373,9 @@ _PLACES: TypeAdapter[list[PlaceView]] = TypeAdapter(list[PlaceView])
 _POST: TypeAdapter[PostedView] = TypeAdapter(PostedView)
 _POSTS: TypeAdapter[list[PostedView]] = TypeAdapter(list[PostedView])
 _LEARNED: TypeAdapter[LearnedView] = TypeAdapter(LearnedView)
+_PERMISSION: TypeAdapter[PermissionView] = TypeAdapter(PermissionView)
+_PERMISSIONS: TypeAdapter[list[PermissionView]] = TypeAdapter(list[PermissionView])
+_RECORD_CHECK: TypeAdapter[RecordCheckView] = TypeAdapter(RecordCheckView)
 _REVIEWER: TypeAdapter[ReviewerView] = TypeAdapter(ReviewerView)
 
 
@@ -395,11 +450,64 @@ class BaseClient:
             body["overrides"] = dict(overrides)
         return _parse(self._request("POST", f"/goals/{_segment(goal_id)}/mode", body=body), _GOAL)
 
-    def stop_goal(self, goal_id: str) -> GoalView:
-        return _parse(self._request("POST", f"/goals/{_segment(goal_id)}/stop"), _GOAL)
+    def stop_goal(self, goal_id: str) -> StoppedGoalView:
+        return _parse(self._request("POST", f"/goals/{_segment(goal_id)}/stop"), _STOPPED_GOAL)
 
     def start_goal(self, goal_id: str) -> GoalView:
         return _parse(self._request("POST", f"/goals/{_segment(goal_id)}/start"), _GOAL)
+
+    def set_timetable(
+        self,
+        goal_id: str,
+        every: str | None,
+        *,
+        at: str | None = None,
+        time_zone: str | None = None,
+        month_limit_micros: int | None = None,
+        no_month_limit: bool = False,
+    ) -> GoalView:
+        """Start a cycle by itself every so many hours or days, or with None no more. What is not given stays as it is;
+        the month's limit is only taken away with `no_month_limit`."""
+        given = {"at": at, "time_zone": time_zone, "month_limit_micros": month_limit_micros}
+        body: dict[str, Any] = {"every": every, **{name: value for name, value in given.items() if value is not None}}
+        if no_month_limit:
+            body["month_limit_micros"] = None
+        return _parse(self._request("POST", f"/goals/{_segment(goal_id)}/timetable", body=body), _GOAL)
+
+    def pause_timetable(self, goal_id: str) -> GoalView:
+        return _parse(self._request("POST", f"/goals/{_segment(goal_id)}/timetable/pause"), _GOAL)
+
+    def unpause_timetable(self, goal_id: str) -> GoalView:
+        return _parse(self._request("POST", f"/goals/{_segment(goal_id)}/timetable/unpause"), _GOAL)
+
+    def allow(
+        self,
+        goal_id: str,
+        gate: Literal["create", "publish"],
+        *,
+        uses: int,
+        until: datetime,
+        most_micros: int | None = None,
+        places: Sequence[str] = (),
+    ) -> PermissionView:
+        """Allow making a video, or posting to these places, from now on without being asked, within these limits."""
+        body = {
+            "gate": gate, "uses": uses, "until": until.isoformat(), "most_micros": most_micros, "places": list(places)
+        }
+        return _parse(self._request("POST", f"/goals/{_segment(goal_id)}/permissions", body=body), _PERMISSION)
+
+    def allowed(self, goal_id: str) -> list[PermissionView]:
+        return _parse(self._request("GET", f"/goals/{_segment(goal_id)}/permissions"), _PERMISSIONS)
+
+    def take_back(self, permission_id: str) -> PermissionView:
+        return _parse(self._request("POST", f"/permissions/{_segment(permission_id)}/take-back"), _PERMISSION)
+
+    def check_record(self, workspace_id: str, *, seq: int | None = None, sha256: str | None = None) -> RecordCheckView:
+        """Whether the record is as it was written. `seq` and `sha256` are an entry as you noted it before."""
+        params = {"workspace_id": workspace_id}
+        params.update({"seq": str(seq)} if seq is not None else {})
+        params.update({"sha256": sha256} if sha256 is not None else {})
+        return _parse(self._request("GET", "/record/check", params=params, timeout=120), _RECORD_CHECK)
 
     def start_cycle(self, goal_id: str) -> CycleView:
         return _parse(self._request("POST", f"/goals/{_segment(goal_id)}/cycles"), _CYCLE)

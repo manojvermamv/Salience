@@ -16,11 +16,13 @@ from datetime import datetime, timedelta
 from typing import Literal, Protocol
 from uuid import uuid4
 
-from salience.base.contracts import GoalSpec
-from salience.base.store import NotFound, utcnow
+from salience.base.contracts import Goal, GoalSpec
+from salience.base.record import Note
+from salience.base.store import InMemoryBaseStore, NotFound, utcnow
 from salience.base.timetable import dollars, in_utc
 
 PermittedGate = Literal["create", "publish"]
+BY_PERMISSION = "allowed ahead by owner"  # who decided a request that a permission answered
 LONGEST = timedelta(days=90)
 _CLOCKS_DIFFER = timedelta(minutes=5)
 _MOST_USES, _MOST_MICROS = 2**31 - 1, 2**63 - 1  # what the columns hold
@@ -91,6 +93,11 @@ class Permission:
             return False
         return now < min(self.until, self.given_at + LONGEST)
 
+    def was_of_use(self) -> bool:
+        """Whether one more request could have used it until it was taken back."""
+        ended = self.taken_back_at
+        return ended is not None and self.used < self.uses and replace(self, taken_back_at=None).stands(ended)
+
 
 def goal_digest(spec: GoalSpec) -> str:
     """Every setting of the goal but its timetable.
@@ -140,6 +147,28 @@ def refusal(
     if gate == "publish" and not set(places) <= set(permission.places):
         return "This would go to a place that was not allowed ahead of time."
     return None
+
+
+@dataclass(frozen=True)
+class Ahead:
+    """The permission that a request was answered with, as it is at this moment. A yes that rests on one counts only while
+    this does: it is asked for anew each time, and never kept."""
+
+    permission: Permission
+    goal_sha256: str  # of the goal as it is now
+    now: datetime
+
+    def covers(self, gate: PermittedGate, price_micros: int, places: Sequence[str] = ()) -> bool:
+        why_not = refusal(
+            self.permission,
+            gate=gate,
+            price_micros=price_micros,
+            places=places,
+            goal_sha256=self.goal_sha256,
+            now=self.now,
+            counted=True,
+        )
+        return why_not is None
 
 
 def new_permission(
@@ -221,6 +250,20 @@ class PermissionStore(Protocol):
         """
         ...
 
+    async def use_on(
+        self, goal: Goal, gate: PermittedGate, request_id: str, *, price_micros: int, places: Sequence[str]
+    ) -> Permission | str | None:
+        """Answer one request with the permission that the goal has for this gate now, counting it as one use.
+
+        None: it has none. A sentence: it does not cover this, and nothing was counted. In one step with a look at the
+        goal as it is stored, so that neither a change of the goal nor another request comes in between.
+        """
+        ...
+
+    async def behind(self, request_id: str) -> Permission | None:
+        """The permission that this request was counted for, as it is now."""
+        ...
+
     async def take_back(self, permission_id: str) -> Permission:
         """End it now. Doing it again changes nothing. Raises NotFound when there is none."""
         ...
@@ -230,11 +273,45 @@ class PermissionStore(Protocol):
         ...
 
 
+def require_started(goal: Goal) -> None:
+    if goal.stopped:
+        raise ValueError("This goal is stopped. Start it again before you allow something ahead of time.")
+
+
+def ended_sentence(gates: Sequence[str]) -> str:
+    """What the answer of a stop says about permissions; empty when it ended none."""
+    if not gates:
+        return ""
+    steps = [words for gate, words in _STEP.items() if gate in gates]
+    ended = f"What was allowed ahead of time for {' and '.join(steps)} was taken back."
+    return f"{ended} Starting a goal again does not bring it back."
+
+
+def of_permission(permission: Permission, who: str) -> Note:
+    """What the record says when one is given or taken back."""
+    step = _STEP[permission.gate]
+    if permission.taken_back_at is not None:
+        says = f"What was allowed ahead of time for {step} was taken back."
+    else:
+        says = (
+            f"Allowed ahead of time: {step}, at most {permission.uses} times, for up to "
+            f"{dollars(permission.most_micros)} in one cycle, until {permission.until:%Y-%m-%d %H:%M} UTC."
+        )
+    detail = {
+        "permission_id": permission.permission_id, "goal_id": permission.goal_id, "gate": permission.gate,
+        "most_micros": permission.most_micros, "uses": permission.uses, "used": permission.used,
+        "until": permission.until.isoformat(), "places": list(permission.places),
+    }
+    return Note("permission", who, says, detail)
+
+
 class InMemoryPermissions:
     """No method gives way to another between reading and writing, so concurrent callers cannot both succeed."""
 
-    def __init__(self, clock: Callable[[], datetime] = utcnow) -> None:
+    def __init__(self, clock: Callable[[], datetime] = utcnow, store: InMemoryBaseStore | None = None) -> None:
+        """`store` has the record that each one is written into."""
         self._clock = clock
+        self._store = store
         self._kept: dict[str, Permission] = {}
         self._requests: dict[str, set[str]] = {}
 
@@ -250,6 +327,8 @@ class InMemoryPermissions:
         goal_sha256: str,
         given_by: str,
     ) -> Permission:
+        if self._store is not None:
+            require_started(await self._store.get_goal(goal_id))
         given = new_permission(
             goal_id=goal_id,
             gate=gate,
@@ -265,7 +344,15 @@ class InMemoryPermissions:
             if (earlier.goal_id, earlier.gate, earlier.taken_back_at) == (goal_id, gate, None):
                 self._put(replace(earlier, taken_back_at=given.given_at))
         self._requests[given.permission_id] = set()
+        await self._tell(given, given_by)
         return self._put(given)
+
+    async def _tell(self, permission: Permission, who: str) -> None:
+        if self._store is not None:
+            goal = await self._store.get_goal(permission.goal_id)
+            self._store.record.add(goal.spec.workspace_id, of_permission(permission, who))
+            if permission.gate == "create":
+                self._store.terms_change(permission.goal_id)
 
     def _put(self, permission: Permission) -> Permission:
         self._kept[permission.permission_id] = permission
@@ -287,13 +374,57 @@ class InMemoryPermissions:
         self._put(replace(permission, used=len(requests)))
         return True
 
+    async def use_on(
+        self, goal: Goal, gate: PermittedGate, request_id: str, *, price_micros: int, places: Sequence[str]
+    ) -> Permission | str | None:
+        standing = next(
+            (one for one in self._kept.values() if (one.goal_id, one.gate, one.taken_back_at) == (goal.goal_id, gate, None)),
+            None,
+        )
+        if standing is None:
+            return None
+        why_not = refusal(
+            standing,
+            gate=gate,
+            price_micros=price_micros,
+            places=places,
+            goal_sha256=goal_digest(goal.spec),
+            now=self._clock(),
+            counted=request_id in self._requests[standing.permission_id],
+        )
+        if why_not is not None:
+            return why_not
+        await self.use(standing.permission_id, request_id)  # it gives way to nothing
+        return self._kept[standing.permission_id]
+
+    async def behind(self, request_id: str) -> Permission | None:
+        return self.behind_now(request_id)
+
+    def behind_now(self, request_id: str) -> Permission | None:
+        used = (one for one, requests in self._requests.items() if request_id in requests)
+        return next((self._kept[one] for one in used), None)
+
+    def end_all(self, goal_id: str) -> tuple[str, ...]:
+        """End every permission of a goal that is changed or stopped, and give the gates of those that were still of
+        use. Only these are told. The others end too, since a request that they answered may not have begun yet."""
+        now = in_utc(self._clock())
+        open_ones = [one for one in self._kept.values() if one.goal_id == goal_id and one.taken_back_at is None]
+        ended = [self._put(replace(one, taken_back_at=now)) for one in open_ones]
+        told = [one for one in ended if one.was_of_use()]
+        for one in told:
+            if self._store is not None:
+                self._store.note(goal_id, of_permission(one, "owner"))
+        return tuple(one.gate for one in told)
+
     async def take_back(self, permission_id: str) -> Permission:
         permission = self._kept.get(permission_id)
         if permission is None:
             raise NotFound(permission_id)
         if permission.taken_back_at is not None:
             return permission
-        return self._put(replace(permission, taken_back_at=in_utc(self._clock())))
+        taken_back = self._put(replace(permission, taken_back_at=in_utc(self._clock())))
+        await self._tell(taken_back, "owner")
+        return taken_back
 
     async def of_goal(self, goal_id: str) -> list[Permission]:
         return [permission for permission in self._kept.values() if permission.goal_id == goal_id]

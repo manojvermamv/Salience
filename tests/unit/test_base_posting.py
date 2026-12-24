@@ -148,7 +148,7 @@ def test_only_a_person_lets_a_post_leave_this_computer() -> None:
     assert going_out.who_is_asked("auto", own) == "auto"
     assert going_out.who_is_asked("person", own) == "person"
     assert going_out.who_is_asked("auto", both) == "person"
-    for nobody in ("ai:fixture-approver", "rule:publish_rule", "system", None):
+    for nobody in ("ai:no-checks", "rule:publish_rule", "system", None):
         assert not going_out.is_enough(approval(both, nobody), "auto")
         assert going_out.is_enough(approval(own, nobody), "auto") and not going_out.is_enough(approval(own, nobody), "person")
     for person in ("owner", "reviewer:ana"):
@@ -263,7 +263,7 @@ async def test_in_an_automated_mode_what_goes_outside_waits_for_a_person(tmp_pat
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("by", ["ai:fixture-approver", "rule:publish_rule", "system"])
+@pytest.mark.parametrize("by", ["ai:no-checks", "rule:publish_rule", "system"])
 async def test_a_yes_that_no_person_gave_sends_nothing_outside(tmp_path: Path, by: str) -> None:
     env, _, paper = two(tmp_path)
     cycle = await env.start("autonomous", [PAPER])
@@ -306,7 +306,8 @@ async def test_a_problem_at_the_gate_holds_the_cycle_and_asks_nobody(tmp_path: P
     cycle = await to_the_gate(env, "approval", ["own-page", PAPER])
     assert (cycle.state, cycle.stage) == ("held", "publish_gate")
     assert await env.last(cycle) == (
-        "Paper no longer accepts the connection. Connect it again. Nothing was posted. Resume the cycle to check again."
+        "Paper no longer accepts the connection. Connect it again. Nothing was posted. This is looked at every 5 "
+        "minutes, and once it is mended the cycle goes on by itself."
     )
     assert await env.requests(cycle) == []
     for _ in range(5):  # as often as it takes, since looking starts nothing
@@ -380,7 +381,8 @@ async def test_without_places_set_up_a_goal_with_places_says_so(tmp_path: Path) 
     assert cycle.state == "held" and "“own-page” is not set up on this installation" in await env.last(cycle)
     env.orch._posting = None
     assert await env.last(await env.start()) == (
-        "No place to post is set up on this installation. Set POSTING_PLACES, start it again and resume the cycle."
+        "No place to post is set up on this installation. Set POSTING_PLACES and start it again. This is "
+        "looked at every 5 minutes, and once it is mended the cycle goes on by itself."
     )
 
 

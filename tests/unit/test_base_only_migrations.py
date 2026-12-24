@@ -244,7 +244,7 @@ def _require_base_only(
 def test_every_migration_after_0067_is_base_only() -> None:
     migrations = _migrations()
     parents = {revision: parent for revision, (parent, _source) in migrations.items()}
-    assert {"0068_base_safety", "0069_base_studio", "0070_base_posts"} <= set(migrations) - _frozen_lineage(parents)
+    assert {"0068_base_safety", "0069_base_studio", "0070_base_posts", "0071_base_steady"} <= set(migrations) - _frozen_lineage(parents)
 
     _require_base_only(migrations)
 
@@ -257,8 +257,8 @@ def _probe_migration(upgrade: str, *, imports: str = "from alembic import op") -
     return (
         '"""Probe a base-only migration."""\n\n'
         f"{imports}\n\n\n"
-        'revision = "0071_probe"\n'
-        'down_revision = "0070_base_posts"\n'
+        'revision = "0072_probe"\n'
+        'down_revision = "0071_base_steady"\n'
         "branch_labels = None\n"
         "depends_on = None\n"
         "base_only = True\n\n\n"
@@ -270,13 +270,13 @@ def _probe_migration(upgrade: str, *, imports: str = "from alembic import op") -
 
 
 def _with_probe(source: str) -> dict[str, tuple[str | None, str]]:
-    return _migrations() | {"0071_probe": ("0070_base_posts", source)}
+    return _migrations() | {"0072_probe": ("0071_base_steady", source)}
 
 
 def test_fence_accepts_a_plain_base_only_probe() -> None:
     probe = _probe_migration('op.execute("CREATE TABLE base_probe (id UUID PRIMARY KEY)")')
 
-    _require_base_only(_with_probe(probe), BASE_ONLY_MIGRATIONS | {"0071_probe"})
+    _require_base_only(_with_probe(probe), BASE_ONLY_MIGRATIONS | {"0072_probe"})
 
 
 def test_fence_accepts_references_to_base_and_listed_tables_only() -> None:
@@ -287,7 +287,7 @@ def test_fence_accepts_references_to_base_and_listed_tables_only() -> None:
         'cycle_id UUID REFERENCES base_cycles(id))")'
     )
 
-    _require_base_only(_with_probe(probe), BASE_ONLY_MIGRATIONS | {"0071_probe"})
+    _require_base_only(_with_probe(probe), BASE_ONLY_MIGRATIONS | {"0072_probe"})
     assert _sql_problems("CREATE TABLE base_x (a UUID REFERENCES publication_attempts(id))") == [
         "refers to publication_attempts"
     ]
@@ -353,7 +353,7 @@ def test_fence_refuses_sql_it_cannot_prove_base_only(upgrade: str, imports: str 
     assert _fence_problems(probe)
 
     with pytest.raises(AssertionError, match=FENCE_MESSAGE):
-        _require_base_only(_with_probe(probe), BASE_ONLY_MIGRATIONS | {"0071_probe"})
+        _require_base_only(_with_probe(probe), BASE_ONLY_MIGRATIONS | {"0072_probe"})
 
 
 def test_fence_reads_targets_outside_the_base_tables() -> None:
@@ -362,6 +362,7 @@ def test_fence_reads_targets_outside_the_base_tables() -> None:
     assert _fence_problems(migrations["0068_base_safety"][1]) == []
     assert _fence_problems(migrations["0069_base_studio"][1]) == []
     assert _fence_problems(migrations["0070_base_posts"][1]) == []
+    assert _fence_problems(migrations["0071_base_steady"][1]) == []
     assert _sql_problems("ALTER TABLE publication_attempts ADD COLUMN x int") == [
         "touches publication_attempts"
     ]
@@ -379,13 +380,14 @@ def test_frozen_head_for() -> None:
     parents: dict[str, str | None] = {
         revision: parent for revision, (parent, _source) in _migrations().items()
     }
-    parents["0071_other"] = "0070_base_posts"
+    parents["0072_other"] = "0071_base_steady"
 
     assert frozen_head_for("0067_base_contract", parents) == "0067_base_contract"
     assert frozen_head_for("0068_base_safety", parents) == "0067_base_contract"
     assert frozen_head_for("0069_base_studio", parents) == "0067_base_contract"
     assert frozen_head_for("0070_base_posts", parents) == "0067_base_contract"
-    assert frozen_head_for("0071_other", parents) is None
+    assert frozen_head_for("0071_base_steady", parents) == "0067_base_contract"
+    assert frozen_head_for("0072_other", parents) is None
     assert frozen_head_for("0066_avatar_inventory", parents) == "0066_avatar_inventory"
 
 
@@ -395,4 +397,5 @@ def test_frozen_head_for_leaves_unknown_lineage_and_refuses_loops() -> None:
     assert frozen_head_for("0068_base_safety", BASE_ONLY_PARENTS) == FROZEN_HEAD
     assert frozen_head_for("0069_base_studio", BASE_ONLY_PARENTS) == FROZEN_HEAD
     assert frozen_head_for("0070_base_posts", BASE_ONLY_PARENTS) == FROZEN_HEAD
+    assert frozen_head_for("0071_base_steady", BASE_ONLY_PARENTS) == FROZEN_HEAD
     assert frozen_head_for("0068_base_safety", {"0068_base_safety": "0068_base_safety"}) is None

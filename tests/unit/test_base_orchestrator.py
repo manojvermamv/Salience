@@ -9,15 +9,17 @@ from typing import Any
 import pytest
 from temporalio.service import RPCError, RPCStatusCode
 
-from salience.base.approvals import AIVerdict, ApprovalService, FixtureAIReviewer, spend_rule
+from salience.base.approvals import AIVerdict, ApprovalService, NoChecksReviewer, spend_rule
 from salience.base.budgets import InMemoryBudgets
 from salience.base.contracts import Actor, Cycle, GoalSpec, PublishTarget
 from salience.base.orchestrator import Orchestrator
 from salience.base.panic import PanicService
+from salience.base.permissions import BY_PERMISSION
 from salience.base.store import Conflict, CycleLimitReached, InMemoryBaseStore, InMemoryEvidence
 from salience.intelligence.checked_brief import BRIEF_NOT_FOUND, CheckedBriefUnavailable, issue_checked_brief
 from salience.intelligence.video_intent import VideoIntent
 from salience.workflows.intelligence import TOOK_TOO_LONG
+from support.allowed import PaysAsItLikes
 from support.base_fakes import FakePipeline
 
 OWNER = Actor("owner")
@@ -133,10 +135,11 @@ async def build(
     if ordinary_topic:
         pipeline.stable_claims.update(added)
     pipeline.register(WS, PROG, "n")
-    approvals = ApprovalService(store, ai=FixtureAIReviewer(), evidence=evidence, clock=clock)
+    approvals = ApprovalService(store, ai=NoChecksReviewer(), evidence=evidence, clock=clock)
     budgets = InMemoryBudgets({BUDGET: goal_limit}, store=store, clock=clock)
     orch = Orchestrator(
-        store=store, control=pipeline, approvals=approvals, evidence=evidence, budgets=budgets, clock=clock
+        store=store, control=pipeline, approvals=approvals, evidence=evidence, budgets=budgets, clock=clock,
+        permissions=PaysAsItLikes(clock),
     )
     spec = GoalSpec(workspace_id=WS, content_program_id=PROG, niche="n", mode=mode, **spec_kwargs)
     goal = await store.create_goal(spec)
@@ -174,7 +177,11 @@ async def test_autonomous_runs_to_published_with_ai_approvals() -> None:
     assert await env.last_summary(cycle.cycle_id) == "Published."
     approvals = await env.store.list_approvals()
     assert sorted(a.gate for a in approvals) == ["create", "evidence", "publish"]
-    assert all(a.status == "approved" and a.decided_by == "ai:fixture-approver" for a in approvals)
+    # Money needs what the owner allowed ahead of time, also in the offline fixture.
+    assert {a.gate: (a.status, a.decided_by) for a in approvals} == {
+        "evidence": ("approved", "ai:no-checks"), "create": ("approved", BY_PERMISSION),
+        "publish": ("approved", "ai:no-checks"),
+    }
     assert await env.store.list_approvals("pending") == []
     assert env.methods().count("start_publication") == 1
     publication = next(key for method, key in env.pipeline.calls if method == "start_publication")
@@ -288,11 +295,10 @@ async def test_no_claims_holds_cycle() -> None:
     env = await build("autonomous", claims=0)
     cycle = await env.orch.start_cycle(env.goal_id, OWNER)
     cycle = await env.orch.run_until_blocked(cycle.cycle_id)
-    # Held at the gate with why research proposed no claims; nothing is asked and no brief is requested.
-    assert (cycle.state, cycle.stage) == ("held", "evidence_gate")
+    # Ended at the gate with why research proposed no claims; nothing is asked and no brief is requested.
+    assert (cycle.state, cycle.stage) == ("ended_empty", "evidence_gate")
     summary = await env.last_summary(cycle.cycle_id)
     assert summary == "Research produced no new claims to check."
-    assert cycle.data["held_reason"] == summary
     assert await env.store.list_approvals() == []
     assert "issue_checked_brief" not in env.methods()
     await env.assert_clean_summaries(cycle.cycle_id)
@@ -697,9 +703,9 @@ async def test_second_cycle_continues_when_claims_already_verified_autonomous() 
     own = [a for a in await env.store.list_approvals() if a.cycle_id == second.cycle_id]
     assert "evidence" not in [a.gate for a in own]
     events = await env.store.list_events(second.cycle_id)
-    checked = [e for e in events if e.summary == "The research claims were already checked by ai:fixture-approver."]
+    checked = [e for e in events if e.summary == "The research claims were already checked by ai:no-checks."]
     assert len(checked) == 1
-    assert checked[0].detail["verified_by"] == ["ai:fixture-approver"]
+    assert checked[0].detail["verified_by"] == ["ai:no-checks"]
     await env.assert_clean_summaries(second.cycle_id)
 
 
@@ -733,7 +739,7 @@ async def test_approval_mode_rechecks_claims_an_ai_verified_earlier() -> None:
     first = await env.orch.run_until_blocked(first.cycle_id)
     assert first.state == "completed"
     (claim_id,) = env.evidence.verified
-    assert env.evidence.reviewed_by[claim_id] == "ai:fixture-approver"
+    assert env.evidence.reviewed_by[claim_id] == "ai:no-checks"
     await env.store.set_mode(env.goal_id, "approval", {})
     second = await env.orch.start_cycle(env.goal_id, OWNER)
     second = await env.orch.run_until_blocked(second.cycle_id)
@@ -748,7 +754,7 @@ async def test_approval_mode_rechecks_claims_an_ai_verified_earlier() -> None:
                 "text": "claim 0",
                 "supporting": 1,
                 "contradicting": 0,
-                "previously_reviewed_by": "ai:fixture-approver",
+                "previously_reviewed_by": "ai:no-checks",
             }
         ]
     }
@@ -1027,7 +1033,7 @@ async def test_person_evidence_request_includes_claims_an_ai_verified_earlier() 
     assert approval.summary == "Check the 2 claims research found, including 1 an automated reviewer approved earlier."
     claims = {c["claim_id"]: c for c in approval.subject["claims"]}
     assert set(claims) == {ai_claim, new_claim}
-    assert claims[ai_claim]["previously_reviewed_by"] == "ai:fixture-approver"
+    assert claims[ai_claim]["previously_reviewed_by"] == "ai:no-checks"
     assert "previously_reviewed_by" not in claims[new_claim]
     await approve_pending(env, second.cycle_id, "evidence")
     second = await env.orch.run_until_blocked(second.cycle_id)
@@ -1054,7 +1060,7 @@ async def test_ai_approval_from_a_lost_save_is_not_reused_for_a_person_gate() ->
     assert env.store.lost == 1
     assert (cycle.state, cycle.stage) == ("running", "evidence_gate")
     (ai_approval,) = await env.store.list_approvals()
-    assert (ai_approval.status, ai_approval.decided_by) == ("approved", "ai:fixture-approver")
+    assert (ai_approval.status, ai_approval.decided_by) == ("approved", "ai:no-checks")
     await env.store.set_mode(env.goal_id, "approval", {})
     cycle = await env.orch.advance(cycle.cycle_id)
     assert (cycle.state, cycle.stage) == ("waiting", "evidence_gate")
@@ -1317,7 +1323,9 @@ async def test_a_stage_past_its_deadline_is_asked_to_stop(stage: str) -> None:
     # The timeline says so, the same way an end or a stop does.
     late = f"The {STEP_WORDS[stage]} step has not finished after 15 minutes."
     summaries = [e.summary for e in await env.store.list_events(cycle.cycle_id)]
-    assert summaries[-2:] == [late, _asked(stage)]
+    # Research costs nothing, so it is tried again by itself.
+    again = ["Trying again at 00:16 UTC (1 of 3)."] if stage == "research" else []
+    assert summaries[-2 - len(again) :] == [late, *again, _asked(stage)]
     assert cycle.data["held_reason"] == late
     await env.assert_clean_summaries(cycle.cycle_id)
 
@@ -1538,7 +1546,7 @@ async def test_all_claims_rejected_holds_cycle(mode) -> None:
     await env.store.set_mode(env.goal_id, mode, {})
     second = await env.orch.start_cycle(env.goal_id, OWNER)
     second = await env.orch.run_until_blocked(second.cycle_id)
-    assert second.state == "held"
+    assert second.state == "ended_empty"
     assert await env.last_summary(second.cycle_id) == EVERY_CLAIM_TURNED_DOWN
 
 
@@ -1576,7 +1584,7 @@ async def test_person_rejection_survives_ending_the_cycle_before_it_advances() -
     await env.store.set_mode(env.goal_id, "autonomous", {})
     second = await _run_cycle(env)
     assert claim_id not in env.evidence.verified
-    assert second.state == "held"
+    assert second.state == "ended_empty"
     assert await env.last_summary(second.cycle_id) == EVERY_CLAIM_TURNED_DOWN
 
 
@@ -1603,9 +1611,10 @@ async def test_person_rejection_survives_parking_and_resuming() -> None:
     await _decide(env, approval, "reject", [bad])
     await _park_on_decision(env, cycle.cycle_id)
     cycle = await env.orch.resume(cycle.cycle_id, OWNER)
-    assert (cycle.state, cycle.stage) == ("waiting", "evidence_gate")
-    again = await env.store.get_approval(cycle.pending_approval_id)
-    assert [c["claim_id"] for c in again.subject["claims"]] == [keep]
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    # Their answer was a no to the request, so nobody is asked about the rest of it.
+    assert (cycle.state, len(await env.store.list_approvals())) == ("rejected", 1)
+    assert keep not in env.evidence.verified
     assert env.evidence.rejected == {bad}
 
 
@@ -2142,7 +2151,7 @@ async def test_empty_claim_list_holds_at_the_gate_saying_why() -> None:
     await env.evidence.verify_claims(WS, PROG, [earlier], "owner")
     _finish_research(env, job_id)
     cycle = await env.orch.run_until_blocked(cycle.cycle_id)
-    assert (cycle.state, cycle.stage) == ("held", "evidence_gate")
+    assert (cycle.state, cycle.stage) == ("ended_empty", "evidence_gate")
     assert await env.last_summary(cycle.cycle_id) == NO_NEW_CLAIMS
     assert _checked_briefs(env) == []
     assert "brief_id" not in cycle.data
@@ -2159,7 +2168,7 @@ async def test_brief_without_a_verified_claim_holds_as_a_backstop() -> None:
     assert (cycle.state, cycle.stage) == ("running", "brief")
     await env.evidence.reject_claims(WS, PROG, list(env.evidence.verified))
     cycle = await env.orch.run_until_blocked(cycle.cycle_id)
-    assert (cycle.state, cycle.stage) == ("held", "brief")
+    assert (cycle.state, cycle.stage) == ("ended_empty", "brief")
     assert await env.last_summary(cycle.cycle_id) == NO_VERIFIED
     assert "brief_id" not in cycle.data
 
@@ -2169,9 +2178,10 @@ async def test_resume_cannot_clear_research_that_proposed_no_claims() -> None:
     # Research is never repeated within a cycle, so only a new cycle can find claims.
     env = await build("autonomous", claims=0)
     cycle = await _run_cycle(env)
-    assert (cycle.state, cycle.stage) == ("held", "evidence_gate")
-    cycle = await env.orch.resume(cycle.cycle_id, OWNER)
-    assert (cycle.state, cycle.stage) == ("held", "evidence_gate")
+    assert (cycle.state, cycle.stage) == ("ended_empty", "evidence_gate")
+    with pytest.raises(ValueError, match="only a held cycle"):
+        await env.orch.resume(cycle.cycle_id, OWNER)
+    assert (cycle.state, cycle.stage) == ("ended_empty", "evidence_gate")
     assert await env.last_summary(cycle.cycle_id) == NO_NEW_CLAIMS
     assert env.methods().count("start_intelligence") == 1
     assert _checked_briefs(env) == []
@@ -2196,7 +2206,7 @@ async def test_gate_does_not_credit_a_checked_claim_this_run_did_not_propose() -
     await env.evidence.verify_claims(WS, PROG, [earlier], "owner")
     env.pipeline.propose_next()
     cycle = await _run_cycle(env)
-    assert (cycle.state, cycle.stage) == ("held", "evidence_gate")
+    assert (cycle.state, cycle.stage) == ("ended_empty", "evidence_gate")
     summaries = [e.summary for e in await env.store.list_events(cycle.cycle_id)]
     assert not [s for s in summaries if "already checked" in s]
     assert summaries[-1] == NO_NEW_CLAIMS
@@ -2227,7 +2237,7 @@ async def test_person_gate_does_not_recheck_another_goals_ai_approved_claim() ->
     env = await build("approval", claims=0)
     theirs = env.evidence.add(WS, PROG, "a claim another goal's AI approved")
     assert (await _other_goal_cycle(env, "autonomous")).state == "completed"
-    assert env.evidence.reviewed_by == {theirs: "ai:fixture-approver"}
+    assert env.evidence.reviewed_by == {theirs: "ai:no-checks"}
     mine = env.evidence.add(WS, PROG, "this run's claim")
     cycle, approval = await _waiting_evidence(env)
     assert approval.summary == "Check the 1 claims research found before a brief is written."
@@ -2235,7 +2245,7 @@ async def test_person_gate_does_not_recheck_another_goals_ai_approved_claim() ->
     await _decide(env, approval, "approve")
     cycle = await env.orch.run_until_blocked(cycle.cycle_id)
     assert (cycle.state, cycle.stage) == ("waiting", "create_gate")
-    assert env.evidence.reviewed_by == {theirs: "ai:fixture-approver", mine: "owner"}
+    assert env.evidence.reviewed_by == {theirs: "ai:no-checks", mine: "owner"}
     await env.assert_clean_summaries(cycle.cycle_id)
 
 
@@ -2264,7 +2274,7 @@ async def test_every_claim_this_run_found_turned_down_holds_at_the_gate() -> Non
     mine = env.evidence.add(WS, PROG, "this run's claim")
     await env.evidence.reject_claims(WS, PROG, [mine])
     cycle = await _run_cycle(env)
-    assert (cycle.state, cycle.stage) == ("held", "evidence_gate")
+    assert (cycle.state, cycle.stage) == ("ended_empty", "evidence_gate")
     assert await env.last_summary(cycle.cycle_id) == EVERY_CLAIM_TURNED_DOWN
     assert await env.store.list_approvals(cycle_id=cycle.cycle_id) == []
     await env.assert_clean_summaries(cycle.cycle_id)
@@ -2293,9 +2303,8 @@ async def test_research_claims_none_usable_hold_at_the_gate(mode: str, statuses:
     for index, status in enumerate(statuses):
         await _mark(env, env.evidence.add(WS, PROG, f"claim {index}"), status)
     cycle = await _run_cycle(env)
-    assert (cycle.state, cycle.stage) == ("held", "evidence_gate")
+    assert (cycle.state, cycle.stage) == ("ended_empty", "evidence_gate")
     assert await env.last_summary(cycle.cycle_id) == summary
-    assert cycle.data["held_reason"] == summary
     # Nothing is asked and no brief is written.
     assert await env.store.list_approvals(cycle_id=cycle.cycle_id) == []
     assert _checked_briefs(env) == []
@@ -2353,7 +2362,7 @@ async def test_no_new_claims_sentence_only_for_research_that_proposed_none() -> 
     cycle = await _run_cycle(env)
     summaries = [e.summary for e in await env.store.list_events(cycle.cycle_id)]
     assert NO_NEW_CLAIMS in summaries
-    assert (cycle.state, cycle.stage) == ("held", "evidence_gate")
+    assert (cycle.state, cycle.stage) == ("ended_empty", "evidence_gate")
 
 
 # When research proposed no claims, the gate holds saying why, from the research plan status a video run records.
@@ -2378,11 +2387,10 @@ async def test_research_without_claims_says_why(mode: str, plan_status: dict[str
     cycle, job_id = await _research_stalled(env)
     _finish_research(env, job_id, claim_ids=[], **plan_status)
     cycle = await env.orch.run_until_blocked(cycle.cycle_id)
-    assert (cycle.state, cycle.stage) == ("held", "evidence_gate")
+    assert (cycle.state, cycle.stage) == ("held" if sentence == TOPIC_ONLY else "ended_empty", "evidence_gate")
     summaries = [e.summary for e in await env.store.list_events(cycle.cycle_id)]
     assert [s for s in summaries if s in NO_CLAIMS_SENTENCES] == [sentence]
     assert summaries[-1] == sentence
-    assert cycle.data["held_reason"] == sentence
     # Nothing is asked and no brief is requested.
     assert await env.store.list_approvals(cycle_id=cycle.cycle_id) == []
     assert _checked_briefs(env) == []
@@ -2403,10 +2411,9 @@ async def test_refused_video_research_that_found_nothing_is_held_saying_so() -> 
         claim_ids=[],
     )
     cycle = await env.orch.run_until_blocked(cycle.cycle_id)
-    assert (cycle.state, cycle.stage) == ("held", "research")
+    assert (cycle.state, cycle.stage) == ("ended_empty", "research")
     events = await env.store.list_events(cycle.cycle_id)
     assert events[-1].summary == NO_FINDINGS
-    assert cycle.data["held_reason"] == NO_FINDINGS
     assert events[-1].detail["reason"] == "video_research_no_findings"
     await env.assert_clean_summaries(cycle.cycle_id)
 
@@ -2572,12 +2579,14 @@ async def test_research_that_could_use_no_source_is_held_saying_why(
     env = await build("autonomous", video_intent=video_intent)
     env.pipeline.research_relevance = relevance
     cycle = await _run_cycle(env)
-    assert (cycle.state, cycle.stage) == ("held", "research")
-    held = (await env.store.list_events(cycle.cycle_id))[-1]
-    assert held.summary == cycle.data["held_reason"] == sentence
+    # A check that failed may work later, and a missing one has to be set up. Otherwise there is nothing to work with.
+    state = "held" if relevance["outcome"] in ("no_judge", "check_unavailable") else "ended_empty"
+    assert (cycle.state, cycle.stage) == (state, "research")
+    held = next(e for e in await env.store.list_events(cycle.cycle_id) if e.kind == state)
+    assert held.summary == sentence
     none_about = relevance["outcome"] == "none_about_topic"
     code = "research_none_about_topic" if none_about else "research_relevance_not_checked"
-    assert held.detail == {"stage": "research", "state": "held", "reason": code, **relevance}
+    assert held.detail == {"stage": "research", "state": state, "reason": code, **relevance}
     assert await env.store.list_approvals(cycle_id=cycle.cycle_id) == []
     assert _checked_briefs(env) == []
     await _assert_no_outside_text(env, cycle.cycle_id)
@@ -2609,7 +2618,7 @@ async def test_the_gate_reads_the_relevance_record_before_the_plan_status() -> N
         research_relevance=_relevance("none_about_topic", not_about=11),
     )
     cycle = await env.orch.run_until_blocked(cycle.cycle_id)
-    assert (cycle.state, cycle.stage) == ("held", "evidence_gate")
+    assert (cycle.state, cycle.stage) == ("ended_empty", "evidence_gate")
     *_, finished, held = await env.store.list_events(cycle.cycle_id)
     assert (finished.summary, finished.detail["left_out"]) == ("Research finished.", [LEFT_OUT])
     assert held.summary == "Research found 11 sources but could use none of them: 11 were about something else."
@@ -2639,7 +2648,7 @@ async def test_a_later_hold_at_research_still_lists_what_was_left_out(
     cycle = await env.orch.run_until_blocked(cycle.cycle_id)
     held = (await env.store.list_events(cycle.cycle_id))[-1]
     assert held.summary == summary
-    assert held.detail == {"stage": "research", "state": "held", **reason, **relevance}
+    assert held.detail == {"stage": "research", "state": "ended_empty", **reason, **relevance}
     await _assert_no_outside_text(env, cycle.cycle_id)
 
 
@@ -2680,9 +2689,11 @@ async def test_a_refusal_whose_record_cannot_be_read_says_so(reason: str, releva
         **relevance,
     )
     cycle = await env.orch.run_until_blocked(cycle.cycle_id)
-    assert (cycle.state, cycle.stage) == ("held", "research")
+    # The code alone says that nothing was about the topic, or leaves open why the check was not made.
+    state = "ended_empty" if reason == "research_none_about_topic" else "held"
+    assert (cycle.state, cycle.stage) == (state, "research")
     held = (await env.store.list_events(cycle.cycle_id))[-1]
-    assert held.summary == cycle.data["held_reason"] == UNREADABLE
+    assert held.summary == UNREADABLE
     assert held.detail["reason"] == reason
     await env.assert_clean_summaries(cycle.cycle_id)
 
@@ -2693,7 +2704,8 @@ async def test_research_that_ran_out_of_time_is_held_saying_so_in_plain_words() 
     cycle, job_id = await _research_stalled(env)
     _finish_research(env, job_id, state="failed", denial_reason=TOOK_TOO_LONG)
     cycle = await env.orch.run_until_blocked(cycle.cycle_id)
-    assert (cycle.state, await env.last_summary(cycle.cycle_id)) == ("held", TIMED_OUT)
+    assert (cycle.state, cycle.data["held_reason"]) == ("held", TIMED_OUT)
+    assert await env.last_summary(cycle.cycle_id) == "Trying again at 00:01 UTC (1 of 3)."
 
 
 # A research run whose stage failed (a feed refused, unreachable, or off the host list) is recorded failed with
@@ -2746,7 +2758,7 @@ async def test_other_refused_research_keeps_its_refusal_sentence(reason: str, pl
     cycle, job_id = await _research_stalled(env)
     _finish_research(env, job_id, state="denied", denial_reason=reason, claim_ids=[], **plan_status)
     cycle = await env.orch.run_until_blocked(cycle.cycle_id)
-    assert (cycle.state, cycle.stage) == ("held", "research")
+    assert (cycle.state, cycle.stage) == ("held" if reason == "policy" else "ended_empty", "research")
     events = await env.store.list_events(cycle.cycle_id)
     assert events[-1].summary == f"The research step was refused: {reason}."
     assert events[-1].detail["reason"] == reason
@@ -2754,10 +2766,10 @@ async def test_other_refused_research_keeps_its_refusal_sentence(reason: str, pl
 
 @pytest.mark.asyncio
 async def test_video_research_that_found_no_source_says_so() -> None:
-    # Like the workflow, the fake refuses a video run that found no source; the cycle is held at research.
+    # Like the workflow, the fake refuses a video run that found no source; the cycle ends at research.
     env = await build("autonomous", claims=0, video_intent=INTENT)
     cycle = await _run_cycle(env)
-    assert (cycle.state, cycle.stage) == ("held", "research")
+    assert (cycle.state, cycle.stage) == ("ended_empty", "research")
     events = await env.store.list_events(cycle.cycle_id)
     assert events[-1].summary == NO_FINDINGS
     assert events[-1].detail["reason"] == "video_research_no_findings"

@@ -26,7 +26,11 @@ def cancel(kind: str, workflow_run_id: str | None, state: str = "running") -> Ca
     run_type = ControlIntelligenceRun if kind == "intelligence" else ControlCreativeRun
     run = run_type(job_id="job-1", state=state, dry_run=True, trace_id="t", output={})
     setattr(control, f"get_{kind}", AsyncMock(return_value=run))
-    control._store = SimpleNamespace(workflow_run_id_for_job=AsyncMock(return_value=workflow_run_id))
+    control._store = SimpleNamespace(
+        workflow_run_id_for_job=AsyncMock(return_value=workflow_run_id),
+        end_lost_run=AsyncMock(return_value=False),  # it was booked just now
+    )
+    control._has_a_worker = AsyncMock(return_value=True)
     return getattr(control, f"cancel_{kind}")
 
 

@@ -1,10 +1,12 @@
 import logging
 from collections.abc import Sequence
+from dataclasses import replace
 from typing import Protocol
 from urllib.parse import urlsplit
 
 import httpx
 
+from salience.base.record import Record
 from salience.base.store import BaseStore, Notification
 
 MAX_ATTEMPTS = 5
@@ -17,7 +19,9 @@ class Notifier(Protocol):
 
 class LogNotifier:
     async def send(self, notification: Notification) -> None:
-        _log.info("%s: %s", notification.kind, notification.summary)
+        head = notification.detail.get("record")
+        end = f" [record: entry {head['seq']}, {head['sha256']}]" if head else ""
+        _log.info("%s: %s%s", notification.kind, notification.summary, end)
 
 
 def _check_url(url: str) -> None:
@@ -59,19 +63,35 @@ class WebhookNotifier:
         response.raise_for_status()
 
 
+async def _with_the_record(notification: Notification, record: Record | None) -> Notification:
+    head = await record.latest(notification.workspace_id) if record is not None else None
+    if head is None:
+        return notification
+    return replace(notification, detail={**notification.detail, "record": {"seq": head.seq, "sha256": head.sha256}})
+
+
 # (notification_id, notifier index) pairs already sent by this process, so a retry skips them.
 _SENT: set[tuple[str, int]] = set()
 
 
 async def deliver_pending(
-    store: BaseStore, notifiers: Sequence[Notifier], *, sent: set[tuple[str, int]] | None = None
+    store: BaseStore,
+    notifiers: Sequence[Notifier],
+    *,
+    sent: set[tuple[str, int]] | None = None,
+    record: Record | None = None,
 ) -> int:
-    """Send undelivered notifications; one is marked delivered only once every notifier has taken it."""
+    """Send undelivered notifications; one is marked delivered only once every notifier has taken it.
+
+    Each carries the number and hash of the record's newest entry. Noted by whoever gets it, they show later whether the
+    record was written anew.
+    """
     sent = _SENT if sent is None else sent
     delivered = 0
     for notification in await store.list_notifications(undelivered_only=True):
         if notification.attempts >= MAX_ATTEMPTS:
             continue
+        notification = await _with_the_record(notification, record)
         ok = True
         for index, notifier in enumerate(notifiers):
             key = (notification.notification_id, index)

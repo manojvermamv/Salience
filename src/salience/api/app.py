@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -9,11 +10,12 @@ from typing import Any
 from fastapi import FastAPI
 
 from salience.api.dependencies import ControlPlane, InMemoryControlPlane, TemporalControlPlane
-from salience.api.routes import agents, base, control, creative, health, intelligence, posts, publication, videos
+from salience.api.routes import agents, base, control, creative, health, intelligence, posts, publication, steady, videos
 from salience.agents.execution import AgentService
 from salience.agents.fixtures import fixture_agent_service
 from salience.api.routes.watch import watch_router
 from salience.base.runtime import BaseRuntime, in_memory_runtime, postgres_runtime, posting_loop, run_forever
+from salience.base.setup import research_checks
 from salience.base.studio import configured_studio
 from salience.config import Settings
 from salience.posting.runtime import close_places, open_places
@@ -81,12 +83,25 @@ def create_app(
         app.include_router(base.router)
         app.include_router(videos.router)
         app.include_router(posts.router)
+        app.include_router(steady.router)
     app.include_router(legacy_control_router or control.router)
     app.include_router(agents.router)
     app.include_router(legacy_intelligence_router or intelligence.router)
     app.include_router(legacy_creative_router or creative.router)
     app.include_router(legacy_publication_router or publication.router)
     return app
+
+
+def _show_the_base_in_the_log() -> None:
+    """Nothing configures logging here, and then only warnings are shown. What the base tells the log has to be seen: its
+    notifications, and the number and hash of the record's newest entry."""
+    base_log = logging.getLogger("salience.base")
+    if base_log.hasHandlers():
+        return
+    handler = logging.StreamHandler()
+    handler.setFormatter(logging.Formatter("%(levelname)s: %(name)s: %(message)s"))
+    base_log.addHandler(handler)
+    base_log.setLevel(logging.INFO)
 
 
 def _run_base_in_background(app: FastAPI) -> None:
@@ -162,6 +177,7 @@ def create_configured_app() -> FastAPI:
             ))
             app.state.project_registry = True
         return app
+    _show_the_base_in_the_log()
     settings = Settings.from_environment()
     control_plane = TemporalControlPlane(
         database_url=settings.database_url,
@@ -179,6 +195,7 @@ def create_configured_app() -> FastAPI:
             webhook_url=os.environ.get("BASE_NOTIFY_WEBHOOK_URL") or None,
             studio=configured_studio(settings.database_url, settings.studio_tools, settings.studio_files_dir),
             places=open_places(settings, os.environ),
+            setup=research_checks(settings),
         ),
     )
     if settings.own_page_dir is not None:

@@ -9,7 +9,7 @@ import psycopg
 import pytest
 import pytest_asyncio
 
-from salience.base.approvals import ApprovalService, FixtureAIReviewer
+from salience.base.approvals import ApprovalService, NoChecksReviewer
 from salience.base.budgets import CycleBudget, GoalBudgetSetAside, GoalBudgetUnavailable, GoalBudgetUsedUp, Spend
 from salience.base.contracts import Actor, Goal, GoalSpec
 from salience.base.orchestrator import Orchestrator
@@ -300,7 +300,7 @@ async def test_missing_or_inactive_goal_budget_holds_with_its_own_sentence(seede
     orch = Orchestrator(
         store=store,
         control=pipeline,
-        approvals=ApprovalService(store, ai=FixtureAIReviewer(), evidence=evidence),
+        approvals=ApprovalService(store, ai=NoChecksReviewer(), evidence=evidence),
         evidence=evidence,
         budgets=PostgresBudgets(DATABASE_URL),
     )

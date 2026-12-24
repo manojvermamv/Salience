@@ -73,7 +73,9 @@ class PostingPipeline(VideoPipeline):
 
 
 class PostingEnv:
-    def __init__(self, folder: Path, places: Mapping[str, Place]) -> None:
+    def __init__(
+        self, folder: Path, places: Mapping[str, Place], *, goal_budgets: Mapping[str, int] | None = None
+    ) -> None:
         self.clock = Clock()
         self.places = places
         self.evidence = InMemoryEvidence()
@@ -90,7 +92,8 @@ class PostingEnv:
         self.writers = Writers("stand-in-writer")
         studio = Studio(self.videos, self.files, self.writers)
         self.runtime: BaseRuntime = in_memory_runtime(
-            self.pipeline, evidence=self.evidence, studio=studio, places=places, clock=self.clock
+            self.pipeline, evidence=self.evidence, studio=studio, places=places, clock=self.clock,
+            goal_budgets=goal_budgets,
         )
         self.store, self.orch, self.panic = self.runtime.store, self.runtime.orchestrator, self.runtime.panic
         assert self.runtime.posting is not None

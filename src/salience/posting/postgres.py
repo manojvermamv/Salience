@@ -15,6 +15,8 @@ from psycopg.types.json import Jsonb
 from salience.base import postgres as base
 from salience.base.contracts import TERMINAL_STATES, read_spec
 from salience.base.postgres import Conn, _lookup, _Postgres, _required, _uuid_or_none
+from salience.base.postgres_append import note
+from salience.base.record import Note
 from salience.base.store import NotFound
 from salience.posting.contracts import Post
 from salience.posting.digests import post_digest
@@ -185,6 +187,23 @@ def _leave_for(connection: Conn, row: Row, allows: Allows | None) -> Leave:
     if cycle["approval_id"]:
         approval = base.PostgresBaseStore._load_approval(connection, cycle["approval_id"])
     return "open" if allows(read_spec(goal["spec"]), approval, row) else "not_yet"
+
+
+def _tell_the_record(connection: Conn, row: Row, who: str, kind: str = "public_outcome") -> None:
+    """Write that a send begins, or what became of a post, into the record. The post is named by its id, since addresses
+    lose their query there. It is the last thing in its step: others who write for this workspace wait from here on."""
+    owner = connection.execute(
+        "SELECT workspace_id::text AS workspace_id FROM base_goals WHERE id = %s", (row.goal_id,)
+    ).fetchone()
+    says = f"“{row.post.title}” for {row.place_id} is {row.state} now."
+    if kind == "public_start":
+        says = f"“{row.post.title}” is being sent to {row.place_id} as {row.account}."
+    detail = {
+        "post_id": row.row_id, "cycle_id": row.cycle_id, "place_id": row.place_id, "account": row.account,
+        "state": row.state, "post_sha256": row.post_sha256, "video_sha256": row.post.video_sha256,
+        "handle": row.handle,
+    }
+    note(connection, _required(owner)["workspace_id"], Note(kind, who, says, detail))
 
 
 class PostgresLedger(_Postgres):
@@ -390,13 +409,17 @@ class PostgresLedger(_Postgres):
             leave = _leave_for(connection, row, self._allows)
             stored = self._held_in_time(connection, row)
             if leave != "open":
-                _write(connection, replace(not_begun(stored, row, leave, self._now(connection)), taken_until=None))
+                left = _write(connection, replace(not_begun(stored, row, leave, self._now(connection)), taken_until=None))
+                if left.state != stored.state:
+                    _tell_the_record(connection, left, "posting")
                 return None
             until = self._now(connection) + timedelta(seconds=seconds)
             try:
-                return _write(connection, replace(row, state="sending", under_way=True, taken_until=until))
+                begun = _write(connection, replace(row, state="sending", under_way=True, taken_until=until))
             except psycopg.errors.UniqueViolation:
                 raise InTheWay from None
+            _tell_the_record(connection, begun, "posting", "public_start")
+            return begun
 
         return await self._run(work)
 
@@ -411,7 +434,7 @@ class PostgresLedger(_Postgres):
 
     async def save(self, row: Row, notice: Notice | None = None) -> Row:
         def work(connection: Conn) -> Row:
-            _held_by(connection, row)
+            stored = _held_by(connection, row)
             saved = _write(connection, replace(row, under_way=False, taken_until=None))
             if notice is not None:
                 connection.execute(
@@ -427,6 +450,8 @@ class PostgresLedger(_Postgres):
                         row.goal_id,
                     ),
                 )
+            if saved.state != stored.state:
+                _tell_the_record(connection, saved, "posting")
             return saved
 
         return await self._run(work)
@@ -464,7 +489,10 @@ class PostgresLedger(_Postgres):
                 ).fetchone()
                 if other is not None:
                     raise InTheWay
-            return _write(connection, replace(change(row), under_way=False, loan=row.loan + 1, taken_until=None))
+            changed = _write(connection, replace(change(row), under_way=False, loan=row.loan + 1, taken_until=None))
+            if changed.state != row.state:
+                _tell_the_record(connection, changed, "owner")
+            return changed
 
         return await self._run(work)
 

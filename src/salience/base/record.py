@@ -14,11 +14,10 @@ import re
 from collections.abc import Callable, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, Literal, Protocol
 
 from salience.base.payloads import Detail
-from salience.base.store import utcnow
 from salience.base.timetable import in_utc
 
 FIRST_FOLLOWS = "0" * 64
@@ -34,6 +33,42 @@ _WORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+")
 _ADDRESS = re.compile(r"([a-z][a-z0-9+.-]{0,20}://)(?:[^\s/?#@]*@)*([^\s?#]*)(?:[?#]\S*)?", re.IGNORECASE)
 
 logger = logging.getLogger(__name__)
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+@dataclass(frozen=True)
+class Note:
+    """Something to be written into the record, in the step that saves what it tells about."""
+
+    kind: str
+    who: str
+    says: str
+    detail: Detail = field(default_factory=dict[str, Any])
+
+
+_GATES = {"evidence": "evidence check", "create": "go-ahead to create", "publish": "go-ahead to publish"}
+
+
+def of_decision(
+    *, approval_id: str, cycle_id: str, gate: str, status: str, by: str, reason: str, subject_sha256: str
+) -> Note:
+    """What is written when a request gets its answer, from whomever or whatever, or loses its turn."""
+    return Note(
+        "decision",
+        by,
+        f"The {_GATES.get(gate, gate)} was {status}.",
+        {
+            "approval_id": approval_id, "cycle_id": cycle_id, "gate": gate, "status": status, "reason": reason,
+            "subject_sha256": subject_sha256,
+        },
+    )
+
+
+def of_goal_stop(goal_id: str, who: str) -> Note:
+    return Note("stop", who, "The goal was stopped.", {"goal_id": goal_id})
 
 
 @dataclass(frozen=True)
@@ -186,11 +221,15 @@ async def check_all(record: Record, workspace_id: str, outside: Head | None = No
 class InMemoryRecord:
     """`append` never gives way to another between reading the end of a chain and writing the next entry."""
 
-    def __init__(self, clock: Callable[[], datetime] = utcnow) -> None:
+    def __init__(self, clock: Callable[[], datetime] = _now) -> None:
         self._clock = clock
         self._chains: dict[str, list[Entry]] = {}
 
     async def append(self, workspace_id: str, kind: str, who: str, says: str, detail: Detail) -> Entry:
+        return self.add(workspace_id, Note(kind, who, says, detail))
+
+    def add(self, workspace_id: str, note: Note) -> Entry:
+        kind, who, says, detail = note.kind, note.who, note.says, note.detail
         head = self._head(workspace_id) or START
         entry = following(head, workspace_id, self._clock(), kind, who, says, detail)
         self._chains.setdefault(workspace_id, []).append(entry)

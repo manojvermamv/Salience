@@ -23,11 +23,12 @@ from salience.base.contracts import (
     RunRequest,
     check_new_goal,
 )
-from salience.base.orchestrator import GOAL_STOPPED_SENTENCE, stop_not_sent
+from salience.base.orchestrator import GOAL_STOPPED_SENTENCE
 from salience.base.panic import UnknownWorkspace
+from salience.base.permissions import ended_sentence
 from salience.base.policy import last_stage
 from salience.base.runtime import BaseRuntime
-from salience.base.store import Conflict, NotFound
+from salience.base.store import Conflict, NotFound, timetable_says
 
 router = APIRouter(prefix="/v1/base", tags=["base"])
 logger = logging.getLogger("salience.api.base")
@@ -152,7 +153,25 @@ def _check_goal(runtime: BaseRuntime, spec: GoalSpec) -> None:
 
 
 def _goal_view(goal: Goal) -> dict[str, Any]:
-    return {"goal_id": goal.goal_id, "spec": goal.spec.model_dump(mode="json"), "stopped": goal.stopped}
+    return {
+        "goal_id": goal.goal_id,
+        "spec": goal.spec.model_dump(mode="json"),
+        "stopped": goal.stopped,
+        "next_start_at": _iso(goal.next_start_at),
+        "timetable_paused_reason": goal.timetable_paused_reason,
+        "timetable": timetable_says(goal.spec),
+        "last_starts": [
+            {"due_at": _iso(one.due_at), "result": one.result, "says": one.says, "cycle_id": one.cycle_id}
+            for one in goal.last_starts
+        ],
+    }
+
+
+def _answers(cycle: Cycle) -> list[str]:
+    """The commands that a held cycle waits for, when it waits for its owner."""
+    if cycle.state != "held" or cycle.hold_cause in ("passing", "needs_setup"):
+        return []
+    return [f"content base cycle {answer} {cycle.cycle_id}" for answer in ("resume", "end")]
 
 
 # Output name -> the cycle data key it is read from, in the order the cycle records them.
@@ -178,6 +197,9 @@ def _cycle_summary(cycle: Cycle) -> dict[str, Any]:
         "state": cycle.state,
         "stage": cycle.stage,
         "pending_approval_id": cycle.pending_approval_id,
+        "hold_cause": cycle.hold_cause,
+        "retry_at": _iso(cycle.retry_at),
+        "answers": _answers(cycle),
         "outputs": {name: data[key] for name, key in _OUTPUT_KEYS.items() if isinstance(data.get(key), str)},
     }
 
@@ -276,7 +298,7 @@ async def stop_goal(goal_id: str, request: Request, who: Actor = Depends(owner_o
     for cycle in await runtime.store.list_cycles(goal_id):
         if cycle.state in ("running", "waiting"):
             await _advance_saved(runtime, cycle.cycle_id)
-        elif cycle.state == "held" or stop_not_sent(cycle):
+        elif cycle.state == "held" or runtime.orchestrator.may_be_asked_again(cycle):
             # The runner never steps a held cycle, so it is ended here. Ending a stopped one asks its run again.
             await runtime.orchestrator.end(cycle.cycle_id, who, summary=GOAL_STOPPED_SENTENCE)
     try:
@@ -284,7 +306,7 @@ async def stop_goal(goal_id: str, request: Request, who: Actor = Depends(owner_o
         await runtime.budgets.close_finished()
     except Exception:
         logger.exception("Closing the budgets of stopped goal %s failed; the runner will close them", goal_id)
-    return _goal_view(goal)
+    return {**_goal_view(goal), "permissions_ended": ended_sentence(goal.ended_permissions)}
 
 
 @router.post("/goals/{goal_id}/start")

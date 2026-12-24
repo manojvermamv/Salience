@@ -8,7 +8,7 @@ from psycopg.types.json import Jsonb
 import pytest
 import pytest_asyncio
 
-from salience.base.approvals import ApprovalService, FixtureAIReviewer
+from salience.base.approvals import ApprovalService, NoChecksReviewer
 from salience.base.contracts import Actor, GoalSpec, PublishTarget, subject_digest
 from salience.base.orchestrator import Orchestrator
 from salience.base.postgres import PostgresBaseStore, PostgresEvidence
@@ -312,7 +312,7 @@ async def test_reverifying_a_claim_records_the_newer_reviewer(seeded) -> None:
         claim=ClaimInput(fingerprint="c", text="Contradicted", verification_status="contradicted", confidence=0.0),
         trace_id="t",
     )
-    assert await evidence.verify_claims(workspace_id, program_id, [by_ai], "ai:fixture-approver") == 1
+    assert await evidence.verify_claims(workspace_id, program_id, [by_ai], "ai:no-checks") == 1
     first_at = sql("SELECT provenance->>'reviewed_at' FROM claims WHERE id = %s", (by_ai,))[0][0]
     every = [by_ai, by_pipeline, contradicted]
 
@@ -321,7 +321,7 @@ async def test_reverifying_a_claim_records_the_newer_reviewer(seeded) -> None:
         return {c["claim_id"]: (c["verification_status"], c["reviewed_by"]) for c in claims}
 
     assert await reviewed() == {
-        by_ai: ("verified", "ai:fixture-approver"),
+        by_ai: ("verified", "ai:no-checks"),
         by_pipeline: ("verified", None),
         contradicted: ("contradicted", None),
     }
@@ -346,7 +346,7 @@ async def test_approval_mode_walks_to_completed_on_postgres(seeded) -> None:
     memory_evidence.add(workspace_id, program_id, "claim 0", supporting=1)
     pipeline = FakePipeline(memory_evidence)
     pipeline.register(workspace_id, program_id, "n")
-    approvals = ApprovalService(store, ai=FixtureAIReviewer(), evidence=memory_evidence)
+    approvals = ApprovalService(store, ai=NoChecksReviewer(), evidence=memory_evidence)
     orch = Orchestrator(
         store=store,
         control=pipeline,
@@ -569,14 +569,14 @@ async def test_claims_for_reads_only_the_named_claims_of_the_program(seeded) -> 
         claim=ClaimInput(fingerprint="c-0", text="another program's claim"), trace_id="t",
     )
     evidence = PostgresEvidence(DATABASE_URL)
-    await evidence.verify_claims(workspace_id, program_id, [b], "ai:fixture-approver")
+    await evidence.verify_claims(workspace_id, program_id, [b], "ai:no-checks")
     await evidence.reject_claims(workspace_id, program_id, [c])
     named = [c, "not-a-uuid", str(uuid4()), elsewhere, b, a, a]
     # Ordered by when the claims were recorded, whatever order the ids come in; unknown and foreign ids drop.
     assert await evidence.claims_for(workspace_id, program_id, named) == [
         {"claim_id": a, "text": "a", "verification_status": "unverified", "reviewed_by": None,
          "supporting": 1, "contradicting": 0},
-        {"claim_id": b, "text": "b", "verification_status": "verified", "reviewed_by": "ai:fixture-approver",
+        {"claim_id": b, "text": "b", "verification_status": "verified", "reviewed_by": "ai:no-checks",
          "supporting": 1, "contradicting": 0},
         {"claim_id": c, "text": "c", "verification_status": "rejected", "reviewed_by": None,
          "supporting": 1, "contradicting": 0},

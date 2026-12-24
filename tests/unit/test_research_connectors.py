@@ -473,3 +473,72 @@ async def test_research_has_a_total_time_limit(video: bool, message: str, monkey
             ))
         else:
             await connector.research("garden")
+
+
+def _answers(*answers: object):
+    """One feed for each answer: a status, an error, or the content of a feed."""
+
+    def route(request: httpx.Request) -> httpx.Response:
+        answer = answers[int(request.url.path[1:])]
+        if isinstance(answer, Exception):
+            raise answer
+        if isinstance(answer, int):
+            return httpx.Response(answer)
+        return httpx.Response(200, content=answer, headers={"content-type": "application/rss+xml"})
+
+    return ConfiguredRssResearchConnector(
+        feed_urls=tuple(f"https://feeds.example/{number}" for number in range(len(answers))),
+        allowed_domains=frozenset({"feeds.example"}),
+        timeout_seconds=2,
+        max_response_bytes=10_000,
+        client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(route)),
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("answers", "code"),
+    [
+        ((503,), "feeds_unreachable"),
+        ((429,), "feeds_unreachable"),
+        ((408,), "feeds_unreachable"),
+        ((httpx.ConnectError("refused"),), "feeds_unreachable"),
+        ((httpx.ReadTimeout(""),), "feeds_unreachable"),
+        ((401,), "feeds_not_usable"),
+        ((404,), "feeds_not_usable"),
+        ((302,), "feeds_not_usable"),
+        ((b"no feed",), "feeds_not_usable"),
+        # What is only out of reach may have had something, so it is worth another try.
+        ((404, 503), "feeds_unreachable"),
+        ((404, b"<rss><channel/></rss>"), "feeds_not_usable"),
+        ((b"<rss><channel/></rss>",), "feeds_empty"),
+    ],
+)
+async def test_a_failed_search_says_what_kind_of_failure_it_was(answers: tuple[object, ...], code: str) -> None:
+    from salience.research.contracts import feed_failure_code
+
+    with pytest.raises(SourceFetchError) as failed:
+        await _answers(*answers).research("garden")
+
+    assert feed_failure_code([type(failed.value).__name__]) == code
+
+
+@pytest.mark.asyncio
+async def test_a_search_whose_time_ran_out_may_be_tried_again_and_no_feed_at_all_has_to_be_set_up(monkeypatch) -> None:
+    from salience.research import rss
+    from salience.research.contracts import FeedsNotUsable, FeedsUnreachable, feed_failure_code
+
+    async def slow(request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(0.5)
+        return httpx.Response(200)
+
+    monkeypatch.setattr(rss, "_TOTAL_FETCH_SECONDS", 0.01)
+    connector = _answers(200)
+    connector._client_factory = lambda: httpx.AsyncClient(transport=httpx.MockTransport(slow))
+    with pytest.raises(FeedsUnreachable):
+        await connector.research("garden")
+    connector._feed_urls = ()
+    with pytest.raises(FeedsNotUsable):
+        await connector.research("garden")
+    # A failure of any other kind has no code, so nobody takes it for one that passes.
+    assert feed_failure_code(["SourceFetchError", "RuntimeError"]) is None

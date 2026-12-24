@@ -27,11 +27,21 @@ class AIReviewer(Protocol):
     async def review(self, gate: Gate, subject: Subject, summary: str) -> AIVerdict: ...
 
 
-class FixtureAIReviewer:
-    reviewer_id = "fixture-approver"
+class NoChecksReviewer:
+    """Always says yes. Only for the offline fixture, whose sources, claims and packages nothing has judged."""
+
+    reviewer_id = "no-checks"
 
     async def review(self, gate: Gate, subject: Subject, summary: str) -> AIVerdict:
-        return AIVerdict("approve", "Fixture reviewer: no real model is connected.")
+        return AIVerdict("approve", "This is a fixture without judges, so nothing was checked.")
+
+
+@dataclass(frozen=True)
+class Answer:
+    """A yes that is given with the request: who or what gives it, and what it rests on."""
+
+    by: str
+    reason: str
 
 
 Rule = Callable[[GoalSpec, Subject], str | None]
@@ -129,8 +139,10 @@ class ApprovalService:
         summary: str,
         *,
         approver: ApproverKind | None = None,
+        answer: Answer | None = None,
     ) -> Approval:
-        """`approver` "person" asks a person whatever the goal's mode says. Nothing else about it can be changed."""
+        """`approver` "person" asks a person whatever the goal's mode says. Nothing else about it can be changed.
+        `answer` is given to an automated request instead of asking the reviewer. The rules come first all the same."""
         spec = goal.spec
         kind = policy.approver_for(spec.mode, gate, spec.overrides)
         if kind is None:
@@ -146,20 +158,14 @@ class ApprovalService:
             summary=summary,
             expires_at=self._clock() + timedelta(seconds=spec.approval_ttl_seconds),
         )
-        return await self._decide_automatically(goal, approval, gate)
+        return await self._decide_automatically(goal, approval, gate, answer)
 
-    async def review_pending(self, approval: Approval, goal: Goal) -> Approval:
-        """Run rules and the AI on an automated approval a crash left pending; other approvals pass through."""
-        if approval.status != "pending" or approval.approver_kind != "auto":
-            return approval
-        try:
-            return await self._decide_automatically(goal, approval, approval.gate)
-        except Conflict:
-            return await self._store.get_approval(approval.approval_id)
+    def refused_by_rule(self, goal: Goal, gate: Gate, subject: Subject) -> str | None:
+        """What a safety rule has against this, before anybody is asked; None when they let it through."""
+        found = self._broken_rule(goal.spec, gate, subject)
+        return None if found is None else found[1]
 
-    async def _decide_automatically(self, goal: Goal, approval: Approval, gate: Gate) -> Approval:
-        spec = goal.spec
-        subject = approval.subject
+    def _broken_rule(self, spec: GoalSpec, gate: Gate, subject: Subject) -> tuple[str, str] | None:
         for rule in self._rules.get(gate, ()):
             try:
                 sentence = rule(spec, subject)
@@ -167,14 +173,43 @@ class ApprovalService:
                 logger.exception("Rule %s failed; rejecting", rule.__name__)
                 sentence = "A safety rule could not be checked."
             if sentence:
-                return await self._store.resolve_approval(
-                    approval.approval_id,
-                    status="rejected",
-                    decided_by=f"rule:{rule.__name__}",
-                    reason=sentence,
-                )
+                return rule.__name__, sentence
+        return None
+
+    async def answer_ahead(self, approval: Approval, answer: Answer) -> Approval:
+        """Answer an open request to a person with what the owner allowed ahead of time. A person who was quicker wins."""
+        try:
+            return await self._store.resolve_approval(
+                approval.approval_id, status="approved", decided_by=answer.by, reason=answer.reason
+            )
+        except Conflict:
+            return await self._store.get_approval(approval.approval_id)
+
+    async def review_pending(self, approval: Approval, goal: Goal, answer: Answer | None = None) -> Approval:
+        """Run rules and the AI on an automated approval a crash left pending; other approvals pass through."""
+        if approval.status != "pending" or approval.approver_kind != "auto":
+            return approval
+        try:
+            return await self._decide_automatically(goal, approval, approval.gate, answer)
+        except Conflict:
+            return await self._store.get_approval(approval.approval_id)
+
+    async def _decide_automatically(
+        self, goal: Goal, approval: Approval, gate: Gate, answer: Answer | None = None
+    ) -> Approval:
+        subject = approval.subject
+        broken = self._broken_rule(goal.spec, gate, subject)
+        if broken is not None:
+            rule, sentence = broken
+            return await self._store.resolve_approval(
+                approval.approval_id, status="rejected", decided_by=f"rule:{rule}", reason=sentence
+            )
         if approval.approver_kind == "person":
             return approval
+        if answer is not None:
+            return await self._store.resolve_approval(
+                approval.approval_id, status="approved", decided_by=answer.by, reason=answer.reason
+            )
         try:
             verdict = await self._ai.review(gate, subject, approval.summary)
         except Exception:

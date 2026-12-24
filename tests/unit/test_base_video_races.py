@@ -371,7 +371,7 @@ async def test_no_yes_from_before_a_no_is_used_again() -> None:
     video, plan = await env.orch._planned(cycle.data)
     goal = await env.store.get_goal(env.goal_id)
     subject = env.orch._create_request(goal, cycle.data, video, plan)  # type: ignore[arg-type]
-    assert not await env.orch._allowed_before(cycle, subject, cycle.data)
+    assert not await env.orch._allowed_before(goal, cycle, subject, cycle.data)
 
 
 # --- A change that was cut off
@@ -478,7 +478,7 @@ async def test_a_stop_wins_against_a_change_that_was_cut_off() -> None:
 
 
 @pytest.mark.asyncio
-async def test_no_request_stays_open_when_the_next_plan_was_allowed_before() -> None:
+async def test_no_request_stays_open_and_a_yes_from_before_it_is_over() -> None:
     env, cycle = await held_after_a_yes()
     plan = await env.store.create_approval(
         workspace_id=WS, cycle_id=cycle.cycle_id, gate="create", approver_kind="person",
@@ -486,7 +486,8 @@ async def test_no_request_stays_open_when_the_next_plan_was_allowed_before() -> 
         expires_at=env.clock().replace(year=2027),
     )
     cycle = await env.change(cycle, ConfirmWords(line_id="line-1", text="This arm learned to weld in 40 hours."))
-    assert (await env.request(cycle)).gate == "publish"
+    # The one that was withdrawn came after the yes, so the yes does not count any more.
+    assert (await env.request(cycle)).gate == "create"
     assert (await env.store.get_approval(plan.approval_id)).status == "cancelled"
 
 
