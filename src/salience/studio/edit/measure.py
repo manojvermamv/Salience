@@ -39,6 +39,7 @@ _TWO_MOMENTS = 0.3
 # Slow dissolves, as measured in eleven real films: 24 by 24 greys, ten a second, compared over 0.8 seconds.
 _TINY, _SLOW_FPS, _AROUND = 24, 10, 4
 _MUCH_CHANGE, _UNEVEN = 25.0, 0.2  # of 255, and as a share of that change
+_PART_OF_IT = 0.3  # of the fastest step; slower ones before and after it belong to the scenes
 _BY = "ffmpeg"
 
 
@@ -234,7 +235,7 @@ async def dissolves(media: Media, path: Path) -> tuple[tuple[float, float], ...]
 def _slow_changes(tiny: Sequence[bytes]) -> tuple[tuple[float, float], ...]:
     """Halfway through a dissolve the picture is the mean of those before and after it, and it changes at an even pace.
     When something moves instead, it is no mean, and at a cut all of the change comes at once."""
-    around, found = _AROUND, list[tuple[float, float]]()
+    around, found = _AROUND, list[tuple[int, int]]()
     for at in range(around, len(tiny) - around):
         before, here, after = tiny[at - around], tiny[at], tiny[at + around]
         whole = change(before, after)
@@ -243,12 +244,17 @@ def _slow_changes(tiny: Sequence[bytes]) -> tuple[tuple[float, float], ...]:
         off = sum(abs(2 * b - a - c) for a, b, c in zip(before, here, after, strict=True)) / 2 / len(here)
         fastest = max(change(tiny[one], tiny[one + 1]) for one in range(at - around, at + around))
         if max(off, fastest) < _UNEVEN * whole:
-            begins, ends = (at - around) / _SLOW_FPS, (at + around) / _SLOW_FPS
-            if found and begins <= found[-1][1]:
-                found[-1] = found[-1][0], ends
+            if found and at - around <= found[-1][1]:
+                found[-1] = found[-1][0], at + around
             else:
-                found.append((begins, ends))
-    return tuple(found)
+                found.append((at - around, at + around))
+    exact = []
+    for first, last in found:
+        # What was compared reaches beyond the dissolve on both sides, where hardly anything changes.
+        steps = [change(tiny[one], tiny[one + 1]) for one in range(first, last)]
+        fast = [first + number for number, step in enumerate(steps) if step >= _PART_OF_IT * max(steps)]
+        exact.append((fast[0] / _SLOW_FPS, (fast[-1] + 1) / _SLOW_FPS))
+    return tuple(exact)
 
 
 async def pictures(

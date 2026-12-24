@@ -430,5 +430,6 @@ async def test_a_slow_dissolve_is_found_and_a_moving_camera_is_none(tmp_path: Pa
     ffmpeg("-f", "lavfi", "-i", "testsrc2=s=1280x180:r=30:d=6,crop=320:180:160*t:0", *H264, pan)
     ffmpeg("-f", "lavfi", "-i", f"{scenes};[a][b]concat=n=2", *H264, cut)
     ((begins, ends),) = await dissolves(MEDIA, film)
-    assert 2.7 <= begins <= 3.2 and 3.8 <= ends <= 4.3
+    # It runs from 3 to 4 seconds. No more than a fifth of a second of what is clean goes with it.
+    assert 2.8 <= begins <= 3.1 and 3.9 <= ends <= 4.2
     assert await dissolves(MEDIA, pan) == () and await dissolves(MEDIA, cut) == ()

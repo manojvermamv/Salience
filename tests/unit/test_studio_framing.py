@@ -82,6 +82,14 @@ async def test_a_cropped_piece_that_is_wrong_when_shown_whole_is_left_out(
 
 
 @pytest.mark.asyncio
+async def test_no_crop_is_tried_of_what_is_wrong_as_a_whole(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(film, "change", lambda one, other: 0.0)
+    one = wide((4.0, NOWHERE), (4.0, NO), (4.0, NO), (4.0, {}), (4.0, {}))
+    found = await judged(tmp_path, monkeypatch, one)
+    assert found.good and len(one.crops) == 1
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("bad", [{"overlay": "seen"}, {"harm": "seen"}, {"made": "drawn", "matches": True}])
 async def test_what_a_crop_showed_counts_however_the_piece_is_framed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bad: dict[str, Any]

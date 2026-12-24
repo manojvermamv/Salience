@@ -194,7 +194,8 @@ class Film:
         elif self._wish.is_cropped and len({one.focus for one in beside}) > 1:
             return  # it would lead from one part of the picture to another within one scene
         found = await self._cut_down(place, place.start, place.end, focus, framing)
-        if framing == "whole" and not beside and _loses_it(found):
+        middle = self._seen.get(place.middle)
+        if framing == "whole" and not beside and _loses_it(found) and middle is not None and middle.shows_it:
             # A shot with two framings is better than none, so a piece that is only right as it is cropped counts too.
             found = await self._cut_down(place, place.start, place.end, None, "fill", is_again=True)
             self._only_cropped += [found] if found is not None else []
