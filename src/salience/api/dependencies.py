@@ -391,6 +391,10 @@ class ControlPlane(Protocol):
         """
         ...
 
+    async def find_video(self, idempotency_key: str) -> ControlCreativeRun | None:
+        """The run of a video that was ordered with this key, or None when none was."""
+        ...
+
     async def get_creative(self, job_id: str) -> ControlCreativeRun | None: ...
 
     async def cancel_creative(self, job_id: str) -> ControlCreativeRun | None:
@@ -597,9 +601,9 @@ class InMemoryControlPlane:
 
     async def start_video(self, order: VideoOrder, phase: Literal["plan", "make"]) -> ControlCreativeRun:
         """Nothing here makes videos, so the run only stands in the queue."""
-        for existing in self._creative_runs.values():
-            if existing.output.get("idempotency_key") == order.idempotency_key:
-                return existing
+        existing = await self.find_video(order.idempotency_key)
+        if existing is not None:
+            return existing
         run = ControlCreativeRun(
             job_id=str(uuid4()),
             state="queued",
@@ -609,6 +613,10 @@ class InMemoryControlPlane:
         )
         self._creative_runs[run.job_id] = run
         return run
+
+    async def find_video(self, idempotency_key: str) -> ControlCreativeRun | None:
+        runs = self._creative_runs.values()
+        return next((run for run in runs if run.output.get("idempotency_key") == idempotency_key), None)
 
     async def issue_checked_brief(self, *, research_job_id: str) -> ControlContentBrief:
         # No claim statuses here, so the research brief's claims are kept and the research brief itself comes back.
@@ -1181,6 +1189,10 @@ class TemporalControlPlane:
             pass
         return booked
 
+    async def find_video(self, idempotency_key: str) -> ControlCreativeRun | None:
+        snapshot = await self._store.job_by_idempotency_key(idempotency_key)
+        return _creative_from_job(snapshot) if snapshot is not None else None
+
     async def _cancel_video(self, job_id: str, workflow_id: str) -> ControlCreativeRun | None:
         """The job is marked first: from then on the run pays for nothing more, however long the signal takes."""
         run = await self._store.run_for_workflow(workflow_id)
@@ -1200,8 +1212,8 @@ class TemporalControlPlane:
             await self._store.mark_video_run_ending(run)
             await handle.signal(VideoWorkflow.request_cancellation)
         else:
-            # It was never started, or ended without a word. It cannot begin any more.
-            await self._store.give_up_video_run(workflow_id)
+            # It was never started, or ended without a word, as Temporal says itself. It cannot begin any more.
+            await self._store.end_lost_video_run(workflow_id)
         return await self.get_creative(job_id)
 
     async def cancel_publication(self, job_id: str) -> ControlPublicationRun | None:

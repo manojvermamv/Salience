@@ -7,7 +7,7 @@ import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
-from typing import Any, Literal, TypeIs
+from typing import Any, Literal, TypeIs, cast
 
 from salience.api.dependencies import (
     PRE_UPDATE_RESEARCH,
@@ -76,8 +76,8 @@ from salience.base.payloads import (
 from salience.base.store import BaseStore, Conflict, EvidencePort, NewEvent, NotFound, utcnow
 from salience.base.videos import Progress
 from salience.intelligence.claims import checked_by_person
-from salience.studio.production import Change, Production, SettleUnknown
-from salience.studio.store import StudioStore
+from salience.studio.production import Change, ChangeRefused, Production, SettleUnknown, apply
+from salience.studio.store import CHANGED_MEANWHILE, StudioStore
 
 logger = logging.getLogger("salience.base.orchestrator")
 
@@ -214,14 +214,19 @@ def waiting_sentence(approval: Approval) -> str:
 
 
 def stop_not_sent(cycle: Cycle) -> bool:
-    """Whether this cycle has stopped but its run could not be asked to, so ending the cycle again asks again."""
-    return cycle.state == "stopped" and cycle.data.get("halt_failed", False)
+    """Whether this cycle has stopped but its run could not be asked to, or may be there without the cycle knowing its
+    id. Ending the cycle again then asks again."""
+    return cycle.state == "stopped" and (cycle.data.get("halt_failed", False) or "run_key" in cycle.data)
 
 
 def stage_job_id(stage: Stage, data: CycleData) -> str | None:
     """The id of the run this stage started, if it starts one and has."""
     key = JOB_KEYS.get(stage)
     return data.get(key) if key else None
+
+
+class _MovedOn(Exception):
+    """Another process saved the cycle meanwhile."""
 
 
 class _StartFailed(Exception):
@@ -296,7 +301,19 @@ class Orchestrator:
             except Conflict:
                 # Side effects of the lost step are safe to repeat: control starts reuse the
                 # same idempotency key and gates reuse their unconsumed approval.
-                return await self._store.get_cycle(cycle_id)
+                now = await self._store.get_cycle(cycle_id)
+                await self._stop_what_was_lost(updated, now)
+                return now
+
+    async def _stop_what_was_lost(self, lost: Cycle, now: Cycle) -> None:
+        """A step lost its save to a stop, and the stop cannot have seen the run that the step had just started. When
+        asking it to stop fails too, the cycle still has the run's key, so the status tells it and the next stop asks
+        again."""
+        if now.state not in TERMINAL_STATES or not _has_a_run(lost.stage):
+            return
+        job_id = stage_job_id(lost.stage, lost.data)
+        if job_id is not None and job_id != stage_job_id(lost.stage, now.data):
+            await self._cancel_run(lost.stage, job_id)
 
     async def run_until_blocked(self, cycle_id: str, max_steps: int = 40) -> Cycle:
         cycle = await self._store.get_cycle(cycle_id)
@@ -360,7 +377,8 @@ class Orchestrator:
             data = copy.deepcopy(cycle.data)
             attempts = data.setdefault("attempts", {})
             job_key = JOB_KEYS.get(cycle.stage)
-            earlier = await self._earlier_run(cycle.stage, stage_job_id(cycle.stage, data))
+            await self._find_lost_run(cycle.stage, data)
+            earlier = await self._ended_run(cycle.stage, data)
             if earlier is not None and earlier.state not in RUN_TERMINAL:
                 raise ValueError("The earlier run of this step has not stopped yet.")
             if earlier is None or earlier.state != "succeeded":
@@ -371,6 +389,7 @@ class Orchestrator:
                 attempts[cycle.stage] = used + 1
                 if job_key:
                     data.pop(job_key, None)
+                data.pop("run_key", None)
                 if cycle.stage == "brief":
                     data.pop("video_revision", None)
             data.pop("stage_started_at", None)
@@ -400,6 +419,26 @@ class Orchestrator:
             return None
         return await get(job_id)
 
+    async def _ended_run(self, stage: Stage, data: CycleData) -> Any:
+        """The run of a step that is over, read now. A video's run that was asked to stop and still goes on is asked
+        once more: its workflow can be gone without a word, and only asking finds that out."""
+        job_id = stage_job_id(stage, data)
+        run = await self._earlier_run(stage, job_id)
+        if run is None or run.state in RUN_TERMINAL or not {"production_id", "halt_requested_at"} <= data.keys():
+            return run
+        if _has_a_run(stage):
+            await self._cancel_run(stage, job_id)
+        return await self._earlier_run(stage, job_id)
+
+    async def _find_lost_run(self, stage: Stage, data: CycleData) -> None:
+        """Take up a run that was started when the save after it failed, by the key that was saved before it."""
+        if "run_key" not in data or stage_job_id(stage, data) is not None:
+            return
+        run = await self._control.find_video(data["run_key"])
+        if run is not None:
+            data[JOB_KEYS[stage]] = run.job_id
+            del data["run_key"]
+
     async def end(
         self, cycle_id: str, actor: Actor, *, summary: str = ENDED_SENTENCE, notify: bool = True
     ) -> Cycle:
@@ -418,6 +457,8 @@ class Orchestrator:
             data, events = await self._halt_in_flight(cycle, summary)
             if not again:
                 events = [NewEvent("stopped", summary, notify=notify), *events]
+            elif not events and data == cycle.data:
+                return cycle
             updated = replace(cycle, state="stopped", pending_approval_id=None, data=data)
             return await self._store.save_cycle(updated, events)
 
@@ -452,8 +493,12 @@ class Orchestrator:
                 # The video was changed, and the program ended before its cycle went back.
                 return self._plan_again(cycle, data)
             return await self._on_decision(cycle, goal, data, approval)
+        if "change" in data:
+            return (await self._finish_change(cycle, goal, data))[0]
         if self._beyond_mode(cycle, goal, data):
-            return self._mode_gone(cycle, data)
+            await self._find_lost_run(cycle.stage, data)
+            if self._beyond_mode(cycle, goal, data):
+                return self._mode_gone(cycle, data)
         if cycle.stage in _GATES:
             return await self._open_gate(cycle, goal, data)
         try:
@@ -479,9 +524,25 @@ class Orchestrator:
         if cycle.pending_approval_id:
             await self._approvals.cancel(cycle.pending_approval_id, reason)
         data = copy.deepcopy(cycle.data)
+        events = await self._drop_change(data, reason)
+        if not _has_a_run(cycle.stage):
+            return data, events
         # Only the step the cycle is at can still have a run going: a cycle moves on when that run has succeeded.
-        events = await self._ask_to_stop(cycle.stage, data) if _has_a_run(cycle.stage) else []
-        return data, events
+        try:
+            await self._find_lost_run(cycle.stage, data)
+        except Exception:
+            # The cycle stops all the same. It keeps the key, so the status does not call it quiet.
+            logger.exception("Looking for a run of cycle %s failed", cycle.cycle_id)
+        return data, [*events, *await self._ask_to_stop(cycle.stage, data)]
+
+    async def _drop_change(self, data: CycleData, reason: str) -> list[NewEvent]:
+        """Give up a change that was let in and not finished, since its cycle stops."""
+        pending = data.pop("change", None)
+        if pending is None:
+            return []
+        if pending["approval_id"]:
+            await self._approvals.cancel(pending["approval_id"], reason)
+        return [NewEvent("change_dropped", "The owner's last change to the video was not carried out.")]
 
     async def _ask_to_stop(self, stage: HaltableStage, data: CycleData) -> list[NewEvent]:
         """Ask the stage's run to stop and record that in `data`; returns the timeline line, if any.
@@ -552,7 +613,7 @@ class Orchestrator:
         index = STAGES.index(cycle.stage)
         if cycle.stage in _GATES:
             index += 1
-        elif stage_job_id(cycle.stage, data):
+        elif stage_job_id(cycle.stage, data):  # `run_key` alone may be an order that was never started
             return False
         return index > STAGES.index(policy.last_stage(goal.spec.mode))
 
@@ -780,8 +841,8 @@ class Orchestrator:
     async def _order_video(self, cycle: Cycle, goal: Goal, data: CycleData, store: StudioStore) -> Step:
         """Order the cycle's video from its brief, or bring one that was ordered before up to date.
 
-        The revision that planning starts from is saved before the run is started, so a step that is repeated asks for
-        the same run although planning has changed the video since.
+        The revision that planning starts from and the key of its run are saved before the run is started. So a step
+        that is repeated asks for the same run although planning has changed the video since, and a stop finds it.
         """
         budget_id = None
         if goal.spec.max_cycle_spend_micros > 0:
@@ -797,15 +858,18 @@ class Orchestrator:
                 video.model_copy(update={"brief_id": data["brief_id"], "budget_id": budget_id})
             )
         data["production_id"], data["video_revision"] = video.production_id, video.revision
+        data["run_key"] = self._video_key(cycle, data, video.revision)
         return self._to(
             cycle, data, kind="video_ordered", summary=BRIEF_WRITTEN_SENTENCE if is_new else videos.PLANNED_AGAIN
         )
 
     async def _plan_video(self, cycle: Cycle, goal: Goal, data: CycleData) -> Step | None:
-        order = self._video_order(goal, data, data["video_revision"])
+        key = data.get("run_key") or self._video_key(cycle, data, data["video_revision"])
+        order = self._video_order(goal, data, data["video_revision"], key)
         run, started = await self._job(
-            cycle, data, lambda key: self._control.start_video(order(key), "plan"), self._control.get_creative
+            cycle, data, lambda _: self._control.start_video(order, "plan"), self._control.get_creative
         )
+        data.pop("run_key", None)  # its id is saved instead
         if run is None or run.state != "succeeded":
             return await self._video_not_done(cycle, data, run, started, "plan")
         plan = videos.plan_of(run.output)
@@ -824,14 +888,14 @@ class Orchestrator:
         """Make exactly what was planned: the run is told that plan's job and revision, and refuses any other."""
         if self._videos is None:
             return self._held(cycle, data, videos.NO_TOOLS_ANY_MORE)
-        plan = await self._video_plan(data)
-        if plan is None:
+        video, plan = await self._planned(data)
+        if video is None or plan is None:
             return self._held(cycle, data, videos.PLAN_LOST)
-        if "creative_job_id" not in data:
-            if await self._was_changed(data):
+        if "creative_job_id" not in data and "run_key" not in data:
+            if video.revision != plan["revision"]:
                 return self._plan_again(cycle, data)
             most = spending.most_micros(plan)
-            subject = videos.with_plan(_create_subject(goal, data), plan)
+            subject = self._create_request(goal, data, video, plan)
             if most > 0 and not await self._allowed_before(cycle, subject, data):
                 # The gate asks a person about every such plan. This holds however the cycle came here without it.
                 return self._held(replace(cycle, stage="create_gate"), data, spending.nobody_allowed(most))
@@ -839,10 +903,14 @@ class Orchestrator:
                 budget = await self._budget_or_why_not(goal, cycle.cycle_id)
                 if isinstance(budget, str):
                     return self._held(cycle, data, budget)
-        order = self._video_order(goal, data, plan["revision"], data["plan_job_id"])
+            # Saved before the run is started, so that a stop finds it whatever happens to the save after it.
+            data["run_key"] = self._video_key(cycle, data, plan["revision"])
+            return replace(cycle, data=data), []
+        order = self._video_order(goal, data, plan["revision"], data.get("run_key", ""), data["plan_job_id"])
         run, started = await self._job(
-            cycle, data, lambda key: self._control.start_video(order(key), "make"), self._control.get_creative
+            cycle, data, lambda _: self._control.start_video(order, "make"), self._control.get_creative
         )
+        data.pop("run_key", None)
         if run is None or run.state != "succeeded":
             return await self._video_not_done(cycle, data, run, started, "make")
         file = run.output.get("video_sha256")
@@ -853,36 +921,44 @@ class Orchestrator:
         detail: Detail = {**(spend_detail or {}), "notes": videos.notes_of(run.output)}
         return self._made(cycle, goal, data, spent, detail, "The video is made and checked. ")
 
+    def _video_key(self, cycle: Cycle, data: CycleData, revision: int) -> str:
+        """What tells one run of a video from every other. It holds the revision, so a change starts a new run."""
+        return f"{self._key(cycle, data)}:r{revision}"
+
     def _video_order(
-        self, goal: Goal, data: CycleData, revision: int, plan_job_id: str | None = None
-    ) -> Callable[[str], VideoOrder]:
-        """The order of a run, still without its key. The key holds the revision, so a change starts a new run."""
+        self, goal: Goal, data: CycleData, revision: int, key: str, plan_job_id: str | None = None
+    ) -> VideoOrder:
         spec = goal.spec
         gates: tuple[Gate, Gate] = ("create", "publish")
-        return lambda key: VideoOrder(
+        return VideoOrder(
             workspace_id=spec.workspace_id,
             content_program_id=spec.content_program_id,
             production_id=data["production_id"],
             revision=revision,
-            idempotency_key=f"{key}:r{revision}",
+            idempotency_key=key,
             dry_run=spec.max_cycle_spend_micros == 0,
             plan_job_id=plan_job_id,
             # A clip that no tool can judge is only kept for a person where one answers.
             a_person_decides=any(policy.approver_for(spec.mode, gate, spec.overrides) == "person" for gate in gates),
         )
 
-    async def _video_plan(self, data: CycleData) -> Mapping[str, Any] | None:
+    async def _planned(self, data: CycleData) -> tuple[Production | None, Mapping[str, Any] | None]:
+        """The cycle's video as it is now, and the last plan of it."""
+        if self._videos is None or "production_id" not in data:
+            return None, None
         job_id = data.get("plan_job_id")
         run = await self._control.get_creative(job_id) if job_id else None
-        return videos.plan_of(run.output) if run is not None else None
+        plan = videos.plan_of(run.output) if run is not None else None
+        return await self._videos.get(data["production_id"]), plan
+
+    @staticmethod
+    def _create_request(goal: Goal, data: CycleData, video: Production, plan: Mapping[str, Any]) -> CreateSubject:
+        return videos.with_plan(_create_subject(goal, data), plan, video)
 
     async def _was_changed(self, data: CycleData) -> bool:
         """Whether a person changed the cycle's video after it was planned."""
-        if self._videos is None or "production_id" not in data:
-            return False
-        plan = await self._video_plan(data)
-        video = await self._videos.get(data["production_id"])
-        return plan is not None and video.revision != plan["revision"]
+        video, plan = await self._planned(data)
+        return video is not None and plan is not None and video.revision != plan["revision"]
 
     async def _video_not_done(
         self,
@@ -939,9 +1015,12 @@ class Orchestrator:
     ) -> Production:
         """Change a video and send its cycle back to plan it anew. Nothing that was made is lost.
 
-        The change comes first. Then the cycle is saved, and only then its open request is withdrawn: a request that
-        was withdrawn while the cycle still waits for it would end the cycle. A failure in between is noticed at the
-        next step, by the video's revision. Raises Conflict when the video cannot be changed now, saying why.
+        The change is tried first without writing anything. Then the cycle notes what is to be done, whatever state it
+        had ended in. From there on every step can be repeated, so when the program ends in between, the next tick
+        finishes it, and whoever sends the same change again hears that it is done. An answer to the open request that
+        came first wins: after a no nothing is changed.
+
+        Raises Conflict when the video cannot be changed now, saying why.
         """
         _require_owner(actor)
         if self._videos is None:
@@ -950,42 +1029,125 @@ class Orchestrator:
         if cycle_id is None:
             raise Conflict("This video belongs to no cycle, so nothing would make it again.")
         async with self._lock(cycle_id):
-            cycle = await self._store.get_cycle(cycle_id)
+            for _ in range(_SAVES):
+                try:
+                    return await self._change_now(cycle_id, production_id, actor, expected_revision, changes)
+                except _MovedOn:
+                    continue  # another process saved the cycle: look at it again from the start
+        raise Conflict("This video's cycle is moving on just now. Try again in a moment.")
+
+    async def _change_now(
+        self, cycle_id: str, production_id: str, actor: Actor, expected_revision: int, changes: Sequence[Change]
+    ) -> Production:
+        assert self._videos is not None
+        cycle = await self._store.get_cycle(cycle_id)
+        goal = await self._store.get_goal(cycle.goal_id)
+        wanted = videos.to_be_changed(
+            expected_revision, changes, actor.label, approval_id=cycle.pending_approval_id, state_before=cycle.state
+        )
+        pending = cycle.data.get("change")
+        if pending is None or not videos.is_the_same(pending, wanted):
+            video = await self._videos.get(production_id)
+            if videos.is_made(wanted, await self._videos.changes(production_id)):
+                return video
             # What a lost request cost says nothing about the video. It has to be told also when the cycle is over, or
             # its price would be held for ever.
             is_only_told = cycle.state in TERMINAL_STATES and all(isinstance(one, SettleUnknown) for one in changes)
             why_not = None if is_only_told else await self._why_not_change(cycle, production_id)
             if why_not is not None:
                 raise Conflict(why_not)
-            video = await self._videos.change(
-                production_id, expected_revision=expected_revision, changes=changes, changed_by=actor.label
-            )
             if is_only_told:
-                return video
-            told: Detail = {"revision": video.revision, "changes": [change.kind for change in changes]}
-            await self._send_back(cycle, "The owner changed the video, so it is planned again.", told)
-            if cycle.pending_approval_id:
-                try:
-                    await self._approvals.cancel(cycle.pending_approval_id, "The video was changed.")
-                except Exception:
-                    # It asks about what is no longer there. It is withdrawn when the next request is opened.
-                    logger.exception("Withdrawing the request of a changed video failed")
+                return await self._videos.change(
+                    production_id, expected_revision=expected_revision, changes=changes, changed_by=actor.label
+                )
+            if video.revision != expected_revision:
+                raise Conflict(CHANGED_MEANWHILE)
+            await self._try_change(video, changes)
+            data = copy.deepcopy(cycle.data)
+            await self._find_lost_run(cycle.stage, data)
+            data["change"] = wanted
+            cycle = await self._save_change(replace(cycle, state="running", pending_approval_id=None, data=data), [])
+        step, video, refused = await self._finish_change(cycle, goal, copy.deepcopy(cycle.data))
+        await self._save_change(*step)
+        if refused is not None:
+            raise refused
         return video
 
-    async def _send_back(self, cycle: Cycle, summary: str, told: Detail) -> None:
-        for _ in range(_SAVES):
+    async def _save_change(self, cycle: Cycle, events: list[NewEvent]) -> Cycle:
+        try:
+            return await self._store.save_cycle(cycle, events)
+        except Conflict:
+            raise _MovedOn from None
+
+    async def _try_change(self, video: Production, changes: Sequence[Change]) -> None:
+        """Raise ChangeRefused when these changes make no sense for the video. Writes nothing."""
+        assert self._videos is not None
+        takes = await self._videos.takes(video.production_id)
+        if not changes:
+            raise ChangeRefused("There is nothing to change.")
+        for change in changes:
+            video = apply(video, change, takes)
+
+    async def _finish_change(
+        self, cycle: Cycle, goal: Goal, data: CycleData
+    ) -> tuple[Step, Production, Exception | None]:
+        """Carry out the change that the cycle has noted: the step to save, the video, and why it was refused after all.
+
+        The open request is withdrawn first. From then on nobody can answer it, so an answer that is there now came
+        before the change.
+        """
+        if self._videos is None:
+            raise RuntimeError("a video cannot be changed without a studio")
+        pending = data["change"]
+        production_id = data["production_id"]
+        if pending["approval_id"]:
+            answered = await self._approvals.cancel(pending["approval_id"], "The video was changed.")
+            if answered.status == "rejected":
+                del data["change"]
+                waiting = replace(cycle, state="waiting", pending_approval_id=answered.approval_id)
+                turned_down = await self._on_decision(waiting, goal, data, answered)
+                assert turned_down is not None
+                video = await self._videos.get(production_id)
+                return turned_down, video, Conflict(videos.TURNED_DOWN)
+        if videos.is_made(pending, await self._videos.changes(production_id)):
+            video = await self._videos.get(production_id)
+        else:
             try:
-                await self._store.save_cycle(*self._plan_again(cycle, copy.deepcopy(cycle.data), summary, **told))
-                return
-            except Conflict:
-                # Another process moved the cycle meanwhile. The video has changed, so it goes back from there too.
-                cycle = await self._store.get_cycle(cycle.cycle_id)
-                if await self._why_not_change(cycle, cycle.data.get("production_id", "")) is not None:
-                    break
-        raise Conflict("The video was changed, but its cycle moved on meanwhile. Look at the cycle again.")
+                video = await self._videos.change(
+                    production_id,
+                    expected_revision=pending["expected_revision"],
+                    changes=videos.changes_in(pending),
+                    changed_by=pending["changed_by"],
+                )
+            except (Conflict, ChangeRefused) as error:
+                return self._take_back(cycle, data, error), await self._videos.get(production_id), error
+        told: Detail = {
+            "revision": pending["expected_revision"] + len(pending["changes"]),
+            "changes": [change["kind"] for change in pending["changes"]],
+        }
+        del data["change"]
+        if pending["approval_id"]:
+            data.setdefault("used_approval_ids", []).append(pending["approval_id"])
+        return self._plan_again(cycle, data, videos.OWNER_CHANGED, **told), video, None
+
+    def _take_back(self, cycle: Cycle, data: CycleData, error: Exception) -> Step:
+        """The cycle as it was before a change that another process made impossible. Its request was withdrawn, so a
+        gate asks again."""
+        before = cast(CycleState, data.pop("change")["state_before"])
+        return self._to(
+            cycle,
+            data,
+            state="running" if before == "waiting" else before,
+            kind="change_refused",
+            summary=_without_ids(f"The change was not made: {error}"),
+        )
 
     async def _why_not_change(self, cycle: Cycle, production_id: str) -> str | None:
         """Why this cycle's video cannot be changed now, or None."""
+        if cycle.pending_approval_id:
+            request = await self._store.get_approval(cycle.pending_approval_id)
+            if request.status == "rejected":
+                return videos.TURNED_DOWN
         goal = await self._store.get_goal(cycle.goal_id)
         if goal.stopped:
             return "This video's goal is stopped. Start it again before you change the video."
@@ -1001,7 +1163,9 @@ class Orchestrator:
         if cycle.state in TERMINAL_STATES and cycle.state not in _ENDED_BY_ITSELF:
             ended = {"stopped": "was stopped", "rejected": "was turned down"}.get(cycle.state, "has failed")
             return f"This cycle {ended}, so its video cannot be changed any more. Start a new cycle for another one."
-        earlier = await self._earlier_run(cycle.stage, stage_job_id(cycle.stage, cycle.data))
+        data = copy.deepcopy(cycle.data)
+        await self._find_lost_run(cycle.stage, data)
+        earlier = await self._ended_run(cycle.stage, data)
         if earlier is not None and earlier.state not in RUN_TERMINAL:
             return "The earlier run of this step has not stopped yet. Change the video when it has."
         return None
@@ -1064,6 +1228,9 @@ class Orchestrator:
         approver = policy.approver_for(spec.mode, gate, spec.overrides)
         if approver is None:
             return self._mode_gone(cycle, data)
+        if gate != "evidence" and await self._was_changed(data):
+            # Nobody is asked about what the video no longer is.
+            return self._plan_again(cycle, data)
         extra: Detail = {}
         told: list[NewEvent] = []
         if gate == "evidence":
@@ -1138,10 +1305,13 @@ class Orchestrator:
             subject = create
             summary = "Allow the video to be made from the brief."
             if "production_id" in data:
-                plan = await self._video_plan(data)
+                video, plan = await self._planned(data)
+                if video is None:
+                    return self._held(cycle, data, videos.NO_TOOLS_ANY_MORE)
                 if plan is None:
                     return self._held(cycle, data, videos.PLAN_LOST)
-                subject = videos.with_plan(create, plan)
+                subject = self._create_request(goal, data, video, plan) | create
+                await self._withdraw_left_over(cycle, subject_digest(subject))
                 summary = videos.plan_sentence(plan, "Allow this video to be made")
                 most = spending.most_micros(plan)
                 approver = spending.who_is_asked(approver, most)
@@ -1200,13 +1370,13 @@ class Orchestrator:
 
     async def _allowed_before(self, cycle: Cycle, subject: CreateSubject, data: CycleData) -> bool:
         """Whether the last yes that a person gave to a plan of this cycle covers this one too."""
-        given = [
-            approval
-            for approval in await self._store.list_approvals("approved", cycle_id=cycle.cycle_id)
-            if spending.may_spend(approval)
-        ]
-        # Oldest first, and a cycle asks about one plan at a time.
-        last = given[-1] if given else None
+        last: Approval | None = None
+        # Oldest first, and a cycle asks about one plan at a time. After a no, no yes from before it counts.
+        for approval in await self._store.list_approvals(cycle_id=cycle.cycle_id):
+            if approval.status == "rejected":
+                last = None
+            elif spending.may_spend(approval):
+                last = approval
         return last is not None and videos.was_allowed_before(last.subject, subject, data)
 
     async def _withdraw_left_over(self, cycle: Cycle, digest: str) -> None:

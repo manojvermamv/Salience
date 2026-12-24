@@ -13,6 +13,8 @@ import pytest
 from temporalio.client import Client
 
 from salience.api import dependencies
+from salience.base.contracts import Actor
+from salience.base.runtime import postgres_runtime
 from salience.base.store import utcnow
 from salience.intelligence.repository import IntelligenceRepository
 from salience.studio.claims import StoredClaims
@@ -26,7 +28,7 @@ from support.studio_bench import bench
 from support.studio_clips import ffprobe, needs_ffmpeg
 from support.studio_postgres import DATABASE_URL, new_budget, sql
 from support.studio_productions import DOLLAR, intent
-from support.studio_runs import PaidMaker, until
+from support.studio_runs import TEMPORAL_TARGET, PaidMaker, until
 from support.studio_standins import Ear
 from support.studio_whole import Studio, moving_clips
 from support.video_fixtures import desk_plant_judge, desk_plant_rss_connector
@@ -233,6 +235,150 @@ async def test_a_stop_ends_a_run_and_leaves_nothing_going(tmp_path: Path, clips:
         assert video_jobs(production_id)[-1][1:] == (phase, "cancelled")
         takes = await here.maker.bench.store.takes(production_id)
         assert not any(take.unfinished for take in takes)
+
+
+async def running(here: Making, phase: str) -> tuple[str, asyncio.Event]:
+    """A cycle that is about to start this run, whose tool then hangs."""
+    reached = asyncio.Event()
+
+    async def hangs(_: Any) -> None:
+        reached.set()
+        await asyncio.sleep(600)
+
+    (here.tools.writer if phase == "plan" else here.tools.footage).hook = hangs
+    return await start_run(here.stack, NICHE, mode="draft", video_intent=WISH, video={"aspect": "1:1"}), reached
+
+
+@pytest.mark.parametrize("phase", ["plan", "make"])
+@pytest.mark.parametrize("how", ["the save fails", "another process stops it"])
+async def test_a_stop_finds_a_real_run_whose_id_was_never_saved(
+    tmp_path: Path, clips: list[Path], monkeypatch: pytest.MonkeyPatch, phase: str, how: str
+) -> None:
+    key = {"plan": "plan_job_id", "make": "creative_job_id"}[phase]
+    async with making(tmp_path, clips) as here:
+        cycle_id, reached = await running(here, phase)
+        runtime, stack = here.stack.runtime, here.stack
+        await drive(runtime, cycle_id)
+        save, start = runtime.store.save_cycle, stack.plane.start_video
+        other = postgres_runtime(stack.plane, DATABASE_URL, studio=runtime.studio)
+
+        async def failing(cycle: Any, events: Any) -> Any:
+            if key in cycle.data:
+                raise RuntimeError("the database is away")
+            return await save(cycle, events)
+
+        async def stopped_meanwhile(order: Any, now: str) -> Any:
+            run = await start(order, now)
+            if now == phase:
+                await other.orchestrator.end(cycle_id, Actor("owner"))
+            return run
+
+        if how == "the save fails":
+            monkeypatch.setattr(runtime.store, "save_cycle", failing)
+        else:
+            monkeypatch.setattr(stack.plane, "start_video", stopped_meanwhile)
+        await approve(stack, cycle_id, "evidence")
+        try:
+            await drive(runtime, cycle_id)
+        except RuntimeError:
+            assert how == "the save fails"
+        if how == "the save fails":
+            await asyncio.wait_for(reached.wait(), 60)
+        monkeypatch.setattr(runtime.store, "save_cycle", save)
+        answer = await stack.http.post(
+            "/v1/base/stop-all", json={"workspace_id": stack.workspace_id, "reason": "Enough"}
+        )
+        assert answer.json()["stopped"]["failures"] == []
+        await until(lambda: quiet(here), 30)
+        production_id = (await here.cycle(cycle_id))["outputs"]["production_id"]
+        assert video_jobs(production_id)[-1][1:] == (phase, "cancelled")
+
+
+async def test_a_no_wins_against_a_change_on_the_real_store(
+    tmp_path: Path, clips: list[Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with making(tmp_path, clips) as here:
+        cycle_id = await here.start(mode="approval")
+        cycle = await here.go_on(cycle_id)
+        video, runtime = await here.video(cycle), here.stack.runtime
+        address = f"/v1/base/approvals/{cycle['pending_approval_id']}"
+        request, save = (await here.stack.http.get(address)).json(), runtime.store.save_cycle
+
+        async def turned_down_after(saved: Any, events: Any) -> Any:
+            monkeypatch.setattr(runtime.store, "save_cycle", save)
+            done = await save(saved, events)
+            await runtime.approvals.decide(
+                request["approval_id"], actor=Actor("reviewer", "Ann"), action="reject", reason="Make nothing",
+                subject_sha256=request["subject_sha256"],
+            )
+            return done
+
+        monkeypatch.setattr(runtime.store, "save_cycle", turned_down_after)
+        answer = await here.stack.http.post(
+            f"/v1/base/videos/{video['production_id']}/changes",
+            json={"expected_revision": video["revision"], "changes": [{"kind": "set_look", "pace": "brisk"}]},
+        )
+        assert answer.status_code == 409 and "just turned down" in answer.json()["detail"]
+        cycle = await here.go_on(cycle_id)
+        assert cycle["state"] == "rejected" and (await here.video(cycle))["revision"] == video["revision"]
+        assert cycle["timeline"][-1]["summary"].endswith("was turned down: Make nothing.")
+
+
+async def test_a_change_of_an_ended_cycle_is_finished_by_the_next_tick(
+    tmp_path: Path, clips: list[Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with making(tmp_path, clips) as here:
+        cycle_id = await here.start()
+        video = await here.video(await here.go_on(cycle_id))
+        runtime = here.stack.runtime
+        save = runtime.store.save_cycle
+
+        async def failing(cycle: Any, events: Any) -> Any:
+            if "change" not in cycle.data:
+                raise RuntimeError("the database is away")
+            return await save(cycle, events)
+
+        monkeypatch.setattr(runtime.store, "save_cycle", failing)
+        order: dict[str, Any] = {
+            "expected_revision": video["revision"],
+            "changes": [{"kind": "redo_shot", "shot_id": video["shots"][0]["shot_id"]}],
+        }
+        address = f"/v1/base/videos/{video['production_id']}/changes"
+        with pytest.raises(RuntimeError):
+            await here.stack.http.post(address, json=order)
+        monkeypatch.setattr(runtime.store, "save_cycle", save)
+        cycle = await here.go_on(cycle_id)
+        assert cycle["state"] == "ended_at_ceiling", cycle["timeline"][-1]["summary"]
+        assert (await here.stack.http.post(address, json=order)).status_code == 202
+        after = await here.video(cycle)
+        assert len(after["changes"]) == 1 and len(after["shots"][0]["takes"]) == 2
+        assert [phase for _, phase, _ in video_jobs(video["production_id"])] == ["plan", "make"] * 2
+
+
+@pytest.mark.parametrize("gone", [True, False])
+async def test_a_job_that_is_stopping_is_ended_only_when_its_workflow_is_gone(
+    tmp_path: Path, clips: list[Path], gone: bool
+) -> None:
+    async with making(tmp_path, clips) as here:
+        cycle_id, reached = await running(here, "make")
+        await drive(here.stack.runtime, cycle_id)
+        await approve(here.stack, cycle_id, "evidence")
+        driving = asyncio.create_task(here.go_on(cycle_id))
+        await asyncio.wait_for(reached.wait(), 60)
+        jobs, plane = CanonicalJobStore(DATABASE_URL), here.stack.plane
+        job_id = (await here.cycle(cycle_id))["outputs"]["creative_job_id"]
+        workflow_id = await jobs.workflow_run_id_for_job(job_id)
+        assert workflow_id is not None
+        await jobs.mark_video_run_ending(await jobs.run_for_workflow(workflow_id))
+        client = await Client.connect(TEMPORAL_TARGET)
+        if gone:
+            await client.get_workflow_handle(workflow_id).terminate("by hand")
+        # The base takes no word for it that the run is over.
+        run = await plane.cancel_creative(job_id)
+        assert run is not None and run.state == ("cancelled" if gone else "stopping")
+        await here.stack.http.post(f"/v1/base/cycles/{cycle_id}/end")
+        await driving
+        await until(lambda: quiet(here), 30)
 
 
 async def test_a_run_that_was_booked_and_never_begun_is_begun_the_next_time(

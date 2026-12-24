@@ -92,7 +92,8 @@ class WorkspaceStatus:
 
 def _step_sentence(stage: Stage, cycle: Cycle) -> str:
     """What a cycle does at a stage. The brief stage writes in a moment, and then a run plans the video."""
-    return _PLANNING if stage == "brief" and cycle.data.get("plan_job_id") else _DOING[stage]
+    is_planning = stage == "brief" and (cycle.data.get("plan_job_id") or cycle.data.get("run_key"))
+    return _PLANNING if is_planning else _DOING[stage]
 
 
 def _ago(age: timedelta) -> str:
@@ -256,6 +257,8 @@ class PanicService:
 
     async def _doing(self, cycle: Cycle, pending: dict[str, Approval], now: datetime) -> str | None:
         """What the cycle is doing, as one sentence; None when it is finished and nothing of it still runs."""
+        if cycle.state == "running" and "change" in cycle.data:
+            return "Changing the video."
         if cycle.state == "running":
             return await self._said_of_the_video(cycle) or _step_sentence(cycle.stage, cycle)
         if cycle.state == "waiting":
@@ -291,6 +294,8 @@ class PanicService:
     async def _stop_request(self, cycle: Cycle, now: datetime) -> tuple[Stage, str] | None:
         """The stage and a phrase such as "asked to stop 2 minutes ago", for a run asked to stop in the
         last day that has not ended yet; None otherwise."""
+        if cycle.data.get("run_key"):
+            return await self._lost_run(cycle)
         asked_at = cycle.data.get("halt_requested_at")
         stage = cycle.data.get("halted_stage")
         if not asked_at or stage not in ("research", "brief", "creative", "publication"):
@@ -302,6 +307,19 @@ class PanicService:
             return None
         asked = "asking it to stop failed" if cycle.data.get("halt_failed") else "asked to stop"
         return stage, f"{asked} {_ago(age)}"
+
+    async def _lost_run(self, cycle: Cycle) -> tuple[Stage, str] | None:
+        """A run that was started when the cycle could not save its id. It is looked up by its key."""
+        try:
+            run = await self._control.find_video(cycle.data["run_key"])
+        except Exception:
+            logger.exception("Looking for a run of cycle %s failed", cycle.cycle_id)
+            return cycle.stage, "it is not known whether it still runs"
+        if run is None or run.state in RUN_TERMINAL:
+            return None
+        if run.state == "stopping":
+            return cycle.stage, "asked to stop"
+        return cycle.stage, "it was not asked to stop yet, so stop it again"
 
     async def _still_running(self, stage: Stage, job_id: str | None) -> bool:
         if not job_id:

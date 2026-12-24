@@ -199,9 +199,12 @@ def test_a_change_sends_the_cycle_back_and_answers_with_both(here: Here) -> None
     assert [one["file_sha256"] for one in after["video"]["earlier_files"]] == [before["file"]["file_sha256"]]
     assert after["video"]["changes"][0]["change"]["kind"] == "redo_shot"
     assert after["video"]["changes"][0]["changed_by"] == "owner"
-    # The same request once more is about a video that is no longer there.
+    # Sent once more, as after a lost answer, it is done already. Another change is about a video that is gone.
     again = here.http.post(address, json=body)
-    assert again.status_code == 409 and "changed in the meantime" in again.json()["detail"]
+    assert again.status_code == 202 and again.json()["video"] == after["video"]
+    other = body | {"changes": [{"kind": "redo_shot", "shot_id": "shot-2"}]}
+    late = here.http.post(address, json=other)
+    assert late.status_code == 409 and "changed in the meantime" in late.json()["detail"]
 
 
 @pytest.mark.parametrize(

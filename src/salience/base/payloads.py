@@ -79,6 +79,16 @@ class ClaimRecord(ClaimProof):
     contradicted_by: NotRequired[list[Contradiction]]
 
 
+class PendingChange(TypedDict):
+    """A person's change of the cycle's video that was let in and is not finished yet."""
+
+    expected_revision: int
+    changes: list[dict[str, Any]]
+    changed_by: str
+    approval_id: str | None  # the request that was open, which has to be withdrawn first
+    state_before: str  # what the cycle goes back to when the change turns out to be impossible
+
+
 class CycleData(TypedDict, total=False):
     """What a cycle remembers between steps: the cycle's stored `data`. Every key may be missing.
 
@@ -104,6 +114,8 @@ class CycleData(TypedDict, total=False):
     cycle_budget_id: str  # the cycle's own budget, when it may spend
     production_id: str  # the cycle's video, on a stack with tools that make videos
     video_revision: int  # of the video that its planning run starts from; there while the brief step has one to plan
+    run_key: str  # of a video's run from just before it is started until its id is saved, so that it can be found
+    change: PendingChange
     video_sha256: str  # the finished and checked file
     go_ahead_used: bool  # a video was finished with the last yes, so making it again for money needs another one
 
@@ -130,6 +142,7 @@ class PlannedPart(TypedDict):
     price_micros: int
     may_step_in: list[StepIn]
     differs: list[str]  # what will be otherwise than wished, as sentences
+    is_made: bool  # it is there already and is used as it is
 
 
 class PlannedLine(PlannedPart):
@@ -142,6 +155,7 @@ class PlannedShot(PlannedPart):
     shot_id: str
     what: str
     seconds: float
+    how: list[str]  # the camera, who is in it, how it joins and what else was asked for, as sentences
 
 
 class ClaimNotTold(TypedDict):
@@ -164,7 +178,9 @@ class CreateSubject(TypedDict):
     production_id: NotRequired[str]
     plan_sha256: NotRequired[str]
     revision: NotRequired[int]
+    wishes_sha256: NotRequired[str]  # of all that decides how the video turns out, also what is not listed here
     headline: NotRequired[str]
+    how: NotRequired[list[str]]  # shape, look, pace, voices, people and music, as sentences
     seconds: NotRequired[int]
     lines: NotRequired[list[PlannedLine]]
     shots: NotRequired[list[PlannedShot]]

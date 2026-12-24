@@ -397,8 +397,8 @@ async def test_a_change_at_the_publish_gate_makes_another_video_to_ask_about() -
     env = await build("approval", publish=PUBLISH)
     cycle = await env.answer(await env.answer(await env.start()))
     old = await env.request(cycle)
-    cycle = await env.change(cycle, RedoShot(shot_id="shot-1"))
-    # The same words and shots, and nothing to pay: that was allowed before, so only the new file is asked about.
+    # Nothing in the video changes, so only the file that is made again is asked about.
+    cycle = await env.change(cycle, ConfirmWords(line_id="line-1", text="This arm learned to weld in 40 hours."))
     new = await env.request(cycle)
     assert (cycle.stage, new.gate) == ("publish_gate", "publish")
     assert new.subject["video_sha256"] != old.subject["video_sha256"]  # type: ignore[typeddict-item]
@@ -472,14 +472,15 @@ async def test_a_failure_between_the_save_and_the_withdrawal_never_ends_the_cycl
     with monkeypatch.context() as patch:
         patch.setattr(env.approvals, "cancel", broken)
         video = await env.video(cycle)
-        await env.orch.change_video(
-            video.production_id,
-            OWNER,
-            expected_revision=video.revision,
-            changes=[SetLine(line_id="line-1", text="The arm learned to weld in 40 hours.")],
-        )
+        with pytest.raises(RuntimeError):
+            await env.orch.change_video(
+                video.production_id,
+                OWNER,
+                expected_revision=video.revision,
+                changes=[SetLine(line_id="line-1", text="The arm learned to weld in 40 hours.")],
+            )
+    # The next tick goes on where it was cut off.
     cycle = await env.go_on(cycle)
-    # The request that was left is withdrawn before the next one is opened.
     assert cycle.state == "waiting" and cycle.pending_approval_id != old.approval_id
     assert [a.approval_id for a in await env.store.list_approvals("pending")] == [cycle.pending_approval_id]
 
