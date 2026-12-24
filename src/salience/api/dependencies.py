@@ -9,6 +9,10 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from fastapi import HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict, Field, NonNegativeInt, ValidationError, model_validator
+from temporalio.api.enums.v1 import TaskQueueType
+from temporalio.api.errordetails.v1 import NotFoundFailure
+from temporalio.api.taskqueue.v1 import TaskQueue
+from temporalio.api.workflowservice.v1 import DescribeTaskQueueRequest
 from temporalio.client import Client, WorkflowExecutionStatus
 from temporalio.common import WorkflowIDReusePolicy
 from temporalio.exceptions import WorkflowAlreadyStartedError
@@ -1111,7 +1115,9 @@ class TemporalControlPlane:
         if research is None or research.state in _FINISHED:
             return research
         if not await self._signal_stop(job_id, IntelligenceLoopWorkflow.request_cancellation):
-            return None
+            is_lost = await self._end_if_lost(job_id)
+            ended = await self.get_intelligence(job_id) if is_lost else None
+            return replace(ended, output={**ended.output, "lost": True}) if ended is not None else None
         return await self.get_intelligence(job_id) or research
 
     async def cancel_creative(self, job_id: str) -> ControlCreativeRun | None:
@@ -1127,7 +1133,9 @@ class TemporalControlPlane:
         if workflow_id is not None and workflow_id.startswith(_VIDEO_RUN):
             return await self._cancel_video(job_id, workflow_id)
         if not await self._signal_stop(job_id, CreativeProductionWorkflow.request_cancellation):
-            return None
+            is_lost = await self._end_if_lost(job_id)
+            ended = await self.get_creative(job_id) if is_lost else None
+            return replace(ended, output={**ended.output, "lost": True}) if ended is not None else None
         return await self.get_creative(job_id) or creative
 
     async def _signal_stop(self, job_id: str, signal: Callable[..., None]) -> bool:
@@ -1143,6 +1151,40 @@ class TemporalControlPlane:
                 return False
             raise
         return True
+
+    async def _end_if_lost(self, job_id: str) -> bool:
+        """End the job of a run whose workflow the service that runs them does not know. One that was only just booked may
+        still be on its way there, and stays. Raises when it is not known what became of the run."""
+        workflow_id = await self._store.workflow_run_id_for_job(job_id)
+        if workflow_id is None:
+            return False
+        client = await Client.connect(self._temporal_target)
+        if await self._what_temporal_says(client, workflow_id) is not None:
+            # It goes on after all, or was ended by force, and then the work of its last step may still go on.
+            raise RuntimeError(f"what became of workflow {workflow_id} is not known")
+        return await self._store.end_lost_run(workflow_id)
+
+    async def _what_temporal_says(self, client: Client, workflow_id: str) -> WorkflowExecutionStatus | None:
+        """The state of a workflow, or None when there is no such workflow. Only the service that runs our work can say
+        that there is none, so a worker of ours has to be there. Every other answer raises: an unknown namespace, too, is
+        told as "not found"."""
+        try:
+            return (await client.get_workflow_handle(workflow_id).describe()).status
+        except RPCError as error:
+            is_about_the_workflow = any(one.Is(NotFoundFailure.DESCRIPTOR) for one in error.grpc_status.details)
+            if error.status != RPCStatusCode.NOT_FOUND or not is_about_the_workflow:
+                raise
+        if not await self._has_a_worker(client):
+            raise RuntimeError(f"what became of workflow {workflow_id} is not known: no worker is at this Temporal")
+        return None
+
+    async def _has_a_worker(self, client: Client) -> bool:
+        asked = DescribeTaskQueueRequest(
+            namespace=client.namespace,
+            task_queue=TaskQueue(name=self._task_queue),
+            task_queue_type=TaskQueueType.TASK_QUEUE_TYPE_WORKFLOW,
+        )
+        return bool((await client.workflow_service.describe_task_queue(asked)).pollers)
 
     async def get_publication(self, job_id: str) -> ControlPublicationRun | None:
         snapshot = await self._store.job_snapshot(job_id)
@@ -1199,22 +1241,18 @@ class TemporalControlPlane:
         try:
             client = await Client.connect(self._temporal_target)
             handle = client.get_workflow_handle(workflow_id)
-            is_there = (await handle.describe()).status == WorkflowExecutionStatus.RUNNING
-        except RPCError as error:
-            if error.status != RPCStatusCode.NOT_FOUND:
-                await self._store.mark_video_run_ending(run)
-                raise
-            is_there = False
+            is_there = await self._what_temporal_says(client, workflow_id) == WorkflowExecutionStatus.RUNNING
         except Exception:
             await self._store.mark_video_run_ending(run)
             raise
         if is_there:
             await self._store.mark_video_run_ending(run)
             await handle.signal(VideoWorkflow.request_cancellation)
-        else:
-            # It was never started, or ended without a word, as Temporal says itself. It cannot begin any more.
-            await self._store.end_lost_video_run(workflow_id)
-        return await self.get_creative(job_id)
+            return await self.get_creative(job_id)
+        # It was never started, or ended without a word, as Temporal says itself. It cannot begin any more.
+        is_lost = await self._store.end_lost_video_run(workflow_id)
+        ended = await self.get_creative(job_id)
+        return replace(ended, output={**ended.output, "lost": True}) if is_lost and ended is not None else ended
 
     async def cancel_publication(self, job_id: str) -> ControlPublicationRun | None:
         publication = await self.get_publication(job_id)

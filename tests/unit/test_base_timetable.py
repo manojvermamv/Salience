@@ -390,3 +390,56 @@ def test_three_starts_in_a_row_without_a_result_pause_the_timetable(
     results: list[StartResult], pause: bool
 ) -> None:
     assert should_pause(results) is pause
+
+
+# --- Rounds over the changes of the clock
+
+ZONES = ["Europe/Berlin", "America/New_York", "Australia/Lord_Howe", "Asia/Kolkata"]
+CHANGES = [datetime(2026, *day) for day in ((3, 8), (3, 29), (4, 5), (10, 4), (10, 25), (11, 1))]
+
+
+def rounds(timetable: Timetable, begin: datetime, end: datetime, step: timedelta) -> list[datetime]:
+    """When cycles start, as the runner finds out: it looks again and again, with the time that it noted before."""
+    now, started = begin, []
+    stored = next_start(timetable, now, None)
+    while now < end:
+        now += step
+        if now >= stored:
+            started.append(stored)
+        for asked in (now, now - timedelta(seconds=30), now):  # one clock is a little behind the other
+            stored = next_start(timetable, asked, None, stored)
+    return started
+
+
+@pytest.mark.parametrize("zone", ZONES)
+@pytest.mark.parametrize("days", range(1, 14))
+def test_each_day_that_is_due_has_one_start_over_every_change_of_the_clock(zone: str, days: int) -> None:
+    place = ZoneInfo(zone)
+    for change in CHANGES:
+        for at in ("00:30", "02:15", "09:00", "23:45"):
+            first = (change - timedelta(days=days)).replace(tzinfo=place)
+            begin = first.astimezone(UTC) - timedelta(minutes=1)
+            end = begin + timedelta(days=2 * days + 3)
+            begun = rounds(Timetable(f"{days}d", at, zone), begin, end, timedelta(minutes=60))
+            dates = [start.astimezone(place).date() for start in begun]
+            assert dates == [first.date() + timedelta(days=days * number) for number in range(len(dates))]
+            assert len(dates) >= 3
+
+
+@pytest.mark.parametrize("zone", ZONES)
+@pytest.mark.parametrize("every", ["1h", "5h", "24h", "7d"])
+def test_hours_and_days_without_a_time_stay_equally_long_over_every_change(zone: str, every: str) -> None:
+    timetable = Timetable(every, None, zone)
+    for change in CHANGES:
+        begin = (change - timedelta(days=8)).replace(tzinfo=UTC)
+        begun = rounds(timetable, begin, begin + timedelta(days=16), timedelta(minutes=30))
+        assert len(begun) == timedelta(days=16) // timetable.step
+        assert {later - earlier for earlier, later in zip(begun, begun[1:], strict=False)} <= {timetable.step}
+
+
+@pytest.mark.parametrize("every", ["1d", "7d", "13d"])
+def test_a_start_that_a_wrong_clock_wrote_is_still_noticed(every: str) -> None:
+    timetable = Timetable(every, "09:00", "Europe/Berlin")
+    now = datetime(2026, 10, 20, 7, 30, tzinfo=UTC)
+    wrong = next_start(timetable, now, None) + timetable.step * 2
+    assert next_start(timetable, now, None, wrong) == next_start(timetable, now, None)

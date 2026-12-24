@@ -982,3 +982,34 @@ async def test_a_run_that_was_asked_to_stop_replays(steps: list[tuple[str, Any]]
     history = _recorded_history(_request(), [*steps, ("cancel", STOPPED_RESULT)])
 
     await Replayer(workflows=[IntelligenceLoopWorkflow]).replay_workflow(history)
+
+
+def test_a_failed_feed_is_recorded_with_its_code() -> None:
+    from salience.workflows.intelligence import _failure_code
+
+    unreachable = _activity_error(
+        ApplicationError("research failed", type="RuntimeError"),
+        ApplicationError("source request failed with HTTP 503", type="FeedsUnreachable"),
+    )
+    assert _failure_code(unreachable) == "feeds_unreachable"
+    assert _failure_code(_activity_error(ApplicationError("no", type="SourceFetchError"))) is None
+
+    stored: list[tuple[str, dict]] = []
+
+    class Store:
+        async def complete_with_output(self, run, *, status, output):
+            stored.append((status, output))
+
+    class State:
+        store = Store()
+
+    activities = IntelligenceActivities(State())  # type: ignore[arg-type]
+
+    async def run() -> object:
+        return SimpleNamespace(job_id="j", trace_context=SimpleNamespace(trace_id="t"))
+
+    activities._run = run  # type: ignore[assignment, method-assign]
+    asyncio.run(activities.fail("source request failed with HTTP 503", "feeds_unreachable"))
+    assert stored == [
+        ("failed", {"denial_reason": "source request failed with HTTP 503", "failure_code": "feeds_unreachable"})
+    ]

@@ -1,7 +1,7 @@
 import hashlib
 import json
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, Literal, Self
 from uuid import UUID
@@ -9,7 +9,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from salience.base.payloads import CycleData, Detail, Subject
-from salience.base.timetable import Timetable
+from salience.base.timetable import StartResult, Timetable
 from salience.intelligence.video_intent import VideoIntent
 from salience.posting.contracts import WhoCanSee
 from salience.studio.contracts import Name
@@ -27,8 +27,12 @@ STAGES: tuple[Stage, ...] = (
     "publish_gate",
     "publication",
 )
-CycleState = Literal["running", "waiting", "completed", "ended_at_ceiling", "held", "rejected", "stopped", "failed"]
-TERMINAL_STATES = frozenset({"completed", "ended_at_ceiling", "rejected", "stopped", "failed"})
+CycleState = Literal[
+    "running", "waiting", "completed", "ended_at_ceiling", "ended_empty", "held", "rejected", "stopped", "failed"
+]
+TERMINAL_STATES = frozenset({"completed", "ended_at_ceiling", "ended_empty", "rejected", "stopped", "failed"})
+# Why a step cannot go on, which decides what happens next: see `holds`.
+Cause = Literal["passing", "needs_setup", "needs_owner", "nothing_to_do"]
 ApproverKind = Literal["person", "auto"]
 ApprovalStatus = Literal["pending", "approved", "rejected", "expired", "cancelled"]
 
@@ -101,6 +105,11 @@ class GoalFields(BaseModel):
     # How the video is wanted. None is every default; it counts only on a stack with tools that make videos.
     video: VideoSettings | None = None
     places: tuple[PlaceWish, ...] = Field(default=(), max_length=20)
+    # A timetable: `1h` to `720h` or `1d` to `31d`, with days also a time of day such as `09:00`.
+    every: str | None = None
+    at: str | None = None
+    time_zone: str | None = Field(default=None, max_length=100)  # None is UTC
+    month_limit_micros: int | None = Field(default=None, ge=0)  # for all cycles that the timetable starts in a month
 
     _ids_are_uuids = field_validator("workspace_id", "content_program_id", "creative_budget_id")(_uuid_string)
 
@@ -116,6 +125,17 @@ class GoalFields(BaseModel):
             raise ValueError("A goal has either places or a publishing account, not both.")
         if len({wish.place_id for wish in self.places}) < len(self.places):
             raise ValueError("Name each place once.")
+        return self
+
+
+    @model_validator(mode="after")
+    def timetable_fits(self) -> Self:
+        if self.every is None:
+            return self  # the rest may stay for when it starts by itself again
+        if self.at is not None and self.time_zone is None:
+            raise ValueError("A time of day needs its time zone, such as Europe/Berlin.")
+        # Whether the zone is known is asked when it is given and not here: a stored goal has to be readable anywhere.
+        Timetable(self.every, self.at, "UTC")
         return self
 
 
@@ -158,6 +178,14 @@ def check_new_goal(spec: GoalSpec) -> None:
     for wish in spec.places:
         if wish.at is not None and wish.time_zone is not None:
             Timetable("1d", wish.at, wish.time_zone)
+    if spec.every is None and (spec.at, spec.time_zone, spec.month_limit_micros) != (None, None, None):
+        raise ValueError("A time of day, a time zone and a limit for a month go only with how often a cycle starts.")
+    timetable_of(spec)
+
+
+def timetable_of(spec: GoalFields) -> Timetable | None:
+    """When the goal's cycles start by themselves; None when they do not. Raises ValueError for an unknown time zone."""
+    return None if spec.every is None else Timetable(spec.every, spec.at, spec.time_zone or "UTC")
 
 
 class RunRequest(GoalFields):
@@ -168,6 +196,8 @@ class RunRequest(GoalFields):
     def no_cycle_limit(cls, data: object) -> object:
         if isinstance(data, Mapping) and "max_cycles" in data:
             raise ValueError("max_cycles is set by a run.")
+        if isinstance(data, Mapping) and data.get("every") is not None:
+            raise ValueError("A one-off run has no timetable. Create a goal for that.")
         return data
 
     def to_spec(self) -> GoalSpec:
@@ -189,11 +219,28 @@ class Actor:
 
 
 @dataclass(frozen=True)
+class PastStart:
+    """One time at which a goal's timetable was to start a cycle, and what became of it."""
+
+    due_at: datetime
+    result: StartResult
+    says: str  # why no cycle was started; empty when one was
+    cycle_id: str | None = None
+
+
+@dataclass(frozen=True)
 class Goal:
     goal_id: str
     spec: GoalSpec
     stopped: bool
     revision: int
+    next_start_at: datetime | None = None  # None without a timetable, and while it is paused or the goal stopped
+    timetable_paused_reason: str | None = None
+    last_starts: tuple[PastStart, ...] = ()  # oldest first
+    # Rises whenever something changes that a yes to paying rests on: the settings, what is allowed ahead of time, or
+    # a stop. The database begins at a number that no goal had before.
+    terms: int = 1
+    ended_permissions: tuple[str, ...] = ()  # only in the answer of a stop: the gates of the permissions it ended
 
 
 @dataclass(frozen=True)
@@ -205,6 +252,13 @@ class Cycle:
     data: CycleData
     revision: int
     pending_approval_id: str | None = None
+    hold_cause: Cause | None = None  # only while it is held
+    retry_at: datetime | None = None  # when a held cycle is looked at again by itself
+
+
+def only_when_held(cycle: Cycle) -> Cycle:
+    """The cycle as it is kept: one that is not held has no cause and no time to be tried again."""
+    return cycle if cycle.state == "held" else replace(cycle, hold_cause=None, retry_at=None)
 
 
 @dataclass(frozen=True)
@@ -232,6 +286,7 @@ class Approval:
     decided_by: str | None = None
     decided_at: datetime | None = None
     reason: str | None = None
+    terms: int | None = None  # the goal's `terms` when the request was answered
 
 
 def subject_digest(subject: Mapping[str, object]) -> str:

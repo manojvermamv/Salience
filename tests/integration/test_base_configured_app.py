@@ -10,9 +10,10 @@ from salience.api.app import create_configured_app
 from salience.base.contracts import Actor, GoalSpec, PublishTarget
 from salience.base.postgres import PostgresBaseStore
 from salience.base.runtime import postgres_runtime
-from salience.base.store import InMemoryEvidence
+from salience.base.store import InMemoryEvidence, utcnow
 from salience.config import ConfigurationError
 from salience.workflows.persistence import CanonicalJobStore
+from support.allowed import allow_paying
 from support.base_fakes import FakePipeline
 
 DATABASE_URL = os.environ.get("TEST_DATABASE_URL", "")
@@ -50,6 +51,7 @@ async def test_postgres_runtime_runs_an_autonomous_cycle_to_a_terminal_state() -
             creative_budget_id=creative_budget_id,
         )
     )
+    await allow_paying(runtime.permissions, goal, utcnow)
     # The orchestrator reads claims through its own evidence port; the fake pipeline shares ours.
     runtime.orchestrator._evidence = evidence
     cycle = await runtime.orchestrator.start_cycle(goal.goal_id, Actor("owner"))
@@ -133,3 +135,18 @@ def test_a_place_that_is_not_known_stops_the_start(monkeypatch, tmp_path) -> Non
     monkeypatch.setenv("OWN_PAGE_DIR", str(tmp_path / "page"))
     with pytest.raises(ConfigurationError, match="names tiktok, which is no place that can be used here"):
         create_configured_app()
+
+
+def test_what_the_base_tells_the_log_can_be_seen(monkeypatch) -> None:
+    import logging
+
+    from salience.api.app import _show_the_base_in_the_log
+
+    base_log = logging.getLogger("salience.base")
+    monkeypatch.setattr(base_log, "handlers", [])
+    monkeypatch.setattr(base_log, "propagate", False)
+    monkeypatch.setattr(base_log, "level", logging.NOTSET)
+    _show_the_base_in_the_log()
+    _show_the_base_in_the_log()
+    assert len(base_log.handlers) == 1 and base_log.isEnabledFor(logging.INFO)
+    base_log.manager._clear_cache()

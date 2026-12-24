@@ -8,6 +8,7 @@ from urllib.parse import urljoin, urlparse
 import httpx
 
 from salience.research.contracts import (
+    FeedsUnreachable,
     NetworkScopeDenied,
     SourceFetchError,
     SourceFetchRequest,
@@ -58,7 +59,9 @@ async def bounded_get(
                 assert_network_scope(urljoin(request.url, location), request.allowed_domains)
             raise SourceFetchError("redirected source fetches require an explicit configured URL")
         if response.is_error:
-            raise SourceFetchError(f"source request failed with HTTP {response.status_code}")
+            passes = response.status_code >= 500 or response.status_code in (408, 429)
+            failure = FeedsUnreachable if passes else SourceFetchError
+            raise failure(f"source request failed with HTTP {response.status_code}")
         content_type = response.headers.get("content-type", "").split(";", 1)[0].lower()
         if content_type and content_type not in accepted_content_types:
             raise SourceFetchError(f"unexpected source content type: {content_type}")

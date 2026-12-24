@@ -20,6 +20,7 @@ _MOST = {"h": 720, "d": 31}
 _DAY = timedelta(days=1)
 _SECOND = timedelta(seconds=1)
 _IN_A_ROW = 3
+_CLOCKS_DIFFER = timedelta(minutes=5)
 LATEST = timedelta(hours=1)  # after its time a start is left out, as when the computer slept
 
 SkipReason = Literal["stopped", "paused", "late", "unfinished", "limit_too_low", "month_limit"]
@@ -86,7 +87,7 @@ def next_start(
     last = None if last is None else in_utc(last)
     if stored is not None:
         stored = in_utc(stored)
-        if after < stored <= after + step:
+        if after < stored and _can_be_true(timetable, stored, after):
             return stored
         if stored <= after:
             last = stored
@@ -101,13 +102,31 @@ def next_start(
     if last is None:
         day, days = today, _DAY
     else:
-        started = last.astimezone(zone).date()
-        if _moment(started - _DAY, at, zone) == last:
-            started -= _DAY  # The clocks jumped over the end of that day, so its start came when the next one began.
+        started = _day_of(last, at, zone)
         day = started + step * max(1, (today - started) // step)
     while (start := _moment(day, at, zone)) <= after:
         day += days
     return start
+
+
+def _can_be_true(timetable: Timetable, stored: datetime, after: datetime) -> bool:
+    """Whether a start that was worked out before can lie as far ahead as it does.
+
+    With a time of day the days of the zone are counted, since a day in which the clocks change is longer or shorter. The
+    clock that is asked now may also be a little behind the one that `stored` was worked out with.
+    """
+    now = after + _CLOCKS_DIFFER
+    if timetable.at is None:
+        return stored <= now + timetable.step
+    zone = _zone(timetable.time_zone)
+    day = _day_of(stored, time.fromisoformat(timetable.at), zone)
+    return day <= now.astimezone(zone).date() + timetable.step
+
+
+def _day_of(start: datetime, at: time, zone: ZoneInfo) -> date:
+    """The day that a start counts for. When the clocks jump over the end of a day, its start comes as the next begins."""
+    day = start.astimezone(zone).date()
+    return day - _DAY if _moment(day - _DAY, at, zone) == start else day
 
 
 def month_start(now: datetime, time_zone: str) -> datetime:

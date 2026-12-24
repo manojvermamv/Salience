@@ -8,18 +8,27 @@ from datetime import datetime
 
 from salience.api.dependencies import ControlPlane
 from salience.base import going_out
-from salience.base.approvals import ApprovalService, FixtureAIReviewer
+from salience.base.approvals import ApprovalService, NoChecksReviewer
 from salience.base.budgets import BudgetPort, InMemoryBudgets
+from salience.base.contracts import Approval, GoalSpec
 from salience.base.notifications import LogNotifier, Notifier, WebhookNotifier, deliver_pending
+from salience.base.open_work import PostgresOpenWork
 from salience.base.orchestrator import Orchestrator
 from salience.base.panic import PanicService
+from salience.base.permissions import Ahead, InMemoryPermissions, PermissionStore, goal_digest
 from salience.base.posting import Posting
 from salience.base.postgres import PostgresBaseStore, PostgresEvidence
 from salience.base.postgres_budgets import PostgresBudgets
+from salience.base.postgres_permissions import PostgresPermissions
+from salience.base.postgres_record import PostgresRecord
+from salience.base.postgres_starts import PostgresStarts
+from salience.base.record import Record
+from salience.base.setup import SetupCheck
 from salience.base.store import BaseStore, EvidencePort, InMemoryBaseStore, InMemoryEvidence, utcnow
+from salience.base.starts import InMemoryStarts, Starts
 from salience.base.studio import Studio
 from salience.posting.contracts import Place
-from salience.posting.ledger import InMemoryLedger
+from salience.posting.ledger import InMemoryLedger, Row
 from salience.posting.postgres import PostgresLedger
 from salience.posting.postgres_records import PostgresPostRecords
 from salience.posting.records import InMemoryPostRecords
@@ -39,6 +48,9 @@ class BaseRuntime:
     panic: PanicService
     studio: Studio | None = None  # None on a stack without tools that make videos
     posting: Posting | None = None
+    permissions: PermissionStore | None = None
+    starts: Starts | None = None
+    record: Record | None = None
 
 
 def in_memory_runtime(
@@ -48,16 +60,25 @@ def in_memory_runtime(
     goal_budgets: Mapping[str, int] | None = None,
     studio: Studio | None = None,
     places: Mapping[str, Place] | None = None,
+    setup: Mapping[str, SetupCheck] | None = None,
     clock: Callable[[], datetime] = utcnow,
 ) -> BaseRuntime:
     """`goal_budgets` maps a goal budget id to its limit in micros; without it no cycle can spend. Without `places`
     nothing can be posted."""
     store = InMemoryBaseStore(clock=clock)
     evidence = evidence if evidence is not None else InMemoryEvidence()
-    approvals = ApprovalService(store, ai=FixtureAIReviewer(), evidence=evidence, clock=clock)
+    approvals = ApprovalService(store, ai=NoChecksReviewer(), evidence=evidence, clock=clock)
     budgets = InMemoryBudgets(goal_budgets or {}, store=store, clock=clock)
     videos = studio.videos if studio is not None else None
-    ledger = InMemoryLedger(store, clock, allows=going_out.allows)
+    permissions = InMemoryPermissions(clock, store)
+    store.end_permissions = permissions.end_all
+
+    def allows(spec: GoalSpec, approval: Approval | None, row: Row) -> bool:
+        behind = permissions.behind_now(approval.approval_id) if approval is not None else None
+        ahead = Ahead(behind, goal_digest(spec), clock()) if behind is not None else None
+        return going_out.allows(spec, approval, row, ahead)
+
+    ledger = InMemoryLedger(store, clock, allows=allows)
     posting = Posting(
         places=places or {},
         ledger=ledger,
@@ -75,6 +96,8 @@ def in_memory_runtime(
         budgets=budgets,
         videos=videos,
         posting=posting,
+        setup=setup,
+        permissions=permissions,
         clock=clock,
     )
     return BaseRuntime(
@@ -94,6 +117,9 @@ def in_memory_runtime(
         ),
         posting=posting,
         studio=studio,
+        permissions=permissions,
+        starts=InMemoryStarts(store, budgets),
+        record=store.record,
     )
 
 
@@ -104,13 +130,15 @@ def postgres_runtime(
     webhook_url: str | None = None,
     studio: Studio | None = None,
     places: Mapping[str, Place] | None = None,
+    setup: Mapping[str, SetupCheck] | None = None,
 ) -> BaseRuntime:
     store = PostgresBaseStore(database_url)
     evidence = PostgresEvidence(database_url)
-    approvals = ApprovalService(store, ai=FixtureAIReviewer(), evidence=evidence)
+    approvals = ApprovalService(store, ai=NoChecksReviewer(), evidence=evidence)
     budgets = PostgresBudgets(database_url)
     videos = studio.videos if studio is not None else None
-    ledger = PostgresLedger(database_url, allows=going_out.allows)
+    permissions = PostgresPermissions(database_url)
+    ledger = PostgresLedger(database_url, allows=permissions.allows)
     posting = Posting(
         places=places or {},
         ledger=ledger,
@@ -127,6 +155,8 @@ def postgres_runtime(
         budgets=budgets,
         videos=videos,
         posting=posting,
+        setup=setup,
+        permissions=permissions,
     )
     notifiers: list[Notifier] = [LogNotifier()]
     if webhook_url:
@@ -144,9 +174,13 @@ def postgres_runtime(
             budgets=budgets,
             videos=videos,
             posting=posting,
+            open_work=PostgresOpenWork(database_url),
         ),
         posting=posting,
         studio=studio,
+        permissions=permissions,
+        starts=PostgresStarts(database_url),
+        record=PostgresRecord(database_url),
     )
 
 
@@ -163,11 +197,16 @@ async def run_forever(runtime: BaseRuntime, interval_seconds: float = 2.0) -> No
     while True:
         # Separate guards: a failed tick must not skip delivery, and a failed delivery must not skip the next tick.
         try:
+            if runtime.starts is not None:
+                await runtime.starts.start_due(utcnow())
+        except Exception:
+            logger.exception("Starting cycles by their timetable failed; continuing")
+        try:
             await runtime.orchestrator.tick()
         except Exception:
             logger.exception("Base runner tick failed; continuing")
         try:
-            await deliver_pending(runtime.store, runtime.notifiers)
+            await deliver_pending(runtime.store, runtime.notifiers, record=runtime.record)
         except Exception:
             logger.exception("Base notification delivery failed; continuing")
         await asyncio.sleep(interval_seconds)

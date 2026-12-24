@@ -358,7 +358,7 @@ async def test_an_automated_cycle_never_uses_a_claim_that_a_source_contradicts()
     async with _stack(VERGE, WIRED, denied, judge=judge) as stack:
         cycle = await _cycle(stack, "draft")
 
-        assert (cycle["state"], cycle["stage"]) == ("held", "evidence_gate"), _said(cycle)
+        assert (cycle["state"], cycle["stage"]) == ("ended_empty", "evidence_gate"), _said(cycle)
         assert _said(cycle)[-2:] == [
             "Found one claim in them, but sources disagree about it.",
             "Every claim this cycle's research found was contradicted by its sources.",
@@ -386,7 +386,7 @@ async def test_a_dispute_stays_when_a_later_cycle_does_not_come_across_it() -> N
         papers[denied.address] = not_read("Bild", "The page is no longer there.")
         cycle = await _cycle(stack, "draft")
 
-        assert (cycle["state"], cycle["stage"]) == ("held", "evidence_gate"), _said(cycle)
+        assert (cycle["state"], cycle["stage"]) == ("ended_empty", "evidence_gate"), _said(cycle)
         assert "Found one claim in them, but sources disagree about it." in _said(cycle)
         kept = "SELECT provenance->'proof'->>'label' FROM claims WHERE content_program_id = %s"
         assert await asyncio.to_thread(_one, kept, stack.program_id) == "disputed"
@@ -474,7 +474,7 @@ async def test_a_later_verdict_on_that_article_clears_or_disputes_the_claim(
 
         proof = await asyncio.to_thread(_proof, stack.program_id)
         assert (proof["label"], proof["partly_compared"], proof["not_compared_with"]) == (label, False, [])
-        state = "completed" if verdict == "supports" else "held"
+        state = "completed" if verdict == "supports" else "ended_empty"
         assert second["state"] == state, _said(second)
         assert (await _resumed(stack, first))["state"] == state
 
@@ -809,7 +809,7 @@ async def test_without_a_claim_judge_an_automated_cycle_asks_a_person(video: boo
 async def test_without_reading_only_long_texts_from_the_feed_give_claims() -> None:
     async with _stack(VERGE, judge=ScriptedClaimJudge("Ghent"), reads=False) as stack:
         cycle = await _cycle(stack, "draft")
-        assert (cycle["state"], cycle["stage"]) == ("held", "evidence_gate")
+        assert (cycle["state"], cycle["stage"]) == ("ended_empty", "evidence_gate")
         assert _said(cycle)[-1] == (
             "Reading articles is turned off, and the feeds hold only headlines or short summaries, so there were no "
             "claims to check."

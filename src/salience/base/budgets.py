@@ -5,7 +5,7 @@ gets its own small budget, capped at the goal's per-cycle ceiling and at what th
 left. The creative run reserves against the cycle budget, so the existing ledger enforces the ceiling.
 """
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import NamedTuple, Protocol
@@ -96,6 +96,10 @@ class BudgetPort(Protocol):
 
     async def close_finished(self) -> int:
         """Close the open budgets of cycles in a final state so they refuse reservations; returns how many."""
+        ...
+
+    async def held_or_spent(self, cycle_ids: Collection[str], since: datetime) -> int:
+        """What these cycles have spent or may still spend, of those whose budget was opened at or after `since`."""
         ...
 
     async def workspace_spend(self, workspace_id: str, since: datetime) -> int:
@@ -214,6 +218,13 @@ class InMemoryBudgets:
                 record.open = False
                 closed += 1
         return closed
+
+    async def held_or_spent(self, cycle_ids: Collection[str], since: datetime) -> int:
+        return sum(
+            max(r.limit_micros, r.committed_micros) if r.open else r.committed_micros
+            for r in self._cycles.values()
+            if r.cycle_id in cycle_ids and r.created_at >= since
+        )
 
     async def workspace_spend(self, workspace_id: str, since: datetime) -> int:
         return sum(

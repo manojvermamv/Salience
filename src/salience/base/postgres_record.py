@@ -7,18 +7,15 @@ import json
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
-from uuid import UUID
-
-import psycopg
-from psycopg.pq import TransactionStatus
-from psycopg.rows import dict_row
-from psycopg.types.json import Json
 
 from salience.base.payloads import Detail
-from salience.base.postgres import Conn, _Postgres, _required, _uuid_or_none
-from salience.base.record import FIRST_FOLLOWS, Entry, Head, following
+from salience.base.postgres import Conn, _Postgres, _uuid_or_none
+from salience.base.postgres_append import append
+from salience.base.record import Entry, Head
 from salience.base.store import utcnow
 from salience.base.timetable import in_utc
+
+__all__ = ["TABLES", "PostgresRecord", "append"]
 
 # Text for the migration.
 TABLES: tuple[str, ...] = (
@@ -71,57 +68,6 @@ def _detail(written: str) -> Detail:
     except (ValueError, RecursionError):
         pass
     return {"unreadable": hashlib.sha256(written.encode()).hexdigest()}
-
-
-def append(
-    connection: psycopg.Connection[Any],
-    workspace_id: str,
-    kind: str,
-    who: str,
-    says: str,
-    detail: Detail,
-    clock: Callable[[], datetime] = utcnow,
-) -> Entry:
-    """Write the next entry in the caller's transaction, so that it is kept or lost with what it tells about.
-
-    From here until the transaction ends, everybody else who writes for this workspace waits. So call it last, after
-    the rows that others may hold while they come here.
-    """
-    if connection.autocommit and connection.info.transaction_status == TransactionStatus.IDLE:
-        raise RuntimeError("a record entry is written inside a transaction")
-    cursor = connection.cursor(row_factory=dict_row)
-    # An update that changes nothing, because it waits for the row, holds it, and gives it as the last writer left it.
-    found = cursor.execute(
-        """
-        INSERT INTO base_record_heads AS head (workspace_id, seq, sha256) VALUES (%s, 0, %s)
-        ON CONFLICT (workspace_id) DO UPDATE SET seq = head.seq RETURNING seq, sha256
-        """,
-        (workspace_id, FIRST_FOLLOWS),
-    ).fetchone()
-    head = Head(**_required(found))
-    entry = following(head, str(UUID(workspace_id)), clock(), kind, who, says, detail)
-    cursor.execute(
-        """
-        INSERT INTO base_record (workspace_id, seq, at, kind, who, says, detail, before_sha256, sha256)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
-        """,
-        (
-            entry.workspace_id,
-            entry.seq,
-            entry.at,
-            entry.kind,
-            entry.who,
-            entry.says,
-            Json(entry.detail),
-            entry.before_sha256,
-            entry.sha256,
-        ),
-    )
-    cursor.execute(
-        "UPDATE base_record_heads SET seq = %s, sha256 = %s WHERE workspace_id = %s",
-        (entry.seq, entry.sha256, workspace_id),
-    )
-    return entry
 
 
 class PostgresRecord(_Postgres):

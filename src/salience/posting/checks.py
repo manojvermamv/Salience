@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Literal, NamedTuple
 from urllib.parse import urlsplit
@@ -24,11 +24,14 @@ DAY = timedelta(days=1)
 
 @dataclass(frozen=True)
 class Problem:
-    """Why a post cannot go to a place now. `passing`: it may be over by itself in a while."""
+    """Why a post cannot go to a place now. `passing`: it may be over by itself in a while. `needs_setup`: the owner has
+    something to do at the place. Neither: this post does not fit there."""
 
     place_id: str
     sentence: str
     passing: bool = False
+    needs_setup: bool = False
+    wait_seconds: float | None = field(default=None, compare=False)  # how long the place asked to be left alone
 
 
 class Obstacle(NamedTuple):
@@ -66,7 +69,10 @@ class Checks:
         except Exception as error:
             logger.error("Checking a place had a fault of its own (%s).", type(error).__name__)
             return [Problem(place_id, f"{place.card.name} could not be checked because of a fault in this system.")]
-        return [Problem(place_id, obstacle.sentence, obstacle.kind == "passing") for obstacle in found]
+        return [
+            Problem(place_id, one.sentence, one.kind == "passing", one.kind == "setup", one.wait_seconds)
+            for one in found
+        ]
 
     async def obstacles(self, place: Place, post: Post, ask: Ask, row: Row | None = None) -> list[Obstacle]:
         """Everything that is known now. With a row, also whether the yes it holds still fits."""

@@ -17,13 +17,10 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
-from typing import Literal
 from zoneinfo import ZoneInfo
 
-from salience.base.contracts import Stage
+from salience.base.contracts import Cause, Stage
 from salience.base.timetable import in_utc
-
-Cause = Literal["passing", "needs_setup", "needs_owner", "nothing_to_do"]
 
 WAITS = (60, 600, 3600)  # seconds before each try
 LONGEST_WAIT = 6 * 3600  # however long a service asks for
@@ -57,7 +54,9 @@ def trying_again(at: datetime, tries: int, time_zone: str) -> str:
     """The line in the timeline while a try is waited for. `tries` counts that one, so the first is 1."""
     if not 1 <= tries <= len(WAITS):
         raise ValueError(f"An automatic try is number 1 to {len(WAITS)}.")
-    return f"Trying again at {in_utc(at).astimezone(ZoneInfo(time_zone)):%H:%M} ({tries} of {len(WAITS)})."
+    # Without a zone of the goal's own this is UTC, which is not what a clock on the wall shows.
+    named = " UTC" if time_zone == "UTC" else ""
+    return f"Trying again at {in_utc(at).astimezone(ZoneInfo(time_zone)):%H:%M}{named} ({tries} of {len(WAITS)})."
 
 
 def gave_up(hold: Hold, took: timedelta = timedelta()) -> Hold:

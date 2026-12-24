@@ -162,7 +162,7 @@ async def test_a_run_that_pays_is_not_started_without_a_persons_yes_on_record(ye
     asked = await env.request(cycle)
     if yes != "none":
         # As if the gate had let it through, or an older version had.
-        by = {"ai": "ai:fixture-approver", "rule": "rule:spend_rule"}[yes]
+        by = {"ai": "ai:no-checks", "rule": "rule:spend_rule"}[yes]
         await env.store.resolve_approval(asked.approval_id, status="approved", decided_by=by, reason="Fine")
         cycle = await env.go_on(cycle)
     else:

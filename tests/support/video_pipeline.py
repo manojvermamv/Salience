@@ -9,12 +9,14 @@ from typing import Any
 from uuid import uuid4
 
 from salience.api.dependencies import ControlCreativeRun, VideoOrder
-from salience.base.approvals import ApprovalService, FixtureAIReviewer
+from salience.base.approvals import ApprovalService, NoChecksReviewer
 from salience.base.budgets import InMemoryBudgets
 from salience.base.contracts import Actor, Approval, Cycle, GoalSpec, PublishTarget
 from salience.base.orchestrator import Orchestrator
 from salience.base.panic import PanicService
 from salience.base.store import InMemoryBaseStore, InMemoryEvidence
+from salience.studio.contracts import Check
+from salience.studio.inspect import _ALWAYS, _required
 from salience.studio.money import InMemoryTakeMoney
 from salience.studio.production import Line, Production, Shot, VideoSettings
 from salience.studio.store import InMemoryStudioStore
@@ -59,6 +61,7 @@ class VideoPipeline(FakePipeline):
         self.answers: list[dict[str, Any]] = []
         self.orders: list[tuple[str, VideoOrder]] = []
         self.shot_micros = 0  # what one take of a shot costs
+        self.failed: dict[str, str] = {}  # checks that the finished file does not pass, and what they say
         self.notes: list[str] = []  # what the finished video comes with
         self.plan_changes: dict[str, Any] = {}
         self.headline = ""  # that the script gives the video
@@ -104,11 +107,20 @@ class VideoPipeline(FakePipeline):
             output |= {"revision": video.revision, "plan": self._plan(video) if state == "succeeded" else None}
         elif state == "succeeded":
             sha, more = await self.made_file()
-            await self.videos.add_render(video, file_sha256=sha, seconds=12.0, takes={}, **more)
+            render = await self.videos.add_render(video, file_sha256=sha, seconds=12.0, takes={}, **more)
+            await self.videos.render_checked(render.render_id, self.findings(video))
             output |= {"revision": video.revision, "video_sha256": sha, "seconds": 12.0, "notes": self.notes}
         run = replace(self._creative_runs[job_id], state=state, output=output | answer)
         self._creative_runs[job_id] = run
         return run
+
+    def findings(self, video: Production) -> tuple[Check, ...]:
+        """What looking at the finished file found: all is well, but for what `failed` names."""
+        names = dict.fromkeys((*_ALWAYS, *_required(video), "rights_known"))
+        return tuple(
+            Check(name=name, status="fail" if name in self.failed else "pass", says=self.failed.get(name, f"All is well with {name}."), by="stand-in")
+            for name in names
+        )
 
     async def made_file(self) -> tuple[str, dict[str, Any]]:
         """The hash of the finished file, and what else a render has. Here there is no file behind it."""
@@ -219,7 +231,7 @@ async def build(
     pipeline = VideoPipeline(evidence, videos)
     pipeline.register(WS, PROG, "Robots that weld")
     pipeline.stable_claims.add(claim)  # every cycle finds it again
-    approvals = ApprovalService(store, ai=FixtureAIReviewer(), evidence=evidence, clock=clock)
+    approvals = ApprovalService(store, ai=NoChecksReviewer(), evidence=evidence, clock=clock)
     budgets = InMemoryBudgets({BUDGET: goal_limit}, store=store, clock=clock)
     orch = Orchestrator(
         store=store,

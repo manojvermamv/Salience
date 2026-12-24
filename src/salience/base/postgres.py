@@ -2,7 +2,8 @@
 
 import asyncio
 from collections.abc import Callable, Sequence
-from datetime import datetime
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, TypeVar, cast
 from uuid import UUID
 
@@ -20,12 +21,27 @@ from salience.base.contracts import (
     Goal,
     GoalSpec,
     Mode,
+    PastStart,
+    only_when_held,
     read_spec,
     stored_spec,
     subject_digest,
 )
+from salience.base.holds import LONGEST_WAIT
 from salience.base.payloads import ClaimRecord, Subject, is_about_posts, proof_of
-from salience.base.store import Conflict, CycleLimitReached, NewEvent, Notification, NotFound
+from salience.base.permissions import Permission, of_permission
+from salience.base.postgres_append import note, tell_the_log
+from salience.base.record import of_decision, of_goal_stop
+from salience.base.store import (
+    Conflict,
+    CycleLimitReached,
+    NewEvent,
+    Notification,
+    NotFound,
+    TimetableChanges,
+    with_a_timetable,
+    with_timetable,
+)
 
 T = TypeVar("T")
 Row = dict[str, Any]
@@ -38,7 +54,11 @@ _APPROVAL_COLUMNS = """
     id::text AS id, workspace_id::text AS workspace_id, status, request_context,
     decided_by, decided_at, decision_reason
 """
-_CYCLE_COLUMNS = "id::text AS id, goal_id::text AS goal_id, state, stage, data, revision, pending_approval_id::text AS pending_approval_id"
+_CYCLE_COLUMNS = """
+    id::text AS id, goal_id::text AS goal_id, state, stage, data, revision,
+    pending_approval_id::text AS pending_approval_id, hold_cause, retry_at
+"""
+_GOAL_COLUMNS = "id::text AS id, spec, stopped, revision, next_start_at, timetable_paused_reason, last_starts, terms"
 
 
 def _required(row: Row | None) -> Row:
@@ -77,9 +97,16 @@ class _Postgres:
     async def _run(self, work: Callable[[Conn], T]) -> T:
         def call() -> T:
             with self._connect() as connection:
-                return work(connection)
+                result = work(connection)
+            tell_the_log(connection)
+            return result
 
         return await asyncio.to_thread(call)
+
+
+def _utc(moment: datetime | None) -> datetime | None:
+    """The database gives times in its session's zone, where adding hours goes wrong when the clocks change."""
+    return None if moment is None else moment.astimezone(UTC)
 
 
 def _goal(row: dict[str, Any]) -> Goal:
@@ -88,7 +115,42 @@ def _goal(row: dict[str, Any]) -> Goal:
         spec=read_spec(row["spec"]),
         stopped=row["stopped"],
         revision=row["revision"],
+        next_start_at=_utc(row["next_start_at"]),
+        timetable_paused_reason=row["timetable_paused_reason"],
+        last_starts=tuple(
+            PastStart(datetime.fromisoformat(one["due_at"]), one["result"], one["says"], one["cycle_id"])
+            for one in row["last_starts"]
+        ),
+        terms=row["terms"],
     )
+
+
+PERMISSION_COLUMNS = """
+    p.id::text AS permission_id, p.goal_id::text AS goal_id, p.gate, p.most_micros, p.uses, p.used, p.until, p.places,
+    p.goal_sha256, p.given_by, p.given_at, p.taken_back_at
+"""
+
+
+def read_permission(row: dict[str, Any]) -> Permission:
+    times = {name: _utc(row[name]) for name in ("until", "given_at", "taken_back_at")}
+    return Permission(**{**row, **times, "places": tuple(row["places"])})
+
+
+def _end_permissions(connection: Conn, goal: Goal) -> tuple[str, ...]:
+    """End every permission of a goal that is being changed or stopped, in that transaction, and give the gates of
+    those that were still of use. Only these are told. The others end too, since a request that they answered may not
+    have begun yet. Call it last, since it writes into the record."""
+    rows = connection.execute(
+        f"""
+        UPDATE base_permissions p SET taken_back_at = clock_timestamp() WHERE goal_id = %s AND taken_back_at IS NULL
+        RETURNING {PERMISSION_COLUMNS}
+        """,
+        (goal.goal_id,),
+    ).fetchall()
+    ended = [one for one in map(read_permission, rows) if one.was_of_use()]
+    for permission in ended:
+        note(connection, goal.spec.workspace_id, of_permission(permission, "owner"))
+    return tuple(permission.gate for permission in ended)
 
 
 def _cycle(row: dict[str, Any]) -> Cycle:
@@ -100,6 +162,8 @@ def _cycle(row: dict[str, Any]) -> Cycle:
         data=row["data"],
         revision=row["revision"],
         pending_approval_id=row["pending_approval_id"],
+        hold_cause=row["hold_cause"],
+        retry_at=_utc(row["retry_at"]),
     )
 
 
@@ -122,6 +186,7 @@ def _approval(row: dict[str, Any]) -> Approval:
         decided_by=row["decided_by"],
         decided_at=row["decided_at"],
         reason=row["decision_reason"],
+        terms=base.get("terms"),
     )
 
 
@@ -168,6 +233,20 @@ def _append_events(
             )
 
 
+def _new_cycle(connection: Conn, goal: Goal, events: Sequence[NewEvent]) -> Cycle:
+    row = connection.execute(
+        f"""
+        INSERT INTO base_cycles (workspace_id, goal_id, state, stage, data)
+        VALUES (%s, %s, 'running', 'research', %s)
+        RETURNING {_CYCLE_COLUMNS}
+        """,
+        (goal.spec.workspace_id, goal.goal_id, Jsonb({"attempts": {}})),
+    ).fetchone()
+    cycle = _cycle(_required(row))
+    _append_events(connection, goal.spec.workspace_id, cycle.cycle_id, events)
+    return cycle
+
+
 class PostgresBaseStore(_Postgres):
     async def create_goal(self, spec: GoalSpec) -> Goal:
         def work(connection: Conn) -> Goal:
@@ -181,10 +260,7 @@ class PostgresBaseStore(_Postgres):
                 raise ValueError("workspace or program does not exist")
             try:
                 row = connection.execute(
-                    """
-                    INSERT INTO base_goals (workspace_id, spec) VALUES (%s, %s)
-                    RETURNING id::text AS id, spec, stopped, revision
-                    """,
+                    f"INSERT INTO base_goals (workspace_id, spec) VALUES (%s, %s) RETURNING {_GOAL_COLUMNS}",
                     (spec.workspace_id, Jsonb(stored_spec(spec))),
                 ).fetchone()
             except psycopg.errors.ForeignKeyViolation:
@@ -198,7 +274,7 @@ class PostgresBaseStore(_Postgres):
         row = _lookup(
             connection,
             goal_id,
-            "SELECT id::text AS id, spec, stopped, revision FROM base_goals WHERE id = %s"
+            f"SELECT {_GOAL_COLUMNS} FROM base_goals WHERE id = %s"
             + (" FOR UPDATE" if lock else ""),
             (goal_id,),
         ).fetchone()
@@ -216,7 +292,7 @@ class PostgresBaseStore(_Postgres):
 
         def work(connection: Conn) -> list[Goal]:
             rows = connection.execute(
-                "SELECT id::text AS id, spec, stopped, revision FROM base_goals "
+                f"SELECT {_GOAL_COLUMNS} FROM base_goals "
                 "WHERE workspace_id = %s ORDER BY created_at, id",
                 (workspace,),
             ).fetchall()
@@ -231,33 +307,69 @@ class PostgresBaseStore(_Postgres):
             # Re-validate so invalid overrides cannot slip in through the update.
             spec = read_spec(stored_spec(spec))
             row = connection.execute(
-                """
-                UPDATE base_goals SET spec = %s, revision = revision + 1 WHERE id = %s
-                RETURNING id::text AS id, spec, stopped, revision
+                f"""
+                UPDATE base_goals SET spec = %s, revision = revision + 1, terms = terms + 1 WHERE id = %s
+                RETURNING {_GOAL_COLUMNS}
                 """,
                 (Jsonb(stored_spec(spec)), goal_id),
             ).fetchone()
+            # What was allowed ahead of time was allowed for the goal as it was.
+            _end_permissions(connection, current)
             return _goal(_required(row))
 
         return await self._run(work)
 
-    async def stop_goal(self, goal_id: str) -> Goal:
-        return await self._set_stopped(goal_id, True)
+    async def stop_goal(self, goal_id: str, *, who: str = "owner") -> Goal:
+        return await self._set_stopped(goal_id, True, who)
 
     async def reactivate_goal(self, goal_id: str) -> Goal:
         return await self._set_stopped(goal_id, False)
 
-    async def _set_stopped(self, goal_id: str, stopped: bool) -> Goal:
+    async def _set_stopped(self, goal_id: str, stopped: bool, who: str = "owner") -> Goal:
         def work(connection: Conn) -> Goal:
             current = _goal(self._load_goal(connection, goal_id, lock=True))
             if current.stopped == stopped:
                 return current
             row = connection.execute(
-                """
-                UPDATE base_goals SET stopped = %s, revision = revision + 1 WHERE id = %s
-                RETURNING id::text AS id, spec, stopped, revision
+                f"""
+                UPDATE base_goals SET stopped = %s, next_start_at = NULL, revision = revision + 1, terms = terms + %s
+                WHERE id = %s RETURNING {_GOAL_COLUMNS}
                 """,
-                (stopped, goal_id),
+                (stopped, int(stopped), goal_id),
+            ).fetchone()
+            if stopped:
+                note(connection, current.spec.workspace_id, of_goal_stop(goal_id, who))
+                return replace(_goal(_required(row)), ended_permissions=_end_permissions(connection, current))
+            return _goal(_required(row))
+
+        return await self._run(work)
+
+    async def set_timetable(self, goal_id: str, changes: TimetableChanges) -> Goal:
+        def change(goal: Goal) -> tuple[GoalSpec, str | None, bool]:
+            return with_timetable(goal.spec, changes), None, True
+
+        return await self._change_timetable(goal_id, change)
+
+    async def pause_timetable(self, goal_id: str, reason: str) -> Goal:
+        return await self._change_timetable(goal_id, lambda goal: (with_a_timetable(goal).spec, reason, False))
+
+    async def unpause_timetable(self, goal_id: str) -> Goal:
+        return await self._change_timetable(goal_id, lambda goal: (with_a_timetable(goal).spec, None, True))
+
+    async def _change_timetable(
+        self, goal_id: str, change: Callable[[Goal], tuple[GoalSpec, str | None, bool]]
+    ) -> Goal:
+        """`change` gives the settings, why the timetable is paused, and whether counting its starts begins anew."""
+
+        def work(connection: Conn) -> Goal:
+            spec, reason, anew = change(_goal(self._load_goal(connection, goal_id, lock=True)))
+            row = connection.execute(
+                f"""
+                UPDATE base_goals SET spec = %s, timetable_paused_reason = %s, next_start_at = NULL,
+                    last_starts = CASE WHEN %s THEN '[]'::jsonb ELSE last_starts END, revision = revision + 1
+                WHERE id = %s RETURNING {_GOAL_COLUMNS}
+                """,
+                (Jsonb(stored_spec(spec)), reason, anew, goal_id),
             ).fetchone()
             return _goal(_required(row))
 
@@ -273,17 +385,7 @@ class PostgresBaseStore(_Postgres):
                 ).fetchone()
                 if _required(counted)["n"] >= limit:
                     raise CycleLimitReached()
-            row = connection.execute(
-                f"""
-                INSERT INTO base_cycles (workspace_id, goal_id, state, stage, data)
-                VALUES (%s, %s, 'running', 'research', %s)
-                RETURNING {_CYCLE_COLUMNS}
-                """,
-                (goal.spec.workspace_id, goal_id, Jsonb({"attempts": {}})),
-            ).fetchone()
-            cycle = _cycle(_required(row))
-            _append_events(connection, goal.spec.workspace_id, cycle.cycle_id, events)
-            return cycle
+            return _new_cycle(connection, goal, events)
 
         return await self._run(work)
 
@@ -299,6 +401,8 @@ class PostgresBaseStore(_Postgres):
         return await self._run(work)
 
     async def save_cycle(self, cycle: Cycle, events: Sequence[NewEvent]) -> Cycle:
+        cycle = only_when_held(cycle)
+
         def work(connection: Conn) -> Cycle:
             exists = _lookup(
                 connection, cycle.cycle_id, "SELECT 1 FROM base_cycles WHERE id = %s", (cycle.cycle_id,)
@@ -308,7 +412,8 @@ class PostgresBaseStore(_Postgres):
             row = connection.execute(
                 f"""
                 UPDATE base_cycles
-                SET state = %s, stage = %s, data = %s, pending_approval_id = %s, revision = revision + 1
+                SET state = %s, stage = %s, data = %s, pending_approval_id = %s, hold_cause = %s, retry_at = %s,
+                    revision = revision + 1
                 WHERE id = %s AND revision = %s
                 RETURNING {_CYCLE_COLUMNS}, workspace_id::text AS workspace_id
                 """,
@@ -317,6 +422,8 @@ class PostgresBaseStore(_Postgres):
                     cycle.stage,
                     Jsonb(cycle.data),
                     cycle.pending_approval_id,
+                    cycle.hold_cause,
+                    cycle.retry_at,
                     cycle.cycle_id,
                     cycle.revision,
                 ),
@@ -324,6 +431,8 @@ class PostgresBaseStore(_Postgres):
             if row is None:
                 raise Conflict(f"cycle {cycle.cycle_id} changed since it was read")
             _append_events(connection, row["workspace_id"], cycle.cycle_id, events)
+            for told in (told for new in events for told in new.recorded):
+                note(connection, row["workspace_id"], told)
             return _cycle(row)
 
         return await self._run(work)
@@ -333,6 +442,18 @@ class PostgresBaseStore(_Postgres):
             rows = connection.execute(
                 f"SELECT {_CYCLE_COLUMNS} FROM base_cycles "
                 "WHERE state IN ('running', 'waiting') ORDER BY created_at, id"
+            ).fetchall()
+            return [_cycle(r) for r in rows]
+
+        return await self._run(work)
+
+    async def list_due_cycles(self, now: datetime) -> list[Cycle]:
+        def work(connection: Conn) -> list[Cycle]:
+            rows = connection.execute(
+                f"SELECT {_CYCLE_COLUMNS} FROM base_cycles "
+                "WHERE state = 'held' AND retry_at IS NOT NULL AND (retry_at <= %s OR retry_at > %s) "
+                "ORDER BY retry_at, id",
+                (now, now + timedelta(seconds=LONGEST_WAIT)),
             ).fetchall()
             return [_cycle(r) for r in rows]
 
@@ -462,7 +583,15 @@ class PostgresBaseStore(_Postgres):
                 f"""
                 UPDATE approval_requests
                 SET status = %(status)s, decided_by = %(by)s, decided_at = clock_timestamp(),
-                    decision_reason = %(reason)s, updated_at = clock_timestamp()
+                    decision_reason = %(reason)s, updated_at = clock_timestamp(),
+                    -- What the goal was like when a yes to paying was given is kept with it. What the frozen publication
+                    -- code reads stays as it is.
+                    request_context = CASE WHEN effect_type NOT LIKE 'base.%%' THEN request_context ELSE jsonb_set(
+                        request_context, '{{base,terms}}', COALESCE((
+                            SELECT to_jsonb(g.terms) FROM base_cycles c JOIN base_goals g ON g.id = c.goal_id
+                            WHERE c.id::text = request_context->'base'->>'cycle_id'
+                        ), 'null'::jsonb)
+                    ) END
                 WHERE id = %(id)s AND status = 'pending' AND {_BASE_ONLY}
                 RETURNING {_APPROVAL_COLUMNS}
                 """,
@@ -486,7 +615,13 @@ class PostgresBaseStore(_Postgres):
                     """,
                     (approval_id, claim_id, decided_by, reason),
                 )
-            return _approval(row)
+            answered = _approval(row)
+            told = of_decision(
+                approval_id=approval_id, cycle_id=answered.cycle_id, gate=answered.gate, status=status, by=decided_by,
+                reason=reason, subject_sha256=answered.subject_sha256,
+            )
+            note(connection, answered.workspace_id, told)
+            return answered
 
         return await self._run(work)
 
@@ -537,6 +672,18 @@ class PostgresBaseStore(_Postgres):
                 {"schema": BASE_APPROVAL_SCHEMA, "now": now},
             ).fetchall()
             return [_approval(r) for r in rows]
+
+        return await self._run(work)
+
+    async def was_recorded(self, workspace_id: str) -> bool:
+        def work(connection: Conn) -> bool:
+            # Only an answer from before the record has no `terms`.
+            row = connection.execute(
+                f"SELECT 1 FROM approval_requests WHERE workspace_id = %(workspace)s AND {_BASE_ONLY} "
+                "AND request_context->'base' ? 'terms' LIMIT 1",
+                {"workspace": _uuid_or_none(workspace_id), "schema": BASE_APPROVAL_SCHEMA},
+            ).fetchone()
+            return row is not None
 
         return await self._run(work)
 

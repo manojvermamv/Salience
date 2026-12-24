@@ -105,7 +105,9 @@ async def test_stop_all_while_a_judge_reads_ends_it_and_keeps_nothing(video: boo
 
         pressed = time.monotonic()
         reply = await _stop_all(stack)
-        assert reply["stopped"] == {"goals_stopped": 1, "cycles_stopped": 1, "failures": []}
+        (work,) = reply["stopped"].pop("work")
+        assert work["state"] == "cannot_stop" and "has not said yet that it stopped" in work["says"]
+        assert reply["stopped"] == {"goals_stopped": 1, "cycles_stopped": 1, "failures": [], "permissions_ended": ""}
         assert reply["status"]["all_quiet"] is False
         assert [entry["sentence"] for entry in reply["status"]["working"]] == ["Researching; asked to stop just now."]
 
@@ -189,7 +191,9 @@ async def test_pressing_stop_again_reaches_a_run_the_first_stop_could_not(
         assert _is_running(process_id)
 
         reply = await _stop_all(stack)
-        assert reply["stopped"] == {"goals_stopped": 0, "cycles_stopped": 0, "failures": []}
+        (work,) = reply["stopped"].pop("work")
+        assert work["state"] == "cannot_stop" and "has not said yet that it stopped" in work["says"]
+        assert reply["stopped"] == {"goals_stopped": 0, "cycles_stopped": 0, "failures": [], "permissions_ended": ""}
         # The stop can reach the run before its status is read. The timeline below shows that it was asked again.
         working = [entry["sentence"] for entry in reply["status"]["working"]]
         assert working in ([], ["Researching; asked to stop just now."])
