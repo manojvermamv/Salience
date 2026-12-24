@@ -74,7 +74,9 @@ class FakeClient:
 
     def status(self, workspace_id): self._record("status", workspace_id); return sdk.StatusView(all_quiet=True)
     def notifications(self): self._record("notifications"); return []
-    def add_reviewer(self, name): self._record("add_reviewer", name); return sdk.ReviewerView(name=name, token="t")
+    def add_reviewer(self, name, **may): self._record("add_reviewer", name, **may); return sdk.InvitedReviewerView(name=name, token="t")
+    def reviewers(self): return []
+    def remove_reviewer(self, name): self._record("remove_reviewer", name); return []
 
 
 def _run(argv: list[str], client: FakeClient) -> Any:
@@ -179,6 +181,11 @@ def test_stop_all_status_notifications_reviewer() -> None:
     assert _run(["notifications"], client) == []
     assert _run(["reviewer", "add", "Sam"], client)["name"] == "Sam"
     assert client.calls[0][1] == ("w1", "panic")
+    assert client.calls[-1][-1] == {"may_spend": False, "may_publish": False}
+    _run(["reviewer", "add", "Sam", "--may-spend", "--may-publish"], client)
+    assert client.calls[-1][-1] == {"may_spend": True, "may_publish": True}
+    assert _run(["reviewer", "list"], client) == [] == _run(["reviewer", "remove", "Sam"], client)
+    assert client.calls[-1][:2] == ("remove_reviewer", ("Sam",))
 
 
 def test_decide_conflict_is_a_plain_error(monkeypatch, capsys) -> None:

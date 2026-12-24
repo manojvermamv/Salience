@@ -209,6 +209,8 @@ class RunRequest(GoalFields):
 class Actor:
     kind: Literal["owner", "reviewer", "rule", "ai"]
     name: str = ""
+    may_spend: bool = False  # for a reviewer: whether their yes counts for what costs money
+    may_publish: bool = False  # and for what goes outside this computer
 
     @property
     def label(self) -> str:
@@ -217,6 +219,16 @@ class Actor:
     @property
     def is_person(self) -> bool:
         return self.kind in ("owner", "reviewer")
+
+
+@dataclass(frozen=True)
+class Reviewer:
+    """Somebody whom the owner has invited to answer requests."""
+
+    name: str
+    may_spend: bool
+    may_publish: bool
+    invited_at: datetime
 
 
 @dataclass(frozen=True)

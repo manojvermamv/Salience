@@ -44,6 +44,7 @@ class GoalView(_View):
 
 class StoppedGoalView(GoalView):
     permissions_ended: str = ""  # what is no longer allowed ahead of time, as a sentence
+    failures: list[str] = Field(default_factory=list)  # what could not be ended, as sentences
 
 
 class PermissionView(_View):
@@ -289,6 +290,8 @@ class StatusView(_View):
     posts_note: str | None = None
     held_by_cause: dict[str, int] = Field(default_factory=dict)
     work: list[WorkView] = Field(default_factory=list)
+    undelivered: int = 0  # notifications that have not reached the owner
+    undelivered_says: str = ""
 
 
 class StopAllView(_View):
@@ -304,11 +307,18 @@ class NotificationView(_View):
     created_at: str | None = None
     delivered_at: str | None = None
     attempts: int = 0
+    next_try_at: str | None = None  # None once it was delivered or given up
 
 
 class ReviewerView(_View):
     name: str
-    token: str
+    may_spend: bool = False
+    may_publish: bool = False
+    invited_at: str | None = None
+
+
+class InvitedReviewerView(ReviewerView):
+    token: str  # shown only now
 
 
 class BaseApiError(Exception):
@@ -390,7 +400,8 @@ _LEARNED: TypeAdapter[LearnedView] = TypeAdapter(LearnedView)
 _PERMISSION: TypeAdapter[PermissionView] = TypeAdapter(PermissionView)
 _PERMISSIONS: TypeAdapter[list[PermissionView]] = TypeAdapter(list[PermissionView])
 _RECORD_CHECK: TypeAdapter[RecordCheckView] = TypeAdapter(RecordCheckView)
-_REVIEWER: TypeAdapter[ReviewerView] = TypeAdapter(ReviewerView)
+_INVITED: TypeAdapter[InvitedReviewerView] = TypeAdapter(InvitedReviewerView)
+_REVIEWERS: TypeAdapter[list[ReviewerView]] = TypeAdapter(list[ReviewerView])
 
 
 def _parse(response: httpx.Response, shape: TypeAdapter[T]) -> T:
@@ -673,5 +684,13 @@ class BaseClient:
         # A place may take a minute to answer, and an answer that is not waited for leaves the owner in doubt.
         return _parse(self._request("POST", f"/posts/{_segment(post_id)}/{command}", body=body, timeout=200), _POST)
 
-    def add_reviewer(self, name: str) -> ReviewerView:
-        return _parse(self._request("POST", "/reviewers", body={"name": name}), _REVIEWER)
+    def add_reviewer(self, name: str, *, may_spend: bool = False, may_publish: bool = False) -> InvitedReviewerView:
+        body = {"name": name, "may_spend": may_spend, "may_publish": may_publish}
+        return _parse(self._request("POST", "/reviewers", body=body), _INVITED)
+
+    def reviewers(self) -> list[ReviewerView]:
+        return _parse(self._request("GET", "/reviewers"), _REVIEWERS)
+
+    def remove_reviewer(self, name: str) -> list[ReviewerView]:
+        """End their token at once. What they have decided stays. Gives those who are left."""
+        return _parse(self._request("POST", "/reviewers/remove", body={"name": name}), _REVIEWERS)

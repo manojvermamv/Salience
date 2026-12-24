@@ -53,54 +53,6 @@ def _sql_list(values: Collection[str]) -> str:
 
 CONNECT_SECONDS = 10
 
-TABLES: tuple[str, ...] = (
-    f"""
-    CREATE TABLE base_posts (
-        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-        goal_id UUID NOT NULL REFERENCES base_goals(id) ON DELETE RESTRICT,
-        cycle_id UUID NOT NULL REFERENCES base_cycles(id) ON DELETE RESTRICT,
-        place_id TEXT NOT NULL,
-        account TEXT NOT NULL,
-        post_sha256 TEXT NOT NULL,
-        video_sha256 TEXT NOT NULL,
-        key TEXT NOT NULL UNIQUE,
-        post JSONB NOT NULL,
-        state TEXT NOT NULL CHECK (state IN ({_sql_list(get_args(State))})),
-        handle TEXT,
-        address TEXT,
-        who_can_see TEXT,
-        reason TEXT,
-        again TEXT,
-        remark TEXT,
-        told TEXT,
-        planned_at TIMESTAMPTZ NOT NULL,
-        send_at TIMESTAMPTZ,
-        tries INTEGER NOT NULL DEFAULT 0 CHECK (tries >= 0),
-        looks INTEGER NOT NULL DEFAULT 0 CHECK (looks >= 0),
-        faults INTEGER NOT NULL DEFAULT 0 CHECK (faults >= 0),
-        next_look_at TIMESTAMPTZ,
-        loan BIGINT NOT NULL DEFAULT 0,
-        taken_until TIMESTAMPTZ,
-        under_way BOOLEAN NOT NULL DEFAULT false,
-        key_since TIMESTAMPTZ,
-        sent_at TIMESTAMPTZ,
-        delivered_at TIMESTAMPTZ,
-        not_yet_at TIMESTAMPTZ,
-        live_at TIMESTAMPTZ,
-        seq BIGINT GENERATED ALWAYS AS IDENTITY,
-        notes JSONB NOT NULL DEFAULT '{{}}'::jsonb,
-        CONSTRAINT uq_base_posts_post UNIQUE (cycle_id, place_id, post_sha256)
-    )
-    """,
-    # The promise of one post for each video and place, kept by the database itself.
-    f"""
-    CREATE UNIQUE INDEX uq_base_posts_active ON base_posts (place_id, video_sha256)
-    WHERE state IN ({_sql_list(ACTIVE)})
-    """,
-    "CREATE INDEX ix_base_posts_due ON base_posts (next_look_at) WHERE next_look_at IS NOT NULL",
-    "CREATE INDEX ix_base_posts_sent ON base_posts (place_id, sent_at)",
-)
-
 _COLUMNS = """
     p.id::text AS row_id, p.goal_id::text AS goal_id, p.cycle_id::text AS cycle_id, p.place_id, p.post_sha256, p.post,
     p.account, p.key, p.state, p.planned_at, p.handle, p.address, p.who_can_see, p.reason, p.again, p.remark, p.told,

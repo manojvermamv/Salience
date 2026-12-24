@@ -339,7 +339,7 @@ async def test_every_feed_failing_is_told_in_plain_words_and_the_log_has_each_ca
         "The news source bad.example could not be reached. "
         "The news source good.example sends on to a site that is not in RESEARCH_ALLOWED_DOMAINS."
     )
-    assert "connection refused" in caplog.text and "https://consent.example/agree" in caplog.text
+    assert "connection refused" in caplog.text and "https://consent.example" in caplog.text and "/agree" not in caplog.text
 
 
 @pytest.mark.asyncio
@@ -381,18 +381,19 @@ async def test_many_failed_sources_are_not_all_told() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("location", "quoted"),
+    "location",
     [
-        ("https://consent.example/agree?key=secret", "https://consent.example/agree"),
-        ("https://consent.example/agree#secret", "https://consent.example/agree"),
+        "https://consent.example/agree?key=secret",
+        "https://consent.example/agree#secret",
         # A redirect header is not necessarily encoded.
-        ("https://consent.example/agree?q=two words&key=secret", "https://consent.example/agree"),
-        ("https://name:secret@consent.example/agree?key=secret", "https://consent.example/agree"),
+        "https://consent.example/agree?q=two words&key=secret",
+        "https://name:secret@consent.example/agree?key=secret",
+        "https://consent.example/services/secret/feed",
     ],
-    ids=["query", "fragment", "query-with-spaces", "user-info"],
+    ids=["query", "fragment", "query-with-spaces", "user-info", "path"],
 )
 async def test_a_refused_redirect_is_logged_without_what_could_be_a_credential(
-    location: str, quoted: str, caplog
+    location: str, caplog
 ) -> None:
     connector = _feeds(lambda request: httpx.Response(302, headers={"location": location}))
     connector._feed_urls = ("https://bad.example/rss.xml", "https://bad.example/other.xml")
@@ -405,9 +406,9 @@ async def test_a_refused_redirect_is_logged_without_what_could_be_a_credential(
         "The news source bad.example sends on to a site that is not in RESEARCH_ALLOWED_DOMAINS."
     )
     assert [record.getMessage() for record in caplog.records if record.name.startswith("salience.")] == [
-        f"research could not read https://bad.example/{name}.xml: "
-        f"research URL is outside the configured network scope: {quoted}"
-        for name in ("rss", "other")
+        f"research could not read news source {number}, https://bad.example: "
+        "research URL is outside the configured network scope: https://consent.example"
+        for number in (1, 2)
     ]
 
 
@@ -481,8 +482,8 @@ async def test_a_feed_that_failed_next_to_one_with_sources_is_logged_without_sec
     assert [(record.levelname, record.getMessage()) for record in caplog.records
             if record.name.startswith("salience.")] == [(
         "WARNING",
-        "research went on without https://feeds.example/bad: research URL is outside the configured network scope: "
-        "https://consent.example/agree",
+        "research went on without news source 1, https://feeds.example: research URL is outside the configured network "
+        "scope: https://consent.example",
     )]
 
 

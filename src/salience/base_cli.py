@@ -146,7 +146,12 @@ def add_base_parser(parser: argparse.ArgumentParser) -> None:
     commands.add_parser("notifications")
     reviewer = commands.add_parser("reviewer")
     reviewer_commands = reviewer.add_subparsers(dest="reviewer_command", required=True)
-    reviewer_commands.add_parser("add").add_argument("name")
+    add = reviewer_commands.add_parser("add", help="invite somebody to answer requests")
+    add.add_argument("name")
+    add.add_argument("--may-spend", action="store_true", help="their yes also counts for what costs money")
+    add.add_argument("--may-publish", action="store_true", help="their yes also counts for what goes outside")
+    reviewer_commands.add_parser("list", help="who can review, and what their yes counts for")
+    reviewer_commands.add_parser("remove", help="end their token now; what they decided stays").add_argument("name")
 
 
 def _timetable_flags(parser: argparse.ArgumentParser) -> argparse._MutuallyExclusiveGroup:
@@ -428,7 +433,11 @@ def _dispatch(parsed: argparse.Namespace, client: BaseClient, fail: Fail) -> obj
         return _post(parsed, client)
     if command == "learned":
         return client.goal_learned(parsed.goal_id)
-    return client.add_reviewer(parsed.name)
+    if parsed.reviewer_command == "list":
+        return client.reviewers()
+    if parsed.reviewer_command == "remove":
+        return client.remove_reviewer(parsed.name)
+    return client.add_reviewer(parsed.name, may_spend=parsed.may_spend, may_publish=parsed.may_publish)
 
 
 def _post(parsed: argparse.Namespace, client: BaseClient) -> object:

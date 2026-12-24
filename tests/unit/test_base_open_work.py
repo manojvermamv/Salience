@@ -126,3 +126,41 @@ async def test_a_stop_that_cannot_be_sent_is_tried_with_growing_waits_and_told_o
     lines = await env.lines(cycle)
     assert sum("could not be asked to stop" in line for line in lines) <= 2 and len(lines) < 9
     assert len(await env.notices()) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fails", [0, 1, 9])
+async def test_one_press_of_stop_all_says_once_that_a_run_could_not_be_asked(monkeypatch: Any, fails: int) -> None:
+    """The runner comes to the cycle after its goal was stopped, and before stop-all does."""
+    env = Env()
+    env.pipeline.stall.add("research")
+    env.pipeline.slow_cancel = True
+    cycle = await env.start()
+    asked: list[str] = []
+    cancel, end = env.pipeline.cancel_intelligence, env.orch.end
+
+    async def away(job_id: str) -> Any:
+        asked.append(job_id)
+        if len(asked) <= fails:
+            raise RuntimeError("no")
+        return await cancel(job_id)
+
+    async def runner_first(*args: Any, **kwargs: Any) -> Any:
+        await env.orch.tick()
+        return await end(*args, **kwargs)
+
+    monkeypatch.setattr(env.pipeline, "cancel_intelligence", away)
+    monkeypatch.setattr(env.orch, "end", runner_first)
+    await env.panic.stop_all(WS, OWNER, "Enough")
+    failed, went_out = "could not be asked to stop", "was asked to stop"
+
+    async def told() -> list[int]:
+        lines = await env.lines(cycle)
+        return [sum(words in line for line in lines) for words in (failed, went_out)]
+
+    assert len(asked) == (2 if fails else 1)  # one that failed is tried once more
+    assert await told() == {0: [0, 1], 1: [1, 1], 9: [1, 0]}[fails]
+    if fails == 9:
+        env.clock.forward(seconds=5)
+        await env.panic.stop_all(WS, OWNER, "Again")
+        assert await told() == [2, 0]  # a new press is answered anew

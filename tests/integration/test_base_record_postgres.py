@@ -20,11 +20,11 @@ import pytest_asyncio
 from psycopg.rows import dict_row
 
 from salience.base.contracts import GoalSpec
-from salience.base.permissions import TABLES as PERMISSION_TABLES
 from salience.base.postgres import PostgresBaseStore
-from salience.base.postgres_record import TABLES, PostgresRecord, append
+from salience.base.postgres_record import PostgresRecord, append
 from salience.base.record import START, Broken, InMemoryRecord, Record, check, check_all, digest, following
 from salience.workflows.persistence import CanonicalJobStore
+from support.migrated import schema_url
 from support.places import Clock
 from support.studio_postgres import wait_until_blocked
 
@@ -34,15 +34,8 @@ NOW = datetime(2026, 12, 23, 12, 0, tzinfo=UTC)
 
 @pytest.fixture
 def url() -> Iterator[str]:
-    schema = f"steady_{uuid4().hex}"
-    with psycopg.connect(DATABASE_URL) as connection:
-        connection.execute(f"CREATE SCHEMA {schema}")
-        connection.execute(f"SET search_path TO {schema}, public")
-        for statement in (*PERMISSION_TABLES, *TABLES):
-            connection.execute(statement)
-    yield f"{DATABASE_URL}?options=-c%20search_path%3D{schema},public"
-    with psycopg.connect(DATABASE_URL) as connection:
-        connection.execute(f"DROP SCHEMA {schema} CASCADE")
+    with schema_url(DATABASE_URL, "steady") as made:
+        yield made
 
 
 async def new_workspace() -> str:
@@ -361,12 +354,12 @@ async def test_swapped_and_added_entries_are_found(url: str, record: PostgresRec
 
 
 @pytest_asyncio.fixture
-async def goal(workspace: str) -> str:
+async def goal(url: str, workspace: str) -> str:
     program = await CanonicalJobStore(DATABASE_URL).create_content_program(
         workspace_id=workspace, slug="loop", name="Loop", niche="Bees"
     )
     spec = GoalSpec(workspace_id=workspace, content_program_id=program.content_program_id, niche="Bees")
-    return (await PostgresBaseStore(DATABASE_URL).create_goal(spec)).goal_id
+    return (await PostgresBaseStore(url).create_goal(spec)).goal_id
 
 
 def give(url: str, goal: str, **changes: Any) -> str:

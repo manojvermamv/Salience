@@ -21,19 +21,21 @@ from salience.base.contracts import (
     Goal,
     GoalSpec,
     Mode,
+    Reviewer,
     RunRequest,
     check_new_goal,
 )
-from salience.base.orchestrator import GOAL_STOPPED_SENTENCE
-from salience.base.panic import UnknownWorkspace
+from salience.base.orchestrator import GOAL_STOPPED_SENTENCE, plain_sentence
+from salience.base.panic import UnknownWorkspace, error_text
 from salience.base.permissions import ended_sentence
 from salience.base.policy import last_stage
 from salience.base.runtime import BaseRuntime
 from salience.base.store import Conflict, NotFound, timetable_says
-from salience.told import Refused, stopped, words_of
+from salience.told import Refused, kind_and_place, stopped, words_of
 
 router = APIRouter(prefix="/v1/base", tags=["base"])
 logger = logging.getLogger("salience.api.base")
+_STOP_AGAIN = "Stop the goal again to try once more."
 
 
 class ModeRequest(BaseModel):
@@ -53,6 +55,14 @@ class DecisionRequest(BaseModel):
 
 
 class ReviewerRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    may_spend: bool = False  # whether their yes counts for what costs money
+    may_publish: bool = False  # and for what goes outside this computer
+
+
+class RemoveReviewerRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: str
@@ -124,10 +134,10 @@ async def actor(request: Request) -> Actor:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "A bearer token is required.")
     if secrets.compare_digest(token.encode(), request.app.state.control_token.encode()):
         return Actor("owner")
-    name = await _runtime(request).store.find_member(hashlib.sha256(token.encode()).hexdigest())
-    if name is None:
+    found = await _runtime(request).store.find_member(hashlib.sha256(token.encode()).hexdigest())
+    if found is None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Unknown token.")
-    return Actor("reviewer", name)
+    return Actor("reviewer", found.name, found.may_spend, found.may_publish)
 
 
 async def owner_only(who: Actor = Depends(actor)) -> Actor:
@@ -309,22 +319,35 @@ async def set_mode(goal_id: str, body: ModeRequest, request: Request, _: Actor =
 @router.post("/goals/{goal_id}/stop")
 @_errors
 async def stop_goal(goal_id: str, request: Request, who: Actor = Depends(owner_only)) -> dict[str, Any]:
-    """Stop the goal and every unfinished cycle of it, held ones included, as stop-all does for a workspace."""
+    """Stop the goal and every unfinished cycle of it, held ones included, as stop-all does for a workspace. One cycle
+    that cannot be ended keeps none of the others going; `failures` tells of it."""
     goal_id = _id(goal_id)
     runtime = _runtime(request)
     goal = await runtime.orchestrator.stop_goal(goal_id, who)
-    for cycle in await runtime.store.list_cycles(goal_id):
+    failures: list[str] = []
+    try:
+        cycles = await runtime.store.list_cycles(goal_id)
+    except Exception as error:
+        logger.error("Listing the cycles of stopped goal %s failed: %s", goal_id, kind_and_place(error))
+        failures.append(f"{plain_sentence('Its cycles could not be read', error_text(error))} {_STOP_AGAIN}")
+        cycles = []
+    for cycle in cycles:
         if cycle.state in ("running", "waiting"):
-            await _advance_saved(runtime, cycle.cycle_id)
+            if await _advance_saved(runtime, cycle.cycle_id) is None:
+                failures.append("One cycle could not be ended yet. That is tried again by itself.")
         elif cycle.state == "held" or runtime.orchestrator.may_be_asked_again(cycle):
             # The runner never steps a held cycle, so it is ended here. Ending a stopped one asks its run again.
-            await runtime.orchestrator.end(cycle.cycle_id, who, summary=GOAL_STOPPED_SENTENCE)
+            try:
+                await runtime.orchestrator.end(cycle.cycle_id, who, summary=GOAL_STOPPED_SENTENCE)
+            except Exception as error:
+                logger.error("Ending cycle %s failed: %s", cycle.cycle_id, kind_and_place(error))
+                failures.append(f"{plain_sentence('One cycle could not be ended', error_text(error))} {_STOP_AGAIN}")
     try:
         # Closed now rather than on the next tick, so the stopped cycles' budgets refuse reservations at once.
         await runtime.budgets.close_finished()
     except Exception:
         logger.exception("Closing the budgets of stopped goal %s failed; the runner will close them", goal_id)
-    return {**_goal_view(goal), "permissions_ended": ended_sentence(goal.ended_permissions)}
+    return {**_goal_view(goal), "permissions_ended": ended_sentence(goal.ended_permissions), "failures": failures}
 
 
 @router.post("/goals/{goal_id}/start")
@@ -423,8 +446,37 @@ async def create_reviewer(body: ReviewerRequest, request: Request, _: Actor = De
     if not name:
         raise Refused("A reviewer name is required.")
     token = secrets.token_urlsafe(32)
-    await _runtime(request).store.add_member(name, hashlib.sha256(token.encode()).hexdigest())
-    return {"name": name, "token": token}
+    invited = await _runtime(request).store.add_member(
+        name, hashlib.sha256(token.encode()).hexdigest(), may_spend=body.may_spend, may_publish=body.may_publish
+    )
+    return {**_reviewer_view(invited), "token": token}
+
+
+def _reviewer_view(reviewer: Reviewer) -> dict[str, Any]:
+    return {
+        "name": reviewer.name, "may_spend": reviewer.may_spend, "may_publish": reviewer.may_publish,
+        "invited_at": _iso(reviewer.invited_at),
+    }
+
+
+@router.get("/reviewers")
+@_errors
+async def list_reviewers(request: Request, _: Actor = Depends(owner_only)) -> list[dict[str, Any]]:
+    return [_reviewer_view(one) for one in await _runtime(request).store.list_members()]
+
+
+@router.post("/reviewers/remove")
+@_errors
+async def remove_reviewer(
+    body: RemoveReviewerRequest, request: Request, _: Actor = Depends(owner_only)
+) -> list[dict[str, Any]]:
+    """End a reviewer's token at once. What they have decided stays. Answers with those who are left."""
+    store = _runtime(request).store
+    try:
+        await store.remove_member(body.name.strip())
+    except NotFound:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "There is no reviewer by that name.") from None
+    return [_reviewer_view(one) for one in await store.list_members()]
 
 
 @router.get("/notifications")
@@ -439,6 +491,7 @@ async def list_notifications(request: Request, _: Actor = Depends(owner_only)) -
             "created_at": _iso(n.created_at),
             "delivered_at": _iso(n.delivered_at),
             "attempts": n.attempts,
+            "next_try_at": _iso(n.next_try_at),
         }
         for n in await _runtime(request).store.list_notifications()
     ]

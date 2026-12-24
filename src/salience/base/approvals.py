@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal, Protocol
 
-from salience.base import going_out, policy
+from salience.base import going_out, policy, spending
 from salience.base.contracts import Actor, Approval, ApproverKind, Gate, Goal, GoalSpec, subject_digest
 from salience.base.payloads import Subject, is_about_posts, subject_claims
 from salience.base.store import BaseStore, Conflict, EvidencePort, utcnow
@@ -13,6 +13,8 @@ from salience.told import NotAllowed, Refused
 
 logger = logging.getLogger("salience.base.approvals")
 
+# Why a request about claims is withdrawn. Its cycle then asks anew, without the claims that were decided.
+CLAIMS_WERE_DECIDED = "A claim in this request was decided in another one."
 _NO_ALLOWANCE = "This cycle has no spending allowance."
 
 
@@ -91,6 +93,20 @@ DEFAULT_RULES: dict[Gate, tuple[Rule, ...]] = {
     "create": (spend_rule,),
     "publish": (publish_rule,),
 }
+
+
+def _require_the_right(reviewer: Actor, approval: Approval) -> None:
+    """A reviewer's yes counts for money and for posts outside only when they were invited for that. Their no always
+    counts."""
+    subject = approval.subject
+    if approval.gate == "create" and spending.can_cost(subject) and not reviewer.may_spend:
+        raise NotAllowed("You were not invited to allow what costs money. The owner can allow it. You can still say no.")
+    # A post that does not say where it goes counts as outside, and so does the older kind of publishing.
+    goes_outside = approval.gate == "publish" and (not is_about_posts(subject) or going_out.outside(subject))
+    if goes_outside and not reviewer.may_publish:
+        raise NotAllowed(
+            "You were not invited to allow what goes outside this computer. The owner can allow it. You can still say no."
+        )
 
 
 async def apply_claim_decision(
@@ -253,6 +269,8 @@ class ApprovalService:
             raise Conflict("This request has expired.")
         if subject_sha256 != approval.subject_sha256 or approval.subject_sha256 != subject_digest(approval.subject):
             raise Conflict("The request changed since it was read.")
+        if action == "approve" and actor.kind == "reviewer":
+            _require_the_right(actor, approval)
         rejected = list(dict.fromkeys(rejected_claim_ids))
         if rejected:
             if approval.gate != "evidence":
@@ -275,7 +293,24 @@ class ApprovalService:
             cycle = await self._store.get_cycle(resolved.cycle_id)
             goal = await self._store.get_goal(cycle.goal_id)
             await apply_claim_decision(self._evidence, goal.spec, resolved, rejected)
+            await self.withdraw_what_was_decided(resolved, rejected)
         return resolved
+
+    async def withdraw_what_was_decided(self, decided: Approval, rejected_ids: Collection[str]) -> None:
+        """Withdraw the open requests of other cycles that ask a person about claims which a person has just decided.
+        Safe to repeat."""
+        if decided.status not in ("approved", "rejected"):
+            return
+        settled = set(rejected_ids)
+        if decided.status == "approved":
+            settled |= {claim["claim_id"] for claim in subject_claims(decided.subject)}
+        if not settled:
+            return
+        for other in await self._store.list_approvals("pending"):
+            asks_a_person = other.gate == "evidence" and other.approver_kind == "person"
+            if asks_a_person and other.workspace_id == decided.workspace_id and other.cycle_id != decided.cycle_id:
+                if settled & {claim["claim_id"] for claim in subject_claims(other.subject)}:
+                    await self.cancel(other.approval_id, CLAIMS_WERE_DECIDED)
 
     async def expire_due(self) -> list[Approval]:
         expired: list[Approval] = []
