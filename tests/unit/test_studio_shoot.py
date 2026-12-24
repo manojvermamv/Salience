@@ -161,7 +161,7 @@ async def test_a_clip_with_harm_in_any_picture_is_refused_at_once(world: Make) -
 
 async def test_a_find_whose_small_picture_shows_harm_is_not_even_fetched(world: Make) -> None:
     here = world("red", "green")
-    here.eye.harm = lambda picture: "unclear" if "preview-red" in picture.name else "none"
+    here.eye.harm = lambda picture: "seen" if "preview-red" in picture.name else "none"
     assert item(await shoot(await here.begin(), "a")) == "green"
     assert len(here.footage.orders) == 1
 
@@ -317,9 +317,11 @@ async def test_an_eye_that_knows_nothing_of_harm_passes_no_clip(world: Make) -> 
     here = world("red")
     here.eye.harm = None
     at = await here.begin()
-    with pytest.raises(Held, match="Stand-in shot: Every find has something in it that must not be shown"):
+    with pytest.raises(Held, match="could not be made"):
         await shoot(at, "a")
-    assert here.footage.orders == []  # its small pictures already cannot be told to be harmless
+    # Its small pictures say nothing against it, but every piece of the clip itself has to be free of doubt.
+    (take,) = await at.takes()
+    assert (take.state, names(take)["nobody_is_harmed"]) == ("refused", "not_checked")
 
 
 async def test_pictures_the_eye_would_not_judge_are_replaced_once(world: Make) -> None:
@@ -1370,6 +1372,16 @@ def shows_stills(here: World, finds: dict[str, Any], folder: Path, clip: Path) -
     here.footage.clips = [*paths.values()]
     told = enumerate(finds.values())
     said = {f"preview-{at}-{number}.jpg": one for at, stills in told for number, one in enumerate(stills)}
+    black = [name for name, one in said.items() if one[2].startswith("a black screen")]
+    look = here.footage.plan
+
+    async def with_real_black_ones(order: Order, out_dir: Path) -> Plan:
+        found = await look(order, out_dir)
+        for name in black:
+            ffmpeg("-f", "lavfi", "-i", "color=black:s=640x360", "-frames:v", "1", out_dir / name)
+        return found
+
+    here.footage.plan = with_real_black_ones  # type: ignore[method-assign]
     here.eye.sees = lambda _, picture: said[picture.name][0] if picture.name in said else False
     here.eye.harm = lambda picture: said[picture.name][1] if picture.name in said else "none"
 
@@ -1382,11 +1394,42 @@ async def test_a_film_is_not_fetched_when_none_of_its_stills_shows_the_wish(
     shows_stills(here, finds, tmp_path, clips["still"])
     at = await here.begin()
     at.a_person_decides = decides
-    with pytest.raises(NotMade, match="clearly shows this" if decides else "Every find has something in it"):
+    with pytest.raises(NotMade, match="clearly shows this"):
         await shoot(at, "a")
-    fetched = [[*finds][int(item(take))] for take in await at.takes()]
-    # Of the six only one shows it. A black first picture leaves the eye in doubt, which only a person can settle.
-    assert fetched == (["server racks"] if decides else [])
+    # Of the six only one shows it, and a doubt about another of its stills says nothing against that.
+    assert [[*finds][int(item(take))] for take in await at.takes()] == ["server racks"]
+    # The eye makes things up about a black picture, so it is not asked.
+    asked = [path.name for path in here.eye.asked if "preview" in path.name]
+    assert asked and not [name for name in asked if name.endswith("-0.jpg")]
+
+
+@pytest.mark.parametrize("decides", [False, True])
+async def test_only_harm_that_is_seen_in_a_still_rules_a_find_out(world: Make, decides: bool) -> None:
+    here = world("red", "green", "blue")
+    here.eye.harm = lambda picture: (
+        "seen" if "preview-red" in picture.name else "unclear" if "preview" in picture.name else "none"
+    )
+    here.eye.sees = lambda _, picture: "preview" not in picture.name or "preview-blue" in picture.name
+    at = await here.begin()
+    at.a_person_decides = decides
+    assert item(await shoot(at, "a")) == "blue"
+
+
+async def test_a_find_of_which_the_stills_say_nothing_comes_after_one_that_shows_it(
+    world: Make,
+) -> None:
+    here = world("red", "green")
+    look = here.footage.plan
+
+    async def all_black(order: Order, out_dir: Path) -> Plan:
+        found = await look(order, out_dir)
+        for picture in out_dir.glob("preview-red-*.jpg"):
+            ffmpeg("-f", "lavfi", "-i", "color=black:s=640x360", "-frames:v", "1", picture)
+        return found
+
+    here.footage.plan = all_black  # type: ignore[method-assign]
+    at = await here.begin()
+    assert item(await shoot(at, "a")) == "green"
 
 
 async def test_a_film_whose_stills_the_eye_would_not_judge_is_fetched(world: Make) -> None:

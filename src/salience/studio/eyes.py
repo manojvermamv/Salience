@@ -22,13 +22,16 @@ from pydantic import ValidationError
 
 from salience.studio.bench import Step, Trouble
 from salience.studio.contracts import Check, EyeAnswer, EyeOrder, PictureFile, SeenMotion, SeenPicture
+from salience.studio.edit.ffmpeg import EditFailed
 from salience.studio.edit.measure import pictures
 from salience.studio.edit.shots import file_sha256
+from salience.studio.lettering import grey, opened
 from salience.studio.production import HARM_IN_DOUBT, NOBODY_IS_HARMED, Production
 
 _BY_WEIGHT = ("none", "unclear", "seen")
 LOOKED_AT_BY = "looked_at_by"  # the name of the finding that tells which eye it was
 MOVES = 0.005  # the share of the picture that must move by itself; stills were measured at up to 0.0021
+_PLAIN = 12  # of 256 greys between the dark and the bright parts of a picture; what shows something had 96 and more
 _PICTURES = 4  # that a stretch is judged by
 _MUST_SHOW = 3  # of them
 MOST_FOR_A_SHOT = 60  # pictures of all films together that are looked at for one shot in one step
@@ -139,6 +142,17 @@ async def look_at(
         _keep(kept, answer)  # an eye that would not judge it may do so another time
     step.pulse.moved()
     return _look(answer)
+
+
+async def is_plain(step: Step, picture: Path, folder: Path) -> bool:
+    """Whether a picture is black or all of one colour, as the first one of many films is. An eye that is asked about
+    it makes something up. One that cannot be opened is left to the eye."""
+    try:
+        points = sorted(await grey(step.media, opened(picture), "[0:V:0]scale=32:32:flags=area,format=gray", folder))
+    except (EditFailed, OSError):
+        return False
+    edge = len(points) // 50  # a speck does not count
+    return bool(points) and points[-1 - edge] - points[edge] < _PLAIN
 
 
 def _look(answer: _Answer) -> Look:

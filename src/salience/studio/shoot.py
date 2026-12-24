@@ -12,7 +12,7 @@ from typing import Any
 from salience.studio.bench import CHANGED, Held, NotMade, SaysNo, Step, WaitsForOthers, nobody_can
 from salience.studio.clips import judge_clip
 from salience.studio.contracts import Licence, Option, ShotOrder, Tool
-from salience.studio.eyes import MOST_FOR_A_SHOT, are_used_up, look_at
+from salience.studio.eyes import MOST_FOR_A_SHOT, are_used_up, is_plain, look_at
 from salience.studio.jobs import part_name
 from salience.studio.money import PAYS_NO_MORE
 from salience.studio.orders import (
@@ -171,8 +171,9 @@ class _Pick:
     tool: Tool
     option: Option
     order: ShotOrder
-    shows_it: bool  # whether the eye saw it in a small picture, or there was none that it could judge
-    is_worth_it: bool = True  # False when no small picture shows it: a film takes 100 MB and many minutes
+    # Whether the eye saw it in a small picture, or there was none that it could judge. Nothing else is fetched: a film
+    # takes 100 MB and many minutes.
+    shows_it: bool
 
 
 class Words:
@@ -294,7 +295,6 @@ class _Crew:
             left -= await still_to_pay(step, video, self._part, self._seconds, folder)
         words = Words(step, video, shot, failed)
         await words.begin(folder)
-        second_best: _Pick | None = None
         lacking: list[int] = []  # what tools would take that could make it, were there money left
         without = await self._not_to_be_asked()
         while True:
@@ -316,9 +316,7 @@ class _Crew:
                 pick = await self._best_of(choice.tool, choice.plan.options, order, folder)
                 if pick is not None and pick.shows_it:
                     return pick
-                if pick is not None and pick.is_worth_it:
-                    second_best = second_best or pick
-            elif any(one.ask_again for one in choice.passed_over) and second_best is None:
+            elif any(one.ask_again for one in choice.passed_over):
                 raise nobody_can("shot", choice.passed_over)
             if await words.turn(folder, found=pick is not None):
                 continue
@@ -328,8 +326,6 @@ class _Crew:
             if choice.tool is not None and len(allowed_tools(step, video, "shot")) > len(without) + 1:
                 without.add(choice.tool.card.tool_id)
                 continue
-            if second_best is not None:
-                return second_best
             why = " ".join(list(self._why_not.values())[:3])
             if words.are_used_up:
                 why = f"{why} No search words of two words or more are left for it.".strip()
@@ -408,37 +404,30 @@ class _Crew:
         await self._doing(f"looking at {len(options)} finds")
         unfit: set[str] = set()
         judged: set[str] = set()
-        doubtful: set[str] = set()
-        shown: set[str] = set()
         middle = [(option, option.previews[len(option.previews) // 2]) for option in options if option.previews]
         asked = {picture for _, picture in middle}
         others = [(option, one) for option in options for one in option.previews[:3] if one not in asked]
         for option, picture in (*middle, *others):
-            if _item(option) in unfit:
+            if _item(option) in unfit or await is_plain(self._step, picture, folder):
                 continue
             with suppress(SaysNo):  # a picture that cannot be opened says nothing
                 seen = (await look_at(self._step, self._video, picture, order.wanted, folder)).seen
+                # A small picture is never in the video, and every piece that is used is judged by itself. So a doubt
+                # about harm in it says nothing.
                 if seen.is_harmful or seen.overlay == "seen" or seen.made == "drawn":
                     unfit.add(_item(option))
-                    continue
-                if seen.is_doubtful:
-                    # Only a person can tell. So it comes last, or not at all when nobody is there to look.
-                    (doubtful if self._step.a_person_decides else unfit).add(_item(option))
-                if seen.judged:
-                    judged.add(_item(option))
-                if seen.shows_it:
-                    shown.add(_item(option))
-                if _item(option) in shown and _item(option) not in {*doubtful, *unfit}:
+                elif seen.shows_it:
                     return _Pick(tool, option, order, True)
+                elif seen.judged:
+                    judged.add(_item(option))
         left = [option for option in options if _item(option) not in unfit]
         if not left:
             why = "Every find has something in it that must not be shown, has lettering of somebody else, or is drawn"
             self._why_not[tool.card.tool_id] = f"{tool.card.name}: {why}."
             return None
-        unseen = [option for option in left if _item(option) not in {*judged, *doubtful}]
-        seen_in = [option for option in left if _item(option) in shown]
+        unseen = [option for option in left if _item(option) not in judged]
         # With none of these it only stands for the finds that there were.
-        return _Pick(tool, (unseen or seen_in or left)[0], order, bool(unseen), bool(unseen or seen_in))
+        return _Pick(tool, (unseen or left)[0], order, bool(unseen))
 
 
 def _why_none(options: Sequence[Option], licences: Sequence[Licence]) -> str:
