@@ -12,7 +12,7 @@ import pytest
 from pydantic import ValidationError
 
 from salience.base import going_out
-from salience.base.choices import lessons, next_choice, opens_with
+from salience.base.choices import lessons, next_choice, opens_with, why_not_counted
 from salience.base.contracts import Approval, Cycle, GoalSpec, PlaceWish, RunRequest, check_new_goal
 from salience.base.payloads import PostSubject, PostView, is_about_posts
 from salience.base.policy import publish_block_reason
@@ -977,3 +977,96 @@ async def test_the_first_place_with_a_fair_number_decides(tmp_path: Path) -> Non
 def test_how_a_video_really_opens(opening: Any, first: str, over: str, right: bool) -> None:
     line = Line(line_id="one", shot_id=over, text=first, claim_ids=("c1",))
     assert opens_with(opening, production(lines=(line,)), ()) is right
+
+
+# --- Odd moments
+
+
+@pytest.mark.asyncio
+async def test_a_time_of_day_counts_from_the_yes_and_not_from_when_it_was_noticed(tmp_path: Path) -> None:
+    env, own, _ = two(tmp_path)
+    cycle = await to_the_gate(env, "approval", [LATER])
+    env.clock.forward(hours=5, minutes=59)
+    request = await env.request(cycle)
+    await env.runtime.approvals.decide(
+        request.approval_id, actor=OWNER, action="approve", reason="Fine", subject_sha256=request.subject_sha256
+    )
+    # The program was off for half an hour right after the yes at 17:59.
+    env.clock.forward(minutes=30)
+    await env.orch.tick()
+    assert (await env.row(cycle)).send_at == datetime.fromisoformat("2026-12-23T18:00:00+00:00")
+    assert (await env.go_on(cycle)).state == "completed" and own.count("send") == 1
+
+
+@pytest.mark.asyncio
+async def test_a_place_that_was_taken_away_after_the_yes_is_told(tmp_path: Path) -> None:
+    env, own, _ = two(tmp_path)
+    cycle = await to_the_gate(env, "approval")
+    request = await env.request(cycle)
+    await env.runtime.approvals.decide(
+        request.approval_id, actor=OWNER, action="approve", reason="Fine", subject_sha256=request.subject_sha256
+    )
+    env.posting.places = {}
+    cycle = await env.go_on(cycle)
+    assert cycle.state == "held" and "“own-page” is not set up on this installation" in await env.last(cycle)
+    assert await env.rows(cycle) == []
+
+
+@pytest.mark.asyncio
+async def test_a_step_that_is_repeated_does_not_send_a_refused_post_again(tmp_path: Path) -> None:
+    env, own, _ = two(tmp_path)
+    own.now_send(refused())
+    LosesSaves(env, "publication")
+    with pytest.raises(RuntimeError):
+        await env.start()
+    await env.posting.sender.send_due()
+    (cycle,) = await env.store.list_cycles(env.goal_id)
+    cycle = await env.go_on(await env.go_on(cycle))
+    assert cycle.state == "held" and own.count("send") == 1
+
+
+@pytest.mark.asyncio
+async def test_a_request_that_nobody_can_answer_rightly_any_more_is_withdrawn(tmp_path: Path) -> None:
+    env, own, _ = two(tmp_path)
+    save, lost = env.store.save_cycle, []
+
+    async def loses_the_request(cycle: Cycle, events: Any) -> Cycle:
+        if cycle.stage == "publish_gate" and cycle.state == "waiting" and not lost:
+            lost.append(cycle)
+            raise RuntimeError("the connection was lost")
+        return await save(cycle, events)
+
+    env.store.save_cycle = loses_the_request  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError):
+        await to_the_gate(env, "approval")
+    own.usable = Usable(problem="The folder cannot be written to.", cause="needs_setup")
+    await env.orch.tick()
+    (cycle,) = await env.store.list_cycles(env.goal_id)
+    assert cycle.state == "held"
+    assert [one.status for one in await env.requests(cycle)] == ["cancelled"]
+
+
+def test_a_pace_that_a_person_changed_does_not_count() -> None:
+    line = Line(line_id="one", shot_id="arm", text="It can weld.", claim_ids=("c1",))
+    choice = replace(tried("fact", 1, 1.0), pace="brisk")
+    brisk = production(lines=(line,), settings=VideoSettings(pace="brisk"), shots=production().shots[:1])
+    assert why_not_counted(choice, brisk, ()) is None
+    calm = brisk.model_copy(update={"settings": VideoSettings(pace="calm")})
+    assert "pace of this video was changed" in (why_not_counted(choice, calm, ()) or "")
+    # A pace that the goal fixed was never a choice.
+    assert why_not_counted(replace(choice, pace=None), calm, ()) is None
+
+
+@pytest.mark.asyncio
+async def test_posts_that_cannot_be_read_are_never_called_quiet(tmp_path: Path) -> None:
+    env, _, _ = two(tmp_path)
+    await env.goal()
+
+    async def broken(workspace_id: str) -> Any:
+        raise RuntimeError("the database is away")
+
+    env.posting.after_stop = broken  # type: ignore[method-assign]
+    status = await env.panic.status(WS)
+    assert not status.all_quiet and status.posts_note == (
+        "The posts could not be read, so some of them may still be on their way."
+    )

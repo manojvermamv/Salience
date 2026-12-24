@@ -401,13 +401,8 @@ class Posting:
         return row
 
     async def standing(self, goal: Goal, cycle_id: str) -> CyclePosts:
-        rows = await self.ledger.of_cycle(cycle_id)
-        # Of several versions for one place the newest counts, unless an older one may still be there.
-        newest: dict[str, Row] = {}
-        for row in rows:
-            before = newest.get(row.place_id)
-            if before is None or before.state not in ON_THEIR_WAY_OR_THERE:
-                newest[row.place_id] = row
+        # Of several versions for one place the newest counts. None is planned while an older one may be there.
+        newest = {row.place_id: row for row in await self.ledger.of_cycle(cycle_id)}
         order = {wish.place_id: at for at, wish in enumerate(goal.spec.places)}
         return CyclePosts(
             rows=tuple(sorted(newest.values(), key=lambda row: order.get(row.place_id, len(order)))),

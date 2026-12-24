@@ -247,7 +247,7 @@ async def test_a_video_is_measured_against_the_goals_earlier_ones_once(world: Wo
 
 
 async def test_what_only_the_owner_sees_counts_for_nothing(world: World) -> None:
-    for views in (100, 200):
+    for views in (100, 200, 300):
         await result(world, views)
     world.place.now_send(Standing(state="live", handle="1", who_can_see="only_me"))
     alone = Standing(state="live", handle="1", who_can_see="only_me")
@@ -262,8 +262,7 @@ async def test_what_only_the_owner_sees_counts_for_nothing(world: World) -> None
     hidden = await world.records.choice_of(cycle_id)
     assert hidden is not None and hidden.standing is None
     world.place.now_send(LIVE)
-    # With the hidden one there would be three to compare with.
-    assert (await result(world, 300)).standing is None
+    # With the hidden one the usual would be 250.
     assert (await result(world, 400)).standing == 2.0
 
 

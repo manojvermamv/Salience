@@ -310,3 +310,19 @@ def test_a_place_that_can_never_work_is_told_when_the_goal_is_made(here: Here) -
             assert answer.status_code == 422 and why in answer.json()["detail"]
     # A mode that does not post says nothing of it.
     assert here.http.post("/v1/base/goals", json=here.body({"place_id": "nowhere"}, mode="draft")).status_code == 201
+
+
+def test_a_post_that_is_sent_at_the_moment_of_the_cancel_is_not_called_cancelled(here: Here) -> None:
+    cycle = here.run({**OWN, "at": "18:00", "time_zone": "UTC"})
+    (post,) = here.posts(cycle)
+    sender = here.env.posting.sender
+    cancel = sender.cancel
+
+    async def too_late(row_id: str) -> Any:
+        here.env.clock.forward(hours=6)
+        await sender.send_due()
+        return await cancel(row_id)
+
+    sender.cancel = too_late  # type: ignore[method-assign]
+    with pytest.raises(BaseApiError, match="is there already. Take it down instead"):
+        here.client.cancel_post(post.post_id)
