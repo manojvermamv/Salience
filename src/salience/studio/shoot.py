@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Sequence
 from contextlib import suppress
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from salience.studio.bench import CHANGED, Held, SaysNo, Step, nobody_can
-from salience.studio.clips import judge_clip
+from salience.studio.clips import judge_clip, judge_film, overlaps, shown_elsewhere
 from salience.studio.contracts import Licence, Option, ShotOrder, Tool
 from salience.studio.eyes import look_at
+from salience.studio.files import FileLost
 from salience.studio.jobs import part_name
 from salience.studio.orders import (
     TOLERANCE_SECONDS,
@@ -30,17 +33,20 @@ from salience.studio.production import (
     Shot,
     Take,
     current_take,
+    is_a_doubt,
     is_only_doubtful,
     recipe,
     shot_part,
 )
 from salience.studio.rights import why_not_usable
 from salience.studio.search import search_words, without_last_words
-from salience.studio.takes import make_take, part_made
+from salience.studio.takes import make_take, part_made, take_from_here
 from salience.studio.tools.recorded import says_it_is_drawn
 from salience.studio.voices import Laid, laid_out
 
 _PREVIEWED = 6  # finds whose small pictures are looked at
+_LAST = datetime.max.replace(tzinfo=UTC)
+_FILMS_LOOKED_THROUGH = 3  # of those that this video has already, for one shot
 _NEW_WORDS = 2  # further sets of search words for one take
 # What to keep out of the next clip, by the check that the last one failed.
 _AVOID = {
@@ -112,6 +118,10 @@ def may_be_taken(video: Production, takes: Sequence[Take]) -> list[dict[str, Any
     ]
 
 
+def _has_harm(take: Take) -> bool:
+    return any(check.name == NOBODY_IS_HARMED and check.status == "fail" for check in take.checks)
+
+
 def _title(take: Take) -> str:
     return take.source.title[:120] if take.source else f"a clip of {take.tool_name}"
 
@@ -178,10 +188,13 @@ class _Crew:
         self._step, self._video, self._shot, self._seconds = step, video, shot, seconds
         self._part = shot_part(shot.shot_id)
         self._number = video.shots.index(shot) + 1
+        self._looked_through: dict[str, str] = {}  # films of other shots, by their files, with what they are called
         self._why_not: dict[str, str] = {}  # by tool, what stood in its way for this shot
 
     async def attempt(self, takes: Sequence[Take], failed: Sequence[Take]) -> None:
         step, video = self._step, self._video
+        if await self._from_a_film_that_is_here(takes):
+            return
         reserved = step.bench.picked.setdefault(video.production_id, {})
         async with step.scratch() as folder:
             while True:
@@ -203,6 +216,44 @@ class _Crew:
             finally:
                 if item is not None:
                     reserved.pop(item, None)
+
+    async def _from_a_film_that_is_here(self, takes: Sequence[Take]) -> bool:
+        """Whether a film that this video has already, the newest first, shows this shot too in a part that no other
+        shot shows. It costs no download, and it is most likely about the same thing."""
+        step, video = self._step, self._video
+        order = await shot_order(step, video, self._shot, self._seconds[self._shot.shot_id])
+        tools = {tool.card.tool_id: tool for tool in step.bench.toolbox.with_ability("shot")}
+        allowed = [tools[one] for one in allowed_tools(step, video, "shot") if one in tools]
+        sources = {tool.card.tool_id: tool for tool in allowed if tool.card.origin == "recorded" and tool.card.free}
+        had = set(items_had(takes, self._part))
+        for film in reversed(takes):
+            tool, source = sources.get(film.tool_id), film.source
+            if tool is None or source is None or film.file_sha256 is None or film.file_sha256 in self._looked_through:
+                continue
+            if source.item in had or _has_harm(film) or why_not_usable(source, video.settings.licences) is not None:
+                continue
+            if len(self._looked_through) >= _FILMS_LOOKED_THROUGH:
+                break
+            self._looked_through[film.file_sha256] = source.item
+            # Later than every other take, so it yields to all that is shown already.
+            mine = film.model_copy(update={"part": self._part, "order": order, "made_at": _LAST})
+            try:
+                path = await step.kept_file(film.file_sha256)
+            except FileLost:
+                continue
+            await self._doing("looking through a film that is here already")
+            found = await judge_film(step, video, mine, path)
+            # Looking is no try. Only what can be used, or a person can take, is kept as one.
+            may_be_kept = found.good or (step.a_person_decides and is_a_doubt(found.checks, found.reason))
+            if may_be_kept and found.seconds is not None:
+                async with step.bench.locks.setdefault(f"films:{video.production_id}", asyncio.Lock()):
+                    # Another shot may have looked through it at the same time.
+                    if not overlaps(found, await shown_elsewhere(step, video, mine)):
+                        await take_from_here(step, video, self._part, film, order, tool, found)
+                        return True
+                del self._looked_through[film.file_sha256]
+                return await self._from_a_film_that_is_here(await step.takes())
+        return False
 
     async def _doing(self, what: str) -> None:
         await self._step.pulse.doing(f"Making shot {self._number} of {len(self._video.shots)}: {what}.")
@@ -275,9 +326,12 @@ class _Crew:
             raise Held(f"{part_name(self._video, self._part)} was made but could not be checked. {decided.says}")
 
     def _not_again(self, takes: Sequence[Take], reserved: dict[str, str]) -> tuple[str, ...]:
-        """Footage that this shot had already, and footage of the other shots."""
+        """Footage that this shot had already or was looked through for, footage of the other shots, and any with harm
+        in it."""
+        harmful = [take.source.item for take in takes if take.source is not None and _has_harm(take)]
         picked = [item for item, part in reserved.items() if part != self._part]
-        items = (*items_had(takes, self._part), *items_of_others(self._video, self._part, takes), *picked)
+        mine = (*items_had(takes, self._part), *self._looked_through.values())
+        items = (*mine, *harmful, *items_of_others(self._video, self._part, takes), *picked)
         return tuple(dict.fromkeys(items))
 
     async def _best_of(

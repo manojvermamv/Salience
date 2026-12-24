@@ -147,25 +147,60 @@ async def keep(step: Step, video: Production, take: Take, job: Job, judge: Judge
         ending = Ending(state="failed", charged_micros=charged, reason=cut_to_a_sentence(str(error)))
     else:
         path = await step.kept_file(found_file)
-        found = await judge(step, video, take, path, job)
-        ending = Ending(
-            state="ready" if found.good else "refused",
-            charged_micros=charged,
-            file_sha256=found_file,
-            seconds=found.seconds,
-            start_seconds=found.start_seconds,
-            focus=found.focus,
-            pieces=found.pieces,
-            words=found.words,
-            checks=found.checks,
-            reason=cut_to_a_sentence(found.reason) or None,
-        )
+        ending = _as_judged(await judge(step, video, take, path, job), found_file, charged)
     ended = await step.store.take_ended(take.take_id, ending, job_id=take.job_id)
     if ended.unfinished:
         return ended  # by now another job makes it, and this one's end says nothing
     await step.bench.rests.worked(take.tool_id)
     clear(step, take)
     return ended
+
+
+def _as_judged(found: Verdict, file_sha256: str, charged_micros: int | None) -> Ending:
+    return Ending(
+        state="ready" if found.good else "refused",
+        charged_micros=charged_micros,
+        file_sha256=file_sha256,
+        seconds=found.seconds,
+        start_seconds=found.start_seconds,
+        focus=found.focus,
+        pieces=found.pieces,
+        words=found.words,
+        checks=found.checks,
+        reason=cut_to_a_sentence(found.reason) or None,
+    )
+
+
+async def take_from_here(
+    step: Step, video: Production, part: str, film: Take, order: Order, tool: Tool, found: Verdict
+) -> None:
+    """A take of a film that another take of this video fetched already, as it was judged for this part. Its tool is
+    not asked for anything."""
+    wanted = recipe(video, part)
+    assert film.file_sha256 is not None and tool.card.free
+    await step.video()
+    tries = [take for take in await step.takes() if (take.part, take.recipe) == (part, wanted)]
+    try:
+        take, mine = await step.store.claim_take(
+            video.production_id,
+            part,
+            wanted,
+            try_number=len(tries) + 1,
+            card=tool.card,
+            order=order,
+            option=film.option,
+            run_job_id=step.run_job_id,
+            most_micros=step.most_micros,
+        )
+        if mine:
+            job_id = f"kept-{take.take_id}"
+            await step.store.start_begun(take.take_id)
+            await step.store.job_started(take.take_id, job_id)
+            await step.store.take_ended(take.take_id, _as_judged(found, film.file_sha256, 0), job_id=job_id)
+    except Conflict:
+        raise Held(CHANGED) from None
+    except NotEnoughLeft as error:
+        raise Held(f"{part_name(video, part)} was not made. {error}") from None
 
 
 class _WrongKind(FileTrouble):

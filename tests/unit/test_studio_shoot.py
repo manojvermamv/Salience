@@ -6,6 +6,7 @@ import asyncio
 import shutil
 from collections.abc import Callable, Sequence
 from contextlib import suppress
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -763,6 +764,74 @@ async def test_of_two_workers_that_pick_the_same_footage_the_later_one_yields(
     assert {item(take) for take in takes} == {"red", "green"}
     yielded = [take for take in await at.takes() if take.state == "refused"]
     assert [take.reason for take in yielded] == ["Another shot of this video already shows this footage."]
+
+
+def shown_by(take: Take) -> list[tuple[float, float]]:
+    return [(piece.start_seconds, piece.start_seconds + piece.seconds) for piece in take.stretches]
+
+
+async def test_a_film_that_is_here_serves_another_shot_too(world: Make) -> None:
+    here = world("long", "red")
+    at = await here.begin()
+    first, second = await shoot(at, "a"), await shoot(at, "b")
+    assert (item(first), item(second), second.state) == ("long", "long", "ready")
+    assert first.file_sha256 == second.file_sha256 and first.source == second.source
+    ((begins, ends),), ((starts, stops),) = shown_by(first), shown_by(second)
+    assert ends <= starts or stops <= begins
+    # It was neither fetched nor searched for again.
+    assert (len(here.footage.orders), len(here.footage.planned)) == (1, 1)
+    # A third one finds no room in it any more that nobody shows, so another film is fetched.
+    assert item(await shoot(at, "c")) in ("long", "red")
+
+
+async def test_a_film_that_did_not_do_for_one_shot_can_do_for_another(world: Make) -> None:
+    here = world("long", "red")
+    here.eye.sees = lambda wanted, picture: "A a" not in wanted or "preview" in picture.name or only_red(here)
+    at = await here.begin()
+    assert item(await shoot(at, "a")) == "red"
+    # All of the newer one is shown already, so the one that was refused for the other shot is looked through.
+    assert item(await shoot(at, "b")) == "long" and len(here.footage.orders) == 2
+
+
+def only_red(here: World) -> bool:
+    return len(here.footage.orders) > 1
+
+
+async def test_what_does_not_show_the_other_shot_is_not_used_for_it(world: Make) -> None:
+    here = world("long", "red")
+    here.eye.sees = lambda wanted, picture: "A b" not in wanted or "red" in picture.name or only_red(here)
+    at = await here.begin()
+    assert item(await shoot(at, "a")) == "long" and item(await shoot(at, "b")) == "red"
+    assert [take.state for take in await at.takes()] == ["ready", "ready"]  # looking at it was no try
+
+
+async def test_a_film_with_harm_in_it_is_not_looked_through_again(world: Make) -> None:
+    here = world("long", "red")
+    here.eye.harm = lambda picture: "seen" if picture.parent.name == "search" and not only_red(here) else "none"
+    at = await here.begin()
+    assert item(await shoot(at, "a")) == "red"
+    asked = len(here.eye.orders)
+    here.footage.clips.append(here.footage.clips[1].with_name("green.mp4"))
+    assert item(await shoot(at, "b")) == "green"
+    # Nothing of the newer one is left, and the other one is not looked at.
+    assert not [path for path in here.eye.asked[asked:] if path.parent.name == "search"]
+
+
+async def test_two_shots_that_look_through_a_film_at_once_do_not_show_the_same(world: Make) -> None:
+    here = world("long", "red", "green")
+    at = await here.begin()
+    await shoot(at, "a")
+    both = await asyncio.gather(shoot(at, "b"), shoot(at, "c"))
+    shown = [part for take in [*(await at.takes())[:1], *both] if item(take) == "long" for part in shown_by(take)]
+    assert all(one[1] <= other[0] for one, other in pairwise(sorted(shown)))
+
+
+async def test_a_paid_clip_is_not_shown_by_another_shot(tmp_path: Path, clips: dict[str, Path]) -> None:
+    maker = PaidClips([clips["long"]])
+    at = await World(tmp_path, [maker]).begin(3 * DOLLAR, settings=paid())
+    await shoot(at, "a")
+    await shoot(at, "b")
+    assert len(maker.orders) == 2
 
 
 async def test_a_person_may_choose_the_same_footage_twice(world: Make, clips: dict[str, Path]) -> None:

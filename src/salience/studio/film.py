@@ -17,7 +17,7 @@ from salience.studio.contracts import Check
 from salience.studio.edit.measure import check_clip
 from salience.studio.eyes import Seen, harm_check, other_than_asked
 from salience.studio.jobs import cut_to_a_sentence
-from salience.studio.production import NOBODY_IS_HARMED, Piece
+from salience.studio.production import Piece, is_a_doubt
 from salience.studio.proving import Wish, prove_stretch, verdict_of, wrong_with
 from salience.studio.takes import Verdict
 
@@ -134,7 +134,7 @@ class Film:
         found = await self._proved(place, place.middle - place.seconds / 2, place.seconds)
         if found is not None and found.good:
             self._good.append(found)
-        elif found is not None and _is_only_doubtful(found):
+        elif found is not None and is_a_doubt(found.checks, found.reason):
             self._doubtful.append(found)
         return None
 
@@ -203,11 +203,6 @@ def _places(scene: Stretch) -> list[_Place]:
 
 def _seconds(found: Sequence[Verdict]) -> float:
     return sum(one.seconds or 0 for one in found)
-
-
-def _is_only_doubtful(found: Verdict) -> bool:
-    harm = next((check for check in found.checks if check.name == NOBODY_IS_HARMED), None)
-    return harm is not None and harm.status == "not_checked" and found.reason == harm.says
 
 
 def _of_all(found: Sequence[Verdict]) -> list[Check]:

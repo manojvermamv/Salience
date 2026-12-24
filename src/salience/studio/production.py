@@ -379,10 +379,15 @@ def current_take(production: Production, part: str, takes: Sequence[Take], *, at
 def is_only_doubtful(take: Take) -> bool:
     """Whether a clip was refused for nothing but that harm in it could not be ruled out. A person who looks at it can
     tell. What the eye did see is no question for anyone."""
-    harm = next((check for check in take.checks if check.name == NOBODY_IS_HARMED), None)
-    # The reason is what weighs most, and a doubt weighs least. So nothing else can be wrong with it.
-    is_all = harm is not None and harm.status == "not_checked" and harm.says == take.reason
+    is_all = is_a_doubt(take.checks, take.reason)
     return take.state == "refused" and is_all and take.seconds is not None and take.file_sha256 is not None
+
+
+def is_a_doubt(checks: Sequence[Check], reason: str | None) -> bool:
+    """Whether nothing but a doubt about harm speaks against a clip with these checks, refused for this reason."""
+    harm = next((check for check in checks if check.name == NOBODY_IS_HARMED), None)
+    # The reason is what weighs most, and a doubt weighs least. So nothing else can be wrong with it.
+    return harm is not None and harm.status == "not_checked" and harm.says == reason
 
 
 def says_other_words(line: Line, take: Take) -> bool:

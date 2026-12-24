@@ -25,18 +25,31 @@ _STRETCHES = 3  # of one film that are tried
 
 async def judge_clip(step: Step, video: Production, take: Take, path: Path, job: Job) -> Verdict:
     """Find the best stretch for the shot and check it. Raises Trouble only for what is not the clip's fault."""
-    if await _is_elsewhere(step, video, take):
+    taken = await shown_elsewhere(step, video, take)
+    if taken is None:
         return Verdict(False, ELSEWHERE)
     name = part_name(video, take.part)
     await step.pulse.doing(f"Making {name[0].lower()}{name[1:]}: looking at take {take.try_number}.")
     try:
         async with step.scratch() as folder:
-            found = await _judged(step, video, take, path, folder)
+            found = await _judged(step, video, take, path, folder, taken=taken)
     except FileRefused as refused:
         return _bad("plays", str(refused))
-    if found.good and await _is_elsewhere(step, video, take):
+    if found.good and overlaps(found, await shown_elsewhere(step, video, take)):
         return replace(found, good=False, reason=ELSEWHERE)
     return found
+
+
+async def judge_film(step: Step, video: Production, take: Take, path: Path) -> Verdict:
+    """Look through a film that is here already for the shot of this take, in what no other shot shows of it."""
+    taken = await shown_elsewhere(step, video, take)
+    if taken is None:
+        return Verdict(False, ELSEWHERE)
+    try:
+        async with step.scratch() as folder:
+            return await _judged(step, video, take, path, folder, taken=taken)
+    except FileRefused as refused:
+        return _bad("plays", str(refused))
 
 
 async def _judged(
@@ -59,9 +72,12 @@ async def _judged(
     )
     needed = order.seconds - SPARE_SECONDS
     changes, lasts = await cuts(step.media, path), (await facts(step.media, path)).seconds
-    if not is_made and needed > LONGEST_PIECE:
-        return await Film(wish, needed, scenes_of(changes, lasts, SHORTEST_PIECE, taken)).pieces()
-    return await _one_stretch(wish, needed, scenes_of(changes, lasts, needed, taken))
+    in_pieces = not is_made and needed > LONGEST_PIECE
+    least = SHORTEST_PIECE if in_pieces else needed
+    scenes = scenes_of(changes, lasts, least, taken)
+    if not scenes and taken and scenes_of(changes, lasts, least):
+        return Verdict(False, ELSEWHERE)
+    return await (Film(wish, needed, scenes).pieces() if in_pieces else _one_stretch(wish, needed, scenes))
 
 
 async def _one_stretch(wish: Wish, needed: float, scenes: Sequence[tuple[float, float]]) -> Verdict:
@@ -228,24 +244,34 @@ def _bad(name: str, says: str) -> Verdict:
     return Verdict(False, says, checks=(Check(name=name, status="fail", says=says, by="ffmpeg"),))
 
 
-async def _is_elsewhere(step: Step, video: Production, take: Take) -> bool:
-    """Whether another shot has the same footage. Of two that were picked at the same moment, the later one yields."""
+async def shown_elsewhere(step: Step, video: Production, take: Take) -> list[tuple[float, float]] | None:
+    """The parts of a take's film that other shots show, as start and end. None when it may be all of it: another shot
+    picked the same film at the same moment and is not done with it. Of those two the later one yields."""
     if take.source is None:
-        return False
-    takes = await step.takes()
+        return []
+    takes, taken = await step.takes(), []
     for shot in video.shots:
         part = shot_part(shot.shot_id)
         if part == take.part:
             continue
         there = current_take(video, part, takes)
         for other in takes:
-            is_live = other.unfinished and other.recipe == recipe(video, part)
-            if (
-                other.part == part
-                and (other == there or is_live)
-                and other.source is not None
-                and other.source.item == take.source.item
-                and (other.made_at, other.take_id) < (take.made_at, take.take_id)
-            ):
-                return True
-    return False
+            is_earlier = (other.made_at, other.take_id) < (take.made_at, take.take_id)
+            is_same = other.source is not None and other.source.item == take.source.item
+            if other.part != part or not is_earlier or not is_same:
+                continue
+            if other == there:
+                taken += [(piece.start_seconds, piece.start_seconds + piece.seconds) for piece in other.stretches]
+            elif other.unfinished and other.recipe == recipe(video, part):
+                return None
+    return taken
+
+
+def overlaps(found: Verdict, taken: Sequence[tuple[float, float]] | None) -> bool:
+    """Whether something of what was found is shown by another shot."""
+    if taken is None:
+        return True
+    start = found.start_seconds
+    mine = [(one.start_seconds, one.start_seconds + one.seconds) for one in found.pieces]
+    mine = mine or [(start, start + (found.seconds or 0))]
+    return any(begins < to and from_ < ends for begins, ends in mine for from_, to in taken)
