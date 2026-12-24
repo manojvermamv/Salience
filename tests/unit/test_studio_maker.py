@@ -178,6 +178,25 @@ def test_the_finished_file_gives_a_picture_of_its_first_shot(finished: World, mo
     asyncio.run(look())
 
 
+def test_a_claim_that_fell_while_the_video_was_made_is_seen_by_its_last_check(finished: World) -> None:
+    async def look() -> None:
+        given = finished.maker.bench.claims
+        before = await given.under(await finished.step.video())
+        (first, claim), *_ = before.items()
+
+        async def under(_: Any) -> Any:
+            return {**before, first: {**claim, "verification_status": "rejected"}}
+
+        given.under = under  # type: ignore[method-assign]
+        try:
+            with pytest.raises(Held, match="that is final"):
+                await inspect(finished.step)
+        finally:
+            del given.under  # type: ignore[attr-defined]
+
+    asyncio.run(look())
+
+
 def test_making_it_again_makes_nothing_and_leaves_nothing_behind(finished: World) -> None:
     async def again() -> None:
         before, takes = await finished.render(), await finished.step.takes()
@@ -811,23 +830,3 @@ def test_the_notes_are_what_did_not_stop_the_video() -> None:
     ]
     told = ("made_as_planned", "no_foreign_lettering", "is_filmed", "edited")
     assert notes(video, found) == [f"{name} is told." for name in told]
-
-
-
-def test_a_claim_that_fell_while_the_video_was_made_is_seen_by_its_last_check(finished: World) -> None:
-    async def look() -> None:
-        given = finished.maker.bench.claims
-        before = await given.under(await finished.step.video())
-        (first, claim), *_ = before.items()
-
-        async def under(_: Any) -> Any:
-            return {**before, first: {**claim, "verification_status": "rejected"}}
-
-        given.under = under  # type: ignore[method-assign]
-        try:
-            with pytest.raises(Held, match="that is final"):
-                await inspect(finished.step)
-        finally:
-            del given.under  # type: ignore[attr-defined]
-
-    asyncio.run(look())
