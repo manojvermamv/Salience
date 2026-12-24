@@ -23,7 +23,7 @@ from salience.base.contracts import Actor, Approval, Cycle, GoalSpec
 from salience.base.runtime import BaseRuntime, posting_loop, postgres_runtime, run_forever
 from salience.base.store import Conflict, InMemoryEvidence, utcnow
 from salience.base.studio import Studio, ToolBoard
-from salience.posting.contracts import Place, Usable
+from salience.posting.contracts import Place, PlaceBroken, Usable
 from salience.posting.ledger import Row
 from salience.posting.places.own_page import OwnPage
 from salience.posting.postgres import TABLES
@@ -31,7 +31,7 @@ from salience.studio.files import StudioFiles
 from salience.studio.production import Line, RedoShot
 from salience.studio.store import InMemoryStudioStore
 from salience.workflows.persistence import CanonicalJobStore
-from support.places import LIVE, ScriptedPlace, refused
+from support.places import LIVE, NOT_THERE, ScriptedPlace, refused
 from support.posting_pipeline import CLAIM, SOURCE, PostingPipeline, proof
 from support.studio_clips import needs_ffmpeg
 from support.studio_productions import intent
@@ -415,3 +415,38 @@ async def test_an_answer_never_sends_what_is_no_longer_allowed(installation: Ins
         await asyncio.sleep(0.5)
     assert paper.count("send") == 0 and (await rows(runtime, cycle))[0].state == "planned"
     assert (await runtime.store.get_cycle(cycle.cycle_id)).stage == "publish_gate"
+
+
+async def test_a_post_that_a_later_yes_does_not_name_is_asked_about(installation: Installation) -> None:
+    first, second = f"first-{uuid4().hex[:8]}", f"second-{uuid4().hex[:8]}"
+    cut_off = PlaceBroken("First did not answer.", may_have_sent=True)
+    place = ScriptedPlace(outside=False, send=[cut_off, LIVE], look=PlaceBroken("First did not answer."))
+    installation.places |= {first: place, second: ScriptedPlace(outside=False)}
+    runtime = installation.program_starts()
+    posting = runtime.posting
+    assert posting is not None
+    at = f"{utcnow() + timedelta(hours=12):%H:%M}"
+    cycle = await installation.start(runtime, {"place_id": first}, {"place_id": second, "at": at, "time_zone": "UTC"})
+    await posting.sender.send_due()
+    await runtime.store.set_mode(cycle.goal_id, "approval", {})
+    cycle = await allowed(runtime, await runtime.orchestrator.run_until_blocked(cycle.cycle_id))
+    assert (cycle.state, cycle.stage) == ("running", "publication")
+    place.now_look(NOT_THERE)
+
+    async def is_asked() -> bool:
+        return await state(runtime, cycle) == "waiting"
+
+    row = (await rows(runtime, cycle))[0]
+    async with beside(run_forever(runtime, 0.05), posting_loop(posting, 0.05)):
+        await until(is_asked)
+        assert place.count("send") == 1
+        request = (await runtime.store.list_approvals("pending", cycle_id=cycle.cycle_id))[0]
+        assert first in [post["place_id"] for post in request.subject["posts"]]  # type: ignore[typeddict-item]
+        place.now_look(LIVE)
+        await yes(runtime, cycle)
+
+        async def is_live() -> bool:
+            return (await posting.ledger.get(row.row_id)).state == "live"
+
+        await until(is_live)
+    assert place.count("send") == 2

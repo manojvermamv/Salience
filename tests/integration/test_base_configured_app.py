@@ -119,7 +119,7 @@ def test_the_configured_app_posts_where_its_settings_say(monkeypatch, tmp_path) 
     with TestClient(app) as client:
         (own,) = client.get("/v1/base/places", headers=OWNER).json()
         assert (own["place_id"], own["works"], own["account"]) == (
-            "own-page", True, "Your own page at http://127.0.0.1:8000/watch"
+            "own-page", True, "Your own page on this computer"
         )
         assert client.get("/watch").status_code == 200
         posting = app.state.posting_task

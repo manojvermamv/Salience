@@ -342,6 +342,9 @@ class PostgresLedger(_Postgres):
             return True
         return await self._run(lambda connection: _leave(connection, goal, cycle)) == "over"
 
+    async def may_be_sent(self, row: Row) -> bool:
+        return await self._run(lambda connection: _leave_for(connection, row, self._allows)) == "open"
+
     async def take(self, row_id: str, seconds: float, *, to: Purpose = "send") -> Row | None:
         def work(connection: Conn) -> Row | None:
             owner = _lookup(

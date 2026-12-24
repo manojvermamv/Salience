@@ -253,7 +253,7 @@ A video that is posted cannot be changed. Take it down first, or start a new cyc
 
 ### Learning from the results
 
-Each post's numbers are read when it is 1, 6, 24 and 72 hours, 7 and 28 days old. A failed reading is tried again and never shown as zero. The age counts from when the post went live. When it was found late, as after the computer slept, the place is asked since when it is there. If it cannot say closely enough, the numbers for that age are left out, and `numbers_note` of the post says so.
+Each post's numbers are read when it is 1, 6, 24 and 72 hours, 7 and 28 days old. A failed reading is tried again and never shown as zero. The age counts from when the post went live. When it was found late, as after the computer slept, the place is asked since when it is there. Its answer counts only when our own record allows it. If the age is not known closely enough, the numbers for that age are left out, and `numbers_note` of the post says so.
 
 The writer has to be one that can be asked for an opening. **The Mac's own tells claims in their own words and takes no such wish, so with it only the pace is tried,** and an opening that the goal fixes is not asked of it; the timeline says so.
 

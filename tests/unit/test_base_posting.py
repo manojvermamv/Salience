@@ -20,7 +20,7 @@ from salience.base.post_words import sources_of
 from salience.base.post_view import learned_view
 from salience.base.posting import send_at
 from salience.base.store import Conflict, utcnow
-from salience.posting.contracts import Limit, Shown, Usable
+from salience.posting.contracts import Limit, PlaceBroken, Shown, Usable
 from salience.posting.records import KeptChoice
 from salience.studio.production import Line, RedoShot, VideoSettings
 from support.desk import CUT_OFF
@@ -1491,3 +1491,68 @@ def test_videos_of_another_writer_are_not_mixed_in() -> None:
     assert "2 of 2 videos" not in next_choice([*before, *since], 8, about=("pace",), can_open=()).why
     assert "(0 of 2 videos that compare paces)" in next_choice([*before, *since], 8, about=("pace",), can_open=()).why
     assert "(0 of 5 videos)" in next_choice([*before, *since], 8, about=("opening", "pace"), can_open=ALL).why
+
+
+# --- A refusal by the last check always ends in a question or a final state
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("held", [True, False])
+async def test_a_post_that_the_newest_yes_does_not_cover_is_asked_about(tmp_path: Path, held: bool) -> None:
+    own, wall = OwnPaper(send=CUT_OFF, look=UNKNOWN), OwnPaper(place_id="wall", name="Wall")
+    env = PostingEnv(tmp_path, {"own-page": own, "wall": wall})
+    cycle = await env.start("autonomous", ["own-page", {**WALL, **AT_18}])
+    own.now_look(PlaceBroken("Your own page did not answer."))
+    await env.posting.sender.send_due()
+    # Only Wall is asked about, since the own page may have the video.
+    cycle = await change_mode(env, cycle, "approval")
+    assert [post["place_id"] for post in (await shown(env, cycle))["posts"]] == ["wall"]
+    cycle = await env.answer(cycle)
+    if held:
+        cycle = await env.store.save_cycle(replace(cycle, state="held"), [])
+    own.now_look(NOT_THERE)
+    own.now_send(LIVE)
+    for _ in range(4):
+        cycle = await env.go_on(cycle, minutes=6)
+    assert (cycle.state, cycle.stage) == ("waiting", "publish_gate") and own.count("send") == 1
+    assert "own-page" in [post["place_id"] for post in (await shown(env, cycle))["posts"]]
+    own.now_look(LIVE)
+    cycle = await env.go_on(await env.answer(cycle), seconds=5)
+    cycle = await env.go_on(cycle, hours=6)
+    assert (cycle.state, await env.last(cycle)) == ("completed", "On your own page. On Wall.")
+    assert (own.count("send"), wall.count("send")) == (2, 1)
+
+
+@pytest.mark.asyncio
+async def test_a_place_that_has_the_video_by_then_is_told_as_there(tmp_path: Path) -> None:
+    own, wall = OwnPaper(send=CUT_OFF, look=UNKNOWN), OwnPaper(place_id="wall", name="Wall")
+    env = PostingEnv(tmp_path, {"own-page": own, "wall": wall})
+    cycle = await env.start("autonomous", ["own-page", {**WALL, "at": "12:30", "time_zone": "UTC"}])
+    own.now_look(PlaceBroken("Your own page did not answer."))
+    await env.posting.sender.send_due()
+    cycle = await env.answer(await change_mode(env, cycle, "approval"))
+    cycle = await env.go_on(cycle, minutes=31)
+    own.now_look(NOT_THERE)
+    for _ in range(3):
+        cycle = await env.go_on(cycle, minutes=6)
+    asked = await shown(env, cycle)
+    assert [post["place_id"] for post in asked["posts"]] == ["own-page"]
+    assert asked["already_there"] == [f"It is on Wall ({LIVE.address})."] and wall.count("send") == 1
+
+
+@pytest.mark.asyncio
+async def test_a_cut_off_send_that_may_not_be_repeated_is_asked_about_soon(tmp_path: Path) -> None:
+    env, _, paper = two(tmp_path, same_key_seconds=86_400)
+    paper.now_send([CUT_OFF, LIVE])
+    paper.now_look(UNKNOWN)
+    cycle = await env.allowed("autonomous", [PAPER])
+    await env.posting.sender.send_due()
+    cycle = await change_mode(env, cycle, "sandbox_publish")
+    cycle = await env.go_on(await env.go_on(cycle, minutes=2), minutes=2)
+    assert (await env.row(cycle)).state == "unknown" and cycle.state == "held" and paper.count("send") == 1
+    assert "Please look there and say whether it is" in await env.last(cycle)
+    # Allowed again, it is still not sent a second time by itself.
+    await change_mode(env, cycle, "autonomous")
+    for _ in range(5):
+        cycle = await env.go_on(cycle, minutes=6)
+    assert paper.count("send") == 1 and cycle.state == "held"

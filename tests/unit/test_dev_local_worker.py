@@ -640,6 +640,17 @@ def test_an_api_that_is_started_again_keeps_its_places(tmp_path):
     )
 
 
+def test_an_address_that_nobody_chose_follows_the_port(tmp_path):
+    line = PLACES_STEP + "check_places; api_up"
+    shell(tmp_path, line)
+    moved = shell(tmp_path, line, API_PORT="55598")
+    assert moved.stdout.splitlines()[0].endswith(" at http://127.0.0.1:55598")
+    shell(tmp_path, line, OWN_PAGE_ADDRESS="https://videos.example.com")
+    for port in ("55597", "55598"):  # one that somebody chose stays, however often it starts
+        kept = shell(tmp_path, line, API_PORT=port)
+        assert kept.stdout.splitlines()[0].endswith(" at https://videos.example.com")
+
+
 def test_an_own_page_at_another_address_is_said_to_be_outside(tmp_path):
     line = PLACES_STEP + "check_places; api_up; places_line"
     result = shell(tmp_path, line, OWN_PAGE_ADDRESS="https://videos.example.com")

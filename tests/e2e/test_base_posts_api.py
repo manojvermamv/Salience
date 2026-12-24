@@ -123,7 +123,7 @@ def test_the_places_say_whether_they_work(here: Here) -> None:
     here.paper.usable = Usable(problem="Connect Paper again.", cause="needs_setup")
     own, paper = here.client.places()
     assert (own.place_id, own.works, own.outside, own.account) == (
-        "own-page", True, False, "Your own page at http://127.0.0.1/watch"
+        "own-page", True, False, "Your own page on this computer"
     )
     assert (paper.works, paper.why_not, paper.outside) == (False, "Connect Paper again.", True)
     here.paper.usable = PlaceBroken("Paper is down.")
@@ -355,3 +355,31 @@ def test_the_answers_show_every_setting_of_the_video(here: Here) -> None:
     goal = here.http.post("/v1/base/goals", json=body).json()
     assert goal["spec"]["video"]["pace"] == "steady" and goal["spec"]["video"]["aspect"] == "1:1"
     assert "video_given" not in goal["spec"]
+
+
+def test_no_note_about_numbers_for_a_place_that_gives_none(here: Here) -> None:
+    here.paper.card = here.paper.card.model_copy(update={"gives_numbers": False})
+    here.paper.now_send(DELIVERED)
+    here.paper.now_look(LIVE)
+    cycle = here.run(PAPER)
+    asyncio.run(here.env.posting.sender.send_due())
+    here.rounds(hours=5)
+    (post,) = here.posts(cycle)
+    assert post.state == "live" and post.numbers_note is None
+
+
+def test_after_a_start_on_another_port_every_address_works(here: Here) -> None:
+    cycle = here.run(OWN)
+    later = here.run({**OWN, "at": "18:00", "time_zone": "UTC"})
+    here.rounds()
+    (old,) = here.posts(cycle)
+    moved = OwnPage({"OWN_PAGE_DIR": str(here.page), "OWN_PAGE_ADDRESS": "http://127.0.0.1:8001"})
+    here.env.places["own-page"] = moved  # type: ignore[index]
+    asyncio.run(here.env.posting.renew_addresses())
+    (post,) = here.posts(cycle)
+    assert post.address == old.address.replace("http://127.0.0.1/", "http://127.0.0.1:8001/")
+    # The page is the same one, so what was allowed for it still goes out, and it can be taken down.
+    here.rounds(hours=6)
+    (post_later,) = here.posts(later)
+    assert post_later.state == "live" and post_later.address.startswith("http://127.0.0.1:8001/watch/")
+    assert here.client.take_down_post(post.post_id).state == "removed"

@@ -44,7 +44,8 @@ WORKER_RESEARCH="$STATE_DIR/worker-research"
 # there are none. The API is given the same, and what it was given stands in the second file.
 WORKER_STUDIO="$STATE_DIR/worker-studio"
 API_STUDIO="$STATE_DIR/api-studio"
-# Where the running API posts, written when up starts it: its POSTING_PLACES, OWN_PAGE_ADDRESS and OWN_PAGE_DIR.
+# Where the running API posts, written when up starts it: its POSTING_PLACES, OWN_PAGE_ADDRESS and OWN_PAGE_DIR,
+# and "chosen" when somebody named that address. Any other follows the API's port.
 API_PLACES="$STATE_DIR/api-places"
 DB_URL_BASE="postgresql+asyncpg://salience:$PG_PASSWORD@127.0.0.1:$PG_PORT"
 
@@ -336,7 +337,10 @@ posts_at() {  # line of the record: what the API that up started last has there;
 check_places() {  # a wrong name, folder or address is told before anything starts, since the API would refuse to
   # What this shell does not name stays as it was, also when the API has to be started again for another reason.
   local address folder
-  address="$(posts_at 2)"
+  address=""
+  if [ "$(posts_at 4)" = chosen ]; then address="$(posts_at 2)"; fi
+  PAGE_ADDRESS_IS=""
+  if [ -n "${OWN_PAGE_ADDRESS:-$address}" ]; then PAGE_ADDRESS_IS=chosen; fi
   folder="$(posts_at 3)"
   POSTING_PLACES="${POSTING_PLACES:-$(posts_at 1)}"
   export POSTING_PLACES="${POSTING_PLACES:-own-page}"
@@ -414,7 +418,8 @@ api_up() {
   if [ -f "$API_PLACES" ] && [ "$(posts_at 1)" != "${POSTING_PLACES:-none}" ]; then
     echo "the api posts to other places now: ${POSTING_PLACES:-none} (before: $(posts_at 1))"
   fi
-  printf '%s\n' "${POSTING_PLACES:-none}" "${OWN_PAGE_ADDRESS:-}" "${OWN_PAGE_DIR:-}" >"$API_PLACES"
+  printf '%s\n' "${POSTING_PLACES:-none}" "${OWN_PAGE_ADDRESS:-}" "${OWN_PAGE_DIR:-}" "${PAGE_ADDRESS_IS:-}" \
+    >"$API_PLACES"
   app_env start_proc api "$PY" -m uvicorn salience.api.app:create_configured_app --factory \
     --host 127.0.0.1 --port "$API_PORT" --no-access-log
   printf '%s\n' "$STUDIO_TOOLS" "$STUDIO_FILES_DIR" >"$API_STUDIO"

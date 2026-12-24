@@ -171,6 +171,9 @@ class OwnPage:
         problem = await asyncio.to_thread(self._folder_problem)
         if problem is not None:
             return Usable(problem=problem, cause="needs_setup")
+        if self._is_on_this_computer():
+            # The same page at whatever port, so what was allowed for it still is, and it can still be taken down.
+            return Usable(account="Your own page on this computer")
         return Usable(account=f"Your own page at {self._address}")
 
     def shown(self, post: Post) -> Shown:

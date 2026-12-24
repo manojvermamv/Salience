@@ -310,6 +310,8 @@ class Sender:
         now = self._clock()
         given_up = outcomes.worn_out(row, row.sent_at or row.planned_at, now)
         by_key = self._key_left(row, place.card) > 0 and not outcomes.too_late(row, now) and not given_up
+        # The key only helps where it may be sent with. Otherwise it is as if there were none, and the owner is asked.
+        by_key = by_key and await self._ledger.may_be_sent(row)
         if standing.state not in ("unknown", "not_there"):
             return outcomes.recorded(row, name, now, standing)
         if row.under_way and (standing.state == "not_there" or by_key):

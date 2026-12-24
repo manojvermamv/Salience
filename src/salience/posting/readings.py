@@ -25,6 +25,7 @@ from salience.posting.results import READING_HOURS, at_age, in_utc, next_reading
 logger = logging.getLogger(__name__)
 
 DECIDES_AT = 72  # hours: a video's result is what its post had at this age
+_CLOCKS_DIFFER = timedelta(seconds=10)
 _ASK_SINCE_EVERY = timedelta(hours=1)
 _OLDEST = timedelta(hours=READING_HOURS[-1]) * 1.1  # after that no reading is fair any more
 
@@ -105,13 +106,18 @@ class Readings:
         except Exception as error:
             logger.warning("Since when a post is there could not be asked (%s).", type(error).__name__)
             return row
-        if since is None or since.utcoffset() is None or row.live_at is None or since > row.live_at:
+        earliest = row.there_since_at_the_earliest
+        if since is None or since.utcoffset() is None or row.live_at is None or earliest is None:
             return row
         at = in_utc(since)
-        # Both, so that the place's word is not put in doubt by what was seen before.
-        await self._ledger.change(
-            row.row_id, ("live",), lambda one: replace(one, live_at=at, not_yet_at=max(at, one.not_yet_at or at))
-        )
+        if earliest - _CLOCKS_DIFFER <= at < earliest:
+            at = in_utc(earliest)
+        if not earliest <= at <= row.live_at:
+            # Our own record shows that this cannot be: its clock is wrong, or it means the upload. The age stays in
+            # doubt.
+            return row
+        # Both, since from now on it is known.
+        await self._ledger.change(row.row_id, ("live",), lambda one: replace(one, live_at=at, not_yet_at=at))
         return await self._ledger.get(row.row_id)
 
     async def _numbers(self, place: Place, handle: str) -> Numbers | None:

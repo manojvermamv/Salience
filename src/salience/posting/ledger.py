@@ -153,6 +153,10 @@ class Ledger(Protocol):
         """Whether nothing may be sent any more: the goal or the cycle was stopped, has ended or is gone."""
         ...
 
+    async def may_be_sent(self, row: Row) -> bool:
+        """Whether a send of this post could begin now, as its cycle, its goal and its yes are."""
+        ...
+
     async def take(self, row_id: str, seconds: float, *, to: Purpose = "send") -> Row | None:
         """Lend the row to the caller, or None when another has it or there is nothing to do.
 
@@ -393,6 +397,9 @@ class InMemoryLedger:
         approval_id = cycle.data.get("publish_approval_id")
         approval = await self._store.get_approval(approval_id) if approval_id else None
         return "open" if self._allows(goal.spec, approval, row) else "not_yet"
+
+    async def may_be_sent(self, row: Row) -> bool:
+        return await self._leave_for(row) == "open"
 
     async def stopped(self, goal_id: str, cycle_id: str) -> bool:
         return await self._leave(goal_id, cycle_id) == "over"

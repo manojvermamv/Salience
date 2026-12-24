@@ -162,7 +162,7 @@ Tools on this machine, and programs that name no service, are asked every minute
 - `/watch` needs no login. Whoever can reach the API can see the pages that are for everyone, so do not publish its port. Pages for only you ask for the control token.
 - Posts for outside places always wait for a person ([posting](base-contract.md#posting)).
 - **Your own page counts as outside when `OWN_PAGE_ADDRESS` is any other address than this computer's own** (127.0.0.1, `localhost`, `[::1]`), since others can reach it then. Every post there waits for a person, sandbox mode does not allow it, and a goal that does not say who can see it posts for only you.
-- The local stack's `up` keeps the places, folder and address of the last start when it has to start the API again, until `down`. What this shell sets counts instead, and a change is said.
+- The local stack's `up` keeps the places, the folder and an address that somebody chose when it has to start the API again, until `down`. An address that nobody chose follows `API_PORT`, and posts that are there get the new one. What this shell sets counts instead, and a change is said.
 
 ## Verify
 

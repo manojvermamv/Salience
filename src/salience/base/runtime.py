@@ -152,6 +152,10 @@ def postgres_runtime(
 
 async def posting_loop(posting: Posting, interval_seconds: float = 2.0) -> None:
     """Sends, looks after and reads the posts of this runtime until cancelled. It works beside `run_forever`."""
+    try:
+        await posting.renew_addresses()
+    except Exception as error:
+        logger.error("Renewing the addresses of posts failed (%s).", type(error).__name__)
     await run_posting(posting.sender, posting.readings, interval_seconds)
 
 

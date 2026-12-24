@@ -86,7 +86,7 @@ def post_view(posting: Posting, goal: Goal, row: Row, readings: list[Reading]) -
         "sent_at": _iso(row.sent_at),
         "live_at": _iso(row.live_at),
         "numbers": [_reading(reading) for reading in readings],
-        "numbers_note": _left_out(row),
+        "numbers_note": _left_out(row) if place is None or place.card.gives_numbers else None,
     }
 
 

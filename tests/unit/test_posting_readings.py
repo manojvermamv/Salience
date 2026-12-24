@@ -486,3 +486,55 @@ async def test_a_place_that_was_asked_all_the_while_leaves_no_doubt(world: World
     await world.sender.look_due()
     row = await world.ledger.get(row.row_id)
     assert row.state == "live" and left_out_ages(row) == ()
+
+
+@pytest.mark.parametrize(
+    ("said_hours_ago", "believed"),
+    [(60, False), (31, False), (30 + 5 / 3600, True), (29, True), (0, True), (-1, False)],
+)
+async def test_a_places_word_counts_only_where_our_record_allows_it(
+    world: World, said_hours_ago: float, believed: bool
+) -> None:
+    row = await found_late(world, hours=30)
+    said = world.clock() - timedelta(hours=said_hours_ago)
+
+    async def there_since(handle: str) -> datetime:
+        return said
+
+    world.place.there_since = there_since  # type: ignore[attr-defined]
+    await world.after(minutes=1)
+    now = await world.ledger.get(row.row_id)
+    if believed:
+        assert left_out_ages(now) == () and now.live_at == max(said, row.sent_at or said)
+    else:
+        assert now == row and left_out_ages(now) == (1, 6, 24, 72, 168)
+
+
+async def test_a_word_from_before_we_saw_that_it_was_not_shown_decides_nothing(world: World) -> None:
+    for views in (100, 200, 300):
+        await result(world, views)
+    world.place.now_send(DELIVERED)
+    world.place.now_look(DELIVERED)
+    cycle_id = await world.cycle()
+    await chosen(world, cycle_id)
+    row = await world.ledger.plan(
+        goal_id=world.goal_id, cycle_id=cycle_id, place_id="paper", account="Bee Channel", post=make_post(world.folder)
+    )
+    await world.sender.send_due()
+    sent = world.clock()
+    world.clock.forward(hours=12)
+    await world.sender.look_due()
+    world.clock.forward(hours=48)
+    world.place.now_look(LIVE)
+    await world.sender.look_due()
+    await world.records.decided_by(cycle_id, row.row_id)
+
+    async def the_upload(handle: str) -> datetime:
+        return sent
+
+    world.place.there_since = the_upload  # type: ignore[attr-defined]
+    for _ in range(100):
+        await world.after(hours=1)
+    choice = await world.records.choice_of(cycle_id)
+    assert choice is not None and choice.standing is None
+    assert await world.records.readings(row.row_id) == []

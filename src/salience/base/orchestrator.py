@@ -1322,14 +1322,21 @@ class Orchestrator:
                 return self._ask_anew(cycle, data, NOT_ALLOWED_YET)
             return await self._plan_posts(cycle, goal, data, allowed, self._posting)
         posts = await self._posting.standing(goal, cycle.cycle_id)
-        if allowed is None and posts.some_planned:
-            # The mode has become stricter since the yes. What was sent by then is waited for all the same.
+        if await self._some_not_allowed(goal, data, posts):
+            # The mode has become stricter since the yes, or a post that may have been there turned out not to be. The
+            # ledger would refuse it in every round. What was sent by then is waited for all the same.
             return self._ask_anew(cycle, data, NOT_ALLOWED_YET)
         return self._after_posts(cycle, data, posts)
 
     async def _allowed_posts(self, goal: Goal, data: CycleData) -> PostSubject | None:
         """What the yes was for, as long as it is one that the goal's mode asks for now."""
         return going_out.allowed(goal.spec, await self._yes(data))
+
+    async def _some_not_allowed(self, goal: Goal, data: CycleData, posts: post_words.CyclePosts) -> bool:
+        """Whether a post is still to be sent that the ledger will not let out. It is asked by the ledger's own rule, so
+        that none waits without anybody being asked."""
+        request = await self._yes(data)
+        return any(row.state == "planned" and not going_out.allows(goal.spec, request, row) for row in posts.rows)
 
     async def _yes(self, data: CycleData) -> Approval | None:
         approval_id = data.get("publish_approval_id")
@@ -1487,7 +1494,7 @@ class Orchestrator:
             step: Step | None = None
             if posts.some_planned and self._beyond_mode(cycle, goal, data):
                 step = self._mode_gone(cycle, data, await self._left_by(cycle))
-            elif posts.some_planned and await self._allowed_posts(goal, data) is None:
+            elif await self._some_not_allowed(goal, data, posts):
                 step = self._ask_anew(cycle, data, NOT_ALLOWED_YET)
             elif "posts_hold" in data and "post_ids" in data:  # otherwise it was parked for another reason, and the owner resumes it
                 step = self._after_posts(cycle, data, posts)

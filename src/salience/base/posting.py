@@ -11,7 +11,7 @@ import asyncio
 import logging
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol
 
@@ -460,6 +460,15 @@ class Posting:
 
     async def held_cycles(self) -> list[str]:
         return await self.records.held_cycles()
+
+    async def renew_addresses(self) -> None:
+        """Give posts on this computer their address of now, after a start at another port. Only those are looked at whose
+        address is no longer one of the place's."""
+        for row in await self.records.live_since(datetime.min.replace(tzinfo=UTC)):
+            place = self.places.get(row.place_id)
+            if place is None or place.card.outside or row.address is None or place.handle_at(row.address) is not None:
+                continue
+            await self.sender.look(row.row_id)
 
     # --- After a stop
 
