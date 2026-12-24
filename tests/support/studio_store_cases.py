@@ -281,6 +281,20 @@ class StoreCases:
         assert await world.store.get(video.production_id) == video
 
     @pytest.mark.asyncio
+    async def test_a_shot_that_was_made_after_all_keeps_no_other_from_being_paid(self, world: World) -> None:
+        video = await world.video(limit_micros=DOLLAR)
+        for part in (ARM, CHECK):
+            await world.store.give_up(video.production_id, part, world.run_job_id)
+        for _ in range(2):
+            await world.store.made_after_all(video.production_id, ARM, world.run_job_id)
+        assert await world.store.given_up(video.production_id, world.run_job_id) == {CHECK}
+        with pytest.raises(OthersMissing):
+            await claim(world, video, ARM, micros=100_000)
+        await world.store.made_after_all(video.production_id, CHECK, world.run_job_id)
+        assert (await claim(world, video, ARM, micros=100_000))[1]
+        assert await world.store.get(video.production_id) == video
+
+    @pytest.mark.asyncio
     async def test_that_a_shot_was_given_up_counts_for_its_run_only(self, world: World) -> None:
         video = await world.video(limit_micros=DOLLAR)
         await world.store.give_up(video.production_id, ARM, str(uuid4()))

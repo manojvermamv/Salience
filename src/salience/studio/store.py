@@ -168,6 +168,10 @@ class StudioStore(Protocol):
         raises OthersMissing. This makes no revision, and a claim comes either wholly before it or after it."""
         ...
 
+    async def made_after_all(self, production_id: str, part: str, run_job_id: str) -> None:
+        """Take back that this shot was given up in this run. It keeps no other part from being paid for any more."""
+        ...
+
     async def given_up(self, production_id: str, run_job_id: str) -> frozenset[str]:
         """The parts that were given up in this run."""
         ...
@@ -603,6 +607,10 @@ class InMemoryStudioStore(TakeSteps):
     async def give_up(self, production_id: str, part: str, run_job_id: str) -> None:
         self._get(production_id)
         self._given_up.setdefault((production_id, run_job_id), set()).add(part)
+
+    async def made_after_all(self, production_id: str, part: str, run_job_id: str) -> None:
+        self._get(production_id)
+        self._given_up.get((production_id, run_job_id), set()).discard(part)
 
     async def given_up(self, production_id: str, run_job_id: str) -> frozenset[str]:
         self._get(production_id)

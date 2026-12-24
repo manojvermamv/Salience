@@ -108,10 +108,14 @@ async def test_events_are_ordered_append_only_and_notify(seeded) -> None:
         None,
     )
     assert note.detail == {"gate": "evidence"}
-    await store.mark_notification(note.notification_id, delivered=False)
+    assert note.next_try_at is not None
+    later = datetime.now(UTC) + timedelta(minutes=10)
+    await store.mark_notification(note.notification_id, delivered=False, next_try_at=later)
+    again = [n for n in await store.list_notifications() if n.notification_id == note.notification_id][0]
+    assert again.next_try_at == later
     await store.mark_notification(note.notification_id, delivered=True)
     again = [n for n in await store.list_notifications() if n.notification_id == note.notification_id][0]
-    assert again.attempts == 2 and again.delivered_at is not None
+    assert again.attempts == 2 and again.next_try_at is None and again.delivered_at is not None
     assert note.notification_id not in [n.notification_id for n in await store.list_notifications(True)]
     with pytest.raises(NotFound):
         await store.mark_notification(str(uuid4()), delivered=True)
@@ -214,13 +218,19 @@ async def test_members(seeded) -> None:
     await store.create_goal(spec_for(seeded))
     name = f"reviewer-{uuid4().hex[:8]}"
     token = uuid4().hex
-    assert await store.add_member(name, token) == name
-    assert await store.find_member(token) == name
+    invited = await store.add_member(name, token, may_spend=True)
+    assert (invited.name, invited.may_spend, invited.may_publish) == (name, True, False)
+    assert await store.find_member(token) == invited and invited in await store.list_members()
     assert await store.find_member("nope") is None
     with pytest.raises(Conflict):
         await store.add_member(name, uuid4().hex)
     with pytest.raises(Conflict):
         await store.add_member(f"other-{uuid4().hex[:8]}", token)
+    await store.remove_member(name)
+    assert await store.find_member(token) is None and invited not in await store.list_members()
+    with pytest.raises(NotFound):
+        await store.remove_member(name)
+    assert await store.add_member(name, uuid4().hex)  # a lost token is replaced this way
 
 
 @pytest.mark.asyncio

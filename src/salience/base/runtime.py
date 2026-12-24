@@ -35,6 +35,7 @@ from salience.posting.postgres_records import PostgresPostRecords
 from salience.posting.records import InMemoryPostRecords
 from salience.posting.runtime import run_posting
 from salience.posting.sender import Sender
+from salience.told import kind_and_place
 
 logger = logging.getLogger("salience.base.runtime")
 _TELL_EVERY = 150  # rounds: every 5 minutes it is looked at whether posts that are there may still say what they say
@@ -219,14 +220,14 @@ async def run_forever(runtime: BaseRuntime, interval_seconds: float = 2.0) -> No
         try:
             if runtime.starts is not None:
                 await runtime.starts.start_due(utcnow())
-        except Exception:
-            logger.exception("Starting cycles by their timetable failed; continuing")
+        except Exception as error:
+            logger.error("Starting cycles by their timetable failed; continuing: %s", kind_and_place(error))
         try:
             await runtime.orchestrator.tick()
-        except Exception:
-            logger.exception("Base runner tick failed; continuing")
+        except Exception as error:
+            logger.error("Base runner tick failed; continuing: %s", kind_and_place(error))
         try:
             await deliver_pending(runtime.store, runtime.notifiers, record=runtime.record)
-        except Exception:
-            logger.exception("Base notification delivery failed; continuing")
+        except Exception as error:
+            logger.error("Base notification delivery failed; continuing: %s", kind_and_place(error))
         await asyncio.sleep(interval_seconds)

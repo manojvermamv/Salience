@@ -15,6 +15,7 @@ from salience.base.contracts import (
     Goal,
     GoalSpec,
     Mode,
+    Reviewer,
     only_when_held,
     read_spec,
     stored_spec,
@@ -24,7 +25,7 @@ from salience.base.contracts import (
 from salience.base.holds import is_due
 from salience.base.payloads import ClaimRecord, Detail, Subject, proof_of
 from salience.base.timetable import dollars
-from salience.base.record import InMemoryRecord, Note, of_decision, of_goal_stop
+from salience.base.record import InMemoryRecord, Note, of_decision, of_goal_stop, of_invitation, of_removal
 from salience.told import ForAPerson, Refused
 
 
@@ -72,6 +73,7 @@ class Notification:
     created_at: datetime
     delivered_at: datetime | None
     attempts: int
+    next_try_at: datetime | None  # None once it was delivered or given up
 
 
 class TimetableChanges(TypedDict, total=False):
@@ -178,17 +180,35 @@ class BaseStore(Protocol):
         ...
 
     async def escalate_approval(self, approval_id: str) -> Approval: ...
-    async def list_due_approvals(self, now: datetime) -> list[Approval]: ...
+    async def list_due_approvals(self, now: datetime) -> list[Approval]:
+        """The open requests whose time is over, and in a database also those whose cycle does not exist any more."""
+        ...
+
     async def was_recorded(self, workspace_id: str) -> bool:
         """Whether a request of this workspace was answered since answers are written into the record."""
         ...
-    async def add_member(self, name: str, token_sha256: str) -> str: ...
-    async def find_member(self, token_sha256: str) -> str | None: ...
+    async def add_member(
+        self, name: str, token_sha256: str, *, may_spend: bool = False, may_publish: bool = False
+    ) -> Reviewer: ...
+    async def find_member(self, token_sha256: str) -> Reviewer | None: ...
+    async def list_members(self) -> list[Reviewer]:
+        """Who can review now, in the order in which they were invited."""
+        ...
+
+    async def remove_member(self, name: str) -> None:
+        """End a reviewer's token now. What they have decided stays. Raises NotFound when there is nobody by that name."""
+        ...
+
     async def add_notification(self, workspace_id: str, kind: str, summary: str) -> None:
         """Queue a notification about the whole workspace rather than one cycle."""
         ...
     async def list_notifications(self, undelivered_only: bool = False) -> list[Notification]: ...
-    async def mark_notification(self, notification_id: str, *, delivered: bool) -> None: ...
+    async def mark_notification(
+        self, notification_id: str, *, delivered: bool, next_try_at: datetime | None = None
+    ) -> None:
+        """Note one try. Without `next_try_at` there is no other."""
+        ...
+
 
 
 class EvidencePort(Protocol):
@@ -226,7 +246,7 @@ class InMemoryBaseStore:
         self._cycles: dict[str, Cycle] = {}
         self._events: dict[str, list[Event]] = {}
         self._approvals: dict[str, Approval] = {}
-        self._members: dict[str, str] = {}
+        self._members: dict[str, Reviewer] = {}
         self._notifications: dict[str, Notification] = {}
         self._notification_order: list[str] = []
         self._claim_rejections: dict[str, set[str]] = {}
@@ -318,6 +338,7 @@ class InMemoryBaseStore:
             created_at=self._clock(),
             delivered_at=None,
             attempts=0,
+            next_try_at=self._clock(),
         )
         self._notifications[notification.notification_id] = notification
         self._notification_order.append(notification.notification_id)
@@ -483,14 +504,33 @@ class InMemoryBaseStore:
     async def was_recorded(self, workspace_id: str) -> bool:
         return any(a.workspace_id == workspace_id and a.status != "pending" for a in self._approvals.values())
 
-    async def add_member(self, name: str, token_sha256: str) -> str:
-        if name in self._members.values():
+    async def add_member(
+        self, name: str, token_sha256: str, *, may_spend: bool = False, may_publish: bool = False
+    ) -> Reviewer:
+        if name in [one.name for one in self._members.values()]:
             raise Conflict(f"There is somebody called {name} already.")
-        self._members[token_sha256] = name
-        return name
+        invited = Reviewer(name, may_spend, may_publish, self._clock())
+        self._members[token_sha256] = invited
+        self._note_member(of_invitation(name, may_spend=may_spend, may_publish=may_publish))
+        return invited
 
-    async def find_member(self, token_sha256: str) -> str | None:
+    async def find_member(self, token_sha256: str) -> Reviewer | None:
         return self._members.get(token_sha256)
+
+    async def list_members(self) -> list[Reviewer]:
+        return list(self._members.values())
+
+    async def remove_member(self, name: str) -> None:
+        kept = {token: one for token, one in self._members.items() if one.name != name}
+        if len(kept) == len(self._members):
+            raise NotFound(name)
+        self._members = kept
+        self._note_member(of_removal(name))
+
+    def _note_member(self, told: Note) -> None:
+        first = next(iter(self._goals.values()), None)
+        if first is not None:
+            self.record.add(first.spec.workspace_id, told)
 
     async def add_notification(self, workspace_id: str, kind: str, summary: str) -> None:
         self._notify(workspace_id, None, kind, summary, {})
@@ -499,7 +539,9 @@ class InMemoryBaseStore:
         items = [self._notifications[i] for i in self._notification_order]
         return [n for n in items if not undelivered_only or n.delivered_at is None]
 
-    async def mark_notification(self, notification_id: str, *, delivered: bool) -> None:
+    async def mark_notification(
+        self, notification_id: str, *, delivered: bool, next_try_at: datetime | None = None
+    ) -> None:
         try:
             current = self._notifications[notification_id]
         except KeyError:
@@ -508,6 +550,7 @@ class InMemoryBaseStore:
             current,
             attempts=current.attempts + 1,
             delivered_at=self._clock() if delivered else current.delivered_at,
+            next_try_at=None if delivered else next_try_at,
         )
 
 

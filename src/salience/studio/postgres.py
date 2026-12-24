@@ -556,11 +556,19 @@ class PostgresStudioStore(_OneByOne, TakeSteps):
             raise
 
     async def give_up(self, production_id: str, part: str, run_job_id: str) -> None:
+        await self._note_given_up(production_id, run_job_id, lambda parts: parts | {part})
+
+    async def made_after_all(self, production_id: str, part: str, run_job_id: str) -> None:
+        await self._note_given_up(production_id, run_job_id, lambda parts: parts - {part})
+
+    async def _note_given_up(
+        self, production_id: str, run_job_id: str, change: Callable[[set[str]], set[str]]
+    ) -> None:
         def work(connection: Conn) -> None:
             # A claim holds the same row while it looks, so each of the two sees the other or comes before it.
             self._load(connection, production_id, "FOR UPDATE")
             given_up = self._given_up(connection, production_id)
-            given_up[run_job_id] = sorted({*given_up.get(run_job_id, ()), part})
+            given_up[run_job_id] = sorted(change(set(given_up.get(run_job_id, ()))))
             connection.execute(
                 "UPDATE base_productions SET document = document || %s WHERE id = %s",
                 (Jsonb({_GIVEN_UP: given_up}), production_id),

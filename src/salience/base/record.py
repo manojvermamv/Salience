@@ -67,6 +67,20 @@ def of_decision(
     )
 
 
+def of_invitation(name: str, *, may_spend: bool, may_publish: bool) -> Note:
+    rights = {(True, True): "what costs money and what goes outside this computer", (True, False): "what costs money",
+              (False, True): "what goes outside this computer"}.get((may_spend, may_publish))
+    may = f" They may also allow {rights}." if rights else ""
+    return Note(
+        "reviewer", "owner", f"{name} was invited as a reviewer.{may}",
+        {"name": name, "may_spend": may_spend, "may_publish": may_publish},
+    )
+
+
+def of_removal(name: str) -> Note:
+    return Note("reviewer", "owner", f"{name} is no longer a reviewer.", {"name": name})
+
+
 def of_goal_stop(goal_id: str, who: str) -> Note:
     return Note("stop", who, "The goal was stopped.", {"goal_id": goal_id})
 

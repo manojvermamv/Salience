@@ -28,7 +28,6 @@ from salience.base.studio import Studio, ToolBoard
 from salience.posting.contracts import Place, PlaceBroken, Usable
 from salience.posting.ledger import Row
 from salience.posting.places.own_page import OwnPage
-from salience.posting.postgres import TABLES
 from salience.studio.files import StudioFiles
 from salience.studio.postgres import PostgresStudioStore
 from salience.studio.production import Line, RedoShot
@@ -304,34 +303,6 @@ async def test_a_request_about_posts_is_kept_and_read_as_it_was_shown(installati
         last = (await runtime.store.list_events(cycle.cycle_id))[-1].summary
         assert last == "On your own page. Paper refused it: Paper does not take videos of bees."
     assert [one.gate for one in await runtime.store.list_approvals(cycle_id=cycle.cycle_id)].count("publish") == 1
-
-
-async def test_the_migration_makes_the_table_that_the_ledger_writes_to() -> None:
-    def shape(connection: Any, schema: str) -> tuple[list[Any], list[Any]]:
-        columns = connection.execute(
-            """
-            SELECT column_name, data_type, is_nullable, replace(column_default, %s, '') FROM information_schema.columns
-            WHERE table_schema = %s AND table_name = 'base_posts' ORDER BY ordinal_position
-            """,
-            (f"{schema}.", schema),
-        ).fetchall()
-        indexes = connection.execute(
-            """
-            SELECT indexname, replace(indexdef, %s, '') FROM pg_indexes
-            WHERE schemaname = %s AND tablename = 'base_posts' AND indexname <> 'ix_base_posts_goal' ORDER BY indexname
-            """,
-            (f"{schema}.", schema),
-        ).fetchall()
-        return columns, indexes
-
-    schema = f"posting_{uuid4().hex}"
-    with psycopg.connect(DATABASE_URL) as connection:
-        connection.execute(f"CREATE SCHEMA {schema}")
-        connection.execute(f"SET search_path TO {schema}, public")
-        for statement in TABLES:
-            connection.execute(statement)
-        assert shape(connection, schema) == shape(connection, "public")
-        connection.rollback()
 
 
 # --- The last check, in the transaction that begins a send

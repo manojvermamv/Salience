@@ -25,7 +25,7 @@ from salience.api.dependencies import (
     research_relevance,
 )
 from salience.base import checks, choices, going_out, policy, post_words, spending, tries, videos
-from salience.base.approvals import Answer, ApprovalService, apply_claim_decision
+from salience.base.approvals import CLAIMS_WERE_DECIDED, Answer, ApprovalService, apply_claim_decision
 from salience.base.budgets import (
     BudgetPort,
     CycleBudget,
@@ -516,7 +516,7 @@ class Orchestrator:
         if cycle.pending_approval_id is None:
             return False
         request = await self._store.get_approval(cycle.pending_approval_id)
-        return request.status in ("approved", "rejected")
+        return request.status != "pending" and request.status != "expired"
 
     async def _try_again(self, cycle_id: str) -> int:
         """Go on by itself with a held cycle whose time has come. Returns 1 when it goes on.
@@ -722,13 +722,20 @@ class Orchestrator:
             del data["run_key"]
 
     async def end(
-        self, cycle_id: str, actor: Actor, *, summary: str = ENDED_SENTENCE, notify: bool = True
+        self,
+        cycle_id: str,
+        actor: Actor,
+        *,
+        summary: str = ENDED_SENTENCE,
+        notify: bool = True,
+        pressed_at: datetime | None = None,
     ) -> Cycle:
         """Stop a cycle that has not finished, cancelling its open request and any run of a step still going.
 
         A cycle that has stopped stays as it is, except that its run is asked again if it could not be asked before.
         `summary` is the timeline line and the reason recorded on a cancelled request. A caller that
-        ends many cycles at once passes `notify=False` and sends one notification itself.
+        ends many cycles at once passes `notify=False` and sends one notification itself. It gives `pressed_at`, when it
+        began, since the runner may come to a cycle before it does.
         """
         _require_owner(actor)
         async with self._lock(cycle_id):
@@ -736,7 +743,7 @@ class Orchestrator:
             again = self.may_be_asked_again(cycle)
             if cycle.state in TERMINAL_STATES and not again:
                 return cycle
-            data, events = await self._halt_in_flight(cycle, summary)
+            data, events = await self._halt_in_flight(cycle, summary, pressed_at)
             if not again:
                 data["stopped_at"] = self._clock().isoformat()
                 told = Note("stop", actor.label, _without_ids(summary), {"cycle_id": cycle_id, "stage": cycle.stage})
@@ -811,7 +818,9 @@ class Orchestrator:
             summary = _refusal_sentence(f"The {word} step could not start", failed.message)
             return self._held(cycle, data, Hold("needs_owner", summary), {"reason": failed.message})
 
-    async def _halt_in_flight(self, cycle: Cycle, reason: str) -> tuple[CycleData, list[NewEvent]]:
+    async def _halt_in_flight(
+        self, cycle: Cycle, reason: str, pressed_at: datetime | None = None
+    ) -> tuple[CycleData, list[NewEvent]]:
         """Cancel what is still running for this cycle.
 
         Returns the cycle data to save (with `halt_requested_at` and `halted_stage` when a
@@ -833,7 +842,7 @@ class Orchestrator:
         except Exception:
             # The cycle stops all the same. It keeps the key, so the status does not call it quiet.
             logger.exception("Looking for a run of cycle %s failed", cycle.cycle_id)
-        return data, [*events, *await self._ask_to_stop(cycle.stage, data)]
+        return data, [*events, *await self._ask_to_stop(cycle.stage, data, pressed_at=pressed_at)]
 
     async def _drop_change(self, data: CycleData, reason: str) -> list[NewEvent]:
         """Give up a change that was let in and not finished, since its cycle stops."""
@@ -844,7 +853,9 @@ class Orchestrator:
             await self._approvals.cancel(pending["approval_id"], reason)
         return [NewEvent("change_dropped", "The owner's last change to the video was not carried out.")]
 
-    async def _ask_to_stop(self, stage: HaltableStage, data: CycleData, *, again: bool = False) -> list[NewEvent]:
+    async def _ask_to_stop(
+        self, stage: HaltableStage, data: CycleData, *, again: bool = False, pressed_at: datetime | None = None
+    ) -> list[NewEvent]:
         """Ask the stage's run to stop and record that in `data`; returns the timeline line, if any.
 
         The run may take a while to stop, so the line only says it was asked. When asking failed the
@@ -852,8 +863,12 @@ class Orchestrator:
         shows it ended, and the next stop asks again. A request that went out is only repeated after a while,
         because its run may have been lost, and only asking finds that out.
         `again`: nobody asked for this, so a try that fails like the one before is not told once more.
+        `pressed_at`: when somebody pressed stop. A try that failed since then was for the same press, which is told
+        once however often it is tried.
         """
-        failed_before = again and data.get("halt_failed", False)
+        asked = data.get("halt_requested_at")
+        same_press = pressed_at is not None and asked is not None and datetime.fromisoformat(asked) >= pressed_at
+        failed_before = (again or same_press) and data.get("halt_failed", False)
         went_out = "halt_requested_at" in data and not data.get("halt_failed")
         if went_out and not again and not self._was_asked_long_ago(data):
             return []
@@ -2368,6 +2383,13 @@ class Orchestrator:
         rejected_ids = set(await self._store.rejected_claim_ids(approval.approval_id)) if by_person else set()
         # A person's decision was already applied when it was made; applying it again is harmless.
         await apply_claim_decision(self._evidence, spec, approval, rejected_ids)
+        if by_person:
+            await self._approvals.withdraw_what_was_decided(approval, rejected_ids)
+        if approval.status == "cancelled" and approval.reason == CLAIMS_WERE_DECIDED:
+            return self._to(
+                replace(cycle, pending_approval_id=None), data, state="running", kind="asked_anew",
+                summary=f"{CLAIMS_WERE_DECIDED} Only what is still open is asked again.", detail=detail,
+            )
         listed = subject_claims(approval.subject)
         kept = [c for c in listed if c["claim_id"] not in rejected_ids]
         turned_down = [c for c in listed if c["claim_id"] in rejected_ids]

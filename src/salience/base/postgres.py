@@ -22,6 +22,7 @@ from salience.base.contracts import (
     GoalSpec,
     Mode,
     PastStart,
+    Reviewer,
     only_when_held,
     read_spec,
     stored_spec,
@@ -31,7 +32,7 @@ from salience.base.holds import LONGEST_WAIT
 from salience.base.payloads import ClaimRecord, Subject, is_about_posts, proof_of
 from salience.base.permissions import Permission, of_permission
 from salience.base.postgres_append import note, tell_the_log
-from salience.base.record import of_decision, of_goal_stop
+from salience.base.record import of_decision, of_goal_stop, of_invitation, of_removal
 from salience.base.store import (
     Conflict,
     MOVED_ON,
@@ -60,6 +61,7 @@ _CYCLE_COLUMNS = """
     id::text AS id, goal_id::text AS goal_id, state, stage, data, revision,
     pending_approval_id::text AS pending_approval_id, hold_cause, retry_at
 """
+_REVIEWER = "name, may_spend, may_publish, created_at AS invited_at"
 _GOAL_COLUMNS = "id::text AS id, spec, stopped, revision, next_start_at, timetable_paused_reason, last_starts, terms"
 
 
@@ -203,6 +205,7 @@ def _notification(row: dict[str, Any]) -> Notification:
         created_at=row["created_at"],
         delivered_at=row["delivered_at"],
         attempts=row["attempts"],
+        next_try_at=_utc(row["next_try_at"]),
     )
 
 
@@ -682,8 +685,13 @@ class PostgresBaseStore(_Postgres):
             rows = connection.execute(
                 f"""
                 SELECT {_APPROVAL_COLUMNS} FROM approval_requests
-                WHERE {_BASE_ONLY} AND status = 'pending'
-                  AND (request_context->'base'->>'expires_at')::timestamptz <= %(now)s
+                WHERE {_BASE_ONLY} AND status = 'pending' AND (
+                    (request_context->'base'->>'expires_at')::timestamptz <= %(now)s
+                    -- Its cycle was forgotten when the database was taken back and forward again.
+                    OR NOT EXISTS (
+                        SELECT 1 FROM base_cycles c WHERE c.id::text = request_context->'base'->>'cycle_id'
+                    )
+                )
                 ORDER BY created_at, id
                 """,
                 {"schema": BASE_APPROVAL_SCHEMA, "now": now},
@@ -704,32 +712,57 @@ class PostgresBaseStore(_Postgres):
 
         return await self._run(work)
 
-    async def add_member(self, name: str, token_sha256: str) -> str:
-        def work(connection: Conn) -> str:
+    async def add_member(
+        self, name: str, token_sha256: str, *, may_spend: bool = False, may_publish: bool = False
+    ) -> Reviewer:
+        def work(connection: Conn) -> Reviewer:
             goal = connection.execute(
                 "SELECT workspace_id::text AS workspace_id FROM base_goals ORDER BY created_at, id LIMIT 1"
             ).fetchone()
             if goal is None:
                 raise Refused("create a goal first")
             try:
-                connection.execute(
-                    "INSERT INTO base_members (workspace_id, name, token_sha256) VALUES (%s, %s, %s)",
-                    (goal["workspace_id"], name, token_sha256),
-                )
+                row = connection.execute(
+                    f"""
+                    INSERT INTO base_members (workspace_id, name, token_sha256, may_spend, may_publish)
+                    VALUES (%s, %s, %s, %s, %s) RETURNING {_REVIEWER}
+                    """,
+                    (goal["workspace_id"], name, token_sha256, may_spend, may_publish),
+                ).fetchone()
             except psycopg.errors.UniqueViolation:
                 raise Conflict(f"There is somebody called {name} already.") from None
-            return name
+            told = of_invitation(name, may_spend=may_spend, may_publish=may_publish)
+            note(connection, goal["workspace_id"], told)
+            return Reviewer(**_required(row))
 
         return await self._run(work)
 
-    async def find_member(self, token_sha256: str) -> str | None:
-        def work(connection: Conn) -> str | None:
+    async def find_member(self, token_sha256: str) -> Reviewer | None:
+        def work(connection: Conn) -> Reviewer | None:
             row = connection.execute(
-                "SELECT name FROM base_members WHERE token_sha256 = %s", (token_sha256,)
+                f"SELECT {_REVIEWER} FROM base_members WHERE token_sha256 = %s", (token_sha256,)
             ).fetchone()
-            return row["name"] if row else None
+            return Reviewer(**row) if row else None
 
         return await self._run(work)
+
+    async def list_members(self) -> list[Reviewer]:
+        def work(connection: Conn) -> list[Reviewer]:
+            rows = connection.execute(f"SELECT {_REVIEWER} FROM base_members ORDER BY created_at, id").fetchall()
+            return [Reviewer(**row) for row in rows]
+
+        return await self._run(work)
+
+    async def remove_member(self, name: str) -> None:
+        def work(connection: Conn) -> None:
+            row = connection.execute(
+                "DELETE FROM base_members WHERE name = %s RETURNING workspace_id::text AS workspace_id", (name,)
+            ).fetchone()
+            if row is None:
+                raise NotFound(name)
+            note(connection, row["workspace_id"], of_removal(name))
+
+        await self._run(work)
 
     async def add_notification(self, workspace_id: str, kind: str, summary: str) -> None:
         def work(connection: Conn) -> None:
@@ -745,7 +778,7 @@ class PostgresBaseStore(_Postgres):
             rows = connection.execute(
                 """
                 SELECT id::text AS id, workspace_id::text AS workspace_id, cycle_id::text AS cycle_id,
-                       kind, summary, detail, created_at, delivered_at, attempts
+                       kind, summary, detail, created_at, delivered_at, attempts, next_try_at
                 FROM base_notifications
                 WHERE NOT %s OR delivered_at IS NULL
                 ORDER BY created_at, id
@@ -756,7 +789,9 @@ class PostgresBaseStore(_Postgres):
 
         return await self._run(work)
 
-    async def mark_notification(self, notification_id: str, *, delivered: bool) -> None:
+    async def mark_notification(
+        self, notification_id: str, *, delivered: bool, next_try_at: datetime | None = None
+    ) -> None:
         def work(connection: Conn) -> None:
             row = _lookup(
                 connection,
@@ -764,10 +799,11 @@ class PostgresBaseStore(_Postgres):
                 """
                 UPDATE base_notifications
                 SET attempts = attempts + 1,
-                    delivered_at = CASE WHEN %s THEN clock_timestamp() ELSE delivered_at END
+                    delivered_at = CASE WHEN %s THEN clock_timestamp() ELSE delivered_at END,
+                    next_try_at = %s
                 WHERE id = %s RETURNING 1
                 """,
-                (delivered, notification_id),
+                (delivered, None if delivered else next_try_at, notification_id),
             ).fetchone()
             if row is None:
                 raise NotFound(notification_id)

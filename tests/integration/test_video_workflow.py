@@ -401,13 +401,13 @@ async def test_clips_are_offered_after_every_shot_had_its_turn_while_there_is_ti
     monkeypatch.setattr(Maker, "shots_by_wish", each)
     monkeypatch.setattr(Maker, "shoot", shoot)
     monkeypatch.setattr(Maker, "offer", offer)
-    monkeypatch.setattr("salience.workflows.video._TRIES", 1)
     video = await world.order(settings=VideoSettings(aspect="1:1"))
     async with world.worker(workflow_runner=UnsandboxedWorkflowRunner()):
         await world.run(video, "plan")
         says = (await world.run(video, "make"))["denial_reason"]
         assert sorted(told[:4]) == ["shoot shot-1", "shoot shot-2", "shoot shot-3", "shoot shot-4"]
-        assert list(dict.fromkeys(told[4:])) == ["offer shot-1", "offer shot-2", "offer shot-3"]
+        # One that breaks is not tried again, since the time is short.
+        assert told[4:] == ["offer shot-1", "offer shot-2", "offer shot-3"]
         assert says.startswith(
             "4 shots need something. Shot 1 is missing. Look at it, then take it (shot-1). "
             "Shot 2 is missing. Shot 3 is missing. Look at it, then take it (shot-3). "
@@ -425,6 +425,61 @@ async def test_clips_are_offered_after_every_shot_had_its_turn_while_there_is_ti
                 patch.setattr(path, value)
                 await world.run(video, "make")
             assert not [one for one in told if one.startswith("offer")] and len(told) == 4
+
+
+async def test_a_run_whose_time_ends_during_an_offer_tells_what_is_missing(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    offering = asyncio.Event()
+
+    async def shoot(self: Maker, step: Any, shot_id: str) -> None:
+        raise NotMade(f"Shot {shot_id[-1]} is missing.")
+
+    async def offer(self: Maker, step: Any, shot_id: str) -> Offer:
+        offering.set()
+        await asyncio.sleep(120)
+        raise AssertionError("the run was to end before")
+
+    monkeypatch.setattr(Maker, "shoot", shoot)
+    monkeypatch.setattr(Maker, "offer", offer)
+    video = await world.order(settings=VideoSettings(aspect="1:1"))
+    async with world.worker(workflow_runner=UnsandboxedWorkflowRunner()):
+        await world.run(video, "plan")
+        monkeypatch.setattr("salience.workflows.video._TIME_FOR_OFFERS", timedelta())
+        monkeypatch.setattr("salience.workflows.video.VIDEO_LIMIT", timedelta(seconds=15))
+        output = await world.run(video, "make")
+    says = output["denial_reason"]
+    assert offering.is_set() and output["state"] == "denied"
+    assert "not finished within 2 hours" in says and "Shot 1 is missing. Shot 2 is missing." in says
+
+
+async def test_music_is_looked_for_again_when_an_offer_made_the_last_shot(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    told: list[str] = []
+
+    async def shoot(self: Maker, step: Any, shot_id: str) -> None:
+        raise NotMade(f"Shot {shot_id[-1]} is missing.")
+
+    async def offer(self: Maker, step: Any, shot_id: str) -> Offer:
+        told.append("offer")
+        return Offer(is_made=True)
+
+    async def find_music(self: Maker, step: Any) -> bool:
+        told.append("music")
+        return False
+
+    async def edit(self: Maker, step: Any) -> None:
+        told.append("edit")
+        raise Held("Enough for this test.")
+
+    for name, stand_in in (("shoot", shoot), ("offer", offer), ("find_music", find_music), ("edit", edit)):
+        monkeypatch.setattr(Maker, name, stand_in)
+    video = await world.order(settings=VideoSettings(aspect="1:1"))
+    async with world.worker():
+        await world.run(video, "plan")
+        assert (await world.run(video, "make"))["denial_reason"] == "Enough for this test."
+    assert told[0] == "music" and set(told[1:-2]) == {"offer"} and told[-2:] == ["music", "edit"]
 
 
 async def test_a_person_takes_the_finished_file_and_nothing_in_it_is_looked_at_again(

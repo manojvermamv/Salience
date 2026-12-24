@@ -52,6 +52,14 @@ def feed_failure_code(raised: Iterable[str]) -> str | None:
 _QUOTED_URL = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)(?:[^/\s?#]*@)?([^\s?#]*)(?:[?#].*)?", re.DOTALL)
 
 
+_WHOLE_URL = re.compile(r"(?i)\b(https?://)(?:[^\s/@]*@)?([^\s/?#@]+)\S*")
+
+
+def with_hosts_only(text: str) -> str:
+    """For the log: of each URL only the scheme and the host, since a key can stand in the path too."""
+    return _WHOLE_URL.sub(r"\1\2", without_url_secrets(text))
+
+
 def without_url_secrets(failure: str) -> str:
     """A failure's text fit to record: a URL it quotes keeps its scheme, host and path, not what may be a
     credential (user info, query, fragment). A query ends the text with it, since it may hold spaces."""
