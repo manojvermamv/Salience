@@ -4,9 +4,9 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal, Protocol
 
-from salience.base import policy
+from salience.base import going_out, policy
 from salience.base.contracts import Actor, Approval, ApproverKind, Gate, Goal, GoalSpec, subject_digest
-from salience.base.payloads import Subject, subject_claims
+from salience.base.payloads import Subject, is_about_posts, subject_claims
 from salience.base.store import BaseStore, Conflict, EvidencePort, utcnow
 from salience.base.timetable import dollars
 
@@ -70,6 +70,8 @@ def spend_rule(spec: GoalSpec, subject: Subject) -> str | None:
 
 
 def publish_rule(spec: GoalSpec, subject: Subject) -> str | None:
+    if is_about_posts(subject) and (why_not := going_out.not_in_this_mode(spec, subject)) is not None:
+        return why_not
     return policy.publish_block_reason(spec)
 
 

@@ -64,6 +64,9 @@ class Settings:
     studio_files_dir: Path | None = None
     claim_judge_command: Path | None = None
     research_read_articles: bool = False
+    posting_places: tuple[str, ...] = ()
+    own_page_dir: Path | None = None
+    own_page_address: str = "http://127.0.0.1:8000"
 
     @classmethod
     def from_environment(cls) -> "Settings":
@@ -110,6 +113,9 @@ class Settings:
                 _optional_value(values, "RESEARCH_READ_ARTICLES") is not None
                 and _boolean(values, "RESEARCH_READ_ARTICLES", default=False)
             ),
+            posting_places=_names(values, "POSTING_PLACES"),
+            own_page_dir=_optional_absolute_path(values, "OWN_PAGE_DIR"),
+            own_page_address=_address(values, "OWN_PAGE_ADDRESS", default="http://127.0.0.1:8000"),
             research_request_timeout_seconds=_positive_integer(
                 values, "RESEARCH_REQUEST_TIMEOUT_SECONDS", default=15
             ),
@@ -166,6 +172,19 @@ def _studio_tools(values: Mapping[str, str]) -> tuple[str, ...]:
     if tools and _optional_value(values, "STUDIO_FILES_DIR") is None:
         raise ConfigurationError("STUDIO_FILES_DIR must name the folder for videos when STUDIO_TOOLS is set")
     return tools
+
+
+def _names(values: Mapping[str, str], name: str) -> tuple[str, ...]:
+    """A list of names, each once. `none` alone turns off what a script would otherwise fill in."""
+    names = tuple(dict.fromkeys(one for value in values.get(name, "").split(",") if (one := value.strip())))
+    return () if names == ("none",) else names
+
+
+def _address(values: Mapping[str, str], name: str, *, default: str) -> str:
+    address = (_optional_value(values, name) or default).rstrip("/")
+    if not address.startswith(("http://", "https://")):
+        raise ConfigurationError(f"{name} must begin with http:// or https://")
+    return address
 
 
 def _optional_secret_reference(

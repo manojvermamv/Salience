@@ -15,6 +15,8 @@ from salience.base.contracts import (
     Goal,
     GoalSpec,
     Mode,
+    read_spec,
+    stored_spec,
     subject_digest,
 )
 from salience.base.payloads import ClaimRecord, Detail, Subject, proof_of
@@ -166,7 +168,7 @@ class InMemoryBaseStore:
         goal = await self.get_goal(goal_id)
         spec = goal.spec.model_copy(update={"mode": mode, "overrides": overrides})
         # Re-validate so invalid overrides cannot slip in through the update.
-        spec = GoalSpec.model_validate(spec.model_dump())
+        spec = read_spec(stored_spec(spec))
         updated = replace(goal, spec=spec, revision=goal.revision + 1)
         self._goals[goal_id] = updated
         return updated

@@ -142,6 +142,7 @@ CHANGES: dict[str, Callable[[], Any]] = {
     "publish": target,
     "video_intent": intent,
     "video": lambda: {"aspect": "1:1"},
+    "places": lambda: [{"place_id": "own-page"}],
     "max_cycles": lambda: 4,
 }
 

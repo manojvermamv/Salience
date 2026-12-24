@@ -13,7 +13,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from salience.base import postgres as base
-from salience.base.contracts import TERMINAL_STATES
+from salience.base.contracts import TERMINAL_STATES, read_spec
 from salience.base.postgres import Conn, _lookup, _Postgres, _required, _uuid_or_none
 from salience.base.store import NotFound
 from salience.posting.contracts import Post
@@ -25,6 +25,7 @@ from salience.posting.ledger import (
     PUBLISHING,
     REPLACED,
     STOPPED,
+    Allows,
     InTheWay,
     Leave,
     LoanLost,
@@ -80,7 +81,9 @@ TABLES: tuple[str, ...] = (
         key_since TIMESTAMPTZ,
         sent_at TIMESTAMPTZ,
         delivered_at TIMESTAMPTZ,
+        not_yet_at TIMESTAMPTZ,
         live_at TIMESTAMPTZ,
+        seq BIGINT GENERATED ALWAYS AS IDENTITY,
         notes JSONB NOT NULL DEFAULT '{{}}'::jsonb,
         CONSTRAINT uq_base_posts_post UNIQUE (cycle_id, place_id, post_sha256)
     )
@@ -98,19 +101,22 @@ _COLUMNS = """
     p.id::text AS row_id, p.goal_id::text AS goal_id, p.cycle_id::text AS cycle_id, p.place_id, p.post_sha256, p.post,
     p.account, p.key, p.state, p.planned_at, p.handle, p.address, p.who_can_see, p.reason, p.again, p.remark, p.told,
     p.send_at, p.tries, p.looks, p.faults, p.next_look_at, p.loan, p.taken_until, p.under_way, p.key_since, p.sent_at,
-    p.delivered_at, p.live_at, p.notes
+    p.delivered_at, p.not_yet_at, p.live_at, p.notes
 """
 # What a worker or a command may change. Notes go with their key, so a new key starts without any.
 _CHANGED = (
     "account", "key", "state", "planned_at", "handle", "address", "who_can_see", "reason", "again", "remark", "told",
     "send_at", "tries", "looks", "faults", "next_look_at", "loan", "taken_until", "under_way", "key_since", "sent_at",
-    "delivered_at", "live_at",
+    "delivered_at", "not_yet_at", "live_at",
 )
 _CHANGES = (
     ", ".join(f"{name} = %({name})s" for name in _CHANGED)
     + ", notes = CASE WHEN p.key = %(key)s THEN p.notes ELSE '{}'::jsonb END"
 )
-_TIMES = ("planned_at", "send_at", "next_look_at", "taken_until", "key_since", "sent_at", "delivered_at", "live_at")
+_TIMES = (
+    "planned_at", "send_at", "next_look_at", "taken_until", "key_since", "sent_at", "delivered_at", "not_yet_at",
+    "live_at",
+)
 # Whether a cycle's posts may be sent, as `leave_to_send` says it for one cycle.
 _OVER = "(g.stopped OR c.state = ANY(%(ended)s))"
 _OPEN = "(NOT g.stopped AND c.stage = %(publishing)s AND c.state = ANY(%(at_work)s))"
@@ -161,12 +167,33 @@ def _leave(connection: Conn, goal_id: str, cycle_id: str, *, wait: bool = False)
     return leave_to_send(goal["stopped"], cycle["state"], cycle["stage"])
 
 
+def _leave_for(connection: Conn, row: Row, allows: Allows | None) -> Leave:
+    """As `_leave` with `wait`, and whether the yes covers this post now. Whoever changes the goal's mode waits until
+    this step is done, or was there first and is seen."""
+    leave = _leave(connection, row.goal_id, row.cycle_id, wait=True)
+    if leave != "open" or allows is None:
+        return leave
+    goal = _required(connection.execute("SELECT spec FROM base_goals WHERE id = %s", (row.goal_id,)).fetchone())
+    cycle = _required(
+        connection.execute(
+            "SELECT data->>'publish_approval_id' AS approval_id FROM base_cycles WHERE id = %s", (row.cycle_id,)
+        ).fetchone()
+    )
+    approval = None
+    if cycle["approval_id"]:
+        approval = base.PostgresBaseStore._load_approval(connection, cycle["approval_id"])
+    return "open" if allows(read_spec(goal["spec"]), approval, row) else "not_yet"
+
+
 class PostgresLedger(_Postgres):
     """`clock` is only for tests. Without one, loans are timed by the database's clock, which all workers share."""
 
-    def __init__(self, database_url: str, clock: Callable[[], datetime] | None = None) -> None:
+    def __init__(
+        self, database_url: str, clock: Callable[[], datetime] | None = None, *, allows: Allows | None = None
+    ) -> None:
         super().__init__(database_url)
         self._clock = clock
+        self._allows = allows
 
     def _connect(self) -> Conn:
         # A database that takes the call and says nothing would otherwise be waited for without end.
@@ -283,7 +310,7 @@ class PostgresLedger(_Postgres):
 
         def work(connection: Conn) -> list[Row]:
             rows = connection.execute(
-                f"SELECT {_COLUMNS} FROM base_posts p WHERE p.cycle_id = %s ORDER BY p.planned_at, p.id", (cycle,)
+                f"SELECT {_COLUMNS} FROM base_posts p WHERE p.cycle_id = %s ORDER BY p.seq", (cycle,)
             ).fetchall()
             return [_row(found) for found in rows]
 
@@ -315,6 +342,9 @@ class PostgresLedger(_Postgres):
             return True
         return await self._run(lambda connection: _leave(connection, goal, cycle)) == "over"
 
+    async def may_be_sent(self, row: Row) -> bool:
+        return await self._run(lambda connection: _leave_for(connection, row, self._allows)) == "open"
+
     async def take(self, row_id: str, seconds: float, *, to: Purpose = "send") -> Row | None:
         def work(connection: Conn) -> Row | None:
             owner = _lookup(
@@ -327,6 +357,9 @@ class PostgresLedger(_Postgres):
                 raise NotFound(row_id)
             leave = _leave(connection, owner["goal_id"], owner["cycle_id"], wait=True) if to == "send" else "open"
             row = _locked(connection, row_id)
+            if to == "send" and row.state == "planned":
+                # What was begun already may be looked for, whatever is allowed now. `start` asks before it is sent.
+                leave = _leave_for(connection, row, self._allows)
             now = self._now(connection)
             if row.state not in LENT_FOR[to] or (row.taken_until is not None and row.taken_until > now):
                 return None
@@ -350,10 +383,10 @@ class PostgresLedger(_Postgres):
 
     async def start(self, row: Row, seconds: float) -> Row | None:
         def work(connection: Conn) -> Row | None:
-            leave = _leave(connection, row.goal_id, row.cycle_id, wait=True)
+            leave = _leave_for(connection, row, self._allows)
             stored = self._held_in_time(connection, row)
             if leave != "open":
-                _write(connection, replace(not_begun(stored, row, leave), taken_until=None))
+                _write(connection, replace(not_begun(stored, row, leave, self._now(connection)), taken_until=None))
                 return None
             until = self._now(connection) + timedelta(seconds=seconds)
             try:
@@ -438,5 +471,15 @@ class PostgresLedger(_Postgres):
                 (place_id, since),
             ).fetchall()
             return [found["sent_at"].astimezone(UTC) for found in rows]
+
+        return await self._run(work)
+
+    async def there_in(self, place_id: str) -> list[Row]:
+        def work(connection: Conn) -> list[Row]:
+            rows = connection.execute(
+                f"SELECT {_COLUMNS} FROM base_posts p WHERE p.place_id = %s AND p.state = ANY(%s)",
+                (place_id, list(ACTIVE)),
+            ).fetchall()
+            return [_row(found) for found in rows]
 
         return await self._run(work)

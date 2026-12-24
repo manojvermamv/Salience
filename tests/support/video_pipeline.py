@@ -61,6 +61,8 @@ class VideoPipeline(FakePipeline):
         self.shot_micros = 0  # what one take of a shot costs
         self.notes: list[str] = []  # what the finished video comes with
         self.plan_changes: dict[str, Any] = {}
+        self.headline = ""  # that the script gives the video
+        self.lines, self.shots = LINES, SHOTS
         self.away = False  # Temporal cannot be reached: a run is booked, and then its start fails
 
     async def start_video(self, order: VideoOrder, phase: str) -> ControlCreativeRun:
@@ -97,15 +99,20 @@ class VideoPipeline(FakePipeline):
         state = answer.pop("state", "succeeded")
         if phase == "plan":
             if not video.lines:
-                video = await self.videos.save(video.model_copy(update={"lines": LINES, "shots": SHOTS}))
+                script = {"lines": self.lines, "shots": self.shots, "headline": self.headline}
+                video = await self.videos.save(video.model_copy(update=script))
             output |= {"revision": video.revision, "plan": self._plan(video) if state == "succeeded" else None}
         elif state == "succeeded":
-            sha = f"{len(self.orders):064x}"
-            await self.videos.add_render(video, file_sha256=sha, seconds=12.0, takes={})
+            sha, more = await self.made_file()
+            await self.videos.add_render(video, file_sha256=sha, seconds=12.0, takes={}, **more)
             output |= {"revision": video.revision, "video_sha256": sha, "seconds": 12.0, "notes": self.notes}
         run = replace(self._creative_runs[job_id], state=state, output=output | answer)
         self._creative_runs[job_id] = run
         return run
+
+    async def made_file(self) -> tuple[str, dict[str, Any]]:
+        """The hash of the finished file, and what else a render has. Here there is no file behind it."""
+        return f"{len(self.orders):064x}", {}
 
     def _plan(self, video: Production) -> dict[str, Any]:
         return {

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
@@ -20,6 +20,7 @@ from salience.base.runtime import BaseRuntime, postgres_runtime
 from salience.base.studio import Studio, ToolBoard
 from salience.creative.repository import CreativeRepository
 from salience.intelligence.repository import IntelligenceRepository
+from salience.posting.contracts import Place
 from salience.research.claim_judge import ClaimJudge
 from salience.research.contracts import ResearchConnector
 from salience.research.proving import ReadsArticles
@@ -64,9 +65,10 @@ async def base_stack(
     claim_judge: ClaimJudge | None = None,
     article_reader: ReadsArticles | None = None,
     video_state: VideoWorkflowState | None = None,
+    places: Mapping[str, Place] | None = None,
 ) -> AsyncIterator[BaseStack]:
     """The API with the base on Postgres and Temporal, a worker, and a fresh workspace with one program. With
-    `video_state` it also makes videos."""
+    `video_state` it also makes videos, and with `places` it posts them."""
     database_url = os.environ["TEST_DATABASE_URL"]
     target = os.environ["TEST_TEMPORAL_TARGET"]
     queue = f"base-e2e-{uuid4()}"
@@ -79,7 +81,9 @@ async def base_stack(
         bench = video_state.maker.bench
 
         studio = Studio(PostgresStudioStore(database_url), bench.files, ToolBoard(bench.folder.parent / "tools.json"))
-    runtime = postgres_runtime(plane, database_url.replace("postgresql://", "postgresql+asyncpg://"), studio=studio)
+    runtime = postgres_runtime(
+        plane, database_url.replace("postgresql://", "postgresql+asyncpg://"), studio=studio, places=places
+    )
     app = create_app(control_token=TOKEN, control_plane=plane, base_runtime=runtime)
     # One queue serves research and creative runs, as the deployable worker does.
     worker = build_deployable_worker(

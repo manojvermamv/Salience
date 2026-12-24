@@ -574,3 +574,86 @@ tell "" ""
         "api already running",
         again, "stopped api", "started api with nothing", ready,
     ], result.stderr
+
+
+# --- Where the stack posts
+
+PLACES_STEP = """
+refuse_if_foreign() { :; }
+wait_for() { :; }
+start_proc() { shift; echo "started with ${POSTING_PLACES:-nothing} in $OWN_PAGE_DIR at $OWN_PAGE_ADDRESS"; }
+mkdir -p "$PIDS" "$LOGS"
+echo t >"$TOKEN_FILE"
+"""
+
+
+def test_the_stack_posts_to_the_own_page_and_nowhere_else_by_itself(tmp_path):
+    result = shell(tmp_path, PLACES_STEP + "check_places; api_up; places_line")
+    page = tmp_path / "state" / "page"
+    assert result.stdout.splitlines() == [
+        f"started with own-page in {page} at http://127.0.0.1:55597", "api ready on 55597",
+        "posting: own-page (http://127.0.0.1:55597/watch)",
+    ], result.stderr
+
+
+def test_posting_can_be_turned_off_or_named(tmp_path):
+    off = shell(tmp_path, PLACES_STEP + "check_places; api_up; places_line", POSTING_PLACES="none")
+    assert off.stdout.splitlines()[-1] == "posting: none, so finished videos stay in the studio"
+    more = shell(tmp_path, PLACES_STEP + "check_places; api_up; places_line", POSTING_PLACES="own-page, youtube")
+    assert more.stdout.splitlines()[-1] == (
+        "posting: own-page, youtube (http://127.0.0.1:55597/watch); outside this computer: youtube"
+    )
+    assert more.returncode == off.returncode == 0
+
+
+def test_a_place_that_is_not_known_stops_the_stack_before_it_starts(tmp_path):
+    result = shell(tmp_path, PLACES_STEP + "check_places; echo went on", POSTING_PLACES="own-page,tiktok")
+    assert result.returncode == 1 and "went on" not in result.stdout
+    assert "POSTING_PLACES names tiktok, which is no place that can be used here" in result.stderr
+    assert "Traceback" not in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("setting", "value", "why"),
+    [
+        ("OWN_PAGE_DIR", "page", "OWN_PAGE_DIR must be an absolute path"),
+        ("OWN_PAGE_ADDRESS", "localhost:8000", "OWN_PAGE_ADDRESS must begin with http"),
+    ],
+)
+def test_a_wrong_folder_or_address_stops_the_stack_before_it_starts(tmp_path, setting, value, why):
+    for places in ({}, {"POSTING_PLACES": "none"}):
+        result = shell(tmp_path, PLACES_STEP + "check_places; echo went on", **{setting: value}, **places)
+        assert result.returncode == 1 and "went on" not in result.stdout and why in result.stderr
+
+
+def test_an_api_that_is_started_again_keeps_its_places(tmp_path):
+    named = {"POSTING_PLACES": "own-page,youtube", "OWN_PAGE_DIR": str(tmp_path / "mine")}
+    first = shell(tmp_path, PLACES_STEP + "check_places; api_up", **named)
+    assert first.returncode == 0, first.stderr
+    # A later shell that names nothing, as when the worker has other tools.
+    again = shell(tmp_path, PLACES_STEP + "check_places; api_up; places_line")
+    assert again.stdout.splitlines()[0].startswith(f"started with own-page,youtube in {tmp_path / 'mine'} at ")
+    assert "other places" not in again.stdout
+    changed = shell(tmp_path, PLACES_STEP + "check_places; api_up", POSTING_PLACES="own-page")
+    assert changed.stdout.splitlines()[0] == (
+        "the api posts to other places now: own-page (before: own-page,youtube)"
+    )
+
+
+def test_an_address_that_nobody_chose_follows_the_port(tmp_path):
+    line = PLACES_STEP + "check_places; api_up"
+    shell(tmp_path, line)
+    moved = shell(tmp_path, line, API_PORT="55598")
+    assert moved.stdout.splitlines()[0].endswith(" at http://127.0.0.1:55598")
+    shell(tmp_path, line, OWN_PAGE_ADDRESS="https://videos.example.com")
+    for port in ("55597", "55598"):  # one that somebody chose stays, however often it starts
+        kept = shell(tmp_path, line, API_PORT=port)
+        assert kept.stdout.splitlines()[0].endswith(" at https://videos.example.com")
+
+
+def test_an_own_page_at_another_address_is_said_to_be_outside(tmp_path):
+    line = PLACES_STEP + "check_places; api_up; places_line"
+    result = shell(tmp_path, line, OWN_PAGE_ADDRESS="https://videos.example.com")
+    assert result.stdout.splitlines()[-1].endswith("; outside this computer: own-page")
+    near = shell(tmp_path, line, OWN_PAGE_ADDRESS="http://127.0.0.1.example.com")
+    assert near.stdout.splitlines()[-1].endswith("; outside this computer: own-page")

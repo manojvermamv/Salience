@@ -3,17 +3,20 @@ import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 from uuid import UUID
-from collections.abc import Mapping
+from collections.abc import Coroutine, Mapping
+from typing import Any
 
 from fastapi import FastAPI
 
 from salience.api.dependencies import ControlPlane, InMemoryControlPlane, TemporalControlPlane
-from salience.api.routes import agents, base, control, creative, health, intelligence, publication, videos
+from salience.api.routes import agents, base, control, creative, health, intelligence, posts, publication, videos
 from salience.agents.execution import AgentService
 from salience.agents.fixtures import fixture_agent_service
-from salience.base.runtime import BaseRuntime, in_memory_runtime, postgres_runtime, run_forever
+from salience.api.routes.watch import watch_router
+from salience.base.runtime import BaseRuntime, in_memory_runtime, postgres_runtime, posting_loop, run_forever
 from salience.base.studio import configured_studio
 from salience.config import Settings
+from salience.posting.runtime import close_places, open_places
 from salience.creative.providers import CreativeProvider
 from salience.creative.repository import CreativeRepository
 from salience.publication.contracts import PublisherAdapter
@@ -77,6 +80,7 @@ def create_app(
     if base_enabled:
         app.include_router(base.router)
         app.include_router(videos.router)
+        app.include_router(posts.router)
     app.include_router(legacy_control_router or control.router)
     app.include_router(agents.router)
     app.include_router(legacy_intelligence_router or intelligence.router)
@@ -94,13 +98,21 @@ def _run_base_in_background(app: FastAPI) -> None:
     @asynccontextmanager
     async def lifespan(application: FastAPI):
         async with inner(application) as state:
-            task = asyncio.create_task(run_forever(application.state.base))
-            application.state.base_runner_task = task
+            runtime: BaseRuntime = application.state.base
+            loops: list[Coroutine[Any, Any, None]] = [run_forever(runtime)]
+            if runtime.posting is not None:
+                loops.append(posting_loop(runtime.posting))
+            tasks = [asyncio.create_task(loop) for loop in loops]
+            application.state.base_runner_task = tasks[0]
+            application.state.posting_task = tasks[1] if len(tasks) > 1 else None
             try:
                 yield state
             finally:
-                task.cancel()
-                await asyncio.gather(task, return_exceptions=True)
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+                if runtime.posting is not None:
+                    await close_places(runtime.posting.places)
 
     app.router.lifespan_context = lifespan
 
@@ -166,8 +178,12 @@ def create_configured_app() -> FastAPI:
             settings.database_url,
             webhook_url=os.environ.get("BASE_NOTIFY_WEBHOOK_URL") or None,
             studio=configured_studio(settings.database_url, settings.studio_tools, settings.studio_files_dir),
+            places=open_places(settings, os.environ),
         ),
     )
+    if settings.own_page_dir is not None:
+        # Also when no goal may post there any more, so that what is there can still be watched.
+        app.include_router(watch_router(settings.own_page_dir))
     _run_base_in_background(app)
 
     if "SALIENCE_PROJECT_ROOT" in os.environ:

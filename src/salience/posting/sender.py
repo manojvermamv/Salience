@@ -154,7 +154,8 @@ class Sender:
         """As if planned now, to be sent at once: a time it once had is over and done with."""
         now = self._clock()
         row = replace(with_new_key(row), state="planned", planned_at=now, send_at=None, next_look_at=now)
-        row = replace(row, handle=None, address=None, who_can_see=None, delivered_at=None, live_at=None)
+        row = replace(row, handle=None, address=None, who_can_see=None)
+        row = replace(row, delivered_at=None, not_yet_at=None, live_at=None)
         return replace(row, reason=None, again=None, remark=None, told=None, tries=0, looks=0, faults=0)
 
     async def _post_at(self, row: Row, address: str) -> Callable[[Row], Row]:
@@ -176,6 +177,15 @@ class Sender:
             raise ValueError(f"{name} has no post at this address.")
         if standing.state == "unknown":
             standing = Standing(state="live", handle=handle)  # The place cannot say, so the owner's word counts.
+        for other in await self._ledger.there_in(row.place_id):
+            # A place can know one post by a longer handle than its address gives, so the addresses are compared too.
+            same = other.handle in (handle, standing.handle) or (
+                other.address is not None and place.handle_at(other.address) == handle
+            )
+            if same and other.row_id != row.row_id:
+                raise ValueError(
+                    f"This is the address of another post of yours, “{other.post.title}”. Give the one of this post."
+                )
         now = self._clock()
 
         def become(row: Row) -> Row:
@@ -300,6 +310,8 @@ class Sender:
         now = self._clock()
         given_up = outcomes.worn_out(row, row.sent_at or row.planned_at, now)
         by_key = self._key_left(row, place.card) > 0 and not outcomes.too_late(row, now) and not given_up
+        # The key only helps where it may be sent with. Otherwise it is as if there were none, and the owner is asked.
+        by_key = by_key and await self._ledger.may_be_sent(row)
         if standing.state not in ("unknown", "not_there"):
             return outcomes.recorded(row, name, now, standing)
         if row.under_way and (standing.state == "not_there" or by_key):

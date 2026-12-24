@@ -73,7 +73,7 @@ def test_it_is_listed_as_a_free_place_on_this_machine(folder: Path) -> None:
 @pytest.mark.asyncio
 async def test_check_names_the_page_and_writes_nothing(place: OwnPage, folder: Path) -> None:
     usable = await place.check()
-    assert usable.account == "Your own page at http://127.0.0.1:8000/watch"
+    assert usable.account == "Your own page on this computer"
     assert not folder.exists()
 
 

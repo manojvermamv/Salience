@@ -11,8 +11,8 @@ A goal carries one mode. New goals default to `draft`.
 | `research_only` | research | nobody is asked |
 | `draft` | creative | automated; never publishes |
 | `approval` | publication | a person at every gate |
-| `sandbox_publish` | publication, only to a target marked `sandbox` | automated |
-| `autonomous` | publication | automated |
+| `sandbox_publish` | publication, only to a target marked `sandbox` or to places on this computer | automated |
+| `autonomous` | publication | automated, except that [only a person lets a post leave this computer](#posting) |
 
 A goal can force a person onto any single gate with `overrides`, for example `{"create": "person"}`. An override can only tighten.
 
@@ -24,7 +24,7 @@ A goal can force a person onto any single gate with `overrides`, for example `{"
 | --- | --- | --- |
 | `evidence` | this cycle's research proposed claims nobody has checked | marking those claims verified |
 | `create` | a brief with verified claims exists, and on a stack that makes videos also a plan | creative work for that brief, or exactly that plan ([videos](#videos)) |
-| `publish` | a ready package or a finished video, and a publish target exist | publishing that package or file to that account |
+| `publish` | a ready package or a finished video, and a publish target or [places](#posting) exist | publishing that package or file to that account, or exactly the posts that are shown |
 
 The gate looks only at the claims this cycle's research run proposed, the same claims its brief is written from. Other claims of the program (another cycle's, another goal's) are never asked about, re-checked or counted here. Evidence belongs to the claim, not the cycle: research on an ordinary topic proposes the same claim (same row) each time, so a claim checked in an earlier cycle stays checked when it comes back. When this cycle's research claims include no unchecked one, a goal whose evidence gate is answered by a person still asks a person to re-check any of them that only an automated reviewer (or the research step) verified. Such claims are also added to any evidence request a person answers, next to the new claims, and a request an automated reviewer decided is never reused for a person gate. Otherwise the cycle goes on to the brief, and the timeline names who checked the claims, for example "The research claims were already checked by owner." When the research run proposed no claims, the cycle is held at the gate with why (listed below); nothing is asked and no brief is written. When none of the claims it proposed can be found in the goal's program, the cycle is held at the gate with "The claims this cycle's research found are missing."; when only some are missing, with "Some claims this cycle's research found are missing." Nothing is asked in either case, since the brief step could not write a brief from those claims.
 
@@ -192,7 +192,7 @@ On a stack with tools that make videos (`STUDIO_TOOLS`, [below](#tools-that-make
 
 **Made.** The creative step makes it from that plan and that revision. `video_sha256` is the finished file, and it is only there when every required check passed. With a spending limit of zero only free tools are used, and a video is really made.
 
-**Published.** The publish request names the file by its `video_sha256`, so a yes covers exactly that file. Its `notes` say what nobody could check, such as whether a logo of somebody else is in it. Until posting is connected, a yes ends the cycle with "Posting is not connected yet; the video is saved."
+**Published.** The publish request names the file by its `video_sha256`, so a yes covers exactly that file. Its `notes` say what nobody could check, such as whether a logo of somebody else is in it. A goal with `places` posts it there ([below](#posting)). A goal with the older `publish` account ends after the yes with "Posting is not connected yet; the video is saved."
 
 **When it cannot go on,** the cycle is held with the reason and what to do: "Change the video, or resume the cycle to try again." Resuming keeps everything that was made. When a person answers the create or the publish gate, a clip in which harm can neither be seen nor ruled out is offered to them (`may_be_taken`); where nobody answers one, such a clip is left out.
 
@@ -212,7 +212,60 @@ It can be done while the cycle waits at the create or publish gate, when it is h
 - Another file is another question at the publish gate.
 - The money of a cycle that had ended is opened again, as far as the goal's budget still allows.
 
+## Posting
+
+A goal says where its videos go with `places`, a list of:
+
+| Field | Meaning |
+| --- | --- |
+| `place_id` | `own-page`, `youtube` or `mastodon`, as far as the installation has them (`POSTING_PLACES`, [settings](self-hosting.md#places-to-post)) |
+| `who_can_see` | `only_me`, `with_link` or `everyone`. Left out it is only you, and everyone on your own page as long as nobody outside this computer can reach it |
+| `at`, `time_zone` | a time of day such as `18:00` in a zone such as `Europe/Berlin`: the next one after the yes. Left out it is at once |
+
+Each place is named once. A goal has either `places` or `publish`, not both, and with places it needs a `video_intent`.
+
+**Only a person lets a post leave this computer,** in every mode, because the automated reviewer is a stand-in that approves everything. When one of a goal's places is outside, the publish gate waits for a person and says why: "Waiting for a person to allow posting to YouTube, because that goes outside this computer." One request covers all of the goal's places, so its own page waits with the others. It is looked at once more before anything is planned, and by the database in the very step that begins each send: there the goal's mode as it is then, and the yes, have to cover that post. A goal that posts only to your own page goes on unattended. The rule is in one place, [going_out.py](../../src/salience/base/going_out.py).
+
+**Before the video is planned** the cycle is held when a place is not set up, when sandbox mode does not allow it, or when the place can never take such a video (its length, shape or who can see it).
+
+**What is asked.** The publish request lists each post as it will read: `account`, `title`, `text` with sources, credits and the label that AI made it, `who_can_see` and `send_at`. The title is the video's headline. The text names the source of what is said, one line for each article. When that is too long for a place, the last sources are left out, never the credits. Before it is opened, each place is asked whether it can be used and would take the post. If not, the cycle is held with the reasons, and nobody is asked: "Paper no longer accepts the connection. Connect it again. Nothing was posted. Resume the cycle to check again."
+
+**A yes covers exactly that.** When the title, the words, an account, a place or a time would be another one, nothing is sent and it is asked again. The same happens when the goal's mode was made stricter while a post waits for its time.
+
+**What is there already** is not asked about or checked again. The request names it under `already_there`, and so do a hold, a no and the end of the cycle.
+
+**Sending** goes on beside the base's own steps, so a slow upload holds up nothing, and the 15 minutes above do not count. The status says what is waited for: "Waiting to post to Mastodon at 18:00 on 24 December (Europe/Berlin)." The cycle ends when every post has its final state:
+
+| What happened | The cycle |
+| --- | --- |
+| At least one is there | `completed`: "On your own page. Mastodon refused it: ..." |
+| Every place refused it | `held` with the reasons. Resuming tries again |
+| Nobody can tell whether it is there | `held` with one question. It goes on after your answer, or when the place can tell after all |
+| Its time passed more than 2 hours ago, as when the computer was off | `held`. It is not sent late by itself; resuming gives it the next time |
+
+A post is sent once. After a lost answer the place is asked before anything is sent again, and what cannot be told for sure is asked of you.
+
+**A stop** cancels what was not sent and takes nothing down. `GET /status` and stop-all list under `posts` what is on its way, there or not known, each with its `address` and `what_to_do`, the command for it. While one is on its way or not known, `all_quiet` is false.
+
+**Taking down** is a command of its own. The post is `removed` only when the place no longer has it.
+
+A video that is posted cannot be changed. Take it down first, or start a new cycle.
+
+### Learning from the results
+
+Each post's numbers are read when it is 1, 6, 24 and 72 hours, 7 and 28 days old. A failed reading is tried again and never shown as zero. The age counts from when the post went live. When it was found late, as after the computer slept, the place is asked since when it is there. Its answer counts only when our own record allows it. If the age is not known closely enough, the numbers for that age are left out, and `numbers_note` of the post says so.
+
+The writer has to be one that can be asked for an opening. **The Mac's own tells claims in their own words and takes no such wish, so with it only the pace is tried,** and an opening that the goal fixes is not asked of it; the timeline says so.
+
+A goal with places tries two things, one at a time: how a video opens (`question`, `fact` or straight into the `scene`), and then its pace. `video.opening` or `video.pace` in the goal fixes them. A goal that fixes the opening tries nothing; one that fixes the pace tries only openings. The choice and its reason are in the timeline before the video is planned.
+
+The first of the goal's places that gives a fair number decides, by its value at 72 hours against the goal's last 10 posts there. Posts that only you can see do not count, and neither does a video that did not turn out as chosen: "This video was meant to be one that opens with a question, and it does not. It does not count for what is learned from the results."
+
+`GET /goals/{id}/learned` says what the results show. That takes long: the first comparison needs 10 results of each opening, about 5 weeks at one video a day, and until then the answer is that there are not enough yet.
+
 ## What no mode can switch off
+
+- No post leaves this computer without a person's yes ([posting](#posting)).
 
 - Stopping a goal or ending a cycle cancels open requests, starts no further stage, and asks a running research, creative or publication run to stop. A creative or publication run checks for that between its own stages, so a provider call already under way finishes its current stage first; unused reservations are then released. The timeline says "The creative step was asked to stop." and never claims the run stopped. `GET /status` lists it until it has.
 - If the request to stop cannot be sent, the cycle still stops, the error is logged, and the timeline says "The creative step could not be asked to stop; it may still be running." (or "The research step ...", "The publishing step ..."). `GET /status` lists it the same way until the run reads as ended. Stopping again (ending the cycle, stopping its goal or stop-all) asks again, and the timeline gets a line for each try. A request that went out is not repeated, so pressing more often adds nothing.
@@ -265,9 +318,10 @@ The response is `{"stopped": {"goals_stopped", "cycles_stopped", "failures"}, "s
 | --- | --- |
 | `counts` | cycles by state, for example `{"stopped": 2, "completed": 5}` |
 | `working` | each cycle still doing work: `cycle_id`, `goal_niche`, `stage`, `state`, `spent_micros` (from its own budget, or null) and a `sentence` such as "Researching.", "Making the video.", "Waiting for a person to check the research claims.", "Held: <reason>.", "Making the video; asked to stop 2 minutes ago." or "Making the video; asking it to stop failed just now." ("just now" under a minute) |
+| `posts`, `posts_note` | posts that are on their way, there or not known, with `address` and `what_to_do`; at most the 10 newest that are there, and the note says how many more |
 | `spent_today_micros` | spend committed by the workspace's cycle budgets opened since midnight UTC |
 | `waiting_on_person` | requests waiting for a person |
-| `all_quiet` | true when `working` is empty |
+| `all_quiet` | true when `working` is empty and no post is on its way or unknown |
 
 A stopped cycle stays in `working` until its run reports an end, for up to a day after the stop was asked. A held cycle whose run was asked to stop says so while the run may still be going, for example "Held: The creative step has not finished after 15 minutes; asked to stop 3 minutes ago." A run whose state cannot be read counts as still running.
 
@@ -306,10 +360,19 @@ All routes are under `/v1/base` and take `Authorization: Bearer <token>`.
 | `GET /videos/{id}/captions`, `/credits` | any | WebVTT captions, and who made what is in it, which belongs wherever the video is shown; `?sha256=` as above |
 | `POST /videos/{id}/changes` | owner | [change a video](#changing-a-video); answers with the video and its cycle |
 | `POST /files` | owner | keep a character's picture (PNG, JPEG or WebP, sent as the body, up to 20 MB); answers with its `sha256` for the goal's cast |
+| `GET /places` | any | where this installation can post, as whom, whether each works, and its limits with the day they were read |
+| `GET /goals/{id}/posts` | any | the goal's posts, newest first, with their numbers |
+| `GET /goals/{id}/learned` | any | what the results have shown, and what each video tried and why |
+| `GET /posts/{id}` | any | one post: its state as a sentence, its words, its address and every reading |
+| `POST /posts/{id}/take-down` | owner | take it down |
+| `POST /posts/{id}/look` | owner | ask the place now where it stands |
+| `POST /posts/{id}/try-again` | owner | send a refused post once more |
+| `POST /posts/{id}/cancel` | owner | do not send a planned post |
+| `POST /posts/{id}/settle` | owner | say whether an unknown post is there: `{"there": true, "address": ...}` or `{"there": false}`, which sends it once more. `asked_about` is the post's `sent_at` as you saw it; an answer about an earlier try is a 409 |
 | `POST /reviewers` | owner | invite a reviewer |
 | `GET /notifications` | owner | what was sent |
 
-A goal spec can also carry `max_cycles` (at least 1; a one-off run sets it to 1) and `video_intent` (a `VideoIntent@v1`, passed to the research step). With an intent it can also carry `video`, how the video is wanted: `aspect`, `look`, `pace`, `voices`, `voice_manner`, `cast`, `music`, `tools` for each ability in the order they are tried, `item_limit_micros` and `licences`. Everything has a default; a tool that costs money is used only when `tools` names it, `item_limit_micros` allows its price and the cycle has money. Starting a cycle past `max_cycles` is refused with 422 "This goal has used all its cycles." Lists are not paged yet.
+A goal spec can also carry `max_cycles` (at least 1; a one-off run sets it to 1) and `video_intent` (a `VideoIntent@v1`, passed to the research step). With an intent it can also carry `video`, how the video is wanted: `aspect`, `look`, `pace`, `opening`, `voices`, `voice_manner`, `cast`, `music`, `tools` for each ability in the order they are tried, `item_limit_micros` and `licences`. Everything has a default; a tool that costs money is used only when `tools` names it, `item_limit_micros` allows its price and the cycle has money. Starting a cycle past `max_cycles` is refused with 422 "This goal has used all its cycles." Lists are not paged yet.
 
 A cycle view has `outputs`: whichever of `research_job_id`, `research_brief_id` (the brief the research run wrote), `opportunity_id`, `brief_id` (the brief written from the checked claims, once it has a verified one), `production_id` (the video), `plan_job_id`, `creative_job_id`, `video_sha256`, `ready_package_id` and `publication_job_id` the cycle has recorded. A goal's cycle list (`GET /goals/{id}/cycles`, `content base goal cycles`) shows the same fields without the timeline. Use them with the read routes and commands (`content intelligence inspect`, `content creative inspect`, and so on). Its timeline entries carry `detail`: who decided, which claims were kept or turned down, and spend lines. Timeline summaries never contain ids.
 
@@ -339,7 +402,7 @@ content base stop-all --workspace-id "$workspace" --reason "Stopping to check sp
 content base status --workspace-id "$workspace"
 ```
 
-`approval decide` reads the request's current digest itself; if the request changed since it was read, it prints a plain error and exits non-zero. A missing `CONTROL_PLANE_TOKEN` is also a plain error. For recurring goals use `content base goal create` (same flags as `run`, plus `--max-cycles`) and `content base cycle start GOAL_ID`. Other commands: `goals --workspace-id`, `goal show|cycles|mode|stop|start`, `cycle resume|end`, `notifications`, `reviewer add NAME`. For videos: `tools`, `video show ID`, `video save ID --to FILE.mp4` (with `FILE.vtt` and `FILE.credits.txt` beside it, all of them or none; a video that did not pass its checks or was changed since is refused unless `--anyway` is added; `--file HASH` saves an earlier one, `--take TAKE_ID` one take to look at), `video redo-shot ID SHOT [--note TEXT]` (by its number), `video choose-take ID TAKE_ID`, `video change ID --changes-json FILE` (a list of changes) and `video add-picture FILE`. `--video-json FILE` on `run` or `goal create` says how the video is wanted. Add `--video-intent-json FILE` to `run` or `goal create` to carry a `VideoIntent@v1` (see [creative projects](creative-projects.md#10-structured-video-intent-and-local-render)). For the publishing modes, `--publish-json FILE` sets the goal's `PublishTarget` (publisher account, budget, destination, `sandbox`); `--person-gate evidence|create|publish` (repeatable) makes a person answer that gate whatever the mode; `--approval-ttl-seconds N` sets how long a request waits. A file that is missing or does not validate is a plain error and nothing is sent. The typed Python client is `SalienceClient.base`; `create_goal` and `run` take a `GoalSpec`/`RunRequest` or a plain mapping.
+`approval decide` reads the request's current digest itself; if the request changed since it was read, it prints a plain error and exits non-zero. A missing `CONTROL_PLANE_TOKEN` is also a plain error. For recurring goals use `content base goal create` (same flags as `run`, plus `--max-cycles`) and `content base cycle start GOAL_ID`. Other commands: `goals --workspace-id`, `goal show|cycles|mode|stop|start`, `cycle resume|end`, `notifications`, `reviewer add NAME`. For videos: `tools`, `video show ID`, `video save ID --to FILE.mp4` (with `FILE.vtt` and `FILE.credits.txt` beside it, all of them or none; a video that did not pass its checks or was changed since is refused unless `--anyway` is added; `--file HASH` saves an earlier one, `--take TAKE_ID` one take to look at), `video redo-shot ID SHOT [--note TEXT]` (by its number), `video choose-take ID TAKE_ID`, `video change ID --changes-json FILE` (a list of changes) and `video add-picture FILE`. `--video-json FILE` on `run` or `goal create` says how the video is wanted. Add `--video-intent-json FILE` to `run` or `goal create` to carry a `VideoIntent@v1` (see [creative projects](creative-projects.md#10-structured-video-intent-and-local-render)). `--places-json FILE` is a list of [places](#posting), for example `[{"place_id": "own-page"}]`; the commands for posts are `places`, `posts GOAL_ID`, `post show|take-down|look|try-again|cancel POST_ID`, `post settle POST_ID --asked-about SENT_AT --there ADDRESS` (or `--not-there`) and `learned GOAL_ID`. For the older publishing account, `--publish-json FILE` sets the goal's `PublishTarget` (publisher account, budget, destination, `sandbox`); `--person-gate evidence|create|publish` (repeatable) makes a person answer that gate whatever the mode; `--approval-ttl-seconds N` sets how long a request waits. A file that is missing or does not validate is a plain error and nothing is sent. The typed Python client is `SalienceClient.base`; `create_goal` and `run` take a `GoalSpec`/`RunRequest` or a plain mapping.
 
 If a command reports "No answer from the Salience API ... the request may have been applied", the request may have reached the API before the connection dropped. Check `content base goals` or `content base status` before retrying: a retried `run` creates a second one-off goal. "Could not reach the Salience API" means nothing was sent.
 
@@ -446,6 +509,8 @@ studio: no footage, so it can make no shot; set SALIENCE_DEV_LIVE_STUDIO=1 to le
 ```
 
 With `SALIENCE_DEV_LIVE_STUDIO=1` it also has `wikimedia-footage`, `nasa-footage` and `wikimedia-music`, which fetch freely licensed clips and tunes from those two sites. Without them a goal with a video intent is held at the brief step, since nothing can make a shot. `scripts/dev-local-stack.sh studio` builds the tools and prints the same lines, and starts nothing.
+
+Finished videos are posted to your own page, `http://127.0.0.1:8000/watch`, when a goal names it. `up` prints `posting: own-page (...)`. The page's folder is `OWN_PAGE_DIR`, or `page` beside the stack's other files. `POSTING_PLACES=none` turns posting off, and `POSTING_PLACES=own-page,youtube` adds a place ([its keys](self-hosting.md#places-to-post)). The API posts, so it has to be started anew for other places: `down`, then `up`.
 
 Building needs macOS 27 and Xcode, and making a video needs FFmpeg. Where one is missing, `up` goes on and says so: `studio: none, so no videos are made (FFmpeg or FFprobe was not found)`. `STUDIO_TOOLS=none` turns the studio off. `up` opens each tool before it starts the worker; when one cannot be opened, the stack goes on without a studio and says why. The tools are built into a folder of their own for each version of their source, and older ones are not deleted, since a running worker may use them. Files are kept in `$STATE_DIR/studio`; nothing there is deleted by itself, and a clip can be 150 MB. `STUDIO_TOOLS` names other tools instead ([self-hosting](self-hosting.md#tools-that-make-videos)); the worker refuses one that is not a program on this Mac unless the flag is `1`. A running worker keeps its tools until `down`. The API always gets the same: when a new worker has others, `up` starts the API again and says so.
 
