@@ -142,7 +142,10 @@ _OUTPUT_KEYS = {
     "research_brief_id": "first_brief_id",
     "opportunity_id": "opportunity_id",
     "brief_id": "brief_id",
+    "production_id": "production_id",
+    "plan_job_id": "plan_job_id",
     "creative_job_id": "creative_job_id",
+    "video_sha256": "video_sha256",
     "ready_package_id": "ready_package_id",
     "publication_job_id": "publication_job_id",
 }

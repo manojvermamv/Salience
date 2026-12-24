@@ -9,7 +9,7 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from fastapi import HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict, Field, NonNegativeInt, ValidationError, model_validator
-from temporalio.client import Client
+from temporalio.client import Client, WorkflowExecutionStatus
 from temporalio.common import WorkflowIDReusePolicy
 from temporalio.exceptions import WorkflowAlreadyStartedError
 from temporalio.service import RPCError, RPCStatusCode
@@ -32,6 +32,7 @@ from salience.workflows.publication import (
     PublicationScheduleService,
     PublicationWorkflowRequest,
 )
+from salience.workflows.video import VIDEO_WORKFLOW_TYPE, VideoRequest, VideoWorkflow
 from salience.workflows.persistence import CanonicalJobStore
 from salience.workflows.schedules import ScheduleRequest, TemporalScheduleService
 from salience.creative.repository import CreativeRepository
@@ -94,6 +95,22 @@ class ControlCreativeRun:
     dry_run: bool
     trace_id: str
     output: dict[str, object] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class VideoOrder:
+    """One run of a video that is already in the studio's store."""
+
+    workspace_id: str
+    content_program_id: str
+    production_id: str
+    revision: int  # the only one that the run works on
+    idempotency_key: str
+    dry_run: bool  # nothing is paid for
+    # For "make": the run whose plan somebody said yes to. Without it only free tools are used.
+    plan_job_id: str | None = None
+    # Whether somebody is there to look at a clip that no tool can judge.
+    a_person_decides: bool = False
 
 
 @dataclass(frozen=True)
@@ -296,6 +313,8 @@ def _research_brief_and_claims(
 
 # The states a research or creative run ends in; there is nothing left to stop.
 _FINISHED = frozenset({"succeeded", "denied", "failed", "cancelled"})
+# How the workflow of a video's run is called, which tells it from the other creative runs.
+_VIDEO_RUN = "control-video-"
 
 
 class ControlPlane(Protocol):
@@ -363,6 +382,18 @@ class ControlPlane(Protocol):
         budget_id: str | None,
         max_variants: int = 1,
     ) -> ControlCreativeRun: ...
+
+    async def start_video(self, order: VideoOrder, phase: Literal["plan", "make"]) -> ControlCreativeRun:
+        """Plan or make a video. The same key gives the same run again, and starts one that was never begun.
+
+        It is read and stopped with `get_creative` and `cancel_creative`. While it is being stopped its state is
+        "stopping". Raises KeyError for a video that is not in that program.
+        """
+        ...
+
+    async def find_video(self, idempotency_key: str) -> ControlCreativeRun | None:
+        """The run of a video that was ordered with this key, or None when none was."""
+        ...
 
     async def get_creative(self, job_id: str) -> ControlCreativeRun | None: ...
 
@@ -567,6 +598,25 @@ class InMemoryControlPlane:
         )
         self._creative_runs[run.job_id] = run
         return run
+
+    async def start_video(self, order: VideoOrder, phase: Literal["plan", "make"]) -> ControlCreativeRun:
+        """Nothing here makes videos, so the run only stands in the queue."""
+        existing = await self.find_video(order.idempotency_key)
+        if existing is not None:
+            return existing
+        run = ControlCreativeRun(
+            job_id=str(uuid4()),
+            state="queued",
+            dry_run=order.dry_run,
+            trace_id=token_hex(16),
+            output={"idempotency_key": order.idempotency_key, "phase": phase, "production_id": order.production_id},
+        )
+        self._creative_runs[run.job_id] = run
+        return run
+
+    async def find_video(self, idempotency_key: str) -> ControlCreativeRun | None:
+        runs = self._creative_runs.values()
+        return next((run for run in runs if run.output.get("idempotency_key") == idempotency_key), None)
 
     async def issue_checked_brief(self, *, research_job_id: str) -> ControlContentBrief:
         # No claim statuses here, so the research brief's claims are kept and the research brief itself comes back.
@@ -1073,6 +1123,9 @@ class TemporalControlPlane:
         creative = await self.get_creative(job_id)
         if creative is None or creative.state in _FINISHED:
             return creative
+        workflow_id = await self._store.workflow_run_id_for_job(job_id)
+        if workflow_id is not None and workflow_id.startswith(_VIDEO_RUN):
+            return await self._cancel_video(job_id, workflow_id)
         if not await self._signal_stop(job_id, CreativeProductionWorkflow.request_cancellation):
             return None
         return await self.get_creative(job_id) or creative
@@ -1094,6 +1147,74 @@ class TemporalControlPlane:
     async def get_publication(self, job_id: str) -> ControlPublicationRun | None:
         snapshot = await self._store.job_snapshot(job_id)
         return _publication_from_job(snapshot) if snapshot is not None else None
+
+    async def start_video(self, order: VideoOrder, phase: Literal["plan", "make"]) -> ControlCreativeRun:
+        """The policy for effects does not come in here: money is only spent by a paid tool that this installation
+        lists and the goal names, from the cycle's own budget, and never above what a person said yes to. The base sees
+        to that yes before it orders "make" with a plan, and without a plan nothing is paid for."""
+        run = await self._store.create_video_run(
+            workflow_run_id=f"{_VIDEO_RUN}{uuid4()}",
+            task_queue=self._task_queue,
+            workspace_id=order.workspace_id,
+            content_program_id=order.content_program_id,
+            production_id=order.production_id,
+            phase=phase,
+            revision=order.revision,
+            idempotency_key=order.idempotency_key,
+            dry_run=order.dry_run,
+            plan_job_id=order.plan_job_id,
+        )
+        booked = await self.get_creative(str(run.job_id))
+        if booked is None:
+            raise RuntimeError("the job of a video run is unavailable")
+        if booked.state != "queued":
+            return booked
+        # Still queued: it is new, or the program ended between booking and starting it. Temporal knows which.
+        client = await Client.connect(self._temporal_target)
+        try:
+            await client.start_workflow(
+                VIDEO_WORKFLOW_TYPE,
+                VideoRequest(
+                    production_id=order.production_id,
+                    phase=phase,
+                    revision=order.revision,
+                    plan_job_id=order.plan_job_id,
+                    a_person_decides=order.a_person_decides,
+                ),
+                id=run.workflow_run_id,
+                task_queue=run.task_queue or self._task_queue,
+                id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE,
+            )
+        except WorkflowAlreadyStartedError:
+            pass
+        return booked
+
+    async def find_video(self, idempotency_key: str) -> ControlCreativeRun | None:
+        snapshot = await self._store.job_by_idempotency_key(idempotency_key)
+        return _creative_from_job(snapshot) if snapshot is not None else None
+
+    async def _cancel_video(self, job_id: str, workflow_id: str) -> ControlCreativeRun | None:
+        """The job is marked first: from then on the run pays for nothing more, however long the signal takes."""
+        run = await self._store.run_for_workflow(workflow_id)
+        try:
+            client = await Client.connect(self._temporal_target)
+            handle = client.get_workflow_handle(workflow_id)
+            is_there = (await handle.describe()).status == WorkflowExecutionStatus.RUNNING
+        except RPCError as error:
+            if error.status != RPCStatusCode.NOT_FOUND:
+                await self._store.mark_video_run_ending(run)
+                raise
+            is_there = False
+        except Exception:
+            await self._store.mark_video_run_ending(run)
+            raise
+        if is_there:
+            await self._store.mark_video_run_ending(run)
+            await handle.signal(VideoWorkflow.request_cancellation)
+        else:
+            # It was never started, or ended without a word, as Temporal says itself. It cannot begin any more.
+            await self._store.end_lost_video_run(workflow_id)
+        return await self.get_creative(job_id)
 
     async def cancel_publication(self, job_id: str) -> ControlPublicationRun | None:
         publication = await self.get_publication(job_id)

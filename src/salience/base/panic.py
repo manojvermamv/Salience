@@ -20,13 +20,14 @@ from salience.base.budgets import BudgetPort
 from salience.base.contracts import Actor, Approval, Cycle, CycleState, Goal, Stage
 from salience.base.orchestrator import (
     RUN_TERMINAL,
-    WAITING_SENTENCES,
     Orchestrator,
     plain_sentence,
     stage_job_id,
     stop_not_sent,
+    waiting_sentence,
 )
 from salience.base.store import BaseStore, NotFound, utcnow
+from salience.studio.store import StudioStore
 
 logger = logging.getLogger("salience.base.panic")
 
@@ -49,6 +50,7 @@ _DOING: dict[Stage, str] = {
     "publish_gate": "Asking for the go-ahead to publish.",
     "publication": "Publishing.",
 }
+_PLANNING = "Planning the video."
 
 
 class UnknownWorkspace(NotFound):
@@ -88,6 +90,12 @@ class WorkspaceStatus:
     all_quiet: bool
 
 
+def _step_sentence(stage: Stage, cycle: Cycle) -> str:
+    """What a cycle does at a stage. The brief stage writes in a moment, and then a run plans the video."""
+    is_planning = stage == "brief" and (cycle.data.get("plan_job_id") or cycle.data.get("run_key"))
+    return _PLANNING if is_planning else _DOING[stage]
+
+
 def _ago(age: timedelta) -> str:
     """How long ago, in whole minutes; "just now" under a minute."""
     minutes = int(age.total_seconds() // 60)
@@ -111,12 +119,14 @@ class PanicService:
         orchestrator: Orchestrator,
         control: ControlPlane,
         budgets: BudgetPort,
+        videos: StudioStore | None = None,
         clock: Callable[[], datetime] = utcnow,
     ) -> None:
         self._store = store
         self._orchestrator = orchestrator
         self._control = control
         self._budgets = budgets
+        self._videos = videos
         self._clock = clock
 
     async def stop_all(self, workspace_id: str, actor: Actor, reason: str) -> StopAllResult:
@@ -247,28 +257,48 @@ class PanicService:
 
     async def _doing(self, cycle: Cycle, pending: dict[str, Approval], now: datetime) -> str | None:
         """What the cycle is doing, as one sentence; None when it is finished and nothing of it still runs."""
+        if cycle.state == "running" and "change" in cycle.data:
+            return "Changing the video."
         if cycle.state == "running":
-            return _DOING[cycle.stage]
+            return await self._said_of_the_video(cycle) or _step_sentence(cycle.stage, cycle)
         if cycle.state == "waiting":
             approval = pending.get(cycle.pending_approval_id or "")
             if approval is None:
                 return ANSWER_IN
-            return WAITING_SENTENCES[approval.gate] if approval.approver_kind == "person" else AUTOMATED_WAIT
+            return waiting_sentence(approval) if approval.approver_kind == "person" else AUTOMATED_WAIT
         if cycle.state == "held":
             held = plain_sentence("Held", cycle.data.get("held_reason"))
             stopping = await self._stop_request(cycle, now)
             return f"{held.rstrip('.')}; {stopping[1]}." if stopping else held
         if cycle.state == "stopped":
             stopping = await self._stop_request(cycle, now)
-            return f"{_DOING[stopping[0]].rstrip('.')}; {stopping[1]}." if stopping else None
+            return f"{_step_sentence(stopping[0], cycle).rstrip('.')}; {stopping[1]}." if stopping else None
         return None
+
+    async def _said_of_the_video(self, cycle: Cycle) -> str | None:
+        """What a video's run says that it is doing now, such as "Making shot 2 of 4: looking at clip 3."; None when
+        it has said nothing since it was started."""
+        production_id, started = cycle.data.get("production_id"), cycle.data.get("stage_started_at")
+        if self._videos is None or not production_id or not started or stage_job_id(cycle.stage, cycle.data) is None:
+            return None
+        try:
+            video = await self._videos.get(production_id)
+        except Exception:
+            # The status is asked for when something is wrong, so it has to come all the same.
+            logger.exception("Reading what is done with the video of cycle %s failed", cycle.cycle_id)
+            return None
+        if video.progress_at is None or video.progress_at < datetime.fromisoformat(started):
+            return None
+        return video.doing or None
 
     async def _stop_request(self, cycle: Cycle, now: datetime) -> tuple[Stage, str] | None:
         """The stage and a phrase such as "asked to stop 2 minutes ago", for a run asked to stop in the
         last day that has not ended yet; None otherwise."""
+        if cycle.data.get("run_key"):
+            return await self._lost_run(cycle)
         asked_at = cycle.data.get("halt_requested_at")
         stage = cycle.data.get("halted_stage")
-        if not asked_at or stage not in ("research", "creative", "publication"):
+        if not asked_at or stage not in ("research", "brief", "creative", "publication"):
             return None
         age = now - datetime.fromisoformat(asked_at)
         if age > STOP_REQUEST_WINDOW:
@@ -278,6 +308,21 @@ class PanicService:
         asked = "asking it to stop failed" if cycle.data.get("halt_failed") else "asked to stop"
         return stage, f"{asked} {_ago(age)}"
 
+    async def _lost_run(self, cycle: Cycle) -> tuple[Stage, str] | None:
+        """A run that was started when the cycle could not save its id. It is looked up by its key."""
+        try:
+            run = await self._control.find_video(cycle.data["run_key"])
+        except Exception:
+            logger.exception("Looking for a run of cycle %s failed", cycle.cycle_id)
+            return cycle.stage, "it is not known whether its run still goes on"
+        if run is None or run.state in RUN_TERMINAL:
+            return None
+        if run.state == "stopping":
+            return cycle.stage, "asked to stop"
+        if cycle.state == "held":
+            return cycle.stage, "resume it to go on with the run that it ordered"
+        return cycle.stage, "it was not asked to stop yet, so stop it again"
+
     async def _still_running(self, stage: Stage, job_id: str | None) -> bool:
         if not job_id:
             return False
@@ -285,7 +330,7 @@ class PanicService:
         try:
             if stage == "research":
                 run = await self._control.get_intelligence(job_id)
-            elif stage == "creative":
+            elif stage in ("brief", "creative"):
                 run = await self._control.get_creative(job_id)
             else:
                 run = await self._control.get_publication(job_id)

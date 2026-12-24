@@ -15,6 +15,7 @@ from salience.base.budgets import (
     GoalBudgetUnavailable,
     Spend,
     available_micros,
+    reopened_micros,
     require_spending,
 )
 from salience.base.contracts import TERMINAL_STATES, Goal
@@ -52,10 +53,14 @@ class PostgresBudgets(_Postgres):
                 (goal_budget_id,),
             ).fetchone()
             existing = connection.execute(
-                "SELECT budget_id::text AS budget_id, limit_micros FROM base_cycle_budgets WHERE cycle_id = %s",
+                """
+                SELECT cb.budget_id::text AS budget_id, cb.limit_micros, b.status
+                FROM base_cycle_budgets cb JOIN budgets b ON b.id = cb.budget_id
+                WHERE cb.cycle_id = %s
+                """,
                 (cycle_id,),
             ).fetchone()
-            if existing is not None:
+            if existing is not None and existing["status"] == "active":
                 return CycleBudget(cycle_id, existing["budget_id"], existing["limit_micros"])
             if (
                 parent is None
@@ -75,15 +80,23 @@ class PostgresBudgets(_Postgres):
                 """,
                 (goal_budget_id,),
             ).fetchall()
-            remaining = available_micros(
-                _to_micros(parent["limit_amount"]),
-                _committed(connection, goal_budget_id),
-                [
-                    DrawnBudget(r["status"] == "active", r["limit_micros"], _committed(connection, r["budget_id"]))
-                    for r in drawn_rows
-                ],
-            )
-            limit = min(ceiling, remaining)
+            goal_limit, goal_committed = _to_micros(parent["limit_amount"]), _committed(connection, goal_budget_id)
+            drawn = [
+                DrawnBudget(r["status"] == "active", r["limit_micros"], _committed(connection, r["budget_id"]))
+                for r in drawn_rows
+            ]
+            if existing is not None:
+                own = existing["budget_id"]
+                limit = reopened_micros(ceiling, _committed(connection, own), goal_limit, goal_committed, drawn)
+                connection.execute(
+                    "UPDATE budgets SET status = 'active', limit_amount = %s, updated_at = now() WHERE id = %s",
+                    (_to_amount(limit), own),
+                )
+                connection.execute(
+                    "UPDATE base_cycle_budgets SET limit_micros = %s WHERE cycle_id = %s", (limit, cycle_id)
+                )
+                return CycleBudget(cycle_id, own, limit)
+            limit = min(ceiling, available_micros(goal_limit, goal_committed, drawn))
             budget_id: str = _required(
                 connection.execute(
                     """
@@ -127,12 +140,20 @@ class PostgresBudgets(_Postgres):
 
     async def close_finished(self) -> int:
         def work(connection: Conn) -> int:
+            # The cycles are locked, so that one which goes on again in this moment is not closed by its old state.
             cursor = connection.execute(
                 """
+                WITH finished AS (
+                    SELECT c.id FROM base_cycles c
+                    JOIN base_cycle_budgets cb ON cb.cycle_id = c.id
+                    JOIN budgets b ON b.id = cb.budget_id
+                    WHERE b.status = 'active' AND c.state = ANY(%s)
+                    FOR SHARE OF c
+                )
                 UPDATE budgets SET status = 'closed', updated_at = now()
                 FROM base_cycle_budgets cb
-                JOIN base_cycles c ON c.id = cb.cycle_id
-                WHERE budgets.id = cb.budget_id AND budgets.status = 'active' AND c.state = ANY(%s)
+                JOIN finished ON finished.id = cb.cycle_id
+                WHERE budgets.id = cb.budget_id AND budgets.status = 'active'
                 """,
                 (sorted(TERMINAL_STATES),),
             )

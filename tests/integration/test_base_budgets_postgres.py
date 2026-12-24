@@ -320,3 +320,48 @@ async def test_missing_or_inactive_goal_budget_holds_with_its_own_sentence(seede
         assert (cycle.state, cycle.stage) == ("held", "create_gate")
         assert (await store.list_events(cycle.cycle_id))[-1].summary == "This goal's budget is missing or closed."
         assert sql("SELECT 1 FROM base_cycle_budgets WHERE cycle_id = %s", (cycle.cycle_id,)) == []
+
+
+@pytest.mark.asyncio
+async def test_the_budget_of_a_cycle_that_goes_on_again_is_opened_as_far_as_the_goal_allows(seeded) -> None:
+    workspace_id, program_id = seeded
+    store = PostgresBaseStore(DATABASE_URL)
+    budgets = PostgresBudgets(DATABASE_URL)
+    goal = await spending_goal(store, seeded, goal_budget(workspace_id, program_id, "3.000000"), 2_000_000)
+    first, second = [await store.create_cycle(goal.goal_id, []) for _ in range(2)]
+    own = await budgets.open_cycle_budget(goal=goal, cycle_id=first.cycle_id)
+    reserve_directly(own.budget_id, 500_000)
+    await set_state(store, first.cycle_id, "ended_at_ceiling")
+    await budgets.close_finished()
+    # It is over, so what it did not spend went back to the goal, and the next cycle has taken some of it.
+    other = await budgets.open_cycle_budget(goal=goal, cycle_id=second.cycle_id)
+    assert other.limit_micros == 2_000_000
+
+    await set_state(store, first.cycle_id, "running")
+    again = await budgets.open_cycle_budget(goal=goal, cycle_id=first.cycle_id)
+    # 3 dollars, less the 2 that are set aside: this cycle may have 1 in all, half of it spent already.
+    assert again == CycleBudget(first.cycle_id, own.budget_id, 1_000_000)
+    assert budget_status(own.budget_id) == "active"
+    assert await budgets.cycle_spend(first.cycle_id) == Spend(limit_micros=1_000_000, committed_micros=500_000)
+    assert sql("SELECT limit_amount FROM budgets WHERE id = %s", (own.budget_id,)) == [(Decimal("1.000000"),)]
+    # Asking again changes nothing while it is open, and a cycle that goes on is not closed.
+    assert await budgets.open_cycle_budget(goal=goal, cycle_id=first.cycle_id) == again
+    await budgets.close_finished()
+    assert budget_status(own.budget_id) == "active"
+
+
+@pytest.mark.asyncio
+async def test_a_cycle_that_spent_nothing_gets_nothing_when_the_goal_has_nothing_left(seeded) -> None:
+    workspace_id, program_id = seeded
+    store = PostgresBaseStore(DATABASE_URL)
+    budgets = PostgresBudgets(DATABASE_URL)
+    goal = await spending_goal(store, seeded, goal_budget(workspace_id, program_id, "1.000000"), 1_000_000)
+    first, second = [await store.create_cycle(goal.goal_id, []) for _ in range(2)]
+    own = await budgets.open_cycle_budget(goal=goal, cycle_id=first.cycle_id)
+    await set_state(store, first.cycle_id, "completed")
+    await budgets.close_finished()
+    await budgets.open_cycle_budget(goal=goal, cycle_id=second.cycle_id)
+    await set_state(store, first.cycle_id, "running")
+    with pytest.raises(GoalBudgetSetAside):
+        await budgets.open_cycle_budget(goal=goal, cycle_id=first.cycle_id)
+    assert budget_status(own.budget_id) == "closed"

@@ -15,6 +15,7 @@ from salience.base.panic import PanicService
 from salience.base.postgres import PostgresBaseStore, PostgresEvidence
 from salience.base.postgres_budgets import PostgresBudgets
 from salience.base.store import BaseStore, EvidencePort, InMemoryBaseStore, InMemoryEvidence, utcnow
+from salience.base.studio import Studio
 
 logger = logging.getLogger("salience.base.runtime")
 
@@ -27,6 +28,7 @@ class BaseRuntime:
     notifiers: Sequence[Notifier]
     budgets: BudgetPort
     panic: PanicService
+    studio: Studio | None = None  # None on a stack without tools that make videos
 
 
 def in_memory_runtime(
@@ -34,6 +36,7 @@ def in_memory_runtime(
     *,
     evidence: EvidencePort | None = None,
     goal_budgets: Mapping[str, int] | None = None,
+    studio: Studio | None = None,
     clock: Callable[[], datetime] = utcnow,
 ) -> BaseRuntime:
     """`goal_budgets` maps a goal budget id to its limit in micros; without it no cycle can spend."""
@@ -41,8 +44,15 @@ def in_memory_runtime(
     evidence = evidence if evidence is not None else InMemoryEvidence()
     approvals = ApprovalService(store, ai=FixtureAIReviewer(), evidence=evidence, clock=clock)
     budgets = InMemoryBudgets(goal_budgets or {}, store=store, clock=clock)
+    videos = studio.videos if studio is not None else None
     orchestrator = Orchestrator(
-        store=store, control=control, approvals=approvals, evidence=evidence, budgets=budgets, clock=clock
+        store=store,
+        control=control,
+        approvals=approvals,
+        evidence=evidence,
+        budgets=budgets,
+        videos=videos,
+        clock=clock,
     )
     return BaseRuntime(
         store=store,
@@ -50,23 +60,28 @@ def in_memory_runtime(
         approvals=approvals,
         notifiers=[LogNotifier()],
         budgets=budgets,
-        panic=PanicService(store=store, orchestrator=orchestrator, control=control, budgets=budgets, clock=clock),
+        panic=PanicService(
+            store=store, orchestrator=orchestrator, control=control, budgets=budgets, videos=videos, clock=clock
+        ),
+        studio=studio,
     )
 
 
 def postgres_runtime(
-    control: ControlPlane, database_url: str, *, webhook_url: str | None = None
+    control: ControlPlane, database_url: str, *, webhook_url: str | None = None, studio: Studio | None = None
 ) -> BaseRuntime:
     store = PostgresBaseStore(database_url)
     evidence = PostgresEvidence(database_url)
     approvals = ApprovalService(store, ai=FixtureAIReviewer(), evidence=evidence)
     budgets = PostgresBudgets(database_url)
+    videos = studio.videos if studio is not None else None
     orchestrator = Orchestrator(
         store=store,
         control=control,
         approvals=approvals,
         evidence=evidence,
         budgets=budgets,
+        videos=videos,
     )
     notifiers: list[Notifier] = [LogNotifier()]
     if webhook_url:
@@ -77,7 +92,10 @@ def postgres_runtime(
         approvals=approvals,
         notifiers=notifiers,
         budgets=budgets,
-        panic=PanicService(store=store, orchestrator=orchestrator, control=control, budgets=budgets),
+        panic=PanicService(
+            store=store, orchestrator=orchestrator, control=control, budgets=budgets, videos=videos
+        ),
+        studio=studio,
     )
 
 

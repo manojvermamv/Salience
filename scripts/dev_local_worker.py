@@ -8,7 +8,10 @@ exception is opt-in: with SALIENCE_DEV_LIVE_RESEARCH=1 it also accepts RSS resea
 feeds whose hosts are listed in RESEARCH_ALLOWED_DOMAINS, given a program in
 RELEVANCE_JUDGE_COMMAND that checks sources are about the topic. With
 RESEARCH_READ_ARTICLES=1 it also reads the public pages that those sources link to.
-Exit code 2 means a refused configuration.
+It makes videos when STUDIO_TOOLS names programs on this machine, and with
+SALIENCE_DEV_LIVE_STUDIO=1 also with built-in tools, which reach the internet.
+Exit code 2 means a refused configuration. With --check-studio it only opens the
+tools for videos as it would when it starts, and prints why it cannot.
 """
 import asyncio
 import os
@@ -107,6 +110,27 @@ def _research_problems(environ: Mapping[str, str]) -> list[str]:
     return problems
 
 
+def _studio_problems(environ: Mapping[str, str]) -> list[str]:
+    problems = []
+    flag = environ.get("SALIENCE_DEV_LIVE_STUDIO")
+    if flag not in (None, "0", "1"):
+        problems.append("SALIENCE_DEV_LIVE_STUDIO must be unset, '0' or '1'")
+    tools = [tool.strip() for tool in environ.get("STUDIO_TOOLS", "").split(",") if tool.strip()]
+    tools = [] if tools == ["none"] else tools
+    built_in = [tool for tool in tools if not os.path.isabs(tool)]
+    if built_in and flag != "1":
+        problems.append(
+            "STUDIO_TOOLS may name only programs on this Mac unless SALIENCE_DEV_LIVE_STUDIO=1 "
+            f"(got {', '.join(built_in)})"
+        )
+    for tool in tools:
+        if os.path.isabs(tool) and not (os.path.isfile(tool) and os.access(tool, os.X_OK)):
+            problems.append(f"STUDIO_TOOLS names {tool}, which is no program that can be run")
+    if tools and not os.path.isabs(environ.get("STUDIO_FILES_DIR", "").strip()):
+        problems.append("STUDIO_FILES_DIR must be an absolute path when STUDIO_TOOLS is set")
+    return problems
+
+
 def check_environment(environ: Mapping[str, str] = os.environ) -> list[str]:
     problems = []
     if environ.get("SALIENCE_DEPLOYMENT_MODE") != "fixture":
@@ -127,6 +151,7 @@ def check_environment(environ: Mapping[str, str] = os.environ) -> list[str]:
         elif _host(value) not in LOOPBACK:
             problems.append(f"{name} must point at a loopback host (host is {_host(value) or 'empty'!r})")
     problems.extend(_research_problems(environ))
+    problems.extend(_studio_problems(environ))
     effects = environ.get("SALIENCE_EFFECTS_ENABLED")
     if effects is not None and effects != "false":
         problems.append("SALIENCE_EFFECTS_ENABLED must be unset or 'false'")
@@ -141,7 +166,35 @@ def guard(environ: Mapping[str, str] = os.environ) -> None:
         sys.exit(2)
 
 
+def check_studio(environ: Mapping[str, str] = os.environ) -> str | None:
+    """Why no videos can be made with these settings, or None. Starts nothing."""
+    from salience.studio.contracts import ToolBroken
+    from salience.studio.edit.ffmpeg import MediaMissing, find_media
+    from salience.studio.toolbox import load_toolbox
+
+    problems = _studio_problems(environ)
+    if problems:
+        return "; ".join(problems)
+
+    async def open_and_close() -> None:
+        tools = [tool.strip() for tool in environ.get("STUDIO_TOOLS", "").split(",") if tool.strip()]
+        await (await load_toolbox(tools, environ)).aclose()
+
+    try:
+        find_media(environ)
+        asyncio.run(open_and_close())
+    except (MediaMissing, ToolBroken, ValueError) as error:
+        return str(error)
+    return None
+
+
 def main() -> None:
+    if sys.argv[1:] == ["--check-studio"]:
+        why_not = check_studio()
+        if why_not is not None:
+            print(why_not)
+            sys.exit(1)
+        return
     guard()
     asyncio.run(_run())
 
@@ -150,7 +203,7 @@ async def _run() -> None:
     from temporalio.client import Client
 
     import salience.workflows.worker as w
-    from salience.config import Settings
+    from salience.config import ConfigurationError, Settings
 
     settings = Settings.for_worker()
     client = await Client.connect(settings.temporal_target)
@@ -179,6 +232,11 @@ async def _run() -> None:
         repository=w.PublicationRepository(url),
         cost_repository=w.CostReservationRepository(url),
     )
+    try:
+        video_state = await w.open_studio(settings, os.environ)
+    except ConfigurationError as error:
+        print(f"dev_local_worker refused to start: {error}", file=sys.stderr)
+        sys.exit(2)
     worker = w.build_deployable_worker(
         client,
         task_queue=settings.worker_task_queue,
@@ -186,9 +244,15 @@ async def _run() -> None:
         intelligence_state=intelligence_state,
         creative_state=creative_state,
         publication_state=publication_state,
+        video_state=video_state,
     )
     print(f"dev worker polling {settings.worker_task_queue}", flush=True)
-    await worker.run()
+    try:
+        async with w.telling_tools(settings, video_state, os.environ):
+            await worker.run()
+    finally:
+        if video_state is not None:
+            await video_state.maker.bench.toolbox.aclose()
 
 
 if __name__ == "__main__":

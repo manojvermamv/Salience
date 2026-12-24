@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from salience.config import Settings
 from salience.research.relevance import _PASSED_ENVIRONMENT
 
 SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
@@ -381,3 +382,195 @@ def test_up_checks_and_builds_nothing_offline(tmp_path, offline):
         said = result.stdout + result.stderr
         assert not any(word in said for word in ("topic check", "claim check", "reading articles", "JUDGE_COMMAND"))
     assert not (tmp_path / "swiftc-calls").exists()
+
+
+# --- The studio
+
+MAC_TOOLS = ["mac-voice", "mac-eye", "mac-ear", "mac-writer", "mac-titles"]
+FOOTAGE = ["wikimedia-footage", "nasa-footage", "wikimedia-music"]
+FOOTAGE_OFF = (
+    "studio: no footage, so it can make no shot; set SALIENCE_DEV_LIVE_STUDIO=1 to let it fetch real footage and music\n"
+)
+
+
+@pytest.mark.parametrize("flag", [{}, {"SALIENCE_DEV_LIVE_STUDIO": "0"}])
+def test_tools_that_reach_the_internet_need_the_flag(flag):
+    own = {"STUDIO_FILES_DIR": "/somewhere", **flag}
+    assert problems(**own, STUDIO_TOOLS=f"{sys.executable}, wikimedia-footage") == [
+        "STUDIO_TOOLS may name only programs on this Mac unless SALIENCE_DEV_LIVE_STUDIO=1 (got wikimedia-footage)"
+    ]
+    assert problems(**own, STUDIO_TOOLS=sys.executable) == problems(**own, STUDIO_TOOLS="") == []
+    assert problems(STUDIO_FILES_DIR="/s", SALIENCE_DEV_LIVE_STUDIO="1", STUDIO_TOOLS="wikimedia-footage") == []
+
+
+def test_the_studio_settings_are_checked():
+    assert problems(SALIENCE_DEV_LIVE_STUDIO="yes") == ["SALIENCE_DEV_LIVE_STUDIO must be unset, '0' or '1'"]
+    assert problems(STUDIO_FILES_DIR="/s", STUDIO_TOOLS="/nowhere/tool") == [
+        "STUDIO_TOOLS names /nowhere/tool, which is no program that can be run"
+    ]
+    assert problems(STUDIO_TOOLS=sys.executable) == ["STUDIO_FILES_DIR must be an absolute path when STUDIO_TOOLS is set"]
+
+
+def checkout(tmp_path: Path, change: str) -> Path:
+    """Another checkout of this program, with other Swift sources. Returns its script."""
+    root, here = tmp_path / "other", SCRIPTS.parent
+    shutil.copytree(SCRIPTS, root / "scripts")
+    shutil.copytree(here / "tools", root / "tools")
+    (root / "src").symlink_to(here / "src")
+    with (root / "tools" / "studio-mac" / "main.swift").open("a") as source:
+        source.write(change)
+    return root / "scripts" / "dev-local-stack.sh"
+
+
+STACK = SCRIPTS / "dev-local-stack.sh"
+
+
+def shell(tmp_path: Path, line: str, stack: Path = STACK, **settings: str) -> subprocess.CompletedProcess[str]:
+    """Run bash with the script's functions, which starts nothing by itself."""
+    for name in ("ffmpeg", "ffprobe"):
+        program(tmp_path / "tools" / name, "exit 0")
+    environ = {
+        "HOME": str(tmp_path),
+        "PATH": f"{tmp_path / 'tools'}:{os.environ['PATH']}",
+        "STACK_PYTHON": sys.executable,
+        "API_PORT": "55597",
+    }
+    return subprocess.run(
+        ["bash", "-c", f'source "$0" functions "$1"\n{line}', str(stack), str(tmp_path / "state")],
+        env=environ | settings,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+
+def studio(tmp_path: Path, stack: Path = STACK, **settings: str) -> subprocess.CompletedProcess[str]:
+    """What `up` does for the studio, by itself. It starts nothing."""
+    return shell(tmp_path, 'bash "$0" studio "$1"', stack, **settings)
+
+
+SAYS_ITS_CARD = """#!/bin/sh
+cat >/dev/null
+cat <<END
+{"tool_id": "$(basename "$0")", "version": "1", "name": "A tool", "ability": "voice", "charge": {"kind": "free"},
+ "cancel": "never", "same_key_same_job": true}
+END
+"""
+
+
+def tool_compiler(tmp_path: Path, tool: str = SAYS_ITS_CARD) -> None:
+    (tmp_path / "tool.sh").write_text(tool)
+    compiler(tmp_path, f'while [ "$1" != -o ]; do shift; done\ncp {tmp_path}/tool.sh "$2"\nchmod 755 "$2"')
+
+
+def builds(tmp_path: Path) -> list[Path]:
+    return sorted((tmp_path / "state" / "bin").iterdir())
+
+
+def test_the_mac_tools_are_built_once_and_listed_without_footage(tmp_path):
+    tool_compiler(tmp_path)
+    for _ in range(2):
+        result = studio(tmp_path)
+        assert result.stdout == f"studio: {', '.join(MAC_TOOLS)}\n{FOOTAGE_OFF}", result.stderr
+    assert (tmp_path / "swiftc-calls").read_text() == "called\n"
+    (folder,) = builds(tmp_path)
+    assert folder.name.startswith("studio-") and {path.name for path in folder.iterdir()} == {"studio-mac", *MAC_TOOLS}
+
+
+def test_another_checkout_builds_beside_the_tools_that_are_in_use(tmp_path):
+    tool_compiler(tmp_path)
+    studio(tmp_path)
+    (before,) = builds(tmp_path)
+    inode = (before / "mac-eye").stat().st_ino
+    assert studio(tmp_path, checkout(tmp_path, "// another source\n")).stdout.startswith("studio: mac-voice")
+    assert len(builds(tmp_path)) == 2 and (before / "mac-eye").stat().st_ino == inode
+    # Its own are still there for the first one.
+    studio(tmp_path)
+    assert (tmp_path / "swiftc-calls").read_text() == "called\ncalled\n"
+
+
+def test_two_ups_at_once_build_the_tools_whole(tmp_path):
+    tool_compiler(tmp_path)
+    with ThreadPoolExecutor() as pool:
+        results = list(pool.map(lambda _: studio(tmp_path), range(2)))
+    assert all(result.stdout.startswith("studio: mac-voice") for result in results)
+    assert len(builds(tmp_path)) == 1, builds(tmp_path)
+    assert {path.name for path in builds(tmp_path)[0].iterdir()} == {"studio-mac", *MAC_TOOLS}
+
+
+def test_footage_comes_with_the_flag_only(tmp_path):
+    tool_compiler(tmp_path)
+    assert studio(tmp_path, SALIENCE_DEV_LIVE_STUDIO="1").stdout == f"studio: {', '.join(MAC_TOOLS + FOOTAGE)}\n"
+
+
+@pytest.mark.parametrize("lacks", ["build", "ffprobe", "flag", "card", "off", "named", "folder", "folder off"])
+def test_the_stack_goes_on_without_a_studio_and_says_why(tmp_path, lacks):
+    tool_compiler(tmp_path, "#!/bin/sh\nexit 1\n" if lacks == "card" else SAYS_ITS_CARD)
+    if lacks == "build":
+        compiler(tmp_path, "echo no such module >&2; exit 1")
+    settings, why = {
+        "build": ({}, f"the Mac's tools could not be built; see {tmp_path}/state/logs/studio-mac.log"),
+        "ffprobe": ({"STUDIO_FFPROBE": "/nowhere/ffprobe"}, "FFmpeg or FFprobe was not found"),
+        "flag": ({"SALIENCE_DEV_LIVE_STUDIO": "yes"}, "SALIENCE_DEV_LIVE_STUDIO must be unset, '0' or '1'"),
+        "card": ({}, "The program mac-voice stopped with an error."),
+        "off": ({"STUDIO_TOOLS": "none"}, "STUDIO_TOOLS is none"),
+        "folder": (
+            {"STUDIO_FILES_DIR": "videos"}, "STUDIO_FILES_DIR must be an absolute path when STUDIO_TOOLS is set"
+        ),
+        "folder off": ({"STUDIO_FILES_DIR": "videos", "STUDIO_TOOLS": "none"}, "STUDIO_TOOLS is none"),
+        "named": (
+            {"STUDIO_TOOLS": "/nowhere/tool"}, "STUDIO_TOOLS names /nowhere/tool, which is no program that can be run"
+        ),
+    }[lacks]
+    result = studio(tmp_path, **settings)
+    expected = f"studio: none, so no videos are made ({why})\n"
+    assert (result.returncode, result.stdout) == (0, expected), result.stderr
+    # What the worker is then given is no reason for it to refuse.
+    given = shell(tmp_path, 'prepare_studio; echo "$STUDIO_TOOLS|${SALIENCE_DEV_LIVE_STUDIO:-0}|$STUDIO_FILES_DIR"', **settings).stdout
+    tools, flag, folder = given.strip().split("|")
+    assert problems(STUDIO_TOOLS=tools, STUDIO_FILES_DIR=folder, SALIENCE_DEV_LIVE_STUDIO=flag) == []
+    given = {"STUDIO_TOOLS": tools, "STUDIO_FILES_DIR": folder, "CONTROL_PLANE_TOKEN": "t"}
+    assert Settings.from_mapping(given).studio_tools == ()
+
+
+def test_tools_that_are_named_are_used_as_they_are(tmp_path):
+    tool_compiler(tmp_path)
+    own = tmp_path / "my-voice"
+    own.write_text(SAYS_ITS_CARD)
+    own.chmod(0o755)
+    named = studio(tmp_path, STUDIO_TOOLS=f"{own}, wikimedia-footage", SALIENCE_DEV_LIVE_STUDIO="1")
+    assert named.stdout == "studio: my-voice, wikimedia-footage\n", named.stderr
+    assert not (tmp_path / "swiftc-calls").exists()
+
+
+# As `up` does it, with a process that only sleeps for the API.
+API_STEP = """
+mkdir -p "$PIDS" "$LOGS"
+eval "$(declare -f start_proc | sed '1s/start_proc/really_start/')"
+start_proc() { echo "started $1 with ${STUDIO_TOOLS:-nothing}"; really_start "$1" sleep 30; }
+app_env() { "$@"; }
+wait_for() { :; }
+trap 'stop_proc api >/dev/null' EXIT
+tell() { printf '%s\\n' "$1" /files "$2" >"$WORKER_STUDIO"; api_up; }
+"""
+
+
+def test_the_api_is_started_again_when_the_worker_has_another_studio(tmp_path):
+    steps = """
+tell "" "FFmpeg was not found"
+tell "" "another reason"
+tell /t/mac-voice ""
+tell /t/mac-voice ""
+tell "" ""
+"""
+    result = shell(tmp_path, API_STEP + steps)
+    again = "the api had another studio than the worker, so it is started again"
+    ready = "api ready on 55597"
+    assert result.stdout.splitlines() == [
+        "started api with nothing", ready,
+        "api already running",
+        again, "stopped api", "started api with /t/mac-voice", ready,
+        "api already running",
+        again, "stopped api", "started api with nothing", ready,
+    ], result.stderr

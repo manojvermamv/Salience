@@ -1,0 +1,325 @@
+"""The base's side of a video: how a goal orders one, and how a plan is put to whoever allows it.
+
+The studio writes a plan, and a person or a rule says yes to what is made of it here. So what they are shown has to be
+exactly what is made: the words, the shots, the tools and the most that all of it can cost.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import Any, cast
+from uuid import NAMESPACE_URL, uuid5
+
+from pydantic import TypeAdapter
+
+from salience.base.contracts import Cycle, Goal, subject_digest
+from salience.base.payloads import (
+    ClaimNotTold,
+    CreateSubject,
+    CycleData,
+    PendingChange,
+    PlannedLine,
+    PlannedPart,
+    PlannedShot,
+    StepIn,
+)
+from salience.base.timetable import dollars
+from salience.studio.production import Change, ChangeRecord, Production, Shot, VideoSettings
+
+NO_TOOLS_ANY_MORE = (
+    "This installation has no tools to make videos any more. Set them up again and resume the cycle, or end it."
+)
+PLAN_LOST = (
+    "The plan of this video cannot be read any more. Change the video to have it planned again, or end the cycle."
+)
+STOOD_STILL = (
+    "Nothing has moved on this video for 10 minutes, so it was asked to stop. "
+    "Look whether the worker is running and has the video tools, then resume the cycle."
+)
+POSTING_NOT_CONNECTED = "Posting is not connected yet; the video is saved."
+ALLOWED_BEFORE = "The plan is the one that was allowed before, so nobody is asked again."
+TURNED_DOWN = "This video was just turned down, so it is not changed. Start a new cycle for another one."
+OWNER_CHANGED = "The owner changed the video, so it is planned again."
+PLANNED_AGAIN = "The video is planned again."
+RESUMING_HELPS = "Resume the cycle to try again."
+_CHANGING_HELPS = "Change the video, or resume the cycle to try again."
+
+# What a run says of itself is written every 20 seconds, and it ends a step that hangs by itself. So a time that stands
+# still for this long means that no worker is there.
+STILL_AT_MOST = timedelta(minutes=10)
+# A computer that slept has no look for hours, and the video no progress. So the time between two looks counts as no
+# more than this.
+_ONE_LOOK = timedelta(minutes=1)
+
+
+def production_id_of(cycle_id: str) -> str:
+    """The same each time, so a cycle whose save was lost does not order a second video."""
+    return str(uuid5(NAMESPACE_URL, f"base-video:{cycle_id}"))
+
+
+def ordered(goal: Goal, cycle: Cycle, *, brief_id: str, budget_id: str | None) -> Production:
+    """The video that a cycle orders, with nothing written yet."""
+    spec = goal.spec
+    if spec.video_intent is None:
+        raise ValueError("only a goal with a video intent orders a video")
+    return Production(
+        production_id=production_id_of(cycle.cycle_id),
+        workspace_id=spec.workspace_id,
+        content_program_id=spec.content_program_id,
+        brief_id=brief_id,
+        cycle_id=cycle.cycle_id,
+        budget_id=budget_id,
+        settings=spec.video or VideoSettings(),
+        topic=spec.niche,
+        intent=spec.video_intent,
+    )
+
+
+def plan_of(output: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    """The plan in the output of a planning run, or None when there is none that can be read."""
+    plan = output.get("plan")
+    if not isinstance(plan, dict) or plan.get("contract_version") != "VideoPlan@v1":
+        return None
+    return plan
+
+
+def notes_of(output: Mapping[str, Any]) -> list[str]:
+    """What whoever says yes to a finished video has to know of it, as sentences."""
+    notes = output.get("notes")
+    return [str(note) for note in notes] if isinstance(notes, list) else []
+
+
+def plan_sentence(plan: Mapping[str, Any], begin: str) -> str:
+    """"The video is planned: 2 shots in 12 seconds. It costs $0.20, and at most $0.60." with this beginning."""
+    shots = len(plan["shots"])
+    return f"{begin}: {shots} shot{'' if shots == 1 else 's'} in {plan['seconds']} seconds. {_cost(plan)}"
+
+
+def _cost(plan: Mapping[str, Any]) -> str:
+    price, most = plan["price_micros"], plan["most_micros"]
+    if not most:
+        return "It costs nothing."
+    return f"It costs {dollars(price)}, and at most {dollars(most)}."
+
+
+# What a video's own data says without a word about how it turns out. All else counts, also what is added one day.
+_NOT_THE_RESULT: dict[str, Any] = {
+    "revision": True,
+    "doing": True,
+    "progress_at": True,
+    "credits": True,
+    "music": {"chosen"},
+    "lines": {"__all__": {"chosen"}},
+    "shots": {"__all__": {"chosen", "locked"}},
+}
+_SHAPES = {"9:16": "upright, 9 by 16", "16:9": "wide, 16 by 9", "1:1": "square", "4:5": "upright, 4 by 5"}
+
+
+def wishes_sha256(video: Production) -> str:
+    """The same for two videos only when all that decides how they turn out is the same."""
+    return subject_digest(video.model_dump(mode="json", exclude=_NOT_THE_RESULT))
+
+
+def _how(video: Production) -> list[str]:
+    """What holds for the whole video, as a person reads it."""
+    settings = video.settings
+    style = video.intent.visual_style.replace("_", " ")
+    told = [
+        f"Shape: {_SHAPES[settings.aspect]}.",
+        f"Look: {settings.look.rstrip('.') or 'nothing special was asked for'}.",
+        f"Style: {style}.",
+        f"Pace: {settings.pace}.",
+        *(f"The narrator's voice: {voice}." for voice in settings.voices.values()),
+        f"How it is spoken: {settings.voice_manner.rstrip('.') or 'as the voice speaks by itself'}.",
+    ]
+    for person in settings.cast:
+        pictures = len(person.pictures)
+        after = f" It has {pictures} picture{'' if pictures == 1 else 's'}." if pictures else ""
+        told.append(f"{person.name}: {person.looks.rstrip('.')}.{after}")
+        told += [f"{person.name}'s voice: {voice}." for voice in person.voices.values()]
+    music = [settings.music, *([video.music.mood] if video.music and video.music.mood else [])]
+    told.append(f"Music: {', '.join(music)}.")
+    if video.music is not None and video.music.search:
+        told.append(f"Music is searched for with: {', '.join(video.music.search)}.")
+    return told
+
+
+def _how_shown(video: Production, shot: Shot) -> list[str]:
+    """What is wished of one shot beside what must be seen."""
+    names = {person.character_id: person.name for person in video.settings.cast}
+    camera = [word.replace("_", " ") for word in (shot.camera.framing, shot.camera.move) if word]
+    join = {"cut": "", "crossfade": "a crossfade", "dip": "a dip to black"}[shot.join]
+    return [
+        *([f"Camera: {', '.join(camera)}."] if camera else []),
+        *([f"In it: {', '.join(names[one] for one in shot.characters)}."] if shot.characters else []),
+        *([f"It follows the shot before with {join}."] if join else []),
+        *([f"Asked for: {shot.note.rstrip('.')}."] if shot.note else []),
+        *([f"Searched for with: {', '.join(shot.search)}."] if shot.search else []),
+    ]
+
+
+def with_plan(subject: CreateSubject, plan: Mapping[str, Any], video: Production) -> CreateSubject:
+    """The create request with all that is about to be made."""
+    subject["production_id"] = plan["production_id"]
+    subject["plan_sha256"] = subject_digest(plan)
+    subject["revision"] = plan["revision"]
+    subject["wishes_sha256"] = wishes_sha256(video)
+    subject["headline"] = plan["headline"]
+    subject["how"] = _how(video)
+    how = {shot.shot_id: _how_shown(video, shot) for shot in video.shots}
+    subject["seconds"] = plan["seconds"]
+    subject["lines"] = [
+        PlannedLine(line_id=line["line_id"], speaker=line["speaker"], text=line["text"], **_part(line))
+        for line in plan["lines"]
+    ]
+    subject["shots"] = [
+        PlannedShot(
+            shot_id=shot["shot_id"],
+            what=shot["wanted"],
+            seconds=shot["seconds"],
+            how=how.get(shot["shot_id"], []),
+            **_part(shot),
+        )
+        for shot in plan["shots"]
+    ]
+    subject["music"] = _part(plan["music"]) if plan["music"] else None
+    subject["price_micros"] = plan["price_micros"]
+    subject["most_micros"] = plan["most_micros"]
+    subject["spent_micros"] = plan["spent_micros"]
+    subject["notes"] = list(plan["notes"])
+    subject["not_told"] = [ClaimNotTold(text=claim["text"], why=claim["why"]) for claim in plan["not_told"]]
+    return subject
+
+
+def _part(made: Mapping[str, Any]) -> PlannedPart:
+    return PlannedPart(
+        tool=made["tool"],
+        price_micros=made["price_micros"],
+        may_step_in=[StepIn(tool=one["tool"], price_micros=one["price_micros"]) for one in made["may_step_in"]],
+        differs=list(made["differs"]),
+        is_made=made.get("kept_take_id") is not None,
+    )
+
+
+def was_allowed_before(before: Mapping[str, Any], now: CreateSubject, data: CycleData) -> bool:
+    """Whether a yes that a person gave to `before` also covers this plan, so that they are not asked the same twice.
+
+    It does when all that decides how the video turns out is the same, and the tools were named to them, for no more in
+    all than they allowed. A video that was finished with that yes has used it up, unless making it again costs nothing.
+    """
+    if "production_id" not in before or before["production_id"] != now.get("production_id"):
+        return False
+    if now["most_micros"] and data.get("go_ahead_used"):
+        return False
+    if now["spent_micros"] + now["most_micros"] > before["spent_micros"] + before["most_micros"]:
+        return False
+    if before.get("wishes_sha256") != now.get("wishes_sha256") or before["headline"] != now["headline"]:
+        return False
+    if before["not_told"] != now["not_told"] or not set(now["notes"]) <= set(before["notes"]):
+        return False
+    old, new = _parts(before), _parts(now)
+    return old.keys() == new.keys() and all(_adds_nothing(old[name], new[name]) for name in new)
+
+
+def _parts(subject: Mapping[str, Any]) -> dict[str, PlannedPart]:
+    lines = {f"line {line['line_id']}": line for line in subject["lines"]}
+    shots = {f"shot {shot['shot_id']}": shot for shot in subject["shots"]}
+    return {**lines, **shots, **({"music": subject["music"]} if subject["music"] else {})}
+
+
+def _adds_nothing(before: PlannedPart, now: PlannedPart) -> bool:
+    """Whether a part is made by a tool that was named for it, and differs from the wish in nothing new. One that is
+    there already is not made any more."""
+    return now["is_made"] or _tools(now) <= _tools(before) and set(now["differs"]) <= set(before["differs"])
+
+
+def _tools(part: PlannedPart) -> set[str | None]:
+    return {part["tool"], *(one["tool"] for one in part["may_step_in"])}
+
+
+def going_back(data: CycleData) -> dict[str, object]:
+    """Forget the runs of a video that has changed, so that none of them is taken for the next one, and give back what
+    they were. The files that they made stay with the video."""
+    before: dict[str, object] = {}
+    stored = cast(dict[str, Any], data)
+    for key in ("plan_job_id", "creative_job_id", "video_sha256", "publish_approval_id"):
+        if key in stored:
+            before[key] = stored.pop(key)
+    for key in ("video_revision", "run_key", "stage_started_at", "held_reason"):
+        stored.pop(key, None)
+    # What was resumed was the video as it was.
+    for stage in ("brief", "create_gate", "creative", "publish_gate"):
+        data.get("attempts", {}).pop(stage, None)
+    return before
+
+
+_CHANGES: TypeAdapter[list[Change]] = TypeAdapter(list[Change])
+
+
+def to_be_changed(
+    expected_revision: int, changes: Sequence[Change], changed_by: str, *, approval_id: str | None, state_before: str
+) -> PendingChange:
+    return PendingChange(
+        expected_revision=expected_revision,
+        changes=[change.model_dump(mode="json") for change in changes],
+        changed_by=changed_by,
+        approval_id=approval_id,
+        state_before=state_before,
+    )
+
+
+def changes_in(pending: PendingChange) -> list[Change]:
+    return _CHANGES.validate_python(pending["changes"])
+
+
+def is_the_same(pending: PendingChange, other: PendingChange) -> bool:
+    """Whether two orders ask for the same change of the same revision."""
+    return (
+        pending["expected_revision"] == other["expected_revision"]
+        and pending["changes"] == other["changes"]
+        and pending["changed_by"] == other["changed_by"]
+    )
+
+
+def is_made(pending: PendingChange, records: Sequence[ChangeRecord]) -> bool:
+    """Whether the video has this very change already: its records, right after the revision that was expected."""
+    first = pending["expected_revision"] + 1
+    wanted = [(first + at, change, pending["changed_by"]) for at, change in enumerate(changes_in(pending))]
+    made = [(one.revision, one.change, one.changed_by) for one in records if one.revision >= first]
+    return bool(wanted) and made[: len(wanted)] == wanted
+
+
+def why_not_done(output: Mapping[str, Any], state: str) -> str | None:
+    """Why a run did not end well, and what to do about it. None when it said nothing."""
+    reason = str(output.get("denial_reason") or "").strip()
+    if not reason:
+        return None
+    return f"{reason} {_CHANGING_HELPS if state == 'denied' else RESUMING_HELPS}"
+
+
+@dataclass
+class _Looked:
+    progress_at: datetime | None
+    looked_at: datetime
+    still_for: timedelta = timedelta()
+
+
+@dataclass
+class Progress:
+    """How long each run has shown no progress. Only this process remembers it, so a restart begins to count anew."""
+
+    _runs: dict[str, _Looked] = field(default_factory=dict)
+
+    def stands_still(self, job_id: str, progress_at: datetime | None, now: datetime) -> bool:
+        before = self._runs.get(job_id)
+        if before is None or before.progress_at != progress_at:
+            self._runs[job_id] = _Looked(progress_at, now)
+            return False
+        before.still_for += min(max(now - before.looked_at, timedelta()), _ONE_LOOK)
+        before.looked_at = now
+        return before.still_for >= STILL_AT_MOST
+
+    def forget(self, job_id: str) -> None:
+        self._runs.pop(job_id, None)
