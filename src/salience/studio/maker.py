@@ -45,6 +45,9 @@ class Maker:
     async def shots_to_make(self, step: Step) -> tuple[str, ...]:
         return await shoot.shots_to_make(step)
 
+    async def shots_by_wish(self, step: Step) -> tuple[tuple[str, ...], ...]:
+        return await shoot.shots_by_wish(step)
+
     async def shoot(self, step: Step, shot_id: str) -> Take:
         return await shoot.shoot(step, shot_id)
 

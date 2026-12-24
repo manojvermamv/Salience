@@ -31,6 +31,8 @@ async def find_music(step: Step) -> bool:
             left = await step.left_micros()
             if failed:
                 left -= await still_to_pay(step, video, MUSIC, {}, folder)
+            if await step.pays_no_more(MUSIC):
+                left = 0
             choice = await step.choose(order, rules_of(video.settings), folder, left_micros=left)
             if choice.tool is None or choice.plan is None:
                 raise nobody_can("music", choice.passed_over)

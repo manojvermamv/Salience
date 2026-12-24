@@ -33,6 +33,7 @@ from salience.studio.money import (
     TakeMoney,
     require_approved,
     require_going,
+    require_nobody_missing,
     with_charge,
 )
 from salience.studio.production import (
@@ -121,7 +122,8 @@ class StudioStore(Protocol):
     async def change(
         self, production_id: str, *, expected_revision: int, changes: Sequence[Change], changed_by: str
     ) -> Production:
-        """Make a person's changes, all or none. Each makes a revision and is recorded.
+        """Make a person's changes, all or none. Each makes a revision and is recorded. What the video was said to be
+        doing is taken away, since it was about the video as it was.
 
         Raises Conflict when the video was changed since `expected_revision`, and ChangeRefused with a sentence.
         """
@@ -159,6 +161,15 @@ class StudioStore(Protocol):
         NotEnoughLeft, also when the run is dry, and for a free tool too when it is over. Then nothing was written. A
         claim that is cancelled before it answers is given back, unless the whole program ends first.
         """
+        ...
+
+    async def give_up(self, production_id: str, part: str, run_job_id: str) -> None:
+        """Note that this shot cannot be made in this run. From then on `claim_take` pays for no other part of it, and
+        raises OthersMissing. This makes no revision, and a claim comes either wholly before it or after it."""
+        ...
+
+    async def given_up(self, production_id: str, run_job_id: str) -> frozenset[str]:
+        """The parts that were given up in this run."""
         ...
 
     async def job_started(self, take_id: str, job_id: str) -> Take:
@@ -477,6 +488,7 @@ class InMemoryStudioStore(TakeSteps):
         self._changes: dict[str, list[ChangeRecord]] = {}
         self._takes: dict[str, Take] = {}
         self._renders: dict[str, Render] = {}
+        self._given_up: dict[tuple[str, str], set[str]] = {}
 
     def _get(self, production_id: str) -> Production:
         try:
@@ -507,7 +519,7 @@ class InMemoryStudioStore(TakeSteps):
     async def change(
         self, production_id: str, *, expected_revision: int, changes: Sequence[Change], changed_by: str
     ) -> Production:
-        production = self._get(production_id)
+        production = self._get(production_id).model_copy(update={"doing": ""})
         if production.revision != expected_revision:
             raise Conflict(CHANGED_MEANWHILE)
         takes, money = dict(self._takes), copy.deepcopy(vars(self.money))
@@ -580,12 +592,21 @@ class InMemoryStudioStore(TakeSteps):
                 return other, False
         require_going(is_over=run_job_id in self.money.over_runs, is_dry=False)
         if take.paid:
+            require_nobody_missing(part, self._given_up.get((production_id, take.run_job_id or ""), ()))
             if most_micros is not None:
                 others = [other for other in self._takes.values() if other.production_id == production_id]
                 require_approved(take.price_micros, others, most_micros)
             self.money.hold(take, take.price_micros)
         self._takes[take.take_id] = take
         return take, True
+
+    async def give_up(self, production_id: str, part: str, run_job_id: str) -> None:
+        self._get(production_id)
+        self._given_up.setdefault((production_id, run_job_id), set()).add(part)
+
+    async def given_up(self, production_id: str, run_job_id: str) -> frozenset[str]:
+        self._get(production_id)
+        return frozenset(self._given_up.get((production_id, run_job_id), ()))
 
     async def _step(self, take_id: str, step: Step) -> Take:
         return self._step_now(take_id, step)

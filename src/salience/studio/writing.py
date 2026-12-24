@@ -291,6 +291,13 @@ _AFTER_A_SOURCE = re.compile(
 )
 
 
+def without_source_at_end(speaker: str, text: str) -> str | None:
+    """The text without ", according to CIO." at its end, or None when it does not end like that."""
+    name = _name(speaker)
+    found = re.search(rf",\s+(?i:{_BY})\s+{name}\s*\.?\s*$", text) if name else None
+    return f"{text[: found.start()]}." if found and found.start() else None
+
+
 def is_said_by(speaker: str, text: str) -> bool:
     """Whether a line gives this name as the one who says it: with "according to", or as "CIO says: ..." with a colon,
     which leaves no doubt."""

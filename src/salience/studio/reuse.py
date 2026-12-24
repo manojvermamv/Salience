@@ -12,7 +12,7 @@ from salience.studio.clips import judge_film, overlaps, shown_elsewhere
 from salience.studio.contracts import ShotOrder, Tool
 from salience.studio.eyes import LOOKED_AT_BY, are_used_up, looked_at_by
 from salience.studio.files import FileLost
-from salience.studio.orders import allowed_tools, items_had, shot_order
+from salience.studio.orders import TOLERANCE_SECONDS, allowed_tools, items_had, shot_order
 from salience.studio.production import (
     FROM_HERE,
     NOBODY_IS_HARMED,
@@ -25,6 +25,7 @@ from salience.studio.production import (
     is_a_doubt,
     recipe,
     shot_part,
+    waiting_for_a_word,
 )
 from salience.studio.rights import why_not_usable
 from salience.studio.store import Ending
@@ -52,7 +53,11 @@ class FilmsHere:
         self.looked_through: dict[str, str] = {}  # by their files, with what they are called
         self._shown_again: set[str] = set()  # the files of clips that were only in doubt
 
-    async def serve(self, takes: Sequence[Take]) -> bool:
+    async def last_look(self, takes: Sequence[Take]) -> bool:
+        """Before the shot is given up: `serve` with every film that is here by now, as other shots fetch some too."""
+        return await self.serve(takes, at_most=None)
+
+    async def serve(self, takes: Sequence[Take], at_most: int | None = _LOOKED_THROUGH) -> bool:
         """Whether a film that is here made a take: the shot's own when it has become too short, and then the newest.
         It costs no download, and it is most likely about the same thing. Only what no other shot shows is used."""
         step, video = self._step, self._video
@@ -61,7 +66,7 @@ class FilmsHere:
         order = await shot_order(step, video, self._shot, self._seconds[self._shot.shot_id])
         for film, tool in self._to_look_through(takes, order):
             assert film.source is not None and film.file_sha256 is not None
-            if len(self.looked_through) >= _LOOKED_THROUGH:
+            if at_most is not None and len(self.looked_through) >= at_most:
                 break
             self.looked_through[film.file_sha256] = film.source.item
             # As if it were later than every other take, so it yields to all that is shown already.
@@ -86,7 +91,7 @@ class FilmsHere:
                     await take_from_here(step, video, self._part, film, order, tool, found)
                     return True
             del self.looked_through[film.file_sha256]
-            return await self.serve(await step.takes())
+            return await self.serve(await step.takes(), at_most)
         return False
 
     async def look_again(self, takes: Sequence[Take]) -> bool:
@@ -118,6 +123,13 @@ class FilmsHere:
                 await take_from_here(step, video, part, clip, order, tool, found)
                 return True
         return False
+
+    def waits(self, takes: Sequence[Take]) -> bool:
+        """Whether a clip is there that only a person can allow, and that is long enough. One that another eye than
+        today's was in doubt about is shown to today's first."""
+        least = self._seconds[self._shot.shot_id] - TOLERANCE_SECONDS
+        mine = waiting_for_a_word(self._video, self._part, takes)
+        return any((take.seconds or 0) >= least and not self._is_of_another_eye(take) for take in mine)
 
     async def take_up(self, take: Take, takes: Sequence[Take]) -> bool:
         """Bring a take to its end that a worker before began and whose film is here. False when a tool has to."""
@@ -173,7 +185,15 @@ class FilmsHere:
         allowed = [tools[one] for one in allowed_tools(step, video, "shot") if one in tools]
         sources = {tool.card.tool_id: tool for tool in allowed if _is_a_free_film(tool)}
         own, harmful = current_take(video, self._part, takes), _harmful(takes)
-        had = set(items_had([take for take in takes if not self._is_of_another_eye(take)], self._part))
+        # Another eye may say otherwise, but not of what a person turned down by having the same shot made again.
+        now = recipe(video, self._part)
+
+        def is_turned_down(take: Take) -> bool:
+            was = take.order
+            return take.recipe != now and was.ability == "shot" and was.wanted == order.wanted
+
+        kept_out = [take for take in takes if is_turned_down(take) or not self._is_of_another_eye(take)]
+        had = set(items_had(kept_out, self._part))
         films: dict[str, tuple[Take, Tool]] = {}
         for film in (*([own] if own is not None else []), *reversed(takes)):
             tool, source = sources.get(film.tool_id), film.source

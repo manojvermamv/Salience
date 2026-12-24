@@ -401,6 +401,15 @@ def is_only_doubtful(take: Take) -> bool:
     return take.state == "refused" and is_all and take.seconds is not None and take.file_sha256 is not None
 
 
+def waiting_for_a_word(production: Production, part: str, takes: Sequence[Take]) -> list[Take]:
+    """The clips of a shot, as it is wished for now, of which only a person can say whether they may be shown. One that
+    they turned down by having the shot made again is of an older wish."""
+    wanted = recipe(production, part)
+    mine = [take for take in takes if (take.part, take.recipe) == (part, wanted) and is_only_doubtful(take)]
+    # Another eye may have said no to the same clip since.
+    return [take for take in mine if not (harm_was_seen(take, takes) or was_turned_down(take, takes))]
+
+
 def is_a_doubt(checks: Sequence[Check], reason: str | None) -> bool:
     """Whether nothing but a doubt about harm speaks against a clip with these checks, refused for this reason."""
     harm = next((check for check in checks if check.name == NOBODY_IS_HARMED), None)

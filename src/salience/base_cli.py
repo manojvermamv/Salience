@@ -200,8 +200,8 @@ def _video_commands(video: argparse.ArgumentParser) -> None:
     redo.add_argument("shot", help="its number or its id")
     redo.add_argument("--note", default="", help="what should be different")
     add("choose-take", "use this take of a shot, a line or the music").add_argument("take_id")
-    confirm = add("confirm-words", "answer for the words of a line, whatever the check of it says against them")
-    confirm.add_argument("line", type=int, help="its number")
+    confirm = add("confirm-words", "answer for the words of lines, whatever the check says against them")
+    confirm.add_argument("line", type=int, nargs="*", help="its number; without one, every line that is objected to")
     confirm.add_argument("--yes", action="store_true", help="without being asked, for scripts")
     picture = commands.add_parser("add-picture", help="keep a character's picture; its hash is for the goal's cast")
     picture.add_argument("file", type=Path)
@@ -459,28 +459,38 @@ def _video(parsed: argparse.Namespace, client: BaseClient, fail: Fail) -> object
     if sub == "choose-take":
         return _changed(client, video, [ChooseTake(take_id=parsed.take_id)])
     if sub == "confirm-words":
-        return _changed(client, video, [_confirmed(video, parsed, fail)])
+        return _changed(client, video, [*_confirmed(video, parsed, fail)])
     return video
 
 
-def _confirmed(video: VideoView, parsed: argparse.Namespace, fail: Fail) -> ConfirmWords:
-    """The words of a line and what is said against them, once a person has read both and said yes."""
-    if parsed.line not in [line["number"] for line in video.lines]:
-        fail(f"this video has no line {parsed.line}")
-    words = words_to_confirm(video, parsed.line)
-    if words is None:
-        fail(
-            f"nothing is said against line {parsed.line} just now, so there is nothing to confirm. If its cycle is "
-            "held, resume it, and it says what is wrong"
-        )
-    # Beside the answer, which a script reads.
-    for says in (f"Line {parsed.line}: “{words.text}”", words.objection):
-        print(_printable(says), file=sys.stderr)
+def _confirmed(video: VideoView, parsed: argparse.Namespace, fail: Fail) -> list[ConfirmWords]:
+    """The words of lines and all that is said against them, once a person has read both and said yes. They go in one
+    change, since a change takes back what was said about the others."""
+    there = [line["number"] for line in video.lines]
+    asked = {number: words_to_confirm(video, number) for number in parsed.line or there}
+    for number, words in asked.items():
+        if number not in there:
+            fail(f"this video has no line {number}")
+        if words is None and parsed.line:
+            fail(_NOTHING_AGAINST.format(f"line {number}"))
+    held = {number: words for number, words in asked.items() if words is not None}
+    if not held:
+        fail(_NOTHING_AGAINST.format("any line"))
+    for number, words in held.items():
+        # Beside the answer, which a script reads.
+        for says in (f"Line {number}: “{words.text}”", words.objection):
+            print(_printable(says), file=sys.stderr)
     if not parsed.yes:
         print("Do you answer for these words? [y/N] ", end="", file=sys.stderr, flush=True)
         if sys.stdin.readline().strip().casefold() not in ("y", "yes"):
             fail("nothing was confirmed")
-    return words
+    return list(held.values())
+
+
+_NOTHING_AGAINST = (
+    "nothing is said against {} just now, so there is nothing to confirm. If its cycle is held, resume it, and it says "
+    "what is wrong"
+)
 
 
 def _changed(client: BaseClient, video: VideoView, changes: list[Change]) -> VideoChangedView:

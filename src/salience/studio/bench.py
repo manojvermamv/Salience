@@ -64,6 +64,19 @@ class Held(RuntimeError):
     """The video cannot go on until somebody changes something. `str()` is a sentence for a person."""
 
 
+class NotMade(Held):
+    """One part of the video cannot be made as it is wished for. That says nothing of the others, so they are made all
+    the same. `asks` when only a person's word is missing."""
+
+    def __init__(self, says: str, *, asks: bool = False) -> None:
+        super().__init__(says)
+        self.asks = asks
+
+
+class WaitsForOthers(NotMade):
+    """It could only be paid for, and nothing is while another shot is missing."""
+
+
 class Trouble(RuntimeError):
     """Something broke on the way, and trying again may help. `str()` is a sentence for a person."""
 
@@ -162,6 +175,23 @@ class Step:
         if self.revision is not None:
             self.revision = saved.revision
         return saved
+
+    async def pays_no_more(self, part: str) -> bool:
+        """Whether nothing more is paid for this part, since another one could not be made in this run. That saves
+        planning what the store would refuse: it asks the same again when the money is claimed."""
+        if self.run_job_id is None:
+            return False
+        return bool(await self.store.given_up(self.production_id, self.run_job_id) - {part})
+
+    async def give_up(self, part: str) -> None:
+        if self.run_job_id is not None:
+            await self.store.give_up(self.production_id, part, self.run_job_id)
+
+    async def can_pay(self) -> bool:
+        """Whether anything at all could be paid for in this run, or could before its money was spent."""
+        if self.is_dry or self.most_micros == 0:
+            return False
+        return await self.budget_micros() > 0 or spent_micros(await self.takes()) > 0
 
     @property
     def most_micros(self) -> int | None:

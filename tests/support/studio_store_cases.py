@@ -10,7 +10,7 @@ import pytest
 
 from salience.base.store import Conflict, NotFound
 from salience.studio.contracts import Check, Option, Source, ToolCard, WordTime
-from salience.studio.money import NotEnoughLeft, spent_micros
+from salience.studio.money import NotEnoughLeft, OthersMissing, spent_micros
 from salience.studio.production import (
     ChangeRefused,
     ChooseTake,
@@ -259,6 +259,46 @@ class StoreCases:
         # What was paid for is there when the person changes their mind.
         assert current_take(await change(ChooseTake(take_id=late.take_id)), ARM, takes) == late
         assert await world.committed(video) == 190_000
+
+    # --- After a shot could not be made
+
+    @pytest.mark.asyncio
+    async def test_nothing_is_paid_for_the_others_once_a_shot_was_given_up(self, world: World) -> None:
+        video = await world.video(limit_micros=DOLLAR)
+        begun, _ = await claim(world, video, CHECK, micros=100_000)
+        await world.store.give_up(video.production_id, ARM, world.run_job_id)
+        await world.store.give_up(video.production_id, ARM, world.run_job_id)
+        assert await world.store.given_up(video.production_id, world.run_job_id) == {ARM}
+        # What is being made already is followed to its end.
+        assert await claim(world, video, CHECK, micros=100_000) == (begun, False)
+        await end(world, begun, failed(0))
+        with pytest.raises(OthersMissing, match="nothing more is paid for"):
+            await claim(world, video, CHECK, micros=100_000, try_number=2)
+        assert await world.store.takes(video.production_id) != () and await world.committed(video) == 0
+        assert (await claim(world, video, CHECK, try_number=2, run_job_id=world.run_job_id))[1]  # a free one goes on
+        # The shot itself is not kept from anything, and it is not news for the video.
+        assert (await claim(world, video, ARM, micros=100_000))[1]
+        assert await world.store.get(video.production_id) == video
+
+    @pytest.mark.asyncio
+    async def test_that_a_shot_was_given_up_counts_for_its_run_only(self, world: World) -> None:
+        video = await world.video(limit_micros=DOLLAR)
+        await world.store.give_up(video.production_id, ARM, str(uuid4()))
+        assert await world.store.given_up(video.production_id, world.run_job_id) == frozenset()
+        assert (await claim(world, video, CHECK, micros=100_000))[1]
+        with pytest.raises(NotFound):
+            await world.store.give_up(UNKNOWN_ID, ARM, world.run_job_id)
+
+    @pytest.mark.asyncio
+    async def test_a_change_takes_away_what_the_video_was_said_to_do(self, world: World) -> None:
+        """Else a hold for older words would be taken for one of the words that are there now."""
+        video = await world.video()
+        await world.store.progress(video.production_id, "Line 1 cannot be said as it was changed.")
+        changed = await world.store.change(
+            video.production_id, expected_revision=1, changes=[RedoShot(shot_id="arm")], changed_by="Ada"
+        )
+        assert changed.doing == "" == (await world.store.get(video.production_id)).doing
+        assert changed.progress_at is not None
 
     # --- One try at a part
 

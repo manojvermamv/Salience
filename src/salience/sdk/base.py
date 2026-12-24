@@ -1,6 +1,7 @@
 """Typed client for the base contract (`/v1/base`). Every method maps to one route."""
 
 import hashlib
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -176,9 +177,11 @@ def words_to_confirm(video: VideoView, number: int) -> ConfirmWords | None:
     """The change with which a person answers for the present words of a line, with all that was said against them. Show
     them both before it is sent. None when the video is not held for this line."""
     line = next((one for one in video.lines if one["number"] == number), None)
-    if line is None or not video.doing.startswith(f"Line {number} cannot be said "):
+    # A video is held once for all of its lines.
+    said = re.search(rf"Line {number} cannot be said .*? confirm-words VIDEO {number}”\.", video.doing, re.DOTALL)
+    if line is None or said is None:
         return None
-    return ConfirmWords(line_id=line["line_id"], text=line["text"], objection=video.doing)
+    return ConfirmWords(line_id=line["line_id"], text=line["text"], objection=said[0])
 
 
 class VideoChangedView(_View):

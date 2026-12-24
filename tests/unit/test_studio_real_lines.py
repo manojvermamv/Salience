@@ -8,11 +8,12 @@ from typing import Any
 
 import pytest
 
+from salience.sdk.base import VideoView, words_to_confirm
 from salience.studio.bench import Held, Step
 from salience.studio.claims import StoredClaims
 from salience.studio.figures import dates_as_in, new_dates, new_numbers
 from salience.studio.hearing import compared
-from salience.studio.line_checks import answered_for
+from salience.studio.line_checks import answered_for, check_lines
 from salience.studio.maker import Maker
 from salience.studio.own_words import BriefClaim, brief_claim, own_words
 from salience.studio.production import ConfirmWords, SetLine
@@ -474,3 +475,58 @@ def test_an_address_that_the_ear_runs_together_is_heard_rightly() -> None:
 def test_words_that_only_run_together_by_chance_are_heard_otherwise(language: str, said: str, heard: str) -> None:
     (line,) = compared([said], heard, language)
     assert line.wrong > 0 and (line.fault is not None or not line.is_sure)
+
+
+# The line that a person set for the first video.
+AT_THE_END = (
+    "On December 3, 2026, Rapidise announced a strategic collaboration with Qualcomm Technologies, according to the "
+    "website indiatimes.com."
+)
+
+
+@pytest.mark.asyncio
+async def test_a_source_that_is_named_at_the_end_counts(tmp_path: Path) -> None:
+    studio, maker, at = await begun(tmp_path)
+    await change(at, SetLine(line_id="line-1", text=AT_THE_END))
+    await maker.write(at)
+    first, second = (await at.video()).lines
+    # Its own date is from the month in which its source said it, so nobody takes it for older or newer than it is.
+    assert first.text == AT_THE_END and second.text == f"According to {SITE}, the partnership{SECOND[15:]}"
+    given = studio.writer.asked("same_meaning")[-1]
+    assert given["claims"] == [FIRST] and "according to" not in given["line"]
+    for other in (AT_THE_END.replace("December 3", "May 3"), AT_THE_END.replace("indiatimes.com", "times.com")):
+        await change(at, SetLine(line_id="line-1", text=other))
+        await asked(maker, at)
+    # Without a date of its own, the month has to be said.
+    await change(at, SetLine(line_id="line-1", text=AT_THE_END.replace("On December 3, 2026, ", "")))
+    assert "is from December 2026" in await asked(maker, at)
+
+
+@pytest.mark.asyncio
+async def test_all_objections_to_all_lines_are_told_at_once(tmp_path: Path) -> None:
+    _, maker, at = await begun(tmp_path)
+    texts = ("Rapidise has 9 plants.", "Qualcomm has 8 plants.")
+    await change(at, *(SetLine(line_id=f"line-{number}", text=text) for number, text in enumerate(texts, 1)))
+    says = await asked(maker, at)
+    assert "the number 9" in says and "the number 8" in says and says.count(" cannot be said as it was changed.") == 2
+    lines = [{"number": n, "line_id": f"line-{n}", "text": text} for n, text in enumerate(texts, 1)]
+    view = VideoView(production_id="v", revision=1, topic="", headline="", seconds=40, lines=lines, doing=says)
+    words = [words_to_confirm(view, number) for number in (1, 2)]
+    assert [("number 9" in one.objection, "number 8" in one.objection) for one in words if one] == [
+        (True, False),
+        (False, True),
+    ]
+    await change(at, *(one for one in words if one))
+    await maker.write(at)
+
+
+@pytest.mark.asyncio
+async def test_what_a_later_line_needs_does_not_hide_the_objections(tmp_path: Path) -> None:
+    studio, maker, at = await begun(tmp_path)
+    await change(at, SetLine(line_id="line-1", text="Rapidise has 9 plants."))
+    video = await at.video()
+    # The maker's own second line rests on a claim that is gone.
+    maker.bench.claims.claims = CLAIMS[:1]  # type: ignore[attr-defined]
+    with pytest.raises(Held) as held:
+        await check_lines(at, video, await maker.bench.claims.of(video))
+    assert "the number 9" in str(held.value) and "Line 2 rests on a claim" in str(held.value)

@@ -3,19 +3,23 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Callable
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 import psycopg
 import pytest
 import pytest_asyncio
+from pydantic import ValidationError
 
 pytest.register_assert_rewrite("support.studio_store_cases")
 
 from salience.base.store import Conflict  # noqa: E402
+from salience.studio import postgres  # noqa: E402
 from salience.studio.postgres import PostgresRests, PostgresStudioStore  # noqa: E402
-from salience.studio.production import RedoShot, SetLook, Take, recipe  # noqa: E402
+from salience.studio.production import Production, RedoShot, SetLook, Take, recipe  # noqa: E402
 from salience.studio.store import CannotRead  # noqa: E402
 from support.studio_postgres import DATABASE_URL, PostgresWorld, sql, wait_until_blocked  # noqa: E402
 from support.studio_store_cases import ARM, CHECK, RestCases, StoreCases, claim, ready  # noqa: E402
@@ -228,3 +232,23 @@ async def test_times_come_from_the_database_and_takes_keep_their_order(world: Po
     assert isinstance(first.made_at, datetime) and first.made_at < second.made_at < now
     takes: tuple[Take, ...] = await PostgresStudioStore(DATABASE_URL).takes(video.production_id)
     assert takes == (first, second)
+
+
+@pytest.mark.asyncio
+async def test_the_way_back_to_older_code_that_the_docs_tell_works() -> None:
+    """Older code reads the whole document, and refuses what it does not know in it."""
+    docs = (Path(__file__).parents[2] / "docs/dev/base-contract.md").read_text(encoding="utf-8")
+    (statement,) = re.findall(r"^UPDATE base_productions .*;$", docs, re.MULTILINE)
+    world = await PostgresWorld.make()
+    video = await world.video()
+    await world.store.give_up(video.production_id, "shot:arm", world.run_job_id)
+
+    def as_older_code_reads_it() -> Any:
+        ((document,),) = sql("SELECT document FROM base_productions WHERE id = %s", (video.production_id,))
+        columns = video.model_dump(include=set(postgres._PRODUCTION))
+        return Production.model_validate(columns | document)
+
+    with pytest.raises(ValidationError, match="given_up"):
+        as_older_code_reads_it()
+    sql(statement)
+    assert as_older_code_reads_it() == video == await world.store.get(video.production_id)
