@@ -190,7 +190,9 @@ def _spec(parsed: argparse.Namespace, fail: Fail) -> dict[str, Any]:
 def _json_file(path: Path, model: type[BaseModel], what: str, fail: Fail) -> dict[str, Any]:
     """Read a JSON file as `model`, in its JSON form; a missing, broken or invalid file fails the command."""
     try:
-        return model.model_validate(json.loads(path.read_text(encoding="utf-8"))).model_dump(mode="json")
+        read = model.model_validate(json.loads(path.read_text(encoding="utf-8")))
+        # What a file leaves open stays open: the pace of a video, for one, may be chosen from results.
+        return read.model_dump(mode="json", exclude_unset=isinstance(read, VideoSettings))
     except (OSError, ValueError) as error:  # pydantic's ValidationError is a ValueError
         fail(f"cannot use {what} JSON: {error}")
 

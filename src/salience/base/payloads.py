@@ -5,7 +5,9 @@ writes and another reads are checked statically. They change no stored shape.
 """
 
 from collections.abc import Mapping
-from typing import Any, Literal, NotRequired, TypedDict, cast, final
+from typing import Any, Literal, NotRequired, TypedDict, TypeIs, cast, final
+
+from salience.posting.contracts import WhoCanSee
 
 ClaimLabel = Literal["confirmed", "one_source", "disputed", "not_checked"]
 _LABELS = frozenset({"confirmed", "one_source", "disputed", "not_checked"})
@@ -118,6 +120,10 @@ class CycleData(TypedDict, total=False):
     change: PendingChange
     video_sha256: str  # the finished and checked file
     go_ahead_used: bool  # a video was finished with the last yes, so making it again for money needs another one
+    post_from: str  # ISO time that a post's time of day is counted from: when the yes came, or the owner resumed
+    post_ids: list[str]  # one row of the ledger for each place; there once all of them are planned
+    posts_again: bool  # the owner resumed: posts that were refused are sent once more
+    posts_hold: str  # the sentence that the cycle is held with because of its posts. It goes on when that is settled
 
 
 @final
@@ -209,8 +215,39 @@ class PublishSubject(TypedDict):
     capability_profile_version: int
 
 
-Subject = EvidenceSubject | CreateSubject | PublishSubject
+class PostView(TypedDict):
+    """A post exactly as it will read in one place, and as whom, for whom and when."""
+
+    place_id: str
+    name: str  # of the place
+    account: str
+    title: str | None  # None where the place has no titles
+    text: str  # with the credits, and the label that AI made it where the place has no other way to say so
+    who_can_see: WhoCanSee
+    send_at: str  # a sentence: at once, or at the next time of day after the yes
+    outside: bool  # whether it leaves this computer
+    post_sha256: str  # of every word and file of it, also what a place shows nowhere
+
+
+@final
+class PostSubject(TypedDict):
+    """What is allowed at the publish gate of a goal with places: this file, in these places, with these words."""
+
+    production_id: str
+    video_sha256: str
+    title: str
+    captions_sha256: str | None
+    made_with_ai: bool
+    posts: list[PostView]
+    notes: list[str]  # what nobody could check, or was made otherwise than planned
+
+
+Subject = EvidenceSubject | CreateSubject | PublishSubject | PostSubject
 Detail = dict[str, Any]
+
+
+def is_about_posts(subject: Subject) -> TypeIs[PostSubject]:
+    return "posts" in subject
 
 
 def subject_claims(subject: Subject) -> list[ClaimView]:

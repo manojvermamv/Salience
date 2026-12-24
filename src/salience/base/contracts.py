@@ -3,13 +3,16 @@ import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Literal, Self
+from typing import Any, Literal, Self
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator, model_validator
 
 from salience.base.payloads import CycleData, Detail, Subject
+from salience.base.timetable import Timetable
 from salience.intelligence.video_intent import VideoIntent
+from salience.posting.contracts import WhoCanSee
+from salience.studio.contracts import Name
 from salience.studio.production import VideoSettings
 
 Mode = Literal["research_only", "draft", "approval", "sandbox_publish", "autonomous"]
@@ -56,9 +59,30 @@ class PublishTarget(BaseModel):
     _ids_are_uuids = field_validator("publisher_account_id", "budget_id")(_uuid_string)
 
 
+class PlaceWish(BaseModel):
+    """One place where a goal's videos are put."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    place_id: Name
+    # None is only the owner on another service, and everyone on the owner's own page, which stays on this machine.
+    who_can_see: WhoCanSee | None = None
+    at: str | None = None  # a time of day, such as 18:00: the next one after the yes. None is at once
+    time_zone: str | None = Field(default=None, max_length=100)
+
+    @model_validator(mode="after")
+    def says_when(self) -> Self:
+        if self.at is None and self.time_zone is not None:
+            raise ValueError("A time zone goes only with a time of day.")
+        if self.at is not None:
+            if self.time_zone is None:
+                raise ValueError("A time of day needs its time zone, such as Europe/Berlin.")
+            Timetable("1d", self.at, "UTC")  # says what is wrong with the time
+        return self
+
+
 class GoalFields(BaseModel):
     """The fields a goal and a one-off run share; a run is a goal without max_cycles."""
-
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -76,6 +100,7 @@ class GoalFields(BaseModel):
     video_intent: VideoIntent | None = None
     # How the video is wanted. None is every default; it counts only on a stack with tools that make videos.
     video: VideoSettings | None = None
+    places: tuple[PlaceWish, ...] = Field(default=(), max_length=20)
 
     _ids_are_uuids = field_validator("workspace_id", "content_program_id", "creative_budget_id")(_uuid_string)
 
@@ -84,6 +109,19 @@ class GoalFields(BaseModel):
         if self.max_cycle_spend_micros > 0 and not self.creative_budget_id:
             raise ValueError("a creative budget is required when spending is allowed")
         return self
+
+    @model_validator(mode="after")
+    def places_fit(self) -> Self:
+        if self.places and self.publish is not None:
+            raise ValueError("A goal has either places or a publishing account, not both.")
+        if len({wish.place_id for wish in self.places}) < len(self.places):
+            raise ValueError("Name each place once.")
+        return self
+
+    @field_serializer("video")
+    def as_it_was_given(self, video: VideoSettings | None) -> dict[str, Any] | None:
+        """Only what somebody set. What is left open, such as the pace, may be chosen from results."""
+        return None if video is None else video.model_dump(mode="json", exclude_unset=True)
 
 
 class GoalSpec(GoalFields):
@@ -99,6 +137,11 @@ def check_new_goal(spec: GoalSpec) -> None:
         spec.video_intent.validate_research_topic(spec.niche)
     elif spec.video is not None:
         raise ValueError("A goal with video settings also needs a video intent, which says what the video is for.")
+    elif spec.places:
+        raise ValueError("A goal with places also needs a video intent, since only a video is posted there.")
+    for wish in spec.places:
+        if wish.at is not None and wish.time_zone is not None:
+            Timetable("1d", wish.at, wish.time_zone)
 
 
 class RunRequest(GoalFields):
