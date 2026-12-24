@@ -26,7 +26,7 @@ SHORTEST_PIECE, LONGEST_PIECE = 2.0, 5.0  # seconds
 _MOST_PIECES = 4
 # Of one film that the eye looks at. Three pieces take twelve of them, and in a real film about the clean room only
 # one scene in three could be used.
-_MOST_PICTURES = 24
+_MOST_PICTURES = 24  # a piece that was begun before that is proved to its end
 _MOST_IN_VAIN = 8  # when none of them showed it
 _MOST_IN_DOUBT = 16  # when a person has to be asked, but could take what there is
 # Kept beyond what the shot needs, so that a small change of the timeline does not ask for another take.
@@ -153,8 +153,8 @@ class Film:
 
     async def _try(self, place: _Place) -> None:
         """Prove the piece at a place, or what is left of it without something else that fades into it."""
-        found = await self._proved(place, place.start, place.end - place.start)
-        if found is not None and (rest := self._without_what_is_wrong(place.start, place.end)) is not None:
+        found: Verdict | None = await self._proved(place, place.start, place.end - place.start)
+        if (rest := self._without_what_is_wrong(place.start, place.end)) is not None:
             is_enough = rest[1] - rest[0] >= SHORTEST_PIECE
             found = await self._proved(place, rest[0], rest[1] - rest[0]) if is_enough else None
         if found is not None and found.good:
@@ -162,8 +162,7 @@ class Film:
         elif found is not None and self._wish.step.a_person_decides and is_a_doubt(found.checks, found.reason):
             self._doubtful.append(found)
 
-    async def _proved(self, place: _Place, start: float, length: float) -> Verdict | None:
-        """None when there are no pictures left to prove it with."""
+    async def _proved(self, place: _Place, start: float, length: float) -> Verdict:
         wish, decides = self._wish, self._wish.step.a_person_decides
         measured = await check_clip(
             wish.step.media, wish.path, start_seconds=start, seconds=length, needs_motion=wish.must_move
@@ -174,14 +173,11 @@ class Film:
         inside = {moment: one for moment, one in sorted(self._seen.items()) if start <= moment <= start + length}
         if wrong := wrong_with(inside.values(), wish.must_be_filmed, may_be_doubtful=decides):
             return verdict_of(wrong)
-        most = _MOST_PICTURES - len(self._seen)
-        if most < 1:
-            return None
         # The first question is about the picture in the middle, and the clip itself goes with it. So one answer tells
         # whether anything else about this place is worth asking.
         begin = place.middle if place.middle not in self._seen else None
         found = await prove_stretch(
-            wish, start, length, measured=measured, seen=inside, asked=self._seen, most=most, begin=begin
+            wish, start, length, measured=measured, seen=inside, asked=self._seen, begin=begin
         )
         first = self._seen[place.middle]
         self._answers[place] = first.shows_it and not (wish.must_be_filmed and first.made == "drawn")

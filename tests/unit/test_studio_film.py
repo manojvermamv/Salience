@@ -178,6 +178,14 @@ async def test_scenes_that_look_like_one_that_showed_it_come_first(
     assert len(one.asked) <= 12 + 7
 
 
+async def test_a_piece_that_was_begun_is_proved_to_its_end(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """With a picture too few, what comes in at the end of it would not be seen."""
+    monkeypatch.setattr(film, "_MOST_PICTURES", 10)
+    one = Film([(4.0, {})] * 4)
+    found = await judged(tmp_path, monkeypatch, one)
+    assert found.good and all(sum(one.scene(at) == number for at in one.asked) in (0, 4) for number in range(4))
+
+
 async def test_a_likely_short_scene_comes_before_an_unlikely_long_one(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

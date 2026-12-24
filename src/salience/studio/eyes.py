@@ -207,7 +207,6 @@ async def prove(
     may_be_doubtful: bool = False,
     known: Mapping[float, Seen] | None = None,
     asked: dict[float, Seen] | None = None,
-    most: int | None = None,
     begin: float | None = None,
 ) -> Proof:
     """Look at four pictures from a stretch, and at others in the place of those that the eye would not judge.
@@ -216,7 +215,7 @@ async def prove(
     may have, or, unless it `may_be_lettered`, with somebody else's lettering, at a drawn one where it
     `must_be_filmed`, and where nothing moves that has to. `known` are pictures from it by their moment that
     were judged before: all of them count, and they take the place of the nearest ones. One is always asked anew, with
-    the clip. What is asked anew goes into `asked`, which are at most `most` pictures. The first is the one at `begin`,
+    the clip. What is asked anew goes into `asked`. The first is the one at `begin`,
     when that is given, and nothing more is asked when it does not show what is wanted.
     """
     first = [start + length * (at + 0.5) / _PICTURES for at in range(_PICTURES)]
@@ -233,7 +232,7 @@ async def prove(
     overlay: Literal["none", "seen", "unclear"] = "none"
     for at, moment in enumerate((*first, *others)):
         judged = sum(one.judged for one in seen)
-        if at == most or at and (judged >= _PICTURES or (at == len(first) and judged >= _MUST_SHOW)):
+        if at and (judged >= _PICTURES or (at == len(first) and judged >= _MUST_SHOW)):
             break
         (picture,) = await pictures(step.media, path, [moment], folder / "proof")
         look = await look_at(step, video, picture, wanted, folder, clip=None if at else clip)
