@@ -281,7 +281,7 @@ class GuardedIntelligenceActivities(IntelligenceActivities):
         return await super().fetch(request)
 
     @activity.defn(name="salience.intelligence.fail")
-    async def fail(self, reason: str) -> IntelligenceLoopResult:
+    async def fail(self, reason: str, code: str | None = None) -> IntelligenceLoopResult:
         # The legacy lane records no failed run: a refused stage (a forged request included) still fails the
         # workflow with its own cause, and never writes the canonical job.
         raise ApplicationError("the legacy lane does not record failed research runs", non_retryable=True)
