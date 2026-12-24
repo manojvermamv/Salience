@@ -167,7 +167,7 @@ async def test_the_eye_sees_the_colours_of_the_edit(tmp_path: Path) -> None:
     ffmpeg("-f", "lavfi", "-i", "testsrc2=s=1280x720:r=30:d=3,select=eq(n\\,0),loop=90:1", *H264, film)
     at, upright = step(bench(tmp_path, [Eye()]), production()), frame_for("9:16")
     kept = kept_share(await facts(at.media, film), upright)
-    wish = Wish(at, production(), film, "x", tmp_path, False, False, None, Looks(at, "shot:arm", True), kept)
+    wish = Wish(at, production(), film, "x", tmp_path, False, False, None, Looks(at, "shot:arm", True), kept=kept)
     for across in (0.1582, 0.5, 0.8418):
         part = await proving._cut_out(wish, 0.5, 2.0, (across, 0.5))
         shot = CutShot(film, file_sha256(film), 0.5, 60, (across, 0.5))
@@ -188,7 +188,7 @@ async def test_the_real_cut_shows_what_the_edit_keeps(tmp_path: Path) -> None:
     ffmpeg("-f", "lavfi", "-i", f"color=green:s=1280x720:r=30:d=3,{thirds}", *H264, film)
     at = step(bench(tmp_path, [Eye()]), production())
     kept = kept_share(await facts(at.media, film), frame_for("9:16"))
-    wish = Wish(at, production(), film, "x", tmp_path, False, False, None, Looks(at, "shot:arm", True), kept)
+    wish = Wish(at, production(), film, "x", tmp_path, False, False, None, Looks(at, "shot:arm", True), kept=kept)
     assert wish.is_cropped
     for across, loudest in ((0.1, 0), (0.5, 1), (0.9, 2)):
         part = await proving._cut_out(wish, 0.5, 2.0, (across, 0.5))
