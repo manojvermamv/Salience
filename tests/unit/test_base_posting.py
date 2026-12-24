@@ -306,7 +306,8 @@ async def test_a_problem_at_the_gate_holds_the_cycle_and_asks_nobody(tmp_path: P
     cycle = await to_the_gate(env, "approval", ["own-page", PAPER])
     assert (cycle.state, cycle.stage) == ("held", "publish_gate")
     assert await env.last(cycle) == (
-        "Paper no longer accepts the connection. Connect it again. Nothing was posted. Resume the cycle to check again."
+        "Paper no longer accepts the connection. Connect it again. Nothing was posted. This is looked at every 5 "
+        "minutes, and once it is mended the cycle goes on by itself."
     )
     assert await env.requests(cycle) == []
     for _ in range(5):  # as often as it takes, since looking starts nothing
@@ -380,7 +381,8 @@ async def test_without_places_set_up_a_goal_with_places_says_so(tmp_path: Path) 
     assert cycle.state == "held" and "“own-page” is not set up on this installation" in await env.last(cycle)
     env.orch._posting = None
     assert await env.last(await env.start()) == (
-        "No place to post is set up on this installation. Set POSTING_PLACES, start it again and resume the cycle."
+        "No place to post is set up on this installation. Set POSTING_PLACES and start it again. This is "
+        "looked at every 5 minutes, and once it is mended the cycle goes on by itself."
     )
 
 

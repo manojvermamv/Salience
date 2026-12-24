@@ -14,6 +14,7 @@ from salience.agents.execution import AgentService
 from salience.agents.fixtures import fixture_agent_service
 from salience.api.routes.watch import watch_router
 from salience.base.runtime import BaseRuntime, in_memory_runtime, postgres_runtime, posting_loop, run_forever
+from salience.base.setup import research_checks
 from salience.base.studio import configured_studio
 from salience.config import Settings
 from salience.posting.runtime import close_places, open_places
@@ -179,6 +180,7 @@ def create_configured_app() -> FastAPI:
             webhook_url=os.environ.get("BASE_NOTIFY_WEBHOOK_URL") or None,
             studio=configured_studio(settings.database_url, settings.studio_tools, settings.studio_files_dir),
             places=open_places(settings, os.environ),
+            setup=research_checks(settings),
         ),
     )
     if settings.own_page_dir is not None:

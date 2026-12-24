@@ -16,6 +16,7 @@ from salience.base.panic import PanicService
 from salience.base.posting import Posting
 from salience.base.postgres import PostgresBaseStore, PostgresEvidence
 from salience.base.postgres_budgets import PostgresBudgets
+from salience.base.setup import SetupCheck
 from salience.base.store import BaseStore, EvidencePort, InMemoryBaseStore, InMemoryEvidence, utcnow
 from salience.base.studio import Studio
 from salience.posting.contracts import Place
@@ -48,6 +49,7 @@ def in_memory_runtime(
     goal_budgets: Mapping[str, int] | None = None,
     studio: Studio | None = None,
     places: Mapping[str, Place] | None = None,
+    setup: Mapping[str, SetupCheck] | None = None,
     clock: Callable[[], datetime] = utcnow,
 ) -> BaseRuntime:
     """`goal_budgets` maps a goal budget id to its limit in micros; without it no cycle can spend. Without `places`
@@ -75,6 +77,7 @@ def in_memory_runtime(
         budgets=budgets,
         videos=videos,
         posting=posting,
+        setup=setup,
         clock=clock,
     )
     return BaseRuntime(
@@ -104,6 +107,7 @@ def postgres_runtime(
     webhook_url: str | None = None,
     studio: Studio | None = None,
     places: Mapping[str, Place] | None = None,
+    setup: Mapping[str, SetupCheck] | None = None,
 ) -> BaseRuntime:
     store = PostgresBaseStore(database_url)
     evidence = PostgresEvidence(database_url)
@@ -127,6 +131,7 @@ def postgres_runtime(
         budgets=budgets,
         videos=videos,
         posting=posting,
+        setup=setup,
     )
     notifiers: list[Notifier] = [LogNotifier()]
     if webhook_url:

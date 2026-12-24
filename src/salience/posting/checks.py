@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Literal, NamedTuple
 from urllib.parse import urlsplit
@@ -31,6 +31,7 @@ class Problem:
     sentence: str
     passing: bool = False
     needs_setup: bool = False
+    wait_seconds: float | None = field(default=None, compare=False)  # how long the place asked to be left alone
 
 
 class Obstacle(NamedTuple):
@@ -69,7 +70,7 @@ class Checks:
             logger.error("Checking a place had a fault of its own (%s).", type(error).__name__)
             return [Problem(place_id, f"{place.card.name} could not be checked because of a fault in this system.")]
         return [
-            Problem(place_id, one.sentence, passing=one.kind == "passing", needs_setup=one.kind == "setup")
+            Problem(place_id, one.sentence, one.kind == "passing", one.kind == "setup", one.wait_seconds)
             for one in found
         ]
 

@@ -19,6 +19,7 @@ from pydantic import ValidationError
 
 from salience.base.choices import next_choice, openings_of, tries, why_not_counted
 from salience.base.contracts import Cycle, Goal, PlaceWish
+from salience.base.holds import Hold, cause_of
 from salience.base.payloads import PostSubject, PostView
 from salience.base.post_words import NO_TITLE, CyclePosts, already_there, in_a_sentence, sources_of, still_there, title_of, when
 from salience.base.store import EvidencePort, utcnow
@@ -42,6 +43,7 @@ logger = logging.getLogger("salience.base.posting")
 NO_STUDIO = "This installation has no studio any more, so the finished video cannot be read."
 NO_FILE = "The finished file of this video is not known any more. Change the video to have it made again."
 CHECK_AGAIN = "Resume the cycle to check again."
+GOES_ON_BY_ITSELF = "This is looked at every 5 minutes, and once it is mended the cycle goes on by itself."
 # What of a place's limits is known before there is a file.
 _KNOWN_BEFORE = frozenset({"min_seconds", "max_seconds", "aspects", "who_can_see"})
 _CALL_SECONDS = 60.0
@@ -53,9 +55,21 @@ class Problems:
 
     sentences: tuple[str, ...]
     passing: bool = False
+    part: str | None = None  # what the owner has to set up: `places`, or `place:<its id>`
+    wait_seconds: float | None = None  # how long a place asked to be left alone
 
     def __str__(self) -> str:
         return " ".join(dict.fromkeys(self.sentences))
+
+    def hold(self, where: str | None = None) -> Hold:
+        """Why the cycle cannot go on. `where` is where its video is by now, when that is known."""
+        says = [str(self), *([where] if where else [])]
+        if self.passing:
+            return Hold(cause_of("publish_gate", "place_busy"), " ".join(says), wait_seconds=self.wait_seconds)
+        if self.part is not None:
+            says.append(GOES_ON_BY_ITSELF)
+            return Hold(cause_of("publish_gate", "place_not_ready"), " ".join(says), part=self.part)
+        return Hold("needs_owner", " ".join([*says, *([CHECK_AGAIN] if where else [])]))
 
 
 class CannotPost(RuntimeError):
@@ -87,6 +101,10 @@ class LivePost:
 class PostingPort(Protocol):
     def expected_problems(self, goal: Goal) -> Problems | None:
         """What is known to keep the goal's video from being posted before it is even planned."""
+        ...
+
+    async def is_set_up(self, goal: Goal, part: str) -> bool:
+        """Whether a place that had to be set up can be used now, or with `places` whether all of the goal's are here."""
         ...
 
     async def openings(self, goal: Goal) -> tuple[Opening, ...] | None:
@@ -174,6 +192,8 @@ class Posting:
 
     def expected_problems(self, goal: Goal) -> Problems | None:
         found = list(self._not_allowed(goal, goal.spec.places))
+        part = self._missing(goal.spec.places)
+        lasting = len(found) - sum(wish.place_id not in self.places for wish in goal.spec.places)
         intent, spec = goal.spec.video_intent, goal.spec
         for wish in spec.places:
             place = self.places.get(wish.place_id)
@@ -194,8 +214,27 @@ class Posting:
                 made_with_ai=True,
                 who_can_see=seen_by(wish, place),
             )
-            found += rules.problems(known, post, sent_last_day=0)
-        return Problems(tuple(found)) if found else None
+            broken = rules.problems(known, post, sent_last_day=0)
+            found += broken
+            lasting += len(broken)
+        # What no setting mends is the owner's to decide, whatever else is missing.
+        return Problems(tuple(found), part=None if lasting else part) if found else None
+
+    async def is_set_up(self, goal: Goal, part: str) -> bool:
+        if part == "places":
+            return self._missing(goal.spec.places) is None
+        place = self.places.get(part.removeprefix("place:"))
+        if place is None:
+            return False
+        try:
+            async with asyncio.timeout(_CALL_SECONDS):
+                return (await place.check()).problem is None
+        except (PlaceBroken, TimeoutError):
+            return False
+
+    def _missing(self, wishes: Sequence[PlaceWish]) -> str | None:
+        """The part that has to be set up when one of these places is not here."""
+        return None if all(wish.place_id in self.places for wish in wishes) else "places"
 
     def _not_allowed(self, goal: Goal, wishes: Sequence[PlaceWish]) -> list[str]:
         """Which of these places are not here, or not allowed by the goal's mode."""
@@ -257,7 +296,8 @@ class Posting:
         wishes = [wish for wish in goal.spec.places if wish.place_id not in over]
         blocked = self._not_allowed(goal, wishes)
         if blocked:
-            return Problems(tuple(blocked))
+            missing = sum(wish.place_id not in self.places for wish in wishes)
+            return Problems(tuple(blocked), part=self._missing(wishes) if missing == len(blocked) else None)
         try:
             material = await self._material(goal, cycle, video)
         except CannotPost as cannot:
@@ -266,7 +306,14 @@ class Posting:
         problems = [one for one in ready if isinstance(one, Problems)]
         if problems:
             sentences = tuple(sentence for one in problems for sentence in one.sentences)
-            return Problems(sentences, passing=all(one.passing for one in problems))
+            to_set_up = [one.part for one in problems if one.part is not None]
+            is_final = any(not one.passing and one.part is None for one in problems)
+            return Problems(
+                sentences,
+                passing=all(one.passing for one in problems),
+                part=to_set_up[0] if to_set_up and not is_final else None,
+                wait_seconds=max((one.wait_seconds or 0 for one in problems), default=0) or None,
+            )
         return PostSubject(
             production_id=video.production_id,
             video_sha256=material.render.file_sha256,
@@ -305,13 +352,18 @@ class Posting:
             if found:
                 # What waiting cannot help is told alone, since that is what somebody has to do.
                 lasting = [one for one in found if not one.passing]
-                return Problems(tuple(one.sentence for one in lasting or found), passing=not lasting)
+                return Problems(
+                    tuple(one.sentence for one in lasting or found),
+                    passing=not lasting,
+                    part=f"place:{wish.place_id}" if lasting and all(one.needs_setup for one in lasting) else None,
+                    wait_seconds=max((one.wait_seconds or 0 for one in found), default=0) or None,
+                )
             async with asyncio.timeout(_CALL_SECONDS):
                 usable = await place.check()
         except ValidationError:
             return Problems((f"The words of this post are too long to be kept, so it cannot go to {name}.",))
         except PlaceBroken as broken:
-            return Problems((str(broken),), passing=True)
+            return Problems((str(broken),), passing=True, wait_seconds=broken.wait_seconds)
         except TimeoutError:
             return Problems((f"{name} did not answer in time.",), passing=True)
         except Exception as error:
@@ -320,7 +372,10 @@ class Posting:
             return Problems((f"{name} could not be checked because of a fault in this system.",))
         if usable.problem is not None or usable.account is None:
             return Problems(
-                (usable.problem or f"{name} does not say as whom it posts.",), passing=usable.cause == "passing"
+                (usable.problem or f"{name} does not say as whom it posts.",),
+                passing=usable.cause == "passing",
+                part=f"place:{wish.place_id}" if usable.cause == "needs_setup" else None,
+                wait_seconds=usable.wait_seconds,
             )
         return await asyncio.to_thread(_view, wish, place, post, usable.account)
 

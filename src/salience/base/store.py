@@ -15,10 +15,12 @@ from salience.base.contracts import (
     Goal,
     GoalSpec,
     Mode,
+    only_when_held,
     read_spec,
     stored_spec,
     subject_digest,
 )
+from salience.base.holds import is_due
 from salience.base.payloads import ClaimRecord, Detail, Subject, proof_of
 
 
@@ -79,6 +81,10 @@ class BaseStore(Protocol):
     async def get_cycle(self, cycle_id: str) -> Cycle: ...
     async def save_cycle(self, cycle: Cycle, events: Sequence[NewEvent]) -> Cycle: ...
     async def list_active_cycles(self) -> list[Cycle]: ...
+    async def list_due_cycles(self, now: datetime) -> list[Cycle]:
+        """Held cycles whose time to be looked at again has come. A time further ahead than any wait is from a clock
+        that was wrong, and has come too."""
+        ...
     async def list_cycles(self, goal_id: str) -> list[Cycle]: ...
     async def list_events(self, cycle_id: str) -> list[Event]: ...
     async def create_approval(
@@ -250,13 +256,20 @@ class InMemoryBaseStore:
         stored = await self.get_cycle(cycle.cycle_id)
         if stored.revision != cycle.revision:
             raise Conflict(f"cycle {cycle.cycle_id} changed since it was read")
-        saved = replace(cycle, revision=cycle.revision + 1)
+        saved = replace(only_when_held(cycle), revision=cycle.revision + 1)
         self._cycles[cycle.cycle_id] = saved
         self._append_events(saved, events)
         return saved
 
     async def list_active_cycles(self) -> list[Cycle]:
         return [c for c in self._cycles.values() if c.state in ("running", "waiting")]
+
+    async def list_due_cycles(self, now: datetime) -> list[Cycle]:
+        return [
+            c
+            for c in self._cycles.values()
+            if c.state == "held" and c.retry_at is not None and is_due(c.retry_at, now)
+        ]
 
     async def list_cycles(self, goal_id: str) -> list[Cycle]:
         return [c for c in self._cycles.values() if c.goal_id == goal_id]

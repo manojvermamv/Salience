@@ -2,7 +2,7 @@
 
 import asyncio
 from collections.abc import Callable, Sequence
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, TypeVar, cast
 from uuid import UUID
 
@@ -20,10 +20,13 @@ from salience.base.contracts import (
     Goal,
     GoalSpec,
     Mode,
+    PastStart,
+    only_when_held,
     read_spec,
     stored_spec,
     subject_digest,
 )
+from salience.base.holds import LONGEST_WAIT
 from salience.base.payloads import ClaimRecord, Subject, is_about_posts, proof_of
 from salience.base.store import Conflict, CycleLimitReached, NewEvent, Notification, NotFound
 
@@ -38,7 +41,11 @@ _APPROVAL_COLUMNS = """
     id::text AS id, workspace_id::text AS workspace_id, status, request_context,
     decided_by, decided_at, decision_reason
 """
-_CYCLE_COLUMNS = "id::text AS id, goal_id::text AS goal_id, state, stage, data, revision, pending_approval_id::text AS pending_approval_id"
+_CYCLE_COLUMNS = """
+    id::text AS id, goal_id::text AS goal_id, state, stage, data, revision,
+    pending_approval_id::text AS pending_approval_id, hold_cause, retry_at
+"""
+_GOAL_COLUMNS = "id::text AS id, spec, stopped, revision, next_start_at, timetable_paused_reason, last_starts"
 
 
 def _required(row: Row | None) -> Row:
@@ -82,12 +89,23 @@ class _Postgres:
         return await asyncio.to_thread(call)
 
 
+def _utc(moment: datetime | None) -> datetime | None:
+    """The database gives times in its session's zone, where adding hours goes wrong when the clocks change."""
+    return None if moment is None else moment.astimezone(UTC)
+
+
 def _goal(row: dict[str, Any]) -> Goal:
     return Goal(
         goal_id=row["id"],
         spec=read_spec(row["spec"]),
         stopped=row["stopped"],
         revision=row["revision"],
+        next_start_at=_utc(row["next_start_at"]),
+        timetable_paused_reason=row["timetable_paused_reason"],
+        last_starts=tuple(
+            PastStart(datetime.fromisoformat(one["due_at"]), one["result"], one["says"], one["cycle_id"])
+            for one in row["last_starts"]
+        ),
     )
 
 
@@ -100,6 +118,8 @@ def _cycle(row: dict[str, Any]) -> Cycle:
         data=row["data"],
         revision=row["revision"],
         pending_approval_id=row["pending_approval_id"],
+        hold_cause=row["hold_cause"],
+        retry_at=_utc(row["retry_at"]),
     )
 
 
@@ -181,10 +201,7 @@ class PostgresBaseStore(_Postgres):
                 raise ValueError("workspace or program does not exist")
             try:
                 row = connection.execute(
-                    """
-                    INSERT INTO base_goals (workspace_id, spec) VALUES (%s, %s)
-                    RETURNING id::text AS id, spec, stopped, revision
-                    """,
+                    f"INSERT INTO base_goals (workspace_id, spec) VALUES (%s, %s) RETURNING {_GOAL_COLUMNS}",
                     (spec.workspace_id, Jsonb(stored_spec(spec))),
                 ).fetchone()
             except psycopg.errors.ForeignKeyViolation:
@@ -198,7 +215,7 @@ class PostgresBaseStore(_Postgres):
         row = _lookup(
             connection,
             goal_id,
-            "SELECT id::text AS id, spec, stopped, revision FROM base_goals WHERE id = %s"
+            f"SELECT {_GOAL_COLUMNS} FROM base_goals WHERE id = %s"
             + (" FOR UPDATE" if lock else ""),
             (goal_id,),
         ).fetchone()
@@ -216,7 +233,7 @@ class PostgresBaseStore(_Postgres):
 
         def work(connection: Conn) -> list[Goal]:
             rows = connection.execute(
-                "SELECT id::text AS id, spec, stopped, revision FROM base_goals "
+                f"SELECT {_GOAL_COLUMNS} FROM base_goals "
                 "WHERE workspace_id = %s ORDER BY created_at, id",
                 (workspace,),
             ).fetchall()
@@ -231,9 +248,8 @@ class PostgresBaseStore(_Postgres):
             # Re-validate so invalid overrides cannot slip in through the update.
             spec = read_spec(stored_spec(spec))
             row = connection.execute(
-                """
-                UPDATE base_goals SET spec = %s, revision = revision + 1 WHERE id = %s
-                RETURNING id::text AS id, spec, stopped, revision
+                f"""
+                UPDATE base_goals SET spec = %s, revision = revision + 1 WHERE id = %s RETURNING {_GOAL_COLUMNS}
                 """,
                 (Jsonb(stored_spec(spec)), goal_id),
             ).fetchone()
@@ -253,9 +269,8 @@ class PostgresBaseStore(_Postgres):
             if current.stopped == stopped:
                 return current
             row = connection.execute(
-                """
-                UPDATE base_goals SET stopped = %s, revision = revision + 1 WHERE id = %s
-                RETURNING id::text AS id, spec, stopped, revision
+                f"""
+                UPDATE base_goals SET stopped = %s, revision = revision + 1 WHERE id = %s RETURNING {_GOAL_COLUMNS}
                 """,
                 (stopped, goal_id),
             ).fetchone()
@@ -299,6 +314,8 @@ class PostgresBaseStore(_Postgres):
         return await self._run(work)
 
     async def save_cycle(self, cycle: Cycle, events: Sequence[NewEvent]) -> Cycle:
+        cycle = only_when_held(cycle)
+
         def work(connection: Conn) -> Cycle:
             exists = _lookup(
                 connection, cycle.cycle_id, "SELECT 1 FROM base_cycles WHERE id = %s", (cycle.cycle_id,)
@@ -308,7 +325,8 @@ class PostgresBaseStore(_Postgres):
             row = connection.execute(
                 f"""
                 UPDATE base_cycles
-                SET state = %s, stage = %s, data = %s, pending_approval_id = %s, revision = revision + 1
+                SET state = %s, stage = %s, data = %s, pending_approval_id = %s, hold_cause = %s, retry_at = %s,
+                    revision = revision + 1
                 WHERE id = %s AND revision = %s
                 RETURNING {_CYCLE_COLUMNS}, workspace_id::text AS workspace_id
                 """,
@@ -317,6 +335,8 @@ class PostgresBaseStore(_Postgres):
                     cycle.stage,
                     Jsonb(cycle.data),
                     cycle.pending_approval_id,
+                    cycle.hold_cause,
+                    cycle.retry_at,
                     cycle.cycle_id,
                     cycle.revision,
                 ),
@@ -333,6 +353,18 @@ class PostgresBaseStore(_Postgres):
             rows = connection.execute(
                 f"SELECT {_CYCLE_COLUMNS} FROM base_cycles "
                 "WHERE state IN ('running', 'waiting') ORDER BY created_at, id"
+            ).fetchall()
+            return [_cycle(r) for r in rows]
+
+        return await self._run(work)
+
+    async def list_due_cycles(self, now: datetime) -> list[Cycle]:
+        def work(connection: Conn) -> list[Cycle]:
+            rows = connection.execute(
+                f"SELECT {_CYCLE_COLUMNS} FROM base_cycles "
+                "WHERE state = 'held' AND retry_at IS NOT NULL AND (retry_at <= %s OR retry_at > %s) "
+                "ORDER BY retry_at, id",
+                (now, now + timedelta(seconds=LONGEST_WAIT)),
             ).fetchall()
             return [_cycle(r) for r in rows]
 

@@ -201,7 +201,7 @@ async def test_a_cycle_whose_claims_are_all_disputed_is_held(mode: str) -> None:
     await disputed(env)
     cycle = await env.run()
 
-    assert (cycle.state, cycle.stage) == ("held", "evidence_gate")
+    assert (cycle.state, cycle.stage) == ("ended_empty", "evidence_gate")
     assert (await env.summaries(cycle))[-1] == (
         "Every claim this cycle's research found was contradicted by its sources."
     )
@@ -250,7 +250,7 @@ async def test_a_disputed_label_is_enough_to_keep_a_claim_out() -> None:
     env = await build("draft")
     claim_id = env.evidence.add(WS, PROG, "Birch closed.", proof=proof("disputed", "contradicts"))
     cycle = await env.run()
-    assert (cycle.state, cycle.stage) == ("held", "evidence_gate")
+    assert (cycle.state, cycle.stage) == ("ended_empty", "evidence_gate")
     assert (await env.summaries(cycle))[-1].endswith("was contradicted by its sources.")
     assert claim_id not in env.evidence.verified
 
@@ -493,7 +493,7 @@ async def test_research_that_met_only_claims_a_person_turned_down_is_held_saying
     env = await build("draft")
     env.pipeline.research_reading = reading(already_turned_down=2)
     cycle = await env.run()
-    assert (cycle.state, cycle.stage) == ("held", "evidence_gate")
+    assert (cycle.state, cycle.stage) == ("ended_empty", "evidence_gate")
     assert (await env.summaries(cycle))[-2:] == [
         "Read 5 of the 7 articles about the topic. Two did not allow it. Two claims in them were left out, because a "
         "person turned them down before.",

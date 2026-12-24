@@ -125,7 +125,7 @@ def _v14_rollback_gate(monkeypatch, tmp_path, *, database_head, extra_migrations
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("database_head", ["0068_base_safety", "0069_base_studio", "0070_base_posts"])
+@pytest.mark.parametrize("database_head", ["0068_base_safety", "0069_base_studio", "0070_base_posts", "0071_base_steady"])
 async def test_production_rollback_accepts_base_only_database_head_as_v14(
     monkeypatch, tmp_path, production_rollback_environment, database_head,
 ):
@@ -141,9 +141,9 @@ async def test_production_rollback_accepts_base_only_database_head_as_v14(
 async def test_production_rollback_refuses_non_base_migration_after_the_last_base_only_one(
     monkeypatch, tmp_path, production_rollback_environment, pinned,
 ):
-    extra = (("0071_publication_change", "0070_base_posts"),) if pinned else ()
+    extra = (("0072_publication_change", "0071_base_steady"),) if pinned else ()
     reads = _v14_rollback_gate(
-        monkeypatch, tmp_path, database_head="0071_publication_change", extra_migrations=extra,
+        monkeypatch, tmp_path, database_head="0072_publication_change", extra_migrations=extra,
     )
 
     with pytest.raises(compatibility.PublicationWorkerCompatibilityError, match="exact pinned migration head"):

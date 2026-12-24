@@ -29,7 +29,8 @@ from salience.base.timetable import dollars
 from salience.studio.production import Change, ChangeRecord, Opening, Production, Shot, VideoSettings
 
 NO_TOOLS_ANY_MORE = (
-    "This installation has no tools to make videos any more. Set them up again and resume the cycle, or end it."
+    "This installation has no tools to make videos any more. Set them up and start it again, and the cycle goes on by "
+    "itself. Or end the cycle."
 )
 PLAN_LOST = (
     "The plan of this video cannot be read any more. Change the video to have it planned again, or end the cycle."

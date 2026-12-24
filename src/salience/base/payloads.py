@@ -92,6 +92,15 @@ class PendingChange(TypedDict):
     state_before: str  # what the cycle goes back to when the change turns out to be impossible
 
 
+class Parked(TypedDict):
+    """The cycle was put aside because it could not even be looked at. It goes back to exactly what it was."""
+
+    state: Literal["running", "waiting"]  # what the cycle goes back to
+    tries: int
+    since: str  # ISO time
+    looked_at: str | None  # ISO time of the last try
+
+
 class CycleData(TypedDict, total=False):
     """What a cycle remembers between steps: the cycle's stored `data`. Every key may be missing.
 
@@ -99,6 +108,13 @@ class CycleData(TypedDict, total=False):
     """
 
     attempts: dict[str, int]  # resumes used, per stage
+    auto_tries: dict[str, int]  # tries that were made by itself, per stage, until the stage is left
+    tries_before: dict[str, int]  # those from before the owner resumed, which the keys of new runs still count
+    failing_since: str  # ISO time of the first failure of this stage that passes by itself
+    held_part: str  # what has to be set up before it goes on
+    told_setup: str  # what the owner was told to set up, so that they are told once
+    parked: Parked
+    reminded: str  # the request that its owner was reminded of
     research_job_id: str
     plan_job_id: str  # the run that planned the video; what it planned is what a yes covers
     creative_job_id: str

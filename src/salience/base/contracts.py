@@ -1,7 +1,7 @@
 import hashlib
 import json
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, Literal, Self
 from uuid import UUID
@@ -9,7 +9,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from salience.base.payloads import CycleData, Detail, Subject
-from salience.base.timetable import Timetable
+from salience.base.timetable import StartResult, Timetable
 from salience.intelligence.video_intent import VideoIntent
 from salience.posting.contracts import WhoCanSee
 from salience.studio.contracts import Name
@@ -27,8 +27,12 @@ STAGES: tuple[Stage, ...] = (
     "publish_gate",
     "publication",
 )
-CycleState = Literal["running", "waiting", "completed", "ended_at_ceiling", "held", "rejected", "stopped", "failed"]
-TERMINAL_STATES = frozenset({"completed", "ended_at_ceiling", "rejected", "stopped", "failed"})
+CycleState = Literal[
+    "running", "waiting", "completed", "ended_at_ceiling", "ended_empty", "held", "rejected", "stopped", "failed"
+]
+TERMINAL_STATES = frozenset({"completed", "ended_at_ceiling", "ended_empty", "rejected", "stopped", "failed"})
+# Why a step cannot go on, which decides what happens next: see `holds`.
+Cause = Literal["passing", "needs_setup", "needs_owner", "nothing_to_do"]
 ApproverKind = Literal["person", "auto"]
 ApprovalStatus = Literal["pending", "approved", "rejected", "expired", "cancelled"]
 
@@ -101,6 +105,11 @@ class GoalFields(BaseModel):
     # How the video is wanted. None is every default; it counts only on a stack with tools that make videos.
     video: VideoSettings | None = None
     places: tuple[PlaceWish, ...] = Field(default=(), max_length=20)
+    # A timetable: `1h` to `720h` or `1d` to `31d`, with days also a time of day such as `09:00`.
+    every: str | None = None
+    at: str | None = None
+    time_zone: str | None = Field(default=None, max_length=100)  # None is UTC
+    month_limit_micros: int | None = Field(default=None, ge=0)  # for all cycles that the timetable starts in a month
 
     _ids_are_uuids = field_validator("workspace_id", "content_program_id", "creative_budget_id")(_uuid_string)
 
@@ -189,11 +198,24 @@ class Actor:
 
 
 @dataclass(frozen=True)
+class PastStart:
+    """One time at which a goal's timetable was to start a cycle, and what became of it."""
+
+    due_at: datetime
+    result: StartResult
+    says: str  # why no cycle was started; empty when one was
+    cycle_id: str | None = None
+
+
+@dataclass(frozen=True)
 class Goal:
     goal_id: str
     spec: GoalSpec
     stopped: bool
     revision: int
+    next_start_at: datetime | None = None  # None without a timetable, and while it is paused or the goal stopped
+    timetable_paused_reason: str | None = None
+    last_starts: tuple[PastStart, ...] = ()  # oldest first
 
 
 @dataclass(frozen=True)
@@ -205,6 +227,13 @@ class Cycle:
     data: CycleData
     revision: int
     pending_approval_id: str | None = None
+    hold_cause: Cause | None = None  # only while it is held
+    retry_at: datetime | None = None  # when a held cycle is looked at again by itself
+
+
+def only_when_held(cycle: Cycle) -> Cycle:
+    """The cycle as it is kept: one that is not held has no cause and no time to be tried again."""
+    return cycle if cycle.state == "held" else replace(cycle, hold_cause=None, retry_at=None)
 
 
 @dataclass(frozen=True)
