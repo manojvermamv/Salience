@@ -8,7 +8,7 @@ from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 import hashlib
 import json
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from salience.intelligence.contracts import ClaimInput
 from salience.research import relative_time
@@ -310,17 +310,39 @@ def checked_by_person(reviewed_by: str | None) -> bool:
     return reviewed_by is not None and reviewed_by.startswith(("owner", "reviewer:"))
 
 
-def usable_status(status: str, provenance: object) -> str:
-    """The claim's status as a brief may use it. One that was kept without a person counts as unchecked once a later
-    cycle found an article close to it that nobody could compare with it, or no date for its own."""
-    if status != "verified" or not isinstance(provenance, dict):
-        return status
-    proof = provenance.get("proof")
-    is_marked = isinstance(proof, dict) and (
-        proof.get("partly_compared") is True
-        or (proof.get("label") in ("one_source", "confirmed") and "published_at" in proof and not _published(proof))
+WhyNot = Literal["turned_down", "disputed", "unchecked"]
+
+
+def is_disputed(status: str, label: object) -> bool:
+    """Whether a source contradicts the claim."""
+    return status == "contradicted" or label == "disputed"
+
+
+def why_not_said(status: str, provenance: object, *, told_as_disputed: bool | None = None) -> WhyNot | None:
+    """The one answer to "may this claim still be said?", from what is stored of it now. None: it may.
+
+    `turned_down`: a person said no, and that is final. `disputed`: a source contradicts it. It may be said all the same
+    where the words say so: `told_as_disputed` is whether they do, and None that there are no words yet, so that it will
+    be told as it is. `unchecked`: nobody compared it with other sources, or a later cycle found an article close to it
+    that nobody could compare with it, or no date for its own; and no person kept it.
+    """
+    known = provenance if isinstance(provenance, dict) else {}
+    proof = known.get("proof")
+    label = proof.get("label") if isinstance(proof, dict) else None
+    if status == "rejected":
+        return "turned_down"
+    if is_disputed(status, label):
+        return None if told_as_disputed or (told_as_disputed is None and status == "verified") else "disputed"
+    if status != "verified":
+        return "unchecked"
+    if checked_by_person(known.get("reviewed_by")) or not isinstance(proof, dict):
+        return None
+    is_marked = (
+        label == "not_checked"
+        or proof.get("partly_compared") is True
+        or (label in ("one_source", "confirmed") and "published_at" in proof and not _published(proof))
     )
-    return "unverified" if is_marked and not checked_by_person(provenance.get("reviewed_by")) else status
+    return "unchecked" if is_marked else None
 
 
 def claim_source(provenance: Mapping[str, Any], language: str = "") -> dict[str, str]:

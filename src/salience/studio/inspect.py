@@ -32,7 +32,7 @@ from salience.studio.finish import NOTE, Assembly, assembled, current_render, ed
 from salience.studio.hearing import Heard, beyond, compared
 from salience.studio.jobs import cut_to_a_sentence, part_name
 from salience.studio.lettering import DRAWN
-from salience.studio.line_checks import answered_for
+from salience.studio.line_checks import answered_for, doubts
 from salience.studio.orders import put_off
 from salience.studio.pieces import shared_out
 from salience.studio.production import (
@@ -100,6 +100,11 @@ async def inspect(step: Step) -> Render:
     render = await current_render(step, assembly)
     if render is None:
         raise Held("The video was changed after it was put together, so there is no file of it to look at.")
+    changes, stored = await step.store.changes(step.production_id), await step.bench.claims.under(assembly.video)
+    gone = doubts(assembly.video, changes, stored, a_person_decides=step.a_person_decides)
+    if gone:
+        # A claim was turned down or contradicted while the video was made.
+        raise Held(" ".join(one.says for one in gone))
     taken = await accepted(step)
     if taken is not None and taken[0].file_sha256 == render.file_sha256 and taken[0].takes == assembly.ids:
         return await step.store.render_checked(render.render_id, as_taken(*taken))

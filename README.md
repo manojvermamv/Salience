@@ -1,6 +1,6 @@
 # Salience
 
-Salience researches content ideas, writes a brief and a creative plan, and prepares a publication package, one stage at a time through Temporal workflows. It runs in fixture mode only: external effects and real publication are disabled.
+Salience researches content ideas, writes a brief and a creative plan, and prepares a publication package, one stage at a time through Temporal workflows. As it is set up here, everything is a fixture: nothing is paid and nothing is posted. A stack that is given a paid tool (`STUDIO_TOOLS`) or an outside place (`POSTING_PLACES`) with its keys pays and posts for real, each time with a person's yes, given then or [ahead of time](docs/dev/base-contract.md#allowing-ahead-of-time). `SALIENCE_EFFECTS_ENABLED=false` holds neither back: it is about the older publication lane.
 
 ## Run it
 

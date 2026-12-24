@@ -110,6 +110,12 @@ def can_be_told_in(language: str) -> bool:
     return _plain(language) in _TOLD
 
 
+def is_told_as_disputed(text: str, language: str) -> bool:
+    """Whether a line says of itself that sources disagree."""
+    begins = _TOLD.get(_plain(language), _TOLD["en"])[1].partition("{text}")[0]
+    return text.startswith(begins)
+
+
 def in_english(language: str) -> bool:
     return _plain(language) == "en"
 

@@ -460,13 +460,17 @@ class PostgresStudioStore(_OneByOne, TakeSteps):
     async def changes(self, production_id: str) -> tuple[ChangeRecord, ...]:
         def work(connection: Conn) -> tuple[ChangeRecord, ...]:
             self._load(connection, production_id)
-            rows = connection.execute(
-                f"SELECT {_CHANGE_ROW} FROM base_production_changes WHERE production_id = %s ORDER BY revision",
-                (production_id,),
-            ).fetchall()
-            return tuple(_read(ChangeRecord, row) for row in rows)
+            return self._changes(connection, production_id)
 
         return await self._run(work)
+
+    @staticmethod
+    def _changes(connection: Conn, production_id: str) -> tuple[ChangeRecord, ...]:
+        rows = connection.execute(
+            f"SELECT {_CHANGE_ROW} FROM base_production_changes WHERE production_id = %s ORDER BY revision",
+            (production_id,),
+        ).fetchall()
+        return tuple(_read(ChangeRecord, row) for row in rows)
 
     # --- Takes
 

@@ -39,8 +39,9 @@ from salience.studio.writing import (
 )
 
 MOST_CLAIMS = 12  # that a writer takes at once
-_NOT_IN_THE_BRIEF = "It rests on a claim that is not one of the brief's checked claims."
+NOT_IN_THE_BRIEF = "It rests on a claim that is not one of the brief's checked claims."
 _UNSETTLED = "It is about something that is not settled"
+UNCHECKED = "It rests on a claim that is not checked by now as it has to be."
 _MORE = "It says more than its claims do: "
 
 
@@ -62,7 +63,7 @@ async def line_fault(
     """What is wrong with one line, as a sentence, or None. `claims` are all of the brief, and `line.claims` counts them
     from 1. `after` are those of the line that is spoken right before."""
     if not all(1 <= number <= len(claims) for number in line.claims):
-        return _NOT_IN_THE_BRIEF
+        return NOT_IN_THE_BRIEF
     mine = [claims[number - 1] for number in line.claims]
     own = own_words_needed(line.text, mine, claims, video.intent.language, after)
     if own:
@@ -216,7 +217,7 @@ def all_faults(
 ) -> list[Fault]:
     """Everything that is wrong with a line as far as it can be told without a model."""
     mine, language = of_line(line, claims), video.intent.language
-    found = [Fault(_NOT_IN_THE_BRIEF, _NOT_IN_THE_BRIEF)] if len(mine) < len(line.claim_ids) else []
+    found = [Fault(NOT_IN_THE_BRIEF, NOT_IN_THE_BRIEF)] if len(mine) < len(line.claim_ids) else []
     if own := own_words_needed(line.text, mine, claims, language, after):
         found.append(Fault(_not_settled(own), _UNSETTLED))
     if beside := beside_fault(line.text, mine, claims, language, after):
@@ -254,17 +255,23 @@ def _rests_on(line: Line, claims: Sequence[BriefClaim]) -> list[str]:
     return told
 
 
-_CANNOT_BE_SAID = "Line {} cannot be said as it was changed. "
+CHANGED = "Line {} cannot be said as it was changed."
+AS_IT_IS = "Line {} cannot be said any more as it is."
 _CONFIRM = " If you answer for these very words, confirm them: “content base video confirm-words VIDEO {}”."
 _NOBODY_THERE = " That somebody answers for these words counts only where a person decides, and here nobody does."
 
 
 def objects_to(
-    number: int, faults: Iterable[str], line: Line, claims: Sequence[BriefClaim], a_person_decides: bool
+    number: int,
+    faults: Iterable[str],
+    line: Line,
+    claims: Sequence[BriefClaim],
+    a_person_decides: bool,
+    begin: str = CHANGED,
 ) -> str:
     """All that is said against a person's line, what it rests on, and what they can do about it."""
     how = _CONFIRM.format(number) if a_person_decides else _NOBODY_THERE
-    return f"{_CANNOT_BE_SAID.format(number)}{' '.join([*faults, *_rests_on(line, claims)])}{how}"
+    return f"{begin.format(number)} {' '.join([*faults, *_rests_on(line, claims)])}{how}"
 
 
 def is_covered(line: Line, claims: Sequence[BriefClaim], faults: Iterable[Fault], shown: str) -> bool:

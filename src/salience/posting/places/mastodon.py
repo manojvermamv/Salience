@@ -11,7 +11,7 @@ import asyncio
 import hashlib
 import re
 from collections.abc import AsyncIterator, Callable, Mapping
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from datetime import UTC, date, datetime, timedelta
 from html import unescape
 from typing import IO, Literal
@@ -20,6 +20,7 @@ import httpx
 
 from salience.posting.contracts import (
     Limit,
+    NotAllowedNow,
     Notes,
     Numbers,
     PlaceBroken,
@@ -179,8 +180,21 @@ class Mastodon:
                 if isinstance(ready, Standing):
                     return ready
                 media = ready
+            try:
+                await notes.may_post()
+            except NotAllowedNow:
+                if not before:
+                    await self._drop(media, notes)
+                raise
+            if not before:
                 await notes.write("sent", self._clock().isoformat())  # from here on there can be a post
             return await self._post(post, key, media, notes, first=not before)
+
+    async def _drop(self, media: str, notes: Notes) -> None:
+        """Take back a video that no post was made of. A server that cannot do this clears it away after a while."""
+        await notes.write("media", "")
+        with suppress(PlaceBroken):
+            await self._signed("DELETE", f"/api/v1/media/{media}")
 
     async def _post(self, post: Post, key: str, media: str, notes: Notes, *, first: bool) -> Standing:
         try:

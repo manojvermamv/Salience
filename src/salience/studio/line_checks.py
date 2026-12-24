@@ -4,10 +4,17 @@ from __future__ import annotations
 
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from pathlib import Path
+from types import MappingProxyType
+from typing import Any, Literal, NamedTuple
 
+from salience.intelligence.claims import WhyNot, why_not_said
 from salience.studio.bench import Held, Step
+from salience.studio.claims import as_told
 from salience.studio.jobs import part_name
 from salience.studio.objections import (
+    AS_IT_IS,
+    UNCHECKED,
+    Fault,
     all_faults,
     beside_fault,
     is_covered,
@@ -22,6 +29,7 @@ from salience.studio.own_words import (
     LONGEST_LINE,
     BriefClaim,
     fronted,
+    is_told_as_disputed,
     month_left_out,
     own_words,
     source_left_out,
@@ -37,6 +45,9 @@ from salience.studio.production import (
     says_other_words,
 )
 
+_NOBODY_KNOWN: Mapping[str, str] = MappingProxyType({})
+_CHANGE = "Otherwise change the line with “content base video change”, and the video is made again."
+
 # --- The lines of a video
 
 
@@ -45,7 +56,20 @@ async def check_lines(step: Step, video: Production, claims: Sequence[BriefClaim
     and nobody answers for them, or when a chosen take says other words than its line."""
     changes = await step.store.changes(video.production_id)
     persons, confirmed = persons_lines(changes), confirmed_words(changes)
-    before, language = claims_before(video, {claim.claim_id: claim for claim in claims}), video.intent.language
+    stored = await step.bench.claims.under(video)
+    # What is only disputed or not checked is gone from the brief, and a person can still answer for words about it.
+    left = [
+        as_told(claim_id, claim, video.intent.language)
+        for claim_id, claim in stored.items()
+        if claim_id not in {one.claim_id for one in claims} and claim["verification_status"] != "rejected"
+    ]
+    doubted = {
+        one.number: one.says
+        for one in doubts(video, changes, stored, a_person_decides=step.a_person_decides)
+        if one.why != "missing"
+    }
+    known = [*claims, *left]
+    before, language = claims_before(video, {claim.claim_id: claim for claim in known}), video.intent.language
     takes = {take.take_id: take for take in await step.takes()}
     told: list[str] = []  # everything, so that a person hears of it once
     async with step.scratch() as folder:
@@ -57,14 +81,17 @@ async def check_lines(step: Step, video: Production, claims: Sequence[BriefClaim
                     "Choose another take, or change the line."
                 )
             after = before[line.line_id]
+            if number in doubted:
+                told.append(doubted[number])
+                continue
             if line.line_id in persons:
-                if says := await _against_a_persons(step, video, number, claims, after, confirmed, folder):
+                if says := await _against_a_persons(step, video, number, known, after, confirmed, folder):
                     told.append(says)
                 continue
-            if not {*line.claim_ids} <= {claim.claim_id for claim in claims}:
-                told.append(f"Line {number} rests on a claim that is not one of the brief's checked claims.")
+            mine = of_line(line, known)
+            if len(mine) < len(line.claim_ids):
+                told.append(_missing(number))
                 continue
-            mine = of_line(line, claims)
             if own_words_needed(line.text, mine, claims, language, after):
                 told.append(f"What line {number} tells is not settled any more, so plan the video again.")
             elif _leaves_out(line.text, mine, language, after) or beside_fault(
@@ -73,6 +100,70 @@ async def check_lines(step: Step, video: Production, claims: Sequence[BriefClaim
                 told.append(f"What line {number} tells cannot be said like that any more, so plan the video again.")
     if told:
         raise Held(" ".join(told))
+
+
+def _missing(number: int) -> str:
+    return f"Line {number} rests on a claim that is not one of the brief's checked claims."
+
+
+class Doubt(NamedTuple):
+    """A line that may not be said any more, because of what became of a claim that it rests on."""
+
+    number: int
+    why: WhyNot | Literal["missing"]
+    claim: str  # its text
+    says: str  # what is wrong, and what a person can do about it
+
+
+def doubts(
+    video: Production,
+    changes: Iterable[ChangeRecord],
+    stored: Mapping[str, Mapping[str, Any]],
+    *,
+    a_person_decides: bool,
+    who: Mapping[str, str] = _NOBODY_KNOWN,
+) -> tuple[Doubt, ...]:
+    """The lines of a video that may not be said any more, as the claims are that they rest on now.
+
+    Asked before the lines are spoken, when the finished video is checked, and before each post. `who` says who turned a
+    claim down. A person can answer for words about a claim that is disputed or not checked, when they were told so, and
+    never for one that a person turned down.
+    """
+    language, confirmed = video.intent.language, confirmed_words(changes)
+    known = {claim_id: as_told(claim_id, claim, language) for claim_id, claim in stored.items()}
+    before, found = claims_before(video, known), list[Doubt]()
+    for number, line in enumerate(video.lines, 1):
+        is_told = is_told_as_disputed(line.text, language)
+        whys = {
+            claim_id: why_not_said(
+                stored[claim_id]["verification_status"], stored[claim_id].get("provenance"), told_as_disputed=is_told
+            )
+            for claim_id in line.claim_ids
+            if claim_id in stored
+        }
+        down = next((claim_id for claim_id, why in whys.items() if why == "turned_down"), None)
+        if down is not None:
+            claim = known[down].text
+            says = f"Line {number} says “{claim.rstrip('.')}”. {who.get(down, 'A person')} turned this down, and that is final. {_CHANGE.replace('Otherwise change', 'Change')}"
+            found.append(Doubt(number, "turned_down", claim, says))
+            continue
+        if len(whys) < len(line.claim_ids):
+            found.append(Doubt(number, "missing", "", _missing(number)))
+            continue
+        doubtful = {claim_id: why for claim_id, why in whys.items() if why is not None}
+        if not doubtful:
+            continue
+        claims = tuple(known.values())
+        faults = all_faults(video, line, claims, before[line.line_id])
+        if "unchecked" in doubtful.values():
+            faults = [Fault(UNCHECKED, UNCHECKED), *faults]
+        shown = confirmed.get((line.line_id, line.text))
+        if shown is not None and a_person_decides and is_covered(line, claims, faults, shown):
+            continue
+        first, why = next(iter(doubtful.items()))
+        says = objects_to(number, [fault.says for fault in faults], line, claims, a_person_decides, AS_IT_IS)
+        found.append(Doubt(number, why, known[first].text, f"{says} {_CHANGE}"))
+    return tuple(found)
 
 
 async def _against_a_persons(

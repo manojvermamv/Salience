@@ -19,7 +19,7 @@ from salience.studio.bench import Held, Step, Trouble
 from salience.studio.contracts import Character, Check, Job, MadeFile, Source
 from salience.studio.edit.editlist import Frame
 from salience.studio.finish import assembled
-from salience.studio.inspect import notes, why_not_ready
+from salience.studio.inspect import inspect, notes, why_not_ready
 from salience.studio.shoot import may_be_taken
 from salience.studio.lettering import Shown, drawn_in, letter
 from salience.studio.maker import Maker
@@ -812,3 +812,22 @@ def test_the_notes_are_what_did_not_stop_the_video() -> None:
     told = ("made_as_planned", "no_foreign_lettering", "is_filmed", "edited")
     assert notes(video, found) == [f"{name} is told." for name in told]
 
+
+
+def test_a_claim_that_fell_while_the_video_was_made_is_seen_by_its_last_check(finished: World) -> None:
+    async def look() -> None:
+        given = finished.maker.bench.claims
+        before = await given.under(await finished.step.video())
+        (first, claim), *_ = before.items()
+
+        async def under(_: Any) -> Any:
+            return {**before, first: {**claim, "verification_status": "rejected"}}
+
+        given.under = under  # type: ignore[method-assign]
+        try:
+            with pytest.raises(Held, match="that is final"):
+                await inspect(finished.step)
+        finally:
+            del given.under  # type: ignore[attr-defined]
+
+    asyncio.run(look())

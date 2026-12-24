@@ -172,6 +172,11 @@ class BaseStore(Protocol):
     async def rejected_claim_ids(self, approval_id: str) -> list[str]:
         """Claim ids a person rejected while resolving this approval, sorted."""
         ...
+
+    async def who_turned_down(self, claim_ids: Sequence[str]) -> dict[str, str]:
+        """Who said no to each of these claims, as far as it is known, such as `owner`."""
+        ...
+
     async def escalate_approval(self, approval_id: str) -> Approval: ...
     async def list_due_approvals(self, now: datetime) -> list[Approval]: ...
     async def was_recorded(self, workspace_id: str) -> bool:
@@ -195,6 +200,13 @@ class EvidencePort(Protocol):
     ) -> list[ClaimRecord]:
         """The named claims of the program as stored now, oldest first; unknown ids and other programs' drop."""
         ...
+
+    async def stored_claims(
+        self, workspace_id: str, content_program_id: str, claim_ids: Sequence[str]
+    ) -> dict[str, dict[str, Any]]:
+        """The same claims with all that is stored of each: `text`, `verification_status` and `provenance`."""
+        ...
+
     async def verify_claims(
         self, workspace_id: str, content_program_id: str, claim_ids: Sequence[str], reviewed_by: str
     ) -> int: ...
@@ -449,6 +461,14 @@ class InMemoryBaseStore:
     async def rejected_claim_ids(self, approval_id: str) -> list[str]:
         return sorted(self._claim_rejections.get(approval_id, ()))
 
+    async def who_turned_down(self, claim_ids: Sequence[str]) -> dict[str, str]:
+        return {
+            claim_id: self._approvals[approval_id].decided_by or ""
+            for approval_id, down in self._claim_rejections.items()
+            for claim_id in down
+            if claim_id in claim_ids and self._approvals[approval_id].decided_by
+        }
+
     async def escalate_approval(self, approval_id: str) -> Approval:
         approval = await self.get_approval(approval_id)
         if approval.status != "pending":
@@ -547,6 +567,22 @@ class InMemoryEvidence:
             for claim_id, c in self._claims.items()
             if claim_id in named and self._owned(workspace_id, content_program_id, claim_id)
         ]
+
+    async def stored_claims(
+        self, workspace_id: str, content_program_id: str, claim_ids: Sequence[str]
+    ) -> dict[str, dict[str, Any]]:
+        return {
+            claim_id: {
+                "text": self._claims[claim_id]["text"],
+                "verification_status": self._status(claim_id),
+                "provenance": {
+                    "reviewed_by": self.reviewed_by.get(claim_id),
+                    **({"proof": self._claims[claim_id]["proof"]} if self._claims[claim_id]["proof"] else {}),
+                },
+            }
+            for claim_id in claim_ids
+            if self._owned(workspace_id, content_program_id, claim_id)
+        }
 
     def _status(self, claim_id: str) -> str:
         if claim_id in self.rejected:

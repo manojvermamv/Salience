@@ -10,7 +10,7 @@ from urllib.parse import parse_qs
 
 import pytest
 
-from salience.posting.contracts import PlaceBroken, Post, Standing
+from salience.posting.contracts import NotAllowedNow, PlaceBroken, Post, Standing
 from salience.posting.places import BUILT_IN
 from salience.posting.places.mastodon import Mastodon
 from salience.posting.places.mastodon_text import characters, may_name_someone
@@ -743,3 +743,15 @@ async def test_requests_say_nothing_about_who_runs_this(service: MastodonStandIn
         assert asked.headers["user-agent"] == "MediaPoster/1.0"
         assert "cookie" not in asked.headers
         assert b"salience" not in (str(asked.headers) + str(asked.query)).lower().encode() + asked.body.lower()
+
+
+@pytest.mark.asyncio
+async def test_told_no_before_the_post_it_makes_none_and_takes_the_video_back(
+    service: MastodonStandIn, place: Mastodon, post: Post
+) -> None:
+    notes = KeptNotes()
+    notes.no = NotAllowedNow(is_over=True)
+    with pytest.raises(NotAllowedNow) as no:
+        await place.send(post, "one", notes)
+    assert (no.value.may_have_sent, service.media, notes.asked) == (False, {}, 1)
+    assert "POST /api/v1/statuses" not in writes(service)

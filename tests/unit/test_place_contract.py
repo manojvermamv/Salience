@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from salience.posting.contracts import Notes, Numbers, PlaceBroken, Post, Standing, Usable
+from salience.posting.contracts import NotAllowedNow, Notes, Numbers, PlaceBroken, Post, Standing, Usable
 from support.place_contract import CannotStage, check_place
 from support.places import (
     ACCOUNT,
@@ -113,6 +113,7 @@ class NotesTooLate(PaperPlace):
         except PaperDown:
             raise PlaceBroken("Paper cannot be reached.") from None
         try:
+            await notes.may_post()
             return self._standing(self.service.publish(self.token, post.title, draft=draft))
         except PaperDown:
             raise PlaceBroken("Paper stopped answering.", may_have_sent=True) from None
@@ -137,8 +138,23 @@ class HidesThatItMayHaveSent(PaperPlace):
     async def send(self, post: Post, key: str, notes: Notes) -> Standing:
         try:
             return await super().send(post, key, notes)
+        except NotAllowedNow:
+            raise
         except PlaceBroken as broken:
             raise PlaceBroken(str(broken)) from None
+
+
+class NeverAsksAtTheEnd(PaperPlace):
+    async def send(self, post: Post, key: str, notes: Notes) -> Standing:
+        kept = notes
+
+        class Deaf:
+            read, write = kept.read, kept.write
+
+            async def may_post(self) -> None:
+                await kept.read()
+
+        return await super().send(post, key, Deaf())
 
 
 class LetsErrorsOut(PaperPlace):
@@ -201,6 +217,7 @@ class AdoptsOnceItHasBegun(PaperPlace):
 
     async def send(self, post: Post, key: str, notes: Notes) -> Standing:
         alike = self.service.titled(self.token, post.title) if "begun" in await notes.read() else []
+        await notes.may_post()
         await notes.write("begun", "yes")
         try:
             return self._standing(alike[0] if alike else self.service.publish(self.token, post.title))
@@ -269,6 +286,7 @@ class KnowsNoAddress(PaperPlace):
         (KnowsOneAccount, "another account"),
         (CallsAnOutageNotThere, "could not be asked"),
         (HidesThatItMayHaveSent, "may_have_sent"),
+        (NeverAsksAtTheEnd, "a stop cannot reach it"),
         (LetsErrorsOut, "PaperDown"),
         (BelievesItRemoved, "still there"),
         (CallsUnknownNumbersZero, "views"),

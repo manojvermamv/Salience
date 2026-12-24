@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any, Protocol
 
-from salience.intelligence.claims import checked_by_person, claim_source, usable_status
+from salience.intelligence.claims import claim_source, is_disputed, why_not_said
 from salience.studio.bench import Held
 from salience.studio.own_words import LONGEST_LINE, BriefClaim, brief_claim
 from salience.studio.production import Production
@@ -30,30 +30,28 @@ class StoredClaims:
         self._briefs = briefs
 
     async def of(self, video: Production) -> tuple[BriefClaim, ...]:
+        claim_ids, found = await self._of_brief(video)
+        return tuple(
+            as_told(claim_id, found[claim_id], video.intent.language)
+            for claim_id in claim_ids
+            if claim_id in found
+            and why_not_said(found[claim_id]["verification_status"], found[claim_id].get("provenance")) is None
+            and 0 < len(found[claim_id]["text"].strip()) <= LONGEST_LINE
+        )
+
+    async def under(self, video: Production) -> dict[str, dict[str, Any]]:
+        used = {claim_id for line in video.lines for claim_id in line.claim_ids}
+        return {claim_id: claim for claim_id, claim in (await self._of_brief(video))[1].items() if claim_id in used}
+
+    async def _of_brief(self, video: Production) -> tuple[list[str], dict[str, dict[str, Any]]]:
         where = {"workspace_id": video.workspace_id, "program_id": video.content_program_id}
         try:
             brief = await self._briefs.exact_content_brief(brief_id=video.brief_id, **where)
         except KeyError:
             raise Held("The brief of this video is not in its program any more.") from None
         claim_ids = [str(claim_id) for claim_id in brief["claim_ids"]]
-        found = {claim["id"]: claim for claim in await self._briefs.claims_by_ids(claim_ids=claim_ids, **where)}
-        return tuple(
-            _told(claim_id, found[claim_id], video.intent.language)
-            for claim_id in claim_ids
-            if claim_id in found
-            and _may_be_told(found[claim_id])
-            and 0 < len(found[claim_id]["text"].strip()) <= LONGEST_LINE
-        )
-
-
-def _may_be_told(claim: Mapping[str, Any]) -> bool:
-    """By the rule for briefs, and what nobody compared with other sources only when a person kept it."""
-    provenance = claim.get("provenance")
-    if usable_status(claim["verification_status"], provenance) != "verified":
-        return False
-    return _is_compared(provenance) or (
-        isinstance(provenance, dict) and checked_by_person(provenance.get("reviewed_by"))
-    )
+        found = await self._briefs.claims_by_ids(claim_ids=claim_ids, **where)
+        return claim_ids, {claim["id"]: claim for claim in found}
 
 
 def _is_compared(provenance: object) -> bool:
@@ -61,7 +59,7 @@ def _is_compared(provenance: object) -> bool:
     return not (isinstance(proof, dict) and proof.get("label") == "not_checked")
 
 
-def _told(claim_id: str, claim: Mapping[str, Any], language: str) -> BriefClaim:
+def as_told(claim_id: str, claim: Mapping[str, Any], language: str) -> BriefClaim:
     """A claim that independent sources confirm is told without a source, and so is one whose proof names nobody or
     cannot be read: a person let those through. One that sources disagree about is told as such."""
     provenance = claim.get("provenance")
@@ -79,7 +77,7 @@ def _told(claim_id: str, claim: Mapping[str, Any], language: str) -> BriefClaim:
         said_by=spoken,
         said_at=name if name != spoken else "",
         said_when=told.get("said_when", "")[:60],
-        is_disputed=label == "disputed",
+        is_disputed=is_disputed(claim["verification_status"], label),
         blames=isinstance(proof, dict) and proof.get("blames") is True,
         is_compared=_is_compared(provenance),
     )

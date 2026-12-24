@@ -102,6 +102,7 @@ class VideoPipeline(FakePipeline):
         }
         state = answer.pop("state", "succeeded")
         if phase == "plan":
+            self._keep_claims(video)
             if not video.lines:
                 script = {"lines": self.lines, "shots": self.shots, "headline": self.headline}
                 video = await self.videos.save(video.model_copy(update=script))
@@ -115,6 +116,15 @@ class VideoPipeline(FakePipeline):
         run = replace(self._creative_runs[job_id], state=state, output=output | answer)
         self._creative_runs[job_id] = run
         return run
+
+    def _keep_claims(self, video: Production) -> None:
+        """The claims that the lines rest on are in the program, and were kept by a check, as real ones are."""
+        for claim_id in {one for line in self.lines for one in line.claim_ids} - set(self.evidence._claims):
+            self.evidence._claims[claim_id] = {
+                "workspace_id": video.workspace_id, "program_id": video.content_program_id, "claim_id": claim_id,
+                "text": "This arm learned to weld in 40 hours.", "supporting": 1, "contradicting": 0, "proof": None,
+            }
+            self.evidence.verified.add(claim_id)
 
     def findings(self, video: Production) -> tuple[Check, ...]:
         """What looking at the finished file found: all is well, but for what `failed` names."""

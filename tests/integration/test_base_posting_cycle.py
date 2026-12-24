@@ -17,9 +17,11 @@ import httpx
 import psycopg
 import pytest
 from fastapi import FastAPI
+from psycopg.types.json import Jsonb
 
 from salience.api.routes.watch import watch_router
 from salience.base.contracts import Actor, Approval, Cycle, GoalSpec
+from salience.base.postgres import PostgresEvidence
 from salience.base.runtime import BaseRuntime, posting_loop, postgres_runtime, run_forever
 from salience.base.store import Conflict, InMemoryEvidence, utcnow
 from salience.base.studio import Studio, ToolBoard
@@ -28,8 +30,8 @@ from salience.posting.ledger import Row
 from salience.posting.places.own_page import OwnPage
 from salience.posting.postgres import TABLES
 from salience.studio.files import StudioFiles
+from salience.studio.postgres import PostgresStudioStore
 from salience.studio.production import Line, RedoShot
-from salience.studio.store import InMemoryStudioStore
 from salience.workflows.persistence import CanonicalJobStore
 from support.places import LIVE, NOT_THERE, ScriptedPlace, refused
 from support.posting_pipeline import CLAIM, SOURCE, PostingPipeline, proof
@@ -106,14 +108,42 @@ async def test_an_unattended_goal_ends_with_its_video_on_the_own_page(tmp_path: 
 # --- Without Temporal: only what posting and the base have in the database
 
 
+class BothClaims(InMemoryEvidence):
+    """The claims that the stand-in research finds, also in the database, where the ledger looks at them."""
+
+    def keep(self, claim_id: str) -> None:
+        claim = self._claims[claim_id]
+        with psycopg.connect(DATABASE_URL) as connection:
+            connection.execute(
+                """
+                INSERT INTO claims (id, workspace_id, content_program_id, fingerprint, claim_text, provenance)
+                VALUES (%s, %s, %s, %s, %s, %s)
+                """,
+                (claim_id, claim["workspace_id"], claim["program_id"], uuid4().hex, claim["text"],
+                 Jsonb({"proof": claim["proof"]})),
+            )
+
+    async def stored_claims(self, *args: Any) -> Any:
+        return await PostgresEvidence(DATABASE_URL).stored_claims(*args)
+
+    async def verify_claims(self, *args: Any) -> int:
+        await PostgresEvidence(DATABASE_URL).verify_claims(*args)
+        return await super().verify_claims(*args)
+
+    async def reject_claims(self, *args: Any) -> int:
+        await PostgresEvidence(DATABASE_URL).reject_claims(*args)
+        return await super().reject_claims(*args)
+
+
 class Installation:
     """One database, one studio's folder and one own page, and as many programs over them as a test starts."""
 
     def __init__(self, folder: Path, workspace: str, program: str) -> None:
         self.folder, self.workspace, self.program = folder, workspace, program
-        self.evidence = InMemoryEvidence()
-        claim = self.evidence.add(workspace, program, CLAIM, supporting=1, proof=proof())
-        self.videos, self.files = InMemoryStudioStore(), StudioFiles(folder / "files")
+        self.evidence = BothClaims()
+        claim = self.claim = self.evidence.add(workspace, program, CLAIM, supporting=1, proof=proof())
+        self.evidence.keep(claim)
+        self.videos, self.files = PostgresStudioStore(DATABASE_URL), StudioFiles(folder / "files")
         self.pipeline = PostingPipeline(self.evidence, self.videos, self.files, folder)
         self.pipeline.register(workspace, program, "Robots that weld")
         self.pipeline.stable_claims.add(claim)
@@ -127,9 +157,10 @@ class Installation:
             self.pipeline, DATABASE_URL, studio=Studio(self.videos, self.files, ToolBoard(self.folder / "t.json")),
             places=self.places,
         )
-        # The claims are made up here, and not in the database.
-        for one in (runtime.orchestrator, runtime.approvals, runtime.posting):
-            one._evidence = self.evidence  # type: ignore[union-attr]
+        # The stand-in research knows only its own claims. The database has the same ones.
+        assert runtime.posting is not None and runtime.posting._said is not None
+        for one in (runtime.orchestrator, runtime.approvals, runtime.posting, runtime.posting._said):
+            one._evidence = self.evidence  # type: ignore[attr-defined]
         return runtime
 
     async def start(self, runtime: BaseRuntime, *places: Any, mode: Any = "autonomous") -> Cycle:
@@ -450,3 +481,75 @@ async def test_a_post_that_a_later_yes_does_not_name_is_asked_about(installation
 
         await until(is_live)
     assert place.count("send") == 2
+
+
+# --- What may not be said any more, and a stop at the last moment
+
+
+async def test_a_claim_that_is_turned_down_stops_a_planned_post_in_the_database_itself(installation: Installation) -> None:
+    runtime = installation.program_starts()
+    assert runtime.posting is not None
+    cycle = await installation.start(runtime)
+    (row,) = await rows(runtime, cycle)
+    ledger = runtime.posting.ledger
+    assert row.state == "planned" and await ledger.may_be_sent(row)
+    lent = await ledger.take(row.row_id, 60)
+    assert lent is not None
+    # The no comes after the row was lent, and is seen by the step that begins the send.
+    await installation.evidence.reject_claims(installation.workspace, installation.program, [installation.claim])
+    assert await ledger.start(replace(lent, state="sending"), 60) is None
+    async with beside(run_forever(runtime, 0.05), posting_loop(runtime.posting, 0.05)):
+        await until(lambda: _is(runtime, cycle, "held"))
+        await asyncio.sleep(0.3)
+    assert "turned this down" in (await runtime.store.list_events(cycle.cycle_id))[-1].summary
+    assert installation.pages() == [] and [one.state for one in await rows(runtime, cycle)] == ["planned"]
+
+
+async def _is(runtime: BaseRuntime, cycle: Cycle, wanted: str) -> bool:
+    return await state(runtime, cycle) == wanted
+
+
+async def test_who_said_no_is_told_for_a_post_that_is_there(installation: Installation) -> None:
+    runtime = installation.program_starts()
+    assert runtime.posting is not None
+    cycle = await installation.start(runtime)
+    async with beside(run_forever(runtime, 0.05), posting_loop(runtime.posting, 0.05)):
+        await until(lambda: _is(runtime, cycle, "completed"))
+    # Another goal of the program asks about the claim, and a person says no to it.
+    other = await installation.start(runtime, mode="approval")
+    request = await runtime.store.get_approval(other.pending_approval_id or "")
+    await runtime.approvals.decide(
+        request.approval_id, actor=OWNER, action="reject", reason="This is false.",
+        subject_sha256=request.subject_sha256, rejected_claim_ids=[installation.claim],
+    )
+    for _ in range(2):  # told once
+        await runtime.posting.tell_of_claims()
+    told = [
+        one.summary for one in await runtime.store.list_notifications() if one.workspace_id == installation.workspace
+    ]
+    (says,) = [one for one in told if "may not be said any more" in one]
+    assert "The owner turned this down" in says and "content base post take-down" in says
+    assert len(installation.pages()) == 1
+
+
+async def test_a_stop_during_an_upload_is_seen_by_the_ledger_before_the_post_is_made(installation: Installation) -> None:
+    begun, go_on = asyncio.Event(), asyncio.Event()
+
+    class Uploads(ScriptedPlace):
+        async def send(self, post: Any, key: str, notes: Any) -> Any:
+            begun.set()
+            await go_on.wait()
+            return await super().send(post, key, notes)
+
+    paper = installation.places["paper"] = Uploads()
+    runtime = installation.program_starts()
+    assert runtime.posting is not None
+    cycle = await allowed(runtime, await installation.start(runtime, {"place_id": "paper"}, mode="approval"))
+    sending = asyncio.create_task(runtime.posting.sender.send_due())
+    await begun.wait()
+    await runtime.panic.stop_all(installation.workspace, OWNER, "Trying the stop")
+    go_on.set()
+    await sending
+    (row,) = await rows(runtime, cycle)
+    assert paper.count("send") == 0 and row.state == "cancelled" and "on its way" in (row.reason or "")
+    assert (await runtime.panic.status(installation.workspace)).all_quiet

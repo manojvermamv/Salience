@@ -13,7 +13,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from salience.base import postgres as base
-from salience.base.contracts import TERMINAL_STATES, read_spec
+from salience.base.contracts import TERMINAL_STATES, GoalSpec, read_spec
 from salience.base.postgres import Conn, _lookup, _Postgres, _required, _uuid_or_none
 from salience.base.postgres_append import note
 from salience.base.record import Note
@@ -171,8 +171,12 @@ def _leave(connection: Conn, goal_id: str, cycle_id: str, *, wait: bool = False)
     return leave_to_send(goal["stopped"], cycle["state"], cycle["stage"])
 
 
-def _leave_for(connection: Conn, row: Row, allows: Allows | None) -> Leave:
-    """As `_leave` with `wait`, and whether the yes covers this post now. Whoever changes the goal's mode waits until
+# Whether what a video says may still be said, by its id, in the transaction that asks.
+StandsIn = Callable[[Conn, GoalSpec, str], bool]
+
+
+def _leave_for(connection: Conn, row: Row, allows: Allows | None, stands: StandsIn | None) -> Leave:
+    """As `_leave` with `wait`, and whether the yes covers this post now and all that its video says may still be said. Whoever changes the goal's mode waits until
     this step is done, or was there first and is seen."""
     leave = _leave(connection, row.goal_id, row.cycle_id, wait=True)
     if leave != "open" or allows is None:
@@ -180,13 +184,21 @@ def _leave_for(connection: Conn, row: Row, allows: Allows | None) -> Leave:
     goal = _required(connection.execute("SELECT spec FROM base_goals WHERE id = %s", (row.goal_id,)).fetchone())
     cycle = _required(
         connection.execute(
-            "SELECT data->>'publish_approval_id' AS approval_id FROM base_cycles WHERE id = %s", (row.cycle_id,)
+            """
+            SELECT data->>'publish_approval_id' AS approval_id, data->>'production_id' AS production_id
+            FROM base_cycles WHERE id = %s
+            """,
+            (row.cycle_id,),
         ).fetchone()
     )
     approval = None
     if cycle["approval_id"]:
         approval = base.PostgresBaseStore._load_approval(connection, cycle["approval_id"])
-    return "open" if allows(read_spec(goal["spec"]), approval, row) else "not_yet"
+    spec = read_spec(goal["spec"])
+    if not allows(spec, approval, row):
+        return "not_yet"
+    is_unfit = stands is not None and cycle["production_id"] and not stands(connection, spec, cycle["production_id"])
+    return "not_yet" if is_unfit else "open"
 
 
 def _tell_the_record(connection: Conn, row: Row, who: str, kind: str = "public_outcome") -> None:
@@ -210,11 +222,17 @@ class PostgresLedger(_Postgres):
     """`clock` is only for tests. Without one, loans are timed by the database's clock, which all workers share."""
 
     def __init__(
-        self, database_url: str, clock: Callable[[], datetime] | None = None, *, allows: Allows | None = None
+        self,
+        database_url: str,
+        clock: Callable[[], datetime] | None = None,
+        *,
+        allows: Allows | None = None,
+        stands: StandsIn | None = None,
     ) -> None:
         super().__init__(database_url)
         self._clock = clock
         self._allows = allows
+        self._stands = stands
 
     def _connect(self) -> Conn:
         # A database that takes the call and says nothing would otherwise be waited for without end.
@@ -366,7 +384,7 @@ class PostgresLedger(_Postgres):
         return await self._run(lambda connection: _leave(connection, goal, cycle)) == "over"
 
     async def may_be_sent(self, row: Row) -> bool:
-        return await self._run(lambda connection: _leave_for(connection, row, self._allows)) == "open"
+        return await self._run(lambda connection: _leave_for(connection, row, self._allows, self._stands)) == "open"
 
     async def take(self, row_id: str, seconds: float, *, to: Purpose = "send") -> Row | None:
         def work(connection: Conn) -> Row | None:
@@ -382,7 +400,7 @@ class PostgresLedger(_Postgres):
             row = _locked(connection, row_id)
             if to == "send" and row.state == "planned":
                 # What was begun already may be looked for, whatever is allowed now. `start` asks before it is sent.
-                leave = _leave_for(connection, row, self._allows)
+                leave = _leave_for(connection, row, self._allows, self._stands)
             now = self._now(connection)
             if row.state not in LENT_FOR[to] or (row.taken_until is not None and row.taken_until > now):
                 return None
@@ -406,7 +424,7 @@ class PostgresLedger(_Postgres):
 
     async def start(self, row: Row, seconds: float) -> Row | None:
         def work(connection: Conn) -> Row | None:
-            leave = _leave_for(connection, row, self._allows)
+            leave = _leave_for(connection, row, self._allows, self._stands)
             stored = self._held_in_time(connection, row)
             if leave != "open":
                 left = _write(connection, replace(not_begun(stored, row, leave, self._now(connection)), taken_until=None))
@@ -420,6 +438,14 @@ class PostgresLedger(_Postgres):
                 raise InTheWay from None
             _tell_the_record(connection, begun, "posting", "public_start")
             return begun
+
+        return await self._run(work)
+
+    async def may_go_on(self, row: Row) -> Leave:
+        def work(connection: Conn) -> Leave:
+            leave = _leave_for(connection, row, self._allows, self._stands)
+            self._held_in_time(connection, row)
+            return leave
 
         return await self._run(work)
 

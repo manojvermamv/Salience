@@ -155,6 +155,11 @@ class Notes(Protocol):
 
     async def write(self, name: str, value: str) -> None: ...
 
+    async def may_post(self) -> None:
+        """Ask right before the call that makes the post. Raises NotAllowedNow when it may not be made any more, as after
+        a stop: then make none, and drop what was uploaded where the service allows that."""
+        ...
+
 
 class PlaceBroken(RuntimeError):
     """A place could not be asked. `str()` is a sentence for a person.
@@ -167,6 +172,15 @@ class PlaceBroken(RuntimeError):
         super().__init__(sentence)
         self.may_have_sent = may_have_sent
         self.wait_seconds = wait_seconds
+
+
+class NotAllowedNow(PlaceBroken):
+    """The post may not be made any more. Raised by the notes; a place lets it through. `is_over`: this was stopped or
+    has ended. Otherwise the yes does not cover the post now, or something it says may not be said any more."""
+
+    def __init__(self, *, is_over: bool) -> None:
+        super().__init__("This may not be posted any more, so no post was made of what was sent already.")
+        self.is_over = is_over
 
 
 class Place(Protocol):

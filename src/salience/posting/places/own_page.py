@@ -200,7 +200,14 @@ class OwnPage:
         return (*captions_problem(post), *picture_problem(post))
 
     async def send(self, post: Post, key: str, notes: Notes) -> Standing:
-        return await asyncio.to_thread(self._put, post, key)
+        made = await asyncio.to_thread(self._prepare, post, key)
+        if isinstance(made, Standing):
+            return made
+        try:
+            await notes.may_post()
+            return await asyncio.to_thread(self._show, post, key, made)
+        finally:
+            await asyncio.to_thread(shutil.rmtree, made, ignore_errors=True)
 
     async def look(self, post: Post, key: str, notes: Notes, handle: str | None, since: datetime) -> Standing:
         return await asyncio.to_thread(self._look, post, key, handle, since)
@@ -245,31 +252,43 @@ class OwnPage:
             raise PlaceBroken(problem or _NO_FOLDER)
         return self._pages
 
-    def _put(self, post: Post, key: str) -> Standing:
+    def _prepare(self, post: Post, key: str) -> Standing | Path:
+        """Make the whole page where nobody sees it yet, and give its folder; or what is there already."""
         pages = self._usable_pages()
         there = self._page_of_key(pages, key)
         if there is not None:
             return there
+        making: Path | None = None
         try:
             unfinished = pages.folder / "unfinished"
             for folder in (pages.folder, pages.videos, unfinished):
                 folder.mkdir(mode=0o700, parents=True, exist_ok=True)
             _clear_leftovers(unfinished)
             making = unfinished / token_hex(16)
-            try:
-                refusal = self._make(post, making)
-                if refusal is not None:
-                    return refusal
-                slug = _claim(pages.folder / "keys.sqlite3", key, _new_slug(post))
-                try:
-                    os.rename(making, pages.videos / slug)
-                    _sync(pages.videos)
-                except OSError as error:
-                    # Another worker with the same key was first, and its page is the same.
-                    if error.errno not in (errno.ENOTEMPTY, errno.EEXIST):
-                        raise
-            finally:
+            refusal = self._make(post, making)
+        except BaseException as error:
+            if making is not None:
                 shutil.rmtree(making, ignore_errors=True)
+            if isinstance(error, (OSError, sqlite3.Error)):
+                raise PlaceBroken(_not_written(error)) from None
+            raise
+        if refusal is None:
+            return making
+        shutil.rmtree(making, ignore_errors=True)
+        return refusal
+
+    def _show(self, post: Post, key: str, making: Path) -> Standing:
+        """Put a page that is made where it is seen."""
+        pages = self._usable_pages()
+        try:
+            slug = _claim(pages.folder / "keys.sqlite3", key, _new_slug(post))
+            try:
+                os.rename(making, pages.videos / slug)
+                _sync(pages.videos)
+            except OSError as error:
+                # Another worker with the same key was first, and its page is the same.
+                if error.errno not in (errno.ENOTEMPTY, errno.EEXIST):
+                    raise
         except (OSError, sqlite3.Error) as error:
             raise PlaceBroken(_not_written(error)) from None
         return self._standing(pages, slug)
