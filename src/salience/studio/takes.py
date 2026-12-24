@@ -104,7 +104,8 @@ async def part_made(
     What a worker before left unfinished is brought to its end first, by `take_up` when that can do it without a tool.
     `look_again` finds out whether a clip that is there will do after all, before the tries are counted and before
     anything is bought, and `last_look` when the tries are used up. `attempt` makes one more take. It hears of all
-    takes of the video, and of those for this very wish that did not turn out well. Those that are `is_no_try` do not count against the wish.
+    takes of the video, and of those for this very wish that did not turn out well. Those that are `is_no_try` do not
+    count against the wish.
     """
     made = made or (lambda takes: current_take(video, part, takes))
     wanted = recipe(video, part)
