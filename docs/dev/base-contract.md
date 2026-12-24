@@ -509,6 +509,8 @@ A cycle whose research ran before the upgrade keeps sources nobody judged: end i
 
 A research run already going at the upgrade is not cut short by a stop. It first finishes reading its sources, which can include running the checking program, and then ends as `cancelled`; that evidence stays, but it proposes no claim. The status lists it until then.
 
+Let videos that are being made end, or stop them, before you go back to an older version. The older worker cannot go on with a run that a newer one has taken further. Such a run stands still until the newer worker is back; nothing of it is lost.
+
 Update the API and the worker together. A video of which a shot could not be made now keeps a note of that, and older code does not know it. It then says "What was saved is damaged, so it cannot be read." An older API answers that for the video, and an older version parks its cycle after three looks: "This cycle hit an internal error and was parked." Nothing is damaged or lost. Do not end the cycle, and do not pay for a new video: with the newer version on both sides the video can be read again, and a parked cycle can be resumed. To go back to an older version, stop the API and the worker, run this once, and start the older ones:
 
 ```sql

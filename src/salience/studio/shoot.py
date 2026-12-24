@@ -163,6 +163,7 @@ async def offer(step: Step, shot_id: str) -> Offer:
         await _Crew(step, video, shot, seconds).films.judge_what_is_in_doubt()
     takes = await step.takes()
     if made_already(video, part, takes, seconds) is not None:
+        await step.made_after_all(part)
         return Offer(is_made=True)
     doubtful = waiting_for_a_word(video, part, takes)
     return Offer(is_made=False, says=_offers(doubtful) if doubtful else "")

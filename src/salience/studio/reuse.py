@@ -131,14 +131,18 @@ class FilmsHere:
 
     def left_out_for_a_doubt(self, takes: Sequence[Take]) -> list[Take]:
         """The clips that are here and were left out since harm in them could not be ruled out: those of this very wish
-        first, and then the films of other shots, which can have more in them."""
+        first, and then the films of other shots, which can have more in them. A film that a person turned down for this
+        shot does not come back that way."""
         sources = {tool.card.tool_id for tool in self._step.bench.toolbox.with_ability("shot") if _is_a_free_film(tool)}
         wanted = recipe(self._video, self._part)
+        turned_down = items_had([take for take in takes if self._is_of_an_older_try(take)], self._part)
         found: dict[str, Take] = {}
         for is_own in (True, False):
             for take in reversed(takes):
                 fits = take.recipe == wanted if take.part == self._part else take.tool_id in sources and not is_own
                 if (take.part == self._part) is not is_own or not fits or take.file_sha256 is None:
+                    continue
+                if not is_own and take.source is not None and take.source.item in turned_down:
                     continue
                 if has_doubt(take) and not harm_was_seen(take, takes) and not was_turned_down(take, takes):
                     found.setdefault(take.file_sha256, take)
@@ -226,20 +230,20 @@ class FilmsHere:
         is_in_doubt = take.state == "refused" and is_a_doubt(take.checks, take.reason)
         return is_in_doubt and looked_at_by(self._step, self._video) not in take.checks
 
+    def _is_of_an_older_try(self, take: Take) -> bool:
+        """Whether a person had the same shot made again since. `take` is one of this shot."""
+        was = take.order
+        is_same = was.ability == "shot" and was.wanted == self._shot.wanted
+        return is_same and take.recipe != recipe(self._video, self._part)
+
     def _to_look_through(self, takes: Sequence[Take], order: ShotOrder) -> list[tuple[Take, Tool]]:
         step, video = self._step, self._video
         tools = {tool.card.tool_id: tool for tool in step.bench.toolbox.with_ability("shot")}
         allowed = [tools[one] for one in allowed_tools(step, video, "shot") if one in tools]
         sources = {tool.card.tool_id: tool for tool in allowed if _is_a_free_film(tool)}
         own, harmful = current_take(video, self._part, takes), _harmful(takes)
-        # Another eye may say otherwise, but not of what a person turned down by having the same shot made again.
-        now = recipe(video, self._part)
-
-        def is_turned_down(take: Take) -> bool:
-            was = take.order
-            return take.recipe != now and was.ability == "shot" and was.wanted == order.wanted
-
-        kept_out = [take for take in takes if is_turned_down(take) or not self._is_of_another_eye(take)]
+        # Another eye may say otherwise, but not of what a person turned down.
+        kept_out = [take for take in takes if self._is_of_an_older_try(take) or not self._is_of_another_eye(take)]
         had = set(items_had(kept_out, self._part))
         films: dict[str, tuple[Take, Tool]] = {}
         for film in (*([own] if own is not None else []), *reversed(takes)):
