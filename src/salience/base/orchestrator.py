@@ -8,6 +8,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any, Literal, TypeIs, cast, get_args
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from salience.api.dependencies import (
     PRE_UPDATE_RESEARCH,
@@ -662,6 +663,7 @@ class Orchestrator:
                 return cycle
             data, events = await self._halt_in_flight(cycle, summary)
             if not again:
+                data["stopped_at"] = self._clock().isoformat()
                 told = Note("stop", actor.label, _without_ids(summary), {"cycle_id": cycle_id, "stage": cycle.stage})
                 events = [NewEvent("stopped", summary, notify=notify, recorded=(told,)), *events]
             elif not events and data == cycle.data:
@@ -2143,13 +2145,24 @@ class Orchestrator:
                 return approval
         return None
 
+    def _remind(self, cycle: Cycle, goal: Goal, data: CycleData, approval: Approval) -> Step | None:
+        """One word more at half the time of a request, for a person who has not answered yet."""
+        if approval.approver_kind != "person" or data.get("reminded") == approval.approval_id:
+            return None
+        if self._clock() < approval.expires_at - timedelta(seconds=goal.spec.approval_ttl_seconds) / 2:
+            return None
+        data["reminded"] = approval.approval_id
+        waits = waiting_sentence(approval)
+        says = f"Still {waits[:1].lower()}{waits[1:]} The time for it runs out at {_told(approval.expires_at, goal)}."
+        return self._to(cycle, data, kind="approval_reminder", summary=says, notify=True)
+
     async def _on_decision(self, cycle: Cycle, goal: Goal, data: CycleData, approval: Approval) -> Step | None:
         spec = goal.spec
         gate = approval.gate
         words = _GATE_WORDS[gate]
         detail: Detail = {"gate": gate, "approval_id": approval.approval_id, "decided_by": approval.decided_by}
         if approval.status == "pending":
-            return None
+            return self._remind(cycle, goal, data, approval)
         data.setdefault("used_approval_ids", []).append(approval.approval_id)
         by_person = gate == "evidence" and checked_by_person(approval.decided_by)
         rejected_ids = set(await self._store.rejected_claim_ids(approval.approval_id)) if by_person else set()
@@ -2296,6 +2309,7 @@ class Orchestrator:
         event_detail = {"stage": updated.stage, "state": updated.state, **(detail or {})}
         recorded: tuple[Note, ...] = ()
         if updated.state == "stopped":
+            data["stopped_at"] = self._clock().isoformat()
             recorded = (Note("stop", "base", summary, {"cycle_id": cycle.cycle_id, "stage": updated.stage}),)
         return updated, [NewEvent(kind, summary, event_detail, notify=notify, recorded=recorded)]
 
@@ -2322,6 +2336,15 @@ def _with_runs_recorded(before: Cycle, after: Cycle, events: list[NewEvent]) -> 
         told.append(Note(f"{kind}_outcome", "base", events[0].summary, detail | {"state": after.state}))
     first, *rest = events
     return [replace(first, recorded=(*first.recorded, *told)), *rest]
+
+
+def _told(at: datetime, goal: Goal) -> str:
+    """A moment as the goal's owner reads it, such as "14:30 on 25 December"."""
+    try:
+        local, zone = at.astimezone(ZoneInfo(goal.spec.time_zone or "UTC")), "" if goal.spec.time_zone else " UTC"
+    except (ZoneInfoNotFoundError, ValueError):
+        local, zone = at.astimezone(ZoneInfo("UTC")), " UTC"
+    return f"{local:%H:%M}{zone} on {local.day} {local:%B}"
 
 
 def _create_subject(goal: Goal, data: CycleData) -> CreateSubject:

@@ -468,3 +468,33 @@ async def test_every_notification_carries_the_newest_entry() -> None:
     await deliver_pending(env.store, [Keeps()], sent=set(), record=record)
     newest = await record.latest(WS)
     assert newest is not None and sent[-1].detail["record"] == {"seq": newest.seq, "sha256": newest.sha256}
+
+
+# --- Reminders
+
+
+@pytest.mark.asyncio
+async def test_a_person_is_told_when_asked_once_at_half_the_time_and_when_it_ran_out() -> None:
+    env = Env()
+    cycle = await env.start("approval", approval_ttl_seconds=7200)
+    for _ in range(80):
+        cycle = await env.tick(cycle, minutes=2)
+    notices = await env.notices()
+    assert notices == [
+        "Waiting for a person to check the research claims.",
+        "Still waiting for a person to check the research claims. The time for it runs out at 11:00 UTC on 24 December.",
+        "The request for the evidence check expired before anyone answered.",
+    ]
+    assert cycle.hold_cause == "needs_owner"
+    # The next request is another one, with its own three.
+    cycle = await env.orch.resume(cycle.cycle_id, OWNER)
+    await env.tick(cycle, minutes=61)
+    assert len(await env.notices()) == 5
+
+
+@pytest.mark.asyncio
+async def test_the_reminder_tells_the_time_in_the_goals_own_zone() -> None:
+    env = Env()
+    cycle = await env.start("approval", every="1d", at="09:00", time_zone="Asia/Kolkata")
+    await env.tick(cycle, hours=13)
+    assert (await env.notices())[-1].endswith("runs out at 14:30 on 25 December.")

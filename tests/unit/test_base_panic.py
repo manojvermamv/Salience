@@ -141,7 +141,7 @@ async def test_stop_all_stops_every_goal_and_cycle() -> None:
 
     result = await env.panic.stop_all(WS, OWNER, "the bill looked wrong")
 
-    assert result == StopAllResult(goals_stopped=2, cycles_stopped=3, failures=[])
+    assert replace(result, work=[]) == StopAllResult(goals_stopped=2, cycles_stopped=3, failures=[])
     assert (await env.store.get_goal(making)).stopped and (await env.store.get_goal(asking)).stopped
     assert not (await env.store.get_goal(elsewhere)).stopped
     for cycle in (running, waiting, held):
@@ -208,12 +208,12 @@ async def test_stop_all_is_idempotent() -> None:
     goal_id = await goal(env, "gardens", mode="approval", publish=PUBLISH)
     await waiting_for_person(env, goal_id)
     first = await env.panic.stop_all(WS, OWNER, "the bill looked wrong")
-    assert first == StopAllResult(goals_stopped=1, cycles_stopped=1, failures=[])
+    assert replace(first, work=[]) == StopAllResult(goals_stopped=1, cycles_stopped=1, failures=[])
     notes = len(await env.store.list_notifications())
 
     again = await env.panic.stop_all(WS, OWNER, "still worried")
 
-    assert again == StopAllResult(goals_stopped=0, cycles_stopped=0, failures=[])
+    assert replace(again, work=[]) == StopAllResult(goals_stopped=0, cycles_stopped=0, failures=[])
     assert len(await env.store.list_notifications()) == notes
 
 
@@ -240,7 +240,7 @@ async def test_stop_all_again_asks_only_the_runs_it_could_not_ask_before() -> No
     again = await env.panic.stop_all(WS, OWNER, "still worried")
 
     # Nothing more was stopped, so nothing is counted or notified; the run that was missed has been asked.
-    assert again == StopAllResult(goals_stopped=0, cycles_stopped=0, failures=[])
+    assert replace(again, work=[]) == StopAllResult(goals_stopped=0, cycles_stopped=0, failures=[])
     assert len(await env.store.list_notifications()) == notes
     cancelled = [job for method, job in env.pipeline.calls if method == "cancel_intelligence"]
     assert cancelled == [reached_job, missed_job]
@@ -310,7 +310,7 @@ async def test_stop_all_during_runner_step_starts_nothing(held_start: str) -> No
     await env.orch.tick()
 
     assert env.starts() == starts_before_stop
-    assert result == StopAllResult(goals_stopped=1, cycles_stopped=1, failures=[])
+    assert replace(result, work=[]) == StopAllResult(goals_stopped=1, cycles_stopped=1, failures=[])
     stopped = await env.store.get_cycle(cycle.cycle_id)
     assert stopped.state == "stopped"
     if held_start == "start_creative":
@@ -377,7 +377,7 @@ async def test_stop_all_still_stops_when_asking_a_run_to_stop_fails(stage: str, 
 
     result = await env.panic.stop_all(WS, OWNER, "panic")
 
-    assert result == StopAllResult(goals_stopped=1, cycles_stopped=1, failures=[])
+    assert replace(result, work=[]) == StopAllResult(goals_stopped=1, cycles_stopped=1, failures=[])
     assert (await env.store.get_cycle(running.cycle_id)).state == "stopped"
     timeline = [e.summary for e in await env.store.list_events(running.cycle_id)]
     assert f"The {stage} step could not be asked to stop; it may still be running." in timeline
@@ -432,11 +432,13 @@ async def test_status_says_a_held_run_was_asked_to_stop_until_it_ends(stage: str
     runs[job_id] = replace(runs[job_id], state="cancelled")
     assert [w.sentence for w in (await env.panic.status(WS)).working] == [
         f"Held: The {stage} step has not finished after 15 minutes."
+        # Research is free, so it goes on by itself.
+        + (" It is tried again now." if stage == "research" else "")
     ]
 
 
 @pytest.mark.asyncio
-async def test_status_forgets_stop_requests_older_than_a_day() -> None:
+async def test_status_tells_of_a_stop_request_until_its_run_has_confirmed_it() -> None:
     env = build()
     env.pipeline.slow_cancel = True
     goal_id = await goal(env, "gardens", **SPENDING)
@@ -446,8 +448,10 @@ async def test_status_forgets_stop_requests_older_than_a_day() -> None:
     assert [w.sentence for w in (await env.panic.status(WS)).working] == [
         "Making the video; asked to stop 1439 minutes ago."
     ]
-    env.clock.now += timedelta(minutes=2)
-    assert (await env.panic.status(WS)).working == []
+    env.clock.now += timedelta(days=2)
+    status = await env.panic.status(WS)
+    assert [w.sentence for w in status.working] == ["Making the video; asked to stop 2 days ago."]
+    assert status.all_quiet is False
 
 
 @pytest.mark.asyncio
@@ -569,7 +573,7 @@ async def test_a_tick_during_stop_all_keeps_the_owners_reason(monkeypatch: pytes
 
     result = await env.panic.stop_all(WS, OWNER, "the bill looked wrong")
 
-    assert result == StopAllResult(goals_stopped=1, cycles_stopped=1, failures=[])
+    assert replace(result, work=[]) == StopAllResult(goals_stopped=1, cycles_stopped=1, failures=[])
     timeline = [e.summary for e in await env.store.list_events(cycle.cycle_id)]
     assert timeline[-2:] == [
         "The owner stopped everything in this workspace: the bill looked wrong.",
@@ -609,6 +613,6 @@ async def test_stop_all_stops_every_goal_before_ending_cycles() -> None:
     assert (await env.store.get_cycle(cycle.cycle_id)).state == "running"
     release.set()
     result, _ = await asyncio.wait_for(asyncio.gather(stopper, runner), timeout=5)
-    assert result == StopAllResult(goals_stopped=2, cycles_stopped=2, failures=[])
+    assert replace(result, work=[]) == StopAllResult(goals_stopped=2, cycles_stopped=2, failures=[])
     assert (await env.store.get_cycle(cycle.cycle_id)).state == "stopped"
     assert (await env.store.get_cycle(waiting.cycle_id)).state == "stopped"

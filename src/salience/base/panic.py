@@ -9,6 +9,7 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from typing import Literal
 
 from salience.api.dependencies import (
     ControlCreativeRun,
@@ -29,14 +30,16 @@ from salience.base.orchestrator import (
 from salience.base.post_words import verdict
 from salience.base.posting import LivePost, PostingPort
 from salience.base.store import BaseStore, NotFound, utcnow
+from salience.base.timetable import dollars
+from salience.studio.production import Take
 from salience.studio.store import StudioStore
 
 logger = logging.getLogger("salience.base.panic")
 
 NO_GOALS_SENTENCE = "This workspace has no goals. Check the workspace id."
 STOPPED_ALL_KIND = "stopped_all"
-# A stop request older than this no longer shows in the status, even if its run never reported an end.
-STOP_REQUEST_WINDOW = timedelta(hours=24)
+# How long the status tells of a stopped cycle what it has cost. What still goes on is told for as long as it does.
+TOLD_FOR = timedelta(hours=24)
 BUDGETS_NOT_CLOSED = "The stopped cycles' budgets could not be closed yet; the runner will close them."
 NOTIFICATION_NOT_SAVED = "The notification about this stop could not be saved."
 AUTOMATED_WAIT = "Waiting for the automated reviewer."
@@ -70,10 +73,26 @@ class UnknownWorkspace(NotFound):
 
 
 @dataclass(frozen=True)
+class Work:
+    """One piece of work and what a stop did to it.
+
+    `stopped`: whoever did it has confirmed that nothing of it goes on. `cannot_stop`: it goes on, or nobody has said yet
+    that it does not, and it may still cost this much. `already_out`: it can be seen by others, and no stop takes it down.
+    """
+
+    what: str
+    state: Literal["stopped", "cannot_stop", "already_out"]
+    may_cost_micros: int
+    address: str | None
+    says: str
+
+
+@dataclass(frozen=True)
 class StopAllResult:
     goals_stopped: int
     cycles_stopped: int
     failures: list[str]  # plain sentences, never ids
+    work: list[Work] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -95,6 +114,8 @@ class WorkspaceStatus:
     all_quiet: bool
     posts: list[LivePost] = field(default_factory=list)  # on their way, there or not known; no stop takes one down
     posts_note: str | None = None  # what of them is not listed
+    held_by_cause: dict[str, int] = field(default_factory=dict)  # `needs_owner` is what waits for you
+    work: list[Work] = field(default_factory=list)  # of stopped cycles: what goes on, is out, or has cost something
 
 
 def _step_sentence(stage: Stage, cycle: Cycle) -> str:
@@ -108,7 +129,36 @@ def _ago(age: timedelta) -> str:
     minutes = int(age.total_seconds() // 60)
     if minutes < 1:
         return "just now"
+    if minutes >= 24 * 60:
+        days = minutes // (24 * 60)
+        return f"{days} {'day' if days == 1 else 'days'} ago"
     return f"{minutes} {'minute' if minutes == 1 else 'minutes'} ago"
+
+
+def _tried_again(at: datetime, now: datetime) -> str:
+    minutes = max(0, int((at - now).total_seconds() + 59) // 60)
+    if minutes < 1:
+        return "It is tried again now."
+    return f"It is tried again by itself in {minutes} {'minute' if minutes == 1 else 'minutes'}."
+
+
+_PARTS = {"shot": "a shot", "line": "a line", "music": "the music"}
+
+
+def _not_known(niche: str, what: str) -> Work:
+    says = f"“{niche}”: {what} could not be read, so some of it may still go on."
+    return Work(f"“{niche}”", "cannot_stop", 0, None, says)
+
+
+def _of_post(post: LivePost) -> Work:
+    command = f" `{post.what_to_do}`" if post.what_to_do else ""
+    if post.state == "live":
+        return Work(
+            f"“{post.title}” on {post.place}", "already_out", 0, post.address,
+            f"{post.sentence} To take it down:{command}",
+        )
+    says = f"{post.sentence} For that:{command}" if command else post.sentence
+    return Work(f"“{post.title}” for {post.place}", "cannot_stop", 0, post.address, says)
 
 
 def _error_text(error: Exception) -> str:
@@ -190,7 +240,10 @@ class PanicService:
             except Exception:
                 logger.exception("Saving the stop-all notification for workspace %s failed", workspace_id)
                 failures.append(NOTIFICATION_NOT_SAVED)
-        return StopAllResult(goals_stopped=goals_stopped, cycles_stopped=cycles_stopped, failures=failures)
+        work = await self._work(workspace_id, goals, self._clock(), stopped_now=at_work)
+        return StopAllResult(
+            goals_stopped=goals_stopped, cycles_stopped=cycles_stopped, failures=failures, work=work
+        )
 
     async def _goals(self, workspace_id: str) -> list[Goal]:
         goals = await self._store.list_goals(workspace_id)
@@ -251,12 +304,16 @@ class PanicService:
         now = self._clock()
         pending = {a.approval_id: a for a in await self._store.list_approvals("pending")}
         counts: dict[str, int] = {}
+        held_by_cause: dict[str, int] = {}
         working: list[WorkingCycle] = []
         cycle_ids: set[str] = set()
         for goal in goals:
             for cycle in await self._store.list_cycles(goal.goal_id):
                 cycle_ids.add(cycle.cycle_id)
                 counts[cycle.state] = counts.get(cycle.state, 0) + 1
+                if cycle.state == "held":
+                    cause = cycle.hold_cause or "needs_owner"  # one that older code held has none
+                    held_by_cause[cause] = held_by_cause.get(cause, 0) + 1
                 sentence = await self._doing(goal, cycle, pending, now)
                 if sentence is None:
                     continue
@@ -274,16 +331,100 @@ class PanicService:
             1 for a in pending.values() if a.approver_kind == "person" and a.cycle_id in cycle_ids
         )
         posts, note = await self._posts(workspace_id)
+        work = await self._work(workspace_id, goals, now)
         start_of_today = now.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
         return WorkspaceStatus(
             counts=counts,
             working=working,
             spent_today_micros=await self._budgets.workspace_spend(workspace_id, since=start_of_today),
             waiting_on_person=waiting_on_person,
-            all_quiet=not working and note != POSTS_NOT_READ and all(post.state == "live" for post in posts),
+            all_quiet=not working and note != POSTS_NOT_READ and all(one.state != "cannot_stop" for one in work),
             posts=posts,
             posts_note=note,
+            held_by_cause=held_by_cause,
+            work=work,
         )
+
+    async def _work(
+        self, workspace_id: str, goals: list[Goal], now: datetime, stopped_now: set[str] | None = None
+    ) -> list[Work]:
+        """What stopped cycles and the places still have, for each piece of work. What goes on comes first. With
+        `stopped_now`, the cycles that a stop has just ended are told too when nothing is left of them."""
+        found: list[Work] = []
+        for goal in goals:
+            try:
+                cycles = await self._store.list_cycles(goal.goal_id)
+            except Exception:
+                logger.exception("Listing the cycles of goal %s failed", goal.goal_id)
+                found.append(_not_known(goal.spec.niche, "What its cycles do"))
+                continue
+            for cycle in cycles:
+                if cycle.state == "stopped":
+                    found += await self._left_of(goal, cycle, now, stopped_now)
+        posts, note = await self._posts(workspace_id)
+        if note == POSTS_NOT_READ:
+            found.append(Work("posts", "cannot_stop", 0, None, POSTS_NOT_READ))
+        found += [_of_post(post) for post in posts]
+        order = ("cannot_stop", "already_out", "stopped")
+        return sorted(found, key=lambda one: order.index(one.state))
+
+    async def _left_of(self, goal: Goal, cycle: Cycle, now: datetime, stopped_now: set[str] | None) -> list[Work]:
+        """A stopped cycle's run that has not confirmed its end, and its paid jobs that nobody can stop. Never raises."""
+        niche = goal.spec.niche
+        found: list[Work] = []
+        stopping = await self._stop_request(cycle, now)
+        if stopping is not None:
+            stage, asked = stopping
+            doing = _step_sentence(stage, cycle).rstrip(".")
+            may_cost = await self._older_run_may_cost(cycle, stage)
+            costs = f" It may still cost up to {dollars(may_cost)}." if may_cost else ""
+            says = f"“{niche}”: {doing}; {asked}. It has not said yet that it stopped."
+            found.append(Work(f"“{niche}”: {doing.lower()}", "cannot_stop", may_cost, None, says + costs))
+        try:
+            takes = await self._paid_takes(cycle)
+        except Exception:
+            logger.exception("Reading the paid work of cycle %s failed", cycle.cycle_id)
+            return [*found, _not_known(niche, "Its paid work")]
+        for take in takes:
+            if take.charged_micros is not None:
+                continue
+            knows = (
+                "Nobody knows whether it was done."
+                if take.state == "unknown"
+                else f"{take.tool_name} has it, and it cannot be stopped from here."
+            )
+            most = f"It may still cost up to {dollars(take.price_micros)}."
+            what = f"“{niche}”: {_PARTS.get(take.part.split(':')[0], 'a part')} by {take.tool_name}"
+            found.append(Work(what, "cannot_stop", take.price_micros, None, f"{what}. {knows} {most}"))
+        cost = sum(take.charged_micros or 0 for take in takes)
+        is_told = cycle.cycle_id in stopped_now if stopped_now is not None else cost > 0 and self._is_new(cycle, now)
+        if not found and is_told:
+            has_cost = f" It has cost {dollars(cost)}." if cost else ""
+            found.append(Work(f"“{niche}”", "stopped", 0, None, f"“{niche}” was stopped.{has_cost}"))
+        return found
+
+    @staticmethod
+    def _is_new(cycle: Cycle, now: datetime) -> bool:
+        stopped_at = cycle.data.get("stopped_at")
+        return stopped_at is not None and now - datetime.fromisoformat(stopped_at) <= TOLD_FOR
+
+    async def _paid_takes(self, cycle: Cycle) -> list[Take]:
+        production_id = cycle.data.get("production_id")
+        if self._videos is None or production_id is None or "cycle_budget_id" not in cycle.data:
+            return []
+        return [take for take in await self._videos.takes(production_id) if take.paid]
+
+    async def _older_run_may_cost(self, cycle: Cycle, stage: Stage) -> int:
+        """What the older creative step may still spend: all that is left of its cycle's budget. A video's run begins
+        nothing more once it was asked to stop, and its paid jobs are told one by one."""
+        if stage != "creative" or "production_id" in cycle.data:
+            return 0
+        try:
+            spend = await self._budgets.cycle_spend(cycle.cycle_id)
+        except Exception:
+            logger.exception("Reading the spend of cycle %s failed", cycle.cycle_id)
+            return 0
+        return max(0, spend.limit_micros - spend.committed_micros) if spend is not None else 0
 
     async def _posts(self, workspace_id: str) -> tuple[list[LivePost], str | None]:
         if self._posting is None:
@@ -317,7 +458,11 @@ class PanicService:
         if cycle.state == "held":
             held = plain_sentence("Held", cycle.data.get("held_reason"))
             stopping = await self._stop_request(cycle, now)
-            return f"{held.rstrip('.')}; {stopping[1]}." if stopping else held
+            if stopping is not None:
+                return f"{held.rstrip('.')}; {stopping[1]}."
+            if cycle.hold_cause == "passing" and cycle.retry_at is not None:
+                return f"{held} {_tried_again(cycle.retry_at, now)}"
+            return held
         if cycle.state == "stopped":
             stopping = await self._stop_request(cycle, now)
             return f"{_step_sentence(stopping[0], cycle).rstrip('.')}; {stopping[1]}." if stopping else None
@@ -350,8 +495,8 @@ class PanicService:
             return None
 
     async def _stop_request(self, cycle: Cycle, now: datetime) -> tuple[Stage, str] | None:
-        """The stage and a phrase such as "asked to stop 2 minutes ago", for a run asked to stop in the
-        last day that has not ended yet; None otherwise."""
+        """The stage and a phrase such as "asked to stop 2 minutes ago", for a run asked to stop that has not ended yet,
+        however long ago that was; None otherwise."""
         if cycle.data.get("run_key"):
             return await self._lost_run(cycle)
         asked_at = cycle.data.get("halt_requested_at")
@@ -359,8 +504,6 @@ class PanicService:
         if not asked_at or stage not in ("research", "brief", "creative", "publication"):
             return None
         age = now - datetime.fromisoformat(asked_at)
-        if age > STOP_REQUEST_WINDOW:
-            return None
         if not await self._still_running(stage, stage_job_id(stage, cycle.data)):
             return None
         asked = "asking it to stop failed" if cycle.data.get("halt_failed") else "asked to stop"

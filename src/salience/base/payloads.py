@@ -121,6 +121,7 @@ class CycleData(TypedDict, total=False):
     publication_job_id: str
     stage_started_at: str  # ISO time the current stage's run started
     held_reason: str  # the sentence the cycle was held with
+    stopped_at: str  # ISO time the cycle was stopped
     halt_requested_at: str  # ISO time a run was asked to stop
     halted_stage: HaltableStage  # whose run that was
     halt_failed: bool  # asking it to stop failed, so it may still be running
