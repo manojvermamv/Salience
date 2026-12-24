@@ -131,7 +131,7 @@ async def get_credits(production_id: str, request: Request, _: Actor = Depends(a
 async def change_video(
     production_id: str, body: ChangesRequest, request: Request, who: Actor = Depends(owner_only)
 ) -> dict[str, Any]:
-    """Change the video, all of it or nothing, and have its cycle plan it again. Answers with the video and its cycle."""
+    """Make all of these changes or none, and have the cycle plan the video again. Answers with both."""
     studio, runtime, production_id = _studio(request), _runtime(request), _id(production_id)
     changed = await runtime.orchestrator.change_video(
         production_id, who, expected_revision=body.expected_revision, changes=body.changes

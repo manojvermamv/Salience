@@ -51,10 +51,12 @@ def script(given: dict[str, Any]) -> dict[str, Any]:
     return {
         "headline": "",
         "lines": [
-            {"text": claim["text"], "claims": [number], "shot": 1 + number % 2} for number, claim in enumerate(claims, 1)
+            {"text": claim["text"], "claims": [number], "shot": 1 + number % 2}
+            for number, claim in enumerate(claims, 1)
         ],
         "shots": [
-            {"action": number, "wanted": action, "search": ["plant"]} for number, action in enumerate(given["actions"], 1)
+            {"action": number, "wanted": action, "search": ["plant"]}
+            for number, action in enumerate(given["actions"], 1)
         ],
     }
 
@@ -98,7 +100,8 @@ class Making:
         return await self.cycle(cycle_id)
 
     async def video(self, cycle: dict[str, Any]) -> dict[str, Any]:
-        view: dict[str, Any] = (await self.stack.http.get(f"/v1/base/videos/{cycle['outputs']['production_id']}")).json()
+        address = f"/v1/base/videos/{cycle['outputs']['production_id']}"
+        view: dict[str, Any] = (await self.stack.http.get(address)).json()
         return view
 
     async def change(self, video: dict[str, Any], *changes: dict[str, Any]) -> dict[str, Any]:
@@ -112,7 +115,9 @@ class Making:
 
 
 @asynccontextmanager
-async def making(folder: Path, clips: list[Path], change: Callable[[Studio], None] = lambda _: None) -> AsyncIterator[Making]:
+async def making(
+    folder: Path, clips: list[Path], change: Callable[[Studio], None] = lambda _: None
+) -> AsyncIterator[Making]:
     tools = Studio(clips)
     tools.writer.answers["script"] = script
     tools.ear = Listener()
@@ -161,7 +166,8 @@ async def test_a_goal_ends_in_a_real_video_and_one_shot_is_made_again(tmp_path: 
         assert len({job for job, _, _ in video_jobs(video["production_id"])}) == 2
 
         shot = video["shots"][0]
-        after = await here.go_on((await here.change(video, {"kind": "redo_shot", "shot_id": shot["shot_id"]}))["cycle_id"])
+        await here.change(video, {"kind": "redo_shot", "shot_id": shot["shot_id"]})
+        after = await here.go_on(cycle["cycle_id"])
         assert after["state"] == "ended_at_ceiling", after["timeline"][-1]["summary"]
         again = await here.video(after)
         assert again["file"]["file_sha256"] != video["file"]["file_sha256"]
@@ -319,7 +325,7 @@ async def test_money_is_spent_only_within_the_yes_and_from_the_cycles_budget(tmp
 
 @pytest.mark.xfail(
     strict=True,
-    reason="studio/voices.py takes a new progress time for a change of the video, and saves a new revision while it is made",
+    reason="studio/voices.py takes a new progress time for a change of the video, and saves it while it is made",
 )
 async def test_words_that_a_person_wrote_are_what_is_said(tmp_path: Path, clips: list[Path]) -> None:
     async with making(tmp_path, clips) as here:
@@ -328,6 +334,7 @@ async def test_words_that_a_person_wrote_are_what_is_said(tmp_path: Path, clips:
         line = video["lines"][0]
         here.tools.ear.last = len(video["lines"])
         change = SetLine(line_id=line["line_id"], text="Look at this little plant.", claim_ids=())
-        cycle = await here.go_on((await here.change(video, change.model_dump(mode="json", exclude_none=True)))["cycle_id"])
+        await here.change(video, change.model_dump(mode="json", exclude_none=True))
+        cycle = await here.go_on(cycle["cycle_id"])
         assert cycle["state"] == "ended_at_ceiling", cycle["timeline"][-1]["summary"]
         assert "Look at this little plant." in [order.text for order in here.tools.voice.orders]

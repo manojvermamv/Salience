@@ -28,7 +28,9 @@ from salience.studio.production import Production, VideoSettings
 NO_TOOLS_ANY_MORE = (
     "This installation has no tools to make videos any more. Set them up again and resume the cycle, or end it."
 )
-PLAN_LOST = "The plan of this video cannot be read any more. Change the video to have it planned again, or end the cycle."
+PLAN_LOST = (
+    "The plan of this video cannot be read any more. Change the video to have it planned again, or end the cycle."
+)
 STOOD_STILL = (
     "Nothing has moved on this video for 10 minutes, so it was asked to stop. "
     "Look whether the worker is running and has the video tools, then resume the cycle."
@@ -37,6 +39,7 @@ POSTING_NOT_CONNECTED = "Posting is not connected yet; the video is saved."
 ALLOWED_BEFORE = "The plan is the one that was allowed before, so nobody is asked again."
 PLANNED_AGAIN = "The video is planned again."
 RESUMING_HELPS = "Resume the cycle to try again."
+_CHANGING_HELPS = "Change the video, or resume the cycle to try again."
 
 # What a run says of itself is written every 20 seconds, and it ends a step that hangs by itself. So a time that stands
 # still for this long means that no worker is there.
@@ -190,8 +193,7 @@ def why_not_done(output: Mapping[str, Any], state: str) -> str | None:
     reason = str(output.get("denial_reason") or "").strip()
     if not reason:
         return None
-    helps = f"Change the video, or {RESUMING_HELPS[0].lower()}{RESUMING_HELPS[1:]}" if state == "denied" else RESUMING_HELPS
-    return f"{reason} {helps}"
+    return f"{reason} {_CHANGING_HELPS if state == 'denied' else RESUMING_HELPS}"
 
 
 @dataclass

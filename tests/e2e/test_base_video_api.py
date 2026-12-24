@@ -74,7 +74,7 @@ class Here:
         view: dict[str, Any] = shown.json()
         return view
 
-    def add_take(self, production_id: str, sha256: str, state: str = "ready") -> str:
+    def add_take(self, production_id: str, sha256: str) -> str:
         async def add() -> str:
             video = await self.videos.get(production_id)
             part = shot_part("shot-1")
@@ -83,7 +83,7 @@ class Here:
             )
             await self.videos.start_begun(take.take_id)
             await self.videos.job_started(take.take_id, "job")
-            ending = Ending(state=state, charged_micros=0, file_sha256=sha256, seconds=6, reason=None)  # type: ignore[arg-type]
+            ending = Ending(state="ready", charged_micros=0, file_sha256=sha256, seconds=6)
             await self.videos.take_ended(take.take_id, ending, job_id="job")
             return take.take_id
 
@@ -295,7 +295,8 @@ def test_the_command_line_shows_changes_and_saves_a_video(
     assert run("video", "redo-shot", video_id, "2")["video"]["changes"][-1]["change"]["shot_id"] == "shot-2"
     wishes = tmp_path / "changes.json"
     wishes.write_text(json.dumps([{"kind": "set_shot", "shot_id": "shot-2", "wanted": "A dog sleeps"}]))
-    assert run("video", "change", video_id, "--changes-json", str(wishes))["video"]["shots"][1]["what"] == "A dog sleeps"
+    changed = run("video", "change", video_id, "--changes-json", str(wishes))
+    assert changed["video"]["shots"][1]["what"] == "A dog sleeps"
     sha = here.keep(MP4)
     take_id = here.add_take(video_id, sha)
     chosen = run("video", "choose-take", video_id, take_id)
@@ -333,7 +334,9 @@ def test_saving_a_video_brings_its_captions_and_credits(
     assert (tmp_path / "robots.credits.txt").read_text() == "Speech: X.\n"
 
 
-def test_a_goal_takes_its_video_settings_from_a_file(here: Here, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_a_goal_takes_its_video_settings_from_a_file(
+    here: Here, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     wish, settings = tmp_path / "intent.json", tmp_path / "video.json"
     wish.write_text(intent().model_dump_json())
     settings.write_text(json.dumps({"aspect": "1:1", "music": "none"}))

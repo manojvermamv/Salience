@@ -12,15 +12,19 @@ from salience.base.approvals import spend_rule
 from salience.base.contracts import Actor, GoalSpec, RunRequest, check_new_goal
 from salience.base.payloads import CreateSubject
 from salience.base.store import Conflict, CycleLimitReached, InMemoryBaseStore
+from salience.studio.money import InMemoryTakeMoney
 from salience.studio.production import (
     ChangeRefused,
     ConfirmWords,
     RedoShot,
     SetLine,
     SetShot,
+    SettleUnknown,
     VideoSettings,
+    recipe,
+    shot_part,
 )
-from support.studio_productions import intent
+from support.studio_productions import ORDER, PAID_CARD, intent, option
 from support.video_pipeline import BUDGET, OWNER, PROG, PUBLISH, SHOTS, WS, Env, build
 
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
@@ -341,6 +345,29 @@ async def test_making_a_finished_video_again_for_money_needs_a_new_yes() -> None
     cycle = await env.answer(await env.answer(await env.start()))
     cycle = await env.change(cycle, RedoShot(shot_id="shot-1"))
     assert (await env.request(cycle)).gate == "create"
+    # That new yes counts for this video until it is finished, whatever holds it on the way.
+    env.pipeline.answers = [{"state": "denied", "denial_reason": "Line 1 is about something that is not settled."}]
+    cycle = await env.answer(cycle)
+    assert cycle.state == "held"
+    cycle = await env.change(cycle, ConfirmWords(line_id="line-1", text="This arm learned to weld in 40 hours."))
+    assert (await env.request(cycle)).gate == "publish"
+
+
+@pytest.mark.asyncio
+async def test_a_tool_that_was_not_named_before_is_asked_about() -> None:
+    env = await build("approval", publish=PUBLISH)
+    cycle = await env.answer(await env.answer(await env.start()))
+    music = {"tool": "Other tunes", "price_micros": 0, "differs": [], "may_step_in": []}
+    env.pipeline.plan_changes = {"music": music}
+    cycle = await env.change(cycle, RedoShot(shot_id="shot-1"))
+    assert (await env.request(cycle)).gate == "create"
+    cycle = await env.answer(cycle)
+    env.pipeline.plan_changes = {"music": music | {"tool": "Stranger's tunes"}}
+    cycle = await env.change(cycle, RedoShot(shot_id="shot-1"))
+    assert (await env.request(cycle)).gate == "create"
+    env.pipeline.plan_changes = {"music": music | {"tool": "Stranger's tunes"}, "notes": ["Speech will be faster."]}
+    cycle = await env.change(await env.answer(cycle), RedoShot(shot_id="shot-1"))
+    assert (await env.request(cycle)).gate == "create"
 
 
 @pytest.mark.asyncio
@@ -407,6 +434,46 @@ async def test_a_change_whose_cycle_was_not_saved_is_noticed(answered: bool) -> 
 
 
 @pytest.mark.asyncio
+async def test_a_change_that_a_held_cycle_missed_is_noticed_when_it_is_resumed() -> None:
+    env = await build("draft")
+    env.pipeline.answers = [{}, {"state": "failed", "denial_reason": "The disk is nearly full."}]
+    cycle = await env.start()
+    video = await env.video(cycle)
+    await env.videos.change(
+        video.production_id,
+        expected_revision=video.revision,
+        changes=[RedoShot(shot_id="shot-1")],
+        changed_by="owner",
+    )
+    await env.orch.resume(cycle.cycle_id, OWNER)
+    cycle = await env.go_on(cycle)
+    # Not a second try at the old plan, which the run would refuse.
+    assert (cycle.state, env.phases()) == ("ended_at_ceiling", ["plan", "make", "plan", "make"])
+
+
+@pytest.mark.asyncio
+async def test_a_request_is_withdrawn_with_the_change_and_not_only_at_the_next_one() -> None:
+    env = await build("approval")
+    cycle = await env.answer(await env.start())
+    old = await env.request(cycle)
+    env.pipeline.answers = [{"state": "running"}]
+    await env.change(cycle, RedoShot(shot_id="shot-1"))
+    assert (await env.store.get_approval(old.approval_id)).status == "cancelled"
+
+
+@pytest.mark.asyncio
+async def test_planning_that_is_tried_again_starts_from_the_video_as_it_is() -> None:
+    env = await build("draft")
+    env.pipeline.answers = [{"state": "denied", "denial_reason": "No tool could make a shot."}]
+    cycle = await env.start()
+    # The script was written before the price could not be told.
+    assert (await env.video(cycle)).revision == 2
+    await env.orch.resume(cycle.cycle_id, OWNER)
+    await env.go_on(cycle)
+    assert [order.revision for _, order in env.pipeline.orders] == [1, 2, 2]
+
+
+@pytest.mark.asyncio
 async def test_a_refused_change_leaves_the_cycle_as_it_is() -> None:
     env, cycle = await ended()
     video = await env.video(cycle)
@@ -457,8 +524,48 @@ async def test_a_person_can_change_as_often_as_they_like() -> None:
         env.pipeline.answers = [{"state": "failed", "denial_reason": "The disk is nearly full."}]
         cycle = await env.change(cycle, RedoShot(shot_id="shot-1"))
         assert cycle.state == "held"
+    for _ in range(3):
+        env.pipeline.answers = [{"state": "failed", "denial_reason": "The disk is nearly full."}]
+        await env.orch.resume(cycle.cycle_id, OWNER)
+        assert (await env.go_on(cycle)).state == "held"
+    with pytest.raises(ValueError, match="resumed too many times"):
+        await env.orch.resume(cycle.cycle_id, OWNER)
+    env.pipeline.answers = [{"state": "failed", "denial_reason": "The disk is nearly full."}]
+    cycle = await env.change(cycle, RedoShot(shot_id="shot-1"))
     await env.orch.resume(cycle.cycle_id, OWNER)
     assert (await env.go_on(cycle)).state == "ended_at_ceiling"
+
+
+async def lost_take(env: Env, cycle: Any) -> str:
+    """A paid take of which nobody knows whether it ran, so that its price stays held."""
+    video = await env.videos.save((await env.video(cycle)).model_copy(update={"budget_id": BUDGET}))
+    env.videos.money = InMemoryTakeMoney({BUDGET: 1_000_000})
+    part = shot_part("shot-1")
+    take, _ = await env.videos.claim_take(
+        video.production_id, part, recipe(video, part), try_number=1, card=PAID_CARD, order=ORDER,
+        option=option(300_000), run_job_id="run",
+    )
+    await env.videos.start_begun(take.take_id)
+    await env.videos.take_outcome_unknown(take.take_id, "Its answer was lost.")
+    return take.take_id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stopped", [False, True])
+async def test_what_a_lost_request_cost_can_be_told_when_the_cycle_is_over(stopped: bool) -> None:
+    env = await build("draft")
+    env.pipeline.answers = [{}, {"state": "running"}] if stopped else []
+    cycle = await env.start()
+    if stopped:
+        await env.orch.stop_goal(env.goal_id, OWNER)
+        cycle = await env.go_on(cycle)
+        assert cycle.state == "stopped"
+    take_id = await lost_take(env, cycle)
+    phases = env.phases()
+    after = await env.change(cycle, SettleUnknown(take_id=take_id, charged_micros=None))
+    assert env.videos.money.committed(BUDGET) == 0
+    # It says nothing about the video, so nothing is made again and the cycle stays as it is.
+    assert (after, env.phases()) == (cycle, phases)
 
 
 # --- Money that was closed
@@ -526,8 +633,15 @@ async def test_the_status_says_what_is_being_done() -> None:
     assert (await env.panic.status(WS)).working[0].sentence == "Making the video."
     await env.videos.progress(cycle.data["production_id"], "Making shot 2 of 4: looking at clip 3.")
     assert (await env.panic.status(WS)).working[0].sentence == "Making shot 2 of 4: looking at clip 3."
-    env, cycle, _ = await going("plan")
+    env, cycle, job_id = await going("plan")
     assert (await env.panic.status(WS)).working[0].sentence == "Planning the video."
+    await env.videos.progress(cycle.data["production_id"], "The plan of the video is ready.")
+    env.clock.pass_minutes(1)
+    env.pipeline.answers = [{"state": "running"}]
+    await env.pipeline.finish(job_id, "plan", env.pipeline.orders[0][1])
+    await env.go_on(cycle)
+    # What the run before said last is not what is being done now.
+    assert (await env.panic.status(WS)).working[0].sentence == "Making the video."
 
 
 @pytest.mark.asyncio

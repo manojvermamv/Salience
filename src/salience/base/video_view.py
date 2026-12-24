@@ -9,8 +9,10 @@ from salience.studio.inspect import notes, why_not_ready
 from salience.studio.money import spent_micros
 from salience.studio.production import (
     MUSIC,
+    ChangeRecord,
     Production,
     Render,
+    SettleUnknown,
     Take,
     current_take,
     line_part,
@@ -66,7 +68,7 @@ async def video_view(store: StudioStore, production_id: str) -> dict[str, Any]:
         "other_takes": [_take(take, counts=False) for take in takes if take.part not in known],
         "spent_micros": spent_micros(takes),
         "may_be_taken": may_be_taken(video, takes),
-        "file": _file(video, renders[-1]) if renders else None,
+        "file": _file(video, renders[-1], changes) if renders else None,
         "earlier_files": [
             {
                 "file_sha256": render.file_sha256,
@@ -111,12 +113,14 @@ def _take(take: Take, *, counts: bool) -> dict[str, Any]:
     }
 
 
-def _file(video: Production, render: Render) -> dict[str, Any]:
+def _file(video: Production, render: Render, changes: Sequence[ChangeRecord]) -> dict[str, Any]:
     why_not = why_not_ready(video, render.checks)
+    since = [one.change for one in changes if one.revision > render.revision]
     return {
         "file_sha256": render.file_sha256,
         "revision": render.revision,
-        "is_current": render.revision == video.revision,  # False when the video was changed since
+        # False when the video was changed since. What a lost request cost is no change of the video.
+        "is_current": all(isinstance(change, SettleUnknown) for change in since),
         "is_ready": why_not is None,
         "why_not": why_not,
         "seconds": render.seconds,

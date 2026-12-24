@@ -11,13 +11,13 @@ from typing import Any, Literal, TypeIs
 
 from salience.api.dependencies import (
     PRE_UPDATE_RESEARCH,
-    VideoOrder,
     ControlCreativeRun,
     ControlIntelligenceRun,
     ControlPlane,
     ControlPublicationRun,
     ResearchReading,
     ResearchRelevance,
+    VideoOrder,
     research_claim_ids,
     research_plan_status,
     research_reading,
@@ -76,7 +76,7 @@ from salience.base.payloads import (
 from salience.base.store import BaseStore, Conflict, EvidencePort, NewEvent, NotFound, utcnow
 from salience.base.videos import Progress
 from salience.intelligence.claims import checked_by_person
-from salience.studio.production import Change, Production
+from salience.studio.production import Change, Production, SettleUnknown
 from salience.studio.store import StudioStore
 
 logger = logging.getLogger("salience.base.orchestrator")
@@ -874,12 +874,18 @@ class Orchestrator:
         return plan is not None and video.revision != plan["revision"]
 
     async def _video_not_done(
-        self, cycle: Cycle, data: CycleData, run: ControlCreativeRun | None, started: bool, phase: Literal["plan", "make"]
+        self,
+        cycle: Cycle,
+        data: CycleData,
+        run: ControlCreativeRun | None,
+        started: bool,
+        phase: Literal["plan", "make"],
     ) -> Step | None:
         """Handle a video's run that has not succeeded. It may take hours, so only one that stands still is stopped."""
         doing = "Planning the video" if phase == "plan" else "Making the video"
         if run is None:
-            return self._held(cycle, data, f"The run that was {doing.lower()} could not be found. {videos.RESUMING_HELPS}")
+            lost = f"The run that was {doing.lower()} could not be found. {videos.RESUMING_HELPS}"
+            return self._held(cycle, data, lost)
         if run.state in _VIDEO_IN_FLIGHT:
             if started:
                 return self._to(cycle, data, kind="stage_started", summary=f"{doing} started.")
@@ -894,8 +900,11 @@ class Orchestrator:
         self._progress.forget(run.job_id)
         why = videos.why_not_done(run.output, run.state)
         summary = why or f"{doing} was stopped before it was done. {videos.RESUMING_HELPS}"
-        told = ("denial_reason", "video_sha256", "may_be_taken", "stopped", "notes")
-        return self._held(cycle, data, _without_ids(summary), {key: run.output.get(key) for key in told})
+        detail: Detail = {"reason": run.output.get("denial_reason")}
+        for key in ("video_sha256", "may_be_taken", "stopped", "notes"):
+            if run.output.get(key):
+                detail[key] = run.output[key]
+        return self._held(cycle, data, _without_ids(summary), detail)
 
     def _plan_again(self, cycle: Cycle, data: CycleData, summary: str | None = None, **detail: Any) -> Step:
         """Go back to the brief step, which plans the video as it is now."""
@@ -931,12 +940,17 @@ class Orchestrator:
             raise Conflict("This video belongs to no cycle, so nothing would make it again.")
         async with self._lock(cycle_id):
             cycle = await self._store.get_cycle(cycle_id)
-            why_not = await self._why_not_change(cycle, production_id)
+            # What a lost request cost says nothing about the video. It has to be told also when the cycle is over, or its
+            # price would be held for ever.
+            is_only_told = cycle.state in TERMINAL_STATES and all(isinstance(one, SettleUnknown) for one in changes)
+            why_not = None if is_only_told else await self._why_not_change(cycle, production_id)
             if why_not is not None:
                 raise Conflict(why_not)
             video = await self._videos.change(
                 production_id, expected_revision=expected_revision, changes=changes, changed_by=actor.label
             )
+            if is_only_told:
+                return video
             told: Detail = {"revision": video.revision, "changes": [change.kind for change in changes]}
             await self._send_back(cycle, "The owner changed the video, so it is planned again.", told)
             if cycle.pending_approval_id:
@@ -1180,7 +1194,8 @@ class Orchestrator:
             for approval in await self._store.list_approvals("approved", cycle_id=cycle.cycle_id)
             if approval.gate == "create" and checked_by_person(approval.decided_by)
         ]
-        last = max(given, key=lambda approval: approval.decided_at or approval.expires_at, default=None)
+        # Oldest first, and a cycle asks about one plan at a time.
+        last = given[-1] if given else None
         return last is not None and videos.was_allowed_before(last.subject, subject, data)
 
     async def _withdraw_left_over(self, cycle: Cycle, digest: str) -> None:
