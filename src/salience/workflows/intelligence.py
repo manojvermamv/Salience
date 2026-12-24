@@ -49,7 +49,7 @@ from salience.intelligence.scoring import OpportunityRanker
 from salience.intelligence.video_intent import VideoIntent
 from salience.intelligence.signals import CanonicalSignal, SignalDeduplicator, SignalSupport, normalize_fetched_source
 from salience.research.claim_words import words_of
-from salience.research.contracts import FetchedSource, without_url_secrets
+from salience.research.contracts import FetchedSource, feed_failure_code, without_url_secrets
 from salience.workflows.persistence import CanonicalJobStore, CanonicalRun
 
 with workflow.unsafe.imports_passed_through():
@@ -844,10 +844,12 @@ class IntelligenceActivities:
         )
 
     @activity.defn(name="salience.intelligence.fail")
-    async def fail(self, reason: str) -> IntelligenceLoopResult:
-        """Record the run failed, with why, after a stage failed for good."""
+    async def fail(self, reason: str, code: str | None = None) -> IntelligenceLoopResult:
+        """Record the run failed, with why, after a stage failed for good. `code` is there when it is known what kind of
+        failure it was."""
         run = await self._run()
-        await self._state.store.complete_with_output(run, status="failed", output={"denial_reason": reason})
+        output = {"denial_reason": reason, **({"failure_code": code} if code else {})}
+        await self._state.store.complete_with_output(run, status="failed", output=output)
         return IntelligenceLoopResult(
             state="failed", job_id=str(run.job_id), trace_id=run.trace_context.trace_id, denial_reason=reason
         )
@@ -945,7 +947,7 @@ class IntelligenceLoopWorkflow:
             try:
                 return await workflow.execute_activity(
                     "salience.intelligence.fail",
-                    _failure_reason(error),
+                    args=[_failure_reason(error), _failure_code(error)],
                     start_to_close_timeout=timedelta(seconds=10),
                     # No job row: there is nothing to record on, however often it is tried.
                     retry_policy=RetryPolicy(non_retryable_error_types=["KeyError"]),
@@ -1265,6 +1267,17 @@ def _failure_reason(error: BaseException) -> str:
     if "TimeoutError" in raised_types:
         return TOOK_TOO_LONG
     return raised_types[-1] if raised_types else type(innermost).__name__
+
+
+def _failure_code(error: BaseException) -> str | None:
+    """What kind of failure it was, when the step raised one that says so."""
+    raised: list[str] = []
+    cause: BaseException | None = error
+    while cause is not None:
+        if isinstance(cause, ApplicationError) and cause.type:
+            raised.append(cause.type)
+        cause = cause.__cause__
+    return feed_failure_code(raised)
 
 
 def _research_plan_status(payload: dict[str, Any]) -> str | None:

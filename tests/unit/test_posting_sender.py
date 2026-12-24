@@ -1449,6 +1449,10 @@ async def test_a_check_ahead_tells_every_problem_of_every_place_and_sends_nothin
         Problem("missing", "This place is not set up here."),
     )
     assert await sender.preflight(make_post(tmp_path), ["good"]) == ()
+    good.usable = Usable(problem="Paper has no key.", cause="needs_setup")
+    assert await sender.preflight(make_post(tmp_path), ["good"]) == (
+        Problem("good", "Paper has no key.", needs_setup=True),
+    )
     assert all(place.count("send") == place.count("look") == 0 for place in places.values())
 
 

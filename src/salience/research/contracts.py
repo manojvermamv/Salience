@@ -1,4 +1,5 @@
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Protocol, runtime_checkable
@@ -10,6 +11,31 @@ class NetworkScopeDenied(PermissionError):
 
 class SourceFetchError(RuntimeError):
     """A bounded source failure that cannot be converted into a signal."""
+
+
+# Only the name of what was raised comes out of the worker's step, so each kind of failure has a class of its own.
+class FeedsUnreachable(SourceFetchError):
+    """A feed is down, busy or slow. Asking again later may help."""
+
+
+class FeedsNotUsable(SourceFetchError):
+    """Every feed that failed gave an answer that waiting does not change."""
+
+
+class FeedsEmpty(SourceFetchError):
+    """The feeds were read, and nothing is in them."""
+
+
+_FEED_FAILURES: dict[str, str] = {
+    FeedsUnreachable.__name__: "feeds_unreachable",
+    FeedsNotUsable.__name__: "feeds_not_usable",
+    FeedsEmpty.__name__: "feeds_empty",
+}
+
+
+def feed_failure_code(raised: Iterable[str]) -> str | None:
+    """The code of a failed search for sources, by the names of the classes that were raised; None for another failure."""
+    return next((_FEED_FAILURES[name] for name in raised if name in _FEED_FAILURES), None)
 
 
 _QUOTED_URL = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)(?:[^/\s?#]*@)?([^\s?#]*)(?:[?#].*)?", re.DOTALL)

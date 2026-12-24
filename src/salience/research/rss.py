@@ -16,6 +16,9 @@ from xml.etree import ElementTree
 import httpx
 
 from salience.research.contracts import (
+    FeedsEmpty,
+    FeedsNotUsable,
+    FeedsUnreachable,
     FetchedSource,
     NetworkScopeDenied,
     ResearchFinding,
@@ -121,22 +124,23 @@ class ConfiguredRssResearchConnector:
             async with asyncio.timeout(_TOTAL_FETCH_SECONDS):
                 return await self._research(request.topic, sources, allow_empty=True)
         except TimeoutError as error:
-            raise SourceFetchError("structured RSS search exceeded its total time budget") from error
+            raise FeedsUnreachable("structured RSS search exceeded its total time budget") from error
 
     async def research(self, niche: str) -> list[ResearchFinding]:
         if not self._feed_urls:
-            raise SourceFetchError("standard research requires a configured fixed feed or a structured video request")
+            raise FeedsNotUsable("standard research requires a configured fixed feed or a structured video request")
         try:
             async with asyncio.timeout(_TOTAL_FETCH_SECONDS):
                 return await self._research(niche, _numbered(self._feed_urls))
         except TimeoutError as error:
-            raise SourceFetchError("RSS research exceeded its total time budget") from error
+            raise FeedsUnreachable("RSS research exceeded its total time budget") from error
 
     async def _research(
         self, niche: str, sources: list[tuple[int, str]], *, allow_empty: bool = False,
     ) -> list[ResearchFinding]:
         findings: list[ResearchFinding] = []
         failures: list[tuple[str, str]] = []
+        out_of_reach = False
         async with self._client_factory() as client:
             connector = RssAtomConnector(client=client)
             for number, url in sources:
@@ -155,13 +159,17 @@ class ConfiguredRssResearchConnector:
                 except (SourceFetchError, httpx.HTTPError, NetworkScopeDenied) as error:
                     # One URL that cannot be read (refused, unreachable, or redirected off the list) is one failed
                     # source; the others are still read.
+                    out_of_reach |= isinstance(error, FeedsUnreachable | httpx.HTTPError)
                     failures.append((without_url_secrets(url), without_url_secrets(str(error)) or type(error).__name__))
                     continue
                 findings.extend(_research_finding(item, niche) for item in items)
         if not findings and (failures or not allow_empty):
             # A URL that failed may have had something, so this is not the same as finding nothing.
-            detail = "; ".join(reason for _, reason in failures) or "configured feeds produced no items"
-            raise SourceFetchError(detail)
+            if not failures:
+                raise FeedsEmpty("configured feeds produced no items")
+            # One that is only out of reach may have had something, so it decides.
+            failure = FeedsUnreachable if out_of_reach else FeedsNotUsable
+            raise failure("; ".join(reason for _, reason in failures))
         for address, reason in failures:
             logger.warning("research went on without %s: %s", address, reason)
         return findings
