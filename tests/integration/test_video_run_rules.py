@@ -178,7 +178,8 @@ async def test_without_an_approved_plan_only_free_tools_are_used(world: World, c
         world.plans.clear()
         made = await world.run(video, "make")
     assert (made["state"], service.orders) == ("denied", [])
-    assert made["denial_reason"].endswith("No money was approved for this video, so only free tools can be used.")
+    assert "No money was approved for this video, so only free tools can be used." in made["denial_reason"]
+    assert made["denial_reason"].startswith("2 shots need something. Shot 1 ")
 
 
 async def test_a_run_whose_job_was_ended_elsewhere_orders_nothing_more(world: World, clips: list[Path]) -> None:
