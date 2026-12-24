@@ -1,0 +1,285 @@
+"""Posts through the API and the command line, with the owner's real own page and a stand-in for a place outside."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from salience.api.app import create_app
+from salience.api.routes.watch import watch_router
+from salience.base_cli import add_base_parser, run_base_command
+from salience.posting.contracts import PlaceBroken, Usable
+from salience.posting.places.own_page import OwnPage
+from salience.sdk.base import BaseApiError, BaseClient
+from support.desk import CUT_OFF
+from support.places import LIVE, NOT_THERE, UNKNOWN, ScriptedPlace, refused
+from support.posting_pipeline import PostingEnv
+from support.studio_productions import intent
+from support.video_pipeline import PROG, WS
+
+OWNER = {"Authorization": "Bearer t"}
+OWN, PAPER = {"place_id": "own-page"}, {"place_id": "paper", "who_can_see": "everyone"}
+
+
+class Here:
+    def __init__(self, folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.page = folder / "page"
+        self.paper = ScriptedPlace()
+        own = OwnPage({"OWN_PAGE_DIR": str(self.page), "OWN_PAGE_ADDRESS": "http://testserver"})
+        self.env = PostingEnv(folder, {"own-page": own, "paper": self.paper})
+        app = create_app(control_token="t", control_plane=self.env.pipeline, base_runtime=self.env.runtime)
+        app.include_router(watch_router(self.page))
+        self.http = TestClient(app, headers=OWNER)
+
+        def forward(method: str, url: str, **kwargs: Any) -> httpx.Response:
+            kwargs.pop("timeout")
+            return self.http.request(method, url, **kwargs)
+
+        monkeypatch.setattr("salience.sdk.base.httpx.request", forward)
+        self.client = BaseClient("http://testserver", "t")
+
+    def body(self, *places: Any, mode: str = "autonomous", **fields: Any) -> dict[str, Any]:
+        return {
+            "workspace_id": WS, "content_program_id": PROG, "niche": "Robots that weld", "mode": mode,
+            "video_intent": intent().model_dump(mode="json"), "places": list(places), **fields,
+        }
+
+    def run(self, *places: Any, **fields: Any) -> dict[str, Any]:
+        """A one-off run as far as it goes, with a yes to whatever asks for one."""
+        started = self.http.post("/v1/base/runs", json=self.body(*places, **fields))
+        assert started.status_code == 202, started.text
+        cycle: dict[str, Any] = started.json()["cycle"]
+        while cycle["state"] == "waiting":
+            request = self.client.get_approval(cycle["pending_approval_id"])
+            self.client.decide(
+                request.approval_id, action="approve", reason="Fine", subject_sha256=request.subject_sha256
+            )
+            cycle = self.cycle(cycle)
+        return cycle
+
+    def cycle(self, cycle: dict[str, Any]) -> dict[str, Any]:
+        view: dict[str, Any] = self.http.get(f"/v1/base/cycles/{cycle['cycle_id']}").json()
+        return view
+
+    def rounds(self, count: int = 1, **time: float) -> None:
+        """What the two runners do beside the API."""
+
+        async def one() -> None:
+            self.env.clock.forward(**time)
+            await self.env.posting.sender.send_due()
+            await self.env.posting.sender.look_due()
+            await self.env.orch.tick()
+
+        for _ in range(count):
+            asyncio.run(one())
+
+    def posts(self, cycle: dict[str, Any]) -> list[Any]:
+        return self.client.goal_posts(cycle["goal_id"])
+
+    def command(self, *argv: str) -> Any:
+        parser = argparse.ArgumentParser(prog="content base")
+        add_base_parser(parser)
+        out = run_base_command(parser.parse_args(argv), self.client)
+        json.dumps(out)
+        return out
+
+
+@pytest.fixture
+def here(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Here:
+    return Here(tmp_path, monkeypatch)
+
+
+def test_an_unattended_goal_ends_on_the_own_page_and_can_be_taken_down(here: Here) -> None:
+    cycle = here.run(OWN)
+    here.rounds()
+    cycle = here.cycle(cycle)
+    assert (cycle["state"], cycle["timeline"][-1]["summary"]) == ("completed", "On your own page.")
+    (post,) = here.posts(cycle)
+    assert (post.state, post.sentence, post.place) == ("live", "On your own page.", "Your own page")
+    page = here.http.get(post.address)
+    assert page.status_code == 200
+    for words in ("Robots that weld", "Made with AI", "Ada Example", "https://weld.example/arm"):
+        assert words in page.text
+    assert here.http.get(f"{post.address}/video.mp4").content[4:8] == b"ftyp"
+    assert here.http.get(f"{post.address}/captions.vtt").text.startswith("WEBVTT")
+    here.rounds(3)
+    assert len(list((here.page / "videos").iterdir())) == 1
+
+    gone = here.client.take_down_post(post.post_id)
+    assert (gone.state, gone.sentence) == ("removed", "Taken down from your own page.")
+    assert here.http.get(post.address).status_code == 404
+    assert here.client.take_down_post(post.post_id).state == "removed"
+    assert here.cycle(cycle)["state"] == "completed"
+
+
+def test_the_places_say_whether_they_work(here: Here) -> None:
+    here.paper.usable = Usable(problem="Connect Paper again.", cause="needs_setup")
+    own, paper = here.client.places()
+    assert (own.place_id, own.works, own.outside, own.account) == (
+        "own-page", True, False, "Your own page at http://testserver/watch"
+    )
+    assert (paper.works, paper.why_not, paper.outside) == (False, "Connect Paper again.", True)
+    here.paper.usable = PlaceBroken("Paper is down.")
+    assert here.client.places()[1].why_not == "Paper is down."
+    here.paper.usable = RuntimeError("token=abc")
+    assert here.client.places()[1].why_not == "Paper could not be checked because of a fault in this system."
+
+
+def test_every_field_of_the_client_comes_from_the_api(here: Here) -> None:
+    here.run(OWN)
+    here.rounds()
+    here.env.clock.forward(minutes=61)
+    asyncio.run(here.env.posting.readings.read_due())
+    (goal,) = here.client.list_goals(WS)
+    (post,) = here.client.goal_posts(goal.goal_id)
+    assert [(one.age_hours, one.numbers) for one in post.numbers] == [(1, {"views": 0})]
+    for view in (*here.client.places(), post, *post.numbers, *here.client.status(WS).posts):
+        assert set(type(view).model_fields) == view.model_fields_set, type(view).__name__
+
+
+def test_a_reviewer_can_read_and_not_command(here: Here) -> None:
+    cycle = here.run(OWN)
+    here.rounds()
+    (post,) = here.posts(cycle)
+    reviewer = {"Authorization": f"Bearer {here.client.add_reviewer('robin').token}"}
+    for path in ("places", f"goals/{cycle['goal_id']}/posts", f"posts/{post.post_id}"):
+        assert here.http.get(f"/v1/base/{path}", headers=reviewer).status_code == 200
+        assert here.http.get(f"/v1/base/{path}", headers={"Authorization": "Bearer wrong"}).status_code == 401
+    for command in ("take-down", "look", "try-again", "cancel"):
+        refusal = here.http.post(f"/v1/base/posts/{post.post_id}/{command}", headers=reviewer)
+        assert refusal.status_code == 403, command
+    body = {"there": False, "asked_about": "2026-12-23T12:00:00Z"}
+    assert here.http.post(f"/v1/base/posts/{post.post_id}/settle", headers=reviewer, json=body).status_code == 403
+    assert here.http.get(f"/v1/base/posts/{post.post_id}").json()["state"] == "live"
+    for unknown in ("not-an-id", PROG):
+        assert here.http.get(f"/v1/base/posts/{unknown}").status_code == 404
+        assert here.http.post(f"/v1/base/posts/{unknown}/look").status_code == 404
+        assert here.http.get(f"/v1/base/goals/{unknown}/posts").status_code == 404
+
+
+def test_a_planned_post_is_cancelled_and_not_sent(here: Here) -> None:
+    cycle = here.run({**OWN, "at": "18:00", "time_zone": "UTC"})
+    (post,) = here.posts(cycle)
+    assert post.state == "planned" and post.sentence.startswith("Waiting to post to your own page at 18:00")
+    with pytest.raises(BaseApiError, match="was not sent yet. Cancel it instead"):
+        here.client.take_down_post(post.post_id)
+    assert here.client.cancel_post(post.post_id).state == "cancelled"
+    cycle = here.cycle(cycle)
+    assert (cycle["state"], cycle["timeline"][-1]["summary"]) == (
+        "completed", "Not sent to your own page: This was cancelled before the video was sent."
+    )
+    here.rounds(2, hours=5)
+    assert not (here.page / "videos").exists()
+    with pytest.raises(BaseApiError, match="was cancelled"):
+        here.client.try_post_again(post.post_id)
+
+
+def test_an_unknown_post_is_settled_once(here: Here) -> None:
+    here.paper.now_send([CUT_OFF, LIVE])
+    here.paper.now_look(UNKNOWN)
+    cycle = here.run(PAPER)
+    here.rounds()
+    here.rounds(minutes=6)
+    assert here.cycle(cycle)["state"] == "held"
+    (post,) = here.posts(cycle)
+    assert post.state == "unknown" and "Please look there and say whether it is" in post.sentence
+    with pytest.raises(BaseApiError, match="not known whether this post is there"):
+        here.client.try_post_again(post.post_id)
+    with pytest.raises(BaseApiError, match="Say first whether it is"):
+        here.client.cancel_post(post.post_id)
+    settle = f"/v1/base/posts/{post.post_id}/settle"
+    assert here.http.post(settle, json={"there": True, "asked_about": post.sent_at}).status_code == 422
+    assert here.http.post(settle, json={"there": False}).status_code == 422
+    assert here.http.post(settle, json={"there": False, "asked_about": "2026-12-23T12:00:00"}).status_code == 422
+    with pytest.raises(BaseApiError, match="not the address of a post on Paper"):
+        here.client.settle_post(post.post_id, asked_about=post.sent_at, address="https://elsewhere.example/1")
+    late = "2026-12-23T11:00:00+00:00"
+    with pytest.raises(BaseApiError, match="about an earlier try"):
+        here.client.settle_post(post.post_id, asked_about=late, address=None)
+
+    status = here.client.status(WS)
+    assert [one.state for one in status.posts] == ["unknown"] and not status.all_quiet
+    assert (status.posts[0].what_to_do or "").startswith(f"content base post settle {post.post_id} --asked-about ")
+
+    after = here.client.settle_post(post.post_id, asked_about=post.sent_at, address=None)
+    assert after.state == "planned" and here.cycle(cycle)["state"] == "running"
+    # The second click of the same answer.
+    with pytest.raises(BaseApiError, match="not sent yet, or is about to be sent"):
+        here.client.settle_post(post.post_id, asked_about=post.sent_at, address=None)
+    here.paper.now_look(LIVE)
+    here.rounds()
+    assert here.cycle(cycle)["state"] == "completed" and here.paper.count("send") == 2
+
+
+def test_the_owner_says_where_an_unknown_post_is(here: Here) -> None:
+    here.paper.now_send(CUT_OFF)
+    here.paper.now_look(UNKNOWN)
+    cycle = here.run(PAPER)
+    here.rounds()
+    here.rounds(minutes=6)
+    (post,) = here.posts(cycle)
+    here.command("post", "settle", post.post_id, "--asked-about", post.sent_at, "--there", "https://paper.example/7")
+    (post,) = here.posts(cycle)
+    assert (post.state, post.address) == ("live", "https://paper.example/7")
+    assert here.cycle(cycle)["state"] == "completed" and here.paper.count("send") == 1
+
+
+def test_a_refused_post_is_tried_again(here: Here) -> None:
+    here.paper.now_send([refused(), LIVE])
+    cycle = here.run(OWN, PAPER)
+    here.rounds()
+    assert here.cycle(cycle)["state"] == "completed"
+    paper = next(post for post in here.posts(cycle) if post.place_id == "paper")
+    assert paper.sentence == "Paper refused it: Paper does not take videos of bees."
+    assert here.client.try_post_again(paper.post_id).state == "planned"
+    here.rounds()
+    assert here.cycle(cycle)["timeline"][-1]["summary"] == "On your own page. On Paper."
+    here.paper.now_look(NOT_THERE)
+    assert here.client.look_at_post(paper.post_id).state == "removed"
+    here.client.stop_goal(cycle["goal_id"])
+
+
+def test_a_mode_that_is_changed_counts_at_once(here: Here) -> None:
+    cycle = here.run({**OWN, "at": "18:00", "time_zone": "UTC"})
+    here.client.set_mode(cycle["goal_id"], "draft")
+    assert here.cycle(cycle)["state"] == "ended_at_ceiling"
+    here.rounds(hours=7)
+    assert here.posts(cycle)[0].state == "cancelled"
+
+
+def test_the_command_line(here: Here, tmp_path: Path) -> None:
+    places, wish = tmp_path / "places.json", tmp_path / "intent.json"
+    places.write_text(json.dumps([OWN]))
+    wish.write_text(json.dumps(intent().model_dump(mode="json")))
+    flags = ["--workspace-id", WS, "--program-id", PROG, "--niche", "Robots that weld", "--mode", "autonomous"]
+    out = here.command("run", *flags, "--video-intent-json", str(wish), "--places-json", str(places))
+    assert out["goal"]["spec"]["places"] == [{"place_id": "own-page", "who_can_see": None, "at": None, "time_zone": None}]
+    here.rounds()
+    assert [one["place_id"] for one in here.command("places")] == ["own-page", "paper"]
+    (post,) = here.command("posts", out["goal"]["goal_id"])
+    assert here.command("post", "show", post["post_id"])["state"] == "live"
+    assert here.command("status", "--workspace-id", WS)["posts"][0]["what_to_do"] == (
+        f"content base post take-down {post['post_id']}"
+    )
+    assert here.command("post", "look", post["post_id"])["state"] == "live"
+    assert here.command("post", "take-down", post["post_id"])["state"] == "removed"
+    places.write_text('[{"place_id": "own-page", "at": "18:00"}]')
+    with pytest.raises(SystemExit):
+        here.command("run", *flags, "--video-intent-json", str(wish), "--places-json", str(places))
+
+
+def test_a_goal_that_makes_no_sense_is_refused_with_a_sentence(here: Here) -> None:
+    def refusal(**fields: Any) -> str:
+        answer = here.http.post("/v1/base/goals", json=here.body(OWN, **fields))
+        assert answer.status_code == 422
+        return str(answer.json()["detail"])
+
+    assert "also needs a video intent" in refusal(video_intent=None)
+    assert "time zone by its name" in refusal(places=[{**OWN, "at": "18:00", "time_zone": "Mars/Base"}])

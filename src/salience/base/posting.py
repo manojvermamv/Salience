@@ -29,6 +29,7 @@ from salience.posting.contracts import Place, PlaceBroken, Post, Shown, WhoCanSe
 from salience.posting.digests import post_digest
 from salience.posting.ledger import InTheWay, Ledger, Row, State
 from salience.posting.outcomes import capital
+from salience.posting.readings import Readings
 from salience.posting.records import PostRecords
 from salience.posting.sender import Sender
 from salience.studio.files import FileTrouble
@@ -145,6 +146,7 @@ class Posting:
         self.ledger = ledger
         self.sender = sender
         self.records = records
+        self.readings = Readings(ledger, places, records, clock, look=sender.look)
         self._evidence = evidence
         self._studio = studio
         self._clock = clock
@@ -394,7 +396,8 @@ class Posting:
             "live": f"content base post take-down {row.row_id}",
             "delivered": f"content base post take-down {row.row_id}",
             "sending": f"content base post look {row.row_id}",
-            "unknown": f"content base post settle {row.row_id} --there ADDRESS, or --not-there",
+            "unknown": f"content base post settle {row.row_id} --asked-about {row.sent_at.isoformat()} --there ADDRESS "
+            "(or --not-there)" if row.sent_at is not None else f"content base post look {row.row_id}",
         }
         return LivePost(
             post_id=row.row_id,

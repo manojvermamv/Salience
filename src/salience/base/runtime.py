@@ -22,6 +22,7 @@ from salience.posting.ledger import InMemoryLedger
 from salience.posting.postgres import PostgresLedger
 from salience.posting.postgres_records import PostgresPostRecords
 from salience.posting.records import InMemoryPostRecords
+from salience.posting.runtime import run_posting
 from salience.posting.sender import Sender
 
 logger = logging.getLogger("salience.base.runtime")
@@ -146,6 +147,11 @@ def postgres_runtime(
         posting=posting,
         studio=studio,
     )
+
+
+async def posting_loop(posting: Posting, interval_seconds: float = 2.0) -> None:
+    """Sends, looks after and reads the posts of this runtime until cancelled. It works beside `run_forever`."""
+    await run_posting(posting.sender, posting.readings, interval_seconds)
 
 
 async def run_forever(runtime: BaseRuntime, interval_seconds: float = 2.0) -> None:

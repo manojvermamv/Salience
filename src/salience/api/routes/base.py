@@ -232,11 +232,19 @@ async def get_goal(goal_id: str, request: Request, _: Actor = Depends(actor)) ->
 @_errors
 async def set_mode(goal_id: str, body: ModeRequest, request: Request, _: Actor = Depends(owner_only)) -> dict[str, Any]:
     goal_id = _id(goal_id)
-    store = _runtime(request).store
+    runtime = _runtime(request)
+    store = runtime.store
     overrides = body.overrides
     if overrides is None:
         overrides = dict((await store.get_goal(goal_id)).spec.overrides)
-    return _goal_view(await store.set_mode(goal_id, body.mode, overrides))
+    goal = await store.set_mode(goal_id, body.mode, overrides)
+    if goal.spec.places:
+        # A post that waits for its time may not be sent any more, or needs a person's yes now. That is settled at once,
+        # and not left to who comes first, the runner or the post's time.
+        for cycle in await store.list_cycles(goal_id):
+            if cycle.state == "running" and cycle.stage == "publication":
+                await _advance_saved(runtime, cycle.cycle_id)
+    return _goal_view(goal)
 
 
 @router.post("/goals/{goal_id}/stop")

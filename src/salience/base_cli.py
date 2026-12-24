@@ -13,9 +13,19 @@ from typing import Any, NoReturn, get_args
 
 from pydantic import BaseModel, TypeAdapter
 
-from salience.base.contracts import ApprovalStatus, Gate, Mode, PublishTarget
+from salience.base.contracts import ApprovalStatus, Gate, Mode, PlaceWish, PublishTarget
 from salience.intelligence.video_intent import VideoIntent
-from salience.sdk.base import BaseApiError, BaseClient, ToolView, VideoChangedView, VideoView
+from salience.sdk.base import (
+    BaseApiError,
+    BaseClient,
+    PlaceView,
+    PostedView,
+    StatusView,
+    StopAllView,
+    ToolView,
+    VideoChangedView,
+    VideoView,
+)
 from salience.sdk.saving import Saving
 from salience.studio.production import Change, ChooseTake, RedoShot, VideoSettings
 
@@ -37,6 +47,10 @@ def _spec_flags(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--video-intent-json", type=Path)
     parser.add_argument(
         "--video-json", type=Path, help="VideoSettings: aspect, look, pace, voices, cast, music, tools and limits"
+    )
+    parser.add_argument(
+        "--places-json", type=Path,
+        help="a list of places to post to, each with place_id, and if wished who_can_see, at and time_zone",
     )
     parser.add_argument("--publish-json", type=Path, help="a PublishTarget: publisher account, budget, destination")
     parser.add_argument(
@@ -88,6 +102,10 @@ def add_base_parser(parser: argparse.ArgumentParser) -> None:
     commands.add_parser("tools", help="the tools that make videos here, and whether each works")
     _video_commands(commands.add_parser("video"))
 
+    commands.add_parser("places", help="where this installation can post, as whom, and whether each place works")
+    commands.add_parser("posts", help="a goal's posts and their numbers, newest first").add_argument("goal_id")
+    _post_commands(commands.add_parser("post"))
+
     stop_all = commands.add_parser("stop-all")
     stop_all.add_argument("--workspace-id", required=True)
     stop_all.add_argument("--reason", required=True)
@@ -96,6 +114,27 @@ def add_base_parser(parser: argparse.ArgumentParser) -> None:
     reviewer = commands.add_parser("reviewer")
     reviewer_commands = reviewer.add_subparsers(dest="reviewer_command", required=True)
     reviewer_commands.add_parser("add").add_argument("name")
+
+
+def _post_commands(post: argparse.ArgumentParser) -> None:
+    commands = post.add_subparsers(dest="post_command", required=True)
+    for name, help in (
+        ("show", "where it stands, what it says and every reading of its numbers"),
+        ("take-down", "take it down; it says removed only once it is gone"),
+        ("look", "ask the place now where it stands"),
+        ("try-again", "send a refused post once more"),
+        ("cancel", "do not send a planned post"),
+        ("settle", "say whether a post is there of which nobody can tell"),
+    ):
+        command = commands.add_parser(name, help=help)
+        command.add_argument("post_id")
+        if name == "settle":
+            answer = command.add_mutually_exclusive_group(required=True)
+            answer.add_argument("--there", metavar="ADDRESS", help="it is there, at this address")
+            answer.add_argument("--not-there", action="store_true", help="it is not there, so send it once more")
+            command.add_argument(
+                "--asked-about", required=True, help="the sent_at that `post show` gave when you looked"
+            )
 
 
 def _video_commands(video: argparse.ArgumentParser) -> None:
@@ -130,11 +169,14 @@ _SOURCE_DETAIL = ("topic_meaning", "judge_id", "left_out")
 _REORDERING = frozenset({"LRE", "RLE", "LRO", "RLO", "PDF", "LRI", "RLI", "FSI", "PDI"})
 
 
+_FROM_OUTSIDE = (VideoView, VideoChangedView, ToolView, PlaceView, PostedView, StatusView, StopAllView)
+
+
 def _plain(value: object) -> object:
     if isinstance(value, BaseModel):
         reply = value.model_dump(mode="json")
-        if isinstance(value, (VideoView, VideoChangedView, ToolView)):
-            # Titles and authors of footage, and what a tool says, come from outside.
+        if isinstance(value, _FROM_OUTSIDE):
+            # Titles and authors of footage, and what a tool or a place says, come from outside.
             return _printable(reply)
         # A one-off run's reply holds its cycle; any other reply with a timeline is the cycle.
         cycle = reply.get("cycle", reply)
@@ -182,9 +224,20 @@ def _spec(parsed: argparse.Namespace, fail: Fail) -> dict[str, Any]:
         spec["video_intent"] = _json_file(parsed.video_intent_json, VideoIntent, "video intent", fail)
     if parsed.video_json is not None:
         spec["video"] = _json_file(parsed.video_json, VideoSettings, "video", fail)
+    if parsed.places_json is not None:
+        spec["places"] = _places(parsed.places_json, fail)
     if parsed.publish_json is not None:
         spec["publish"] = _json_file(parsed.publish_json, PublishTarget, "publish", fail)
     return spec
+
+
+def _places(path: Path, fail: Fail) -> list[dict[str, Any]]:
+    known: TypeAdapter[list[PlaceWish]] = TypeAdapter(list[PlaceWish])
+    try:
+        wishes = known.validate_python(json.loads(path.read_text(encoding="utf-8")))
+    except (OSError, ValueError) as error:
+        fail(f"cannot use places JSON: {error}")
+    return [wish.model_dump(mode="json", exclude_none=True) for wish in wishes]
 
 
 def _json_file(path: Path, model: type[BaseModel], what: str, fail: Fail) -> dict[str, Any]:
@@ -271,7 +324,27 @@ def _dispatch(parsed: argparse.Namespace, client: BaseClient, fail: Fail) -> obj
         return client.tools()
     if command == "video":
         return _video(parsed, client, fail)
+    if command == "places":
+        return client.places()
+    if command == "posts":
+        return client.goal_posts(parsed.goal_id)
+    if command == "post":
+        return _post(parsed, client)
     return client.add_reviewer(parsed.name)
+
+
+def _post(parsed: argparse.Namespace, client: BaseClient) -> object:
+    sub, post_id = parsed.post_command, parsed.post_id
+    if sub == "settle":
+        return client.settle_post(post_id, asked_about=parsed.asked_about, address=parsed.there)
+    commands = {
+        "show": client.get_post,
+        "take-down": client.take_down_post,
+        "look": client.look_at_post,
+        "try-again": client.try_post_again,
+        "cancel": client.cancel_post,
+    }
+    return commands[sub](post_id)
 
 
 def _video(parsed: argparse.Namespace, client: BaseClient, fail: Fail) -> object:
