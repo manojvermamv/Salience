@@ -34,6 +34,7 @@ from salience.base.postgres_append import note, tell_the_log
 from salience.base.record import of_decision, of_goal_stop
 from salience.base.store import (
     Conflict,
+    MOVED_ON,
     CycleLimitReached,
     NewEvent,
     Notification,
@@ -430,7 +431,7 @@ class PostgresBaseStore(_Postgres):
                 ),
             ).fetchone()
             if row is None:
-                raise Conflict(f"cycle {cycle.cycle_id} changed since it was read")
+                raise Conflict(MOVED_ON)
             _append_events(connection, row["workspace_id"], cycle.cycle_id, events)
             for told in (told for new in events for told in new.recorded):
                 note(connection, row["workspace_id"], told)
@@ -606,7 +607,7 @@ class PostgresBaseStore(_Postgres):
             ).fetchone()
             if row is None:
                 current = self._load_approval(connection, approval_id)
-                raise Conflict(f"approval {approval_id} is already {current.status}")
+                raise Conflict(f"This request is already {current.status}.")
             # Same connection and transaction as the status change: both commit or neither does.
             for claim_id in sorted(set(rejected_claim_ids)):
                 connection.execute(
@@ -656,7 +657,7 @@ class PostgresBaseStore(_Postgres):
             ).fetchone()
             if row is None:
                 current = self._load_approval(connection, approval_id)
-                raise Conflict(f"approval {approval_id} is already {current.status}")
+                raise Conflict(f"This request is already {current.status}.")
             return _approval(row)
 
         return await self._run(work)
@@ -701,7 +702,7 @@ class PostgresBaseStore(_Postgres):
                     (goal["workspace_id"], name, token_sha256),
                 )
             except psycopg.errors.UniqueViolation:
-                raise Conflict(f"member {name} already exists") from None
+                raise Conflict(f"There is somebody called {name} already.") from None
             return name
 
         return await self._run(work)

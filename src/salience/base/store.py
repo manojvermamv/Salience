@@ -36,6 +36,9 @@ def utcnow() -> datetime:
     return datetime.now(UTC)
 
 
+MOVED_ON = "This cycle has moved on meanwhile. Look at it again, then try once more."
+
+
 class Conflict(ForAPerson):
     pass
 
@@ -353,7 +356,7 @@ class InMemoryBaseStore:
     async def save_cycle(self, cycle: Cycle, events: Sequence[NewEvent]) -> Cycle:
         stored = await self.get_cycle(cycle.cycle_id)
         if stored.revision != cycle.revision:
-            raise Conflict(f"cycle {cycle.cycle_id} changed since it was read")
+            raise Conflict(MOVED_ON)
         saved = replace(only_when_held(cycle), revision=cycle.revision + 1)
         self._cycles[cycle.cycle_id] = saved
         self._append_events(saved, events)
@@ -427,7 +430,7 @@ class InMemoryBaseStore:
     ) -> Approval:
         approval = await self.get_approval(approval_id)
         if approval.status != "pending":
-            raise Conflict(f"approval {approval_id} is already {approval.status}")
+            raise Conflict(f"This request is already {approval.status}.")
         cycle = self._cycles.get(approval.cycle_id)
         terms = self._goals[cycle.goal_id].terms if cycle is not None else None
         resolved = replace(
@@ -449,7 +452,7 @@ class InMemoryBaseStore:
     async def escalate_approval(self, approval_id: str) -> Approval:
         approval = await self.get_approval(approval_id)
         if approval.status != "pending":
-            raise Conflict(f"approval {approval_id} is already {approval.status}")
+            raise Conflict(f"This request is already {approval.status}.")
         escalated = replace(approval, approver_kind="person")
         self._approvals[approval_id] = escalated
         return _copy_approval(escalated)
@@ -462,7 +465,7 @@ class InMemoryBaseStore:
 
     async def add_member(self, name: str, token_sha256: str) -> str:
         if name in self._members.values():
-            raise Conflict(f"member {name} already exists")
+            raise Conflict(f"There is somebody called {name} already.")
         self._members[token_sha256] = name
         return name
 

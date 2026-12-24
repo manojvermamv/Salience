@@ -6,9 +6,12 @@ import asyncio
 import json
 import logging
 import re
+import socket
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
+import psycopg
 import pytest
 from pydantic import BaseModel, ValidationError
 from temporalio.api.failure.v1 import Failure
@@ -143,3 +146,48 @@ def test_what_is_ours_is_marked() -> None:
     assert words_of(ValueError("x")) is None and issubclass(FeedsUnreachable, ForAPerson)
     assert isinstance(FOREIGN[0], ValidationError) and words_of(FOREIGN[0]) is None
     assert asyncio.iscoroutinefunction(PlainFailures) is False
+
+
+def _while_handling() -> None:
+    try:
+        raise Refused("This was refused.")
+    except Refused:
+        raise RuntimeError(SECRET)  # noqa: B904 - what this is about
+
+
+def _because_of() -> None:
+    try:
+        raise Refused("This was refused.")
+    except Refused as error:
+        raise RuntimeError(SECRET) from error
+
+
+def test_only_what_an_error_came_from_speaks_for_it() -> None:
+    assert words_of(_raised(_while_handling)) is None and words_of(_raised(_because_of)) == "This was refused."
+
+
+def _to(url: str) -> httpx.ConnectError:
+    return httpx.ConnectError(f"[Errno 8] {SECRET}", request=httpx.Request("GET", url))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "what"),
+    [
+        (_to(f"https://name:{SECRET}@feeds.example/{SECRET}?key={SECRET}"), "feeds.example"),
+        (httpx.ConnectError(SECRET), "something that it needs"),
+        (psycopg.OperationalError(f"connection to 10.0.0.5 failed: {SECRET}"), "the database"),
+        (ConnectionRefusedError(61, SECRET), "something that it needs"),
+        (socket.gaierror(8, SECRET), "something that it needs"),
+    ],
+)
+async def test_a_step_that_could_not_reach_something_says_so(
+    error: Exception, what: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    said = _failure_reason(await _handed_over(error, monkeypatch))
+    assert re.fullmatch(rf"The research step could not reach {what}\. The log has more at \d\d:\d\d\.", said)
+    assert SECRET not in caplog.text + said
+
+
+def test_a_full_disk_of_the_database_is_no_lost_connection() -> None:
+    assert "could not reach" not in stopped("step", psycopg.errors.DiskFull(SECRET), logging.getLogger("salience.x"))

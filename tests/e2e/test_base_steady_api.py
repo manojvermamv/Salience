@@ -229,3 +229,22 @@ def test_a_stop_lists_each_piece_of_work(studio: Here) -> None:
     (work,) = stopped["stopped"]["work"]
     assert work["state"] == "asked" and "has not said yet that it stopped" in work["says"]
     assert stopped["status"]["all_quiet"] is False and stopped["status"]["work"] == [work]
+
+
+@pytest.mark.parametrize(
+    ("body", "says"),
+    [
+        ({"every": "5m"}, "Say how often as a number of hours or days, from 1h to 720h or from 1d to 31d, such as 6h or 1d."),
+        ({"every": "1d", "at": "9", "time_zone": "UTC"}, "Give the time of day as hours and minutes, such as 09:00."),
+        ({"every": "1h", "at": "09:00", "time_zone": "UTC"}, "A time of day goes only with days, such as every 1d at 09:00."),
+        ({"every": "1d", "at": "09:00", "time_zone": "Mars/Base"}, "Give a time zone by its name, such as Europe/Berlin."),
+    ],
+)
+def test_a_wrong_timetable_is_told_in_plain_words_alone(here: Here, body: dict[str, str], says: str, capsys: Any) -> None:
+    goal_id = here.goal()
+    answer = here.http.post(f"/v1/base/goals/{goal_id}/timetable", json=body)
+    assert (answer.status_code, answer.json()["detail"]) == (422, says)
+    words = [word for key, value in body.items() for word in (f"--{key.replace('_', '-')}", value)]
+    with pytest.raises(SystemExit):  # the same, when it comes with a new goal
+        here.goal(*words)
+    assert f"422: {says}" in capsys.readouterr().err

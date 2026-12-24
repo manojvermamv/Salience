@@ -266,6 +266,11 @@ def plain_sentence(prefix: str, reason: Any) -> str:
     return f"{prefix}: {text}." if text else f"{prefix}."
 
 
+def _accounts(subject: PostSubject) -> set[tuple[str, str]]:
+    """Where the posts of a request go, and as whom."""
+    return {(post["place_id"], post["account"]) for post in subject["posts"]}
+
+
 def _refusal_sentence(prefix: str, reason: str) -> str:
     """A refusal that is already a sentence (capitalised, ending in ".", "!" or "?") as it stands; a fragment
     after `prefix`.
@@ -1673,7 +1678,7 @@ class Orchestrator:
                 if not ready.passing:  # What passes by itself is waited for by whoever sends.
                     where = post_words.and_what_goes_on(await posting.standing(goal, cycle.cycle_id))
                     return self._hold_for_posts(cycle, data, f"{ready} {where} {post_words.TRY_AGAIN}")
-            elif any(post not in subject["posts"] for post in ready["posts"]):  # what is there is not asked about
+            elif not _accounts(ready) <= _accounts(subject):  # `plan` looks at the rest, and what is there is not asked about
                 return self._ask_anew(cycle, data, NOT_AS_ALLOWED)
         try:
             data["post_ids"] = await posting.plan(goal, replace(cycle, data=data), subject, again=again)
@@ -2065,9 +2070,12 @@ class Orchestrator:
                 told.append(NewEvent("a_person_is_asked", seen.says, {"stage": cycle.stage}))
             else:
                 answer = Answer(checks.BY_CHECKS, seen.reason)
+        digest = subject_digest(subject)
+        if is_about_posts(subject):
+            digest = await self._asked_by_older_code(goal, cycle, data, subject) or digest
         if "production_id" in data:
-            await self._withdraw_left_over(cycle, subject_digest(subject))
-        approval = await self._reusable_approval(cycle, data, gate, subject_digest(subject), approver)
+            await self._withdraw_left_over(cycle, digest)
+        approval = await self._reusable_approval(cycle, data, gate, digest, approver)
         if approval is None:
             approval = await self._approvals.open(
                 goal, cycle.cycle_id, gate, subject, summary, approver=approver, answer=answer
@@ -2187,6 +2195,24 @@ class Orchestrator:
             return False
         yes = spending.yes_that_counts(await self._store.list_approvals(cycle_id=cycle.cycle_id), goal.terms)
         return yes is not None and _covers(yes, subject, data)
+
+    async def _asked_by_older_code(
+        self, goal: Goal, cycle: Cycle, data: CycleData, subject: PostSubject
+    ) -> str | None:
+        """The digest of an open request for the very same posts from before their pictures were told, if there is one."""
+        if self._posting is None:
+            return None
+        now, used = replace(cycle, data=data), data.get("used_approval_ids", [])
+        for approval in await self._store.list_approvals(cycle_id=cycle.cycle_id):
+            older = approval.subject
+            if approval.status not in ("pending", "approved") or approval.approval_id in used or not is_about_posts(older):
+                continue
+            if any("has_picture" in post for post in older["posts"]) or _accounts(older) != _accounts(subject):
+                continue
+            is_the_same = all(older[key] == subject[key] for key in ("video_sha256", "already_there", "notes"))
+            if is_the_same and await self._posting.fits(goal, now, older):
+                return approval.subject_sha256
+        return None
 
     async def _withdraw_left_over(self, cycle: Cycle, digest: str) -> None:
         """Withdraw what still asks about an earlier version of the video, after a failure kept it from being done."""

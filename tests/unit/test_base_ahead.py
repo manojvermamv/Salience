@@ -12,6 +12,7 @@ import pytest
 
 from salience.base.contracts import Cycle
 from salience.base.permissions import BY_PERMISSION, Permission, goal_digest
+from salience.base.posting import CannotPost
 from salience.studio.accepting import as_taken
 from salience.studio.inspect import notes, why_not_ready
 from salience.studio.production import AcceptVideo, LockShot, RedoShot
@@ -471,3 +472,26 @@ async def test_a_permission_that_the_older_code_used_is_not_used_up_twice(
     for _ in range(4):
         cycle = await env.go_on(cycle, minutes=1)
     assert (cycle.state, await env.used()) == ("completed", [1]) and len(await env.requests(cycle)) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_post_that_the_older_code_held_is_not_asked_about_again_when_the_owner_resumes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = Env(tmp_path)
+    paper = env.places["paper"]
+    paper.card = paper.card.model_copy(update={"takes_picture": True})  # type: ignore[attr-defined]
+    await env.goal("autonomous", ["paper"])
+    await env.allow("publish", "paper", uses=2)
+    with monkeypatch.context() as older:
+        as_before(older)
+
+        async def cannot(*_: Any, **__: Any) -> Any:
+            raise CannotPost("The connection to Paper is not set up.")
+
+        older.setattr(env.posting, "plan", cannot)
+        cycle = await env.again()
+    assert (cycle.state, await env.used()) == ("held", [1])
+    cycle = await env.orch.run_until_blocked((await env.orch.resume(cycle.cycle_id, OWNER)).cycle_id)
+    assert "post_ids" in cycle.data, await env.last(cycle)
+    assert await env.used() == [1] and len(await env.requests(cycle)) == 1

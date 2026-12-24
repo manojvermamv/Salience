@@ -147,7 +147,7 @@ class ApprovalService:
         spec = goal.spec
         kind = policy.approver_for(spec.mode, gate, spec.overrides)
         if kind is None:
-            raise Refused(f"mode {spec.mode} has no {gate} gate")
+            raise ValueError(f"mode {spec.mode} has no {gate} gate")
         if approver == "person":
             kind = "person"
         approval = await self._store.create_approval(

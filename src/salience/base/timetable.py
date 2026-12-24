@@ -45,11 +45,13 @@ class Timetable:
     def __post_init__(self) -> None:
         found = _EVERY.fullmatch(self.every)
         if found is None or int(found[1]) > _MOST[found[2]]:
-            raise Refused("Say how often as a number of hours or days: 1h to 720h or 1d to 31d.")
+            raise Refused(
+                "Say how often as a number of hours or days, from 1h to 720h or from 1d to 31d, such as 6h or 1d."
+            )
         if self.at is not None and _AT.fullmatch(self.at) is None:
             raise Refused("Give the time of day as hours and minutes, such as 09:00.")
         if self.at is not None and found[2] != "d":
-            raise Refused("A time of day goes only with days, not with hours.")
+            raise Refused("A time of day goes only with days, such as every 1d at 09:00.")
         _zone(self.time_zone)
 
     @property

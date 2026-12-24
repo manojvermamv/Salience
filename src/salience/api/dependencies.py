@@ -570,7 +570,7 @@ class InMemoryControlPlane:
         max_variants: int = 1,
     ) -> ControlCreativeRun:
         if not dry_run and budget_id is None:
-            raise Refused("non-dry creative runs require a budget identity")
+            raise ValueError("non-dry creative runs require a budget identity")
         if not any(
             program.content_program_id == content_program_id and program.workspace_id == workspace_id
             for program in self._content_programs.values()
@@ -814,7 +814,7 @@ class TemporalControlPlane:
 
     async def start_dummy(self, *, dry_run: bool, idempotency_key: str) -> ControlJob:
         if not dry_run:
-            raise NotAllowed("non-dry-run jobs require an explicit policy adapter")
+            raise PermissionError("non-dry-run jobs require an explicit policy adapter")
         existing = await self._store.job_by_idempotency_key(idempotency_key)
         if existing is not None:
             return ControlJob(
@@ -857,7 +857,7 @@ class TemporalControlPlane:
         video_intent: dict[str, object] | None = None,
     ) -> ControlIntelligenceRun:
         if not dry_run:
-            raise NotAllowed("non-dry-run intelligence requires an explicit policy adapter")
+            raise PermissionError("non-dry-run intelligence requires an explicit policy adapter")
         workflow_id = f"control-intelligence-{uuid4()}"
         run = await self._store.create_intelligence_run(
             workflow_run_id=workflow_id,
@@ -935,11 +935,9 @@ class TemporalControlPlane:
         max_variants: int = 1,
     ) -> ControlCreativeRun:
         if not dry_run and not self._creative_effects_enabled:
-            raise NotAllowed(
-                "non-dry-run creative effects require an explicitly enabled worker policy"
-            )
+            raise NotAllowed("Only dry runs are switched on here, so nothing is made for real.")
         if not dry_run and budget_id is None:
-            raise Refused("non-dry creative runs require a budget identity")
+            raise ValueError("non-dry creative runs require a budget identity")
         workflow_id = f"control-creative-{uuid4()}"
         run = await self._store.create_creative_run(
             workflow_run_id=workflow_id,

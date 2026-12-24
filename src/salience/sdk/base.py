@@ -341,7 +341,7 @@ def _field_message(item: dict[str, Any]) -> str:
     parts = [str(part) for part in loc] if isinstance(loc, list) else []
     if parts[:1] == ["body"]:
         parts = parts[1:]
-    message = str(item["msg"])
+    message = str(item["msg"]).removeprefix("Value error, ")
     return f"{'.'.join(parts)}: {message}" if parts else message
 
 

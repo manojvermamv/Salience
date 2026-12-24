@@ -44,7 +44,7 @@ def test_every_is_hours_or_days(every: str) -> None:
     ["", "0h", "721h", "0d", "32d", "01h", "1.5h", "-1h", "1 h", "1H", "h", "1w", "1h\n", "٣h", "1000h", "1h1d"],
 )
 def test_any_other_every_is_refused_in_a_sentence(every: str) -> None:
-    with pytest.raises(ValueError, match="1h to 720h or 1d to 31d"):
+    with pytest.raises(ValueError, match="from 1h to 720h or from 1d to 31d, such as 6h or 1d"):
         Timetable(every, None, "UTC")
 
 

@@ -2920,3 +2920,13 @@ async def test_research_without_video_intent_passes_none() -> None:
     cycle = await env.orch.start_cycle(env.goal_id, OWNER)
     await env.orch.run_until_blocked(cycle.cycle_id)
     assert env.pipeline.video_intents == [None]
+
+
+@pytest.mark.asyncio
+async def test_a_conflict_names_no_id() -> None:
+    env = await build("approval", publish=PUBLISH)
+    cycle = await env.orch.start_cycle(env.goal_id, OWNER)
+    await env.store.save_cycle(cycle, [])
+    with pytest.raises(Conflict) as moved:
+        await env.store.save_cycle(cycle, [])
+    assert str(moved.value) == "This cycle has moved on meanwhile. Look at it again, then try once more."

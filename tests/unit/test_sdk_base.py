@@ -218,7 +218,7 @@ def test_validation_messages_name_their_field(calls: list[dict[str, Any]]) -> No
     assert info.value.message == (
         "niche: String should have at most 500 characters; "
         "video_intent.required_actions.0: Field required; "
-        "Value error, a creative budget is required when spending is allowed; "
+        "a creative budget is required when spending is allowed; "
         "query.workspace_id: Input should be a valid UUID"
     )
 

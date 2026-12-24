@@ -10,6 +10,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict, StringConstraints, ValidationError
+from pydantic_core import ErrorDetails
 
 from salience.base.contracts import (
     Actor,
@@ -87,10 +88,19 @@ def _errors(handler: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable[R]]:
     return wrapper
 
 
+def _what_is_wrong(item: ErrorDetails) -> str:
+    """One thing that does not fit, with the name of its field, as a sentence."""
+    says = item["msg"]
+    if item["type"] == "value_error":
+        says = words_of(item.get("ctx", {}).get("error", ValueError())) or "This is not right"
+    where = ".".join(map(str, item["loc"]))
+    return f"{f'{where}: ' if where else ''}{says.rstrip('.')}."
+
+
 def _said(error: Exception) -> str:
     """What the answer says of an error: its own words only when they are ours, or what does not fit in what was sent."""
     if isinstance(error, ValidationError):
-        return " ".join(f"{'.'.join(map(str, one['loc'])) or 'It'}: {one['msg']}." for one in error.errors())
+        return " ".join(map(_what_is_wrong, error.errors()))
     return words_of(error) or stopped("request", error, logger)
 
 

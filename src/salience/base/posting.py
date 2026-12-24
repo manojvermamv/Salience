@@ -128,6 +128,11 @@ class PostingPort(Protocol):
         """
         ...
 
+    async def fits(self, goal: Goal, cycle: Cycle, subject: PostSubject) -> bool:
+        """Whether the posts would still be the very ones that `subject` was shown with, also when an older version of
+        this program showed them."""
+        ...
+
     async def why_not_counted(self, cycle_id: str, video: Production) -> str | None:
         """Why the results of this video say nothing about what was chosen for it; None when they do, or nothing was."""
         ...
@@ -452,7 +457,18 @@ class Posting:
 
     # --- After the yes
 
-    async def plan(self, goal: Goal, cycle: Cycle, subject: PostSubject, *, again: bool = False) -> list[str]:
+    async def fits(self, goal: Goal, cycle: Cycle, subject: PostSubject) -> bool:
+        try:
+            await self._as_allowed(goal, cycle, subject)
+        except (NotAsAllowed, CannotPost):
+            return False
+        return True
+
+    async def _as_allowed(
+        self, goal: Goal, cycle: Cycle, subject: PostSubject
+    ) -> tuple[Production, dict[str, Row], list[tuple[PlaceWish, Post, PostView]]]:
+        """The very posts that were shown, but for the places that are done with. Raises NotAsAllowed when one would be
+        another, and CannotPost when something else stands in the way."""
         over = await self._over_and_done(cycle)
         wishes = [wish for wish in goal.spec.places if wish.place_id not in over]
         blocked = self._not_allowed(goal, wishes)
@@ -467,15 +483,19 @@ class Posting:
             raise NotAsAllowed
         if any(wish.place_id not in views for wish in wishes):
             raise NotAsAllowed
-        since = datetime.fromisoformat(cycle.data["post_from"]) if "post_from" in cycle.data else self._clock()
+        posts = []
+        for wish in wishes:
+            view = views[wish.place_id]
+            posts.append((wish, await asyncio.to_thread(self._as_shown, wish, view, video, material), view))
+        return video, over, posts
+
+    async def plan(self, goal: Goal, cycle: Cycle, subject: PostSubject, *, again: bool = False) -> list[str]:
         # All of them are put together before the first is planned, so that a change stops every one.
-        posts = [
-            (wish, await asyncio.to_thread(self._as_shown, wish, views[wish.place_id], video, material))
-            for wish in wishes
-        ]
+        video, over, posts = await self._as_allowed(goal, cycle, subject)
+        since = datetime.fromisoformat(cycle.data["post_from"]) if "post_from" in cycle.data else self._clock()
         ids = {place_id: row.row_id for place_id, row in over.items()}
-        for wish, post in posts:
-            row = await self._planned(goal, cycle, wish, post, views[wish.place_id]["account"], since, again)
+        for wish, post, view in posts:
+            row = await self._planned(goal, cycle, wish, post, view["account"], since, again)
             ids[wish.place_id] = row.row_id
         await self._say_who_decides(goal, cycle, video, ids)
         return [ids[wish.place_id] for wish in goal.spec.places]

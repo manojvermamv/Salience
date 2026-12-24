@@ -1756,3 +1756,21 @@ async def test_a_post_that_the_older_code_planned_goes_out_on_its_yes(
     for _ in range(4):
         cycle = await env.go_on(cycle, hours=2)
     assert cycle.state == "completed" and len(await env.requests(cycle)) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_request_of_the_older_code_whose_save_was_lost_is_used(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = PostingEnv(tmp_path, {"own-page": OwnPaper(takes_picture=True)})
+    with monkeypatch.context() as older:
+        as_before(older)
+        cycle = await env.start("approval", ["own-page"])
+        while cycle.stage != "publish_gate":
+            cycle = await env.answer(cycle)
+    first = cycle.pending_approval_id
+    await env.store.save_cycle(replace(cycle, state="running", pending_approval_id=None), [])
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    assert (cycle.state, cycle.pending_approval_id) == ("waiting", first) and len(await env.requests(cycle)) == 1
+    cycle = await env.answer(cycle)
+    assert "post_ids" in cycle.data
