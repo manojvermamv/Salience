@@ -93,6 +93,7 @@ _NUMBER_WORDS = {
 _SOUND_ALIKE = {("to", "2"), ("too", "2"), ("for", "4"), ("won", "1"), ("ate", "8")}
 
 
+_ADDRESS = re.compile(r"(?<![\w.@-])(?:[\w-]+\.)+[a-z]{2,24}(?![\w-])")
 _LONG_NAME = 6  # letters from which two words can be one name
 _DATE_SIGN = "\u2010"  # joins a date to one word; no text is compared with it
 _MONTHS = "january february march april may june july august september october november december".split()
@@ -129,7 +130,8 @@ def compared(lines: Sequence[str], heard: str, language: str = "en") -> list[Hea
     is_american = re.split(r"[-_]", language.casefold()) in (["en"], ["en", "us"])
     script = [spoken_words(without_slashes(line, month_first=is_american)) for line in lines]
     told = spoken_words(without_slashes(heard, month_first=is_american))
-    heard_words = _apart_again(_as_one_word(told, {word for words in script for word in words}), script)
+    known = _known(language)
+    heard_words = _apart_again(_as_one_word(told, {word for words in script for word in words}), lines, known)
     whose = [number for number, words in enumerate(script) for _ in words]
     beside: list[list[_Pair]] = [[] for _ in script]
     at = 0
@@ -137,7 +139,6 @@ def compared(lines: Sequence[str], heard: str, language: str = "en") -> list[Hea
         at += meant is not None
         # A word that no line has belongs to the one that was being said.
         beside[whose[max(at, 1) - 1] if whose else 0].append((meant, other))
-    known = _known(language)
     return [_judged(pairs, known) for pairs in beside]
 
 
@@ -157,22 +158,19 @@ def _as_one_word(heard: Sequence[str], meant: Collection[str]) -> list[str]:
     return found
 
 
-def _apart_again(heard: Sequence[str], script: Sequence[Sequence[str]]) -> list[str]:
-    """What was heard, where "robotsblogspot" is the script's "robots.blogspot". Never where one of the words turns the
-    sentence round: "notable" is not "not able"."""
+def _apart_again(heard: Sequence[str], lines: Sequence[str], known: _Known) -> list[str]:
+    """What was heard, where "robotsblogspot.co.uk" is the script's "robots.blogspot.co.uk". Only the parts of an
+    address may run together, and never to a word that turns a sentence round or is a number: "without", "dreizehn"."""
     joined: dict[str, Sequence[str]] = {}
-    for words in script:
+    for address in _ADDRESS.findall(" ".join(lines).casefold()):
+        labels = address.split(".")
         for count in (2, 3):
-            for at in range(len(words) - count + 1):
-                parts = words[at : at + count]
-                if all(part.isalpha() for part in parts) and not _turns(parts):
-                    joined.setdefault("".join(parts), parts)
-    known = {word for words in script for word in words}
-    return [
-        part
-        for word in heard
-        for part in (joined.get(word, (word,)) if len(word) >= _LONG_NAME and word not in known else (word,))
-    ]
+            for at in range(len(labels) - count + 1):
+                parts = labels[at : at + count]
+                whole = "".join(parts)
+                if whole.isalpha() and not _turns([whole, *parts]) and not known.number_words.fullmatch(whole):
+                    joined.setdefault(whole, parts)
+    return [part for word in heard for part in (joined.get(word, (word,)) if len(word) >= _LONG_NAME else (word,))]
 
 
 def beyond(heard: Heard, before: Heard, language: str = "en") -> Heard:

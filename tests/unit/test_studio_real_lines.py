@@ -447,12 +447,30 @@ def test_a_date_with_slashes_is_heard_as_that_date(heard: str, language: str, is
     assert (line.fault is None) == is_right
 
 
-def test_words_that_the_ear_runs_together_are_heard_rightly() -> None:
+def test_an_address_that_the_ear_runs_together_is_heard_rightly() -> None:
     """As the Mac's ear wrote them down."""
     said = "According to the website robots.blogspot.co.uk in May 2026: The arm welds doors."
     heard = "According to the website, robotsblogspot.co.uk in May, 2026, the armweldsdoors."
     (line,) = compared([said], heard)
-    assert (line.wrong, line.fault) == (0, None)
+    # The address is right, and "arm welds doors" counts as three slips, which is not too many.
+    assert (line.wrong, line.fault) == (3, None)
     # What turns a sentence round is never taken as said.
     (line,) = compared(["They are not able to weld."], "They are notable to weld.")
     assert line.fault is not None
+
+
+@pytest.mark.parametrize(
+    ("language", "said", "heard"),
+    [
+        ("en", "The plant works with out-of-date parts.", "the plant works without of date parts"),
+        ("de", "Es sind drei zehn Meter hohe Arme.", "es sind dreizehn meter hohe arme"),
+        ("en", "It is in complete order.", "it is incomplete order"),
+        ("en", "It is a political body.", "it is apolitical body"),
+        # Not even in an address.
+        ("en", "According to with.out.org, it opened.", "according to without.org, it opened"),
+        ("de", "Laut drei.zehn.de ist es offen.", "laut dreizehn.de ist es offen"),
+    ],
+)
+def test_words_that_only_run_together_by_chance_are_heard_otherwise(language: str, said: str, heard: str) -> None:
+    (line,) = compared([said], heard, language)
+    assert line.wrong > 0 and (line.fault is not None or not line.is_sure)
