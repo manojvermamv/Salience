@@ -61,6 +61,12 @@ class PostgresWorld:
     async def close_budget(self, video: Production) -> None:
         sql("UPDATE budgets SET status = 'closed' WHERE id = %s", (video.budget_id,))
 
+    async def end_run(self, *, dry: bool = False) -> None:
+        sql(
+            "UPDATE jobs SET dry_run = %s, state = CASE WHEN %s THEN state ELSE 'cancelled' END WHERE id = %s",
+            (dry, dry, self.run_job_id),
+        )
+
 
 def new_budget(workspace_id: str, program_id: str | None, limit_micros: int) -> str:
     ((budget_id,),) = sql(
@@ -77,8 +83,8 @@ def new_run(workspace_id: str, program_id: str) -> str:
     ((job_id,),) = sql(
         """
         INSERT INTO jobs (workspace_id, content_program_id, job_type, state, workflow_run_id, task_queue,
-                          idempotency_key, trace_id)
-        VALUES (%s, %s, 'video', 'running', %s, 'q', %s, %s) RETURNING id::text
+                          idempotency_key, trace_id, dry_run)
+        VALUES (%s, %s, 'video', 'running', %s, 'q', %s, %s, FALSE) RETURNING id::text
         """,
         (workspace_id, program_id, f"run-{uuid4()}", f"key-{uuid4()}", uuid4().hex),
     )

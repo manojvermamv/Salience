@@ -33,7 +33,15 @@ class _Model(BaseModel):
 class ScriptClaim(_Model):
     claim_id: str = Field(min_length=1)
     text: Text
-    said_by: str = Field(default="", max_length=200)  # who a line must name when it uses this claim; empty for nobody
+    # Who a line must name when it uses this claim; empty for nobody. Always empty for a writer of scripts, whose lines
+    # get the name in front afterwards.
+    said_by: str = Field(default="", max_length=200)
+
+
+LEFT_TO_CODE = (
+    "Write only what is told. Who says a claim, and from which month it is, is put in front of its line afterwards, so "
+    "never name a source or a month yourself, and do not write that something was said or reported."
+)
 
 
 class ScriptGiven(_Model):
@@ -46,6 +54,7 @@ class ScriptGiven(_Model):
     seconds: float = Field(gt=0, le=600)
     style: str = Field(default="", max_length=400)
     pace: Literal["calm", "steady", "brisk"] = "steady"
+    rule: str = LEFT_TO_CODE  # for a writer that takes instructions
 
 
 class ScriptLine(_Model):
@@ -106,14 +115,18 @@ class ShortenAnswer(_Model):
 # --- Checking a script
 
 
-def check_script(given: ScriptGiven, answer: ScriptAnswer) -> tuple[str, ...]:
-    """What is wrong with a script, each as a sentence. Empty when it is right."""
+def check_script(given: ScriptGiven, answer: ScriptAnswer, *, finds_names: bool = True) -> tuple[str, ...]:
+    """What is wrong with a script, each as a sentence. Empty when it is right.
+
+    `finds_names` is for languages in which a capital means a name. In German every noun has one.
+    """
+    lines = enumerate(answer.lines, 1)
     return (
         *_shots_wrong(given, answer),
-        *(wrong for number, line in enumerate(answer.lines, 1) for wrong in _line_wrong(given, answer, number, line)),
+        *(wrong for number, line in lines for wrong in _line_wrong(given, answer, number, line, finds_names)),
         *_order_wrong(answer),
         *_length_wrong(given, answer),
-        *_headline_wrong(given, answer),
+        *_headline_wrong(given, answer, finds_names),
     )
 
 
@@ -130,7 +143,9 @@ def _shots_wrong(given: ScriptGiven, answer: ScriptAnswer) -> Iterator[str]:
         yield "The shots do not show the actions in order."
 
 
-def _line_wrong(given: ScriptGiven, answer: ScriptAnswer, number: int, line: ScriptLine) -> Iterator[str]:
+def _line_wrong(
+    given: ScriptGiven, answer: ScriptAnswer, number: int, line: ScriptLine, finds_names: bool
+) -> Iterator[str]:
     if not _words(line.text):
         yield f"Line {number} has no words."
     if not 1 <= line.shot <= len(answer.shots):
@@ -142,10 +157,10 @@ def _line_wrong(given: ScriptGiven, answer: ScriptAnswer, number: int, line: Scr
         else:
             yield f"Line {number} rests on claim {claim}, but there are only {len(given.claims)} claims."
     for said_by in dict.fromkeys(claim.said_by for claim in claims if claim.said_by):
-        if not _is_said_by(said_by, line.text):
+        if not is_said_by(said_by, line.text):
             yield f"Line {number} does not say that this comes from {said_by}."
     known = [given.topic, *(text for claim in claims for text in (claim.text, claim.said_by))]
-    for what in _new_in(line.text, known):
+    for what in _new_in(line.text, known, finds_names):
         yield f"Line {number} has the {what}, which is not in what it rests on."
 
 
@@ -162,20 +177,22 @@ def _length_wrong(given: ScriptGiven, answer: ScriptAnswer) -> Iterator[str]:
         yield f"It has {words} words, and {given.seconds:g} seconds hold {room}."
 
 
-def _headline_wrong(given: ScriptGiven, answer: ScriptAnswer) -> Iterator[str]:
+def _headline_wrong(given: ScriptGiven, answer: ScriptAnswer, finds_names: bool) -> Iterator[str]:
     known = [given.topic, *(text for claim in given.claims for text in (claim.text, claim.said_by))]
     words = [word for word in _words(answer.headline) if word[0].isalpha()]
     title_case = sum(word[0].isupper() for word in words) > len(words) / 2
-    for what in _new_in(answer.headline, known):
+    for what in _new_in(answer.headline, known, finds_names):
         if not (title_case and what.startswith("name")):
             yield f"The headline has the {what}, which is in no claim."
 
 
-def _new_in(text: str, known: Iterable[str]) -> Iterator[str]:
+def _new_in(text: str, known: Iterable[str], finds_names: bool) -> Iterator[str]:
     """The numbers and names in `text` that are nowhere in `known`."""
     known = list(known)
     for number in new_numbers(text, known):
         yield f"number {number}"
+    if not finds_names:
+        return
     names = {_plain(word) for source in known for word in _words(source)}
     for name in dict.fromkeys(_names(text)):
         if _plain(name) not in names:
@@ -203,27 +220,56 @@ _SAYS = (
     r"says?|said|reports?|reported|writes|wrote|warns?|warned|argues?|argued|estimates|estimated|believes?|believed"
     r"|sagt|sagte|dit|dice|disse|diz"
 )
-_SAYS_THAT = r"(?:announced|claims?|claimed|found|finds?|states?|stated|told|confirmed|explained|shows?|showed) that"
 _BY = r"according to|laut|selon|d['’]après|según|secondo|segundo"
-# Before a name, these make another the one who speaks: "critics of Bosch say", "the man who sued Tesla said".
-_OF_ANOTHER = re.compile(
-    r"\b(?:of|by|(?!(?:morn|even)ing\b)\w+(?:ed|ing)|(?:who|that|which)(?:\s+[^\s,.;:]+){1,4})\s+(?:(?:the|an?)\s+)?$",
-    re.IGNORECASE,
-)
 
 
-def _is_said_by(speaker: str, text: str) -> bool:
-    """Whether a text gives this name as the one who says it. "Nvidia's new chip" only names Nvidia. The writer of the
-    Mac has the same rule, and a test holds both to the same sentences."""
-    name = r"\W+".join(map(re.escape, _words(re.sub(r"(?i)^the\s+", "", speaker.strip()))))
+def holds_its_source(speaker: str, text: str) -> bool:
+    """Whether a text has "according to" before this name. Then nobody else needs to say whose word it is.
+
+    Names are compared as they are written, since "wired networks" are not Wired. That a sentence begins with the name
+    is not enough, since "Science shows that ..." need not mean the journal. To name a source twice is a small fault
+    beside leaving it out.
+    """
+    name = _name(speaker)
+    found = re.finditer(rf"(?<!\w)(?i:{_BY})\s+{name}(?!\w|['’]s?\b)", text) if name else ()
+    return any(not _name_goes_on(text[one.end() :]) for one in found)
+
+
+def _name_goes_on(after: str) -> bool:
+    """Whether what follows a name makes it another one: "Nvidia Research", "Nvidia-Mellanox", "Nvidia & Partners"."""
+    joined = re.match(r"[-–]\w|\s+[&+]|\s+(?=\w)", after)
+    return joined is not None and (joined.group().strip() != "" or after[joined.end()].isupper())
+
+
+def is_said_by(speaker: str, text: str) -> bool:
+    """Whether a line gives this name as the one who says it: with "according to", or as "CIO says: ..." with a colon,
+    which leaves no doubt."""
+    name = _name(speaker)
+    says = rf"^\W*{name}\s+(?:also\s+)?(?:{_SAYS})(?:\s+(?:in|im|en|a|em)\s+\w+(?:\s+de)?(?:\s+\d{{4}})?)?\s?:"
+    return holds_its_source(speaker, text) or (bool(name) and re.search(says, text) is not None)
+
+
+def without_month(speaker: str, in_when: str, text: str) -> str | None:
+    """The text without the month in which its source said it, or None when it does not say that. Only the front that
+    code writes counts, or "CIO says in May 2026:", both with the colon. Anywhere else, also beside a comma, a month can
+    be the date of what happened.
+
+    `in_when` is the month as it is said, such as "in May 2026".
+    """
+    name = _name(speaker)
     if not name:
-        return False
-    before = rf"(?:(?<!\w)(?:{_BY})|[,\"”’!?]\s+(?:{_SAYS}))\s+(?:the\s+)?{name}(?!\w|['’]s?\b)"
-    if re.search(before, text, re.IGNORECASE):
-        return True
-    after = rf"(?<!\w){name}(?:,[^,.]{{1,80}},)?\s+(?:{_SAYS}|{_SAYS_THAT})(?!\w)"
-    found = re.finditer(after, text, re.IGNORECASE)
-    return any(not _OF_ANOTHER.search(text[: match.start()]) for match in found)
+        return None
+    month = rf"(?P<month>\s+{re.escape(in_when)})"
+    by = rf"^(?i:{_BY})\s+{name}{month}(?=\s?:)"
+    says = rf"^{name}\s+(?:also\s+)?(?:{_SAYS}){month}(?=\s?:)"
+    found = re.search(by, text) or re.search(says, text)
+    return None if found is None else text[: found.start("month")] + text[found.end("month") :]
+
+
+def _name(speaker: str) -> str:
+    """How a source's name is found in a text."""
+    words = _words(re.sub(r"^[Tt]he\s+", "", speaker.strip()))
+    return rf"(?:[Tt]he\s+)?{r'\W+'.join(map(re.escape, words))}" if words else ""
 
 
 def _names(text: str) -> Iterator[str]:

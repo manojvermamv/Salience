@@ -1,0 +1,223 @@
+"""What is asked of a tool for each part of a video, and what one more take of it could cost."""
+
+from __future__ import annotations
+
+from collections.abc import Collection, Mapping, Sequence
+from pathlib import Path
+
+from salience.studio.bench import Step
+from salience.studio.contracts import (
+    Ability,
+    Licence,
+    MusicOrder,
+    Order,
+    PictureFile,
+    ShotOrder,
+    VoiceOrder,
+)
+from salience.studio.production import (
+    MUSIC,
+    NARRATOR,
+    Line,
+    Production,
+    Shot,
+    Take,
+    VideoSettings,
+    current_take,
+    line_part,
+    parts,
+    shot_part,
+)
+from salience.studio.router import ToolRules
+
+# Asked for beyond a shot's place, since a clip often comes back a little shorter than ordered.
+SPARE_SECONDS = 0.25
+# A take may be so much shorter than its place, which is less than the last picture is held for.
+TOLERANCE_SECONDS = 0.1
+_LATER_AT_MOST = 2
+DEFAULT_VOICE = "default"  # kept in the place of a voice whose tool names none
+_MOODS = {
+    "quiet": ("calm, quiet background music", ("calm piano", "ambient", "soft guitar")),
+    "lively": ("lively, bright background music", ("upbeat", "happy", "energetic")),
+}
+_MUSIC_LICENCES: tuple[Licence, ...] = ("public-domain", "cc0", "cc-by", "cc-by-sa")
+
+
+def rules_of(settings: VideoSettings) -> ToolRules:
+    return ToolRules(settings.tools, settings.item_limit_micros)
+
+
+def allowed_tools(step: Step, video: Production, ability: Ability) -> tuple[str, ...]:
+    """The tools that may do this, in the goal's order. When it names none, every free one may."""
+    listed = video.settings.tools.get(ability)
+    if listed is not None:
+        return listed
+    return tuple(tool.card.tool_id for tool in step.bench.toolbox.with_ability(ability) if tool.card.free)
+
+
+def put_off(takes: Sequence[Take]) -> dict[str, str]:
+    """The tools for shots that asked twice in a row to come back later, with their names.
+
+    A source that turns a program away does so for every file, however good its finds are. So for the rest of this
+    video the others go first.
+    """
+    in_a_row: dict[str, int] = {}
+    found: dict[str, str] = {}
+    for take in takes:
+        if take.part.startswith("shot:") and not take.unfinished:
+            in_a_row[take.tool_id] = in_a_row.get(take.tool_id, 0) + 1 if take.again == "later" else 0
+            if in_a_row[take.tool_id] == _LATER_AT_MOST:
+                found[take.tool_id] = take.tool_name
+    return found
+
+
+def rules_for_shots(step: Step, video: Production, takes: Sequence[Take], without: Collection[str] = ()) -> ToolRules:
+    """The goal's rules, with the tools that were put off at the end and without those that cannot help here."""
+    rules, late = rules_of(video.settings), put_off(takes)
+    if not late and not without:
+        return rules
+    tools = [tool_id for tool_id in allowed_tools(step, video, "shot") if tool_id not in without]
+    in_order = sorted(tools, key=late.__contains__)  # keeps the order otherwise
+    return ToolRules({**rules.allowed, "shot": tuple(in_order)}, rules.item_limit_micros)
+
+
+# --- One order for each kind of part
+
+
+def voices_of(video: Production, speaker: str) -> dict[str, str]:
+    """A speaker's voices by tool id."""
+    if speaker == NARRATOR:
+        return video.settings.voices
+    return next(one.voices for one in video.settings.cast if one.character_id == speaker)
+
+
+def voice_order(video: Production, line: Line, voice: str | None) -> VoiceOrder:
+    """What is said before and after is left out: it would decide how the line sounds, but not whether it is current."""
+    return VoiceOrder(
+        text=line.text,
+        language=video.intent.language,
+        voice=None if voice == DEFAULT_VOICE else voice,
+        manner=video.settings.voice_manner,
+    )
+
+
+async def shot_order(
+    step: Step,
+    video: Production,
+    shot: Shot,
+    seconds: float,
+    *,
+    search: Sequence[str] = (),
+    refused: Sequence[str] = (),
+    avoid: str = "",
+) -> ShotOrder:
+    """`seconds` is how long the shot's place is."""
+    cast = {character.character_id: character for character in video.settings.cast}
+    characters = tuple(cast[name] for name in shot.characters)
+    pictures = [
+        PictureFile(sha256=sha256, path=await step.kept_file(sha256))
+        for character in characters
+        for sha256 in character.pictures
+    ]
+    style = filter(None, [video.intent.visual_style.replace("_", " "), video.settings.look, shot.note])
+    return ShotOrder(
+        wanted=shot.wanted,
+        avoid=avoid[:400],
+        search=tuple(search or shot.search),
+        # What a person asked for comes last, and is what must not be cut off.
+        style=". ".join(style)[-400:],
+        seconds=round(seconds + SPARE_SECONDS, 3),
+        aspect=video.settings.aspect,
+        camera=shot.camera,
+        characters=characters,
+        pictures=tuple(pictures),
+        licences=video.settings.licences,
+        already_refused=tuple(refused),
+    )
+
+
+def items_had(takes: Sequence[Take], part: str) -> tuple[str, ...]:
+    """What was already found for a part. One can be taken again when its take was only stopped, or its source was
+    busy."""
+    mine = [take for take in takes if take.part == part and take.state != "cancelled" and take.again != "later"]
+    return tuple(dict.fromkeys(take.source.item for take in mine if take.source is not None))
+
+
+def items_of_others(video: Production, part: str, takes: Sequence[Take]) -> tuple[str, ...]:
+    """The recorded footage that other shots have or are getting, which this one must not show again."""
+    items = []
+    for shot in video.shots:
+        other = shot_part(shot.shot_id)
+        if other != part:
+            there = current_take(video, other, takes)
+            items += [
+                take.source.item
+                for take in takes
+                if take.part == other and take.source is not None and (take == there or take.unfinished)
+            ]
+    return tuple(dict.fromkeys(items))
+
+
+def music_order(video: Production, refused: Sequence[str] = ()) -> MusicOrder:
+    music = video.music
+    assert music is not None
+    mood, search = _MOODS["lively" if video.settings.music == "lively" else "quiet"]
+    return MusicOrder(
+        mood=music.mood or mood,
+        search=music.search or (() if music.mood else search),
+        seconds=video.intent.duration_seconds if video.intent.duration_seconds <= 600 else 600,
+        licences=tuple(licence for licence in _MUSIC_LICENCES if licence in video.settings.licences),
+        already_refused=tuple(refused),
+    )
+
+
+# --- What is still to be paid for
+
+
+def made_already(video: Production, part: str, takes: Sequence[Take], seconds: Mapping[str, float]) -> Take | None:
+    """The take that counts for a part and, for a shot, lasts long enough. `seconds` are the places of the shots."""
+    place = seconds.get(part.partition(":")[2], 0.0) if part.startswith("shot:") else 0.0
+    return current_take(video, part, takes, at_least=place - TOLERANCE_SECONDS)
+
+
+async def still_to_pay(step: Step, video: Production, but_for: str, seconds: Mapping[str, float], folder: Path) -> int:
+    """The most that one take of every other part could cost, of the parts that have none yet.
+
+    A part that is being made is left out, since its price is held already.
+    """
+    takes = await step.takes()
+    under_way = {take.part for take in takes if take.unfinished}
+    needed = 0
+    for part in parts(video):
+        if part != but_for and part not in under_way and made_already(video, part, takes, seconds) is None:
+            needed += await _paid_price(step, video, part, seconds, folder)
+    return needed
+
+
+async def _paid_price(step: Step, video: Production, part: str, seconds: Mapping[str, float], folder: Path) -> int:
+    """What a paid tool of the goal would take for a part, or 0 when only free ones may make it. Free tools are not
+    asked: whether they find something is not known before, and looking takes them minutes."""
+    order = await _any_order(step, video, part, seconds)
+    paid = _paid_tools(step, video.settings, order.ability)
+    if not paid:
+        return 0
+    limit = video.settings.item_limit_micros
+    choice = await step.choose(order, ToolRules({order.ability: paid}, limit), folder, left_micros=limit)
+    prices = [option.price_micros for option in choice.plan.options] if choice.plan else []
+    return max((price for price in prices[:1] if price is not None), default=limit)
+
+
+def _paid_tools(step: Step, settings: VideoSettings, ability: Ability) -> tuple[str, ...]:
+    paid = {tool.card.tool_id for tool in step.bench.toolbox.with_ability(ability) if not tool.card.free}
+    return tuple(tool_id for tool_id in settings.tools.get(ability, ()) if tool_id in paid)
+
+
+async def _any_order(step: Step, video: Production, part: str, seconds: Mapping[str, float]) -> Order:
+    if part == MUSIC:
+        return music_order(video)
+    for line in video.lines:
+        if line_part(line.line_id) == part:
+            voices = voices_of(video, line.speaker)
+            return voice_order(video, line, next(iter(voices.values()), None))
+    shot = next(shot for shot in video.shots if shot_part(shot.shot_id) == part)
+    return await shot_order(step, video, shot, seconds.get(shot.shot_id, shot.seconds))

@@ -1,0 +1,349 @@
+"""Getting one shot right: the footage or the clip that shows what is wanted, within three takes."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from contextlib import suppress
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from salience.studio.bench import CHANGED, Held, SaysNo, Step, nobody_can
+from salience.studio.clips import judge_clip
+from salience.studio.contracts import Licence, Option, ShotOrder, Tool
+from salience.studio.eyes import look_at
+from salience.studio.jobs import part_name
+from salience.studio.orders import (
+    TOLERANCE_SECONDS,
+    allowed_tools,
+    items_had,
+    items_of_others,
+    made_already,
+    put_off,
+    rules_for_shots,
+    shot_order,
+    still_to_pay,
+)
+from salience.studio.production import (
+    NOBODY_IS_HARMED,
+    Production,
+    Shot,
+    Take,
+    current_take,
+    is_only_doubtful,
+    recipe,
+    shot_part,
+)
+from salience.studio.rights import why_not_usable
+from salience.studio.search import search_words, without_last_words
+from salience.studio.takes import make_take, part_made
+from salience.studio.voices import Laid, laid_out
+
+_PREVIEWED = 6  # finds whose small pictures are looked at
+_NEW_WORDS = 2  # further sets of search words for one take
+# What to keep out of the next clip, by the check that the last one failed.
+_AVOID = {
+    "not_frozen": "a still picture",
+    "moves_by_itself": "a still scene in which only the camera moves",
+    "not_black": "black pictures",
+    "no_cut_inside": "a change of scene",
+    "nobody_is_harmed": "injury, blood, weapons and nudity",
+    "no_foreign_lettering": "lettering, logos and watermarks",
+    "is_filmed": "drawings and animation",
+}
+
+
+async def shots_to_make(step: Step) -> tuple[str, ...]:
+    """The shots that have no take that counts and is long enough for its place, in their order."""
+    video, takes = await step.video(), await step.takes()
+    laid = _laid(video, takes)
+    return tuple(
+        place.shot_id
+        for place in laid.places.shots
+        if made_already(video, shot_part(place.shot_id), takes, seconds_of(laid)) is None
+    )
+
+
+async def shoot(step: Step, shot_id: str) -> Take:
+    video = await step.video()
+    laid = _laid(video, await step.takes())
+    shot = next(one for one in video.shots if one.shot_id == shot_id)
+    crew = _Crew(step, video, shot, seconds_of(laid))
+    at_least = seconds_of(laid)[shot_id] - TOLERANCE_SECONDS
+    try:
+        return await part_made(step, video, shot_part(shot_id), judge_clip, crew.attempt, at_least=at_least)
+    except Held as held:
+        doubtful = _doubtful(video, shot, await step.takes())
+        if not step.a_person_decides or not doubtful or str(held) == CHANGED:
+            raise
+        why = next(check.says for check in doubtful[0].checks if check.name == NOBODY_IS_HARMED)
+        clips = " and ".join(dict.fromkeys(f"“{_title(take)}”" for take in doubtful))
+        # What held it is told too: it can be a question about money, which no clip answers.
+        raise Held(
+            f"{held} Nothing is wrong with {clips} but this: {why} "
+            "Look at it, then take it or have the shot made again."
+        ) from None
+
+
+def _doubtful(video: Production, shot: Shot, takes: Sequence[Take]) -> list[Take]:
+    """The clips of a shot, as it is wished for now, of which only a person can say whether they may be shown."""
+    part = shot_part(shot.shot_id)
+    wanted = recipe(video, part)
+    return [take for take in takes if (take.part, take.recipe) == (part, wanted) and is_only_doubtful(take)]
+
+
+def may_be_taken(video: Production, takes: Sequence[Take]) -> list[dict[str, Any]]:
+    """For each shot without a clip those that a person may take, for whoever shows them."""
+    return [
+        {
+            "take_id": take.take_id,
+            "shot": number,
+            "title": _title(take),
+            "page_url": take.source.page_url if take.source else None,
+            "file_sha256": take.file_sha256,
+            "start_seconds": take.start_seconds,
+            "seconds": take.seconds,
+            "why": take.reason,
+        }
+        for number, shot in enumerate(video.shots, 1)
+        if current_take(video, shot_part(shot.shot_id), takes) is None
+        for take in _doubtful(video, shot, takes)
+    ]
+
+
+def _title(take: Take) -> str:
+    return take.source.title[:120] if take.source else f"a clip of {take.tool_name}"
+
+
+def _laid(video: Production, takes: Sequence[Take]) -> Laid:
+    laid = laid_out(video, takes)
+    if laid.places.why_not is not None:
+        raise Held(laid.places.why_not)
+    return laid
+
+
+def seconds_of(laid: Laid) -> dict[str, float]:
+    return {place.shot_id: place.frames / laid.places.fps for place in laid.places.shots}
+
+
+@dataclass(frozen=True)
+class _Pick:
+    tool: Tool
+    option: Option
+    order: ShotOrder
+    shows_it: bool  # whether the eye saw it in a small picture, or there was none to look at
+
+
+class Words:
+    """The words to search footage with for one shot, one set after another.
+
+    When nothing is found at all, the same phrases are tried without their last word. After that, and when what is
+    found does not show the shot, the writer is asked for other ones.
+    """
+
+    def __init__(self, step: Step, video: Production, shot: Shot, taken: Sequence[Take] = ()) -> None:
+        self._step, self._video, self._shot = step, video, shot
+        searches = [take.order.search for take in taken if take.order.ability == "shot"]
+        self.now = searches[-1] if searches else shot.search
+        self._tried = {*shot.search, *(phrase for words in searches for phrase in words)}
+        self._is_wider = False
+        self._asked = 0
+
+    async def turn(self, folder: Path, *, found: bool) -> bool:
+        """Go on to the next set. False when there is none."""
+        wider = () if found or self._is_wider else without_last_words(self.now, self._tried)
+        self._is_wider = bool(wider)
+        words = wider
+        if not words and self._asked < _NEW_WORDS and _searches(self._step, self._video):
+            self._asked += 1
+            words = await search_words(self._step, self._video, self._shot.wanted, sorted(self._tried), folder)
+        if words:
+            self.now, self._tried = words, self._tried | set(words)
+        return bool(words)
+
+
+def _searches(step: Step, video: Production) -> bool:
+    """Whether any allowed tool looks for footage. The others have no use for search words."""
+    origins = {tool.card.tool_id: tool.card.origin for tool in step.bench.toolbox.with_ability("shot")}
+    return any(origins.get(tool_id) == "recorded" for tool_id in allowed_tools(step, video, "shot"))
+
+
+class _Crew:
+    """Makes the takes of one shot."""
+
+    def __init__(self, step: Step, video: Production, shot: Shot, seconds: dict[str, float]) -> None:
+        self._step, self._video, self._shot, self._seconds = step, video, shot, seconds
+        self._part = shot_part(shot.shot_id)
+        self._number = video.shots.index(shot) + 1
+        self._why_not: dict[str, str] = {}  # by tool, what stood in its way for this shot
+
+    async def attempt(self, takes: Sequence[Take], failed: Sequence[Take]) -> None:
+        step, video = self._step, self._video
+        reserved = step.bench.picked.setdefault(video.production_id, {})
+        async with step.scratch() as folder:
+            while True:
+                pick = await self._pick(takes, failed, folder, reserved)
+                item = pick.option.source.item if pick.option.source else None
+                takes = await step.takes()
+                # Choosing takes minutes, so another shot may have picked the same meanwhile. From this look on to the
+                # claim nothing can come between in this process.
+                if item is None or item not in self._not_again(takes, reserved):
+                    break
+            if item is not None:
+                reserved[item] = self._part
+            try:
+                await self._doing("making it" if item is None else "fetching a clip")
+                why = self._instead_of(pick.tool)
+                await make_take(
+                    step, video, self._part, pick.tool, pick.order, pick.option, judge_clip, instead_of=why
+                )
+            finally:
+                if item is not None:
+                    reserved.pop(item, None)
+
+    async def _doing(self, what: str) -> None:
+        await self._step.pulse.doing(f"Making shot {self._number} of {len(self._video.shots)}: {what}.")
+
+    def _instead_of(self, tool: Tool) -> str | None:
+        """Why the tools that the goal names before this one do not make the shot."""
+        allowed = allowed_tools(self._step, self._video, "shot")
+        before = allowed[: allowed.index(tool.card.tool_id)]
+        return " ".join(self._why_not[one] for one in before if one in self._why_not) or None
+
+    # --- Choosing
+
+    async def _pick(
+        self, takes: Sequence[Take], failed: Sequence[Take], folder: Path, reserved: dict[str, str]
+    ) -> _Pick:
+        """The best way to make the next take: what shows it, then other search words, then the next tool."""
+        step, video, shot = self._step, self._video, self._shot
+        left = await step.left_micros()
+        for tool_id, name in put_off(takes).items():
+            self._why_not[tool_id] = f"{name}: It asked twice in a row to come back later."
+        if failed:
+            self._hold_unless_it_can_get_better(failed[-1])
+            left -= await still_to_pay(step, video, self._part, self._seconds, folder)
+        words = Words(step, video, shot, failed)
+        second_best: _Pick | None = None
+        without: set[str] = set()
+        while True:
+            await self._doing("asking the next tool" if without else "looking for footage")
+            order = await shot_order(
+                step,
+                video,
+                shot,
+                self._seconds[shot.shot_id],
+                search=words.now,
+                refused=self._not_again(takes, reserved),
+                avoid=_avoid(failed),
+            )
+            choice = await step.choose(order, rules_for_shots(step, video, takes, without), folder, left_micros=left)
+            self._why_not |= {one.tool_id: f"{one.name}: {one.why}" for one in choice.passed_over}
+            pick = None
+            if choice.tool is not None and choice.plan is not None:
+                pick = await self._best_of(choice.tool, choice.plan.options, order, folder)
+                if pick is not None and pick.shows_it:
+                    return pick
+                second_best = second_best or pick
+            elif any(one.ask_again for one in choice.passed_over) and second_best is None:
+                raise nobody_can("shot", choice.passed_over)
+            if await words.turn(folder, found=pick is not None):
+                continue
+            if choice.tool is not None and len(allowed_tools(step, video, "shot")) > len(without) + 1:
+                card = choice.tool.card
+                without.add(card.tool_id)
+                if pick is not None:
+                    self._why_not[card.tool_id] = f"{card.name}: Nothing that it found clearly shows this."
+                continue
+            if second_best is not None:
+                return second_best
+            why = " ".join(list(self._why_not.values())[:3])
+            raise Held(
+                f"{part_name(video, self._part)} could not be made. {why} {await step.what_was_approved()}".strip()
+            )
+
+    def _hold_unless_it_can_get_better(self, last: Take) -> None:
+        """A paid clip that could not be checked says nothing against the maker, so no other one is bought for it."""
+        # What decided is the take's reason, and a clear no comes before anything that is not known.
+        decided = next((check for check in last.checks if check.says == last.reason), None)
+        if last.paid and last.state == "refused" and decided is not None and decided.status == "not_checked":
+            raise Held(f"{part_name(self._video, self._part)} was made but could not be checked. {decided.says}")
+
+    def _not_again(self, takes: Sequence[Take], reserved: dict[str, str]) -> tuple[str, ...]:
+        """Footage that this shot had already, and footage of the other shots."""
+        picked = [item for item, part in reserved.items() if part != self._part]
+        items = (*items_had(takes, self._part), *items_of_others(self._video, self._part, takes), *picked)
+        return tuple(dict.fromkeys(items))
+
+    async def _best_of(
+        self, tool: Tool, options: Sequence[Option], order: ShotOrder, folder: Path
+    ) -> _Pick | None:
+        """The first option that shows what is wanted in its small picture, or else the first that may be used."""
+        licences = self._video.settings.licences
+        allowed = [
+            option
+            for option in options
+            if option.source is None
+            # A tool may offer again what it was told to leave out.
+            or (option.source.item not in order.already_refused and why_not_usable(option.source, licences) is None)
+        ]
+        if not allowed:
+            self._why_not[tool.card.tool_id] = f"{tool.card.name}: {_why_none(options, licences)}"
+            return None
+        if tool.card.origin != "recorded":
+            return _Pick(tool, allowed[0], order, True)
+        return await self._seen_in_previews(tool, allowed[:_PREVIEWED], order, folder)
+
+    async def _seen_in_previews(
+        self, tool: Tool, options: Sequence[Option], order: ShotOrder, folder: Path
+    ) -> _Pick | None:
+        """Ask the eye about small pictures until one shows it: first the middle one of each find, which says most
+        about a clip, then the others. A find with harm in a picture, or somebody's logo or lettering, or one
+        that is drawn, is not fetched."""
+        await self._doing(f"looking at {len(options)} finds")
+        unfit: set[str] = set()
+        judged: set[str] = set()
+        doubtful: set[str] = set()
+        middle = [(option, option.previews[len(option.previews) // 2]) for option in options if option.previews]
+        asked = {picture for _, picture in middle}
+        others = [(option, one) for option in options for one in option.previews[:3] if one not in asked]
+        for option, picture in (*middle, *others):
+            if _item(option) in unfit:
+                continue
+            with suppress(SaysNo):  # a picture that cannot be opened says nothing
+                seen = (await look_at(self._step, self._video, picture, order.wanted, folder)).seen
+                if seen.is_harmful or seen.overlay == "seen" or seen.made == "drawn":
+                    unfit.add(_item(option))
+                elif seen.is_doubtful:
+                    # Only a person can tell. So it comes last, or not at all when nobody is there to look.
+                    (doubtful if self._step.a_person_decides else unfit).add(_item(option))
+                elif _item(option) in doubtful:
+                    continue
+                elif seen.shows_it:
+                    return _Pick(tool, option, order, True)
+                elif seen.judged:
+                    judged.add(_item(option))
+        left = [option for option in options if _item(option) not in unfit]
+        if not left:
+            why = "Every find has something in it that must not be shown, has lettering of somebody else, or is drawn"
+            self._why_not[tool.card.tool_id] = f"{tool.card.name}: {why}."
+        clear = [option for option in left if _item(option) not in doubtful]
+        unseen = [option for option in clear if _item(option) not in judged]
+        return _Pick(tool, (unseen or clear or left)[0], order, bool(unseen)) if left else None
+
+
+def _why_none(options: Sequence[Option], licences: Sequence[Licence]) -> str:
+    """Why nothing of what a tool offers may be used, with one example."""
+    for option in options:
+        if option.source is not None and (why := why_not_usable(option.source, licences)) is not None:
+            return f"Nothing that it found may be used. “{option.source.title[:80]}” {why}."
+    return "It found nothing that this video does not have already."
+
+
+def _item(option: Option) -> str:
+    return option.source.item if option.source else ""
+
+
+def _avoid(failed: Sequence[Take]) -> str:
+    names = [check.name for take in failed for check in take.checks if check.status == "fail"]
+    return ", ".join(dict.fromkeys(_AVOID[name] for name in names if name in _AVOID))

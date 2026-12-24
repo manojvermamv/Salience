@@ -60,6 +60,10 @@ class World(Protocol):
 
     async def close_budget(self, video: Production) -> None: ...
 
+    async def end_run(self, *, dry: bool = False) -> None:
+        """The run's job is no longer going, or with `dry` it was a dry run all along."""
+        ...
+
 
 async def claim(
     world: World,
@@ -70,6 +74,8 @@ async def claim(
     micros: int = 0,
     try_number: int = 1,
     store: StudioStore | None = None,
+    most_micros: int | None = None,
+    run_job_id: str | None = None,
 ) -> tuple[Take, bool]:
     tool = tool or (PAID_CARD if micros else card())
     return await (store or world.store).claim_take(
@@ -80,7 +86,8 @@ async def claim(
         card=tool,
         order=ORDER,
         option=option(micros),
-        run_job_id=None if tool.free else world.run_job_id,
+        run_job_id=run_job_id or (None if tool.free else world.run_job_id),
+        most_micros=most_micros,
     )
 
 
@@ -662,7 +669,8 @@ class MoneyCases:
         video = await world.video(limit_micros=DOLLAR)
         take, _ = await claim(world, video, micros=300_000)
         given_back = await world.store.take_not_started(take.take_id, "The service refused the request.")
-        assert (given_back.state, given_back.charged_micros) == ("failed", 0)
+        # Not a failure: nothing was tried, so it uses up none of the tries of its part.
+        assert (given_back.state, given_back.charged_micros) == ("cancelled", 0)
         assert given_back.reason == "The service refused the request."
         assert await world.store.take_not_started(take.take_id, "Again.") == given_back
         assert await world.committed(video) == 0
@@ -929,6 +937,54 @@ class MoneyCases:
                     video.production_id, expected_revision=1, changes=(told, second), changed_by="owner"
                 )
         assert await world.store.takes(video.production_id) == (lost,)
+        assert await world.committed(video) == 300_000
+
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("dry", [False, True], ids=["over", "dry"])
+    async def test_a_run_that_is_over_or_dry_pays_for_nothing(self, world: World, dry: bool) -> None:
+        """A worker that lost only its server can still reach the store, and would go on ordering."""
+        video = await world.video(limit_micros=DOLLAR)
+        first, _ = await claim(world, video, micros=300_000)
+        await world.end_run(dry=dry)
+        with pytest.raises(NotEnoughLeft, match="dry run" if dry else "has been stopped"):
+            await claim(world, video, CHECK, micros=300_000)
+        assert await world.store.takes(video.production_id) == (first,)
+        assert await world.committed(video) == 300_000
+        # What it began is still settled, and what is free can still be made.
+        assert (await end(world, first, ready(100_000))).charged_micros == 100_000
+        assert (await claim(world, video, CHECK))[1]
+        # But not by the run that is over: whoever stopped it wants no more of it, also where it is free.
+        free = claim(world, video, shot_part("street"), run_job_id=world.run_job_id)
+        if dry:
+            assert (await free)[1]
+        else:
+            with pytest.raises(NotEnoughLeft, match="has been stopped"):
+                await free
+
+    @pytest.mark.asyncio
+    async def test_nothing_is_paid_for_above_what_was_approved(self, world: World) -> None:
+        video = await world.video(limit_micros=DOLLAR)
+        first, _ = await claim(world, video, micros=300_000, most_micros=500_000)
+        with pytest.raises(NotEnoughLeft) as refused:
+            await claim(world, video, CHECK, micros=300_000, most_micros=500_000)
+        assert str(refused.value) == (
+            "This could cost up to $0.30, but only $0.20 is left of the $0.50 that was approved for this video."
+        )
+        assert await world.store.takes(video.production_id) == (first,)
+        assert await world.committed(video) == 300_000
+        # It counts what was charged, once that is known.
+        await end(world, first, ready(100_000))
+        assert (await claim(world, video, CHECK, micros=300_000, most_micros=500_000))[1]
+        with pytest.raises(NotEnoughLeft, match="No money was approved for this video"):
+            await claim(world, video, shot_part("street"), micros=1, most_micros=0)
+
+    @pytest.mark.asyncio
+    async def test_two_shots_at_once_do_not_go_above_what_was_approved(self, world: World) -> None:
+        video = await world.video(limit_micros=DOLLAR)
+        both = [claim(world, video, part, micros=300_000, most_micros=500_000) for part in (ARM, CHECK)]
+        made = await asyncio.gather(*both, return_exceptions=True)
+        assert sorted(type(one).__name__ for one in made) == ["NotEnoughLeft", "tuple"]
         assert await world.committed(video) == 300_000
 
 

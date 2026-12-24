@@ -14,10 +14,14 @@ from salience.studio.router import _dollars
 
 NO_BUDGET = "This video has no money of its own, so only free tools can be used."
 CLOSED = "This video's budget is closed, so nothing more can be paid for."
+NOT_APPROVED = "No money was approved for this video, so only free tools can be used."
+RUN_IS_OVER = "The run that wanted this has been stopped, so it begins nothing more."
+DRY_RUN = "This is a dry run, so nothing is paid for."
 
 
 class NotEnoughLeft(Exception):
-    """A paid take cannot be started: there is no budget, or too little is left in it. `str()` is for a person."""
+    """A paid take cannot be started: there is no money for it, or its run may not spend any. `str()` is a sentence
+    for a person."""
 
 
 class TakeMoney(Protocol):
@@ -31,7 +35,8 @@ class TakeMoney(Protocol):
         ...
 
     def hold(self, take: Take, micros: int) -> None:
-        """Hold the most a take can cost, before it is started. Raises NotEnoughLeft, and then holds nothing."""
+        """Hold the most a take can cost, before it is started. Raises NotEnoughLeft, and then holds nothing: when too
+        little is left, and when the run that wants it is over or a dry run."""
         ...
 
     def settle(self, take: Take, charged: int | None) -> Take:
@@ -67,6 +72,26 @@ def require_left(micros: int, left: int | None) -> None:
         )
 
 
+def require_going(*, is_over: bool, is_dry: bool) -> None:
+    """Refuse to pay for a run that has ended, or that was never to have any effect outside."""
+    if is_over:
+        raise NotEnoughLeft(RUN_IS_OVER)
+    if is_dry:
+        raise NotEnoughLeft(DRY_RUN)
+
+
+def require_approved(micros: int, takes: Iterable[Take], most_micros: int) -> None:
+    """Refuse what could bring all takes of a video above the most that somebody said yes to."""
+    if most_micros <= 0:
+        raise NotEnoughLeft(NOT_APPROVED)
+    left = max(0, most_micros - spent_micros(takes))
+    if micros > left:
+        raise NotEnoughLeft(
+            f"This could cost up to {_dollars(micros)}, but only {_dollars(left)} is left of the "
+            f"{_dollars(most_micros)} that was approved for this video."
+        )
+
+
 def spent_micros(takes: Iterable[Take]) -> int:
     """What takes have cost. One that has not ended, or whose outcome is unknown, counts at its held price."""
     return sum(take.price_micros if take.charged_micros is None else take.charged_micros for take in takes)
@@ -78,6 +103,8 @@ class InMemoryTakeMoney:
     def __init__(self, limits: Mapping[str, int] | None = None) -> None:
         self.limits = dict(limits or {})
         self.closed: set[str] = set()
+        self.over_runs: set[str] = set()  # by the id of their job, as `Take.run_job_id`
+        self.dry_runs: set[str] = set()
         self._held: dict[str, tuple[str, int]] = {}  # by take: its budget and what is held against it
         self._charged: dict[str, tuple[str, int]] = {}
 
@@ -93,6 +120,7 @@ class InMemoryTakeMoney:
     def hold(self, take: Take, micros: int) -> None:
         if take.budget_id is None:
             raise NotEnoughLeft(NO_BUDGET)
+        require_going(is_over=take.run_job_id in self.over_runs, is_dry=take.run_job_id in self.dry_runs)
         require_left(micros, self.left(take.budget_id))
         self._held[take.take_id] = (take.budget_id, micros)
 

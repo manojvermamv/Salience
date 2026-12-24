@@ -45,6 +45,8 @@ TakeState = Literal["starting", "working", "ready", "refused", "failed", "cancel
 Phrase = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
 Search = Annotated[tuple[Phrase, ...], Field(max_length=6)]
 Wanted = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=400)]
+NOBODY_IS_HARMED = "nobody_is_harmed"  # the check of whether a clip has anything that must not be shown
+SAYS_THE_WORDS = "says_the_words"  # the check of whether a line's take is heard as it was written
 Spoken = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=600)]
 Note = Annotated[str, StringConstraints(strip_whitespace=True, max_length=400)]
 Manner = Annotated[str, StringConstraints(strip_whitespace=True, max_length=200)]
@@ -292,6 +294,8 @@ class Take(_Model):
     source: Source | None = None
     checks: tuple[Check, ...] = ()
     reason: Sentence | None = None  # why it did not end well
+    again: Literal["now", "later", "never"] | None = None  # what its tool said, after a failure, of trying once more
+    instead_of: Sentence | None = None  # why the tools that come before this one did not make it
     made_at: datetime  # when it was claimed
 
     @model_validator(mode="after")
@@ -353,6 +357,21 @@ def current_take(production: Production, part: str, takes: Sequence[Take], *, at
         key=lambda take: (take.made_at, take.try_number),
         default=None,
     )
+
+
+def is_only_doubtful(take: Take) -> bool:
+    """Whether a clip was refused for nothing but that harm in it could not be ruled out. A person who looks at it can
+    tell. What the eye did see is no question for anyone."""
+    harm = next((check for check in take.checks if check.name == NOBODY_IS_HARMED), None)
+    # The reason is what weighs most, and a doubt weighs least. So nothing else can be wrong with it.
+    is_all = harm is not None and harm.status == "not_checked" and harm.says == take.reason
+    return take.state == "refused" and is_all and take.seconds is not None and take.file_sha256 is not None
+
+
+def says_other_words(line: Line, take: Take) -> bool:
+    """Whether a take was spoken from other words than the line has. Then the plan and the captions would not match the
+    voice."""
+    return take.order.ability != "voice" or take.order.text != line.text
 
 
 # --- What a person can change
@@ -447,6 +466,23 @@ class SettleUnknown(_Model):
     charged_micros: Micros | None
 
 
+class ConfirmCharacters(_Model):
+    """A person looked at a finished file, and everyone in the cast is the same in each of their shots. It counts for
+    the clips in that file, and only where no tool can tell."""
+
+    kind: Literal["confirm_characters"] = "confirm_characters"
+    file_sha256: Sha256
+
+
+class ConfirmWords(_Model):
+    """A person answers for their own words about a claim that holds something back, which could otherwise only be said
+    in its own. It counts for this text and no other."""
+
+    kind: Literal["confirm_words"] = "confirm_words"
+    line_id: str
+    text: Spoken
+
+
 Change = Annotated[
     SetLine
     | SetShot
@@ -458,7 +494,9 @@ Change = Annotated[
     | SetVoice
     | SetCharacter
     | SetMusic
-    | SettleUnknown,
+    | SettleUnknown
+    | ConfirmCharacters
+    | ConfirmWords,
     Field(discriminator="kind"),
 ]
 
@@ -539,6 +577,14 @@ def _changed(production: Production, change: Change, takes: Sequence[Take]) -> P
             if _take(takes, change.take_id).state != "unknown":
                 raise ChangeRefused("What became of that take is already known.")
             return production
+        case ConfirmCharacters():
+            if not production.settings.cast:
+                raise ChangeRefused("This video has no cast, so there is nobody to confirm.")
+            return production
+        case ConfirmWords():
+            if _line(production, change.line_id).text != change.text:
+                raise ChangeRefused("These are not the words that the line has now. Look at it again, then confirm it.")
+            return production
 
 
 def _given(change: BaseModel, *names: str) -> dict[str, Any]:
@@ -614,9 +660,13 @@ def _reshaped(production: Production, shot: Shot, change: SetShot) -> Shot:
 
 
 def _with_choice(production: Production, take: Take) -> Production:
-    if take.state == "refused":
+    failed = {check.name for check in take.checks if check.status == "fail"}
+    # A transcriber can mishear a good line, and a person who listened to it knows better.
+    was_misheard = take.state == "refused" and failed == {SAYS_THE_WORDS}
+    a_person_may = was_misheard or is_only_doubtful(take)
+    if take.state == "refused" and not a_person_may:
         raise ChangeRefused("That take did not pass its checks, so it cannot be chosen.")
-    if take.state != "ready":
+    if take.state != "ready" and not a_person_may:
         raise ChangeRefused("That take has no finished file, so it cannot be chosen.")
     try:
         part = _find(production, take.part)
@@ -625,6 +675,8 @@ def _with_choice(production: Production, take: Take) -> Production:
     if isinstance(part, Shot):
         return _with_shot(production, _unlocked(production, part).model_copy(update={"chosen": take.take_id}))
     if isinstance(part, Line):
+        if says_other_words(part, take):
+            raise ChangeRefused("That take says other words than the line does now, so it cannot be chosen.")
         return _with_line(production, part.model_copy(update={"chosen": take.take_id}))
     return production.model_copy(update={"music": part.model_copy(update={"chosen": take.take_id})})
 
@@ -713,14 +765,15 @@ class Timeline:
     speed_to_fit: float | None = None
 
 
-def timeline(production: Production, takes: Sequence[Take], *, fps: int = 30) -> Timeline:
+def timeline(production: Production, takes: Sequence[Take], *, fps: int = 30, speed: float = 1) -> Timeline:
     """Where everything is, with the takes that count now. The shots together last exactly as long as the intent says.
 
     Every shot lasts at least 1.5 seconds and as long as what is said over it. The rest of the time goes to the shots
     by their wished `seconds`, so they last exactly that when their wishes add up. The clips that are already there are
     kept inside their lengths, so that a change elsewhere does not ask for new ones. When all of them together are too
     short, one shot gets all that is missing. So a shot whose clip is shorter than its place here has to be made again:
-    that one, and any whose words need more than its clip has.
+    that one, and any whose words need more than its clip has. `speed` is how fast the lines that are not spoken yet are
+    going to be; a take says itself how long it lasts.
     """
     shots, lasts = production.shots, production.intent.duration_seconds
     if not shots:
@@ -733,7 +786,7 @@ def timeline(production: Production, takes: Sequence[Take], *, fps: int = 30) ->
             why_not=f"{len(shots)} shots of at least {SHORTEST_SHOT_SECONDS} seconds each do not fit "
             f"into {lasts} seconds.",
         )
-    speech = {line.line_id: _speech_ms(production, line, takes) for line in production.lines}
+    speech = {line.line_id: _speech_ms(production, line, takes, speed) for line in production.lines}
     over = [[speech[line.line_id][0] for line in production.lines if line.shot_id == shot.shot_id] for shot in shots]
 
     def needs(spoken: Sequence[int], pause: int, percent: int = 100) -> int:
@@ -743,12 +796,12 @@ def timeline(production: Production, takes: Sequence[Take], *, fps: int = 30) ->
     least = [needs(spoken, 0) for spoken in over]
     if sum(least) > total:
         faster = range(101, _FASTEST_SPEECH_PERCENT + 1)
-        speed = next((percent for percent in faster if sum(needs(s, 0, percent) for s in over) <= total), None)
+        fits = next((percent for percent in faster if sum(needs(s, 0, percent) for s in over) <= total), None)
         return Timeline(
             fps,
             why_not=f"With at least {SHORTEST_SHOT_SECONDS} seconds for each shot, what is said needs "
             f"{_at_least(sum(least), fps)} seconds, but the video lasts {lasts} seconds.",
-            speed_to_fit=speed / 100 if speed is not None else None,
+            speed_to_fit=fits / 100 if fits is not None else None,
         )
     kept = [current_take(production, shot_part(shot.shot_id), takes) for shot in shots]
     lengths = [None if take is None or take.seconds is None else int(round(take.seconds * fps, 6)) for take in kept]
@@ -875,14 +928,14 @@ def _shared(total: int, wishes: Sequence[Fraction], least: Sequence[int], most: 
     return [whole[n] for n in range(len(wishes))]
 
 
-def _speech_ms(production: Production, line: Line, takes: Sequence[Take]) -> tuple[int, bool]:
+def _speech_ms(production: Production, line: Line, takes: Sequence[Take], speed: float) -> tuple[int, bool]:
     """How long a line takes to say, and whether that was measured."""
     take = current_take(production, line_part(line.line_id), takes)
     if take is not None and take.seconds is not None:
         return math.ceil(round(take.seconds * 1000, 3)), True
     wide = sum(unicodedata.east_asian_width(letter) in "WF" for letter in line.text)
     words = len("".join(" " if unicodedata.east_asian_width(c) in "WF" else c for c in line.text).split())
-    return math.ceil(1000 * (words / _WORDS_A_SECOND + wide / _WIDE_LETTERS_A_SECOND)), False
+    return math.ceil(1000 * (words / _WORDS_A_SECOND + wide / _WIDE_LETTERS_A_SECOND) / speed), False
 
 
 def _at_most(frames: int, fps: int) -> float:

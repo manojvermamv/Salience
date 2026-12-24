@@ -1,6 +1,7 @@
 import asyncio
 import json
 from dataclasses import dataclass
+from typing import Literal
 from uuid import UUID, uuid4
 
 import psycopg
@@ -16,6 +17,16 @@ class CanonicalRun:
     workflow_run_id: str
     trace_context: TraceContext
     task_queue: str | None = None
+    dry_run: bool = False  # only told by `run_for_workflow`
+
+
+@dataclass(frozen=True)
+class OtherVideoRun:
+    """A run of the same video that has not told its end."""
+
+    workflow_id: str
+    has_begun: bool
+    is_earlier: bool  # ordered before the one that asks
 
 
 @dataclass(frozen=True)
@@ -137,6 +148,62 @@ class CanonicalJobStore:
             idempotency_key,
             dry_run,
         )
+
+    async def create_video_run(
+        self,
+        *,
+        workflow_run_id: str,
+        task_queue: str,
+        workspace_id: str,
+        content_program_id: str,
+        production_id: str,
+        phase: str,
+        revision: int | None,
+        idempotency_key: str,
+        dry_run: bool,
+        plan_job_id: str | None = None,
+    ) -> CanonicalRun:
+        """The job of one run that plans or makes a video. The same key gives the same job again.
+
+        `plan_job_id` is for "make": the job of the run whose plan somebody said yes to. A dry run pays for nothing.
+        Raises KeyError for a video that is not in this program, and ValueError when the key belongs to another run.
+        """
+        return await asyncio.to_thread(
+            self._create_video_run,
+            workflow_run_id,
+            task_queue,
+            workspace_id,
+            content_program_id,
+            production_id,
+            phase,
+            revision,
+            idempotency_key,
+            dry_run,
+            plan_job_id,
+        )
+
+    async def approved_plan(self, plan_job_id: str, production_id: str) -> dict[str, object] | None:
+        """The plan that a finished "plan" run of this video gave, or None when that job is not such a run."""
+        return await asyncio.to_thread(self._approved_plan, plan_job_id, production_id)
+
+    async def other_video_runs(self, run: CanonicalRun, production_id: str) -> list[OtherVideoRun]:
+        """The other runs of this video that have not told their end."""
+        return await asyncio.to_thread(self._other_video_runs, run, production_id)
+
+    async def begin_video_run(
+        self, run: CanonicalRun, production_id: str, over: list[str]
+    ) -> Literal["begun", "another", "over"]:
+        """Let a run begin, unless it was ended before that, or another one of this video has begun. `over` are
+        workflows that are known to have ended without a word."""
+        return await asyncio.to_thread(self._begin_video_run, run, production_id, over)
+
+    async def give_up_video_run(self, workflow_id: str) -> None:
+        """See to it that a run whose workflow is not there cannot begin any more."""
+        await asyncio.to_thread(self._end_video_run_as, "cancelled", workflow_id)
+
+    async def mark_video_run_ending(self, run: CanonicalRun) -> None:
+        """From here on the studio's store claims nothing for this run. Its state is told once it has ended."""
+        await asyncio.to_thread(self._end_video_run_as, "stopping", run.workflow_run_id)
 
     async def create_publication_run(
         self,
@@ -570,6 +637,170 @@ class CanonicalJobStore:
             )
         return run
 
+    def _create_video_run(
+        self,
+        workflow_run_id: str,
+        task_queue: str,
+        workspace_id: str,
+        content_program_id: str,
+        production_id: str,
+        phase: str,
+        revision: int | None,
+        idempotency_key: str,
+        dry_run: bool,
+        plan_job_id: str | None,
+    ) -> CanonicalRun:
+        input_payload = {
+            "contract_version": "VideoRunRequest@v1",
+            "production_id": production_id,
+            "phase": phase,
+            "revision": revision,
+            "plan_job_id": plan_job_id,
+        }
+        trace_context = TraceContext.new_root()
+        with self._connect() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT 1 FROM base_productions WHERE id = %s AND workspace_id = %s AND content_program_id = %s",
+                (production_id, workspace_id, content_program_id),
+            )
+            if cursor.fetchone() is None:
+                raise KeyError("video is outside the requested workspace/program")
+            cursor.execute(
+                """
+                INSERT INTO jobs (
+                    workspace_id, content_program_id, job_type, state, workflow_run_id,
+                    task_queue, idempotency_key, input_payload, retry_policy, trace_id, span_id,
+                    dry_run, started_at
+                ) VALUES (
+                    %s, %s, 'video_production', 'queued', %s,
+                    %s, %s, %s::jsonb, %s::jsonb, %s, %s, %s, CURRENT_TIMESTAMP
+                )
+                ON CONFLICT (workspace_id, idempotency_key) DO NOTHING
+                RETURNING id
+                """,
+                (
+                    workspace_id,
+                    content_program_id,
+                    workflow_run_id,
+                    task_queue,
+                    idempotency_key,
+                    json.dumps(input_payload),
+                    json.dumps({"maximum_attempts": 5, "initial_backoff_ms": 2000}),
+                    trace_context.trace_id,
+                    trace_context.span_id,
+                    dry_run,
+                ),
+            )
+            inserted = cursor.fetchone()
+            if inserted is None:
+                cursor.execute(
+                    """
+                    SELECT id, workflow_run_id, trace_id, span_id, content_program_id, job_type, input_payload,
+                           dry_run, task_queue
+                    FROM jobs
+                    WHERE workspace_id = %s AND idempotency_key = %s
+                    """,
+                    (workspace_id, idempotency_key),
+                )
+                (
+                    job_id, existing_workflow_id, trace_id, span_id, existing_program, job_type, stored_input,
+                    existing_dry_run, existing_queue,
+                ) = cursor.fetchone()
+                if (existing_program, job_type, stored_input, existing_dry_run) != (
+                    UUID(content_program_id), "video_production", input_payload, dry_run,
+                ):
+                    raise ValueError("idempotency key already binds a different video request")
+                return CanonicalRun(
+                    workspace_id=UUID(workspace_id),
+                    content_program_id=UUID(content_program_id),
+                    job_id=job_id,
+                    workflow_run_id=existing_workflow_id,
+                    task_queue=existing_queue,
+                    trace_context=TraceContext(trace_id=trace_id, span_id=span_id),
+                )
+            run = CanonicalRun(
+                workspace_id=UUID(workspace_id),
+                content_program_id=UUID(content_program_id),
+                job_id=inserted[0],
+                workflow_run_id=workflow_run_id,
+                task_queue=task_queue,
+                trace_context=trace_context,
+            )
+            self._insert_audit(
+                cursor,
+                run.workspace_id,
+                run.job_id,
+                run.workflow_run_id,
+                run.trace_context,
+                "video_run.started",
+                "allowed",
+                {"task_queue": task_queue, "dry_run": dry_run, "production_id": production_id, "phase": phase},
+            )
+        return run
+
+    def _approved_plan(self, plan_job_id: str, production_id: str) -> dict[str, object] | None:
+        with self._connect() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT output_payload->'plan' FROM jobs
+                WHERE id::text = %s AND job_type = 'video_production' AND state = 'succeeded'
+                  AND input_payload->>'production_id' = %s AND input_payload->>'phase' = 'plan'
+                """,
+                (plan_job_id, production_id),
+            )
+            row = cursor.fetchone()
+            return row[0] if row is not None and isinstance(row[0], dict) else None
+
+    def _other_video_runs(self, run: CanonicalRun, production_id: str) -> list[OtherVideoRun]:
+        with self._connect() as connection, connection.cursor() as cursor:
+            # One that is not queued may have begun, also when somebody marked it as cancelled since.
+            cursor.execute(
+                """
+                SELECT workflow_run_id, state <> 'queued',
+                       (created_at, id) < (SELECT created_at, id FROM jobs WHERE id = %s)
+                FROM jobs
+                WHERE job_type = 'video_production' AND workspace_id = %s AND input_payload->>'production_id' = %s
+                  AND output_payload IS NULL AND id <> %s
+                ORDER BY created_at DESC LIMIT 50
+                """,
+                (run.job_id, run.workspace_id, production_id, run.job_id),
+            )
+            return [OtherVideoRun(str(name), bool(begun), bool(earlier)) for name, begun, earlier in cursor.fetchall()]
+
+    def _begin_video_run(
+        self, run: CanonicalRun, production_id: str, over: list[str]
+    ) -> Literal["begun", "another", "over"]:
+        with self._connect() as connection, connection.cursor() as cursor:
+            # One at a time for each video, so that of two that begin at once the second sees the first.
+            cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"video-run:{production_id}",))
+            cursor.execute(
+                """
+                SELECT 1 FROM jobs
+                WHERE job_type = 'video_production' AND workspace_id = %s AND input_payload->>'production_id' = %s
+                  AND state IN ('running', 'stopping') AND output_payload IS NULL AND id <> %s
+                  AND workflow_run_id <> ALL(%s)
+                LIMIT 1
+                """,
+                (run.workspace_id, production_id, run.job_id, over),
+            )
+            if cursor.fetchone() is not None:
+                return "another"
+            cursor.execute(
+                "UPDATE jobs SET state = 'running' WHERE id = %s AND state IN ('queued', 'running') RETURNING id",
+                (run.job_id,),
+            )
+            return "over" if cursor.fetchone() is None else "begun"
+
+    def _end_video_run_as(self, state: str, workflow_id: str) -> None:
+        with self._connect() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                """
+                UPDATE jobs SET state = %s
+                WHERE workflow_run_id = %s AND job_type = 'video_production' AND state IN ('queued', 'running')
+                """,
+                (state, workflow_id),
+            )
+
     def _create_publication_run(
         self,
         workflow_run_id: str,
@@ -959,7 +1190,7 @@ class CanonicalJobStore:
         with self._connect() as connection, connection.cursor() as cursor:
             cursor.execute(
                 """
-                SELECT workspace_id, content_program_id, id, workflow_run_id, trace_id, span_id
+                SELECT workspace_id, content_program_id, id, workflow_run_id, trace_id, span_id, dry_run
                 FROM jobs
                 WHERE workflow_run_id = %s OR workflow_run_id = %s
                 ORDER BY CASE WHEN workflow_run_id = %s THEN 0 ELSE 1 END
@@ -970,13 +1201,14 @@ class CanonicalJobStore:
             row = cursor.fetchone()
             if row is None:
                 raise KeyError(f"canonical job not found for workflow {workflow_id}")
-            workspace_id, content_program_id, job_id, run_id, trace_id, span_id = row
+            workspace_id, content_program_id, job_id, run_id, trace_id, span_id, dry_run = row
             return CanonicalRun(
                 workspace_id=workspace_id,
                 content_program_id=content_program_id,
                 job_id=job_id,
                 workflow_run_id=run_id,
                 trace_context=TraceContext(trace_id=trace_id, span_id=span_id),
+                dry_run=dry_run,
             )
 
     def _workflow_run_id_for_job(self, job_id: str) -> str | None:

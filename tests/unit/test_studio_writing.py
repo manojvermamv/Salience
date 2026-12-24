@@ -13,7 +13,6 @@ from salience.studio.writing import (
     check_script,
 )
 
-from support.speakers import SPEAKERS
 
 CLAIMS = (
     ScriptClaim(claim_id="c-1", text="Bosch checks 2,000 brake parts an hour with small computers beside the line."),
@@ -37,7 +36,7 @@ GOOD = ScriptAnswer(
     lines=(
         ScriptLine(text="Beside the line at Bosch, computers check 2000 brake parts an hour.", claims=(1,), shot=1),
         ScriptLine(text="They find a faulty one in twenty milliseconds.", claims=(2,), shot=2),
-        ScriptLine(text="And Hannover Messe says the pictures never leave the factory.", claims=(3,), shot=2),
+        ScriptLine(text="Hannover Messe says: The pictures never leave the factory.", claims=(3,), shot=2),
     ),
     shots=SHOTS,
 )
@@ -195,7 +194,30 @@ def test_a_line_must_name_who_says_a_claim_that_needs_it():
     assert found == ("Line 1 does not say that this comes from Hannover Messe.",)
 
 
-@pytest.mark.parametrize(("said_by", "line", "names_it"), SPEAKERS)
+@pytest.mark.parametrize(
+    ("said_by", "line", "names_it"),
+    [
+        ("Nvidia", "Nvidia's new chip cuts power use.", False),
+        ("Nvidia", "The new chip by Nvidia cuts power use.", False),
+        ("Nvidia", "Nvidia says that its new chip cuts power use.", False),
+        ("Nvidia", "Its new chip cuts power use, Nvidia said on Monday.", False),
+        ("Nvidia", "Its new chip cuts power use, says Nvidia.", False),
+        ("Nvidia", "According to Nvidia, its new chip cuts power use.", True),
+        ("Nvidia", "According to Reuters, Nvidia's new chip cuts power use.", False),
+        ("AP", "The rapid test works, a doctor says.", False),
+        ("AP", "The rapid test works, according to AP.", True),
+        ("Nvidia", "According to Nvidia Research, its new chip cuts power use.", False),
+        ("Nvidia", "According to Nvidia-Mellanox, its new chip cuts power use.", False),
+        ("Nvidia", "According to Nvidia & Partners, its new chip cuts power use.", False),
+        ("Nvidia Research", "According to Nvidia Research, its new chip cuts power use.", True),
+        ("Nvidia", "According to Nvidia Research and according to Nvidia, its new chip cuts power use.", True),
+        ("AP", "The rapid test works, according to an AP reporter.", False),
+        ("Wired", "The firm said wired networks lose fewer packets.", False),
+        ("the state water office", "The state water office warns: The river is low.", True),
+        ("the state water office", "The state says that the water office is closed.", False),
+        ("Bosch", "Laut Bosch prüft die Kamera jedes Teil.", True),
+    ],
+)
 def test_the_name_of_a_source_is_not_yet_who_says_it(said_by, line, names_it):
     claims = (ScriptClaim(claim_id="c", text=line, said_by=said_by), *CLAIMS[1:])
     found = check_script(GIVEN.model_copy(update={"claims": claims}), with_line(line))

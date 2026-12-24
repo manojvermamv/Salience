@@ -26,7 +26,15 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 
 from salience.base.store import Conflict, NotFound, utcnow
 from salience.studio.contracts import Check, Option, Order, Sentence, Sha256, Source, ToolCard, WordTime
-from salience.studio.money import NO_BUDGET, InMemoryTakeMoney, NotEnoughLeft, TakeMoney, with_charge
+from salience.studio.money import (
+    NO_BUDGET,
+    InMemoryTakeMoney,
+    NotEnoughLeft,
+    TakeMoney,
+    require_approved,
+    require_going,
+    with_charge,
+)
 from salience.studio.production import (
     Change,
     ChangeRecord,
@@ -42,6 +50,9 @@ from salience.studio.production import (
 
 _REASON_LIMIT = 400  # as `contracts.Sentence`
 CHANGED_MEANWHILE = "The video was changed in the meantime. Look at it again before you change it."
+
+
+Again = Literal["now", "later", "never"] | None
 
 
 class CannotRead(RuntimeError):
@@ -69,6 +80,7 @@ class Ending(BaseModel):
     source: Source | None = None  # when it differs from the option's
     checks: tuple[Check, ...] = ()
     reason: Sentence | None = None
+    again: Again = None  # as the job said, after a failure
 
     @model_validator(mode="after")
     def says_enough(self) -> Ending:
@@ -132,14 +144,18 @@ class StudioStore(Protocol):
         order: Order,
         option: Option,
         run_job_id: str | None = None,
+        most_micros: int | None = None,
+        instead_of: str | None = None,
     ) -> tuple[Take, bool]:
         """Win the right to start one try at a part, and hold its price. True only for the one who may start it.
 
         `try_number` is one more than the takes the caller has seen for this part and recipe. When that try was
         already claimed, or another one is unfinished, that take comes back with False. `run_job_id` is the canonical
-        job of the run, which a tool that is not free needs. Raises Conflict when the recipe is no longer the part's,
-        and NotEnoughLeft. Then nothing was written. A claim that is cancelled before it answers is given back,
-        unless the whole program ends first.
+        job of the run, which a tool that is not free needs. `most_micros` is the most that all takes of the video may
+        cost together, as somebody said yes to; None for no limit but its budget. `instead_of` says why the tools that
+        come before this one did not make it. Raises Conflict when the recipe is no longer the part's, and
+        NotEnoughLeft, also when the run is dry, and for a free tool too when it is over. Then nothing was written. A
+        claim that is cancelled before it answers is given back, unless the whole program ends first.
         """
         ...
 
@@ -162,12 +178,16 @@ class StudioStore(Protocol):
         ...
 
     async def take_not_started(self, take_id: str, reason: str) -> Take:
-        """The tool was never called for it, so its money is given back. Raises Conflict when a start was begun."""
+        """The tool was never called for it, so it is cancelled and its money given back. Raises Conflict when a start
+        was begun."""
         ...
 
-    async def take_start_refused(self, take_id: str, reason: str, *, charged_micros: int | None = 0) -> Take:
+    async def take_start_refused(
+        self, take_id: str, reason: str, *, charged_micros: int | None = 0, again: Again = None
+    ) -> Take:
         """The start that the caller had just begun came to nothing: the tool said that it certainly did not happen, or
         answered it with a failed or cancelled job. `charged_micros` is what that job cost; None when it did not say.
+        `again` is what it said about trying once more.
 
         If it was the only one ever begun, the take has failed and its money is settled. Otherwise another one may have
         been accepted, so a paid take becomes `unknown`. A take that has a job number stays as it is: another start was
@@ -243,6 +263,7 @@ def new_take(
     order: Order,
     option: Option,
     run_job_id: str | None,
+    instead_of: str | None,
     made_at: datetime,
 ) -> Take:
     """The take a claim would write, or why it may not be written."""
@@ -276,6 +297,7 @@ def new_take(
         state="starting",
         price_micros=option.price_micros,
         source=option.source,
+        instead_of=_told(instead_of or ""),
         made_at=made_at,
     )
 
@@ -388,11 +410,13 @@ class TakeSteps(ABC):
                 return take
             if take.starts_begun or take.job_id is not None:
                 raise Conflict("A start of this part was begun, so it may have happened.")
-            return _ended(_given_back(take, money), "failed", reason)
+            return _ended(_given_back(take, money), "cancelled", reason)
 
         return await self._step(take_id, step)
 
-    async def take_start_refused(self, take_id: str, reason: str, *, charged_micros: int | None = 0) -> Take:
+    async def take_start_refused(
+        self, take_id: str, reason: str, *, charged_micros: int | None = 0, again: Again = None
+    ) -> Take:
         def step(take: Take, money: TakeMoney) -> Take:
             if not take.starts_begun:
                 raise ValueError("a start is counted with start_begun before the tool is called")
@@ -402,9 +426,8 @@ class TakeSteps(ABC):
             if take.paid and take.starts_begun > 1:
                 return _lost(take, reason, money)
             nothing = charged_micros == 0
-            return _ended(
-                _given_back(take, money) if nothing else _settled(take, charged_micros, money), "failed", reason
-            )
+            settled = _given_back(take, money) if nothing else _settled(take, charged_micros, money)
+            return _ended(settled, "failed", reason).model_copy(update={"again": again})
 
         return await self._step(take_id, step)
 
@@ -529,6 +552,8 @@ class InMemoryStudioStore(TakeSteps):
         order: Order,
         option: Option,
         run_job_id: str | None = None,
+        most_micros: int | None = None,
+        instead_of: str | None = None,
     ) -> tuple[Take, bool]:
         # No await in here, so two claims cannot come between each other.
         take = new_take(
@@ -540,6 +565,7 @@ class InMemoryStudioStore(TakeSteps):
             order=order,
             option=option,
             run_job_id=run_job_id,
+            instead_of=instead_of,
             made_at=self._clock(),
         )
         tries = [
@@ -550,7 +576,11 @@ class InMemoryStudioStore(TakeSteps):
         for other in tries:
             if other.unfinished or (other.try_number == try_number and not any(one.unfinished for one in tries)):
                 return other, False
+        require_going(is_over=run_job_id in self.money.over_runs, is_dry=False)
         if take.paid:
+            if most_micros is not None:
+                others = [other for other in self._takes.values() if other.production_id == production_id]
+                require_approved(take.price_micros, others, most_micros)
             self.money.hold(take, take.price_micros)
         self._takes[take.take_id] = take
         return take, True

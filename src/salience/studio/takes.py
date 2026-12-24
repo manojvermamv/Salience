@@ -1,0 +1,207 @@
+"""The takes of one part: what a worker before left is brought to its end, and a new one is made when none counts."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+from salience.base.store import Conflict
+from salience.studio.bench import CHANGED, Held, Step, Trouble
+from salience.studio.contracts import Check, Job, Option, Order, Tool, WordTime
+from salience.studio.files import FileTrouble, NoRoom
+from salience.studio.jobs import (
+    alone_with,
+    clear,
+    cut_to_a_sentence,
+    look_once,
+    newest,
+    part_name,
+    tool_of,
+    until_it_ends,
+)
+from salience.studio.money import NotEnoughLeft
+from salience.studio.production import Production, Take, current_take, recipe
+from salience.studio.store import Ending
+
+TRIES = 3  # takes for one wish, before a person is asked
+
+
+@dataclass(frozen=True)
+class Verdict:
+    """What was found out about a finished file."""
+
+    good: bool
+    reason: str = ""  # why it is refused
+    seconds: float | None = None
+    start_seconds: float = 0
+    focus: tuple[float, float] | None = None
+    words: tuple[WordTime, ...] = ()
+    checks: tuple[Check, ...] = ()
+
+
+Judge = Callable[[Step, Production, Take, Path, Job], Awaitable[Verdict]]
+
+
+async def make_take(
+    step: Step,
+    video: Production,
+    part: str,
+    tool: Tool,
+    order: Order,
+    option: Option,
+    judge: Judge,
+    *,
+    instead_of: str | None = None,
+) -> Take:
+    """Order one try, wait for it, keep its file and judge it. The take comes back ended."""
+    wanted = recipe(video, part)
+    # The store looks at this part only. What was said yes to is the whole video as it was.
+    await step.video()
+    tries = [take for take in await step.takes() if (take.part, take.recipe) == (part, wanted)]
+    try:
+        take, mine = await step.store.claim_take(
+            video.production_id,
+            part,
+            wanted,
+            try_number=len(tries) + 1,
+            card=tool.card,
+            order=order,
+            option=option,
+            run_job_id=step.run_job_id,
+            most_micros=step.most_micros,
+            instead_of=instead_of,
+        )
+    except Conflict:
+        raise Held(CHANGED) from None
+    except NotEnoughLeft as error:
+        raise Held(f"{part_name(video, part)} was not ordered. {error}") from None
+    return await finish(step, video, take, judge, claimed_now=mine)
+
+
+Attempt = Callable[[Sequence[Take], Sequence[Take]], Awaitable[None]]
+
+
+async def part_made(
+    step: Step, video: Production, part: str, judge: Judge, attempt: Attempt, *, at_least: float = 0
+) -> Take:
+    """The take that counts for a part, made now when there is none that lasts `at_least` so many seconds.
+
+    What a worker before left unfinished is brought to its end first. `attempt` makes one more take. It hears of all
+    takes of the video, and of those for this very wish that did not turn out well.
+    """
+    wanted = recipe(video, part)
+    while True:
+        takes = await step.takes()
+        made = current_take(video, part, takes, at_least=at_least)
+        if made is not None:
+            return made
+        mine = [take for take in takes if (take.part, take.recipe) == (part, wanted)]
+        unfinished = next((take for take in mine if take.unfinished), None)
+        if unfinished is not None:
+            await finish(step, video, unfinished, judge)
+            continue
+        failed = [take for take in mine if take.state != "cancelled"]
+        # A free source that is busy says nothing about the part. But nobody is asked for ever.
+        counted = [take for take in failed if take.paid or take.again != "later"]
+        if len(counted) >= TRIES or len(failed) >= 2 * TRIES:
+            why = failed[-1].reason or "None of them is long enough."
+            raise Held(f"{part_name(video, part)} could not be made in {len(failed)} tries. {why}")
+        await attempt(takes, failed)
+
+
+async def finish(step: Step, video: Production, take: Take, judge: Judge, *, claimed_now: bool = False) -> Take:
+    """Bring a take that was claimed, now or by a worker before, to its end."""
+    async with alone_with(step, take):
+        while True:
+            take, job = await until_it_ends(step, video, take, claimed_now=claimed_now)
+            if job is not None:
+                take = await keep(step, video, take, job, judge)
+            if not take.unfinished:
+                return take
+            claimed_now = False
+
+
+# --- Keeping what was made
+
+
+async def keep(step: Step, video: Production, take: Take, job: Job, judge: Judge) -> Take:
+    """Keep the file first and judge it then, so that what was paid for is there whatever comes next.
+
+    `take` is as it was when this job was looked at. It comes back unfinished when it follows another job by now.
+    """
+    charged = job.charged_micros if take.paid else 0
+    try:
+        found_file = await _whole_file(step, take, job)
+    except NoRoom as error:
+        raise Trouble(str(error)) from None
+    except FileTrouble as error:
+        take = await newest(step, take)
+        if not take.unfinished:
+            return take  # another worker kept it, and tidied up
+        if take.paid and not isinstance(error, _WrongKind):
+            # It was made and paid for. So it is looked at again another time, and never called failed.
+            raise Trouble(f"What {take.tool_name} made could not be kept yet. {error}") from None
+        ending = Ending(state="failed", charged_micros=charged, reason=cut_to_a_sentence(str(error)))
+    else:
+        path = await step.kept_file(found_file)
+        found = await judge(step, video, take, path, job)
+        ending = Ending(
+            state="ready" if found.good else "refused",
+            charged_micros=charged,
+            file_sha256=found_file,
+            seconds=found.seconds,
+            start_seconds=found.start_seconds,
+            focus=found.focus,
+            words=found.words,
+            checks=found.checks,
+            reason=cut_to_a_sentence(found.reason) or None,
+        )
+    ended = await step.store.take_ended(take.take_id, ending, job_id=take.job_id)
+    if ended.unfinished:
+        return ended  # by now another job makes it, and this one's end says nothing
+    await step.bench.rests.worked(take.tool_id)
+    clear(step, take)
+    return ended
+
+
+class _WrongKind(FileTrouble):
+    """The job ended without any file of the kind that was ordered."""
+
+
+async def _whole_file(step: Step, take: Take, job: Job) -> str:
+    """The hash of the kept copy of what a job made.
+
+    Another worker's tool may be writing the same file in place just now. So one that is empty, gone, or changed while
+    it was copied is looked at again, a little later each time.
+    """
+    kind = "video/" if take.part.startswith("shot:") else "audio/"
+    pauses = iter(step.bench.waits.file)
+    while True:
+        made = next((file.path for file in job.files if file.media_type.startswith(kind)), None)
+        if made is None:
+            raise _WrongKind(f"{take.tool_name} made nothing that can be used here.")
+        try:
+            before = _written(made)
+            sha256 = await step.bench.files.keep(made)
+            if _written(made) != before:
+                raise FileTrouble("Its file was still being written.")
+            return sha256
+        except NoRoom:
+            raise
+        except (FileTrouble, FileNotFoundError) as error:
+            pause = next(pauses, None)
+            if pause is None:
+                raise error if isinstance(error, FileTrouble) else FileTrouble("Its file is gone.") from None
+        await asyncio.sleep(pause)
+        if not (await newest(step, take)).unfinished:
+            raise FileTrouble("Another worker has kept it.")
+        again = await look_once(step, take, tool_of(step, take))
+        if again is not None and again.state == "done":
+            job = again
+
+
+def _written(path: Path) -> tuple[int, int, int]:
+    facts = path.stat()
+    return facts.st_ino, facts.st_size, facts.st_mtime_ns

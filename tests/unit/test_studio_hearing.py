@@ -1,0 +1,145 @@
+"""What a transcriber writes down is compared with the script by words and not by spelling."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from salience.studio.hearing import beyond, compared, difference, spoken_words
+
+
+@pytest.mark.parametrize(
+    ("one", "other"),
+    [
+        ("It costs $5.", "it costs five dollars"),
+        ("It costs $2.5 million now", "It costs 2.5 million dollars now"),
+        ("2,000 robots", "two thousand robots"),
+        ("Two thousand and twenty five parts", "2025 parts"),
+        ("85% of them", "eighty-five percent of them"),
+        ("one hundred and twenty arms", "120 arms"),
+        ("Bread and two eggs", "bread and 2 eggs"),
+        ("It’s Maya's arm", "its mayas arm"),
+        ("three, four and five", "3 4 and 5"),
+        ("twenty and ten", "20 and 10"),
+        ("The fifth arm of May 1st", "the 5th arm of may first"),
+        ("Two thirds of them, and one half", "2/3 of them and 1/2"),
+        ("It doesn’t stop and cannot rest", "it does not stop and can not rest"),
+    ],
+)
+def test_the_same_words_in_another_spelling(one: str, other: str) -> None:
+    assert spoken_words(one) == spoken_words(other)
+    assert difference(one, other) == 0
+
+
+def test_how_much_differs() -> None:
+    script = "the robot arm learned to weld in forty hours"
+    assert difference(script, "the robot arm learned to weld in fourteen hours") == pytest.approx(1 / 9)
+    assert difference(script, "") == 1
+    assert difference(script, script + " and then some more words") == pytest.approx(5 / 9)
+    assert difference("", "somebody speaks") == 1
+    assert difference("", "") == 0
+    assert difference(script, "the robot learned to weld") > 0.4
+
+
+NUMBER, NOT = "another number is heard", "a word like “not” is lost or added"
+LINE = "The robot arm learned to weld in forty hours and does not need a person beside it."
+
+
+@pytest.mark.parametrize(
+    ("heard", "fault"),
+    [
+        ("the robot arm learned to weld in 40 hours and doesn't need a person beside it", None),
+        ("the robot arm learnt to weld in 40 hours and does not need a parson beside it", None),
+        ("the robot arm learned two weld in 40 hours and does not need a person beside it", None),
+        ("the robot arm learned to weld in fourteen hours and does not need a person beside it", NUMBER),
+        ("the robot arm learned to weld in hours and does not need a person beside it", NUMBER),
+        ("the robot arm learned to weld in 40 hours and does need a person beside it", NOT),
+        ("the robot arm never learned to weld in 40 hours and does not need a person", NOT),
+        (
+            "a red car drives to a town in 40 hours and does not need a person beside it",
+            "6 of its 17 words are heard otherwise",
+        ),
+        ("", NUMBER),
+    ],
+)
+def test_what_makes_a_line_another_one(heard: str, fault: str | None) -> None:
+    (line,) = compared([LINE], heard)
+    assert line.fault == fault
+
+
+@pytest.mark.parametrize(
+    ("line", "heard", "language"),
+    [
+        ("Die Arme schweißen vierzig Türen.", "Die Arme schweißen vierzehn Türen.", "de"),
+        ("Die Arme schweißen zwölf Türen.", "Die Arme schweißen 20 Türen.", "de"),
+        ("Die Arme schweißen 40 Türen.", "Die Arme schweißen vierzehn Türen.", "de"),
+        ("El brazo suelda cuarenta puertas.", "El brazo suelda catorce puertas.", "es"),
+    ],
+)
+def test_a_number_that_could_not_be_compared_is_said_to_be_so(line: str, heard: str, language: str) -> None:
+    assert not compared([line], heard, language)[0].is_sure and compared([line], line, language)[0].is_sure
+
+
+@pytest.mark.parametrize(
+    ("line", "heard"),
+    [
+        ("Half of the doors are welded here today.", "All of the doors are welded here today."),
+        ("It is twice as fast as it was before.", "It is as fast as it was before."),
+        ("Dozens of people work here every single day.", "Hundreds of people work here every single day."),
+    ],
+)
+def test_another_amount_in_words_is_another_number(line: str, heard: str) -> None:
+    assert compared([line], heard)[0].fault == NUMBER
+
+
+def test_what_was_misheard_before_is_told_from_what_is_new() -> None:
+    before, again = (compared([LINE], LINE.replace("forty", number))[0] for number in ("fourteen", "fourteen"))
+    assert beyond(again, before).fault is None
+    assert beyond(compared([LINE], LINE.replace("forty", "ninety"))[0], before).fault == NUMBER
+    more = compared([LINE], LINE.replace("forty", "fourteen").replace(" not", ""))[0]
+    assert beyond(more, before).fault == NOT
+
+
+@pytest.mark.parametrize(
+    ("line", "heard", "fault"),
+    [
+        ("Die zwei Arme schweißen vierzig Türen am Tag.", "Die 2 Arme schweißen 40 Türen am Tag.", None),
+        ("Die Arme schweißen 40 Türen am Tag.", "Die Arme schweißen 14 Türen am Tag.", NUMBER),
+        ("Die Arme schweißen 40 Türen am Tag.", "Die Arme schweißen Türen am Tag.", NUMBER),
+    ],
+)
+def test_number_words_that_cannot_be_read_are_not_called_other_numbers(line: str, heard: str, fault: Any) -> None:
+    """They are only read in English. A transcriber writes figures in any language."""
+    assert compared([line], heard, "de-DE")[0].fault == fault
+
+
+def test_every_line_is_compared_by_itself() -> None:
+    """In a long script one whole line is a small share of all words."""
+    lines = [LINE, "The plant in Leeds uses twelve arms.", "It never stops.", LINE]
+    heard = f"{LINE} The people of Leeds like their old town. It never stops, never. {LINE} And more."
+    assert difference(" ".join(lines), heard) < 0.35
+    one, two, three, four = compared(lines, heard)
+    assert [line.fault for line in (one, four)] == [None, None]
+    assert (two.meant, two.heard) == ("the plant in leeds uses 12 arms", "the people of leeds like their old town")
+    assert two.fault == NUMBER and three.fault == NOT
+    assert compared([], "somebody speaks") == [] and compared(["Hello."], "")[0].heard == ""
+
+
+def test_scripts_without_spaces_are_compared_letter_by_letter() -> None:
+    assert difference("机器人焊接车门", "机器人焊接车") == pytest.approx(1 / 7)
+
+
+@pytest.mark.parametrize(
+    ("line", "heard"),
+    [
+        ("Der Roboter braucht keine Pause.", "Der Roboter braucht eine Pause."),
+        ("Le robot ne s'arrête pas.", "Le robot s'arrête."),
+        ("El robot no para.", "El robot para."),
+        ("Il robot non si ferma.", "Il robot si ferma."),
+        ("O robô não para.", "O robô para."),
+    ],
+)
+def test_a_lost_not_is_found_in_every_language_of_a_video(line: str, heard: str) -> None:
+    assert compared([line], heard)[0].fault == NOT
+    assert compared([line], line)[0].fault is None

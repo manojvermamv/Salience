@@ -25,7 +25,14 @@ from salience.base.postgres import Conn, Row, _lookup, _Postgres, _required
 from salience.base.store import Conflict, NotFound, utcnow
 from salience.governance.cost_repository import CostReservationRepository, _to_micros
 from salience.studio.contracts import Check, Option, Order, ToolCard
-from salience.studio.money import NO_BUDGET, NotEnoughLeft, require_left, with_charge
+from salience.studio.money import (
+    NO_BUDGET,
+    NotEnoughLeft,
+    require_approved,
+    require_going,
+    require_left,
+    with_charge,
+)
 from salience.studio.production import Change, ChangeRecord, Production, Render, Take
 from salience.studio.router import _LONGEST_WAIT_SECONDS, rest_after
 from salience.studio.store import (
@@ -85,6 +92,7 @@ _NOT_THERE = (psycopg.errors.ForeignKeyViolation, psycopg.errors.InvalidTextRepr
 _MUST_EXIST = "the workspace, program, cycle and budget of a video must exist"
 
 _TRIES = 4
+_GOING = ("queued", "running")  # states of a run's job
 _REFERENCE_LIMIT = 255  # what the ledger has room for
 
 
@@ -167,7 +175,10 @@ class LedgerMoney:
         if take.run_job_id is None:
             raise ValueError("a paid take needs the job of the run that starts it")
         self.lock(take.budget_id)
-        self._lock_run(take)
+        run = self._lock_run(take)
+        if run is not None:
+            # A worker can lose its server and still reach this database. Its run may be over by now.
+            require_going(is_over=run["state"] not in _GOING, is_dry=run["dry_run"])
         require_left(micros, self.left(take.budget_id))
         try:
             effect_id = self._new_effect(take)
@@ -183,10 +194,12 @@ class LedgerMoney:
                 estimated_micros=micros,
             )
 
-    def _lock_run(self, take: Take) -> None:
+    def _lock_run(self, take: Take) -> Row | None:
         """The run's job is locked by its audit trail in the end. Two budgets can be used in one run, so holding the
         budget does not keep others from it."""
-        self._connection.execute("SELECT 1 FROM jobs WHERE id = %s FOR UPDATE", (take.run_job_id,))
+        return self._connection.execute(
+            "SELECT state, dry_run FROM jobs WHERE id = %s FOR UPDATE", (take.run_job_id,)
+        ).fetchone()
 
     def _new_effect(self, take: Take) -> str:
         """The outside effect the take is about to have. It counts as sent from here on, since a crash may hide it."""
@@ -458,6 +471,8 @@ class PostgresStudioStore(_OneByOne, TakeSteps):
         order: Order,
         option: Option,
         run_job_id: str | None = None,
+        most_micros: int | None = None,
+        instead_of: str | None = None,
     ) -> tuple[Take, bool]:
         def work(connection: Conn) -> tuple[Take, bool]:
             # Shared, so that shots can be claimed side by side while a change of what is wanted has to wait.
@@ -471,11 +486,19 @@ class PostgresStudioStore(_OneByOne, TakeSteps):
                 order=order,
                 option=option,
                 run_job_id=run_job_id,
+                instead_of=instead_of,
                 made_at=utcnow(),  # not kept: the database says when it was, so that takes keep their order
             )
             money = LedgerMoney(connection)
             if take.budget_id is not None:
                 money.lock(take.budget_id)
+            before = self._takes(connection, production_id) if take.paid and most_micros is not None else ()
+            if take.run_job_id is not None and not take.paid:
+                # What is paid for asks this together with its money. Shared, so that shots do not wait for each other.
+                run = connection.execute(
+                    "SELECT state FROM jobs WHERE id = %s FOR SHARE", (take.run_job_id,)
+                ).fetchone()
+                require_going(is_over=run is not None and run["state"] not in _GOING, is_dry=False)
             while True:
                 row = self._insert_take(connection, take)
                 if row is not None:
@@ -486,6 +509,8 @@ class PostgresStudioStore(_OneByOne, TakeSteps):
                 # The one that was in the way ended between the two statements, and it was another try.
             take = _read(Take, row)
             if take.paid:
+                if most_micros is not None:
+                    require_approved(take.price_micros, before, most_micros)
                 money.hold(take, take.price_micros)
             return take, True
 

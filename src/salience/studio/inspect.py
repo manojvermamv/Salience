@@ -1,0 +1,458 @@
+"""Looking at the finished file and listening to it, and what that means for each thing the goal requires.
+
+What could not be checked is never a pass.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping, Sequence
+from pathlib import Path
+
+from salience.creative.production_plan import build_video_production_plan
+from salience.studio.bench import Held, SaysNo, Step, Trouble
+from salience.studio.clips import is_made_by_a_tool
+from salience.studio.contracts import Character, Check
+from salience.studio.ears import written_down
+from salience.studio.edit.checks import check_master
+from salience.studio.edit.ffmpeg import EditFailed
+from salience.studio.edit.measure import pictures
+from salience.studio.eyes import Seen, harm_check, look_at, prove
+from salience.studio.finish import NOTE, Assembly, assembled, current_render, edit_list
+from salience.studio.hearing import Heard, beyond, compared, difference
+from salience.studio.jobs import cut_to_a_sentence, part_name
+from salience.studio.lettering import DRAWN
+from salience.studio.line_checks import confirmed_words
+from salience.studio.orders import put_off
+from salience.studio.production import (
+    MUSIC,
+    NOBODY_IS_HARMED,
+    ChooseTake,
+    ConfirmCharacters,
+    Line,
+    Production,
+    Render,
+    Shot,
+    Take,
+    is_only_doubtful,
+    recipe,
+    line_part,
+    shot_part,
+)
+from salience.studio.rights import why_not_usable
+from salience.studio.swapped import all_answered, as_planned
+from salience.studio.voices import said_otherwise, told_apart
+
+MADE = "made_by_a_tool"  # the name of a finding that only tells which clips nobody filmed
+
+# Which findings answer each thing that a goal can require.
+_ANSWERS: dict[str, tuple[str, ...]] = {
+    "action_coverage": ("actions_in_order",),
+    "subject_motion": ("moves_by_itself",),
+    # A slow pan over a photograph is not still. Only the measure of what moves by itself tells it from a scene.
+    "no_still_fallback": ("clips_are_not_still", "moves_by_itself"),
+    "continuity": ("clean_joins", "not_black", "same_characters"),
+    "audio_and_language": ("has_speech", "loudness", "speech_is_the_script", "captions_match"),
+    "rights": ("rights_known",),
+}
+# Required of every video, whatever its goal says.
+_ALWAYS = ("plays", "exact_length", "nobody_is_harmed", "shots_show_it")
+# What is asked of every single clip: the finding for the video, the clip's own check, what was asked, and a yes.
+_OF_EACH_CLIP = (
+    (
+        "moves_by_itself",
+        "moves_by_itself",
+        "something moves by itself",
+        "",  # then the measured numbers are told
+    ),
+    ("clips_are_not_still", "not_frozen", "it is more than a still picture", "No shot is a still picture."),
+    (
+        "nobody_is_harmed",
+        "nobody_is_harmed",
+        "nobody is hurt in it",
+        "Nobody is hurt in it, and nothing else in it is shocking.",
+    ),
+    (
+        "no_foreign_lettering",
+        "no_foreign_lettering",
+        "a logo or lettering of somebody else is in it",
+        "No logo, watermark or lettering of somebody else was seen in the clips.",
+    ),
+    ("is_filmed", "is_filmed", "it is real footage", "Every clip is real footage, and not drawn or animated."),
+)
+
+
+async def inspect(step: Step) -> Render:
+    """The current render with a finding for each check, and one for each thing the goal requires."""
+    takes = await step.takes()
+    assembly = assembled(await step.video(), takes)
+    render = await current_render(step, assembly)
+    if render is None:
+        raise Held("The video was changed after it was put together, so there is no file of it to look at.")
+    path = await step.kept_file(render.file_sha256)
+    clips = {number: assembly.takes[shot_part(shot.shot_id)] for number, shot in enumerate(assembly.video.shots, 1)}
+    made = {number: take.tool_name for number, take in clips.items() if is_made_by_a_tool(step, take)}
+    await step.pulse.doing("Checking the finished video.")
+    async with step.scratch() as folder:
+        try:
+            measured = await check_master(step.media, path, await edit_list(step, assembly, folder))
+            shots, seen = await _shots(step, assembly, path, folder)
+            took = await _taken_by_a_person(step, assembly)
+            found = [
+                *measured,
+                *shots,
+                *_from_the_clips(assembly, made, took, harm_check(_left_to_judge(seen, took))),
+                *_told_who_took(took),
+                *_made_by_tools(made),
+                await _characters(step, assembly, path, folder),
+                *await _speech(step, assembly, path, folder),
+                _captions(assembly, next((check for check in render.checks if check.name == DRAWN), None)),
+                _rights(assembly),
+                *_music(assembly, takes),
+                *as_planned(assembly.video, assembly.takes, step.approval),
+                *all_answered(put_off(takes).values()),
+                *(check for check in render.checks if check.name in (NOTE, DRAWN)),
+            ]
+        except EditFailed as error:
+            raise Trouble(f"The finished video could not be checked. {error}") from None
+    return await step.store.render_checked(render.render_id, (*_requirements(assembly.video, found), *found))
+
+
+def why_not_ready(video: Production, checks: Iterable[Check]) -> str | None:
+    """What keeps a video from being called ready, as a sentence, or None. One that was never looked at is not ready."""
+    found = {check.name: check for check in checks}
+    needed = [_told(found, name) for name in (*_ALWAYS, *_required(video))]
+    wrong = dict.fromkeys(check.says for check in needed if check.status != "pass")
+    return f"The video is not ready. {' '.join(wrong)}" if wrong else None
+
+
+def notes(video: Production, checks: Iterable[Check]) -> list[str]:
+    """What a person has to know before they say yes to a video that is ready: whatever failed or could not be checked
+    and did not stop it, what the edit made otherwise than wished, and which clips a tool made."""
+    required = _required(video)
+    decides = {*_ALWAYS, *required, *(part for name in required for part in _ANSWERS[name])}
+    told = (one for one in checks if one.status != "pass" or one.name in (NOTE, MADE))
+    return list(dict.fromkeys(one.says for one in told if one.name not in decides))
+
+
+def _told(found: Mapping[str, Check], name: str) -> Check:
+    return found.get(name) or _finding(name, None, "Not everything in it was checked.")
+
+
+def _required(video: Production) -> tuple[str, ...]:
+    """What the goal requires, by the same rule as for every other video of the base."""
+    plan = build_video_production_plan(
+        brief_id=video.brief_id,
+        brief_version=1,
+        target_profile_key="studio",
+        target_profile_version=1,
+        intent=video.intent,
+    )
+    return plan.review_requirements
+
+
+def _requirements(video: Production, found: Sequence[Check]) -> list[Check]:
+    by_name = {check.name: check for check in found}
+    answers = []
+    for name in _required(video):
+        parts = [_told(by_name, part) for part in _ANSWERS[name]]
+        failed = [part for part in parts if part.status == "fail"]
+        unchecked = [part for part in parts if part.status == "not_checked"]
+        good = False if failed else None if unchecked else True
+        answers.append(_finding(name, good, " ".join(part.says for part in failed or unchecked or parts)))
+    return answers
+
+
+def _finding(name: str, good: bool | None, says: str, by: str = "studio") -> Check:
+    """None: it could not be checked."""
+    status = {True: "pass", False: "fail", None: "not_checked"}[good]
+    return Check.model_validate({"name": name, "status": status, "says": cut_to_a_sentence(says), "by": by})
+
+
+# --- What is seen
+
+
+async def _shots(step: Step, assembly: Assembly, path: Path, folder: Path) -> tuple[list[Check], dict[int, list[Seen]]]:
+    """Whether every shot shows what was wanted for it where it is now, cropped and joined, and every required action
+    is seen. Also all that was looked at for that, by the number of the shot."""
+    fps, seen = assembly.laid.places.fps, dict[int, list[Seen]]()
+    places = {place.shot_id: place for place in assembly.laid.places.shots}
+
+    async def shows(shot: Shot, wanted: str) -> bool | None:
+        place = places[shot.shot_id]
+        start, length = place.start_frame / fps, place.frames / fps
+        to = folder / shot.shot_id
+        # Its own captions are in these pictures. Foreign lettering was looked for in the clips.
+        # What may be harm is told further on.
+        proof = await prove(
+            step, assembly.video, path, start, length, wanted, to, may_be_lettered=True, may_be_doubtful=True
+        )
+        seen.setdefault(assembly.video.shots.index(shot) + 1, []).extend(proof.seen)
+        return proof.shows
+
+    each = {}
+    for number, shot in enumerate(assembly.video.shots, 1):
+        await step.pulse.doing(f"Checking the finished video: looking at shot {number} of {len(places)}.")
+        each[shot.shot_id] = await shows(shot, shot.wanted)
+    names = {part_name(assembly.video, shot_part(shot_id)): shown for shot_id, shown in each.items()}
+    checks = [_seen("shots_show_it", names, "Every shot shows what was wanted for it.")]
+    actions = {}
+    for number, action in enumerate(assembly.video.intent.required_actions):
+        # The shots stand in the order of the actions, so it is enough that each is seen in one of its own.
+        told: list[bool | None] = []
+        for shot in assembly.video.shots:
+            if shot.action == number and True not in told:
+                told.append(each[shot.shot_id] if shot.wanted == action else await shows(shot, action))
+        actions[action] = True if True in told else None if None in told else False
+    if actions:
+        checks.append(_seen("actions_in_order", actions, "Every required action is seen in it, in order."))
+    return checks, seen
+
+
+def _seen(name: str, shown: Mapping[str, bool | None], good: str) -> Check:
+    missing = [one for one, was_seen in shown.items() if was_seen is False]
+    unsure = [one for one, was_seen in shown.items() if was_seen is None]
+    if missing:
+        says = f"This is not clearly seen in it: {'; '.join(missing)}."
+        return _finding(name, False, f"{says} Have it made again, and another clip is looked for.", "eye")
+    if unsure:
+        return _finding(name, None, f"It could not be told whether this is seen in it: {'; '.join(unsure)}.", "eye")
+    return _finding(name, True, good, "eye")
+
+
+async def _taken_by_a_person(step: Step, assembly: Assembly) -> dict[int, str]:
+    """Who took a clip after it had been refused, since harm in it could not be ruled out, by the number of its shot."""
+    takes = {number: assembly.takes[shot_part(shot.shot_id)] for number, shot in enumerate(assembly.video.shots, 1)}
+    changes = await step.store.changes(step.production_id)
+    return {
+        number: record.changed_by[:120] or "a person"
+        for number, take in takes.items()
+        if is_only_doubtful(take)
+        for record in changes
+        if isinstance(record.change, ChooseTake) and record.change.take_id == take.take_id
+    }
+
+
+def _left_to_judge(seen: Mapping[int, Sequence[Seen]], took: Mapping[int, str]) -> list[Seen]:
+    """All that was seen, without the doubt that a person has answered. What was clearly seen stays."""
+    return [
+        one.model_copy(update={"harm": "none"}) if number in took and one.is_doubtful else one
+        for number, pictures in seen.items()
+        for one in pictures
+    ]
+
+
+def _told_who_took(took: Mapping[int, str]) -> list[Check]:
+    says = "It could not be ruled out that someone is hurt in shot {}. A person looked at that clip and took it."
+    return [_finding("a_persons_word", None, says.format(number), person) for number, person in took.items()]
+
+
+def _made_by_tools(made: Mapping[int, str]) -> list[Check]:
+    """A person has to know before they say yes that something was never filmed, however real it looks."""
+    findings = []
+    for name in dict.fromkeys(made.values()):
+        shots = [str(number) for number, tool in made.items() if tool == name]
+        which = f"Shots {', '.join(shots[:-1])} and {shots[-1]} were" if len(shots) > 1 else f"Shot {shots[0]} was"
+        are = "are" if len(shots) > 1 else "is"
+        findings.append(_finding(MADE, True, f"{which} made by {name} and {are} no real footage."))
+    return findings
+
+
+def _from_the_clips(
+    assembly: Assembly, made: Mapping[int, str], took: Mapping[int, str], harm: Check
+) -> list[Check]:
+    """What was found in every single clip, as one finding for the video. `made` are the shots that a tool made, `took`
+    those whose clip a person took, and `harm` is what the finished file shows."""
+    clips = {
+        number: {check.name: check for check in assembly.takes[shot_part(shot.shot_id)].checks}
+        for number, shot in enumerate(assembly.video.shots, 1)
+    }
+    findings = []
+    for name, of_clip, asked, good in _OF_EACH_CLIP:
+        told = {number: checks.get(of_clip) for number, checks in clips.items()}
+        if name == "is_filmed" and assembly.video.intent.allow_still_fallback:
+            # Then only footage that was looked for has to be real, and not what a tool made.
+            told = {number: check for number, check in told.items() if check}
+            if not told:
+                continue
+        if name == NOBODY_IS_HARMED and took:
+            answered = {number: _finding(name, True, "A person looked at its clip and took it.") for number in took}
+            told, good = told | answered, "No harm was seen in it, and what could not be told a person answered."
+        failed = [f"Shot {number}: {check.says}" for number, check in told.items() if check and check.status == "fail"]
+        unsure = [f"Shot {number}: {check.says}" for number, check in told.items() if check and check.status != "pass"]
+        unchecked = [str(number) for number, check in told.items() if not check]
+        if name == NOBODY_IS_HARMED and harm.status != "pass":
+            (failed if harm.status == "fail" else unsure).append(f"The finished video: {harm.says}")
+        if failed:
+            findings.append(_finding(name, False, " ".join(failed), "eye"))
+        elif unsure or unchecked:
+            if unchecked:
+                unsure.append(f"It was not checked in shot {', '.join(unchecked)} whether {asked}.")
+            findings.append(_finding(name, None, " ".join(unsure), "eye"))
+        else:
+            evidence = " ".join(f"Shot {number}: {check.says}" for number, check in told.items() if check)
+            if name == "is_filmed" and made:
+                good = ""  # not every clip is real footage, so each is told by itself
+            findings.append(_finding(name, True, good or evidence, "eye"))
+    return findings
+
+
+async def _characters(step: Step, assembly: Assembly, path: Path, folder: Path) -> Check:
+    """Whether everyone in the cast looks the same wherever they are seen."""
+    if not assembly.video.settings.cast:
+        return _finding("same_characters", True, "This video has no cast that has to look the same.")
+    unsure = []
+    for character in assembly.video.settings.cast:
+        same = await _same_everywhere(step, assembly, path, character, folder)
+        if same is False:
+            return _finding("same_characters", False, f"{character.name} does not look the same in every shot.", "eye")
+        if same is None:
+            unsure.append(character.name)
+    if unsure:
+        person = await _confirmed_by(step, assembly)
+        if person is not None:
+            says = "A person looked at it and confirmed that everyone in the cast is the same in every shot."
+            return _finding("same_characters", True, says, person)
+        says = f"No tool can tell whether {' and '.join(unsure)} is the same in every shot, so a person has to look."
+        return _finding("same_characters", None, says, "eye")
+    return _finding("same_characters", True, "Everyone in the cast looks the same wherever they are seen.", "eye")
+
+
+async def _confirmed_by(step: Step, assembly: Assembly) -> str | None:
+    """Who said that the cast is the same everywhere, of a file with these very clips of them."""
+    renders = {render.file_sha256: render for render in await step.store.renders(step.production_id)}
+    theirs = [shot_part(shot.shot_id) for shot in assembly.video.shots if shot.characters]
+    for record in reversed(await step.store.changes(step.production_id)):
+        if isinstance(record.change, ConfirmCharacters):
+            seen = renders.get(record.change.file_sha256)
+            if seen is not None and all(seen.takes.get(part) == assembly.ids[part] for part in theirs):
+                return record.changed_by[:120] or "a person"
+    return None
+
+
+async def _same_everywhere(
+    step: Step, assembly: Assembly, path: Path, character: Character, folder: Path
+) -> bool | None:
+    fps = assembly.laid.places.fps
+    seen_in = {shot.shot_id for shot in assembly.video.shots if character.character_id in shot.characters}
+    moments = [
+        (place.start_frame + place.frames / 2) / fps
+        for place in assembly.laid.places.shots
+        if place.shot_id in seen_in
+    ]
+    known = [await step.kept_file(sha256) for sha256 in character.pictures[:3]]
+    shown = list(await pictures(step.media, path, moments, folder / f"of-{character.character_id}"))
+    if not known:
+        # Without pictures of their own, they are compared with how they look at first.
+        known, shown = shown[:1], shown[1:]
+    if not shown:
+        return True
+    await step.pulse.doing(f"Checking the finished video: comparing how {character.name} looks.")
+    same = []
+    for picture in shown:
+        look = await look_at(step, assembly.video, picture, character.looks, folder, same_as=known)
+        if look.seen.same is False:
+            return False
+        same.append(look.seen.same)
+    return True if all(same) else None
+
+
+# --- What is heard
+
+
+async def _speech(step: Step, assembly: Assembly, path: Path, folder: Path) -> list[Check]:
+    """Whether every line is heard as it was written, and what a person took on themselves. The shots, and with them
+    the lines, can have been moved, so the lines are taken in the order in which they are spoken."""
+    name = "speech_is_the_script"
+    lines = {line.line_id: (number, line) for number, line in enumerate(assembly.video.lines, 1)}
+    spoken = [lines[place.line_id] for place in assembly.laid.places.lines]
+    if not spoken:
+        return [_finding(name, True, "Nobody speaks in this video.")]
+    confirmed = confirmed_words(await step.store.changes(step.production_id))
+    told = [
+        f"Line {number} is said in the words of a person who answers for them: “{line.text}”"
+        for number, line in spoken
+        if (line.line_id, line.text) in confirmed
+    ]
+    await step.pulse.doing("Checking the finished video: listening to it.")
+    try:
+        text = await written_down(step, assembly.video, path, folder, "sound")
+    except SaysNo as no:
+        return [_finding(name, None, f"What is said could not be written down. {no}", "ear"), *_persons_word(told)]
+    script = [line.text for _, line in spoken]
+    wrong, unsure = [], []
+    for (number, line), heard in zip(spoken, compared(script, text, assembly.video.intent.language), strict=True):
+        says = f"Line {number}: {told_apart(heard)}"
+        if heard.fault is not None and await _was_told_before(step, assembly, line, heard, folder):
+            told.append(f"{says} A person who had been told so chose this take.")
+        elif heard.fault is not None:
+            wrong.append(says)
+        elif not heard.is_sure:
+            unsure.append(f"{says} It has a number that could not be compared.")
+    if wrong or unsure:
+        found = _finding(name, False if wrong else None, " ".join(wrong or unsure), "ear")
+    else:
+        share = difference(" ".join(script), text)
+        rest = "Every other line" if told else "Every line"
+        found = _finding(name, True, f"{rest} is heard as it is written. {share:.0%} of all words are not.", "ear")
+    return [found, *_persons_word(told)]
+
+
+def _persons_word(told: Sequence[str]) -> list[Check]:
+    return [_finding("a_persons_word", None, says) for says in told]
+
+
+async def _was_told_before(step: Step, assembly: Assembly, line: Line, heard: Heard, folder: Path) -> bool:
+    """Whether a person chose this very take after it had been refused for all that is heard otherwise now. Only its
+    words are listened to again: that it was refused is written on it."""
+    take = assembly.takes[line_part(line.line_id)]
+    if line.chosen != take.take_id or not said_otherwise(take) or take.file_sha256 is None:
+        return False
+    language = assembly.video.intent.language
+    try:
+        path = await step.kept_file(take.file_sha256)
+        text = await written_down(step, assembly.video, path, folder, f"take-{take.take_id}")
+    except (Trouble, Held):
+        return False
+    (alone,) = compared([line.text], text, language)
+    return beyond(heard, alone, language).fault is None
+
+
+def _captions(assembly: Assembly, drawn: Check | None) -> Check:
+    """Whether the captions have the script's words, and were measured in the picture. It is not read what is there."""
+    texts = {line.line_id: line.text for line in assembly.video.lines}
+    script = " ".join(texts[place.line_id] for place in assembly.laid.places.lines)
+    shown = " ".join(cue.text for cue in assembly.captions)
+    if "".join(shown.split()) != "".join(script.split()):
+        return _finding("captions_match", False, "The captions were not made from the words of the script.")
+    if drawn is None:
+        return _finding("captions_match", None, "It was not measured whether the captions are in the picture.")
+    if drawn.status == "fail":
+        return _finding("captions_match", False, drawn.says, drawn.by)
+    says = f"The captions were made from the words of the script. {drawn.says}"
+    return _finding("captions_match", True, says, drawn.by)
+
+
+def _music(assembly: Assembly, takes: Sequence[Take]) -> list[Check]:
+    if assembly.video.music is None:
+        return []
+    if MUSIC in assembly.takes:
+        return [_finding("music", True, "It has the music that was wished for.")]
+    wanted = recipe(assembly.video, MUSIC)
+    tried = [take for take in takes if (take.part, take.recipe) == (MUSIC, wanted) and take.reason]
+    why = f"The last try ended so: {tried[-1].reason}" if tried else "None could be had when it was made."
+    return [_finding("music", None, f"It has no music, though it was wished for. {why}")]
+
+
+# --- Whose it is
+
+
+def _rights(assembly: Assembly) -> Check:
+    licences = assembly.video.settings.licences
+    wrong = [
+        f"“{take.source.title[:80]}” {why}."
+        for take in assembly.takes.values()
+        if take.source is not None and (why := why_not_usable(take.source, licences)) is not None
+    ]
+    if wrong:
+        return _finding("rights_known", False, " ".join(wrong))
+    return _finding("rights_known", True, "All that is in it has a licence that is allowed, or was made for it.")
