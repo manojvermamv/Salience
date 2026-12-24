@@ -153,7 +153,6 @@ IS_POSTED = (
     "This video is posted, or may be, so it cannot be changed. Take it down first, or start a new cycle for another one."
 )
 NOT_ALLOWED_YET = "This goal's posts still need a yes for the way it is set now, so nothing more is sent until then."
-SAME_AS_BEFORE = "This is exactly what was allowed before, so nobody is asked again."
 NOTHING_LEFT_TO_ASK = "No post is left that needs a yes."
 NOT_AS_ALLOWED = "What would be posted has changed since the yes, so it is asked about again."
 KEEPS_CHANGING = (
@@ -1743,11 +1742,6 @@ class Orchestrator:
                 summary += " Read its notes first: they say what nobody could check."
         if "production_id" in data:
             await self._withdraw_left_over(cycle, subject_digest(subject))
-        if gate == "publish" and spec.places and approver == "person":
-            before = await self._same_yes_before(cycle, data, subject_digest(subject))
-            if before is not None:
-                data["publish_approval_id"], data["post_from"] = before.approval_id, self._clock().isoformat()
-                return self._to(cycle, data, stage="publication", kind="approval_reused", summary=SAME_AS_BEFORE)
         approval = await self._reusable_approval(cycle, data, gate, subject_digest(subject), approver)
         if approval is None:
             approval = await self._approvals.open(goal, cycle.cycle_id, gate, subject, summary, approver=approver)
@@ -1768,14 +1762,6 @@ class Orchestrator:
             return _after(told, waiting, extra)
         decided = await self._on_decision(cycle, goal, data, approval)
         return _after(told, decided, extra) if decided is not None else None
-
-    async def _same_yes_before(self, cycle: Cycle, data: CycleData, digest: str) -> Approval | None:
-        """The yes that a person gave in this cycle to exactly these posts, when it was already used once."""
-        for approval in reversed(await self._store.list_approvals("approved", cycle_id=cycle.cycle_id)):
-            is_the_same = approval.subject_sha256 == digest and going_out.is_enough(approval, "person")
-            if is_the_same and approval.approval_id in data.get("used_approval_ids", []):
-                return approval
-        return None
 
     async def _allowed_before(self, cycle: Cycle, subject: CreateSubject, data: CycleData) -> bool:
         """Whether the last yes that a person gave to a plan of this cycle covers this one too."""

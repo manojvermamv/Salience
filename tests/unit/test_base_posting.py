@@ -1568,18 +1568,18 @@ async def source_becomes(env: PostingEnv, cycle: Cycle, said_by: str) -> Cycle:
 
 
 @pytest.mark.asyncio
-async def test_a_text_that_changes_back_is_posted_and_not_asked_about_again(tmp_path: Path) -> None:
+async def test_a_text_that_changes_back_is_asked_about_once_and_posted(tmp_path: Path) -> None:
     env, own, _ = two(tmp_path)
     cycle = await env.allowed("approval", [LATER])
     cycle = await source_becomes(env, cycle, "Other News")
     assert "Other News" in (await shown(env, cycle))["posts"][0]["text"]
     cycle = await env.answer(cycle)
     cycle = await source_becomes(env, cycle, "Weld News")
-    # A person said yes to exactly this before.
-    assert (cycle.state, cycle.stage) == ("running", "publication") and len(await env.requests(cycle)) == 2
-    assert "This is exactly what was allowed before, so nobody is asked again." in await env.summaries(cycle)
+    assert cycle.state == "waiting" and "Weld News" in (await shown(env, cycle))["posts"][0]["text"]
+    cycle = await env.answer(cycle)
     for _ in range(3):
         cycle = await env.go_on(cycle, seconds=5)
+    assert (cycle.state, cycle.stage) == ("running", "publication") and len(await env.requests(cycle)) == 3
     assert (await env.panic.status(WS)).working[0].sentence.startswith("Waiting to post to your own page at 18:00")
     cycle = await env.go_on(cycle, hours=6)
     assert (cycle.state, await env.last(cycle)) == ("completed", "On your own page.") and own.count("send") == 1
@@ -1593,6 +1593,37 @@ async def test_a_yes_that_no_person_gave_does_not_save_the_question_later(tmp_pa
     cycle = await env.start("autonomous", [LATER])
     cycle = await change_mode(env, cycle, "approval")
     assert cycle.state == "waiting"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["approval", "autonomous"])
+async def test_a_yes_from_before_a_stricter_mode_does_not_count_again(tmp_path: Path, mode: str) -> None:
+    env, _, paper = two(tmp_path)
+    cycle = await env.allowed("approval", [{**PAPER, **AT_18}])
+    cycle = await change_mode(env, cycle, "sandbox_publish")
+    assert cycle.state == "held"
+    cycle = await change_mode(env, cycle, mode)
+    cycle = await env.orch.run_until_blocked((await env.orch.resume(cycle.cycle_id, OWNER)).cycle_id)
+    assert (cycle.state, len(await env.requests(cycle))) == ("waiting", 2)
+    cycle = await env.go_on(cycle, hours=6.5)
+    assert cycle.state == "waiting" and paper.count("send") == 0
+
+
+@pytest.mark.asyncio
+async def test_a_yes_from_before_another_account_and_an_expired_request_does_not_count_again(tmp_path: Path) -> None:
+    env, _, paper = two(tmp_path)
+    cycle = await env.allowed("approval", [{**PAPER, **AT_18}])
+    paper.usable = Usable(account="Wasp Channel")
+    cycle = await source_becomes(env, cycle, "Weld News")
+    assert cycle.state == "waiting"
+    env.clock.forward(hours=25)
+    await env.orch.tick()
+    cycle = await env.store.get_cycle(cycle.cycle_id)
+    assert cycle.state == "held"
+    paper.usable = Usable(account=ACCOUNT)
+    cycle = await env.orch.run_until_blocked((await env.orch.resume(cycle.cycle_id, OWNER)).cycle_id)
+    assert (cycle.state, len(await env.requests(cycle))) == ("waiting", 3)
+    assert paper.count("send") == 0
 
 
 @pytest.mark.asyncio
