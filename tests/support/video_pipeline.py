@@ -16,7 +16,7 @@ from salience.base.orchestrator import Orchestrator
 from salience.base.panic import PanicService
 from salience.base.store import InMemoryBaseStore, InMemoryEvidence
 from salience.studio.contracts import Check
-from salience.studio.inspect import _ALWAYS, _required
+from salience.studio.accepting import ALWAYS, required
 from salience.studio.money import InMemoryTakeMoney
 from salience.studio.production import Line, Production, Shot, VideoSettings
 from salience.studio.store import InMemoryStudioStore
@@ -116,7 +116,7 @@ class VideoPipeline(FakePipeline):
 
     def findings(self, video: Production) -> tuple[Check, ...]:
         """What looking at the finished file found: all is well, but for what `failed` names."""
-        names = dict.fromkeys((*_ALWAYS, *_required(video), "rights_known"))
+        names = dict.fromkeys((*ALWAYS, *required(video), "rights_known"))
         return tuple(
             Check(name=name, status="fail" if name in self.failed else "pass", says=self.failed.get(name, f"All is well with {name}."), by="stand-in")
             for name in names

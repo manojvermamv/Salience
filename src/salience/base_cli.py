@@ -30,7 +30,7 @@ from salience.sdk.base import (
     words_to_confirm,
 )
 from salience.sdk.saving import Saving
-from salience.studio.production import Change, ChooseTake, ConfirmWords, RedoShot, VideoSettings
+from salience.studio.production import AcceptVideo, Change, ChooseTake, ConfirmWords, RedoShot, VideoSettings
 
 MODES = list(get_args(Mode))
 APPROVAL_STATUSES = list(get_args(ApprovalStatus))
@@ -203,6 +203,8 @@ def _video_commands(video: argparse.ArgumentParser) -> None:
     confirm = add("confirm-words", "answer for the words of lines, whatever the check says against them")
     confirm.add_argument("line", type=int, nargs="*", help="its number; without one, every line that is objected to")
     confirm.add_argument("--yes", action="store_true", help="without being asked, for scripts")
+    accept = add("accept", "take the finished video as it is, though the eye did not find all that was wished for in it")
+    accept.add_argument("--reason", required=True, help="why; it is told to whoever publishes it")
     picture = commands.add_parser("add-picture", help="keep a character's picture; its hash is for the goal's cast")
     picture.add_argument("file", type=Path)
 
@@ -458,9 +460,24 @@ def _video(parsed: argparse.Namespace, client: BaseClient, fail: Fail) -> object
         return _changed(client, video, [RedoShot(shot_id=named[0], note=parsed.note)])
     if sub == "choose-take":
         return _changed(client, video, [ChooseTake(take_id=parsed.take_id)])
+    if sub == "accept":
+        return _changed(client, video, [_accepted(video, parsed, fail)])
     if sub == "confirm-words":
         return _changed(client, video, [*_confirmed(video, parsed, fail)])
     return video
+
+
+def _accepted(video: VideoView, parsed: argparse.Namespace, fail: Fail) -> AcceptVideo:
+    """The newest finished file, taken as it is. What was found in it is shown, since that is what is taken on oneself."""
+    file = video.file
+    if file is None:
+        fail("this video has no finished file yet")
+    if file.is_ready:
+        fail("this video passed its checks, so there is nothing to take on yourself")
+    if not file.is_current:
+        fail("the video was changed after this file was made, so wait for the new one")
+    print(_printable(file.why_not or ""), file=sys.stderr)
+    return AcceptVideo(file_sha256=file.file_sha256, reason=parsed.reason)
 
 
 def _confirmed(video: VideoView, parsed: argparse.Namespace, fail: Fail) -> list[ConfirmWords]:

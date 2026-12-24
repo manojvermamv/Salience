@@ -186,13 +186,6 @@ def beyond(heard: Heard, before: Heard, language: str = "en") -> Heard:
     return _judged([*pairs, *slips.elements()], _known(language))
 
 
-def difference(script: str, heard: str) -> float:
-    """The share of the script's words that were heard otherwise, left out or added; 0 when all are the same."""
-    (whole,) = compared([script], heard)
-    words = len(whole.meant.split())
-    return whole.wrong / words if words else float(bool(whole.heard))
-
-
 def _judged(pairs: Sequence[_Pair], known: _Known) -> Heard:
     pairs = [
         (one, one) if (one, other) in _SOUND_ALIKE or (other, one) in _SOUND_ALIKE else (one, other)

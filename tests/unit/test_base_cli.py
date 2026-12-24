@@ -487,3 +487,29 @@ def test_without_a_number_all_lines_are_confirmed_together_after_one_yes(
     with pytest.raises(SystemExit):
         _run(["video", "confirm-words", "v1", "--yes"], client)
     assert "nothing is said against any line just now" in capsys.readouterr().err
+
+
+def test_a_finished_video_is_taken_as_it_is_with_a_reason(capsys: pytest.CaptureFixture[str]) -> None:
+    client = FakeClient()
+    file = SimpleNamespace(file_sha256="a" * 64, is_current=True, is_ready=False, why_not="Shot 1 is not seen.")
+    video = SimpleNamespace(production_id="v1", revision=4, file=file)
+    sent: list[Any] = []
+    client.get_video = lambda production_id: video  # type: ignore[attr-defined]
+    client.change_video = lambda production_id, **what: sent.append(what)  # type: ignore[attr-defined]
+    _run(["video", "accept", "v1", "--reason", "I see it."], client)
+    (what,) = sent
+    (change,) = what["changes"]
+    assert (what["expected_revision"], change.file_sha256, change.reason) == (4, "a" * 64, "I see it.")
+    assert "Shot 1 is not seen." in capsys.readouterr().err  # what is taken on oneself is shown
+    for changes, says in (
+        ({"is_ready": True}, "passed its checks"),
+        ({"is_current": False}, "was changed after this file was made"),
+    ):
+        video.file = SimpleNamespace(**vars(file) | changes)
+        with pytest.raises(SystemExit):
+            _run(["video", "accept", "v1", "--reason", "I see it."], client)
+        assert says in capsys.readouterr().err
+    video.file = None
+    with pytest.raises(SystemExit):
+        _run(["video", "accept", "v1", "--reason", "I see it."], client)
+    assert "no finished file yet" in capsys.readouterr().err and len(sent) == 1

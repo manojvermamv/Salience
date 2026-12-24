@@ -46,6 +46,15 @@ NOBODY_ANSWERS = (
     "The words of a line can only be confirmed where a person decides, and in this goal nobody does. Let a person "
     "decide on its videos, or change the line."
 )
+NOBODY_ACCEPTS = (
+    "A finished video can only be taken as it is where a person decides, and in this goal nobody does. Let a person "
+    "decide on its videos, or have a shot made again."
+)
+ACCEPTED_ALONE = "A finished video is taken as it is, so send that by itself, without another change."
+NOT_THE_NEWEST = (
+    "This is not the newest finished file of the video, or the video was changed after it was made. Look at the file "
+    "that is there now."
+)
 OWNER_CHANGED = "The owner changed the video, so it is planned again."
 PLANNED_AGAIN = "The video is planned again."
 RESUMING_HELPS = "Resume the cycle to try again."

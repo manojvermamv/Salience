@@ -6,6 +6,7 @@ import logging
 from collections.abc import Sequence
 from pathlib import Path
 
+from salience.studio.accepting import accepted
 from salience.studio.bench import Held, Step, Trouble, nobody_can
 from salience.studio.contracts import Check, Job
 from salience.studio.edit.ffmpeg import FileRefused
@@ -21,8 +22,8 @@ logger = logging.getLogger(__name__)
 async def find_music(step: Step) -> bool:
     """Whether the video has all the music it wants."""
     video = await step.video()
-    if video.music is None:
-        return True
+    if video.music is None or await accepted(step) is not None:
+        return True  # what a person took as it is gets no other music
 
     async def attempt(takes: Sequence[Take], failed: Sequence[Take]) -> None:
         await step.pulse.doing("Looking for music.")

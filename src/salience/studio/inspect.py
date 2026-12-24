@@ -8,7 +8,17 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 
-from salience.creative.production_plan import build_video_production_plan
+from salience.studio.accepting import (
+    ALWAYS,
+    HOW_TO_ACCEPT,
+    TAKEN,
+    accepted,
+    as_taken,
+    can_be_accepted,
+    in_the_way,
+    required,
+    told,
+)
 from salience.studio.bench import Held, SaysNo, Step, Trouble
 from salience.studio.clips import is_made_by_a_tool
 from salience.studio.contracts import Character, Check
@@ -17,8 +27,8 @@ from salience.studio.edit.checks import check_master
 from salience.studio.edit.ffmpeg import EditFailed
 from salience.studio.edit.measure import pictures
 from salience.studio.eyes import Seen, harm_check, look_at, prove
-from salience.studio.finish import NOTE, Assembly, assembled, current_render, edit_list
-from salience.studio.hearing import Heard, beyond, compared, difference
+from salience.studio.finish import NOTE, Assembly, assembled, current_render, edit_list, sharp_parts
+from salience.studio.hearing import Heard, beyond, compared
 from salience.studio.jobs import cut_to_a_sentence, part_name
 from salience.studio.lettering import DRAWN
 from salience.studio.line_checks import answered_for
@@ -45,6 +55,7 @@ from salience.studio.swapped import all_answered, as_planned
 from salience.studio.voices import said_otherwise, told_apart
 
 _HARM_IN_FILM = "harm_in_its_film"  # the name of one that tells of a shot whose film no other shot may use
+_MAKE_AGAIN = " Have it made again, and another clip is looked for."
 MADE = "made_by_a_tool"  # the name of a finding that only tells which clips nobody filmed
 
 # Which findings answer each thing that a goal can require.
@@ -57,8 +68,6 @@ _ANSWERS: dict[str, tuple[str, ...]] = {
     "audio_and_language": ("has_speech", "loudness", "speech_is_the_script", "captions_match"),
     "rights": ("rights_known",),
 }
-# Required of every video, whatever its goal says.
-_ALWAYS = ("plays", "exact_length", "nobody_is_harmed", "shots_show_it")
 # What is asked of every single clip: the finding for the video, the clip's own check, what was asked, and a yes.
 _OF_EACH_CLIP = (
     (
@@ -91,6 +100,9 @@ async def inspect(step: Step) -> Render:
     render = await current_render(step, assembly)
     if render is None:
         raise Held("The video was changed after it was put together, so there is no file of it to look at.")
+    taken = await accepted(step)
+    if taken is not None and taken[0].file_sha256 == render.file_sha256 and taken[0].takes == assembly.ids:
+        return await step.store.render_checked(render.render_id, as_taken(*taken))
     path = await step.kept_file(render.file_sha256)
     clips = {number: assembly.takes[shot_part(shot.shot_id)] for number, shot in enumerate(assembly.video.shots, 1)}
     made = {number: take.tool_name for number, take in clips.items() if is_made_by_a_tool(step, take)}
@@ -121,45 +133,34 @@ async def inspect(step: Step) -> Render:
     return await step.store.render_checked(render.render_id, (*_requirements(assembly.video, found), *found))
 
 
+def how_to_accept(video: Production, checks: Iterable[Check]) -> str:
+    """What a person can do instead of having it made again, or nothing."""
+    return f" {HOW_TO_ACCEPT}" if can_be_accepted(video, checks) else ""
+
+
 def why_not_ready(video: Production, checks: Iterable[Check]) -> str | None:
     """What keeps a video from being called ready, as a sentence, or None. One that was never looked at is not ready."""
-    found = {check.name: check for check in checks}
-    needed = [_told(found, name) for name in (*_ALWAYS, *_required(video))]
-    wrong = dict.fromkeys(check.says for check in needed if check.status != "pass")
+    wrong = dict.fromkeys(check.says for check in in_the_way(video, checks))
     return f"The video is not ready. {' '.join(wrong)}" if wrong else None
 
 
 def notes(video: Production, checks: Iterable[Check]) -> list[str]:
     """What a person has to know before they say yes to a video that is ready: whatever failed or could not be checked
     and did not stop it, what the edit made otherwise than wished, which clips a tool made, and which are from a film with
-    harm in it."""
-    required = _required(video)
-    decides = {*_ALWAYS, *required, *(part for name in required for part in _ANSWERS[name])}
+    harm in it. When a person took it as it is, also what had stood in the way."""
+    checks, needed = list(checks), required(video)
+    decides = {*ALWAYS, *needed, *(part for name in needed for part in _ANSWERS[name])}
+    if any(check.name == TAKEN for check in checks):
+        decides -= {"shots_show_it", "actions_in_order"}
     told = (one for one in checks if one.status != "pass" or one.name in (NOTE, MADE, _HARM_IN_FILM))
-    return list(dict.fromkeys(one.says for one in told if one.name not in decides))
-
-
-def _told(found: Mapping[str, Check], name: str) -> Check:
-    return found.get(name) or _finding(name, None, "Not everything in it was checked.")
-
-
-def _required(video: Production) -> tuple[str, ...]:
-    """What the goal requires, by the same rule as for every other video of the base."""
-    plan = build_video_production_plan(
-        brief_id=video.brief_id,
-        brief_version=1,
-        target_profile_key="studio",
-        target_profile_version=1,
-        intent=video.intent,
-    )
-    return plan.review_requirements
+    return list(dict.fromkeys(one.says.removesuffix(_MAKE_AGAIN) for one in told if one.name not in decides))
 
 
 def _requirements(video: Production, found: Sequence[Check]) -> list[Check]:
     by_name = {check.name: check for check in found}
     answers = []
-    for name in _required(video):
-        parts = [_told(by_name, part) for part in _ANSWERS[name]]
+    for name in required(video):
+        parts = [told(by_name, part) for part in _ANSWERS[name]]
         failed = [part for part in parts if part.status == "fail"]
         unchecked = [part for part in parts if part.status == "not_checked"]
         good = False if failed else None if unchecked else True
@@ -181,22 +182,37 @@ async def _shots(step: Step, assembly: Assembly, path: Path, folder: Path) -> tu
     required action is seen. Also all that was looked at for that, by the number of the shot."""
     fps, seen = assembly.laid.places.fps, dict[int, list[Seen]]()
     places = {place.shot_id: place for place in assembly.laid.places.shots}
+    sharp = iter(await sharp_parts(step, assembly, folder))
+    # Whoever watches looks at the picture and not at the dark copy around it, so that is what the eye is shown.
+    parts = {
+        shot_id: [next(sharp, None) for _ in shared_out(assembly.takes[shot_part(shot_id)], place.frames, fps)]
+        for shot_id, place in places.items()
+    }
 
     async def shows(shot: Shot, wanted: str) -> bool | None:
         place = places[shot.shot_id]
         take, start, to = assembly.takes[shot_part(shot.shot_id)], place.start_frame, folder / shot.shot_id
-        told: list[bool | None] = []
-        for _, frames in shared_out(take, place.frames, fps):
+        shown: list[bool | None] = []
+        for (_, frames), part in zip(shared_out(take, place.frames, fps), parts[shot.shot_id], strict=True):
             begins, lasts = start / fps, frames / fps
             start += frames
             # Its own captions are in these pictures: foreign lettering was looked for in the clips. What may be harm is
             # told further on.
             proof = await prove(
-                step, assembly.video, path, begins, lasts, wanted, to, may_be_lettered=True, may_be_doubtful=True
+                step,
+                assembly.video,
+                path,
+                begins,
+                lasts,
+                wanted,
+                to,
+                may_be_lettered=True,
+                may_be_doubtful=True,
+                part=part,
             )
             seen.setdefault(assembly.video.shots.index(shot) + 1, []).extend(proof.seen)
-            told.append(proof.shows)
-        return False if False in told else None if None in told else True
+            shown.append(proof.shows)
+        return False if False in shown else None if None in shown else True
 
     each = {}
     for number, shot in enumerate(assembly.video.shots, 1):
@@ -222,7 +238,7 @@ def _seen(name: str, shown: Mapping[str, bool | None], good: str) -> Check:
     unsure = [one for one, was_seen in shown.items() if was_seen is None]
     if missing:
         says = f"This is not clearly seen in it: {'; '.join(missing)}."
-        return _finding(name, False, f"{says} Have it made again, and another clip is looked for.", "eye")
+        return _finding(name, False, f"{says}{_MAKE_AGAIN}", "eye")
     if unsure:
         return _finding(name, None, f"It could not be told whether this is seen in it: {'; '.join(unsure)}.", "eye")
     return _finding(name, True, good, "eye")
@@ -385,11 +401,13 @@ async def _speech(step: Step, assembly: Assembly, path: Path, folder: Path) -> l
     except SaysNo as no:
         return [_finding(name, None, f"What is said could not be written down. {no}", "ear"), *_persons_word(told)]
     script = [line.text for _, line in spoken]
-    wrong, unsure = [], []
-    for (number, line), heard in zip(spoken, compared(script, text, assembly.video.intent.language), strict=True):
+    wrong, unsure, is_taken = [], [], False
+    by_line = compared(script, text, assembly.video.intent.language)
+    for (number, line), heard in zip(spoken, by_line, strict=True):
         says = f"Line {number}: {told_apart(heard)}"
         if heard.fault is not None and await _was_told_before(step, assembly, line, heard, folder):
             told.append(f"{says} A person who had been told so chose this take.")
+            is_taken = True
         elif heard.fault is not None:
             wrong.append(says)
         elif not heard.is_sure:
@@ -397,10 +415,20 @@ async def _speech(step: Step, assembly: Assembly, path: Path, folder: Path) -> l
     if wrong or unsure:
         found = _finding(name, False if wrong else None, " ".join(wrong or unsure), "ear")
     else:
-        share = difference(" ".join(script), text)
-        rest = "Every other line" if told else "Every line"
-        found = _finding(name, True, f"{rest} is heard as it is written. {share:.0%} of all words are not.", "ear")
+        rest = "Every other line" if is_taken else "Every line"
+        found = _finding(name, True, f"{rest} is heard as it is written.{_written_otherwise(by_line)}", "ear")
     return [found, *_persons_word(told)]
+
+
+def _written_otherwise(lines: Sequence[Heard]) -> str:
+    """How many words the ear wrote in another way, though no number, date or "not" is another one, and one of them."""
+    words, count = sum(len(line.meant.split()) for line in lines), sum(line.wrong for line in lines)
+    if not count:
+        return ""
+    pair = next(((one, other) for line in lines for one, other in line.slips if one and other), None)
+    example = f", such as “{pair[0]}” as “{pair[1]}”" if pair else ""
+    says = f"The tool that listened wrote {count} of its {words} words in another way{example}."
+    return f" {says} That is usual for names."
 
 
 def _persons_word(told: Sequence[str]) -> list[Check]:

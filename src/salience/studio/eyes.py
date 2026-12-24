@@ -270,6 +270,7 @@ async def prove(
     looks: Looks | None = None,
     all_must_show: bool = False,
     asked_before: Collection[float] = (),
+    part: tuple[int, int, int, int] | None = None,
 ) -> Proof:
     """Look at four pictures from a stretch, and at others in the place of those that the eye would not judge.
 
@@ -281,7 +282,7 @@ async def prove(
     when that is given, and nothing more is asked when it does not show what is wanted, or
     with `only_begin`. `looks` counts them, and may allow no more. With
     `all_must_show` it stops at the first that does not show what is wanted. None of `known`, or of the moments that
-    were `asked_before` in vain, is asked about again.
+    were `asked_before` in vain, is asked about again. With `part` only that part of each picture is shown to the eye.
     """
     first = [start + length * (at + 0.5) / _PICTURES for at in range(_PICTURES)]
     seen: list[Seen] = []
@@ -306,7 +307,7 @@ async def prove(
             break
         if looks is not None:
             looks.one_more()
-        (picture,) = await pictures(step.media, path, [moment], folder / "proof")
+        (picture,) = await pictures(step.media, path, [moment], folder / "proof", part=part)
         look = await look_at(step, video, picture, wanted, folder, clip=None if at else clip)
         seen.append(look.seen)
         if asked is not None:

@@ -597,6 +597,15 @@ class ConfirmCharacters(_Model):
     file_sha256: Sha256
 
 
+class AcceptVideo(_Model):
+    """A person looked at a finished file and takes it as it is, though the eye did not find all that was wished for in
+    it. It counts for this very file, and only where a person decides."""
+
+    kind: Literal["accept_video"] = "accept_video"
+    file_sha256: Sha256
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)]
+
+
 class ConfirmWords(_Model):
     """A person answers for the words of a line, whatever the check of it says against them. It counts for this text and
     no other, for what they were told in `objection`, and only where a person decides. When more is wrong with it later,
@@ -621,7 +630,8 @@ Change = Annotated[
     | SetMusic
     | SettleUnknown
     | ConfirmCharacters
-    | ConfirmWords,
+    | ConfirmWords
+    | AcceptVideo,
     Field(discriminator="kind"),
 ]
 
@@ -706,6 +716,8 @@ def _changed(production: Production, change: Change, takes: Sequence[Take]) -> P
             if not production.settings.cast:
                 raise ChangeRefused("This video has no cast, so there is nobody to confirm.")
             return production
+        case AcceptVideo():
+            return production  # whether that file can be taken is known where its findings are
         case ConfirmWords():
             if _line(production, change.line_id).text != change.text:
                 raise ChangeRefused("These are not the words that the line has now. Look at it again, then confirm it.")
