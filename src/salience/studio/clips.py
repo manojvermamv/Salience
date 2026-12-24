@@ -12,15 +12,32 @@ from salience.studio.edit.editlist import frame_for
 from salience.studio.edit.ffmpeg import FileRefused
 from salience.studio.edit.measure import check_clip, cuts, facts
 from salience.studio.edit.shots import kept_share
-from salience.studio.eyes import MOST_FOR_A_SHOT, Looks, NoMoreLooks, Seen, harm_check, other_than_asked
+from salience.studio.eyes import (
+    MOST_FOR_A_SHOT,
+    Looks,
+    NoMoreLooks,
+    Seen,
+    harm_check,
+    looked_at_by,
+    other_than_asked,
+)
 from salience.studio.film import KEPT_SECONDS, LONGEST_PIECE, MOST_PIECES, SHORTEST_PIECE, Film, scenes_of
 from salience.studio.jobs import part_name
 from salience.studio.orders import SPARE_SECONDS
-from salience.studio.production import NOBODY_IS_HARMED, Production, Take, current_take, recipe, shot_part
-from salience.studio.proving import Crops, Wish, prove_stretch, verdict_of, wrong_with
+from salience.studio.production import (
+    NOBODY_IS_HARMED,
+    Production,
+    Take,
+    current_take,
+    has_harm,
+    recipe,
+    shot_part,
+)
+from salience.studio.proving import AS_CROPPED, Crops, Wish, prove_stretch, verdict_of, wrong_with
 from salience.studio.takes import Verdict
 
 ELSEWHERE = "Another shot of this video already shows this footage."
+_HARMFUL = "Something that must not be shown was seen in this film when it was looked at before."
 _MOMENTS = 8  # pictures that a clip is searched with
 _STRETCHES = 3  # of one film that are tried
 
@@ -30,6 +47,8 @@ async def judge_clip(step: Step, video: Production, take: Take, path: Path, job:
     taken = await shown_elsewhere(step, video, take)
     if taken is None:
         return Verdict(False, ELSEWHERE)
+    if await _has_known_harm(step, take):
+        return Verdict(False, _HARMFUL)
     name = part_name(video, take.part)
     await step.pulse.doing(f"Making {name[0].lower()}{name[1:]}: looking at take {take.try_number}.")
     try:
@@ -39,25 +58,36 @@ async def judge_clip(step: Step, video: Production, take: Take, path: Path, job:
         return _bad("plays", str(refused))
     if found.good and overlaps(found, await shown_elsewhere(step, video, take)):
         return replace(found, good=False, reason=ELSEWHERE)
-    return found
+    # Another shot may have looked at the same film meanwhile.
+    return replace(found, good=False, reason=_HARMFUL) if found.good and await _has_known_harm(step, take) else found
 
 
-async def judge_film(step: Step, video: Production, take: Take, path: Path) -> Verdict:
-    """Look through a film that is here already for the shot of this take, in what no other shot shows of it."""
+async def judge_film(
+    step: Step, video: Production, take: Take, path: Path, *, kept: Sequence[Verdict] = ()
+) -> Verdict:
+    """Look through a film that is here already for the shot of this take, in what no other shot shows of it. `kept` are
+    the pieces of it that the shot shows already."""
     taken = await shown_elsewhere(step, video, take)
     if taken is None:
         return Verdict(False, ELSEWHERE)
     try:
         async with step.scratch() as folder:
-            return await _judged(step, video, take, path, folder, taken=taken)
+            return await _judged(step, video, take, path, folder, taken=taken, kept=kept)
     except FileRefused as refused:
         return _bad("plays", str(refused))
 
 
 async def _judged(
-    step: Step, video: Production, take: Take, path: Path, folder: Path, *, taken: Sequence[tuple[float, float]] = ()
+    step: Step,
+    video: Production,
+    take: Take,
+    path: Path,
+    folder: Path,
+    *,
+    taken: Sequence[tuple[float, float]] = (),
+    kept: Sequence[Verdict] = (),
 ) -> Verdict:
-    """`taken` are the parts of the film that other shots show."""
+    """`taken` are the parts of the film that other shots show, and `kept` the pieces that this one shows already."""
     # A photograph that the camera moves over passes every other check, so where stills are not allowed this one counts.
     order, must_move = take.order, video.intent.requires_subject_motion or not video.intent.allow_still_fallback
     assert order.ability == "shot"
@@ -75,14 +105,29 @@ async def _judged(
         looks=Looks(step, take.part, is_film=not is_made),
         kept=kept_share(clip, frame_for(video.settings.aspect)),
     )
-    needed = order.seconds - SPARE_SECONDS
-    changes, lasts = await cuts(step.media, path), clip.seconds
+    if wish.is_cropped:
+        # What was proved before the crop was looked at may not have the wanted thing in it.
+        kept = [one for one in kept if any(AS_CROPPED in check.says for check in one.checks)]
+    found = await _found(wish, order.seconds - SPARE_SECONDS, taken, kept)
+    # An eye that is changed later may say otherwise.
+    was_looked_at = bool(wish.looks.seen) or any(check.by == "eye" for check in found.checks)
+    return replace(found, checks=(*found.checks, looked_at_by(step, video))) if was_looked_at else found
+
+
+async def _found(
+    wish: Wish, needed: float, taken: Sequence[tuple[float, float]], kept: Sequence[Verdict]
+) -> Verdict:
+    step, path, is_made = wish.step, wish.path, wish.made_by is not None
+    changes, lasts = await cuts(step.media, path), (await facts(step.media, path)).seconds
     # Pieces cannot fill a very long shot, but one unbroken scene can.
-    is_too_long = needed > MOST_PIECES * LONGEST_PIECE
+    missing = needed - sum(one.seconds or 0 for one in kept)
+    is_too_long = missing > (MOST_PIECES - len(kept)) * LONGEST_PIECE
     in_pieces = not is_made and LONGEST_PIECE < needed and not is_too_long
     least = SHORTEST_PIECE if in_pieces else needed
+    if in_pieces:
+        taken = [*taken, *((one.start_seconds, one.start_seconds + (one.seconds or 0)) for one in kept)]
     scenes = scenes_of(changes, lasts, least, taken)
-    if not scenes and taken and scenes_of(changes, lasts, least):
+    if not scenes and taken and not kept and scenes_of(changes, lasts, least):
         return Verdict(False, ELSEWHERE)
     if not scenes and not is_made and is_too_long:
         says = (
@@ -91,10 +136,12 @@ async def _judged(
         )
         return _bad("long_enough", says)
     if in_pieces:
-        return await Film(wish, needed, scenes).pieces()
+        return await Film(wish, needed, scenes, kept).pieces()
     try:
         return await _one_stretch(wish, needed, scenes)
     except NoMoreLooks:
+        if any(one.is_harmful for one in wish.looks.seen):
+            return verdict_of([harm_check(wish.looks.seen)])
         return _bad("shows_what_was_asked", f"No more than {MOST_FOR_A_SHOT} pictures are looked at for one shot.")
 
 
@@ -267,6 +314,14 @@ def _shows_it_nowhere(seen: Sequence[Seen]) -> Check:
 
 def _bad(name: str, says: str) -> Verdict:
     return Verdict(False, says, checks=(Check(name=name, status="fail", says=says, by="ffmpeg"),))
+
+
+async def _has_known_harm(step: Step, take: Take) -> bool:
+    """Whether harm was seen in the film of a take, for whichever shot and at whatever time."""
+    if take.source is None:
+        return False
+    others = [other for other in await step.takes() if other.take_id != take.take_id and other.source is not None]
+    return any(other.source.item == take.source.item and has_harm(other) for other in others if other.source)
 
 
 async def shown_elsewhere(step: Step, video: Production, take: Take) -> list[tuple[float, float]] | None:

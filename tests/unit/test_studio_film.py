@@ -140,6 +140,14 @@ async def test_pieces_that_touch_are_one_unbroken_stretch(tmp_path: Path, monkey
     assert "one unbroken stretch" in check(found, "pieces").says
 
 
+async def test_pieces_are_counted_as_the_video_shows_them(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    by_itself = {"by_itself": 0.3}
+    one = Film([(9.0, {}), (4.0, NO), (4.0, by_itself)])
+    found = await judged(tmp_path, monkeypatch, one)
+    assert "It is made of 2 pieces" in check(found, "pieces").says
+    assert "Piece 2:" in check(found, "moves_by_itself").says and "Piece 3:" not in str(found.checks)
+
+
 async def test_what_comes_right_after_a_good_piece_is_tried_first(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -24,9 +24,10 @@ from salience.studio.bench import Step, Trouble
 from salience.studio.contracts import Check, EyeAnswer, EyeOrder, PictureFile, SeenMotion, SeenPicture
 from salience.studio.edit.measure import pictures
 from salience.studio.edit.shots import file_sha256
-from salience.studio.production import NOBODY_IS_HARMED, Production
+from salience.studio.production import HARM_IN_DOUBT, NOBODY_IS_HARMED, Production
 
 _BY_WEIGHT = ("none", "unclear", "seen")
+LOOKED_AT_BY = "looked_at_by"  # the name of the finding that tells which eye it was
 MOVES = 0.005  # the share of the picture that must move by itself; stills were measured at up to 0.0021
 _PICTURES = 4  # that a stretch is judged by
 _MUST_SHOW = 3  # of them
@@ -184,6 +185,15 @@ def forget_old_answers(folder: Path) -> None:
                 path.unlink()
 
 
+def looked_at_by(step: Step, video: Production) -> Check:
+    """Which eye looks at pictures for a video now, to be kept with what it said."""
+    listed = video.settings.tools.get("eye")
+    eyes = [tool.card for tool in step.bench.toolbox.with_ability("eye")]
+    used = [f"{card.name}, version {card.version}" for card in eyes if listed is None or card.tool_id in listed]
+    says = f"Its pictures were shown to {' or '.join(used)}."
+    return Check(name=LOOKED_AT_BY, status="pass", says=says[:400], by="studio")
+
+
 # --- Judging a stretch
 
 
@@ -339,7 +349,7 @@ def harm_check(seen: Sequence[Seen]) -> Check:
         status, says = "fail", "It may show someone being hurt, blood, a weapon being fired, or nudity."
     elif any(one.is_doubtful for one in seen):
         status = "not_checked"
-        says = "It cannot be ruled out that someone is hurt in it, or that it shows something shocking."
+        says = HARM_IN_DOUBT
     elif not seen:
         status, says = "not_checked", "No picture of it was looked at for harm."
     return Check.model_validate({"name": NOBODY_IS_HARMED, "status": status, "says": says, "by": "eye"})

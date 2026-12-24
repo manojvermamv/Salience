@@ -33,6 +33,8 @@ class CutShot:
     focus: tuple[float, float] = (0.5, 0.5)
     join: Literal["cut", "crossfade", "dip"] = "cut"
     join_frames: int = 0
+    # From when to when the clip was looked at and found good. A crossfade shows nothing beyond it. None for all of it.
+    proved: tuple[float, float] | None = None
     number: int | None = None  # which shot of the video it is a piece of; None when each cut is a shot
 
     def __post_init__(self) -> None:

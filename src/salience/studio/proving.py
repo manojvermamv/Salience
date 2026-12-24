@@ -27,6 +27,7 @@ from salience.studio.eyes import (
 from salience.studio.production import Production
 from salience.studio.takes import Verdict
 
+AS_CROPPED = "as it is cropped for this video"
 _FPS = 30
 _NEARLY_ALL = 0.98  # of the picture; what lies beyond that is no loss
 _OTHER_PLACE = 1 / 3  # of the part that is kept; so far apart, two of them show something else
@@ -276,7 +277,7 @@ def _shows_as_cropped(proof: Proof, wish: Wish) -> Check:
         # Recorded footage has other pieces, so in this one the wanted thing must stay in from end to end.
         says = f"{wrong} of {len(proof.seen)} pictures from it do not show what was asked for."
         check = check.model_copy(update={"status": "fail", "says": says})
-    says = check.says.replace("pictures from it", "pictures from it, as it is cropped for this video,", 1)
+    says = check.says.replace("pictures from it", f"pictures from it, {AS_CROPPED},", 1)
     return check.model_copy(update={"says": says})
 
 

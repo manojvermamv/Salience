@@ -114,12 +114,14 @@ _HARMLESS = re.compile(
     re.IGNORECASE,
 )
 
-# How a film says that nobody filmed what it shows. A studio of NASA has such a word in its name, and films too.
+# How a film says that nobody filmed what it shows, in its title or description.
 _DRAWN = re.compile(
     r"\b(?:animat(?:ions?|ed)|(?:artist|illustrator)['’]?s?['’]? (?:concept|impression|rendering|view)s?"
-    r"|visuali[sz]ations?(?! studio)|simulations?|computer[- ]generated|cgi)\b",
+    r"|computer[- ]generated|cgi)\b",
     re.IGNORECASE,
 )
+# In a title only, since the description of a real test has these words too. A studio of NASA has one in its name.
+_DRAWN_TITLE = re.compile(r"\b(?:visuali[sz]ations?(?! studio)|simulations?)\b", re.IGNORECASE)
 
 _SMALL_WORDS = frozenset(
     "a an and are as at be by for from how in into is it its of on or over that the their them they this to up with "
@@ -141,10 +143,13 @@ def names_harm(text: str, labels: Iterable[str] = ()) -> bool:
     return _HARM.search(whole) is not None or any(_HARM_LABELS.match(label) for label in labels)
 
 
-def says_it_is_drawn(text: str, order: ShotOrder | MusicOrder) -> bool:
-    """Whether a find says itself that it is no real footage, and nobody asked for something drawn."""
+def says_it_is_drawn(title: str, order: ShotOrder | MusicOrder, *, text: str = "") -> bool:
+    """Whether a find says itself that it is no real footage, and nobody asked for something drawn. `text` is its
+    description."""
     asked = f"{order.wanted} {order.style}" if isinstance(order, ShotOrder) else order.mood
-    return _DRAWN.search(text) is not None and _DRAWN.search(asked) is None
+    if any(words.search(asked) for words in (_DRAWN, _DRAWN_TITLE)):
+        return False
+    return _DRAWN.search(f"{title}\n{text}") is not None or _DRAWN_TITLE.search(title) is not None
 
 
 def significant(text: str) -> list[str]:
@@ -446,7 +451,7 @@ def _may_be_used(candidate: Candidate, order: ShotOrder | MusicOrder, words: Wor
         and candidate.item not in order.already_refused
         and words.found_in(candidate.all_text) > 0
         and not names_harm(f"{candidate.title}\n{candidate.text}", candidate.labels)
-        and (isinstance(order, MusicOrder) or not says_it_is_drawn(f"{candidate.title}\n{candidate.text}", order))
+        and (isinstance(order, MusicOrder) or not says_it_is_drawn(candidate.title, order, text=candidate.text))
     )
 
 

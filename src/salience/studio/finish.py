@@ -7,6 +7,7 @@ import time
 from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
+from itertools import combinations
 from pathlib import Path
 
 from salience.studio.bench import Held, Step, Trouble, clear_left_overs
@@ -19,7 +20,7 @@ from salience.studio.eyes import forget_old_answers
 from salience.studio.files import FileLost, NoRoom
 from salience.studio.jobs import part_name
 from salience.studio.lettering import DRAWN, Shown, drawn_in, letter
-from salience.studio.orders import made_already
+from salience.studio.orders import made_already, show_the_same
 from salience.studio.pieces import shared_out
 from salience.studio.production import MUSIC, Production, Render, Take, current_take, line_part, shot_part
 from salience.studio.rights import credits_of, used_takes
@@ -132,7 +133,28 @@ async def _made(step: Step, assembly: Assembly, shown: Sequence[Shown], folder: 
         credits=credits_of(video, assembly.takes),
     )
     notes = [Check(name=NOTE, status="pass", says=note[:400], by="ffmpeg") for note in made.notes]
+    shared = notes_on_films(video, assembly.takes)
+    notes += [Check(name=NOTE, status="pass", says=note[:400], by="studio") for note in shared]
     return await step.store.render_checked(render.render_id, notes) if notes and not render.checks else render
+
+
+def notes_on_films(video: Production, takes: Mapping[str, Take]) -> list[str]:
+    """What to tell whoever approves the video about films that more than one shot shows."""
+    notes = []
+    films: dict[str, list[tuple[int, Take]]] = {}
+    for number, shot in enumerate(video.shots, 1):
+        take = takes[shot_part(shot.shot_id)]
+        if take.source is not None:
+            films.setdefault(take.source.item, []).append((number, take))
+    for shown in films.values():
+        title = shown[0][1].source.title[:120] if shown[0][1].source else ""
+        same = [(a, b) for (a, one), (b, other) in combinations(shown, 2) if show_the_same(one, other)]
+        notes += [f"Shots {a} and {b} show the same seconds of “{title}”. A person chose both." for a, b in same]
+        if len(shown) > 1 and not same:
+            numbers = [str(number) for number, _ in shown]
+            told = f"{', '.join(numbers[:-1])} and {numbers[-1]}"
+            notes.append(f"Shots {told} show different parts of one film, “{title}”.")
+    return notes
 
 
 def _frame(video: Production) -> Frame:
@@ -160,6 +182,7 @@ async def edit_list(step: Step, assembly: Assembly, folder: Path) -> EditList:
                     focus=piece.focus,
                     join=join,
                     join_frames=_JOIN_FRAMES[join],
+                    proved=(piece.start_seconds, piece.start_seconds + piece.seconds),
                     number=number,
                 )
             )

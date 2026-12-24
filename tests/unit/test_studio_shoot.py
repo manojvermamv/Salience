@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 from salience.studio.approval import Approval
-from salience.studio.bench import Held, Step, Trouble
+from salience.studio.bench import Held, Trouble
 from salience.studio.contracts import Job, MadeFile, Option, Order, Plan
 from salience.studio.eyes import look_at
 from salience.studio.orders import put_off
@@ -21,8 +21,9 @@ from salience.studio.production import ChangeRefused, ChooseTake, RedoShot, Shot
 from salience.studio.shoot import shoot, shots_to_make
 from support.studio_bench import bench, step
 from support.studio_clips import H264, ffmpeg, needs_ffmpeg
+from support.studio_shots import World, item, make_clips, names, shown_by
 from support.studio_productions import DOLLAR, intent, production
-from support.studio_standins import Eye, Footage, Writer
+from support.studio_standins import Eye, Footage
 from support.studio_tools import PAID
 from support.studio_worlds import Clock
 
@@ -31,37 +32,7 @@ pytestmark = [pytest.mark.asyncio, needs_ffmpeg]
 
 @pytest.fixture(scope="module")
 def clips(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
-    folder = tmp_path_factory.mktemp("clips")
-    small = "s=640x480:r=30"
-    made = {
-        **{name: (f"testsrc2={small}:d=5,hue=h={hue}", 5) for name, hue in (("red", 0), ("green", 90), ("blue", 200))},
-        "long": (f"testsrc2={small}:d=16", 16),
-        "short": (f"testsrc2={small}:d=2", 2),
-        "still": (f"testsrc2={small}:d=5,trim=end_frame=1,loop=150:1", 5),
-    }
-    for name, (source, seconds) in made.items():
-        ffmpeg("-f", "lavfi", "-i", source, "-t", seconds, *H264, folder / f"{name}.mp4")
-    # Two scenes of 5 seconds.
-    two = f"color=navy:{small}:d=5[a];testsrc2={small}:d=5[b];[a][b]concat=n=2"
-    ffmpeg("-f", "lavfi", "-i", two, *H264, folder / "two.mp4")
-    return {path.stem: path for path in folder.glob("*.mp4")}
-
-
-class World:
-    """Three shots of 4 seconds with nothing said over them."""
-
-    def __init__(self, folder: Path, footage: Sequence[Footage], *more: Any) -> None:
-        self.eye, self.writer = Eye(), Writer()
-        self.footage = footage[0]
-        self.bench = bench(folder, [*footage, self.eye, self.writer, *more])
-
-    async def begin(self, limit: int | None = None, **changes: Any) -> Step:
-        shots = tuple(Shot(shot_id=name, wanted=f"A {name} thing", search=(name,), seconds=4) for name in "abc")
-        fields: dict[str, Any] = {"shots": shots, "lines": (), "music": None, "settings": VideoSettings(music="none")}
-        if limit is not None:
-            self.bench.store.money.limits["budget"] = limit  # type: ignore[attr-defined]
-            fields["budget_id"] = "budget"
-        return step(self.bench, await self.bench.store.create(production(**fields | changes)))
+    return make_clips(tmp_path_factory.mktemp("clips"))
 
 
 Make = Callable[..., World]
@@ -75,15 +46,6 @@ def world(tmp_path: Path, clips: dict[str, Path]) -> Make:
     return made
 
 
-def names(take: Take) -> dict[str, str]:
-    return {check.name: check.status for check in take.checks}
-
-
-def item(take: Take) -> str:
-    assert take.source is not None
-    return take.source.item
-
-
 async def test_the_find_that_shows_it_is_fetched_checked_and_cut(world: Make) -> None:
     here = world("red", "green")
     here.eye.sees = lambda _, picture: "preview-red" not in picture.name
@@ -95,7 +57,7 @@ async def test_the_find_that_shows_it_is_fetched_checked_and_cut(world: Make) ->
         "plays", "not_frozen", "shows_what_was_asked", "moves_by_itself", "nobody_is_harmed", "no_foreign_lettering",
     } <= names(take).keys()  # fmt: skip
     assert take.seconds == pytest.approx(4.5) and take.focus == (0.4, 0.5)
-    assert here.footage.planned[0].search == ("a",) and here.footage.planned[0].seconds == 4.25
+    assert here.footage.planned[0].search == ("a thing",) and here.footage.planned[0].seconds == 4.25
 
 
 async def test_shooting_again_makes_nothing_new(world: Make) -> None:
@@ -123,7 +85,7 @@ async def test_the_stretch_that_shows_it_is_used(world: Make) -> None:
 async def test_another_stretch_of_a_film_is_tried_when_one_stands_still(world: Make, clips: dict[str, Path]) -> None:
     """A film is minutes long, and fetching another one costs far more than looking further in this one."""
     still_first = clips["red"].with_name("still-first.mp4")
-    small = "s=640x480:r=30"
+    small = "s=854x480:r=30"
     parts = f"testsrc2={small}:d=8,trim=end_frame=1,loop=240:1[a];testsrc2={small}:d=8[b];[a][b]concat=n=2"
     ffmpeg("-f", "lavfi", "-i", parts, *H264, still_first)
     here = world("red")
@@ -649,7 +611,7 @@ async def test_other_words_are_searched_for_when_nothing_is_found(world: Make, c
     assert (await shoot(at, "a")).order.search == ("car factory",)
     # A phrase that finds nothing is first tried without its last word, since a source wants all words to match.
     searched = [order.search for order in here.footage.planned]
-    assert searched == [("a",), ("big welding robot",), ("big welding",), ("car factory",)]
+    assert searched == [("a thing",), ("big welding robot",), ("big welding",), ("car factory",)]
     assert here.writer.asked("search_words")[1]["tried"] == ["a", "big welding", "big welding robot"]
     # The wish itself is as it was, so the approved video has not changed.
     assert (await at.video()).revision == 1
@@ -667,7 +629,7 @@ async def test_a_clip_that_comes_back_a_little_short_is_long_enough(world: Make,
 
 async def test_other_words_are_searched_for_when_no_find_shows_it(world: Make, clips: dict[str, Path]) -> None:
     here = world()
-    here.footage.finds = lambda order: [clips["red"]] if order.search == ("a",) else [clips["green"]]
+    here.footage.finds = lambda order: [clips["red"]] if order.search == ("a thing",) else [clips["green"]]
     here.eye.sees = lambda _, picture: "preview-red" not in picture.name
     assert item(await shoot(await here.begin(), "a")) == "green"
 
@@ -700,7 +662,7 @@ async def test_it_is_said_when_no_search_words_are_left(world: Make) -> None:
     here.writer.answers["search_words"] = {"phrases": ["thing", "welding"]}
     with pytest.raises(Held, match="No search words of two words or more are left for it."):
         await shoot(await here.begin(), "a")
-    assert all(order.search == ("a",) for order in here.footage.planned)
+    assert all(order.search == ("a thing",) for order in here.footage.planned)
 
 
 @pytest.mark.parametrize("title", ["Mars Lander Animation", "An Artist’s Concept of a Rover", "Simulation of a Weld"])
@@ -764,10 +726,6 @@ async def test_of_two_workers_that_pick_the_same_footage_the_later_one_yields(
     assert {item(take) for take in takes} == {"red", "green"}
     yielded = [take for take in await at.takes() if take.state == "refused"]
     assert [take.reason for take in yielded] == ["Another shot of this video already shows this footage."]
-
-
-def shown_by(take: Take) -> list[tuple[float, float]]:
-    return [(piece.start_seconds, piece.start_seconds + piece.seconds) for piece in take.stretches]
 
 
 async def test_a_film_that_is_here_serves_another_shot_too(world: Make) -> None:
@@ -891,7 +849,8 @@ class PaidClips(Footage):
 
 
 def paid(**tools: tuple[str, ...]) -> VideoSettings:
-    return VideoSettings(music="none", tools=tools or {"shot": ("paid-maker",)}, item_limit_micros=DOLLAR)
+    tools = tools or {"shot": ("paid-maker",)}
+    return VideoSettings(music="none", aspect="16:9", tools=tools, item_limit_micros=DOLLAR)
 
 
 async def test_a_second_paid_take_leaves_enough_for_the_other_shots(tmp_path: Path, clips: dict[str, Path]) -> None:

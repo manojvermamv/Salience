@@ -326,6 +326,22 @@ async def test_a_crossfade_without_extra_picture_becomes_a_cut_and_says_so(tmp_p
 
 
 @pytest.mark.asyncio
+async def test_a_crossfade_shows_nothing_beyond_what_was_proved(tmp_path: Path) -> None:
+    """What lies beyond can be the very pictures that were found wrong."""
+    one, two = numbered(tmp_path / "one.mp4", frames=89), numbered(tmp_path / "two.mp4", frames=89)
+    join: dict[str, object] = {"join": "crossfade", "join_frames": 10}
+
+    # Both clips go on, but the first was only looked at to its end here, and the second from its beginning.
+    made = await render(tmp_path, shot(one, 1, 30, proved=(1, 2)), shot(two, 1, 30, proved=(1, 2), **join))
+    assert numbers(tmp_path / "out.mp4") == [*range(30, 60), *range(30, 60)] and "plain cut" in made.notes[0]
+
+    # Half a second more of the first one was looked at, and that is enough.
+    made = await render(tmp_path, shot(one, 1, 30, proved=(1, 2.5)), shot(two, 1, 30, proved=(1, 2), **join))
+    seen = numbers(tmp_path / "out.mp4")
+    assert made.notes == () and seen[:30] == list(range(30, 60)) and set(seen[33:37]) == {MIXED}
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("side", ["before", "after"])
 async def test_a_crossfade_never_shows_another_scene_of_the_clip(tmp_path: Path, side: str) -> None:
     # The scene changes to or from white right where the part that is used ends or begins.

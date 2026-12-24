@@ -7,10 +7,17 @@ from typing import Any
 
 import pytest
 
+from salience.studio import proving
 from salience.studio.edit.editlist import frame_for
-from salience.studio.edit.measure import ClipFacts
+from salience.studio.edit.measure import ClipFacts, facts, looks
 from salience.studio.edit.shots import crop_at, kept_share
+from salience.studio.eyes import Looks
+from salience.studio.proving import Wish
+from support.studio_bench import bench, step
+from support.studio_clips import H264, ffmpeg, needs_ffmpeg
 from support.studio_film import NO, Film, check, judged
+from support.studio_productions import production
+from support.studio_standins import Eye
 
 pytestmark = pytest.mark.asyncio
 WIDE = (1920, 1080)
@@ -132,3 +139,24 @@ async def test_the_part_that_is_judged_is_the_part_that_is_cut() -> None:
     upright, same = frame_for("9:16"), frame_for("16:9")
     assert kept_share(clip, same) == (1.0, 1.0) and kept_share(clip, upright)[0] == pytest.approx(0.3164, abs=1e-4)
     assert crop_at(clip, upright, (0.1, 0.5)).startswith("crop=iw*0.316406:ih*1.000000:iw*0.000000:")
+
+
+@needs_ffmpeg
+async def test_the_real_cut_shows_what_the_edit_keeps(tmp_path: Path) -> None:
+    """Red on the left, green in the middle, blue on the right: what the eye gets has the video's shape."""
+    film = tmp_path / "film.mp4"
+    thirds = "drawbox=x=0:w=iw/3:c=red:t=fill,drawbox=x=2*iw/3:w=iw/3:c=blue:t=fill"
+    ffmpeg("-f", "lavfi", "-i", f"color=green:s=1280x720:r=30:d=3,{thirds}", *H264, film)
+    at = step(bench(tmp_path, [Eye()]), production())
+    kept = kept_share(await facts(at.media, film), frame_for("9:16"))
+    wish = Wish(at, production(), film, "x", tmp_path, False, False, None, Looks(at, "shot:arm", True), kept)
+    assert wish.is_cropped
+    for across, loudest in ((0.1, 0), (0.5, 1), (0.9, 2)):
+        part = await proving._cut_out(wish, 0.5, 2.0, (across, 0.5))
+        said = await facts(at.media, part)
+        assert said.width / said.height == pytest.approx(9 / 16, abs=0.01)
+        assert said.seconds == pytest.approx(2, abs=0.05)
+        (colours,) = await looks(at.media, part, [1.0])
+        red_green_blue = [sum(colours[one::3]) for one in range(3)]
+        assert red_green_blue.index(max(red_green_blue)) == loudest
+    assert (await wish.look(1.0, (0.5, 0.5))).judged and wish.looks.seen

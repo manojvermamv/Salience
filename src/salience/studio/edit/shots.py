@@ -13,7 +13,7 @@ import re
 import time
 from collections.abc import Callable
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from secrets import token_hex
 
@@ -58,6 +58,18 @@ async def cut_shot(
     media: Media, shot: CutShot, frame: Frame, cache: Path, on_progress: Callable[[float], None] | None = None
 ) -> Cut:
     """The shot at the video's size and rate, from `cache` when it is there. Raises FileRefused for an unfit clip."""
+    cut = await _cut_or_kept(media, shot, frame, cache, on_progress)
+    if shot.proved is None:
+        return cut
+    begins, ends = shot.proved
+    before = min(cut.before, max(0, int((shot.start_seconds - begins) * frame.fps + 1e-3)))
+    after = min(cut.after, max(0, int((ends - shot.start_seconds) * frame.fps + 1e-3) - cut.own))
+    return replace(cut, skip=cut.skip + cut.before - before, before=before, after=after)
+
+
+async def _cut_or_kept(
+    media: Media, shot: CutShot, frame: Frame, cache: Path, on_progress: Callable[[float], None] | None
+) -> Cut:
     decides = [_MADE_AS, shot.clip_sha256, round(shot.start_seconds * 1e6), shot.frames]
     decides += [round(place * 1e6) for place in shot.focus]
     recipe = hashlib.sha256(json.dumps([*decides, frame.width, frame.height, frame.fps]).encode()).hexdigest()

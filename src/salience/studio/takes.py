@@ -22,7 +22,7 @@ from salience.studio.jobs import (
     until_it_ends,
 )
 from salience.studio.money import NotEnoughLeft
-from salience.studio.production import Piece, Production, Take, current_take, recipe
+from salience.studio.production import FROM_HERE, Piece, Production, Take, current_take, recipe
 from salience.studio.store import Ending
 
 TRIES = 3  # takes for one wish, before a person is asked
@@ -85,25 +85,36 @@ Attempt = Callable[[Sequence[Take], Sequence[Take]], Awaitable[None]]
 
 
 async def part_made(
-    step: Step, video: Production, part: str, judge: Judge, attempt: Attempt, *, at_least: float = 0
+    step: Step,
+    video: Production,
+    part: str,
+    judge: Judge,
+    attempt: Attempt,
+    *,
+    made: Callable[[Sequence[Take]], Take | None] | None = None,
+    take_up: Callable[[Take, Sequence[Take]], Awaitable[bool]] | None = None,
+    is_no_try: Callable[[Take], bool] = lambda _: False,
 ) -> Take:
-    """The take that counts for a part, made now when there is none that lasts `at_least` so many seconds.
+    """The take that counts for a part, made now when there is none. `made` tells which one it is, and else it is the
+    current one.
 
-    What a worker before left unfinished is brought to its end first. `attempt` makes one more take. It hears of all
-    takes of the video, and of those for this very wish that did not turn out well.
+    What a worker before left unfinished is brought to its end first, by `take_up` when that can do it without a tool.
+    `attempt` makes one more take. It hears of all takes of the video, and of those for this very wish that did not
+    turn out well. Those that are `is_no_try` do not count against the wish.
     """
+    made = made or (lambda takes: current_take(video, part, takes))
     wanted = recipe(video, part)
     while True:
         takes = await step.takes()
-        made = current_take(video, part, takes, at_least=at_least)
-        if made is not None:
-            return made
+        if (there := made(takes)) is not None:
+            return there
         mine = [take for take in takes if (take.part, take.recipe) == (part, wanted)]
         unfinished = next((take for take in mine if take.unfinished), None)
         if unfinished is not None:
-            await finish(step, video, unfinished, judge)
+            if take_up is None or not await take_up(unfinished, takes):
+                await finish(step, video, unfinished, judge)
             continue
-        failed = [take for take in mine if take.state != "cancelled"]
+        failed = [take for take in mine if take.state != "cancelled" and not is_no_try(take)]
         # A free source that is busy says nothing about the part. But nobody is asked for ever.
         counted = [take for take in failed if take.paid or take.again != "later"]
         if len(counted) >= TRIES or len(failed) >= 2 * TRIES:
@@ -193,14 +204,20 @@ async def take_from_here(
             most_micros=step.most_micros,
         )
         if mine:
-            job_id = f"kept-{take.take_id}"
-            await step.store.start_begun(take.take_id)
-            await step.store.job_started(take.take_id, job_id)
-            await step.store.take_ended(take.take_id, _as_judged(found, film.file_sha256, 0), job_id=job_id)
+            await end_from_here(step, take, film.file_sha256, found)
     except Conflict:
         raise Held(CHANGED) from None
     except NotEnoughLeft as error:
         raise Held(f"{part_name(video, part)} was not made. {error}") from None
+
+
+async def end_from_here(step: Step, take: Take, file_sha256: str, found: Verdict) -> None:
+    """End a take of a film that is here. Whoever comes after a crash between two of these can do it all again."""
+    job_id = f"{FROM_HERE}{take.take_id}"
+    if take.job_id is None:
+        await step.store.start_begun(take.take_id)
+        await step.store.job_started(take.take_id, job_id)
+    await step.store.take_ended(take.take_id, _as_judged(found, file_sha256, 0), job_id=job_id)
 
 
 class _WrongKind(FileTrouble):

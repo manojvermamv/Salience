@@ -304,6 +304,7 @@ async def _plan_a_shot(
     takes = await step.takes()
     others = items_of_others(video, shot_part(shot.shot_id), takes)
     words, rules = Words(step, video, shot), rules_for_shots(step, video, takes)
+    await words.begin(folder)
     while True:
         order = await shot_order(step, video, shot, seconds, search=words.now, refused=others)
         choice = await _choose(step, order, rules, folder)

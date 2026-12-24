@@ -175,8 +175,45 @@ def music_order(video: Production, refused: Sequence[str] = ()) -> MusicOrder:
 
 
 def made_already(video: Production, part: str, takes: Sequence[Take], seconds: Mapping[str, float]) -> Take | None:
-    """The take that counts for a part and, for a shot, lasts long enough. `seconds` are the places of the shots."""
-    place = seconds.get(part.partition(":")[2], 0.0) if part.startswith("shot:") else 0.0
+    """The take that counts for a part and, for a shot, lasts long enough and shows nothing that another shot shows.
+    `seconds` are the places of the shots."""
+    if not part.startswith("shot:"):
+        return current_take(video, part, takes)
+    return None if part in gives_way(video, takes, seconds) else _long_enough(video, part, takes, seconds)
+
+
+def gives_way(video: Production, takes: Sequence[Take], seconds: Mapping[str, float]) -> dict[str, str]:
+    """The shots that show the same seconds of a film as another one, which goes before them, with that one. A wish
+    that is changed back brings an old take back, whose film another shot may have used meanwhile. The later take gives
+    way, but none that a person chose."""
+    chosen = {shot_part(shot.shot_id) for shot in video.shots if shot.chosen is not None}
+    parts_ = [shot_part(shot.shot_id) for shot in video.shots]
+    there = [take for part in parts_ if (take := _long_enough(video, part, takes, seconds)) is not None]
+    there.sort(key=lambda take: (take.part not in chosen, take.made_at, take.take_id))
+    stay: list[Take] = []
+    late: dict[str, str] = {}
+    for take in there:
+        other = next((one for one in stay if show_the_same(one, take)), None)
+        if other is None or take.part in chosen:
+            stay.append(take)
+        else:
+            late[take.part] = other.part
+    return late
+
+
+def show_the_same(one: Take, other: Take) -> bool:
+    """Whether two takes share some seconds of one film."""
+    if one.source is None or other.source is None or one.source.item != other.source.item:
+        return False
+    return any(
+        mine.start_seconds < its.start_seconds + its.seconds and its.start_seconds < mine.start_seconds + mine.seconds
+        for mine in one.stretches
+        for its in other.stretches
+    )
+
+
+def _long_enough(video: Production, part: str, takes: Sequence[Take], seconds: Mapping[str, float]) -> Take | None:
+    place = seconds.get(part.partition(":")[2], 0.0)
     return current_take(video, part, takes, at_least=place - TOLERANCE_SECONDS)
 
 

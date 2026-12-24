@@ -25,8 +25,8 @@ from salience.studio.takes import Verdict
 
 SHORTEST_PIECE, LONGEST_PIECE = 2.0, 5.0  # seconds
 MOST_PIECES = 4
-# A film is given up after so many pictures in vain since the last piece. A fixed number for the whole film gave up a real one
-# with 10.8 of 11.1 seconds found, and spent too much on one that had nothing to do with the wish.
+# A film is given up after so many pictures in vain since the last piece. A fixed number for the whole film gave up a
+# real one with 10.8 of 11.1 seconds found, and spent too much on one that had nothing to do with the wish.
 _MOST_IN_VAIN = 8
 _MOST_PICTURES = 40  # in any case; a piece that was begun before that is proved to its end
 _MOST_PLACES = 200  # of a very long film that are looked through, evenly spread
@@ -75,14 +75,17 @@ class _Place:
 class Film:
     """One film that is looked through for one shot."""
 
-    def __init__(self, wish: Wish, needed: float, scenes: Sequence[Stretch]) -> None:
+    def __init__(
+        self, wish: Wish, needed: float, scenes: Sequence[Stretch], kept: Sequence[Verdict] = ()
+    ) -> None:
+        """`kept` are pieces that were proved before, and `scenes` have nothing of them."""
         self._wish, self._needed = wish, needed
         self._left = _evenly([place for scene in scenes for place in _places(scene)], _MOST_PLACES)
         self._looks: dict[_Place, bytes] = {}  # their colours
         self._answers: dict[_Place, bool] = {}  # whether what was looked at showed it
         self._seen: dict[float, Seen] = {}  # every whole picture, by its moment
         self._crops: Crops = {}  # and every one that was looked at as the video crops it
-        self._good: list[Verdict] = []
+        self._good: list[Verdict] = list(kept)
         self._doubtful: list[Verdict] = []  # nothing else is wrong with them
         self._in_vain = 0  # pictures since the last piece that did not show it, or not as it must be
         self._gives_up = ""  # why no more is looked at
@@ -106,6 +109,8 @@ class Film:
                     return self._put_together(self._good)
         except NoMoreLooks:
             self._gives_up = f"No more than {MOST_FOR_A_SHOT} are looked at for one shot, over all films."
+            if any(one.is_harmful for one in wish.looks.seen):
+                return verdict_of([harm_check(wish.looks.seen)])
         both = self._with_doubtful()
         return self._put_together(both) if _seconds(both) >= self._needed else self._not_enough()
 

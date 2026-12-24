@@ -853,9 +853,11 @@ async def test_an_item_of_nasa_and_its_centres_is_used(name, value, space, nasa,
     ("field", "text", "is_offered"),
     [
         ("title", "Robotic Arm Animation", False),
-        ("description", "This visualization shows how the robotic arm will move.", False),
+        ("title", "Visualization: how the robotic arm will move", False),
+        ("description", "Engineers compare the robotic arm with a visualization.", True),
         ("description", "An artist's concept of the robotic arm.", False),
-        ("description", "A computer simulation of the robotic arm.", False),
+        ("title", "A simulation of the robotic arm", False),
+        ("description", "The robotic arm is tested in a simulation of low gravity.", True),
         ("description", "Engineers test the robotic arm in the space simulator.", True),
     ],
 )

@@ -46,6 +46,8 @@ Phrase = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, m
 Search = Annotated[tuple[Phrase, ...], Field(max_length=6)]
 Wanted = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=400)]
 NOBODY_IS_HARMED = "nobody_is_harmed"  # the check of whether a clip has anything that must not be shown
+HARM_IN_DOUBT = "It cannot be ruled out that someone is hurt in it, or that it shows something shocking."
+FROM_HERE = "kept-"  # how the job number of a take begins that no tool was asked for, as its film was here already
 SAYS_THE_WORDS = "says_the_words"  # the check of whether a line's take is heard as it was written
 Spoken = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=600)]
 Note = Annotated[str, StringConstraints(strip_whitespace=True, max_length=400)]
@@ -387,7 +389,16 @@ def is_a_doubt(checks: Sequence[Check], reason: str | None) -> bool:
     """Whether nothing but a doubt about harm speaks against a clip with these checks, refused for this reason."""
     harm = next((check for check in checks if check.name == NOBODY_IS_HARMED), None)
     # The reason is what weighs most, and a doubt weighs least. So nothing else can be wrong with it.
-    return harm is not None and harm.status == "not_checked" and harm.says == reason
+    return harm is not None and harm.says == reason and (harm.status == "not_checked" or reason == HARM_IN_DOUBT)
+
+
+def has_harm(take: Take) -> bool:
+    """Whether harm was seen in its film. A doubt is about one picture and the eye that had it, and says nothing of
+    the film. It was once kept as a no."""
+    return any(
+        check.name == NOBODY_IS_HARMED and check.status == "fail" and check.says != HARM_IN_DOUBT
+        for check in take.checks
+    )
 
 
 def says_other_words(line: Line, take: Take) -> bool:
