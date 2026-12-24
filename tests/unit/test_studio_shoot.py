@@ -229,6 +229,7 @@ async def test_a_person_may_take_a_clip_that_was_refused_for_that_alone(world: M
         await shoot(at, "a")
     assert str(held.value) == (
         "Shot 1 (A a thing) could not be made. Stand-in shot: It has nothing for these words. "
+        "No search words of two words or more are left for it. "
         "Nothing is wrong with “The clip red” but this: It cannot be ruled out that someone is hurt in it, or that it "
         "shows something shocking. Look at it, then take it or have the shot made again."
     )

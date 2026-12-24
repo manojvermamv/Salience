@@ -206,6 +206,8 @@ async def prove(
     must_be_filmed: bool = False,
     may_be_doubtful: bool = False,
     known: Mapping[float, Seen] | None = None,
+    asked: dict[float, Seen] | None = None,
+    most: int | None = None,
 ) -> Proof:
     """Look at four pictures from a stretch, and at others in the place of those that the eye would not judge.
 
@@ -213,7 +215,7 @@ async def prove(
     may have, or, unless it `may_be_lettered`, with somebody else's lettering, at a drawn one where it
     `must_be_filmed`, and where nothing moves that has to. `known` are pictures from it by their moment that
     were judged before: all of them count, and they take the place of the nearest ones. One is always asked anew, with
-    the clip.
+    the clip. What is asked anew goes into `asked`, which are at most `most` pictures.
     """
     first = [start + length * (at + 0.5) / _PICTURES for at in range(_PICTURES)]
     seen: list[Seen] = []
@@ -226,11 +228,13 @@ async def prove(
     overlay: Literal["none", "seen", "unclear"] = "none"
     for at, moment in enumerate((*first, *others)):
         judged = sum(one.judged for one in seen)
-        if at and (judged >= _PICTURES or (at == len(first) and judged >= _MUST_SHOW)):
+        if at == most or at and (judged >= _PICTURES or (at == len(first) and judged >= _MUST_SHOW)):
             break
         (picture,) = await pictures(step.media, path, [moment], folder / "proof")
         look = await look_at(step, video, picture, wanted, folder, clip=None if at else clip)
         seen.append(look.seen)
+        if asked is not None:
+            asked[moment] = look.seen
         motion = motion or look.motion
         stands_still = must_move and motion is not None and motion.by_itself < MOVES
         if at == 0 or (clip is None and _BY_WEIGHT.index(look.seen.overlay) > _BY_WEIGHT.index(overlay)):
