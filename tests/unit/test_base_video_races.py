@@ -10,8 +10,10 @@ import pytest
 from salience.base.contracts import Actor
 from salience.base.orchestrator import Orchestrator
 from salience.base.store import Conflict, InMemoryBaseStore
-from salience.studio.contracts import Camera
+from salience.studio.contracts import Camera, Check
 from salience.studio.production import (
+    HARM_IN_DOUBT,
+    NOBODY_IS_HARMED,
     ChooseTake,
     ConfirmWords,
     LockShot,
@@ -511,3 +513,30 @@ async def test_nobody_is_asked_about_a_plan_that_the_video_has_left(gate: str) -
     cycle = await env.go_on(cycle)
     subject: Any = (await env.request(cycle)).subject
     assert subject["shots"][1]["what"] == "A dog" and len(await env.store.list_approvals()) == asked + 1
+
+
+@pytest.mark.asyncio
+async def test_a_clip_in_doubt_that_is_taken_in_an_unattended_goal_is_that_persons_word() -> None:
+    env = await build("autonomous", publish=PUBLISH)
+    env.pipeline.answers = [{}, {"state": "denied", "denial_reason": "Shot 1 has a clip in doubt."}]
+    cycle = await env.start()
+    assert cycle.state == "held"
+    video, part = await env.video(cycle), shot_part("shot-1")
+    take, _ = await env.videos.claim_take(
+        video.production_id, part, recipe(video, part), try_number=1, card=card(), order=ORDER, option=option()
+    )
+    await env.videos.start_begun(take.take_id)
+    await env.videos.job_started(take.take_id, "job")
+    doubt = Check(name=NOBODY_IS_HARMED, status="not_checked", says=HARM_IN_DOUBT, by="eye")
+    ending = Ending(
+        state="refused", charged_micros=0, file_sha256="a" * 64, seconds=6, checks=(doubt,), reason=HARM_IN_DOUBT
+    )
+    await env.videos.take_ended(take.take_id, ending, job_id="job")
+    findings = env.pipeline.findings
+    says = "A person looked at that clip and took it."
+    word = Check(name="a_persons_word", status="not_checked", says=says, by="owner")
+    env.pipeline.findings = lambda video: (*findings(video), word)  # type: ignore[method-assign]
+    # The same goal asks nobody about a video without that. Here whoever took it is asked before it goes out.
+    cycle = await env.change(cycle, ChooseTake(take_id=take.take_id))
+    assert (cycle.state, cycle.stage) == ("waiting", "publish_gate")
+    assert (await env.request(cycle)).approver_kind == "person"

@@ -17,7 +17,7 @@ CLOSED = "This video's budget is closed, so nothing more can be paid for."
 NOT_APPROVED = "No money was approved for this video, so only free tools can be used."
 RUN_IS_OVER = "The run that wanted this has been stopped, so it begins nothing more."
 PAYS_NO_MORE = "It costs money, and nothing more is paid for until the shots that could not be made are settled."
-DRY_RUN = "This is a dry run, so nothing is paid for."
+DRY_RUN = "This goal may spend nothing, so no tool that costs money is used."
 
 
 class NotEnoughLeft(Exception):

@@ -75,7 +75,9 @@ async def speak_line(step: Step, video: Production, number: int) -> None:
                 left -= await still_to_pay(step, video, part, {}, folder)
             choice = await step.choose(order, rules_of(video.settings), folder, left_micros=left, only=tool_id)
             if choice.tool is None or choice.plan is None:
-                raise _voice_is_gone(video, line, choice, await step.what_was_approved())
+                is_paid = any(one.lacks_micros is not None for one in choice.passed_over)
+                approved = await step.what_was_approved() if is_paid else ""
+                raise _voice_is_gone(video, line, choice, approved)
             await make_take(step, video, part, choice.tool, order, choice.plan.options[0], judge_line)
 
     await part_made(step, video, part, judge_line, attempt)

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -39,11 +39,16 @@ from salience.studio.production import (
 )
 from salience.studio.reuse import FilmsHere
 from salience.studio.rights import why_not_usable
-from salience.studio.search import search_words, without_last_words
+from salience.studio.search import names_the_wish, search_words, without_last_words
 from salience.studio.takes import make_take, note_harm, part_made
 from salience.studio.tools.recorded import says_it_is_drawn
 from salience.studio.voices import Laid, laid_out
 
+_HOW_TO_TAKE = (
+    "“content base video show VIDEO” names its id. “content base video save VIDEO --take ID --to FILE.mp4” lets you "
+    "see it, and “content base video choose-take VIDEO ID” takes it."
+)
+_THEN_ASKED = "Then you answer for it, and you are asked before the video goes out."
 _PREVIEWED = 6  # finds whose small pictures are looked at
 _NEW_WORDS = 2  # further sets of search words for one take
 # What to keep out of the next clip, by the check that the last one failed.
@@ -112,14 +117,17 @@ async def shoot(step: Step, shot_id: str) -> Take:
         if str(held) == CHANGED:
             raise
         is_only_this = isinstance(held, NotMade)  # and says nothing of the others
-        doubtful = waiting_for_a_word(video, part, await step.takes()) if step.a_person_decides else []
+        is_missing = is_only_this and not isinstance(held, WaitsForOthers)
+        if not step.a_person_decides and is_missing and goes_before is None:
+            await crew.films.judge_what_is_in_doubt()
+        doubtful = waiting_for_a_word(video, part, await step.takes()) if step.a_person_decides or is_missing else []
         if goes_before is not None and not (isinstance(held, NotMade) and held.asks):
             number = 1 + [shot_part(one.shot_id) for one in video.shots].index(goes_before)
             says = f"{held} Its clip shows the same seconds of a film as shot {number}, so it needs another one."
             held = NotMade(says) if is_only_this else Held(says)
             doubtful = []
         if not doubtful:
-            if is_only_this and not isinstance(held, WaitsForOthers):
+            if is_missing:
                 await step.give_up(part)
             raise held from None
         why = next(check.says for check in doubtful[0].checks if check.name == NOBODY_IS_HARMED)
@@ -127,8 +135,14 @@ async def shoot(step: Step, shot_id: str) -> Take:
         # What held it is told too: it can be a question about money, which no clip answers.
         says = (
             f"{held} Nothing is wrong with {clips} but this: {why} "
-            "Look at it, then take it or have the shot made again."
+            f"Look at it, then take it or have the shot made again. {_HOW_TO_TAKE}"
         )
+        if not step.a_person_decides:
+            # Nobody may ever answer, so the others are not paid for meanwhile.
+            if is_missing:
+                await step.give_up(part)
+            says = f"{says} {_THEN_ASKED}"
+            raise NotMade(says) if is_only_this else Held(says) from None
         raise NotMade(says, asks=True) if is_only_this else Held(says) from None
 
 
@@ -171,9 +185,10 @@ class _Pick:
     tool: Tool
     option: Option
     order: ShotOrder
-    # Whether the eye saw it in a small picture, or there was none that it could judge. Nothing else is fetched: a film
-    # takes 100 MB and many minutes.
+    # Whether the eye saw it in a small picture, or there was none that it could judge. Otherwise it is only fetched
+    # when its title names the wish, since a film takes 100 MB and many minutes.
     shows_it: bool
+    is_named: bool = False
 
 
 class Words:
@@ -297,6 +312,7 @@ class _Crew:
         await words.begin(folder)
         lacking: list[int] = []  # what tools would take that could make it, were there money left
         without = await self._not_to_be_asked()
+        named: _Pick | None = None  # a find that only its title speaks for
         while True:
             await self._doing("asking the next tool" if without else "looking for footage")
             takes = await step.takes()  # harm may have been seen in a film since
@@ -317,23 +333,40 @@ class _Crew:
                 pick = await self._best_of(choice.tool, choice.plan.options, order, folder)
                 if pick is not None and pick.shows_it:
                     return pick
-            elif any(one.ask_again for one in choice.passed_over):
+                named = named or (pick if pick is not None and pick.is_named else None)
+            elif named is None and any(one.ask_again for one in choice.passed_over):
                 raise nobody_can("shot", choice.passed_over)
             if await words.turn(folder, found=pick is not None):
                 continue
+            if named is not None and not self._has_another_free_source(without, named.tool):
+                return named
             if choice.tool is not None and pick is not None:
                 card = choice.tool.card
                 self._why_not[card.tool_id] = f"{card.name}: Nothing that it found clearly shows this."
             if choice.tool is not None and len(allowed_tools(step, video, "shot")) > len(without) + 1:
                 without.add(choice.tool.card.tool_id)
                 continue
+            if named is not None:
+                return named
             why = " ".join(list(self._why_not.values())[:3])
             if words.are_used_up:
                 why = f"{why} No search words of two words or more are left for it.".strip()
-            says = f"{part_name(video, self._part)} could not be made. {why} {await step.what_was_approved()}".strip()
+            # What was approved is only news when a tool that costs money would have made it.
+            approved = await step.what_was_approved() if lacking else ""
+            says = f"{part_name(video, self._part)} could not be made. {why} {approved}".strip()
             # What is only kept for the other shots is not spent.
             is_spent = bool(lacking) and min(lacking) > await step.left_micros() and await step.can_pay()
             raise Held(says) if is_spent else NotMade(says)
+
+    def _has_another_free_source(self, without: Collection[str], asked: Tool) -> bool:
+        """Whether free footage can still be looked for elsewhere. A paid clip comes after a film that is likely."""
+        free = {
+            tool.card.tool_id
+            for tool in self._step.bench.toolbox.with_ability("shot")
+            if tool.card.free and tool.card.origin == "recorded"
+        }
+        allowed = set(allowed_tools(self._step, self._video, "shot"))
+        return bool((free & allowed) - {*without, asked.card.tool_id})
 
     async def _not_to_be_asked(self) -> set[str]:
         """The sources of footage, when no more pictures of films may be looked at for this shot, and what costs money,
@@ -429,6 +462,9 @@ class _Crew:
             why = "Every find has something in it that must not be shown, has lettering of somebody else, or is drawn"
             self._why_not[tool.card.tool_id] = f"{tool.card.name}: {why}."
             return None
+        named = [one for one in left if one.source is not None and names_the_wish(one.source.title, self._shot.wanted)]
+        if named:
+            return _Pick(tool, named[0], order, False, is_named=True)
         unseen = [option for option in left if _item(option) not in judged]
         # With none of these it only stands for the finds that there were.
         return _Pick(tool, (unseen or left)[0], order, bool(unseen))

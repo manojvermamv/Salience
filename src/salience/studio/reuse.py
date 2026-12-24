@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
-from salience.studio.bench import Step
+from salience.studio.bench import Step, Trouble
 from salience.studio.clips import judge_film, overlaps, shown_elsewhere
 from salience.studio.contracts import ShotOrder, Tool
 from salience.studio.eyes import LOOKED_AT_BY, are_used_up, looked_at_by
@@ -20,12 +21,15 @@ from salience.studio.production import (
     Shot,
     Take,
     current_take,
+    harm_was_seen,
+    has_doubt,
     has_harm,
     is_a_clear_no,
     is_a_doubt,
     recipe,
     shot_part,
     waiting_for_a_word,
+    was_turned_down,
 )
 from salience.studio.rights import why_not_usable
 from salience.studio.store import Ending
@@ -124,6 +128,38 @@ class FilmsHere:
                 return True
         return False
 
+    async def judge_what_is_in_doubt(self) -> None:
+        """Where nobody decides, a clip is looked at no further once harm in it cannot be ruled out. Before its shot is
+        held, those are looked at to the end, so that whoever reads that can take one. The first that is right but for
+        the doubt is enough, and nothing is fetched. What the eye has said already is not asked again."""
+        step, video, part = self._step, self._video, self._part
+        takes = await step.takes()
+        if waiting_for_a_word(video, part, takes):
+            return
+        asks = replace(step, a_person_decides=True, looked={})
+        tools = {tool.card.tool_id: tool for tool in step.bench.toolbox.with_ability("shot")}
+        mine = [take for take in reversed(takes) if (take.part, take.recipe) == (part, recipe(video, part))]
+        order = await shot_order(step, video, self._shot, self._seconds[self._shot.shot_id])
+        done: set[str] = set()
+        for clip in mine:
+            tool = tools.get(clip.tool_id)
+            if tool is None or not has_doubt(clip) or harm_was_seen(clip, takes) or was_turned_down(clip, takes):
+                continue
+            if clip.file_sha256 is None or clip.file_sha256 in done:
+                continue
+            done.add(clip.file_sha256)
+            await self._doing("looking whether a clip that is in doubt can be offered")
+            try:
+                path = await step.kept_file(clip.file_sha256)
+                found = await judge_film(asks, video, clip.model_copy(update={"order": order, "made_at": _LAST}), path)
+            except (FileLost, Trouble):
+                continue  # it is only an offer, and the shot is held for its own reason
+            is_offer = found.seconds is not None and is_a_doubt(found.checks, found.reason)
+            if is_offer or _is_clearly_wrong(found):
+                await take_from_here(step, video, part, clip, order, tool, found)
+            if is_offer:
+                return
+
     def waits(self, takes: Sequence[Take]) -> bool:
         """Whether a clip is there that only a person can allow, and that is long enough. One that another eye than
         today's was in doubt about is shown to today's first."""
@@ -162,9 +198,11 @@ class FilmsHere:
     def is_no_try(self, take: Take) -> bool:
         """Whether a take says nothing about how well the wish can be met: it only keeps the no to a film that was here,
         or another eye than today's was in doubt about it. What was paid for always counts."""
+        is_from_here = take.job_id is not None and take.job_id.startswith(FROM_HERE)
+        if is_from_here and take.state == "refused" and is_a_doubt(take.checks, take.reason):
+            return True  # a clip that was tried already, looked at once more so that a person can take it
         if take.paid or take.source is None:
             return False
-        is_from_here = take.job_id is not None and take.job_id.startswith(FROM_HERE)
         is_no = take.state == "refused" and not is_a_doubt(take.checks, take.reason)
         return (is_from_here and (is_no or has_harm(take))) or self._is_of_another_eye(take)
 
