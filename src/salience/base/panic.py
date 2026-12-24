@@ -314,11 +314,13 @@ class PanicService:
             run = await self._control.find_video(cycle.data["run_key"])
         except Exception:
             logger.exception("Looking for a run of cycle %s failed", cycle.cycle_id)
-            return cycle.stage, "it is not known whether it still runs"
+            return cycle.stage, "it is not known whether its run still goes on"
         if run is None or run.state in RUN_TERMINAL:
             return None
         if run.state == "stopping":
             return cycle.stage, "asked to stop"
+        if cycle.state == "held":
+            return cycle.stage, "resume it to go on with the run that it ordered"
         return cycle.stage, "it was not asked to stop yet, so stop it again"
 
     async def _still_running(self, stage: Stage, job_id: str | None) -> bool:

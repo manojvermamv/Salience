@@ -132,7 +132,17 @@ And to say whether a claim blames somebody:
 - **The API and the worker need the same `STUDIO_TOOLS` and `STUDIO_FILES_DIR`,** both must reach that folder, and both must run as the same user, since only that user can open it. The worker makes videos; the API gives out the files. When only the API has them, a cycle is held after 10 minutes with "Look whether the worker is running and has the video tools".
 - The worker needs FFmpeg and FFprobe on its path, or named in `STUDIO_FFMPEG` and `STUDIO_FFPROBE`. It does not start with a tool that cannot be opened, and its log says why.
 - A video needs a free writer, eye, ear and lettering tool, and something that makes shots. The built-in tools have none of the first four. The Mac's are programs for the [Docker-free Mac stack](base-contract.md#tools-that-make-videos) and do not run in a Linux container, so on Compose you have to bring your own. This has not been tried there, and the Compose files do not pass these settings.
-- A paid tool finds its key in the worker's environment, and is used only when a goal names it and allows its price. The API needs no key: the worker writes down once a minute what each tool says (`tools.json` in `STUDIO_FILES_DIR`, never with a key), and `content base tools` shows that. `STUDIO_TOOLS=none` is the same as empty.
+- A paid tool finds its key in the worker's environment, and is used only when a goal names it and allows its price. The API needs no key: the worker writes down once a minute what each tool says (`tools.json` in `STUDIO_FILES_DIR`, never with a key), and `content base tools` shows that with the time each tool was asked (`checked_at`). `STUDIO_TOOLS=none` is the same as empty.
+
+**What a worker asks of services by itself.** A tool that names a service on the internet on its card is asked whether it works when the worker starts, and then every 6 hours. It is asked again when it has failed at its work so often that it was left alone for a while, or when its key has changed, and after 30 minutes when it said that it does not work. In between the last answer is repeated. Nothing is made or ordered, and it costs nothing, but it counts against the service's own limits:
+
+| Tool | What is asked |
+| --- | --- |
+| `elevenlabs-voice`, `elevenlabs-music` | its list of models, with the owner's key |
+| `higgsfield-video` | the price of a clip, with the owner's key |
+| `wikimedia-footage`, `wikimedia-music`, `nasa-footage` | whether the archive answers, without a key |
+
+Tools on this machine, and programs that name no service, are asked every minute. While a video is planned or made, its tools are asked as often as that needs.
 
 ## Verify
 

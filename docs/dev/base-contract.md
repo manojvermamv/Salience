@@ -300,7 +300,7 @@ All routes are under `/v1/base` and take `Authorization: Bearer <token>`.
 | `GET /approvals?status=pending` | any | requests waiting for someone |
 | `GET /approvals/{id}` | any | one request, with the `subject_sha256` a decision must echo |
 | `POST /approvals/{id}/decision` | any person | `{"action": "approve" or "reject", "reason", "subject_sha256"}`, plus `rejected_claim_ids` on an evidence request |
-| `GET /tools` | any | the worker's tools, whether each works, and when it found that out (`checked_at`). A 503 when no worker has said so for 5 minutes |
+| `GET /tools` | any | the worker's tools, whether each works, and when each was asked (`checked_at`). A 503 when no worker has said so for 5 minutes |
 | `GET /videos/{id}` | any | a video: words, shots, every take with its checks and price, the finished file, changes and spend |
 | `GET /videos/{id}/file` | any | the newest finished file, **whether it passed its checks or not** (`file.is_ready` in the video says that); `?sha256=` gives an earlier one or the file of a take |
 | `GET /videos/{id}/captions`, `/credits` | any | WebVTT captions, and who made what is in it, which belongs wherever the video is shown; `?sha256=` as above |

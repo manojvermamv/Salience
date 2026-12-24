@@ -36,6 +36,9 @@ NO_WORD = (
 _FRESH = timedelta(minutes=5)
 _EVERY_SECONDS = 60.0
 _CHECK_SECONDS = 20.0
+# A tool with a service on the internet is asked with the owner's key or address, so not more often than it is of use.
+_ASK_A_SERVICE = timedelta(hours=6)
+_ASK_AGAIN = timedelta(minutes=30)  # one that said no: an outage would be told for hours otherwise
 _PART_OF_A_KEY = 6  # letters in a row that are taken for a part of a key
 
 logger = logging.getLogger("salience.base.studio")
@@ -53,12 +56,22 @@ class ToolState:
     free: bool
     works: bool
     why_not: str | None  # as a sentence
+    checked_at: str  # when the tool was asked
+
+
+@dataclass(frozen=True)
+class _Answer:
+    """What a tool said last, and with which settings it was asked."""
+
+    why_not: str | None
+    asked_at: datetime
+    settings: tuple[str | None, ...]  # kept in memory only
 
 
 class _Told(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
-    checked_at: datetime
+    told_at: datetime
     tools: list[ToolState]
 
 
@@ -70,20 +83,24 @@ class ToolBoard:
         self._clock = clock
 
     async def states(self) -> list[dict[str, object]]:
-        """Every tool of the worker, whether it can be used, and when that was found out. Raises ToolsUnavailable when
-        no worker has said so lately."""
+        """Every tool of the worker, whether it can be used, and when it was asked. Raises ToolsUnavailable when no worker
+        has said anything lately."""
         try:
             told = _Told.model_validate_json(await asyncio.to_thread(self._path.read_bytes))
-            is_fresh = abs(self._clock() - told.checked_at) <= _FRESH
+            is_fresh = abs(self._clock() - told.told_at) <= _FRESH
         except (FileNotFoundError, ValidationError, TypeError):  # a time without a zone cannot be compared
             is_fresh = False
         if not is_fresh:
             raise ToolsUnavailable(NO_WORD)
-        return [{**asdict(tool), "checked_at": told.checked_at.isoformat()} for tool in told.tools]
+        return [asdict(tool) for tool in told.tools]
 
 
 class ToolsTold:
     """Writes down once a minute what each tool says of itself, for as long as the block lasts.
+
+    A tool on this machine is asked each time. One that talks to a service on the internet is asked at the start, and
+    then again after 6 hours, after it failed at its work, or when its settings are others. In between its last answer
+    is repeated with the time it was given.
 
     No key is ever written, and no part of one: a sentence with six letters in a row of a key of its tool is replaced.
     """
@@ -102,6 +119,8 @@ class ToolsTold:
         self._path = path
         self._environment = environment
         self._clock = clock
+        self._answers: dict[str, _Answer] = {}
+        self._failed: set[str] = set()  # tools that were resting when they were last looked at
         self._mine: bytes | None = None
         self._telling: asyncio.Task[None] | None = None
 
@@ -134,18 +153,18 @@ class ToolsTold:
     async def tell(self) -> None:
         tools = [tool for ability in get_args(Ability) for tool in self._toolbox.with_ability(ability)]
         states = await asyncio.gather(*(self._state(tool) for tool in tools))
-        told = {"checked_at": self._clock().isoformat(), "tools": [asdict(state) for state in states]}
+        told = {"told_at": self._clock().isoformat(), "tools": [asdict(state) for state in states]}
         content = json.dumps(told, ensure_ascii=False).encode()
         await asyncio.to_thread(_write, self._path, content)
         self._mine = content
 
     async def _state(self, tool: Tool) -> ToolState:
         card = tool.card
-        why_not = await self._why_not(tool)
+        why_not, asked_at = await self._last_answer(tool)
         if why_not is not None and self._shows_a_key(tool, why_not):
             why_not = "It gave an answer that cannot be shown."
         name = card.tool_id if self._shows_a_key(tool, card.name) else card.name
-        return ToolState(card.tool_id, name, card.ability, card.free, why_not is None, why_not)
+        return ToolState(card.tool_id, name, card.ability, card.free, why_not is None, why_not, asked_at.isoformat())
 
     def _shows_a_key(self, tool: Tool, text: str) -> bool:
         for setting in tool.card.secrets:
@@ -155,10 +174,23 @@ class ToolsTold:
                 return True
         return False
 
+    async def _last_answer(self, tool: Tool) -> tuple[str | None, datetime]:
+        """Why a tool cannot be used, or None, and when that was found out. Asks it only when it is time to."""
+        card, now = tool.card, self._clock()
+        resting = await self._rests.resting_until(card.tool_id)
+        if resting is not None and resting > now:
+            self._failed.add(card.tool_id)
+            return f"It has been failing, so it is left alone until {resting.astimezone(UTC):%H:%M} UTC.", now
+        settings = tuple(self._environment.get(name) for name in card.secrets)
+        last = self._answers.get(card.tool_id)
+        if card.hosts and last is not None and last.settings == settings and card.tool_id not in self._failed:
+            if now - last.asked_at < (_ASK_A_SERVICE if last.why_not is None else _ASK_AGAIN):
+                return last.why_not, last.asked_at
+        self._failed.discard(card.tool_id)
+        self._answers[card.tool_id] = _Answer(await self._why_not(tool), now, settings)
+        return self._answers[card.tool_id].why_not, now
+
     async def _why_not(self, tool: Tool) -> str | None:
-        resting = await self._rests.resting_until(tool.card.tool_id)
-        if resting is not None and resting > self._clock():
-            return f"It has been failing, so it is left alone until {resting.astimezone(UTC):%H:%M} UTC."
         try:
             async with asyncio.timeout(_CHECK_SECONDS):
                 return await tool.check()

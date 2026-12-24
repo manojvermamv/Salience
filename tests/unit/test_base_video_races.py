@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -191,11 +192,108 @@ async def test_a_cycle_that_was_parked_while_starting_a_run_does_not_start_anoth
     cycle = await env.store.get_cycle(cycle.cycle_id)
     assert cycle.state == "held" and env.phases() == ["plan"]
     env.store.fails = lambda cycle: False  # type: ignore[attr-defined]
-    with pytest.raises(ValueError, match="has not stopped yet"):
-        await env.orch.resume(cycle.cycle_id, OWNER)
-    # It goes on with that run when it has ended well.
+    with pytest.raises(Conflict, match="has a run that still goes on. Resume the cycle"):
+        await env.change(cycle, SetLook(pace="brisk"))
+    # It goes on with that very run, which uses up no try.
+    cycle = await env.orch.resume(cycle.cycle_id, OWNER)
+    cycle = await env.go_on(cycle)
+    assert cycle.state == "running" and cycle.data["attempts"].get("brief", 0) == 0
     run = list(env.pipeline._creative_runs.values())[-1]
     await env.pipeline.finish(run.job_id, "plan", env.pipeline.orders[0][1])
+    assert (await env.go_on(cycle)).state == "ended_at_ceiling" and env.phases() == ["plan", "make"]
+
+
+async def booked_but_never_begun(phase: str) -> tuple[Env, Any]:
+    """Temporal was away for three ticks while a run was being started, and is back."""
+    env = await build("draft")
+    cycle = await env.orch.start_cycle(env.goal_id, OWNER)
+    if phase == "make":
+        env.pipeline.answers = [{"state": "running"}]
+        cycle = await env.go_on(cycle)
+        await env.pipeline.finish(cycle.data["plan_job_id"], "plan", env.pipeline.orders[0][1])
+    env.pipeline.away = True
+    for _ in range(3):
+        await env.orch.tick()
+    env.pipeline.away = False
+    cycle = await env.store.get_cycle(cycle.cycle_id)
+    assert cycle.state == "held" and list(env.pipeline._creative_runs.values())[-1].state == "queued"
+    return env, cycle
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["plan", "make"])
+async def test_a_run_that_was_booked_and_never_begun_begins_when_the_cycle_is_resumed(phase: str) -> None:
+    env, cycle = await booked_but_never_begun(phase)
+    jobs = len(env.pipeline._creative_runs)
+    assert (await env.panic.status(WS)).working[0].sentence == (
+        "Held: This cycle hit an internal error and was parked; resume it to go on with the run that it ordered."
+    )
+    await env.orch.resume(cycle.cycle_id, OWNER)
+    cycle = await env.go_on(cycle)
+    assert (cycle.state, env.phases()) == ("ended_at_ceiling", ["plan", "make"])
+    assert len(env.pipeline._creative_runs) == (jobs + 1 if phase == "plan" else jobs)
+    assert not any(cycle.data["attempts"].values())
+
+
+@pytest.mark.asyncio
+async def test_a_change_gives_up_a_run_that_never_began() -> None:
+    env, cycle = await booked_but_never_begun("make")
+    booked = list(env.pipeline._creative_runs.values())[-1]
+    cycle = await env.change(cycle, SetShot(shot_id="shot-2", wanted="A dog"))
+    assert (cycle.state, env.phases()) == ("ended_at_ceiling", ["plan", "plan", "make"])
+    assert env.pipeline._creative_runs[booked.job_id].state == "cancelled"
+
+
+@pytest.mark.asyncio
+async def test_a_start_that_ends_after_a_change_in_another_process_is_given_up() -> None:
+    env = await build("draft")
+    env.pipeline.answers = [{}, {"state": "running"}, {"state": "running"}]
+    other, real = another_process(env), env.pipeline.start_video
+    started = await env.orch.start_cycle(env.goal_id, OWNER)
+
+    async def slow(order: Any, phase: str) -> Any:
+        if phase == "make":
+            env.pipeline.start_video = real  # type: ignore[method-assign]
+            # Meanwhile the cycle was parked, and its owner changed the video: nothing was booked yet.
+            cycle = await env.store.get_cycle(started.cycle_id)
+            held = await env.store.save_cycle(replace(cycle, state="held"), [])
+            video = await env.video(held)
+            await other.change_video(
+                video.production_id, OWNER, expected_revision=video.revision, changes=[SetLook(pace="brisk")]
+            )
+            await other.run_until_blocked(started.cycle_id)
+        return await real(order, phase)
+
+    env.pipeline.start_video = slow  # type: ignore[method-assign]
+    await env.go_on(started)
+    cycle = await env.store.get_cycle(started.cycle_id)
+    runs = [run.state for run in env.pipeline._creative_runs.values()]
+    assert env.phases() == ["plan", "plan", "make"] and runs == ["succeeded", "running", "cancelled"]
+    assert (cycle.state, cycle.stage) == ("running", "brief")
+
+
+@pytest.mark.asyncio
+async def test_a_stop_gives_up_a_run_that_never_began() -> None:
+    env, cycle = await booked_but_never_begun("make")
+    await env.panic.stop_all(WS, OWNER, "Enough")
+    assert list(env.pipeline._creative_runs.values())[-1].state == "cancelled"
+    assert (await env.panic.status(WS)).all_quiet and env.phases() == ["plan"]
+
+
+@pytest.mark.asyncio
+async def test_giving_up_is_tried_again_when_nobody_could_be_asked() -> None:
+    """The job is marked, and then Temporal is away once more. The mark alone must not hold the cycle for ever."""
+    env, cycle = await booked_but_never_begun("make")
+    real = env.pipeline.cancel_creative
+
+    async def away(job_id: str) -> Any:
+        env.pipeline._creative_runs[job_id] = replace(env.pipeline._creative_runs[job_id], state="stopping")
+        raise RuntimeError("Temporal is away")
+
+    env.pipeline.cancel_creative = away  # type: ignore[method-assign]
+    with pytest.raises(Conflict, match="has not stopped yet"):
+        await env.change(cycle, SetShot(shot_id="shot-2", wanted="A dog"))
+    env.pipeline.cancel_creative = real  # type: ignore[method-assign]
     await env.orch.resume(cycle.cycle_id, OWNER)
     assert (await env.go_on(cycle)).state == "ended_at_ceiling" and env.phases() == ["plan", "make"]
 

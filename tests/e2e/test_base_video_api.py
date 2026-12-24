@@ -6,6 +6,8 @@ import argparse
 import asyncio
 import hashlib
 import json
+import os
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -30,6 +32,7 @@ from salience.studio.store import Ending, InMemoryStudioStore
 from salience.studio.toolbox import Toolbox
 from support.studio_productions import ORDER, card, intent, option
 from support.studio_standins import Voice
+from support.studio_tools import PAID
 from support.video_pipeline import PROG, WS, Clock, VideoPipeline
 
 OWNER = {"Authorization": "Bearer t"}
@@ -179,6 +182,58 @@ def test_without_a_fresh_word_from_a_worker_nothing_is_guessed(here: Here, board
         here.board.write_text(board)
     answer = here.http.get("/v1/base/tools")
     assert (answer.status_code, answer.json()["detail"]) == (503, NO_WORD)
+
+
+@pytest.mark.parametrize("free", [True, False])
+def test_a_service_on_the_internet_is_asked_rarely(here: Here, free: bool) -> None:
+    class Counted(Voice):
+        asked = 0
+        said: str | None = None
+
+        async def check(self) -> str | None:
+            self.asked += 1
+            return self.said
+
+    price: dict[str, Any] = {} if free else {"charge": PAID}
+    away, local = Counted("far-away", hosts=("api.example.com",), **price), Counted("on-this-mac")
+    here.tools = [away, local]
+    settings = {"FAR_KEY": "one"}
+    away.card = away.card.model_copy(update={"secrets": ("FAR_KEY",)})
+    told = ToolsTold(Toolbox(here.tools), here.rests, here.board, settings, clock=here.clock)
+
+    def minutes(number: int, every: int = 1) -> None:
+        for _ in range(number // every):
+            here.clock.pass_minutes(every)
+            asyncio.run(told.tell())
+
+    asyncio.run(told.tell())
+    begun = here.clock().isoformat()
+    minutes(6 * 60 - 1)
+    assert (away.asked, local.asked) == (1, 360)
+    # What it said is repeated with the time it was asked, and counts as fresh.
+    shown = {tool["tool_id"]: tool for tool in here.http.get("/v1/base/tools").json()}
+    assert shown["far-away"]["checked_at"] == begun and shown["on-this-mac"]["checked_at"] != begun
+    minutes(1)
+    assert away.asked == 2
+    # Again after it failed at its work, when its rest is over, and when its settings are others.
+    for _ in range(3):
+        asyncio.run(here.rests.failed("far-away", None))
+    asyncio.run(told.tell())
+    assert away.asked == 2
+    minutes(3)
+    assert away.asked == 3
+    settings["FAR_KEY"] = "two"
+    minutes(5)
+    assert away.asked == 4
+    # One that says that it does not work is asked again sooner, so that an outage is not told for hours.
+    away.said = "The service cannot be reached."
+    minutes(6 * 60)
+    assert away.asked == 5
+    away.said = None
+    minutes(25)  # it was asked 4 minutes ago
+    assert away.asked == 5
+    minutes(1)
+    assert away.asked == 6
 
 
 def test_a_key_is_never_written_down(here: Here) -> None:
@@ -445,6 +500,10 @@ def test_a_video_that_did_not_pass_is_only_saved_when_that_is_asked_for(
     with pytest.raises(SystemExit):
         run("video", "save", video_id, "--to", out)
     said = capsys.readouterr().err
+    spaced = tmp_path / "my video.mp4"
+    with pytest.raises(SystemExit):
+        run("video", "save", video_id, "--to", spaced)
+    assert f"--to '{spaced}'" in capsys.readouterr().err
     assert "The video is not ready. Not everything in it was checked." in said and "--anyway" in said
     # The older file that passed is named, with the command that saves it.
     assert f"content base video save {video_id} --file {good} --to {out}" in said
@@ -533,6 +592,44 @@ def test_files_get_their_names_also_on_a_disk_without_links(tmp_path: Path, monk
                 continue
             saving.give_names()
     assert sorted(path.name for path in tmp_path.iterdir()) == ["a", "b"] and first.read_text() == "new"
+
+
+def test_a_name_is_free_again_when_a_disk_without_links_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def no_links(self: Path, target: Any) -> None:
+        raise PermissionError("no links here")
+
+    def broken(*_: Any) -> None:
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr(Path, "hardlink_to", no_links)
+    monkeypatch.setattr(os, "replace", broken)
+    with pytest.raises(OSError, match="Input/output"), Saving() as saving:
+        saving.new(tmp_path / "a").write_text("new")
+        saving.give_names()
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_later_save_tidies_up_only_what_is_surely_its_own_and_old(tmp_path: Path) -> None:
+    killed, young = Saving().new(tmp_path / "a"), Saving().new(tmp_path / "b")
+    theirs = [tmp_path / name for name in (".saving-mine", f".saving-{'a' * 32}", f"{killed.name}.mp4")]
+    folder, link = Saving().new(tmp_path / "c"), Saving().new(tmp_path / "d")
+    folder.unlink()
+    folder.mkdir()
+    link.unlink()
+    link.symlink_to(theirs[0])
+    for path in theirs:
+        path.write_text("mine")
+    long_ago = time.time() - 90_000
+    for path in (killed, folder, *theirs):
+        os.utime(path, (long_ago, long_ago))
+    with Saving() as saving:
+        saving.new(tmp_path / "video.mp4").write_text("new")
+        saving.give_names()
+    assert not killed.exists()
+    left = {young, folder, link, *theirs, tmp_path / "video.mp4"}
+    assert set(tmp_path.iterdir()) == left
 
 
 def test_two_saves_to_one_name_never_mix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

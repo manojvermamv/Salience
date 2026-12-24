@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from salience.config import Settings
 from salience.research.relevance import _PASSED_ENVIRONMENT
 
 SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
@@ -503,7 +504,7 @@ def test_footage_comes_with_the_flag_only(tmp_path):
     assert studio(tmp_path, SALIENCE_DEV_LIVE_STUDIO="1").stdout == f"studio: {', '.join(MAC_TOOLS + FOOTAGE)}\n"
 
 
-@pytest.mark.parametrize("lacks", ["build", "ffprobe", "flag", "card", "off", "named"])
+@pytest.mark.parametrize("lacks", ["build", "ffprobe", "flag", "card", "off", "named", "folder", "folder off"])
 def test_the_stack_goes_on_without_a_studio_and_says_why(tmp_path, lacks):
     tool_compiler(tmp_path, "#!/bin/sh\nexit 1\n" if lacks == "card" else SAYS_ITS_CARD)
     if lacks == "build":
@@ -514,6 +515,10 @@ def test_the_stack_goes_on_without_a_studio_and_says_why(tmp_path, lacks):
         "flag": ({"SALIENCE_DEV_LIVE_STUDIO": "yes"}, "SALIENCE_DEV_LIVE_STUDIO must be unset, '0' or '1'"),
         "card": ({}, "The program mac-voice stopped with an error."),
         "off": ({"STUDIO_TOOLS": "none"}, "STUDIO_TOOLS is none"),
+        "folder": (
+            {"STUDIO_FILES_DIR": "videos"}, "STUDIO_FILES_DIR must be an absolute path when STUDIO_TOOLS is set"
+        ),
+        "folder off": ({"STUDIO_FILES_DIR": "videos", "STUDIO_TOOLS": "none"}, "STUDIO_TOOLS is none"),
         "named": (
             {"STUDIO_TOOLS": "/nowhere/tool"}, "STUDIO_TOOLS names /nowhere/tool, which is no program that can be run"
         ),
@@ -522,9 +527,11 @@ def test_the_stack_goes_on_without_a_studio_and_says_why(tmp_path, lacks):
     expected = f"studio: none, so no videos are made ({why})\n"
     assert (result.returncode, result.stdout) == (0, expected), result.stderr
     # What the worker is then given is no reason for it to refuse.
-    given = shell(tmp_path, 'prepare_studio; echo "$STUDIO_TOOLS|${SALIENCE_DEV_LIVE_STUDIO:-0}"', **settings).stdout
-    tools, flag = given.strip().split("|")
-    assert problems(STUDIO_TOOLS=tools, STUDIO_FILES_DIR="/s", SALIENCE_DEV_LIVE_STUDIO=flag) == []
+    given = shell(tmp_path, 'prepare_studio; echo "$STUDIO_TOOLS|${SALIENCE_DEV_LIVE_STUDIO:-0}|$STUDIO_FILES_DIR"', **settings).stdout
+    tools, flag, folder = given.strip().split("|")
+    assert problems(STUDIO_TOOLS=tools, STUDIO_FILES_DIR=folder, SALIENCE_DEV_LIVE_STUDIO=flag) == []
+    given = {"STUDIO_TOOLS": tools, "STUDIO_FILES_DIR": folder, "CONTROL_PLANE_TOKEN": "t"}
+    assert Settings.from_mapping(given).studio_tools == ()
 
 
 def test_tools_that_are_named_are_used_as_they_are(tmp_path):

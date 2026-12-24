@@ -236,7 +236,8 @@ program_there() {  # name-or-path: whether it can be run
 }
 
 no_studio() {  # why
-  export STUDIO_TOOLS=""
+  # Without tools the folder is of no use, and one that is not a full path would stop the worker all the same.
+  export STUDIO_TOOLS="" STUDIO_FILES_DIR=""
   STUDIO_WHY_NOT="$1"
 }
 

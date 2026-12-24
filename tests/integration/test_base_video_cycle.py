@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 from temporalio.client import Client
+from temporalio.common import WorkflowIDReusePolicy
 
 from salience.api import dependencies
 from salience.base.contracts import Actor
@@ -22,6 +23,7 @@ from salience.studio.maker import Maker
 from salience.studio.postgres import PostgresStudioStore
 from salience.studio.production import SetLine, VideoSettings
 from salience.workflows.persistence import CanonicalJobStore
+from salience.workflows.video import VideoRequest
 from salience.workflows.video_steps import VideoWorkflowState
 from support.base_stack import BaseStack, approve, base_stack, drive, start_run
 from support.studio_bench import bench
@@ -400,6 +402,94 @@ async def test_a_run_that_was_booked_and_never_begun_is_begun_the_next_time(
         cycle = await here.go_on(cycle_id)
         assert cycle["state"] == "ended_at_ceiling", cycle["timeline"][-1]["summary"]
         assert len(video_jobs(production_id)) == 2
+
+
+class Outage:
+    """The control plane's own way to Temporal, which can be cut. The worker and the server know nothing of it."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.away = False
+        connect: Callable[..., Awaitable[Any]] = Client.connect
+
+        async def reach(*args: Any, **kwargs: Any) -> Any:
+            if self.away:
+                raise RuntimeError("Temporal is away")
+            return await connect(*args, **kwargs)
+
+        monkeypatch.setattr(dependencies.Client, "connect", reach)
+
+
+async def parked(here: Making, outage: Outage) -> str:
+    """A cycle that was parked while its planning run was being started. Temporal is back."""
+    here.before_the_brief = lambda: setattr(outage, "away", True)
+    cycle_id = await here.start()
+    for _ in range(3):
+        await here.stack.runtime.orchestrator._count_failure(cycle_id, await failed_tick(here, cycle_id))
+    outage.away = False
+    cycle = await here.cycle(cycle_id)
+    assert cycle["state"] == "held", cycle["timeline"][-1]["summary"]
+    return cycle_id
+
+
+async def failed_tick(here: Making, cycle_id: str) -> Exception:
+    """One look of the runner at this cycle alone, since other tests' cycles are in the same database."""
+    with pytest.raises(RuntimeError) as error:
+        await here.stack.runtime.orchestrator.run_until_blocked(cycle_id)
+    return error.value
+
+
+async def test_a_cycle_that_was_parked_in_an_outage_goes_on_with_one_run(
+    tmp_path: Path, clips: list[Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with making(tmp_path, clips) as here:
+        cycle_id = await parked(here, Outage(monkeypatch))
+        production_id = (await here.cycle(cycle_id))["outputs"]["production_id"]
+        (booked,) = video_jobs(production_id)
+        assert booked[1:] == ("plan", "queued")
+        assert (await here.stack.http.post(f"/v1/base/cycles/{cycle_id}/resume")).status_code == 200
+        cycle = await here.go_on(cycle_id)
+        assert cycle["state"] == "ended_at_ceiling", cycle["timeline"][-1]["summary"]
+        assert (await here.video(cycle))["file"]["is_ready"]
+        jobs = video_jobs(production_id)
+        assert [job[1:] for job in jobs] == [("plan", "succeeded"), ("make", "succeeded")] and jobs[0][0] == booked[0]
+
+
+@pytest.mark.parametrize("late", ["after it was given up", "beside a resume"])
+async def test_a_start_that_was_only_slow_neither_goes_on_nor_runs_twice(
+    tmp_path: Path, clips: list[Path], monkeypatch: pytest.MonkeyPatch, late: str
+) -> None:
+    async with making(tmp_path, clips) as here:
+        cycle_id = await parked(here, Outage(monkeypatch))
+        production_id = (await here.cycle(cycle_id))["outputs"]["production_id"]
+        ((job_id, _, _),) = video_jobs(production_id)
+        workflow_id = await CanonicalJobStore(DATABASE_URL).workflow_run_id_for_job(job_id)
+        assert workflow_id is not None
+        client = await Client.connect(TEMPORAL_TARGET)
+
+        async def the_slow_start() -> Any:
+            """What the first process had sent, arriving only now."""
+            return await client.start_workflow(
+                "VideoWorkflow",
+                VideoRequest(production_id, "plan", 1),
+                id=workflow_id,
+                task_queue=here.stack.plane._task_queue,
+                id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE,
+            )
+
+        if late == "after it was given up":
+            await here.stack.http.post(f"/v1/base/cycles/{cycle_id}/end")
+            assert video_jobs(production_id)[0][2] == "cancelled"
+            handle = await the_slow_start()
+            await asyncio.wait_for(handle.result(), 30)
+            assert here.tools.writer.orders == []
+            assert await quiet(here)
+        else:
+            await the_slow_start()
+            await here.stack.http.post(f"/v1/base/cycles/{cycle_id}/resume")
+            cycle = await here.go_on(cycle_id)
+            assert cycle["state"] == "ended_at_ceiling", cycle["timeline"][-1]["summary"]
+            assert len(video_jobs(production_id)) == 2
+            assert len([order for order in here.tools.writer.orders if order.task == "script"]) == 1
 
 
 async def test_a_run_that_was_never_begun_can_be_stopped_for_good(tmp_path: Path, clips: list[Path]) -> None:

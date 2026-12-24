@@ -219,6 +219,14 @@ def stop_not_sent(cycle: Cycle) -> bool:
     return cycle.state == "stopped" and (cycle.data.get("halt_failed", False) or "run_key" in cycle.data)
 
 
+def _goes_on(run: ControlCreativeRun | None, data: CycleData) -> bool:
+    """Whether a held cycle's order of a video's run still stands: nobody asked the run to stop, and it has not ended.
+    One that is not found may not be booked yet."""
+    if "production_id" not in data or "halt_requested_at" in data:
+        return False
+    return "run_key" in data if run is None else run.state in _IN_FLIGHT
+
+
 def stage_job_id(stage: Stage, data: CycleData) -> str | None:
     """The id of the run this stage started, if it starts one and has."""
     key = JOB_KEYS.get(stage)
@@ -302,17 +310,19 @@ class Orchestrator:
                 # Side effects of the lost step are safe to repeat: control starts reuse the
                 # same idempotency key and gates reuse their unconsumed approval.
                 now = await self._store.get_cycle(cycle_id)
-                await self._stop_what_was_lost(updated, now)
+                await self._stop_what_was_lost(updated, now, cycle.data.get("run_key"))
                 return now
 
-    async def _stop_what_was_lost(self, lost: Cycle, now: Cycle) -> None:
-        """A step lost its save to a stop, and the stop cannot have seen the run that the step had just started. When
-        asking it to stop fails too, the cycle still has the run's key, so the status tells it and the next stop asks
-        again."""
-        if now.state not in TERMINAL_STATES or not _has_a_run(lost.stage):
+    async def _stop_what_was_lost(self, lost: Cycle, now: Cycle, run_key: str | None) -> None:
+        """A step lost its save to a stop or to a change of the video, which cannot have seen the run that the step had
+        just started. When asking it to stop fails too, a stopped cycle still has the run's key, so the status tells it
+        and the next stop asks again. Another process that did the step as well has the same run, and that goes on."""
+        is_over = now.state in TERMINAL_STATES
+        if not _has_a_run(lost.stage) or (run_key is None and not is_over):
             return
+        is_wanted = not is_over and now.data.get("run_key") == run_key
         job_id = stage_job_id(lost.stage, lost.data)
-        if job_id is not None and job_id != stage_job_id(lost.stage, now.data):
+        if job_id is not None and not is_wanted and job_id != stage_job_id(lost.stage, now.data):
             await self._cancel_run(lost.stage, job_id)
 
     async def run_until_blocked(self, cycle_id: str, max_steps: int = 40) -> Cycle:
@@ -377,11 +387,17 @@ class Orchestrator:
             data = copy.deepcopy(cycle.data)
             attempts = data.setdefault("attempts", {})
             job_key = JOB_KEYS.get(cycle.stage)
+            ordered = copy.deepcopy(data)
             await self._find_lost_run(cycle.stage, data)
             earlier = await self._ended_run(cycle.stage, data)
-            if earlier is not None and earlier.state not in RUN_TERMINAL:
+            goes_on = _goes_on(earlier, data)
+            if goes_on:
+                # The cycle was only parked. It takes its run up again, or orders it once more by the same key, which
+                # begins one that was booked and never began. A start that is only slow then is this very run.
+                data = ordered
+            elif earlier is not None and earlier.state not in RUN_TERMINAL:
                 raise ValueError("The earlier run of this step has not stopped yet.")
-            if earlier is None or earlier.state != "succeeded":
+            elif earlier is None or earlier.state != "succeeded":
                 # Retry under the next attempt. A run that succeeded meanwhile is kept for the next advance.
                 used = attempts.get(cycle.stage, 0)
                 if used >= MAX_RESUMES:
@@ -392,7 +408,8 @@ class Orchestrator:
                 data.pop("run_key", None)
                 if cycle.stage == "brief":
                     data.pop("video_revision", None)
-            data.pop("stage_started_at", None)
+            if not goes_on:
+                data.pop("stage_started_at", None)
             data.pop("held_reason", None)
             # Any run asked to stop has ended (checked above), so its stop request is history.
             for key in HALT_KEYS:
@@ -424,7 +441,9 @@ class Orchestrator:
         once more: its workflow can be gone without a word, and only asking finds that out."""
         job_id = stage_job_id(stage, data)
         run = await self._earlier_run(stage, job_id)
-        if run is None or run.state in RUN_TERMINAL or not {"production_id", "halt_requested_at"} <= data.keys():
+        if run is None or run.state in RUN_TERMINAL or "production_id" not in data:
+            return run
+        if "halt_requested_at" not in data and run.state != "stopping":
             return run
         if _has_a_run(stage):
             await self._cancel_run(stage, job_id)
@@ -1166,6 +1185,12 @@ class Orchestrator:
         data = copy.deepcopy(cycle.data)
         await self._find_lost_run(cycle.stage, data)
         earlier = await self._ended_run(cycle.stage, data)
+        if earlier is not None and earlier.state == "queued" and _has_a_run(cycle.stage):
+            # It never began, or waits for a worker. Giving it up first means that it cannot begin beside the next one.
+            await self._cancel_run(cycle.stage, earlier.job_id)
+            earlier = await self._earlier_run(cycle.stage, earlier.job_id)
+        if earlier is not None and _goes_on(earlier, data):
+            return "This video has a run that still goes on. Resume the cycle to go on with it, and change it then."
         if earlier is not None and earlier.state not in RUN_TERMINAL:
             return "The earlier run of this step has not stopped yet. Change the video when it has."
         return None

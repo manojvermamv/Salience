@@ -61,21 +61,24 @@ class VideoPipeline(FakePipeline):
         self.shot_micros = 0  # what one take of a shot costs
         self.notes: list[str] = []  # what the finished video comes with
         self.plan_changes: dict[str, Any] = {}
+        self.away = False  # Temporal cannot be reached: a run is booked, and then its start fails
 
     async def start_video(self, order: VideoOrder, phase: str) -> ControlCreativeRun:
         await self._record(f"start_video_{phase}", order.idempotency_key)
-        for run in self._creative_runs.values():
-            if run.output.get("idempotency_key") == order.idempotency_key:
-                return run
-        self.orders.append((phase, order))
+        booked = await self.find_video(order.idempotency_key)
+        if booked is not None and booked.state != "queued":
+            return booked
         run = ControlCreativeRun(
-            job_id=str(uuid4()),
-            state="running",
+            job_id=booked.job_id if booked is not None else str(uuid4()),
+            state="queued" if self.away else "running",
             dry_run=order.dry_run,
             trace_id="t",
             output={"idempotency_key": order.idempotency_key},
         )
         self._creative_runs[run.job_id] = run
+        if self.away:
+            raise RuntimeError("Temporal is away")
+        self.orders.append((phase, order))
         answer = self.answers.pop(0) if self.answers else {}
         if answer.get("state") == "running":
             return run
