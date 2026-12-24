@@ -31,10 +31,12 @@ from salience.studio.production import (
     Shot,
     Take,
     current_take,
+    harm_was_seen,
     has_harm,
     is_only_doubtful,
     recipe,
     shot_part,
+    was_turned_down,
 )
 from salience.studio.reuse import FilmsHere
 from salience.studio.rights import why_not_usable
@@ -108,10 +110,9 @@ def _doubtful(video: Production, shot: Shot, takes: Sequence[Take]) -> list[Take
     """The clips of a shot, as it is wished for now, of which only a person can say whether they may be shown."""
     part = shot_part(shot.shot_id)
     wanted = recipe(video, part)
-    # Another eye may have seen harm in the same clip since.
-    harmful = {take.file_sha256 for take in takes if has_harm(take)}
-    mine = [take for take in takes if (take.part, take.recipe) == (part, wanted)]
-    return [take for take in mine if is_only_doubtful(take) and take.file_sha256 not in harmful]
+    mine = [take for take in takes if (take.part, take.recipe) == (part, wanted) and is_only_doubtful(take)]
+    # Another eye may have said no to the same clip since.
+    return [take for take in mine if not (harm_was_seen(take, takes) or was_turned_down(take, takes))]
 
 
 def may_be_taken(video: Production, takes: Sequence[Take]) -> list[dict[str, Any]]:

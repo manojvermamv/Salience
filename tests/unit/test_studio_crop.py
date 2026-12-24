@@ -170,6 +170,10 @@ async def test_the_eye_sees_the_colours_of_the_edit(tmp_path: Path) -> None:
         cut = await cut_shot(at.media, shot, upright, tmp_path)
         (seen,), (shown,) = await looks(at.media, part, [1.0]), await looks(at.media, cut.path, [1.2])
         assert change(seen, shown) < 1.5  # it was 12 when each had colours of its own
+    # The whole clip, which motion and lettering are looked for in, has the colours of the pictures from the film.
+    (whole,) = await looks(at.media, await proving._cut_out(wish, 0.5, 2.0), [1.0])
+    (own,) = await looks(at.media, film, [1.5])
+    assert change(whole, own) < 1.5
 
 
 @needs_ffmpeg

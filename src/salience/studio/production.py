@@ -407,6 +407,25 @@ def has_harm(take: Take) -> bool:
     )
 
 
+def harm_was_seen(take: Take, takes: Sequence[Take]) -> bool:
+    """Whether harm was seen in the file of a take, by any eye and for whichever part."""
+    same = [one for one in takes if one.file_sha256 is not None and one.file_sha256 == take.file_sha256]
+    return any(has_harm(one) for one in (take, *same))
+
+
+def was_turned_down(take: Take, takes: Sequence[Take]) -> bool:
+    """Whether a later look at the same file, for the same wish, ended in a clear no. `takes` are in the order in which
+    they were claimed."""
+    later = takes[next((at for at, one in enumerate(takes, 1) if one.take_id == take.take_id), len(takes)) :]
+    wish = (take.part, take.recipe, take.file_sha256)
+    return any(
+        check.status == "fail" and check.says != HARM_IN_DOUBT
+        for one in later
+        if (one.part, one.recipe, one.file_sha256) == wish and one.state == "refused"
+        for check in one.checks
+    )
+
+
 def says_other_words(line: Line, take: Take) -> bool:
     """Whether a take was spoken from other words than the line has. Then the plan and the captions would not match the
     voice."""
@@ -584,7 +603,7 @@ def _changed(production: Production, change: Change, takes: Sequence[Take]) -> P
             new = {"note": change.note, "redone": shot.redone + 1, "chosen": None}
             return _with_shot(production, shot.model_copy(update=new))
         case ChooseTake():
-            return _with_choice(production, _take(takes, change.take_id))
+            return _with_choice(production, _take(takes, change.take_id), takes)
         case LockShot():
             shot = _shot(production, change.shot_id)
             if not change.locked:
@@ -698,11 +717,15 @@ def _reshaped(production: Production, shot: Shot, change: SetShot) -> Shot:
     return shot.model_copy(update=new)
 
 
-def _with_choice(production: Production, take: Take) -> Production:
+def _with_choice(production: Production, take: Take, takes: Sequence[Take]) -> Production:
+    if harm_was_seen(take, takes):
+        raise ChangeRefused("Harm was seen in that clip, so it cannot be chosen.")
     failed = {check.name for check in take.checks if check.status == "fail"}
     # A transcriber can mishear a good line, and a person who listened to it knows better.
     was_misheard = take.state == "refused" and failed == {SAYS_THE_WORDS}
     a_person_may = was_misheard or is_only_doubtful(take)
+    if is_only_doubtful(take) and was_turned_down(take, takes):
+        raise ChangeRefused("An eye that looked at that clip again turned it down, so it cannot be chosen.")
     if take.state == "refused" and not a_person_may:
         raise ChangeRefused("That take did not pass its checks, so it cannot be chosen.")
     if take.state != "ready" and not a_person_may:

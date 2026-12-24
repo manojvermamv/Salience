@@ -145,7 +145,7 @@ async def test_a_doubt_goes_with_the_eye_that_had_it(world: Make) -> None:
     here = world("long", "red", "green")
     here.eye.harm = lambda picture: "none" if "preview" in picture.name else "unclear"
     at = await here.begin()
-    with pytest.raises(Held, match="could not be made in 3 tries"):
+    with pytest.raises(Held, match="3 clips were tried for it, and none will do."):
         await shoot(at, "a")
     fetched = len(here.footage.orders)
     with pytest.raises(Held):  # the same eye says the same

@@ -134,8 +134,13 @@ def kept_share(clip: ClipFacts, frame: Frame) -> tuple[float, float]:
 def as_shown(clip: Track, frame: Frame, focus: tuple[float, float]) -> str:
     """The filters that make a clip's picture into the video's: its part, its size and its colours. The eye is shown
     what these make too, in a smaller frame, so that it judges what will be seen."""
-    size = f"scale={frame.width}:{frame.height}:flags=lanczos{clip.colours}:out_color_matrix=bt709:out_range=tv"
-    return f"{crop_at(clip.facts, frame, focus)},{size},format=yuv420p,{HD_COLOURS}"
+    return f"{crop_at(clip.facts, frame, focus)},{sized(clip, frame.width, frame.height)}"
+
+
+def sized(clip: Track, width: int, height: int) -> str:
+    """The filters that give a clip's picture its size and the colours of the video, whatever it says of its own."""
+    size = f"scale={width}:{height}:flags=lanczos{clip.colours}:out_color_matrix=bt709:out_range=tv"
+    return f"{size},format=yuv420p,{HD_COLOURS}"
 
 
 def crop_at(clip: ClipFacts, frame: Frame, focus: tuple[float, float]) -> str:

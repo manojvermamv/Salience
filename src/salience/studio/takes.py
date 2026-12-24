@@ -123,8 +123,19 @@ async def part_made(
         counted = [take for take in failed if take.paid or take.again != "later"]
         if len(counted) >= TRIES or len(failed) >= 2 * TRIES:
             why = failed[-1].reason or "None of them is long enough."
-            raise Held(f"{part_name(video, part)} could not be made in {len(failed)} tries. {why}")
+            raise Held(f"{part_name(video, part)} could not be made{_how_often(part, failed)} {why}")
         await attempt(takes, failed)
+
+
+def _how_often(part: str, failed: Sequence[Take]) -> str:
+    """How many clips there were, which can be fewer than the tries: one can be looked at again by another eye."""
+    count = len({take.file_sha256 for take in failed if take.file_sha256 is not None})
+    if not count:
+        return f" in {len(failed)} tries."
+    what = {"shot": "clip", "line": "recording"}.get(part.partition(":")[0], "tune")
+    if count == 1:
+        return f". 1 {what} was tried for it, and it will not do."
+    return f". {count} {what}s were tried for it, and none will do."
 
 
 async def finish(step: Step, video: Production, take: Take, judge: Judge, *, claimed_now: bool = False) -> Take:

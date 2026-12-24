@@ -12,7 +12,7 @@ from salience.studio.bench import Step
 from salience.studio.contracts import Check
 from salience.studio.edit.editlist import Frame, frame_for
 from salience.studio.edit.measure import pictures, stretch, track
-from salience.studio.edit.shots import as_shown, kept_share
+from salience.studio.edit.shots import as_shown, kept_share, sized
 from salience.studio.eyes import (
     MOVES,
     Looks,
@@ -29,6 +29,7 @@ from salience.studio.takes import Verdict
 
 AS_CROPPED = "as it is cropped for this video"
 _FPS = 30
+_WHOLE_WIDE = 640
 _WIDEST = 720  # of what the eye is shown, which it makes smaller itself
 _NEARLY_ALL = 0.98  # of the picture; what lies beyond that is no loss
 _OTHER_PLACE = 1 / 3  # of the part that is kept; so far apart, two of them show something else
@@ -241,7 +242,8 @@ async def _cut_out(wish: Wish, start: float, seconds: float, focus: Focus | None
     media = wish.step.media
     clip = await track(media, wish.path)
     inputs, look = stretch(clip, wish.path, start, round(seconds * _FPS), _FPS)
-    made, out = "scale=640:-2,format=yuv420p", wish.folder / "stretch.mp4"
+    height = 2 * max(1, round(_WHOLE_WIDE * clip.facts.height / clip.facts.width / 2))
+    made, out = sized(clip, _WHOLE_WIDE, height), wish.folder / "stretch.mp4"
     if focus is not None:
         whole = frame_for(wish.video.settings.aspect)
         width = 2 * max(1, round(min(_WIDEST, clip.facts.width * kept_share(clip.facts, whole)[0]) / 2))

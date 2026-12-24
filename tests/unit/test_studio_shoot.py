@@ -14,11 +14,11 @@ import pytest
 
 from salience.studio.approval import Approval
 from salience.studio.bench import Held, Trouble
-from salience.studio.contracts import Job, MadeFile, Option, Order, Plan
+from salience.studio.contracts import Check, Job, MadeFile, Option, Order, Plan
 from salience.studio.eyes import look_at
 from salience.studio.orders import put_off
-from salience.studio.production import ChangeRefused, ChooseTake, RedoShot, Shot, Take, VideoSettings
-from salience.studio.shoot import shoot, shots_to_make
+from salience.studio.production import ChangeRefused, ChooseTake, RedoShot, Shot, Take, VideoSettings, apply
+from salience.studio.shoot import may_be_taken, shoot, shots_to_make
 from support.studio_bench import bench, step
 from support.studio_clips import H264, ffmpeg, needs_ffmpeg
 from support.studio_shots import World, item, make_clips, names, shown_by
@@ -242,7 +242,7 @@ async def test_what_shows_harm_can_never_be_taken(world: Make) -> None:
         await shoot(at, "a")
     (take,) = await at.takes()
     assert names(take)["nobody_is_harmed"] == "fail"
-    with pytest.raises(ChangeRefused, match="did not pass its checks"):
+    with pytest.raises(ChangeRefused, match="Harm was seen in that clip"):
         await at.store.change(
             at.production_id, expected_revision=1, changes=[ChooseTake(take_id=take.take_id)], changed_by="Ada"
         )
@@ -595,7 +595,7 @@ async def test_after_three_takes_a_person_is_told_why(world: Make) -> None:
     here = world("red", "green", "blue", "long")
     here.eye.by_itself = 0.0
     at = await here.begin()
-    with pytest.raises(Held, match=r"Shot 1 \(A a thing\) could not be made in 3 tries. .* was measured as 0.0%"):
+    with pytest.raises(Held, match=r"Shot 1 \(A a thing\) could not be made. 3 clips were tried for it, and none will do. .* was measured as 0.0%"):
         await shoot(at, "a")
     assert [item(take) for take in await at.takes()] == ["red", "green", "blue"]
 
@@ -919,7 +919,7 @@ async def test_three_paid_clips_in_doubt_are_shown_to_a_new_eye_too(tmp_path: Pa
         again = first.model_copy(update={"take_id": f"more-{number}", "try_number": number})
         at.store._takes[again.take_id] = again  # type: ignore[attr-defined]
     here.eye.card = here.eye.card.model_copy(update={"version": "2"})
-    with pytest.raises(Held, match="could not be made in 3 tries"):
+    with pytest.raises(Held, match="could not be made. 1 clip was tried for it, and it will not do."):
         await shoot(at, "a")
     here.eye.harm = lambda _: "none"
     here.eye.card = here.eye.card.model_copy(update={"version": "3"})
@@ -939,6 +939,62 @@ async def test_a_new_eye_that_sees_harm_in_a_paid_clip_says_so_once(tmp_path: Pa
     first, seen, second = await at.takes()
     assert (seen.state, seen.file_sha256, seen.paid) == ("refused", first.file_sha256, False)
     assert "being hurt" in (seen.reason or "") and second.paid and len(maker.orders) == 2
+
+
+@pytest.mark.parametrize("what", ["harm", "something else"])
+async def test_a_clip_that_an_eye_has_turned_down_since_is_not_offered(
+    tmp_path: Path, clips: dict[str, Path], what: str
+) -> None:
+    here = World(tmp_path, [PaidClips([clips["red"]])])
+    here.eye.harm = unclear
+    at = await here.begin(DOLLAR // 10, settings=paid())  # enough for one clip
+    at.a_person_decides = True
+    with pytest.raises(Held, match="Nothing is wrong with"):
+        await shoot(at, "a")
+    (first,) = await at.takes()
+    assert [one["take_id"] for one in may_be_taken(await at.video(), await at.takes())] == [first.take_id]
+    here.eye.card = here.eye.card.model_copy(update={"version": "2"})
+    here.eye.harm = lambda _: "seen" if what == "harm" else "none"
+    here.eye.sees = lambda *_: what == "harm"
+    with pytest.raises(Held) as held:
+        await shoot(at, "a")
+    assert "Nothing is wrong with" not in str(held.value)
+    video, takes = await at.video(), await at.takes()
+    assert may_be_taken(video, takes) == [] and len(takes) == 2
+    why = "Harm was seen in that clip" if what == "harm" else "An eye that looked at that clip again turned it down"
+    for take in takes[:1] if what != "harm" else takes:
+        with pytest.raises(ChangeRefused, match=why):
+            apply(video, ChooseTake(take_id=take.take_id), takes)
+
+
+async def test_harm_that_was_seen_keeps_a_ready_take_from_being_chosen(world: Make) -> None:
+    """Another shot saw it, in the same clip."""
+    here = world("long")
+    at = await here.begin()
+    take = await shoot(at, "a")
+    harm = Check(name="nobody_is_harmed", status="fail", says="It may show someone being hurt.", by="eye")
+    other = take.model_copy(
+        update={"take_id": "other", "part": "shot:b", "state": "refused", "checks": (harm,), "reason": harm.says}
+    )
+    for chosen in (take, other):
+        with pytest.raises(ChangeRefused, match="Harm was seen in that clip, so it cannot be chosen."):
+            apply(await at.video(), ChooseTake(take_id=chosen.take_id), (take, other))
+
+
+async def test_it_is_said_how_many_clips_there_were_and_not_how_many_looks(
+    tmp_path: Path, clips: dict[str, Path]
+) -> None:
+    maker = PaidClips([clips["red"], clips["green"]])
+    here = World(tmp_path, [maker])
+    here.eye.harm = unclear
+    at = await here.begin(DOLLAR, settings=paid())
+    with pytest.raises(Held):
+        await shoot(at, "a")
+    here.eye.card = here.eye.card.model_copy(update={"version": "2"})
+    here.eye.harm, here.eye.sees = lambda _: "none", lambda *_: False
+    with pytest.raises(Held, match="could not be made. 2 clips were tried for it, and none will do. "):
+        await shoot(at, "a")
+    assert len(maker.orders) == 2 and len(await at.takes()) == 3
 
 
 @pytest.mark.parametrize("where", ["start_begun", "job_started", "take_ended"])
