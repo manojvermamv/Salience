@@ -32,12 +32,15 @@ class Layout:
     top: int  # where the picture begins
     bottom: int  # and where it ends
     share: float  # how large it is, of the size at which it just fits
-    scale: float  # of all text
+    scale: float  # of the headline
+    captions: float  # and of the captions
     headline_bottom: int
     caption_top: int
 
 
-def layout_for(frame: Frame, picture: tuple[int, int], headline: int, caption: int) -> Layout | None:
+def layout_for(
+    frame: Frame, picture: tuple[int, int], headline: int, caption: int, *, captions_at_most: float = 1.0
+) -> Layout | None:
     """Where a picture that would have this size stands, with a headline above it and captions below it, each as tall
     as given. It moves no further from the middle than they need, and is made smaller only where the text would become
     too small beside it. None when even that does not help."""
@@ -55,9 +58,10 @@ def layout_for(frame: Frame, picture: tuple[int, int], headline: int, caption: i
     if scale < _SMALLEST:
         return None
     highest = top + (headline * scale + gap if headline else 0)
-    lowest = bottom - height - (caption * scale + gap if caption else 0)
+    captions = min(scale, captions_at_most)
+    lowest = bottom - height - (caption * captions + gap if caption else 0)
     at = 2 * round(min(max(highest, (frame.height - height) / 2), lowest) / 2)
-    return Layout(at, at + height, share, scale, at - gap, at + height + gap)
+    return Layout(at, at + height, share, scale, captions, at - gap, at + height + gap)
 
 
 def _safe(frame: Frame) -> tuple[int, int]:
@@ -109,18 +113,30 @@ async def arranged(
         cards = [one.piece.picture for one in shown if one.role == role and over(one, spots)]
         return max((rows[card][1] - rows[card][0] for card in cards), default=0)
 
-    captions = tallest("caption", whole)  # all captions of a video are alike
+    captions = tallest("caption", whole)
+    sizes = {
+        at: whole_size(await facts(media, shot.clip), edit.frame)
+        for at, shot in enumerate(edit.shots)
+        if shot.framing == "whole"
+    }
+
+    def place(at: int, captions_at_most: float = 1.0) -> Layout | None:
+        # The headline takes room only while its shot is seen. The cuts of one shot keep one place for the picture.
+        same = [spans[other] for other in sizes if edit.number_of(other) == edit.number_of(at)]
+        return layout_for(edit.frame, sizes[at], tallest("headline", same), captions, captions_at_most=captions_at_most)
+
+    places = [(place(at), spans[at]) for at in sizes]
+    # Captions that change their size from shot to shot look restless, so the smallest size that one shot needs is that
+    # of all, as long as it can be read.
+    needed = [one.captions for one, span in places if one and tallest("caption", [span])]
+    size_of_all = max(_READABLE, min(needed, default=1.0))
     stages, shots = [], []
     for at, (shot, span) in enumerate(zip(edit.shots, spans, strict=True)):
         if shot.framing != "whole":
             stages.append(_Stage(*span, None, None))
             shots.append(shot)
             continue
-        # The headline takes room only while its shot is seen. The cuts of one shot keep one place for the picture.
-        number = edit.number_of(at)
-        same = [one for other, one in enumerate(spans) if edit.number_of(other) == number and one in whole]
-        size = whole_size(await facts(media, shot.clip), edit.frame)
-        layout = layout_for(edit.frame, size, tallest("headline", same), captions)
+        size, layout = sizes[at], place(at, size_of_all)
         middle = (edit.frame.height - size[1]) // 2
         stages.append(_Stage(*span, layout, (layout.top, layout.bottom) if layout else (middle, middle + size[1])))
         shots.append(replace(shot, top=layout.top, share=layout.share) if layout else shot)
@@ -171,12 +187,16 @@ def _without_flicker(
     return [(some[0].first, some[-1].end, some[0].layout) for some in parts]
 
 
+def _scale(role: str, layout: Layout) -> float:
+    return layout.scale if role == "headline" else layout.captions
+
+
 def _stands(role: str, rows: tuple[int, int] | None, layout: Layout | None) -> tuple[int, int]:
     """From which line of the frame to which a text stands in a place."""
     first, last = rows or (0, 0)
     if layout is None:
         return first, last
-    height = max(1, int((last - first) * layout.scale))
+    height = max(1, int((last - first) * _scale(role, layout)))
     top = layout.headline_bottom - height if role == "headline" else layout.caption_top
     return top, top + height
 
@@ -186,10 +206,11 @@ async def _moved(
 ) -> Path:
     first, last = rows
     top, bottom = _stands(role, rows, layout)
-    width, height = round(frame.width * layout.scale), bottom - top
+    width, height = round(frame.width * _scale(role, layout)), bottom - top
     look = (
         f"format=rgba,crop={frame.width}:{last - first}:0:{first},scale={width}:{height}:flags=lanczos,"
         f"pad={frame.width}:{frame.height}:{(frame.width - width) // 2}:{top}:color=black@0,format=rgba"
     )
-    await media.run([*opened(card), "-vf", look, "-frames:v", "1", "-f", "image2", "-update", "1", out], hard_seconds=60)
+    still = ["-frames:v", "1", "-f", "image2", "-update", "1"]
+    await media.run([*opened(card), "-vf", look, *still, out], hard_seconds=60)
     return out

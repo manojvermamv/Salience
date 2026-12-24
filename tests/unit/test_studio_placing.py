@@ -124,9 +124,25 @@ async def test_a_headline_takes_room_only_in_the_shots_in_which_it_shows(tmp_pat
     shots = (replace(first, number=1), replace(second, number=1), replace(third, number=2))
     placed_edit, placed = await arranged(media(), EditList(frame_for("9:16"), shots), shown, tmp_path)
     tops = [one.top for one in placed_edit.shots]
-    assert tops[0] == tops[1] != tops[2] and None not in tops and len(placed) == 3
+    assert tops[0] == tops[1] and None not in tops and len(placed) == 3
     rows = [await drawn_rows(media(), one.piece.picture, tmp_path) for one in placed]
-    assert abs(rows[2][1] - rows[2][0] - CAPTION) <= 2 and rows[1][1] - rows[1][0] < 0.9 * CAPTION
+    # All captions have one size, though only the first shot needs it to be smaller.
+    assert rows[2][1] - rows[2][0] == rows[1][1] - rows[1][0] < 0.9 * CAPTION
+
+
+@needs_ffmpeg
+@pytest.mark.asyncio
+async def test_captions_have_one_size_beside_pictures_of_every_shape(tmp_path: Path) -> None:
+    _, caption = lettered(tmp_path)
+    wide, tall = tmp_path / "wide.mp4", tmp_path / "tall.mp4"
+    for clip, size in ((wide, "1280x720"), (tall, "640x512")):
+        ffmpeg("-f", "lavfi", "-i", f"color=green:s={size}:r=30:d=2", *H264, clip)
+    shots = tuple(CutShot(clip, file_sha256(clip), 0, 30, framing="whole") for clip in (wide, tall, wide))
+    shown = tuple(Shown(f"{at}", Lettering(caption, at * 1000, at * 1000 + 1000)) for at in range(3))
+    _, placed = await arranged(media(), EditList(frame_for("9:16"), shots), shown, tmp_path)
+    rows = [await drawn_rows(media(), one.piece.picture, tmp_path) for one in placed]
+    (height,) = {last - first for first, last in rows}
+    assert 0.69 * CAPTION < height < 0.95 * CAPTION
 
 
 @needs_ffmpeg
