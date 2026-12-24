@@ -42,6 +42,7 @@ from salience.base.store import (
     with_a_timetable,
     with_timetable,
 )
+from salience.told import Refused
 
 T = TypeVar("T")
 Row = dict[str, Any]
@@ -257,14 +258,14 @@ class PostgresBaseStore(_Postgres):
                 (spec.content_program_id, spec.workspace_id),
             ).fetchone()
             if program is None:
-                raise ValueError("workspace or program does not exist")
+                raise Refused("workspace or program does not exist")
             try:
                 row = connection.execute(
                     f"INSERT INTO base_goals (workspace_id, spec) VALUES (%s, %s) RETURNING {_GOAL_COLUMNS}",
                     (spec.workspace_id, Jsonb(stored_spec(spec))),
                 ).fetchone()
             except psycopg.errors.ForeignKeyViolation:
-                raise ValueError("workspace or program does not exist") from None
+                raise Refused("workspace or program does not exist") from None
             return _goal(_required(row))
 
         return await self._run(work)
@@ -693,7 +694,7 @@ class PostgresBaseStore(_Postgres):
                 "SELECT workspace_id::text AS workspace_id FROM base_goals ORDER BY created_at, id LIMIT 1"
             ).fetchone()
             if goal is None:
-                raise ValueError("create a goal first")
+                raise Refused("create a goal first")
             try:
                 connection.execute(
                     "INSERT INTO base_members (workspace_id, name, token_sha256) VALUES (%s, %s, %s)",

@@ -147,6 +147,7 @@ class VideoFileView(_View):
     seconds: float
     made_at: str
     has_captions: bool
+    picture_sha256: str | None = None  # what is shown before it plays
     credits: list[str] = Field(default_factory=list)
     notes: list[str] = Field(default_factory=list)
     checks: list[dict[str, Any]] = Field(default_factory=list)

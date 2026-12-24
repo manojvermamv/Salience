@@ -166,12 +166,14 @@ def test_the_finished_file_gives_a_picture_of_its_first_shot(finished: World, mo
         path = await finished.step.kept_file(sha256)
         assert path.read_bytes()[:3] == b"\xff\xd8\xff" and ffprobe(path, "stream=width,height") == ["1080", "1080"]
 
-        async def broken(*_: Any, **__: Any) -> None:
-            raise EditFailed("The disk is full.")
+        # A video is finished all the same without one, whatever goes wrong.
+        for error in (EditFailed("The disk is full."), ValueError("x"), RuntimeError("x"), KeyError("x")):
 
-        # A video is finished all the same without one.
-        monkeypatch.setattr(video_steps, "still_of", broken)
-        assert await picture_for(finished.step, render) is None
+            async def broken(*_: Any, fault: Exception = error, **__: Any) -> None:
+                raise fault
+
+            monkeypatch.setattr(video_steps, "still_of", broken)
+            assert await picture_for(finished.step, render) is None
 
     asyncio.run(look())
 

@@ -328,6 +328,9 @@ class Posting:
         )
         if any(post.get("has_picture") for post in posts):
             subject["picture_sha256"] = cycle.data["picture_sha256"]
+            subject["to_see_the_picture"] = (
+                f"content base video save {video.production_id} --file {material.render.file_sha256} --to video.mp4"
+            )
         return subject
 
     async def _over_and_done(self, cycle: Cycle) -> dict[str, Row]:
@@ -421,10 +424,16 @@ class Posting:
             captions = (
                 await asyncio.to_thread(files.path, render.captions_sha256) if render.captions_sha256 else None
             )
-            still = cycle.data.get("picture_sha256")
-            picture = await asyncio.to_thread(files.path, still) if still else None
         except FileTrouble as trouble:
             raise CannotPost(f"{trouble} Change the video to have it made again.") from None
+        still = cycle.data.get("picture_sha256")
+        picture = None
+        if still:
+            try:
+                picture = await asyncio.to_thread(files.path, still)
+            except FileTrouble:
+                # The video is as good without it. It is another post then, so it is asked about as one.
+                logger.warning("the picture of cycle %s is lost, so its posts go without one", cycle.cycle_id)
         takes = {take.take_id: take for take in await self._studio.videos.takes(video.production_id)}
         used = [takes.get(take_id) for take_id in render.takes.values()]
         spec = goal.spec
@@ -486,9 +495,16 @@ class Posting:
         place = self.places[wish.place_id]
         for sources in range(len(material.sources), -1, -1):
             post = _post(wish, place, video, material, sources)
-            if post_digest(post) == view["post_sha256"]:
-                if _view(wish, place, post, view["account"]) == view:
-                    return post
+            # What was shown before a place was told of the captions in the picture is still the same post.
+            for told in dict.fromkeys((post.captions_in_picture, None)):
+                one = post.model_copy(update={"captions_in_picture": told})
+                if post_digest(one) != view["post_sha256"]:
+                    continue
+                made = _view(wish, place, one, view["account"])
+                if "has_picture" not in view:
+                    made.pop("has_picture", None)
+                if made == view:
+                    return one
         raise NotAsAllowed
 
     async def _planned(
@@ -625,6 +641,6 @@ def _view(wish: PlaceWish, place: Place, post: Post, account: str) -> PostView:
         outside=place.card.outside,
         post_sha256=post_digest(post),
     )
-    if post.picture is not None:
-        view["has_picture"] = True
+    if place.card.takes_picture:
+        view["has_picture"] = post.picture is not None
     return view

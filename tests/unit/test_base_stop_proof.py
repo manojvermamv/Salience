@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -147,3 +148,21 @@ async def test_a_status_that_cannot_read_the_takes_is_not_quiet(monkeypatch: Any
     await env.panic.stop_all(WS, OWNER, "Enough")
     status = await env.panic.status(WS)
     assert status.all_quiet is False and "could not be read" in status.work[0].says
+
+
+@pytest.mark.asyncio
+async def test_a_run_whose_cycle_was_over_before_is_asked_too() -> None:
+    env = Plain()
+    env.pipeline.stall.add("research")
+    env.pipeline.slow_cancel = True
+    cycle = await env.start()
+    await env.store.save_cycle(replace(await env.store.get_cycle(cycle.cycle_id), state="failed"), [])
+    (before,) = (await env.panic.status(WS)).work
+    assert before.state == "cannot_stop" and "this goes on although its cycle is over" in before.says
+    (asked,) = (await env.panic.stop_all(WS, OWNER, "Enough")).work
+    assert asked.state == "asked" and "asked to stop just now. It has not said yet that it stopped." in asked.says
+    env.clock.forward(minutes=11)
+    (late,) = (await env.panic.status(WS)).work
+    assert late.state == "cannot_stop" and "asked to stop 11 minutes ago" in late.says and "Stop it again" in late.says
+    (again,) = (await env.panic.stop_all(WS, OWNER, "Enough")).work
+    assert again.state == "cannot_stop"  # it was told so before, and did not stop

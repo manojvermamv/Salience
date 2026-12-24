@@ -513,3 +513,12 @@ def test_a_finished_video_is_taken_as_it_is_with_a_reason(capsys: pytest.Capture
     with pytest.raises(SystemExit):
         _run(["video", "accept", "v1", "--reason", "I see it."], client)
     assert "no finished file yet" in capsys.readouterr().err and len(sent) == 1
+
+
+def test_a_file_that_is_not_there_is_named(tmp_path: Path, monkeypatch, capsys) -> None:
+    monkeypatch.setenv("CONTROL_PLANE_TOKEN", "tok")
+    gone = tmp_path / "gone.json"
+    with pytest.raises(SystemExit):
+        cli.main(["base", "run", *GOAL_FLAGS, "--publish-json", str(gone)])
+    err = capsys.readouterr().err
+    assert f"cannot use publish JSON: {gone}: No such file or directory" in err and "Errno" not in err

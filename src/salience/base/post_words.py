@@ -185,8 +185,15 @@ def asks(subject: PostSubject) -> str:
         + ("" if post["send_at"] == AT_ONCE else f", a{post['send_at'][1:].removesuffix(' after the yes.')}")
         for post in subject["posts"]
     ]
-    with_picture = [in_a_sentence(post["name"]) for post in subject["posts"] if post.get("has_picture")]
-    picture = f" On {listed(with_picture)} a picture from its first shot is shown before it plays." if with_picture else ""
+    names = {has: [in_a_sentence(post["name"]) for post in subject["posts"] if post.get("has_picture") is has] for has in (True, False)}
+    picture = ""
+    if names[True]:
+        picture = (
+            f" On {listed(names[True])} a picture from its first shot is shown before it plays. To see it: "
+            "`content base video save` writes it beside the video."
+        )
+    if names[False]:
+        picture += f" No picture goes with it, so {listed(names[False])} may show none before it plays."
     already = " ".join(["", *subject["already_there"]])
     return f"Allow “{subject['title']}” to be posted: {'; '.join(where)}.{picture}{already}"
 

@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from types import MappingProxyType
 from typing import Any
 
 from salience.studio.inspect import notes, why_not_ready
@@ -22,8 +23,13 @@ from salience.studio.production import (
 from salience.studio.shoot import may_be_taken
 from salience.studio.store import StudioStore
 
+_NONE: Mapping[str, str] = MappingProxyType({})
 
-async def video_view(store: StudioStore, production_id: str) -> dict[str, Any]:
+
+async def video_view(
+    store: StudioStore, production_id: str, pictures: Mapping[str, str] = _NONE
+) -> dict[str, Any]:
+    """`pictures`: what is shown before it plays, by the finished file that it was made of."""
     video = await store.get(production_id)
     takes, renders = await store.takes(production_id), await store.renders(production_id)
     changes = await store.changes(production_id)
@@ -68,7 +74,7 @@ async def video_view(store: StudioStore, production_id: str) -> dict[str, Any]:
         "other_takes": [_take(take, counts=False) for take in takes if take.part not in known],
         "spent_micros": spent_micros(takes),
         "may_be_taken": may_be_taken(video, takes),
-        "file": _file(video, renders[-1], changes) if renders else None,
+        "file": {**_file(video, renders[-1], changes), "picture_sha256": pictures.get(renders[-1].file_sha256)} if renders else None,
         "earlier_files": [
             {
                 "file_sha256": render.file_sha256,
@@ -78,6 +84,7 @@ async def video_view(store: StudioStore, production_id: str) -> dict[str, Any]:
                 "is_ready": why_not_ready(video, render.checks) is None,
                 "why_not": why_not_ready(video, render.checks),
                 "has_captions": render.captions_sha256 is not None,
+                "picture_sha256": pictures.get(render.file_sha256),
                 "notes": notes(video, render.checks),
             }
             for render in renders[:-1]

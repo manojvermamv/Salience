@@ -699,3 +699,37 @@ def test_a_lost_connection_while_saving_leaves_no_half_file(tmp_path: Path) -> N
     with pytest.raises(BaseApiError, match="Could not reach"):
         BaseClient("http://127.0.0.1:9", "t").save_video_file("x", out, sha256="a" * 64)
     assert list(tmp_path.iterdir()) == []
+
+
+def test_the_picture_can_be_looked_at_and_is_saved_beside_the_video(here: Here, run: Any, tmp_path: Path) -> None:
+    async def made_file() -> tuple[str, dict[str, Any]]:
+        return file, {}
+
+    jpeg = b"\xff\xd8\xff\xe0 a picture"
+    file, picture = here.keep(MP4), here.keep(jpeg, "p")
+    here.pipeline.made_file = made_file  # type: ignore[method-assign]
+    here.pipeline.picture_sha256 = picture
+    cycle = here.run()
+    video_id = cycle["outputs"]["production_id"]
+    assert here.video(cycle)["file"]["picture_sha256"] == picture
+    shown = here.http.get(f"/v1/base/videos/{video_id}/file", params={"sha256": picture})
+    assert (shown.status_code, shown.content, shown.headers["content-type"]) == (200, jpeg, "image/jpeg")
+    out = tmp_path / "robots.mp4"
+    assert str(tmp_path / "robots.jpg") in run("video", "save", video_id, "--to", out)["saved"]
+    assert (tmp_path / "robots.jpg").read_bytes() == jpeg and out.read_bytes() == MP4
+    # It belongs to this video alone.
+    here.pipeline.picture_sha256 = None
+    other = here.run()
+    assert here.video(other)["file"]["picture_sha256"] is None
+    path = f"/v1/base/videos/{other['outputs']['production_id']}/file"
+    assert here.http.get(path, params={"sha256": picture}).status_code == 404
+
+
+def test_an_error_that_is_not_ours_tells_nothing_of_itself(here: Here, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def broken(*_: Any) -> Any:
+        raise ValueError("invalid literal: 'sk-ABC'")
+
+    monkeypatch.setattr(here.videos, "get", broken)
+    said = here.http.get("/v1/base/videos/0b6ee1f4-6f3b-4a5e-9d4e-3a3c8b7f2d10")
+    assert said.status_code == 422 and "sk-ABC" not in said.text
+    assert "stopped with an error. It is in the log at" in said.json()["detail"]

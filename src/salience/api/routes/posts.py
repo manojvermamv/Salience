@@ -16,6 +16,7 @@ from salience.base.post_view import learned_view, places_view, post_view
 from salience.base.posting import Posting
 from salience.base.store import Conflict
 from salience.posting.ledger import InTheWay, Row, State
+from salience.told import Refused
 
 router = APIRouter(prefix="/v1/base", tags=["base"])
 
@@ -154,9 +155,9 @@ async def settle(
     posting = _posting(request)
     row = await posting.ledger.get(_id(post_id))
     if body.there and not body.address:
-        raise ValueError("Give the address of the post, as you see it there.")
+        raise Refused("Give the address of the post, as you see it there.")
     if not body.there and body.address:
-        raise ValueError("A post that is not there has no address.")
+        raise Refused("A post that is not there has no address.")
     _require_open_question(row, body.asked_about)
 
     async def answer() -> None:

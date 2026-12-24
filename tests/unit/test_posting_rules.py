@@ -174,8 +174,8 @@ def test_a_limit_of_the_wrong_kind_is_an_error_and_not_passed_over() -> None:
 
 def test_where_the_captions_are_belongs_to_the_yes_and_older_posts_keep_theirs(tmp_path: Path) -> None:
     post = make_post(tmp_path)
-    in_picture = post.model_copy(update={"captions_in_picture": True})
-    assert post_digest(post) != post_digest(in_picture)
+    told = [post.model_copy(update={"captions_in_picture": one}) for one in (None, False, True)]
+    assert post.captions_in_picture is None and len({post_digest(one) for one in told}) == 3
     # As a post was named before this was told of it.
     before = post.model_dump(mode="json", exclude={"video", "captions", "picture", "captions_in_picture"})
     before |= {"captions": None, "picture": None}

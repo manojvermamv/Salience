@@ -32,6 +32,7 @@ from salience.studio.shoot import may_be_taken
 from salience.studio.pulse import NothingMoved, Pulse, watched
 from salience.studio.store import CannotRead
 from salience.studio.voices import has_all_voices, laid_out
+from salience.told import kind_and_place
 from salience.workflows.persistence import CanonicalJobStore, CanonicalRun
 from salience.workflows.video import (
     ASKS,
@@ -407,8 +408,8 @@ async def picture_for(step: Step, render: Render) -> str | None:
                 file = await step.kept_file(render.file_sha256)
                 picture = await still_of(step.media, file, folder, until=until)
                 return await step.bench.files.keep(picture) if picture is not None else None
-    except (EditFailed, FileTrouble, OSError) as error:
-        logger.warning("a video has no picture, because making it stopped with %s", type(error).__name__)
+    except Exception as error:
+        logger.warning("a video has no picture, because making it stopped with %s", kind_and_place(error))
         return None
 
 

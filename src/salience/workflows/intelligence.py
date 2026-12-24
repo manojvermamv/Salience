@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-import re
+import logging
 from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -29,7 +29,7 @@ from temporalio.exceptions import (
     is_cancelled_exception,
 )
 from temporalio.exceptions import TimeoutError as StageTimeoutError, TimeoutType
-from temporalio.worker import Worker
+from temporalio.worker import ActivityInboundInterceptor, ExecuteActivityInput, Interceptor, Worker
 
 from salience.agents.execution import AgentInvocation, AgentService
 from salience.intelligence.contracts import FetchInput, OpportunityInput, SignalInput, SourceInput
@@ -50,7 +50,8 @@ from salience.intelligence.scoring import OpportunityRanker
 from salience.intelligence.video_intent import VideoIntent
 from salience.intelligence.signals import CanonicalSignal, SignalDeduplicator, SignalSupport, normalize_fetched_source
 from salience.research.claim_words import words_of
-from salience.research.contracts import FetchedSource, feed_failure_code, without_url_secrets
+from salience.research.contracts import FetchedSource, feed_failure_code
+from salience.told import Refused, chain, kind_and_place, ours, stopped
 from salience.workflows.persistence import CanonicalJobStore, CanonicalRun
 
 with workflow.unsafe.imports_passed_through():
@@ -81,6 +82,8 @@ FETCH_HEARTBEAT_SECONDS = 3
 HEARTBEAT_THROTTLE = timedelta(seconds=FETCH_HEARTBEAT_SECONDS)
 # Reading the articles and comparing what they say ends by itself before this.
 PROVE_TIMEOUT_SECONDS = 360
+logger = logging.getLogger(__name__)
+
 TOOK_TOO_LONG = "it took too long"
 STOPPED_RESPONDING = "its worker stopped responding"
 # What Temporal's SDK gives as the message of a failure that had none.
@@ -441,7 +444,7 @@ class IntelligenceActivities:
         if not payload["opportunities"]:
             if "video_intent" in payload:
                 return {**payload, "denial_reason": "video_research_no_opportunities"}
-            raise RuntimeError("research produced no ranked opportunity")
+            raise Refused("Nothing that the research found is fit to make something of.")
         selected = await self._selected_opportunity(run, payload)
         queue_id = await self._state.repository.record_queue_entry(
             workspace_id=str(run.workspace_id),
@@ -1055,6 +1058,7 @@ def build_intelligence_worker(
         client,
         task_queue=task_queue,
         max_heartbeat_throttle_interval=HEARTBEAT_THROTTLE,
+        interceptors=[PlainFailures()],
         workflows=[IntelligenceLoopWorkflow],
         activities=[
             activities.fetch,
@@ -1246,42 +1250,59 @@ def _result_payload(result: IntelligenceLoopResult) -> dict[str, object]:
     }
 
 
-# How the system, HTTP and the database name a connection that failed.
-_OUT_OF_REACH = frozenset(
-    "ConnectionError ConnectionRefusedError ConnectionResetError ConnectionAbortedError BrokenPipeError gaierror "
-    "SSLError SSLCertVerificationError ConnectError ReadError WriteError CloseError ProxyError RemoteProtocolError "
-    "ConnectTimeout ReadTimeout WriteTimeout PoolTimeout OperationalError InterfaceError RPCError".split()
-)
-_FROM_THE_SYSTEM = re.compile(r"\[Errno -?\d+\]")
-
-
 def _failure_reason(error: BaseException) -> str:
-    """Why a stage failed, to follow "did not finish:". A stage Temporal gave up waiting for took too long, unless
-    it was the heartbeats that stopped: then its worker is gone or stuck, however little time had passed.
-    Otherwise the failure's own words: the innermost application error with a message (the exception an activity
-    raised, or what it wrapped). Without words, a time limit of the activity's own that ran out took too long.
+    """Why a stage failed, for a person. A stage Temporal gave up waiting for took too long, unless it was the heartbeats
+    that stopped: then its worker is gone or stuck, however little time had passed.
 
-    What the system or a library says in its own words is not for a person. The worker's log has it."""
-    reason, raised_as = "", ""
-    raised_types: list[str] = []
+    Otherwise it is what `PlainFailures` made of what the stage raised. A failure that came past it, as from an older
+    worker, says nothing of its own."""
     cause: BaseException | None = error
+    raised: list[str | None] = []
     while cause is not None:
         if isinstance(cause, StageTimeoutError):
             return STOPPED_RESPONDING if cause.type == TimeoutType.HEARTBEAT else TOOK_TOO_LONG
         if isinstance(cause, ApplicationError):
-            if cause.message != _NO_MESSAGE:
-                reason = cause.message or reason
-                raised_as = (cause.type if cause.message else raised_as) or ""
-            if cause.type:
-                raised_types.append(cause.type)
+            if tuple(cause.details) == (_TOLD,):
+                return cause.message
+            raised.append(cause.type)
         cause = cause.__cause__
-    if not reason and "TimeoutError" in raised_types:
-        return TOOK_TOO_LONG
-    if (raised_as if reason else (raised_types or [""])[-1]) in _OUT_OF_REACH:
-        return "something that it needs could not be reached"
-    if _FROM_THE_SYSTEM.search(reason):
-        return "a file that it needs could not be used"
-    return without_url_secrets(reason) or "it met an error of its own"
+    return TOOK_TOO_LONG if "TimeoutError" in raised else "The research step stopped with an error. It is in the worker's log."
+
+
+_TOLD = "written for a person"
+
+
+class PlainFailures(Interceptor):
+    """Every failure of a research step leaves the worker as words for a person. The kind stays, since what is not tried
+    again goes by it. What the error said itself goes nowhere, not even into Temporal's history or the log."""
+
+    def intercept_activity(self, next: ActivityInboundInterceptor) -> ActivityInboundInterceptor:
+        return _PlainFailure(next)
+
+
+class _PlainFailure(ActivityInboundInterceptor):
+    async def execute_activity(self, input: ExecuteActivityInput) -> Any:
+        try:
+            return await self.next.execute_activity(input)
+        except ApplicationError:
+            raise
+        except Exception as error:
+            _, _, name = activity.info().activity_type.partition("salience.intelligence.")
+            if not name:
+                raise
+            told = _as_told(error, name)
+        raise told
+
+
+def _as_told(error: Exception, name: str) -> ApplicationError:
+    written = ours(error)
+    if written is not None:
+        logger.warning("%s ended: %s", name, kind_and_place(error))
+        return ApplicationError(str(written), _TOLD, type=type(written).__name__)
+    says = stopped("research step", error, logger.getChild(name))
+    if any(isinstance(one, TimeoutError) for one in chain(error)):
+        says = TOOK_TOO_LONG
+    return ApplicationError(says, _TOLD, type=type(error).__name__)
 
 
 def _failure_code(error: BaseException) -> str | None:

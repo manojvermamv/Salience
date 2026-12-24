@@ -24,6 +24,7 @@ from salience.research.contracts import (
     ResearchFinding,
     SourceFetchError,
     SourceFetchRequest,
+    SourceOutOfReach,
     VideoResearchRequest,
     without_url_secrets,
 )
@@ -180,7 +181,7 @@ class ConfiguredRssResearchConnector:
                 except (SourceFetchError, httpx.HTTPError, NetworkScopeDenied) as error:
                     # One URL that cannot be read (refused, unreachable, or redirected off the list) is one failed
                     # source; the others are still read.
-                    out_of_reach |= isinstance(error, FeedsUnreachable | httpx.HTTPError)
+                    out_of_reach |= isinstance(error, SourceOutOfReach | httpx.HTTPError)
                     told.append(self._told(url, error))
                     failures.append((without_url_secrets(url), without_url_secrets(str(error)) or type(error).__name__))
                     continue

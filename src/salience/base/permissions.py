@@ -20,6 +20,7 @@ from salience.base.contracts import Goal, GoalSpec
 from salience.base.record import Note
 from salience.base.store import InMemoryBaseStore, NotFound, utcnow
 from salience.base.timetable import dollars, in_utc
+from salience.told import Refused
 
 PermittedGate = Literal["create", "publish"]
 BY_PERMISSION = "allowed ahead by owner"  # who decided a request that a permission answered
@@ -186,23 +187,23 @@ def new_permission(
     """A permission as it may be given, whatever it is kept in. Raises ValueError with a sentence."""
     until, given_at = in_utc(until), in_utc(given_at)
     if gate not in _STEP:
-        raise ValueError("Only making a video and publishing can be allowed ahead of time.")
+        raise Refused("Only making a video and publishing can be allowed ahead of time.")
     if uses < 1:
-        raise ValueError("Say how many times this is allowed, at least once.")
+        raise Refused("Say how many times this is allowed, at least once.")
     if uses > _MOST_USES:
-        raise ValueError(f"This can be allowed {_MOST_USES:,} times at most.")
+        raise Refused(f"This can be allowed {_MOST_USES:,} times at most.")
     if most_micros < 0:
-        raise ValueError("The most that this may cost cannot be below zero.")
+        raise Refused("The most that this may cost cannot be below zero.")
     if most_micros > _MOST_MICROS:
-        raise ValueError("The most that this may cost is more than can be kept.")
+        raise Refused("The most that this may cost is more than can be kept.")
     if until <= given_at:
-        raise ValueError("The end of the time for which this is allowed has to lie ahead.")
+        raise Refused("The end of the time for which this is allowed has to lie ahead.")
     if until > given_at + LONGEST:
-        raise ValueError(f"This can be allowed for {LONGEST.days} days at most.")
+        raise Refused(f"This can be allowed for {LONGEST.days} days at most.")
     if gate == "publish" and (not places or not all(place.strip() for place in places)):
-        raise ValueError("Name the places where may be published.")
+        raise Refused("Name the places where may be published.")
     if gate == "create" and places:
-        raise ValueError("Places are only named for publishing.")
+        raise Refused("Places are only named for publishing.")
     return Permission(
         permission_id=str(uuid4()),
         goal_id=goal_id,
@@ -275,7 +276,7 @@ class PermissionStore(Protocol):
 
 def require_started(goal: Goal) -> None:
     if goal.stopped:
-        raise ValueError("This goal is stopped. Start it again before you allow something ahead of time.")
+        raise Refused("This goal is stopped. Start it again before you allow something ahead of time.")
 
 
 def ended_sentence(gates: Sequence[str]) -> str:

@@ -11,7 +11,7 @@ from temporalio.worker import Replayer, Worker
 
 from salience.agents.fixtures import fixture_agent_service
 from salience.intelligence.repository import IntelligenceRepository
-from salience.research.contracts import ResearchFinding, SourceFetchError, VideoResearchRequest
+from salience.research.contracts import ResearchFinding, FeedsNotUsable, VideoResearchRequest
 from salience.workflows.intelligence import (
     INTELLIGENCE_WORKFLOW_TYPE,
     IntelligenceLoopRequest,
@@ -88,17 +88,17 @@ async def test_niche_to_selected_content_brief_has_complete_lineage() -> None:
     assert result.research_plan_status is None
 
 
-REFUSED = "source request failed with HTTP 403"
+REFUSED = "The news source feeds.example answered with an error (HTTP 403)."
 
 
 class _RefusingSource:
     """A research source whose every request is refused, as a feed that answers 403 is."""
 
     async def research(self, niche: str) -> list[ResearchFinding]:
-        raise SourceFetchError(REFUSED)
+        raise FeedsNotUsable(REFUSED)
 
     async def research_video(self, request: VideoResearchRequest) -> list[ResearchFinding]:
-        raise SourceFetchError(REFUSED)
+        raise FeedsNotUsable(REFUSED)
 
 
 @pytest.mark.asyncio
@@ -148,7 +148,7 @@ async def test_research_run_whose_fetch_fails_is_recorded_failed_with_its_cause(
     assert (result.state, result.denial_reason) == ("failed", REFUSED)
     snapshot = await store.job_snapshot(str(run.job_id))
     assert snapshot is not None
-    assert (snapshot.state, snapshot.output_payload) == ("failed", {"denial_reason": REFUSED})
+    assert (snapshot.state, snapshot.output_payload) == ("failed", {"denial_reason": REFUSED, "failure_code": "feeds_not_usable"})
     await Replayer(workflows=[IntelligenceLoopWorkflow]).replay_workflow(await handle.fetch_history())
 
 
@@ -200,7 +200,7 @@ class _ResearchBeforeFailuresWereRecorded:
 
 @activity.defn(name="salience.intelligence.fetch")
 async def _refused_fetch(request: IntelligenceLoopRequest) -> dict[str, Any]:
-    raise SourceFetchError(REFUSED)
+    raise FeedsNotUsable(REFUSED)
 
 
 @pytest.mark.asyncio

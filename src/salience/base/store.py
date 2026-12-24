@@ -25,6 +25,7 @@ from salience.base.holds import is_due
 from salience.base.payloads import ClaimRecord, Detail, Subject, proof_of
 from salience.base.timetable import dollars
 from salience.base.record import InMemoryRecord, Note, of_decision, of_goal_stop
+from salience.told import ForAPerson, Refused
 
 
 def _copy_approval(approval: Approval) -> Approval:
@@ -35,7 +36,7 @@ def utcnow() -> datetime:
     return datetime.now(UTC)
 
 
-class Conflict(Exception):
+class Conflict(ForAPerson):
     pass
 
 
@@ -43,7 +44,7 @@ class NotFound(KeyError):
     pass
 
 
-class CycleLimitReached(ValueError):
+class CycleLimitReached(ForAPerson, ValueError):
     def __init__(self) -> None:
         super().__init__("This goal has used all its cycles.")
 
@@ -104,7 +105,7 @@ def timetable_says(spec: GoalSpec) -> str:
 
 def with_a_timetable(goal: Goal) -> Goal:
     if goal.spec.every is None:
-        raise ValueError("This goal has no timetable. Give it one with `content base goal every`.")
+        raise Refused("This goal has no timetable. Give it one with `content base goal every`.")
     return goal
 
 

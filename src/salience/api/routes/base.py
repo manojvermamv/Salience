@@ -9,7 +9,7 @@ from typing import Annotated, Any, Literal, ParamSpec, TypeVar
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from pydantic import BaseModel, ConfigDict, StringConstraints
+from pydantic import BaseModel, ConfigDict, StringConstraints, ValidationError
 
 from salience.base.contracts import (
     Actor,
@@ -29,6 +29,7 @@ from salience.base.permissions import ended_sentence
 from salience.base.policy import last_stage
 from salience.base.runtime import BaseRuntime
 from salience.base.store import Conflict, NotFound, timetable_says
+from salience.told import Refused, stopped, words_of
 
 router = APIRouter(prefix="/v1/base", tags=["base"])
 logger = logging.getLogger("salience.api.base")
@@ -79,11 +80,18 @@ def _errors(handler: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable[R]]:
         except Conflict as error:
             raise HTTPException(status.HTTP_409_CONFLICT, str(error)) from error
         except PermissionError as error:
-            raise HTTPException(status.HTTP_403_FORBIDDEN, str(error)) from error
-        except ValueError as error:  # includes pydantic ValidationError
-            raise HTTPException(422, str(error)) from error
+            raise HTTPException(status.HTTP_403_FORBIDDEN, _said(error)) from error
+        except ValueError as error:
+            raise HTTPException(422, _said(error)) from error
 
     return wrapper
+
+
+def _said(error: Exception) -> str:
+    """What the answer says of an error: its own words only when they are ours, or what does not fit in what was sent."""
+    if isinstance(error, ValidationError):
+        return " ".join(f"{'.'.join(map(str, one['loc'])) or 'It'}: {one['msg']}." for one in error.errors())
+    return words_of(error) or stopped("request", error, logger)
 
 
 def _id(value: str) -> str:
@@ -149,7 +157,7 @@ def _check_goal(runtime: BaseRuntime, spec: GoalSpec) -> None:
     if spec.places and runtime.posting is not None and last_stage(spec.mode) == "publication":
         problems = runtime.posting.expected_problems(Goal(goal_id="", spec=spec, stopped=False, revision=0))
         if problems is not None:
-            raise ValueError(str(problems))
+            raise Refused(str(problems))
 
 
 def _goal_view(goal: Goal) -> dict[str, Any]:
@@ -403,7 +411,7 @@ async def decide(approval_id: str, body: DecisionRequest, request: Request, who:
 async def create_reviewer(body: ReviewerRequest, request: Request, _: Actor = Depends(owner_only)) -> dict[str, Any]:
     name = body.name.strip()
     if not name:
-        raise ValueError("A reviewer name is required.")
+        raise Refused("A reviewer name is required.")
     token = secrets.token_urlsafe(32)
     await _runtime(request).store.add_member(name, hashlib.sha256(token.encode()).hexdigest())
     return {"name": name, "token": token}

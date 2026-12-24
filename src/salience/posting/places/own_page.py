@@ -70,7 +70,7 @@ class Page(BaseModel):
     size: int  # of the video, in bytes
     aspect: Aspect
     captions: bool
-    captions_in_picture: bool = False  # so they are offered, and not shown a second time by themselves
+    captions_in_picture: bool | None = None  # None: from before this was told
     picture: bool
     posted_at: datetime
     address: str = ""  # the public address that it was allowed for; empty when it was for this computer

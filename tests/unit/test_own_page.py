@@ -311,9 +311,9 @@ async def test_files_a_browser_could_not_use_are_problems(place: OwnPage, tmp_pa
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("in_picture", [True, False])
+@pytest.mark.parametrize("in_picture", [True, False, None])
 async def test_captions_that_are_in_the_picture_are_offered_but_not_shown_twice(
-    place: OwnPage, folder: Path, tmp_path: Path, in_picture: bool
+    place: OwnPage, folder: Path, tmp_path: Path, in_picture: bool | None
 ) -> None:
     words = tmp_path / "words.vtt"
     words.write_text("WEBVTT\n")
@@ -321,7 +321,8 @@ async def test_captions_that_are_in_the_picture_are_offered_but_not_shown_twice(
     async with browser(folder) as client:
         page = (await client.get(path)).text
     track = re.search(r"<track [^>]*>", page)
-    assert track is not None and (" default" in track[0]) is not in_picture
+    # Nothing was told by older posts. Every video that is posted here was made by the studio, with its captions lettered.
+    assert track is not None and (" default" in track[0]) is (in_picture is False)
 
 
 @pytest.mark.asyncio
@@ -341,7 +342,7 @@ async def test_numbers_of_a_page_nobody_watched(place: OwnPage, tmp_path: Path) 
 async def test_the_page_has_everything_and_works_without_scripts(
     place: OwnPage, folder: Path, tmp_path: Path
 ) -> None:
-    path = await put(place, tmp_path)
+    path = await put(place, tmp_path, captions_in_picture=False)
     async with browser(folder) as client:
         page = await client.get(path)
         slug = path.rsplit("/", 1)[1]

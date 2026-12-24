@@ -14,6 +14,8 @@ from functools import cache
 from typing import Literal
 from zoneinfo import ZoneInfo, available_timezones
 
+from salience.told import Refused
+
 _EVERY = re.compile(r"([1-9][0-9]{0,2})([hd])")
 _AT = re.compile(r"([01][0-9]|2[0-3]):[0-5][0-9]")
 _MOST = {"h": 720, "d": 31}
@@ -43,11 +45,11 @@ class Timetable:
     def __post_init__(self) -> None:
         found = _EVERY.fullmatch(self.every)
         if found is None or int(found[1]) > _MOST[found[2]]:
-            raise ValueError("Say how often as a number of hours or days: 1h to 720h or 1d to 31d.")
+            raise Refused("Say how often as a number of hours or days: 1h to 720h or 1d to 31d.")
         if self.at is not None and _AT.fullmatch(self.at) is None:
-            raise ValueError("Give the time of day as hours and minutes, such as 09:00.")
+            raise Refused("Give the time of day as hours and minutes, such as 09:00.")
         if self.at is not None and found[2] != "d":
-            raise ValueError("A time of day goes only with days, not with hours.")
+            raise Refused("A time of day goes only with days, not with hours.")
         _zone(self.time_zone)
 
     @property
@@ -197,7 +199,7 @@ def should_pause(results: Sequence[StartResult]) -> bool:
 def in_utc(moment: datetime) -> datetime:
     """The same moment in UTC, because hours added in a local time are wrong on days when the clocks change."""
     if moment.utcoffset() is None:
-        raise ValueError("A moment needs a time zone.")
+        raise Refused("A moment needs a time zone.")
     return moment.astimezone(UTC)
 
 
@@ -205,7 +207,7 @@ def in_utc(moment: datetime) -> datetime:
 def _zone(name: str) -> ZoneInfo:
     # Asked by its exact name: this computer's files may also answer to names that another computer does not know.
     if name not in available_timezones() or name == "Factory":
-        raise ValueError("Give a time zone by its name, such as Europe/Berlin.")
+        raise Refused("Give a time zone by its name, such as Europe/Berlin.")
     return ZoneInfo(name)
 
 

@@ -27,6 +27,7 @@ from salience.base.payloads import (
 )
 from salience.base.timetable import dollars
 from salience.studio.production import Change, ChangeRecord, Opening, Production, Shot, VideoSettings
+from salience.told import Refused
 
 NO_TOOLS_ANY_MORE = (
     "This installation has no tools to make videos any more. Set them up and start it again, and the cycle goes on by "
@@ -80,7 +81,7 @@ def ordered(
     video."""
     spec = goal.spec
     if spec.video_intent is None:
-        raise ValueError("only a goal with a video intent orders a video")
+        raise Refused("only a goal with a video intent orders a video")
     return Production(
         production_id=production_id_of(cycle.cycle_id),
         workspace_id=spec.workspace_id,

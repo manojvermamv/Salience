@@ -8,7 +8,7 @@ from urllib.parse import urljoin, urlparse
 import httpx
 
 from salience.research.contracts import (
-    FeedsUnreachable,
+    SourceOutOfReach,
     NetworkScopeDenied,
     SourceFetchError,
     SourceFetchRequest,
@@ -66,7 +66,7 @@ async def bounded_get(
             )
         if response.is_error:
             passes = response.status_code >= 500 or response.status_code in (408, 429)
-            failure = FeedsUnreachable if passes else SourceFetchError
+            failure = SourceOutOfReach if passes else SourceFetchError
             raise failure(
                 f"source request failed with HTTP {response.status_code}",
                 says=f"answered with an error (HTTP {response.status_code})",

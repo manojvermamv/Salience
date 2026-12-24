@@ -48,6 +48,7 @@ from salience.intelligence.checked_brief import (
 )
 from salience.intelligence.repository import IntelligenceRepository
 from salience.publication.repository import PublicationRepository
+from salience.told import NotAllowed, Refused
 
 
 @dataclass(frozen=True)
@@ -308,7 +309,7 @@ def _research_brief_and_claims(
         raise KeyError(research_job_id)
     claim_ids = research_claim_ids(run.output)
     if claim_ids is None:
-        raise ValueError(PRE_UPDATE_RESEARCH)
+        raise Refused(PRE_UPDATE_RESEARCH)
     brief_id = run.output.get("content_brief_id")
     if not brief_id:
         raise CheckedBriefUnavailable("The research run wrote no brief.")
@@ -569,7 +570,7 @@ class InMemoryControlPlane:
         max_variants: int = 1,
     ) -> ControlCreativeRun:
         if not dry_run and budget_id is None:
-            raise ValueError("non-dry creative runs require a budget identity")
+            raise Refused("non-dry creative runs require a budget identity")
         if not any(
             program.content_program_id == content_program_id and program.workspace_id == workspace_id
             for program in self._content_programs.values()
@@ -813,7 +814,7 @@ class TemporalControlPlane:
 
     async def start_dummy(self, *, dry_run: bool, idempotency_key: str) -> ControlJob:
         if not dry_run:
-            raise PermissionError("non-dry-run jobs require an explicit policy adapter")
+            raise NotAllowed("non-dry-run jobs require an explicit policy adapter")
         existing = await self._store.job_by_idempotency_key(idempotency_key)
         if existing is not None:
             return ControlJob(
@@ -856,7 +857,7 @@ class TemporalControlPlane:
         video_intent: dict[str, object] | None = None,
     ) -> ControlIntelligenceRun:
         if not dry_run:
-            raise PermissionError("non-dry-run intelligence requires an explicit policy adapter")
+            raise NotAllowed("non-dry-run intelligence requires an explicit policy adapter")
         workflow_id = f"control-intelligence-{uuid4()}"
         run = await self._store.create_intelligence_run(
             workflow_run_id=workflow_id,
@@ -934,11 +935,11 @@ class TemporalControlPlane:
         max_variants: int = 1,
     ) -> ControlCreativeRun:
         if not dry_run and not self._creative_effects_enabled:
-            raise PermissionError(
+            raise NotAllowed(
                 "non-dry-run creative effects require an explicitly enabled worker policy"
             )
         if not dry_run and budget_id is None:
-            raise ValueError("non-dry creative runs require a budget identity")
+            raise Refused("non-dry creative runs require a budget identity")
         workflow_id = f"control-creative-{uuid4()}"
         run = await self._store.create_creative_run(
             workflow_run_id=workflow_id,

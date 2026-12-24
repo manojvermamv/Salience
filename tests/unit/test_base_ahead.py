@@ -16,7 +16,7 @@ from salience.studio.accepting import as_taken
 from salience.studio.inspect import notes, why_not_ready
 from salience.studio.production import AcceptVideo, LockShot, RedoShot
 from support.places import ScriptedPlace
-from support.posting_pipeline import OWNER, OwnPaper, PostingEnv
+from support.posting_pipeline import OWNER, OwnPaper, PostingEnv, as_before
 from support.video_pipeline import BUDGET
 
 PRICE = 600_000  # the most that the stand-in plan costs
@@ -448,3 +448,26 @@ async def test_a_video_that_was_taken_as_it_is_goes_nowhere_without_a_yes_to_tha
         assert "took it as it is: “I see it.”" in why and await env.used() == [0]
     else:
         assert not any("allowed ahead of time" in one for one in await env.summaries(cycle))
+
+
+@pytest.mark.asyncio
+async def test_a_permission_that_the_older_code_used_is_not_used_up_twice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = Env(tmp_path)
+    await env.goal("autonomous", ["paper"])
+    await env.allow("publish", "paper", uses=1)
+    with monkeypatch.context() as older:
+        as_before(older)
+
+        async def away(*_: Any, **__: Any) -> Any:
+            raise ConnectionError
+
+        older.setattr(env.posting, "plan", away)
+        with pytest.raises(ConnectionError):
+            await env.again()
+        assert await env.used() == [1]
+    (cycle,) = await env.store.list_cycles(env.goal_id)
+    for _ in range(4):
+        cycle = await env.go_on(cycle, minutes=1)
+    assert (cycle.state, await env.used()) == ("completed", [1]) and len(await env.requests(cycle)) == 1

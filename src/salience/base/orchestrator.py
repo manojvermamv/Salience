@@ -10,8 +10,6 @@ from datetime import datetime, timedelta
 from typing import Any, Literal, TypeIs, cast, get_args
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import ValidationError
-
 from salience.api.dependencies import (
     PRE_UPDATE_RESEARCH,
     ControlCreativeRun,
@@ -109,6 +107,7 @@ from salience.studio.production import (
     apply,
 )
 from salience.studio.store import CHANGED_MEANWHILE, StudioStore
+from salience.told import NotAllowed, Refused, kind_and_place, stopped, words_of
 
 logger = logging.getLogger("salience.base.orchestrator")
 
@@ -267,14 +266,6 @@ def plain_sentence(prefix: str, reason: Any) -> str:
     return f"{prefix}: {text}." if text else f"{prefix}."
 
 
-def _own_words(error: Exception) -> str:
-    """What a refusal of our own says. What the system or a check of data says in its place is for the log only."""
-    if isinstance(error, ValidationError) or getattr(error, "errno", None) is not None:
-        logger.warning("a step was refused: %s", type(error).__name__, exc_info=error)
-        return "it was given something that it cannot use"
-    return str(error)
-
-
 def _refusal_sentence(prefix: str, reason: str) -> str:
     """A refusal that is already a sentence (capitalised, ending in ".", "!" or "?") as it stands; a fragment
     after `prefix`.
@@ -403,7 +394,7 @@ class Orchestrator:
         _require_owner(actor)
         goal = await self._store.get_goal(goal_id)
         if goal.stopped:
-            raise ValueError("goal is stopped")
+            raise Refused("goal is stopped")
         return await self._store.create_cycle(goal_id, [NewEvent("cycle_started", "A new cycle started.")])
 
     async def advance(self, cycle_id: str) -> Cycle:
@@ -467,7 +458,7 @@ class Orchestrator:
             try:
                 after = await self.run_until_blocked(cycle.cycle_id)
             except Exception as error:
-                logger.exception("Advancing cycle %s failed", cycle.cycle_id)
+                logger.error("Advancing cycle %s failed: %s", cycle.cycle_id, kind_and_place(error))
                 touched += await self._count_failure(cycle.cycle_id, error)
                 continue
             self._failures.pop(cycle.cycle_id, None)
@@ -602,8 +593,16 @@ class Orchestrator:
     async def stop_left_over(self, cycle_id: str, stage: Stage, job_id: str) -> None:
         """Ask a run to stop whose cycle is over already."""
         cycle = await self._store.get_cycle(cycle_id)
-        if _has_a_run(stage) and cycle.data.get("halted_stage") != stage:
-            await self._cancel_run(stage, job_id)
+        if not _has_a_run(stage) or cycle.data.get("halted_stage") == stage:
+            return
+        if await self._cancel_run(stage, job_id) == "asked":
+            # So that it is told as asked, and for how long: asking again does not make it younger.
+            async with self._lock(cycle_id):
+                cycle = await self._store.get_cycle(cycle_id)
+                if job_id not in cycle.data.get("left_over_asked", {}):
+                    data = copy.deepcopy(cycle.data)
+                    data["left_over_asked"] = {job_id: self._clock().isoformat()}
+                    await self._store.save_cycle(replace(cycle, data=data), [])
 
     def _can_look(self, part: str | None) -> bool:
         return part is not None and (part in self._setup or part in ("studio", "places") or part.startswith("place:"))
@@ -629,7 +628,7 @@ class Orchestrator:
         async with self._lock(cycle_id):
             cycle = await self._store.get_cycle(cycle_id)
             if cycle.state != "held":
-                raise ValueError("only a held cycle can be resumed")
+                raise Refused("only a held cycle can be resumed")
             if "parked" in cycle.data:
                 # Nothing failed but the look. So nothing is begun anew, and it is none of the owner's three tries.
                 back = self._as_it_was(cycle, copy.deepcopy(cycle.data))
@@ -654,13 +653,13 @@ class Orchestrator:
                 # begins one that was booked and never began. A start that is only slow then is this very run.
                 data = ordered
             elif earlier is not None and earlier.state not in RUN_TERMINAL:
-                raise ValueError("The earlier run of this step has not stopped yet.")
+                raise Refused("The earlier run of this step has not stopped yet.")
             elif earlier is None or earlier.state != "succeeded":
                 # Retry under the next attempt. A run that succeeded meanwhile is kept for the next advance.
                 used = attempts.get(cycle.stage, 0)
                 # Asking whether a place can be used starts nothing, so it may be done as often as the owner likes.
                 if used >= MAX_RESUMES and not (has_places and cycle.stage == "publish_gate"):
-                    raise ValueError("this step has been resumed too many times")
+                    raise Refused("this step has been resumed too many times")
                 attempts[cycle.stage] = used + 1
                 if job_key:
                     data.pop(job_key, None)
@@ -799,7 +798,7 @@ class Orchestrator:
             return await self._publication(cycle, goal, data)
         except _StartFailed as failed:
             word = _STEP_WORDS[cycle.stage]
-            summary = plain_sentence(f"The {word} step could not start", failed.message)
+            summary = _refusal_sentence(f"The {word} step could not start", failed.message)
             return self._held(cycle, data, Hold("needs_owner", summary), {"reason": failed.message})
 
     async def _halt_in_flight(self, cycle: Cycle, reason: str) -> tuple[CycleData, list[NewEvent]]:
@@ -942,7 +941,7 @@ class Orchestrator:
             # A KeyError's message is the missing key, usually an id; summaries never carry ids.
             raise _StartFailed(RECORD_NOT_FOUND_REASON) from exc
         except (PermissionError, ValueError) as exc:
-            raise _StartFailed(_own_words(exc)) from exc
+            raise _StartFailed(self._why(cycle, exc)) from exc
         data[job_key] = run.job_id
         data["stage_started_at"] = self._clock().isoformat()
         return run, True
@@ -1055,7 +1054,7 @@ class Orchestrator:
             # and summaries never carry ids.
             return self._brief_refused(cycle, data, RECORD_NOT_FOUND_REASON)
         except (PermissionError, ValueError) as exc:
-            return self._brief_refused(cycle, data, _own_words(exc))
+            return self._brief_refused(cycle, data, self._why(cycle, exc))
         if not brief.claim_ids:
             # A cycle that has a video already is not ended over the heads of whoever changes it.
             cause = "needs_owner" if "production_id" in data else cause_of("brief", "no_verified_claims")
@@ -1065,6 +1064,11 @@ class Orchestrator:
         if self._videos is not None and goal.spec.video_intent is not None:
             return await self._order_video(cycle, goal, data, self._videos)
         return self._to(cycle, data, stage="create_gate", kind="stage_finished", summary=BRIEF_WRITTEN_SENTENCE)
+
+    @staticmethod
+    def _why(cycle: Cycle, error: Exception) -> str:
+        """Why a step could not start: in the error's own words only when they are ours."""
+        return words_of(error) or stopped(f"{_STEP_WORDS[cycle.stage]} step", error, logger)
 
     def _brief_refused(self, cycle: Cycle, data: CycleData, reason: str) -> Step:
         summary = _refusal_sentence("The brief step could not start", reason)
@@ -1767,7 +1771,7 @@ class Orchestrator:
                 row for row in (await self._posting.standing(goal, cycle.cycle_id)).rows if row.state == "unknown"
             ]
             if unknown:
-                raise ValueError(f"Say first whether the video is there. {unknown[0].reason or ''}".strip())
+                raise Refused(f"Say first whether the video is there. {unknown[0].reason or ''}".strip())
         for key in _HELD_KEYS:
             data.pop(key, None)
         data["posts_again"], data["post_from"] = True, self._clock().isoformat()
@@ -2722,4 +2726,4 @@ def _person_evidence_summary(pending: int, automated: int) -> str:
 
 def _require_owner(actor: Actor) -> None:
     if actor.kind != "owner":
-        raise PermissionError("Only the owner can do this.")
+        raise NotAllowed("Only the owner can do this.")

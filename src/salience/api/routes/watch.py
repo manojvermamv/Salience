@@ -245,7 +245,9 @@ def _html(title: str, body: str, *, head: str = "", script: str = "", status: in
 def _video(slug: str, page: Page, number: str) -> Response:
     language = escape(page.language)
     poster = f' poster="{slug}/picture.jpg"' if page.picture else ""
-    shown = "" if page.captions_in_picture else " default"
+    # What is in the picture is offered, and not shown a second time. Older pages do not say it, and all of them are
+    # videos of the studio, which letters every caption.
+    shown = " default" if page.captions_in_picture is False else ""
     track = (
         f'<track kind="captions" src="{slug}/captions.vtt" srclang="{language}" label="Captions"{shown}>\n'
         if page.captions

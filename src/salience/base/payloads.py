@@ -125,6 +125,7 @@ class CycleData(TypedDict, total=False):
     stopped_at: str  # ISO time the cycle was stopped
     halt_requested_at: str  # ISO time a run was asked to stop
     halted_stage: HaltableStage  # whose run that was
+    left_over_asked: dict[str, str]  # a run that went on after its cycle was over, and when it was asked to stop
     halt_failed: bool  # asking it to stop failed, so it may still be running
     opportunity_id: str
     first_brief_id: str | None
@@ -247,7 +248,7 @@ class PostView(TypedDict):
     who_can_see: WhoCanSee
     send_at: str  # a sentence: at once, or at the next time of day after the yes
     outside: bool  # whether it leaves this computer
-    has_picture: NotRequired[bool]  # there when a picture of its own goes with it, shown before it plays
+    has_picture: NotRequired[bool]  # whether one of its own is shown before it plays; missing in older requests
     post_sha256: str  # of every word and file of it, also what a place shows nowhere
 
 
@@ -260,6 +261,7 @@ class PostSubject(TypedDict):
     title: str
     captions_sha256: str | None
     picture_sha256: NotRequired[str]  # a moment of its first shot, for the places that take a picture
+    to_see_the_picture: NotRequired[str]  # the command that saves it beside the video
     made_with_ai: bool
     posts: list[PostView]
     already_there: list[str]  # where this cycle's video is by now, as sentences. This is not asked about any more

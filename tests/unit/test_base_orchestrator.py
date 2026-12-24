@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from temporalio.service import RPCError, RPCStatusCode
 
+from salience.told import NotAllowed, Refused
 from salience.base.approvals import AIVerdict, ApprovalService, NoChecksReviewer, spend_rule
 from salience.base.budgets import InMemoryBudgets
 from salience.base.contracts import Actor, Cycle, GoalSpec, PublishTarget
@@ -427,7 +428,7 @@ async def test_denied_creative_holds_and_resume_is_capped() -> None:
 async def test_start_error_holds_cycle_and_resume_retries() -> None:
     env = await build("autonomous", publish=PUBLISH, max_cycle_spend_micros=1, creative_budget_id=BUDGET)
     env.pipeline.start_errors = {
-        "start_creative": PermissionError("non-dry-run creative effects require an explicitly enabled worker policy")
+        "start_creative": NotAllowed("non-dry-run creative effects require an explicitly enabled worker policy")
     }
     cycle = await env.orch.start_cycle(env.goal_id, OWNER)
     cycle = await env.orch.run_until_blocked(cycle.cycle_id)
@@ -460,18 +461,31 @@ async def test_missing_record_start_error_holds_without_leaking_id() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_brief_that_stops_with_an_error_not_ours_says_only_that(caplog: pytest.LogCaptureFixture) -> None:
+    env = await build("autonomous")
+    env.pipeline.start_errors = {"issue_checked_brief": ValueError("invalid literal: 'sk-ABC'")}
+    cycle = await env.orch.start_cycle(env.goal_id, OWNER)
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    said = await env.last_summary(cycle.cycle_id)
+    assert cycle.state == "held" and re.fullmatch(
+        r"The brief step stopped with an error\. It is in the log at \d\d:\d\d\.", said
+    )
+    assert "ValueError at " in caplog.text and "sk-ABC" not in caplog.text + str(await env.store.list_events(cycle.cycle_id))
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("error", "summary"),
     [
         # A refusal that is already a sentence is shown as it is.
-        (ValueError(PRE_UPDATE), PRE_UPDATE),
+        (Refused(PRE_UPDATE), PRE_UPDATE),
         (CheckedBriefUnavailable("The research run wrote no brief."), "The research run wrote no brief."),
-        (ValueError(f"Run {RECORD} is gone."), "Run a record is gone."),
+        (Refused(f"Run {RECORD} is gone."), "Run a record is gone."),
         (CheckedBriefUnavailable("Was the research run removed?"), "Was the research run removed?"),
-        (ValueError("The research run is gone!"), "The research run is gone!"),
+        (Refused("The research run is gone!"), "The research run is gone!"),
         # A fragment follows the step's prefix.
         (CheckedBriefUnavailable(BRIEF_NOT_FOUND), f"The brief step could not start: {BRIEF_NOT_FOUND}."),
-        (PermissionError("only dry runs write briefs"), "The brief step could not start: only dry runs write briefs."),
+        (NotAllowed("only dry runs write briefs"), "The brief step could not start: only dry runs write briefs."),
     ],
 )
 async def test_brief_refusal_holds_with_a_plain_sentence(error: Exception, summary: str) -> None:

@@ -32,10 +32,11 @@ from salience.base.orchestrator import (
 from salience.base.post_words import verdict
 from salience.base.permissions import ended_sentence
 from salience.base.posting import LivePost, PostingPort
-from salience.base.store import BaseStore, Conflict, NotFound, utcnow
+from salience.base.store import BaseStore, NotFound, utcnow
 from salience.base.timetable import dollars
 from salience.studio.production import Take
 from salience.studio.store import StudioStore
+from salience.told import NotAllowed, Refused, kind_and_place, words_of
 
 logger = logging.getLogger("salience.base.panic")
 
@@ -179,7 +180,7 @@ def _error_text(error: Exception) -> str:
         return "a record it needs was not found"
     if tries.is_outage(error):
         return "the database or the program that runs the steps could not be reached"
-    return str(error) if isinstance(error, Conflict) else "there was an error inside this system"
+    return words_of(error) or "there was an error inside this system"
 
 
 class PanicService:
@@ -213,10 +214,10 @@ class PanicService:
         never leaves the rest running. Raises UnknownWorkspace when the workspace has no goals.
         """
         if actor.kind != "owner":
-            raise PermissionError("Only the owner can do this.")
+            raise NotAllowed("Only the owner can do this.")
         reason = reason.strip()
         if not reason:
-            raise ValueError("Say why everything is being stopped.")
+            raise Refused("Say why everything is being stopped.")
         goals = await self._goals(workspace_id)
         line = plain_sentence("The owner stopped everything in this workspace", reason)
         errors: dict[str, Exception] = {}
@@ -229,7 +230,7 @@ class PanicService:
             try:
                 stopped = await self._orchestrator.stop_goal(goal.goal_id, actor, line=line)
             except Exception as error:
-                logger.exception("Stopping goal %s failed", goal.goal_id)
+                logger.error("Stopping goal %s failed: %s", goal.goal_id, kind_and_place(error))
                 errors[goal.goal_id] = error
                 continue
             goals_stopped += 1
@@ -308,7 +309,7 @@ class PanicService:
         try:
             cycles = await self._store.list_cycles(goal.goal_id)
         except Exception as error:
-            logger.exception("Listing the cycles of goal %s failed", goal.goal_id)
+            logger.error("Listing the cycles of goal %s failed: %s", goal.goal_id, kind_and_place(error))
             return 0, error
         ended = 0
         for cycle in cycles:
@@ -319,7 +320,7 @@ class PanicService:
             try:
                 after = await self._orchestrator.end(cycle.cycle_id, actor, summary=line, notify=False)
             except Exception as error:
-                logger.exception("Ending cycle %s failed", cycle.cycle_id)
+                logger.error("Ending cycle %s failed: %s", cycle.cycle_id, kind_and_place(error))
                 first_error = first_error or error
                 continue
             if (unfinished or cycle.cycle_id in at_work) and after.state == "stopped":
@@ -435,6 +436,14 @@ class PanicService:
         else:
             assert run is not None
             stage, asks = run.stage, "this goes on although its cycle is over. Stop everything to have it stopped."
+            left_asked = cycle.data.get("left_over_asked", {}).get(run.job_id)
+            if left_asked is not None:
+                age = now - datetime.fromisoformat(left_asked)
+                asks = f"asked to stop {_ago(age)}. It has not said yet that it stopped."
+                if age <= ASK_AGAIN_AFTER:
+                    state = "asked"
+                else:
+                    asks = f"{asks} Stop it again to have it looked for."
         doing = _step_sentence(stage, cycle).rstrip(".")
         may_cost = await self._older_run_may_cost(cycle, stage)
         costs = f" It may still cost up to {dollars(may_cost)}." if may_cost else ""

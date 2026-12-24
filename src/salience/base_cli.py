@@ -188,7 +188,7 @@ def _video_commands(video: argparse.ArgumentParser) -> None:
         return command
 
     add("show", "its words, shots, takes, checks and spend")
-    save = add("save", "save the finished file with its captions and credits, or the file of one take")
+    save = add("save", "save the finished file with its captions, credits and picture, or the file of one take")
     save.add_argument("--to", type=Path, required=True)
     which = save.add_mutually_exclusive_group()
     which.add_argument("--take", help="save the file of this take, to look at it before it is chosen")
@@ -291,8 +291,10 @@ def _spec(parsed: argparse.Namespace, fail: Fail) -> dict[str, Any]:
 
 
 def _why(error: OSError | ValueError) -> str:
-    """Without the number that the system has for it."""
-    return (isinstance(error, OSError) and error.strerror) or str(error)
+    """With the file, and without the number that the system has for it."""
+    if isinstance(error, OSError) and error.strerror:
+        return f"{error.filename}: {error.strerror}" if error.filename else error.strerror
+    return str(error)
 
 
 def _places(path: Path, fail: Fail) -> list[dict[str, Any]]:
@@ -528,7 +530,7 @@ def _changes(path: Path, fail: Fail) -> list[Change]:
 
 
 def _save(parsed: argparse.Namespace, client: BaseClient, fail: Fail) -> dict[str, object]:
-    """Save the video with its captions and credits beside it, or one take. All of it or nothing, and nothing that is
+    """Save the video with its captions, credits and picture beside it, or one take. All of it or nothing, and nothing that is
     there is replaced."""
     to: Path = parsed.to
     if not to.name or to.is_dir():
@@ -550,11 +552,14 @@ def _save(parsed: argparse.Namespace, client: BaseClient, fail: Fail) -> dict[st
         video.production_id, sha256=file["file_sha256"]
     )
     # Many disks take two names for one that differ only in capitals.
-    if to.name.casefold() in {path.name.casefold() for path in texts}:
-        fail(f"{to.name} is the name for the captions or the credits; choose another one, such as video.mp4")
-    _write_all(client, video.production_id, {to: file["file_sha256"]}, texts, fail)
+    picture = to.with_suffix(".jpg")
+    beside = [*texts, *([picture] if file.get("picture_sha256") else [])]
+    if to.name.casefold() in {path.name.casefold() for path in beside}:
+        fail(f"{to.name} is the name for the captions, the credits or the picture; choose another one, such as video.mp4")
+    files = {to: file["file_sha256"], **({picture: file["picture_sha256"]} if file.get("picture_sha256") else {})}
+    _write_all(client, video.production_id, files, texts, fail)
     told = {key: file[key] for key in ("is_ready", "why_not", "is_current", "notes")}
-    return {"saved": [str(path) for path in (to, *texts)], **told}
+    return {"saved": [str(path) for path in (*files, *texts)], **told}
 
 
 def _take(video: VideoView, take_id: str) -> dict[str, Any] | None:

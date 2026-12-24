@@ -71,7 +71,8 @@ class Post(_Model):
     seconds: float = Field(gt=0)
     aspect: Aspect
     captions: Path | None = None  # WebVTT
-    captions_in_picture: bool = False  # the same words can be read in the video itself
+    # Whether the same words can be read in the video itself. None: nobody said, as in posts from before this was told.
+    captions_in_picture: bool | None = None
     picture: Path | None = None  # shown before it plays
     title: str = Field(min_length=1, max_length=300)
     text: str = Field(default="", max_length=10_000)
