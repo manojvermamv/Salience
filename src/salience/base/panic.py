@@ -27,6 +27,7 @@ from salience.base.orchestrator import (
     stop_not_sent,
 )
 from salience.base.store import BaseStore, NotFound, utcnow
+from salience.studio.store import StudioStore
 
 logger = logging.getLogger("salience.base.panic")
 
@@ -49,6 +50,7 @@ _DOING: dict[Stage, str] = {
     "publish_gate": "Asking for the go-ahead to publish.",
     "publication": "Publishing.",
 }
+_PLANNING = "Planning the video."
 
 
 class UnknownWorkspace(NotFound):
@@ -88,6 +90,11 @@ class WorkspaceStatus:
     all_quiet: bool
 
 
+def _step_sentence(stage: Stage, cycle: Cycle) -> str:
+    """What a cycle does at a stage. The brief stage writes in a moment, and then a run plans the video."""
+    return _PLANNING if stage == "brief" and cycle.data.get("plan_job_id") else _DOING[stage]
+
+
 def _ago(age: timedelta) -> str:
     """How long ago, in whole minutes; "just now" under a minute."""
     minutes = int(age.total_seconds() // 60)
@@ -111,12 +118,14 @@ class PanicService:
         orchestrator: Orchestrator,
         control: ControlPlane,
         budgets: BudgetPort,
+        videos: StudioStore | None = None,
         clock: Callable[[], datetime] = utcnow,
     ) -> None:
         self._store = store
         self._orchestrator = orchestrator
         self._control = control
         self._budgets = budgets
+        self._videos = videos
         self._clock = clock
 
     async def stop_all(self, workspace_id: str, actor: Actor, reason: str) -> StopAllResult:
@@ -248,7 +257,7 @@ class PanicService:
     async def _doing(self, cycle: Cycle, pending: dict[str, Approval], now: datetime) -> str | None:
         """What the cycle is doing, as one sentence; None when it is finished and nothing of it still runs."""
         if cycle.state == "running":
-            return _DOING[cycle.stage]
+            return await self._said_of_the_video(cycle) or _step_sentence(cycle.stage, cycle)
         if cycle.state == "waiting":
             approval = pending.get(cycle.pending_approval_id or "")
             if approval is None:
@@ -260,15 +269,31 @@ class PanicService:
             return f"{held.rstrip('.')}; {stopping[1]}." if stopping else held
         if cycle.state == "stopped":
             stopping = await self._stop_request(cycle, now)
-            return f"{_DOING[stopping[0]].rstrip('.')}; {stopping[1]}." if stopping else None
+            return f"{_step_sentence(stopping[0], cycle).rstrip('.')}; {stopping[1]}." if stopping else None
         return None
+
+    async def _said_of_the_video(self, cycle: Cycle) -> str | None:
+        """What a video's run says that it is doing now, such as "Making shot 2 of 4: looking at clip 3."; None when
+        it has said nothing since it was started."""
+        production_id, started = cycle.data.get("production_id"), cycle.data.get("stage_started_at")
+        if self._videos is None or not production_id or not started or stage_job_id(cycle.stage, cycle.data) is None:
+            return None
+        try:
+            video = await self._videos.get(production_id)
+        except Exception:
+            # The status is asked for when something is wrong, so it has to come all the same.
+            logger.exception("Reading what is done with the video of cycle %s failed", cycle.cycle_id)
+            return None
+        if video.progress_at is None or video.progress_at < datetime.fromisoformat(started):
+            return None
+        return video.doing or None
 
     async def _stop_request(self, cycle: Cycle, now: datetime) -> tuple[Stage, str] | None:
         """The stage and a phrase such as "asked to stop 2 minutes ago", for a run asked to stop in the
         last day that has not ended yet; None otherwise."""
         asked_at = cycle.data.get("halt_requested_at")
         stage = cycle.data.get("halted_stage")
-        if not asked_at or stage not in ("research", "creative", "publication"):
+        if not asked_at or stage not in ("research", "brief", "creative", "publication"):
             return None
         age = now - datetime.fromisoformat(asked_at)
         if age > STOP_REQUEST_WINDOW:
@@ -285,7 +310,7 @@ class PanicService:
         try:
             if stage == "research":
                 run = await self._control.get_intelligence(job_id)
-            elif stage == "creative":
+            elif stage in ("brief", "creative"):
                 run = await self._control.get_creative(job_id)
             else:
                 run = await self._control.get_publication(job_id)

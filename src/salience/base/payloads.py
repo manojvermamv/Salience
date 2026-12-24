@@ -9,8 +9,8 @@ from typing import Any, Literal, NotRequired, TypedDict, cast, final
 
 ClaimLabel = Literal["confirmed", "one_source", "disputed", "not_checked"]
 _LABELS = frozenset({"confirmed", "one_source", "disputed", "not_checked"})
-JobKey = Literal["research_job_id", "creative_job_id", "publication_job_id"]
-HaltableStage = Literal["research", "creative", "publication"]
+JobKey = Literal["research_job_id", "plan_job_id", "creative_job_id", "publication_job_id"]
+HaltableStage = Literal["research", "brief", "creative", "publication"]
 
 
 class ClaimProof(TypedDict, total=False):
@@ -87,11 +87,12 @@ class CycleData(TypedDict, total=False):
 
     attempts: dict[str, int]  # resumes used, per stage
     research_job_id: str
+    plan_job_id: str  # the run that planned the video; what it planned is what a yes covers
     creative_job_id: str
     publication_job_id: str
     stage_started_at: str  # ISO time the current stage's run started
     held_reason: str  # the sentence the cycle was held with
-    halt_requested_at: str  # ISO time a research, creative or publishing run was asked to stop
+    halt_requested_at: str  # ISO time a run was asked to stop
     halted_stage: HaltableStage  # whose run that was
     halt_failed: bool  # asking it to stop failed, so it may still be running
     opportunity_id: str
@@ -101,6 +102,10 @@ class CycleData(TypedDict, total=False):
     publish_approval_id: str
     used_approval_ids: list[str]  # approvals whose decision was already applied
     cycle_budget_id: str  # the cycle's own budget, when it may spend
+    production_id: str  # the cycle's video, on a stack with tools that make videos
+    video_revision: int  # of the video that its planning run starts from; there while the brief step has one to plan
+    video_sha256: str  # the finished and checked file
+    go_ahead_used: bool  # a video was finished with the last yes, so making it again for money needs another one
 
 
 @final
@@ -109,6 +114,41 @@ class EvidenceSubject(TypedDict):
 
     claims: list[ClaimView]
     disputed: NotRequired[list[DisputedClaim]]
+
+
+class StepIn(TypedDict):
+    """A tool that may make a part when the one before it cannot."""
+
+    tool: str
+    price_micros: int
+
+
+class PlannedPart(TypedDict):
+    """How one part of a video will be made."""
+
+    tool: str | None  # None only for music that nobody can make
+    price_micros: int
+    may_step_in: list[StepIn]
+    differs: list[str]  # what will be otherwise than wished, as sentences
+
+
+class PlannedLine(PlannedPart):
+    line_id: str
+    speaker: str
+    text: str
+
+
+class PlannedShot(PlannedPart):
+    shot_id: str
+    what: str
+    seconds: float
+
+
+class ClaimNotTold(TypedDict):
+    """A checked claim that the video does not tell, and why."""
+
+    text: str
+    why: str
 
 
 @final
@@ -120,13 +160,30 @@ class CreateSubject(TypedDict):
     max_cycle_spend_micros: int
     cycle_budget_id: NotRequired[str]
     cycle_limit_micros: NotRequired[int]
+    # The rest is there when the video is planned: exactly this is made.
+    production_id: NotRequired[str]
+    plan_sha256: NotRequired[str]
+    revision: NotRequired[int]
+    headline: NotRequired[str]
+    seconds: NotRequired[int]
+    lines: NotRequired[list[PlannedLine]]
+    shots: NotRequired[list[PlannedShot]]
+    music: NotRequired[PlannedPart | None]
+    price_micros: NotRequired[int]  # one take of everything, with the tools that come first
+    most_micros: NotRequired[int]  # the most that all of it can cost, which is what a yes allows
+    spent_micros: NotRequired[int]  # what the video has cost before this
+    notes: NotRequired[list[str]]
+    not_told: NotRequired[list[ClaimNotTold]]
 
 
 @final
 class PublishSubject(TypedDict):
-    """What is allowed at the publish gate."""
+    """What is allowed at the publish gate: a package, or a finished video by the hash of its file."""
 
-    ready_package_id: str
+    ready_package_id: NotRequired[str]
+    production_id: NotRequired[str]
+    video_sha256: NotRequired[str]
+    notes: NotRequired[list[str]]  # what nobody could check, or was made otherwise than planned
     publisher_account_id: str
     platform: str
     destination: str

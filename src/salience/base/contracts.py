@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from salience.base.payloads import CycleData, Detail, Subject
 from salience.intelligence.video_intent import VideoIntent
+from salience.studio.production import VideoSettings
 
 Mode = Literal["research_only", "draft", "approval", "sandbox_publish", "autonomous"]
 Gate = Literal["evidence", "create", "publish"]
@@ -73,6 +74,8 @@ class GoalFields(BaseModel):
     target_profile_version: int = 1
     publish: PublishTarget | None = None
     video_intent: VideoIntent | None = None
+    # How the video is wanted. None is every default; it counts only on a stack with tools that make videos.
+    video: VideoSettings | None = None
 
     _ids_are_uuids = field_validator("workspace_id", "content_program_id", "creative_budget_id")(_uuid_string)
 
@@ -94,6 +97,8 @@ def check_new_goal(spec: GoalSpec) -> None:
     """
     if spec.video_intent is not None:
         spec.video_intent.validate_research_topic(spec.niche)
+    elif spec.video is not None:
+        raise ValueError("A goal with video settings also needs a video intent, which says what the video is for.")
 
 
 class RunRequest(GoalFields):

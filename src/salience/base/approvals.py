@@ -8,8 +8,11 @@ from salience.base import policy
 from salience.base.contracts import Actor, Approval, ApproverKind, Gate, Goal, GoalSpec, subject_digest
 from salience.base.payloads import Subject, subject_claims
 from salience.base.store import BaseStore, Conflict, EvidencePort, utcnow
+from salience.base.timetable import dollars
 
 logger = logging.getLogger("salience.base.approvals")
+
+_NO_ALLOWANCE = "This cycle has no spending allowance."
 
 
 @dataclass(frozen=True)
@@ -46,13 +49,23 @@ def evidence_rule(spec: GoalSpec, subject: Subject) -> str | None:
 def spend_rule(spec: GoalSpec, subject: Subject) -> str | None:
     """A real creative run needs its own cycle budget with a positive limit.
 
-    No cost estimate exists before the workflow picks a provider, so the rule does not guess one;
-    the cycle budget in the ledger is the real guard.
+    A planned video says what it costs, so one take of everything has to fit into what is left. For other work no
+    estimate exists before the workflow picks a provider, so the rule does not guess one; the cycle budget in the
+    ledger is the real guard.
     """
-    if "dry_run" in subject and subject["dry_run"] is False:
-        limit = subject.get("cycle_limit_micros")
-        if not subject.get("cycle_budget_id") or not isinstance(limit, int) or limit <= 0:
-            return "This cycle has no spending allowance."
+    if "dry_run" not in subject:
+        return None
+    limit = subject.get("cycle_limit_micros")
+    if subject["dry_run"] is False and (
+        not subject.get("cycle_budget_id") or not isinstance(limit, int) or limit <= 0
+    ):
+        return _NO_ALLOWANCE
+    price = subject.get("price_micros", 0)
+    if subject["dry_run"] and price > 0:
+        return _NO_ALLOWANCE
+    left = max(0, (limit or 0) - subject.get("spent_micros", 0))
+    if price > left:
+        return f"One take of everything would cost {dollars(price)}, but only {dollars(left)} is left for this video."
     return None
 
 
