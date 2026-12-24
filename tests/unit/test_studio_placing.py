@@ -162,7 +162,7 @@ async def test_a_smaller_picture_is_shown_as_small_as_it_was_placed(tmp_path: Pa
     [
         (("whole", "fill"), (0, 1200), [(0, 36)]),  # it keeps its place over the shot that fills the frame
         (("fill", "whole"), (0, 1200), [(0, 30)]),  # there it would lie on the picture, so it ends at the cut
-        (("whole", "fill"), (800, 2000), [(30, 60)]),  # it begins at the cut, or its first place would be on the picture
+        (("whole", "fill"), (800, 2000), [(30, 60)]),  # or its first place would be on the picture
         (("whole", "fill"), (0, 1400), [(0, 30), (30, 42)]),  # long enough to be read in its other place
     ],
 )
