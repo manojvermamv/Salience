@@ -36,7 +36,7 @@ from salience.posting.ledger import InTheWay, Ledger, Notice, Row, State, is_rep
 from salience.posting.loans import once
 from salience.posting.outcomes import capital
 from salience.posting.readings import Readings
-from salience.posting.records import KeptChoice, PostRecords
+from salience.posting.records import TAKE_DOWN, KeptChoice, PostRecords
 from salience.posting.sender import Sender
 from salience.studio.files import FileTrouble
 from salience.studio.production import Production, Render
@@ -581,7 +581,7 @@ class Posting:
         """Tell the owner, once for each post that is there, that it says what somebody turned down or a source
         contradicts by now. Nothing is taken down. Gives how many were told."""
         told = 0
-        for row in await self.records.live_since(datetime.min.replace(tzinfo=UTC)):
+        for row in await self.records.live_with_fallen_claims():
             try:
                 told += await self._tell_of_claims_in(row)
             except Exception as error:
@@ -590,8 +590,7 @@ class Posting:
         return told
 
     async def _tell_of_claims_in(self, row: Row) -> bool:
-        command = f"content base post take-down {row.row_id}"
-        if self._said is None or (row.told is not None and command in row.told):
+        if self._said is None:
             return False
         doubts = await self._said.of_cycle(row.goal_id, row.cycle_id)
         doubt = next((one for one in doubts if one.why in ("turned_down", "disputed")), None)
@@ -600,7 +599,7 @@ class Posting:
             return False  # nothing to tell, or somebody has it just now and the next round comes to it
         says = (
             f"“{row.post.title}” is on {in_a_sentence(self.name(row.place_id))}, and it says what may not be said any "
-            f"more. {_WAYS_ON.split(doubt.says)[0]} It stays there until you take it down: `{command}`."
+            f"more. {_WAYS_ON.split(doubt.says)[0]} It stays there until you take it down: `{TAKE_DOWN}{row.row_id}`."
         )
         is_there = taken.state == "live"
         await self.ledger.save(*once(taken, Notice("post_says_doubtful", says) if is_there else None))

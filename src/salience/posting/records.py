@@ -8,13 +8,15 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Literal, Protocol
 
-from salience.base.store import InMemoryBaseStore
+from salience.base.store import EvidencePort, InMemoryBaseStore
+from salience.intelligence.claims import has_fallen
 from salience.posting.contracts import Numbers
 from salience.posting.learning import Choice, Opening, Pace
 from salience.posting.ledger import PUBLISHING, InMemoryLedger, Row, State
+from salience.studio.store import StudioStore
 
 WAS_THERE: tuple[State, ...] = ("live", "removing", "removed")
 
@@ -67,6 +69,11 @@ class PostRecords(Protocol):
         """Posts that are there, and came there after this moment. Oldest first."""
         ...
 
+    async def live_with_fallen_claims(self) -> list[Row]:
+        """Posts that are there, whose video rests on a claim that was turned down or contradicted by now, and whose
+        owner was not told so yet. Oldest first. What it means for the words is for `doubts` to say."""
+        ...
+
     async def readings(self, post_id: str) -> list[Reading]:
         """Every age that was read or tried, youngest first."""
         ...
@@ -103,6 +110,13 @@ class PostRecords(Protocol):
         ...
 
 
+TAKE_DOWN = "content base post take-down "  # with the post's id: the end of what the owner is told of a fallen claim
+
+
+def was_told_of_claims(row: Row) -> bool:
+    return row.told is not None and f"{TAKE_DOWN}{row.row_id}" in row.told
+
+
 def seen_only_by_owner(row: Row) -> bool:
     return (row.who_can_see or row.post.who_can_see) == "only_me"
 
@@ -110,7 +124,15 @@ def seen_only_by_owner(row: Row) -> bool:
 class InMemoryPostRecords:
     """Over the in-memory ledger and base store, whose rows and cycles it reads."""
 
-    def __init__(self, store: InMemoryBaseStore, ledger: InMemoryLedger) -> None:
+    def __init__(
+        self,
+        store: InMemoryBaseStore,
+        ledger: InMemoryLedger,
+        *,
+        evidence: EvidencePort | None = None,
+        videos: StudioStore | None = None,
+    ) -> None:
+        self._evidence, self._videos = evidence, videos
         self._store = store
         self._ledger = ledger
         self._readings: dict[tuple[str, int], Reading] = {}
@@ -134,6 +156,24 @@ class InMemoryPostRecords:
     async def live_since(self, since: datetime) -> list[Row]:
         there = [(row.live_at, row) for row in self._rows() if row.state == "live" and row.live_at is not None]
         return [row for at, row in sorted(there, key=lambda one: one[0]) if at > since]
+
+    async def live_with_fallen_claims(self) -> list[Row]:
+        if self._evidence is None or self._videos is None:
+            return []
+        found = []
+        for row in await self.live_since(datetime.min.replace(tzinfo=UTC)):
+            production_id = (await self._store.get_cycle(row.cycle_id)).data.get("production_id")
+            if production_id is None or was_told_of_claims(row):
+                continue
+            video = await self._videos.get(production_id)
+            ids = [claim_id for line in video.lines for claim_id in line.claim_ids]
+            claims = await self._evidence.stored_claims(video.workspace_id, video.content_program_id, ids)
+            if any(
+                has_fallen(claim["verification_status"], (claim["provenance"].get("proof") or {}).get("label"))
+                for claim in claims.values()
+            ):
+                found.append(row)
+        return found
 
     async def readings(self, post_id: str) -> list[Reading]:
         mine = [reading for (post, _), reading in self._readings.items() if post == post_id]

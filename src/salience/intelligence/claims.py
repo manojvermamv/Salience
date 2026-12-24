@@ -313,9 +313,17 @@ def checked_by_person(reviewed_by: str | None) -> bool:
 WhyNot = Literal["turned_down", "disputed", "unchecked"]
 
 
+TURNED_DOWN, CONTRADICTED, DISPUTED = "rejected", "contradicted", "disputed"  # the third is a label, not a status
+
+
+def has_fallen(status: str, label: object) -> bool:
+    """Whether somebody turned the claim down or a source contradicts it."""
+    return status == TURNED_DOWN or is_disputed(status, label)
+
+
 def is_disputed(status: str, label: object) -> bool:
     """Whether a source contradicts the claim."""
-    return status == "contradicted" or label == "disputed"
+    return status == CONTRADICTED or label == DISPUTED
 
 
 def why_not_said(status: str, provenance: object, *, told_as_disputed: bool | None = None) -> WhyNot | None:
@@ -329,7 +337,7 @@ def why_not_said(status: str, provenance: object, *, told_as_disputed: bool | No
     known = provenance if isinstance(provenance, dict) else {}
     proof = known.get("proof")
     label = proof.get("label") if isinstance(proof, dict) else None
-    if status == "rejected":
+    if status == TURNED_DOWN:
         return "turned_down"
     if is_disputed(status, label):
         return None if told_as_disputed or (told_as_disputed is None and status == "verified") else "disputed"

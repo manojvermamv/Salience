@@ -25,9 +25,11 @@ from salience.base.postgres import PostgresEvidence
 from salience.base.runtime import BaseRuntime, posting_loop, postgres_runtime, run_forever
 from salience.base.store import Conflict, InMemoryEvidence, utcnow
 from salience.base.studio import Studio, ToolBoard
+from salience.intelligence.claims import has_fallen
 from salience.posting.contracts import Place, PlaceBroken, Usable
 from salience.posting.ledger import Row
 from salience.posting.places.own_page import OwnPage
+from salience.posting.runtime import run_posting
 from salience.studio.files import StudioFiles
 from salience.studio.postgres import PostgresStudioStore
 from salience.studio.production import Line, RedoShot
@@ -493,8 +495,16 @@ async def test_who_said_no_is_told_for_a_post_that_is_there(installation: Instal
         request.approval_id, actor=OWNER, action="reject", reason="This is false.",
         subject_sha256=request.subject_sha256, rejected_claim_ids=[installation.claim],
     )
+    (row,) = await rows(runtime, cycle)
+    records = runtime.posting.records
+
+    async def found() -> bool:  # others may be in a database that is kept
+        return row.row_id in [one.row_id for one in await records.live_with_fallen_claims()]
+
+    assert await found()
     for _ in range(2):  # told once
         await runtime.posting.tell_of_claims()
+        assert not await found()
     told = [
         one.summary for one in await runtime.store.list_notifications() if one.workspace_id == installation.workspace
     ]
@@ -524,3 +534,40 @@ async def test_a_stop_during_an_upload_is_seen_by_the_ledger_before_the_post_is_
     (row,) = await rows(runtime, cycle)
     assert paper.count("send") == 0 and row.state == "cancelled" and "on its way" in (row.reason or "")
     assert (await runtime.panic.status(installation.workspace)).all_quiet
+
+
+@pytest.mark.parametrize(
+    ("change", "is_found"),
+    [
+        (None, False),
+        ("verification_status = 'rejected'", True),
+        ("verification_status = 'contradicted'", True),
+        ("provenance = jsonb_set(provenance, '{proof,label}', '\"disputed\"')", True),
+        ("provenance = jsonb_set(provenance, '{proof,partly_compared}', 'true')", False),
+    ],
+)
+async def test_the_look_at_posts_starts_from_claims_that_fell(
+    installation: Installation, change: str | None, is_found: bool
+) -> None:
+    """The database finds the same posts as the rule in memory does."""
+    runtime = installation.program_starts()
+    assert runtime.posting is not None
+    cycle = await installation.start(runtime)
+    async with beside(run_forever(runtime, 0.05), run_posting(runtime.posting.sender, runtime.posting.readings, 0.05)):
+        await until(lambda: _is(runtime, cycle, "completed"))
+    (row,) = await rows(runtime, cycle)
+    # Another claim of the program fell. No post says it.
+    with psycopg.connect(DATABASE_URL) as connection:
+        connection.execute(
+            "INSERT INTO claims (workspace_id, content_program_id, fingerprint, claim_text, verification_status)"
+            " VALUES (%s, %s, %s, 'Another one.', 'rejected')",
+            (installation.workspace, installation.program, uuid4().hex),
+        )
+        if change is not None:
+            connection.execute(f"UPDATE claims SET {change} WHERE id = %s", (installation.claim,))
+    in_the_database = [one.row_id for one in await runtime.posting.records.live_with_fallen_claims()]
+    (stored,) = (
+        await installation.evidence.stored_claims(installation.workspace, installation.program, [installation.claim])
+    ).values()
+    assert has_fallen(stored["verification_status"], stored["provenance"]["proof"]["label"]) is is_found
+    assert (row.row_id in in_the_database) is is_found

@@ -91,7 +91,7 @@ def in_memory_runtime(
         places=places or {},
         ledger=ledger,
         sender=Sender(places or {}, ledger, clock),
-        records=InMemoryPostRecords(store, ledger),
+        records=InMemoryPostRecords(store, ledger, evidence=evidence, videos=videos),
         evidence=evidence,
         studio=studio,
         said=said,
