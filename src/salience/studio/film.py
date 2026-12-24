@@ -4,7 +4,7 @@ A documentary changes its picture every few seconds, so a long shot is hardly ev
 put some short ones together, and so does this. Each piece lies inside one scene and is proved like a whole shot.
 
 Every picture that the eye looks at costs many seconds. So a scene is measured before it is looked at, the scenes that
-look like one that showed it come first, and a film is given up after a number of pictures: soon when none showed it.
+look like one that showed it come first, and a film is given up when it has not given a piece for a while.
 """
 
 from __future__ import annotations
@@ -24,10 +24,10 @@ from salience.studio.takes import Verdict
 
 SHORTEST_PIECE, LONGEST_PIECE = 2.0, 5.0  # seconds
 _MOST_PIECES = 4
-# Of one film that the eye looks at. Three pieces take twelve of them, and in a real film about the clean room only
-# one scene in three could be used.
-_MOST_PICTURES = 24  # a piece that was begun before that is proved to its end
-_MOST_IN_VAIN = 8  # when none of them showed it
+# A film is given up when so many pictures in a row gave no piece. A fixed number for the whole film gave up a real one
+# with 10.8 of 11.1 seconds found, and spent too much on one that had nothing to do with the wish.
+_MOST_IN_VAIN = 8
+_MOST_PICTURES = 40  # in any case; a piece that was begun before that is proved to its end
 _MOST_IN_DOUBT = 16  # when a person has to be asked, but could take what there is
 # Kept beyond what the shot needs, so that a small change of the timeline does not ask for another take.
 KEPT_SECONDS = 0.5
@@ -80,6 +80,7 @@ class Film:
         self._seen: dict[float, Seen] = {}  # every picture, by its moment
         self._good: list[Verdict] = []
         self._doubtful: list[Verdict] = []  # nothing else is wrong with them
+        self._gave = 0  # how many pictures there were when the last piece was found
         self._in_doubt: set[Stretch] = set()  # scenes that show it and were left out for a doubt about harm
         self._measured: Sequence[Check] = ()  # of the last one that did not pass
 
@@ -113,10 +114,10 @@ class Film:
         return both
 
     def _may_go_on(self) -> bool:
-        most = _MOST_PICTURES if True in self._answers.values() else _MOST_IN_VAIN
-        if _seconds(self._with_doubtful()) >= self._needed:
-            most = _MOST_IN_DOUBT
-        return len(self._seen) < most
+        looked = len(self._seen)
+        if _seconds(self._with_doubtful()) >= self._needed and looked >= _MOST_IN_DOUBT:
+            return False
+        return looked - self._gave < _MOST_IN_VAIN and looked < _MOST_PICTURES
 
     def _next(self) -> _Place | None:
         """The place that is most likely to show it: one that looks like one that did, or else unlike those that did
@@ -147,7 +148,8 @@ class Film:
                 return True, False, False, is_short, sum(nearest[: len(nearest) // 3 + 1])
             far = unlike(near, place)
             is_shown = self._answers[near]
-            return not (goes_on and is_shown and far < _OTHER_COLOURS), jumps, not is_shown, is_short, far if is_shown else -far
+            likeliest = goes_on and is_shown and far < _OTHER_COLOURS
+            return not likeliest, jumps, not is_shown, is_short, far if is_shown else -far
 
         return min(fits, key=order)
 
@@ -161,6 +163,9 @@ class Film:
             self._good.append(found)
         elif found is not None and self._wish.step.a_person_decides and is_a_doubt(found.checks, found.reason):
             self._doubtful.append(found)
+        else:
+            return
+        self._gave = len(self._seen)
 
     async def _proved(self, place: _Place, start: float, length: float) -> Verdict:
         wish, decides = self._wish, self._wish.step.a_person_decides
@@ -224,7 +229,10 @@ class Film:
         looked = tuple(self._seen.values())
         if not looked and self._measured:
             return verdict_of(self._measured)
-        there = f"Only {_seconds(self._with_doubtful()):.1f} of the {self._needed:.1f} seconds that are needed were found in it"
+        there = (
+            f"Only {_seconds(self._with_doubtful()):.1f} of the {self._needed:.1f} seconds that are needed were found "
+            "in it"
+        )
         if not looked:
             return verdict_of([_check("long_enough", "fail", f"{there}, in scenes of at least 2 seconds.")])
         judged = [one for one in looked if one.judged]

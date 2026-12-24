@@ -144,12 +144,22 @@ async def test_a_film_that_never_shows_it_is_soon_given_up(tmp_path: Path, monke
     assert min(other - look for look, other in pairwise(looks)) >= 12
 
 
-async def test_no_film_costs_more_than_a_fixed_number_of_pictures(
+async def test_a_film_is_looked_through_for_as_long_as_it_gives_pieces(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    one = Film([(4.0, {} if at in (3, 9) else {"harm": "unclear"}) for at in range(40)])
+    doubt = {"harm": "unclear"}
+    # A piece after every seven scenes in vain: the third comes after 33 pictures, and that was worth it.
+    row = [*[(4.0, doubt)] * 7, (4.0, {})]
+    monkeypatch.setattr(film, "change", lambda one, other: 0.0)  # all look alike, so they come in their order
+    one = Film(row * 3)
     found = await judged(tmp_path, monkeypatch, one)
-    assert not found.good and len(one.asked) == 24 and "after 24 pictures" in found.reason
+    assert found.good and len(one.asked) == 33
+    # After eight in a row that gave none it is given up, and after forty in any case.
+    one = Film([(4.0, {}), *[(4.0, doubt)] * 30])
+    found = await judged(tmp_path, monkeypatch, one)
+    assert not found.good and len(one.asked) == 4 + 8
+    monkeypatch.setattr(film, "_MOST_PICTURES", 20)
+    assert not (await judged(tmp_path, monkeypatch, Film(row * 3))).good
 
 
 async def test_a_scene_that_hardly_moves_costs_one_picture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
