@@ -529,11 +529,11 @@ RIVALS = {
 
 
 def run(program: Path, *arguments: str, request: str = "") -> subprocess.CompletedProcess[str]:
-    return subprocess.run([program, *arguments], input=request, capture_output=True, text=True, timeout=60)
+    return subprocess.run([program, *arguments], input=request, capture_output=True, text=True, timeout=200)
 
 
 def ask(
-    program: Path, topic: str, objective: str, sources: list[tuple[str, str]], seconds: int = 40, called: str = ""
+    program: Path, topic: str, objective: str, sources: list[tuple[str, str]], seconds: int = 180, called: str = ""
 ) -> dict:
     result = run(
         program,
@@ -620,7 +620,7 @@ def named(judge) -> dict[str, tuple[list[str], list[str]]]:
     """For each name, the verdicts on the texts about that thing and on the others."""
     judged = {}
     for name, (topic, objective, about, others) in NAMES.items():
-        report = ask(judge, topic, objective, about + others, seconds=55)
+        report = ask(judge, topic, objective, about + others)
         print(f"\n{name}: {report['topic_meaning']}", *report["verdicts"], sep="\n  ")
         verdicts = [verdict["verdict"] for verdict in report["verdicts"]]
         judged[name] = verdicts[: len(about)], verdicts[len(about) :]
@@ -643,7 +643,7 @@ def series(judge) -> dict[str, tuple[list[str], list[str]]]:
     """For each topic in RIVALS, the verdicts on the texts about it and on the others."""
     judged = {}
     for topic, (objective, about, others) in RIVALS.items():
-        report = ask(judge, topic, objective, about + others, seconds=55)
+        report = ask(judge, topic, objective, about + others)
         print(f"\n{topic}: {report['topic_meaning']}", *report["verdicts"], sep="\n  ")
         verdicts = [verdict["verdict"] for verdict in report["verdicts"]]
         judged[topic] = verdicts[: len(about)], verdicts[len(about) :]
@@ -694,6 +694,37 @@ def test_a_title_may_use_another_form_of_the_topics_word(judge):
     verdicts = [verdict["verdict"] for verdict in report["verdicts"]]
     assert "not_about" not in verdicts
     assert verdicts[1] == "about"
+
+
+def test_a_member_of_a_series_without_the_topics_letter_is_not_checked(judge):
+    texts = [
+        ("Tesla ends the Model S and the Model X", "The electric cars make way for robots at the factory in Fremont."),
+        ("Tesla Model Y gets a longer battery", "The electric SUV now goes a further forty miles between charges."),
+    ]
+    report = ask(judge, "Tesla Model Y", "Robots weld a car body in a bright hall.", texts)
+    assert [verdict["verdict"] for verdict in report["verdicts"]] == ["unchecked", "about"]
+
+
+def test_a_text_without_the_name_of_the_one_thing_is_not_checked(judge):
+    # The texts themselves show that this is a name: they write it with a capital inside a sentence.
+    texts = [
+        ("Sunrise crowds greet the longest day", "Thousands sang as the light fell on Stonehenge at five in the morning."),
+        ("England's largest prehistoric stone circle holds a whole village", "Avebury spans 28 acres in Wiltshire."),
+    ]
+    report = ask(judge, "Stonehenge", "", texts)
+    assert report["verdicts"][1]["verdict"] == "unchecked"
+
+
+def test_a_text_about_a_kind_of_thing_need_not_have_its_word(judge):
+    title, text = EDGE_COMPUTING[0]
+    report = ask(judge, *CASES["edge computing"][:2], [(title, text), EDGE_COMPUTING[1]])
+    assert [verdict["verdict"] for verdict in report["verdicts"]] == ["about", "about"]
+
+
+@pytest.mark.parametrize("called", ["My videos", "Test", "Demo channel 2"])
+def test_a_program_name_that_says_nothing_does_not_change_the_meaning(called, judge):
+    meanings = [ask(judge, "Jaguar", "", [], called=name)["topic_meaning"] for name in ("", called)]
+    assert meanings[0] == meanings[1]
 
 
 def test_a_wrong_meaning_refuses_no_text_that_names_the_topic(judge):

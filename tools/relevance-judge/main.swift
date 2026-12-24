@@ -214,6 +214,55 @@ func lacksNumber(of topic: String, title: String, text: String) -> Bool {
   return !seriesNumbers(topic).isSubset(of: shown.isEmpty ? seriesNumbers(text) : shown)
 }
 
+/// Whether an article shows none of the letter that tells the topic from others of its series, as "Y" in "Model Y". The
+/// first word and a letter with a point are left out, since they are more often an article or an initial, and so are the
+/// Roman numbers, which count as numbers.
+func lacksLetter(of topic: String, in article: String) -> Bool {
+  let words = topic.split(separator: " ").dropFirst().map(String.init)
+  let letters = words.filter { $0.count == 1 && $0.first!.isUppercase && !"IVX".contains($0) }
+  return !letters.allSatisfy { letter in
+    article.split { !$0.isLetter && !$0.isNumber }.contains { $0 == letter }
+  }
+}
+
+/// Whether the articles write the topic as a name: with capitals inside a sentence, and never without. Kinds of things
+/// are written small there ("saunas", "edge AI"). Titles do not count, since many have capitals throughout. When the
+/// articles do not show it, it is not taken for a name.
+func isName(_ topic: String, in texts: [String]) -> Bool {
+  let wanted = plainWords(topic)
+  guard !wanted.isEmpty else { return false }
+  var written = false
+  for text in texts {
+    // A sentence at a time, because its first word has a capital anyway.
+    for sentence in text.split(whereSeparator: { ".!?:".contains($0) }) {
+      let words = sentence.split { !$0.isLetter && !$0.isNumber }.map(String.init)
+      let plain = words.map { plainWords($0).first ?? "" }
+      guard words.count >= wanted.count else { continue }
+      for start in 0...(words.count - wanted.count)
+      where zip(wanted, plain[start...]).allSatisfy({ sameWord($0, $1) }) {
+        let telling = words[start..<(start + wanted.count)].enumerated()
+          .filter { start + $0.offset > 0 && !smallWords.contains(wanted[$0.offset]) }.map(\.element)
+        if telling.contains(where: { $0.first!.isLowercase }) { return false }
+        if !telling.isEmpty { written = true }
+      }
+    }
+  }
+  return written
+}
+
+/// The program's name, or nothing when it says nothing about its subject and could only mislead: "My videos" turned
+/// Jaguar from the car into the cat.
+func telling(_ program: String) -> String {
+  let empty: Set = [
+    "channel", "clip", "content", "default", "demo", "example", "film", "first", "main", "my", "new", "news", "our", "page",
+    "program", "programme", "project", "sample", "series", "short", "show", "test", "testing", "untitled", "video",
+  ]
+  let says = plainWords(program).contains { word in
+    !empty.contains(word) && !smallWords.contains(word) && !word.allSatisfy(\.isNumber)
+  }
+  return says ? program : ""
+}
+
 let started = ContinuousClock.now
 let arguments = CommandLine.arguments.dropFirst()
 if arguments == ["--check"] {
@@ -246,8 +295,9 @@ Task {
 }
 
 let name = line(request.topic)
-topic = await definition(of: name, plan: line(request.objective), program: line(request.program ?? ""))
+topic = await definition(of: name, plan: line(request.objective), program: telling(line(request.program ?? "")))
 guard let meaning = topic?.meaning else { fail("the on-device model could not say what the topic means") }
+let isOneThing = isName(name, in: request.sources.map { line(withoutAnswers($0.text)) })
 let sense = await kind(of: name, meaning: meaning) ?? meaning
 
 // Each source is finished before the next is started, because the strongest are sent first. One that the model
@@ -257,6 +307,7 @@ for (index, source) in request.sources.enumerated() {
   let text = line(withoutAnswers(source.text))
   guard (title + text).contains(where: { $0.isLetter || $0.isNumber }) else { continue }
   let article = "Article title: \(title)\nArticle text: \(text)"
+  guard !lacksLetter(of: name, in: "\(title) \(text)") else { continue }
   let first: Article?
   var verdict = "not_about"
   if mayName(name, in: title) {
@@ -269,6 +320,9 @@ for (index, source) in request.sources.enumerated() {
       guard same?.informsTopic == true else { continue }
       verdict = "about"
     }
+  } else if isOneThing && !mayName(name, in: text) {
+    // The model takes another thing of the kind for this one, as Avebury for Stonehenge.
+    continue
   } else {
     first = await answer(compare, "Topic: \(meaning)\n\n\(article)")
     if first?.informsTopic == true {
