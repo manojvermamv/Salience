@@ -618,11 +618,11 @@ def test_the_plan_shows_what_a_topic_means(judge):
 
 
 def test_a_wrong_meaning_refuses_no_text_that_names_the_topic(judge):
-    # With no word from the owner the model takes this for the animal. That is no reason to say that a text about the
-    # car is about something else: nobody found that out.
-    report = ask(judge, "Jaguar", "", [JAGUAR_CAR[1]])
+    # With no word from the owner the model takes this for the car. That is no reason to say that a text about the
+    # animal is about something else: nobody found that out.
+    report = ask(judge, "Jaguar", "", [JAGUAR_ANIMAL[1]])
     print(f"\n{report['topic_meaning']}", *report["verdicts"], sep="\n  ")
-    assert " cat " in report["topic_meaning"]
+    assert " cars " in report["topic_meaning"]
     assert report["verdicts"][0]["verdict"] == "unchecked"
 
 

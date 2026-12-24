@@ -36,7 +36,8 @@ struct Report: Encodable {
 let define = """
   You write encyclopedia definitions. You are given a topic, the plan of a video about it and the name of the video \
   series. Many words are also the name of a company, a person, a place or a product. Choose the sense that fits the \
-  series and the plan, and define that. Leave the plan's details out.
+  series and the plan, and define that. The plan may show only a small part of it: say what the whole thing is, and \
+  leave the plan's details out.
   """
 
 @Generable struct Definition {
