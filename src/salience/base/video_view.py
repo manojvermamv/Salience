@@ -106,6 +106,7 @@ def _take(take: Take, *, counts: bool) -> dict[str, Any]:
         "charged_micros": take.charged_micros,
         "charge_is_estimate": take.charge_is_estimate,
         "file_sha256": take.file_sha256,
+        "start_seconds": take.start_seconds,  # where in its file the part that is used begins
         "seconds": take.seconds,
         "source": take.source.model_dump(mode="json") if take.source else None,
         "checks": [check.model_dump(mode="json") for check in take.checks],
