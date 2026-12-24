@@ -106,17 +106,23 @@ async def _cut(
     lines = await mend_lines(media, clip, shot.clip, begins, wanted / frame.fps)
     inputs, stretched = stretch(clip, shot.clip, begins, wanted, frame.fps, first=lines)
     size = f"scale={frame.width}:{frame.height}:flags=lanczos{clip.colours}:out_color_matrix=bt709:out_range=tv"
-    look = f"{stretched},{_crop(clip.facts, frame, shot.focus)},{size},format=yuv420p,{HD_COLOURS},{SCENES}"
+    look = f"{stretched},{crop_at(clip.facts, frame, shot.focus)},{size},format=yuv420p,{HD_COLOURS},{SCENES}"
     hard = 120 + clip.facts.seconds + 30 * wanted / frame.fps
     save = ["-map", "0:V:0", "-vf", look, *_ENCODE, "-g", str(frame.fps), "-map_metadata", "-1", "-bitexact"]
     ran = await media.run(["-xerror", *inputs, *save, out], hard_seconds=hard, on_progress=on_progress)
     return before, ran.frames, ran.said
 
 
-def _crop(clip: ClipFacts, frame: Frame, focus: tuple[float, float]) -> str:
-    """The largest part of the clip's picture with the video's shape, as near to what matters as it can be."""
+def kept_share(clip: ClipFacts, frame: Frame) -> tuple[float, float]:
+    """How much of the clip's picture a video keeps, across and down: the largest part that has the video's shape."""
     wide = min(1.0, frame.width / frame.height * clip.height / clip.width)
     high = min(1.0, frame.height / frame.width * clip.width / clip.height)
+    return wide, high
+
+
+def crop_at(clip: ClipFacts, frame: Frame, focus: tuple[float, float]) -> str:
+    """The filter for that part, as near to what matters as it can be. What is judged is cut with it too."""
+    wide, high = kept_share(clip, frame)
     left = min(max(0.0, focus[0] - wide / 2), 1 - wide)
     top = min(max(0.0, focus[1] - high / 2), 1 - high)
     # In shares, because the stored picture can have other numbers than the shown one.

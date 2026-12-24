@@ -8,14 +8,16 @@ from pathlib import Path
 
 from salience.studio.bench import Step
 from salience.studio.contracts import Check, Job
+from salience.studio.edit.editlist import frame_for
 from salience.studio.edit.ffmpeg import FileRefused
 from salience.studio.edit.measure import check_clip, cuts, facts
-from salience.studio.eyes import Seen, harm_check, other_than_asked
-from salience.studio.film import KEPT_SECONDS, LONGEST_PIECE, SHORTEST_PIECE, Film, scenes_of
+from salience.studio.edit.shots import kept_share
+from salience.studio.eyes import MOST_FOR_A_SHOT, Looks, NoMoreLooks, Seen, harm_check, other_than_asked
+from salience.studio.film import KEPT_SECONDS, LONGEST_PIECE, MOST_PIECES, SHORTEST_PIECE, Film, scenes_of
 from salience.studio.jobs import part_name
 from salience.studio.orders import SPARE_SECONDS
-from salience.studio.production import Production, Take, current_take, recipe, shot_part
-from salience.studio.proving import Wish, prove_stretch, verdict_of, wrong_with
+from salience.studio.production import NOBODY_IS_HARMED, Production, Take, current_take, recipe, shot_part
+from salience.studio.proving import Crops, Wish, prove_stretch, verdict_of, wrong_with
 from salience.studio.takes import Verdict
 
 ELSEWHERE = "Another shot of this video already shows this footage."
@@ -60,6 +62,7 @@ async def _judged(
     order, must_move = take.order, video.intent.requires_subject_motion or not video.intent.allow_still_fallback
     assert order.ability == "shot"
     is_made = is_made_by_a_tool(step, take)
+    clip = await facts(step.media, path)
     wish = Wish(
         step,
         video,
@@ -69,15 +72,30 @@ async def _judged(
         must_move,
         must_be_filmed=not video.intent.allow_still_fallback or not is_made,
         made_by=take.tool_name if is_made else None,
+        looks=Looks(step, take.part, is_film=not is_made),
+        kept=kept_share(clip, frame_for(video.settings.aspect)),
     )
     needed = order.seconds - SPARE_SECONDS
-    changes, lasts = await cuts(step.media, path), (await facts(step.media, path)).seconds
-    in_pieces = not is_made and needed > LONGEST_PIECE
+    changes, lasts = await cuts(step.media, path), clip.seconds
+    # Pieces cannot fill a very long shot, but one unbroken scene can.
+    is_too_long = needed > MOST_PIECES * LONGEST_PIECE
+    in_pieces = not is_made and LONGEST_PIECE < needed and not is_too_long
     least = SHORTEST_PIECE if in_pieces else needed
     scenes = scenes_of(changes, lasts, least, taken)
     if not scenes and taken and scenes_of(changes, lasts, least):
         return Verdict(False, ELSEWHERE)
-    return await (Film(wish, needed, scenes).pieces() if in_pieces else _one_stretch(wish, needed, scenes))
+    if not scenes and not is_made and is_too_long:
+        says = (
+            f"It has no unbroken scene of the {needed:.1f} seconds that are needed, and at most {MOST_PIECES} pieces "
+            f"of at most {LONGEST_PIECE:.0f} seconds are put together."
+        )
+        return _bad("long_enough", says)
+    if in_pieces:
+        return await Film(wish, needed, scenes).pieces()
+    try:
+        return await _one_stretch(wish, needed, scenes)
+    except NoMoreLooks:
+        return _bad("shows_what_was_asked", f"No more than {MOST_FOR_A_SHOT} pictures are looked at for one shot.")
 
 
 async def _one_stretch(wish: Wish, needed: float, scenes: Sequence[tuple[float, float]]) -> Verdict:
@@ -87,7 +105,8 @@ async def _one_stretch(wish: Wish, needed: float, scenes: Sequence[tuple[float, 
     search = _Search(wish, scenes, needed) if sum(b - a for a, b in scenes) > needed + 2 * KEPT_SECONDS else None
     checks: Sequence[Check] = ()
     before: dict[float, Seen] = {}
-    length = 0.0
+    failed: Verdict | None = None
+    crops: Crops = {}
     for left in reversed(range(_STRETCHES)):
         if search is not None:
             found = await search.best()
@@ -97,7 +116,7 @@ async def _one_stretch(wish: Wish, needed: float, scenes: Sequence[tuple[float, 
             if found is None and not checks:
                 return verdict_of([harm_check(searched) if search.is_only_doubtful else _shows_it_nowhere(searched)])
             if found is None:
-                return verdict_of(checks)
+                return failed or verdict_of(checks)
             start, end = found
         length = min(end - start, needed + KEPT_SECONDS)
         measured = await check_clip(
@@ -107,12 +126,18 @@ async def _one_stretch(wish: Wish, needed: float, scenes: Sequence[tuple[float, 
         seen_wrong = wrong_with(before.values(), wish.must_be_filmed, may_be_doubtful=step.a_person_decides)
         checks = (*measured, *seen_wrong)
         if all(check.status == "pass" for check in checks):
-            break
+            failed = await prove_stretch(wish, start, length, measured=checks, seen=before, crops=crops)
+            is_harmless = all(check.status == "pass" for check in failed.checks if check.name == NOBODY_IS_HARMED)
+            # In another stretch the wanted thing may stay in when it is cropped.
+            if failed.good or not wish.is_cropped or not is_harmless:
+                return failed
+        else:
+            failed = verdict_of(checks)
         if search is None or not left:
-            return verdict_of(checks)
+            return failed
         # A film is minutes long. To look further in it costs far less than to fetch another one.
         search.leave_out(start, length)
-    return await prove_stretch(wish, start, length, measured=checks, seen=before)
+    raise AssertionError("the last round always answers")
 
 
 def is_made_by_a_tool(step: Step, take: Take) -> bool:

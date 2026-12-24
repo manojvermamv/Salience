@@ -9,6 +9,7 @@ look like one that showed it come first, and a film is given up when it has not 
 
 from __future__ import annotations
 
+import asyncio
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
@@ -16,18 +17,20 @@ from itertools import pairwise
 
 from salience.studio.contracts import Check
 from salience.studio.edit.measure import change, check_clip, looks
-from salience.studio.eyes import Seen, harm_check, other_than_asked
+from salience.studio.eyes import MOST_FOR_A_SHOT, NoMoreLooks, Seen, harm_check, other_than_asked
 from salience.studio.jobs import cut_to_a_sentence
 from salience.studio.production import Piece, is_a_doubt
-from salience.studio.proving import Wish, prove_stretch, verdict_of, wrong_with
+from salience.studio.proving import Crops, Focus, Wish, prove_stretch, verdict_of, wrong_with
 from salience.studio.takes import Verdict
 
 SHORTEST_PIECE, LONGEST_PIECE = 2.0, 5.0  # seconds
-_MOST_PIECES = 4
-# A film is given up when so many pictures in a row gave no piece. A fixed number for the whole film gave up a real one
+MOST_PIECES = 4
+# A film is given up after so many pictures in vain since the last piece. A fixed number for the whole film gave up a real one
 # with 10.8 of 11.1 seconds found, and spent too much on one that had nothing to do with the wish.
 _MOST_IN_VAIN = 8
 _MOST_PICTURES = 40  # in any case; a piece that was begun before that is proved to its end
+_MOST_PLACES = 200  # of a very long film that are looked through, evenly spread
+_NEAR_ENOUGH = 0.25  # seconds between a right and a wrong picture, when what lies between is looked for
 _MOST_IN_DOUBT = 16  # when a person has to be asked, but could take what there is
 # Kept beyond what the shot needs, so that a small change of the timeline does not ask for another take.
 KEPT_SECONDS = 0.5
@@ -74,34 +77,35 @@ class Film:
 
     def __init__(self, wish: Wish, needed: float, scenes: Sequence[Stretch]) -> None:
         self._wish, self._needed = wish, needed
-        self._left = [place for scene in scenes for place in _places(scene)]
+        self._left = _evenly([place for scene in scenes for place in _places(scene)], _MOST_PLACES)
         self._looks: dict[_Place, bytes] = {}  # their colours
         self._answers: dict[_Place, bool] = {}  # whether what was looked at showed it
-        self._seen: dict[float, Seen] = {}  # every picture, by its moment
+        self._seen: dict[float, Seen] = {}  # every whole picture, by its moment
+        self._crops: Crops = {}  # and every one that was looked at as the video crops it
         self._good: list[Verdict] = []
         self._doubtful: list[Verdict] = []  # nothing else is wrong with them
-        self._gave = 0  # how many pictures there were when the last piece was found
+        self._in_vain = 0  # pictures since the last piece that did not show it, or not as it must be
+        self._gives_up = ""  # why no more is looked at
         self._in_doubt: set[Stretch] = set()  # scenes that show it and were left out for a doubt about harm
+        self._cut_off: set[Stretch] = set()  # scenes that show it, but not in the part that the video keeps
         self._measured: Sequence[Check] = ()  # of the last one that did not pass
 
     async def pieces(self) -> Verdict:
         """The film judged for the shot, with the pieces that fill it."""
-        if self._needed > _MOST_PIECES * LONGEST_PIECE:
-            says = (
-                f"The shot lasts {self._needed:.1f} seconds, and at most {_MOST_PIECES} pieces of at most "
-                f"{LONGEST_PIECE:.0f} seconds are put together."
-            )
-            return verdict_of([_check("long_enough", "fail", says)])
         wish = self._wish
         colours = await looks(wish.step.media, wish.path, [place.middle for place in self._left])
         self._looks = dict(zip(self._left, colours, strict=True))
-        while self._may_go_on() and (place := self._next()) is not None:
-            self._left.remove(place)
-            await self._try(place)
-            if any(one.is_harmful for one in self._seen.values()):
-                return verdict_of([harm_check(tuple(self._seen.values()))])
-            if _seconds(self._good) >= self._needed:
-                return self._put_together(self._good)
+        try:
+            # In a thread, since all places are compared with each other, and other work must go on.
+            while self._may_go_on() and (place := await asyncio.to_thread(self._next)) is not None:
+                self._left.remove(place)
+                await self._try(place)
+                if any(one.is_harmful for one in wish.looks.seen):
+                    return verdict_of([harm_check(wish.looks.seen)])
+                if _seconds(self._good) >= self._needed:
+                    return self._put_together(self._good)
+        except NoMoreLooks:
+            self._gives_up = f"No more than {MOST_FOR_A_SHOT} are looked at for one shot, over all films."
         both = self._with_doubtful()
         return self._put_together(both) if _seconds(both) >= self._needed else self._not_enough()
 
@@ -109,23 +113,27 @@ class Film:
         """Only a person can answer for those with a doubt, so no more of them come in than are needed."""
         both = list(self._good)
         for one in sorted(self._doubtful, key=lambda one: -(one.seconds or 0)):
-            if len(both) < _MOST_PIECES and _seconds(both) < self._needed:
+            if len(both) < MOST_PIECES and _seconds(both) < self._needed:
                 both.append(one)
         return both
 
     def _may_go_on(self) -> bool:
-        looked = len(self._seen)
+        looked = len(self._wish.looks.seen)
         if _seconds(self._with_doubtful()) >= self._needed and looked >= _MOST_IN_DOUBT:
             return False
-        return looked - self._gave < _MOST_IN_VAIN and looked < _MOST_PICTURES
+        if self._in_vain >= _MOST_IN_VAIN:
+            self._gives_up = f"No more are looked at after {_MOST_IN_VAIN} in vain."
+        elif looked >= _MOST_PICTURES:
+            self._gives_up = f"No more than {_MOST_PICTURES} are looked at in one film."
+        return not self._gives_up
 
     def _next(self) -> _Place | None:
         """The place that is most likely to show it: one that looks like one that did, or else unlike those that did
         not. The first is one that many others look like, since a film comes back to what it is about. What would leave
         too much for the pieces after it is not tried."""
         proved = [*self._good, *self._doubtful]
-        have = proved if len(proved) < _MOST_PIECES else self._good
-        slots, missing = _MOST_PIECES - len(have), max(SHORTEST_PIECE, self._needed - _seconds(have))
+        have = proved if len(proved) < MOST_PIECES else self._good
+        slots, missing = MOST_PIECES - len(have), max(SHORTEST_PIECE, self._needed - _seconds(have))
         # What still fills the shot when all after it are as long as can be.
         fits = [place for place in self._left if place.seconds + (slots - 1) * LONGEST_PIECE >= missing]
         if not fits:
@@ -155,46 +163,98 @@ class Film:
 
     async def _try(self, place: _Place) -> None:
         """Prove the piece at a place, or what is left of it without something else that fades into it."""
-        found: Verdict | None = await self._proved(place, place.start, place.end - place.start)
-        if (rest := self._without_what_is_wrong(place.start, place.end)) is not None:
-            is_enough = rest[1] - rest[0] >= SHORTEST_PIECE
-            found = await self._proved(place, rest[0], rest[1] - rest[0]) if is_enough else None
+        before = len(self._wish.looks.seen)
+        beside = self._focus_beside(place)
+        if len(beside) > 1:
+            return  # it would lead from one part of the picture to another within one scene
+        start, end = place.start, place.end
+        found: Verdict | None = await self._proved(place, start, end, next(iter(beside), None))
+        # Each new proof asks about pictures that nobody saw before, so there can be something wrong in them too.
+        while found is not None and found.seconds is not None:
+            focus = found.focus if self._wish.is_cropped else None
+            rest = await self._without_what_is_wrong(start, end, focus)
+            if rest is None:
+                break
+            start, end = rest
+            is_enough = end - start >= SHORTEST_PIECE
+            found = await self._proved(place, start, end, focus, is_again=True) if is_enough else None
+        decides, new = self._wish.step.a_person_decides, self._wish.looks.seen[before:]
         if found is not None and found.good:
             self._good.append(found)
-        elif found is not None and self._wish.step.a_person_decides and is_a_doubt(found.checks, found.reason):
+        elif found is not None and decides and is_a_doubt(found.checks, found.reason):
             self._doubtful.append(found)
         else:
+            if new:
+                passed = sum(self._wish.is_met_by(one) and (decides or not one.is_doubtful) for one in new)
+                self._in_vain += max(1, len(new) - passed)
+            if self._wish.is_cropped and self._answers.get(place) and (found is None or found.seconds is not None):
+                # Scenes that look like this one are most likely framed like it too.
+                self._answers[place] = False
+                self._cut_off.add(place.scene)
             return
-        self._gave = len(self._seen)
+        self._in_vain = 0
 
-    async def _proved(self, place: _Place, start: float, length: float) -> Verdict:
-        wish, decides = self._wish, self._wish.step.a_person_decides
+    def _focus_beside(self, place: _Place) -> set[Focus]:
+        """Which part of the picture the pieces keep that this one goes on from, or leads to."""
+        if not self._wish.is_cropped:
+            return set()
+        return {
+            one.focus
+            for one in (*self._good, *self._doubtful)
+            if one.focus is not None
+            and (
+                abs(one.start_seconds - place.end) < _TOUCHING_SECONDS
+                or abs(one.start_seconds + (one.seconds or 0) - place.start) < _TOUCHING_SECONDS
+            )
+        }
+
+    async def _proved(
+        self, place: _Place, start: float, end: float, focus: Focus | None, *, is_again: bool = False
+    ) -> Verdict:
+        wish, length = self._wish, end - start
         measured = await check_clip(
             wish.step.media, wish.path, start_seconds=start, seconds=length, needs_motion=wish.must_move
         )
         if any(check.status != "pass" for check in measured):
             self._measured = measured
             return verdict_of(measured)
-        inside = {moment: one for moment, one in sorted(self._seen.items()) if start <= moment <= start + length}
-        if wrong := wrong_with(inside.values(), wish.must_be_filmed, may_be_doubtful=decides):
+        inside = self._inside(start, end)
+        known = (*inside.values(), *(self._inside(start, end, focus).values() if focus is not None else ()))
+        if wrong := wrong_with(known, wish.must_be_filmed, may_be_doubtful=wish.step.a_person_decides):
             return verdict_of(wrong)
         # The first question is about the picture in the middle, and the clip itself goes with it. So one answer tells
         # whether anything else about this place is worth asking.
         begin = place.middle if place.middle not in self._seen else None
         found = await prove_stretch(
-            wish, start, length, measured=measured, seen=inside, asked=self._seen, begin=begin
+            wish,
+            start,
+            length,
+            measured=measured,
+            seen=inside,
+            asked=self._seen,
+            begin=begin,
+            crops=self._crops,
+            focus=focus,
+            is_again=is_again,
         )
         first = self._seen[place.middle]
         self._answers[place] = first.shows_it and not (wish.must_be_filmed and first.made == "drawn")
         # Doubt says nothing against the scenes that look like this one.
-        if self._answers[place] and first.is_doubtful and not decides:
+        if self._answers[place] and not wish.step.a_person_decides and is_a_doubt(found.checks, found.reason):
             self._in_doubt.add(place.scene)
         return found
 
-    def _without_what_is_wrong(self, start: float, end: float) -> Stretch | None:
+    def _inside(self, start: float, end: float, focus: Focus | None = None) -> dict[float, Seen]:
+        """What was seen in a stretch, by its moment: in the whole pictures, or in the part around a focus."""
+        seen = self._seen
+        if focus is not None:
+            seen = {moment: one for (place, moment), one in self._crops.items() if place == focus}
+        return {moment: one for moment, one in sorted(seen.items()) if start <= moment <= end}
+
+    async def _without_what_is_wrong(self, start: float, end: float, focus: Focus | None) -> Stretch | None:
         """The part of a piece around its longest row of right pictures, when one of them shows something else. One
         scene can come slowly out of another, and no cut tells that. In a short piece a second of it is too much."""
-        inside = [(moment, one) for moment, one in sorted(self._seen.items()) if start <= moment <= end and one.judged]
+        inside = [(moment, one) for moment, one in self._inside(start, end, focus).items() if one.judged]
         wrong = [moment for moment, one in inside if not one.matches]
         if not wrong:
             return None
@@ -203,8 +263,29 @@ class Film:
             right = [moment for moment, _ in inside if after < moment < before]
             if right:
                 # Where it is next to something else, it begins and ends with a picture that is known to be right.
-                rows.append((start if after < start else right[0], end if before > end else right[-1]))
-        return max(rows, key=lambda row: row[1] - row[0], default=(start, start))
+                rows.append((start if after < start else right[0], end if before > end else right[-1], after, before))
+        first, last, after, before = max(rows, key=lambda row: row[1] - row[0], default=(start, start, start, start))
+        after, before = max(after, start), min(before, end)
+        # More of it may be right than is known. That is looked for as long as the shot needs it.
+        slots = max(1, MOST_PIECES - len(self._good))
+        least = max(SHORTEST_PIECE, (self._needed - _seconds(self._good)) / slots)
+        while last - first < least and before - after >= SHORTEST_PIECE:
+            is_early = first - after > before - last
+            moment = (after + first) / 2 if is_early else (last + before) / 2
+            if max(first - after, before - last) < _NEAR_ENOUGH:
+                break
+            seen = await self._wish.look(moment, focus)
+            if focus is None:
+                self._seen[moment] = seen
+            else:
+                self._crops[focus, moment] = seen
+            if seen.is_harmful:
+                break
+            if is_early:
+                first, after = (moment, after) if seen.shows_it else (first, moment)
+            else:
+                last, before = (moment, before) if seen.shows_it else (last, moment)
+        return first, last
 
     def _put_together(self, found: Sequence[Verdict]) -> Verdict:
         found = sorted(found, key=lambda one: one.start_seconds)
@@ -214,7 +295,7 @@ class Film:
         says = f"It is made of {len(pieces)} pieces of one film, of {lasting}."
         if len(pieces) == 1:
             says = f"It is one unbroken stretch of {lengths[0]} seconds."
-        checks = _of_all(found)
+        checks = _of_all(found, pieces)
         return replace(
             found[0],
             good=all(one.good for one in found),
@@ -226,7 +307,7 @@ class Film:
         )
 
     def _not_enough(self) -> Verdict:
-        looked = tuple(self._seen.values())
+        looked = self._wish.looks.seen
         if not looked and self._measured:
             return verdict_of(self._measured)
         there = (
@@ -234,15 +315,27 @@ class Film:
             "in it"
         )
         if not looked:
-            return verdict_of([_check("long_enough", "fail", f"{there}, in scenes of at least 2 seconds.")])
+            says = f"{there}. {self._gives_up}" if self._gives_up else f"{there}, in scenes of at least 2 seconds."
+            return verdict_of([_check("long_enough", "fail", says)])
         judged = [one for one in looked if one.judged]
-        wrong = [one for one in judged if not one.matches]
-        doubts = len(self._in_doubt)
-        scenes = "1 more scene shows it" if doubts == 1 else f"{doubts} more scenes show it"
-        doubt = f"{scenes}, but harm in {'it' if doubts == 1 else 'them'} could not be ruled out. " if doubts else ""
-        says = f"{there}, after {len(looked)} pictures were looked at. {doubt}{other_than_asked(wrong)}".strip()
+        doubts, cut_off = len(self._in_doubt), len(self._cut_off)
+        told = [f"{there}, after {len(looked)} pictures were looked at.", self._gives_up]
+        if doubts:
+            told.append(f"{_more(doubts)}, but harm in {'it' if doubts == 1 else 'them'} could not be ruled out.")
+        if cut_off:
+            told.append(f"{_more(cut_off)}, but not in the part that this video keeps.")
+        told.append(other_than_asked([one for one in judged if not one.matches]))
+        says = cut_to_a_sentence(" ".join(filter(None, told)))
         # An eye that would judge none of them has not said no.
         return verdict_of([_check("shows_what_was_asked", "fail" if judged else "not_checked", says, "eye")])
+
+
+def _more(scenes: int) -> str:
+    return "1 more scene shows it" if scenes == 1 else f"{scenes} more scenes show it"
+
+
+def _evenly(places: list[_Place], most: int) -> list[_Place]:
+    return places if len(places) <= most else [places[at * len(places) // most] for at in range(most)]
 
 
 def _places(scene: Stretch) -> list[_Place]:
@@ -253,7 +346,8 @@ def _places(scene: Stretch) -> list[_Place]:
 
 
 def _joined(found: Sequence[Verdict]) -> tuple[Piece, ...]:
-    """The pieces in the order of the film. Those that touch are one, which keeps to one part of the picture."""
+    """The pieces in the order of the film. Those that touch are one, which keeps to one part of the picture. Where the
+    video crops them, they were proved at the same."""
     pieces: list[Piece] = []
     for one in found:
         piece = Piece(start_seconds=one.start_seconds, seconds=one.seconds or 0, focus=one.focus or (0.5, 0.5))
@@ -263,6 +357,9 @@ def _joined(found: Sequence[Verdict]) -> tuple[Piece, ...]:
             pieces.append(piece)
             continue
         whole = before.seconds + piece.seconds
+        if piece.focus == before.focus:
+            pieces[-1] = before.model_copy(update={"seconds": whole})
+            continue
         middle = [
             (a * before.seconds + b * piece.seconds) / whole for a, b in zip(before.focus, piece.focus, strict=True)
         ]
@@ -274,16 +371,21 @@ def _seconds(found: Sequence[Verdict]) -> float:
     return sum(one.seconds or 0 for one in found)
 
 
-def _of_all(found: Sequence[Verdict]) -> list[Check]:
-    """One check for each thing that was looked at in every piece: the worst of them, told for all."""
+def _of_all(found: Sequence[Verdict], pieces: Sequence[Piece]) -> list[Check]:
+    """One check for each thing that was looked at in every piece: the worst of them, told for all. They are counted as
+    the video shows them, so those that touch count as one."""
+    numbers = [sum(piece.start_seconds <= one.start_seconds + 1e-6 for piece in pieces) for one in found]
     names = dict.fromkeys(check.name for one in found for check in one.checks)
     whole = []
     for name in names:
-        same = [check for one in found for check in one.checks if check.name == name]
-        worst = max(same, key=lambda check: _BY_WEIGHT[check.status])
-        says = dict.fromkeys(check.says for check in same)
-        if worst.status == "pass" and len(says) > 1:
-            told = " ".join(f"Piece {number}: {check.says}" for number, check in enumerate(same, 1))
+        same = [(number, check) for number, one in zip(numbers, found, strict=True) for check in one.checks]
+        same = [(number, check) for number, check in same if check.name == name]
+        worst = max((check for _, check in same), key=lambda check: _BY_WEIGHT[check.status])
+        says: dict[int, dict[str, None]] = {}
+        for number, check in same:
+            says.setdefault(number, {})[check.says] = None
+        if worst.status == "pass" and len(says) > 1 and len({check.says for _, check in same}) > 1:
+            told = " ".join(f"Piece {number}: {' '.join(these)}" for number, these in says.items())
             worst = worst.model_copy(update={"says": cut_to_a_sentence(told)})
         whole.append(worst)
     return whole

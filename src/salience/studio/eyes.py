@@ -13,7 +13,7 @@ import os
 import time
 from collections.abc import Mapping, Sequence
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 from uuid import uuid4
@@ -30,6 +30,8 @@ _BY_WEIGHT = ("none", "unclear", "seen")
 MOVES = 0.005  # the share of the picture that must move by itself; stills were measured at up to 0.0021
 _PICTURES = 4  # that a stretch is judged by
 _MUST_SHOW = 3  # of them
+MOST_FOR_A_SHOT = 60  # pictures of all films together that are looked at for one shot in one step
+_LOOK_SECONDS = 60.0  # one picture was seen to take up to 35
 _KEPT_SECONDS = 30 * 86_400
 
 
@@ -67,6 +69,32 @@ class Seen(SeenPicture):
         return self.judged and not self.matches
 
 
+class NoMoreLooks(Exception):
+    """As many pictures were looked at for this shot as may be."""
+
+
+@dataclass(frozen=True)
+class Looks:
+    """The pictures of one clip that are looked at for one shot. Those of films are counted over all films. A clip that
+    a tool made is looked at in any case, since it may have cost money."""
+
+    step: Step
+    part: str
+    is_film: bool
+    seen: list[Seen] = field(default_factory=list)  # in the order in which they were asked about
+
+    def one_more(self) -> None:
+        """Raises NoMoreLooks when there may be none."""
+        if self.is_film:
+            if are_used_up(self.step, self.part):
+                raise NoMoreLooks
+            self.step.looked[self.part] = self.step.looked.get(self.part, 0) + 1
+
+
+def are_used_up(step: Step, part: str) -> bool:
+    return step.looked.get(part, 0) >= MOST_FOR_A_SHOT
+
+
 @dataclass(frozen=True)
 class Look:
     seen: Seen
@@ -93,6 +121,11 @@ async def look_at(
     kept = _kept_at(step, video, order, await asyncio.to_thread(file_sha256, clip) if clip else None)
     with suppress(OSError, ValidationError):
         return _look(_Answer.model_validate_json(kept.read_bytes()))
+    if not step.has_time_for(_LOOK_SECONDS):
+        raise Trouble(
+            "The time of this step is nearly over, too little to look at another picture. What was seen is kept, so "
+            "another try goes on from there."
+        )
     job = await step.ask(order, video.settings, folder)
     try:
         answer = _Answer.model_validate(job.answer)
@@ -208,6 +241,8 @@ async def prove(
     known: Mapping[float, Seen] | None = None,
     asked: dict[float, Seen] | None = None,
     begin: float | None = None,
+    only_begin: bool = False,
+    looks: Looks | None = None,
 ) -> Proof:
     """Look at four pictures from a stretch, and at others in the place of those that the eye would not judge.
 
@@ -216,7 +251,8 @@ async def prove(
     `must_be_filmed`, and where nothing moves that has to. `known` are pictures from it by their moment that
     were judged before: all of them count, and they take the place of the nearest ones. One is always asked anew, with
     the clip. What is asked anew goes into `asked`. The first is the one at `begin`,
-    when that is given, and nothing more is asked when it does not show what is wanted.
+    when that is given, and nothing more is asked when it does not show what is wanted, or
+    with `only_begin`. `looks` counts them, and may allow no more.
     """
     first = [start + length * (at + 0.5) / _PICTURES for at in range(_PICTURES)]
     seen: list[Seen] = []
@@ -234,11 +270,15 @@ async def prove(
         judged = sum(one.judged for one in seen)
         if at and (judged >= _PICTURES or (at == len(first) and judged >= _MUST_SHOW)):
             break
+        if looks is not None:
+            looks.one_more()
         (picture,) = await pictures(step.media, path, [moment], folder / "proof")
         look = await look_at(step, video, picture, wanted, folder, clip=None if at else clip)
         seen.append(look.seen)
         if asked is not None:
             asked[moment] = look.seen
+        if looks is not None:
+            looks.seen.append(look.seen)
         motion = motion or look.motion
         stands_still = must_move and motion is not None and motion.by_itself < MOVES
         if at == 0 or (clip is None and _BY_WEIGHT.index(look.seen.overlay) > _BY_WEIGHT.index(overlay)):
@@ -249,7 +289,7 @@ async def prove(
         is_lettered = overlay == "seen" and not may_be_lettered
         is_useless = begin is not None and at == 0 and not look.seen.shows_it
         is_ruled_out = is_harmful or is_lettered or is_drawn or stands_still or is_useless
-        if is_ruled_out or so_far.shows is False:
+        if is_ruled_out or so_far.shows is False or only_begin:
             break
     return Proof(tuple(seen), motion, overlay)
 

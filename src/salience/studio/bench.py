@@ -128,6 +128,7 @@ class Step:
     is_dry: bool = False  # nothing is paid for in a dry run
     approval: Approval | None = None  # what somebody said yes to; None for no limit but the budget
     a_person_decides: bool = False  # whether somebody is there to look at what no tool can judge
+    looked: dict[str, int] = field(default_factory=dict)  # how many pictures of films were looked at for a part
     ends: float | None = None  # when its time is over, by `time.monotonic`; None for no limit
 
     @cached_property

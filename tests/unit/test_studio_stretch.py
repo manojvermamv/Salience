@@ -12,6 +12,7 @@ import pytest
 
 from salience.studio import clips, eyes, proving
 from salience.studio.contracts import Check, ShotOrder
+from salience.studio.edit.measure import ClipFacts
 from salience.studio.eyes import Look, Seen
 from salience.studio.takes import Verdict
 from support.studio_bench import bench, step
@@ -45,7 +46,7 @@ async def judged(
         return given
 
     well = Check(name="plays", status="pass", says="It plays.", by="ffmpeg")
-    stand_ins = {"cuts": [], "facts": SimpleNamespace(seconds=seconds), "check_clip": [well]}
+    stand_ins = {"cuts": [], "facts": ClipFacts(seconds, 1080, 1920, 30.0, True, "h264"), "check_clip": [well]}
     for name, answer in stand_ins.items():
         patch.setattr(clips, name, always(answer))
     patch.setattr(proving, "_cut_out", always(Path("/part")))

@@ -3,108 +3,16 @@ and what each of them shows."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
 from itertools import pairwise
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from salience.studio import clips, eyes, film, proving
-from salience.studio.contracts import Check, ShotOrder
-from salience.studio.eyes import Look, Seen
-from salience.studio.takes import Verdict
-from support.studio_bench import bench, step
-from support.studio_productions import intent, production
-from support.studio_standins import Eye, Footage
+from salience.studio import film
+from support.studio_film import NO, Film, check, judged
 
 pytestmark = pytest.mark.asyncio
-GOOD = {"shows": "a robot", "matches": True, "harm": "none", "focus": (0.5, 0.5), "overlay": "none", "made": "filmed"}
-NO = {"matches": False, "shows": "a map"}
-
-
-@dataclass
-class Film:
-    """Its scenes, each with how long it lasts and what the eye says of it."""
-
-    scenes: list[tuple[float, dict[str, Any]]]
-    still: frozenset[int] = frozenset()  # the scenes that stand still
-    asked: list[float] = field(default_factory=list)
-    with_clip: int = 0
-
-    @property
-    def ends(self) -> list[float]:
-        return [sum(seconds for seconds, _ in self.scenes[: at + 1]) for at in range(len(self.scenes))]
-
-    def scene(self, moment: float) -> int:
-        return next(at for at, end in enumerate(self.ends) if moment < end)
-
-
-async def judged(
-    folder: Path, patch: pytest.MonkeyPatch, one: Film, *, seconds: float = 11.1, origin: str = "recorded", **more: Any
-) -> Verdict:
-    async def cuts(*_: Any) -> tuple[float, ...]:
-        return tuple(one.ends[:-1])
-
-    async def facts(*_: Any) -> Any:
-        return SimpleNamespace(seconds=one.ends[-1])
-
-    async def check_clip(*_: Any, start_seconds: float, seconds: float, needs_motion: bool) -> list[Check]:
-        assert one.scene(start_seconds) == one.scene(start_seconds + seconds - 0.01), "a piece has a cut in it"
-        status = "fail" if one.scene(start_seconds) in one.still else "pass"
-        return [Check(name="not_frozen", status=status, says="It was measured.", by="ffmpeg")]
-
-    async def cut_out(*_: Any) -> Path:
-        return Path("/part")
-
-    async def pictures(_: Any, path: Path, moments: list[float], to: Path) -> list[Path]:
-        return [Path(f"/{to.name}/{moment:.3f}") for moment in moments]
-
-    async def look(_: Any, video: Any, picture: Path, wanted: str, to: Path, clip: Path | None = None) -> Look:
-        moment = float(picture.name)
-        assert moment not in one.asked, "a picture is asked about twice"
-        one.asked.append(moment)
-        one.with_clip += clip is not None
-        says = one.scenes[one.scene(moment)][1]
-        begins = one.ends[one.scene(moment)] - one.scenes[one.scene(moment)][0]
-        # A scene can come out of the one before slowly, which no cut tells.
-        into = moment - begins
-        is_early = into < says.get("fades_in", 0) or into > says.get("is_shown_until", 99)
-        told = NO if is_early else {name: value for name, value in says.items() if name not in ("fades_in", "is_shown_until", "look", "by_itself")}
-        seen = Seen.model_validate(GOOD | told)
-        by_itself = says.get("by_itself", 0.4)
-        return Look(seen, SimpleNamespace(by_itself=by_itself, camera=0) if clip else None)  # type: ignore[arg-type]
-
-    async def looks(_: Any, path: Path, moments: list[float]) -> list[bytes]:
-        """White where a scene shows it and blue where it does not, or as the scene says."""
-        found = []
-        for moment in moments:
-            says = one.scenes[one.scene(moment)][1]
-            look = says.get("look", 40 if says.get("matches") is False else 230)
-            found.append(bytes([look(moment) if callable(look) else look] * 12))
-        return found
-
-    patch.setattr(film, "looks", looks)
-    for name, stand_in in (("cuts", cuts), ("facts", facts), ("check_clip", check_clip)):
-        patch.setattr(clips, name, stand_in)
-    patch.setattr(proving, "_cut_out", cut_out)
-    patch.setattr(film, "check_clip", check_clip)
-    for module in (eyes, proving):
-        patch.setattr(module, "pictures", pictures)
-        patch.setattr(module, "look_at", look)
-    video = production(intent=intent(**more.pop("goal", {})))
-    at = step(bench(folder, [Footage([], origin=origin), Eye()]), video)
-    at.a_person_decides = more.pop("decides", False)
-    order = ShotOrder(wanted="A robot arm welds", seconds=seconds + 0.25, aspect="9:16")
-    take: Any = SimpleNamespace(order=order, tool_id="stand-in-shot", source=None, tool_name="Library", part="shot:arm")
-    return await clips._judged(at, video, take, Path("/film"), folder, **more)
-
-
-def check(found: Verdict, name: str) -> Check:
-    (one,) = [check for check in found.checks if check.name == name]
-    return one
-
 
 DOCUMENTARY = [(4.0, NO), (4.0, {}), (3.0, NO), (4.5, {}), (1.5, {}), (4.0, NO), (4.2, {}), (4.0, NO)]
 
@@ -253,6 +161,91 @@ async def test_a_short_shot_stays_one_stretch(tmp_path: Path, monkeypatch: pytes
     one = Film(DOCUMENTARY)
     found = await judged(tmp_path, monkeypatch, one, seconds=4.0)
     assert found.good and found.pieces == () and one.scene(found.start_seconds) in (1, 3, 6)
+
+
+async def test_a_scene_gives_the_part_of_it_that_is_right(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Six scenes with a second of something else at the beginning, as when one comes slowly out of another."""
+    one = Film([(4.0, {"fades_in": 1.0})] * 6)
+    found = await judged(tmp_path, monkeypatch, one)
+    assert found.good and len(found.pieces) >= 3
+    for piece in found.pieces:
+        assert piece.start_seconds % 4 >= 1 and piece.seconds >= 2
+
+
+async def test_pictures_that_show_it_are_not_in_vain(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Of each scene only 1.5 seconds are right, which is too little. But most of its pictures show it.
+    one = Film([(4.0, {"wrong_at": [(0, 1.2), (2.7, 4)]})] * 9)
+    found = await judged(tmp_path, monkeypatch, one)
+    wrong = sum(not 1.2 <= moment % 4 < 2.7 for moment in one.asked)
+    assert not found.good and wrong >= 8 and len(one.asked) > wrong and "after 8 in vain" in found.reason
+
+
+async def test_no_picture_that_was_judged_wrong_is_in_a_good_piece(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gave = 0
+    for tenths in range(10, 48, 2):
+        spells = [(0, 0.8), (tenths / 10, tenths / 10 + 0.3)]
+        for seconds in (11.1, 6.0):
+            one = Film([(5.0, {"wrong_at": spells})] * 6)
+            found = await judged(tmp_path, monkeypatch, one, seconds=seconds)
+            wrong = [at for at in one.asked if any(from_ <= at % 5 < to for from_, to in spells)]
+            shown = [(piece.start_seconds, piece.start_seconds + piece.seconds) for piece in found.pieces]
+            gave += found.good
+            assert not [at for at in wrong if any(from_ <= at <= to for from_, to in shown)], spells
+    assert gave > 19
+
+
+async def test_one_unbroken_scene_serves_a_shot_of_any_length(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    one = Film([(3.0, NO), (25.0, {}), (3.0, NO)])
+    found = await judged(tmp_path, monkeypatch, one, seconds=22.0)
+    assert found.good and found.pieces == () and found.seconds is not None and found.seconds >= 22
+    assert one.scene(found.start_seconds) == 1
+
+
+async def test_a_very_long_film_is_looked_through_evenly(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    measured: list[float] = []
+    one = Film([(4.0, NO)] * 900)
+    looks = film.looks
+
+    async def counted(media: Any, path: Path, moments: list[float]) -> list[bytes]:
+        measured.extend(moments)
+        return [bytes(12)] * len(moments)
+
+    assert looks is not counted
+    real = monkeypatch.setattr
+
+    def patched(where: Any, name: str, value: Any) -> None:
+        real(where, name, counted if name == "looks" else value)
+
+    monkeypatch.setattr = patched  # type: ignore[method-assign, assignment]
+    await judged(tmp_path, monkeypatch, one)
+    assert len(measured) == 200 and max(b - a for a, b in pairwise(measured)) <= 24 and measured[-1] > 3500
+
+
+async def test_a_shot_has_so_many_pictures_for_all_its_films(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    looked: dict[str, int] = {}
+    counts = []
+    for _ in range(9):
+        one = Film([(4.0, NO)] * 20)
+        found = await judged(tmp_path, monkeypatch, one, looked=looked)
+        counts.append(len(one.asked))
+    assert counts == [8] * 7 + [4, 0] and sum(counts) == 60
+    assert "No more than 60 are looked at for one shot, over all films." in found.reason
+    # A short shot is told too, and what a tool made is looked at all the same, since it may have been paid for.
+    short = await judged(tmp_path, monkeypatch, Film([(9.0, {})]), seconds=4.0, looked=looked)
+    assert not short.good and "No more than 60 pictures" in short.reason
+    assert (await judged(tmp_path, monkeypatch, Film([(9.0, {})]), origin="generated", seconds=4, looked=looked)).good
+
+
+async def test_it_is_said_which_limit_was_reached(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    found = await judged(tmp_path, monkeypatch, Film([(4.0, NO)] * 20))
+    assert "No more are looked at after 8 in vain." in found.reason
+    monkeypatch.setattr(film, "_MOST_PICTURES", 6)
+    found = await judged(tmp_path, monkeypatch, Film([(4.0, NO)] * 20))
+    assert "No more than 6 are looked at in one film." in found.reason
 
 
 @pytest.mark.parametrize("bad", [{"overlay": "seen"}, {"made": "drawn"}, {"harm": "unclear"}, NO], ids=str)
