@@ -20,7 +20,7 @@ from salience.base.post_words import sources_of
 from salience.base.post_view import learned_view
 from salience.base.posting import send_at
 from salience.base.store import Conflict, utcnow
-from salience.posting.contracts import Limit, PlaceBroken, Shown, Usable
+from salience.posting.contracts import Limit, PlaceBroken, Post, Shown, Usable
 from salience.posting.records import KeptChoice
 from salience.studio.production import Line, RedoShot, VideoSettings
 from support.desk import CUT_OFF
@@ -1774,3 +1774,53 @@ async def test_a_request_of_the_older_code_whose_save_was_lost_is_used(
     assert (cycle.state, cycle.pending_approval_id) == ("waiting", first) and len(await env.requests(cycle)) == 1
     cycle = await env.answer(cycle)
     assert "post_ids" in cycle.data
+
+
+# --- A place that takes less text than when the yes was given
+
+
+class ShorterLater(OwnPaper):
+    """Takes any text, until `most` says how many characters."""
+
+    most: int | None = None
+
+    async def problems(self, post: Post) -> tuple[str, ...]:
+        is_long = self.most is not None and len(post.text) > self.most
+        return ("This text is too long.",) if is_long else ()
+
+
+@pytest.mark.asyncio
+async def test_a_post_that_became_too_long_is_asked_about_as_it_fits_now(tmp_path: Path) -> None:
+    own = ShorterLater(send=refused("This text is too long."))
+    env = PostingEnv(tmp_path, {"own-page": own})
+    cycle = await env.allowed("approval", ["own-page"])
+    for _ in range(3):
+        cycle = await env.go_on(cycle, minutes=1)
+    assert cycle.state == "held" and own.count("send") >= 1, await env.last(cycle)
+    own.most, sent = 5, own.count("send")
+    cycle = await env.orch.run_until_blocked((await env.orch.resume(cycle.cycle_id, OWNER)).cycle_id)
+    assert cycle.state == "waiting" and "Weld News" not in (await shown(env, cycle))["posts"][0]["text"]
+    assert len(await env.requests(cycle)) == 2 and own.count("send") == sent
+    own.now_send(LIVE)
+    cycle = await env.answer(cycle)
+    for _ in range(3):
+        cycle = await env.go_on(cycle, minutes=1)
+    assert cycle.state == "completed" and own.count("send") == sent + 1
+
+
+@pytest.mark.asyncio
+async def test_an_open_request_of_the_older_code_with_a_text_that_no_longer_fits_is_not_taken_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    own = ShorterLater(takes_picture=True)
+    env = PostingEnv(tmp_path, {"own-page": own})
+    with monkeypatch.context() as older:
+        as_before(older)
+        cycle = await env.start("approval", ["own-page"])
+        while cycle.stage != "publish_gate":
+            cycle = await env.answer(cycle)
+    first, own.most = cycle.pending_approval_id, 5
+    await env.store.save_cycle(replace(cycle, state="running", pending_approval_id=None), [])
+    cycle = await env.orch.run_until_blocked(cycle.cycle_id)
+    assert cycle.state == "waiting" and cycle.pending_approval_id != first
+    assert "Weld News" not in (await shown(env, cycle))["posts"][0]["text"]
