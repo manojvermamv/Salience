@@ -1629,6 +1629,23 @@ async def test_the_film_of_another_shot_is_offered_too(world: Make) -> None:
     assert one[1] <= other[0]
 
 
+async def test_a_film_that_a_person_turned_down_does_not_come_back_through_another_shot(world: Make) -> None:
+    here = world("long")
+    here.eye.harm = in_doubt
+    at = await here.begin()
+    for shot in ("a", "b"):
+        await held(at, shot)
+        assert "The clip long" in (await offer(at, shot)).says
+    await at.store.change(
+        at.production_id, expected_revision=1, changes=[RedoShot(shot_id="a")], changed_by="Ada"
+    )
+    at.run_job_id, at.looked = "another", {}
+    assert "The clip long" not in await held(at)
+    assert (await offer(at, "a")).says == ""
+    # The other shot keeps its own.
+    assert [one["shot"] for one in may_be_taken(await at.video(), await at.takes())] == [2]
+
+
 async def test_a_clip_that_turns_out_right_makes_the_shot(world: Make) -> None:
     here = world("red")
     here.eye.harm = in_doubt
@@ -1637,7 +1654,11 @@ async def test_a_clip_that_turns_out_right_makes_the_shot(world: Make) -> None:
     # As when the first look ended at a limit: with more pictures nothing is in doubt.
     shutil.rmtree(at.bench.folder / "seen")
     here.eye.harm = lambda _: "none"
+    assert at.run_job_id is not None
+    assert await at.store.given_up(at.production_id, at.run_job_id) == {"shot:a"}
     made = await offer(at, "a")
+    # So whatever waited for this shot may be paid for again.
+    assert await at.store.given_up(at.production_id, at.run_job_id) == frozenset()
     assert made.is_made and (await shoot(at, "a")).state == "ready" and len(here.footage.orders) == 1
 
 

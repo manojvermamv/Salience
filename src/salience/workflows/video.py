@@ -35,7 +35,8 @@ NOT_MADE, ASKS, WAITS = "NotMade", "Asks", "Waits"
 # that it began with. With another number here its replay breaks at the old limit, again and again until the new one is
 # over.
 VIDEO_LIMIT = timedelta(hours=2)
-_OFFERS_PATCH = "video-offers-v1"
+# Runs that began with the first offers try one again that breaks, and look for no music after them.
+_OFFERS_PATCH, _FIRST_OFFERS_PATCH = "video-offers-v2", "video-offers-v1"
 _IS_OFFERED = "Look at it, then take it"  # what the sentence of a shot says that has a clip for a person to take
 _HOW_TO_TAKE = (
     "To take a clip: “content base video show VIDEO” names its id. “content base video save VIDEO --take ID --to "
@@ -126,7 +127,9 @@ class VideoResult:
     output: dict[str, Any]
 
 
-async def _execute(name: str, argument: Any, is_over: Callable[[], bool] = lambda: False) -> Any:
+async def _execute(
+    name: str, argument: Any, is_over: Callable[[], bool] = lambda: False, *, tries: int | None = None
+) -> Any:
     """One step, tried again when it breaks, unless what it is for `is_over`.
 
     Being told to stop reaches only the try that is under way. When that one ends by breaking or with its worker, the
@@ -159,7 +162,7 @@ async def _execute(name: str, argument: Any, is_over: Callable[[], bool] = lambd
                 lost += 1
             else:
                 broke += 1
-            if broke >= _TRIES or lost >= _LOST_AT_MOST:
+            if broke >= (tries or _TRIES) or lost >= _LOST_AT_MOST:
                 raise
         await asyncio.sleep(min(_LONGEST_PAUSE_SECONDS, 2 ** max(1, broke)))
 
@@ -211,7 +214,9 @@ class VideoWorkflow:
             marking = asyncio.create_task(self._mark_the_end(request))
             steps.cancel()
             await workflow.wait([steps, marking])
-        state, reason = _how_it_ended(steps, stop_asked=self._stop_asked, out_of_time=out_of_time)
+        state, reason = _how_it_ended(
+            steps, stop_asked=self._stop_asked, out_of_time=out_of_time, missing=self._what_is_missing(request)
+        )
         # A run that was not let begin has made nothing. What still runs may be another one's.
         stopped = await self._stop_what_still_runs(request) if self._revision is not None else []
         result: VideoResult = await workflow.execute_activity(
@@ -248,7 +253,7 @@ class VideoWorkflow:
         except ActivityError:
             pass  # the steps are told to stop all the same
 
-    async def _do(self, name: str, argument: Any, group: _Group | None = None) -> Any:
+    async def _do(self, name: str, argument: Any, group: _Group | None = None, *, tries: int | None = None) -> Any:
         """One step, unless the run or its group is over. One that ended well in that moment must not lead to more."""
 
         def is_over() -> bool:
@@ -256,7 +261,7 @@ class VideoWorkflow:
 
         began = workflow.now()
         try:
-            answer = await _execute(name, argument, is_over)
+            answer = await _execute(name, argument, is_over, tries=tries)
         except ActivityError:
             self._note_time(name, argument, began)
             raise
@@ -293,22 +298,30 @@ class VideoWorkflow:
         if self._missing and not request.a_person_decides:
             await self._offer_what_is_in_doubt(request)
         if self._missing:
-            return _what_is_missing(self._missing.values(), self._is_given_up, request.a_person_decides)
+            return self._what_is_missing(request)
         await self._do("edit", request)
         why_not: str | None = await self._do("inspect", request)
         return why_not
 
+    def _what_is_missing(self, request: VideoRequest) -> str:
+        if not self._missing:
+            return ""
+        return _what_is_missing(self._missing.values(), self._is_given_up, request.a_person_decides)
+
     async def _offer_what_is_in_doubt(self, request: VideoRequest) -> None:
         """Where nobody decides: look whether whoever reads the hold can take a clip that is only in doubt. That takes
         minutes for each shot, so it comes after every shot had its turn, and only while there is time for it."""
-        if not workflow.patched(_OFFERS_PATCH):
+        is_new = workflow.patched(_OFFERS_PATCH)
+        if not is_new and not workflow.patched(_FIRST_OFFERS_PATCH):
             return
+        # One try can use up all the time that was asked for.
+        tries = 1 if is_new else None
         for shot_id, says in sorted(self._missing.items(), key=lambda one: _number_in(one[1])):
             has_time = self._deadline is not None and self._deadline - workflow.now() >= _TIME_FOR_OFFERS
             if not has_time or shot_id in self._waiting or _IS_OFFERED in says:
                 continue
             try:
-                offered: dict[str, Any] = await self._do("offer", ShotRequest(request, shot_id))
+                offered: dict[str, Any] = await self._do("offer", ShotRequest(request, shot_id), tries=tries)
             except ActivityError as error:
                 if is_cancelled_exception(error):
                     raise
@@ -317,6 +330,13 @@ class VideoWorkflow:
                 del self._missing[shot_id]
             elif offered["says"]:
                 self._missing[shot_id] = f"{says} {offered['says']}"
+        if is_new and not self._missing:
+            # While a shot was missing no music was paid for. A video can do without it.
+            try:
+                await self._do("music", request)
+            except ActivityError as error:
+                if is_cancelled_exception(error):
+                    raise
 
     async def _two_at_a_time(self, request: VideoRequest, work: list[list[str | None]]) -> None:
         """Make these shots two at a time, those of one list one after the other. None is the music. One that cannot be
@@ -409,7 +429,10 @@ def _what_is_missing(told: Iterable[str], is_given_up: bool, a_person_decides: b
     return " ".join([*([count] if len(says) > 1 else []), *says, *how, *([helps] if is_given_up else [])])
 
 
-def _how_it_ended(steps: asyncio.Task[str | None], *, stop_asked: bool, out_of_time: bool) -> tuple[str, str | None]:
+def _how_it_ended(
+    steps: asyncio.Task[str | None], *, stop_asked: bool, out_of_time: bool, missing: str
+) -> tuple[str, str | None]:
+    """The state and the reason. `missing` says which shots could not be made so far, if any."""
     error = None if steps.cancelled() else steps.exception()
     if error is None and not steps.cancelled():
         why_not = steps.result()
@@ -418,10 +441,11 @@ def _how_it_ended(steps: asyncio.Task[str | None], *, stop_asked: bool, out_of_t
         return "cancelled", None
     if out_of_time and (error is None or is_cancelled_exception(error)):
         # A computer that sleeps uses up this time too, so it does not mean that anything is broken.
-        return "denied", (
+        says = (
             "The video was not finished within 2 hours, so it was stopped. "
             "What is made already is kept: start it again, and it goes on where it was."
         )
+        return "denied", f"{says} {missing}".rstrip()
     return _why(error)
 
 

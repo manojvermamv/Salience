@@ -188,6 +188,10 @@ class Step:
         if self.run_job_id is not None:
             await self.store.give_up(self.production_id, part, self.run_job_id)
 
+    async def made_after_all(self, part: str) -> None:
+        if self.run_job_id is not None:
+            await self.store.made_after_all(self.production_id, part, self.run_job_id)
+
     async def can_pay(self) -> bool:
         """Whether anything at all could be paid for in this run, or could before its money was spent."""
         if self.is_dry or self.most_micros == 0:
