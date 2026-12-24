@@ -33,12 +33,9 @@ from salience.studio.production import (
     Shot,
     Take,
     current_take,
-    harm_was_seen,
     has_harm,
-    is_only_doubtful,
-    recipe,
     shot_part,
-    was_turned_down,
+    waiting_for_a_word,
 )
 from salience.studio.reuse import FilmsHere
 from salience.studio.rights import why_not_usable
@@ -88,6 +85,15 @@ async def shoot(step: Step, shot_id: str) -> Take:
     shot = next(one for one in video.shots if one.shot_id == shot_id)
     seconds, part = seconds_of(laid), shot_part(shot_id)
     crew = _Crew(step, video, shot, seconds)
+
+    async def look_again(takes: Sequence[Take]) -> bool:
+        if await crew.films.look_again(takes):
+            return True
+        if step.a_person_decides and crew.films.waits(takes):
+            # Whatever else could be found, this one may be all that is needed.
+            raise NotMade(f"{part_name(video, part)} has a clip that waits for a person's word.", asks=True)
+        return False
+
     goes_before = gives_way(video, await step.takes(), seconds).get(part)
     try:
         return await part_made(
@@ -98,7 +104,7 @@ async def shoot(step: Step, shot_id: str) -> Take:
             crew.attempt,
             made=lambda takes: made_already(video, part, takes, seconds),
             take_up=crew.films.take_up,
-            look_again=crew.films.look_again,
+            look_again=look_again,
             last_look=crew.films.last_look,
             is_no_try=crew.films.is_no_try,
         )
@@ -106,8 +112,8 @@ async def shoot(step: Step, shot_id: str) -> Take:
         if str(held) == CHANGED:
             raise
         is_only_this = isinstance(held, NotMade)  # and says nothing of the others
-        doubtful = _doubtful(video, shot, await step.takes()) if step.a_person_decides else []
-        if goes_before is not None:
+        doubtful = waiting_for_a_word(video, part, await step.takes()) if step.a_person_decides else []
+        if goes_before is not None and not (isinstance(held, NotMade) and held.asks):
             number = 1 + [shot_part(one.shot_id) for one in video.shots].index(goes_before)
             says = f"{held} Its clip shows the same seconds of a film as shot {number}, so it needs another one."
             held = NotMade(says) if is_only_this else Held(says)
@@ -126,15 +132,6 @@ async def shoot(step: Step, shot_id: str) -> Take:
         raise NotMade(says, asks=True) if is_only_this else Held(says) from None
 
 
-def _doubtful(video: Production, shot: Shot, takes: Sequence[Take]) -> list[Take]:
-    """The clips of a shot, as it is wished for now, of which only a person can say whether they may be shown."""
-    part = shot_part(shot.shot_id)
-    wanted = recipe(video, part)
-    mine = [take for take in takes if (take.part, take.recipe) == (part, wanted) and is_only_doubtful(take)]
-    # Another eye may have said no to the same clip since.
-    return [take for take in mine if not (harm_was_seen(take, takes) or was_turned_down(take, takes))]
-
-
 def may_be_taken(video: Production, takes: Sequence[Take]) -> list[dict[str, Any]]:
     """For each shot without a clip those that a person may take, for whoever shows them."""
     return [
@@ -150,7 +147,7 @@ def may_be_taken(video: Production, takes: Sequence[Take]) -> list[dict[str, Any
         }
         for number, shot in enumerate(video.shots, 1)
         if current_take(video, shot_part(shot.shot_id), takes) is None
-        for take in _doubtful(video, shot, takes)
+        for take in waiting_for_a_word(video, shot_part(shot.shot_id), takes)
     ]
 
 
@@ -174,7 +171,8 @@ class _Pick:
     tool: Tool
     option: Option
     order: ShotOrder
-    shows_it: bool  # whether the eye saw it in a small picture, or there was none to look at
+    shows_it: bool  # whether the eye saw it in a small picture, or there was none that it could judge
+    is_worth_it: bool = True  # False when no small picture shows it: a film takes 100 MB and many minutes
 
 
 class Words:
@@ -318,16 +316,17 @@ class _Crew:
                 pick = await self._best_of(choice.tool, choice.plan.options, order, folder)
                 if pick is not None and pick.shows_it:
                     return pick
-                second_best = second_best or pick
+                if pick is not None and pick.is_worth_it:
+                    second_best = second_best or pick
             elif any(one.ask_again for one in choice.passed_over) and second_best is None:
                 raise nobody_can("shot", choice.passed_over)
             if await words.turn(folder, found=pick is not None):
                 continue
-            if choice.tool is not None and len(allowed_tools(step, video, "shot")) > len(without) + 1:
+            if choice.tool is not None and pick is not None:
                 card = choice.tool.card
-                without.add(card.tool_id)
-                if pick is not None:
-                    self._why_not[card.tool_id] = f"{card.name}: Nothing that it found clearly shows this."
+                self._why_not[card.tool_id] = f"{card.name}: Nothing that it found clearly shows this."
+            if choice.tool is not None and len(allowed_tools(step, video, "shot")) > len(without) + 1:
+                without.add(choice.tool.card.tool_id)
                 continue
             if second_best is not None:
                 return second_best
@@ -410,6 +409,7 @@ class _Crew:
         unfit: set[str] = set()
         judged: set[str] = set()
         doubtful: set[str] = set()
+        shown: set[str] = set()
         middle = [(option, option.previews[len(option.previews) // 2]) for option in options if option.previews]
         asked = {picture for _, picture in middle}
         others = [(option, one) for option in options for one in option.previews[:3] if one not in asked]
@@ -420,22 +420,25 @@ class _Crew:
                 seen = (await look_at(self._step, self._video, picture, order.wanted, folder)).seen
                 if seen.is_harmful or seen.overlay == "seen" or seen.made == "drawn":
                     unfit.add(_item(option))
-                elif seen.is_doubtful:
+                    continue
+                if seen.is_doubtful:
                     # Only a person can tell. So it comes last, or not at all when nobody is there to look.
                     (doubtful if self._step.a_person_decides else unfit).add(_item(option))
-                elif _item(option) in doubtful:
-                    continue
-                elif seen.shows_it:
-                    return _Pick(tool, option, order, True)
-                elif seen.judged:
+                if seen.judged:
                     judged.add(_item(option))
+                if seen.shows_it:
+                    shown.add(_item(option))
+                if _item(option) in shown and _item(option) not in {*doubtful, *unfit}:
+                    return _Pick(tool, option, order, True)
         left = [option for option in options if _item(option) not in unfit]
         if not left:
             why = "Every find has something in it that must not be shown, has lettering of somebody else, or is drawn"
             self._why_not[tool.card.tool_id] = f"{tool.card.name}: {why}."
-        clear = [option for option in left if _item(option) not in doubtful]
-        unseen = [option for option in clear if _item(option) not in judged]
-        return _Pick(tool, (unseen or clear or left)[0], order, bool(unseen)) if left else None
+            return None
+        unseen = [option for option in left if _item(option) not in {*judged, *doubtful}]
+        seen_in = [option for option in left if _item(option) in shown]
+        # With none of these it only stands for the finds that there were.
+        return _Pick(tool, (unseen or seen_in or left)[0], order, bool(unseen), bool(unseen or seen_in))
 
 
 def _why_none(options: Sequence[Option], licences: Sequence[Licence]) -> str:

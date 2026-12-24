@@ -1,0 +1,12 @@
+{
+  "about": "What the Mac's own eye (version 3) said of NASA's stills on 24 December 2026, as kept by the studio. Each find has its stills in order: whether it shows the wish, whether harm can be ruled out, and what is on it.",
+  "wanted": "Engineers work at computers in a control room",
+  "first words": {
+    "tracked vehicles": [[false, "unclear", "a black screen with a faint, blurry, dark shape in the center"], [false, "none", "Two tracked vehicles are lined up in a room with a red rope barrier and a tripod in the foreground."], [false, "unclear", "a black screen with a faint, blurry, dark shape in the center"]],
+    "Apollo 11 Astronaut Michael Collins Speaks With Expedition 60 Crew": [[false, "unclear", "a black screen with a white line and a white dot"], [false, "none", "Four men in space suit tops and pants smiling and posing in a spacecraft interior."], [false, "none", "Five people in uniforms standing in a metallic interior, speaking and gesturing."]],
+    "rocket boosters": [[false, "unclear", "a black screen with a white line and a white dot"], [false, "unclear", "Three rocket boosters are in a hangar, surrounded by equipment and cables."], [false, "unclear", "A person stands near a control panel with dials and buttons in a workshop setting."]],
+    "conveyor belt": [[false, "unclear", "a black screen with a white line and a white dot"], [false, "unclear", "two boxes on a conveyor belt in a tunnel illuminated by purple light"], [false, "seen", "A rocket launches, emitting smoke, with a tower and a red flag nearby in a rural setting."]],
+    "server racks": [[false, "unclear", "a black screen with a white line and a white dot"], [false, "unclear", "two women, one wearing a headset, looking up at a small object in her hand"], [true, "none", "Two men looking at a laptop in a room with server racks in the background."]],
+    "blue jumpsuits": [[false, "unclear", "a black screen with a white line and a white dot"], [false, "none", "Four people in blue jumpsuits and one man in a suit looking up at a ceiling fixture."], [false, "unclear", "A large audience sits in rows facing a stage with a speaker and a screen displaying text."]]
+  }
+}

@@ -33,6 +33,7 @@ from salience.studio.production import (
     has_harm,
     recipe,
     shot_part,
+    waiting_for_a_word,
 )
 from salience.studio.proving import AS_CROPPED, SHOWN_WHOLE, Crops, Wish, prove_stretch, verdict_of, wrong_with
 from salience.studio.takes import Verdict
@@ -350,6 +351,11 @@ async def shown_elsewhere(step: Step, video: Production, take: Take) -> list[tup
         if part == take.part:
             continue
         there = current_take(video, part, takes)
+        if there is None and step.a_person_decides:
+            # A person may take each of these, so no two shots offer them the same.
+            for other in waiting_for_a_word(video, part, takes):
+                if other.source is not None and other.source.item == take.source.item:
+                    taken += [(piece.start_seconds, piece.start_seconds + piece.seconds) for piece in other.stretches]
         for other in takes:
             is_earlier = (other.made_at, other.take_id) < (take.made_at, take.take_id)
             is_same = other.source is not None and other.source.item == take.source.item
