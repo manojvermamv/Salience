@@ -12,7 +12,7 @@ from salience.studio.contracts import Check
 from salience.studio.edit.measure import pictures
 from salience.studio.inspect import notes, why_not_ready
 from salience.studio.lettering import grey, opened
-from salience.studio.production import AcceptVideo, RedoShot, VideoSettings
+from salience.studio.production import AcceptVideo, ChooseTake, RedoShot, SetShot, VideoSettings
 from support.studio_bench import media
 from support.studio_clips import H264, ffmpeg, ffprobe, needs_ffmpeg
 from support.studio_whole import make_all, wanted
@@ -178,3 +178,21 @@ async def test_a_resume_shows_the_eye_no_picture_of_the_same_file_again(tmp_path
     looked = len(studio.eye.orders)
     render = await run_again(maker, step)
     assert render.file_sha256 == sha256 and len(studio.eye.orders) == looked
+
+
+async def test_an_accept_does_not_come_back_after_a_change_that_ends_in_the_same_file(tmp_path: Path) -> None:
+    studio, maker, step, sha256 = await refused(tmp_path)
+    await accepted(step, sha256)
+    render = await run_again(maker, step)
+    assert why_not_ready(await step.video(), render.checks) is None
+    # Another wish for the second shot, with the very clip that it had.
+    await change(step, SetShot(shot_id="shot-2", wanted="A cat sleeps on a sofa"))
+    await change(step, ChooseTake(take_id=render.takes["shot:shot-2"]))
+    studio.eye.sees = lambda wanted, picture: (
+        not {"robot", "cat"} & set(wanted.split()) or not picture.parent.parent.name.startswith("shot-")
+    )
+    for _ in range(2):  # the first look at it, and a resume
+        render = await run_again(maker, step)
+        assert render.file_sha256 == sha256
+        assert "Shot 2 (A cat sleeps on a sofa)" in str(why_not_ready(await step.video(), render.checks))
+        assert "took it as it is" not in " ".join(notes(await step.video(), render.checks))

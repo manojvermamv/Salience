@@ -11,6 +11,7 @@ from pathlib import Path
 from salience.studio.accepting import (
     ALWAYS,
     HOW_TO_ACCEPT,
+    MAKE_AGAIN,
     TAKEN,
     accepted,
     as_taken,
@@ -55,7 +56,6 @@ from salience.studio.swapped import all_answered, as_planned
 from salience.studio.voices import said_otherwise, told_apart
 
 _HARM_IN_FILM = "harm_in_its_film"  # the name of one that tells of a shot whose film no other shot may use
-_MAKE_AGAIN = " Have it made again, and another clip is looked for."
 MADE = "made_by_a_tool"  # the name of a finding that only tells which clips nobody filmed
 
 # Which findings answer each thing that a goal can require.
@@ -153,7 +153,7 @@ def notes(video: Production, checks: Iterable[Check]) -> list[str]:
     if any(check.name == TAKEN for check in checks):
         decides -= {"shots_show_it", "actions_in_order"}
     told = (one for one in checks if one.status != "pass" or one.name in (NOTE, MADE, _HARM_IN_FILM))
-    return list(dict.fromkeys(one.says.removesuffix(_MAKE_AGAIN) for one in told if one.name not in decides))
+    return list(dict.fromkeys(one.says.removesuffix(MAKE_AGAIN) for one in told if one.name not in decides))
 
 
 def _requirements(video: Production, found: Sequence[Check]) -> list[Check]:
@@ -238,7 +238,7 @@ def _seen(name: str, shown: Mapping[str, bool | None], good: str) -> Check:
     unsure = [one for one, was_seen in shown.items() if was_seen is None]
     if missing:
         says = f"This is not clearly seen in it: {'; '.join(missing)}."
-        return _finding(name, False, f"{says}{_MAKE_AGAIN}", "eye")
+        return _finding(name, False, f"{says}{MAKE_AGAIN}", "eye")
     if unsure:
         return _finding(name, None, f"It could not be told whether this is seen in it: {'; '.join(unsure)}.", "eye")
     return _finding(name, True, good, "eye")

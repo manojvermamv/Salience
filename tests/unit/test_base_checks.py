@@ -11,8 +11,9 @@ from salience.base.checks import AskPerson, Failed, Passed, Results, look
 from salience.base.contracts import Goal, GoalSpec
 from salience.base.payloads import CreateSubject, EvidenceSubject, PostSubject
 from salience.intelligence.claims import checked_by_person
+from salience.studio.accepting import as_taken
 from salience.studio.contracts import Check, Source
-from salience.studio.production import NOBODY_IS_HARMED, Render, Take, shot_part
+from salience.studio.production import AcceptVideo, ChangeRecord, NOBODY_IS_HARMED, Render, Take, shot_part
 from support.studio_productions import intent, take
 from support.video_pipeline import PROG, WS, VideoPipeline, build
 
@@ -112,7 +113,9 @@ async def test_a_paid_tool_that_may_step_in_when_nothing_is_left_is_for_a_person
     assert isinstance(create(steps_in), Passed)  # a dry run pays for nothing, whatever steps in
 
 
-async def publish(*, outside: bool = False, ahead: bool = False, sha: str | None = None, **failed: str) -> Any:
+async def publish(
+    *, outside: bool = False, ahead: bool = False, sha: str | None = None, taken: bool = False, **failed: str
+) -> Any:
     env = await build("draft")
     cycle = await env.start()
     video = await env.video(cycle)
@@ -121,6 +124,12 @@ async def publish(*, outside: bool = False, ahead: bool = False, sha: str | None
         render_id="r", production_id=video.production_id, revision=1, file_sha256="a" * 64, seconds=12, takes={},
         checks=env.pipeline.findings(video), made_at=NOW,
     )
+    if taken:
+        accept = AcceptVideo(file_sha256="a" * 64, reason="I see it.")
+        record = ChangeRecord(
+            production_id=video.production_id, revision=2, change=accept, changed_by="owner", changed_at=NOW
+        )
+        render = render.model_copy(update={"checks": as_taken(render, record)})
     post = {"place_id": "p", "name": "Paper", "outside": outside}
     subject = PostSubject(
         production_id=video.production_id, video_sha256=sha or "a" * 64, title="t", captions_sha256=None,
@@ -142,6 +151,19 @@ async def test_a_file_that_passed_goes_to_this_computer_and_nowhere_else() -> No
 async def test_one_failed_check_is_a_no_with_its_reason_also_when_it_was_allowed_ahead(name: str) -> None:
     failed = await publish(ahead=True, **{name: "The picture stops after 3 seconds."})
     assert isinstance(failed, Failed) and "The picture stops after 3 seconds." in failed.hold.sentence
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("where", [{}, {"outside": True, "ahead": True}])
+async def test_a_video_that_was_taken_as_it_is_is_for_a_person_with_what_was_found(where: dict[str, bool]) -> None:
+    asks = await publish(taken=True, shots_show_it="This is not clearly seen in it: Shot 1.", **where)
+    assert isinstance(asks, AskPerson)
+    assert asks.says == (
+        "This is not clearly seen in it: Shot 1. A person looked at this file and took it as it is: “I see it.”"
+    )
+    # That does not hide what nobody can take on themselves.
+    worse = await publish(taken=True, shots_show_it="Not seen.", plays="The picture stops after 3 seconds.", **where)
+    assert isinstance(worse, Failed) and "The picture stops" in worse.hold.sentence
 
 
 @pytest.mark.asyncio

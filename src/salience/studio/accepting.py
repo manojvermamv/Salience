@@ -19,6 +19,7 @@ from salience.studio.production import (
     SettleUnknown,
 )
 
+MAKE_AGAIN = " Have it made again, and another clip is looked for."
 TAKEN = "taken_as_it_is"  # the name of the finding that tells of it
 HOW_TO_ACCEPT = (
     "If you want it as it is, look at it first: “content base video save VIDEO --to FILE.mp4 --anyway”. Then take it: "
@@ -77,20 +78,34 @@ def why_not_acceptable(video: Production, checks: Iterable[Check]) -> str | None
     return None
 
 
+def what_was_taken(checks: Iterable[Check]) -> str | None:
+    """What the eye had found in a finished video that a person took all the same, and that they did. None when nobody
+    had to."""
+    found = {check.name: check for check in checks}
+    if TAKEN not in found:
+        return None
+    not_seen = [found[name] for name in ("shots_show_it", "actions_in_order") if name in found]
+    says = [check.says.removesuffix(MAKE_AGAIN) for check in not_seen if check.status != "pass"]
+    return " ".join((*says, found[TAKEN].says))
+
+
 def is_as_it_was(revision: int, changes: Iterable[ChangeRecord]) -> bool:
     """Whether nothing that is in a file was changed by a person since this revision."""
     return all(isinstance(one.change, _CHANGES_NOTHING) for one in changes if one.revision > revision)
 
 
 def _accepted_in(renders: Sequence[Render], changes: Sequence[ChangeRecord]) -> tuple[Render, ChangeRecord] | None:
-    """The file that a person took last, when it still is of the video as it is wished for, and who took it."""
+    """The file that a person took last, and who took it. Not once a person changed the video, before or after that,
+    even when the same file comes out: what was wished for is another thing then."""
     record = next((one for one in reversed(changes) if isinstance(one.change, AcceptVideo)), None)
     if record is None:
         return None
     assert isinstance(record.change, AcceptVideo)
     sha256 = record.change.file_sha256
     render = next((one for one in reversed(renders) if one.file_sha256 == sha256 and one.checks), None)
-    return (render, record) if render is not None and is_as_it_was(render.revision, changes) else None
+    if render is None or not is_as_it_was(min(render.revision, record.revision), changes):
+        return None
+    return render, record
 
 
 async def accepted(step: Step) -> tuple[Render, ChangeRecord] | None:
