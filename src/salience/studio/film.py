@@ -3,8 +3,8 @@
 A documentary changes its picture every few seconds, so a long shot is hardly ever there in one piece. An editor would
 put some short ones together, and so does this. Each piece lies inside one scene and is proved like a whole shot.
 
-Every picture that the eye looks at costs many seconds. So a scene is measured before it is looked at, the scenes near
-one that showed it come first, and a film is given up after a fixed number of pictures.
+Every picture that the eye looks at costs many seconds. So a scene is measured before it is looked at, the scenes that
+look like one that showed it come first, and a film is given up after a number of pictures: soon when none showed it.
 """
 
 from __future__ import annotations
@@ -12,9 +12,10 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
+from itertools import pairwise
 
 from salience.studio.contracts import Check
-from salience.studio.edit.measure import check_clip
+from salience.studio.edit.measure import change, check_clip, looks
 from salience.studio.eyes import Seen, harm_check, other_than_asked
 from salience.studio.jobs import cut_to_a_sentence
 from salience.studio.production import Piece, is_a_doubt
@@ -23,7 +24,10 @@ from salience.studio.takes import Verdict
 
 SHORTEST_PIECE, LONGEST_PIECE = 2.0, 5.0  # seconds
 _MOST_PIECES = 4
-_MOST_PICTURES = 16  # of one film that the eye looks at
+# Of one film that the eye looks at. Three pieces take twelve of them, and in a real film about the clean room only
+# one scene in three could be used.
+_MOST_PICTURES = 24
+_MOST_IN_VAIN = 8  # when none of them showed it
 # Kept beyond what the shot needs, so that a small change of the timeline does not ask for another take.
 KEPT_SECONDS = 0.5
 _EDGE_SECONDS = 0.1  # kept away from a cut, whose moment is only known to the picture
@@ -40,9 +44,8 @@ def scenes_of(changes: Sequence[float], length: float, least: float, taken: Sequ
         for start, end in zip(edges, edges[1:], strict=False)
     ]
     for from_, to in taken:
-        scenes = [
-            part for start, end in scenes for part in ((start, min(end, from_)), (max(start, to), end)) if part[0] < part[1]
-        ]
+        halves = [part for start, end in scenes for part in ((start, min(end, from_)), (max(start, to), end))]
+        scenes = [(start, end) for start, end in halves if start < end]
     return [(start, end) for start, end in scenes if end - start >= least]
 
 
@@ -69,6 +72,7 @@ class Film:
     def __init__(self, wish: Wish, needed: float, scenes: Sequence[Stretch]) -> None:
         self._wish, self._needed = wish, needed
         self._left = [place for scene in scenes for place in _places(scene)]
+        self._looks: dict[_Place, bytes] = {}  # their colours
         self._answers: dict[_Place, bool] = {}  # whether what was looked at showed it
         self._seen: dict[float, Seen] = {}  # every picture, by its moment
         self._good: list[Verdict] = []
@@ -84,7 +88,10 @@ class Film:
                 f"{LONGEST_PIECE:.0f} seconds are put together."
             )
             return verdict_of([_check("long_enough", "fail", says)])
-        while len(self._seen) < _MOST_PICTURES and (place := self._next()) is not None:
+        wish = self._wish
+        colours = await looks(wish.step.media, wish.path, [place.middle for place in self._left])
+        self._looks = dict(zip(self._left, colours, strict=True))
+        while self._may_go_on() and (place := self._next()) is not None:
             self._left.remove(place)
             found = await self._tried(place)
             if any(one.is_harmful for one in self._seen.values()):
@@ -98,9 +105,13 @@ class Film:
         both = [*self._good, *sorted(self._doubtful, key=lambda one: -(one.seconds or 0))[:most]]
         return self._put_together(both) if _seconds(both) >= self._needed else self._not_enough()
 
+    def _may_go_on(self) -> bool:
+        return len(self._seen) < (_MOST_PICTURES if True in self._answers.values() else _MOST_IN_VAIN)
+
     def _next(self) -> _Place | None:
-        """The place that is most likely to show it: near one that did, or else far from those that did not. What
-        would leave too much for the pieces after it is tried last, or not at all."""
+        """The place that is most likely to show it: one that looks like one that did, or else unlike those that did
+        not. The first is one that many others look like, since a film comes back to what it is about. What would leave
+        too much for the pieces after it is not tried."""
         slots, missing = _MOST_PIECES - len(self._good), self._needed - _seconds(self._good)
         # What still fills the shot when all after it are as long as can be.
         fits = [place for place in self._left if place.seconds + (slots - 1) * LONGEST_PIECE >= missing]
@@ -108,14 +119,17 @@ class Film:
             return None
         fair = min(LONGEST_PIECE, missing / math.ceil(missing / LONGEST_PIECE))
         shown = {place.scene for place, is_shown in self._answers.items() if is_shown}
-        middle = (fits[0].start + fits[-1].end) / 2
+
+        def unlike(one: _Place, other: _Place) -> float:
+            return change(self._looks[one], self._looks[other])
 
         def order(place: _Place) -> tuple[bool, bool, bool, float]:
-            near = min(self._answers, key=lambda one: abs(one.middle - place.middle), default=None)
+            near = min(self._answers, key=lambda one: unlike(one, place), default=None)
             is_short = place.seconds < fair - 1e-6
             if near is None:
-                return False, is_short, False, abs(place.middle - middle)
-            far = abs(near.middle - place.middle)
+                nearest = sorted(unlike(place, other) for other in self._looks)
+                return False, is_short, False, sum(nearest[: len(nearest) // 3 + 1])
+            far = unlike(near, place)
             # Two pieces of one scene make it jump, so other scenes come first.
             is_shown = self._answers[near]
             return place.scene in shown, is_short, not is_shown, far if is_shown else -far
@@ -131,7 +145,10 @@ class Film:
             found = await self._proved(place, min(max(begins, place.middle - length / 2), ends - length), length)
             if found is None or found.good:
                 return found
-        found = await self._proved(place, place.middle - place.seconds / 2, place.seconds)
+        start = place.middle - place.seconds / 2
+        found = await self._proved(place, start, place.seconds)
+        if found is not None and (rest := self._without_what_is_wrong(start, start + place.seconds)) is not None:
+            found = await self._proved(place, rest[0], rest[1] - rest[0]) if rest[1] - rest[0] >= SHORTEST_PIECE else None
         if found is not None and found.good:
             self._good.append(found)
         elif found is not None and is_a_doubt(found.checks, found.reason):
@@ -151,8 +168,9 @@ class Film:
             self._seen[place.middle] = await wish.look(place.middle)
         decides = wish.step.a_person_decides
         first = self._seen[place.middle]
-        self._answers[place] = wish.is_met_by(first) and (decides or not first.is_doubtful)
-        if not self._answers[place]:
+        # Doubt says nothing against the scenes that look like this one.
+        self._answers[place] = wish.is_met_by(first)
+        if not self._answers[place] or (first.is_doubtful and not decides):
             return None
         inside = {moment: one for moment, one in sorted(self._seen.items()) if start <= moment <= start + length}
         if wrong := wrong_with(inside.values(), wish.must_be_filmed, may_be_doubtful=decides):
@@ -162,6 +180,21 @@ class Film:
             return None
         return await prove_stretch(wish, start, length, measured=measured, seen=inside, asked=self._seen, most=most)
 
+    def _without_what_is_wrong(self, start: float, end: float) -> Stretch | None:
+        """The part of a piece around its longest row of right pictures, when one of them shows something else. One
+        scene can come slowly out of another, and no cut tells that. In a short piece a second of it is too much."""
+        inside = [(moment, one) for moment, one in sorted(self._seen.items()) if start <= moment <= end and one.judged]
+        wrong = [moment for moment, one in inside if not one.matches]
+        if not wrong:
+            return None
+        rows = []
+        for after, before in pairwise([start - 1, *wrong, end + 1]):
+            right = [moment for moment, _ in inside if after < moment < before]
+            if right:
+                # Where it is next to something else, it begins and ends with a picture that is known to be right.
+                rows.append((start if after < start else right[0], end if before > end else right[-1]))
+        return max(rows, key=lambda row: row[1] - row[0], default=(start, start))
+
     def _put_together(self, found: Sequence[Verdict]) -> Verdict:
         found = sorted(found, key=lambda one: one.start_seconds)
         pieces = tuple(
@@ -169,7 +202,8 @@ class Film:
             for one in found
         )
         lengths = [f"{piece.seconds:.1f}" for piece in pieces]
-        says = f"It is made of {len(pieces)} pieces of one film, of {', '.join(lengths[:-1])} and {lengths[-1]} seconds."
+        lasting = f"{', '.join(lengths[:-1])} and {lengths[-1]} seconds"
+        says = f"It is made of {len(pieces)} pieces of one film, of {lasting}."
         checks = _of_all(found)
         return replace(
             found[0],

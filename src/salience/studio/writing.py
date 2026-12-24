@@ -235,8 +235,8 @@ def holds_its_source(speaker: str, text: str) -> bool:
     return any(_AFTER_A_SOURCE.match(text, one.end()) for one in found)
 
 
-# What may follow the name of a source: the end, a sign that is not part of a longer name, the month that code puts there,
-# or a word for what the source itself put out. Anything else can make it somebody else: "Nvidia critics".
+# What may follow the name of a source: the end, a sign that is not part of a longer name, the month that code puts
+# there, or a word for what the source itself put out. Anything else can make it somebody else: "Nvidia critics".
 _AFTER_A_SOURCE = re.compile(
     r"\s*$|\s?[,;:!?)\]\"”’»…]|\.(?!\w)|\s[–—(]"
     r"|\s+(?:in|im|en|a|em)\s+\w+(?:\s+de)?(?:\s+\d{4}\b|\s?:)"

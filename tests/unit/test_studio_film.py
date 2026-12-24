@@ -1,9 +1,10 @@
-"""Finding the pieces of a film that make up a long shot. FFmpeg and the eye are stand-ins here: a film is its scenes, and
-what each of them shows."""
+"""Finding the pieces of a film that make up a long shot. FFmpeg and the eye are stand-ins here: a film is its scenes,
+and what each of them shows."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from itertools import pairwise
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -65,9 +66,20 @@ async def judged(
         assert moment not in one.asked, "a picture is asked about twice"
         one.asked.append(moment)
         one.with_clip += clip is not None
-        seen = Seen.model_validate(GOOD | one.scenes[one.scene(moment)][1])
+        says = one.scenes[one.scene(moment)][1]
+        begins = one.ends[one.scene(moment)] - one.scenes[one.scene(moment)][0]
+        # A scene can come out of the one before slowly, which no cut tells.
+        is_early = moment - begins < says.get("fades_in", 0)
+        told = NO if is_early else {name: value for name, value in says.items() if name not in ("fades_in", "look")}
+        seen = Seen.model_validate(GOOD | told)
         return Look(seen, SimpleNamespace(by_itself=0.4, camera=0) if clip else None)  # type: ignore[arg-type]
 
+    async def looks(_: Any, path: Path, moments: list[float]) -> list[bytes]:
+        """White where a scene shows it and blue where it does not, or as the scene says."""
+        said = [one.scenes[one.scene(moment)][1] for moment in moments]
+        return [bytes([says.get("look", 40 if says.get("matches") is False else 230)] * 12) for says in said]
+
+    patch.setattr(film, "looks", looks)
     for name, stand_in in (("cuts", cuts), ("facts", facts), ("check_clip", check_clip)):
         patch.setattr(clips, name, stand_in)
     patch.setattr(proving, "_cut_out", cut_out)
@@ -109,17 +121,49 @@ async def test_a_long_shot_is_made_of_short_pieces_of_one_film(
 
 
 async def test_one_picture_of_each_scene_comes_first(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    one = Film([(4.0, NO)] * 9)
+    one = Film([(4.0, NO)] * 7)
     found = await judged(tmp_path, monkeypatch, one)
-    assert not found.good and sorted(one.asked) == [pytest.approx(4 * at + 2, abs=0.11) for at in range(9)]
+    assert not found.good and sorted(one.asked) == [pytest.approx(4 * at + 2, abs=0.11) for at in range(7)]
     assert found.reason.startswith("Only 0.0 of the 11.1 seconds that are needed were found in it")
     assert "One shows: a map." in found.reason and check(found, "shows_what_was_asked").status == "fail"
 
 
-async def test_after_sixteen_pictures_a_film_is_given_up(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    one = Film([(4.0, NO)] * 40)
+async def test_a_film_that_never_shows_it_is_soon_given_up(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A good film is worth more pictures than one that has nothing to do with the wish."""
+    one = Film([(4.0, NO | {"look": 6 * at}) for at in range(40)])
     found = await judged(tmp_path, monkeypatch, one)
-    assert not found.good and len(one.asked) == 16 and "after 16 pictures" in found.reason
+    assert not found.good and len(one.asked) == 8 and "after 8 pictures" in found.reason
+    # They were not of scenes that look alike.
+    looks = sorted(one.scenes[one.scene(moment)][1]["look"] for moment in one.asked)
+    assert min(other - look for look, other in pairwise(looks)) >= 12
+
+
+async def test_no_film_costs_more_than_a_fixed_number_of_pictures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    one = Film([(4.0, {} if at in (3, 9) else {"harm": "unclear"}) for at in range(40)])
+    found = await judged(tmp_path, monkeypatch, one)
+    assert not found.good and len(one.asked) == 24 and "after 24 pictures" in found.reason
+
+
+async def test_scenes_that_look_like_one_that_showed_it_come_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In a long film they lie far apart: the clean room comes back again and again between talks and drawings."""
+    good = {2, 17, 30, 44}
+    one = Film([(4.0, {} if at in good else NO | {"look": 20 + at}) for at in range(50)])
+    found = await judged(tmp_path, monkeypatch, one)
+    assert found.good and {one.scene(piece.start_seconds) for piece in found.pieces} <= good
+    assert len(one.asked) <= 12 + 7
+
+
+async def test_what_fades_into_a_scene_is_cut_off(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Three pictures of four would do for a whole shot. In a short piece the fourth is a second of something else."""
+    one = Film([(5.0, {"fades_in": 1.2}), (4.0, {}), (5.0, {})])
+    found = await judged(tmp_path, monkeypatch, one)
+    assert found.good and found.pieces[0].start_seconds >= 1.2 and found.pieces[0].seconds >= 2
+    one = Film([(4.0, {"fades_in": 1.2}), (4.0, {}), (4.0, {})])
+    assert not (await judged(tmp_path, monkeypatch, one)).good
 
 
 async def test_an_unbroken_scene_that_is_long_enough_is_taken_whole(

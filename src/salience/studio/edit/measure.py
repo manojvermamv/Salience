@@ -237,6 +237,19 @@ async def pictures(
     return tuple(made)
 
 
+async def looks(media: Media, path: Path, at_seconds: Sequence[float]) -> list[bytes]:
+    """The colours of one picture for each moment, as a few bytes, to tell which scenes look alike."""
+    clip = await track(media, path)
+    colours = f"scale=8:8:flags=area{clip.colours},format=rgb24"
+    found = []
+    for moment in at_seconds:
+        inputs, stretched = stretch(clip, path, moment, 1, _FPS)
+        hard = 120 + clip.facts.seconds
+        _, small = await small_pictures(media, inputs, stretched, hard, small=colours, size=8 * 8 * 3)
+        found.append(small[0] if small else bytes(8 * 8 * 3))
+    return found
+
+
 async def small_pictures(
     media: Media,
     inputs: Sequence[str | Path],
