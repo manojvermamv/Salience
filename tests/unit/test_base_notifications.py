@@ -101,7 +101,8 @@ async def test_a_time_from_a_clock_that_was_wrong_has_come() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("answer", [503, 302, None])
-async def test_the_log_says_what_failed_and_never_where_the_webhook_is(caplog, answer: int | None) -> None:
+@pytest.mark.parametrize("host", ["hooks.example", "Hooks.Example", "hooks.example:443"])
+async def test_the_log_says_what_failed_and_never_where_the_webhook_is(caplog, host: str, answer: int | None) -> None:
     store, cycle = await make_store()
     await store.save_cycle(cycle, [NewEvent("b", "Loud.", notify=True)])
 
@@ -112,9 +113,9 @@ async def test_the_log_says_what_failed_and_never_where_the_webhook_is(caplog, a
 
     caplog.set_level(logging.DEBUG)
     async with httpx.AsyncClient(transport=httpx.MockTransport(route)) as client:
-        hook = WebhookNotifier("https://hooks.example/services/T0/SECRET", client=client)
+        hook = WebhookNotifier(f"https://{host}/services/T0/SECRET", client=client)
         assert await deliver_pending(store, [hook]) == 0
-    assert "SECRET" not in caplog.text and "hooks.example" not in caplog.text
+    assert "SECRET" not in caplog.text and "hooks.example" not in caplog.text.lower()
     assert ("ConnectError" if answer is None else f"status {answer}") in caplog.text
 
 

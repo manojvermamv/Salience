@@ -52,8 +52,9 @@ class WebhookNotifier:
         _check_url(url)
         self._url = url
         self._client = client
-        # Whoever has the address can write to the channel, and httpx tells the log each address that it asks.
-        logging.getLogger("httpx").addFilter(lambda entry: url not in entry.getMessage())
+        # Whoever has the address can write to the channel, and these two tell the log what they ask for, and where.
+        for name in ("httpx", "httpcore"):
+            logging.getLogger(name).setLevel(logging.WARNING)
 
     async def send(self, notification: Notification) -> None:
         payload = {

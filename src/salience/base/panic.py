@@ -237,7 +237,7 @@ class PanicService:
         reason = reason.strip()
         if not reason:
             raise Refused("Say why everything is being stopped.")
-        goals = await self._goals(workspace_id)
+        goals, pressed_at = await self._goals(workspace_id), self._clock()
         line = plain_sentence("The owner stopped everything in this workspace", reason)
         errors: dict[str, Exception] = {}
         goals_stopped = 0
@@ -256,7 +256,7 @@ class PanicService:
             ended_gates.update(stopped.ended_permissions)
         cycles_stopped = 0
         for goal in goals:
-            ended, end_error = await self._end_cycles(goal, actor, line, at_work)
+            ended, end_error = await self._end_cycles(goal, actor, line, at_work, pressed_at)
             cycles_stopped += ended
             if end_error is not None:
                 errors.setdefault(goal.goal_id, end_error)
@@ -317,7 +317,7 @@ class PanicService:
         return found
 
     async def _end_cycles(
-        self, goal: Goal, actor: Actor, line: str, at_work: set[str]
+        self, goal: Goal, actor: Actor, line: str, at_work: set[str], pressed_at: datetime
     ) -> tuple[int, Exception | None]:
         """End the goal's unfinished cycles, even if stopping the goal failed, and ask again the runs of stopped
         cycles that could not be asked before.
@@ -337,7 +337,9 @@ class PanicService:
                 ended += cycle.cycle_id in at_work and cycle.state == "stopped"
                 continue
             try:
-                after = await self._orchestrator.end(cycle.cycle_id, actor, summary=line, notify=False)
+                after = await self._orchestrator.end(
+                    cycle.cycle_id, actor, summary=line, notify=False, pressed_at=pressed_at
+                )
             except Exception as error:
                 logger.error("Ending cycle %s failed: %s", cycle.cycle_id, kind_and_place(error))
                 first_error = first_error or error

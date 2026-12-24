@@ -1,9 +1,10 @@
-"""The newest migration with rows from before it, and what going back below the base leaves behind."""
+"""The newest migration with rows from before it, and a request that going back below the base has left behind."""
 
 from __future__ import annotations
 
 import os
 from collections.abc import AsyncIterator
+from datetime import timedelta
 from typing import Any
 from uuid import uuid4
 
@@ -11,6 +12,10 @@ import psycopg
 import pytest
 import pytest_asyncio
 
+from salience.base.approvals import ApprovalService, NoChecksReviewer
+from salience.base.contracts import GoalSpec
+from salience.base.postgres import PostgresBaseStore
+from salience.base.store import InMemoryEvidence, utcnow
 from salience.workflows.persistence import CanonicalJobStore
 from support.migrated import REVISIONS, make_tables, migrate
 
@@ -58,28 +63,26 @@ async def test_whoever_was_invited_keeps_their_rights_and_what_was_given_up_stay
         migrate(connection, REVISIONS[-1], "downgrade")
 
 
-async def test_going_back_below_the_base_withdraws_its_open_requests_and_no_others(before: Any) -> None:
-    connection, workspace = before
-    migrate(connection, REVISIONS[-1])
+async def test_an_open_request_whose_cycle_was_forgotten_ends_at_once() -> None:
+    """As after going back below the base and forward again: the request is there, and its cycle is not."""
+    store = PostgresBaseStore(URL)
+    jobs = CanonicalJobStore(URL)
+    made = await jobs.create_workspace(slug=f"back-{uuid4().hex}", display_name="Back")
+    program = await jobs.create_content_program(workspace_id=made.workspace_id, slug="l", name="L", niche="n")
+    workspace = str(made.workspace_id)
+    goal = await store.create_goal(
+        GoalSpec(workspace_id=workspace, content_program_id=str(program.content_program_id), niche="n")
+    )
+    kept = await store.create_cycle(goal.goal_id, [])
 
-    def ask(schema: str, status: str = "pending") -> str:
-        ((request_id,),) = connection.execute(
-            """
-            INSERT INTO approval_requests (workspace_id, effect_type, request_context, requested_by, status)
-            VALUES (%s, 'base.create', jsonb_build_object('schema_version', %s::text), 'test', %s) RETURNING id
-            """,
-            (workspace, schema, status),
-        ).fetchall()
-        return str(request_id)
+    async def ask(cycle_id: str) -> str:
+        asked = await store.create_approval(
+            workspace_id=workspace, cycle_id=cycle_id, gate="evidence", approver_kind="person", subject={"claims": []},
+            summary="Check.", expires_at=utcnow() + timedelta(days=1),
+        )
+        return asked.approval_id
 
-    mine, answered, other = ask("salience.base-approval.v1"), ask("salience.base-approval.v1", "approved"), ask("other")
-    for revision in reversed(REVISIONS):
-        migrate(connection, revision, "downgrade")
-    left = connection.execute(
-        "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'going_back'"
-    ).fetchone()
-    assert left == (0,)
-    found = {str(row[0]): row[1:] for row in connection.execute(
-        "SELECT id, status, decided_by FROM approval_requests WHERE workspace_id = %s", (workspace,)
-    )}
-    assert found == {mine: ("cancelled", "system"), answered: ("approved", None), other: ("pending", None)}
+    forgotten, waits = await ask(str(uuid4())), await ask(kept.cycle_id)
+    service = ApprovalService(store, ai=NoChecksReviewer(), evidence=InMemoryEvidence())
+    assert [one.approval_id for one in await service.expire_due() if one.workspace_id == workspace] == [forgotten]
+    assert (await store.get_approval(waits)).status == "pending"

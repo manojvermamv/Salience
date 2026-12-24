@@ -527,7 +527,7 @@ Make a copy of the database first. Taking migrations back removes what they adde
 | `0069` | the videos, their takes and what is known about what they cost |
 | `0067` | all goals, cycles, timelines, reviewers and notifications |
 
-So stop everything, wait until the status is quiet, and take down what should not stay before you go back. Below `0067` the base's open requests are withdrawn, since nothing would come of an answer.
+So stop everything, wait until the status is quiet, and take down what should not stay before you go back. The base's open requests stay when you go below `0067`; nothing shows them there, and they end by themselves once you go forward again.
 
 Goals no longer get a yes from a stand-in. A cycle that an older version held has no cause and waits for its owner, as before. A goal in an automated mode without a claim judge asks a person about its claims. A cycle with nothing to work with now ends as `ended_empty` and cannot be resumed.
 

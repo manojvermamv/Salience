@@ -358,8 +358,7 @@ def test_fence_refuses_sql_it_cannot_prove_base_only(upgrade: str, imports: str 
 
 def test_fence_reads_targets_outside_the_base_tables() -> None:
     migrations = _migrations()
-    # Going back withdraws the open requests of the base, whose table was there before it.
-    assert _fence_problems(migrations["0067_base_contract"][1]) == ["touches approval_requests"]
+    assert _fence_problems(migrations["0067_base_contract"][1]) == []
     assert _fence_problems(migrations["0068_base_safety"][1]) == []
     assert _fence_problems(migrations["0069_base_studio"][1]) == []
     assert _fence_problems(migrations["0070_base_posts"][1]) == []

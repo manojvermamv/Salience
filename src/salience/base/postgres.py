@@ -670,8 +670,13 @@ class PostgresBaseStore(_Postgres):
             rows = connection.execute(
                 f"""
                 SELECT {_APPROVAL_COLUMNS} FROM approval_requests
-                WHERE {_BASE_ONLY} AND status = 'pending'
-                  AND (request_context->'base'->>'expires_at')::timestamptz <= %(now)s
+                WHERE {_BASE_ONLY} AND status = 'pending' AND (
+                    (request_context->'base'->>'expires_at')::timestamptz <= %(now)s
+                    -- Its cycle was forgotten when the database was taken back and forward again.
+                    OR NOT EXISTS (
+                        SELECT 1 FROM base_cycles c WHERE c.id::text = request_context->'base'->>'cycle_id'
+                    )
+                )
                 ORDER BY created_at, id
                 """,
                 {"schema": BASE_APPROVAL_SCHEMA, "now": now},
