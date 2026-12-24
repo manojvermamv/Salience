@@ -256,10 +256,10 @@ class FailingStore(InMemoryBaseStore):
 
     fail_goal: str | None = None
 
-    async def stop_goal(self, goal_id):
+    async def stop_goal(self, goal_id, *, who="owner"):
         if goal_id == self.fail_goal:
             raise RuntimeError(f"the database lost goal {goal_id}")
-        return await super().stop_goal(goal_id)
+        return await super().stop_goal(goal_id, who=who)
 
 
 @pytest.mark.asyncio

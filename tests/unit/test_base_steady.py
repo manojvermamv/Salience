@@ -416,3 +416,55 @@ async def test_the_time_of_the_next_try_is_kept_by_the_store_alone() -> None:
     await orch.tick()
     assert (await env.store.get_cycle(cycle.cycle_id)).state == "completed"
     assert isinstance(cycle.retry_at, datetime)
+
+
+# --- The record
+
+
+@pytest.mark.asyncio
+async def test_a_whole_cycle_leaves_a_chain_that_fits_with_who_decided_what() -> None:
+    from salience.base.contracts import PublishTarget
+    from salience.base.record import check_all
+    from support.steady import WS
+
+    account = PublishTarget(publisher_account_id=BUDGET, budget_id=BUDGET)
+    env = Env(goal_budgets={BUDGET: 1_000_000})
+    cycle = await env.start("autonomous", max_cycle_spend_micros=1000, creative_budget_id=BUDGET, publish=account)
+    assert cycle.state == "completed"
+    record = env.runtime.record
+    assert record is not None and await check_all(record, WS) is None
+    assert [(one.kind, one.who) for one in await record.entries(WS)] == [
+        ("decision", "ai:no-checks"), ("decision", "ai:no-checks"), ("paid_start", "base"), ("paid_outcome", "base"),
+        ("decision", "ai:no-checks"), ("public_start", "base"), ("public_outcome", "base"),
+    ]
+    env.pipeline.stall.add("research")
+    second = await env.orch.start_cycle(env.goal_id, OWNER)
+    await env.orch.end(second.cycle_id, OWNER)
+    await env.orch.stop_goal(env.goal_id, OWNER)
+    assert [(one.kind, one.who, one.says) for one in (await record.entries(WS))[-2:]] == [
+        ("stop", "owner", "The owner ended this cycle."), ("stop", "owner", "The goal was stopped."),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_every_notification_carries_the_newest_entry() -> None:
+    from salience.base.notifications import deliver_pending
+    from support.steady import WS
+
+    sent: list[Any] = []
+
+    class Keeps:
+        async def send(self, notification: Any) -> None:
+            sent.append(notification)
+
+    env = Env()
+    await env.start("approval")
+    record = env.runtime.record
+    assert record is not None
+    await deliver_pending(env.store, [Keeps()], sent=set(), record=record)
+    assert "record" not in sent[0].detail  # nothing is in the record yet
+    await env.orch.stop_goal(env.goal_id, OWNER)
+    await env.orch.tick()
+    await deliver_pending(env.store, [Keeps()], sent=set(), record=record)
+    newest = await record.latest(WS)
+    assert newest is not None and sent[-1].detail["record"] == {"seq": newest.seq, "sha256": newest.sha256}

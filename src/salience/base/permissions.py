@@ -17,7 +17,8 @@ from typing import Literal, Protocol
 from uuid import uuid4
 
 from salience.base.contracts import Goal, GoalSpec
-from salience.base.store import NotFound, utcnow
+from salience.base.record import Note
+from salience.base.store import InMemoryBaseStore, NotFound, utcnow
 from salience.base.timetable import dollars, in_utc
 
 PermittedGate = Literal["create", "publish"]
@@ -267,11 +268,31 @@ class PermissionStore(Protocol):
         ...
 
 
+def of_permission(permission: Permission, who: str) -> Note:
+    """What the record says when one is given or taken back."""
+    step = _STEP[permission.gate]
+    if permission.taken_back_at is not None:
+        says = f"What was allowed ahead of time for {step} was taken back."
+    else:
+        says = (
+            f"Allowed ahead of time: {step}, at most {permission.uses} times, for up to "
+            f"{dollars(permission.most_micros)} in one cycle, until {permission.until:%Y-%m-%d %H:%M} UTC."
+        )
+    detail = {
+        "permission_id": permission.permission_id, "goal_id": permission.goal_id, "gate": permission.gate,
+        "most_micros": permission.most_micros, "uses": permission.uses, "used": permission.used,
+        "until": permission.until.isoformat(), "places": list(permission.places),
+    }
+    return Note("permission", who, says, detail)
+
+
 class InMemoryPermissions:
     """No method gives way to another between reading and writing, so concurrent callers cannot both succeed."""
 
-    def __init__(self, clock: Callable[[], datetime] = utcnow) -> None:
+    def __init__(self, clock: Callable[[], datetime] = utcnow, store: InMemoryBaseStore | None = None) -> None:
+        """`store` has the record that each one is written into."""
         self._clock = clock
+        self._store = store
         self._kept: dict[str, Permission] = {}
         self._requests: dict[str, set[str]] = {}
 
@@ -302,7 +323,13 @@ class InMemoryPermissions:
             if (earlier.goal_id, earlier.gate, earlier.taken_back_at) == (goal_id, gate, None):
                 self._put(replace(earlier, taken_back_at=given.given_at))
         self._requests[given.permission_id] = set()
+        await self._tell(given, given_by)
         return self._put(given)
+
+    async def _tell(self, permission: Permission, who: str) -> None:
+        if self._store is not None:
+            goal = await self._store.get_goal(permission.goal_id)
+            self._store.record.add(goal.spec.workspace_id, of_permission(permission, who))
 
     def _put(self, permission: Permission) -> Permission:
         self._kept[permission.permission_id] = permission
@@ -365,7 +392,9 @@ class InMemoryPermissions:
             raise NotFound(permission_id)
         if permission.taken_back_at is not None:
             return permission
-        return self._put(replace(permission, taken_back_at=in_utc(self._clock())))
+        taken_back = self._put(replace(permission, taken_back_at=in_utc(self._clock())))
+        await self._tell(taken_back, "owner")
+        return taken_back
 
     async def of_goal(self, goal_id: str) -> list[Permission]:
         return [permission for permission in self._kept.values() if permission.goal_id == goal_id]

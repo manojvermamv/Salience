@@ -79,6 +79,7 @@ from salience.base.payloads import (
 )
 from salience.base.permissions import BY_PERMISSION, Ahead, Permission, PermissionStore, goal_digest
 from salience.base.posting import CannotPost, NotAsAllowed, PostingPort, Problems
+from salience.base.record import Note
 from salience.base.setup import SetupCheck
 from salience.base.store import BaseStore, Conflict, EvidencePort, NewEvent, NotFound, utcnow
 from salience.base.videos import Progress
@@ -371,7 +372,7 @@ class Orchestrator:
                 return cycle
             updated, events = step
             try:
-                return await self._store.save_cycle(updated, events)
+                return await self._store.save_cycle(updated, _with_runs_recorded(cycle, updated, events))
             except Conflict:
                 # Side effects of the lost step are safe to repeat: control starts reuse the
                 # same idempotency key and gates reuse their unconsumed approval.
@@ -661,7 +662,8 @@ class Orchestrator:
                 return cycle
             data, events = await self._halt_in_flight(cycle, summary)
             if not again:
-                events = [NewEvent("stopped", summary, notify=notify), *events]
+                told = Note("stop", actor.label, _without_ids(summary), {"cycle_id": cycle_id, "stage": cycle.stage})
+                events = [NewEvent("stopped", summary, notify=notify, recorded=(told,)), *events]
             elif not events and data == cycle.data:
                 return cycle
             updated = replace(cycle, state="stopped", pending_approval_id=None, data=data)
@@ -675,7 +677,7 @@ class Orchestrator:
             self._stop_lines.pop(goal_id, None)
         else:
             self._stop_lines[goal_id] = line
-        return await self._store.stop_goal(goal_id)
+        return await self._store.stop_goal(goal_id, who=actor.label)
 
     # Step machine
 
@@ -2292,7 +2294,34 @@ class Orchestrator:
         elif updated.state != "held":
             data.pop("parked", None)  # the step went through
         event_detail = {"stage": updated.stage, "state": updated.state, **(detail or {})}
-        return updated, [NewEvent(kind, summary, event_detail, notify=notify)]
+        recorded: tuple[Note, ...] = ()
+        if updated.state == "stopped":
+            recorded = (Note("stop", "base", summary, {"cycle_id": cycle.cycle_id, "stage": updated.stage}),)
+        return updated, [NewEvent(kind, summary, event_detail, notify=notify, recorded=recorded)]
+
+
+def _with_runs_recorded(before: Cycle, after: Cycle, events: list[NewEvent]) -> list[NewEvent]:
+    """The events with what the record says of the older steps that pay or publish. A video's takes and the posts are
+    recorded where each is written down."""
+    keys: dict[Stage, JobKey] = {"creative": "creative_job_id", "publication": "publication_job_id"}
+    key = keys.get(before.stage)
+    if key is None or "production_id" in after.data or not events:
+        return events
+    if key == "creative_job_id" and "cycle_budget_id" not in after.data:
+        return events  # it can pay for nothing
+    job_id = after.data.get(key) or before.data.get(key)
+    if job_id is None:
+        return events
+    what = "Paid creative work" if key == "creative_job_id" else "Publishing"
+    kind = "paid" if key == "creative_job_id" else "public"
+    detail: Detail = {"cycle_id": before.cycle_id, "job_id": job_id}
+    told = []
+    if key not in before.data:
+        told.append(Note(f"{kind}_start", "base", f"{what} was started.", detail))
+    if after.stage != before.stage or after.state != before.state:
+        told.append(Note(f"{kind}_outcome", "base", events[0].summary, detail | {"state": after.state}))
+    first, *rest = events
+    return [replace(first, recorded=(*first.recorded, *told)), *rest]
 
 
 def _create_subject(goal: Goal, data: CycleData) -> CreateSubject:

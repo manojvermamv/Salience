@@ -28,6 +28,8 @@ from salience.base.contracts import (
 )
 from salience.base.holds import LONGEST_WAIT
 from salience.base.payloads import ClaimRecord, Subject, is_about_posts, proof_of
+from salience.base.postgres_append import note, tell_the_log
+from salience.base.record import of_decision, of_goal_stop
 from salience.base.store import (
     Conflict,
     CycleLimitReached,
@@ -92,7 +94,9 @@ class _Postgres:
     async def _run(self, work: Callable[[Conn], T]) -> T:
         def call() -> T:
             with self._connect() as connection:
-                return work(connection)
+                result = work(connection)
+            tell_the_log(connection)
+            return result
 
         return await asyncio.to_thread(call)
 
@@ -284,13 +288,13 @@ class PostgresBaseStore(_Postgres):
 
         return await self._run(work)
 
-    async def stop_goal(self, goal_id: str) -> Goal:
-        return await self._set_stopped(goal_id, True)
+    async def stop_goal(self, goal_id: str, *, who: str = "owner") -> Goal:
+        return await self._set_stopped(goal_id, True, who)
 
     async def reactivate_goal(self, goal_id: str) -> Goal:
         return await self._set_stopped(goal_id, False)
 
-    async def _set_stopped(self, goal_id: str, stopped: bool) -> Goal:
+    async def _set_stopped(self, goal_id: str, stopped: bool, who: str = "owner") -> Goal:
         def work(connection: Conn) -> Goal:
             current = _goal(self._load_goal(connection, goal_id, lock=True))
             if current.stopped == stopped:
@@ -301,6 +305,8 @@ class PostgresBaseStore(_Postgres):
                 """,
                 (stopped, goal_id),
             ).fetchone()
+            if stopped:
+                note(connection, current.spec.workspace_id, of_goal_stop(goal_id, who))
             return _goal(_required(row))
 
         return await self._run(work)
@@ -394,6 +400,8 @@ class PostgresBaseStore(_Postgres):
             if row is None:
                 raise Conflict(f"cycle {cycle.cycle_id} changed since it was read")
             _append_events(connection, row["workspace_id"], cycle.cycle_id, events)
+            for told in (told for new in events for told in new.recorded):
+                note(connection, row["workspace_id"], told)
             return _cycle(row)
 
         return await self._run(work)
@@ -568,7 +576,13 @@ class PostgresBaseStore(_Postgres):
                     """,
                     (approval_id, claim_id, decided_by, reason),
                 )
-            return _approval(row)
+            answered = _approval(row)
+            told = of_decision(
+                approval_id=approval_id, cycle_id=answered.cycle_id, gate=answered.gate, status=status, by=decided_by,
+                reason=reason, subject_sha256=answered.subject_sha256,
+            )
+            note(connection, answered.workspace_id, told)
+            return answered
 
         return await self._run(work)
 

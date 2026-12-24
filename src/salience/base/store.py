@@ -23,6 +23,7 @@ from salience.base.contracts import (
 )
 from salience.base.holds import is_due
 from salience.base.payloads import ClaimRecord, Detail, Subject, proof_of
+from salience.base.record import InMemoryRecord, Note, of_decision, of_goal_stop
 
 
 def _copy_approval(approval: Approval) -> Approval:
@@ -52,6 +53,7 @@ class NewEvent:
     summary: str
     detail: Detail = field(default_factory=dict[str, Any])
     notify: bool = False
+    recorded: tuple[Note, ...] = ()  # what the record says of it, written in the same step
 
 
 @dataclass(frozen=True)
@@ -90,7 +92,7 @@ class BaseStore(Protocol):
         """The workspace's goals, oldest first; an unknown or malformed workspace id has none."""
         ...
     async def set_mode(self, goal_id: str, mode: Mode, overrides: dict[Gate, Literal["person"]]) -> Goal: ...
-    async def stop_goal(self, goal_id: str) -> Goal: ...
+    async def stop_goal(self, goal_id: str, *, who: str = "owner") -> Goal: ...
     async def reactivate_goal(self, goal_id: str) -> Goal:
         """Let a stopped goal start cycles again; a goal that is not stopped is returned unchanged."""
         ...
@@ -176,6 +178,7 @@ class EvidencePort(Protocol):
 class InMemoryBaseStore:
     def __init__(self, clock: Callable[[], datetime] = utcnow) -> None:
         self._clock = clock
+        self.record = InMemoryRecord(clock)
         self._goals: dict[str, Goal] = {}
         self._cycles: dict[str, Cycle] = {}
         self._events: dict[str, list[Event]] = {}
@@ -212,18 +215,20 @@ class InMemoryBaseStore:
     async def list_goals(self, workspace_id: str) -> list[Goal]:
         return [g for g in self._goals.values() if g.spec.workspace_id == workspace_id]
 
-    async def stop_goal(self, goal_id: str) -> Goal:
-        return await self._set_stopped(goal_id, True)
+    async def stop_goal(self, goal_id: str, *, who: str = "owner") -> Goal:
+        return await self._set_stopped(goal_id, True, who)
 
     async def reactivate_goal(self, goal_id: str) -> Goal:
         return await self._set_stopped(goal_id, False)
 
-    async def _set_stopped(self, goal_id: str, stopped: bool) -> Goal:
+    async def _set_stopped(self, goal_id: str, stopped: bool, who: str = "owner") -> Goal:
         goal = await self.get_goal(goal_id)
         if goal.stopped == stopped:
             return goal
         updated = replace(goal, stopped=stopped, next_start_at=None, revision=goal.revision + 1)
         self._goals[goal_id] = updated
+        if stopped:
+            self.record.add(goal.spec.workspace_id, of_goal_stop(goal_id, who))
         return updated
 
     async def set_timetable(
@@ -284,6 +289,8 @@ class InMemoryBaseStore:
             )
             if new.notify:
                 self._notify(goal.spec.workspace_id, cycle.cycle_id, new.kind, new.summary, new.detail)
+            for told in new.recorded:
+                self.record.add(goal.spec.workspace_id, told)
 
     async def create_cycle(self, goal_id: str, events: Sequence[NewEvent]) -> Cycle:
         goal = await self.get_goal(goal_id)
@@ -392,6 +399,11 @@ class InMemoryBaseStore:
         self._approvals[approval_id] = resolved
         if rejected_claim_ids:
             self._claim_rejections[approval_id] = set(rejected_claim_ids)
+        told = of_decision(
+            approval_id=approval_id, cycle_id=approval.cycle_id, gate=approval.gate, status=status, by=decided_by,
+            reason=reason, subject_sha256=approval.subject_sha256,
+        )
+        self.record.add(approval.workspace_id, told)
         return _copy_approval(resolved)
 
     async def rejected_claim_ids(self, approval_id: str) -> list[str]:

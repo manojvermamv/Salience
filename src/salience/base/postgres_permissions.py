@@ -22,9 +22,11 @@ from salience.base.permissions import (
     PermittedGate,
     goal_digest,
     new_permission,
+    of_permission,
     refusal,
 )
 from salience.base.postgres import Conn, _lookup, _Postgres, _utc, _uuid_or_none
+from salience.base.postgres_append import note
 from salience.base.store import NotFound, utcnow
 from salience.posting.ledger import Row
 
@@ -70,7 +72,7 @@ class PostgresPermissions(_Postgres):
         given_by: str,
     ) -> Permission:
         def work(connection: Conn) -> Permission:
-            _lock_goal(connection, goal_id)
+            spec = _lock_goal(connection, goal_id)
             given = new_permission(
                 goal_id=goal_id,
                 gate=gate,
@@ -97,6 +99,7 @@ class PostgresPermissions(_Postgres):
                     given_by, given.given_at,
                 ),
             )
+            note(connection, spec.workspace_id, of_permission(given, given_by))
             return given
 
         return await self._run(work)
@@ -200,6 +203,9 @@ class PostgresPermissions(_Postgres):
                 )
             taken_back = self._load(connection, permission_id)
             assert taken_back is not None
+            if permission.taken_back_at is None:
+                spec = _lock_goal(connection, permission.goal_id)
+                note(connection, spec.workspace_id, of_permission(taken_back, "owner"))
             return taken_back
 
         return await self._run(work)

@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -90,6 +91,18 @@ def create_app(
     return app
 
 
+def _show_the_base_in_the_log() -> None:
+    """Nothing configures logging here, and then only warnings are shown. What the base tells the log has to be seen: its
+    notifications, and the number and hash of the record's newest entry."""
+    base_log = logging.getLogger("salience.base")
+    if base_log.hasHandlers():
+        return
+    handler = logging.StreamHandler()
+    handler.setFormatter(logging.Formatter("%(levelname)s: %(name)s: %(message)s"))
+    base_log.addHandler(handler)
+    base_log.setLevel(logging.INFO)
+
+
 def _run_base_in_background(app: FastAPI) -> None:
     app.state.base_runner_task = None
     if app.state.base is None or os.environ.get("BASE_RUNNER_ENABLED", "true") == "false":
@@ -163,6 +176,7 @@ def create_configured_app() -> FastAPI:
             ))
             app.state.project_registry = True
         return app
+    _show_the_base_in_the_log()
     settings = Settings.from_environment()
     control_plane = TemporalControlPlane(
         database_url=settings.database_url,

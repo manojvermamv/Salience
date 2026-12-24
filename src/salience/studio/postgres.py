@@ -22,6 +22,8 @@ from psycopg.types.json import Jsonb
 from pydantic import BaseModel
 
 from salience.base.postgres import Conn, Row, _lookup, _Postgres, _required
+from salience.base.postgres_append import note
+from salience.base.record import Note
 from salience.base.store import Conflict, NotFound, utcnow
 from salience.governance.cost_repository import CostReservationRepository, _to_micros
 from salience.studio.contracts import Check, Option, Order, ToolCard
@@ -34,7 +36,7 @@ from salience.studio.money import (
     with_charge,
 )
 from salience.studio.production import Change, ChangeRecord, Production, Render, Take
-from salience.studio.router import _LONGEST_WAIT_SECONDS, rest_after
+from salience.studio.router import _dollars, _LONGEST_WAIT_SECONDS, rest_after
 from salience.studio.store import (
     CHANGED_MEANWHILE,
     Step,
@@ -47,6 +49,23 @@ from salience.studio.store import (
 )
 
 T = TypeVar("T")
+
+
+def of_take(take: Take) -> Note:
+    """What the record says of a paid take: that it was started, or how it ended and what it cost."""
+    detail = {
+        "take_id": take.take_id, "production_id": take.production_id, "part": take.part, "tool_id": take.tool_id,
+        "run_job_id": take.run_job_id, "state": take.state, "price_micros": take.price_micros,
+        "charged_micros": take.charged_micros, "charge_is_estimate": take.charge_is_estimate,
+    }
+    if take.state == "starting":
+        says = f"{take.tool_name} was started, for up to {_dollars(take.price_micros)}."
+        return Note("paid_start", "studio", says, detail)
+    if take.charged_micros is None:
+        says = f"Nobody knows whether {take.tool_name} did its work. It may cost {_dollars(take.price_micros)}."
+    else:
+        says = f"{take.tool_name} ended ({take.state}) and cost {_dollars(take.charged_micros)}."
+    return Note("paid_outcome", "studio", says, detail)
 
 # What is a column of its own, by the field it fills. The rest of a record is its JSON document.
 _PRODUCTION = {
@@ -512,6 +531,7 @@ class PostgresStudioStore(_OneByOne, TakeSteps):
                 if most_micros is not None:
                     require_approved(take.price_micros, before, most_micros)
                 money.hold(take, take.price_micros)
+                self._tell_the_record(connection, take)
             return take, True
 
         claiming = asyncio.ensure_future(self._run(work))
@@ -608,7 +628,21 @@ class PostgresStudioStore(_OneByOne, TakeSteps):
                 take_id,
             ),
         ).fetchone()
-        return _read(Take, _required(row))
+        took = _read(Take, _required(row))
+        is_told = (after.state, after.charged_micros) != (before.state, before.charged_micros)
+        if took.paid and is_told and took.state not in ("starting", "working"):
+            PostgresStudioStore._tell_the_record(connection, took)
+        return took
+
+    @staticmethod
+    def _tell_the_record(connection: Conn, take: Take) -> None:
+        """Write the start of a paid take, or what came of it, into the record. It is the last thing in its step, since
+        others who write for this workspace wait from here on."""
+        row = connection.execute(
+            "SELECT workspace_id::text AS workspace_id FROM base_productions WHERE id = %s", (take.production_id,)
+        ).fetchone()
+        told = of_take(take)
+        note(connection, _required(row)["workspace_id"], told)
 
     async def left_micros(self, production_id: str) -> int:
         def work(connection: Conn) -> int:

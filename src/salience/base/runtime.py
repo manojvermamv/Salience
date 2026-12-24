@@ -19,7 +19,9 @@ from salience.base.posting import Posting
 from salience.base.postgres import PostgresBaseStore, PostgresEvidence
 from salience.base.postgres_budgets import PostgresBudgets
 from salience.base.postgres_permissions import PostgresPermissions
+from salience.base.postgres_record import PostgresRecord
 from salience.base.postgres_starts import PostgresStarts
+from salience.base.record import Record
 from salience.base.setup import SetupCheck
 from salience.base.store import BaseStore, EvidencePort, InMemoryBaseStore, InMemoryEvidence, utcnow
 from salience.base.starts import InMemoryStarts, Starts
@@ -47,6 +49,7 @@ class BaseRuntime:
     posting: Posting | None = None
     permissions: PermissionStore | None = None
     starts: Starts | None = None
+    record: Record | None = None
 
 
 def in_memory_runtime(
@@ -66,7 +69,7 @@ def in_memory_runtime(
     approvals = ApprovalService(store, ai=NoChecksReviewer(), evidence=evidence, clock=clock)
     budgets = InMemoryBudgets(goal_budgets or {}, store=store, clock=clock)
     videos = studio.videos if studio is not None else None
-    permissions = InMemoryPermissions(clock)
+    permissions = InMemoryPermissions(clock, store)
     store.when_settings_change.append(permissions.goal_was_changed)
 
     def allows(spec: GoalSpec, approval: Approval | None, row: Row) -> bool:
@@ -115,6 +118,7 @@ def in_memory_runtime(
         studio=studio,
         permissions=permissions,
         starts=InMemoryStarts(store, budgets),
+        record=store.record,
     )
 
 
@@ -174,6 +178,7 @@ def postgres_runtime(
         studio=studio,
         permissions=permissions,
         starts=PostgresStarts(database_url),
+        record=PostgresRecord(database_url),
     )
 
 
@@ -199,7 +204,7 @@ async def run_forever(runtime: BaseRuntime, interval_seconds: float = 2.0) -> No
         except Exception:
             logger.exception("Base runner tick failed; continuing")
         try:
-            await deliver_pending(runtime.store, runtime.notifiers)
+            await deliver_pending(runtime.store, runtime.notifiers, record=runtime.record)
         except Exception:
             logger.exception("Base notification delivery failed; continuing")
         await asyncio.sleep(interval_seconds)
