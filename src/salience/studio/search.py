@@ -100,7 +100,7 @@ _NOT_TELLING = frozenset(
     _stem(word)
     for word in (
         "person people man men woman women someone somebody work working video film footage clip scene shot show "
-        "new look make use first world nasa esa jaxa jpl iss space earth moon mars"
+        "close view wide aerial new look make use first world nasa esa jaxa jpl iss space earth moon mars"
     ).split()
 )
 

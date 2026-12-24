@@ -434,6 +434,11 @@ def waiting_for_a_word(production: Production, part: str, takes: Sequence[Take])
     return [take for take in offered if take.part == part]
 
 
+SCENES_IN_DOUBT = Check(
+    name=IN_DOUBT, status="not_checked", says="Harm could not be ruled out in scenes that show it.", by="eye"
+)
+
+
 def has_doubt(take: Take) -> bool:
     """Whether a clip was refused though it, or more of its film, could do but for a doubt about harm."""
     is_some = any(check.name == IN_DOUBT for check in take.checks)

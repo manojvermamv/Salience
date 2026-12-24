@@ -132,8 +132,12 @@ async def judged(
     at.a_person_decides = more.pop("decides", False)
     if (looked := more.pop("looked", None)) is not None:
         at.looked = looked
+    title = more.pop("title", None)
+    source = SimpleNamespace(title=title) if title else None
     order = ShotOrder(wanted="A robot arm welds", seconds=seconds + 0.25, aspect="9:16")
-    take: Any = SimpleNamespace(order=order, tool_id="stand-in-shot", source=None, tool_name="Library", part="shot:arm")
+    take: Any = SimpleNamespace(
+        order=order, tool_id="stand-in-shot", source=source, tool_name="Library", part="shot:arm"
+    )
     return await clips._judged(at, video, take, Path("/film"), folder, **more)
 
 

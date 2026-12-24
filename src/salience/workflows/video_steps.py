@@ -164,6 +164,16 @@ class VideoActivities:
 
         await self._step(f"shoot:{request.shot_id}", request.video, work)
 
+    @activity.defn(name="salience.video.offer")
+    async def offer(self, request: ShotRequest) -> dict[str, Any]:
+        """Whether a shot that could not be made has a clip after all, or one that a person can take."""
+
+        async def work(step: Step) -> dict[str, Any]:
+            found = await self._maker.offer(step, request.shot_id)
+            return {"is_made": found.is_made, "says": found.says}
+
+        return await self._step(f"offer:{request.shot_id}", request.video, work)
+
     @activity.defn(name="salience.video.music")
     async def music(self, request: VideoRequest) -> bool:
         return await self._step("music", request, self._maker.find_music)

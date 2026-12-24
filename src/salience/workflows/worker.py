@@ -341,6 +341,7 @@ def build_deployable_worker(
                 video.speak,
                 video.shots,
                 video.shoot,
+                video.offer,
                 video.music,
                 video.edit,
                 video.inspect,

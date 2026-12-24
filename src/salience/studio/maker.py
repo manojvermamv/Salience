@@ -15,6 +15,7 @@ from salience.studio.clips import judge_clip
 from salience.studio.money import spent_micros
 from salience.studio.production import MUSIC, Production, Render, Take
 from salience.studio.pulse import Pulse
+from salience.studio.shoot import Offer
 from salience.studio.stops import Stopped, follow_up, stop
 from salience.studio.takes import Judge
 
@@ -50,6 +51,9 @@ class Maker:
 
     async def shoot(self, step: Step, shot_id: str) -> Take:
         return await shoot.shoot(step, shot_id)
+
+    async def offer(self, step: Step, shot_id: str) -> Offer:
+        return await shoot.offer(step, shot_id)
 
     async def find_music(self, step: Step) -> bool:
         return await music.find_music(step)

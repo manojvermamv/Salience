@@ -37,6 +37,7 @@ from salience.studio.takes import Verdict, end_from_here, take_from_here
 from salience.studio.tools.recorded import says_it_is_drawn
 
 _LAST = datetime.max.replace(tzinfo=UTC)
+MOST_FOR_AN_OFFER = 16  # new pictures of clips in doubt that are looked at for one shot
 _LOOKED_THROUGH = 3  # films, for one shot
 _ONLY_TOLD = ("pieces", LOOKED_AT_BY)  # findings about a whole take, and not about a piece of it
 
@@ -128,34 +129,42 @@ class FilmsHere:
                 return True
         return False
 
+    def left_out_for_a_doubt(self, takes: Sequence[Take]) -> list[Take]:
+        """The clips that are here and were left out since harm in them could not be ruled out: those of this very wish
+        first, and then the films of other shots, which can have more in them."""
+        sources = {tool.card.tool_id for tool in self._step.bench.toolbox.with_ability("shot") if _is_a_free_film(tool)}
+        wanted = recipe(self._video, self._part)
+        found: dict[str, Take] = {}
+        for is_own in (True, False):
+            for take in reversed(takes):
+                fits = take.recipe == wanted if take.part == self._part else take.tool_id in sources and not is_own
+                if (take.part == self._part) is not is_own or not fits or take.file_sha256 is None:
+                    continue
+                if has_doubt(take) and not harm_was_seen(take, takes) and not was_turned_down(take, takes):
+                    found.setdefault(take.file_sha256, take)
+        return list(found.values())
+
     async def judge_what_is_in_doubt(self) -> None:
-        """Where nobody decides, a clip is looked at no further once harm in it cannot be ruled out. Before its shot is
-        held, those are looked at to the end, so that whoever reads that can take one. The first that is right but for
-        the doubt is enough, and nothing is fetched. What the eye has said already is not asked again."""
+        """Where nobody decides, a clip is looked at no further once harm in it cannot be ruled out. Here those are
+        looked at to the end, so that whoever reads the hold can take one. The first that is right but for the doubt is
+        enough, and so is one that turns out right. Nothing is fetched, and what the eye has said is not asked again."""
         step, video, part = self._step, self._video, self._part
         takes = await step.takes()
-        if waiting_for_a_word(video, part, takes):
-            return
-        asks = replace(step, a_person_decides=True, looked={})
+        asks = replace(step, a_person_decides=True, looked={}, may_ask_anew=MOST_FOR_AN_OFFER)
         tools = {tool.card.tool_id: tool for tool in step.bench.toolbox.with_ability("shot")}
-        mine = [take for take in reversed(takes) if (take.part, take.recipe) == (part, recipe(video, part))]
         order = await shot_order(step, video, self._shot, self._seconds[self._shot.shot_id])
-        done: set[str] = set()
-        for clip in mine:
+        for clip in self.left_out_for_a_doubt(takes):
             tool = tools.get(clip.tool_id)
-            if tool is None or not has_doubt(clip) or harm_was_seen(clip, takes) or was_turned_down(clip, takes):
+            if tool is None or clip.file_sha256 is None:
                 continue
-            if clip.file_sha256 is None or clip.file_sha256 in done:
-                continue
-            done.add(clip.file_sha256)
             await self._doing("looking whether a clip that is in doubt can be offered")
+            mine = clip.model_copy(update={"part": part, "order": order, "made_at": _LAST})
             try:
-                path = await step.kept_file(clip.file_sha256)
-                found = await judge_film(asks, video, clip.model_copy(update={"order": order, "made_at": _LAST}), path)
+                found = await judge_film(asks, video, mine, await step.kept_file(clip.file_sha256))
             except (FileLost, Trouble):
                 continue  # it is only an offer, and the shot is held for its own reason
-            is_offer = found.seconds is not None and is_a_doubt(found.checks, found.reason)
-            if is_offer or _is_clearly_wrong(found):
+            is_offer = found.seconds is not None and (found.good or is_a_doubt(found.checks, found.reason))
+            if is_offer or (clip.part == part and _is_clearly_wrong(found)):
                 await take_from_here(step, video, part, clip, order, tool, found)
             if is_offer:
                 return

@@ -35,6 +35,14 @@ NOT_MADE, ASKS, WAITS = "NotMade", "Asks", "Waits"
 # that it began with. With another number here its replay breaks at the old limit, again and again until the new one is
 # over.
 VIDEO_LIMIT = timedelta(hours=2)
+_OFFERS_PATCH = "video-offers-v1"
+_IS_OFFERED = "Look at it, then take it"  # what the sentence of a shot says that has a clip for a person to take
+_HOW_TO_TAKE = (
+    "To take a clip: “content base video show VIDEO” names its id. “content base video save VIDEO --take ID --to "
+    "FILE.mp4” lets you see it, and “content base video choose-take VIDEO ID” takes it."
+)
+_THEN_ASKED = "Then you answer for it, and you are asked before the video goes out."
+_TIME_FOR_OFFERS = timedelta(minutes=20)  # that has to be left of a run before clips in doubt are looked at once more
 _AT_ONCE = 2  # shots, or a shot and the music
 _ROUNDS = 3  # how often the shots are gone through, since a new length can make a take too short
 # The beats of a step that works come every few seconds, so a worker that died is noticed within this time.
@@ -51,6 +59,7 @@ _LIMITS = {
     "speak": timedelta(minutes=45),
     "shots": timedelta(minutes=2),
     "shoot": timedelta(minutes=100),
+    "offer": timedelta(minutes=20),
     "music": timedelta(minutes=30),
     "edit": timedelta(minutes=45),
     "inspect": timedelta(minutes=45),
@@ -177,6 +186,7 @@ class VideoWorkflow:
         self._revision: int | None = None  # that the run works on, once it was let begin
         self._plan: dict[str, Any] | None = None
         self._missing: dict[str, str] = {}  # the shots that could not be made, with why and what helps
+        self._waiting: set[str] = set()  # those of them that only wait for the others
         self._is_given_up = False  # whether one of them needs more than a person's word
         self._took: dict[str, float] = {}  # seconds by part, further tries and waiting included
 
@@ -280,11 +290,33 @@ class VideoWorkflow:
             if not work:
                 break
             await self._two_at_a_time(request, work)
+        if self._missing and not request.a_person_decides:
+            await self._offer_what_is_in_doubt(request)
         if self._missing:
-            return _what_is_missing(self._missing.values(), self._is_given_up)
+            return _what_is_missing(self._missing.values(), self._is_given_up, request.a_person_decides)
         await self._do("edit", request)
         why_not: str | None = await self._do("inspect", request)
         return why_not
+
+    async def _offer_what_is_in_doubt(self, request: VideoRequest) -> None:
+        """Where nobody decides: look whether whoever reads the hold can take a clip that is only in doubt. That takes
+        minutes for each shot, so it comes after every shot had its turn, and only while there is time for it."""
+        if not workflow.patched(_OFFERS_PATCH):
+            return
+        for shot_id, says in sorted(self._missing.items(), key=lambda one: _number_in(one[1])):
+            has_time = self._deadline is not None and self._deadline - workflow.now() >= _TIME_FOR_OFFERS
+            if not has_time or shot_id in self._waiting or _IS_OFFERED in says:
+                continue
+            try:
+                offered: dict[str, Any] = await self._do("offer", ShotRequest(request, shot_id))
+            except ActivityError as error:
+                if is_cancelled_exception(error):
+                    raise
+                continue  # the shot is held for its own reason
+            if offered["is_made"]:
+                del self._missing[shot_id]
+            elif offered["says"]:
+                self._missing[shot_id] = f"{says} {offered['says']}"
 
     async def _two_at_a_time(self, request: VideoRequest, work: list[list[str | None]]) -> None:
         """Make these shots two at a time, those of one list one after the other. None is the music. One that cannot be
@@ -327,6 +359,8 @@ class VideoWorkflow:
         if not isinstance(cause, ApplicationError) or cause.type not in (NOT_MADE, ASKS, WAITS):
             return False
         self._missing[shot_id] = cause.message
+        if cause.type == WAITS:
+            self._waiting.add(shot_id)
         self._is_given_up = self._is_given_up or cause.type == NOT_MADE
         return True
 
@@ -359,12 +393,20 @@ async def _end_all(tasks: list[asyncio.Task[None]]) -> None:
             task.exception()  # read, or it is written to the log in full when the task is thrown away
 
 
-def _what_is_missing(told: Iterable[str], is_given_up: bool) -> str:
-    """All shots that need something, in their order, each with its own sentences."""
-    says = sorted(told, key=lambda one: int(found[1]) if (found := re.match(r"Shot (\d+)", one)) else 0)
+def _number_in(says: str) -> int:
+    """Which shot a sentence is about."""
+    found = re.match(r"Shot (\d+)", says)
+    return int(found[1]) if found else 0
+
+
+def _what_is_missing(told: Iterable[str], is_given_up: bool, a_person_decides: bool) -> str:
+    """All shots that need something, in their order, each with its own sentences, and what helps once for all."""
+    says = sorted(told, key=_number_in)
+    offers = any(_IS_OFFERED in one for one in says)
+    how = [_HOW_TO_TAKE, *([] if a_person_decides else [_THEN_ASKED])] if offers else []
     helps = "Let what cannot be made show something else, or allow another tool for it."
     count = f"{len(says)} shots need something."
-    return " ".join([*([count] if len(says) > 1 else []), *says, *([helps] if is_given_up else [])])
+    return " ".join([*([count] if len(says) > 1 else []), *says, *how, *([helps] if is_given_up else [])])
 
 
 def _how_it_ended(steps: asyncio.Task[str | None], *, stop_asked: bool, out_of_time: bool) -> tuple[str, str | None]:

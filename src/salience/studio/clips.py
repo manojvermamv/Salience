@@ -21,11 +21,21 @@ from salience.studio.eyes import (
     looked_at_by,
     other_than_asked,
 )
-from salience.studio.film import KEPT_SECONDS, LONGEST_PIECE, MOST_PIECES, SHORTEST_PIECE, Film, scenes_of
+from salience.studio.film import (
+    IN_VAIN_WHEN_NAMED,
+    KEPT_SECONDS,
+    LONGEST_PIECE,
+    MOST_IN_VAIN,
+    MOST_PIECES,
+    SHORTEST_PIECE,
+    Film,
+    scenes_of,
+)
 from salience.studio.jobs import part_name
 from salience.studio.orders import SPARE_SECONDS
 from salience.studio.production import (
     NOBODY_IS_HARMED,
+    SCENES_IN_DOUBT,
     Piece,
     Production,
     Take,
@@ -36,11 +46,11 @@ from salience.studio.production import (
     waiting_for_a_word,
 )
 from salience.studio.proving import AS_CROPPED, SHOWN_WHOLE, Crops, Wish, prove_stretch, verdict_of, wrong_with
+from salience.studio.search import names_the_wish
 from salience.studio.takes import Verdict
 
 ELSEWHERE = "Another shot of this video already shows this footage."
 _HARMFUL = "Something that must not be shown was seen in this film when it was looked at before."
-_MOMENTS = 8  # pictures that a clip is searched with
 _STRETCHES = 3  # of one film that are tried
 
 
@@ -104,6 +114,7 @@ async def _judged(
         must_move,
         must_be_filmed=not video.intent.allow_still_fallback or not is_made,
         made_by=take.tool_name if is_made else None,
+        is_named=take.source is not None and names_the_wish(take.source.title, order.wanted),
         looks=Looks(step, take.part, is_film=not is_made),
         kept=kept_share(clip, frame_for(video.settings.aspect)),
     )
@@ -156,7 +167,9 @@ async def _found(
         if any(one.is_harmful for one in wish.looks.seen):
             return verdict_of([harm_check(wish.looks.seen)])
         says = f"No more than {MOST_FOR_A_SHOT} pictures are looked at for one shot, so it is not known what it shows."
-        return verdict_of([Check(name="shows_what_was_asked", status="not_checked", says=says, by="eye")])
+        found = verdict_of([Check(name="shows_what_was_asked", status="not_checked", says=says, by="eye")])
+        is_in_doubt = any(one.is_doubtful and wish.is_met_by(one) for one in wish.looks.seen)
+        return replace(found, checks=(*found.checks, SCENES_IN_DOUBT)) if is_in_doubt else found
 
 
 async def _one_stretch(wish: Wish, needed: float, scenes: Sequence[tuple[float, float]]) -> Verdict:
@@ -231,7 +244,9 @@ class _Search:
 
     def __init__(self, wish: Wish, scenes: Sequence[tuple[float, float]], needed: float) -> None:
         self._wish, self._scenes, self._needed = wish, scenes, needed
-        self._moments = _spread(scenes, _MOMENTS)
+        # More only for scenes that would not be looked at otherwise.
+        most = max(MOST_IN_VAIN, min(len(scenes), IN_VAIN_WHEN_NAMED)) if wish.is_named else MOST_IN_VAIN
+        self._moments = _spread(scenes, most)
         self._may_be_doubtful = False
         self._left_out: set[int] = set()
         self.seen: dict[int, Seen] = {}
@@ -260,8 +275,8 @@ class _Search:
         return {moment: one for moment, one in moments.items() if start <= moment <= start + length}
 
     async def _best(self) -> tuple[float, float] | None:
-        middle = (_MOMENTS - 1) / 2
-        for at in sorted(set(range(_MOMENTS)) - self._left_out, key=lambda one: abs(one - middle)):
+        middle = (len(self._moments) - 1) / 2
+        for at in sorted(set(range(len(self._moments))) - self._left_out, key=lambda one: abs(one - middle)):
             shows = await self._shows(at)
             if any(one.is_harmful for one in self.seen.values()):
                 return None
@@ -277,7 +292,7 @@ class _Search:
         for way in (1, -1):
             nearest = at + way
             while (
-                0 <= nearest < _MOMENTS
+                0 <= nearest < len(self._moments)
                 and nearest not in self._left_out
                 and start <= self._moments[nearest] <= end
                 # A stretch that is shorter than the way to the next picture holds only this one.
