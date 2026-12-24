@@ -63,7 +63,8 @@ async def judged(
     async def cut_out(wish: Any, start: float, seconds: float, focus: tuple[float, float] | None = None) -> Path:
         return Path("/part") if focus is None else Path(f"/crop/{start}/{focus[0]}")
 
-    async def pictures(_: Any, path: Path, moments: list[float], to: Path) -> list[Path]:
+    async def pictures(_: Any, path: Path, moments: list[float], to: Path, part: Any = None) -> list[Path]:
+        assert part is None, "only a finished file is judged by a part of its picture"
         if path.parts[1] != "crop":
             return [Path(f"/{to.name}/{moment:.3f}") for moment in moments]
         return [Path(f"/cropped/{path.parts[3]}/{float(path.parts[2]) + moment:.3f}") for moment in moments]
