@@ -69,16 +69,21 @@ async def judged(
         says = one.scenes[one.scene(moment)][1]
         begins = one.ends[one.scene(moment)] - one.scenes[one.scene(moment)][0]
         # A scene can come out of the one before slowly, which no cut tells.
-        is_early = moment - begins < says.get("fades_in", 0)
-        told = NO if is_early else {name: value for name, value in says.items() if name not in ("fades_in", "look", "by_itself")}
+        into = moment - begins
+        is_early = into < says.get("fades_in", 0) or into > says.get("is_shown_until", 99)
+        told = NO if is_early else {name: value for name, value in says.items() if name not in ("fades_in", "is_shown_until", "look", "by_itself")}
         seen = Seen.model_validate(GOOD | told)
         by_itself = says.get("by_itself", 0.4)
         return Look(seen, SimpleNamespace(by_itself=by_itself, camera=0) if clip else None)  # type: ignore[arg-type]
 
     async def looks(_: Any, path: Path, moments: list[float]) -> list[bytes]:
         """White where a scene shows it and blue where it does not, or as the scene says."""
-        said = [one.scenes[one.scene(moment)][1] for moment in moments]
-        return [bytes([says.get("look", 40 if says.get("matches") is False else 230)] * 12) for says in said]
+        found = []
+        for moment in moments:
+            says = one.scenes[one.scene(moment)][1]
+            look = says.get("look", 40 if says.get("matches") is False else 230)
+            found.append(bytes([look(moment) if callable(look) else look] * 12))
+        return found
 
     patch.setattr(film, "looks", looks)
     for name, stand_in in (("cuts", cuts), ("facts", facts), ("check_clip", check_clip)):
@@ -171,6 +176,25 @@ async def test_scenes_that_look_like_one_that_showed_it_come_first(
     found = await judged(tmp_path, monkeypatch, one)
     assert found.good and {one.scene(piece.start_seconds) for piece in found.pieces} <= good
     assert len(one.asked) <= 12 + 7
+
+
+async def test_a_likely_short_scene_comes_before_an_unlikely_long_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    good = [(3.4, {})] * 4  # at most one picture in vain, before anything is known
+    one = Film([(3.9, {}), *[(5.0, NO)] * 12, *good])
+    found = await judged(tmp_path, monkeypatch, one)
+    assert found.good and len(one.asked) <= 16 + 1
+
+
+async def test_what_goes_on_from_a_good_piece_must_look_like_it_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One scene can come slowly out of another, so what goes on after a good piece can be something else."""
+    fades = {"look": lambda moment: 230 if moment < 5 else 40, "is_shown_until": 4.9}
+    one = Film([(9.8, fades), *[(4.0, NO), (4.0, {})] * 3])
+    found = await judged(tmp_path, monkeypatch, one)
+    assert found.good and not [moment for moment in one.asked if 5 < moment < 9.8]
 
 
 async def test_what_fades_into_a_scene_is_cut_off(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

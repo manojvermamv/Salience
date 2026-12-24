@@ -33,6 +33,7 @@ _MOST_IN_DOUBT = 16  # when a person has to be asked, but could take what there 
 KEPT_SECONDS = 0.5
 _EDGE_SECONDS = 0.1  # kept away from a cut, whose moment is only known to the picture
 _TOUCHING_SECONDS = 0.05
+_OTHER_COLOURS = 30.0  # of 255; scenes that differ by more most likely show different things
 _BY_WEIGHT = {"pass": 0, "not_checked": 1, "fail": 2}
 
 Stretch = tuple[float, float]  # start and end
@@ -143,10 +144,10 @@ class Film:
             is_short = place.seconds < fair - 1e-6
             if near is None:
                 nearest = sorted(unlike(place, other) for other in self._looks)
-                return True, False, is_short, False, sum(nearest[: len(nearest) // 3 + 1])
+                return True, False, False, is_short, sum(nearest[: len(nearest) // 3 + 1])
             far = unlike(near, place)
             is_shown = self._answers[near]
-            return not goes_on, jumps, is_short, not is_shown, far if is_shown else -far
+            return not (goes_on and is_shown and far < _OTHER_COLOURS), jumps, not is_shown, is_short, far if is_shown else -far
 
         return min(fits, key=order)
 
