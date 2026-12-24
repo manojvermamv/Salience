@@ -18,7 +18,16 @@ from salience.studio.bench import Held, NotMade, Step, Trouble
 from salience.studio.contracts import Check, Job, MadeFile, Option, Order, Plan
 from salience.studio.eyes import look_at
 from salience.studio.orders import put_off
-from salience.studio.production import ChangeRefused, ChooseTake, RedoShot, Shot, Take, VideoSettings, apply
+from salience.studio.production import (
+    ChangeRefused,
+    ChooseTake,
+    RedoShot,
+    Shot,
+    Take,
+    VideoSettings,
+    apply,
+    recipe,
+)
 from salience.studio.shoot import may_be_taken, shoot, shots_by_wish, shots_to_make
 from support.studio_bench import bench, step
 from support.studio_clips import H264, ffmpeg, needs_ffmpeg
@@ -1397,7 +1406,8 @@ async def test_a_film_is_not_fetched_when_none_of_its_stills_shows_the_wish(
     with pytest.raises(NotMade, match="clearly shows this"):
         await shoot(at, "a")
     # Of the six only one shows it, and a doubt about another of its stills says nothing against that.
-    assert [[*finds][int(item(take))] for take in await at.takes()] == ["server racks"]
+    fetched = [take for take in await at.takes() if take.file_sha256 is not None]
+    assert [[*finds][int(item(take))] for take in fetched] == ["server racks"]
     # The eye makes things up about a black picture, so it is not asked.
     asked = [path.name for path in here.eye.asked if "preview" in path.name]
     assert asked and not [name for name in asked if name.endswith("-0.jpg")]
@@ -1438,3 +1448,69 @@ async def test_a_film_whose_stills_the_eye_would_not_judge_is_fetched(world: Mak
     here.eye.sees = lambda _, picture: "preview" not in picture.name
     here.eye.judges = lambda picture: "preview-red" not in picture.name
     assert item(await shoot(await here.begin(), "a")) == "red"
+
+
+async def test_harm_that_is_seen_in_a_still_keeps_its_film_out_of_the_whole_video(world: Make) -> None:
+    here = world("red", "green")
+    # Harm is in the first still of the red one, and its middle one shows what the second shot wishes for.
+    here.eye.harm = lambda picture: "seen" if picture.name == "preview-red-0.jpg" else "none"
+    here.eye.sees = lambda wanted, picture: (
+        "preview" not in picture.name
+        or picture.name.startswith("preview-red-1" if wanted == "A b thing" else "preview-green-2")
+    )
+    at = await here.begin()
+    assert item(await shoot(at, "a")) == "green"
+    noted = [take for take in await at.takes() if item(take) == "red"]
+    assert [(take.state, take.file_sha256, take.paid) for take in noted] == [("failed", None, False)]
+    assert names(noted[0])["nobody_is_harmed"] == "fail"
+    # Another worker with other words does not take it either.
+    at.bench = bench(at.bench.folder.parent / "other", [here.footage, here.eye, here.writer], store=at.store)
+    here.footage.clips = here.footage.clips[:1]
+    with pytest.raises(NotMade):
+        await shoot(at, "b")
+    assert [order.wanted for order in here.footage.orders] == ["A a thing"]
+
+
+async def test_harm_in_a_still_counts_with_the_next_words_too(world: Make) -> None:
+    here = world("red")
+    tried: list[Path] = []
+
+    def judges(picture: Path) -> bool:
+        tried.append(picture)
+        return "preview-red-1" not in picture.name or len([one for one in tried if one.name == picture.name]) > 1
+
+    here.eye.judges = judges
+    here.eye.harm = lambda picture: "seen" if picture.name == "preview-red-0.jpg" else "none"
+    here.writer.answers["search_words"] = {"phrases": ["another thing"]}
+    at = await here.begin()
+    with pytest.raises(NotMade):
+        await shoot(at, "a")
+    assert here.footage.orders == [] and len(here.footage.planned) > 1
+
+
+async def test_seconds_that_another_shot_shows_can_neither_be_offered_nor_chosen(world: Make) -> None:
+    """As older code left two clips waiting that are the same seconds of one film."""
+    here = world("long", "red")
+    here.eye.harm = in_doubt
+    at = await here.begin()
+    at.a_person_decides = True
+    with pytest.raises(NotMade):
+        await shoot(at, "a")
+    (first,) = await at.takes()
+    video = await at.video()
+    same = first.model_copy(
+        update={"take_id": "b" * 8, "part": "shot:b", "recipe": recipe(video, "shot:b"), "try_number": 1}
+    )
+    at.store._takes[same.take_id] = same  # type: ignore[attr-defined]
+    # Only the one that has waited longer is offered.
+    assert [one["shot"] for one in may_be_taken(video, await at.takes())] == [1]
+    video = await at.store.change(
+        at.production_id, expected_revision=1, changes=[ChooseTake(take_id=first.take_id)], changed_by="Ada"
+    )
+    with pytest.raises(ChangeRefused, match="Shot 1 already shows the same seconds of that film"):
+        await at.store.change(
+            at.production_id, expected_revision=2, changes=[ChooseTake(take_id=same.take_id)], changed_by="Ada"
+        )
+    # So the search for the second shot goes on.
+    here.eye.harm = lambda _: "none"
+    assert (await shoot(at, "b")).state == "ready"

@@ -20,10 +20,19 @@ from salience.studio.eyes import forget_old_answers
 from salience.studio.files import FileLost, NoRoom
 from salience.studio.jobs import part_name
 from salience.studio.lettering import DRAWN, drawn_in, letter
-from salience.studio.orders import made_already, show_the_same
+from salience.studio.orders import made_already
 from salience.studio.pieces import shared_out
 from salience.studio.placing import arranged
-from salience.studio.production import MUSIC, Production, Render, Take, current_take, line_part, shot_part
+from salience.studio.production import (
+    MUSIC,
+    Production,
+    Render,
+    Take,
+    current_take,
+    line_part,
+    shot_part,
+    show_the_same,
+)
 from salience.studio.rights import credits_of, used_takes
 from salience.studio.shoot import seconds_of
 from salience.studio.voices import Laid, laid_out

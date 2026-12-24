@@ -401,13 +401,36 @@ def is_only_doubtful(take: Take) -> bool:
     return take.state == "refused" and is_all and take.seconds is not None and take.file_sha256 is not None
 
 
+def show_the_same(one: Take, other: Take) -> bool:
+    """Whether two takes share some seconds of one film."""
+    if one.source is None or other.source is None or one.source.item != other.source.item:
+        return False
+    return any(
+        mine.start_seconds < its.start_seconds + its.seconds and its.start_seconds < mine.start_seconds + mine.seconds
+        for mine in one.stretches
+        for its in other.stretches
+    )
+
+
 def waiting_for_a_word(production: Production, part: str, takes: Sequence[Take]) -> list[Take]:
     """The clips of a shot, as it is wished for now, of which only a person can say whether they may be shown. One that
-    they turned down by having the shot made again is of an older wish."""
-    wanted = recipe(production, part)
-    mine = [take for take in takes if (take.part, take.recipe) == (part, wanted) and is_only_doubtful(take)]
+    they turned down by having the shot made again is of an older wish. None shows seconds that another shot shows, or
+    that wait for another one longer."""
+    wishes = {shot_part(shot.shot_id): recipe(production, shot_part(shot.shot_id)) for shot in production.shots}
     # Another eye may have said no to the same clip since.
-    return [take for take in mine if not (harm_was_seen(take, takes) or was_turned_down(take, takes))]
+    waiting = [
+        take
+        for take in takes
+        if wishes.get(take.part) == take.recipe
+        and is_only_doubtful(take)
+        and not (harm_was_seen(take, takes) or was_turned_down(take, takes))
+    ]
+    there = [take for one in wishes if (take := current_take(production, one, takes)) is not None]
+    offered: list[Take] = []
+    for take in waiting:
+        if not any(other.part != take.part and show_the_same(other, take) for other in (*there, *offered)):
+            offered.append(take)
+    return [take for take in offered if take.part == part]
 
 
 def is_a_doubt(checks: Sequence[Check], reason: str | None) -> bool:
@@ -779,12 +802,28 @@ def _with_choice(production: Production, take: Take, takes: Sequence[Take]) -> P
     except KeyError:
         raise ChangeRefused("That take is for something that is no longer part of the video.") from None
     if isinstance(part, Shot):
+        _refuse_what_is_shown(production, take, takes)
         return _with_shot(production, _unlocked(production, part).model_copy(update={"chosen": take.take_id}))
     if isinstance(part, Line):
         if says_other_words(part, take):
             raise ChangeRefused("That take says other words than the line does now, so it cannot be chosen.")
         return _with_line(production, part.model_copy(update={"chosen": take.take_id}))
     return production.model_copy(update={"music": part.model_copy(update={"chosen": take.take_id})})
+
+
+def _refuse_what_is_shown(production: Production, take: Take, takes: Sequence[Take]) -> None:
+    """Raise ChangeRefused when another shot shows the same seconds. One that would give way to this take, since nobody
+    chose it and it came later, does not count."""
+    for number, shot in enumerate(production.shots, 1):
+        other = current_take(production, shot_part(shot.shot_id), takes)
+        if other is None or other.part == take.part or not show_the_same(other, take):
+            continue
+        came_first = (other.made_at, other.take_id) < (take.made_at, take.take_id)
+        if shot.chosen is not None or came_first or take.state != "ready":
+            raise ChangeRefused(
+                f"Shot {number} already shows the same seconds of that film, so it cannot be chosen. "
+                f"Have shot {number} made again first, or this one."
+            )
 
 
 def _moved(production: Production, shot: Shot, to: int) -> Production:

@@ -22,7 +22,7 @@ from salience.studio.jobs import (
     until_it_ends,
 )
 from salience.studio.money import NotEnoughLeft, OthersMissing
-from salience.studio.production import FROM_HERE, Framing, Piece, Production, Take, current_take, recipe
+from salience.studio.production import FROM_HERE, Framing, Piece, Production, Take, current_take, has_harm, recipe
 from salience.studio.store import Ending
 
 TRIES = 3  # takes for one wish, before a person is asked
@@ -189,9 +189,9 @@ async def keep(step: Step, video: Production, take: Take, job: Job, judge: Judge
     return ended
 
 
-def _as_judged(found: Verdict, file_sha256: str, charged_micros: int | None) -> Ending:
+def _as_judged(found: Verdict, file_sha256: str | None, charged_micros: int | None) -> Ending:
     return Ending(
-        state="ready" if found.good else "refused",
+        state="ready" if found.good else "refused" if file_sha256 is not None else "failed",
         charged_micros=charged_micros,
         file_sha256=file_sha256,
         seconds=found.seconds,
@@ -209,8 +209,33 @@ async def take_from_here(
 ) -> None:
     """A take of a film that another take of this video fetched already, or of a clip that was bought before, as it was
     judged for this part. Its tool is not asked for anything, so it costs nothing."""
-    wanted = recipe(video, part)
     assert film.file_sha256 is not None
+    await _made_from_here(step, video, part, film.option, order, tool, film.file_sha256, found)
+
+
+async def note_harm(
+    step: Step, video: Production, part: str, option: Option, order: Order, tool: Tool, check: Check
+) -> None:
+    """Keep that harm was seen in a small picture of a film, as a failed take of it, since it was never fetched. So no
+    shot of the video uses the film, whichever worker makes it, and whoever says yes is told, as when harm is seen in
+    the film itself."""
+    known = {take.source.item for take in await step.takes() if take.source is not None and has_harm(take)}
+    if option.source is None or option.source.item in known:
+        return
+    await _made_from_here(step, video, part, option, order, tool, None, Verdict(False, check.says, checks=(check,)))
+
+
+async def _made_from_here(
+    step: Step,
+    video: Production,
+    part: str,
+    option: Option,
+    order: Order,
+    tool: Tool,
+    file_sha256: str | None,
+    found: Verdict,
+) -> None:
+    wanted = recipe(video, part)
     card = tool.card.model_copy(update={"charge": Charge(kind="free")})
     await step.video()
     tries = [take for take in await step.takes() if (take.part, take.recipe) == (part, wanted)]
@@ -222,19 +247,19 @@ async def take_from_here(
             try_number=len(tries) + 1,
             card=card,
             order=order,
-            option=film.option.model_copy(update={"price_micros": 0}),
+            option=option.model_copy(update={"price_micros": 0}),
             run_job_id=step.run_job_id,
             most_micros=step.most_micros,
         )
         if mine:
-            await end_from_here(step, take, film.file_sha256, found)
+            await end_from_here(step, take, file_sha256, found)
     except Conflict:
         raise Held(CHANGED) from None
     except NotEnoughLeft as error:
         raise Held(f"{part_name(video, part)} was not made. {error}") from None
 
 
-async def end_from_here(step: Step, take: Take, file_sha256: str, found: Verdict) -> None:
+async def end_from_here(step: Step, take: Take, file_sha256: str | None, found: Verdict) -> None:
     """End a take of a film that is here. Whoever comes after a crash between two of these can do it all again."""
     job_id = f"{FROM_HERE}{take.take_id}"
     if take.job_id is None:

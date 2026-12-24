@@ -166,7 +166,7 @@ class FilmsHere:
             return False
         is_from_here = take.job_id is not None and take.job_id.startswith(FROM_HERE)
         is_no = take.state == "refused" and not is_a_doubt(take.checks, take.reason)
-        return (is_from_here and is_no) or self._is_of_another_eye(take)
+        return (is_from_here and (is_no or has_harm(take))) or self._is_of_another_eye(take)
 
     def _was_in_doubt(self, film: Take, takes: Sequence[Take]) -> bool:
         """Whether this shot, for this very wish, has a take of a film that was refused for nothing but a doubt. Then a
