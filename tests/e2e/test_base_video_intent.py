@@ -495,8 +495,8 @@ async def test_a_goal_without_a_video_intent_uses_only_sources_about_its_topic()
         evidence, claims = await asyncio.to_thread(_stored, stack.program_id)
         assert evidence == [_address(COMPUTING)]
         assert [uris for _, uris in claims] == [[_address(COMPUTING)]]
-        # Without an intent there is no objective to go by, only the niche.
-        assert [topic for topic, _ in judge.asked] == [RelevanceTopic(NICHE, "", "en")]
+        # Without an intent there is no objective to go by, only the niche and the name of the program.
+        assert [topic for topic, _ in judge.asked] == [RelevanceTopic(NICHE, "", "en", program="Edge AI")]
 
 
 @pytest.mark.asyncio
