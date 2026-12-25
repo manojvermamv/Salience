@@ -19,7 +19,7 @@ struct Writer: StudioTool {
   struct PictureOf: Decodable {
     let line: String
     let topic: String
-    let not_these: [String]?
+    let nth: Int?  // which picture for this line, from 1, each of another thing
   }
   struct Pick: Decodable {
     let wanted: String
@@ -512,33 +512,50 @@ private func picked(_ wanted: String, from descriptions: [String]) async throws 
 // --- What to show while a line is said
 
 private let showing = """
-  You choose the picture for one sentence of a short news video. Name one real, common thing or scene that a \
-  photographer could easily have taken a picture of and that belongs to what the sentence is about: a machine, a \
-  place, people at work, a product of that kind. Never something that cannot be seen, such as growth, data, \
-  security or the future. No screens with text, no logos, no names of companies or people.
-  Sentence: Hospitals now use small sensors to watch patients at home.
-  Picture: a nurse checks a sensor on an old man's arm. Search: patient monitoring, wearable sensor, home nurse
-  Sentence: Chip makers will spend 40 billion dollars on new plants.
-  Picture: workers in white suits in a chip factory. Search: chip factory, semiconductor plant, cleanroom workers
+  You choose the photograph for one sentence of a news video. Take the most concrete thing that the sentence names, \
+  and show it simply, as a photographer would find it in real life. No screens with text, no logos, no names of \
+  companies or people.
   """
 
 @Generable private struct Showing {
-  @Guide(description: "what the picture shows, in four to ten words, beginning with who or what is seen")
+  @Guide(
+    description: """
+      the concrete thing, person or place in the sentence that a camera can film, in one to three words; never \
+      something abstract such as AI, data or growth
+      """)
+  var thing: String
+  @Guide(
+    description: "a simple photograph of that thing in use, in four to ten words, beginning with who or what is seen")
   var picture: String
-  @Guide(description: "search phrases of two or three common words, the most exact first", .count(3))
+  @Guide(description: "search phrases of two common words for a photo library, the most exact first", .count(3))
   var search: [String]
 }
 
 private func picture(of given: Writer.PictureOf) async throws -> Writer.Answer.PictureOf {
-  let others = (given.not_these ?? []).map(oneLine).joined(separator: "; ")
-  let made: Showing = try await ask(
-    showing,
-    "The video is about: \(oneLine(given.topic))\nSentence: \(oneLine(given.line))"
-      + (others.isEmpty ? "" : "\nAlready shown, so choose something clearly different: \(others)"), steady(120))
-  let search = made.search.map { oneLine($0).lowercased() }.filter { $0.contains(" ") && $0.count <= 80 }
-  let wanted = oneLine(made.picture).trimmingCharacters(in: CharacterSet(charactersIn: ". "))
-  guard wanted.count >= 4 else { throw Refusal("It found nothing to show for this line.") }
-  return .init(wanted: String(wanted.prefix(300)), search: search)
+  let line = oneLine(given.line)
+  // Its filter stops at some harmless sentences, but seldom at both ways to ask.
+  let ways = [(showing, "Sentence: \(line)"), ("You help a photographer.", "What can be photographed for this: \(line)")]
+  for (instructions, prompt) in ways {
+    let made: Showing? = try? await asking(40) {
+      let session = LanguageModelSession(model: .default, instructions: instructions)
+      var made = try await session.respond(to: prompt, generating: Showing.self, options: steady(120)).content
+      for _ in 1..<max(1, min(given.nth ?? 1, 4)) {
+        made = try await session.respond(
+          to: "Now another concrete thing from the same sentence, clearly different from those before.",
+          generating: Showing.self, options: steady(120)
+        ).content
+      }
+      return made
+    }
+    guard let made else { continue }
+    let wanted = oneLine(made.picture).trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+    let search = (made.search + [made.thing]).map { oneLine($0).lowercased() }
+      .filter { $0.contains(" ") && $0.count <= 80 }
+    if wanted.count >= 4 { return .init(wanted: String(wanted.prefix(300)), search: Array(search.prefix(4))) }
+  }
+  let things = things(in: line)
+  guard things.count > 1 else { throw Refusal("It found nothing to show for this line.") }
+  return .init(wanted: things.prefix(2).joined(separator: " and "), search: broader(line).filter { $0.contains(" ") })
 }
 
 // --- A shorter line

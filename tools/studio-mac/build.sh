@@ -7,4 +7,4 @@ mkdir -p "$1"
 out=$(cd "$1" && pwd)
 swiftc -O -swift-version 6 -module-name StudioMac "$here"/*.swift -o "$out/studio-mac"
 # Hard links and not symbolic ones: the program goes by the name it is called by, and following a link would lose it.
-for tool in voice eye ear writer titles graphic; do ln -f "$out/studio-mac" "$out/mac-$tool"; done
+for tool in voice eye ear writer titles graphic music; do ln -f "$out/studio-mac" "$out/mac-$tool"; done

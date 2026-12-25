@@ -58,7 +58,7 @@ _PICKED_FROM = 24  # descriptions in one question
 async def pick(step: Step, video: Production, wanted: str, descriptions: Sequence[str]) -> list[int]:
     """The places, from 0, of the descriptions that show what is wanted, the best first. It only says where to look: what
     is picked is proved by its pictures. A small model picks something also when nothing fits, so each has to share a
-    telling word with the wish."""
+    telling word with the wish where that can be compared."""
     found: list[int] = []
     many = range(0, len(descriptions), _PICKED_FROM)
     async with step.scratch() as folder:
@@ -70,7 +70,8 @@ async def pick(step: Step, video: Production, wanted: str, descriptions: Sequenc
                 found += [first + number - 1 for number in answer.numbers if 1 <= number <= len(some)]
         except (Trouble, Held):
             found = list(range(len(descriptions)))  # no writer here can tell, so the words alone decide
-    found = [at for at in found if shared(descriptions[at], wanted)]
+    if video.intent.language.casefold().startswith("en") and _telling(wanted):  # what is seen is told in English
+        found = [at for at in found if shared(descriptions[at], wanted)]
     if len(many) > 1 or not found:
         # The best of each question stand beside each other, so words decide between them.
         found.sort(key=lambda at: -shared(descriptions[at], wanted))
@@ -79,8 +80,11 @@ async def pick(step: Step, video: Production, wanted: str, descriptions: Sequenc
 
 def shared(text: str, wanted: str) -> int:
     """How many telling words two texts share, in whatever form they have."""
-    telling = {_stem(word) for word in _words(wanted) if len(word) > 2} - _NOT_TELLING
-    return len(telling & {_stem(word) for word in _words(text)})
+    return len(_telling(wanted) & {_stem(word) for word in _words(text)})
+
+
+def _telling(text: str) -> set[str]:
+    return {_stem(word) for word in _words(text) if len(word) > 2} - _NOT_TELLING
 
 
 def tidy(phrases: Iterable[str], tried: Collection[str] = ()) -> tuple[str, ...]:

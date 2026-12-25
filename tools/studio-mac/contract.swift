@@ -96,7 +96,7 @@ struct Refusal: Error {
   }
 }
 
-/// One of the five. `plan` and `make` throw a `Refusal` for whatever they cannot do.
+/// One of the six. `plan` and `make` throw a `Refusal` for whatever they cannot do.
 protocol StudioTool {
   associatedtype Order: Decodable & Sendable
   associatedtype Settings: Codable & Sendable

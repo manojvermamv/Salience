@@ -43,7 +43,7 @@ _MOST_PLACES = 16  # of one film that are described
 _TOGETHER = 8  # pictures in one question
 _LONGEST_PLACE = 12.0  # seconds; a longer scene can show something else later on
 _EDGE_SECONDS = 0.1  # left out beside a cut
-_TOUCHING_SECONDS = 0.25  # between two pieces that go on from one another
+_TOUCHING_SECONDS = 0.05  # between two pieces that go on from one another; two scenes are further apart
 _BY_WEIGHT = {"pass": 0, "not_checked": 1, "fail": 2}
 
 Stretch = tuple[float, float]  # start and end
@@ -57,8 +57,13 @@ class Place(BaseModel):
     start: float
     end: float
     seen: Seen
-    # What its proof found against it, whatever was wanted: "no" for everyone, or "doubt" when only a person may take it.
-    against: Literal["", "doubt", "no"] = ""
+    # What its proof found against it, whatever was wanted: "doubt" when only a person may take it, "no" for everyone, and
+    # "harm" for the whole film, in this video and every other.
+    against: Literal["", "doubt", "no", "harm"] = ""
+
+    @property
+    def is_harmful(self) -> bool:
+        return self.seen.is_harmful or self.against == "harm"
 
     @property
     def middle(self) -> float:
@@ -78,7 +83,7 @@ def _write(kept: Path, places: Sequence[Place]) -> None:
 
 def may_be_shown(place: Place, *, a_person_decides: bool) -> bool:
     """Whether what is known of a scene leaves it open."""
-    if place.seen.is_harmful or place.against == "no":
+    if place.is_harmful or place.against == "no":
         return False
     return a_person_decides or not (place.seen.is_doubtful or place.against == "doubt")
 
@@ -121,7 +126,7 @@ async def places_in(step: Step, video: Production, path: Path) -> tuple[Place, .
         places = tuple(
             Place(start=start, end=end, seen=look.seen.model_copy(update={"overlay": "unclear"}))
             for (start, end), look in zip(parts, looks, strict=True)
-            if look.seen.shows  # the others got no answer, and nobody knows what they show
+            if look.seen.shows or look.seen.is_harmful  # the others got no answer, and nobody knows what they show
         )
         if not places:
             raise Trouble("The tool that looks at pictures gave no answer about this film.")
@@ -129,7 +134,9 @@ async def places_in(step: Step, video: Production, path: Path) -> tuple[Place, .
         return places
 
 
-async def _note_against(step: Step, video: Production, path: Path, place: Place, against: Literal["doubt", "no"]) -> None:
+async def _note_against(
+    step: Step, video: Production, path: Path, place: Place, against: Literal["doubt", "no", "harm"]
+) -> None:
     """Keep what a proof found against a scene, so that no later shot tries it in vain."""
     sha256 = await asyncio.to_thread(file_sha256, path)
     async with step.bench.locks.setdefault(f"film:{sha256}", asyncio.Lock()):
@@ -181,8 +188,9 @@ class Film:
         wish, good, doubtful = self.wish, list(self.kept), list[Verdict]()
         places = await places_in(wish.step, wish.video, wish.path)
         wish.looks.seen.extend(place.seen for place in places)
-        if any(place.seen.is_harmful for place in places):
-            return verdict_of([harm_check([place.seen for place in places])])
+        if any(place.is_harmful for place in places):
+            harmful = [place.seen.model_copy(update={"harm": "seen"}) for place in places if place.is_harmful]
+            return verdict_of([harm_check(harmful)])
         decides = wish.step.a_person_decides
         safe = [place for place in places if may_be_shown(place, a_person_decides=decides)]
         chosen = [safe[at] for at in await pick(wish.step, wish.video, wish.wanted, [one.seen.shows for one in safe])]
@@ -191,17 +199,20 @@ class Film:
         gives_up = ""
         used: list[Stretch] = [_stretch(one) for one in good]
         for place in chosen:
-            both = [*good, *doubtful]
-            missing = self.needed - _seconds(both)
-            if missing <= 0 or len(both) >= MOST_PIECES or len(failed) >= _MOST_TRIED:
-                break
-            for part in _free([(place.start, place.end)], SHORTEST_PIECE, [*self.taken, *used])[:1]:
+            while True:  # a long scene can give more than one piece
+                both = [*good, *doubtful]
+                missing = self.needed - _seconds(both)
+                parts = _free([(place.start, place.end)], SHORTEST_PIECE, [*self.taken, *used])
+                if missing <= 0 or not parts or len(both) >= MOST_PIECES or len(failed) >= _MOST_TRIED:
+                    break
+                part = parts[0]
                 try:
                     found = await self._proved(place, part, missing)
                 except NoMoreLooks:
                     gives_up = f"No more than {MOST_FOR_A_SHOT} pictures are looked at for one shot, over all films."
                     break
                 if any(one.is_harmful for one in wish.looks.seen):
+                    await _note_against(wish.step, wish.video, wish.path, place, "harm")
                     return verdict_of([harm_check(wish.looks.seen)])
                 if found.good:
                     good.append(found)
@@ -211,7 +222,7 @@ class Film:
                     failed.append(found)
                     if against := _whatever_is_wanted(found):
                         await _note_against(wish.step, wish.video, wish.path, place, against)
-                    continue
+                    break
                 used.append(_stretch(found))
             if gives_up:
                 break

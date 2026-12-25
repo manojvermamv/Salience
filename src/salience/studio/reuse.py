@@ -251,6 +251,8 @@ class FilmsHere:
             notes = notes_on(step, video, film.file_sha256)
             if film is own or (notes is None and film.file_sha256 in here):
                 first.append(at)
+            if any(place.is_harmful for place in notes or ()):
+                continue
             for place in notes or ():
                 if may_be_shown(place, a_person_decides=step.a_person_decides):
                     scenes.append((at, place.seen.shows))

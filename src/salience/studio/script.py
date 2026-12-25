@@ -43,6 +43,7 @@ from salience.studio.production import (
     Production,
     Shot,
     VideoSettings,
+    words_of,
 )
 from salience.studio.search import ask_writer, search_words, shortened, tidy
 from salience.studio.timeless import is_timeless
@@ -373,11 +374,11 @@ async def _storyboard(
     graphics = set[int]()
     if "graphic" in origins:
         for line in range(len(said)):
-            free = [at for at, heard in enumerate(over) if heard == line and at not in shows]
+            free = [at for at, one in enumerate(over) if one == line and at not in shows]
             if free and over.count(line) > 1:
                 graphics.add(free[-1])
     shots: list[Shot] = []
-    seen: list[str] = [*actions]
+    heard: dict[int, int] = {}  # how many pictures a line has already
     for at, line in enumerate(over):
         await step.pulse.doing(f"Choosing what to show in shot {at + 1} of {len(over)}.")
         action, search = shows.get(at), tuple[str, ...]()
@@ -386,8 +387,8 @@ async def _storyboard(
         elif at in graphics:
             wanted = shortened(said[line], 380)
         else:
-            wanted, search = await _picture_of(step, video, said[line], seen, folder)
-            seen.append(wanted)
+            heard[line] = nth = heard.get(line, 0) + 1
+            wanted, search = await _picture_of(step, video, said[line], nth, folder)
         if at not in graphics and not search:
             same = next((shot.search for shot in shots if shot.wanted == wanted), ())
             search = same or await search_words(step, video, wanted, (), folder)
@@ -396,10 +397,11 @@ async def _storyboard(
 
 
 async def _picture_of(
-    step: Step, video: Production, line: str, seen: Sequence[str], folder: Path
+    step: Step, video: Production, line: str, nth: int, folder: Path
 ) -> tuple[str, tuple[str, ...]]:
-    """What a camera can show while a line is heard, and the words to look for it."""
-    given = PictureOfGiven(line=line, topic=shortened(video.topic, 600), not_these=tuple(seen)[-12:])
+    """What a camera can show while a line is heard, and the words to look for it. Who says it is not for the eye."""
+    said = words_of(line).text
+    given = PictureOfGiven(line=said, topic=shortened(video.topic, 600), nth=min(nth, 4))
     try:
         answer = await ask_writer(step, video, "picture_of", given, PictureOfAnswer, folder)
     except (Trouble, Held):
