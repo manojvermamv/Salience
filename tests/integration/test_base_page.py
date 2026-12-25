@@ -93,7 +93,8 @@ async def test_what_is_shown_while_signed_in_and_nothing_afterwards(house: House
 
     async def keep() -> str:
         sha = await house.env.files.keep(film)
-        await house.env.videos.keep_preview(making["outputs"]["production_id"], sha)
+        video = await house.env.videos.get(making["outputs"]["production_id"])
+        await house.env.videos.keep_preview(video.production_id, video.revision, sha)
         return sha
 
     sha = await there(lambda: asyncio.run(keep()))

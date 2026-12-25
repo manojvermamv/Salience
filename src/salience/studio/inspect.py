@@ -222,7 +222,8 @@ async def _shots(step: Step, assembly: Assembly, path: Path, folder: Path) -> tu
         await step.pulse.doing(f"Checking the finished video: looking at shot {number} of {len(assembly.video.shots)}.")
         found = next((check for check in take.checks if check.name == "shows_what_was_asked"), None)
         # A yes to another wish says nothing of this one, as when a person took the clip of an older one.
-        was_asked = take.order.ability == "shot" and take.order.wanted == shot.wanted
+        order, aspect = take.order, assembly.video.settings.aspect
+        was_asked = order.ability == "shot" and (order.wanted, order.aspect) == (shot.wanted, aspect)
         is_judged = found is not None and found.status == "pass" and was_asked
         if is_judged and all([await _is_as_judged(step, path, start, cut, whole.frame) for start, cut in cuts[number]]):
             each[shot.shot_id] = True
@@ -332,6 +333,7 @@ def _from_the_clips(
         told = {number: checks.get(of_clip) for number, checks in clips.items()}
         if name in ("moves_by_itself", "clips_are_not_still", "is_filmed"):
             # Nobody takes these for footage: a picture has its author in it, and a graphic says that it is one.
+            good = "" if stills else good  # then each of the others is told by itself
             told = {number: check for number, check in told.items() if number not in stills}
             if not told:
                 continue

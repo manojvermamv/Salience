@@ -130,6 +130,8 @@ async def places_in(step: Step, video: Production, path: Path) -> tuple[Place, .
         )
         if not places:
             raise Trouble("The tool that looks at pictures gave no answer about this film.")
+        if (theirs := notes_on(step, video, sha256)) is not None:
+            return theirs  # another worker was faster, and may have found something against a scene already
         _write(kept, places)
         return places
 

@@ -1,4 +1,4 @@
-// Draws a graphic for a shot: what is said, with who says it, and a number large when there is one. It moves gently, and
+// Draws a graphic for a shot: what is said, with who says it, and its numbers in a colour of their own. It moves gently, and
 // says itself that it is a graphic, so nobody takes it for footage.
 import AVFoundation
 import CoreGraphics
@@ -10,7 +10,6 @@ struct Graphic: StudioTool {
     struct Words: Decodable {
       let text: String
       let source: String
-      let figure: String
     }
     let seconds: Double
     let aspect: String
@@ -46,7 +45,6 @@ struct Graphic: StudioTool {
 /// Everything on the graphic, laid out once and then drawn for each moment.
 private struct Sheet {
   let size: CGSize
-  let figure: (text: CTFrame, box: CGRect)?
   let lines: [(line: CTLine, at: CGPoint)]
   let source: (text: CTFrame, box: CGRect)?
   let label: CTLine
@@ -66,14 +64,7 @@ private struct Sheet {
       height: safe.height * 0.66)
     let text = oneLine(words.text)
     label = CTLineCreateWithAttributedString(styled("GRAPHIC", unit * 0.026, bold: true, alpha: 0.75, spaced: true))
-    var top = place.maxY
-    if words.figure.isEmpty {
-      figure = nil
-    } else {
-      let box = CGRect(x: place.minX, y: top - place.height * 0.34, width: place.width, height: place.height * 0.34)
-      figure = (fitted(words.figure, in: box, largest: unit * 0.2, bold: true), box)
-      top = box.minY - unit * 0.02
-    }
+    let top = place.maxY
     if words.source.isEmpty {
       source = nil
     } else {
@@ -83,7 +74,7 @@ private struct Sheet {
     }
     rule = CGRect(x: place.minX, y: place.minY - unit * 0.012, width: unit * 0.14, height: unit * 0.007)
     let box = CGRect(x: place.minX, y: place.minY + unit * 0.02, width: place.width, height: top - place.minY - unit * 0.02)
-    let frame = fitted(text, in: box, largest: unit * (words.figure.isEmpty ? 0.075 : 0.054), bold: words.figure.isEmpty)
+    let frame = fitted(text, in: box, largest: unit * 0.075, bold: true, numbers: colour(hue - 0.04, 0.45, 1))
     let found = CTFrameGetLines(frame) as! [CTLine]
     var origins = [CGPoint](repeating: .zero, count: found.count)
     CTFrameGetLineOrigins(frame, CFRange(), &origins)
@@ -111,15 +102,6 @@ private struct Sheet {
     }
     context.textPosition = CGPoint(x: safe.minX + size.width * 0.02, y: safe.maxY - min(size.width, size.height) * 0.035)
     CTLineDraw(label, context)
-    if let figure {
-      appear(in: context, at: moment - 0.05) { context in
-        let grown = 0.92 + 0.08 * eased(moment / 0.7)
-        context.translateBy(x: figure.box.minX, y: figure.box.midY)
-        context.scaleBy(x: grown, y: grown)
-        context.translateBy(x: -figure.box.minX, y: -figure.box.midY)
-        CTFrameDraw(figure.text, context)
-      }
-    }
     for (number, one) in lines.enumerated() {
       appear(in: context, at: moment - 0.15 - 0.12 * Double(number)) { context in
         context.textPosition = one.at
@@ -181,10 +163,21 @@ private func styled(
 }
 
 /// The text as large as it fits into a box, from its top.
-private func fitted(_ text: String, in box: CGRect, largest: Double, bold: Bool, alpha: Double = 1) -> CTFrame {
+private func fitted(
+  _ text: String, in box: CGRect, largest: Double, bold: Bool, alpha: Double = 1, numbers: CGColor? = nil
+) -> CTFrame {
   var size = largest
   while true {
-    let setter = CTFramesetterCreateWithAttributedString(styled(text, size, bold: bold, alpha: alpha))
+    let written = NSMutableAttributedString(attributedString: styled(text, size, bold: bold, alpha: alpha))
+    if let numbers {
+      // Only a colour: a number that stands apart from its words can say something else than they do.
+      for found in text.matches(of: /[$€£]?\d[\d.,]*\d%?|[$€£]?\d%?/) {
+        written.addAttribute(
+          NSAttributedString.Key(kCTForegroundColorAttributeName as String), value: numbers,
+          range: NSRange(found.range, in: text))
+      }
+    }
+    let setter = CTFramesetterCreateWithAttributedString(written)
     let frame = CTFramesetterCreateFrame(setter, CFRange(), CGPath(rect: box, transform: nil), nil)
     if CTFrameGetVisibleStringRange(frame).length >= text.utf16.count || size < 12 { return frame }
     size *= 0.94
