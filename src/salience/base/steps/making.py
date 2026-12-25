@@ -415,6 +415,10 @@ class Making(Paying):
                 del data["run_key"]
                 return await self._ask_before_paying(cycle, data, spending.most_micros(plan))
         order = self._video_order(goal, data, plan["revision"], data.get("run_key", ""), data["plan_job_id"])
+        if goal.spec.channel is not None and not await self._videos.changes(video.production_id):
+            # Nobody ordered this very video, so it waits for nobody's word on one clip: another is taken instead. Once its
+            # owner changes something, they are there.
+            order = replace(order, a_person_decides=False)
         run, started = await self._job(
             cycle, data, lambda _: self._control.start_video(order, "make"), self._control.get_creative
         )

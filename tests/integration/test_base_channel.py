@@ -324,3 +324,16 @@ def test_the_owner_reads_how_it_goes_and_hears_of_it_each_week(house: House, pap
     house.env.clock.forward(minutes=20)
     talk(house)
     assert len(told("comments")) == 2
+
+
+def test_a_channels_video_waits_for_nobody_until_somebody_changes_it(house: House) -> None:
+    finds(house, "The plant makes 500 megawatts.")
+    cycle = begin(house, forms=["video"], places=[{"place_id": "films"}])["cycle"]
+    orders = house.env.pipeline.orders
+    assert [(phase, order.a_person_decides) for phase, order in orders] == [("plan", True), ("make", False)]
+    video = asyncio.run(house.env.videos.get(cycle["outputs"]["production_id"]))
+    changes = [{"kind": "set_line", "line_id": video.lines[0].line_id, "text": "It makes 500 megawatts."}]
+    asked = {"expected_revision": video.revision, "changes": changes}
+    ask(house, "POST", f"/videos/{video.production_id}/changes", status=202, json=asked)
+    house.tick(seconds=5)
+    assert [(phase, order.a_person_decides) for phase, order in orders[2:]] == [("plan", True), ("make", True)]
