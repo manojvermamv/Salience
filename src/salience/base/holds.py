@@ -30,7 +30,6 @@ LONGEST_WAIT = 6 * 3600  # however long a service asks for
 class Hold:
     cause: Cause
     sentence: str  # what went wrong, for a person
-    answers: tuple[str, ...] = ()  # what the owner can choose from
     part: str | None = None  # what has to be set up, such as `claim_judge` or `place:youtube`
     wait_seconds: float | None = None  # how long the service asked to be left alone
 

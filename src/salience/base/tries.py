@@ -49,7 +49,7 @@ def after(data: CycleData, stage: Stage, hold: Hold, now: datetime, zone: str, *
     tries = data.get("auto_tries", {}).get(stage, 0)
     if hold.cause == "needs_setup":
         if tries >= len(WAITS):
-            return Next(Hold("needs_owner", hold.sentence, hold.answers))
+            return Next(Hold("needs_owner", hold.sentence))
         return Next(hold, now + (LOOK_AT_SETUP if can_look else SETUP_UNSEEN))
     if hold.cause != "passing":
         return Next(hold)

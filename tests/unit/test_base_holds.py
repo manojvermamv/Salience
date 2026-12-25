@@ -91,11 +91,10 @@ def test_a_try_that_there_is_not_is_never_told(tries: int) -> None:
 
 
 def test_what_did_not_pass_becomes_a_question_with_what_was_tried() -> None:
-    hold = Hold("passing", FEEDS.sentence, answers=("Try once more", "End it"), wait_seconds=30)
+    hold = Hold("passing", FEEDS.sentence, wait_seconds=30)
     assert gave_up(hold) == Hold(
         "needs_owner",
         "The feeds could not be reached. Tried 3 times in 71 minutes.",
-        answers=("Try once more", "End it"),
     )
 
 

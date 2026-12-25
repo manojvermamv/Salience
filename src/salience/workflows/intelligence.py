@@ -86,8 +86,6 @@ logger = logging.getLogger(__name__)
 
 TOOK_TOO_LONG = "it took too long"
 STOPPED_RESPONDING = "its worker stopped responding"
-# What Temporal's SDK gives as the message of a failure that had none.
-_NO_MESSAGE = "Application error"
 
 
 @dataclass(frozen=True)

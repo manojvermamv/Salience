@@ -126,7 +126,3 @@ class VideoResearchRequest:
 @runtime_checkable
 class VideoResearchConnector(ResearchConnector, Protocol):
     async def research_video(self, request: VideoResearchRequest) -> list[ResearchFinding]: ...
-
-
-class ResearchSourceConnector(Protocol):
-    async def fetch(self, request: SourceFetchRequest) -> list[FetchedSource]: ...

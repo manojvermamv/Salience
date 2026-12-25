@@ -176,7 +176,7 @@ def test_every_setting_the_worker_reads_is_kept_from_tools() -> None:
         if "studio" not in path.parts:
             read |= set(re.findall(r"environ(?:\.get\(|\[)\s*[\"']([A-Z0-9_]+)", path.read_text(encoding="utf-8")))
 
-    assert {"DATABASE_URL", "MODEL_SECRET_REF", "BASE_NOTIFY_WEBHOOK_URL"} <= read
+    assert {"DATABASE_URL", "CLAIM_JUDGE_COMMAND", "BASE_NOTIFY_WEBHOOK_URL"} <= read
     assert [name for name in sorted(read) if not _is_the_workers(name, {})] == []
     assert not any(_is_the_workers(name, {}) for name in ("ELEVENLABS_API_KEY", "HIGGSFIELD_KEY_ID", "MAKER_KEY"))
 

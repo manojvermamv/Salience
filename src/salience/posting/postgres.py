@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Collection
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -45,11 +45,6 @@ from salience.shared.postgres import Conn, Postgres, lookup, required, uuid_or_n
 from salience.shared.postgres_append import note
 from salience.shared.record import Note
 from salience.told import NotFound
-
-
-def _sql_list(values: Collection[str]) -> str:
-    return ", ".join(f"'{value}'" for value in values)
-
 
 CONNECT_SECONDS = 10
 

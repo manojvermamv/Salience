@@ -70,11 +70,6 @@ class Wish:
         """Whether a doubt about harm does not rule a stretch out: a person answers it, or an earlier proof did."""
         return self.step.a_person_decides or self.is_cleared
 
-    def is_met_by(self, seen: Seen) -> bool:
-        """Whether one picture shows what is wanted, and nothing that it must not. Doubt about harm is asked apart."""
-        is_ruled_out = seen.overlay == "seen" or (self.must_be_filmed and seen.made == "drawn")
-        return seen.shows_it and not seen.is_harmful and not is_ruled_out
-
 
 async def prove_stretch(
     wish: Wish, start: float, length: float, *, measured: Sequence[Check] = (), seen: Mapping[float, Seen] | None = None

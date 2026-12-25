@@ -1,4 +1,4 @@
-"""Validated process configuration with secret references only."""
+"""Validated process configuration without any secret."""
 
 from __future__ import annotations
 
@@ -17,47 +17,18 @@ class ConfigurationError(ValueError):
 
 
 @dataclass(frozen=True, slots=True)
-class SecretReference:
-    """A non-secret pointer resolved by a scoped secret resolver later."""
-
-    uri: str
-
-    def __post_init__(self) -> None:
-        if not self.uri.startswith("env://"):
-            raise ConfigurationError("secret references must use env:// URIs")
-
-
-@dataclass(frozen=True, slots=True)
 class Settings:
     """Settings safe to retain because they contain no secret values."""
 
     database_url: str
     temporal_target: str
-    object_store_endpoint: str
     worker_task_queue: str
     mock_effect_provider_url: str
-    control_plane_token: SecretReference | None
-    model_runtime_id: str | None
-    model_base_url: str | None
-    model_name: str | None
-    model_secret_ref: SecretReference | None
     research_allowed_domains: tuple[str, ...]
     research_rss_feed_urls: tuple[str, ...]
     research_request_timeout_seconds: int
     research_max_response_bytes: int
-    browser_enabled: bool
-    browser_timeout_seconds: int
-    browser_step_limit: int
-    mcp_endpoint: str | None
-    mcp_auth_secret_ref: SecretReference | None
-    a2a_endpoint: str | None
-    a2a_auth_secret_ref: SecretReference | None
-    creative_max_variants: int
-    creative_max_storage_bytes: int
-    creative_min_free_bytes: int
     creative_provider_timeout_seconds: int
-    creative_temp_directory: Path
-    creative_synthesia_secret_ref: SecretReference | None
     research_rss_search_urls: tuple[str, ...] = ()
     relevance_judge_command: Path | None = None
     studio_tools: tuple[str, ...] = ()
@@ -74,33 +45,26 @@ class Settings:
 
     @classmethod
     def from_mapping(cls, values: Mapping[str, str]) -> "Settings":
-        token = values.get("CONTROL_PLANE_TOKEN", "").strip()
-        if not token:
+        if not values.get("CONTROL_PLANE_TOKEN", "").strip():
             raise ConfigurationError("CONTROL_PLANE_TOKEN must be non-empty")
-        return cls._settings(values, SecretReference("env://CONTROL_PLANE_TOKEN"))
+        return cls._settings(values)
 
     @classmethod
     def for_worker(cls) -> "Settings":
-        return cls._settings(os.environ, None)
+        return cls._settings(os.environ)
 
     @classmethod
-    def _settings(cls, values: Mapping[str, str], token_ref: SecretReference | None) -> "Settings":
+    def _settings(cls, values: Mapping[str, str]) -> "Settings":
         return cls(
             database_url=values.get(
                 "DATABASE_URL",
                 "postgresql+asyncpg://salience:salience@postgres:5432/salience",
             ),
             temporal_target=values.get("TEMPORAL_TARGET", "temporal:7233"),
-            object_store_endpoint=values.get("OBJECT_STORE_ENDPOINT", "http://garage:3900"),
             worker_task_queue=resolve_worker_queue(values),
             mock_effect_provider_url=values.get(
                 "MOCK_EFFECT_PROVIDER_URL", "http://mock-effect-provider:8081"
             ),
-            control_plane_token=token_ref,
-            model_runtime_id=_optional_value(values, "MODEL_RUNTIME_ID"),
-            model_base_url=_optional_value(values, "MODEL_BASE_URL"),
-            model_name=_optional_value(values, "MODEL_NAME"),
-            model_secret_ref=_optional_secret_reference(values, "MODEL_SECRET_REF"),
             research_allowed_domains=_domain_list(values),
             research_rss_feed_urls=_url_list(values, "RESEARCH_RSS_FEED_URLS"),
             research_rss_search_urls=_url_list(values, "RESEARCH_RSS_SEARCH_URLS"),
@@ -122,30 +86,8 @@ class Settings:
             research_max_response_bytes=_positive_integer(
                 values, "RESEARCH_MAX_RESPONSE_BYTES", default=1_000_000
             ),
-            browser_enabled=_boolean(values, "BROWSER_ENABLED", default=False),
-            browser_timeout_seconds=_positive_integer(
-                values, "BROWSER_TIMEOUT_SECONDS", default=30
-            ),
-            browser_step_limit=_positive_integer(values, "BROWSER_STEP_LIMIT", default=20),
-            mcp_endpoint=_optional_value(values, "MCP_ENDPOINT"),
-            mcp_auth_secret_ref=_optional_secret_reference(values, "MCP_AUTH_SECRET_REF"),
-            a2a_endpoint=_optional_value(values, "A2A_ENDPOINT"),
-            a2a_auth_secret_ref=_optional_secret_reference(values, "A2A_AUTH_SECRET_REF"),
-            creative_max_variants=_positive_integer(values, "CREATIVE_MAX_VARIANTS", default=3),
-            creative_max_storage_bytes=_positive_integer(
-                values, "CREATIVE_MAX_STORAGE_BYTES", default=100_000_000
-            ),
-            creative_min_free_bytes=_positive_integer(
-                values, "CREATIVE_MIN_FREE_BYTES", default=2_000_000_000
-            ),
             creative_provider_timeout_seconds=_positive_integer(
                 values, "CREATIVE_PROVIDER_TIMEOUT_SECONDS", default=300
-            ),
-            creative_temp_directory=Path(
-                values.get("CREATIVE_TEMP_DIRECTORY", "/tmp/salience-creative")
-            ),
-            creative_synthesia_secret_ref=_optional_secret_reference(
-                values, "SYNTHESIA_API_SECRET_REF"
             ),
         )
 
@@ -185,13 +127,6 @@ def _address(values: Mapping[str, str], name: str, *, default: str) -> str:
     if not address.startswith(("http://", "https://")):
         raise ConfigurationError(f"{name} must begin with http:// or https://")
     return address
-
-
-def _optional_secret_reference(
-    values: Mapping[str, str], name: str
-) -> SecretReference | None:
-    value = _optional_value(values, name)
-    return SecretReference(value) if value else None
 
 
 def _domain_list(values: Mapping[str, str]) -> tuple[str, ...]:
