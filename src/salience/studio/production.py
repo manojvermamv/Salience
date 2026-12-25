@@ -286,9 +286,12 @@ def words_of(line: str) -> GraphicWords:
     )
 
 
-# "According to CIO in May 2026: ..." and "CIO reported this in May 2026. ...", as code writes them.
+# "According to CIO in May 2026: ..." and "CIO reported this in May 2026. ...", as code writes them in every language of a
+# video. Any other colon belongs to what is said.
+_BY = r"(?:according to|laut|selon|d['’]après|según|secondo|segundo)"
 _FRONTS = (
-    re.compile(r"(?P<source>[^:]{3,120}): (?P<rest>.+)", re.DOTALL),
+    re.compile(rf"(?P<source>(?i:{_BY}) [^:]{{2,110}}?): (?P<rest>.+)", re.DOTALL),
+    re.compile(rf"(?P<source>(?i:{_BY}) [^,:]{{2,80}}), (?P<rest>.+)", re.DOTALL),
     re.compile(r"(?P<source>.{3,100}? reported this[^.]{0,40})\. (?P<rest>.+)", re.DOTALL),
 )
 _FIGURE = re.compile(
@@ -847,6 +850,8 @@ def _reshaped(production: Production, shot: Shot, change: SetShot) -> Shot:
     if "wanted" in new:
         # Both were about what was wanted before.
         new = {"search": change.search or (), "note": change.note or ""} | new
+    if new.keys() & {"wanted", "search"}:
+        new["is_graphic"] = False  # whoever says what is to be seen wants to see that
     if change.seconds is not None:
         if change.seconds < SHORTEST_SHOT_SECONDS:
             raise ChangeRefused(f"A shot lasts at least {SHORTEST_SHOT_SECONDS} seconds.")

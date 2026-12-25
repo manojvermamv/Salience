@@ -1155,5 +1155,505 @@
     ]
    }
   }
+ },
+ "wordpress": {
+  "solar panel roof": [
+   {
+    "slug": "5216b24194",
+    "link": "https://wordpress.org/photos/photo/5216b24194/",
+    "title": {
+     "rendered": "Two birds flying above a building rooftop with&hellip;"
+    },
+    "content": {
+     "rendered": "<p>Two birds flying above a building rooftop with water tanks and solar panels against a pale dawn or dusk sky.</p>\n"
+    },
+    "class_list": [
+     "post-270526",
+     "photo",
+     "type-photo",
+     "status-publish",
+     "has-post-thumbnail",
+     "hentry",
+     "photo_category-animals",
+     "photo_category-architecture",
+     "photo_category-nature",
+     "photo_color-black",
+     "photo_color-blue",
+     "photo_orientation-landscape",
+     "photo_tag-daytime",
+     "photo_tag-morning",
+     "photo_tag-roof",
+     "photo_tag-sky"
+    ],
+    "_embedded": {
+     "author": [
+      {
+       "id": 21053005,
+       "name": "Satyam Vishwakarma (Satya)"
+      }
+     ],
+     "wp:featuredmedia": [
+      {
+       "media_type": "image",
+       "mime_type": "image/jpeg",
+       "source_url": "https://pd.w.org/2026/12/5216b241940777e76.65682425.jpg",
+       "media_details": {
+        "width": 6000,
+        "height": 4000,
+        "filesize": 7748234,
+        "sizes": {
+         "medium_large": {
+          "width": 768,
+          "height": 512,
+          "filesize": 18002,
+          "mime_type": "image/jpeg",
+          "source_url": "https://pd.w.org/2026/12/5216b241940777e76.65682425-768x512.jpg"
+         },
+         "2048x2048": {
+          "width": 2048,
+          "height": 1365,
+          "filesize": 86798,
+          "mime_type": "image/jpeg",
+          "source_url": "https://pd.w.org/2026/12/5216b241940777e76.65682425-2048x1365.jpg"
+         },
+         "full": {
+          "width": 6000,
+          "height": 4000,
+          "mime_type": "image/jpeg",
+          "source_url": "https://pd.w.org/2026/12/5216b241940777e76.65682425.jpg"
+         }
+        }
+       }
+      }
+     ]
+    }
+   },
+   {
+    "slug": "996a6549d6",
+    "link": "https://wordpress.org/photos/photo/996a6549d6/",
+    "title": {
+     "rendered": "Modern open-sided building with a metal structure and&hellip;"
+    },
+    "content": {
+     "rendered": "<p>Modern open-sided building with a metal structure and rooftop solar panels, surrounded by landscaped gardens and concrete walkways.</p>\n"
+    },
+    "class_list": [
+     "post-232805",
+     "photo",
+     "type-photo",
+     "status-publish",
+     "has-post-thumbnail",
+     "hentry",
+     "photo_category-architecture",
+     "photo_color-gray",
+     "photo_color-green",
+     "photo_orientation-landscape",
+     "photo_tag-building",
+     "photo_tag-shrubs",
+     "photo_tag-walkway"
+    ],
+    "_embedded": {
+     "author": [
+      {
+       "id": 23503848,
+       "name": "franyeri"
+      }
+     ],
+     "wp:featuredmedia": [
+      {
+       "media_type": "image",
+       "mime_type": "image/jpeg",
+       "source_url": "https://pd.w.org/2026/07/996a6549d63a3140.30632720.jpg",
+       "media_details": {
+        "width": 5712,
+        "height": 4284,
+        "filesize": 6712010,
+        "sizes": {
+         "medium_large": {
+          "width": 768,
+          "height": 576,
+          "filesize": 97532,
+          "mime_type": "image/jpeg",
+          "source_url": "https://pd.w.org/2026/07/996a6549d63a3140.30632720-768x576.jpg"
+         },
+         "2048x2048": {
+          "width": 2048,
+          "height": 1536,
+          "filesize": 711215,
+          "mime_type": "image/jpeg",
+          "source_url": "https://pd.w.org/2026/07/996a6549d63a3140.30632720-2048x1536.jpg"
+         },
+         "full": {
+          "width": 5712,
+          "height": 4284,
+          "mime_type": "image/jpeg",
+          "source_url": "https://pd.w.org/2026/07/996a6549d63a3140.30632720.jpg"
+         }
+        }
+       }
+      }
+     ]
+    }
+   },
+   {
+    "slug": "9276a0c36e",
+    "link": "https://wordpress.org/photos/photo/9276a0c36e/",
+    "title": {
+     "rendered": "A building with red roofs and solar panels&hellip;"
+    },
+    "content": {
+     "rendered": "<p>A building with red roofs and solar panels stands under a clear sky, with hazy mountains and a snow-capped peak in the background.</p>\n"
+    },
+    "class_list": [
+     "post-206788",
+     "photo",
+     "type-photo",
+     "status-publish",
+     "has-post-thumbnail",
+     "hentry",
+     "photo_category-architecture",
+     "photo_color-black",
+     "photo_color-blue",
+     "photo_color-brown",
+     "photo_color-gray",
+     "photo_color-green",
+     "photo_color-white",
+     "photo_orientation-landscape",
+     "photo_tag-nepalphotofestival2026",
+     "photo_tag-roof"
+    ],
+    "_embedded": {
+     "author": [
+      {
+       "id": 15450509,
+       "name": "Bappy"
+      }
+     ],
+     "wp:featuredmedia": [
+      {
+       "media_type": "image",
+       "mime_type": "image/jpeg",
+       "source_url": "https://pd.w.org/2026/05/9276a0c36e3abc244.55197143.jpg",
+       "media_details": {
+        "width": 4080,
+        "height": 3072,
+        "filesize": 1573680,
+        "sizes": {
+         "medium_large": {
+          "width": 768,
+          "height": 578,
+          "filesize": 45448,
+          "mime_type": "image/jpeg",
+          "source_url": "https://pd.w.org/2026/05/9276a0c36e3abc244.55197143-768x578.jpg"
+         },
+         "2048x2048": {
+          "width": 2048,
+          "height": 1542,
+          "filesize": 261631,
+          "mime_type": "image/jpeg",
+          "source_url": "https://pd.w.org/2026/05/9276a0c36e3abc244.55197143-2048x1542.jpg"
+         },
+         "full": {
+          "width": 4080,
+          "height": 3072,
+          "mime_type": "image/jpeg",
+          "source_url": "https://pd.w.org/2026/05/9276a0c36e3abc244.55197143.jpg"
+         }
+        }
+       }
+      }
+     ]
+    }
+   },
+   {
+    "slug": "77369a1df0",
+    "link": "https://wordpress.org/photos/photo/77369a1df0/",
+    "title": {
+     "rendered": "A dove on a solar panel on the&hellip;"
+    },
+    "content": {
+     "rendered": "<p>A dove on a solar panel on the roof.</p>\n"
+    },
+    "class_list": [
+     "post-186445",
+     "photo",
+     "type-photo",
+     "status-publish",
+     "has-post-thumbnail",
+     "hentry",
+     "photo_category-animals",
+     "photo_color-brown",
+     "photo_color-gray",
+     "photo_color-red",
+     "photo_orientation-landscape",
+     "photo_tag-beak",
+     "photo_tag-bird",
+     "photo_tag-feather",
+     "photo_tag-wing"
+    ],
+    "_embedded": {
+     "author": [
+      {
+       "id": 17804380,
+       "name": "Moses Cursor Ssebunya"
+      }
+     ],
+     "wp:featuredmedia": [
+      {
+       "media_type": "image",
+       "mime_type": "image/jpeg",
+       "source_url": "https://pd.w.org/2026/02/77369a1df0b791942.57144297.jpg",
+       "media_details": {
+        "width": 5184,
+        "height": 3456,
+        "filesize": 13929748,
+        "sizes": {
+         "medium_large": {
+          "width": 768,
+          "height": 512,
+          "filesize": 52770,
+          "mime_type": "image/jpeg",
+          "source_url": "https://pd.w.org/2026/02/77369a1df0b791942.57144297-768x512.jpg"
+         },
+         "2048x2048": {
+          "width": 2048,
+          "height": 1365,
+          "filesize": 299805,
+          "mime_type": "image/jpeg",
+          "source_url": "https://pd.w.org/2026/02/77369a1df0b791942.57144297-2048x1365.jpg"
+         },
+         "full": {
+          "width": 5184,
+          "height": 3456,
+          "mime_type": "image/jpeg",
+          "source_url": "https://pd.w.org/2026/02/77369a1df0b791942.57144297.jpg"
+         }
+        }
+       }
+      }
+     ]
+    }
+   },
+   {
+    "slug": "336698b2b4",
+    "link": "https://wordpress.org/photos/photo/336698b2b4/",
+    "title": {
+     "rendered": "A wide view of snow-covered mountains under a&hellip;"
+    },
+    "content": {
+     "rendered": "<p>A wide view of snow-covered mountains under a blue sky. In front, there are buildings with different rooftops, some blue, along with water tanks and solar panels, showing a mix of city life and mountain scenery.</p>\n"
+    },
+    "class_list": [
+     "post-183810",
+     "photo",
+     "type-photo",
+     "status-publish",
+     "has-post-thumbnail",
+     "hentry",
+     "photo_category-architecture",
+     "photo_category-nature",
+     "photo_color-blue",
+     "photo_color-brown",
+     "photo_color-gray",
+     "photo_color-green",
+     "photo_color-red",
+     "photo_color-silver",
+     "photo_color-white",
+     "photo_orientation-landscape",
+     "photo_tag-alps",
+     "photo_tag-hill",
+     "photo_tag-mountain",
+     "photo_tag-roof",
+     "photo_tag-slope",
+     "photo_tag-summit"
+    ],
+    "_embedded": {
+     "author": [
+      {
+       "id": 23276531,
+       "name": "sweekar7"
+      }
+     ],
+     "wp:featuredmedia": [
+      {
+       "media_type": "image",
+       "mime_type": "image/jpeg",
+       "source_url": "https://pd.w.org/2026/02/336698b2b42821d93.53594901.jpeg",
+       "media_details": {
+        "width": 4032,
+        "height": 3024,
+        "filesize": 2499927,
+        "sizes": {
+         "medium_large": {
+          "width": 768,
+          "height": 576,
+          "filesize": 70301,
+          "mime_type": "image/jpeg",
+          "source_url": "https://pd.w.org/2026/02/336698b2b42821d93.53594901-768x576.jpeg"
+         },
+         "2048x2048": {
+          "width": 2048,
+          "height": 1536,
+          "filesize": 377249,
+          "mime_type": "image/jpeg",
+          "source_url": "https://pd.w.org/2026/02/336698b2b42821d93.53594901-2048x1536.jpeg"
+         },
+         "full": {
+          "width": 4032,
+          "height": 3024,
+          "mime_type": "image/jpeg",
+          "source_url": "https://pd.w.org/2026/02/336698b2b42821d93.53594901.jpeg"
+         }
+        }
+       }
+      }
+     ]
+    }
+   },
+   {
+    "slug": "685683357f",
+    "link": "https://wordpress.org/photos/photo/685683357f/",
+    "title": {
+     "rendered": "A row of nine flags representing different countries,&hellip;"
+    },
+    "content": {
+     "rendered": "<p>A row of nine flags representing different countries, including Argentina, Australia, Belgium, Brazil, Canada, Chile, Columbia, Costa Rica, are displayed on tall poles against a backdrop of a building with solar panels on the roof. A large blue banner with the word &#8220;WordPress&#8221; is positioned below the flags. </p>\n"
+    },
+    "class_list": [
+     "post-130057",
+     "photo",
+     "type-photo",
+     "status-publish",
+     "has-post-thumbnail",
+     "hentry",
+     "photo_category-architecture",
+     "photo_category-nature",
+     "photo_category-objects",
+     "photo_color-blue",
+     "photo_color-brown",
+     "photo_color-green",
+     "photo_color-red",
+     "photo_color-white",
+     "photo_color-yellow",
+     "photo_orientation-landscape",
+     "photo_tag-flag",
+     "photo_tag-wordpress"
+    ],
+    "_embedded": {
+     "author": [
+      {
+       "id": 13994457,
+       "name": "Nilo Velez"
+      }
+     ],
+     "wp:featuredmedia": [
+      {
+       "media_type": "image",
+       "mime_type": "image/jpeg",
+       "source_url": "https://pd.w.org/2025/05/685683357f1e22d82.37153818.jpg",
+       "media_details": {
+        "width": 5283,
+        "height": 3522,
+        "filesize": 3946331,
+        "sizes": {
+         "medium_large": {
+          "width": 768,
+          "height": 512,
+          "filesize": 74769,
+          "mime_type": "image/jpeg",
+          "source_url": "https://pd.w.org/2025/05/685683357f1e22d82.37153818-768x512.jpg"
+         },
+         "2048x2048": {
+          "width": 2048,
+          "height": 1365,
+          "filesize": 386684,
+          "mime_type": "image/jpeg",
+          "source_url": "https://pd.w.org/2025/05/685683357f1e22d82.37153818-2048x1365.jpg"
+         },
+         "full": {
+          "width": 5283,
+          "height": 3522,
+          "mime_type": "image/jpeg",
+          "source_url": "https://pd.w.org/2025/05/685683357f1e22d82.37153818.jpg"
+         }
+        }
+       }
+      }
+     ]
+    }
+   },
+   {
+    "slug": "94067fa617",
+    "link": "https://wordpress.org/photos/photo/94067fa617/",
+    "title": {
+     "rendered": "Aerial view of a densely packed urban area&hellip;"
+    },
+    "content": {
+     "rendered": "<p>Aerial view of a densely packed urban area with numerous buildings and rooftops. In the foreground, there are water tanks and solar panels on a rooftop</p>\n"
+    },
+    "class_list": [
+     "post-124664",
+     "photo",
+     "type-photo",
+     "status-publish",
+     "has-post-thumbnail",
+     "hentry",
+     "photo_category-nature",
+     "photo_color-blue",
+     "photo_color-green",
+     "photo_color-orange",
+     "photo_color-white",
+     "photo_orientation-portrait",
+     "photo_tag-daytime",
+     "photo_tag-hill",
+     "photo_tag-horizon",
+     "photo_tag-neighbourhood",
+     "photo_tag-roof",
+     "photo_tag-town"
+    ],
+    "_embedded": {
+     "author": [
+      {
+       "id": 14501907,
+       "name": "Yam B Chhetri"
+      }
+     ],
+     "wp:featuredmedia": [
+      {
+       "media_type": "image",
+       "mime_type": "image/jpeg",
+       "source_url": "https://pd.w.org/2025/04/94067fa617d60bcf2.06544601-rotated.jpeg",
+       "media_details": {
+        "width": 3024,
+        "height": 4032,
+        "filesize": 1563136,
+        "sizes": {
+         "medium_large": {
+          "width": 768,
+          "height": 1024,
+          "filesize": 113307,
+          "mime_type": "image/jpeg",
+          "source_url": "https://pd.w.org/2025/04/94067fa617d60bcf2.06544601-768x1024.jpeg"
+         },
+         "2048x2048": {
+          "width": 1536,
+          "height": 2048,
+          "filesize": 380369,
+          "mime_type": "image/jpeg",
+          "source_url": "https://pd.w.org/2025/04/94067fa617d60bcf2.06544601-1536x2048.jpeg"
+         },
+         "full": {
+          "width": 3024,
+          "height": 4032,
+          "mime_type": "image/jpeg",
+          "source_url": "https://pd.w.org/2025/04/94067fa617d60bcf2.06544601-rotated.jpeg"
+         }
+        }
+       }
+      }
+     ]
+    }
+   }
+  ]
  }
 }

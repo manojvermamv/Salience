@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import struct
+from functools import partial
 from pathlib import Path
 
 import pytest
 
 from salience.studio.edit.editlist import Frame, frame_for
 from salience.studio.edit.ffmpeg import EditFailed, FileRefused, Media
-from salience.studio.stills import moving_picture, picture_size, used_side
+from salience.studio.stills import enlarged, moving_picture, picture_size
 from support.studio_clips import FFMPEG, FFPROBE, ffmpeg, ffprobe, needs_ffmpeg
 
 pytestmark = needs_ffmpeg
@@ -166,11 +167,12 @@ async def test_what_is_no_picture_is_refused(tmp_path: Path) -> None:
         await picture_size(media(), tmp_path / "a.jpg")
 
 
-def test_the_used_side_is_that_of_the_part_that_is_shown() -> None:
-    assert used_side(1600, 1200, TALL) == 1200  # shown whole
-    assert used_side(2400, 1200, TALL) == 1200  # its ends are cut off, to four by three
-    assert used_side(1200, 1600, TALL) == 900  # the middle of it
-    assert used_side(1000, 1000, TALL) == 1000  # too much of it would be lost, so it is shown whole
-    assert used_side(900, 1200, TALL) == 900  # its middle would not be sharp enough
-    assert used_side(1200, 1600, frame_for("16:9")) == 1200
-    assert used_side(1600, 1200, frame_for("16:9")) == 900
+def test_how_much_larger_a_picture_is_shown_than_it_is() -> None:
+    approx = partial(pytest.approx, abs=0.002)
+    assert enlarged(1200, 1600, TALL) == approx(1.2)  # its middle, 900 wide, fills the frame
+    assert enlarged(3000, 4000, TALL) == approx(0.48)
+    assert enlarged(1600, 1200, TALL) == approx(0.675)  # shown whole
+    assert enlarged(1024, 683, TALL) == approx(1.185)  # its ends are cut off, to four by three
+    assert enlarged(1000, 1000, TALL) == approx(1.08)  # too much of it would be lost, so it is shown whole
+    assert enlarged(900, 1200, TALL) == approx(1.2)  # to fill the frame it would be enlarged too much, so it is whole
+    assert enlarged(1200, 1600, frame_for("16:9")) == approx(0.675)

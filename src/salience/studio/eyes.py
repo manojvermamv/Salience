@@ -175,8 +175,9 @@ async def look_at_all(
             raise Trouble("The tool that looks at pictures gave an answer that could not be understood.")
         for (_, place), one in zip(new, answer.pictures, strict=True):
             known[place] = answer.model_copy(update={"pictures": (one,)})
-            # An eye that would not judge it may do so another time. A doubt that ended the questions stays one.
-            if one.judged or (one.shows and (not wanted or ends_at_doubt)):
+            # An eye that would not judge it may do so another time, and one that another picture's doubt cut off is asked
+            # then. The doubt itself stays one.
+            if one.judged or (one.shows and (not wanted or (ends_at_doubt and one.harm != "none"))):
                 _keep(place, known[place])
         step.pulse.moved()
     return [_look(known[place]) for place in places]

@@ -27,7 +27,8 @@ from support.tool_contract import ToolCases, check_tool
 
 pytestmark = needs_ffmpeg
 
-SERVERS, ROVER = "data center servers", "mars rover"
+SERVERS, ROVER, ROOF = "data center servers", "mars rover", "solar panels on a roof"
+DOVE = "A dove on a solar panel on the…"
 RACK = "Rear of rack at NERSC data center - closeup"
 
 
@@ -238,8 +239,8 @@ async def test_what_the_file_itself_says_of_its_owner_counts_too(tool, server, o
         {"license": "by"},  # and its address is still that of CC0
         {"creator": None},
         {"creator": "Unknown author"},
-        {"width": 899},
-        {"width": 6000, "height": 890},
+        {"width": 700, "height": 1050},
+        {"width": 6000, "height": 590},
         {"width": None},
         {"mature": True},
         {"unstable__sensitivity": ["sensitive_text"]},
@@ -274,7 +275,7 @@ async def test_of_a_file_too_large_or_of_unknown_size_wikimedias_own_copy_is_fet
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("width", "height", "offered"), [(3000, 4500, True), (4500, 3000, False)])
+@pytest.mark.parametrize(("width", "height", "offered"), [(4500, 3000, True), (6000, 2000, False)])
 async def test_a_file_that_is_smaller_than_the_original_counts_with_its_own_size(
     tool, server, out, width, height, offered
 ) -> None:
@@ -321,7 +322,9 @@ async def test_the_find_with_the_words_in_its_title_comes_first(tool, server, ou
 
 @pytest.mark.asyncio
 async def test_of_two_with_the_words_the_one_that_says_little_else_comes_first(tool, server, out) -> None:
-    server.find(SERVERS, "IBMPortable")["title"] = "A row of flags before a data center with many servers and a car park"
+    server.find(SERVERS, "IBMPortable")["title"] = (
+        "A row of flags before a data center with many servers and a car park"
+    )
     server.find(SERVERS, "CAMPUS")["title"] = "Servers in a data center.jpg"
     assert titles(await tool.plan(shot(SERVERS), out))[0] == "Servers in a data center"
 
@@ -330,17 +333,16 @@ async def test_of_two_with_the_words_the_one_that_says_little_else_comes_first(t
 async def test_a_find_that_has_few_of_the_words_is_left_out(tool, server, out) -> None:
     server.nasa["factory robot arm"] = server.nasa.pop(ROVER)
     plan = await tool.plan(shot("factory robot arm"), out)
-    assert plan.why_not == "Neither NASA nor Openverse has a picture for these words that fits and may be used."
+    assert plan.why_not == "No free source has a picture for these words that fits and may be used."
 
 
 @pytest.mark.asyncio
-async def test_both_sources_are_asked_at_the_same_time_and_say_nothing_of_who_asks(tool, server, out) -> None:
-    server.nasa[SERVERS] = server.nasa[ROVER]
+async def test_nasa_and_wordpress_are_asked_at_the_same_time_and_nothing_is_said_of_who_asks(tool, server, out) -> None:
     slow = 0.6
-    server.instead(Reply(200, json.dumps({"results": []}).encode(), wait_seconds=slow), path="/v1/images/")
+    server.instead(Reply(200, b"[]", wait_seconds=slow), path="/photos/")
     server.instead(Reply(200, json.dumps(server.nasa[ROVER]).encode(), wait_seconds=slow), path="/search")
     began = time.monotonic()
-    await tool.plan(shot(SERVERS), out)
+    await tool.plan(shot(ROVER), out)
     assert time.monotonic() - began < 2 * slow
     assert {asked.headers["user-agent"] for asked in server.asked} == {IDENTITY}
     assert not {"from", "authorization", "cookie", "referer"} & {name for one in server.asked for name in one.headers}
@@ -355,10 +357,107 @@ async def test_openverse_is_asked_once_for_an_order_and_not_again_for_the_same_w
 
 
 @pytest.mark.asyncio
-async def test_when_one_source_is_away_the_other_does(make, server, out) -> None:
+async def test_a_photograph_of_wordpress_names_its_author_licence_and_page(tool, server, out) -> None:
+    plan = await tool.plan(shot(ROOF), out)
+    option = next(one for one in plan.options if one.source and one.source.title == DOVE)
+    assert option.source is not None
+    assert (option.source.author, option.source.licence) == ("Moses Cursor Ssebunya", "cc0")
+    assert option.source.licence_url == "https://wordpress.org/photos/license/"
+    assert option.source.page_url == "https://wordpress.org/photos/photo/77369a1df0/"
+    assert (await tool.start(shot(ROOF), option, "key", out)).state == "done"
+    assert any(asked.path.endswith("-2048x1365.jpg") for asked in server.asked), "a smaller file is sharp enough"
+
+
+@pytest.mark.asyncio
+async def test_a_photograph_that_only_mentions_the_words_somewhere_is_left_out(tool, out) -> None:
+    found = titles(await tool.plan(shot(ROOF), out))
+    assert found == ["A building with red roofs and solar panels…", DOVE]  # and no flags, birds or mountains
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["no author", "video", "other host", "no page", "too small", "not cc0"])
+async def test_a_photograph_of_wordpress_that_may_not_or_cannot_be_used_is_left_out(tool, server, out, change) -> None:
+    dove = next(one for one in server.wordpress["solar panel roof"] if one["slug"] == "77369a1df0")
+    media, order = dove["_embedded"]["wp:featuredmedia"][0], shot(ROOF)
+    match change:
+        case "no author":
+            dove["_embedded"]["author"] = [{"code": "rest_user_invalid_id", "message": "Invalid user ID."}]
+        case "video":
+            media["mime_type"] = "video/mp4"
+        case "other host":
+            media["media_details"]["sizes"] = {}
+            media["source_url"] = "https://pictures.example/dove.jpg"
+        case "no page":
+            dove["link"] = None
+        case "too small":
+            media["media_details"].update(width=600, height=400)
+            media["media_details"]["sizes"].pop("2048x2048")
+        case _:
+            order = shot(ROOF, licences=("cc-by",))
+    plan = await tool.plan(order, out)
+    assert DOVE not in [option.source.title for option in plan.options if option.source]
+
+
+@pytest.mark.asyncio
+async def test_what_fits_the_whole_wish_comes_before_what_fits_only_other_words(tool, out) -> None:
+    order = shot("solar panel", ROOF, wanted="solar panels on a red roof")
+    assert titles(await tool.plan(order, out))[0] == "A building with red roofs and solar panels…"
+    order = shot(ROVER, "2020 rover", wanted="a helicopter under a Mars rover")
+    assert titles(await tool.plan(order, out))[0] == "Mars Helicopter Installed on Mars 2020 Rover"
+
+
+@pytest.mark.asyncio
+async def test_a_short_wish_needs_all_of_its_words(tool, server, out) -> None:
+    server.nasa["factory robot arm"] = json.loads(
+        json.dumps(server.nasa[ROVER]).replace("Mars 2020 Rover", "Robot Arm")
+    )
+    assert (await tool.plan(shot("factory robot arm"), out)).why_not is not None
+
+
+@pytest.mark.asyncio
+async def test_openverse_is_asked_only_when_the_others_have_too_little(make, server, out) -> None:
+    await make().plan(shot(ROVER), out)
+    assert server.searches() == []
+    server.openverse[ROOF] = {"results": []}
+    assert len((await make().plan(shot(ROOF), out)).options) == 2
+    assert server.searches() == [ROOF]
+
+
+@pytest.mark.asyncio
+async def test_what_fits_only_the_later_words_does_not_keep_openverse_from_being_asked(tool, server, out) -> None:
+    found = titles(await tool.plan(shot(SERVERS, ROVER), out))
+    assert server.searches() == [SERVERS]
+    assert RACK in found
+
+
+@pytest.mark.asyncio
+async def test_a_wait_that_openverse_asks_for_is_kept_by_the_next_process_too(make, server, out) -> None:
     server.instead(Reply(429, headers={"Retry-After": "40000"}), path="/v1/images/")
-    server.nasa[SERVERS] = server.nasa[ROVER]
-    order = shot(SERVERS, ROVER)
+    for words in (SERVERS, "wind turbines"):
+        plan = await make().plan(shot(words), out)
+        assert plan.why_not == "Openverse is busy and asks to be left alone for 667 minutes." and plan.ask_again
+    assert server.searches() == [SERVERS]
+
+
+@pytest.mark.asyncio
+async def test_a_photograph_that_openverse_lists_too_is_offered_once(tool, server, out) -> None:
+    again = {**server.find(SERVERS, RACK), "title": "Dove on a solar panel on a roof"}
+    again |= {"foreign_landing_url": "https://wordpress.org/photos/photo/77369a1df0/"}
+    server.openverse[ROOF] = {"results": [again]}
+    assert len(titles(await tool.plan(shot(ROOF), out))) == 2
+
+
+@pytest.mark.asyncio
+async def test_wordpress_is_not_asked_again_for_the_same_words(make, server, out) -> None:
+    await make().plan(shot(ROOF), out)
+    await make().plan(shot(ROOF), out)
+    assert server.count("GET", "/photos/") == 1
+
+
+@pytest.mark.asyncio
+async def test_when_one_source_is_away_the_other_does(make, server, out) -> None:
+    server.instead(Reply(429, headers={"Retry-After": "40000"}), path="/photos/")
+    order = shot(ROVER)
     assert "Mars 2020 Rover Is Roving" in titles(await make().plan(order, out))
     with server.always(Reply(lost=True)):
         plan = await make().plan(shot("wind turbines"), out)
@@ -376,7 +475,10 @@ async def test_a_host_that_refuses_is_left_alone_and_the_next_find_is_taken(tool
 @pytest.mark.asyncio
 async def test_when_most_of_the_best_are_refused_the_ones_after_them_are_looked_at(tool, server, out) -> None:
     results = server.openverse[SERVERS]["results"]
-    results += [dict(results[0], id=f"{at:08}-338f-49a8-9aa7-b3ddd349f7a5", title=f"Rack {at}") for at in range(3)]
+    for at in range(3):
+        page = f"https://commons.wikimedia.org/w/index.php?curid={at}"
+        more = {"id": f"{at:08}-338f-49a8-9aa7-b3ddd349f7a5", "title": f"Rack {at}", "foreign_landing_url": page}
+        results.append(results[0] | more)
     for at, one in enumerate(results[:-3]):
         one["title"] = f"Data center servers {at}"
     server.refused = {"ter3.jpg", "20.png", ".jpg/500px-Rear_of_rack_at_NERSC_data_center_-_closeup.jpg"}

@@ -283,13 +283,14 @@ class Nasa(StandIn):
 
 
 class Pictures(StandIn):
-    """NASA's library as it finds pictures, and Openverse, on one server. The files of both are here too. The answers are
-    those of 2026-12-25, with fewer finds."""
+    """NASA's library as it finds pictures, WordPress's directory of photographs and Openverse, on one server, with the
+    files of them all. The answers are those of 2026-12-25, with fewer finds."""
 
     def __init__(self) -> None:
         super().__init__()
         data = json.loads((_DATA / "pictures.json").read_text("utf-8"))
         self.nasa: dict[str, Any] = data["nasa"]  # by the words that were searched for
+        self.wordpress: dict[str, list[dict[str, Any]]] = data["wordpress"]
         self.openverse: dict[str, Any] = data["openverse"]
         self.metadata: dict[str, dict[str, Any]] = {}  # by NASA's id, where it says more than the search did
         self.file = b""  # what every original is
@@ -308,6 +309,9 @@ class Pictures(StandIn):
         if asked.path == "/search":
             assert asked.query["media_type"] == "image"
             return self._listing(self.nasa.get(asked.query["q"], {"collection": {"items": []}}))
+        if asked.path == "/photos/wp-json/wp/v2/photos":
+            assert asked.query.get("_embed") in (None, "author,wp:featuredmedia")
+            return self._listing(self.wordpress.get(asked.query["search"], []))
         if asked.path == "/v1/images/stats/":
             return json_reply([])
         if asked.path == "/v1/images/":
@@ -319,7 +323,7 @@ class Pictures(StandIn):
             return json_reply(self.metadata.get(asked.path.split("/")[2], {}))
         if asked.path.endswith(tuple(self.refused)):
             return Reply(403, b"Please set a user-agent with contact details.")
-        if asked.path.endswith(("/thumb/", "~small.jpg", "~thumb.jpg")) or "/500px-" in asked.path:
+        if asked.path.endswith(("/thumb/", "~small.jpg", "~thumb.jpg")) or re.search("/500px-|-768x", asked.path):
             return Reply(200, SMALL_PICTURE, {"Content-Type": "image/jpeg"})
         if asked.path.endswith((".jpg", ".png")):
             self.given += asked.method == "GET"
@@ -328,7 +332,7 @@ class Pictures(StandIn):
 
     def _listing(self, value: object) -> Reply:
         text = json.dumps(value)
-        for host in ("images-assets.nasa.gov", "api.openverse.org", "upload.wikimedia.org", "live.staticflickr.com", "cdn.stocksnap.io"):
+        for host in ("images-assets.nasa.gov", "api.openverse.org", "upload.wikimedia.org", "live.staticflickr.com", "cdn.stocksnap.io", "pd.w.org"):
             text = text.replace("https://" + host, self.url)
         return Reply(200, text.encode(), {"Content-Type": "application/json"})
 
