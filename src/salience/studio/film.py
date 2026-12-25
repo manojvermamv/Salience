@@ -30,7 +30,7 @@ from salience.studio.edit.measure import check_clip, cuts, dissolves, facts, pic
 from salience.studio.edit.shots import file_sha256
 from salience.studio.eyes import MOST_FOR_A_SHOT, NoMoreLooks, Seen, eyes_of, harm_check, look_at_all, other_than_asked
 from salience.studio.jobs import cut_to_a_sentence
-from salience.studio.names import is_not_the_thing
+from salience.studio.names import SOMETHING_REAL, is_not_the_thing
 from salience.studio.orders import named_check
 from salience.studio.production import SCENES_IN_DOUBT, Piece, Production, is_a_doubt
 from salience.studio.proving import Wish, prove_stretch, verdict_of
@@ -62,6 +62,9 @@ class Place(BaseModel):
     # What its proof found against it, whatever was wanted: "doubt" when only a person may take it, "no" for everyone, and
     # "harm" for the whole film, in this video and every other.
     against: Literal["", "doubt", "no", "harm"] = ""
+    # The longest part of it in which every picture of a proof was free of harm. An eye is unsure of another second of the
+    # same scene as if by chance, so what was cleared stays cleared: only harm that is seen counts against it.
+    cleared: Stretch | None = None
 
     @property
     def is_harmful(self) -> bool:
@@ -87,7 +90,7 @@ def may_be_shown(place: Place, *, a_person_decides: bool) -> bool:
     """Whether what is known of a scene leaves it open."""
     if place.is_harmful or place.against == "no":
         return False
-    return a_person_decides or not (place.seen.is_doubtful or place.against == "doubt")
+    return a_person_decides or place.cleared is not None or not (place.seen.is_doubtful or place.against == "doubt")
 
 
 def notes_on(step: Step, video: Production, sha256: str) -> tuple[Place, ...] | None:
@@ -153,6 +156,25 @@ async def _note_against(
             _write(_kept_at(step, video, sha256), new)
 
 
+async def _note_cleared(step: Step, video: Production, path: Path, place: Place, clear: Stretch) -> None:
+    """Keep the part of a scene that a proof found free of harm, when it is the longest so far."""
+    sha256 = await asyncio.to_thread(file_sha256, path)
+    async with step.bench.locks.setdefault(f"film:{sha256}", asyncio.Lock()):
+        places = notes_on(step, video, sha256) or ()
+        new = [
+            one.model_copy(update={"cleared": clear})
+            if (one.start, one.end) == (place.start, place.end) and _lasts(one.cleared) < _lasts(clear)
+            else one
+            for one in places
+        ]
+        if new:
+            _write(_kept_at(step, video, sha256), new)
+
+
+def _lasts(one: Stretch | None) -> float:
+    return one[1] - one[0] if one is not None else 0.0
+
+
 def scenes_of(changes: Sequence[float], length: float, least: float, taken: Sequence[Stretch] = ()) -> list[Stretch]:
     """The parts of a film without a cut, and without what is `taken`, that last at least so long."""
     edges = [0.0, *changes, length]
@@ -200,12 +222,14 @@ class Film:
         chosen = [safe[at] for at in await pick(wish.step, wish.video, wish.wanted, [one.seen.shows for one in safe])]
         is_of_the_news = not chosen and wish.news is not None
         if is_of_the_news:
-            # The film is of what is spoken of, so any scene of it will do that shows more than lettering. Whether it
-            # shows what its notes say is proved as for every other one.
+            # The film is of what is spoken of, so any scene of it will do that shows more than lettering.
             chosen = [one for one in safe if one.seen.made != "drawn" and not is_not_the_thing(one.seen.shows)]
         # What nobody has to answer for comes first, and then what fills the shot alone.
         fills = [any(b - a >= self.needed for a, b in _free([(one.start, one.end)], 0, self.taken)) for one in chosen]
-        order = sorted(range(len(chosen)), key=lambda at: (chosen[at].seen.is_doubtful, not fills[at]))
+        order = sorted(
+            range(len(chosen)),
+            key=lambda at: (chosen[at].cleared is None, chosen[at].seen.is_doubtful, not fills[at]),
+        )
         chosen = [chosen[at] for at in order]
         failed: list[Verdict] = []
         gives_up = ""
@@ -215,6 +239,9 @@ class Film:
                 both = [*good, *doubtful]
                 missing = self.needed - _seconds(both)
                 parts = _free([(place.start, place.end)], SHORTEST_PIECE, [*self.taken, *used])
+                sure = _free([place.cleared], SHORTEST_PIECE, [*self.taken, *used]) if place.cleared else []
+                is_open = decides or not (place.seen.is_doubtful or place.against == "doubt")
+                parts = [*sure, *parts] if is_open else sure
                 if missing <= 0 or not parts or len(both) >= MOST_PIECES or len(failed) >= _MOST_TRIED:
                     break
                 if not wish.step.may_look_on:
@@ -223,7 +250,7 @@ class Film:
                 part = parts[0]
                 try:
                     goes_on = any(part[0] == end for _, end in used)  # without a jump, where its scene gave a piece already
-                    found = await self._proved(place, part, missing, goes_on, is_of_the_news)
+                    found = await self._proved(place, part, missing, goes_on, is_of_the_news, bool(sure))
                 except NoMoreLooks:
                     gives_up = f"No more than {MOST_FOR_A_SHOT} pictures are looked at for one shot, over all films."
                     break
@@ -232,6 +259,8 @@ class Film:
                     return verdict_of([harm_check(wish.looks.seen)])
                 if found.good:
                     good.append(found)
+                    if not sure:
+                        await _note_cleared(wish.step, wish.video, wish.path, place, _stretch(found))
                 elif decides and is_a_doubt(found.checks, found.reason):
                     doubtful.append(found)
                 else:
@@ -250,14 +279,17 @@ class Film:
             return whole
         return self._not_enough(both, places, chosen, failed, gives_up)
 
-    async def _proved(self, place: Place, part: Stretch, missing: float, goes_on: bool, is_of_the_news: bool
+    async def _proved(self, place: Place, part: Stretch, missing: float, goes_on: bool, is_of_the_news: bool, is_cleared: bool
     ) -> Verdict:
         """One piece around the picture that was described, as long as the shot needs it."""
         wish, (start, end) = self.wish, part
+        wish = replace(wish, is_cleared=is_cleared)
         if is_of_the_news:
-            wish = replace(wish, wanted=place.seen.shows)
+            wish = replace(wish, wanted=SOMETHING_REAL)
         length = min(end - start, LONGEST_PIECE, max(SHORTEST_PIECE, missing + KEPT_SECONDS))
-        if missing > LONGEST_PIECE and end - start >= missing:
+        if is_cleared and length <= end - start <= LONGEST_PIECE + KEPT_SECONDS:
+            length = end - start  # just what was looked at then, so that the same pictures are shown to the eye
+        elif missing > LONGEST_PIECE and end - start >= missing:
             # It takes more than one piece, and this scene has them all: they follow each other from its beginning.
             length = missing / math.ceil(missing / LONGEST_PIECE)
         elif not goes_on:

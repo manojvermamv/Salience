@@ -15,7 +15,7 @@ from salience.studio.edit.shots import kept_share
 from salience.studio.eyes import Looks, Proof, Seen, harm_check, look_at, looked_at_by, other_than_asked, overlay_check
 from salience.studio.film import KEPT_SECONDS, Film, scenes_of
 from salience.studio.jobs import part_name
-from salience.studio.names import is_not_the_thing
+from salience.studio.names import SOMETHING_REAL, is_not_the_thing
 from salience.studio.orders import SPARE_SECONDS, name_of_the_news, named_check
 from salience.studio.production import (
     NOBODY_IS_HARMED,
@@ -181,27 +181,26 @@ async def _still(
         ]
         return Verdict(True, seconds=clip.seconds, checks=tuple(checks))
     title = take.source.title if take.source is not None else ""
+    news = await name_of_the_news(step, video, take.part, title)
+    # An eye cannot know the name of what is spoken of. What it can tell is whether this is a photograph of something.
+    wanted = SOMETHING_REAL if news is not None else order.wanted
     before = known
     if before is None:
         # As after a crash. Harm may be anywhere in it, also behind the credit.
         whole_folder = folder / "whole"
         whole_folder.mkdir(mode=0o700)
         (whole,) = await pictures(step.media, path, [clip.seconds / 2], whole_folder)
-        before = (await look_at(step, video, whole, order.wanted, whole_folder)).seen
-    news = None
-    if not before.shows_it and before.shows and not is_not_the_thing(before.shows):
-        news = await name_of_the_news(step, video, take.part, title)
-    # Our own credit is no lettering of somebody else, so it is left out here. An eye cannot know the name of what is
-    # spoken of, so it is asked whether this is what it saw before.
+        before = (await look_at(step, video, whole, wanted, whole_folder)).seen
+    # Our own credit is no lettering of somebody else, so it is left out here.
     part = (0, 0, clip.width, 2 * round(clip.height * _CREDIT_FROM / 2))
     (shown,) = await pictures(step.media, path, [clip.seconds / 2], folder, part=part)
-    seen = (await look_at(step, video, shown, before.shows if news is not None else order.wanted, folder)).seen
-    does_it = seen.shows_it and seen.made != "drawn"
+    seen = (await look_at(step, video, shown, wanted, folder)).seen
+    does_it = seen.shows_it and seen.made != "drawn" and (news is None or not is_not_the_thing(seen.shows))
     status = "pass" if does_it else "fail" if seen.judged else "not_checked"
     told = "It is a still picture that shows it."
     if not seen.shows_it:
         told = other_than_asked([seen]) or "It could not be told what it shows."
-    elif seen.made == "drawn":
+    elif not does_it:
         told = "It is drawn, and no photograph."
     elif news is not None:
         told = f"It is a still picture of {news}, which is spoken of here."

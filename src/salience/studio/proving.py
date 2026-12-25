@@ -23,7 +23,7 @@ from salience.studio.eyes import (
     overlay_check,
     prove,
 )
-from salience.studio.production import Framing, Production
+from salience.studio.production import HARM_IN_DOUBT, Framing, Production
 from salience.studio.takes import Verdict
 
 AS_CROPPED = "as it is cropped for this video"
@@ -51,6 +51,7 @@ class Wish:
     made_by: str | None  # the tool that made it; None for recorded footage
     looks: Looks
     news: str | None = None  # what is spoken of over the shot, when the film's title says that it is of that
+    is_cleared: bool = False  # whether this stretch was proved free of harm before
     title: str = ""  # of the film, as its source calls it
     kept: tuple[float, float] = (1.0, 1.0)  # how much of its picture the video keeps, across and down
 
@@ -63,6 +64,11 @@ class Wish:
         """Whether its picture can be shown whole. One that nearly fits would have narrow bars, which look like a
         mistake."""
         return min(self.kept) < _MUCH_IS_LOST
+
+    @property
+    def may_be_doubtful(self) -> bool:
+        """Whether a doubt about harm does not rule a stretch out: a person answers it, or an earlier proof did."""
+        return self.step.a_person_decides or self.is_cleared
 
     def is_met_by(self, seen: Seen) -> bool:
         """Whether one picture shows what is wanted, and nothing that it must not. Doubt about harm is asked apart."""
@@ -107,7 +113,7 @@ async def prove_stretch(
 def _against(wish: Wish, looked: Sequence[Seen]) -> Check | None:
     """What one picture alone says against a stretch: harm, or a doubt that nobody answers for, somebody else's
     lettering, or a drawing."""
-    if any(one.is_harmful or (one.is_doubtful and not wish.step.a_person_decides) for one in looked):
+    if any(one.is_harmful or (one.is_doubtful and not wish.may_be_doubtful) for one in looked):
         return harm_check(looked)
     if any(one.overlay == "seen" for one in looked):
         return overlay_check(Proof((), None, "seen"))
@@ -129,7 +135,7 @@ async def _prove(wish: Wish, path: Path, start: float, length: float, **asking: 
         folder,
         must_move=wish.must_move,
         must_be_filmed=wish.must_be_filmed,
-        may_be_doubtful=wish.step.a_person_decides,
+        may_be_doubtful=wish.may_be_doubtful,
         looks=wish.looks,
         **asking,
     )
@@ -149,6 +155,9 @@ def _judged(
     picture, though the video keeps a part."""
     decides = wish.step.a_person_decides
     harm, lettering, motion = harm_check(looked), overlay_check(proof), _moves(proof)
+    if wish.is_cleared and harm.says == HARM_IN_DOUBT:
+        says = "No harm was seen in it, and an earlier proof of these very seconds cleared every picture."
+        harm = harm.model_copy(update={"status": "pass", "says": says})
     filmed = (filmed_check(proof, wish.made_by),) if wish.must_be_filmed else ()
     for ruled_out in (harm, lettering, *filmed):
         if ruled_out.status == "fail":

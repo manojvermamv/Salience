@@ -245,7 +245,7 @@ async def of_the_news(three: Make, title: str, films: str = "", pictures: str = 
     here = three(films, pictures)
     here.pictures.source = here.footage.source = {"title": title}
     here.eye.tells = lambda _: "people in white suits around a metallic object"
-    here.eye.sees = lambda wanted, _: wanted.startswith("people in white suits")
+    here.eye.sees = lambda wanted, _: wanted == "something real"
     return here, await here.goal(**{"lines": (SPOKEN,)} | changes)
 
 

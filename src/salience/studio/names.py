@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 
 NAMED = "named_by_its_source"  # the name of the check that says so
+SOMETHING_REAL = "something real"  # what an eye is asked then; to diagrams and drawings it says no
 _WORD = re.compile(r"[^\W_]+(?:[-.][^\W_]+)*")
 _OWNED = re.compile(r"['’]s\b")
 # They stand in front of names, and say nothing of which thing it is.

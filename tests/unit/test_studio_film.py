@@ -366,6 +366,27 @@ async def test_a_scene_that_only_does_not_fit_a_wish_is_open_for_another(
     assert again.proved(0) == 4
 
 
+@pytest.mark.parametrize("later", [DOUBT, {"harm": "seen"}, {"overlay": "seen"}], ids=str)
+async def test_what_was_cleared_of_harm_once_stays_cleared_unless_harm_is_seen(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, later: dict[str, Any]
+) -> None:
+    """An eye is unsure of another second of the same scene as if by chance."""
+    first, again = Film([(8.0, {"in_proof": {}})]), Film([(8.0, {"in_proof": later})])
+    cleared = await judged(tmp_path, monkeypatch, first, seconds=3.0)
+    assert cleared.good
+    found = await judged(tmp_path, monkeypatch, again, seconds=2.5, wanted="A robot looks at the camera")
+    assert (found.good, sorted(again.asked)) == (later == DOUBT, sorted(first.asked))  # the very same pictures
+    if found.good:
+        assert (found.start_seconds, found.seconds) == (cleared.start_seconds, cleared.seconds)
+        assert "cleared every picture" in check(found, "nobody_is_harmed").says
+
+
+async def test_beside_what_was_cleared_a_doubt_still_counts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    rows: list[tuple[float, dict[str, Any]]] = [(12.0, {"in_proof": {}})]
+    assert (await judged(tmp_path, monkeypatch, Film(rows), seconds=3.0)).good
+    assert not (await judged(tmp_path, monkeypatch, Film([(12.0, {"in_proof": DOUBT})]), seconds=9.0)).good
+
+
 # --- Wishes that a word cannot tell
 
 

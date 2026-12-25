@@ -17,7 +17,7 @@ from salience.studio.contracts import Licence, Option, ShotOrder, Tool
 from salience.studio.eyes import MOST_FOR_A_SHOT, Seen, are_used_up, harm_check, is_plain, look_at_all
 from salience.studio.jobs import part_name
 from salience.studio.money import PAYS_NO_MORE
-from salience.studio.names import is_not_the_thing, names_in
+from salience.studio.names import SOMETHING_REAL, is_not_the_thing, names_in
 from salience.studio.orders import (
     allowed_tools,
     gives_way,
@@ -498,17 +498,19 @@ class _Crew:
         middle = [(option, one) for option, one in middle if not await is_plain(step, one, folder)]
         if not middle:
             return _Pick(tool, options[0], order) if not any(option.previews for option in options) else None
-        for some in batched(middle, _TOGETHER):
+        named = [(option, one) for option, one in middle if option.source is not None and option.source.title in news]
+        groups = [(some, SOMETHING_REAL) for some in batched(named, _TOGETHER)]
+        groups += [(some, order.wanted) for some in batched([one for one in middle if one not in named], _TOGETHER)]
+        for some, wanted in groups:
             best = None
-            for option, seen in await self._seen(some, order, folder):
+            for option, seen in await self._seen(some, wanted, folder):
                 if seen.is_harmful:
                     await note_harm(step, self._video, self._part, option, order, tool, harm_check([seen]))
                 is_in_doubt = is_picture and seen.is_doubtful and not step.a_person_decides
                 if seen.is_harmful or seen.made == "drawn" or is_in_doubt:
                     continue  # of a film every piece is judged by itself, so a doubt about one picture says nothing
-                is_named = option.source is not None and option.source.title in news
-                is_the_news = is_named and not is_not_the_thing(seen.shows)
-                if (seen.shows_it or is_the_news) and best is None:
+                is_about_it = wanted == SOMETHING_REAL and is_not_the_thing(seen.shows)
+                if seen.shows_it and not is_about_it and best is None:
                     best = _Pick(tool, option, order, seen)
             if best is not None:
                 return best
@@ -516,13 +518,13 @@ class _Crew:
 
 
     async def _seen(
-        self, some: Sequence[tuple[Option, Path]], order: ShotOrder, folder: Path
+        self, some: Sequence[tuple[Option, Path]], wanted: str, folder: Path
     ) -> list[tuple[Option, Seen]]:
         """What the small pictures show, without those that cannot be opened."""
         try:
-            looks = await look_at_all(self._step, self._video, [one for _, one in some], order.wanted, folder)
+            looks = await look_at_all(self._step, self._video, [one for _, one in some], wanted, folder)
         except SaysNo:
-            return [] if len(some) == 1 else [one for each in some for one in await self._seen([each], order, folder)]
+            return [] if len(some) == 1 else [one for each in some for one in await self._seen([each], wanted, folder)]
         return [(option, look.seen) for (option, _), look in zip(some, looks, strict=True)]
 
 
