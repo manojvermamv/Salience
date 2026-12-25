@@ -564,7 +564,9 @@ def _only(values: dict[str, Any], *names: str) -> dict[str, Any]:
 # /methods/accounts, /methods/apps, /entities/Status, /api/rate-limits, /user/posting. For what those leave open, the
 # server's own code, github.com/mastodon/mastodon: app/services/post_status_service.rb (the order of checks),
 # app/services/process_mentions_service.rb and app/models/account.rb (who is named), and, as in versions 4.3 to 4.5,
-# app/validators/status_length_validator.rb with config/initializers/twitter_regex.rb (how long a text is).
+# app/validators/status_length_validator.rb with config/initializers/twitter_regex.rb (how long a text is). For threads,
+# read on 2026-12-25 at v4.5.0: app/lib/text_formatter.rb (a name is shown without its server), app/models/status.rb
+# (which answers are counted) and app/lib/account_statuses_filter.rb (an owner's list has the direct ones too).
 
 _PATH = r"[^\s<>()?]"
 _IN_BRACKETS = rf"\((?:{_PATH}+|{_PATH}*\({_PATH}+\){_PATH}*)\)"
@@ -597,7 +599,8 @@ def _formatted(text: str) -> str:
             f'<span class="ellipsis">{shown}</span><span class="invisible">{rest}</span></a>'
         )
 
-    written = re.sub(r"(?P<url>https://[^\s<]+)|(?P<name>(?<![\w/=])@\w+)", marked, escape(text, quote=False))
+    found = r"(?P<url>https://[^\s<]+)|(?P<name>(?<![\w/=])@\w+)(?:@\w+(?:[.-]+\w+)*)?"
+    written = re.sub(found, marked, escape(text, quote=False))
     return "".join(f"<p>{part}</p>" for part in written.split("\n\n")).replace("\n", "<br />")
 
 
@@ -621,12 +624,25 @@ class MastodonStandIn(StandIn):
         self.closed = False  # shows nothing at all without signing in
         self.media: dict[str, dict[str, Any]] = {}
         self.posts: dict[str, dict[str, Any]] = {}
+        self.texts: dict[str, str] = {}  # post -> the text it was sent with
+        self.meets: dict[int, str] = {}  # which call that makes a post meets what: `lost`, `unheard` or `refused`
+        self.calls_to_post = 0
         self._keys: dict[tuple[str, str], tuple[str, datetime]] = {}
         self._last_id = 109_000
 
     def _new_id(self) -> str:
         self._last_id += 1
         return str(self._last_id)
+
+    def _next_upset(self, method: str, path: str) -> _Upset | None:
+        if (method, path) == ("POST", "/api/v1/statuses"):
+            self.calls_to_post += 1
+            what = self.meets.pop(self.calls_to_post, None)
+            if what in ("lost", "unheard"):  # its answer is lost, or the call itself
+                return _Upset(method, path, None, what == "lost", None)
+            if what == "refused":
+                return _Upset(method, path, mastodon_error(422, "Validation failed"), False, None)
+        return super()._next_upset(method, path)
 
     def pass_time(self, seconds: float) -> None:
         """Keys are kept for an hour, and media that no post uses for about a day."""
@@ -655,7 +671,14 @@ class MastodonStandIn(StandIn):
         mentions = [{"id": "id-" + name, "username": name, "acct": name} for name in named]
         post = self._new_post(username, _formatted(text), visibility, [])
         post |= {"in_reply_to_id": to["id"], "in_reply_to_account_id": to["account"]["id"], "mentions": mentions}
+        self._count_answer(post, 1)
         return post
+
+    def _count_answer(self, post: dict[str, Any], change: int) -> None:
+        """Only an answer that others can pass on is counted, whoever wrote it."""
+        to = self.posts.get(post.get("in_reply_to_id", ""), {})
+        if post["visibility"] in ("public", "unlisted") and "replies_count" in to:
+            to["replies_count"] += change
 
     def _new_post(self, username: str, content: str, visibility: str, files: list[dict[str, Any]]) -> dict[str, Any]:
         post = self._new_id()
@@ -716,7 +739,15 @@ class MastodonStandIn(StandIn):
         if one == "verify_credentials":
             return answer({"id": "id-" + self.username, "username": self.username, "acct": self.username})
         assert one == f"id-{self.username}/statuses" and int(asked.query["limit"]) <= 40
-        own = [post for post in self.posts.values() if post["account"]["username"] == self.username]
+        own = [
+            post for post in self.posts.values()
+            if post["account"]["username"] == self.username
+            and (post["media_attachments"] or asked.query.get("only_media") != "true")
+            and (
+                post.get("in_reply_to_account_id") in (None, post["account"]["id"])
+                or asked.query.get("exclude_replies") != "true"
+            )
+        ]
         return answer(list(reversed(own))[: int(asked.query["limit"])])
 
     def _upload(self, asked: Asked, _: str) -> Reply:
@@ -784,7 +815,8 @@ class MastodonStandIn(StandIn):
             post = self._answer(self.username, text, self.posts[to], visibility)
         else:
             content = "".join(f"<p>{escape(part)}</p>" for part in text.split("\n\n")).replace("\n", "<br />")
-            post = self._new_post(self.username, content, visibility, used)
+            post = self._new_post(self.username, content if used else _formatted(text), visibility, used)
+        self.texts[post["id"]] = text
         self._keys[key] = (post["id"], self.now)
         return answer(post)
 
@@ -822,4 +854,5 @@ class MastodonStandIn(StandIn):
             return mastodon_error(404, "Record not found")
         if not self.keep_deleted:
             del self.posts[one]
+            self._count_answer(post, -1)
         return answer({**post, "text": "the words of the post"})

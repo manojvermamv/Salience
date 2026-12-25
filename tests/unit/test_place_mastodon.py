@@ -69,12 +69,15 @@ def test_its_card() -> None:
     assert card.secrets == ("MASTODON_SERVER", "MASTODON_TOKEN")
     assert card.same_key_seconds == 50 * 60
     assert (card.outside, card.price_micros, card.judged_by, card.has_ai_label) == (True, 0, "likes", False)
-    limit, replies = card.limits
+    limit, replies, words = card.limits
     assert (card.takes_replies, replies.name, replies.value) == (True, "reply_characters", 500)
     # There is no way there to show a post only to people who have its link.
     assert (limit.name, limit.value) == ("who_can_see", ("only_me", "everyone"))
     assert (limit.source_url, limit.checked_on) == ("https://docs.joinmastodon.org/user/posting/", date(2026, 12, 23))
     assert BUILT_IN["mastodon"]({}).card.hosts == ()
+    assert (card.takes_text, card.takes_threads, words.name) == (True, True, "post_characters")
+    assert (words.value, words.checked_on) == (10_000, date(2026, 12, 25))
+    assert words.source_url == "https://docs.joinmastodon.org/methods/instance/#v2"
 
 
 @pytest.mark.asyncio

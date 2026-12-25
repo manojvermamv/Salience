@@ -3,6 +3,9 @@
 The video is uploaded first and is no post yet. The post is made in one call that carries a key: for an hour the server
 answers the same key with the same post. After that hour the video itself tells: a server lists which post carries it,
 or still offers it unused. So a post that was sent once is found again, or this place says that it cannot tell.
+
+Words have no video to be known by. A later part of a thread is found again as this account's own answer to the part
+before it, with the same words. For a first post the same words are only a hint, since anybody can write them twice.
 """
 
 from __future__ import annotations
@@ -10,7 +13,8 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import re
-from collections.abc import AsyncIterator, Callable, Mapping
+import unicodedata
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, date, datetime, timedelta
 from html import unescape
@@ -29,9 +33,11 @@ from salience.posting.contracts import (
     PlaceCard,
     Post,
     Shown,
+    ShownWords,
     Standing,
     Usable,
     WhoCanSee,
+    Words,
 )
 from salience.posting.places.files import picture_problem, picture_type, unreadable
 from salience.posting.places.mastodon_text import characters, hashtag, may_name_someone, plain
@@ -46,6 +52,7 @@ from salience.posting.places.outside import (
     whole,
     word,
 )
+from salience.posting.places.threads import not_there, part_note, partly, put_there, there
 
 _SERVER = "The Mastodon server"
 _SECRETS = ("MASTODON_SERVER", "MASTODON_TOKEN")
@@ -65,6 +72,17 @@ _OTHER_ACCOUNT = "The post is on another Mastodon account than the one connected
 # and a server with another number says no to a reply that is too long.
 _REPLY_LIMIT = 500
 _MOST_COMMENTS = 200
+_MOST_LISTED = 40  # of an account's posts in one answer, https://docs.joinmastodon.org/methods/accounts/#statuses
+
+# Each server sets its own limit and tells it, and `words_problems` asks for it before every send. 500, the default,
+# would keep the owner of a server that allows more from using it. So the card has the most that `Words` can hold.
+_LONGEST_WORDS = 10_000
+_AI_LABEL = "Made with AI."  # Mastodon has no label for this, so the text says it
+
+_NO_LINK_ONLY = Standing(
+    state="refused", reason="Mastodon has no posts that only people with the link can see.", again="never"
+)
+_LOST = "The last answer from the Mastodon server was lost, and it can no longer be asked for."
 _WIDTH = ("direct", "private", "unlisted", "public")  # from the narrowest to the widest
 
 
@@ -109,6 +127,12 @@ class Mastodon:
                     source_url="https://docs.joinmastodon.org/user/posting/",
                     checked_on=date(2026, 12, 25),
                 ),
+                Limit(
+                    name="post_characters",
+                    value=_LONGEST_WORDS,
+                    source_url="https://docs.joinmastodon.org/methods/instance/#v2",
+                    checked_on=date(2026, 12, 25),
+                ),
             ),
             same_key_seconds=int(_SAME_KEY.total_seconds()),
             can_take_down=True,
@@ -117,6 +141,8 @@ class Mastodon:
             has_ai_label=False,
             takes_picture=True,
             takes_replies=True,
+            takes_text=True,
+            takes_threads=True,
             price_micros=0,
             secrets=_SECRETS,
             hosts=(self._host,) if self._host else (),
@@ -143,21 +169,18 @@ class Mastodon:
         text = _text(post)
         return Shown(title=None, text=text, title_length=0, text_length=characters(text))
 
-    async def problems(self, post: Post) -> tuple[str, ...]:
-        # Signed, because some servers show nothing at all to others.
+    async def _limits(self) -> object:
+        """The server's own numbers. Signed, because some servers show nothing at all to others."""
         answer = await self._signed("GET", "/api/v2/instance")
-        limits = found(answer.data, "configuration")
-        most = whole(limits, "statuses", "max_characters")
-        if answer.status != 200 or most is None:
+        limits: object = found(answer.data, "configuration")
+        if answer.status != 200 or whole(limits, "statuses", "max_characters") is None:
             raise self._web.unreadable()
-        said = []
+        return limits
+
+    async def problems(self, post: Post) -> tuple[str, ...]:
+        limits = await self._limits()
         text = _text(post)
-        reserved = whole(limits, "statuses", "characters_reserved_per_url")
-        length = characters(text) if reserved is None else characters(text, reserved)
-        if length > most:
-            said.append(
-                f"The whole text is {length:,} characters long as this Mastodon server counts it; it allows {most:,}."
-            )
+        said = _too_long("The whole text", text, limits)
         try:
             size = post.video.stat().st_size
         except OSError:
@@ -168,17 +191,27 @@ class Mastodon:
         kinds = entries(found(limits, "media_attachments", "supported_mime_types"))
         if kinds and "video/mp4" not in kinds:
             said.append("This Mastodon server does not take MP4 videos.")
-        if post.who_can_see != "everyone" and may_name_someone(text):
-            said.append("The text may name someone with @, and Mastodon could send it to them.")
+        said += _names_someone(post.who_can_see, text)
         return (*said, *picture_problem(post))
+
+    def shown_words(self, words: Words) -> ShownWords:
+        first, *rest = words.parts
+        parts = (paragraphs(first, _AI_LABEL if words.made_with_ai else ""), *rest)
+        return ShownWords(parts=parts, lengths=tuple(map(characters, parts)))
+
+    async def words_problems(self, words: Words) -> tuple[str, ...]:
+        limits = await self._limits()
+        parts = self.shown_words(words).parts
+        said = []
+        for number, text in enumerate(parts, 1):
+            said += _too_long("The post" if len(parts) == 1 else f"Part {number} of the thread", text, limits)
+        return (*said, *_names_someone(words.who_can_see, *parts))
 
     # --- Sending
 
     async def send(self, post: Post, key: str, notes: Notes) -> Standing:
         if post.who_can_see not in _VISIBILITY:
-            return Standing(
-                state="refused", reason="Mastodon has no posts that only people with the link can see.", again="never"
-            )
+            return _NO_LINK_ONLY
         async with _honest(notes):
             kept = await notes.read()
             if "post" in kept:
@@ -216,14 +249,8 @@ class Mastodon:
             answer = await self._signed(
                 "POST",
                 "/api/v1/statuses",
-                # The key is hashed, because it can say things about this installation.
-                headers={"Idempotency-Key": hashlib.sha256(key.encode()).hexdigest()},
-                form={
-                    "status": _text(post),
-                    "media_ids[]": [media],
-                    "visibility": _VISIBILITY[post.who_can_see],
-                    "language": re.split("[-_]", post.language)[0].lower(),
-                },
+                headers=_known_by(key),
+                form={"media_ids[]": [media], **_said(post, _text(post))},
             )
         except Trouble as trouble:
             if first and not trouble.sent:
@@ -302,6 +329,165 @@ class Mastodon:
             return "gone"
         raise self._web.unreadable()
 
+    # --- Words
+
+    async def send_words(self, words: Words, key: str, notes: Notes) -> Standing:
+        if words.who_can_see not in _VISIBILITY:
+            return _NO_LINK_ONLY
+        parts = self.shown_words(words).parts
+        first: object = None  # the first post as the server gave it, when it was made just now
+
+        async def make(part_key: str, text: str, before: tuple[str, ...]) -> str | Standing:
+            nonlocal first
+            made = await self._part(_said(words, text), part_key, parts, before, notes)
+            if isinstance(made, dict) and not before:
+                first = made
+            return made if isinstance(made, (str, Standing)) else str(made["id"])
+
+        async with _honest(notes):
+            start = _prefix((await self._account())[1])
+            tried = _tried(await notes.read(), len(await there(notes, len(parts))) + 1)
+            # Looked for even while the key is good: should the server have forgotten it early, no second one is made,
+            # and a part that is noted is taken down with the others after a stop.
+            lost = await self._settle(parts, notes)
+            if lost is not None and lost.state == "not_there":  # so what comes now is a first try again
+                await notes.write("sent", "")
+                await not_there(notes)
+            elif lost is not None and tried is not None and self._clock() - tried >= _SAME_KEY:
+                return lost
+
+            async def take_back(number: str) -> bool:
+                await self._delete(number)
+                gone = await self._status(f"{start}/{number}") is None
+                if gone:
+                    await notes.write("sent", "")
+                return gone
+
+            made = await put_there(parts, key, notes, "Mastodon", make=make, take_back=take_back)
+            if isinstance(made, Standing):
+                return made
+            handle = f"{start}/{' '.join(made)}"
+            return await self._where_it_stands(handle) if first is None else _standing(handle, first)
+
+    async def _part(
+        self, said: dict[str, str | list[str]], key: str, parts: Sequence[str], before: tuple[str, ...], notes: Notes
+    ) -> dict[str, object] | str | Standing:
+        """Make one part. Gives it as the server does, or its id when an earlier try had made it."""
+        number = len(before) + 1
+        again = _tried(await notes.read(), number) is not None
+        if not again:
+            await notes.write("sent", f"{number} {self._clock().isoformat()}")  # from here on it can be there
+        if before:
+            said["in_reply_to_id"] = before[-1]
+        try:
+            answer = await self._signed("POST", "/api/v1/statuses", headers=_known_by(key), form=said)
+        except Trouble as trouble:
+            if not again and not trouble.sent:
+                await notes.write("sent", "")
+            raise
+        if answer.status == 404 and before and not again:
+            await notes.write("sent", "")
+            sentence = "A part of the thread was taken down while the rest was on its way."
+            return Standing(state="refused", reason=sentence, again="later")
+        if answer.status == 422:
+            if again:
+                # The server does not know the key, but the part can be there all the same.
+                lost = await self._settle(parts, notes)
+                if lost is None:
+                    return (await there(notes, number))[-1]
+                if lost.state == "unknown":
+                    raise Trouble(_LOST)
+            await notes.write("sent", "")
+            return _never("The Mastodon server did not accept the post.")
+        if answer.status != 200 or not isinstance(answer.data, dict) or word(answer.data, "id") is None:
+            raise self._web.unreadable()
+        return answer.data
+
+    async def _settle(self, parts: Sequence[str], notes: Notes) -> Standing | None:
+        """Look for the part that was sent and never answered for. None when there is none, or when it is found and
+        noted. Otherwise `not_there`, or `unknown` with what could be it."""
+        ids = await there(notes, len(parts))
+        tried = _tried(await notes.read(), len(ids) + 1)
+        if tried is None:
+            return None
+        text = parts[len(ids)]
+        if not ids:
+            alike = await self._same_words(text, tried)
+            if alike == ():
+                return Standing(state="not_there")
+            return Standing(state="unknown", could_be=alike or (), reason=_LOST)
+        under = await self._own_under(ids[-1])
+        answers = [each for each in under or () if word(each, "in_reply_to_id") == ids[-1]]
+        for each in answers:
+            if _reads(each) == _bare(text):
+                await notes.write(part_note(len(ids) + 1), word(each, "id") or "")
+                return None
+        if under is not None and not answers:
+            return Standing(state="not_there")
+        # Other words of our own in its place, or nothing to look under any more.
+        only = await self._only(ids, len(parts), why="The answer to the next one was lost, so it may be there too.")
+        return only.model_copy(update={"could_be": (*only.could_be, *filter(None, map(_address, answers)))[:5]})
+
+    async def _only(self, ids: Sequence[str], of: int, *, why: str = "") -> Standing:
+        """What to say of a thread that was not finished. `why` tells of a doubt that remains when all of it is gone."""
+        statuses = await self._statuses(f"{_prefix((await self._account())[1])}/{' '.join(ids)}")
+        if any(status is not None for status in statuses):
+            return partly("Mastodon", len(ids), of, why=why, address=_address(statuses[0]))
+        return Standing(state="unknown", reason=_LOST) if why else Standing(state="not_there")
+
+    async def _same_words(self, text: str, since: datetime) -> tuple[str, ...] | None:
+        """The addresses of own posts with the same words. None when there were too many posts since to see them all."""
+        _, statuses = await self._own_posts(only_media=False)
+        recent = [status for status in statuses if _made_since(status, since)]
+        alike = [each for each in recent if word(each, "in_reply_to_id") is None and _reads(each) == _bare(text)]
+        if not alike and len(recent) >= _MOST_LISTED:
+            return None
+        return tuple(filter(None, map(_address, alike)))[:5]
+
+    async def _own_under(self, number: str) -> list[object] | None:
+        """What this account wrote under a post, at any depth. None when the post is gone."""
+        under = await self._under(number)
+        if under is None:
+            return None
+        own = (await self._account())[0]
+        return [status for status in under if word(status, "account", "id") == own]
+
+    async def look_words(
+        self, words: Words, key: str, notes: Notes, handle: str | None, since: datetime
+    ) -> Standing:
+        parts = self.shown_words(words).parts
+        async with _honest(notes):
+            if handle is not None:
+                return await self._where_it_stands(await self._with_all_parts(handle, parts))
+            lost = await self._settle(parts, notes)
+            if lost is not None and lost.state == "unknown":
+                return lost
+            ids = await there(notes, len(parts))
+            if len(ids) == len(parts):
+                return await self._where_it_stands(f"{_prefix((await self._account())[1])}/{' '.join(ids)}")
+            if ids:
+                return await self._only(ids, len(parts))
+            alike = await self._same_words(parts[0], since) if lost is None else ()
+            return Standing(state="unknown", could_be=alike) if alike else Standing(state="not_there")
+
+    async def _with_all_parts(self, handle: str, parts: Sequence[str]) -> str:
+        """The handle with the later parts too, where it came from the address of the first one. Only answers with the
+        very words of the thread belong to it."""
+        ids = _ids(handle)
+        if len(ids) >= len(parts) or not await self._is_own(handle):
+            return handle
+        under = await self._own_under(ids[0]) or []
+        for text in parts[len(ids) :]:
+            following = (
+                word(each, "id") for each in under
+                if word(each, "in_reply_to_id") == ids[-1] and _reads(each) == _bare(text)
+            )
+            found_one = next(following, None)
+            if found_one is None:
+                break
+            ids.append(found_one)
+        return f"{handle.rpartition('/')[0]}/{' '.join(ids)}"
+
     # --- Looking
 
     async def look(self, post: Post, key: str, notes: Notes, handle: str | None, since: datetime) -> Standing:
@@ -328,16 +514,20 @@ class Mastodon:
         return Standing(
             state="unknown",
             could_be=_alike(post, statuses, since),
-            reason="The last answer from the Mastodon server was lost, and it can no longer be asked for.",
+            reason=_LOST,
         )
 
-    async def _own_posts(self) -> tuple[str, list[object]]:
-        """How handles of this account begin, and its last 40 posts with media."""
+    async def _own_posts(self, *, only_media: bool = True) -> tuple[str, list[object]]:
+        """How handles of this account begin, and its last 40 posts: those with media, or all but answers to others."""
         number, name = await self._account()
         answer = await self._signed(
             "GET",
             f"/api/v1/accounts/{number}/statuses",
-            params={"limit": "40", "only_media": "true", "exclude_reblogs": "true"},
+            params={
+                "limit": str(_MOST_LISTED),
+                "only_media" if only_media else "exclude_replies": "true",
+                "exclude_reblogs": "true",
+            },
         )
         if answer.status != 200 or not isinstance(answer.data, list):
             raise self._web.unreadable()
@@ -347,17 +537,29 @@ class Mastodon:
         if not await self._is_own(handle):
             # Another account or another server may not see this post, which does not mean that it is gone.
             return Standing(state="unknown", reason=_OTHER_ACCOUNT)
-        status = await self._status(handle)
-        return Standing(state="not_there") if status is None else _standing(handle, status)
+        statuses = await self._statuses(handle)
+        left = [status for status in statuses if status is not None]
+        if not left:
+            return Standing(state="not_there")
+        if len(left) < len(statuses):
+            are = "is" if len(left) == 1 else "are"
+            sentence = f"Only {len(left)} of the {len(statuses)} posts of this thread {are} still on Mastodon."
+            return Standing(state="unknown", reason=sentence)
+        return _standing(handle, left[0])
 
     async def _is_own(self, handle: str) -> bool:
         return handle.rpartition("/")[0].lower() == _prefix((await self._account())[1]).lower()
 
+    async def _statuses(self, handle: str) -> list[object]:
+        """Every post that a handle names, as `_status` gives it."""
+        start = handle.rpartition("/")[0]
+        return [await self._status(f"{start}/{number}") for number in _ids(handle)]
+
     async def _status(self, handle: str) -> object:
-        """A post as the server describes it, or None when this account sees none."""
+        """A post as the server describes it, or None when this account sees none. Of a thread it is the first one."""
         if handle.split("/")[0] != self._connected():
             return None  # the number could be somebody else's post here
-        answer = await self._signed("GET", f"/api/v1/statuses/{handle.rpartition('/')[2]}")
+        answer = await self._signed("GET", f"/api/v1/statuses/{_ids(handle)[0]}")
         if answer.status == 404:
             return None
         if answer.status != 200 or word(answer.data, "id") is None:
@@ -376,22 +578,33 @@ class Mastodon:
     async def remove(self, handle: str) -> Standing:
         if not await self._is_own(handle):
             return Standing(state="unknown", reason=_OTHER_ACCOUNT)
-        number = handle.rpartition("/")[2]
-        answer = await self._signed("DELETE", f"/api/v1/statuses/{number}", params={"delete_media": "true"})
-        if answer.status not in (200, 404):
-            raise self._web.unreadable()
+        for number in reversed(_ids(handle)):  # the last part first, so that none is left under one that is gone
+            await self._delete(number)
         standing = await self._where_it_stands(handle)
         if standing.state == "not_there":
             return Standing(state="removed")
+        if standing.state == "unknown":
+            return standing
         return standing.model_copy(update={"reason": "The Mastodon server still has the post."})
 
+    async def _delete(self, number: str) -> None:
+        answer = await self._signed("DELETE", f"/api/v1/statuses/{number}", params={"delete_media": "true"})
+        if answer.status not in (200, 404):
+            raise self._web.unreadable()
+
     async def numbers(self, handle: str) -> Numbers:
-        status = await self._status(handle)
+        """Likes and shares are those of a thread's first post, since one person can like every part. Comments are those
+        under all of its parts."""
+        first, *later = await self._statuses(handle)
+        answers = [whole(status, "replies_count") for status in (first, *later)]
+        # The server counts a part as an answer to the one before, unless it is a direct one.
+        own = sum(word(status, "visibility") in ("public", "unlisted") for status in later)
+        known = [count for count in answers if count is not None]
         return Numbers(
             read_at=self._clock(),
-            likes=whole(status, "favourites_count"),
-            comments=whole(status, "replies_count"),
-            shares=whole(status, "reblogs_count"),
+            likes=whole(first, "favourites_count"),
+            comments=max(0, sum(known) - own) if len(known) == len(answers) else None,
+            shares=whole(first, "reblogs_count"),
         )
 
     async def there_since(self, handle: str) -> datetime | None:
@@ -406,19 +619,26 @@ class Mastodon:
     async def comments(self, handle: str) -> tuple[Comment, ...]:
         if not await self._is_own(handle):
             raise Trouble(_OTHER_ACCOUNT)
-        post = handle.rpartition("/")[2]
-        answer = await self._signed("GET", f"/api/v1/statuses/{post}/context")
-        if answer.status == 404:
+        posts = _ids(handle)
+        under = await self._under(posts[0])
+        if under is None:
             raise Trouble("The Mastodon server no longer has this post.")
-        under = found(answer.data, "descendants")
-        if answer.status != 200 or not isinstance(under, list):
-            raise self._web.unreadable()
         number, name = await self._account()
-        said = [self._comment(status, post, number, name) for status in under]
+        said = [self._comment(status, posts, number, name) for status in under if word(status, "id") not in posts]
         said.sort(key=lambda one: one.written_at or datetime.min.replace(tzinfo=UTC))
         return tuple(said[-_MOST_COMMENTS:])
 
-    def _comment(self, status: object, post: str, own_number: str, own_name: str) -> Comment:
+    async def _under(self, number: str) -> list[object] | None:
+        """Every answer under a post, and those under them. None when the post is gone."""
+        answer = await self._signed("GET", f"/api/v1/statuses/{number}/context")
+        if answer.status == 404:
+            return None
+        under = found(answer.data, "descendants")
+        if answer.status != 200 or not isinstance(under, list):
+            raise self._web.unreadable()
+        return under
+
+    def _comment(self, status: object, posts: Sequence[str], own_number: str, own_name: str) -> Comment:
         number, author = word(status, "id"), word(status, "account", "acct")
         content = found(status, "content")
         if number is None or author is None or not isinstance(content, str):
@@ -439,7 +659,7 @@ class Mastodon:
         parent = word(status, "in_reply_to_id")
         return Comment(
             comment_id=number,
-            answers=None if parent == post else parent,
+            answers=None if parent in posts else parent,
             author=f"@{author}"[:300],
             text=text[:10_000],
             is_ours=is_ours,
@@ -457,7 +677,7 @@ class Mastodon:
         if not await self._is_own(handle):
             raise Trouble(_OTHER_ACCOUNT)
         target = await self._answered(comment_id)
-        original = await self._answered(handle.rpartition("/")[2])
+        original = await self._answered(_ids(handle)[0])
         seen = [word(status, "visibility") or "" for status in (target, original)]
         if any(each not in _WIDTH for each in seen):
             raise self._web.unreadable()
@@ -567,7 +787,7 @@ async def _honest(notes: Notes) -> AsyncIterator[None]:
         yield
     except PlaceBroken as broken:
         kept = await notes.read()
-        broken.may_have_sent = bool(kept.get("sent") or kept.get("post"))
+        broken.may_have_sent = bool(kept.get("sent") or kept.get("post") or kept.get(part_note(1)))
         raise
 
 
@@ -587,10 +807,48 @@ def _prefix(name: str) -> str:
     return f"{host}/@{user}"
 
 
+def _ids(handle: str) -> list[str]:
+    """The numbers of the posts that a handle names: one, or all of a thread in order."""
+    return handle.rpartition("/")[2].split() or [""]
+
+
+def _tried(kept: Mapping[str, str], number: int) -> datetime | None:
+    """When this part of a thread was first sent, if no answer to it was ever noted."""
+    of, _, at = kept.get("sent", "").partition(" ")
+    return datetime.fromisoformat(at) if of == str(number) else None
+
+
+def _known_by(key: str) -> dict[str, str]:
+    """The key is hashed, because it can say things about this installation."""
+    return {"Idempotency-Key": hashlib.sha256(key.encode()).hexdigest()}
+
+
+def _said(post: Post | Words, text: str) -> dict[str, str | list[str]]:
+    return {
+        "status": text,
+        "visibility": _VISIBILITY[post.who_can_see],
+        "language": re.split("[-_]", post.language)[0].lower(),
+    }
+
+
+def _too_long(what: str, text: str, limits: object) -> list[str]:
+    most = whole(limits, "statuses", "max_characters") or 0
+    reserved = whole(limits, "statuses", "characters_reserved_per_url")
+    length = characters(text) if reserved is None else characters(text, reserved)
+    if length <= most:
+        return []
+    return [f"{what} is {length:,} characters long as this Mastodon server counts it; it allows {most:,}."]
+
+
+def _names_someone(who_can_see: WhoCanSee, *texts: str) -> list[str]:
+    if who_can_see == "everyone" or not any(map(may_name_someone, texts)):
+        return []
+    return ["The text may name someone with @, and Mastodon could send it to them."]
+
+
 def _text(post: Post) -> str:
     tags = dict.fromkeys(tag for tag in map(hashtag, post.tags) if tag is not None)
-    # Mastodon has no label for this, so the text says it.
-    label = "Made with AI." if post.made_with_ai else ""
+    label = _AI_LABEL if post.made_with_ai else ""
     return paragraphs(post.title, post.text, " ".join(tags), label, post.credits)
 
 
@@ -602,9 +860,32 @@ def _standing(handle: str, status: object) -> Standing:
     return Standing(
         state="live",
         handle=handle,
-        address=word(status, "url") or word(status, "uri"),
+        address=_address(status),
         who_can_see=_WHO.get(word(status, "visibility") or ""),
     )
+
+
+def _address(status: object) -> str | None:
+    return word(status, "url") or word(status, "uri")
+
+
+def _made_since(status: object, since: datetime | None) -> bool:
+    """Also true when one of the two times is not known."""
+    try:
+        when = datetime.fromisoformat(word(status, "created_at") or "")
+    except ValueError:
+        return True
+    return since is None or when >= since - timedelta(minutes=5)  # clocks can differ a little
+
+
+def _reads(status: object) -> str:
+    return _bare(plain(word(status, "content") or ""))
+
+
+def _bare(text: str) -> str:
+    """A text without what a server changes when it writes one out: spaces, and the server in the name of somebody."""
+    named = re.sub(r"(@\w+(?:[.-]+\w+)*)@\w+(?:[.-]+\w+)*", r"\1", unicodedata.normalize("NFC", text))
+    return "".join(named.split()).casefold()
 
 
 def _alike(post: Post, statuses: list[object], since: datetime | None) -> tuple[str, ...]:
@@ -613,13 +894,7 @@ def _alike(post: Post, statuses: list[object], since: datetime | None) -> tuple[
     title = " ".join(post.title.split())
     for status in statuses:
         words = " ".join(unescape(re.sub(r"<[^>]*>", " ", word(status, "content") or "")).split())
-        address = word(status, "url") or word(status, "uri")
-        if address is None or not words.startswith(title):
-            continue
-        try:
-            when = datetime.fromisoformat(word(status, "created_at") or "")
-        except ValueError:
-            when = None
-        if since is None or when is None or when >= since - timedelta(minutes=5):  # clocks can differ a little
+        address = _address(status)
+        if address is not None and words.startswith(title) and _made_since(status, since):
             addresses.append(address)
     return tuple(addresses[:5])

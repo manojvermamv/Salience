@@ -6,11 +6,11 @@ import os
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 
-from salience.posting.contracts import Post
+from salience.posting.contracts import Anything, Post, Words
 from salience.posting.places import BUILT_IN
 from salience.posting.places.mastodon import Mastodon
 from salience.posting.places.own_page import OwnPage
@@ -116,7 +116,8 @@ class YouTubeCase(Case):
 
 class MastodonCase(Case):
     def __init__(self, folder: Path) -> None:
-        self.post: Post = a_post(folder, size=500)
+        self.post: Anything = a_post(folder, size=500)
+        self.words = make_words("Bees dance.", "They tell the way.\n\nIt is far.", "The others follow.")
         self.service = MastodonStandIn()
         self.service.__enter__()
         self.service.looks_until_ready = 1
@@ -145,7 +146,19 @@ class MastodonCase(Case):
         self.service.down = True
 
     async def look_alike(self) -> str:
-        return f"https://sky.example/@skyfacts/{self.service.add_post(self.post.title)}"
+        text = self.post.parts[0] if isinstance(self.post, Words) else self.post.title
+        return f"https://sky.example/@skyfacts/{self.service.add_post(text)}"
+
+    async def meets(self, call: int, what: Literal["lost", "refused"]) -> None:
+        self.service.meets[self.service.calls_to_post + call] = what
+
+    async def thread(self) -> list[str]:
+        by_parent = {post.get("in_reply_to_id"): number for number, post in self.service.posts.items()}
+        texts, at = [], by_parent.get(None)
+        while at is not None:
+            texts.append(self.service.texts[at])
+            at = by_parent.get(at)
+        return texts
 
     async def other_account(self) -> None:
         self.service.username = "somebody"
