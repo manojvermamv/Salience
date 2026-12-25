@@ -243,7 +243,13 @@ function drawHome() {
   document.querySelector(".needs").hidden = !needs.length;
   document.querySelector(".now").hidden = !now.length;
   document.querySelector(".start").hidden = !mayDo();
-  fillEach($("needs"), needs, needCard);
+  // What waits for an answer is always there. Of what only stopped, the newest is enough at first.
+  const asks = needs.filter((one) => one.kind === "request" || one.kind === "post"), stopped = needs.filter((one) => !asks.includes(one)).reverse();
+  const older = stopped.slice(STOPPED_AT_FIRST);
+  fillEach($("needs"), [...asks, ...stopped.slice(0, STOPPED_AT_FIRST)], needCard);
+  fillEach($("needs-older"), older, needCard);
+  $("older").hidden = !older.length;
+  $("older").querySelector("summary").textContent = `${older.length} more that stopped`;
   fillEach($("now"), now, nowCard);
   fillEach($("planned"), planned, (one) => (one.kind === "post" ? plannedPost(one) : series(one)), "Nothing is planned.");
   fillEach($("done"), done.filter((one) => one.video_sha256), tile, "Your finished videos will be here.");
@@ -253,6 +259,7 @@ function drawHome() {
   $("more").hidden = !home.more_done;
 }
 
+const STOPPED_AT_FIRST = 2;
 const ASKS = { evidence: "Check the facts", create: "Look at the plan", publish: "Look at it before it is posted" };
 
 function needCard(item) {
@@ -363,20 +370,23 @@ async function drawChoices() {
   $("then").replaceChildren(
     h("option", { value: "" }, "Show it to me here"),
     h("option", { value: "ask" }, "Ask me at each step"),
-    ...places.map((place) => h("option", { value: `post:${place.place_id}` }, `Ask me, then post it to ${inside(place.name)}`)),
+    ...places.flatMap((place) => [
+      h("option", { value: `post:${place.place_id}` }, `Ask me, then post it to ${inside(place.name)}`),
+      h("option", { value: `each:${place.place_id}` }, `Ask me at each step, then post it to ${inside(place.name)}`),
+    ]),
   );
   if ([...$("then").options].some((one) => one.value === chosen)) $("then").value = chosen;
 }
 
 function drawForm() {
-  $("post-at-row").hidden = !$("then").value.startsWith("post:");
+  $("post-at-row").hidden = !$("then").value.includes(":");
   form.querySelector("button[type=submit]").textContent = $("regular").open ? "Plan these videos" : "Make this video";
 }
 
 form.addEventListener("submit", (event) => {
   event.preventDefault();
-  const then = $("then").value, isRegular = $("regular").open, isPosted = then.startsWith("post:");
-  const order = { about: $("about").value, seconds: Number($("seconds").value), ask_first: then === "ask" };
+  const then = $("then").value, isRegular = $("regular").open, isPosted = then.includes(":");
+  const order = { about: $("about").value, seconds: Number($("seconds").value), ask_first: then === "ask" || then.startsWith("each:") };
   if (isPosted) order.post_to = then.slice(5);
   if (isPosted && $("post-at").value) Object.assign(order, { post_at: $("post-at").value, time_zone: ZONE });
   if (isRegular) order.every = $("every").value;

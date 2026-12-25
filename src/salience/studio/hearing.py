@@ -306,7 +306,7 @@ def _way_back(table: Sequence[Sequence[int]], one: Sequence[str], other: Sequenc
 def spoken_words(text: str) -> list[str]:
     """The words of a text as they are compared: "$5", "5 dollars" and "five dollars" are the same, and
     so are "2026" and "twenty twenty six". A date is one word, however it is said."""
-    text = with_years(text)
+    text = with_years(_NUMBERED.sub(_in_figures, text))
     words: list[str] = []
     at = 0
     for date in dates(text):
@@ -314,6 +314,17 @@ def spoken_words(text: str) -> list[str]:
         words += [*_words_of(text[at : date.start]), _DATE_SIGN.join(str(part) for part in parts if part is not None)]
         at = date.end
     return [*words, *_words_of(text[at:])]
+
+
+# "Artemis II" is said, and written down by a transcriber, as "Artemis 2". A single letter can be anything.
+_NUMBERED = re.compile(r"\b([A-Z][\w’'-]*\s)(X{0,3}(?:IX|IV|V?I{2,3}|VI|V|I)?)\b(?<=[IVX]{2})")
+_ROMAN = {"I": 1, "V": 5, "X": 10}
+
+
+def _in_figures(match: re.Match[str]) -> str:
+    values = [_ROMAN[letter] for letter in match[2]]
+    after = [*values[1:], 0]
+    return f"{match[1]}{sum(-one if one < other else one for one, other in zip(values, after, strict=True))}"
 
 
 def _words_of(text: str) -> list[str]:

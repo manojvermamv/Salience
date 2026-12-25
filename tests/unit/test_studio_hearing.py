@@ -39,6 +39,19 @@ def test_the_same_words_in_another_spelling(one: str, other: str) -> None:
     assert difference(one, other) == 0
 
 
+@pytest.mark.parametrize(
+    ("line", "heard", "is_same"),
+    [
+        ("NASA launched the Artemis II mission.", "NASA launched the Artemis 2 mission.", True),
+        ("Apollo XVII and Louis XIV", "Apollo 17 and Louis 14", True),
+        ("NASA launched the Artemis III mission.", "NASA launched the Artemis 2 mission.", False),
+        ("Malcolm X spoke.", "Malcolm 10 spoke.", False),  # one letter can be anything
+    ],
+)
+def test_a_roman_number_behind_a_name_is_that_number(line: str, heard: str, is_same: bool) -> None:
+    assert (spoken_words(line) == spoken_words(heard)) is is_same
+
+
 def test_how_much_differs() -> None:
     script = "the robot arm learned to weld in forty hours"
     assert difference(script, "the robot arm learned to weld in fourteen hours") == pytest.approx(1 / 9)
