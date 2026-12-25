@@ -9047,7 +9047,7 @@ def _v14_lock_over_base_only_head(tmp_path, monkeypatch):
     from salience.cycles import publication_recovery_compatibility as compatibility
 
     lock, _, route = _write_v2_route_lock(
-        tmp_path, monkeypatch, migration_head="0067_base_contract", migration_ceiling=72,
+        tmp_path, monkeypatch, migration_head="0067_base_contract", migration_ceiling=73,
     )
     assert any(item.path == "migrations/versions/0073_base_talk.py" for item in lock.pin.source_files)
     assert lock.production.rollback_verifier_abi == compatibility.ROLLBACK_VERIFIER_ABI_V14
