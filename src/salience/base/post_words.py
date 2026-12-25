@@ -108,7 +108,7 @@ class Verdict:
 
 _MAY_BE_THERE: tuple[State, ...] = ("sending", "delivered", "live", "unknown", "removing")
 _GOING_ON: tuple[State, ...] = ("planned", "sending", "delivered", "removing")
-TRY_AGAIN = "Resume the cycle to try again, or end it."
+TRY_AGAIN = "Let it go on to try again, or end it."
 
 
 def verdict(posts: CyclePosts) -> Verdict:
@@ -119,7 +119,7 @@ def verdict(posts: CyclePosts) -> Verdict:
     held = [row for row in posts.rows if row.held]
     if held:
         reasons = " ".join(row.reason or f"The video was not sent to {posts.name(row)}." for row in held)
-        return Verdict("held", f"{reasons} Resuming the cycle gives it the next one; ending the cycle drops it.", True)
+        return Verdict("held", f"{reasons} Letting it go on gives it the next one; ending it drops it.", True)
     going_on = [row for row in posts.rows if row.state in _GOING_ON]
     if going_on:
         return Verdict("wait", " ".join(doing(posts, row) for row in going_on))

@@ -232,8 +232,7 @@ class FilmsHere:
         return any(take.state == "refused" and is_a_doubt(take.checks, take.reason) for take in mine)
 
     def _is_of_another_eye(self, take: Take) -> bool:
-        is_in_doubt = take.state == "refused" and is_a_doubt(take.checks, take.reason)
-        return is_in_doubt and looked_at_by(self._step, self._video) not in take.checks
+        return has_doubt(take) and looked_at_by(self._step, self._video) not in take.checks
 
     def _is_of_an_older_try(self, take: Take) -> bool:
         """Whether a person had the same shot made again since. `take` is one of this shot."""

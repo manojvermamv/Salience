@@ -196,7 +196,7 @@ async def test_a_stop_takes_back_what_was_allowed_in_the_same_step_and_a_start_d
     (kept,) = await PostgresPermissions(URL).of_goal(goal.goal_id)
     assert kept.taken_back_at is not None
     kinds = [entry.kind for entry in await PostgresRecord(URL).entries(goal.spec.workspace_id)]
-    assert sorted(kinds) == ["permission", "permission", "stop"]
+    assert sorted(kinds) == ["permission", "permission", "start", "stop"]
 
 
 async def ask(goal: Goal, cycle: Cycle) -> str:

@@ -647,7 +647,7 @@ async def test_concurrent_starts_respect_max_cycles(seeded) -> None:
     )
     assert sum(isinstance(r, CycleLimitReached) for r in results) == 1
     assert len(await store.list_cycles(goal.goal_id)) == 1
-    with pytest.raises(CycleLimitReached, match="This goal has used all its cycles."):
+    with pytest.raises(CycleLimitReached, match="This goal has made all that it was to make."):
         await store.create_cycle(goal.goal_id, [])
 
 

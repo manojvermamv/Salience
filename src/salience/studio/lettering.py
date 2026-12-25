@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal
 
 from salience.studio.bench import Step, Trouble
-from salience.studio.contracts import Check, TitleCard, TitlesOrder
+from salience.studio.contracts import Check, GraphicWords, TitleCard, TitlesOrder
 from salience.studio.edit.captions import Cue
 from salience.studio.edit.editlist import Frame, Lettering
 from salience.studio.edit.ffmpeg import Media
@@ -19,6 +20,7 @@ from salience.studio.search import shortened
 
 DRAWN = "lettering_is_drawn"  # the name of the check
 _HEADLINE_MS = 2500
+_FLICKER_MS = 300  # lettering that is there for so short a time only seems to blink
 _CARDS_AT_ONCE = 100
 _WIDTH = 270  # of the small pictures in which lettering is looked for
 # How much a picture may change, of 255, when its lettering is laid over it once more. With the Mac's captions over five
@@ -36,15 +38,53 @@ class Shown:
     role: Literal["caption", "headline"] = "caption"
 
 
+@dataclass(frozen=True)
+class Graphic:
+    """A stretch of the video in which a graphic is seen, and what stands on it."""
+
+    start_ms: int
+    end_ms: int
+    words: GraphicWords
+
+
+def not_said_twice(captions: Sequence[Cue], graphics: Sequence[Graphic]) -> tuple[Cue, ...]:
+    """The captions without those over a graphic on which the same words stand already. A caption that runs over a cut
+    keeps its part beside the graphic, unless that would only flicker."""
+    left = list(captions)
+    for graphic in graphics:
+        there = _plain(f"{graphic.words.source} {graphic.words.text}")
+        kept: list[Cue] = []
+        for cue in left:
+            is_over = cue.start_ms < graphic.end_ms and graphic.start_ms < cue.end_ms
+            if not is_over or f" {_plain(cue.text)} " not in f" {there} ":
+                kept.append(cue)
+                continue
+            parts = (replace(cue, end_ms=graphic.start_ms), replace(cue, start_ms=graphic.end_ms))
+            kept += [part for part in parts if part.end_ms - part.start_ms >= _FLICKER_MS]
+        left = kept
+    return tuple(left)
+
+
+def _plain(text: str) -> str:
+    return " ".join(re.findall(r"\w+", text.casefold()))
+
+
 async def letter(
-    step: Step, video: Production, captions: Sequence[Cue], frame: Frame, folder: Path
+    step: Step,
+    video: Production,
+    captions: Sequence[Cue],
+    frame: Frame,
+    folder: Path,
+    graphics: Sequence[Graphic] = (),
 ) -> tuple[Shown, ...]:
-    """The headline and every caption as a picture. One in which nothing is drawn is refused."""
+    """The headline and every caption as a picture. One in which nothing is drawn is refused. A graphic says itself what
+    it is about, so no headline stands over one, and no caption that would repeat it."""
     shown: list[tuple[TitleCard, int, int]] = [
-        (TitleCard(text=cue.text, role="caption"), cue.start_ms, cue.end_ms) for cue in captions
+        (TitleCard(text=cue.text, role="caption"), cue.start_ms, cue.end_ms)
+        for cue in not_said_twice(captions, graphics)
     ]
-    if video.headline:
-        end = min(_HEADLINE_MS, video.intent.duration_seconds * 1000)
+    end = min(_HEADLINE_MS, video.intent.duration_seconds * 1000, *(graphic.start_ms for graphic in graphics))
+    if video.headline and end >= _FLICKER_MS:
         shown.insert(0, (TitleCard(text=video.headline, role="headline"), 0, end))
     cards = list(dict.fromkeys(card for card, _, _ in shown))
     made: dict[TitleCard, Path] = {}
@@ -82,6 +122,8 @@ async def drawn_in(step: Step, path: Path, shown: Sequence[Shown], folder: Path)
         step.pulse.moved()
     if missing:
         says = f"This lettering is not in the picture when it should be: {', '.join(missing)}."
+    elif not shown:
+        says = "No lettering lies over the pictures, since the graphics show the words themselves."
     else:
         says = f"Lettering was measured in the picture in the middle of its time, for each of {len(shown)} pieces."
     status = "fail" if missing else "pass"

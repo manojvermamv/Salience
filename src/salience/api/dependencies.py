@@ -148,7 +148,7 @@ class ControlContentBrief:
 
 
 # A research run recorded before runs listed their claim ids cannot give a checked brief.
-PRE_UPDATE_RESEARCH = "This cycle's research ran before an update; end the cycle and start a new one."
+PRE_UPDATE_RESEARCH = "Its research ran before an update; end it and start a new one."
 
 
 def research_claim_ids(output: Mapping[str, object]) -> list[str] | None:
@@ -782,8 +782,9 @@ class InMemoryControlPlane:
     ) -> ControlContentProgram:
         if workspace_id not in self._workspaces:
             raise KeyError(workspace_id)
+        existing = self._content_programs.get((workspace_id, slug))
         program = ControlContentProgram(
-            content_program_id=str(uuid4()),
+            content_program_id=existing.content_program_id if existing is not None else str(uuid4()),
             workspace_id=workspace_id,
             slug=slug,
             name=name,

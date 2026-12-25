@@ -330,7 +330,7 @@ LEFT_OUT_LINE = (
 def _client_with_left_out_sources() -> FakeClient:
     client = FakeClient()
     client.timeline = [
-        sdk.TimelineEntry(at="t0", kind="cycle_started", summary="A new cycle started."),
+        sdk.TimelineEntry(at="t0", kind="cycle_started", summary="It was started."),
         sdk.TimelineEntry(at="t1", kind="stage_finished", summary=LEFT_OUT_LINE, detail=HOSTILE_DETAIL),
     ]
     return client

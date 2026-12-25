@@ -249,7 +249,7 @@ def test_the_months_limit_has_to_cover_a_whole_cycle() -> None:
     assert ask(month_limit_micros=20_000_000, month_committed_micros=18_000_000) is None
     assert ask(month_limit_micros=20_000_000, month_committed_micros=18_000_001) == Skipped(
         "month_limit",
-        "This month's limit is $20.00 and $18.000001 of it is spent or set aside. That does not cover another cycle, "
+        "This month's limit is $20.00 and $18.000001 of it is spent or set aside. That does not cover another one, "
         "which may cost up to $2.00, so none was started. The timetable goes on by itself next month.",
     )
 
@@ -258,8 +258,8 @@ def test_the_months_limit_has_to_cover_a_whole_cycle() -> None:
 def test_a_months_limit_that_never_covers_a_cycle_is_said_to_need_a_change(committed: int) -> None:
     assert ask(month_limit_micros=1_000_000, month_committed_micros=committed) == Skipped(
         "limit_too_low",
-        "This month's limit is $1.00, but one cycle may cost up to $2.00, so no cycle can ever start. "
-        "Raise the goal's limit for a month, or lower what one cycle may cost.",
+        "This month's limit is $1.00, but one may cost up to $2.00, so none can ever start. "
+        "Raise the goal's limit for a month, or lower what one may cost.",
     )
     skipped = ask(month_limit_micros=2_000_000, month_committed_micros=1)
     assert skipped is not None
@@ -270,7 +270,7 @@ def test_a_start_that_is_more_than_an_hour_late_is_left_out() -> None:
     assert ask(late=timedelta(hours=1)) is None
     assert ask(late=timedelta(hours=1, seconds=1)) == Skipped(
         "late",
-        "The time for this cycle passed more than an hour ago, so it was not started. Nothing was running at that time, "
+        "The time for this one passed more than an hour ago, so it was not started. Nothing was running at that time, "
         "for example because the computer was asleep or off.",
     )
 
@@ -300,17 +300,17 @@ def test_a_cycle_that_costs_nothing_is_always_covered() -> None:
 @pytest.mark.parametrize(
     ("changes", "reason", "sentence"),
     [
-        ({"stopped": True}, "stopped", "This goal is stopped, so no cycle was started."),
-        ({"paused": True}, "paused", "This goal's timetable is paused, so no cycle was started."),
+        ({"stopped": True}, "stopped", "This goal is stopped, so none was started."),
+        ({"paused": True}, "paused", "This goal's timetable is paused, so none was started."),
         (
             {"unfinished": 1},
             "unfinished",
-            "An earlier cycle of this goal is not finished, so no new one was started.",
+            "An earlier one is not finished, so no new one was started.",
         ),
         (
             {"unfinished": 3},
             "unfinished",
-            "3 earlier cycles of this goal are not finished, so no new one was started.",
+            "3 earlier ones are not finished, so no new one was started.",
         ),
     ],
 )

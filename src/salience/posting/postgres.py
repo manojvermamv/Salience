@@ -441,6 +441,7 @@ class PostgresLedger(_Postgres):
         change: Callable[[Row], Row],
         *,
         only_version: bool = False,
+        by: str = "owner",
     ) -> Row | None:
         def work(connection: Conn) -> Row | None:
             if only_version:
@@ -469,7 +470,7 @@ class PostgresLedger(_Postgres):
                     raise InTheWay
             changed = _write(connection, replace(change(row), under_way=False, loan=row.loan + 1, taken_until=None))
             if changed.state != row.state:
-                _tell_the_record(connection, changed, "owner")
+                _tell_the_record(connection, changed, by)
             return changed
 
         return await self._run(work)

@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Salience</title>
+<link rel="icon" type="image/svg+xml" href="/page/icon.svg">
+<link rel="stylesheet" href="/page/page.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the content</a>
+<header>
+  <div class="bar">
+    <a class="brand" href="#/"><img src="/page/icon.svg" alt="" width="28" height="28">Salience</a>
+    <p id="says" role="status"></p>
+    <button id="stop-all" class="danger" type="button" hidden>Stop everything</button>
+  </div>
+</header>
+<main id="main" tabindex="-1">
+  <noscript><p class="card">This page needs JavaScript. The same can be done in the terminal: <code>content base --help</code></p></noscript>
+  <div id="away" class="card alert" role="alert" hidden></div>
+
+  <div id="trouble"></div>
+
+  <section id="gate" class="card" hidden>
+    <h1>Open this page from the terminal</h1>
+    <p>So that nobody else can use it, this page opens only for whoever can type on this computer:</p>
+    <pre><code>content base open</code></pre>
+    <p>After that this browser stays signed in for 30 days, or until Salience is started again.</p>
+    <p id="gate-says" role="alert"></p>
+  </section>
+
+  <div id="home" hidden>
+    <h1 class="unseen">Your videos</h1>
+    <section class="needs" aria-labelledby="needs-title">
+      <h2 id="needs-title">Needs you</h2>
+      <div id="needs" class="list"></div>
+    </section>
+    <section class="now" aria-labelledby="now-title">
+      <h2 id="now-title">Being made now</h2>
+      <div id="now" class="list"></div>
+    </section>
+    <div class="side">
+    <section class="start" aria-labelledby="start-title">
+      <h2 id="start-title">New video</h2>
+      <form id="start" class="card">
+        <label for="about">What should it be about?</label>
+        <textarea id="about" name="about" rows="2" maxlength="160" placeholder="How bees find their way home" required></textarea>
+        <div class="pair">
+          <div>
+            <label for="seconds">How long?</label>
+            <select id="seconds" name="seconds">
+              <option value="15">15 seconds</option>
+              <option value="30" selected>30 seconds</option>
+              <option value="60">1 minute</option>
+              <option value="90">1 and a half minutes</option>
+            </select>
+          </div>
+          <div>
+            <label for="then">And then?</label>
+            <select id="then" name="then"></select>
+          </div>
+        </div>
+        <div id="post-at-row" hidden>
+          <label for="post-at">Post it at <span class="soft">(empty: at once after your yes)</span></label>
+          <input id="post-at" name="post_at" type="time">
+        </div>
+        <details id="regular">
+          <summary>Make one regularly</summary>
+          <div class="pair">
+            <div>
+              <label for="every">How often?</label>
+              <select id="every" name="every"></select>
+            </div>
+            <div>
+              <label for="at">At what time?</label>
+              <input id="at" name="at" type="time" value="09:00">
+            </div>
+          </div>
+        </details>
+        <div class="row">
+          <button class="main" type="submit">Make this video</button>
+          <p class="soft">It costs nothing, and nothing is posted without your yes.</p>
+        </div>
+      </form>
+    </section>
+    <section class="planned" aria-labelledby="planned-title">
+      <h2 id="planned-title">Planned</h2>
+      <div id="planned" class="list"></div>
+    </section>
+    </div>
+    <section class="done" aria-labelledby="done-title">
+      <h2 id="done-title">Done</h2>
+      <div id="done" class="tiles"></div>
+      <div class="ended" hidden><h3>Ended without a video</h3><div id="ended" class="list"></div></div>
+      <button id="more" type="button" hidden>Show more</button>
+    </section>
+    <p class="leave"><button id="leave" class="quiet" type="button">Sign out in this browser</button></p>
+  </div>
+
+  <div id="one" hidden></div>
+</main>
+<dialog id="dialog" aria-labelledby="dialog-title"></dialog>
+<div id="told" role="status"></div>
+<script src="/page/page.js"></script>
+</body>
+</html>

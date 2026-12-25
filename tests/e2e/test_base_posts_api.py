@@ -318,10 +318,10 @@ def test_a_post_that_is_sent_at_the_moment_of_the_cancel_is_not_called_cancelled
     sender = here.env.posting.sender
     cancel = sender.cancel
 
-    async def too_late(row_id: str) -> Any:
+    async def too_late(row_id: str, **more: Any) -> Any:
         here.env.clock.forward(hours=6)
         await sender.send_due()
-        return await cancel(row_id)
+        return await cancel(row_id, **more)
 
     sender.cancel = too_late  # type: ignore[method-assign]
     with pytest.raises(BaseApiError, match="is there already. Take it down instead"):

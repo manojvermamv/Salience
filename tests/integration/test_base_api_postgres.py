@@ -145,7 +145,7 @@ async def test_one_off_run_on_postgres(client: TestClient) -> None:
     goal_id = response.json()["goal"]["goal_id"]
     assert response.json()["goal"]["spec"]["max_cycles"] == 1
     again = client.post(f"/v1/base/goals/{goal_id}/cycles", headers=OWNER)
-    assert again.status_code == 422 and again.json()["detail"] == "This goal has used all its cycles."
+    assert again.status_code == 422 and again.json()["detail"] == "This goal has made all that it was to make."
     goals = client.get(f"/v1/base/goals?workspace_id={workspace.workspace_id}", headers=OWNER).json()
     assert [g["goal_id"] for g in goals] == [goal_id]
     cycles = client.get(f"/v1/base/goals/{goal_id}/cycles", headers=OWNER).json()

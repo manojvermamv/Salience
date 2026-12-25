@@ -31,7 +31,7 @@ from support.video_pipeline import BUDGET, OWNER, PUBLISH, SHOTS, WS, Env, build
 
 SPENDING: dict[str, Any] = {"max_cycle_spend_micros": 5_000_000, "creative_budget_id": BUDGET}
 NO_CLIP = {"state": "denied", "denial_reason": "No clip was good."}
-TURNED_DOWN = "This video was just turned down, so it is not changed. Start a new cycle for another one."
+TURNED_DOWN = "This video was just turned down, so it is not changed. Start a new one instead."
 
 
 class Failing(InMemoryBaseStore):
@@ -194,7 +194,7 @@ async def test_a_cycle_that_was_parked_while_starting_a_run_does_not_start_anoth
     cycle = await env.store.get_cycle(cycle.cycle_id)
     assert cycle.state == "held" and env.phases() == ["plan"]
     env.store.fails = lambda cycle: False  # type: ignore[attr-defined]
-    with pytest.raises(Conflict, match="has a run that still goes on. Resume the cycle"):
+    with pytest.raises(Conflict, match="has a run that still goes on. Let it go on"):
         await env.change(cycle, SetLook(pace="brisk"))
     # It goes on with that very run, which uses up no try.
     cycle = await env.orch.resume(cycle.cycle_id, OWNER)
@@ -228,7 +228,7 @@ async def test_a_run_that_was_booked_and_never_begun_begins_when_the_cycle_is_re
     env, cycle = await booked_but_never_begun(phase)
     jobs = len(env.pipeline._creative_runs)
     assert (await env.panic.status(WS)).working[0].sentence == (
-        "Held: This cycle hit an internal error and was parked; resume it to go on with the run that it ordered."
+        "Held: There was an error inside this system, so this was put aside; resume it to go on with the run that it ordered."
     )
     await env.orch.resume(cycle.cycle_id, OWNER)
     cycle = await env.go_on(cycle)

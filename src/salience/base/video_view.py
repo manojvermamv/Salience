@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from datetime import datetime
 from types import MappingProxyType
 from typing import Any
 
+from salience.base.claim_sentences import sources_say
+from salience.base.payloads import ClaimRecord
+from salience.base.plain import objection_to, without_commands
+from salience.intelligence.claims import checked_by_person, has_fallen
 from salience.studio.inspect import notes, why_not_ready
 from salience.studio.money import spent_micros
 from salience.studio.production import (
@@ -50,6 +55,8 @@ async def video_view(
                 "number": number,
                 **line.model_dump(mode="json", exclude={"chosen"}),
                 "chosen_take_id": line.chosen,
+                # What a person would answer for, when the video is held because of these words.
+                "objection": objection_to(video.doing, number),
                 "takes": _takes(video, line_part(line.line_id), takes),
             }
             for number, line in enumerate(video.lines, 1)
@@ -100,6 +107,42 @@ async def video_view(
             for one in changes
         ],
     }
+
+
+def for_buttons(view: dict[str, Any]) -> dict[str, Any]:
+    """The same view with its sentences without the terminal's commands."""
+    view["doing"] = without_commands(view["doing"])
+    if view["file"] is not None:
+        view["file"]["why_not"] = without_commands(view["file"]["why_not"] or "") or None
+        view["file"]["notes"] = [one for note in view["file"]["notes"] if (one := without_commands(note))]
+    for line in view["lines"]:
+        line["against"] = without_commands(line["objection"] or "") or None
+    for clip in view["may_be_taken"]:
+        clip["why"] = without_commands(clip["why"] or "")
+    return view
+
+
+def facts_of(video: Production, claims: Sequence[ClaimRecord], now: datetime) -> list[dict[str, Any]]:
+    """The claims that the lines rest on as they are now, in the order in which they are said."""
+    told: dict[str, list[int]] = {}
+    for number, line in enumerate(video.lines, 1):
+        for claim_id in line.claim_ids:
+            told.setdefault(claim_id, []).append(number)
+    known = {claim["claim_id"]: claim for claim in claims}
+    return [
+        {
+            "text": claim["text"],
+            "lines": lines,
+            "said_by": claim.get("said_by", ""),
+            "address": claim.get("address", ""),
+            "published": claim.get("published"),
+            "says": sources_say(claim, now) if "label" in claim else "This was not compared with other sources.",
+            "checked_by_person": checked_by_person(claim["reviewed_by"]),
+            "may_be_said": not has_fallen(claim["verification_status"], claim.get("label")),
+        }
+        for claim_id, lines in told.items()
+        if (claim := known.get(claim_id)) is not None
+    ]
 
 
 def _takes(video: Production, part: str, takes: Sequence[Take]) -> list[dict[str, Any]]:

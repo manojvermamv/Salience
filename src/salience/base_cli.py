@@ -1,4 +1,4 @@
-"""`content base ...`: drive the base contract by hand through the typed SDK client."""
+"""`content base ...`: run the base by hand through the typed SDK client."""
 
 from __future__ import annotations
 
@@ -8,10 +8,12 @@ import os
 import shlex
 import sys
 import unicodedata
+import webbrowser
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, NoReturn, get_args
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, TypeAdapter
 
@@ -20,9 +22,11 @@ from salience.intelligence.video_intent import VideoIntent
 from salience.sdk.base import (
     BaseApiError,
     BaseClient,
+    HomeView,
     PlaceView,
     PostedView,
     StatusView,
+    StopAllResult,
     StopAllView,
     ToolView,
     VideoChangedView,
@@ -30,14 +34,27 @@ from salience.sdk.base import (
     words_to_confirm,
 )
 from salience.sdk.saving import Saving
-from salience.studio.production import AcceptVideo, Change, ChooseTake, ConfirmWords, RedoShot, VideoSettings
+from salience.studio.production import AcceptVideo, Change, ChooseTake, ConfirmWords, RedoShot, SetLine, SetShot, VideoSettings
 
 MODES = list(get_args(Mode))
 APPROVAL_STATUSES = list(get_args(ApprovalStatus))
 GATES = list(get_args(Gate))
 DEFAULT_URL = "http://127.0.0.1:8000"
 Fail = Callable[[str], NoReturn]
-MISSING_TOKEN = "Set CONTROL_PLANE_TOKEN to the owner or reviewer token."
+MISSING_TOKEN = (
+    "Set CONTROL_PLANE_TOKEN to the owner or reviewer token. With the local stack: "
+    "export CONTROL_PLANE_TOKEN=$(cat ~/.local/share/salience/dev/token)"
+)
+FIRST = """\
+What to do first:
+  export CONTROL_PLANE_TOKEN=$(cat ~/.local/share/salience/dev/token)   the owner's token, with the local stack
+  content base open                         the page: everything below with a mouse, on this computer
+  content base make "how bees find home"    a video from a few words; it costs nothing and is posted nowhere
+  content base status                       what needs you, what is being made, planned and done
+  content base stop-all                     stop everything at once
+  content base mcp                          for an AI agent: the same actions, and its answers are only advice
+"""
+_LOCAL = ("127.0.0.1", "localhost")
 
 
 def _spec_flags(parser: argparse.ArgumentParser) -> None:
@@ -65,7 +82,20 @@ def _spec_flags(parser: argparse.ArgumentParser) -> None:
 
 def add_base_parser(parser: argparse.ArgumentParser) -> None:
     parser.set_defaults(base_parser=parser)
+    parser.epilog = FIRST
+    parser.formatter_class = argparse.RawDescriptionHelpFormatter
     commands = parser.add_subparsers(dest="base_command", required=True)
+
+    commands.add_parser("open", help="open the page in your browser, signed in")
+    make = commands.add_parser("make", help="make a video from a few words")
+    make.add_argument("about", help="what it should be about, 160 letters at most")
+    make.add_argument("--seconds", type=int, default=30, help="how long it should be, 10 to 180")
+    make.add_argument("--ask-first", action="store_true", help="look at the facts and the plan before it is made")
+    make.add_argument("--post-to", metavar="PLACE", help="post it there, such as own-page, after you said yes")
+    make.add_argument("--post-at", metavar="TIME", help="with --post-to: at the next such time, such as 18:00")
+    make.add_argument("--every", help="make one again and again: 1h to 720h, or 1d to 31d")
+    make.add_argument("--at", help="with days: the time of day, such as 09:00")
+    make.add_argument("--time-zone", help="of these times, such as Europe/Berlin")
 
     goal = commands.add_parser("goal")
     goal_commands = goal.add_subparsers(dest="goal_command", required=True)
@@ -139,10 +169,13 @@ def add_base_parser(parser: argparse.ArgumentParser) -> None:
     check.add_argument("--seq", type=int, help="the number of an entry that you noted, from the log or a notification")
     check.add_argument("--sha256", help="its hash")
 
-    stop_all = commands.add_parser("stop-all")
-    stop_all.add_argument("--workspace-id", required=True)
-    stop_all.add_argument("--reason", required=True)
-    commands.add_parser("status").add_argument("--workspace-id", required=True)
+    stop_all = commands.add_parser("stop-all", help="stop everything at once; what is posted stays")
+    stop_all.add_argument("--workspace-id", help="only this workspace, with its status")
+    stop_all.add_argument("--reason", default="Stopped from the command line")
+    status = commands.add_parser("status", help="what needs you, what is being made, planned and done")
+    status.add_argument("--workspace-id", help="all details of what still runs or spends in this workspace")
+    mcp = commands.add_parser("mcp", help="serve an AI agent over stdin and stdout (MCP). Its answers are advice, never your yes")
+    mcp.add_argument("--name", default="agent", help="what the agent is called in the timeline and the record")
     commands.add_parser("notifications")
     reviewer = commands.add_parser("reviewer")
     reviewer_commands = reviewer.add_subparsers(dest="reviewer_command", required=True)
@@ -201,6 +234,10 @@ def _video_commands(video: argparse.ArgumentParser) -> None:
     save.add_argument("--anyway", action="store_true", help="also when it did not pass its checks or is out of date")
     change = add("change", "make the changes in a file, all of them or none")
     change.add_argument("--changes-json", type=Path, required=True, help="a list of changes")
+    for name, what in (("set-line", "says"), ("set-shot", "shows")):
+        part = add(name, f"change what one {name.removeprefix('set-')} {what}")
+        part.add_argument("number", type=int, help="its number, from `video show`")
+        part.add_argument("text", help=f"what it {what} instead")
     redo = add("redo-shot", "have one shot made again; all the others stay as they are")
     redo.add_argument("shot", help="its number or its id")
     redo.add_argument("--note", default="", help="what should be different")
@@ -221,7 +258,7 @@ _SOURCE_DETAIL = ("topic_meaning", "judge_id", "left_out")
 _REORDERING = frozenset({"LRE", "RLE", "LRO", "RLO", "PDF", "LRI", "RLI", "FSI", "PDI"})
 
 
-_FROM_OUTSIDE = (VideoView, VideoChangedView, ToolView, PlaceView, StatusView, StopAllView)
+_FROM_OUTSIDE = (HomeView, StopAllResult, VideoView, VideoChangedView, ToolView, PlaceView, StatusView, StopAllView)
 
 
 def _plain(value: object) -> object:
@@ -235,7 +272,7 @@ def _plain(value: object) -> object:
             # Titles and authors of footage, and what a tool or a place says, come from outside.
             return _printable(reply)
         # A one-off run's reply holds its cycle; any other reply with a timeline is the cycle.
-        cycle = reply.get("cycle", reply)
+        cycle = reply.get("cycle") or reply
         for entry in cycle.get("timeline", ()):
             detail = entry["detail"]
             detail.update({key: _printable(detail[key]) for key in _SOURCE_DETAIL if key in detail})
@@ -337,6 +374,15 @@ def run_base_command(parsed: argparse.Namespace, client: BaseClient | None = Non
         if not token:
             fail(MISSING_TOKEN)
         client = BaseClient(os.environ.get("SALIENCE_CONTROL_URL", DEFAULT_URL), token)
+    if parsed.base_command == "mcp":
+        from salience.mcp.base_server import run_server
+
+        try:
+            client = BaseClient(client.base_url, client.token, parsed.name)
+        except ValueError as error:
+            fail(str(error))
+        run_server(client)
+        return None
     try:
         return _plain(_dispatch(parsed, client, fail))
     except BaseApiError as error:
@@ -352,8 +398,19 @@ def _dispatch(parsed: argparse.Namespace, client: BaseClient, fail: Fail) -> obj
         return client.run(_spec(parsed, fail))
     if command == "approvals":
         return client.list_approvals(parsed.status)
+    if command == "open":
+        return _open(client, fail)
+    if command == "make":
+        return client.start_video(
+            parsed.about, seconds=parsed.seconds, ask_first=parsed.ask_first, post_to=parsed.post_to,
+            post_at=parsed.post_at, every=parsed.every, at=parsed.at, time_zone=parsed.time_zone,
+        )
+    if command == "stop-all" and parsed.workspace_id is None:
+        return client.stop_everything(parsed.reason)
     if command == "stop-all":
         return client.stop_all(parsed.workspace_id, parsed.reason)
+    if command == "status" and parsed.workspace_id is None:
+        return client.home()
     if command == "status":
         return client.status(parsed.workspace_id)
     if command == "notifications":
@@ -440,6 +497,19 @@ def _dispatch(parsed: argparse.Namespace, client: BaseClient, fail: Fail) -> obj
     return client.add_reviewer(parsed.name, may_spend=parsed.may_spend, may_publish=parsed.may_publish)
 
 
+def _open(client: BaseClient, fail: Fail) -> object:
+    """Open the page with a code that works once and for a minute. The token itself never leaves this program."""
+    where = urlsplit(client.base_url)
+    if where.scheme != "http" or where.hostname not in _LOCAL:
+        fail("The page opens only on the computer on which the API runs, at http://127.0.0.1 or http://localhost")
+    page = f"http://{where.netloc}/"
+    # What stands after a # is sent to no server, so it gets into no log.
+    address = f"{page}#code={client.page_code()}"
+    if webbrowser.open(address):
+        return {"opened": page, "says": "The page is open in your browser. It stays signed in there for 30 days."}
+    return {"address": address, "says": "No browser could be opened. Open this address within a minute; it works once."}
+
+
 def _post(parsed: argparse.Namespace, client: BaseClient) -> object:
     sub, post_id = parsed.post_command, parsed.post_id
     if sub == "settle":
@@ -469,6 +539,8 @@ def _video(parsed: argparse.Namespace, client: BaseClient, fail: Fail) -> object
         changes = _changes(parsed.changes_json, fail)
         return _changed(client, client.get_video(production_id), changes)
     video = client.get_video(production_id)
+    if sub in ("set-line", "set-shot"):
+        return _changed(client, video, [_reworded(video, sub.removeprefix("set-"), parsed, fail)])
     if sub == "redo-shot":
         named = [shot["shot_id"] for shot in video.shots if parsed.shot in (shot["shot_id"], str(shot["number"]))]
         if not named:
@@ -481,6 +553,22 @@ def _video(parsed: argparse.Namespace, client: BaseClient, fail: Fail) -> object
     if sub == "confirm-words":
         return _changed(client, video, [*_confirmed(video, parsed, fail)])
     return video
+
+
+def _reworded(video: VideoView, part: str, parsed: argparse.Namespace, fail: Fail) -> SetLine | SetShot:
+    """A line that says something else, or a shot that shows something else."""
+    if not parsed.text.strip():
+        fail("say what it should be instead")
+    among = video.lines if part == "line" else video.shots
+    found = next((one for one in among if one["number"] == parsed.number), None)
+    if found is None:
+        fail(f"this video has no {part} {parsed.number}")
+    try:
+        if part == "line":
+            return SetLine(line_id=found["line_id"], text=parsed.text)
+        return SetShot(shot_id=found["shot_id"], wanted=parsed.text)
+    except ValueError:
+        fail(f"that is too long for a {part}")
 
 
 def _accepted(video: VideoView, parsed: argparse.Namespace, fail: Fail) -> AcceptVideo:

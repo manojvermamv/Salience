@@ -319,7 +319,7 @@ studio_line() {  # tools [why there are none]
   fi
   echo "studio: $tools"
   if [ -z "$(list_items "$1" | sed 's|.*/||' | grep -v '^mac-' || true)" ]; then
-    echo "studio: no footage, so it can make no shot; set SALIENCE_DEV_LIVE_STUDIO=1 to let it fetch real footage and music"
+    echo "studio: no footage and no pictures, so every shot is a graphic; set SALIENCE_DEV_LIVE_STUDIO=1 to let it fetch real ones"
   fi
 }
 
@@ -542,6 +542,7 @@ up() {
   running_studio_line
   places_line
   echo "token file: $TOKEN_FILE"
+  echo "the page: CONTROL_PLANE_TOKEN=\$(cat '$TOKEN_FILE') SALIENCE_CONTROL_URL=http://127.0.0.1:$API_PORT content base open"
 }
 
 down() {

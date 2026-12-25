@@ -86,5 +86,5 @@ def waits_for_money(most: int) -> str:
 def nobody_allowed(most: int) -> str:
     return (
         f"No person has allowed this video to cost up to {dollars(most)}, so nothing was started. "
-        "Resume the cycle to be asked."
+        "Let it go on to be asked."
     )

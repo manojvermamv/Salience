@@ -191,7 +191,7 @@ class PostgresPermissions(_Postgres):
         ).fetchone()
         return None if row is None else read_permission(row)
 
-    async def take_back(self, permission_id: str) -> Permission:
+    async def take_back(self, permission_id: str, *, who: str = "owner") -> Permission:
         def work(connection: Conn) -> Permission:
             permission = self._locked(connection, permission_id)
             if permission is None:
@@ -205,7 +205,7 @@ class PostgresPermissions(_Postgres):
             if permission.taken_back_at is None:
                 _terms_change(connection, permission)
                 spec = _lock_goal(connection, permission.goal_id)
-                note(connection, spec.workspace_id, of_permission(taken_back, "owner"))
+                note(connection, spec.workspace_id, of_permission(taken_back, who))
             return taken_back
 
         return await self._run(work)

@@ -13,17 +13,28 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import FileResponse, PlainTextResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from salience.api.routes.base import _advance_saved, _cycle_view, _errors, _id, _runtime, actor, owner_only
+from salience.api.routes.base import _advance_saved, _cycle_view, _errors, _id, _runtime, actor, owner_only, viewer
 from salience.base.contracts import Actor
+from salience.base.home import posts_of
 from salience.base.payloads import is_about_posts
 from salience.base.pictures import picture_size
 from salience.base.runtime import BaseRuntime
-from salience.base.store import NotFound
+from salience.base.store import NotFound, utcnow
 from salience.base.studio import Studio, ToolsUnavailable
-from salience.base.video_view import file_of, render_of, video_view
+from salience.base.video_view import facts_of, file_of, for_buttons, render_of, video_view
 from salience.studio.contracts import Sha256
 from salience.studio.files import HALF_WRITTEN, FileLost, FileTrouble
-from salience.studio.production import Change, ChangeRefused, Render
+from salience.studio.production import (
+    AcceptVideo,
+    Change,
+    ChangeRefused,
+    ChooseTake,
+    ConfirmCharacters,
+    ConfirmWords,
+    Production,
+    Render,
+    SettleUnknown,
+)
 from salience.studio.store import CannotRead
 
 router = APIRouter(prefix="/v1/base", tags=["base"])
@@ -35,6 +46,10 @@ NOT_ITS_FILE = "This video has no such file."
 NOT_A_PICTURE = "Send a picture as PNG, JPEG or WebP."
 _LARGEST_PICTURE = 20_000_000  # bytes
 TOO_LARGE = f"A picture can have {_LARGEST_PICTURE // 1_000_000} MB at most."
+
+# With these a person takes on themselves what a check could not say.
+_IN_PERSON = (AcceptVideo, ChooseTake, ConfirmCharacters, ConfirmWords, SettleUnknown)
+ONLY_IN_PERSON = "Only a person can answer for that, and no agent. Ask the owner to."
 
 logger = logging.getLogger("salience.api.videos")
 
@@ -93,15 +108,19 @@ async def list_tools(request: Request, _: Actor = Depends(actor)) -> list[dict[s
 @router.get("/videos/{production_id}")
 @_errors
 @_studio_errors
-async def get_video(production_id: str, request: Request, _: Actor = Depends(actor)) -> dict[str, Any]:
-    return await _view(_runtime(request), _studio(request), _id(production_id))
+async def get_video(
+    production_id: str, request: Request, commands: bool = True, _: Actor = Depends(actor)
+) -> dict[str, Any]:
+    """With `commands=false` its sentences come without the terminal's commands, for whoever has buttons for them."""
+    view = await _view(_runtime(request), _studio(request), _id(production_id))
+    return view if commands else for_buttons(view)
 
 
 @router.get("/videos/{production_id}/file")
 @_errors
 @_studio_errors
 async def get_file(
-    production_id: str, request: Request, sha256: Sha256 | None = None, _: Actor = Depends(actor)
+    production_id: str, request: Request, sha256: Sha256 | None = None, _: Actor = Depends(viewer)
 ) -> FileResponse:
     """The newest finished file, whether it passed its checks or not, or with `sha256` an earlier one or the file of a
     take, to look at before choosing, or the picture that is shown before it plays. Whether a file passed is in the video's own view."""
@@ -119,7 +138,7 @@ async def get_file(
 @_errors
 @_studio_errors
 async def get_captions(
-    production_id: str, request: Request, sha256: Sha256 | None = None, _: Actor = Depends(actor)
+    production_id: str, request: Request, sha256: Sha256 | None = None, _: Actor = Depends(viewer)
 ) -> Response:
     """Of the newest finished file, or of the one with this hash."""
     studio = _studio(request)
@@ -149,7 +168,20 @@ async def _render(studio: Studio, production_id: str, sha256: str | None) -> Ren
 
 
 async def _view(runtime: BaseRuntime, studio: Studio, production_id: str) -> dict[str, Any]:
-    return await video_view(studio.videos, production_id, await _pictures(runtime, studio, production_id))
+    view = await video_view(studio.videos, production_id, await _pictures(runtime, studio, production_id))
+    video, posts = await studio.videos.get(production_id), []
+    if video.cycle_id is not None:
+        cycle = await runtime.store.get_cycle(video.cycle_id)
+        posts = await posts_of(runtime, await runtime.store.get_goal(cycle.goal_id), cycle)
+    return view | {"facts": await _facts(runtime, video), "posts": posts}
+
+
+async def _facts(runtime: BaseRuntime, video: Production) -> list[dict[str, Any]]:
+    ids = list(dict.fromkeys(claim_id for line in video.lines for claim_id in line.claim_ids))
+    if runtime.evidence is None or not ids:
+        return []
+    claims = await runtime.evidence.claims_for(video.workspace_id, video.content_program_id, ids)
+    return facts_of(video, claims, utcnow())
 
 
 async def _pictures(runtime: BaseRuntime, studio: Studio, production_id: str) -> dict[str, str]:
@@ -179,6 +211,8 @@ async def change_video(
     production_id: str, body: ChangesRequest, request: Request, who: Actor = Depends(owner_only)
 ) -> dict[str, Any]:
     """Make all of these changes or none, and have the cycle plan the video again. Answers with both."""
+    if not who.is_person and any(isinstance(change, _IN_PERSON) for change in body.changes):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, ONLY_IN_PERSON)
     studio, runtime, production_id = _studio(request), _runtime(request), _id(production_id)
     changed = await runtime.orchestrator.change_video(
         production_id, who, expected_revision=body.expected_revision, changes=body.changes

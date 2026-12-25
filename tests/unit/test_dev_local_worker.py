@@ -389,7 +389,7 @@ def test_up_checks_and_builds_nothing_offline(tmp_path, offline):
 MAC_TOOLS = ["mac-voice", "mac-eye", "mac-ear", "mac-writer", "mac-titles", "mac-graphic", "mac-music"]
 FOOTAGE = ["wikimedia-footage", "nasa-footage", "free-pictures", "wikimedia-music"]
 FOOTAGE_OFF = (
-    "studio: no footage, so it can make no shot; set SALIENCE_DEV_LIVE_STUDIO=1 to let it fetch real footage and music\n"
+    "studio: no footage and no pictures, so every shot is a graphic; set SALIENCE_DEV_LIVE_STUDIO=1 to let it fetch real ones\n"
 )
 
 

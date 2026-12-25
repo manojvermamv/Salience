@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from itertools import combinations
@@ -13,6 +13,7 @@ from types import MappingProxyType
 
 from salience.studio.accepting import accepted, as_taken
 from salience.studio.bench import Held, Step, Trouble, clear_left_overs, within
+from salience.studio.clips import origin_of
 from salience.studio.contracts import Check, TitleCard, TitlesOrder, Tool
 from salience.studio.edit.captions import Cue, SpokenPiece, cues, webvtt
 from salience.studio.edit.editlist import CutShot, EditList, Frame, Lettering, Music, Speech, frame_for
@@ -22,7 +23,7 @@ from salience.studio.edit.shots import file_sha256
 from salience.studio.eyes import forget_old_answers
 from salience.studio.files import FileLost, NoRoom
 from salience.studio.jobs import part_name
-from salience.studio.lettering import DRAWN, drawn_in, letter, Shown
+from salience.studio.lettering import DRAWN, Graphic, Shown, drawn_in, letter
 from salience.studio.orders import made_already, shot_order
 from salience.studio.pieces import shared_out
 from salience.studio.placing import arranged
@@ -37,6 +38,7 @@ from salience.studio.production import (
     line_part,
     shot_part,
     show_the_same,
+    words_over,
 )
 from salience.studio.rights import credits_of, used_takes
 from salience.studio.shoot import seconds_of
@@ -147,8 +149,26 @@ async def _the_same_file(step: Step, video: Production, before: Render, record: 
 
 async def laid_over(step: Step, assembly: Assembly, folder: Path) -> tuple[EditList, tuple[Shown, ...]]:
     """The whole edit, with its lettering and every picture that is shown whole in their places."""
-    shown = await letter(step, assembly.video, assembly.captions, _frame(assembly.video), folder)
+    graphics = graphics_in(step, assembly)
+    shown = await letter(step, assembly.video, assembly.captions, _frame(assembly.video), folder, graphics)
     return await arranged(step.media, await edit_list(step, assembly, folder), shown, folder)
+
+
+def graphics_in(step: Step, assembly: Assembly, stand_ins: Collection[str] = ()) -> tuple[Graphic, ...]:
+    """Where a graphic is seen, and what stands on it. `stand_ins` are the shots that a preview shows as one."""
+    found, frame = [], 0
+    for place in assembly.laid.places.shots:
+        start, frame = frame, frame + place.frames
+        words = None
+        if place.shot_id in stand_ins:
+            words = words_over(assembly.video, place.shot_id)
+        elif (take := assembly.takes.get(shot_part(place.shot_id))) is not None:
+            is_drawn = take.order.ability == "shot" and origin_of(step, take) == "graphic"
+            words = take.order.words if take.order.ability == "shot" and is_drawn else None
+        if words is not None:
+            begin, end = (round(at * 1000 / assembly.laid.places.fps) for at in (start, frame))
+            found.append(Graphic(begin, end, words))
+    return tuple(found)
 
 
 async def _made(step: Step, assembly: Assembly, whole: EditList, folder: Path) -> Render:
@@ -221,7 +241,9 @@ async def preview(step: Step) -> str | None:
             for shot in video.shots
             if there[shot_part(shot.shot_id)] is None
         }
-        cards = await letter(step, video.model_copy(update={"headline": ""}), assembly.captions, small, folder)
+        silent = video.model_copy(update={"headline": ""})
+        graphics = graphics_in(step, assembly, stand_ins)
+        cards = await letter(step, silent, assembly.captions, small, folder, graphics)
         order = TitlesOrder(cards=(TitleCard(text=_PREVIEW, role="credit"),), width=small.width, height=small.height)
         mark = (await step.ask(order, video.settings, folder)).files[0].path
         edits = replace(await edit_list(step, assembly, folder, stand_ins), frame=small)

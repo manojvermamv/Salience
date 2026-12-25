@@ -203,7 +203,7 @@ async def test_a_cycle_whose_claims_are_all_disputed_is_held(mode: str) -> None:
 
     assert (cycle.state, cycle.stage) == ("ended_empty", "evidence_gate")
     assert (await env.summaries(cycle))[-1] == (
-        "Every claim this cycle's research found was contradicted by its sources."
+        "Every claim the research found was contradicted by its sources."
     )
     assert (await env.store.list_events(cycle.cycle_id))[-1].detail["disputed"] == [DISPUTED]
     assert await env.store.list_approvals(cycle_id=cycle.cycle_id) == []

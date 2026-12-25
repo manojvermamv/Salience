@@ -12,6 +12,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from salience.base.contracts import (
+    TERMINAL_STATES,
     Approval,
     ApprovalStatus,
     ApproverKind,
@@ -23,6 +24,7 @@ from salience.base.contracts import (
     Mode,
     PastStart,
     Reviewer,
+    is_agent,
     only_when_held,
     read_spec,
     stored_spec,
@@ -32,7 +34,15 @@ from salience.base.holds import LONGEST_WAIT
 from salience.base.payloads import ClaimRecord, Subject, is_about_posts, proof_of
 from salience.base.permissions import Permission, of_permission
 from salience.base.postgres_append import note, tell_the_log
-from salience.base.record import of_decision, of_goal_stop, of_invitation, of_removal
+from salience.base.record import (
+    Note,
+    of_decision,
+    of_goal_start,
+    of_goal_stop,
+    of_invitation,
+    of_removal,
+    of_timetable,
+)
 from salience.base.store import (
     Conflict,
     MOVED_ON,
@@ -40,11 +50,19 @@ from salience.base.store import (
     NewEvent,
     Notification,
     NotFound,
+    ONLY_THEY_START,
+    TIMETABLE_GOES_ON,
+    TIMETABLE_PAUSED,
+    SeenCycle,
     TimetableChanges,
+    changed_says,
+    keeps_its_pause,
+    look_at_who,
+    ordered_says,
     with_a_timetable,
     with_timetable,
 )
-from salience.told import Refused
+from salience.told import NotAllowed, Refused
 
 T = TypeVar("T")
 Row = dict[str, Any]
@@ -140,7 +158,7 @@ def read_permission(row: dict[str, Any]) -> Permission:
     return Permission(**{**row, **times, "places": tuple(row["places"])})
 
 
-def _end_permissions(connection: Conn, goal: Goal) -> tuple[str, ...]:
+def _end_permissions(connection: Conn, goal: Goal, who: str) -> tuple[str, ...]:
     """End every permission of a goal that is being changed or stopped, in that transaction, and give the gates of
     those that were still of use. Only these are told. The others end too, since a request that they answered may not
     have begun yet. Call it last, since it writes into the record."""
@@ -153,7 +171,7 @@ def _end_permissions(connection: Conn, goal: Goal) -> tuple[str, ...]:
     ).fetchall()
     ended = [one for one in map(read_permission, rows) if one.was_of_use()]
     for permission in ended:
-        note(connection, goal.spec.workspace_id, of_permission(permission, "owner"))
+        note(connection, goal.spec.workspace_id, of_permission(permission, who))
     return tuple(permission.gate for permission in ended)
 
 
@@ -253,7 +271,7 @@ def _new_cycle(connection: Conn, goal: Goal, events: Sequence[NewEvent]) -> Cycl
 
 
 class PostgresBaseStore(_Postgres):
-    async def create_goal(self, spec: GoalSpec) -> Goal:
+    async def create_goal(self, spec: GoalSpec, *, who: str | None = None) -> Goal:
         def work(connection: Conn) -> Goal:
             program = _lookup(
                 connection,
@@ -270,7 +288,10 @@ class PostgresBaseStore(_Postgres):
                 ).fetchone()
             except psycopg.errors.ForeignKeyViolation:
                 raise Refused("workspace or program does not exist") from None
-            return _goal(_required(row))
+            goal = _goal(_required(row))
+            if who is not None:
+                note(connection, spec.workspace_id, ordered_says(goal, who))
+            return goal
 
         return await self._run(work)
 
@@ -319,7 +340,7 @@ class PostgresBaseStore(_Postgres):
                 (Jsonb(stored_spec(spec)), goal_id),
             ).fetchone()
             # What was allowed ahead of time was allowed for the goal as it was.
-            _end_permissions(connection, current)
+            _end_permissions(connection, current, "owner")
             return _goal(_required(row))
 
         return await self._run(work)
@@ -327,14 +348,16 @@ class PostgresBaseStore(_Postgres):
     async def stop_goal(self, goal_id: str, *, who: str = "owner") -> Goal:
         return await self._set_stopped(goal_id, True, who)
 
-    async def reactivate_goal(self, goal_id: str) -> Goal:
-        return await self._set_stopped(goal_id, False)
+    async def reactivate_goal(self, goal_id: str, *, who: str = "owner") -> Goal:
+        return await self._set_stopped(goal_id, False, who)
 
     async def _set_stopped(self, goal_id: str, stopped: bool, who: str = "owner") -> Goal:
         def work(connection: Conn) -> Goal:
             current = _goal(self._load_goal(connection, goal_id, lock=True))
             if current.stopped == stopped:
                 return current
+            if not stopped and is_agent(who):
+                raise NotAllowed(ONLY_THEY_START)
             row = connection.execute(
                 f"""
                 UPDATE base_goals SET stopped = %s, next_start_at = NULL, revision = revision + 1, terms = terms + %s
@@ -344,30 +367,48 @@ class PostgresBaseStore(_Postgres):
             ).fetchone()
             if stopped:
                 note(connection, current.spec.workspace_id, of_goal_stop(goal_id, who))
-                return replace(_goal(_required(row)), ended_permissions=_end_permissions(connection, current))
+                return replace(_goal(_required(row)), ended_permissions=_end_permissions(connection, current, who))
+            note(connection, current.spec.workspace_id, of_goal_start(goal_id, who))
             return _goal(_required(row))
 
         return await self._run(work)
 
-    async def set_timetable(self, goal_id: str, changes: TimetableChanges) -> Goal:
+    async def set_timetable(self, goal_id: str, changes: TimetableChanges, *, who: str = "owner") -> Goal:
         def change(goal: Goal) -> tuple[GoalSpec, str | None, bool]:
+            look_at_who(goal, who, changes)
             return with_timetable(goal.spec, changes), None, True
 
-        return await self._change_timetable(goal_id, change)
+        return await self._change_timetable(goal_id, change, lambda goal: changed_says(goal, who))
 
-    async def pause_timetable(self, goal_id: str, reason: str) -> Goal:
-        return await self._change_timetable(goal_id, lambda goal: (with_a_timetable(goal).spec, reason, False))
+    async def pause_timetable(self, goal_id: str, reason: str, *, who: str = "owner") -> Goal:
+        def change(goal: Goal) -> tuple[GoalSpec, str | None, bool] | None:
+            with_a_timetable(goal)
+            return None if keeps_its_pause(goal, who) else (goal.spec, reason, False)
 
-    async def unpause_timetable(self, goal_id: str) -> Goal:
-        return await self._change_timetable(goal_id, lambda goal: (with_a_timetable(goal).spec, None, True))
+        return await self._change_timetable(goal_id, change, lambda _: of_timetable(goal_id, who, TIMETABLE_PAUSED))
+
+    async def unpause_timetable(self, goal_id: str, *, who: str = "owner") -> Goal:
+        def change(goal: Goal) -> tuple[GoalSpec, str | None, bool]:
+            look_at_who(with_a_timetable(goal), who)
+            return goal.spec, None, True
+
+        return await self._change_timetable(goal_id, change, lambda _: of_timetable(goal_id, who, TIMETABLE_GOES_ON))
 
     async def _change_timetable(
-        self, goal_id: str, change: Callable[[Goal], tuple[GoalSpec, str | None, bool]]
+        self,
+        goal_id: str,
+        change: Callable[[Goal], tuple[GoalSpec, str | None, bool] | None],
+        told: Callable[[Goal], Note],
     ) -> Goal:
-        """`change` gives the settings, why the timetable is paused, and whether counting its starts begins anew."""
+        """`change` gives the settings, why the timetable is paused, and whether counting its starts begins anew, or None
+        when all stays as it is. `told` is what the record says of the goal as it is then."""
 
         def work(connection: Conn) -> Goal:
-            spec, reason, anew = change(_goal(self._load_goal(connection, goal_id, lock=True)))
+            current = _goal(self._load_goal(connection, goal_id, lock=True))
+            changed = change(current)
+            if changed is None:
+                return current
+            spec, reason, anew = changed
             row = connection.execute(
                 f"""
                 UPDATE base_goals SET spec = %s, timetable_paused_reason = %s, next_start_at = NULL,
@@ -376,7 +417,9 @@ class PostgresBaseStore(_Postgres):
                 """,
                 (Jsonb(stored_spec(spec)), reason, anew, goal_id),
             ).fetchone()
-            return _goal(_required(row))
+            goal = _goal(_required(row))
+            note(connection, goal.spec.workspace_id, told(goal))
+            return goal
 
         return await self._run(work)
 
@@ -498,6 +541,70 @@ class PostgresBaseStore(_Postgres):
                 )
                 for r in rows
             ]
+
+        return await self._run(work)
+
+    async def see_cycles(self, finished: int) -> list[SeenCycle]:
+        def work(connection: Conn) -> list[SeenCycle]:
+            rows = connection.execute(
+                f"""
+                WITH shown AS (
+                    (SELECT * FROM base_cycles WHERE NOT state = ANY(%(over)s))
+                    UNION ALL
+                    (SELECT * FROM base_cycles WHERE state = ANY(%(over)s) ORDER BY created_at DESC, id DESC LIMIT %(n)s)
+                )
+                SELECT {_CYCLE_COLUMNS}, created_at AS started_at, last.at AS moved_at, last.summary AS last_said
+                FROM shown LEFT JOIN LATERAL (
+                    SELECT e.created_at AS at, e.summary FROM base_cycle_events e WHERE e.cycle_id = shown.id
+                    ORDER BY e.seq DESC LIMIT 1
+                ) last ON true
+                ORDER BY shown.created_at DESC, shown.id DESC
+                """,
+                {"over": sorted(TERMINAL_STATES), "n": finished},
+            ).fetchall()
+            goals = {
+                row["id"]: _goal(row)
+                for row in connection.execute(
+                    f"SELECT {_GOAL_COLUMNS} FROM base_goals WHERE id = ANY(%s::uuid[])",
+                    ([row["goal_id"] for row in rows],),
+                )
+            }
+            return [
+                SeenCycle(
+                    _cycle(row), goals[row["goal_id"]], row["started_at"], row["moved_at"] or row["started_at"],
+                    row["last_said"] or "",
+                )
+                for row in rows
+            ]
+
+        return await self._run(work)
+
+    async def goals_with_timetable(self) -> list[Goal]:
+        def work(connection: Conn) -> list[Goal]:
+            rows = connection.execute(
+                f"SELECT {_GOAL_COLUMNS} FROM base_goals WHERE spec->>'every' IS NOT NULL ORDER BY created_at, id"
+            ).fetchall()
+            return [_goal(row) for row in rows]
+
+        return await self._run(work)
+
+    async def workspaces_with_goals(self) -> list[str]:
+        def work(connection: Conn) -> list[str]:
+            rows = connection.execute("SELECT DISTINCT workspace_id::text AS id FROM base_goals ORDER BY 1").fetchall()
+            return [str(row["id"]) for row in rows]
+
+        return await self._run(work)
+
+    async def workspaces_going_on(self) -> list[str]:
+        def work(connection: Conn) -> list[str]:
+            rows = connection.execute(
+                """
+                SELECT workspace_id::text AS id FROM base_goals WHERE NOT stopped
+                UNION SELECT workspace_id::text FROM base_cycles WHERE NOT state = ANY(%s) ORDER BY 1
+                """,
+                (sorted(TERMINAL_STATES),),
+            ).fetchall()
+            return [str(row["id"]) for row in rows]
 
         return await self._run(work)
 
