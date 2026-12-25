@@ -17,6 +17,7 @@ struct ToolCard: Encodable {
   let version: String
   let name: String
   let ability: String
+  var origin: String?  // what a shot or music is; the others have none
   var limits = Limits()
   let charge = Charge()
   // A job has ended when `start` returns, so there is never one left to stop.
@@ -95,7 +96,7 @@ struct Refusal: Error {
   }
 }
 
-/// One of the five. `plan` and `make` throw a `Refusal` for whatever they cannot do.
+/// One of the six. `plan` and `make` throw a `Refusal` for whatever they cannot do.
 protocol StudioTool {
   associatedtype Order: Decodable & Sendable
   associatedtype Settings: Codable & Sendable
