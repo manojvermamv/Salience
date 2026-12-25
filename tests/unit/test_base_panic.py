@@ -619,3 +619,17 @@ async def test_stop_all_stops_every_goal_before_ending_cycles() -> None:
     assert replace(result, work=[]) == StopAllResult(goals_stopped=2, cycles_stopped=2, failures=[])
     assert (await env.store.get_cycle(cycle.cycle_id)).state == "stopped"
     assert (await env.store.get_cycle(waiting.cycle_id)).state == "stopped"
+
+
+@pytest.mark.asyncio
+async def test_a_last_look_that_fails_does_not_lose_what_was_stopped(monkeypatch: pytest.MonkeyPatch) -> None:
+    env = build()
+    await goal(env, "n")
+
+    async def broken() -> list[str]:
+        raise RuntimeError("the database is away")
+
+    monkeypatch.setattr(env.store, "workspaces_going_on", broken)
+    result = await env.panic.stop_everything(OWNER, "enough")
+    assert result.goals_stopped == 1
+    assert any("could not be looked whether anything new came" in one for one in result.failures)

@@ -85,6 +85,18 @@ def of_goal_stop(goal_id: str, who: str) -> Note:
     return Note("stop", who, "The goal was stopped.", {"goal_id": goal_id})
 
 
+def of_goal_start(goal_id: str, who: str) -> Note:
+    return Note("start", who, "The goal was started again.", {"goal_id": goal_id})
+
+
+def of_order(goal_id: str, who: str, niche: str, timetable: str) -> Note:
+    return Note("start", who, f"“{niche}” was ordered. {timetable}".rstrip(), {"goal_id": goal_id})
+
+
+def of_timetable(goal_id: str, who: str, says: str) -> Note:
+    return Note("timetable", who, says, {"goal_id": goal_id})
+
+
 @dataclass(frozen=True)
 class Entry:
     seq: int  # from 1, without gaps, for each workspace

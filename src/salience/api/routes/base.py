@@ -3,7 +3,7 @@ import hashlib
 import logging
 import secrets
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime
 from typing import Annotated, Any, Literal, ParamSpec, TypeVar
 from uuid import UUID
@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict, StringConstraints, ValidationError
 from pydantic_core import ErrorDetails
 
+from salience.api.sessions import KEY_HEADER, cookie_name, has_the_key, require_the_page
 from salience.base.contracts import (
     Actor,
     Approval,
@@ -23,11 +24,13 @@ from salience.base.contracts import (
     Mode,
     Reviewer,
     RunRequest,
+    check_agent_name,
     check_new_goal,
 )
-from salience.base.orchestrator import GOAL_STOPPED_SENTENCE, plain_sentence
+from salience.base.orchestrator import GOAL_STOPPED_SENTENCE, advice_on, plain_sentence
 from salience.base.panic import UnknownWorkspace, error_text
 from salience.base.permissions import ended_sentence
+from salience.base.plain import without_commands
 from salience.base.policy import last_stage
 from salience.base.runtime import BaseRuntime
 from salience.base.store import Conflict, NotFound, timetable_says
@@ -35,6 +38,7 @@ from salience.told import Refused, kind_and_place, stopped, words_of
 
 router = APIRouter(prefix="/v1/base", tags=["base"])
 logger = logging.getLogger("salience.api.base")
+AGENT_HEADER = "X-Salience-Agent"
 _STOP_AGAIN = "Stop the goal again to try once more."
 
 
@@ -127,22 +131,71 @@ def _runtime(request: Request) -> BaseRuntime:
     return runtime
 
 
-async def actor(request: Request) -> Actor:
-    header = request.headers.get("authorization", "")
-    scheme, _, token = header.partition(" ")
+def bearer_hash(request: Request) -> str:
+    """The hash of the token in the request's header, or a 401."""
+    scheme, _, token = request.headers.get("authorization", "").partition(" ")
     if scheme.lower() != "bearer" or not token:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "A bearer token is required.")
-    if secrets.compare_digest(token.encode(), request.app.state.control_token.encode()):
-        return Actor("owner")
-    found = await _runtime(request).store.find_member(hashlib.sha256(token.encode()).hexdigest())
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _with_its_agent(request: Request, who: Actor) -> Actor:
+    """An agent says that it is one, with its name. That only ever takes rights away."""
+    name = request.headers.get(AGENT_HEADER)
+    if name is None:
+        return who
+    try:
+        return replace(who, agent=check_agent_name(name))
+    except Refused as error:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(error)) from None
+
+
+async def _reviewer(request: Request, token_sha256: str) -> Actor:
+    found = await _runtime(request).store.find_member(token_sha256)
     if found is None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Unknown token.")
     return Actor("reviewer", found.name, found.may_spend, found.may_publish)
 
 
+async def bearer(request: Request) -> Actor:
+    """Whoever holds the token in the header. The page's cookie does not count here."""
+    given = bearer_hash(request)
+    is_owner = secrets.compare_digest(given, hashlib.sha256(request.app.state.control_token.encode()).hexdigest())
+    return _with_its_agent(request, Actor("owner") if is_owner else await _reviewer(request, given))
+
+
+async def by_the_page(request: Request, *, needs_key: bool = True) -> Actor:
+    """Whoever has opened the page, by its cookie and the key that only the page has."""
+    cookie = request.cookies.get(cookie_name(request))
+    kept = request.app.state.sessions.holder(cookie) if cookie else None
+    if kept is None or (needs_key and not has_the_key(request, kept)):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "This browser is not signed in.")
+    require_the_page(request)
+    return _with_its_agent(request, Actor("owner") if kept.whose is None else await _reviewer(request, kept.whose))
+
+
+async def actor(request: Request) -> Actor:
+    """Whoever holds the token, or has opened the page with it."""
+    is_page = "authorization" not in request.headers and KEY_HEADER in request.headers
+    return await (by_the_page(request) if is_page else bearer(request))
+
+
+async def viewer(request: Request) -> Actor:
+    """For films, pictures and captions, which a page asks for without being able to send more than its cookie."""
+    is_page = "authorization" not in request.headers and cookie_name(request) in request.cookies
+    return await (by_the_page(request, needs_key=False) if is_page else bearer(request))
+
+
 async def owner_only(who: Actor = Depends(actor)) -> Actor:
     if who.kind != "owner":
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the owner can do this.")
+    return who
+
+
+async def owner_in_person(who: Actor = Depends(owner_only)) -> Actor:
+    """For what decides who is asked, or stands for a person's own word. An agent with the owner's token may not."""
+    if not who.is_person:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the owner in person can do this, and no agent. Ask them to.")
     return who
 
 
@@ -232,9 +285,17 @@ def _cycle_summary(cycle: Cycle) -> dict[str, Any]:
     }
 
 
-async def _cycle_view(runtime: BaseRuntime, cycle: Cycle) -> dict[str, Any]:
+def in_words(text: str, commands: bool) -> str:
+    """A sentence of the base as it is, or without the terminal's commands."""
+    return text if commands else without_commands(text)
+
+
+async def _cycle_view(runtime: BaseRuntime, cycle: Cycle, *, commands: bool = True) -> dict[str, Any]:
     events = await runtime.store.list_events(cycle.cycle_id)
-    timeline = [{"at": e.at.isoformat(), "kind": e.kind, "summary": e.summary, "detail": e.detail} for e in events]
+    timeline = [
+        {"at": e.at.isoformat(), "kind": e.kind, "summary": in_words(e.summary, commands), "detail": e.detail}
+        for e in events
+    ]
     return {**_cycle_summary(cycle), "timeline": timeline}
 
 
@@ -256,9 +317,9 @@ def _approval_view(approval: Approval) -> dict[str, Any]:
 
 @router.post("/goals", status_code=status.HTTP_201_CREATED)
 @_errors
-async def create_goal(spec: GoalSpec, request: Request, _: Actor = Depends(owner_only)) -> dict[str, Any]:
+async def create_goal(spec: GoalSpec, request: Request, who: Actor = Depends(owner_only)) -> dict[str, Any]:
     _check_goal(_runtime(request), spec)
-    return _goal_view(await _runtime(request).store.create_goal(spec))
+    return _goal_view(await _runtime(request).store.create_goal(spec, who=who.label))
 
 
 @router.post("/runs", status_code=status.HTTP_202_ACCEPTED)
@@ -268,10 +329,15 @@ async def start_run(body: RunRequest, request: Request, who: Actor = Depends(own
     runtime = _runtime(request)
     spec = body.to_spec()
     _check_goal(runtime, spec)
-    goal = await runtime.store.create_goal(spec)
-    cycle = await runtime.orchestrator.start_cycle(goal.goal_id, who)
-    cycle = await _advance_saved(runtime, cycle.cycle_id) or await runtime.store.get_cycle(cycle.cycle_id)
+    goal, cycle = await begin_run(runtime, spec, who)
     return {"goal": _goal_view(goal), "cycle": await _cycle_view(runtime, cycle)}
+
+
+async def begin_run(runtime: BaseRuntime, spec: GoalSpec, who: Actor) -> tuple[Goal, Cycle]:
+    """A new goal and its first cycle, as far as that goes at once."""
+    goal = await runtime.store.create_goal(spec, who=who.label)
+    cycle = await runtime.orchestrator.start_cycle(goal.goal_id, who)
+    return goal, await _advance_saved(runtime, cycle.cycle_id) or await runtime.store.get_cycle(cycle.cycle_id)
 
 
 @router.get("/goals")
@@ -299,7 +365,7 @@ async def get_goal(goal_id: str, request: Request, _: Actor = Depends(actor)) ->
 
 @router.post("/goals/{goal_id}/mode")
 @_errors
-async def set_mode(goal_id: str, body: ModeRequest, request: Request, _: Actor = Depends(owner_only)) -> dict[str, Any]:
+async def set_mode(goal_id: str, body: ModeRequest, request: Request, _: Actor = Depends(owner_in_person)) -> dict[str, Any]:
     goal_id = _id(goal_id)
     runtime = _runtime(request)
     store = runtime.store
@@ -329,19 +395,19 @@ async def stop_goal(goal_id: str, request: Request, who: Actor = Depends(owner_o
         cycles = await runtime.store.list_cycles(goal_id)
     except Exception as error:
         logger.error("Listing the cycles of stopped goal %s failed: %s", goal_id, kind_and_place(error))
-        failures.append(f"{plain_sentence('Its cycles could not be read', error_text(error))} {_STOP_AGAIN}")
+        failures.append(f"{plain_sentence('What it is making could not be read', error_text(error))} {_STOP_AGAIN}")
         cycles = []
     for cycle in cycles:
         if cycle.state in ("running", "waiting"):
             if await _advance_saved(runtime, cycle.cycle_id) is None:
-                failures.append("One cycle could not be ended yet. That is tried again by itself.")
+                failures.append("One of its videos could not be ended yet. That is tried again by itself.")
         elif cycle.state == "held" or runtime.orchestrator.may_be_asked_again(cycle):
             # The runner never steps a held cycle, so it is ended here. Ending a stopped one asks its run again.
             try:
                 await runtime.orchestrator.end(cycle.cycle_id, who, summary=GOAL_STOPPED_SENTENCE)
             except Exception as error:
                 logger.error("Ending cycle %s failed: %s", cycle.cycle_id, kind_and_place(error))
-                failures.append(f"{plain_sentence('One cycle could not be ended', error_text(error))} {_STOP_AGAIN}")
+                failures.append(f"{plain_sentence('One of its videos could not be ended', error_text(error))} {_STOP_AGAIN}")
     try:
         # Closed now rather than on the next tick, so the stopped cycles' budgets refuse reservations at once.
         await runtime.budgets.close_finished()
@@ -352,10 +418,11 @@ async def stop_goal(goal_id: str, request: Request, who: Actor = Depends(owner_o
 
 @router.post("/goals/{goal_id}/start")
 @_errors
-async def start_goal(goal_id: str, request: Request, _: Actor = Depends(owner_only)) -> dict[str, Any]:
-    """Let a stopped goal start cycles again. Its stopped cycles stay stopped; nothing restarts on its own."""
+async def start_goal(goal_id: str, request: Request, who: Actor = Depends(owner_only)) -> dict[str, Any]:
+    """Let a stopped goal start cycles again. Its stopped cycles stay stopped; nothing restarts on its own. An agent
+    cannot do this."""
     goal_id = _id(goal_id)
-    return _goal_view(await _runtime(request).store.reactivate_goal(goal_id))
+    return _goal_view(await _runtime(request).store.reactivate_goal(goal_id, who=who.label))
 
 
 @router.post("/stop-all")
@@ -378,6 +445,10 @@ async def workspace_status(workspace_id: UUID, request: Request, _: Actor = Depe
 async def start_cycle(goal_id: str, request: Request, who: Actor = Depends(owner_only)) -> dict[str, Any]:
     goal_id = _id(goal_id)
     runtime = _runtime(request)
+    spec = (await runtime.store.get_goal(goal_id)).spec
+    if spec.every is not None or spec.month_limit_micros is not None:
+        # Only the timetable looks at the owner's pause and at what a month may cost, so nobody else goes past it.
+        await owner_in_person(who)
     cycle = await runtime.orchestrator.start_cycle(goal_id, who)
     cycle = await _advance_saved(runtime, cycle.cycle_id) or await runtime.store.get_cycle(cycle.cycle_id)
     return await _cycle_view(runtime, cycle)
@@ -385,10 +456,13 @@ async def start_cycle(goal_id: str, request: Request, who: Actor = Depends(owner
 
 @router.get("/cycles/{cycle_id}")
 @_errors
-async def get_cycle(cycle_id: str, request: Request, _: Actor = Depends(actor)) -> dict[str, Any]:
+async def get_cycle(
+    cycle_id: str, request: Request, commands: bool = True, _: Actor = Depends(actor)
+) -> dict[str, Any]:
+    """With `commands=false` its sentences come without the terminal's commands, for whoever has buttons for them."""
     cycle_id = _id(cycle_id)
     runtime = _runtime(request)
-    return await _cycle_view(runtime, await runtime.store.get_cycle(cycle_id))
+    return await _cycle_view(runtime, await runtime.store.get_cycle(cycle_id), commands=commands)
 
 
 @router.post("/cycles/{cycle_id}/resume")
@@ -417,16 +491,35 @@ async def list_approvals(
 
 @router.get("/approvals/{approval_id}")
 @_errors
-async def get_approval(approval_id: str, request: Request, _: Actor = Depends(actor)) -> dict[str, Any]:
-    approval_id = _id(approval_id)
-    return _approval_view(await _runtime(request).store.get_approval(approval_id))
+async def get_approval(
+    approval_id: str, request: Request, commands: bool = True, _: Actor = Depends(actor)
+) -> dict[str, Any]:
+    """With `commands=false` what goes with the request comes without the terminal's commands. What is asked about never
+    changes."""
+    view = await _with_advice(_runtime(request), _id(approval_id))
+    if not commands and "notes" in view["subject"]:
+        notes = [one for note in view["subject"]["notes"] if (one := without_commands(note))]
+        view["subject"] = view["subject"] | {"notes": notes}
+    return view
+
+
+async def _with_advice(runtime: BaseRuntime, approval_id: str) -> dict[str, Any]:
+    """A request with what agents said of it, for the person who decides."""
+    approval = await runtime.store.get_approval(approval_id)
+    events = await runtime.store.list_events(approval.cycle_id)
+    return {**_approval_view(approval), "advice": advice_on(approval_id, events)}
 
 
 @router.post("/approvals/{approval_id}/decision")
 @_errors
 async def decide(approval_id: str, body: DecisionRequest, request: Request, who: Actor = Depends(actor)) -> dict[str, Any]:
+    """A person's answer. What an agent says is only written down beside the request, for the person who decides."""
     approval_id = _id(approval_id)
     runtime = _runtime(request)
+    if not who.is_person:
+        asked = await runtime.approvals.can_be_answered(approval_id, body.action, body.reason, body.subject_sha256)
+        await runtime.orchestrator.advise(asked, who, body.action, body.reason)
+        return await _with_advice(runtime, approval_id)
     approval = await runtime.approvals.decide(
         approval_id,
         actor=who,
@@ -436,12 +529,12 @@ async def decide(approval_id: str, body: DecisionRequest, request: Request, who:
         rejected_claim_ids=body.rejected_claim_ids,
     )
     await _advance_saved(runtime, approval.cycle_id)
-    return _approval_view(approval)
+    return await _with_advice(runtime, approval_id)
 
 
 @router.post("/reviewers", status_code=status.HTTP_201_CREATED)
 @_errors
-async def create_reviewer(body: ReviewerRequest, request: Request, _: Actor = Depends(owner_only)) -> dict[str, Any]:
+async def create_reviewer(body: ReviewerRequest, request: Request, _: Actor = Depends(owner_in_person)) -> dict[str, Any]:
     name = body.name.strip()
     if not name:
         raise Refused("A reviewer name is required.")
@@ -468,7 +561,7 @@ async def list_reviewers(request: Request, _: Actor = Depends(owner_only)) -> li
 @router.post("/reviewers/remove")
 @_errors
 async def remove_reviewer(
-    body: RemoveReviewerRequest, request: Request, _: Actor = Depends(owner_only)
+    body: RemoveReviewerRequest, request: Request, _: Actor = Depends(owner_in_person)
 ) -> list[dict[str, Any]]:
     """End a reviewer's token at once. What they have decided stays. Answers with those who are left."""
     store = _runtime(request).store

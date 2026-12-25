@@ -28,7 +28,7 @@ async def test_a_paid_job_without_an_end_is_never_quiet(state: Any, lost: bool) 
     status = await env.panic.status(VIDEO_WS)
     assert status.all_quiet is False
     run, paid = of(status.work, "cannot_stop")
-    assert "this goes on although its cycle is over" in run.says
+    assert "this goes on although it was to be over" in run.says
     assert paid.may_cost_micros == 400_000 and paid.says.endswith("may still cost up to $0.40.")
     # A stop has the run stopped, and names what it cannot stop.
     result = await env.panic.stop_all(VIDEO_WS, OWNER, "Enough")

@@ -58,10 +58,14 @@ follow_imports = "silent"
 module = [
   "salience.base.*",
   "salience.api.routes.base",
+  "salience.api.routes.home",
+  "salience.api.routes.page",
   "salience.api.routes.posts",
   "salience.api.routes.steady",
   "salience.api.routes.videos",
   "salience.api.routes.watch",
+  "salience.api.sessions",
+  "salience.mcp.base_server",
   "salience.sdk.base",
   "salience.sdk.saving",
   "salience.base_cli",
@@ -98,3 +102,6 @@ strict = true
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+"salience.api" = ["page/*"]

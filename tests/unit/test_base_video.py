@@ -87,7 +87,7 @@ def test_a_plan_whose_one_take_of_everything_is_above_the_limit_is_refused() -> 
     )
     assert "only $0.0003 is left" in (spend_rule(goal, create_subject(spent_micros=200)) or "")
     # Nothing is paid for in a dry run, so a plan that costs something cannot be right.
-    assert spend_rule(goal, create_subject(dry_run=True)) == "This cycle has no spending allowance."
+    assert spend_rule(goal, create_subject(dry_run=True)) == "This has no spending allowance."
     assert spend_rule(goal, create_subject(dry_run=True, price_micros=0, most_micros=0)) is None
 
 
@@ -103,7 +103,7 @@ async def test_an_unattended_goal_ends_with_a_video_and_asks_nobody() -> None:
     assert cycle.data["video_sha256"] == (await env.videos.renders(cycle.data["production_id"]))[-1].file_sha256
     assert await env.store.list_approvals("pending") == []
     summaries = await env.summaries(cycle)
-    assert summaries[-1] == "The video was made, and this goal's mode stops before publishing."
+    assert summaries[-1] == "The video was made. This goal posts nothing."
     assert "The brief is written from the checked claims." in summaries
     assert "The video is planned: 2 shots in 12 seconds. It costs nothing." in summaries
     await clean(env, cycle)
@@ -173,7 +173,7 @@ async def test_a_run_that_pays_is_not_started_without_a_persons_yes_on_record(ye
         cycle = await env.go_on(cycle)
     assert cycle.state == "held" and env.phases() == ["plan"]
     assert (await env.summaries(cycle))[-1] == (
-        "No person has allowed this video to cost up to $0.60, so nothing was started. Resume the cycle to be asked."
+        "No person has allowed this video to cost up to $0.60, so nothing was started. Let it go on to be asked."
     )
     # Resuming does ask, and then it goes on.
     cycle = await env.orch.resume(cycle.cycle_id, OWNER)
@@ -313,7 +313,7 @@ async def test_a_turned_down_plan_ends_the_cycle_and_makes_nothing() -> None:
 @pytest.mark.parametrize("phase", ["plan", "make"])
 @pytest.mark.parametrize(
     ("state", "what_to_do"),
-    [("denied", "Change the video, or resume the cycle to try again."), ("failed", "Resume the cycle to try again.")],
+    [("denied", "Change the video, or let it go on to try again."), ("failed", "Let it go on to try again.")],
 )
 async def test_a_run_that_cannot_go_on_holds_the_cycle_and_resuming_starts_another(
     phase: str, state: str, what_to_do: str
@@ -639,7 +639,7 @@ async def test_what_was_stopped_stays_stopped() -> None:
     env.pipeline.answers = [{}, {"state": "running"}]
     cycle = await env.start()
     cycle = await env.orch.end(cycle.cycle_id, OWNER)
-    with pytest.raises(Conflict, match="This cycle was stopped"):
+    with pytest.raises(Conflict, match="This was stopped"):
         await env.change(cycle, RedoShot(shot_id="shot-1"))
 
 
@@ -789,7 +789,7 @@ async def test_a_run_may_take_long_while_it_moves_and_is_held_when_it_stands_sti
     assert cycle.state == "held"
     assert cycle.data["held_reason"] == (
         "Nothing has moved on this video for 10 minutes, so it was asked to stop. "
-        "Look whether the worker is running and has the video tools, then resume the cycle."
+        "Look whether the worker is running and has the video tools, then let it go on."
     )
     assert ("cancel_creative", job_id) in env.pipeline.calls
     with pytest.raises(ValueError, match="has not stopped yet"):

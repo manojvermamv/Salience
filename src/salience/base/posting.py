@@ -45,8 +45,8 @@ logger = logging.getLogger("salience.base.posting")
 
 NO_STUDIO = "This installation has no studio any more, so the finished video cannot be read."
 NO_FILE = "The finished file of this video is not known any more. Change the video to have it made again."
-CHECK_AGAIN = "Resume the cycle to check again."
-GOES_ON_BY_ITSELF = "This is looked at every 5 minutes, and once it is mended the cycle goes on by itself."
+CHECK_AGAIN = "Let it go on to check again."
+GOES_ON_BY_ITSELF = "This is looked at every 5 minutes, and once it is mended it goes on by itself."
 # What of a place's limits is known before there is a file.
 _KNOWN_BEFORE = frozenset({"min_seconds", "max_seconds", "aspects", "who_can_see"})
 _CALL_SECONDS = 60.0

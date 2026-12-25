@@ -222,7 +222,7 @@ async def test_what_is_allowed_ahead_and_taken_back_is_recorded(spec: GoalSpec) 
         await permissions.take_back(given.permission_id)
     found = await entries(spec.workspace_id)
     assert told(found) == [("permission", "owner")] * 2
-    assert "at most 2 times, for up to $0.50 in one cycle" in found[0].says and "taken back" in found[1].says
+    assert "at most 2 times, for up to $0.50 each time" in found[0].says and "taken back" in found[1].says
 
 
 @pytest.mark.asyncio

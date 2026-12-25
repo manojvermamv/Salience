@@ -106,21 +106,21 @@ class Sender:
         await self._lend(row_id, "look", self._look_turn)
         return await self._ledger.get(row_id)
 
-    async def cancel(self, row_id: str) -> Row:
+    async def cancel(self, row_id: str, *, by: str = "owner") -> Row:
         """Do not send a planned post. One that was sent, or may have been, stays as it is."""
         sentence = "This was cancelled before the video was sent."
-        await self._ledger.change(row_id, ("planned",), lambda row: cancelled(row, sentence))
+        await self._ledger.change(row_id, ("planned",), lambda row: cancelled(row, sentence), by=by)
         return await self._ledger.get(row_id)
 
-    async def try_again(self, row_id: str) -> Row:
+    async def try_again(self, row_id: str, *, by: str = "owner") -> Row:
         """Send a refused post anew, now, after its cause was mended. Any other post stays as it is.
 
         Raises InTheWay when the cycle has another version for this place that is planned, on its way or there.
         """
-        await self._ledger.change(row_id, ("refused",), self._anew, only_version=True)
+        await self._ledger.change(row_id, ("refused",), self._anew, only_version=True, by=by)
         return await self._ledger.get(row_id)
 
-    async def take_down(self, row_id: str) -> Row:
+    async def take_down(self, row_id: str, *, by: str = "owner") -> Row:
         """Take a post down. It is `removed` once the place no longer has it; until then `look_due` goes on."""
         now = self._clock()
 
@@ -134,7 +134,7 @@ class Sender:
                 return replace(row, reason=sentence)
             return replace(row, state="removing", reason=None, told=None, looks=0, next_look_at=now)
 
-        await self._ledger.change(row_id, ("delivered", "live"), begin)
+        await self._ledger.change(row_id, ("delivered", "live"), begin, by=by)
         if (await self._ledger.get(row_id)).state == "removing":
             await self._lend(row_id, "look", self._look_turn)
         return await self._ledger.get(row_id)

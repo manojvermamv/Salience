@@ -78,7 +78,7 @@ def available_micros(goal_limit_micros: int, goal_committed_micros: int, drawn: 
     spent = goal_committed_micros + sum(d.committed_micros for d in budgets)
     if spent >= goal_limit_micros:
         raise GoalBudgetUsedUp("the goal's budget is used up")
-    raise GoalBudgetSetAside("the goal's budget is set aside for other unfinished cycles")
+    raise GoalBudgetSetAside("the goal's budget is set aside for others that are not finished")
 
 
 class BudgetPort(Protocol):

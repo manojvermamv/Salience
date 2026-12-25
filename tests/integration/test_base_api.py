@@ -200,7 +200,7 @@ def test_stopping_a_goal_goes_on_when_one_cycle_cannot_be_ended() -> None:
     answer = client.post(f"/v1/base/goals/{goal_id}/stop", headers=OWNER)
     assert answer.status_code == 200 and answer.json()["stopped"] is True
     assert answer.json()["failures"] == [
-        "One cycle could not be ended: there was an error inside this system. Stop the goal again to try once more."
+        "One of its videos could not be ended: there was an error inside this system. Stop the goal again to try once more."
     ]
     assert states() == ["held", "stopped", "stopped"]
     runtime.orchestrator.end = end
@@ -403,7 +403,7 @@ def test_stop_goal_ends_its_held_cycles_and_closes_their_budgets() -> None:
     assert response.status_code == 200, response.text
     cycle = client.get(f"/v1/base/cycles/{held['cycle_id']}", headers=OWNER).json()
     assert cycle["state"] == "stopped"
-    assert cycle["timeline"][-1]["summary"] == "The goal was stopped, so this cycle stopped."
+    assert cycle["timeline"][-1]["summary"] == "The goal was stopped, so this stopped too."
     # Its budget refuses reservations at once, and nothing of the goal reads as still going.
     assert runtime.budgets._cycles[held["cycle_id"]].open is False
     status = client.get(f"/v1/base/status?workspace_id={WS}", headers=OWNER).json()
@@ -615,7 +615,7 @@ def test_one_off_run_creates_single_use_goal(client: TestClient) -> None:
     assert body["cycle"]["goal_id"] == body["goal"]["goal_id"]
     again = client.post(f"/v1/base/goals/{body['goal']['goal_id']}/cycles", headers=OWNER)
     assert again.status_code == 422
-    assert again.json()["detail"] == "This goal has used all its cycles."
+    assert again.json()["detail"] == "This goal has made all that it was to make."
 
 
 def test_run_body_rejects_max_cycles(client: TestClient) -> None:

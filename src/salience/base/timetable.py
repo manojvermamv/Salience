@@ -154,33 +154,33 @@ def may_start(
     `late` is how long ago the start was due.
     """
     if stopped:
-        return Skipped("stopped", "This goal is stopped, so no cycle was started.")
+        return Skipped("stopped", "This goal is stopped, so none was started.")
     if paused:
-        return Skipped("paused", "This goal's timetable is paused, so no cycle was started.")
+        return Skipped("paused", "This goal's timetable is paused, so none was started.")
     if late > LATEST:
         return Skipped(
             "late",
-            "The time for this cycle passed more than an hour ago, so it was not started. Nothing was running at that "
+            "The time for this one passed more than an hour ago, so it was not started. Nothing was running at that "
             "time, for example because the computer was asleep or off.",
         )
     if unfinished:
         earlier = (
-            "An earlier cycle of this goal is" if unfinished == 1 else f"{unfinished} earlier cycles of this goal are"
+            "An earlier one is" if unfinished == 1 else f"{unfinished} earlier ones are"
         )
         return Skipped("unfinished", f"{earlier} not finished, so no new one was started.")
     if month_limit_micros is not None and cycle_limit_micros > month_limit_micros:
         # No new month helps here, so this counts as a failure and the owner is asked.
         return Skipped(
             "limit_too_low",
-            f"This month's limit is {dollars(month_limit_micros)}, but one cycle may cost up to "
-            f"{dollars(cycle_limit_micros)}, so no cycle can ever start. Raise the goal's limit for a month, or lower "
-            "what one cycle may cost.",
+            f"This month's limit is {dollars(month_limit_micros)}, but one may cost up to "
+            f"{dollars(cycle_limit_micros)}, so none can ever start. Raise the goal's limit for a month, or lower "
+            "what one may cost.",
         )
     if month_limit_micros is not None and cycle_limit_micros > max(0, month_limit_micros - month_committed_micros):
         return Skipped(
             "month_limit",
             f"This month's limit is {dollars(month_limit_micros)} and {dollars(month_committed_micros)} of it is "
-            f"spent or set aside. That does not cover another cycle, which may cost up to "
+            f"spent or set aside. That does not cover another one, which may cost up to "
             f"{dollars(cycle_limit_micros)}, so none was started. The timetable goes on by itself next month.",
         )
     return None

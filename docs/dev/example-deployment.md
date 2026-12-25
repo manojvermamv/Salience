@@ -28,7 +28,7 @@ The API listens on `127.0.0.1:18081`. The services restart automatically unless 
 ssh -N -L 127.0.0.1:28081:127.0.0.1:18081 operator@fixture-host.example.net
 ```
 
-While it runs, open `http://127.0.0.1:28081/docs`.
+While it runs, look at `http://127.0.0.1:28081/health/ready`.
 
 ### TLS reverse proxy
 
@@ -49,7 +49,7 @@ location /salience/ {
 }
 ```
 
-Then check `/salience/docs`, `/salience/openapi.json` and `/salience/health/live`.
+Then check `/salience/openapi.json` and `/salience/health/live`.
 
 Prefer a tunnel or private VPN to router forwarding. If you must forward, expose only the proxy's TLS port and restrict sources.
 

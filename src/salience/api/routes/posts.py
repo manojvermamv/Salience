@@ -10,7 +10,7 @@ from typing import Any, ParamSpec, TypeVar
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
-from salience.api.routes.base import _errors, _id, _look_at_posts, _runtime, actor, owner_only
+from salience.api.routes.base import _errors, _id, _look_at_posts, _runtime, actor, owner_in_person, owner_only
 from salience.base.contracts import Actor
 from salience.base.post_view import learned_view, places_view, post_view
 from salience.base.posting import Posting
@@ -101,13 +101,13 @@ async def get_post(post_id: str, request: Request, _: Actor = Depends(actor)) ->
 
 @router.post("/posts/{post_id}/take-down")
 @_errors
-async def take_down(post_id: str, request: Request, _: Actor = Depends(owner_only)) -> dict[str, Any]:
+async def take_down(post_id: str, request: Request, who: Actor = Depends(owner_only)) -> dict[str, Any]:
     """Take a post down. It is `removed` only once its place no longer has it; until then the place is asked again."""
     posting = _posting(request)
     row = await posting.ledger.get(_id(post_id))
     if row.state not in ("removing", "removed"):
         _require(row, ("live", "delivered"), _NOT_TAKEN_DOWN)
-    return await _after(request, await posting.sender.take_down(row.row_id))
+    return await _after(request, await posting.sender.take_down(row.row_id, by=who.label))
 
 
 @router.post("/posts/{post_id}/look")
@@ -127,7 +127,7 @@ async def try_again(post_id: str, request: Request, who: Actor = Depends(owner_o
     _require(row, ("refused",), {})
 
     async def send() -> None:
-        await posting.sender.try_again(row.row_id)
+        await posting.sender.try_again(row.row_id, by=who.label)
 
     await _runtime(request).orchestrator.send_again(row, who, send)
     return await _after(request, row)
@@ -135,13 +135,13 @@ async def try_again(post_id: str, request: Request, who: Actor = Depends(owner_o
 
 @router.post("/posts/{post_id}/cancel")
 @_errors
-async def cancel(post_id: str, request: Request, _: Actor = Depends(owner_only)) -> dict[str, Any]:
+async def cancel(post_id: str, request: Request, who: Actor = Depends(owner_only)) -> dict[str, Any]:
     """Do not send a planned post."""
     posting = _posting(request)
     row = await posting.ledger.get(_id(post_id))
     if row.state != "cancelled":
         _require(row, ("planned",), _NOT_CANCELLED)
-    row = await posting.sender.cancel(row.row_id)
+    row = await posting.sender.cancel(row.row_id, by=who.label)
     _require(row, ("cancelled",), _NOT_CANCELLED)  # It can have been sent at this very moment.
     return await _after(request, row)
 
@@ -149,7 +149,7 @@ async def cancel(post_id: str, request: Request, _: Actor = Depends(owner_only))
 @router.post("/posts/{post_id}/settle")
 @_errors
 async def settle(
-    post_id: str, body: SettleRequest, request: Request, who: Actor = Depends(owner_only)
+    post_id: str, body: SettleRequest, request: Request, who: Actor = Depends(owner_in_person)
 ) -> dict[str, Any]:
     """Say whether an unknown post is there. When it is not, it is sent once more."""
     posting = _posting(request)

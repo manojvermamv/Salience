@@ -26,7 +26,7 @@ A goal can force a person onto any single gate with `overrides`, for example `{"
 | `create` | a brief with verified claims exists, and on a stack that makes videos also a plan | creative work for that brief, or exactly that plan ([videos](#videos)) |
 | `publish` | a ready package or a finished video, and a publish target or [places](#posting) exist | publishing that package or file to that account, or exactly the posts that are shown |
 
-The gate looks only at the claims this cycle's research run proposed, the same claims its brief is written from. Other claims of the program (another cycle's, another goal's) are never asked about, re-checked or counted here. Evidence belongs to the claim, not the cycle: research on an ordinary topic proposes the same claim (same row) each time, so a claim checked in an earlier cycle stays checked when it comes back. When this cycle's research claims include no unchecked one, a goal whose evidence gate is answered by a person still asks a person to re-check any of them that only an automated reviewer (or the research step) verified. Such claims are also added to any evidence request a person answers, next to the new claims, and a request an automated reviewer decided is never reused for a person gate. Otherwise the cycle goes on to the brief, and the timeline names who checked the claims, for example "The research claims were already checked by owner." When the research run proposed no claims, the cycle is held at the gate with why (listed below); nothing is asked and no brief is written. When none of the claims it proposed can be found in the goal's program, the cycle is held at the gate with "The claims this cycle's research found are missing."; when only some are missing, with "Some claims this cycle's research found are missing." Nothing is asked in either case, since the brief step could not write a brief from those claims.
+The gate looks only at the claims this cycle's research run proposed, the same claims its brief is written from. Other claims of the program (another cycle's, another goal's) are never asked about, re-checked or counted here. Evidence belongs to the claim, not the cycle: research on an ordinary topic proposes the same claim (same row) each time, so a claim checked in an earlier cycle stays checked when it comes back. When this cycle's research claims include no unchecked one, a goal whose evidence gate is answered by a person still asks a person to re-check any of them that only an automated reviewer (or the research step) verified. Such claims are also added to any evidence request a person answers, next to the new claims, and a request an automated reviewer decided is never reused for a person gate. Otherwise the cycle goes on to the brief, and the timeline names who checked the claims, for example "The research claims were already checked by owner." When the research run proposed no claims, the cycle is held at the gate with why (listed below); nothing is asked and no brief is written. When none of the claims it proposed can be found in the goal's program, the cycle is held at the gate with "The claims the research found are missing."; when only some are missing, with "Some claims the research found are missing." Nothing is asked in either case, since the brief step could not write a brief from those claims.
 
 Research uses only the sources that are about the goal's topic. It has at most 20 judged in one run, those with the most main words of the topic first; the rest are not looked at. Resuming looks at the same ones while the feed is unchanged; to have others looked at, use a narrower feed or a search URL. A source from outside without readable text cannot be checked, so it is never used. The offline fixture source gives findings without text, which pass unchecked. The timeline says how many sources were found and why any were not used, from the run's output (`research_relevance`):
 
@@ -86,7 +86,7 @@ Some sentences are not taken as a claim at all, in the six languages:
 
 **Press releases and paid pieces.** An article that says itself that it is a press release is said as one: `said_by` is then "a press release on finance.yahoo.com", and `is_release` in the stored proof is true. It says so by the mark of a wire (GLOBE NEWSWIRE, PR Newswire, Business Wire, EIN Presswire), by the line "Press release" over it, by "SOURCE Acme Corp" at its end, or by its address. "SOURCE" with the name of a news or picture agency is no such mark. A label counts in the article's own header, and not in the page's header or footer, in a `nav` or in a list of links. A menu built of plain `div`s is not recognised as one, so a label in it can make an ordinary article look like a release or a paid piece. It never confirms a claim, and its own claims are never `confirmed`, but it can contradict one. An article that is mostly the same words counts as the same release. An article that says it is sponsored or paid for is not used at all: "One is paid promotion." Promotion that does not say so is not noticed.
 
-**A claim that may say someone did something wrong** is never `confirmed`, whatever the judge says of the other sources, because a charge is too easily taken for the deed. The claim check is asked about each claim whether it says so. "Unsure" counts as yes, and so does no answer, so this also catches harmless claims. A claim also counts as one when the address that would be said with it names a wrong, as voltway-steals.com does; "voltwaysteals.com", in one word, is not noticed. Such a claim stays `one_source`, always names who says it, and tells a person: "It may say that someone did something wrong, so check it before you keep it." Only a person may keep it. Where the gate is automated it is left out before the request is made, also when the automated reviewer had kept it in an earlier cycle; one that a person kept stays kept: "Left out 2 claims that may say someone did something wrong; only a person may keep those." When nothing else is left, the cycle is held with that sentence and "No other claim was left to use." To decide about them yourself, set the goal's mode to `approval` (`content base goal mode GOAL_ID approval`), or keep its mode and put a person on this gate alone (`POST /goals/{id}/mode` with `{"mode": "draft", "overrides": {"evidence": "person"}}`), and resume the cycle.
+**A claim that may say someone did something wrong** is never `confirmed`, whatever the judge says of the other sources, because a charge is too easily taken for the deed. The claim check is asked about each claim whether it says so. "Unsure" counts as yes, and so does no answer, so this also catches harmless claims. A claim also counts as one when the address that would be said with it names a wrong, as voltway-steals.com does; "voltwaysteals.com", in one word, is not noticed. Such a claim stays `one_source`, always names who says it, and tells a person: "It may say that someone did something wrong, so check it before you keep it." Only a person may keep it. Where the gate is automated it is left out before the request is made, also when the automated reviewer had kept it in an earlier cycle; one that a person kept stays kept: "Left out 2 claims that may say someone did something wrong; only a person may keep those." When nothing else is left, the cycle is held with that sentence and "No other claim was left to use." To decide about them yourself, set the goal's mode to `approval` (`content base goal mode GOAL_ID approval`), or keep its mode and put a person on this gate alone (`POST /goals/{id}/mode` with `{"mode": "draft", "overrides": {"evidence": "person"}}`), and let it go on.
 
 How well the Mac's own check does this, on a set of made-up and collected sentences that somebody else wrote, before its last fixes:
 
@@ -151,12 +151,12 @@ Reading and comparing take a few minutes on this Mac, and end after 6. A step th
 
 In other cases, why research proposed no claims follows the research plan status a video run records in its output (`research_plan_status`):
 
-- `topic_only`: "This cycle's research source cannot search for a video's topic, so there was no text to draft claims from." The offline fixture source gives this.
+- `topic_only`: "The research source cannot search for a video's topic, so there was no text to draft claims from." The offline fixture source gives this.
 - `no_findings`: "Research found nothing for this topic, so there were no claims to check." On Temporal, research that found nothing is refused with `video_research_no_findings`, so the cycle ends at the research step with this sentence instead, and the code is in the event's detail.
 - `findings_unreviewed`: "Research found sources, but the one chosen for the video had no short excerpt to draft claims from." Claims are drafted only from the source chosen for the video.
 - No status (a run without a video intent, or one recorded before runs carried the status), or one the base does not know: "Research produced no new claims to check."
 
-A cycle whose research ran before the update that records each run's claim ids is held at the evidence gate with "This cycle's research ran before an update; end the cycle and start a new one." Nothing is asked: the gate cannot tell which claims are this cycle's.
+A cycle whose research ran before the update that records each run's claim ids is held at the evidence gate with "Its research ran before an update; end it and start a new one." Nothing is asked: the gate cannot tell which claims are this cycle's.
 
 A cycle researches once. With no claims, or with every claim turned down or contradicted, it ends as `ended_empty`: nothing was refused and nothing failed, there was only nothing to work with. A new cycle may find something.
 
@@ -168,7 +168,7 @@ A person answering an evidence request may add `rejected_claim_ids`. Each id mus
 - `reject` with ids: those claims are turned down. Nothing was said of the others, so they stay as they are: what was kept before stays kept, also for the videos of other goals, and what was unchecked stays unchecked. The cycle ends `rejected`. A later cycle that finds the others again asks about them as its goal's mode says.
 - `reject` without ids: the cycle ends `rejected` and nothing is marked ("Nothing was marked; these claims are asked again only if later research finds them again.").
 
-A turned-down claim is final. No video goes out that says it, also one that was finished or allowed before ([what may still be said](#what-may-still-be-said)). Nobody is asked about it again, and no rule, AI reviewer or later research run can verify it. Research on judged sources knows it by its words alone: in every later cycle of the program, whatever article they come from and whatever the capitals, spaces and quotation marks, they are not proposed again. Only a person's rejection marks claims. Claims are marked when the person decides, not when the cycle next moves, so ending or stopping the cycle first, or a cycle parked and resumed in between, loses nothing. When another cycle of the program is asking about the same claim, that request is withdrawn and asked again without it, so nobody answers the same claim twice. The timeline names the claims kept and turned down by their text. When none of the claims this cycle's research found is unchecked or verified, nothing is asked and the cycle is held at the evidence gate: "Every claim this cycle's research found was turned down." when all were turned down, "Every claim this cycle's research found was contradicted by its sources." when research found all of them contradicted, and "Every claim this cycle's research found was turned down or contradicted by its sources." for a mix. A contradicted claim is never asked about or verified either.
+A turned-down claim is final. No video goes out that says it, also one that was finished or allowed before ([what may still be said](#what-may-still-be-said)). Nobody is asked about it again, and no rule, AI reviewer or later research run can verify it. Research on judged sources knows it by its words alone: in every later cycle of the program, whatever article they come from and whatever the capitals, spaces and quotation marks, they are not proposed again. Only a person's rejection marks claims. Claims are marked when the person decides, not when the cycle next moves, so ending or stopping the cycle first, or a cycle parked and resumed in between, loses nothing. When another cycle of the program is asking about the same claim, that request is withdrawn and asked again without it, so nobody answers the same claim twice. The timeline names the claims kept and turned down by their text. When none of the claims this cycle's research found is unchecked or verified, nothing is asked and the cycle is held at the evidence gate: "Every claim the research found was turned down." when all were turned down, "Every claim the research found was contradicted by its sources." when research found all of them contradicted, and "Every claim the research found was turned down or contradicted by its sources." for a mix. A contradicted claim is never asked about or verified either.
 
 ## The brief step
 
@@ -178,7 +178,7 @@ A cycle has one research run; the brief step fetches nothing again. It writes th
 - Only the required claims are guaranteed current. A reused brief keeps the rest as first written, including its prohibited claims and claim review queue: a recorded brief is never rewritten, since creative work may already have used it.
 - A claim turned down while the brief is being recorded is not required: after recording, the brief's required claims are read again, and if one is no longer verified the brief is written once more from the statuses as they are then.
 - With no verified claim, the cycle ends as `ended_empty` with "The brief has no verified claims, so nothing can be written." This is a backstop, for example for a claim turned down after the gate passed it: research that proposed no claims is held at the gate.
-- A cycle that passed the evidence gate before the update that records claim ids is held here with the same sentence as at the gate: "This cycle's research ran before an update; end the cycle and start a new one."
+- A cycle that passed the evidence gate before the update that records claim ids is held here with the same sentence as at the gate: "Its research ran before an update; end it and start a new one."
 
 ## Videos
 
@@ -194,9 +194,9 @@ On a stack with tools that make videos (`STUDIO_TOOLS`, [below](#tools-that-make
 
 **Published.** The publish request names the file by its `video_sha256`, so a yes covers exactly that file. Its `notes` say what nobody could check, such as whether a logo of somebody else is in it. A goal with `places` posts it there ([below](#posting)). A goal with the older `publish` account ends after the yes with "Posting is not connected yet; the video is saved."
 
-**When it cannot go on,** the cycle is held with the reason and what to do: "Change the video, or resume the cycle to try again." Resuming keeps everything that was made. When a person answers the create or the publish gate, a clip in which harm can neither be seen nor ruled out is offered to them (`may_be_taken`); where nobody answers one, such a clip is left out.
+**When it cannot go on,** the cycle is held with the reason and what to do: "Change the video, or let it go on to try again." Resuming keeps everything that was made. When a person answers the create or the publish gate, a clip in which harm can neither be seen nor ruled out is offered to them (`may_be_taken`); where nobody answers one, such a clip is left out.
 
-**How long it may take.** The 15 minutes above do not count for videos. A run may take 2 hours, and it says every few seconds what it is doing; the status shows that sentence, such as "Making shot 2 of 4: looking at clip 3." When it has said nothing for 10 minutes it is asked to stop, and the cycle is held: "Nothing has moved on this video for 10 minutes, so it was asked to stop. Look whether the worker is running and has the video tools, then resume the cycle." Time in which the computer slept does not count.
+**How long it may take.** The 15 minutes above do not count for videos. A run may take 2 hours, and it says every few seconds what it is doing; the status shows that sentence, such as "Making shot 2 of 4: looking at clip 3." When it has said nothing for 10 minutes it is asked to stop, and the cycle is held: "Nothing has moved on this video for 10 minutes, so it was asked to stop. Look whether the worker is running and has the video tools, then let it go on." Time in which the computer slept does not count.
 
 **Stopping** works as for every other run, while planning too. The run pays for nothing from the moment it is asked. What a service cannot stop any more is watched to its end, so that its cost is known.
 
@@ -228,7 +228,7 @@ Each place is named once. A goal has either `places` or `publish`, not both, and
 
 **Before the video is planned** the cycle is held when a place is not set up, when sandbox mode does not allow it, or when the place can never take such a video (its length, shape or who can see it).
 
-**What is asked.** The publish request lists each post as it will read: `account`, `title`, `text` with sources, credits and the label that AI made it, `who_can_see` and `send_at`. Where the place takes one, a picture of its own goes with the post (`has_picture`), and the request says so: a clear moment of the first shot, while the headline shows, found by measuring the finished file. It is shown before the video plays. `to_see_the_picture` is the command that saves the video with the picture beside it. When none could be made, or it is lost, the post goes without one, and the request says so. The title is the video's headline. The text names the source of what is said, one line for each article. When that is too long for a place, the last sources are left out, never the credits. Before it is opened, each place is asked whether it can be used and would take the post. If not, the cycle is held with the reasons, and nobody is asked: "Paper no longer accepts the connection. Connect it again. Nothing was posted. Resume the cycle to check again."
+**What is asked.** The publish request lists each post as it will read: `account`, `title`, `text` with sources, credits and the label that AI made it, `who_can_see` and `send_at`. Where the place takes one, a picture of its own goes with the post (`has_picture`), and the request says so: a clear moment of the first shot, while the headline shows, found by measuring the finished file. It is shown before the video plays. `to_see_the_picture` is the command that saves the video with the picture beside it. When none could be made, or it is lost, the post goes without one, and the request says so. The title is the video's headline. The text names the source of what is said, one line for each article. When that is too long for a place, the last sources are left out, never the credits. Before it is opened, each place is asked whether it can be used and would take the post. If not, the cycle is held with the reasons, and nobody is asked: "Paper no longer accepts the connection. Connect it again. Nothing was posted. Let it go on to check again."
 
 **A yes covers exactly that.** A yes that was given before an update stays good for what was shown then. When the title, the words, the picture, an account, a place or a time would be another one, nothing is sent and it is asked again. The same happens when the goal's mode was made stricter while a post waits for its time.
 
@@ -292,10 +292,10 @@ The first of the goal's places that gives a fair number decides, by its value at
 A goal with `max_cycle_spend_micros` above zero needs a `creative_budget_id`; that budget is the goal's total allowance. When a cycle reaches the create gate, the base opens a budget for that cycle alone, with the per-cycle ceiling or what the goal's budget has left as its limit, whichever is smaller. The creative run reserves only against it, so the ledger enforces the ceiling, retries and variants included. The create request shows that budget (`cycle_budget_id`, `cycle_limit_micros`), so whoever approves sees the exact ceiling. Two cycles cannot both take the last of a goal's budget.
 
 - Nothing left because it was spent: the cycle is held with "The goal's budget is used up."
-- Nothing left because other unfinished cycles (running, waiting or held) still hold their budgets: the cycle is held with "The goal's budget is set aside for other unfinished cycles that draw on it; see `content base status` and end one to free it." (Cycles draw on the goal budget they name, so one-off runs that share a budget set it aside for each other.) Ending one closes its budget; resume the held cycle afterwards.
+- Nothing left because other unfinished cycles (running, waiting or held) still hold their budgets: the cycle is held with "The goal's budget is set aside for others that draw on it and are not finished; see `content base status` and end one to free it." (Cycles draw on the goal budget they name, so one-off runs that share a budget set it aside for each other.) Ending one closes its budget; resume the held cycle afterwards.
 - A missing or closed goal budget holds it with "This goal's budget is missing or closed."
 - When a cycle finishes, in any final state, its budget closes and its unspent limit returns to the goal. Only a change of its video opens it again, with what it spent and what the goal's budget has left, and never more than the per-cycle ceiling.
-- A spending cycle that passed the create gate before cycle budgets existed has none, so its creative step is held with "The creative step could not start: this cycle has no spending allowance." End such cycles and start new ones.
+- A spending cycle that passed the create gate before cycle budgets existed has none, so its creative step is held with "The creative step could not start: this has no spending allowance." End such cycles and start new ones.
 - After the creative step the timeline records the ledger's spend, for example "Spent $0.42 of $1.00."
 - A provider that settles above its reservation goes to the ledger's existing overage approval path. While runs stay fixture-only this is a known limit.
 
@@ -306,7 +306,7 @@ Every hold has a cause (`hold_cause` in the cycle), and the cause decides what h
 | Cause | Examples | What happens |
 | --- | --- | --- |
 | `passing` | a feed is down or busy, research took too long, a place is busy, the database or Temporal was away | tried again by itself after 1, 10 and 60 minutes, or later when a service asked for that (6 hours at most). The timeline says "Trying again at 14:20 (2 of 3)." and `retry_at` has the time. Nobody is asked. After the third try it becomes `needs_owner` |
-| `needs_setup` | a feed that refuses, no program for the topic check, no studio tools, a place that is not connected | told once. Every 5 minutes that part is asked whether it works now, and then the cycle goes on by itself. Where this program cannot ask, the step is tried after an hour. After three tries in vain it becomes `needs_owner` |
+| `needs_setup` | a feed that refuses, no program for the topic check, no studio tools, a place that is not connected | told once. Every 5 minutes that part is asked whether it works now, and then it goes on by itself. Where this program cannot ask, the step is tried after an hour. After three tries in vain it becomes `needs_owner` |
 | `needs_owner` | an unknown charge or post, a request that ran out, a failed check, everything nobody has thought about yet | asked once. `answers` has the commands |
 | `nothing_to_do` | no source about the topic, every claim turned down | the cycle ends as `ended_empty` and says why |
 
@@ -319,7 +319,7 @@ The times are kept in the database, so a restart changes nothing. The owner can 
 - Research that found nothing while a feed or search failed is held with that failure, for example "The news source feeds.example answered with an error (HTTP 403)." When other feeds gave sources, research goes on with those and the worker's log names the one that failed; the timeline does not.
 - An error tells a person something in its own words only when it is marked as written for one ([told.py](../../src/salience/told.py)). Every other one reads "The research step stopped with an error. It is in the log at 00:22." When something could not be reached it says that, with the host at most. The log has its kind and place, and never its words, since they can hold a key or an address.
 - When the database or Temporal cannot be reached three rounds in a row, the cycle is put aside with "The database or the program that runs the steps could not be reached." and looked at again as `passing`.
-- If moving a cycle forward fails with another error three times in a row, the background runner parks it as `held` ("This cycle hit an internal error and was parked.", the kind of error in the event detail, and its kind and place in the log of the API). One failing cycle never stops the runner moving the others.
+- If moving a cycle forward fails with another error three times in a row, the background runner parks it as `held` ("There was an error inside this system, so this was put aside.", the kind of error in the event detail, and its kind and place in the log of the API). One failing cycle never stops the runner moving the others.
 - If the goal's mode is changed so it no longer reaches the next stage or gate, the cycle ends at the ceiling with "This goal's mode no longer includes this step." before that gate or stage. A stage already running is left to finish.
 - An automated request that had no answer when the process stopped is looked at again on the next step, rather than left waiting.
 
@@ -387,6 +387,8 @@ A workspace without goals is a 404, so a mistyped id never reads as a record tha
 
 The first says which entry was changed, removed or added. Whoever can write to the whole database could write the chain anew, and only something noted outside shows that: the API's log names each new entry with its number and hash ("Record of workspace ...: entry 41 is ..."), and each notification carries the newest one in `detail.record`. Give such a pair to the second form.
 
+Who ordered a goal, started it again, changed or paused its timetable, let a held cycle go on or took a post down is in it too, by name.
+
 The record holds chosen fields and never keys. Free takes, posts that were only planned, and changes of settings are not in it.
 
 ## Panic: stop everything, and see what is still going
@@ -421,6 +423,7 @@ Nothing restarts on its own. `POST /v1/base/goals/{id}/start` (owner) lets a sto
 ## People
 
 - **Owner:** holds `CONTROL_PLANE_TOKEN`. Can do everything.
+- **Agent:** works with one of these tokens and says so in the header `X-Salience-Agent: NAME`, as `content base mcp` does. It has the rights of its token and is no person: its answer to a request is only written down beside it (`advice`), and it cannot take on itself what a check could not say, allow anything ahead of time, change who is asked, invite anybody or open the page. What the owner decided it does not undo: it cannot start a stopped goal again, let a timetable go on that the owner paused, or raise or remove a goal's limit for a month. What it does is written down as `ai:NAME`, in the timeline and in [the record](#the-record).
 - **Reviewer:** invited by the owner with `POST /v1/base/reviewers`. The token is shown once and stored only as a hash. A reviewer can read cycles and the workspace status, and decide requests, nothing else. They do that in every workspace of this installation.
 
 A reviewer's yes counts for claims, for what is free, and for your own page on this computer. For what costs money, or can come to cost some, and for posts that go outside this computer it counts only when you invited them for that. Their no always counts.
@@ -436,10 +439,14 @@ Removing somebody ends their token at once. What they have decided stays, and wh
 
 ## API
 
-All routes are under `/v1/base` and take `Authorization: Bearer <token>`.
+All routes are under `/v1/base` and take `Authorization: Bearer <token>`, or the cookie of [the page](page-and-agents.md#signing-in).
 
 | Route | Who | Purpose |
 | --- | --- | --- |
+| `GET /home?done=12` | any | everything at a glance, in all workspaces: `needs_you`, `now`, `planned`, `done`, `trouble`, and `says` as a sentence |
+| `POST /videos` | owner | [a video from a few words](page-and-agents.md#a-video-from-a-few-words): `{"about"}`, and if wished `seconds`, `ask_first`, `post_to`, `post_at`, `every`, `at`, `time_zone` |
+| `POST /stop-everything` | owner | `/stop-all` for every workspace at once: `{"reason"}`. It looks again at the end, up to five times, since something can be ordered meanwhile, and `failures` tells what is left |
+| `POST /session/code`, `POST /session`, `DELETE /session` | token / code / cookie | [sign in](page-and-agents.md#signing-in) on the page |
 | `POST /goals` | owner | create a goal for an existing workspace and program |
 | `POST /runs` | owner | one-off run: create a goal limited to one cycle and start its cycle; returns `{"goal", "cycle"}` |
 | `GET /goals?workspace_id=` | any | the workspace's goals, newest first (unknown workspace: empty list) |
@@ -447,7 +454,7 @@ All routes are under `/v1/base` and take `Authorization: Bearer <token>`.
 | `GET /goals/{id}/cycles` | any | the goal's cycles, newest first, without timelines |
 | `POST /goals/{id}/mode` | owner | change mode or overrides |
 | `POST /goals/{id}/stop` | owner | stop the goal and all its unfinished cycles, held ones included; `failures` has a sentence for each that could not be ended |
-| `POST /goals/{id}/start` | owner | let a stopped goal start cycles again |
+| `POST /goals/{id}/start` | owner in person | let a stopped goal start cycles again |
 | `POST /goals/{id}/cycles` | owner | start a cycle |
 | `POST /goals/{id}/timetable` | owner | [start cycles by itself](#timetable): `{"every", "at", "time_zone", "month_limit_micros"}`, each only when it changes; `every: null` ends it |
 | `POST /goals/{id}/timetable/pause`, `/unpause` | owner | pause the timetable, or let it go on from now |
@@ -455,15 +462,15 @@ All routes are under `/v1/base` and take `Authorization: Bearer <token>`.
 | `GET /goals/{id}/permissions` | any | what was allowed ahead of time, newest first |
 | `POST /permissions/{id}/take-back` | owner | end a permission now |
 | `GET /record/check?workspace_id=` | any | whether [the record](#the-record) is as it was written; `&seq=&sha256=` compares it with an entry that you noted |
-| `GET /cycles/{id}` | any | state, `outputs` and timeline |
+| `GET /cycles/{id}` | any | state, `outputs` and timeline. Here, for a video, for a request and for `/stop-everything`, `?commands=false` leaves out the sentences that name a command, for whoever has buttons |
 | `POST /cycles/{id}/resume`, `/end` | owner | act on a parked cycle |
 | `POST /stop-all` | owner | stop everything in a workspace |
 | `GET /status?workspace_id=` | any | what is still running or spending |
 | `GET /approvals?status=pending` | any | requests waiting for someone |
-| `GET /approvals/{id}` | any | one request, with the `subject_sha256` a decision must echo |
+| `GET /approvals/{id}` | any | one request, with the `subject_sha256` a decision must echo, and `advice`, what agents said of it |
 | `POST /approvals/{id}/decision` | any person | `{"action": "approve" or "reject", "reason", "subject_sha256"}`, plus `rejected_claim_ids` on an evidence request |
 | `GET /tools` | any | the worker's tools, whether each works, and when each was asked (`checked_at`). A 503 when no worker has said so for 5 minutes |
-| `GET /videos/{id}` | any | a video: words, shots, every take with its checks and price, the finished file, changes and spend |
+| `GET /videos/{id}` | any | a video: the `facts` it rests on with their sources, its `posts`, a `preview_sha256` while it is made, words, shots, every take with its checks and price, the finished file, changes and spend |
 | `GET /videos/{id}/file` | any | the newest finished file, **whether it passed its checks or not** (`file.is_ready` in the video says that); `?sha256=` gives an earlier one or the file of a take |
 | `GET /videos/{id}/file?sha256=<picture_sha256>` | any | the picture that is shown before it plays, as the video's `file` and the publish request name it |
 | `GET /videos/{id}/captions`, `/credits` | any | WebVTT captions, and who made what is in it, which belongs wherever the video is shown; `?sha256=` as above |
@@ -483,7 +490,7 @@ All routes are under `/v1/base` and take `Authorization: Bearer <token>`.
 | `POST /reviewers/remove` | owner | end a reviewer's token now: `{"name"}` |
 | `GET /notifications` | owner | what was sent, how often it was tried, and when the next try is |
 
-A goal spec can also carry `max_cycles` (at least 1; a one-off run sets it to 1) and `video_intent` (a `VideoIntent@v1`, passed to the research step). With an intent it can also carry `video`, how the video is wanted: `aspect`, `look`, `pace`, `opening`, `voices`, `voice_manner`, `cast`, `music`, `tools` for each ability in the order they are tried, `item_limit_micros` and `licences`. Everything has a default; a tool that costs money is used only when `tools` names it, `item_limit_micros` allows its price and the cycle has money. Starting a cycle past `max_cycles` is refused with 422 "This goal has used all its cycles." Lists are not paged yet.
+A goal spec can also carry `max_cycles` (at least 1; a one-off run sets it to 1) and `video_intent` (a `VideoIntent@v1`, passed to the research step). With an intent it can also carry `video`, how the video is wanted: `aspect`, `look`, `pace`, `opening`, `voices`, `voice_manner`, `cast`, `music`, `tools` for each ability in the order they are tried, `item_limit_micros` and `licences`. Everything has a default; a tool that costs money is used only when `tools` names it, `item_limit_micros` allows its price and the cycle has money. Starting a cycle past `max_cycles` is refused with 422 "This goal has made all that it was to make." Lists are not paged yet.
 
 A cycle view has `outputs`: whichever of `research_job_id`, `research_brief_id` (the brief the research run wrote), `opportunity_id`, `brief_id` (the brief written from the checked claims, once it has a verified one), `production_id` (the video), `plan_job_id`, `creative_job_id`, `video_sha256`, `ready_package_id` and `publication_job_id` the cycle has recorded. A goal's cycle list (`GET /goals/{id}/cycles`, `content base goal cycles`) shows the same fields without the timeline. Use them with the read routes and commands (`content intelligence inspect`, `content creative inspect`, and so on). Its timeline entries carry `detail`: who decided, which claims were kept or turned down, and spend lines. Timeline summaries never contain ids.
 
@@ -497,7 +504,17 @@ Set `BASE_RUNNER_ENABLED=false` to stop the background runner that moves cycles 
 
 ## Driving the base from the command line
 
-`content base` ([base_cli.py](../../src/salience/base_cli.py)) wraps the routes above and prints JSON. It needs `CONTROL_PLANE_TOKEN` (the owner token) and, off the default port, `SALIENCE_CONTROL_URL`. Workspaces and programs are set up with the kept setup routes; the rest goes through the base:
+`content base` ([base_cli.py](../../src/salience/base_cli.py)) wraps the routes above and prints JSON. It needs `CONTROL_PLANE_TOKEN` (the owner token) and, off the default port, `SALIENCE_CONTROL_URL`. This is all it takes:
+
+```bash
+export CONTROL_PLANE_TOKEN=$(cat ~/.local/share/salience/dev/token)
+content base open                         # the page
+content base make "how bees find home"    # a video from a few words
+content base status                       # what needs you, what is being made, planned and done
+content base stop-all                     # everything, in all workspaces
+```
+
+For a workspace and program of your own, set them up with the kept setup routes first; the rest goes through the base:
 
 ```bash
 export CONTROL_PLANE_TOKEN=$(cat ~/.local/share/salience/dev/token)
@@ -517,7 +534,7 @@ content base stop-all --workspace-id "$workspace" --reason "Stopping to check sp
 content base status --workspace-id "$workspace"
 ```
 
-`approval decide` reads the request's current digest itself; if the request changed since it was read, it prints a plain error and exits non-zero. A missing `CONTROL_PLANE_TOKEN` is also a plain error. For recurring goals use `content base goal create` (same flags as `run`, plus `--max-cycles` and [a timetable](#timetable): `--every`, `--at`, `--time-zone`, `--month-limit-micros`) or `content base cycle start GOAL_ID`. Other commands: `goals --workspace-id`, `goal show|cycles|mode|stop|start`, `cycle resume|end`, `notifications`, `reviewer add NAME`. For videos: `tools`, `video show ID`, `video save ID --to FILE.mp4` (with `FILE.vtt` and `FILE.credits.txt` beside it, all of them or none; a video that did not pass its checks or was changed since is refused unless `--anyway` is added; `--file HASH` saves an earlier one, `--take TAKE_ID` one take to look at), `video redo-shot ID SHOT [--note TEXT]` (by its number), `video choose-take ID TAKE_ID`, `video confirm-words ID [LINE ...] [--yes]` (when a video is held for a person's own words: it shows those lines and all that is said against them, asks once, and then the person answers for them; with numbers only for those lines; it counts for these texts and what was said against them then, and only where a person decides), `video accept ID --reason TEXT` (when only the eye did not find all that was wished for in a finished file, a person who looked at it takes that very file as it is; never harm that was seen, nor broken picture, sound, speech, length, captions or rights, and only where a person decides; it counts until the video is changed, and it is no yes to posting: a person is asked for that, also with a permission given ahead; an older version cannot read the video any more, see [after upgrading](#after-upgrading)), `video change ID --changes-json FILE` (a list of changes) and `video add-picture FILE`. `--video-json FILE` on `run` or `goal create` says how the video is wanted. Add `--video-intent-json FILE` to `run` or `goal create` to carry a `VideoIntent@v1` (see [creative projects](creative-projects.md#10-structured-video-intent-and-local-render)). `--places-json FILE` is a list of [places](#posting), for example `[{"place_id": "own-page"}]`; the commands for posts are `places`, `posts GOAL_ID`, `post show|take-down|look|try-again|cancel POST_ID`, `post settle POST_ID --asked-about SENT_AT --there ADDRESS` (or `--not-there`) and `learned GOAL_ID`. For the older publishing account, `--publish-json FILE` sets the goal's `PublishTarget` (publisher account, budget, destination, `sandbox`); `--person-gate evidence|create|publish` (repeatable) makes a person answer that gate whatever the mode; `--approval-ttl-seconds N` sets how long a request waits. A file that is missing or does not validate is a plain error and nothing is sent. The typed Python client is `SalienceClient.base`; `create_goal` and `run` take a `GoalSpec`/`RunRequest` or a plain mapping.
+`approval decide` reads the request's current digest itself; if the request changed since it was read, it prints a plain error and exits non-zero. A missing `CONTROL_PLANE_TOKEN` is also a plain error. For recurring goals use `content base goal create` (same flags as `run`, plus `--max-cycles` and [a timetable](#timetable): `--every`, `--at`, `--time-zone`, `--month-limit-micros`) or `content base cycle start GOAL_ID`. Other commands: `goals --workspace-id`, `goal show|cycles|mode|stop|start`, `cycle resume|end`, `notifications`, `reviewer add NAME`. For videos: `tools`, `video show ID`, `video save ID --to FILE.mp4` (with `FILE.vtt` and `FILE.credits.txt` beside it, all of them or none; a video that did not pass its checks or was changed since is refused unless `--anyway` is added; `--file HASH` saves an earlier one, `--take TAKE_ID` one take to look at), `video set-line ID LINE TEXT` and `video set-shot ID SHOT TEXT` (by their numbers), `video redo-shot ID SHOT [--note TEXT]` (by its number), `video choose-take ID TAKE_ID`, `video confirm-words ID [LINE ...] [--yes]` (when a video is held for a person's own words: it shows those lines and all that is said against them, asks once, and then the person answers for them; with numbers only for those lines; it counts for these texts and what was said against them then, and only where a person decides), `video accept ID --reason TEXT` (when only the eye did not find all that was wished for in a finished file, a person who looked at it takes that very file as it is; never harm that was seen, nor broken picture, sound, speech, length, captions or rights, and only where a person decides; it counts until the video is changed, and it is no yes to posting: a person is asked for that, also with a permission given ahead; an older version cannot read the video any more, see [after upgrading](#after-upgrading)), `video change ID --changes-json FILE` (a list of changes) and `video add-picture FILE`. `--video-json FILE` on `run` or `goal create` says how the video is wanted. Add `--video-intent-json FILE` to `run` or `goal create` to carry a `VideoIntent@v1` (see [creative projects](creative-projects.md#10-structured-video-intent-and-local-render)). `--places-json FILE` is a list of [places](#posting), for example `[{"place_id": "own-page"}]`; the commands for posts are `places`, `posts GOAL_ID`, `post show|take-down|look|try-again|cancel POST_ID`, `post settle POST_ID --asked-about SENT_AT --there ADDRESS` (or `--not-there`) and `learned GOAL_ID`. For the older publishing account, `--publish-json FILE` sets the goal's `PublishTarget` (publisher account, budget, destination, `sandbox`); `--person-gate evidence|create|publish` (repeatable) makes a person answer that gate whatever the mode; `--approval-ttl-seconds N` sets how long a request waits. A file that is missing or does not validate is a plain error and nothing is sent. The typed Python client is `SalienceClient.base`; `create_goal` and `run` take a `GoalSpec`/`RunRequest` or a plain mapping.
 
 If a command reports "No answer from the Salience API ... the request may have been applied", the request may have reached the API before the connection dropped. Check `content base goals` or `content base status` before retrying: a retried `run` creates a second one-off goal. "Could not reach the Salience API" means nothing was sent.
 
@@ -679,7 +696,7 @@ Recorded against the local stack: one program, spending limit zero, no publish t
 An `approval` goal, with the owner approving each request:
 
 ```text
-11:58:46  A new cycle started.
+11:58:46  It was started.
 11:58:46  The research step started.
 11:58:49  Research finished.
 11:58:49  Waiting for a person to check the research claims.
@@ -694,7 +711,7 @@ An `approval` goal, with the owner approving each request:
 Then an `autonomous` goal on the same program, with nobody involved. Its research proposes the same claim again, which the owner already checked:
 
 ```text
-11:58:56  A new cycle started.
+11:58:56  It was started.
 11:58:56  The research step started.
 11:58:58  Research finished.
 11:58:58  The research claims were already checked by owner.
@@ -712,4 +729,4 @@ Then an `autonomous` goal on the same program, with nobody involved. Its researc
 
 ## Not in the base
 
-A user interface, multiple teams, a real model provider, and account or budget setup. Posting to real places is there ([posting](#posting)), and has only been tried against stand-ins. Each of these sits on top and uses the routes above.
+Multiple teams, a real model provider, and account or budget setup. Posting to real places is there ([posting](#posting)), and has only been tried against stand-ins. Each of these sits on top and uses the routes above.

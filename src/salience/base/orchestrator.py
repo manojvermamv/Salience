@@ -55,11 +55,14 @@ from salience.base.contracts import (
     ApproverKind,
     Cycle,
     CycleState,
+    Event,
     Gate,
     Goal,
     GoalSpec,
     PublishTarget,
     Stage,
+    called,
+    is_agent,
     subject_digest,
 )
 from salience.base.holds import Hold, cause_of, is_due
@@ -117,16 +120,16 @@ MAX_TICK_FAILURES = 3
 _SAVES = 3  # how often a cycle is sent back when others save it at the same moment
 STAGE_DEADLINE_SECONDS = 900
 MODE_GONE_SENTENCE = "This goal's mode no longer includes this step."
-EVERY_RESEARCH_CLAIM_TURNED_DOWN = "Every claim this cycle's research found was turned down."
-EVERY_RESEARCH_CLAIM_CONTRADICTED = "Every claim this cycle's research found was contradicted by its sources."
+EVERY_RESEARCH_CLAIM_TURNED_DOWN = "Every claim the research found was turned down."
+EVERY_RESEARCH_CLAIM_CONTRADICTED = "Every claim the research found was contradicted by its sources."
 EVERY_RESEARCH_CLAIM_TURNED_DOWN_OR_CONTRADICTED = (
-    "Every claim this cycle's research found was turned down or contradicted by its sources."
+    "Every claim the research found was turned down or contradicted by its sources."
 )
-RESEARCH_CLAIMS_MISSING = "The claims this cycle's research found are missing."
-SOME_RESEARCH_CLAIMS_MISSING = "Some claims this cycle's research found are missing."
+RESEARCH_CLAIMS_MISSING = "The claims the research found are missing."
+SOME_RESEARCH_CLAIMS_MISSING = "Some claims the research found are missing."
 NO_NEW_CLAIMS_SENTENCE = "Research produced no new claims to check."
 RESEARCH_SOURCE_CANNOT_SEARCH_TOPIC = (
-    "This cycle's research source cannot search for a video's topic, so there was no text to draft claims from."
+    "The research source cannot search for a video's topic, so there was no text to draft claims from."
 )
 RESEARCH_FOUND_NOTHING = "Research found nothing for this topic, so there were no claims to check."
 RESEARCH_FOUND_NO_EXCERPT = (
@@ -147,28 +150,26 @@ _NO_SOURCE_USED_REASONS = frozenset({"research_none_about_topic", "research_rele
 NO_SOURCE_USED_UNEXPLAINED = "Research could not use any of its sources, and the record of why could not be read."
 RESEARCH_RUN_NOT_FOUND = "The research step could not be found."
 NOTHING_MARKED_SENTENCE = "Nothing was marked; these claims are asked again only if later research finds them again."
-PARKED_SENTENCE = "This cycle hit an internal error and was parked."
-RESUMED = "The owner resumed this cycle."
+PARKED_SENTENCE = "There was an error inside this system, so this was put aside."
 SETUP_LOOKED_AT = "It is tried again by itself, to see whether what was missing is there now."
 DOES_NOT_STOP = (
     "The earlier run of this step was asked to stop and still goes on after an hour, so no new one was begun. "
-    "Look whether the worker is running, then resume the cycle. Or end it and start a new one."
+    "Look whether the worker is running, then let it go on. Or end it and start a new one."
 )
 RUN_LOST = "The run of the {} step was lost: the program that runs the steps does not know it any more, so it has stopped."
 ASK_AGAIN_AFTER = timedelta(minutes=10)  # a run that was asked to stop and is still there after this may have been lost
 CANNOT_BE_STOPPED = (
     "The earlier run of this step could not be asked to stop for an hour, so no new one was begun. "
-    "Look whether Temporal and the worker are running, then resume the cycle. Or end it and start a new one."
+    "Look whether Temporal and the worker are running, then let it go on. Or end it and start a new one."
 )
-ENDED_SENTENCE = "The owner ended this cycle."
-GOAL_STOPPED_SENTENCE = "The goal was stopped, so this cycle stopped."
+GOAL_STOPPED_SENTENCE = "The goal was stopped, so this stopped too."
 GOAL_BUDGET_USED_UP = "The goal's budget is used up."
 GOAL_BUDGET_SET_ASIDE = (
-    "The goal's budget is set aside for other unfinished cycles that draw on it; "
+    "The goal's budget is set aside for others that draw on it and are not finished; "
     "see `content base status` and end one to free it."
 )
 GOAL_BUDGET_UNAVAILABLE = "This goal's budget is missing or closed."
-NO_ALLOWANCE_REASON = "this cycle has no spending allowance"
+NO_ALLOWANCE_REASON = "this has no spending allowance"
 RECORD_NOT_FOUND_REASON = "a record it needs was not found"
 BRIEF_WRITTEN_SENTENCE = "The brief is written from the checked claims."
 NO_VERIFIED_CLAIMS_SENTENCE = "The brief has no verified claims, so nothing can be written."
@@ -188,7 +189,7 @@ NO_PLACES = (
 )
 ONLY_A_VIDEO = "Only a video can be posted to this goal's places, and this installation has no tools to make one."
 IS_POSTED = (
-    "This video is posted, or may be, so it cannot be changed. Take it down first, or start a new cycle for another one."
+    "This video is posted, or may be, so it cannot be changed. Take it down first, or start a new one instead."
 )
 # What has to be set up before a step can go on, by the code that a run gives.
 _PART_OF = {"feeds_not_usable": "feeds", "no_judge": "relevance_judge"}
@@ -205,7 +206,7 @@ ALLOWED_OTHERWISE = (
 NOT_AS_ALLOWED = "What would be posted has changed since the yes, so it is asked about again."
 KEEPS_CHANGING = (
     "What would be posted came out different each time it was looked at, so nothing more was sent. "
-    "Resume the cycle to try again."
+    "Let it go on to try again."
 )
 _ASKS_ANEW = 3  # in a row, before a cycle whose posts never come out as they were shown is held
 _GATES: dict[Stage, Gate] = {"evidence_gate": "evidence", "create_gate": "create", "publish_gate": "publish"}
@@ -400,7 +401,11 @@ class Orchestrator:
         goal = await self._store.get_goal(goal_id)
         if goal.stopped:
             raise Refused("goal is stopped")
-        return await self._store.create_cycle(goal_id, [NewEvent("cycle_started", "A new cycle started.")])
+        if actor.is_person:
+            return await self._store.create_cycle(goal_id, [NewEvent("cycle_started", "It was started.")])
+        says = f"{actor.called} started it."
+        told = (Note("start", actor.label, says, {"goal_id": goal_id}),)
+        return await self._store.create_cycle(goal_id, [NewEvent("cycle_started", says, recorded=told)])
 
     async def advance(self, cycle_id: str) -> Cycle:
         async with self._lock(cycle_id):
@@ -633,14 +638,14 @@ class Orchestrator:
         async with self._lock(cycle_id):
             cycle = await self._store.get_cycle(cycle_id)
             if cycle.state != "held":
-                raise Refused("only a held cycle can be resumed")
+                raise Refused("This is not held, so there is nothing to let go on.")
             if "parked" in cycle.data:
                 # Nothing failed but the look. So nothing is begun anew, and it is none of the owner's three tries.
                 back = self._as_it_was(cycle, copy.deepcopy(cycle.data))
-                return await self._store.save_cycle(back, [NewEvent("resumed", RESUMED, {"stage": cycle.stage})])
+                return await self._store.save_cycle(back, [_resumed(cycle, actor)])
             has_places = bool((await self._store.get_goal(cycle.goal_id)).spec.places)
             if has_places and cycle.stage == "publication":
-                return await self._resume_posts(cycle)
+                return await self._resume_posts(cycle, actor)
             data = copy.deepcopy(cycle.data)
             attempts = data.setdefault("attempts", {})
             tries.owner_goes_on(data, cycle.stage)
@@ -679,7 +684,7 @@ class Orchestrator:
                 data.pop(key, None)
             updated = replace(cycle, state="running", data=data, pending_approval_id=None)
             saved = await self._store.save_cycle(
-                updated, [NewEvent("resumed", RESUMED, {"stage": cycle.stage})]
+                updated, [_resumed(cycle, actor)]
             )
         # Outside the lock: advance takes it itself.
         if cycle.stage in _GATES:
@@ -721,23 +726,45 @@ class Orchestrator:
             data[JOB_KEYS[stage]] = run.job_id
             del data["run_key"]
 
+    async def advise(self, approval: Approval, actor: Actor, action: Literal["approve", "reject"], reason: str) -> None:
+        """Write down what an agent says of a request that a person answers. It changes nothing: the request stays open,
+        and the person reads this beside it. The same advice once more is not written again."""
+        said: Detail = {"approval_id": approval.approval_id, "by": actor.label, "action": action, "reason": reason.strip()}
+        async with self._lock(approval.cycle_id):
+            for _ in range(_SAVES):
+                cycle = await self._store.get_cycle(approval.cycle_id)
+                before = advice_on(approval.approval_id, await self._store.list_events(cycle.cycle_id))
+                if any(_shown_advice(one) == _shown_advice(said) for one in before):
+                    return
+                if cycle.pending_approval_id != approval.approval_id:
+                    raise Conflict("This request is not open any more.")
+                yes = "yes" if action == "approve" else "no"
+                event = NewEvent("advised", f"{actor.called} advises {yes}. A person still decides.", said)
+                try:
+                    await self._store.save_cycle(cycle, [event])
+                    return
+                except Conflict:
+                    continue
+        raise Conflict("This video is moving on just now. Try again in a moment.")
+
     async def end(
         self,
         cycle_id: str,
         actor: Actor,
         *,
-        summary: str = ENDED_SENTENCE,
+        summary: str | None = None,
         notify: bool = True,
         pressed_at: datetime | None = None,
     ) -> Cycle:
         """Stop a cycle that has not finished, cancelling its open request and any run of a step still going.
 
         A cycle that has stopped stays as it is, except that its run is asked again if it could not be asked before.
-        `summary` is the timeline line and the reason recorded on a cancelled request. A caller that
+        `summary` is the timeline line and the reason recorded on a cancelled request; without one it says who ended it. A caller that
         ends many cycles at once passes `notify=False` and sends one notification itself. It gives `pressed_at`, when it
         began, since the runner may come to a cycle before it does.
         """
         _require_owner(actor)
+        summary = summary or f"{actor.called} ended it."
         async with self._lock(cycle_id):
             cycle = await self._store.get_cycle(cycle_id)
             again = self.may_be_asked_again(cycle)
@@ -786,7 +813,7 @@ class Orchestrator:
         data.setdefault("attempts", {})
         if cycle.state == "waiting":
             if not cycle.pending_approval_id:
-                return self._held(cycle, data, Hold("needs_owner", "This cycle lost track of its approval request."))
+                return self._held(cycle, data, Hold("needs_owner", "This lost track of its approval request."))
             approval = await self._store.get_approval(cycle.pending_approval_id)
             if approval.status in ("pending", "approved") and await self._was_changed(data):
                 # The video was changed, and the program ended before its cycle went back.
@@ -851,7 +878,9 @@ class Orchestrator:
             return []
         if pending["approval_id"]:
             await self._approvals.cancel(pending["approval_id"], reason)
-        return [NewEvent("change_dropped", "The owner's last change to the video was not carried out.")]
+        by = pending["changed_by"]
+        whose = "The last change to the video, by an" + called(by)[2:] + "," if is_agent(by) else "The owner's last change to the video"
+        return [NewEvent("change_dropped", f"{whose} was not carried out.", {"by": by})]
 
     async def _ask_to_stop(
         self, stage: HaltableStage, data: CycleData, *, again: bool = False, pressed_at: datetime | None = None
@@ -1176,7 +1205,7 @@ class Orchestrator:
                 data,
                 state="ended_at_ceiling",
                 kind="ended_at_ceiling",
-                summary="The video was made, and this goal's mode stops before publishing." + spent,
+                summary="The video was made. This goal posts nothing." + spent,
                 notify=True,
                 detail=detail,
             )
@@ -1439,14 +1468,14 @@ class Orchestrator:
             raise NotFound(production_id)
         cycle_id = (await self._videos.get(production_id)).cycle_id
         if cycle_id is None:
-            raise Conflict("This video belongs to no cycle, so nothing would make it again.")
+            raise Conflict("This video belongs to no goal, so nothing would make it again.")
         async with self._lock(cycle_id):
             for _ in range(_SAVES):
                 try:
                     return await self._change_now(cycle_id, production_id, actor, expected_revision, changes)
                 except _MovedOn:
                     continue  # another process saved the cycle: look at it again from the start
-        raise Conflict("This video's cycle is moving on just now. Try again in a moment.")
+        raise Conflict("This video is moving on just now. Try again in a moment.")
 
     async def _change_now(
         self, cycle_id: str, production_id: str, actor: Actor, expected_revision: int, changes: Sequence[Change]
@@ -1570,7 +1599,8 @@ class Orchestrator:
         del data["change"]
         if pending["approval_id"]:
             data.setdefault("used_approval_ids", []).append(pending["approval_id"])
-        return self._plan_again(cycle, data, videos.OWNER_CHANGED, **told), video, None
+        by = pending["changed_by"]
+        return self._plan_again(cycle, data, videos.changed_by(by), **told, by=by), video, None
 
     def _take_back(self, cycle: Cycle, data: CycleData, error: Exception) -> Step:
         """The cycle as it was before a change that another process made impossible. Its request was withdrawn, so a
@@ -1597,9 +1627,9 @@ class Orchestrator:
         if STAGES.index(policy.last_stage(goal.spec.mode)) < STAGES.index("creative"):
             return "This goal's mode no longer includes making a video. Change the mode before you change the video."
         if cycle.data.get("production_id") != production_id:
-            return "This video is not the one that its cycle works on."
+            return "This video is not the one that is worked on."
         if cycle.data.get("publication_job_id"):
-            return "This video was published already, so it cannot be changed. Start a new cycle for another one."
+            return "This video was published already, so it cannot be changed. Start a new one instead."
         if self._posting is not None and goal.spec.places:
             posts = await self._posting.standing(goal, cycle_id=cycle.cycle_id)
             if posts.there:
@@ -1611,7 +1641,7 @@ class Orchestrator:
             return f"The video is being {doing} now. Change it when that has ended."
         if cycle.state in TERMINAL_STATES and cycle.state not in _ENDED_BY_ITSELF:
             ended = {"stopped": "was stopped", "rejected": "was turned down"}.get(cycle.state, "has failed")
-            return f"This cycle {ended}, so its video cannot be changed any more. Start a new cycle for another one."
+            return f"This {ended}, so its video cannot be changed any more. Start a new one instead."
         data = copy.deepcopy(cycle.data)
         await self._find_lost_run(cycle.stage, data)
         earlier = await self._ended_run(cycle.stage, data)
@@ -1620,7 +1650,7 @@ class Orchestrator:
             await self._cancel_run(cycle.stage, earlier.job_id)
             earlier = await self._earlier_run(cycle.stage, earlier.job_id)
         if earlier is not None and _goes_on(earlier, data):
-            return "This video has a run that still goes on. Resume the cycle to go on with it, and change it then."
+            return "This video has a run that still goes on. Let it go on to go on with it, and change it then."
         if earlier is not None and earlier.state not in RUN_TERMINAL:
             return "The earlier run of this step has not stopped yet. Change the video when it has."
         return None
@@ -1770,7 +1800,7 @@ class Orchestrator:
     def _hold_for_posts(
         self, cycle: Cycle, data: CycleData, sentence: str, detail: Detail | None = None, *, notify: bool = True
     ) -> Step:
-        """Held until the posts are settled. Then the cycle goes on by itself (see `posts_moved`)."""
+        """Held until the posts are settled. Then it goes on by itself (see `posts_moved`)."""
         data["posts_hold"] = sentence
         return self._held(cycle, data, Hold("needs_owner", sentence), detail, notify=notify)
 
@@ -1807,7 +1837,7 @@ class Orchestrator:
             summary = f"{summary} {going_out.ONLY_A_PERSON}"
         return ready, summary, going_out.who_is_asked(approver, ready)
 
-    async def _resume_posts(self, cycle: Cycle) -> Cycle:
+    async def _resume_posts(self, cycle: Cycle, actor: Actor) -> Cycle:
         """The owner has mended what stood in the way: refused posts are sent once more, and a time of day counts from
         now. Called with the cycle's lock."""
         goal, data = await self._store.get_goal(cycle.goal_id), copy.deepcopy(cycle.data)
@@ -1820,7 +1850,7 @@ class Orchestrator:
         for key in _HELD_KEYS:
             data.pop(key, None)
         data["posts_again"], data["post_from"] = True, self._clock().isoformat()
-        event = NewEvent("resumed", RESUMED, {"stage": cycle.stage})
+        event = _resumed(cycle, actor)
         return await self._store.save_cycle(replace(cycle, state="running", data=data), [event])
 
     async def _look_after_held_posts(self) -> int:
@@ -1895,8 +1925,11 @@ class Orchestrator:
             if goal.stopped:
                 raise Conflict("This goal is stopped, so nothing of it is sent. Start it again first.")
             if is_over or cycle.stage != "publication":
-                raise Conflict("This cycle is not at the step that posts any more, so nothing of it is sent.")
+                raise Conflict("This is not at the step that posts any more, so nothing of it is sent.")
             data = copy.deepcopy(cycle.data)
+            again = NewEvent(
+                "posts_go_on", f"{actor.called} had a post sent once more.", {"stage": cycle.stage, "by": actor.label}
+            )
             request = await self._yes(data)
             if not going_out.allows(goal.spec, request, row, await self._ahead(goal, request)):
                 if self._beyond_mode(cycle, goal, data):
@@ -1908,10 +1941,11 @@ class Orchestrator:
                     if self._posting is not None and await self._allowed_posts(goal, data) is not None:
                         why_ask = post_words.not_there(await self._posting.standing(goal, cycle.cycle_id), [row])
                     step = self._ask_anew(cycle, data, why_ask)
-                await self._store.save_cycle(*step)
-            elif cycle.state == "completed":
-                event = NewEvent("posts_go_on", "The owner had a post sent once more.", {"stage": cycle.stage})
-                await self._store.save_cycle(replace(cycle, state="running"), [event])
+                await self._store.save_cycle(step[0], [again, *step[1]])
+            else:
+                # One that had ended by itself is opened, since a post is only sent while its cycle is at work.
+                state: CycleState = "running" if cycle.state == "completed" else cycle.state
+                await self._store.save_cycle(replace(cycle, state=state), [again])
             await send()
 
     async def _and_what_stays(self, cycle: Cycle, step: Step) -> Step:
@@ -2446,7 +2480,7 @@ class Orchestrator:
             data,
             state="stopped",
             kind="stopped",
-            summary=f"The request for the {words} was cancelled, so this cycle stopped.",
+            summary=f"The request for the {words} was cancelled, so this stopped.",
             notify=True,
             detail=detail,
         )
@@ -2802,6 +2836,26 @@ def _person_evidence_summary(pending: int, automated: int) -> str:
         f"Check the {pending + automated} claims research found, including {automated} "
         "an automated reviewer approved earlier."
     )
+
+
+def _resumed(cycle: Cycle, actor: Actor) -> NewEvent:
+    says = f"{actor.called} let it go on."
+    told = Note("resume", actor.label, says, {"cycle_id": cycle.cycle_id, "stage": cycle.stage})
+    return NewEvent("resumed", says, {"stage": cycle.stage}, recorded=(told,))
+
+
+def _shown_advice(said: Mapping[str, Any]) -> dict[str, Any]:
+    return {name: said[name] for name in ("by", "action", "reason")}
+
+
+def advice_on(approval_id: str, events: Sequence[Event]) -> list[dict[str, Any]]:
+    """What agents said of a request, the last word of each, in the order in which they said it."""
+    last: dict[str, dict[str, Any]] = {}
+    for event in events:
+        if event.kind == "advised" and event.detail.get("approval_id") == approval_id:
+            last.pop(event.detail["by"], None)
+            last[event.detail["by"]] = {**_shown_advice(event.detail), "at": event.at.isoformat()}
+    return list(last.values())
 
 
 def _require_owner(actor: Actor) -> None:

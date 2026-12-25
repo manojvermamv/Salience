@@ -542,6 +542,7 @@ up() {
   running_studio_line
   places_line
   echo "token file: $TOKEN_FILE"
+  echo "the page: CONTROL_PLANE_TOKEN=\$(cat '$TOKEN_FILE') SALIENCE_CONTROL_URL=http://127.0.0.1:$API_PORT content base open"
 }
 
 down() {
