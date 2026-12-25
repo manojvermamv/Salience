@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Sequence
+from dataclasses import asdict
 from datetime import datetime
 from typing import Any, get_args
 
+from salience.base.channel import lessons as of_a_channel
 from salience.base.choices import lessons, tries
 from salience.base.contracts import Goal, PlaceWish
 from salience.base.post_words import CyclePosts, became, doing, in_a_sentence, so_far
@@ -15,7 +18,7 @@ from salience.posting.contracts import Place, PlaceBroken, Post
 from salience.posting.learning import Opening
 from salience.posting.ledger import Row
 from salience.posting.readings import left_out_ages
-from salience.posting.records import KeptChoice, Reading
+from salience.posting.records import KeptChoice, KeptPlan, Reading
 from salience.shared.wording import listed
 
 _CHECK_SECONDS = 20.0
@@ -104,24 +107,36 @@ def _left_out(row: Row) -> str | None:
 
 
 def learned_view(
-    posting: Posting, goal: Goal, history: list[KeptChoice], openings: tuple[Opening, ...] | None
+    posting: Posting, goal: Goal, history: list[KeptChoice], openings: tuple[Opening, ...] | None,
+    plans: Sequence[KeptPlan] = (),
 ) -> dict[str, Any]:
     """`openings` are those that the writer can be asked for, or None when nobody has said lately. Then it is taken to be
     as it was for the last video."""
     if openings is None:
         openings = get_args(Opening) if not history or history[-1].opening is not None else ()
-    about = tries(goal.spec, openings)
+    channel = goal.spec.channel
+    about = tries(goal.spec, openings) if channel is None or "video" in channel.forms else ()
     judge = next(
         (wish for wish in goal.spec.places if (place := posting.places.get(wish.place_id)) and place.card.judged_by), None
     )
     return {
-        "note": _what_counts(posting, goal, judge, bool(about)),
+        "note": _what_counts(posting, goal, judge, bool(about) or channel is not None),
         "lessons": [
             {"kind": one.kind, "winner": one.winner, "says": one.says}
-            for one in lessons(history, about=about, can_open=openings)
-        ]
-        if about
-        else [],
+            for one in (*of_a_channel(goal.spec, plans), *(lessons(history, about=about, can_open=openings) if about else ()))
+        ],
+        "plans": [
+            {
+                "number": one.number,
+                "cycle_id": one.cycle_id,
+                **asdict(one.plan),
+                "made_at": _iso(one.made_at),
+                "post_id": one.post_id,
+                "times_the_usual": one.standing,
+                "known_since": _iso(one.standing_at),
+            }
+            for one in plans
+        ],
         "choices": [
             {
                 "number": one.number,
@@ -152,7 +167,8 @@ def _what_counts(posting: Posting, goal: Goal, judge: PlaceWish | None, tries_so
     ]
     if seen_by(judge, place) == "only_me":
         return f"Only you can see this goal's posts on {name}, so there is nothing to learn from yet."
-    return f"Each video is judged by its {number} on {name} 3 days after it was posted, against the goal's last 10 there."
+    what = "post" if goal.spec.channel is not None else "video"
+    return f"Each {what} is judged by its {number} on {name} 3 days after it was posted, against the goal's last 10 there."
 
 
 def _reading(reading: Reading) -> dict[str, Any]:

@@ -33,6 +33,7 @@ from salience.studio.own_words import (
     names_the_source,
     own_words,
     speaks_of,
+    told_together,
     unfair_alone,
     without_front,
 )
@@ -86,6 +87,7 @@ async def write(step: Step) -> Production:
             f"{actions} shots of at least {SHORTEST_SHOT_SECONDS} seconds each do not fit into {seconds} seconds. "
             "Ask for fewer actions, or for a longer video."
         )
+    claims = new_ones(video, claims)
     given = _given(video, claims)
     async with step.scratch() as folder:
         script = await script_of(step, video, given, claims, folder)
@@ -102,6 +104,17 @@ async def write(step: Step) -> Production:
     music = MusicPart() if video.settings.music != "none" else None
     new = {"headline": script.headline, "shots": tuple(shots), "lines": lines, "music": music}
     return await step.save(video.model_copy(update=new))
+
+
+def new_ones(video: Production, claims: Sequence[BriefClaim]) -> tuple[BriefClaim, ...]:
+    """The claims that the goal has not told before, and with a new one what it is only fair beside."""
+    kept = {claim.claim_id for claim in claims} - set(video.leave_out)
+    kept |= {one for group in told_together(claims) if kept & set(group) for one in group}
+    if claims and not kept:
+        raise Held(
+            f"The brief has no checked claim that was not told before, so there is nothing that this {video.called} may say."
+        )
+    return tuple(claim for claim in claims if claim.claim_id in kept)
 
 
 def _given(video: Production, claims: Sequence[BriefClaim]) -> ScriptGiven:
@@ -323,8 +336,8 @@ def not_told(video: Production, claims: Sequence[BriefClaim]) -> list[dict[str, 
             continue
         if len(own_words(claim, video.intent.language)) > most:
             why = f"It is too long for one {where}, and is not cut."
-        elif video.text is not None and claim.claim_id in video.text.leave_out:
-            why = "An earlier text of this goal told it."
+        elif claim.claim_id in video.leave_out:
+            why = "This goal has told it before."
         elif number > MOST_CLAIMS:
             why = f"A script is written from the first {MOST_CLAIMS} claims."
         else:

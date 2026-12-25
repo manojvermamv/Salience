@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
+from salience.base.channel import for_cycle
 from salience.base.contracts import TERMINAL_STATES, Approval, Cycle, Goal
 from salience.base.cycle_words import waiting_sentence
 from salience.base.loop import talk_line
@@ -67,7 +68,7 @@ async def _place(
     runtime: BaseRuntime, home: _Home, seen: SeenCycle, pending: dict[str, Approval], now: datetime
 ) -> None:
     """Put one cycle, and each of its posts that is on its way, where it belongs."""
-    cycle, goal = seen.cycle, seen.goal
+    cycle, goal = seen.cycle, for_cycle(seen.goal, seen.cycle)
     posts = await posts_of(runtime, goal, cycle)
     item: Item = {
         "title": await _title(runtime, seen),
@@ -136,6 +137,7 @@ async def posts_of(runtime: BaseRuntime, goal: Goal, cycle: Cycle) -> list[Item]
     """Where a cycle's video is posted or is going to be, with what can be told about each post."""
     if runtime.posting is None or "post_ids" not in cycle.data:
         return []
+    goal = for_cycle(goal, cycle)
     try:
         rows: list[Row] = await runtime.posting.ledger.of_cycle(cycle.cycle_id)
         shown = [post_view(runtime.posting, goal, row, []) for row in rows]
@@ -165,11 +167,11 @@ async def _title(runtime: BaseRuntime, seen: SeenCycle) -> str:
     production_id = seen.cycle.data.get("production_id")
     if runtime.studio is not None and production_id is not None:
         try:
-            return (await runtime.studio.videos.get(production_id)).headline or seen.goal.spec.niche
+            return (await runtime.studio.videos.get(production_id)).headline or for_cycle(seen.goal, seen.cycle).spec.niche
         except Exception as error:
             # One video that cannot be read hides nothing else.
             logger.error("Reading the video of cycle %s failed: %s", seen.cycle.cycle_id, kind_and_place(error))
-    return seen.goal.spec.niche
+    return for_cycle(seen.goal, seen.cycle).spec.niche
 
 
 def _asks(goal: Goal) -> bool:

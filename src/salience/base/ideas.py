@@ -1,4 +1,6 @@
-"""What a video could be about: a few words, whose they are, and what became of them."""
+"""What a video or a text could be about: a few words, whose they are, and what became of them.
+
+An idea with a goal belongs to that channel, which takes it up by itself."""
 
 from __future__ import annotations
 
@@ -12,7 +14,8 @@ from salience.shared.clock import utcnow
 from salience.shared.postgres import Conn, Postgres, Row, required, utc, uuid_or_none
 from salience.told import Conflict, NotFound, Refused
 
-IdeaState = Literal["open", "being_made", "used", "dropped"]
+IdeaState = Literal["open", "being_made", "used", "dropped", "past"]  # `past`: news that nobody took up in time
+Source = Literal["person", "news", "question"]
 LONGEST_IDEA, LONGEST_NOTE = 160, 1000  # an idea is ordered as it is, and a video's subject has no more letters
 
 
@@ -26,13 +29,27 @@ class Idea:
     added_at: datetime
     state: IdeaState = "open"
     cycle_id: str | None = None  # the video that was made of it
+    goal_id: str | None = None  # the channel that it is for
+    source: Source = "person"  # a person or an agent added it, or a channel found it in the news or in a question
+    seen: int = 1  # how many publishers write about it, or people asked it
 
 
 class Ideas(Protocol):
-    async def add(self, text: str, *, note: str, heard_id: str | None, who: str) -> Idea: ...
+    async def add(
+        self, text: str, *, note: str, heard_id: str | None, who: str, goal_id: str | None = None,
+        source: Source = "person", seen: int = 1,
+    ) -> Idea: ...
 
-    async def all(self, state: IdeaState | None = None) -> list[Idea]:
-        """Newest first."""
+    async def all(self, state: IdeaState | None = None, *, goal_id: str | None = None, most: int = 1000) -> list[Idea]:
+        """Newest first, of all or of one channel."""
+        ...
+
+    async def seen_by(self, idea_id: str, seen: int) -> None:
+        """It was found again, from this many by now."""
+        ...
+
+    async def let_go(self, goal_id: str, before: datetime) -> None:
+        """Set aside a channel's open ideas from the news that were added before this moment."""
         ...
 
     async def get(self, idea_id: str) -> Idea: ...
@@ -64,6 +81,7 @@ def _settled(idea: Idea) -> Conflict:
         "being_made": "A video of this idea is being ordered. Look whether it is there; if not, drop the idea and add it anew.",
         "used": "A video was made of this idea already.",
         "dropped": "This idea was dropped.",
+        "past": "This was news a while ago. Add it anew to have it made.",
     }
     return Conflict(says.get(idea.state, "This idea is open."))
 
@@ -73,14 +91,33 @@ class InMemoryIdeas:
         self._clock = clock
         self._ideas: dict[str, Idea] = {}
 
-    async def add(self, text: str, *, note: str, heard_id: str | None, who: str) -> Idea:
+    async def add(
+        self, text: str, *, note: str, heard_id: str | None, who: str, goal_id: str | None = None,
+        source: Source = "person", seen: int = 1,
+    ) -> Idea:
         text, note = as_written(text, note)
-        idea = Idea(str(uuid4()), text, note, heard_id, who, self._clock())
+        idea = Idea(
+            str(uuid4()), text, note, heard_id, who, self._clock(), goal_id=goal_id, source=source, seen=seen
+        )
         self._ideas[idea.idea_id] = idea
         return idea
 
-    async def all(self, state: IdeaState | None = None) -> list[Idea]:
-        return [idea for idea in reversed(self._ideas.values()) if state in (None, idea.state)]
+    async def all(self, state: IdeaState | None = None, *, goal_id: str | None = None, most: int = 1000) -> list[Idea]:
+        found = [
+            idea
+            for idea in reversed(self._ideas.values())
+            if state in (None, idea.state) and goal_id in (None, idea.goal_id)
+        ]
+        return found[:most]
+
+    async def seen_by(self, idea_id: str, seen: int) -> None:
+        idea = await self.get(idea_id)
+        self._ideas[idea_id] = replace(idea, seen=max(seen, idea.seen))
+
+    async def let_go(self, goal_id: str, before: datetime) -> None:
+        for idea in await self.all("open", goal_id=goal_id):
+            if idea.source == "news" and idea.added_at < before:
+                self._ideas[idea.idea_id] = replace(idea, state="past")
 
     async def get(self, idea_id: str) -> Idea:
         if idea_id not in self._ideas:
@@ -103,7 +140,8 @@ class InMemoryIdeas:
 
 
 _COLUMNS = """
-    id::text AS idea_id, text, note, heard_id::text AS heard_id, added_by, added_at, state, cycle_id::text AS cycle_id
+    id::text AS idea_id, text, note, heard_id::text AS heard_id, added_by, added_at, state, cycle_id::text AS cycle_id,
+    goal_id::text AS goal_id, source, seen
 """
 
 
@@ -112,28 +150,53 @@ def _idea(row: Row) -> Idea:
 
 
 class PostgresIdeas(Postgres):
-    async def add(self, text: str, *, note: str, heard_id: str | None, who: str) -> Idea:
+    async def add(
+        self, text: str, *, note: str, heard_id: str | None, who: str, goal_id: str | None = None,
+        source: Source = "person", seen: int = 1,
+    ) -> Idea:
         text, note = as_written(text.replace("\0", ""), note.replace("\0", ""))
 
         def work(connection: Conn) -> Idea:
             row = connection.execute(
-                f"INSERT INTO base_ideas (text, note, heard_id, added_by) VALUES (%s, %s, %s, %s) RETURNING {_COLUMNS}",
-                (text, note, heard_id, who),
+                "INSERT INTO base_ideas (text, note, heard_id, added_by, goal_id, source, seen) "
+                f"VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING {_COLUMNS}",
+                (text, note, heard_id, who, goal_id, source, seen),
             ).fetchone()
             return _idea(required(row))
 
         return await self._run(work)
 
-    async def all(self, state: IdeaState | None = None) -> list[Idea]:
+    async def all(self, state: IdeaState | None = None, *, goal_id: str | None = None, most: int = 1000) -> list[Idea]:
         def work(connection: Conn) -> list[Idea]:
             rows = connection.execute(
-                f"SELECT {_COLUMNS} FROM base_ideas WHERE %(state)s::text IS NULL OR state = %(state)s "
-                "ORDER BY added_at DESC, id",
-                {"state": state},
+                f"""
+                SELECT {_COLUMNS} FROM base_ideas
+                WHERE (%(state)s::text IS NULL OR state = %(state)s) AND (%(goal)s::uuid IS NULL OR goal_id = %(goal)s)
+                ORDER BY added_at DESC, id LIMIT %(most)s
+                """,
+                {"state": state, "goal": goal_id, "most": most},
             ).fetchall()
             return [_idea(row) for row in rows]
 
         return await self._run(work)
+
+    async def seen_by(self, idea_id: str, seen: int) -> None:
+        def work(connection: Conn) -> None:
+            connection.execute("UPDATE base_ideas SET seen = greatest(seen, %s) WHERE id = %s", (seen, idea_id))
+
+        await self._run(work)
+
+    async def let_go(self, goal_id: str, before: datetime) -> None:
+        def work(connection: Conn) -> None:
+            connection.execute(
+                """
+                UPDATE base_ideas SET state = 'past'
+                WHERE goal_id = %s AND source = 'news' AND state = 'open' AND added_at < %s
+                """,
+                (goal_id, before),
+            )
+
+        await self._run(work)
 
     async def get(self, idea_id: str) -> Idea:
         def work(connection: Conn) -> Idea:

@@ -13,13 +13,11 @@ from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Literal
 
+from salience.base.ideas import LONGEST_IDEA, Source
 from salience.research.blame import names_a_wrong
 from salience.research.reserve_marks import SMALL_WORDS
 
-From = Literal["person", "news", "question"]  # who an idea is from
-LONGEST_TOPIC = 160
 NEWS_IS_OLD_AFTER = timedelta(days=7)
 _MOST_WORDS, _FEWEST_WORDS = 5, 2
 _ALIKE = 0.6  # the share of the shorter topic's words from which two topics are the same
@@ -56,7 +54,7 @@ class Found:
 class Candidate:
     idea_id: str
     topic: str
-    source: From
+    source: Source
     seen: int
     added_at: datetime
 
@@ -175,7 +173,7 @@ def _topic(about: str, words: Sequence[str], shared: Counter[str]) -> str | None
     )
     chosen = [words[at] for at in sorted(ranked[:_MOST_WORDS])]
     topic = " ".join([about, *chosen])
-    while len(topic) > LONGEST_TOPIC and chosen:
+    while len(topic) > LONGEST_IDEA and chosen:
         chosen.pop()
         topic = " ".join([about, *chosen])
     return topic if len(chosen) >= _FEWEST_WORDS else None

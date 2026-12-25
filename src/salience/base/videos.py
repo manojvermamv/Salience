@@ -26,7 +26,7 @@ from salience.base.payloads import (
     StepIn,
 )
 from salience.shared.wording import dollars, of_a_text
-from salience.studio.production import Change, ChangeRecord, Opening, Production, Shot, TextOrder, VideoSettings
+from salience.studio.production import Change, ChangeRecord, Opening, Production, Shot, TextSettings, VideoSettings
 from salience.told import Refused
 
 NO_TOOLS_ANY_MORE = (
@@ -90,11 +90,12 @@ def ordered(
     brief_id: str,
     budget_id: str | None,
     settings: VideoSettings | None = None,
-    text: TextOrder | None = None,
+    text: TextSettings | None = None,
+    leave_out: tuple[str, ...] = (),
 ) -> Production:
     """The video that a cycle orders, with nothing written yet. `settings` are the goal's, with what was chosen for this
     video. With `text` it is a text."""
-    spec = goal.spec
+    spec, plan = goal.spec, cycle.data.get("plan")
     if spec.video_intent is None:
         raise Refused("only a goal with a video intent orders a video")
     return Production(
@@ -106,7 +107,9 @@ def ordered(
         budget_id=budget_id,
         settings=settings or spec.video or VideoSettings(),
         text=text,
-        topic=spec.niche,
+        leave_out=leave_out,
+        # An outside headline gave the words of some topics, and those are never shown. Then it is about the field.
+        topic=goal.own_spec.niche if plan is not None and not plan["is_owners"] else spec.niche,
         intent=spec.video_intent,
     )
 
@@ -140,6 +143,7 @@ def _cost(plan: Mapping[str, Any]) -> str:
 
 # What a video's own data says without a word about how it turns out. All else counts, also what is added one day.
 _NOT_THE_RESULT: dict[str, Any] = {
+    "leave_out": True,  # it decides which lines are written, and they count
     "revision": True,
     "doing": True,
     "progress_at": True,

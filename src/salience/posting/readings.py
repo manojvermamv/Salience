@@ -137,9 +137,8 @@ class Readings:
         return numbers
 
     async def _standing(self, row: Row, card: PlaceCard, numbers: Numbers) -> float | None:
-        """How the video did against the goal's usual, when this is the post that says so."""
-        choice = await self._records.choice_of(row.cycle_id)
-        if choice is None or choice.post_id != row.row_id or seen_only_by_owner(row):
+        """How the video or text did against the goal's usual, when this is the post that says so."""
+        if seen_only_by_owner(row) or not await self._records.decides(row):
             return None
         value = _judged(card, numbers)
         earlier = [_judged(card, one) for one in await self._records.earlier(row, DECIDES_AT)]

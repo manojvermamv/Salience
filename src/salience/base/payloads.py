@@ -110,12 +110,23 @@ class WordsOrder(TypedDict):
     written_by: str  # who ordered it, as the record names them; `salience` when it was written here from checked facts
 
 
+class CyclePlan(TypedDict):
+    """What one cycle of a channel makes, chosen when it began."""
+
+    topic: str
+    is_owners: bool  # whether the topic is in words of the owner's own, so that it may be shown to others
+    form: Literal["video", "post", "thread"]
+    at: str | None  # the time of day at which it goes out
+
+
 class CycleData(TypedDict, total=False):
     """What a cycle remembers between steps: the cycle's stored `data`. Every key may be missing.
 
     Cycles saved before the brief was written from the checked claims may also hold `brief_job_id`; nothing reads it.
     """
 
+    plan: CyclePlan  # in a cycle of a channel, from its first step on
+    topics_before: int  # that research found nothing for, before the one in `plan`
     attempts: dict[str, int]  # resumes used, per stage
     auto_tries: dict[str, int]  # tries that were made by itself, per stage, until the stage is left
     tries_before: dict[str, int]  # those from before the owner resumed, which the keys of new runs still count

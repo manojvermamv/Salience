@@ -273,7 +273,7 @@ def test_a_start_that_is_more_than_an_hour_late_is_left_out() -> None:
         ({"stopped": True}, "stopped"),
         ({"paused": True}, "paused"),
         ({"month_limit_micros": 2_000_000, "month_committed_micros": 1}, "month_limit"),
-        ({"month_limit_micros": 1}, "skipped"),
+        ({"month_limit_micros": 1}, "no_result"),
         ({"unfinished": 1}, "skipped"),
         ({"late": timedelta(days=1)}, "skipped"),
     ],

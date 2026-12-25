@@ -1,4 +1,5 @@
-"""What is remembered about posts beside the ledger's own rows: their numbers over time, and what each video tried.
+"""What is remembered about posts beside the ledger's own rows: their numbers over time, and what each video tried or was
+planned as.
 
 A reading is kept once for each age and never changed, and so is a choice. How a video did is written down in the same
 step as the reading that it comes from, once, because a comparison that was told must not change afterwards.
@@ -14,7 +15,7 @@ from typing import Literal, Protocol
 from salience.base.store import EvidencePort, InMemoryBaseStore
 from salience.intelligence.claims import has_fallen
 from salience.posting.contracts import Numbers
-from salience.posting.learning import Choice, Opening, Pace
+from salience.posting.learning import Choice, Form, Opening, Pace
 from salience.posting.ledger import PUBLISHING, InMemoryLedger, Row, State
 from salience.studio.store import StudioStore
 
@@ -47,6 +48,33 @@ class KeptChoice:
     standing_at: datetime | None = None
 
 
+@dataclass(frozen=True)
+class Planned:
+    """What one cycle of a channel makes: about what, in which form, and at which time of day it goes out."""
+
+    topic: str
+    is_owners: bool  # whether the topic is in words of the owner's own
+    idea_id: str | None
+    form: Form
+    send_at: str | None
+    why: str
+
+
+@dataclass(frozen=True)
+class KeptPlan:
+    """A plan as it was made, and how what came of it did."""
+
+    cycle_id: str
+    number: int  # of the channel's cycles, from 1
+    plan: Planned
+    made_at: datetime
+    topics_before: int = 0  # that research found nothing for, in this cycle
+    post_id: str | None = None  # the post whose numbers decide
+    standing: float | None = None
+    standing_at: datetime | None = None
+
+
+MakePlan = Callable[[Sequence[KeptPlan], int], Planned]
 # What a choice is about. The rest of it is not kept, since nothing was tried there.
 Tries = tuple[Literal["opening", "pace"], ...]
 Choose = Callable[[Sequence[KeptChoice], int], Choice]
@@ -113,8 +141,24 @@ class PostRecords(Protocol):
 
     async def choice_of(self, cycle_id: str) -> KeptChoice | None: ...
 
-    async def decided_by(self, cycle_id: str, post_id: str | None) -> None:
-        """Whose numbers say how the cycle's video did. Changes nothing once that is known."""
+    async def plan(
+        self, goal_id: str, cycle_id: str, make: MakePlan, now: datetime, *, topics_before: int = 0
+    ) -> KeptPlan:
+        """The plan for a cycle of a channel, made on the first call and the same ever after. It is made anew when more
+        topics gave nothing than before. `make` gets those of the goal's other cycles."""
+        ...
+
+    async def plans(self, goal_id: str) -> list[KeptPlan]:
+        """In the order they were made."""
+        ...
+
+    async def decided_by(self, cycle_id: str, post_id: str | None, *, is_as_chosen: bool = True) -> None:
+        """Whose numbers say how what the cycle made did. Changes nothing once that is known. Its plan is judged by them
+        in any case, and its choice only when the video turned out as it was chosen."""
+        ...
+
+    async def decides(self, row: Row) -> bool:
+        """Whether this post's numbers say how what its cycle made did."""
         ...
 
 
@@ -145,6 +189,7 @@ class InMemoryPostRecords:
         self._ledger = ledger
         self._readings: dict[tuple[str, int], Reading] = {}
         self._choices: dict[str, tuple[str, KeptChoice]] = {}  # cycle -> its goal and its choice
+        self._plans: dict[str, tuple[str, KeptPlan]] = {}
 
     def _rows(self) -> list[Row]:
         return list(self._ledger._rows.values())
@@ -204,6 +249,9 @@ class InMemoryPostRecords:
         for cycle_id, (goal_id, choice) in self._choices.items():
             if standing is not None and choice.post_id == post_id and choice.standing_at is None:
                 self._choices[cycle_id] = goal_id, replace(choice, standing=standing, standing_at=read_at)
+        for cycle_id, (goal_id, plan) in self._plans.items():
+            if standing is not None and plan.post_id == post_id and plan.standing_at is None:
+                self._plans[cycle_id] = goal_id, replace(plan, standing=standing, standing_at=read_at)
 
     async def failed(self, post_id: str, age_hours: int, at: datetime) -> None:
         before = self._readings.get((post_id, age_hours), Reading(age_hours))
@@ -243,7 +291,28 @@ class InMemoryPostRecords:
     async def choice_of(self, cycle_id: str) -> KeptChoice | None:
         return self._choices[cycle_id][1] if cycle_id in self._choices else None
 
-    async def decided_by(self, cycle_id: str, post_id: str | None) -> None:
+    async def plan(
+        self, goal_id: str, cycle_id: str, make: MakePlan, now: datetime, *, topics_before: int = 0
+    ) -> KeptPlan:
+        _, there = self._plans.get(cycle_id, ("", None))
+        if there is None or there.topics_before != topics_before:
+            history = [plan for plan in await self.plans(goal_id) if plan.cycle_id != cycle_id]
+            number = len(history) + 1 if there is None else there.number
+            made = KeptPlan(cycle_id, number, make(history, number), now, topics_before)
+            self._plans[cycle_id] = goal_id, made
+        return self._plans[cycle_id][1]
+
+    async def plans(self, goal_id: str) -> list[KeptPlan]:
+        return sorted((plan for goal, plan in self._plans.values() if goal == goal_id), key=lambda one: one.number)
+
+    async def decided_by(self, cycle_id: str, post_id: str | None, *, is_as_chosen: bool = True) -> None:
         goal_id, choice = self._choices.get(cycle_id, ("", None))
         if choice is not None and choice.standing_at is None:
-            self._choices[cycle_id] = goal_id, replace(choice, post_id=post_id)
+            self._choices[cycle_id] = goal_id, replace(choice, post_id=post_id if is_as_chosen else None)
+        goal_id, plan = self._plans.get(cycle_id, ("", None))
+        if plan is not None and plan.standing_at is None:
+            self._plans[cycle_id] = goal_id, replace(plan, post_id=post_id)
+
+    async def decides(self, row: Row) -> bool:
+        kept = [kept[row.cycle_id][1] for kept in (self._choices, self._plans) if row.cycle_id in kept]
+        return any(one.post_id == row.row_id for one in kept)

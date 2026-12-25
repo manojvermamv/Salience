@@ -692,7 +692,7 @@ def test_run_max_cycles_sentence_reaches_the_client(client: TestClient) -> None:
 def test_run_request_fields_match_goal_spec() -> None:
     from salience.base.contracts import GoalSpec, RunRequest
 
-    assert set(RunRequest.model_fields) == set(GoalSpec.model_fields) - {"max_cycles"}
+    assert set(RunRequest.model_fields) == set(GoalSpec.model_fields) - {"max_cycles", "channel"}
 
 
 VIDEO = {

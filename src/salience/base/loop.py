@@ -112,8 +112,17 @@ def idea_view(idea: Idea) -> dict[str, Any]:
         "added_by": idea.added_by,
         "added_at": idea.added_at.isoformat(),
         "from_comment": idea.heard_id,
+        "goal_id": idea.goal_id,
+        "source": idea.source,
+        "seen": idea.seen,
         "cycle_id": idea.cycle_id,
     }
+
+
+async def only_channel(store: BaseStore) -> str | None:
+    """The one channel that runs here, which gets what is added without naming one; None when there are none or more."""
+    running = [goal.goal_id for goal in await store.goals_with_timetable() if goal.spec.channel and not goal.stopped]
+    return running[0] if len(running) == 1 else None
 
 
 # --- The calendar
@@ -181,7 +190,7 @@ def to_post(spec: GoalSpec, wishes: Sequence[PlaceWish]) -> GoalSpec:
     asked before anything goes out."""
     return GoalSpec.model_validate(
         {
-            **dict(spec), "places": tuple(wishes), "publish": None, "mode": "approval", "overrides": {},
+            **dict(spec), "channel": None, "places": tuple(wishes), "publish": None, "mode": "approval", "overrides": {},
             "every": None, "at": None, "time_zone": None, "month_limit_micros": None, "max_cycles": 1,
             "max_cycle_spend_micros": 0, "creative_budget_id": None,
         }

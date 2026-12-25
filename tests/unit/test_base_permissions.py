@@ -145,6 +145,7 @@ CHANGES: dict[str, Callable[[], Any]] = {
     "places": lambda: [{"place_id": "own-page"}],
     "text": lambda: {"posts": 3},
     "max_cycles": lambda: 4,
+    "channel": lambda: {"forms": ["post"]},
 }
 
 

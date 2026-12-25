@@ -138,7 +138,7 @@ class Turn:
     standing_at: datetime | None = None
 
 
-def next_turn(kind: Kind, choices: Sequence[str], before: Sequence[Turn], *, number: int) -> tuple[str, str]:
+def next_turn[K: str](kind: Kind, choices: Sequence[K], before: Sequence[Turn], *, number: int) -> tuple[K, str]:
     """What of this kind a channel's post of this number tries, and why. `before` is in the order it was made."""
     if len(choices) == 1:
         return choices[0], ""
@@ -163,7 +163,8 @@ def lesson_of(kind: Kind, choices: Sequence[str], before: Sequence[Turn]) -> Les
     return Lesson(kind=kind, winner=known.winner, says=_lesson(known))
 
 
-def _of_turns(kind: Kind, choices: Sequence[str], before: Sequence[Turn]) -> _Known[str]:
+def _of_turns[K: str](kind: Kind, choices: Sequence[K], before: Sequence[Turn]) -> _Known[K]:
+    known = {str(choice): choice for choice in choices}  # what a channel no longer tries is left out
     results = sorted(
         ((in_utc(one.standing_at or one.made_at), at, one) for at, one in enumerate(before) if one.standing is not None),
         key=lambda one: one[:2],
@@ -171,8 +172,8 @@ def _of_turns(kind: Kind, choices: Sequence[str], before: Sequence[Turn]) -> _Kn
     return _compare(
         kind,
         choices,
-        (one.choice for one in before if one.choice in choices),
-        ((one.choice, one.standing) for _, _, one in results if one.choice in choices and one.standing is not None),
+        (known[one.choice] for one in before if one.choice in known),
+        ((known[one.choice], one.standing) for _, _, one in results if one.choice in known and one.standing is not None),
         comparisons=_OF_TURNS,
     )
 

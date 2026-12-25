@@ -9,10 +9,11 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from salience.api.routes.base import _check_goal, _cycle_view, _errors, _goal_view, _runtime, actor, begin_run, in_words, owner_only
-from salience.base.contracts import Actor, Gate, GoalSpec, PlaceWish
+from salience.base.contracts import Actor, ChannelSettings, Gate, GoalSpec, PlaceWish
 from salience.base.home import NO_TOOLS, home_view
 from salience.base.runtime import BaseRuntime
 from salience.intelligence.video_intent import VideoIntent
+from salience.posting.learning import Form
 from salience.studio.production import LONGEST_POST, MOST_POSTS, SHORTEST_POST, TextSettings
 from salience.told import Refused
 
@@ -22,6 +23,7 @@ router = APIRouter(prefix="/v1/base", tags=["base"])
 # next. Its name says nothing on purpose: a telling one would change what a topic is taken to mean.
 _SLUG, _NAME = "my-videos", "My videos"
 _LONGEST = 160
+NO_SUCH_PLACE = "There is no such place to post to here."
 NO_WRITER = "This installation has no tools to write with."
 _SHORTEST_SECONDS, _LONGEST_SECONDS = 10, 180
 ANSWER_WITHIN_SECONDS = 7 * 86_400  # nobody has to look every day
@@ -55,6 +57,25 @@ class StartTextRequest(BaseModel):
     every: str | None = None  # `1h` to `720h` or `1d` to `31d`: one starts each time, and none now
     at: str | None = None  # a time of day for that
     time_zone: str | None = None
+
+
+class StartChannelRequest(BaseModel):
+    """A channel chooses by itself what each post is about, within `about`, and learns from the results which form and
+    time do well. Only `about` and one place have to be said."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    about: str
+    places: list[PlaceWish] = Field(min_length=1, max_length=20)  # a person is asked before anything is posted
+    forms: tuple[Form, ...] = ("video", "post", "thread")
+    times: tuple[str, ...] = ()  # of day at which its posts may go out, up to four; none is right after the yes
+    seconds: int = 30  # of a video
+    posts: int = 5  # of a thread, at most
+    characters: int = 500  # of one post at most. A place that takes less decides
+    ask_first: bool = False  # a person looks at the facts too, and at the plan of a video
+    every: str = "1d"  # how often one is made: `1h` to `720h` or `1d` to `31d`
+    at: str | None = None  # with days: the time of day at which one is begun. Without it the first begins now
+    time_zone: str | None = None  # for all these times
 
 
 class StopEverythingRequest(BaseModel):
@@ -111,12 +132,38 @@ async def order_text(request: Request, body: StartTextRequest, who: Actor) -> di
     if not SHORTEST_POST <= body.characters <= LONGEST_POST:
         raise Refused(f"A post can have {SHORTEST_POST} to {LONGEST_POST:,} characters.")
     if any(runtime.posting is None or wish.place_id not in runtime.posting.places for wish in body.places):
-        raise Refused("There is no such place to post to here.")
+        raise Refused(NO_SUCH_PLACE)
     text = TextSettings(posts=body.posts, characters=body.characters)
     # Research looks for as many facts as a video of this length tells, about one in ten seconds.
     seconds = max(30, 10 * body.posts)
     spec = _spec(body, about, tuple(body.places), *await one_place_for_all(request), seconds=seconds, text=text)
     return await _begin(runtime, spec, who)
+
+
+@router.post("/channels", status_code=status.HTTP_202_ACCEPTED)
+@_errors
+async def start_channel(
+    body: StartChannelRequest, request: Request, who: Actor = Depends(owner_only)
+) -> dict[str, Any]:
+    """Begin a channel: from now on it makes one post after another by itself, and asks a person before each goes out."""
+    runtime = _runtime(request)
+    _need_a_studio(runtime, NO_TOOLS)
+    about = _in_few_words(body.about, "channel")
+    _look_at_seconds(body.seconds)
+    if any(runtime.posting is None or wish.place_id not in runtime.posting.places for wish in body.places):
+        raise Refused(NO_SUCH_PLACE)
+    channel = ChannelSettings(
+        forms=body.forms, posts=body.posts, characters=body.characters, times=body.times,
+        time_zone=body.time_zone if body.times else None,
+    )
+    spec = _spec(
+        body, about, tuple(body.places), *await one_place_for_all(request), seconds=body.seconds, channel=channel
+    )
+    _check_goal(runtime, spec)
+    if spec.at is not None:
+        return {"goal": _goal_view(await runtime.store.create_goal(spec, who=who.label)), "cycle": None}
+    goal, cycle = await begin_run(runtime, spec, who)
+    return {"goal": _goal_view(goal), "cycle": await _cycle_view(runtime, cycle)}
 
 
 def _need_a_studio(runtime: BaseRuntime, without: str) -> None:
@@ -154,17 +201,21 @@ def _in_few_words(about: str, what: str) -> str:
     return about
 
 
-def _look_at_the_order(runtime: BaseRuntime, body: StartVideoRequest) -> None:
-    if not _SHORTEST_SECONDS <= body.seconds <= _LONGEST_SECONDS:
+def _look_at_seconds(seconds: int) -> None:
+    if not _SHORTEST_SECONDS <= seconds <= _LONGEST_SECONDS:
         raise Refused(f"A video can have {_SHORTEST_SECONDS} to {_LONGEST_SECONDS} seconds.")
+
+
+def _look_at_the_order(runtime: BaseRuntime, body: StartVideoRequest) -> None:
+    _look_at_seconds(body.seconds)
     if body.post_to is None and body.post_at is not None:
         raise Refused("A time for the post goes only with a place to post to.")
     if body.post_to is not None and (runtime.posting is None or body.post_to not in runtime.posting.places):
-        raise Refused("There is no such place to post to here.")
+        raise Refused(NO_SUCH_PLACE)
 
 
 def _spec(
-    body: StartVideoRequest | StartTextRequest,
+    body: StartVideoRequest | StartTextRequest | StartChannelRequest,
     about: str,
     places: tuple[PlaceWish, ...],
     workspace_id: str,
@@ -172,6 +223,7 @@ def _spec(
     *,
     seconds: int = 30,
     text: TextSettings | None = None,
+    channel: ChannelSettings | None = None,
 ) -> GoalSpec:
     """The goal that such an order stands for. Nothing is ever paid for it, and nothing is posted without a person."""
     asked: tuple[Gate, ...] = ()
@@ -193,6 +245,7 @@ def _spec(
         time_zone=body.time_zone if body.at is not None else None,
         max_cycles=None if body.every is not None else 1,
         text=text,
+        channel=channel,
         video_intent=VideoIntent(
             objective=about,
             visual_style="documentary",

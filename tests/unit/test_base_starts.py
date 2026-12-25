@@ -74,20 +74,28 @@ async def test_three_starts_that_led_to_nothing_pause_it_and_ask_once() -> None:
 
 
 @pytest.mark.asyncio
-async def test_cycles_that_ended_empty_count_as_nothing_and_one_good_one_breaks_the_row() -> None:
+async def test_nothing_new_to_tell_pauses_nothing_and_is_told_each_time() -> None:
     env = Env()
     nothing = {"state": "succeeded", "opportunity_ids": []}
-    env.pipeline.research = [nothing, nothing, {"state": "succeeded"}, nothing, nothing, nothing]
+    env.pipeline.research = [nothing] * 5
     await begin(env)
     goal = await hours(env, 5)
-    assert goal.timetable_paused_reason is None
-    goal = await hours(env, 1)
-    assert [one.result for one in goal.last_starts][-1] == "unfinished" and goal.timetable_paused_reason is None
-    # The last one's end is seen in the next round, and not only an hour later.
-    await round_(env)
-    goal = await env.store.get_goal(env.goal_id)
-    assert goal.timetable_paused_reason is not None
-    assert len(await env.store.list_cycles(env.goal_id)) == 6
+    assert goal.timetable_paused_reason is None and goal.next_start_at is not None
+    assert [one.result for one in goal.last_starts][:4] == ["nothing_new"] * 4
+    assert len([one for one in await env.notices() if "Research found nothing" in one]) == 5
+
+
+@pytest.mark.asyncio
+async def test_a_channel_goes_on_while_a_few_wait_for_a_yes_and_is_never_paused_for_that() -> None:
+    env = Env()
+    await begin(env, "approval", channel={"forms": ["post"]})
+    goal = await hours(env, 9)
+    assert len(await env.store.list_cycles(env.goal_id)) == 3
+    assert goal.timetable_paused_reason is None and goal.last_starts[-1].result == "skipped"
+    first = (await env.store.list_cycles(env.goal_id))[0]
+    await env.orch.end(first.cycle_id, OWNER)
+    await hours(env, 1)
+    assert len(await env.store.list_cycles(env.goal_id)) == 4
 
 
 @pytest.mark.asyncio

@@ -29,9 +29,10 @@ from salience.api.routes.home import (
     order_video,
 )
 from salience.api.routes.posts import _after, _posting, _require, _view
+from salience.base.channel import for_cycle
 from salience.base.contracts import Actor, GoalSpec, PlaceWish, check_times
 from salience.base.ideas import IdeaState
-from salience.base.loop import calendar_view, comment_view, comments_view, idea_view, reply_view, to_post
+from salience.base.loop import calendar_view, comment_view, comments_view, idea_view, only_channel, reply_view, to_post
 from salience.base.payloads import WordsOrder
 from salience.base.post_words import in_a_sentence
 from salience.base.posting import words_of
@@ -63,6 +64,7 @@ class IdeaRequest(_Body):
     text: str = Field(max_length=2000)
     note: str = Field(default="", max_length=5000)
     from_comment: str | None = None
+    channel: str | None = None  # the id of its goal. Left out, it is for the only one that runs here, if there is one
 
 
 class MakeRequest(_Body):
@@ -134,7 +136,7 @@ async def post_finished(
     if any(row.post.content_sha256 == made and row.state in ACTIVE for row in await posting.ledger.there_in(wish.place_id)):
         what = "video" if words is None else "text"
         raise Conflict(f"This {what} is on {in_a_sentence(posting.name(wish.place_id))} already, or on its way there.")
-    spec = to_post((await runtime.store.get_goal(cycle.goal_id)).spec, [wish])
+    spec = to_post(for_cycle(await runtime.store.get_goal(cycle.goal_id), cycle).spec, [wish])
     why_not = posting.why_not_words(words, [wish]) if words is not None else None
     if why_not is not None:
         raise Refused(why_not)
@@ -268,18 +270,30 @@ async def send_reply_again(reply_id: str, request: Request, who: Actor = Depends
 
 @router.get("/ideas")
 @_errors
-async def list_ideas(request: Request, state: IdeaState | None = "open", _: Actor = Depends(actor)) -> list[dict[str, Any]]:
-    return [idea_view(idea) for idea in await _runtime(request).ideas.all(state)]
+async def list_ideas(
+    request: Request, state: IdeaState | None = "open", channel: str | None = None, _: Actor = Depends(actor)
+) -> list[dict[str, Any]]:
+    """Newest first; with `channel`, the id of its goal, only what that one may take up."""
+    goal_id = _id(channel) if channel is not None else None
+    return [idea_view(idea) for idea in await _runtime(request).ideas.all(state, goal_id=goal_id)]
 
 
 @router.post("/ideas", status_code=status.HTTP_201_CREATED)
 @_errors
 async def add_idea(body: IdeaRequest, request: Request, who: Actor = Depends(owner_only)) -> dict[str, Any]:
-    """Keep an idea for a video, also one that came from a comment."""
-    comment = None
+    """Keep an idea, also one that came from a comment. A channel takes up what it is given before all that it finds."""
+    runtime, comment = _runtime(request), None
     if body.from_comment is not None:
         comment = (await _comment(request, body.from_comment))["comment_id"]
-    return idea_view(await _runtime(request).ideas.add(body.text, note=body.note, heard_id=comment, who=who.label))
+    if body.channel is None:
+        goal_id = await only_channel(runtime.store)
+    else:
+        goal_id = (await runtime.store.get_goal(_id(body.channel))).goal_id
+        if (await runtime.store.get_goal(goal_id)).spec.channel is None:
+            raise Refused("This goal has one topic of its own, and takes no ideas.")
+    return idea_view(
+        await runtime.ideas.add(body.text, note=body.note, heard_id=comment, who=who.label, goal_id=goal_id)
+    )
 
 
 @router.post("/ideas/{idea_id}/make", status_code=status.HTTP_202_ACCEPTED)

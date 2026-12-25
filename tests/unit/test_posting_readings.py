@@ -24,7 +24,7 @@ from salience.posting.ledger import InMemoryLedger, Ledger, Row
 from salience.posting.postgres import PostgresLedger
 from salience.posting.postgres_records import PostgresPostRecords
 from salience.posting.readings import Readings, due_age, left_out_ages
-from salience.posting.records import InMemoryPostRecords, KeptChoice, PostRecords, Reading
+from salience.posting.records import InMemoryPostRecords, KeptChoice, KeptPlan, Planned, PostRecords, Reading
 from salience.posting.sender import Sender
 from salience.workflows.persistence import CanonicalJobStore
 from support.places import DELIVERED, LIVE, NOT_THERE, Clock, ScriptedPlace, make_post, refused
@@ -115,7 +115,7 @@ async def world(request: pytest.FixtureRequest, tmp_path: Path) -> AsyncIterator
     schema = f"readings_{uuid4().hex}"
     with psycopg.connect(DATABASE_URL) as connection:
         connection.execute(f"CREATE SCHEMA {schema}")
-        for table in ("base_posts", "base_post_numbers", "base_choices"):
+        for table in ("base_posts", "base_post_numbers", "base_choices", "base_plans"):
             connection.execute(f"CREATE TABLE {schema}.{table} (LIKE public.{table} INCLUDING ALL)")
     url = f"{DATABASE_URL}?options=-c%20search_path%3D{schema},public"
     yield World(
@@ -298,6 +298,47 @@ async def test_a_choice_is_made_once_for_each_cycle(world: World) -> None:
     assert (third.number, third.opening, third.pace) == (3, None, "calm")
     assert await world.records.choices(world.goal_id) == [made, other, third]
     assert await world.records.choice_of(str(uuid4())) is None
+
+
+async def plan(world: World, cycle_id: str, topic: str = "Bees", **more: Any) -> KeptPlan:
+    def make(history: Any, number: int) -> Planned:
+        why = f"{number} after {[one.plan.topic for one in history]}"
+        return Planned(topic, True, None, "thread", "18:00", why)
+
+    return await world.records.plan(world.goal_id, cycle_id, make, world.clock(), **more)
+
+
+async def test_a_plan_is_made_once_and_anew_only_for_another_topic(world: World) -> None:
+    first, second = await world.cycle(), await world.cycle()
+    made = await plan(world, first)
+    assert (made.number, made.plan, made.topics_before) == (1, Planned("Bees", True, None, "thread", "18:00", "1 after []"), 0)
+    assert await plan(world, first, "Wasps") == made
+    other = await plan(world, second, "Wasps")
+    assert (other.number, other.plan.why) == (2, "2 after ['Bees']")
+    anew = await plan(world, first, "Ants", topics_before=1)
+    assert (anew.number, anew.plan.topic, anew.plan.why) == (1, "Ants", "1 after ['Wasps']")
+    assert await world.records.plans(world.goal_id) == [anew, other]
+    assert await world.records.plans(str(uuid4())) == await world.records.plans("not-an-id") == []
+
+
+async def test_a_plan_is_judged_also_when_the_video_did_not_turn_out_as_chosen(world: World) -> None:
+    for views in (100, 100, 100):
+        await result(world, views)
+    cycle_id = await world.cycle()
+    await plan(world, cycle_id)
+    await chosen(world, cycle_id)
+    row = await world.post(cycle_id)
+    assert not await world.records.decides(row)
+    await world.records.decided_by(cycle_id, row.row_id, is_as_chosen=False)
+    assert await world.records.decides(row)
+    world.place.views(250)
+    await world.after(hours=72)
+    (kept,) = await world.records.plans(world.goal_id)
+    assert (kept.post_id, kept.standing) == (row.row_id, 2.5) and kept.standing_at is not None
+    choice = await world.records.choice_of(cycle_id)
+    assert choice is not None and (choice.post_id, choice.standing) == (None, None)
+    await world.records.decided_by(cycle_id, None)  # what is known stays
+    assert await world.records.plans(world.goal_id) == [kept]
 
 
 async def test_posts_are_found_by_goal_and_workspace(world: World) -> None:

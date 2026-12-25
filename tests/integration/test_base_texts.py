@@ -328,12 +328,12 @@ def test_a_series_tells_nothing_twice_and_ends_quietly_when_nothing_is_new(house
     assert first["state"] == "completed"
     assert (second["state"], second["timeline"][-1]["summary"]) == (
         "ended_empty",
-        "Everything that research found was told in an earlier text of this goal, so there is nothing new to write.",
+        "Everything that research found was told by this goal before, so there is nothing new to write.",
     )
     assert "production_id" not in second["outputs"]
     assert third["state"] == "completed"
     video = asyncio.run(house.env.videos.get(third["outputs"]["production_id"]))
-    assert video.text is not None and len(video.text.leave_out) == 1
+    assert len(video.leave_out) == 1
 
 
 def test_the_same_words_are_not_asked_about_again(house: House, paper: TakesWords) -> None:

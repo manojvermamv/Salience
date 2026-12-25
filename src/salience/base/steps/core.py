@@ -9,10 +9,12 @@ import logging
 from collections.abc import Callable, Mapping
 from dataclasses import replace
 from datetime import datetime
+from typing import Literal
 
 from salience.base import policy, tries, videos
 from salience.base.approvals import ApprovalService
 from salience.base.budgets import BudgetPort
+from salience.base.channel import Channel, for_cycle
 from salience.base.contracts import STAGES, TERMINAL_STATES, Actor, Cycle, CycleState, Gate, Goal, Stage
 from salience.base.control import ControlPlane
 from salience.base.cycle_words import STEP_WORDS, without_ids
@@ -41,7 +43,20 @@ JOB_KEYS: dict[Stage, JobKey] = {
     "publication": "publication_job_id",
 }
 
+MOST_TOPICS = 3  # that one cycle of a channel looks into
+# What a cycle remembers of the topic that it looks into.
+_OF_A_TOPIC: tuple[
+    Literal["plan", "research_job_id", "stage_started_at", "opportunity_id", "first_brief_id", "brief_id"], ...
+] = ("plan", "research_job_id", "stage_started_at", "opportunity_id", "first_brief_id", "brief_id")
+
 Step = tuple[Cycle, list[NewEvent]]
+
+
+def may_take_another_topic(stage: Stage, data: CycleData) -> bool:
+    """Whether a channel's cycle that has nothing to tell of its topic may look into another. Not once it has written
+    something, since a cycle writes one thing."""
+    is_early = stage in ("research", "evidence_gate", "brief") and "production_id" not in data
+    return is_early and "plan" in data and data.get("topics_before", 0) + 1 < MOST_TOPICS
 
 
 def stage_job_id(stage: Stage, data: CycleData) -> str | None:
@@ -68,10 +83,12 @@ class Core:
         posting: PostingPort | None = None,
         setup: Mapping[str, SetupCheck] | None = None,
         permissions: PermissionStore | None = None,
+        channel: Channel | None = None,
         clock: Callable[[], datetime] = utcnow,
     ) -> None:
         """`videos` is None on a stack without tools that make videos. Then no goal gets one. Without `posting` no video
-        is put anywhere. `setup` can tell of parts outside this program whether they are set up now."""
+        is put anywhere. `setup` can tell of parts outside this program whether they are set up now. `channel` chooses
+        the topics of goals that are channels."""
         self._store = store
         self._clock = clock
         self._control = control
@@ -82,6 +99,7 @@ class Core:
         self._posting = posting
         self._setup = dict(setup or {})
         self._permissions = permissions
+        self._channel = channel
         self._zones: dict[str, str] = {}  # each goal's time zone, for the times that its timeline tells
         self._progress = Progress()
         self._locks: dict[str, asyncio.Lock] = {}
@@ -91,6 +109,10 @@ class Core:
     def _lock(self, cycle_id: str) -> asyncio.Lock:
         """Serialise steps on one cycle within this process (not re-entrant)."""
         return self._locks.setdefault(cycle_id, asyncio.Lock())
+
+    async def _goal_of(self, cycle: Cycle) -> Goal:
+        """The cycle's goal, and for a channel with what was chosen for this cycle."""
+        return for_cycle(await self._store.get_goal(cycle.goal_id), cycle)
 
     def _as_it_was(self, cycle: Cycle, data: CycleData) -> Cycle:
         """The cycle as it was before it was put aside, as when the database or Temporal was away: the same stage, run, key and open request. So an
@@ -137,6 +159,8 @@ class Core:
         owner, or the end of the cycle because there is nothing to work with."""
         hold = replace(hold, sentence=without_ids(hold.sentence))
         data.pop("parked", None)  # the step was reached, and it has another reason
+        if hold.cause == "nothing_to_do" and may_take_another_topic(cycle.stage, data):
+            return self._another_topic(cycle, data, hold.sentence, detail)
         if hold.cause == "nothing_to_do":
             return self._to(
                 cycle, data, state="ended_empty", kind="ended_empty", summary=hold.sentence, notify=notify,
@@ -150,6 +174,17 @@ class Core:
             notify = notify and data.get("told_setup") != comes.hold.sentence
             data["told_setup"] = comes.hold.sentence
         return self._hold_as(cycle, data, comes, hold.part, detail, notify=notify)
+
+    def _another_topic(self, cycle: Cycle, data: CycleData, why: str, detail: Detail | None) -> Step:
+        """Back to the start of a channel's cycle, for a topic that gives something to tell."""
+        for key in _OF_A_TOPIC:
+            data.pop(key, None)
+        data["topics_before"] = data.get("topics_before", 0) + 1
+        tries.another_run(data, "research")
+        return self._to(
+            cycle, data, state="running", stage="research", kind="another_topic",
+            summary=f"{why} So another topic is taken.", detail=detail,
+        )
 
     def _hold_as(
         self,

@@ -30,7 +30,11 @@ LATEST = timedelta(hours=1)  # after its time a start is left out, as when the c
 SkipReason = Literal["stopped", "paused", "late", "unfinished", "limit_too_low", "month_limit"]
 # What became of one start. `unfinished`: its cycle is still going, waiting or held, so nothing can be said yet.
 # `month_limit`, `stopped` and `paused` are skips too, but no failures of the goal.
-StartResult = Literal["unfinished", "result", "no_result", "skipped", "month_limit", "stopped", "paused"]
+StartResult = Literal[
+    "unfinished", "result", "no_result", "nothing_new", "skipped", "month_limit", "stopped", "paused"
+]
+# These say nothing about whether the timetable works. Its owner is told each time that there was nothing new.
+NOT_COUNTED: frozenset[StartResult] = frozenset({"nothing_new", "month_limit", "stopped", "paused"})
 
 
 @dataclass(frozen=True)
@@ -74,7 +78,7 @@ class Skipped:
         """How this counts for `should_pause`."""
         if self.reason in ("month_limit", "stopped", "paused"):
             return self.reason
-        return "skipped"
+        return "no_result" if self.reason == "limit_too_low" else "skipped"
 
 
 def next_start(
@@ -191,11 +195,11 @@ def may_start(
 def should_pause(results: Sequence[StartResult]) -> bool:
     """Whether the timetable stops and the owner is asked: the last three starts, newest last, led to nothing.
 
-    Starts skipped for the month's limit, or while the goal was stopped or paused, are left out first: they neither
-    add to a row nor break one. So do not cut the list to three before asking. Best never keep such starts at all, and
+    Starts that found nothing new to tell are left out first, and those skipped for the month's limit or while the goal
+    was stopped or paused: they neither add to a row nor break one. So do not cut the list to three before asking. Best never keep such starts at all, and
     empty the list when the owner lets the timetable go on.
     """
-    counted = [result for result in results if result not in ("month_limit", "stopped", "paused")]
+    counted = [result for result in results if result not in NOT_COUNTED]
     last = counted[-_IN_A_ROW:]
     return len(last) == _IN_A_ROW and all(result in ("skipped", "no_result") for result in last)
 

@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, StringConstraints, ValidationError
 from pydantic_core import ErrorDetails
 
 from salience.api.sessions import KEY_HEADER, cookie_name, has_the_key, require_the_page
+from salience.base.channel import in_each_form
 from salience.base.contracts import (
     Actor,
     Approval,
@@ -235,9 +236,10 @@ def _check_goal(runtime: BaseRuntime, spec: GoalSpec) -> None:
     """What a new goal has to pass. Places that can never take its videos are told now, and not after the research."""
     check_new_goal(spec)
     if spec.places and runtime.posting is not None and last_stage(spec.mode) == "publication":
-        problems = runtime.posting.expected_problems(Goal(goal_id="", spec=spec, stopped=False, revision=0))
-        if problems is not None:
-            raise Refused(str(problems))
+        for form in in_each_form(spec):
+            problems = runtime.posting.expected_problems(Goal(goal_id="", spec=form, stopped=False, revision=0))
+            if problems is not None:
+                raise Refused(str(problems))
 
 
 def _goal_view(goal: Goal) -> dict[str, Any]:

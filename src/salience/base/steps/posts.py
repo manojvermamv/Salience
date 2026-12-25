@@ -70,7 +70,7 @@ class Posts(Making):
         if self._posting is None:
             return ""
         try:
-            workspace_id = (await self._store.get_goal(cycle.goal_id)).spec.workspace_id
+            workspace_id = (await self._goal_of(cycle)).spec.workspace_id
             being_sent = await self._posting.drop_replies(workspace_id, cycle.goal_id, cycle.cycle_id)
         except Exception as error:
             logger.error("Dropping the replies of cycle %s failed: %s", cycle.cycle_id, kind_and_place(error))
@@ -246,7 +246,7 @@ class Posts(Making):
     async def _resume_posts(self, cycle: Cycle, actor: Actor) -> Cycle:
         """The owner has mended what stood in the way: refused posts are sent once more, and a time of day counts from
         now. Called with the cycle's lock."""
-        goal, data = await self._store.get_goal(cycle.goal_id), copy.deepcopy(cycle.data)
+        goal, data = await self._goal_of(cycle), copy.deepcopy(cycle.data)
         if self._posting is not None:
             unknown = [
                 row for row in (await self._posting.standing(goal, cycle.cycle_id)).rows if row.state == "unknown"
@@ -288,7 +288,7 @@ class Posts(Making):
             data = copy.deepcopy(cycle.data)
             if self._posting is None or (cycle.state, cycle.stage) != ("held", "publication"):
                 return cycle
-            goal = await self._store.get_goal(cycle.goal_id)
+            goal = await self._goal_of(cycle)
             if goal.stopped or not goal.spec.places:
                 return cycle
             # The ledger's rows say what still goes out. What the cycle remembers of them can be missing, as after a
@@ -324,7 +324,7 @@ class Posts(Making):
         require_owner(actor)
         async with self._lock(row.cycle_id):
             cycle = await self._store.get_cycle(row.cycle_id)
-            goal = await self._store.get_goal(cycle.goal_id)
+            goal = await self._goal_of(cycle)
             is_over = cycle.state in TERMINAL_STATES and cycle.state != "completed"
             if is_answer and (goal.stopped or is_over or cycle.stage != "publication"):
                 return await send()
@@ -364,7 +364,7 @@ class Posts(Making):
         if self._posting is None or cycle.stage not in ("publish_gate", "publication"):
             return ""
         try:
-            return await self._posting.left_by(await self._store.get_goal(cycle.goal_id), cycle.cycle_id)
+            return await self._posting.left_by(await self._goal_of(cycle), cycle.cycle_id)
         except Exception:
             logger.exception("Reading the posts of cycle %s failed", cycle.cycle_id)
             return ""

@@ -11,6 +11,7 @@ from salience.base.approvals import ApprovalService, NoChecksReviewer
 from salience.base.budgets import BudgetPort, InMemoryBudgets
 from salience.base.contracts import Approval, GoalSpec
 from salience.base.control import ControlPlane
+from salience.base.channel import Channel
 from salience.base.ideas import Ideas, InMemoryIdeas, PostgresIdeas
 from salience.base.notifications import LogNotifier, Notifier, WebhookNotifier, deliver_pending
 from salience.base.open_work import PostgresOpenWork
@@ -98,17 +99,19 @@ def in_memory_runtime(
         return (await store.get_goal(goal_id)).spec.workspace_id
 
     ledger = InMemoryLedger(store, clock, allows=allows, stands=stands)
+    ideas, records = InMemoryIdeas(clock), InMemoryPostRecords(store, ledger, evidence=evidence, videos=videos)
+    talk = InMemoryTalk(ledger, workspace_of)
     asking = Asking(clock)  # one for all, so that a place that asks for a pause has it from everybody
     posting = Posting(
         places=places or {},
         ledger=ledger,
         sender=Sender(places or {}, ledger, clock, asking=asking),
-        records=InMemoryPostRecords(store, ledger, evidence=evidence, videos=videos),
+        records=records,
         evidence=evidence,
         studio=studio,
         said=said,
         talk=Talk(
-            places or {}, InMemoryTalk(ledger, workspace_of), clock,
+            places or {}, talk, clock,
             allowed=replies_allowed(store, permissions, clock), asking=asking,
         ),
         asking=asking,
@@ -124,6 +127,7 @@ def in_memory_runtime(
         posting=posting,
         setup=setup,
         permissions=permissions,
+        channel=Channel(ideas, records, talk, clock),
         clock=clock,
     )
     return BaseRuntime(
@@ -147,7 +151,7 @@ def in_memory_runtime(
         starts=InMemoryStarts(store, budgets),
         record=store.record,
         evidence=evidence,
-        ideas=InMemoryIdeas(clock),
+        ideas=ideas,
     )
 
 
@@ -167,17 +171,18 @@ def postgres_runtime(
     videos = studio.videos if studio is not None else None
     permissions = PostgresPermissions(database_url)
     ledger = PostgresLedger(database_url, allows=permissions.allows, stands=may_be_said_in)
+    ideas, records, talk = PostgresIdeas(database_url), PostgresPostRecords(database_url), PostgresTalk(database_url)
     asking = Asking(utcnow)  # one for all, so that a place that asks for a pause has it from everybody
     posting = Posting(
         places=places or {},
         ledger=ledger,
         sender=Sender(places or {}, ledger, asking=asking),
-        records=PostgresPostRecords(database_url),
+        records=records,
         evidence=evidence,
         studio=studio,
         said=StillSaid(videos, evidence, store) if videos is not None else None,
         talk=Talk(
-            places or {}, PostgresTalk(database_url), utcnow,
+            places or {}, talk, utcnow,
             allowed=replies_allowed(store, permissions, utcnow), asking=asking,
         ),
         asking=asking,
@@ -192,6 +197,7 @@ def postgres_runtime(
         posting=posting,
         setup=setup,
         permissions=permissions,
+        channel=Channel(ideas, records, talk),
     )
     notifiers: list[Notifier] = [LogNotifier()]
     if webhook_url:
@@ -217,7 +223,7 @@ def postgres_runtime(
         starts=PostgresStarts(database_url),
         record=PostgresRecord(database_url),
         evidence=evidence,
-        ideas=PostgresIdeas(database_url),
+        ideas=ideas,
     )
 
 

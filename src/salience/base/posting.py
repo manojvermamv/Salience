@@ -677,19 +677,19 @@ class Posting:
         for wish, post, view in posts:
             row = await self._planned(goal, cycle, wish, post, view["account"], since, again)
             ids[wish.place_id] = row.row_id
-        if video is not None and video.text is None:
+        if video is not None:
             await self._say_who_decides(goal, cycle, video, ids)
         return [ids[wish.place_id] for wish in goal.spec.places]
 
     async def _say_who_decides(self, goal: Goal, cycle: Cycle, video: Production, ids: Mapping[str, str]) -> None:
-        """The first of the goal's places that has a fair number says how the video did, if it turned out as chosen."""
+        """The first of the goal's places that has a fair number says how the video or text did."""
         judges = [
             ids[wish.place_id]
             for wish in goal.spec.places
             if (place := self.places.get(wish.place_id)) is not None and place.card.judged_by is not None
         ]
-        counts = await self.why_not_counted(cycle.cycle_id, video) is None
-        await self.records.decided_by(cycle.cycle_id, judges[0] if judges and counts else None)
+        is_as_chosen = await self.why_not_counted(cycle.cycle_id, video) is None
+        await self.records.decided_by(cycle.cycle_id, judges[0] if judges else None, is_as_chosen=is_as_chosen)
 
     def _as_shown(self, wish: PlaceWish, view: PostView, material: _Material | _Ordered) -> Anything:
         """The very post that was shown. How many sources fitted is found by trying, so no place is asked again."""

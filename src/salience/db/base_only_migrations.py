@@ -18,7 +18,7 @@ FROZEN_HEAD: Final = "0067_base_contract"
 BASE_ONLY_MIGRATIONS: Final[frozenset[str]] = frozenset(
     {
         "0068_base_safety", "0069_base_studio", "0070_base_posts", "0071_base_steady", "0072_base_delivery",
-        "0073_base_talk",
+        "0073_base_talk", "0074_base_channel",
     }
 )
 # Each base-only revision's down_revision, for checks that see only a database
@@ -31,6 +31,7 @@ BASE_ONLY_PARENTS: Final[Mapping[str, str]] = MappingProxyType(
         "0071_base_steady": "0070_base_posts",
         "0072_base_delivery": "0071_base_steady",
         "0073_base_talk": "0072_base_delivery",
+        "0074_base_channel": "0073_base_talk",
     }
 )
 

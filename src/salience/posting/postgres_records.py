@@ -12,7 +12,17 @@ from salience.intelligence.claims import CONTRADICTED, DISPUTED, TURNED_DOWN
 from salience.posting.contracts import Numbers
 from salience.posting.ledger import PUBLISHING, Row, State
 from salience.posting.postgres import _COLUMNS, _row
-from salience.posting.records import TAKE_DOWN, WAS_THERE, Choose, KeptChoice, Reading, Tries
+from salience.posting.records import (
+    TAKE_DOWN,
+    WAS_THERE,
+    Choose,
+    KeptChoice,
+    KeptPlan,
+    MakePlan,
+    Planned,
+    Reading,
+    Tries,
+)
 from salience.shared.postgres import Conn, Postgres, lookup, required, utc, uuid_or_none
 from salience.told import NotFound
 
@@ -20,9 +30,21 @@ _CHOICE = """
     cycle_id::text AS cycle_id, number, opening, pace, why, made_at, post_id::text AS post_id, standing, standing_at
 """
 
+_PLANNED = ("topic", "is_owners", "idea_id", "form", "send_at", "why")
+_PLAN = """
+    cycle_id::text AS cycle_id, number, topic, is_owners, idea_id::text AS idea_id, form, send_at, why, made_at,
+    topics_before, post_id::text AS post_id, standing, standing_at
+"""
+
 
 def _choice(found: dict[str, Any]) -> KeptChoice:
     return KeptChoice(**{**found, "made_at": utc(found["made_at"]), "standing_at": utc(found["standing_at"])})
+
+
+def _plan(found: dict[str, Any]) -> KeptPlan:
+    kept: dict[str, Any] = {name: value for name, value in found.items() if name not in _PLANNED}
+    kept |= {"made_at": utc(found["made_at"]), "standing_at": utc(found["standing_at"])}
+    return KeptPlan(plan=Planned(**{name: found[name] for name in _PLANNED}), **kept)
 
 
 def _reading(found: dict[str, Any]) -> Reading:
@@ -132,13 +154,11 @@ class PostgresPostRecords(Postgres):
                 (post_id, age_hours, read_at, Jsonb(numbers.model_dump(mode="json"))),
             ).fetchone()
             if kept is not None and standing is not None:
-                connection.execute(
-                    """
-                    UPDATE base_choices SET standing = %s, standing_at = %s
-                    WHERE post_id = %s AND standing_at IS NULL
-                    """,
-                    (standing, read_at, post_id),
-                )
+                for table in ("base_choices", "base_plans"):
+                    connection.execute(
+                        f"UPDATE {table} SET standing = %s, standing_at = %s WHERE post_id = %s AND standing_at IS NULL",
+                        (standing, read_at, post_id),
+                    )
 
         await self._run(work)
 
@@ -176,12 +196,7 @@ class PostgresPostRecords(Postgres):
         self, goal_id: str, cycle_id: str, choose: Choose, now: datetime, *, tries: Tries = ("opening", "pace")
     ) -> KeptChoice:
         def work(connection: Conn) -> KeptChoice:
-            # Holding the goal makes two cycles of it choose one after the other, so each knows what the other tries.
-            goal = lookup(
-                connection, goal_id, "SELECT 1 FROM base_goals WHERE id = %s FOR NO KEY UPDATE", (goal_id,)
-            ).fetchone()
-            if goal is None:
-                raise NotFound(goal_id)
+            _hold(connection, goal_id)
             history = self._of_goal(connection, goal_id)
             there = next((choice for choice in history if choice.cycle_id == cycle_id), None)
             if there is not None:
@@ -226,10 +241,71 @@ class PostgresPostRecords(Postgres):
 
         return await self._run(work)
 
-    async def decided_by(self, cycle_id: str, post_id: str | None) -> None:
+    async def plan(
+        self, goal_id: str, cycle_id: str, make: MakePlan, now: datetime, *, topics_before: int = 0
+    ) -> KeptPlan:
+        def work(connection: Conn) -> KeptPlan:
+            _hold(connection, goal_id)
+            history = self._plans_of(connection, goal_id)
+            there = next((plan for plan in history if plan.cycle_id == cycle_id), None)
+            if there is not None and there.topics_before == topics_before:
+                return there
+            number = there.number if there is not None else history[-1].number + 1 if history else 1
+            made = make([plan for plan in history if plan is not there], number)
+            values = {
+                "goal": goal_id, "cycle": cycle_id, "number": number, "before": topics_before, "now": now,
+                **{name: getattr(made, name) for name in _PLANNED},
+            }
+            found = connection.execute(
+                f"""
+                INSERT INTO base_plans
+                    (goal_id, cycle_id, number, topics_before, topic, is_owners, idea_id, form, send_at, why, made_at)
+                VALUES (%(goal)s, %(cycle)s, %(number)s, %(before)s, %(topic)s, %(is_owners)s, %(idea_id)s, %(form)s,
+                    %(send_at)s, %(why)s, %(now)s)
+                ON CONFLICT (cycle_id) DO UPDATE SET topics_before = excluded.topics_before, topic = excluded.topic,
+                    is_owners = excluded.is_owners, idea_id = excluded.idea_id, form = excluded.form,
+                    send_at = excluded.send_at, why = excluded.why, made_at = excluded.made_at
+                RETURNING {_PLAN}
+                """,
+                values,
+            ).fetchone()
+            return _plan(required(found))
+
+        return await self._run(work)
+
+    @staticmethod
+    def _plans_of(connection: Conn, goal_id: str | None) -> list[KeptPlan]:
+        rows = connection.execute(f"SELECT {_PLAN} FROM base_plans WHERE goal_id = %s ORDER BY number", (goal_id,))
+        return [_plan(found) for found in rows.fetchall()]
+
+    async def plans(self, goal_id: str) -> list[KeptPlan]:
+        return await self._run(lambda connection: self._plans_of(connection, uuid_or_none(goal_id)))
+
+    async def decided_by(self, cycle_id: str, post_id: str | None, *, is_as_chosen: bool = True) -> None:
         def work(connection: Conn) -> None:
-            connection.execute(
-                "UPDATE base_choices SET post_id = %s WHERE cycle_id = %s AND standing_at IS NULL", (post_id, cycle_id)
-            )
+            for table, by in (("base_choices", post_id if is_as_chosen else None), ("base_plans", post_id)):
+                connection.execute(
+                    f"UPDATE {table} SET post_id = %s WHERE cycle_id = %s AND standing_at IS NULL", (by, cycle_id)
+                )
 
         await self._run(work)
+
+    async def decides(self, row: Row) -> bool:
+        def work(connection: Conn) -> bool:
+            found = connection.execute(
+                """
+                SELECT 1 AS one FROM base_choices WHERE post_id = %(id)s
+                UNION ALL SELECT 1 FROM base_plans WHERE post_id = %(id)s LIMIT 1
+                """,
+                {"id": row.row_id},
+            ).fetchone()
+            return found is not None
+
+        return await self._run(work)
+
+
+def _hold(connection: Conn, goal_id: str) -> None:
+    """Holding the goal makes two cycles of it choose one after the other, so each knows what the other tries."""
+    query = "SELECT 1 FROM base_goals WHERE id = %s FOR NO KEY UPDATE"
+    if lookup(connection, goal_id, query, (goal_id,)).fetchone() is None:
+        raise NotFound(goal_id)

@@ -17,7 +17,7 @@ from salience.studio.production import (
     Production,
     RedoShot,
     SetLine,
-    TextOrder,
+    TextSettings,
     VideoSettings,
     apply,
     posts_of,
@@ -53,7 +53,7 @@ class World:
         self.maker = Maker(self.bench)
 
     async def begin(self, posts: int = 1, characters: int = 500, **changes: Any) -> Step:
-        text = TextOrder(posts=posts, characters=characters)
+        text = TextSettings(posts=posts, characters=characters)
         empty: dict[str, Any] = {
             "lines": (), "shots": (), "music": None, "headline": "", "settings": VideoSettings(), "text": text,
             "intent": intent(required_actions=(), requires_subject_motion=False),
@@ -203,7 +203,7 @@ async def test_only_the_lines_of_a_text_can_be_changed(tmp_path: Path) -> None:
 )
 async def test_a_text_hangs_together(lines: Any, says: str) -> None:
     told = tuple(Line(line_id=f"line-{at}", shot_id=post, text=text) for at, (post, text) in enumerate(lines))
-    fields = {"shots": (), "music": None, "settings": VideoSettings(), "text": TextOrder(posts=2), "lines": told}
+    fields = {"shots": (), "music": None, "settings": VideoSettings(), "text": TextSettings(posts=2), "lines": told}
     with pytest.raises(ValueError, match=says):
         production(**fields)
 
@@ -241,11 +241,11 @@ async def test_a_change_cannot_take_away_what_is_said_against_it(tmp_path: Path)
 
 async def test_what_an_earlier_text_told_is_left_out(tmp_path: Path) -> None:
     world = World(tmp_path, GOOD)
-    made = await world.begin(text=TextOrder(posts=4, leave_out=("c1", "c2")))
+    made = await world.begin(text=TextSettings(posts=4), leave_out=("c1", "c2"))
     video = await world.maker.write(made)
     assert {one for line in video.lines for one in line.claim_ids} == {"c3"}
-    assert [one["why"] for one in (await world.maker.price(made))["not_told"]] == ["An earlier text of this goal told it."] * 2
+    assert [one["why"] for one in (await world.maker.price(made))["not_told"]] == ["This goal has told it before."] * 2
     # What is newly said against something is told together with that.
     pair = World(tmp_path / "pair", script((CLAIMED.text, [1]), (AGAINST.text, [2])), (CLAIMED, AGAINST))
-    video = await pair.maker.write(await pair.begin(text=TextOrder(posts=3, leave_out=("c1",))))
+    video = await pair.maker.write(await pair.begin(text=TextSettings(posts=3), leave_out=("c1",)))
     assert {one for line in video.lines for one in line.claim_ids} == {"c1", "c2"}

@@ -349,7 +349,7 @@ class InMemoryPermissions:
             gate=gate,
             price_micros=price_micros,
             places=places,
-            goal_sha256=goal_digest(goal.spec),
+            goal_sha256=goal_digest(goal.own_spec),
             now=self._clock(),
             counted=request_id in self._requests[standing.permission_id],
         )

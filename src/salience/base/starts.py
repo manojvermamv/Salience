@@ -16,7 +16,7 @@ from typing import Literal, Protocol
 from salience.base.budgets import BudgetPort
 from salience.base.contracts import Cycle, CycleState, Goal, PastStart, timetable_of
 from salience.base.store import CycleLimitReached, InMemoryBaseStore, NewEvent
-from salience.base.timetable import StartResult, may_start, month_start, next_start, should_pause
+from salience.base.timetable import NOT_COUNTED, StartResult, may_start, month_start, next_start, should_pause
 
 logger = logging.getLogger("salience.base.starts")
 
@@ -25,13 +25,13 @@ _UNFINISHED: frozenset[CycleState] = frozenset({"running", "waiting", "held"})
 _RESULTS: Mapping[CycleState, StartResult] = {
     "completed": "result",
     "ended_at_ceiling": "result",
-    "ended_empty": "no_result",
+    "ended_empty": "nothing_new",
     "rejected": "no_result",
     "failed": "no_result",
     "stopped": "stopped",
 }
+MOST_AT_ONCE = 3  # unfinished cycles of a channel, before no new one is started
 _KEPT = 10  # past starts that a goal shows. Those that count towards a pause are kept beyond that
-_NOT_COUNTED: frozenset[StartResult] = frozenset({"month_limit", "stopped", "paused"})
 Notice = tuple[Literal["timetable_paused", "month_limit"], str]
 
 
@@ -53,7 +53,7 @@ def decide(goal: Goal, now: datetime, cycles: Mapping[str, CycleState], month_co
     assert timetable is not None
     past = tuple(_settled(one, cycles) for one in goal.last_starts)
     goal = replace(goal, last_starts=past)
-    if should_pause([one.result for one in past]):
+    if _led_to_nothing(goal):
         return _asks(goal)
     due = goal.next_start_at
     goal = replace(goal, next_start_at=next_start(timetable, now, None, stored=due))
@@ -62,10 +62,12 @@ def decide(goal: Goal, now: datetime, cycles: Mapping[str, CycleState], month_co
     most = goal.spec.max_cycles
     if most is not None and len(cycles) >= most:
         return _pause(goal, "The goal has made all that it was to make, so none starts any more.")
+    unfinished = sum(state in _UNFINISHED for state in cycles.values())
     skipped = may_start(
         stopped=False,
         paused=False,
-        unfinished=sum(state in _UNFINISHED for state in cycles.values()),
+        # What a channel makes next is about something else, so a few may wait for their owner's yes together.
+        unfinished=0 if goal.spec.channel is not None and unfinished < MOST_AT_ONCE else unfinished,
         month_committed_micros=month_committed_micros,
         month_limit_micros=goal.spec.month_limit_micros,
         cycle_limit_micros=goal.spec.max_cycle_spend_micros,
@@ -79,9 +81,16 @@ def decide(goal: Goal, now: datetime, cycles: Mapping[str, CycleState], month_co
         if not any(one.result == "month_limit" and one.due_at >= month for one in past):
             notices = (("month_limit", f"“{goal.spec.niche}”: {skipped.sentence}"),)
     goal = _with(goal, PastStart(due, skipped.result, skipped.sentence))
-    if should_pause([one.result for one in goal.last_starts]):
+    if _led_to_nothing(goal):
         return _asks(goal)
     return Decision(goal, notices=notices)
+
+
+def _led_to_nothing(goal: Goal) -> bool:
+    """Whether the last starts call for the owner. A channel that waits for them, or whose computer slept, goes on by
+    itself when that is over: they were asked already, by what waits."""
+    results = [one.result for one in goal.last_starts]
+    return should_pause([one for one in results if goal.spec.channel is None or one != "skipped"])
 
 
 def unsettled(goal: Goal) -> list[str]:
@@ -105,7 +114,7 @@ def _settled(start: PastStart, cycles: Mapping[str, CycleState]) -> PastStart:
 
 def _with(goal: Goal, start: PastStart) -> Goal:
     every = (*goal.last_starts, start)
-    counted = [one for one in every if one.result not in _NOT_COUNTED][-3:]
+    counted = [one for one in every if one.result not in NOT_COUNTED][-3:]
     return replace(
         goal, last_starts=tuple(one for at, one in enumerate(every) if at >= len(every) - _KEPT or one in counted)
     )

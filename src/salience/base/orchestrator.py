@@ -209,7 +209,7 @@ class Orchestrator(Changes):
             cycle, now = await self._store.get_cycle(cycle_id), self._clock()
             if cycle.state != "held" or cycle.retry_at is None or not is_due(cycle.retry_at, now):
                 return 0
-            goal, data = await self._store.get_goal(cycle.goal_id), copy.deepcopy(cycle.data)
+            goal, data = await self._goal_of(cycle), copy.deepcopy(cycle.data)
             events: list[NewEvent] = []
             if goal.stopped:
                 goes_on = replace(cycle, state="running", data=data)  # and its next step stops it
@@ -267,7 +267,7 @@ class Orchestrator(Changes):
                 # Nothing failed but the look. So nothing is begun anew, and it is none of the owner's three tries.
                 back = self._as_it_was(cycle, copy.deepcopy(cycle.data))
                 return await self._store.save_cycle(back, [resumed_by(cycle, actor)])
-            has_places = bool((await self._store.get_goal(cycle.goal_id)).spec.places)
+            has_places = bool((await self._goal_of(cycle)).spec.places)
             if has_places and cycle.stage == "publication":
                 return await self._resume_posts(cycle, actor)
             data = copy.deepcopy(cycle.data)
@@ -384,7 +384,7 @@ class Orchestrator(Changes):
     async def _step(self, cycle: Cycle) -> Step | None:
         if cycle.state in TERMINAL_STATES or cycle.state == "held":
             return None
-        goal = await self._store.get_goal(cycle.goal_id)
+        goal = await self._goal_of(cycle)
         self._zones[goal.goal_id] = goal.spec.time_zone or "UTC"
         if goal.stopped:
             line = self._stop_lines.get(goal.goal_id)
@@ -422,6 +422,8 @@ class Orchestrator(Changes):
         if cycle.stage in GATES:
             return await self._open_gate(cycle, goal, data)
         try:
+            if cycle.stage == "research" and goal.spec.channel is not None and "plan" not in data:
+                return await self._choose(cycle, goal, data)
             if cycle.stage == "research":
                 return await self._research(cycle, goal, data)
             if cycle.stage == "brief":

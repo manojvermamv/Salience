@@ -106,7 +106,7 @@ class Changes(Gates):
     ) -> Production:
         assert self._videos is not None
         cycle = await self._store.get_cycle(cycle_id)
-        goal = await self._store.get_goal(cycle.goal_id)
+        goal = await self._goal_of(cycle)
         wanted = videos.to_be_changed(
             expected_revision, changes, actor.label, approval_id=cycle.pending_approval_id, state_before=cycle.state
         )
@@ -245,7 +245,7 @@ class Changes(Gates):
             request = await self._store.get_approval(cycle.pending_approval_id)
             if request.status == "rejected":
                 return videos.TURNED_DOWN
-        goal = await self._store.get_goal(cycle.goal_id)
+        goal = await self._goal_of(cycle)
         if goal.stopped:
             return "This video's goal is stopped. Start it again before you change the video."
         if STAGES.index(policy.last_stage(goal.spec.mode)) < STAGES.index("creative"):

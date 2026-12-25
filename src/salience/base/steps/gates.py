@@ -380,7 +380,7 @@ class Gates(Posts):
         standing = next((one for one in given if one.taken_back_at is None), None)
         if standing is None:
             return None
-        digest = goal_digest(goal.spec)
+        digest = goal_digest(goal.own_spec)
         why_not = refusal(
             standing, gate=gate, price_micros=price, places=places, goal_sha256=digest, now=self._clock()
         )

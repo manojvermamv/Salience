@@ -85,7 +85,7 @@ class Paying(Runs):
         if approval is None or approval.decided_by != BY_PERMISSION or self._permissions is None:
             return None
         permission = await self._permissions.behind(approval.approval_id)
-        return None if permission is None else Ahead(permission, goal_digest(goal.spec), self._clock())
+        return None if permission is None else Ahead(permission, goal_digest(goal.own_spec), self._clock())
 
     async def _may_pay(self, goal: Goal, cycle: Cycle, subject: CreateSubject, data: CycleData) -> bool:
         """Whether a yes covers this now: one that a person gave to it, or what the owner allowed ahead of time, as long

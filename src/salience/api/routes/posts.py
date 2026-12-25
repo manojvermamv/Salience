@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from salience.api.routes.base import _errors, _id, _look_at_posts, _runtime, actor, owner_in_person, owner_only
+from salience.base.channel import for_cycle
 from salience.base.contracts import Actor
 from salience.base.post_view import learned_view, places_view, post_view
 from salience.base.posting import Posting
@@ -56,7 +57,10 @@ def _posting(request: Request) -> Posting:
 
 async def _view(request: Request, row: Row) -> dict[str, Any]:
     posting = _posting(request)
-    goal = await _runtime(request).store.get_goal(row.goal_id)
+    store = _runtime(request).store
+    goal = await store.get_goal(row.goal_id)
+    if goal.spec.channel is not None:
+        goal = for_cycle(goal, await store.get_cycle(row.cycle_id))
     return post_view(posting, goal, row, await posting.records.readings(row.row_id))
 
 
@@ -89,7 +93,10 @@ async def learned(goal_id: str, request: Request, _: Actor = Depends(actor)) -> 
     """What the goal's results have shown so far, which is mostly that they do not say much yet, and every choice."""
     goal = await _runtime(request).store.get_goal(_id(goal_id))
     posting = _posting(request)
-    return learned_view(posting, goal, await posting.records.choices(goal.goal_id), await posting.openings(goal))
+    records = posting.records
+    return learned_view(
+        posting, goal, await records.choices(goal.goal_id), await posting.openings(goal), await records.plans(goal.goal_id)
+    )
 
 
 @router.get("/posts/{post_id}")

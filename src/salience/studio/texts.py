@@ -17,8 +17,8 @@ from salience.studio.line_checks import can_stand, check_lines
 from salience.studio.objections import MOST_CLAIMS
 from salience.studio.own_words import BriefClaim, can_be_told_in, told_together
 from salience.studio.price import notes_on_lines
-from salience.studio.production import Line, Production, TextOrder, TextSettings, post_id, posts_of
-from salience.studio.script import fair, not_told, script_of, shorter, with_claims_as_told_now
+from salience.studio.production import Line, Production, TextSettings, post_id, posts_of
+from salience.studio.script import fair, new_ones, not_told, script_of, shorter, with_claims_as_told_now
 from salience.studio.search import shortened
 from salience.studio.writing import WORDS_A_SECOND, ScriptClaim, ScriptGiven, ScriptLine
 
@@ -44,9 +44,7 @@ async def write(step: Step) -> Production:
         video = await with_claims_as_told_now(step, video, claims)
         await check_lines(step, video, claims)
         return video
-    everything, claims = claims, _new(claims, text)
-    if not claims:
-        raise Held("The brief has no checked claim that was not told before, so there is nothing that this text may say.")
+    everything, claims = claims, new_ones(video, claims)
     async with step.scratch() as folder:
         script = await script_of(step, video, _given(video, text, claims), claims, folder)
 
@@ -98,19 +96,11 @@ async def plan(step: Step) -> dict[str, Any]:
     }
 
 
-async def _text(step: Step) -> tuple[Production, TextOrder]:
+async def _text(step: Step) -> tuple[Production, TextSettings]:
     video = await step.video()
     if video.text is None:
         raise RuntimeError("only a text is written here")
     return video, video.text
-
-
-def _new(claims: Sequence[BriefClaim], text: TextOrder) -> tuple[BriefClaim, ...]:
-    """The claims that no earlier text of the goal told, and with a new one what it is only fair beside."""
-    told = set(text.leave_out)
-    kept = {claim.claim_id for claim in claims} - told
-    kept |= {one for group in told_together(claims) if kept & set(group) for one in group}
-    return tuple(claim for claim in claims if claim.claim_id in kept)
 
 
 def as_read(post: Sequence[Line]) -> str:

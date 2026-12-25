@@ -111,6 +111,12 @@ def count_try(data: CycleData, stage: Stage) -> None:
     tries[stage] = tries.get(stage, 0) + 1
 
 
+def another_run(data: CycleData, stage: Stage) -> None:
+    """The stage begins once more with something else, so its next run needs a key of its own."""
+    before = data.setdefault("tries_before", {})
+    before[stage] = before.get(stage, 0) + 1
+
+
 def owner_goes_on(data: CycleData, stage: Stage) -> None:
     """The owner resumed. The automatic tries begin anew, and the keys of new runs stay different from all before."""
     made = data.get("auto_tries", {}).pop(stage, 0)

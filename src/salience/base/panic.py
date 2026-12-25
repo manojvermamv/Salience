@@ -13,6 +13,7 @@ from typing import Literal
 
 from salience.base import tries
 from salience.base.budgets import BudgetPort
+from salience.base.channel import for_cycle
 from salience.base.contracts import TERMINAL_STATES, Actor, Approval, Cycle, CycleState, Goal, GoalSpec, Stage
 from salience.base.control import (
     FINISHED,
@@ -353,8 +354,8 @@ class PanicService:
         if not workspaces:
             return ""
         goals = [goal for one in workspaces for goal in await self._store.list_goals(one) if not goal.stopped]
-        count, texts = len(goals), sum(goal.spec.text is not None for goal in goals)
-        what = "video" if not texts else "text" if texts == count else "video or text"
+        count, made = len(goals), {"either" if one.spec.channel else "text" if one.spec.text else "video" for one in goals}
+        what = "video or text" if len(made) > 1 or made == {"either"} else (made or {"video"}).pop()
         some = f"1 {what} was" if count == 1 else f"{count or 'Some'} {what.replace(' or', 's or')}s were"
         goes = "goes" if count == 1 else "go"
         return f"{some} ordered while everything was being stopped, and still {goes} on. Stop everything once more."
@@ -444,7 +445,7 @@ class PanicService:
                 working.append(
                     WorkingCycle(
                         cycle_id=cycle.cycle_id,
-                        goal_niche=goal.spec.niche,
+                        goal_niche=for_cycle(goal, cycle).spec.niche,
                         stage=cycle.stage,
                         state=cycle.state,
                         sentence=sentence,
@@ -503,13 +504,13 @@ class PanicService:
                 if cycle.state not in TERMINAL_STATES:
                     told.add(cycle.cycle_id)  # what it does is told as work of its own
                     continue
-                mine = [one.take for one in takes if one.cycle_id == cycle.cycle_id]
+                mine, spec = [one.take for one in takes if one.cycle_id == cycle.cycle_id], for_cycle(goal, cycle).spec
                 left = [
-                    *await self._run_left(goal.spec, cycle, now, runs.get(cycle.cycle_id)),
-                    *(_open_take(f"“{goal.spec.niche}”", take) for take in mine),
+                    *await self._run_left(spec, cycle, now, runs.get(cycle.cycle_id)),
+                    *(_open_take(f"“{spec.niche}”", take) for take in mine),
                 ]
                 told.add(cycle.cycle_id)
-                found += left or await self._how_it_stopped(goal.spec.niche, cycle, now, stopped_now)
+                found += left or await self._how_it_stopped(spec.niche, cycle, now, stopped_now)
         found += [_open_take("A video of no goal", one.take) for one in takes if one.cycle_id not in told]
         posts, note = await self._posts(workspace_id)
         if note == POSTS_NOT_READ:
@@ -611,6 +612,7 @@ class PanicService:
         self, goal: Goal, cycle: Cycle, pending: dict[str, Approval], now: datetime
     ) -> str | None:
         """What the cycle is doing, as one sentence; None when it is finished and nothing of it still runs."""
+        goal = for_cycle(goal, cycle)
         if cycle.state == "running" and "change" in cycle.data:
             return about(goal.spec, "Changing the video.")
         if cycle.state == "running":

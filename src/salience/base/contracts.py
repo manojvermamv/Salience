@@ -13,9 +13,10 @@ from salience.base.payloads import CycleData, Subject
 from salience.base.timetable import StartResult, Timetable
 from salience.intelligence.video_intent import VideoIntent
 from salience.posting.contracts import WhoCanSee
+from salience.posting.learning import MOST_TIMES, Form
 from salience.shared.types import Detail
 from salience.studio.contracts import Name
-from salience.studio.production import TextSettings, VideoSettings
+from salience.studio.production import LONGEST_POST, MOST_POSTS, SHORTEST_POST, TextSettings, VideoSettings
 from salience.told import Refused
 
 Mode = Literal["research_only", "draft", "approval", "sandbox_publish", "autonomous"]
@@ -88,6 +89,29 @@ class PlaceWish(BaseModel):
         return self
 
 
+class ChannelSettings(BaseModel):
+    """A goal that chooses by itself what each of its posts is about, within its niche, and in which form and when it
+    goes out. See `channel`."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    forms: tuple[Form, ...] = Field(default=("video", "post", "thread"), min_length=1)
+    posts: int = Field(default=5, ge=2, le=MOST_POSTS)  # of a thread, at most
+    characters: int = Field(default=500, ge=SHORTEST_POST, le=LONGEST_POST)  # of one post, at most
+    times: tuple[str, ...] = Field(default=(), max_length=MOST_TIMES)  # of day to try; none leaves it to the places
+    time_zone: str | None = Field(default=None, max_length=100)
+
+    @model_validator(mode="after")
+    def each_once(self) -> Self:
+        if len(set(self.forms)) < len(self.forms) or len(set(self.times)) < len(self.times):
+            raise Refused("Name each form and each time of day once.")
+        if (self.time_zone is None) != (not self.times):
+            raise Refused("Times of day need their time zone, such as Europe/Berlin, and a time zone goes only with them.")
+        for at in self.times:
+            Timetable("1d", at, "UTC")  # says what is wrong with the time
+        return self
+
+
 class GoalFields(BaseModel):
     """The fields a goal and a one-off run share; a run is a goal without max_cycles."""
 
@@ -146,6 +170,8 @@ class GoalFields(BaseModel):
 
 class GoalSpec(GoalFields):
     max_cycles: int | None = Field(default=None, ge=1)
+    # Then `niche` is the field, and each cycle has a topic of its own.
+    channel: ChannelSettings | None = None
 
 
 _VIDEO_GIVEN = "video_given"  # beside a stored spec: the settings of the video that somebody gave
@@ -176,6 +202,8 @@ def check_new_goal(spec: GoalSpec) -> None:
     """
     if spec.text is not None:
         _check_text(spec)
+    if spec.channel is not None:
+        _check_channel(spec, spec.channel)
     if spec.video_intent is not None:
         spec.video_intent.validate_research_topic(spec.niche)
     elif spec.video is not None:
@@ -186,6 +214,27 @@ def check_new_goal(spec: GoalSpec) -> None:
     if spec.every is None and (spec.at, spec.time_zone, spec.month_limit_micros) != (None, None, None):
         raise Refused("A time of day, a time zone and a limit for a month go only with how often one starts.")
     timetable_of(spec)
+
+
+LONGEST_FIELD = 100  # letters of a channel's niche, so that a topic has room beside it
+
+
+def _check_channel(spec: GoalSpec, channel: ChannelSettings) -> None:
+    if spec.video_intent is None:
+        raise Refused("A channel also needs a video intent, which says whom it is for and in which language.")
+    if not spec.places:
+        raise Refused("A channel needs a place to post to.")
+    if spec.text is not None:
+        raise Refused("A channel says in its forms whether it makes texts.")
+    if spec.video is not None and "video" not in channel.forms:
+        raise Refused("Settings for videos go only with a channel that makes videos.")
+    if len(spec.niche) > LONGEST_FIELD:
+        raise Refused(f"Say what the channel is about in {LONGEST_FIELD} letters at most.")
+    if channel.times:
+        if any(wish.at is not None for wish in spec.places):
+            raise Refused("The times of day are the channel's or its places', not both.")
+        assert channel.time_zone is not None
+        Timetable("1d", channel.times[0], channel.time_zone)
 
 
 def _check_text(spec: GoalSpec) -> None:
@@ -313,6 +362,12 @@ class Goal:
     # a stop. The database begins at a number that no goal had before.
     terms: int = 1
     ended_permissions: tuple[str, ...] = ()  # only in the answer of a stop: the gates of the permissions it ended
+    as_set: GoalSpec | None = None  # only on a channel's goal as it is for one cycle: `spec` as its owner set it
+
+    @property
+    def own_spec(self) -> GoalSpec:
+        """The settings as the owner gave them, which is what they allow ahead of time."""
+        return self.as_set or self.spec
 
 
 @dataclass(frozen=True)
