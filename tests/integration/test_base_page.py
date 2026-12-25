@@ -202,3 +202,35 @@ async def test_an_old_video_can_still_be_taken_down(house: House, tmp_path: Path
         await page.until("!document.getElementById('dialog').open")
     (post,) = (await there(house.by_token.get, f"/v1/base/goals/{goal_id}/posts")).json()
     assert post["state"] in ("removing", "removed")
+
+
+@pytest.mark.asyncio
+async def test_the_library_is_looked_through_and_says_whose_things_are(house: House, tmp_path: Path) -> None:
+    started = await there(house.start)
+    await there(house.film, started["cycle"]["outputs"]["production_id"])
+    tiles = "[...document.querySelectorAll('#items article')].filter((one) => one.checkVisibility())"
+    async with signed_in(house, tmp_path) as page:
+        await page.click("Library", "nav")
+        await page.until(f"{tiles}.length > 1")
+        everything = await page.js(f"{tiles}.length")
+        said = await page.js("document.getElementById('items').innerText")
+        assert "Licence:" in said and "Made here." in said
+        await page.js("document.querySelector('[data-focus=kind-video]').click()")
+        await page.until(f"{tiles}.length === 1")
+        assert await page.js("document.querySelector('[data-focus=kind-video]').getAttribute('aria-pressed')") == "true"
+        await page.js("document.querySelector('#items .plain').click()")
+        await page.until("Boolean(document.querySelector('#dialog[open] video'))")
+        await page.js("document.querySelector('#dialog a[href^=\"#/video/\"]').click()")
+        await page.until("location.hash.startsWith('#/video/') && !document.getElementById('dialog').open")
+        assert not await page.js("Boolean(document.querySelector('#dialog video'))")  # it does not go on speaking
+        await page.js("location.hash = '#/library'")
+        await page.until(f"{tiles}.length === 1")
+        await page.js("document.querySelector('[data-focus=\"kind-\"]').click()")
+        await page.until(f"{tiles}.length === {everything}")
+        await page.js("document.getElementById('words').focus()")
+        await page.type("no such thing")
+        await page.until("document.getElementById('found').textContent === 'No thing has all these words.'")
+        await page.js("location.hash = '#/'")
+        await page.click("Sign out in this browser")
+        await page.until("document.getElementById('gate').checkVisibility()")
+        assert not await page.js("document.getElementById('items').childElementCount")

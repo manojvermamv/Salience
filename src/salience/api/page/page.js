@@ -52,7 +52,7 @@ function fill(box, key, build) {
 function fillEach(box, items, draw, nothing) {
   const before = new Map([...box.children].map((one) => [one.dataset.of, one]));
   items.forEach((item, place) => {
-    const of = item.post_id || item.approval_id || item.cycle_id || item.goal_id;
+    const of = item.post_id || item.approval_id || item.cycle_id || item.goal_id || item.file_sha256;
     const cell = before.get(of) || h("div", { "data-of": of });
     before.delete(of);
     if (box.children[place] !== cell) box.insertBefore(cell, box.children[place] || null);
@@ -357,6 +357,59 @@ function ended(item) {
     h("p", { class: "soft" }, h("span", { class: `tag ${kind === "good" ? "" : kind}` }, kind === "good" ? "Ended" : state), ` ${capital(at(item.at))}`));
 }
 
+// --- The library
+
+const KIND_NAMES = { video: "Videos", clip: "Clips", picture: "Pictures", graphic: "Graphics", music: "Music" };
+let shownKind = "", shownItems = 24;
+
+async function drawLibrary(mine) {
+  const words = $("words").value.trim();
+  const seen = await get(`/library?${new URLSearchParams({ words, most: shownItems, ...(shownKind ? { kind: shownKind } : {}) })}`);
+  if (mine !== round) return;
+  document.title = "Library · Salience";
+  const all = Object.values(seen.kinds).reduce((sum, one) => sum + one, 0);
+  fill($("kinds"), [shownKind, seen.kinds], () => [["", "Everything", all], ...Object.entries(KIND_NAMES).map(([kind, name]) => [kind, name, seen.kinds[kind] || 0])]
+    .filter(([kind, , number]) => number || !kind || kind === shownKind)
+    .map(([kind, name, number]) => h("button", { type: "button", class: "chip", "aria-pressed": String(kind === shownKind), "data-focus": `kind-${kind}`,
+      onclick: () => { shownKind = kind; shownItems = 24; refresh(); } }, `${name} ${number}`)));
+  if ($("found").textContent !== seen.says) $("found").textContent = seen.says;
+  fillEach($("items"), seen.items, libraryTile);
+  $("more-items").hidden = !seen.more || shownItems >= 500;
+}
+
+const usedIn = (item) => item.used_in.filter((video) => video.cycle_id).map((video) => h("a", { href: `#/video/${video.cycle_id}` }, video.title));
+
+function libraryTile(item) {
+  const from = item.start_seconds + Math.min(0.5, (item.seconds || 1) / 2); // the very first picture is often black
+  const uses = usedIn(item);
+  return h("article", { class: "card tile" },
+    item.kind === "music" ? h("span", { class: "blank", "aria-hidden": "true" }, "♪")
+      : h("video", { muted: true, playsinline: true, preload: "metadata", tabindex: "-1", "aria-hidden": "true", src: `${fileOf(item, item.file_sha256)}#t=${from}` }),
+    h("div", { class: "text" },
+      h("h3", {}, h("button", { type: "button", class: "plain", "data-focus": item.file_sha256, onclick: () => openItem(item) }, item.title)),
+      h("p", { class: "soft" }, h("span", { class: "tag" }, KIND_NAMES[item.kind].replace(/s$/, "")), item.seconds ? ` ${count(Math.max(1, Math.round(item.seconds)), "second", "seconds")}` : ""),
+      h("p", { class: "soft" }, item.whose, item.rights && [" ", link(item.rights.page_url, "Source")]),
+      item.kind !== "video" && h("p", { class: "soft" }, uses.length ? ["In ", uses[0], uses.length > 1 && ` and ${count(uses.length - 1, "other", "others")}`] : "In no finished video.")));
+}
+
+function openItem(item) {
+  const src = `${fileOf(item, item.file_sha256)}#t=${item.start_seconds}`, uses = usedIn(item);
+  const plays = item.kind === "music" ? h("audio", { controls: true, src }) : h("video", { controls: true, playsinline: true, src });
+  openDialog(item.title, plays,
+    h("p", {}, item.whose),
+    item.rights && h("p", {}, "Source: ", link(item.rights.page_url), item.rights.licence_url && [". Licence: ", link(item.rights.licence_url)], "."),
+    uses.length ? [h("h3", {}, item.kind === "video" ? "Everything about it" : "Used in"), h("ul", {}, uses.map((one) => h("li", {}, one)))] : h("p", { class: "soft" }, "It is in no finished video."),
+    h("div", { class: "row" }, closeButton("Close")));
+}
+
+let findTimer = 0;
+$("words").addEventListener("input", () => { clearTimeout(findTimer); findTimer = setTimeout(() => { shownItems = 24; refresh(); }, 250); });
+$("find").addEventListener("submit", (event) => { event.preventDefault(); refresh(); });
+$("more-items").addEventListener("click", () => { shownItems = Math.min(500, shownItems + 24); refresh(); });
+// A film that nobody looks at any more does not go on speaking, and a link in the dialog leads away from it.
+$("dialog").addEventListener("close", () => $("dialog").replaceChildren());
+$("dialog").addEventListener("click", (event) => { if (event.target.closest('a[href^="#"]')) $("dialog").close(); });
+
 // --- Starting a video
 
 const form = $("start");
@@ -639,7 +692,8 @@ function showGate(says) {
   home = null;
   localStorage.removeItem(KEY);
   $("gate").hidden = false;
-  $("home").hidden = $("one").hidden = $("stop-all").hidden = true;
+  $("home").hidden = $("one").hidden = $("library").hidden = $("stop-all").hidden = document.querySelector("nav").hidden = true;
+  $("items").replaceChildren();
   $("says").textContent = "";
   $("gate-says").textContent = says;
 }
@@ -655,15 +709,22 @@ async function draw() {
   $("says").textContent = mayDo() ? home.says : `${home.says} You are here as ${home.you.name}.`;
   const [, kind, id] = location.hash.split("/");
   const isOne = (kind === "video" || kind === "ask") && ID.test(id || "");
+  const isLibrary = kind === "library";
   if (where !== location.hash) {
     $("one").replaceChildren();
     if (where !== null) window.scrollTo(0, 0);
   }
-  $("home").hidden = isOne;
+  $("home").hidden = isOne || isLibrary;
   $("one").hidden = !isOne;
+  $("library").hidden = !isLibrary;
+  document.querySelector("nav").hidden = false;
+  for (const one of document.querySelectorAll("nav a")) one.toggleAttribute("aria-current", !isOne && one.hash === (isLibrary ? "#/library" : "#/"));
   if (isOne) {
     await (kind === "video" ? drawVideo(id, mine) : drawAsk(id, mine));
     if (mine === round && where !== location.hash && where !== null) $("one").querySelector("h1")?.focus();
+  } else if (isLibrary) {
+    await drawLibrary(mine);
+    if (mine === round && where !== location.hash && where !== null) $("library").querySelector("h1").focus();
   } else {
     document.title = home.needs_you.length ? `(${home.needs_you.length}) Salience` : "Salience";
     drawHome();

@@ -24,6 +24,7 @@ from salience.base.contracts import (
     Mode,
     PastStart,
     Reviewer,
+    Stage,
     is_agent,
     only_when_held,
     read_spec,
@@ -31,7 +32,7 @@ from salience.base.contracts import (
     subject_digest,
 )
 from salience.base.holds import LONGEST_WAIT
-from salience.base.payloads import ClaimRecord, Subject, is_about_posts, proof_of
+from salience.base.payloads import ClaimRecord, CycleData, Subject, is_about_posts, proof_of
 from salience.base.permissions import Permission, of_permission
 from salience.base.postgres_append import note, tell_the_log
 from salience.base.record import (
@@ -256,14 +257,17 @@ def _append_events(
             )
 
 
-def _new_cycle(connection: Conn, goal: Goal, events: Sequence[NewEvent]) -> Cycle:
+def _new_cycle(
+    connection: Conn, goal: Goal, events: Sequence[NewEvent], begin: tuple[Stage, CycleData] | None = None
+) -> Cycle:
+    stage, data = begin or ("research", {"attempts": {}})
     row = connection.execute(
         f"""
         INSERT INTO base_cycles (workspace_id, goal_id, state, stage, data)
-        VALUES (%s, %s, 'running', 'research', %s)
+        VALUES (%s, %s, 'running', %s, %s)
         RETURNING {_CYCLE_COLUMNS}
         """,
-        (goal.spec.workspace_id, goal.goal_id, Jsonb({"attempts": {}})),
+        (goal.spec.workspace_id, goal.goal_id, stage, Jsonb(data)),
     ).fetchone()
     cycle = _cycle(_required(row))
     _append_events(connection, goal.spec.workspace_id, cycle.cycle_id, events)
@@ -423,7 +427,9 @@ class PostgresBaseStore(_Postgres):
 
         return await self._run(work)
 
-    async def create_cycle(self, goal_id: str, events: Sequence[NewEvent]) -> Cycle:
+    async def create_cycle(
+        self, goal_id: str, events: Sequence[NewEvent], *, begin: tuple[Stage, CycleData] | None = None
+    ) -> Cycle:
         def work(connection: Conn) -> Cycle:
             goal = _goal(self._load_goal(connection, goal_id, lock=True))
             limit = goal.spec.max_cycles
@@ -433,7 +439,7 @@ class PostgresBaseStore(_Postgres):
                 ).fetchone()
                 if _required(counted)["n"] >= limit:
                     raise CycleLimitReached()
-            return _new_cycle(connection, goal, events)
+            return _new_cycle(connection, goal, events, begin)
 
         return await self._run(work)
 

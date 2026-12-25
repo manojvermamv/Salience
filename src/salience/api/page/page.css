@@ -32,6 +32,9 @@ header { position: sticky; top: 0; z-index: 5; background: var(--card); border-b
 .bar { max-width: 74rem; margin: 0 auto; padding: .6rem 1rem; display: flex; align-items: center; gap: .5rem 1rem }
 .brand { display: flex; align-items: center; gap: .5rem; font-weight: 700; color: var(--ink); text-decoration: none }
 .brand img { display: block }
+nav { display: flex; gap: .25rem }
+nav a { padding: .45rem .7rem; border-radius: .6rem; color: var(--ink); font-weight: 600; text-decoration: none }
+nav a:hover, nav a[aria-current] { background: var(--main-soft) }
 #says { flex: 1; color: var(--soft); min-width: 0 }
 main { max-width: 74rem; margin: 0 auto; padding: 1.25rem 1rem 5rem }
 
@@ -85,15 +88,25 @@ details[open] > summary { margin-bottom: .25rem }
 .tile { padding: 0; overflow: hidden; display: flex; flex-direction: column }
 .tile > * + * { margin-top: 0 }
 .tile .text { padding: .85rem 1rem 1rem; display: grid; gap: .4rem; justify-items: start }
-.tile img, .tile .blank { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: contain; background: #0b1110 }
+.tile img, .tile video, .tile .blank { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: contain; background: #0b1110 }
 .tile .blank { display: grid; place-items: center; color: #b9c6c2; font-size: .95rem; padding: 1rem; text-align: center }
-.tile h3 a { color: inherit; text-decoration: none }
-.tile h3 a:hover { text-decoration: underline }
+.tile h3 a, .plain { color: inherit; text-decoration: none }
+.tile h3 a:hover, .plain:hover { text-decoration: underline }
+.plain { min-height: 0; padding: 0; border: 0; border-radius: .25rem; background: none; text-align: start; display: inline }
 .ended { margin-top: 1.25rem }
 .ended h3 { margin-bottom: .6rem }
 .tiles > div { display: grid }
 #more { margin-top: 1rem }
 .leave { text-align: center }
+
+#library { display: grid; gap: 1rem }
+#library .tile video { border-radius: 0; pointer-events: none }
+#find { max-width: 34rem }
+.chip { min-height: 2.5rem; padding: .3rem .9rem; border-radius: 2rem }
+.chip[aria-pressed=true] { background: var(--main); border-color: var(--main); color: var(--on-main) }
+#more-items { justify-self: start }
+dialog video { max-height: 50vh }
+dialog audio { width: 100% }
 
 #one { display: grid; gap: 1.25rem }
 #one h1 { margin-top: .25rem }

@@ -22,13 +22,13 @@ from salience.base.store import InMemoryBaseStore, NotFound, utcnow
 from salience.base.timetable import dollars, in_utc
 from salience.told import Refused
 
-PermittedGate = Literal["create", "publish"]
+PermittedGate = Literal["create", "publish", "reply"]
 BY_PERMISSION = "allowed ahead by owner"  # who decided a request that a permission answered
 LONGEST = timedelta(days=90)
 _CLOCKS_DIFFER = timedelta(minutes=5)
 _MOST_USES, _MOST_MICROS = 2**31 - 1, 2**63 - 1  # what the columns hold
 
-_STEP: dict[PermittedGate, str] = {"create": "making a video", "publish": "publishing"}
+_STEP: dict[PermittedGate, str] = {"create": "making a video", "publish": "publishing", "reply": "answering comments"}
 # When a goal starts, and how much all its starts may cost, says nothing about what one start does.
 _TIMETABLE = frozenset({"every", "at", "time_zone", "month_limit_micros"})
 
@@ -41,7 +41,7 @@ class Permission:
     uses: int  # how often it may be used, and how often it was
     used: int
     until: datetime
-    places: tuple[str, ...]  # where may be published; empty for the create gate
+    places: tuple[str, ...]  # where may be published or answered; empty for the create gate
     goal_sha256: str  # the goal as it was then, see `goal_digest`
     given_by: str
     given_at: datetime
@@ -102,9 +102,9 @@ def refusal(
     if price_micros > permission.most_micros:
         most = dollars(permission.most_micros)
         return f"This may cost up to {dollars(price_micros)}, and at most {most} was allowed."
-    if gate == "publish" and not places:
+    if gate != "create" and not places:
         return "It is not known where this would be published."
-    if gate == "publish" and not set(places) <= set(permission.places):
+    if gate != "create" and not set(places) <= set(permission.places):
         return "This would go to a place that was not allowed ahead of time."
     return None
 
@@ -146,7 +146,7 @@ def new_permission(
     """A permission as it may be given, whatever it is kept in. Raises ValueError with a sentence."""
     until, given_at = in_utc(until), in_utc(given_at)
     if gate not in _STEP:
-        raise Refused("Only making a video and publishing can be allowed ahead of time.")
+        raise Refused("Only making a video, publishing and answering comments can be allowed ahead of time.")
     if uses < 1:
         raise Refused("Say how many times this is allowed, at least once.")
     if uses > _MOST_USES:
@@ -159,10 +159,10 @@ def new_permission(
         raise Refused("The end of the time for which this is allowed has to lie ahead.")
     if until > given_at + LONGEST:
         raise Refused(f"This can be allowed for {LONGEST.days} days at most.")
-    if gate == "publish" and (not places or not all(place.strip() for place in places)):
-        raise Refused("Name the places where may be published.")
+    if gate != "create" and (not places or not all(place.strip() for place in places)):
+        raise Refused("Name the places where may be published." if gate == "publish" else "Name the places where may be answered.")
     if gate == "create" and places:
-        raise Refused("Places are only named for publishing.")
+        raise Refused("Places are only named for publishing and for answering comments.")
     return Permission(
         permission_id=str(uuid4()),
         goal_id=goal_id,
@@ -243,7 +243,8 @@ def ended_sentence(gates: Sequence[str]) -> str:
     if not gates:
         return ""
     steps = [words for gate, words in _STEP.items() if gate in gates]
-    ended = f"What was allowed ahead of time for {' and '.join(steps)} was taken back."
+    listed = " and ".join([", ".join(steps[:-1]), steps[-1]] if len(steps) > 1 else steps)
+    ended = f"What was allowed ahead of time for {listed} was taken back."
     return f"{ended} Starting a goal again does not bring it back."
 
 

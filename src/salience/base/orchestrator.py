@@ -209,6 +209,10 @@ KEEPS_CHANGING = (
     "Let it go on to try again."
 )
 _ASKS_ANEW = 3  # in a row, before a cycle whose posts never come out as they were shown is held
+# What the publish gate asks about a video that another cycle made.
+_OF_A_FINISHED_VIDEO = frozenset(
+    {"production_id", "plan_job_id", "creative_job_id", "video_sha256", "picture_sha256", "go_ahead_used"}
+)
 _GATES: dict[Stage, Gate] = {"evidence_gate": "evidence", "create_gate": "create", "publish_gate": "publish"}
 # The stages that start a run, and the cycle data key its job id is kept under. The brief stage writes the brief from
 # the research run's checked claims in place, and then starts a run only to plan a video.
@@ -406,6 +410,17 @@ class Orchestrator:
         says = f"{actor.called} started it."
         told = (Note("start", actor.label, says, {"goal_id": goal_id}),)
         return await self._store.create_cycle(goal_id, [NewEvent("cycle_started", says, recorded=told)])
+
+    async def post_finished(self, cycle: Cycle, goal_id: str, actor: Actor) -> Cycle:
+        """Begin at the publish gate of a goal of its own with the video that `cycle` made. All that is asked and checked
+        there is what any post has to pass."""
+        _require_owner(actor)
+        kept = {name: value for name, value in cycle.data.items() if name in _OF_A_FINISHED_VIDEO}
+        data = cast(CycleData, {"attempts": {}, **copy.deepcopy(kept)})
+        says = f"{actor.called} wants to post a video that is finished."
+        told = Note("start", actor.label, says, {"goal_id": goal_id, "made_in": cycle.cycle_id})
+        event = NewEvent("cycle_started", says, {"made_in": cycle.cycle_id}, recorded=(told,))
+        return await self._store.create_cycle(goal_id, [event], begin=("publish_gate", data))
 
     async def advance(self, cycle_id: str) -> Cycle:
         async with self._lock(cycle_id):
@@ -788,7 +803,10 @@ class Orchestrator:
             self._stop_lines.pop(goal_id, None)
         else:
             self._stop_lines[goal_id] = line
-        return await self._store.stop_goal(goal_id, who=actor.label)
+        goal = await self._store.stop_goal(goal_id, who=actor.label)
+        if self._posting is not None:
+            await self._posting.drop_replies(goal.spec.workspace_id, goal_id)
+        return goal
 
     # Step machine
 

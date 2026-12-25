@@ -69,6 +69,14 @@ class PostRecords(Protocol):
         """Posts that are there, and came there after this moment. Oldest first."""
         ...
 
+    async def between(self, start: datetime, end: datetime) -> list[Row]:
+        """Posts that are planned for a time in between, or went live then and are still there."""
+        ...
+
+    async def newest(self, most: int) -> list[Row]:
+        """Of all goals, newest first."""
+        ...
+
     async def live_with_fallen_claims(self) -> list[Row]:
         """Posts that are there, whose video rests on a claim that was turned down or contradicted by now, and whose
         owner was not told so yet. Oldest first. What it means for the words is for `doubts` to say."""
@@ -156,6 +164,14 @@ class InMemoryPostRecords:
     async def live_since(self, since: datetime) -> list[Row]:
         there = [(row.live_at, row) for row in self._rows() if row.state == "live" and row.live_at is not None]
         return [row for at, row in sorted(there, key=lambda one: one[0]) if at > since]
+
+    async def between(self, start: datetime, end: datetime) -> list[Row]:
+        at = {"planned": lambda row: row.send_at, "live": lambda row: row.live_at}
+        timed = [(at[row.state](row), row) for row in self._rows() if row.state in at]
+        return [row for when, row in timed if when is not None and start <= when < end]
+
+    async def newest(self, most: int) -> list[Row]:
+        return self._rows()[::-1][:most]
 
     async def live_with_fallen_claims(self) -> list[Row]:
         if self._evidence is None or self._videos is None:

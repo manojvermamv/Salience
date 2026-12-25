@@ -62,6 +62,10 @@ async def start_video(
     body: StartVideoRequest, request: Request, who: Actor = Depends(owner_only)
 ) -> dict[str, Any]:
     """Start a video from a few words, or with `every` have one started again and again."""
+    return await order_video(request, body, who)
+
+
+async def order_video(request: Request, body: StartVideoRequest, who: Actor) -> dict[str, Any]:
     runtime = _runtime(request)
     if runtime.studio is None:
         raise HTTPException(

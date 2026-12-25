@@ -247,7 +247,7 @@ async def test_what_was_given_is_kept(store: InMemoryPermissions) -> None:
         ({"places": ()}, "Name the places"),
         ({"places": ("youtube", " ")}, "Name the places"),
         ({"gate": "create"}, "only named for publishing"),
-        ({"gate": "evidence", "places": ()}, "making a video and publishing"),
+        ({"gate": "evidence", "places": ()}, "making a video, publishing and answering comments"),
     ],
 )
 @pytest.mark.asyncio

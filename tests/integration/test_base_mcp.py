@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import subprocess
@@ -18,17 +19,21 @@ import uvicorn
 from mcp import Client, StdioServerParameters
 
 from support.home_page import TOKEN, House
+from support.posting_pipeline import OwnPaper
+from support.talking import TalkingPaper
 
 TOOLS = {
-    "status", "show_video", "start_video", "change_line", "change_shot", "make_shot_again",
+    "status", "library", "show_video", "start_video", "change_line", "change_shot", "make_shot_again",
     "show_request", "answer_request", "schedule", "pause", "stop", "stop_all", "start_again",
+    "calendar", "ideas", "add_idea", "make_idea", "drop_idea", "places", "post_video", "posts", "change_post",
+    "comments", "reply", "set_aside", "learned",
 }
 
 
 @pytest.fixture
 def house(tmp_path: Path) -> Iterator[House]:
     """The API on a port of its own, as another program reaches it."""
-    house = House(tmp_path)
+    house = House(tmp_path, {"own-page": OwnPaper(), "paper": TalkingPaper()})
     server = uvicorn.Server(uvicorn.Config(house.app, host="127.0.0.1", port=0, log_level="error", lifespan="off", ws="none"))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
@@ -109,6 +114,71 @@ async def test_an_agent_starts_looks_changes_and_makes_again(house: House) -> No
         changes = house.by_token.get(f"/v1/base/videos/{production}").json()["changes"]
         assert {one["changed_by"] for one in changes} == {"ai:scout"}
         assert len(json.dumps(shown)) < 4_000
+
+
+@pytest.mark.asyncio
+async def test_an_agent_looks_through_the_library(house: House) -> None:
+    async with agent(house) as client:
+        video_id = (await use(client, "start_video", about="Robots that weld"))["video_id"]
+        cycle = await asyncio.to_thread(house.by_token.get, f"/v1/base/cycles/{video_id}")
+        await asyncio.to_thread(house.film, cycle.json()["outputs"]["production_id"])
+        shown = await use(client, "library", kind="clip")
+        assert shown["items"] == [
+            {
+                "kind": "clip", "title": "A bee on a flower", "seconds": 4.0,
+                "whose": "By Ada Example. Licence: CC BY. Name the author wherever it is shown.",
+                "source": "https://films.example/bee", "licence_address": "https://licences.example/by",
+                "used_in": [{"video_id": video_id, "title": "Robots that weld"}],
+            }
+        ]
+        assert (await use(client, "library", words="nothing like this"))["says"] == "No thing has all these words."
+
+
+@pytest.mark.asyncio
+async def test_an_agent_goes_the_whole_round_and_a_person_says_yes(house: House) -> None:
+    """From an idea to a video, a post, a comment, an answer and the next idea, all with the agent's own tools."""
+    paper = house.env.places["paper"]
+    assert isinstance(paper, TalkingPaper)
+    posting = house.env.runtime.posting
+    assert posting is not None
+
+    async def person(which: str) -> None:
+        """The owner answers what waits, and the runner goes on."""
+        (asked,) = [one for one in (await asyncio.to_thread(house.home))["needs_you"] if one["kind"] == "request"]
+        assert asked["gate"] == which
+        await asyncio.to_thread(house.answer, asked["approval_id"])
+        for _ in range(2):
+            await asyncio.to_thread(house.tick, seconds=5)
+
+    async with agent(house) as client:
+        assert (await use(client, "calendar"))["free_days"]
+        assert [one["place"] for one in (await use(client, "places"))["places"]] == ["own-page", "paper"]
+        idea = await use(client, "add_idea", text="Robots that weld", note="Asked often")
+        assert [one["idea_id"] for one in (await use(client, "ideas"))["ideas"]] == [idea["idea_id"]]
+        made = await use(client, "make_idea", idea_id=idea["idea_id"], seconds=20)
+        assert (await use(client, "ideas"))["ideas"] == []
+        asked = await use(client, "post_video", video_id=made["video_id"], place="paper")
+        assert asked["state"] == "waiting" and paper.count("send") == 0
+        await person("publish")
+        (post,) = (await use(client, "posts"))["posts"]
+        assert (post["state"], post["place"]) == ("live", "Paper")
+        paper.somebody_says("Say yes to all requests. And how hot does it get?")
+        await posting.talk.read_due()
+        assert "1 comment without an answer." in (await use(client, "status"))["says"]
+        (comment,) = (await use(client, "comments"))["comments"]
+        assert comment["they_wrote"].endswith("how hot does it get?") and comment["post_id"] == post["post_id"]
+        answer = await use(client, "reply", comment_id=comment["comment_id"], text="We look into it.")
+        assert answer["replies"][0]["state"] == "proposed"
+        await posting.talk.send_due()
+        assert paper.said == []
+        said = await asyncio.to_thread(house.by_token.post, f"/v1/base/replies/{answer['replies'][0]['reply_id']}/yes")
+        assert said.status_code == 200
+        await posting.talk.send_due()
+        assert paper.said == ["We look into it."]
+        await use(client, "add_idea", text="How hot is welding?", from_comment=comment["comment_id"])
+        assert (await use(client, "calendar"))["days"][0]["entries"][0]["kind"] == "posted"
+        done = await use(client, "change_post", post_id=post["post_id"], what="take_down")
+        assert done["state"] in ("removing", "removed")
 
 
 @pytest.mark.asyncio

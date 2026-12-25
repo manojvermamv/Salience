@@ -76,7 +76,7 @@ async def test_a_doubt_that_ended_the_questions_stays_a_doubt(tmp_path: Path) ->
         assert harm_check([one.seen for one in looks]).status == "not_checked" and not looks[0].seen.shows_it
     assert ask.orders == ["ab", "b"]  # nobody had judged the other one
     # Where a person decides it is asked to the end, and that is another question.
-    assert (await ask.about("ab"))[0].seen.shows_it and ask.orders == ["ab", "b", "ab"]
+    assert (await ask.about("ab"))[0].seen.shows_it and ask.orders == ["ab", "b", "a"]  # all is known of the other one
 
 
 async def test_a_picture_that_was_not_judged_for_the_doubt_about_another_is_asked_again(tmp_path: Path) -> None:

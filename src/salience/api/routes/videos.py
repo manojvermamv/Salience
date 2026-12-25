@@ -9,13 +9,14 @@ from functools import wraps
 from pathlib import Path
 from typing import Annotated, Any, ParamSpec, TypeVar
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import FileResponse, PlainTextResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from salience.api.routes.base import _advance_saved, _cycle_view, _errors, _id, _runtime, actor, owner_only, viewer
 from salience.base.contracts import Actor
 from salience.base.home import posts_of
+from salience.base.library_view import library_view
 from salience.base.payloads import is_about_posts
 from salience.base.pictures import picture_size
 from salience.base.runtime import BaseRuntime
@@ -24,6 +25,7 @@ from salience.base.studio import Studio, ToolsUnavailable
 from salience.base.video_view import facts_of, file_of, for_buttons, render_of, video_view
 from salience.studio.contracts import Sha256
 from salience.studio.files import HALF_WRITTEN, FileLost, FileTrouble
+from salience.studio.library import Kind
 from salience.studio.production import (
     AcceptVideo,
     Change,
@@ -103,6 +105,23 @@ async def list_tools(request: Request, _: Actor = Depends(actor)) -> list[dict[s
     """The worker's tools and whether each can be used, as it found out last. None on a stack without a studio."""
     studio = _runtime(request).studio
     return [] if studio is None else await studio.tools.states()
+
+
+@router.get("/library")
+@_errors
+@_studio_errors
+async def library(
+    request: Request,
+    kind: Kind | None = None,
+    words: Annotated[str, Query(max_length=200)] = "",
+    most: Annotated[int, Query(ge=1, le=500)] = 24,
+    _: Actor = Depends(actor),
+) -> dict[str, Any]:
+    """Everything that videos here were made of and what came out, newest first: whose it is, and which videos use it."""
+    studio = _runtime(request).studio
+    if studio is None:
+        return {"says": NO_STUDIO, "kinds": {}, "items": [], "more": False}
+    return await library_view(studio.videos, kind=kind, words=words, most=most)
 
 
 @router.get("/videos/{production_id}")

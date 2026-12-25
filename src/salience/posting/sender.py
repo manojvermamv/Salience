@@ -31,6 +31,8 @@ from salience.posting.ledger import (
     Purpose,
     Row,
     cancelled,
+    first_look,
+    in_utc,
     with_new_key,
 )
 from salience.posting.loans import Ask, Asking, Loan, LoanNotes, NoNotes, lent, once
@@ -111,6 +113,18 @@ class Sender:
         sentence = "This was cancelled before the video was sent."
         await self._ledger.change(row_id, ("planned",), lambda row: cancelled(row, sentence), by=by)
         return await self._ledger.get(row_id)
+
+    async def move(self, row_id: str, send_at: datetime | None, *, by: str = "owner") -> Row | None:
+        """Give a planned post another time, or None for at once. None when it is not planned any more. A time that is
+        over is refused, since nobody means it."""
+        now, send_at = self._clock(), in_utc(send_at)
+        if send_at is not None and send_at <= now:
+            raise Refused("This time is over. Give one that lies ahead, or none to post it at once.")
+
+        def moved(row: Row) -> Row:
+            return replace(row, send_at=send_at, next_look_at=first_look(now, send_at), reason=None, looks=0)
+
+        return await self._ledger.change(row_id, ("planned",), moved, by=by)
 
     async def try_again(self, row_id: str, *, by: str = "owner") -> Row:
         """Send a refused post anew, now, after its cause was mended. Any other post stays as it is.

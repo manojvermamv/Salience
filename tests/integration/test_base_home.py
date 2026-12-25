@@ -122,7 +122,7 @@ def test_only_the_owner_starts(house: House) -> None:
 def test_nothing_was_done_yet(house: House) -> None:
     assert house.home() == {
         "you": {"is_owner": True, "name": ""}, "needs_you": [], "now": [], "planned": [], "done": [], "more_done": False,
-        "trouble": [], "says": "Nothing is being made.",
+        "trouble": [], "says": "Nothing is being made.", "talk": {"new": 0, "waiting": 0},
         "now_at": house.env.clock().isoformat(),
     }
 

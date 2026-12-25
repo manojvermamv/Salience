@@ -19,14 +19,15 @@ from uuid import uuid4
 import psycopg
 from psycopg.rows import tuple_row
 from psycopg.types.json import Jsonb
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from salience.base.postgres import Conn, Row, _lookup, _Postgres, _required
 from salience.base.postgres_append import note
 from salience.base.record import Note
 from salience.base.store import Conflict, NotFound, utcnow
 from salience.governance.cost_repository import CostReservationRepository, _to_micros
-from salience.studio.contracts import Check, Option, Order, ToolCard
+from salience.studio.contracts import Check, Option, Order, Source, ToolCard
+from salience.studio.library import Finished, Made, Shelf
 from salience.studio.money import (
     NO_BUDGET,
     NotEnoughLeft,
@@ -36,7 +37,7 @@ from salience.studio.money import (
     require_nobody_missing,
     with_charge,
 )
-from salience.studio.production import Change, ChangeRecord, Production, Render, Take
+from salience.studio.production import MUSIC, Change, ChangeRecord, Production, Render, Take
 from salience.studio.router import _dollars, _LONGEST_WAIT_SECONDS, rest_after
 from salience.studio.store import (
     CHANGED_MEANWHILE,
@@ -44,6 +45,7 @@ from salience.studio.store import (
     TakeSteps,
     make_changes,
     new_take,
+    CannotRead,
     read_as,
     settle_unknown,
     storable,
@@ -131,6 +133,10 @@ _CHANGE_ROW, _RENDER_ROW = _selected(_CHANGE), _selected(_RENDER)
 
 def _document(record: BaseModel, columns: Mapping[str, str]) -> Jsonb:
     return Jsonb(_storable(record.model_dump(mode="json", exclude=set(columns))))
+
+
+def _source(document: Any) -> Source | None:
+    return None if document is None else Source.model_validate(document)
 
 
 def _storable(value: Any) -> Any:
@@ -505,6 +511,41 @@ class PostgresStudioStore(_OneByOne, TakeSteps):
                 (limit,),
             ).fetchall()
             return tuple(_read(Take, row) for row in rows)
+
+        return await self._run(work)
+
+    async def shelf(self) -> Shelf:
+        def work(connection: Conn) -> Shelf:
+            # Only what the library lists, since the rest of a take is long and there can be many.
+            made = connection.execute(
+                """
+                SELECT id::text AS take_id, production_id::text, part, document->>'tool_id' AS tool_id,
+                       document->>'tool_name' AS tool_name, document->>'file_sha256' AS file_sha256,
+                       coalesce(document->'order'->>'wanted', document->'order'->>'mood', '') AS wanted,
+                       nullif(document->'source', 'null'::jsonb) AS source, (document->>'seconds')::float8 AS seconds,
+                       coalesce((document->>'start_seconds')::float8, 0) AS start_seconds, made_at
+                FROM base_takes
+                WHERE state = 'ready' AND document->>'file_sha256' IS NOT NULL
+                  AND (part = %s OR starts_with(part, 'shot:'))
+                """,
+                (MUSIC,),
+            ).fetchall()
+            videos = connection.execute(
+                """
+                SELECT DISTINCT ON (r.production_id) r.production_id::text, p.cycle_id::text, r.file_sha256, r.made_at,
+                       coalesce(nullif(p.document->>'headline', ''), p.document->>'topic', '') AS title,
+                       (r.document->>'seconds')::float8 AS seconds, r.document->'takes' AS takes
+                FROM base_renders r JOIN base_productions p ON p.id = r.production_id
+                ORDER BY r.production_id, r.made_at DESC, r.id DESC
+                """
+            ).fetchall()
+            try:
+                return Shelf(
+                    made=tuple(Made(source=_source(row.pop("source")), **row) for row in made),
+                    videos=tuple(Finished(take_ids=frozenset(row.pop("takes").values()), **row) for row in videos),
+                )
+            except ValidationError:
+                raise CannotRead("What was saved is damaged, so it cannot be read.") from None
 
         return await self._run(work)
 

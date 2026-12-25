@@ -10,6 +10,7 @@ import pytest
 
 from salience.base.store import Conflict, NotFound
 from salience.studio.contracts import Check, Option, Source, ToolCard, WordTime
+from salience.studio.library import made_of
 from salience.studio.money import NotEnoughLeft, OthersMissing, spent_micros
 from salience.studio.production import (
     ChangeRefused,
@@ -708,6 +709,26 @@ class StoreCases:
         assert await world.committed(video) == 300_000
 
     # --- Finished files of the whole video
+
+    @pytest.mark.asyncio
+    async def test_the_shelf_has_what_passed_and_the_newest_finished_file(self, world: World) -> None:
+        video = await world.video()
+        take, _ = await claim(world, video)
+        film = Source.model_validate(FILM | {"item": "film-1"})
+        passed = await end(world, take, ready(source=film.model_dump(), start_seconds=2.0))
+        refused, _ = await claim(world, video, CHECK)
+        await end(world, refused, ready(state="refused", reason="It shows something else."))
+        for sha256 in ("a" * 64, "b" * 64):
+            await world.store.add_render(video, file_sha256=sha256, seconds=12.0, takes={ARM: take.take_id})
+        shelf = await world.store.shelf()
+        # A database may hold other videos too.
+        made = [one for one in shelf.made if one.production_id == video.production_id]
+        videos = [one for one in shelf.videos if one.production_id == video.production_id]
+        assert made == [made_of(passed)]
+        assert (made[0].source, made[0].start_seconds, made[0].wanted) == (film, 2.0, ORDER.wanted)
+        assert [(one.file_sha256, one.title, one.take_ids) for one in videos] == [
+            ("b" * 64, video.headline, frozenset({take.take_id}))
+        ]
 
     @pytest.mark.asyncio
     async def test_a_finished_video_is_kept_once_and_its_checks_come_later(self, world: World) -> None:

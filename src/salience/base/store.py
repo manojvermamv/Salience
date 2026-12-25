@@ -17,6 +17,7 @@ from salience.base.contracts import (
     GoalSpec,
     Mode,
     Reviewer,
+    Stage,
     called,
     is_agent,
     only_when_held,
@@ -26,7 +27,7 @@ from salience.base.contracts import (
     timetable_of,
 )
 from salience.base.holds import is_due
-from salience.base.payloads import ClaimRecord, Detail, Subject, proof_of
+from salience.base.payloads import ClaimRecord, CycleData, Detail, Subject, proof_of
 from salience.base.timetable import dollars
 from salience.base.record import (
     InMemoryRecord,
@@ -204,7 +205,11 @@ class BaseStore(Protocol):
     async def unpause_timetable(self, goal_id: str, *, who: str = "owner") -> Goal:
         """Let the timetable go on from now. What became of the starts before the pause does not count any more."""
         ...
-    async def create_cycle(self, goal_id: str, events: Sequence[NewEvent]) -> Cycle: ...
+    async def create_cycle(
+        self, goal_id: str, events: Sequence[NewEvent], *, begin: tuple[Stage, CycleData] | None = None
+    ) -> Cycle:
+        """`begin`: at which step it begins and with what, when that is not at the first with nothing."""
+        ...
     async def get_cycle(self, cycle_id: str) -> Cycle: ...
     async def save_cycle(self, cycle: Cycle, events: Sequence[NewEvent]) -> Cycle: ...
     async def list_active_cycles(self) -> list[Cycle]: ...
@@ -454,7 +459,9 @@ class InMemoryBaseStore:
             for told in new.recorded:
                 self.record.add(goal.spec.workspace_id, told)
 
-    async def create_cycle(self, goal_id: str, events: Sequence[NewEvent]) -> Cycle:
+    async def create_cycle(
+        self, goal_id: str, events: Sequence[NewEvent], *, begin: tuple[Stage, CycleData] | None = None
+    ) -> Cycle:
         goal = await self.get_goal(goal_id)
         limit = goal.spec.max_cycles
         if limit is not None and sum(c.goal_id == goal_id for c in self._cycles.values()) >= limit:
@@ -463,8 +470,8 @@ class InMemoryBaseStore:
             cycle_id=str(uuid4()),
             goal_id=goal_id,
             state="running",
-            stage="research",
-            data={"attempts": {}},
+            stage=begin[0] if begin else "research",
+            data=deepcopy(begin[1]) if begin else {"attempts": {}},
             revision=1,
         )
         self._cycles[cycle.cycle_id] = cycle

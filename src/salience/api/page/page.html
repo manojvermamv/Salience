@@ -13,6 +13,7 @@
 <header>
   <div class="bar">
     <a class="brand" href="#/"><img src="/page/icon.svg" alt="" width="28" height="28">Salience</a>
+    <nav aria-label="Pages"><a href="#/">Videos</a><a href="#/library">Library</a></nav>
     <p id="says" role="status"></p>
     <button id="stop-all" class="danger" type="button" hidden>Stop everything</button>
   </div>
@@ -101,6 +102,19 @@
       <button id="more" type="button" hidden>Show more</button>
     </section>
     <p class="leave"><button id="leave" class="quiet" type="button">Sign out in this browser</button></p>
+  </div>
+
+  <div id="library" hidden>
+    <h1 tabindex="-1">Library</h1>
+    <p class="soft">What your videos are made of, whose it is, and which videos use it.</p>
+    <form id="find" role="search">
+      <label for="words">Look for</label>
+      <input id="words" name="words" type="search" maxlength="200" placeholder="A title, an author or what it shows" autocomplete="off">
+    </form>
+    <div id="kinds" class="row" role="group" aria-label="Kinds"></div>
+    <p id="found" class="soft" role="status"></p>
+    <div id="items" class="tiles"></div>
+    <button id="more-items" type="button" hidden>Show more</button>
   </div>
 
   <div id="one" hidden></div>

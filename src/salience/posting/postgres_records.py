@@ -78,12 +78,24 @@ class PostgresPostRecords(_Postgres):
             "WHERE p.state = 'live' AND p.live_at > %(since)s ORDER BY p.live_at, p.id", {"since": since}
         )
 
+    async def between(self, start: datetime, end: datetime) -> list[Row]:
+        return await self._posts(
+            """
+            WHERE (p.state = 'planned' AND p.send_at >= %(start)s AND p.send_at < %(end)s)
+               OR (p.state = 'live' AND p.live_at >= %(start)s AND p.live_at < %(end)s)
+            """,
+            {"start": start, "end": end},
+        )
+
+    async def newest(self, most: int) -> list[Row]:
+        return await self._posts("ORDER BY p.seq DESC LIMIT %(most)s", {"most": most})
+
     async def live_with_fallen_claims(self) -> list[Row]:
         # It starts from the claims that fell, which are few, and reads no video that says none of them.
         return await self._posts(
             """
             JOIN base_cycles c ON c.id = p.cycle_id
-            JOIN base_productions v ON v.cycle_id = c.id AND v.id::text = c.data->>'production_id'
+            JOIN base_productions v ON v.id = (c.data->>'production_id')::uuid
             WHERE p.state = 'live' AND position(%(take_down)s || p.id::text IN COALESCE(p.told, '')) = 0
               AND v.id IN (
                   SELECT said.id FROM claims fell

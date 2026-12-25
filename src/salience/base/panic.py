@@ -46,6 +46,7 @@ STOPPED_ALL_KIND = "stopped_all"
 TOLD_FOR = timedelta(hours=24)
 _ROUNDS = 5  # in which everything is stopped, when more is ordered meanwhile
 BUDGETS_NOT_CLOSED = "The budgets of what was stopped could not be closed yet; the runner will close them."
+REPLIES_NOT_DROPPED = "Replies to comments could not be dropped, so one that had a yes may still be sent."
 NOT_DELIVERED_FOR = timedelta(days=30)
 NOTIFICATION_NOT_SAVED = "The notification about this stop could not be saved."
 AUTOMATED_WAIT = "Waiting for the automated reviewer."
@@ -265,11 +266,14 @@ class PanicService:
             if end_error is not None:
                 errors.setdefault(goal.goal_id, end_error)
         await self._stop_left_over_runs(workspace_id)
+        replies_left = not await self._drop_replies(workspace_id)
         failures = [
             plain_sentence("One goal could not be stopped", error_text(errors[g.goal_id]))
             for g in goals
             if g.goal_id in errors
         ]
+        if replies_left:
+            failures.append(REPLIES_NOT_DROPPED)
         try:
             # Closed now rather than on the next tick, so a stopped cycle's budget refuses reservations at once.
             await self._budgets.close_finished()
@@ -291,6 +295,17 @@ class PanicService:
             work=work,
             permissions_ended=ended_sentence(sorted(ended_gates)),
         )
+
+    async def _drop_replies(self, workspace_id: str) -> bool:
+        """Also of goals that were stopped before, since the owner can answer comments under their posts."""
+        if self._posting is None:
+            return True
+        try:
+            await self._posting.drop_replies(workspace_id)
+        except Exception as error:
+            logger.error("Dropping the replies of workspace %s failed: %s", workspace_id, kind_and_place(error))
+            return False
+        return True
 
     async def stop_everything(self, actor: Actor, reason: str) -> StopAllResult:
         """Stop all workspaces of this installation. One that fails keeps none of the others going, and where there is

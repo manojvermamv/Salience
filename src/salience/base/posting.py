@@ -23,7 +23,7 @@ from salience.base.contracts import Cycle, Goal, PlaceWish
 from salience.base.holds import Hold, cause_of
 from salience.base.payloads import PostSubject, PostView
 from salience.base.post_words import NO_TITLE, CyclePosts, already_there, in_a_sentence, sources_of, still_there, title_of, when
-from salience.base.store import EvidencePort, utcnow
+from salience.base.store import EvidencePort, InMemoryBaseStore, utcnow
 from salience.base.said import StillSaid
 from salience.base.studio import Studio, ToolsUnavailable
 from salience.base.timetable import Timetable, next_start
@@ -32,12 +32,13 @@ from salience.posting.checks import Problem
 from salience.posting.contracts import Place, PlaceBroken, Post, Shown, WhoCanSee
 from salience.posting.digests import post_digest
 from salience.posting.learning import Opening
-from salience.posting.ledger import InTheWay, Ledger, Notice, Row, State, is_replaced
+from salience.posting.ledger import InMemoryLedger, InTheWay, Ledger, Notice, Row, State, is_replaced
 from salience.posting.loans import once
 from salience.posting.outcomes import capital
 from salience.posting.readings import Readings
 from salience.posting.records import TAKE_DOWN, KeptChoice, PostRecords
 from salience.posting.sender import Sender
+from salience.posting.talk import InMemoryTalk, Talk, TalkStore
 from salience.studio.files import FileTrouble
 from salience.studio.production import Production, Render
 
@@ -152,6 +153,10 @@ class PostingPort(Protocol):
         """The cycles that are held at the step that posts."""
         ...
 
+    async def drop_replies(self, workspace_id: str, goal_id: str | None = None) -> int:
+        """Drop every reply of a workspace, or of one of its goals, that was not begun to be sent."""
+        ...
+
     async def after_stop(self, workspace_id: str) -> list[LivePost]:
         """What of the workspace's posts is on its way, live or unknown, with what to do about each. What needs an
         answer comes first, then the newest."""
@@ -185,12 +190,15 @@ class Posting:
         evidence: EvidencePort,
         studio: Studio | None,
         said: StillSaid | None = None,
+        talk: Talk | None = None,
         clock: Callable[[], datetime] = utcnow,
     ) -> None:
         self.places = places
         self.ledger = ledger
         self.sender = sender
         self.records = records
+        # Without one of its own nothing is read or answered, as in tests of something else.
+        self.talk = talk if talk is not None else Talk({}, _no_talk(ledger), clock)
         self.readings = Readings(ledger, places, records, clock, look=sender.look)
         self._evidence = evidence
         self._studio = studio
@@ -607,6 +615,9 @@ class Posting:
 
     # --- After a stop
 
+    async def drop_replies(self, workspace_id: str, goal_id: str | None = None) -> int:
+        return await self.talk.store.drop_unsent(workspace_id, goal_id)
+
     async def after_stop(self, workspace_id: str) -> list[LivePost]:
         rows = await self.records.of_workspace(workspace_id, ON_THEIR_WAY_OR_THERE)
         return [self._live_post(row) for row in sorted(rows, key=lambda row: _FIRST.index(row.state))]
@@ -645,6 +656,13 @@ class Posting:
         """What a stop of this cycle leaves as it is, as sentences; empty when there is nothing."""
         posts = await self.standing(goal, cycle_id)
         return still_there(posts.rows, posts.name)
+
+
+def _no_talk(ledger: Ledger) -> TalkStore:
+    async def nowhere(_: str) -> str:
+        return ""
+
+    return InMemoryTalk(ledger if isinstance(ledger, InMemoryLedger) else InMemoryLedger(InMemoryBaseStore()), nowhere)
 
 
 _FIRST: tuple[State, ...] = ("unknown", "sending", "delivered", "removing", "live")

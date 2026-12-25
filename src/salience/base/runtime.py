@@ -3,7 +3,7 @@
 import asyncio
 import logging
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 
 from salience.api.dependencies import ControlPlane
@@ -11,6 +11,7 @@ from salience.base import going_out
 from salience.base.approvals import ApprovalService, NoChecksReviewer
 from salience.base.budgets import BudgetPort, InMemoryBudgets
 from salience.base.contracts import Approval, GoalSpec
+from salience.base.ideas import Ideas, InMemoryIdeas, PostgresIdeas
 from salience.base.notifications import LogNotifier, Notifier, WebhookNotifier, deliver_pending
 from salience.base.open_work import PostgresOpenWork
 from salience.base.orchestrator import Orchestrator
@@ -33,11 +34,14 @@ from salience.posting.ledger import InMemoryLedger, Row
 from salience.posting.postgres import PostgresLedger
 from salience.posting.postgres_records import PostgresPostRecords
 from salience.posting.records import InMemoryPostRecords
-from salience.posting.runtime import run_posting
+from salience.posting.runtime import _again_and_again, run_posting
 from salience.posting.sender import Sender
+from salience.posting.talk import Allowed, InMemoryTalk, Talk
+from salience.posting.talk_postgres import PostgresTalk
 from salience.told import kind_and_place
 
 logger = logging.getLogger("salience.base.runtime")
+_READ_COMMENTS_EVERY = 10  # rounds: which posts are due is looked at every 20 seconds, and each is read far less often
 _TELL_EVERY = 150  # rounds: every 5 minutes it is looked at whether posts that are there may still say what they say
 
 
@@ -55,6 +59,7 @@ class BaseRuntime:
     starts: Starts | None = None
     record: Record | None = None
     evidence: EvidencePort | None = None
+    ideas: Ideas = field(default_factory=InMemoryIdeas)
 
 
 def in_memory_runtime(
@@ -87,6 +92,9 @@ def in_memory_runtime(
     async def stands(spec: GoalSpec, production_id: str) -> bool:
         return said is None or not await said.doubts(spec, production_id)
 
+    async def workspace_of(goal_id: str) -> str:
+        return (await store.get_goal(goal_id)).spec.workspace_id
+
     ledger = InMemoryLedger(store, clock, allows=allows, stands=stands)
     posting = Posting(
         places=places or {},
@@ -96,6 +104,9 @@ def in_memory_runtime(
         evidence=evidence,
         studio=studio,
         said=said,
+        talk=Talk(
+            places or {}, InMemoryTalk(ledger, workspace_of), clock, allowed=replies_allowed(store, permissions, clock)
+        ),
         clock=clock,
     )
     orchestrator = Orchestrator(
@@ -131,6 +142,7 @@ def in_memory_runtime(
         starts=InMemoryStarts(store, budgets),
         record=store.record,
         evidence=evidence,
+        ideas=InMemoryIdeas(clock),
     )
 
 
@@ -158,6 +170,7 @@ def postgres_runtime(
         evidence=evidence,
         studio=studio,
         said=StillSaid(videos, evidence, store) if videos is not None else None,
+        talk=Talk(places or {}, PostgresTalk(database_url), utcnow, allowed=replies_allowed(store, permissions, utcnow)),
     )
     orchestrator = Orchestrator(
         store=store,
@@ -194,6 +207,7 @@ def postgres_runtime(
         starts=PostgresStarts(database_url),
         record=PostgresRecord(database_url),
         evidence=evidence,
+        ideas=PostgresIdeas(database_url),
     )
 
 
@@ -204,8 +218,32 @@ async def posting_loop(posting: Posting, interval_seconds: float = 2.0) -> None:
     except Exception as error:
         logger.error("Renewing the addresses of posts failed (%s).", type(error).__name__)
     await asyncio.gather(
-        run_posting(posting.sender, posting.readings, interval_seconds), _tell_of_claims(posting, interval_seconds)
+        run_posting(posting.sender, posting.readings, interval_seconds),
+        _tell_of_claims(posting, interval_seconds),
+        _again_and_again("Answering comments", posting.talk.send_due, interval_seconds),
+        _again_and_again("Reading comments", posting.talk.read_due, interval_seconds * _READ_COMMENTS_EVERY),
     )
+
+
+def replies_allowed(store: BaseStore, permissions: PermissionStore, clock: Callable[[], datetime]) -> Allowed:
+    """Whether what the owner allowed ahead of time covers a reply. Asked when it is written, which counts it as one use,
+    and again right before it is sent."""
+
+    async def allowed(row: Row, reply_id: str, use: bool) -> str | None:
+        goal = await store.get_goal(row.goal_id)
+        if goal.stopped:
+            return "This goal is stopped."
+        if use:
+            given = await permissions.use_on(goal, "reply", reply_id, price_micros=0, places=[row.place_id])
+            if given is None:
+                return "Replies were not allowed ahead of time."
+            return given if isinstance(given, str) else None
+        behind = await permissions.behind(reply_id)
+        ahead = Ahead(behind, goal_digest(goal.spec), clock()) if behind is not None else None
+        covers = ahead is not None and ahead.covers("reply", 0, [row.place_id])
+        return None if covers else "What was allowed ahead of time does not count any more."
+
+    return allowed
 
 
 async def _tell_of_claims(posting: Posting, interval_seconds: float) -> None:

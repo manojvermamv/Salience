@@ -10,7 +10,7 @@ from typing import Any
 from fastapi import FastAPI
 
 from salience.api.dependencies import ControlPlane, InMemoryControlPlane, TemporalControlPlane
-from salience.api.routes import agents, base, control, creative, health, home, intelligence, page, posts, publication, steady, videos
+from salience.api.routes import agents, base, control, creative, health, home, intelligence, loop, page, posts, publication, steady, videos
 from salience.agents.execution import AgentService
 from salience.agents.fixtures import fixture_agent_service
 from salience.api.routes.watch import watch_router
@@ -90,6 +90,7 @@ def create_app(
         app.include_router(posts.router)
         app.include_router(steady.router)
         app.include_router(home.router)
+        app.include_router(loop.router)
         app.include_router(page.router)
     app.include_router(legacy_control_router or control.router)
     app.include_router(agents.router)

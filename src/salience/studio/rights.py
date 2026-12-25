@@ -32,6 +32,13 @@ def why_not_usable(source: Source, allowed: Collection[Licence]) -> str | None:
     return None
 
 
+def says_whose(source: Source) -> str:
+    """Whose a find is and what it may be used for, in a sentence or two."""
+    author = " ".join(source.author.split())
+    named = " Name the author wherever it is shown." if source.licence in _ASKS_FOR_CREDIT else ""
+    return f"{f'By {author}' if author else 'Its author is not known'}. Licence: {_NAMES[source.licence]}.{named}"
+
+
 def credits_of(video: Production, used: Mapping[str, Take]) -> tuple[str, ...]:
     """One line for each recorded find, with all that its licence asks for and every shot that shows it, and one for
     each tool that made parts."""

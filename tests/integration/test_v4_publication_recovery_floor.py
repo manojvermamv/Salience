@@ -1058,7 +1058,7 @@ def test_worker_floor_rejects_unknown_pre_floor_and_ambiguous_lineages_before_re
     "case,database_revision",
     (
         ("exact-0043", "0043_complete_publication_recovery_liabilities"),
-        ("base-only-head", "0072_base_delivery"),
+        ("base-only-head", "0073_base_talk"),
         ("qualified-descendant", "0072_qualified_descendant"),
     ),
     ids=("exact-0043", "base-only-head", "qualified-descendant"),
@@ -1073,7 +1073,7 @@ def test_worker_floor_accepts_0043_and_qualified_descendant(
             "0072_qualified_descendant.py",
             {
                 "revision": "0072_qualified_descendant",
-                "down_revision": "0072_base_delivery",
+                "down_revision": "0073_base_talk",
             },
         )
     register_worker, database_reads, registered = _compatibility_registration_probe(
@@ -1249,8 +1249,8 @@ def test_launcher_v2_lock_builder_refuses_non_base_migration_after_base_only_hea
         tmp_path,
         extra_migrations=(
             (
-                "0073_publication_change.py",
-                {"revision": "0073_publication_change", "down_revision": "0072_base_delivery"},
+                "0074_publication_change.py",
+                {"revision": "0074_publication_change", "down_revision": "0073_base_talk"},
             ),
         ),
     )
@@ -1775,7 +1775,7 @@ def test_publication_worker_launch_lock_builder_accepts_real_synthetic_head_desc
                 "0072_qualified_builder_descendant.py",
                 {
                     "revision": "0072_qualified_builder_descendant",
-                    "down_revision": "0072_base_delivery",
+                    "down_revision": "0073_base_talk",
                 },
             ),
         ),
@@ -9097,15 +9097,15 @@ def test_v2_lock_refuses_non_base_migration_after_base_only_head(tmp_path, monke
     if case == "pinned-non-base-migration":
         lock = _add_migration_source(
             lock,
-            "0073_publication_change.py",
-            {"revision": "0073_publication_change", "down_revision": "0072_base_delivery"},
+            "0074_publication_change.py",
+            {"revision": "0074_publication_change", "down_revision": "0073_base_talk"},
         )
     digest = _sha256(compatibility._canonical_lock_bytes(lock))
     database_reads = []
     monkeypatch.setattr(
         compatibility,
         "_database_revision",
-        lambda url: database_reads.append(url) or "0073_publication_change",
+        lambda url: database_reads.append(url) or "0074_publication_change",
     )
     monkeypatch.setattr(
         compatibility,

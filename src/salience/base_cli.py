@@ -34,6 +34,7 @@ from salience.sdk.base import (
     words_to_confirm,
 )
 from salience.sdk.saving import Saving
+from salience.studio.library import KINDS
 from salience.studio.production import AcceptVideo, Change, ChooseTake, ConfirmWords, RedoShot, SetLine, SetShot, VideoSettings
 
 MODES = list(get_args(Mode))
@@ -51,6 +52,9 @@ What to do first:
   content base open                         the page: everything below with a mouse, on this computer
   content base make "how bees find home"    a video from a few words; it costs nothing and is posted nowhere
   content base status                       what needs you, what is being made, planned and done
+  content base library bees                 clips, pictures and videos about bees, with whose they are
+  content base comments                     what people wrote under your posts, and `comment reply` answers
+  content base calendar                     what went out, what is to come, and the days with nothing
   content base stop-all                     stop everything at once
   content base mcp                          for an AI agent: the same actions, and its answers are only advice
 """
@@ -130,6 +134,12 @@ def add_base_parser(parser: argparse.ArgumentParser) -> None:
     cycle_commands.add_parser("start").add_argument("goal_id")
     for name in ("show", "resume", "end"):
         cycle_commands.add_parser(name).add_argument("cycle_id")
+    post_it = cycle_commands.add_parser("post", help="post its finished video to one more place, after your yes")
+    post_it.add_argument("cycle_id")
+    post_it.add_argument("place", help="its id, from `places`")
+    post_it.add_argument("--at", metavar="TIME", help="at the next such time, such as 18:00")
+    post_it.add_argument("--time-zone", help="of that time, such as Europe/Berlin")
+    post_it.add_argument("--who-can-see", choices=("only_me", "with_link", "everyone"))
 
     approvals = commands.add_parser("approvals")
     approvals.add_argument("--status", choices=APPROVAL_STATUSES)
@@ -148,17 +158,23 @@ def add_base_parser(parser: argparse.ArgumentParser) -> None:
     _video_commands(commands.add_parser("video"))
 
     commands.add_parser("places", help="where this installation can post, as whom, and whether each place works")
-    commands.add_parser("posts", help="a goal's posts and their numbers, newest first").add_argument("goal_id")
+    posts = commands.add_parser("posts", help="the newest posts and their numbers, of one goal or of all")
+    posts.add_argument("goal_id", nargs="?")
     _post_commands(commands.add_parser("post"))
+    _talk_commands(commands)
+    calendar = commands.add_parser("calendar", help="what went out, what is to come, and the days with nothing")
+    calendar.add_argument("--days", type=int, default=14)
+    calendar.add_argument("--back", type=int, default=7, help="how many past days (default 7)")
+    calendar.add_argument("--time-zone", default="UTC", help="such as Europe/Berlin")
     commands.add_parser("learned", help="what a goal's results have shown so far").add_argument("goal_id")
 
     allow = commands.add_parser("allow", help="allow a step of a goal ahead of time, within limits")
     allow.add_argument("goal_id")
-    allow.add_argument("gate", choices=("create", "publish"))
+    allow.add_argument("gate", choices=("create", "publish", "reply"))
     allow.add_argument("--most-micros", type=int, help="the most that one cycle may cost, in millionths of a dollar")
     allow.add_argument("--times", type=int, required=True, help="how often it may be used")
     allow.add_argument("--days", type=float, required=True, help="for how long it counts, 90 at most")
-    allow.add_argument("--place", action="append", default=[], dest="places", help="where may be posted (repeatable)")
+    allow.add_argument("--place", action="append", default=[], dest="places", help="where may be posted or answered (repeatable)")
     commands.add_parser("allowed", help="what was allowed ahead of time for a goal").add_argument("goal_id")
     commands.add_parser("take-back", help="end a permission now").add_argument("permission_id")
     record = commands.add_parser("record")
@@ -174,6 +190,10 @@ def add_base_parser(parser: argparse.ArgumentParser) -> None:
     stop_all.add_argument("--reason", default="Stopped from the command line")
     status = commands.add_parser("status", help="what needs you, what is being made, planned and done")
     status.add_argument("--workspace-id", help="all details of what still runs or spends in this workspace")
+    library = commands.add_parser("library", help="what your videos are made of, whose it is, and which videos use it")
+    library.add_argument("words", nargs="*", help="only what has all these words")
+    library.add_argument("--kind", choices=KINDS)
+    library.add_argument("--most", type=int, default=24, help="how many, newest first (default 24)")
     mcp = commands.add_parser("mcp", help="serve an AI agent over stdin and stdout (MCP). Its answers are advice, never your yes")
     mcp.add_argument("--name", default="agent", help="what the agent is called in the timeline and the record")
     commands.add_parser("notifications")
@@ -204,10 +224,16 @@ def _post_commands(post: argparse.ArgumentParser) -> None:
         ("look", "ask the place now where it stands"),
         ("try-again", "send a refused post once more"),
         ("cancel", "do not send a planned post"),
+        ("move", "give a planned post another time"),
+        ("comments", "look under it now, and show everything that was said there"),
         ("settle", "say whether a post is there of which nobody can tell"),
     ):
         command = commands.add_parser(name, help=help)
         command.add_argument("post_id")
+        if name == "move":
+            when = command.add_mutually_exclusive_group(required=True)
+            when.add_argument("--to", metavar="TIME", help="such as 2027-01-15T18:00+01:00")
+            when.add_argument("--now", action="store_true", help="as soon as possible")
         if name == "settle":
             answer = command.add_mutually_exclusive_group(required=True)
             answer.add_argument("--there", metavar="ADDRESS", help="it is there, at this address")
@@ -215,6 +241,66 @@ def _post_commands(post: argparse.ArgumentParser) -> None:
             command.add_argument(
                 "--asked-about", required=True, help="the sent_at that `post show` gave when you looked"
             )
+
+
+def _talk_commands(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    """Comments with their replies, and ideas."""
+    listed = commands.add_parser("comments", help="what people wrote under your posts")
+    which = listed.add_mutually_exclusive_group()
+    which.add_argument("--waiting", action="store_true", help="only those with a reply that needs you")
+    which.add_argument("--all", action="store_true", help="also those that were answered or set aside")
+    listed.add_argument("--most", type=int, default=20)
+    comment = commands.add_parser("comment").add_subparsers(dest="comment_command", required=True)
+    answer = comment.add_parser("reply", help="answer a comment; what you write here is sent")
+    answer.add_argument("comment_id")
+    answer.add_argument("text")
+    aside = comment.add_parser("set-aside", help="it needs no answer")
+    aside.add_argument("comment_id")
+    aside.add_argument("--undo", action="store_true", help="it does after all")
+    reply = commands.add_parser("reply").add_subparsers(dest="reply_command", required=True)
+    for name, help in (
+        ("yes", "send a reply that an agent wrote, exactly as it is"),
+        ("drop", "do not send it"),
+        ("again", "send it once more, after you looked that it is not there"),
+    ):
+        reply.add_parser(name, help=help).add_argument("reply_id")
+    ideas = commands.add_parser("ideas", help="what videos could be about")
+    ideas.add_argument("--state", choices=("open", "used", "dropped"), default="open")
+    idea = commands.add_parser("idea").add_subparsers(dest="idea_command", required=True)
+    add = idea.add_parser("add", help="keep an idea for a video")
+    add.add_argument("text", help="what it should be about, 160 letters at most")
+    add.add_argument("--note", default="", help="more about it, for yourself")
+    add.add_argument("--from-comment", metavar="COMMENT_ID")
+    make = idea.add_parser("make", help="make a video of it, as `make` does")
+    make.add_argument("idea_id")
+    make.add_argument("--seconds", type=int, default=30)
+    make.add_argument("--ask-first", action="store_true")
+    make.add_argument("--post-to", metavar="PLACE")
+    make.add_argument("--post-at", metavar="TIME")
+    make.add_argument("--time-zone")
+    idea.add_parser("drop", help="nothing comes of it").add_argument("idea_id")
+
+
+def _talk(parsed: argparse.Namespace, client: BaseClient) -> object:
+    command = parsed.base_command
+    if command == "comments":
+        return client.comments("waiting" if parsed.waiting else "all" if parsed.all else "new", most=parsed.most)
+    if command == "comment" and parsed.comment_command == "reply":
+        return client.reply(parsed.comment_id, parsed.text)
+    if command == "comment":
+        return client.set_aside(parsed.comment_id, needs_no_answer=not parsed.undo)
+    if command == "reply":
+        return client.settle_reply(parsed.reply_id, parsed.reply_command)
+    if command == "ideas":
+        return client.ideas(parsed.state)
+    if parsed.idea_command == "add":
+        return client.add_idea(parsed.text, note=parsed.note, from_comment=parsed.from_comment)
+    if parsed.idea_command == "make":
+        return client.make_idea(
+            parsed.idea_id, seconds=parsed.seconds, ask_first=parsed.ask_first, post_to=parsed.post_to,
+            post_at=parsed.post_at, time_zone=parsed.time_zone,
+        )
+    return client.drop_idea(parsed.idea_id)
 
 
 def _video_commands(video: argparse.ArgumentParser) -> None:
@@ -409,6 +495,8 @@ def _dispatch(parsed: argparse.Namespace, client: BaseClient, fail: Fail) -> obj
         return client.stop_everything(parsed.reason)
     if command == "stop-all":
         return client.stop_all(parsed.workspace_id, parsed.reason)
+    if command == "library":
+        return client.library(" ".join(parsed.words), kind=parsed.kind, most=parsed.most)
     if command == "status" and parsed.workspace_id is None:
         return client.home()
     if command == "status":
@@ -449,6 +537,10 @@ def _dispatch(parsed: argparse.Namespace, client: BaseClient, fail: Fail) -> obj
             return client.get_cycle(parsed.cycle_id)
         if sub == "resume":
             return client.resume_cycle(parsed.cycle_id)
+        if sub == "post":
+            return client.post_video(
+                parsed.cycle_id, parsed.place, at=parsed.at, time_zone=parsed.time_zone, who_can_see=parsed.who_can_see
+            )
         return client.end_cycle(parsed.cycle_id)
     if command == "approval":
         if parsed.approval_command == "show":
@@ -485,7 +577,11 @@ def _dispatch(parsed: argparse.Namespace, client: BaseClient, fail: Fail) -> obj
     if command == "places":
         return client.places()
     if command == "posts":
-        return client.goal_posts(parsed.goal_id)
+        return client.posts() if parsed.goal_id is None else client.goal_posts(parsed.goal_id)
+    if command in ("comments", "comment", "reply", "ideas", "idea"):
+        return _talk(parsed, client)
+    if command == "calendar":
+        return client.calendar(days=parsed.days, back=parsed.back, time_zone=parsed.time_zone)
     if command == "post":
         return _post(parsed, client)
     if command == "learned":
@@ -512,6 +608,10 @@ def _open(client: BaseClient, fail: Fail) -> object:
 
 def _post(parsed: argparse.Namespace, client: BaseClient) -> object:
     sub, post_id = parsed.post_command, parsed.post_id
+    if sub == "move":
+        return client.move_post(post_id, parsed.to)
+    if sub == "comments":
+        return client.read_comments(post_id)
     if sub == "settle":
         return client.settle_post(post_id, asked_about=parsed.asked_about, address=parsed.there)
     commands = {

@@ -257,7 +257,7 @@ def _probe_migration(upgrade: str, *, imports: str = "from alembic import op") -
     return (
         '"""Probe a base-only migration."""\n\n'
         f"{imports}\n\n\n"
-        'revision = "0073_probe"\n'
+        'revision = "0074_probe"\n'
         'down_revision = "0072_base_delivery"\n'
         "branch_labels = None\n"
         "depends_on = None\n"
@@ -270,13 +270,13 @@ def _probe_migration(upgrade: str, *, imports: str = "from alembic import op") -
 
 
 def _with_probe(source: str) -> dict[str, tuple[str | None, str]]:
-    return _migrations() | {"0073_probe": ("0072_base_delivery", source)}
+    return _migrations() | {"0074_probe": ("0073_base_talk", source)}
 
 
 def test_fence_accepts_a_plain_base_only_probe() -> None:
     probe = _probe_migration('op.execute("CREATE TABLE base_probe (id UUID PRIMARY KEY)")')
 
-    _require_base_only(_with_probe(probe), BASE_ONLY_MIGRATIONS | {"0073_probe"})
+    _require_base_only(_with_probe(probe), BASE_ONLY_MIGRATIONS | {"0074_probe"})
 
 
 def test_fence_accepts_references_to_base_and_listed_tables_only() -> None:
@@ -287,7 +287,7 @@ def test_fence_accepts_references_to_base_and_listed_tables_only() -> None:
         'cycle_id UUID REFERENCES base_cycles(id))")'
     )
 
-    _require_base_only(_with_probe(probe), BASE_ONLY_MIGRATIONS | {"0073_probe"})
+    _require_base_only(_with_probe(probe), BASE_ONLY_MIGRATIONS | {"0074_probe"})
     assert _sql_problems("CREATE TABLE base_x (a UUID REFERENCES publication_attempts(id))") == [
         "refers to publication_attempts"
     ]
@@ -353,7 +353,7 @@ def test_fence_refuses_sql_it_cannot_prove_base_only(upgrade: str, imports: str 
     assert _fence_problems(probe)
 
     with pytest.raises(AssertionError, match=FENCE_MESSAGE):
-        _require_base_only(_with_probe(probe), BASE_ONLY_MIGRATIONS | {"0073_probe"})
+        _require_base_only(_with_probe(probe), BASE_ONLY_MIGRATIONS | {"0074_probe"})
 
 
 def test_fence_reads_targets_outside_the_base_tables() -> None:
@@ -381,7 +381,7 @@ def test_frozen_head_for() -> None:
     parents: dict[str, str | None] = {
         revision: parent for revision, (parent, _source) in _migrations().items()
     }
-    parents["0073_other"] = "0072_base_delivery"
+    parents["0074_other"] = "0073_base_talk"
 
     assert frozen_head_for("0067_base_contract", parents) == "0067_base_contract"
     assert frozen_head_for("0068_base_safety", parents) == "0067_base_contract"
@@ -389,7 +389,7 @@ def test_frozen_head_for() -> None:
     assert frozen_head_for("0070_base_posts", parents) == "0067_base_contract"
     assert frozen_head_for("0071_base_steady", parents) == "0067_base_contract"
     assert frozen_head_for("0072_base_delivery", parents) == "0067_base_contract"
-    assert frozen_head_for("0073_other", parents) is None
+    assert frozen_head_for("0074_other", parents) is None
     assert frozen_head_for("0066_avatar_inventory", parents) == "0066_avatar_inventory"
 
 

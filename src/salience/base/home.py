@@ -9,6 +9,7 @@ from datetime import datetime
 from typing import Any
 
 from salience.base.contracts import TERMINAL_STATES, Approval, Cycle, Goal
+from salience.base.loop import talk_line
 from salience.base.orchestrator import waiting_sentence
 from salience.base.plain import without_commands
 from salience.base.post_view import post_view
@@ -45,6 +46,7 @@ async def home_view(runtime: BaseRuntime, *, finished: int) -> dict[str, Any]:
             await _place(runtime, home, one, pending, now)
     for goal in await runtime.store.goals_with_timetable():
         (home.needs_you if _asks(goal) else home.planned).append(_timetable(goal))
+    talk, talk_says = await _talk(runtime)
     # What ends first comes first, and then what has waited longest.
     home.needs_you.sort(key=lambda item: (item.get("ends_at") or "9", item.get("since") or ""))
     home.planned.sort(key=lambda item: item["at"] or "9")
@@ -55,7 +57,8 @@ async def home_view(runtime: BaseRuntime, *, finished: int) -> dict[str, Any]:
         "done": home.done,
         "more_done": over > finished,
         "trouble": await _trouble(runtime),
-        "says": _says(len(home.needs_you), len(home.now)),
+        "talk": talk,
+        "says": " ".join(filter(None, [_says(len(home.needs_you), len(home.now)), talk_says])),
         "now_at": now.isoformat(),
     }
 
@@ -199,6 +202,17 @@ async def _trouble(runtime: BaseRuntime) -> list[str]:
     except ToolsUnavailable:
         return ["The worker has not said which tools it has. Look whether it is running."]
     return []
+
+
+async def _talk(runtime: BaseRuntime) -> tuple[dict[str, int], str]:
+    """How many comments and replies wait for somebody."""
+    if runtime.posting is None:
+        return {"new": 0, "waiting": 0}, ""
+    try:
+        return await talk_line(runtime.posting)
+    except Exception as error:
+        logger.error("Reading the comments failed: %s", kind_and_place(error))
+        return {"new": 0, "waiting": 0}, "The comments could not be read."
 
 
 def _says(needs: int, now: int) -> str:
