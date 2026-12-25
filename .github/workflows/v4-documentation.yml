@@ -22,11 +22,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ffmpeg
-      - name: Install pinned test dependencies and isolated browser
+      - name: Install pinned test dependencies
         run: |
-          python -m pip install -e '.[dev,browser]'
+          python -m pip install -e '.[dev]'
           python -m pip check
-          python -m playwright install --with-deps chromium --only-shell
       - name: Verify non-live application contracts
         env:
           SALIENCE_DEPLOYMENT_MODE: fixture

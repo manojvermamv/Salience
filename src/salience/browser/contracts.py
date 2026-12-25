@@ -1,24 +1,9 @@
-"""Owned browser DTOs; no Playwright objects cross this boundary."""
+"""What a browser that reads pages for research is asked, and what it answers."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Protocol
-
-from salience.research.contracts import NetworkScopeDenied
-
-
-class BrowserUnavailable(RuntimeError):
-    """The optional package or operator-installed browser binary is unavailable."""
-
-
-class BrowserEvidenceFailure(RuntimeError):
-    """A bounded browser run failed after retaining any available trace evidence."""
-
-    def __init__(self, category: str, *, trace_artifact_key: str | None = None) -> None:
-        super().__init__(f"browser evidence failed: {category}")
-        self.category = category
-        self.trace_artifact_key = trace_artifact_key
 
 
 @dataclass(frozen=True)
@@ -57,12 +42,3 @@ class BrowserResearchResult:
 
 class BrowserResearchTool(Protocol):
     async def read(self, request: BrowserResearchRequest) -> BrowserResearchResult: ...
-
-
-__all__ = [
-    "BrowserEvidenceFailure",
-    "BrowserResearchRequest",
-    "BrowserResearchResult",
-    "BrowserUnavailable",
-    "NetworkScopeDenied",
-]

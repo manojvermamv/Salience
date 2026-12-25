@@ -40,19 +40,3 @@ It runs everything not marked `live`. Unless both test variables are set, it cre
 ```
 
 Builds a disposable single-host deployment from a clean checkout, checks the API and persistence, and removes it. See `.github/workflows/single-host-smoke.yml`.
-
-## Browser tests
-
-```bash
-python -m pip install -e '.[dev,browser]'
-```
-
-```bash
-python -m playwright install chromium --only-shell
-```
-
-```bash
-python -m pytest tests/integration/test_browser_evidence.py -m browser -v
-```
-
-`bash scripts/verify-browser-evidence.sh` captures browser evidence under a timestamped directory in `artifacts/browser-evidence/`.
