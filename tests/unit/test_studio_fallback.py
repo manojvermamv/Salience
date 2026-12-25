@@ -293,3 +293,9 @@ async def test_nobody_is_shown_beside_a_word_of_blame(three: Make) -> None:
     line = SPOKEN.model_copy(update={"text": "Acme Motors defrauded its customers."})
     _, at = await of_the_news(three, "The Acme Motors headquarters", pictures="green", lines=(line,))
     assert of(await shoot(at, "a")) == "mac-graphic"
+
+
+async def test_what_the_small_picture_told_of_the_news_is_not_asked_again(three: Make) -> None:
+    here, at = await of_the_news(three, "Keeping Europa Clipper Clean", pictures="green")
+    here.eye.sees = lambda wanted, picture: wanted == "something real" and "preview" in picture.name
+    assert of(await shoot(at, "a")) == "free-pictures"

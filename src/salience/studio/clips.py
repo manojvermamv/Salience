@@ -195,10 +195,12 @@ async def _still(
     part = (0, 0, clip.width, 2 * round(clip.height * _CREDIT_FROM / 2))
     (shown,) = await pictures(step.media, path, [clip.seconds / 2], folder, part=part)
     seen = (await look_at(step, video, shown, wanted, folder)).seen
-    does_it = seen.shows_it and seen.made != "drawn" and (news is None or not is_not_the_thing(seen.shows))
+    # Whether it is a photograph was told by its small picture already, and the clip only moves it.
+    is_seen = seen.shows_it or (news is not None and before.shows_it)
+    does_it = is_seen and seen.made != "drawn" and (news is None or not is_not_the_thing(seen.shows))
     status = "pass" if does_it else "fail" if seen.judged else "not_checked"
     told = "It is a still picture that shows it."
-    if not seen.shows_it:
+    if not is_seen:
         told = other_than_asked([seen]) or "It could not be told what it shows."
     elif not does_it:
         told = "It is drawn, and no photograph."
