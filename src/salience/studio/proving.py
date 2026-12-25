@@ -50,6 +50,8 @@ class Wish:
     must_be_filmed: bool
     made_by: str | None  # the tool that made it; None for recorded footage
     looks: Looks
+    news: str | None = None  # what is spoken of over the shot, when the film's title says that it is of that
+    title: str = ""  # of the film, as its source calls it
     kept: tuple[float, float] = (1.0, 1.0)  # how much of its picture the video keeps, across and down
 
     @property

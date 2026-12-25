@@ -349,17 +349,16 @@ class StoreCases:
             )
             return await end(world, take, ready(file_sha256=sha256, **how) if sha256 else failed())
 
-        assert await store.films(one.workspace_id) == ()
+        before = await store.films(limit=100_000)  # others may use the same database
         first = await fetched(one, ARM, "film-1", "1" * 64)
         await fetched(one, CHECK, "film-2", None)  # it was never fetched
         second = await fetched(other, ARM, "film-3", "3" * 64)
         again = await fetched(other, CHECK, "film-1", "1" * 64)  # the same file, in another video
         made, _ = await claim(world, other, shot_part("street"))
         await end(world, made, ready())  # a tool made it, so it is no film
-        found = await store.films(one.workspace_id)
+        found = [film for film in await store.films() if film not in before]
         assert [take.take_id for take in found] == [again.take_id, second.take_id] and first.source == again.source
-        assert [take.take_id for take in await store.films(one.workspace_id, limit=1)] == [again.take_id]
-        assert await store.films(UNKNOWN_ID) == ()
+        assert [take.take_id for take in await store.films(limit=1)] == [again.take_id]
 
     @pytest.mark.asyncio
     async def test_a_change_takes_away_what_the_video_was_said_to_do(self, world: World) -> None:

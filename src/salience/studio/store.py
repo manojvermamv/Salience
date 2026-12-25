@@ -137,8 +137,9 @@ class StudioStore(Protocol):
         """Every take, in the order they were claimed."""
         ...
 
-    async def films(self, workspace_id: str, limit: int = 60) -> tuple[Take, ...]:
-        """The newest take of each file with a source that any video of the workspace has, the newest first."""
+    async def films(self, limit: int = 60) -> tuple[Take, ...]:
+        """The newest take of each file with a source that any video has, the newest first. They are public, so it does not
+        matter for whom one was fetched."""
         ...
 
     async def claim_take(
@@ -573,12 +574,11 @@ class InMemoryStudioStore(TakeSteps):
         self._get(production_id)
         return tuple(take for take in self._takes.values() if take.production_id == production_id)
 
-    async def films(self, workspace_id: str, limit: int = 60) -> tuple[Take, ...]:
+    async def films(self, limit: int = 60) -> tuple[Take, ...]:
         found: dict[str, Take] = {}
         for take in reversed(self._takes.values()):
             if take.source is not None and take.file_sha256 is not None:
-                if self._get(take.production_id).workspace_id == workspace_id:
-                    found.setdefault(take.file_sha256, take)
+                found.setdefault(take.file_sha256, take)
         return tuple(found.values())[:limit]
 
     async def claim_take(

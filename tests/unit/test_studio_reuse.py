@@ -424,11 +424,11 @@ async def test_a_film_that_this_eye_has_no_notes_of_can_still_be_used(world: Mak
     assert item(await shoot(await here.begin(), "a")) == "long"
 
 
-async def test_films_of_another_workspace_are_left_alone(world: Make) -> None:
+async def test_a_public_film_is_not_fetched_again_for_another_workspace(world: Make) -> None:
     here = world("long")
     await shoot(await here.begin(), "a")
     await shoot(await here.begin(workspace_id="00000000-0000-0000-0000-000000000009"), "a")
-    assert len(here.footage.orders) == 2
+    assert len(here.footage.orders) == 1
 
 
 async def test_a_film_whose_licence_this_video_may_not_use_is_left_out(world: Make) -> None:

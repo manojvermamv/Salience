@@ -16,12 +16,14 @@ from salience.studio.contracts import Licence, Option, ShotOrder, Tool
 from salience.studio.eyes import MOST_FOR_A_SHOT, Seen, are_used_up, harm_check, is_plain, look_at_all
 from salience.studio.jobs import part_name
 from salience.studio.money import PAYS_NO_MORE
+from salience.studio.names import is_not_the_thing, names_in
 from salience.studio.orders import (
     allowed_tools,
     gives_way,
     items_had,
     items_of_others,
     made_already,
+    name_of_the_news,
     put_off,
     rules_for_shots,
     shot_order,
@@ -38,10 +40,11 @@ from salience.studio.production import (
     recipe,
     shot_part,
     waiting_for_a_word,
+    words_over,
 )
 from salience.studio.reuse import FilmsHere
 from salience.studio.rights import why_not_usable
-from salience.studio.search import search_words, without_last_words
+from salience.studio.search import search_words, tidy, without_last_words
 from salience.studio.takes import make_take, note_harm, part_made
 from salience.studio.tools.recorded import says_it_is_drawn
 from salience.studio.voices import Laid, laid_out
@@ -236,11 +239,22 @@ class Words:
     async def begin(self, folder: Path) -> None:
         """Leave out words of one alone, as old videos hold them, unless a person set them. They find what has nothing
         to do with the wish."""
+        await self._name_the_news()
         kept = tuple(phrase for phrase in self.now if " " in phrase.strip())
         if kept == tuple(self.now) or await self._are_a_persons():
             return
         self.now = kept or await search_words(self._step, self._video, self._shot.wanted, (), folder)
         self._tried |= set(self.now)
+
+    async def _name_the_news(self) -> None:
+        """What is spoken of comes before any other words, so that the news itself is found where there is something."""
+        words = words_over(self._video, self._shot.shot_id)
+        for name in names_in(words.text) if words is not None else ():
+            # Asked as if a title had it, which tells whether a name will do for this shot at all.
+            if await name_of_the_news(self._step, self._video, shot_part(self._shot.shot_id), name):
+                self.now = tidy((" ".join(name.split()[:3]), *self.now))
+                self._tried |= set(self.now)
+                return
 
     async def _are_a_persons(self) -> bool:
         changes = [one.change for one in await self._step.store.changes(self._video.production_id)]
@@ -464,7 +478,7 @@ class _Crew:
             return None
         if not is_found:
             return _Pick(tool, allowed[0], order)
-        return await self._seen_in_previews(tool, filmed[:_PREVIEWED], order, folder)
+        return await self._seen_in_previews(tool, filmed, order, folder)
 
     async def _seen_in_previews(
         self, tool: Tool, options: Sequence[Option], order: ShotOrder, folder: Path
@@ -472,8 +486,11 @@ class _Crew:
         """The first find whose small picture shows what is wanted. The middle one of each says most about a film, and
         a few are shown to the eye together. A find with harm in its picture, or somebody's logo or lettering, or one that
         is drawn, is not fetched. A film takes 100 MB and minutes, so neither is one that does not show it."""
-        await self._doing(f"looking at {len(options)} finds")
         step, is_picture = self._step, tool.card.origin == "picture"
+        titles = {one.source.title for one in options if one.source is not None}
+        news = {title for title in titles if await name_of_the_news(step, self._video, self._part, title)}
+        options = sorted(options, key=lambda one: one.source is None or one.source.title not in news)[:_PREVIEWED]
+        await self._doing(f"looking at {len(options)} finds")
         middle = [(option, option.previews[len(option.previews) // 2]) for option in options if option.previews]
         middle = [(option, one) for option, one in middle if not await is_plain(step, one, folder)]
         if not middle:
@@ -486,7 +503,9 @@ class _Crew:
                 is_in_doubt = is_picture and seen.is_doubtful and not step.a_person_decides
                 if seen.is_harmful or seen.made == "drawn" or is_in_doubt:
                     continue  # of a film every piece is judged by itself, so a doubt about one picture says nothing
-                if seen.shows_it and best is None:
+                is_named = option.source is not None and option.source.title in news
+                is_the_news = is_named and not is_not_the_thing(seen.shows)
+                if (seen.shows_it or is_the_news) and best is None:
                     best = _Pick(tool, option, order)
             if best is not None:
                 return best

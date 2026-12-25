@@ -16,7 +16,8 @@ from salience.studio.edit.shots import kept_share
 from salience.studio.eyes import Looks, Proof, harm_check, look_at, looked_at_by, other_than_asked, overlay_check
 from salience.studio.film import KEPT_SECONDS, Film, scenes_of
 from salience.studio.jobs import part_name
-from salience.studio.orders import SPARE_SECONDS
+from salience.studio.names import is_not_the_thing
+from salience.studio.orders import SPARE_SECONDS, name_of_the_news, named_check
 from salience.studio.production import (
     NOBODY_IS_HARMED,
     Piece,
@@ -88,6 +89,8 @@ async def _judged(
     assert order.ability == "shot"
     must_move = not is_made or video.intent.requires_subject_motion or not video.intent.allow_still_fallback
     clip = await facts(step.media, path)
+    title = take.source.title if take.source is not None else ""
+    news = await name_of_the_news(step, video, take.part, title)
     wish = Wish(
         step,
         video,
@@ -98,6 +101,8 @@ async def _judged(
         must_be_filmed=not video.intent.allow_still_fallback or not is_made,
         made_by=take.tool_name if is_made else None,
         looks=Looks(step, take.part, is_film=not is_made),
+        news=news if not is_made else None,
+        title=title,
         kept=kept_share(clip, frame_for(video.settings.aspect)),
     )
     if wish.is_cropped:
@@ -181,15 +186,26 @@ async def _still(
         look_at(step, video, shown, order.wanted, folder), look_at(step, video, whole, order.wanted, whole_folder)
     )
     seen = look.seen
-    status = "pass" if seen.shows_it else "fail" if seen.judged else "not_checked"
+    title = take.source.title if take.source is not None else ""
+    news = None if seen.shows_it else await name_of_the_news(step, video, take.part, title)
+    if news is not None:
+        # The eye cannot know its name. So it is asked again about what it sees itself, which tells whether it is drawn.
+        again = seen
+        if seen.shows and not is_not_the_thing(seen.shows):
+            again = (await look_at(step, video, shown, seen.shows, folder)).seen
+        news = news if again.shows_it and again.made != "drawn" and not again.is_harmful else None
+    status = "pass" if seen.shows_it or news is not None else "fail" if seen.judged else "not_checked"
     told = "It is a still picture that shows it."
-    if not seen.shows_it:
+    if news is not None:
+        told = f"It is a still picture of {news}, which is spoken of here."
+    elif not seen.shows_it:
         told = other_than_asked([seen]) or "It could not be told what it shows."
     shows = Check.model_validate({"name": "shows_what_was_asked", "status": status, "says": told, "by": "eye"})
     lettering = overlay_check(Proof((), None, seen.overlay))
     is_lettered = lettering.status == "fail"
     found = verdict_of([shows, harm_check([seen, look_at_whole.seen]), *([lettering] if is_lettered else [])], told=[] if is_lettered else [lettering])
-    return replace(found, seconds=clip.seconds, checks=(*found.checks, looked_at_by(step, video)))
+    named = [named_check(news, title)] if news is not None else []
+    return replace(found, seconds=clip.seconds, checks=(*found.checks, *named, looked_at_by(step, video)))
 
 
 # --- What was found

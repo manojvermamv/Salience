@@ -14,7 +14,7 @@ from salience.studio.contracts import ShotOrder, Tool
 from salience.studio.eyes import LOOKED_AT_BY, NoMoreLooks, are_used_up, looked_at_by
 from salience.studio.files import FileLost
 from salience.studio.film import may_be_shown, notes_on
-from salience.studio.orders import TOLERANCE_SECONDS, allowed_tools, items_had, shot_order
+from salience.studio.orders import TOLERANCE_SECONDS, allowed_tools, items_had, name_of_the_news, shot_order
 from salience.studio.production import (
     FROM_HERE,
     NOBODY_IS_HARMED,
@@ -242,10 +242,10 @@ class FilmsHere:
 
     async def _likely(self, takes: Sequence[Take], order: ShotOrder) -> list[tuple[Take, Tool]]:
         """The films that have a scene with what is wanted, as their notes say, the likeliest first. Before them come the
-        shot's own film, those of this video that have no notes yet, and one of an earlier video without notes whose
-        title speaks for it."""
+        shot's own film, those of this video that have no notes yet, those that name what is spoken of, and one of an
+        earlier video without notes whose title speaks for it."""
         step, video = self._step, self._video
-        others, own = await step.store.films(video.workspace_id), current_take(video, self._part, takes)
+        others, own = await step.store.films(), current_take(video, self._part, takes)
         films = self._to_look_through(takes, others, order)
         here = {take.file_sha256 for take in takes}
         # One without notes may be found by a search, which is the only way to know that it fits.
@@ -262,6 +262,9 @@ class FilmsHere:
             notes = notes_on(step, video, film.file_sha256)
             if film is own or (notes is None and film.file_sha256 in here):
                 first.append(at)
+            elif film.source and await name_of_the_news(step, video, self._part, film.source.title):
+                if len(first) < _LOOKED_THROUGH:
+                    first.append(at)  # it is of the news itself, whatever its scenes are described as
             elif notes is None and is_one_more and film.source and shared(film.source.title, order.wanted):
                 first.append(at)
                 is_one_more = False

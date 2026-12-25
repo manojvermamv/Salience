@@ -229,3 +229,64 @@ async def test_a_picture_or_graphic_that_costs_money_needs_a_yes(tmp_path: Path,
     with pytest.raises(Held):  # the goal does not name it
         await shoot(at, "a")
     assert await at.takes() == ()
+
+
+# --- The news itself
+
+
+SPOKEN = Line(line_id="one", shot_id="a", text="NASA's Europa Clipper is about to pass by Earth.")
+
+
+async def of_the_news(three: Make, title: str, films: str = "", pictures: str = "", **changes: Any) -> tuple[Three, Step]:
+    """Finds with this title, in which an eye sees something else than what was wished for."""
+    here = three(films, pictures)
+    here.pictures.source = here.footage.source = {"title": title}
+    here.eye.tells = lambda _: "people in white suits around a metallic object"
+    here.eye.sees = lambda wanted, _: wanted.startswith("people in white suits")
+    return here, await here.goal(**{"lines": (SPOKEN,)} | changes)
+
+
+async def test_a_picture_that_its_source_calls_what_is_spoken_of_shows_the_news(three: Make) -> None:
+    here, at = await of_the_news(three, "Keeping Europa Clipper Clean", pictures="green")
+    take = await shoot(at, "a")
+    assert of(take) == "free-pictures" and names(take)["named_by_its_source"] == "pass"
+    assert here.pictures.planned[0].search[0] == "Europa Clipper"
+    assert "a still picture of Europa Clipper" in next(c.says for c in take.checks if c.name == "shows_what_was_asked")
+
+
+async def test_a_film_of_the_news_gives_any_scene_of_it(three: Make) -> None:
+    _, at = await of_the_news(three, "Sewing Blankets for NASA's Europa Clipper", films="red")
+    take = await shoot(at, "a")
+    assert of(take) == "stand-in-shot" and names(take)["named_by_its_source"] == "pass"
+    assert names(take)["is_filmed"] == "pass"
+
+
+@pytest.mark.parametrize("title", ["Jupiter", "Europa Clipper's Trajectory to Jupiter", "Illustration of Europa Clipper"])
+async def test_another_title_and_a_drawing_do_not(three: Make, title: str) -> None:
+    _, at = await of_the_news(three, title, pictures="green")
+    assert of(await shoot(at, "a")) == "mac-graphic"
+
+
+@pytest.mark.parametrize("fault", ["drawn", "harm", "lettering"])
+async def test_the_name_excuses_nothing_else(three: Make, fault: str) -> None:
+    here, at = await of_the_news(three, "Keeping Europa Clipper Clean", pictures="green")
+    if fault == "drawn":
+        here.eye.made = lambda _: "drawn"
+    elif fault == "harm":
+        here.eye.harm = lambda _: "seen"
+    else:
+        here.eye.overlay = lambda _: "seen"
+    assert of(await shoot(at, "a")) == "mac-graphic"
+
+
+async def test_a_name_is_not_enough_where_the_goal_or_a_person_says_what_to_show(three: Make) -> None:
+    shots = (Shot(shot_id="a", wanted="A robot arm", search=("a thing",), seconds=8, action=0),)
+    goal = intent(duration_seconds=8, required_actions=("A robot arm",), **STILLS_TOO)
+    _, at = await of_the_news(three, "Keeping Europa Clipper Clean", pictures="green", shots=shots, intent=goal)
+    assert of(await shoot(at, "a")) == "mac-graphic"
+
+
+async def test_nobody_is_shown_beside_a_word_of_blame(three: Make) -> None:
+    line = SPOKEN.model_copy(update={"text": "Acme Motors defrauded its customers."})
+    _, at = await of_the_news(three, "The Acme Motors headquarters", pictures="green", lines=(line,))
+    assert of(await shoot(at, "a")) == "mac-graphic"

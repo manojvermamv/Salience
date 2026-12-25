@@ -38,6 +38,7 @@ from salience.studio.contracts import (
     Source,
     WordTime,
 )
+from salience.studio.names import NAMED, name_in
 
 Pace = Literal["calm", "steady", "brisk"]
 Join = Literal["cut", "crossfade", "dip"]
@@ -294,6 +295,7 @@ _FRONTS = (
     re.compile(rf"(?P<source>(?i:{_BY}) [^:]{{2,110}}?): (?P<rest>.+)", re.DOTALL),
     re.compile(rf"(?P<source>(?i:{_BY}) [^,:]{{2,80}}), (?P<rest>.+)", re.DOTALL),
     re.compile(r"(?P<source>.{3,100}? reported this[^.]{0,40})\. (?P<rest>.+)", re.DOTALL),
+    re.compile(r"(?P<source>As reported in [^:]{3,40}): (?P<rest>.+)", re.DOTALL),
 )
 
 
@@ -442,10 +444,15 @@ def current_take(production: Production, part: str, takes: Sequence[Take], *, at
 
 
 def is_right_still(production: Production, take: Take) -> bool:
-    """Whether a graphic shows what is said over its shot now, and whether it or a picture has the video's shape. Their
-    words and credits would be cut off in another one. Any other take is no question of that."""
+    """Whether a graphic shows what is said over its shot now, whether it or a picture has the video's shape, and whether
+    what was taken for its name is spoken of still. In another shape their words and credits would be cut off."""
     order, settings = take.order, take.option.settings
     is_graphic = settings.get("graphic") is True
+    if order.ability == "shot" and take.source is not None and any(check.name == NAMED for check in take.checks):
+        # It was taken since its source names what was said over it. That has to be said still.
+        words = words_over(production, take.part.partition(":")[2])
+        if words is None or name_in(take.source.title, words.text) is None:
+            return False
     if order.ability != "shot" or not (is_graphic or settings.get("credit")):
         return True
     says_so = not is_graphic or order.words == words_over(production, take.part.partition(":")[2])

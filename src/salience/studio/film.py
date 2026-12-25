@@ -30,6 +30,8 @@ from salience.studio.edit.measure import check_clip, cuts, dissolves, facts, pic
 from salience.studio.edit.shots import file_sha256
 from salience.studio.eyes import MOST_FOR_A_SHOT, NoMoreLooks, Seen, eyes_of, harm_check, look_at_all, other_than_asked
 from salience.studio.jobs import cut_to_a_sentence
+from salience.studio.names import is_not_the_thing
+from salience.studio.orders import named_check
 from salience.studio.production import SCENES_IN_DOUBT, Piece, Production, is_a_doubt
 from salience.studio.proving import Wish, prove_stretch, verdict_of
 from salience.studio.search import pick
@@ -196,6 +198,11 @@ class Film:
         decides = wish.step.a_person_decides
         safe = [place for place in places if may_be_shown(place, a_person_decides=decides)]
         chosen = [safe[at] for at in await pick(wish.step, wish.video, wish.wanted, [one.seen.shows for one in safe])]
+        is_of_the_news = not chosen and wish.news is not None
+        if is_of_the_news:
+            # The film is of what is spoken of, so any scene of it will do that shows more than lettering. Whether it
+            # shows what its notes say is proved as for every other one.
+            chosen = [one for one in safe if one.seen.made != "drawn" and not is_not_the_thing(one.seen.shows)]
         # What nobody has to answer for comes first, and then what fills the shot alone.
         fills = [any(b - a >= self.needed for a, b in _free([(one.start, one.end)], 0, self.taken)) for one in chosen]
         order = sorted(range(len(chosen)), key=lambda at: (chosen[at].seen.is_doubtful, not fills[at]))
@@ -216,7 +223,7 @@ class Film:
                 part = parts[0]
                 try:
                     goes_on = any(part[0] == end for _, end in used)  # without a jump, where its scene gave a piece already
-                    found = await self._proved(place, part, missing, goes_on)
+                    found = await self._proved(place, part, missing, goes_on, is_of_the_news)
                 except NoMoreLooks:
                     gives_up = f"No more than {MOST_FOR_A_SHOT} pictures are looked at for one shot, over all films."
                     break
@@ -237,12 +244,18 @@ class Film:
                 break
         both = [*good, *doubtful]
         if _seconds(both) >= self.needed:
-            return _put_together(both)
+            whole = _put_together(both)
+            if is_of_the_news and wish.news is not None:
+                whole = replace(whole, checks=(*whole.checks, named_check(wish.news, wish.title)))
+            return whole
         return self._not_enough(both, places, chosen, failed, gives_up)
 
-    async def _proved(self, place: Place, part: Stretch, missing: float, goes_on: bool) -> Verdict:
+    async def _proved(self, place: Place, part: Stretch, missing: float, goes_on: bool, is_of_the_news: bool
+    ) -> Verdict:
         """One piece around the picture that was described, as long as the shot needs it."""
         wish, (start, end) = self.wish, part
+        if is_of_the_news:
+            wish = replace(wish, wanted=place.seen.shows)
         length = min(end - start, LONGEST_PIECE, max(SHORTEST_PIECE, missing + KEPT_SECONDS))
         if missing > LONGEST_PIECE and end - start >= missing:
             # It takes more than one piece, and this scene has them all: they follow each other from its beginning.

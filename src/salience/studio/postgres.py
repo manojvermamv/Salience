@@ -490,20 +490,19 @@ class PostgresStudioStore(_OneByOne, TakeSteps):
 
         return await self._run(work)
 
-    async def films(self, workspace_id: str, limit: int = 60) -> tuple[Take, ...]:
+    async def films(self, limit: int = 60) -> tuple[Take, ...]:
         def work(connection: Conn) -> tuple[Take, ...]:
             rows = connection.execute(
                 f"""
                 SELECT {_TAKE_ROW} FROM base_takes WHERE id IN (
                     SELECT DISTINCT ON (t.document->>'file_sha256') t.id FROM base_takes t
-                    JOIN base_productions p ON p.id = t.production_id
-                    WHERE p.workspace_id::text = %s AND t.document->>'file_sha256' IS NOT NULL
+                    WHERE t.document->>'file_sha256' IS NOT NULL
                       AND jsonb_typeof(t.document->'source') = 'object'
                     ORDER BY t.document->>'file_sha256', t.made_at DESC
                 )
                 ORDER BY made_at DESC, id LIMIT %s
                 """,
-                (workspace_id, limit),
+                (limit,),
             ).fetchall()
             return tuple(_read(Take, row) for row in rows)
 

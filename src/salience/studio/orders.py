@@ -5,9 +5,11 @@ from __future__ import annotations
 from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
 
+from salience.research.blame import names_a_wrong
 from salience.studio.bench import Step
 from salience.studio.contracts import (
     Ability,
+    Check,
     Licence,
     MusicOrder,
     Order,
@@ -15,11 +17,14 @@ from salience.studio.contracts import (
     ShotOrder,
     VoiceOrder,
 )
+from salience.studio.jobs import cut_to_a_sentence
+from salience.studio.names import NAMED, name_in
 from salience.studio.production import (
     MUSIC,
     NARRATOR,
     Line,
     Production,
+    SetShot,
     Shot,
     Take,
     VideoSettings,
@@ -106,6 +111,24 @@ def voice_order(video: Production, line: Line, voice: str | None) -> VoiceOrder:
         voice=None if voice == DEFAULT_VOICE else voice,
         manner=video.settings.voice_manner,
     )
+
+
+async def name_of_the_news(step: Step, video: Production, part: str, title: str) -> str | None:
+    """What is spoken of over a shot, when the title of a film or picture names it. Not where the goal or a person says
+    what the shot has to show, and not beside a word of blame: a picture of somebody would then accuse them."""
+    shot = next((shot for shot in video.shots if shot_part(shot.shot_id) == part), None)
+    words = words_over(video, shot.shot_id) if shot is not None and shot.action is None else None
+    if shot is None or words is None or names_a_wrong(words.text, video.intent.language):
+        return None
+    changes = [record.change for record in await step.store.changes(video.production_id)]
+    if any(isinstance(one, SetShot) and one.shot_id == shot.shot_id and one.wanted is not None for one in changes):
+        return None
+    return name_in(title, words.text)
+
+
+def named_check(name: str, title: str) -> Check:
+    says = f"Its source calls it “{title}”, so it shows {name}, which is spoken of here."
+    return Check(name=NAMED, status="pass", says=cut_to_a_sentence(says), by="source")
 
 
 async def shot_order(
