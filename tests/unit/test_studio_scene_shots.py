@@ -122,6 +122,7 @@ def test_a_scene_leaves_no_trace_in_what_was_allowed_without_one() -> None:
     wishes = before.model_dump(mode="json", exclude=_NOT_THE_RESULT)
     for shot in wishes["shots"]:
         del shot["scene"]  # there was no such thing
+    del wishes["text"]  # nor were there texts
     assert wishes_sha256(before) == subject_digest(wishes) != wishes_sha256(apply(before, choose()))
 
 
