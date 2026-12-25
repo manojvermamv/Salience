@@ -42,6 +42,7 @@ class Shown:
 class Graphic:
     """A stretch of the video in which a graphic is seen, and what stands on it."""
 
+    shot_id: str
     start_ms: int
     end_ms: int
     words: GraphicWords

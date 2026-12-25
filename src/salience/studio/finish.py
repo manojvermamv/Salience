@@ -14,7 +14,7 @@ from types import MappingProxyType
 from salience.studio.accepting import accepted, as_taken
 from salience.studio.bench import Held, Step, Trouble, clear_left_overs, within
 from salience.studio.clips import origin_of
-from salience.studio.contracts import Check, TitleCard, TitlesOrder, Tool
+from salience.studio.contracts import Check, GraphicWords, TitleCard, TitlesOrder, Tool
 from salience.studio.edit.captions import Cue, SpokenPiece, cues, webvtt
 from salience.studio.edit.editlist import CutShot, EditList, Frame, Lettering, Music, Speech, frame_for
 from salience.studio.edit.ffmpeg import EditFailed, reading
@@ -24,7 +24,7 @@ from salience.studio.eyes import forget_old_answers
 from salience.studio.files import FileLost, NoRoom
 from salience.studio.jobs import part_name
 from salience.studio.lettering import DRAWN, Graphic, Shown, drawn_in, letter
-from salience.studio.orders import made_already, shot_order
+from salience.studio.orders import SETTLED_SECONDS, made_already, shot_order
 from salience.studio.pieces import shared_out
 from salience.studio.placing import arranged
 from salience.studio.production import (
@@ -167,7 +167,7 @@ def graphics_in(step: Step, assembly: Assembly, stand_ins: Collection[str] = ())
             words = take.order.words if take.order.ability == "shot" and is_drawn else None
         if words is not None:
             begin, end = (round(at * 1000 / assembly.laid.places.fps) for at in (start, frame))
-            found.append(Graphic(begin, end, words))
+            found.append(Graphic(place.shot_id, begin, end, words))
     return tuple(found)
 
 
@@ -263,7 +263,7 @@ async def _drawn_words(
     step: Step, video: Production, shot: Shot, seconds: float, tool: Tool, folder: Path
 ) -> tuple[Path, str]:
     """What is said over a shot as a graphic, and the hash of its file."""
-    order = await shot_order(step, video, shot, seconds)
+    order = await shot_order(step, video, shot, seconds + SETTLED_SECONDS)
     out = folder / f"words-{shot.shot_id}"
     out.mkdir(mode=0o700)
     plan = await tool.plan(order, out)
@@ -283,14 +283,26 @@ async def edit_list(
     video, laid = assembly.video, assembly.laid
     joins = {shot.shot_id: shot.join for shot in video.shots}
     shots = []
+    words = {graphic.shot_id: graphic.words for graphic in graphics_in(step, assembly, stand_ins)}
+    before: GraphicWords | None = None
     for number, place in enumerate(laid.places.shots, 1):
+        # The same words again just stay, and do not come up a second time.
+        stays = words.get(place.shot_id) is not None and words.get(place.shot_id) == before
+        before = words.get(place.shot_id)
+        begins = SETTLED_SECONDS if stays else 0.0
         if place.shot_id in stand_ins:
             clip, sha256 = stand_ins[place.shot_id]
-            shots.append(CutShot(clip=clip, clip_sha256=sha256, start_seconds=0, frames=place.frames, number=number))
+            shots.append(
+                CutShot(clip=clip, clip_sha256=sha256, start_seconds=begins, frames=place.frames, number=number)
+            )
             continue
         take = assembly.takes[shot_part(place.shot_id)]
         assert take.file_sha256 is not None
         clip = await _file_of(step, video, take)
+        if stays and (take.seconds or 0) >= begins + place.frames / laid.places.fps:
+            joins[place.shot_id] = "cut"
+        else:
+            begins = 0.0
         for at, (piece, frames) in enumerate(shared_out(take, place.frames, laid.places.fps)):
             # The shot's own join leads into its first piece. Within a shot one follows the other with a plain cut.
             join = "cut" if at else joins[place.shot_id]
@@ -298,7 +310,7 @@ async def edit_list(
                 CutShot(
                     clip=clip,
                     clip_sha256=take.file_sha256,
-                    start_seconds=piece.start_seconds,
+                    start_seconds=piece.start_seconds + begins,
                     frames=frames,
                     focus=piece.focus,
                     framing=piece.framing,

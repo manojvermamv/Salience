@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -10,9 +11,10 @@ import pytest
 
 from salience.studio.bench import Held, Step, Trouble
 from salience.studio.contracts import Check, Tool
-from salience.studio.finish import assembled
+from salience.studio.finish import assembled, edit_list, graphics_in
 from salience.studio.inspect import notes, why_not_ready
 from salience.studio.maker import Maker
+from salience.studio.orders import SETTLED_SECONDS
 from salience.studio.production import SetLine, VideoSettings
 from support.studio_bench import bench
 from support.studio_clips import ffprobe, needs_ffmpeg
@@ -190,3 +192,16 @@ async def test_a_picture_whose_tool_is_gone_is_not_called_footage(tmp_path: Path
     render = await other.inspect(other.step(step.production_id, run_job_id="run"))
     assert not any(check.says == "Every clip is real footage, and not drawn or animated." for check in render.checks)
     assert any("no real footage" in one for one in notes(await step.video(), render.checks))
+
+
+async def test_a_graphic_with_the_same_words_as_the_one_before_stays_and_does_not_come_up_again(tmp_path: Path) -> None:
+    # The shot before the first word shows the first line too.
+    opens = VideoSettings(aspect="1:1", music="none", opening="scene")
+    _, maker, step = await planned(tmp_path, Graphics(), clips="", settings=opens)
+    await make_all(maker, step.production_id)
+    assembly = assembled(await step.video(), await step.takes())
+    said = [graphic.words for graphic in graphics_in(step, assembly)]
+    again = [False, *(one == before for before, one in pairwise(said))]
+    assert len(said) == len(assembly.video.shots) and True in again and False in again[1:]
+    cuts = (await edit_list(step, assembly, tmp_path)).shots
+    assert [cut.start_seconds for cut in cuts] == [SETTLED_SECONDS if one else 0 for one in again]

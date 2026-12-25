@@ -13,19 +13,19 @@ def test_what_stands_on_a_graphic_is_not_written_over_it_again() -> None:
         Cue(1500, 3000, "in May, and “nobody” knew why."),
         Cue(3000, 4500, "Then they fell."),
     )
-    assert not_said_twice(captions, [Graphic(0, 3000, WORDS)]) == captions[2:]
+    assert not_said_twice(captions, [Graphic("a", 0, 3000, WORDS)]) == captions[2:]
 
 
 def test_other_words_stay_and_so_do_parts_of_words() -> None:
     captions = (Cue(0, 1000, "Something else."), Cue(1000, 2000, "rose by 1"))
-    assert not_said_twice(captions, [Graphic(0, 3000, WORDS)]) == captions
+    assert not_said_twice(captions, [Graphic("a", 0, 3000, WORDS)]) == captions
 
 
 def test_over_a_cut_only_the_part_beside_the_graphic_stays() -> None:
     cue = Cue(1000, 3000, "prices rose by 12%")
-    assert not_said_twice([cue], [Graphic(2000, 5000, WORDS)]) == (Cue(1000, 2000, cue.text),)
-    assert not_said_twice([cue], [Graphic(0, 2000, WORDS)]) == (Cue(2000, 3000, cue.text),)
-    assert not_said_twice([cue], [Graphic(1200, 5000, WORDS)]) == ()
+    assert not_said_twice([cue], [Graphic("a", 2000, 5000, WORDS)]) == (Cue(1000, 2000, cue.text),)
+    assert not_said_twice([cue], [Graphic("a", 0, 2000, WORDS)]) == (Cue(2000, 3000, cue.text),)
+    assert not_said_twice([cue], [Graphic("a", 1200, 5000, WORDS)]) == ()
 
 
 def test_with_no_graphic_every_caption_stays() -> None:

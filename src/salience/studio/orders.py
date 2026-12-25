@@ -41,6 +41,9 @@ from salience.studio.router import ToolRules
 SPARE_SECONDS = 0.25
 # A take may be so much shorter than its place, which is less than the last picture is held for.
 TOLERANCE_SECONDS = 0.1
+# A graphic is made so much longer than its shot. By then all its words are there, so where it follows another one with the
+# same words it begins here, and the two look like one that stays.
+SETTLED_SECONDS = 1.6
 _LATER_AT_MOST = 2
 _BY_ORIGIN = {"recorded": 0, "picture": 1, "graphic": 2, "generated": 3}
 DEFAULT_VOICE = "default"  # kept in the place of a voice whose tool names none

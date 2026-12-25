@@ -19,6 +19,7 @@ from salience.studio.jobs import part_name
 from salience.studio.money import PAYS_NO_MORE
 from salience.studio.names import SOMETHING_REAL, is_not_the_thing, names_in
 from salience.studio.orders import (
+    SETTLED_SECONDS,
     allowed_tools,
     gives_way,
     items_had,
@@ -479,6 +480,8 @@ class _Crew:
             title = allowed[0].source.title[:80] if allowed[0].source else ""
             self._why_not[tool.card.tool_id] = f"{tool.card.name}: “{title}” says itself that it is drawn or computed."
             return None
+        if tool.card.origin == "graphic":
+            return _Pick(tool, allowed[0], order.model_copy(update={"seconds": order.seconds + SETTLED_SECONDS}))
         if not is_found:
             return _Pick(tool, allowed[0], order)
         return await self._seen_in_previews(tool, filmed, order, folder)
