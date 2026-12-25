@@ -340,7 +340,6 @@ async def test_a_little_too_long_is_left_to_faster_speech(tmp_path: Path) -> Non
     assert plan["notes"] == ["Speech will be 5% faster than normal, so that all of it fits."]
 
 
-@pytest.mark.xfail(strict=True, reason="script._storyboard leaves out the actions that do not fit, and tells nobody")
 async def test_shots_that_can_never_fit_cost_no_line(tmp_path: Path) -> None:
     """9 shots need 13.5 seconds, however little is said over them."""
     world = World(tmp_path)
@@ -349,11 +348,10 @@ async def test_shots_that_can_never_fit_cost_no_line(tmp_path: Path) -> None:
         **SCRIPT,
         "shots": [{"action": number, "wanted": one, "search": ["x"]} for number, one in enumerate(actions, 1)],
     }
-    maker, step = await world.written(intent=intent(required_actions=actions))
-    before = said(await step.video())
-    with pytest.raises(Held, match="9 shots of at least 1.5 seconds each do not fit into 12 seconds."):
-        await maker.price(step)
-    assert said(await step.video()) == before and world.studio.writer.asked("shorten") == []
+    with pytest.raises(Held, match="^9 shots of at least 1.5 seconds each do not fit into 12 seconds. Ask for fewer"):
+        await world.written(intent=intent(required_actions=actions))
+    # It is said before anything is written or spoken.
+    assert world.studio.writer.orders == [] and world.studio.voice.orders == []
 
 
 FOUR = (
