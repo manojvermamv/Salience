@@ -430,7 +430,7 @@ class _Crew:
         in it."""
         harmful = [take.source.item for take in takes if take.source is not None and has_harm(take)]
         picked = [item for item, part in reserved.items() if part != self._part]
-        mine = (*items_had(takes, self._part), *self.films.looked_through.values(), *self.films.here)
+        mine = (*items_had(takes, self._part), *self.films.looked_through.values(), *self.films.here.values())
         items = (*mine, *harmful, *items_of_others(self._video, self._part, takes), *picked)
         return tuple(dict.fromkeys(items))
 

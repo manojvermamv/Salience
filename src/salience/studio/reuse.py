@@ -33,7 +33,7 @@ from salience.studio.production import (
     was_turned_down,
 )
 from salience.studio.rights import why_not_usable
-from salience.studio.search import pick
+from salience.studio.search import pick, shared
 from salience.studio.store import Ending
 from salience.studio.takes import Verdict, end_from_here, take_from_here
 from salience.studio.tools.recorded import says_it_is_drawn
@@ -58,7 +58,7 @@ class FilmsHere:
         self._step, self._video, self._shot, self._seconds, self._doing = step, video, shot, seconds, doing
         self._part = shot_part(shot.shot_id)
         self.looked_through: dict[str, str] = {}  # by their files, with what they are called
-        self.here: tuple[str, ...] = ()  # every other film that is here, so that none is fetched again
+        self.here: dict[str, str] = {}  # every other film that is here and was looked through, by its file
         self._shown_again: set[str] = set()  # the files of clips that were only in doubt
 
     async def last_look(self, takes: Sequence[Take]) -> bool:
@@ -82,6 +82,8 @@ class FilmsHere:
             try:
                 path = await step.kept_file(film.file_sha256)
             except FileLost:
+                self.here.pop(film.file_sha256, None)  # it can be fetched again
+                self.looked_through.pop(film.file_sha256)
                 continue
             found = await self._looked_at(mine, path, takes)
             is_no = _is_clearly_wrong(found) and self._was_in_doubt(film, takes)
@@ -240,20 +242,30 @@ class FilmsHere:
         return is_same and take.recipe != recipe(self._video, self._part)
 
     async def _likely(self, takes: Sequence[Take], order: ShotOrder) -> list[tuple[Take, Tool]]:
-        """The films that have a scene with what is wanted, as their notes say, the likeliest first. One of this video
-        that has no notes yet is looked through as well, and the shot's own film comes first."""
+        """The films that have a scene with what is wanted, as their notes say, the likeliest first. Before them come the
+        shot's own film, those of this video that have no notes yet, and one of an earlier video without notes whose
+        title speaks for it."""
         step, video = self._step, self._video
         others, own = await step.store.films(video.workspace_id), current_take(video, self._part, takes)
         films = self._to_look_through(takes, others, order)
-        known = [take for take in (*takes, *others) if take.source is not None and take.file_sha256 is not None]
-        self.here = tuple(dict.fromkeys(take.source.item for take in known if take is not own and take.source))
         here = {take.file_sha256 for take in takes}
+        # One without notes may be found by a search, which is the only way to know that it fits.
+        self.here = {
+            take.file_sha256: take.source.item
+            for take in (*takes, *others)
+            if take is not own and take.source is not None and take.file_sha256 is not None
+            if take.file_sha256 in here or notes_on(step, video, take.file_sha256) is not None
+        }
         first, scenes = list[int](), list[tuple[int, str]]()
+        is_one_more = True
         for at, (film, _) in enumerate(films):
             assert film.file_sha256 is not None
             notes = notes_on(step, video, film.file_sha256)
             if film is own or (notes is None and film.file_sha256 in here):
                 first.append(at)
+            elif notes is None and is_one_more and film.source and shared(film.source.title, order.wanted):
+                first.append(at)
+                is_one_more = False
             if any(place.is_harmful for place in notes or ()):
                 continue
             for place in notes or ():
