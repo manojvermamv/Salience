@@ -13,7 +13,7 @@ from typing import Any
 
 from salience.studio.bench import Held, Step
 from salience.studio.fronts import each_in_its_own
-from salience.studio.line_checks import check_lines
+from salience.studio.line_checks import can_stand, check_lines
 from salience.studio.objections import MOST_CLAIMS
 from salience.studio.own_words import BriefClaim, can_be_told_in, told_together
 from salience.studio.price import notes_on_lines
@@ -44,16 +44,20 @@ async def write(step: Step) -> Production:
         video = await with_claims_as_told_now(step, video, claims)
         await check_lines(step, video, claims)
         return video
-    claims = _new(claims, text)
+    everything, claims = claims, _new(claims, text)
     if not claims:
         raise Held("The brief has no checked claim that was not told before, so there is nothing that this text may say.")
     async with step.scratch() as folder:
         script = await script_of(step, video, _given(video, text, claims), claims, folder)
-        posts = await _that_fit(step, video, text, _in_posts(script.lines, claims), claims, folder)
+
+        async def right(lines: Sequence[ScriptLine]) -> list[Post]:
+            fitting = await _that_fit(step, video, text, _in_posts(lines, claims), claims, folder)
+            return [post for post in fitting if can_stand(video, post, everything)]
+
+        posts = await right(script.lines)
         if not posts:  # a claim that is much the same as one that is too long can be short enough
             every = ScriptLine(text="", claims=tuple(range(1, len(claims) + 1)), shot=1)
-            alone = each_in_its_own(every, claims, video.intent.language)
-            posts = await _that_fit(step, video, text, _in_posts(fair(alone, claims), claims), claims, folder)
+            posts = await right(fair(each_in_its_own(every, claims, video.intent.language), claims))
     if not posts:
         raise Held(
             f"None of the brief's checked claims fits into a post of {text.characters} characters, and none is cut. "

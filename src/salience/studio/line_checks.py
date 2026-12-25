@@ -43,6 +43,7 @@ from salience.studio.production import (
     Production,
     SetLine,
     line_part,
+    post_id,
     posts_of,
     says_other_words,
 )
@@ -110,6 +111,20 @@ async def check_lines(step: Step, video: Production, claims: Sequence[BriefClaim
         told += _told_by_half(video, claims)
     if told:
         raise Held(" ".join(told))
+
+
+def can_stand(video: Production, post: Sequence[Line], claims: Sequence[BriefClaim]) -> bool:
+    """Whether a post that was just written passes what `check_lines` asks of it, so that nobody is told of a text that its
+    own writer got wrong. `claims` are all of the brief, also those that the writer was not given."""
+    language = video.intent.language
+    alone = video.model_copy(update={"lines": tuple(line.model_copy(update={"shot_id": post_id(1)}) for line in post)})
+    return not _told_by_half(alone, claims) and not any(
+        own_words_needed(line.text, mine, claims, language)
+        or _leaves_out(line.text, mine, language, ())
+        or beside_fault(line.text, mine, claims, language, ())
+        for line in post
+        for mine in [of_line(line, claims)]
+    )
 
 
 def _told_by_half(video: Production, claims: Sequence[BriefClaim]) -> list[str]:
