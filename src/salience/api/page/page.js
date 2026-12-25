@@ -267,7 +267,7 @@ function needCard(item) {
   if (item.kind === "timetable") return series(item, "asks");
   const title = h("h3", {}, item.title);
   if (item.kind === "request") {
-    return card("asks", title, h("p", {}, { evidence: "Research is done. Are these facts right?", create: "The plan is ready. Shall it be made?", publish: "The video is finished. Shall it be posted?" }[item.gate]),
+    return card("asks", title, h("p", {}, { evidence: "Research is done. Are these facts right?", create: "The plan is ready. Shall it be made?", publish: item.is_text ? "Shall these words be posted?" : "The video is finished. Shall it be posted?" }[item.gate]),
       h("p", { class: "soft" }, `It waits for your answer until ${date(item.ends_at)}.`),
       h("div", { class: "row" }, h("a", { class: "button main", href: `#/ask/${item.approval_id}`, "data-focus": item.approval_id }, ASKS[item.gate]), stopVideo(item)));
   }
@@ -498,6 +498,7 @@ async function drawVideo(cycleId, mine) {
     return file && file.is_ready ? [] : card("", h("p", {}, says));
   });
 
+  fill(box(one, "words"), cycle.words, () => cycle.words ? cycle.words.parts.map((part) => card("", h("p", { class: "post" }, part))) : []);
   fill(box(one, "file"), [file && [file.file_sha256, file.is_ready, file.is_current, file.why_not, file.notes, file.credits], posts, mayDo()], () => file ? drawFile(about, video, file, posts) : []);
   const preview = isOpen && video && !(file && file.is_current) && video.preview_sha256;
   fill(box(one, "preview"), [preview], () => preview ? section("Preview, not checked yet",

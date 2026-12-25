@@ -19,6 +19,7 @@ import pytest
 import uvicorn
 
 from support.chrome import Chrome, needs_chrome, still_running
+from support.places import TakesWords
 from support.home_page import House
 
 pytestmark = needs_chrome
@@ -234,3 +235,21 @@ async def test_the_library_is_looked_through_and_says_whose_things_are(house: Ho
         await page.click("Sign out in this browser")
         await page.until("document.getElementById('gate').checkVisibility()")
         assert not await page.js("document.getElementById('items').childElementCount")
+
+
+@pytest.mark.asyncio
+async def test_words_without_a_video_are_asked_about_and_shown_as_words(house: House, tmp_path: Path) -> None:
+    words = TakesWords(place_id="board", name="Board", outside=False)
+    house.env.posting.places["board"] = words  # type: ignore[index]
+    body = {"parts": ["Bees <b>dance</b>.", "They tell the way."], "places": [{"place_id": "board"}]}
+    ordered = await there(lambda: house.by_token.post("/v1/base/words", json=body).json())
+    async with signed_in(house, tmp_path) as page:
+        await page.until(f"{MAIN}.includes('Shall these words be posted?')")
+        assert "The video is finished" not in await page.js(MAIN)
+        await page.click("Look at it before it is posted")
+        await page.until(f"{MAIN}.includes('Nobody checked whether what these words say is true.')")
+        assert "Bees <b>dance</b>." in await page.js(MAIN)
+        await page.click("Yes, post it")
+        await page.until("location.hash !== '' && !location.hash.startsWith('#/ask/') || " + f"{MAIN}.includes('answered with yes')")
+        await page.js(f"location.hash = '#/video/{ordered['cycle']['cycle_id']}'")
+        await page.until(f"{MAIN}.includes('They tell the way.')")
