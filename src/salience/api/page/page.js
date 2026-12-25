@@ -1,9 +1,11 @@
 "use strict";
-// The page of the base. It asks the same routes as everybody else, and keeps nothing: who may use it is told by a cookie
-// that no script can read. All text is put in as text, so nothing that comes from outside can become a part of the page.
+// The page of the base. It asks the same routes as everybody else. Who may use it is told by a cookie that no script can
+// read, together with a key that only pages of this very address and port can. All text is put in as text, so nothing
+// that comes from outside can become a part of the page.
 
 const $ = (id) => document.getElementById(id);
 const BASE = "/v1/base";
+const KEY = "salience-key"; // what the key is kept under
 const PLACE_SEES = { only_me: "Only you can see it", with_link: "Whoever has the link can see it", everyone: "Everyone can see it" };
 const ENDED = {
   completed: ["Done", "good"], ended_at_ceiling: ["Done", "good"], ended_empty: ["Nothing to work with", ""],
@@ -32,16 +34,32 @@ function h(tag, attributes, ...children) {
   return element;
 }
 
+let drawAnew = false; // after a stop: everything, also what somebody had begun to type
+
 // Give a box new contents only when they are others, and never while somebody types in it.
 function fill(box, key, build) {
   const text = JSON.stringify(key);
-  if (box.dataset.key === text || isInUse(box)) return;
+  if (!drawAnew && (box.dataset.key === text || isInUse(box))) return;
   const focus = box.contains(document.activeElement) ? document.activeElement.dataset.focus : null;
   const open = new Set([...box.querySelectorAll("details[open][data-focus]")].map((one) => one.dataset.focus));
   box.replaceChildren(...[build()].flat(9).filter(Boolean));
   box.dataset.key = text;
   for (const one of box.querySelectorAll("details[data-focus]")) one.open ||= open.has(one.dataset.focus);
   if (focus) box.querySelector(`[data-focus="${CSS.escape(focus)}"]`)?.focus();
+}
+
+// A list in which each thing has a box of its own, so that what somebody types into one keeps back no other.
+function fillEach(box, items, draw, nothing) {
+  const before = new Map([...box.children].map((one) => [one.dataset.of, one]));
+  items.forEach((item, place) => {
+    const of = item.post_id || item.approval_id || item.cycle_id || item.goal_id;
+    const cell = before.get(of) || h("div", { "data-of": of });
+    before.delete(of);
+    if (box.children[place] !== cell) box.insertBefore(cell, box.children[place] || null);
+    fill(cell, [item, item.since && since(item.since), day(home.now_at), mayDo()], () => draw(item));
+  });
+  for (const gone of before.values()) gone.remove();
+  if (!items.length && nothing) box.append(h("p", { class: "empty" }, nothing));
 }
 
 function isInUse(box) {
@@ -56,21 +74,7 @@ function isInUse(box) {
 
 // --- Words
 
-const ID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/;
-// The base writes for the terminal too. Here its commands are buttons.
-function plain(text) {
-  return String(text || "").split(/(?<=[.!?”])\s+/)
-    .filter((one) => !one.includes("content base") && !ID.test(one)).join(" ")
-    .replace(/resume the cycle/gi, (found) => (found[0] === "R" ? "Press “Go on”" : "press “Go on”"))
-    .replace(/resuming the cycle/gi, (found) => (found[0] === "R" ? "“Go on”" : "“Go on”"))
-    .replace(/\bcycle(s|'s)?\b/g, (_, end) => `video${end || ""}`)
-    .replace(/^Held: /, "")
-    .replace(/ stopped everything in this workspace: .*$/, " stopped everything.")
-    .replace("The video was made, and this goal's mode stops before publishing.", "The video was made. It is posted nowhere.")
-    .replace("The evidence check was", "The facts were")
-    .replace("The go-ahead to create was", "The plan was")
-    .replace("The go-ahead to publish was", "Posting it was");
-}
+const ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const inside = (place) => place.replace(/^Your/, "your"); // the name of a place in the middle of a sentence
 
 const count = (number, one, many) => `${number} ${number === 1 ? one : many}`;
@@ -108,27 +112,33 @@ class Refused extends Error {
 }
 
 async function ask(method, path, body) {
-  let answer;
+  let answer, said;
+  const isRead = method === "GET";
   try {
     answer = await fetch(BASE + path, {
+      signal: AbortSignal.timeout(isRead ? 15000 : 120000), // a post or a stop can take a while
       method, cache: "no-store", credentials: "same-origin",
-      headers: body === undefined ? {} : { "Content-Type": "application/json" },
+      headers: {
+        ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+        ...(localStorage.getItem(KEY) ? { "X-Salience-Page": localStorage.getItem(KEY) } : {}),
+      },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
-  } catch {
-    throw new Refused(0, method === "GET"
-      ? "Salience does not answer. Look whether it is still running on this computer; this page goes on by itself then."
-      : "No answer came, so it may have been done or not. Look at the page again before you repeat it.");
+    said = answer.status === 204 ? null : await answer.json();
+  } catch (error) {
+    if (answer && error instanceof SyntaxError) said = null; // it is no JSON, and its status says enough
+    else if (!isRead) throw new Refused(0, "No answer came, so it may have been done or not. Look at the page again before you repeat it.");
+    else if (error.name === "TimeoutError") throw new Refused(0, "Salience has not answered for 15 seconds. Look whether it still runs on this computer. This page asks again by itself.");
+    else throw new Refused(0, "Salience does not answer. Look whether it still runs on this computer. This page goes on by itself then.");
   }
-  const said = answer.status === 204 ? null : await answer.json().catch(() => null);
   if (answer.ok) return said;
   if (answer.status === 401 && path !== "/session") showGate("");
   const detail = said && said.detail;
-  throw new Refused(answer.status, path === "/session" ? plain(detail) : inWords(answer.status, detail));
+  throw new Refused(answer.status, path === "/session" ? detail : inWords(answer.status, detail));
 }
 
 function inWords(status, detail) {
-  const text = Array.isArray(detail) ? detail.map((one) => `${capital(String(one.msg))}.`).join(" ") : plain(detail);
+  const text = Array.isArray(detail) ? detail.map((one) => `${capital(String(one.msg))}.`).join(" ") : String(detail || "");
   if (status === 401) return "This browser is not signed in any more. Open the page again from the terminal.";
   if (status === 409 && /changed|revision/i.test(text)) return `${text} Look at it as it is now, and try again.`;
   if (status >= 500 && !text.includes(" ")) return "Something went wrong inside Salience. Try again in a minute.";
@@ -185,25 +195,30 @@ function askFirst(title, text, yes, work, told) {
   const go = h("button", { type: "button", class: "danger sure", onclick: async (event) => {
     if (await act(event.currentTarget, work, told)) $("dialog").close();
   } }, yes);
-  openDialog(title, h("p", {}, text), h("div", { "data-says": true }, h("div", { class: "row" }, go, closeButton("No, go back"))));
-  go.focus();
+  const back = closeButton("No, go back");
+  openDialog(title, h("p", {}, text), h("div", { "data-says": true }, h("div", { class: "row" }, go, back)));
+  back.focus(); // so that a second press of Enter does nothing that cannot be undone
 }
+
+// After a stop nothing that was drawn before may stay.
+const stop = async (path) => { await post(path); drawAnew = true; };
 
 const thenAsk = (text, ...question) =>
   h("button", { type: "button", "data-focus": text, onclick: () => askFirst(...question) }, text);
 
 function askToStopAll() {
   const go = h("button", { type: "button", class: "danger sure", onclick: (event) => act(event.currentTarget, async () => {
-    const stopped = await post("/stop-everything", { reason: "Stopped on the page" });
+    const stopped = await post("/stop-everything?commands=false", { reason: "Stopped on the page" });
+    drawAnew = true;
     const goesOn = stopped.work.filter((one) => one.state === "asked" || one.state === "cannot_stop");
     const out = stopped.work.filter((one) => one.state === "already_out");
     openDialog(
       goesOn.length || stopped.failures.length ? "Not everything has stopped yet" : "Everything is stopped",
       h("p", {}, `${count(stopped.cycles_stopped, "video was", "videos were")} stopped, and nothing starts by itself any more.`),
-      stopped.failures.length > 0 && h("ul", {}, stopped.failures.map((one) => h("li", { class: "wrong" }, plain(one)))),
-      goesOn.length > 0 && [h("h3", {}, "This still goes on:"), h("ul", {}, goesOn.map((one) => h("li", {}, plain(one.says)))),
+      stopped.failures.length > 0 && h("ul", {}, stopped.failures.map((one) => h("li", { class: "wrong" }, one))),
+      goesOn.length > 0 && [h("h3", {}, "This still goes on:"), h("ul", {}, goesOn.map((one) => h("li", {}, one.says))),
         h("p", { class: "soft" }, "It was asked to stop, which can take some minutes. Press “Stop everything” again to have it looked at.")],
-      out.length > 0 && [h("h3", {}, "This stays posted until you take it down:"), h("ul", {}, out.map((one) => h("li", {}, plain(one.says))))],
+      out.length > 0 && [h("h3", {}, "This stays posted until you take it down:"), h("ul", {}, out.map((one) => h("li", {}, one.says)))],
       h("div", { class: "row" }, closeButton("Close")),
     );
   }) }, "Stop everything");
@@ -212,7 +227,7 @@ function askToStopAll() {
     h("p", {}, "Every video that is being made stops, and nothing planned starts any more. What is finished stays here, and what is posted stays posted."),
     h("div", { "data-says": true }, h("div", { class: "row" }, go, closeButton("No, go back"))),
   );
-  go.focus();
+  go.focus(); // this one is for a hurry, and what it stops can be made again
 }
 
 // --- The first page
@@ -227,14 +242,13 @@ function drawHome() {
   document.querySelector(".needs").hidden = !needs.length;
   document.querySelector(".now").hidden = !now.length;
   document.querySelector(".start").hidden = !mayDo();
-  fill($("needs"), [needs, mayDo()], () => needs.map(needCard));
-  fill($("now"), [now, now.map((one) => since(one.since)), mayDo()], () => now.map(nowCard));
-  fill($("planned"), [planned, mayDo(), day(home.now_at)], () => planned.length
-    ? planned.map((one) => (one.kind === "post" ? plannedPost(one) : series(one)))
-    : h("p", { class: "empty" }, "Nothing is planned."));
-  const made = done.filter((one) => one.video_sha256), without = done.filter((one) => !one.video_sha256);
-  fill($("done"), [made, day(home.now_at)], () => made.length ? made.map(tile) : h("p", { class: "empty" }, "Your finished videos will be here."));
-  fill($("ended"), [without, day(home.now_at)], () => without.length ? [h("h3", {}, "Ended without a video"), without.map(ended)] : []);
+  fillEach($("needs"), needs, needCard);
+  fillEach($("now"), now, nowCard);
+  fillEach($("planned"), planned, (one) => (one.kind === "post" ? plannedPost(one) : series(one)), "Nothing is planned.");
+  fillEach($("done"), done.filter((one) => one.video_sha256), tile, "Your finished videos will be here.");
+  const without = done.filter((one) => !one.video_sha256);
+  document.querySelector(".ended").hidden = !without.length;
+  fillEach($("ended"), without, ended);
   $("more").hidden = !home.more_done;
 }
 
@@ -249,7 +263,7 @@ function needCard(item) {
       h("p", { class: "soft" }, `It waits for your answer until ${date(item.ends_at)}.`),
       h("div", { class: "row" }, h("a", { class: "button main", href: `#/ask/${item.approval_id}`, "data-focus": item.approval_id }, ASKS[item.gate]), stopVideo(item)));
   }
-  return card("asks", title, h("p", {}, plain(item.says)), h("div", { class: "row" },
+  return card("asks", title, h("p", {}, item.says), h("div", { class: "row" },
     h("a", { class: "button main", href: toVideo(item), "data-focus": item.cycle_id }, "Look at it"), goOn(item), stopVideo(item)));
 }
 
@@ -257,14 +271,14 @@ const goOn = (item) => mayDo() && button("Go on", () => post(`/cycles/${item.cyc
 
 function stopVideo(item) {
   return mayDo() && thenAsk("Stop", `Stop “${item.title}”?`, "It is not made any further. What is there already stays here to look at.", "Stop it",
-    () => post(`/cycles/${item.cycle_id}/end`), "It is stopped.");
+    () => stop(`/cycles/${item.cycle_id}/end`), "It is stopped.");
 }
 
 function nowCard(item) {
   return card("", h("h3", {}, h("a", { href: toVideo(item), "data-focus": item.cycle_id }, item.title)),
-    h("p", {}, h("span", { class: "busy", "aria-hidden": "true" }), plain(item.says)),
+    h("p", {}, h("span", { class: "busy", "aria-hidden": "true" }), item.says),
     h("p", { class: "soft" }, `Going on ${since(item.since)}.`),
-    !item.is_stopping && h("div", { class: "row" }, stopVideo(item)));
+    !item.is_stopping && h("div", { class: "row" }, item.preview_sha256 && h("a", { class: "button", href: toVideo(item), "data-focus": `see-${item.cycle_id}` }, "Look at the preview"), stopVideo(item)));
 }
 
 function plannedPost(item) {
@@ -295,21 +309,21 @@ function series(item, kind = "") {
       h("div", {}, h("label", { for: `every-${item.goal_id}` }, "How often?"), h("select", { id: `every-${item.goal_id}`, name: "every" }, oftenOptions(item.every))),
       h("div", {}, h("label", { for: `at-${item.goal_id}` }, "At what time?"), h("input", { id: `at-${item.goal_id}`, name: "at", type: "time", value: item.time || "" }))),
     h("div", { class: "row" }, h("button", { type: "submit" }, "Use this time")));
-  return card(kind, h("h3", {}, item.title), kind && h("p", {}, plain(item.says)),
-    h("p", kind ? { class: "soft" } : {}, state), !kind && h("p", { class: "soft" }, plain(item.says).replace(" It has no limit for a month.", "")),
+  return card(kind, h("h3", {}, item.title), kind && h("p", {}, item.says),
+    h("p", kind ? { class: "soft" } : {}, state), !kind && h("p", { class: "soft" }, item.says.replace(" It has no limit for a month.", "")),
     mayDo() && h("div", { class: "row" },
       item.is_stopped ? button("Start again", () => post(`${path}/start`), { told: "It starts videos again.", focus: `again-${item.goal_id}` })
         : item.is_paused ? button("Go on", () => post(`${path}/timetable/unpause`), { told: "It starts videos again.", focus: `again-${item.goal_id}` })
           : button("Pause", () => post(`${path}/timetable/pause`), { told: "It is paused.", focus: `again-${item.goal_id}` }),
       item.is_stopped ? thenAsk("Remove", `Remove “${item.title}”?`, "It is taken off this list. Its finished videos stay.", "Remove it", () => post(`${path}/timetable`, { every: null }), "It is removed.")
-        : thenAsk("Stop", `Stop “${item.title}”?`, "No more videos of it start, and one that is being made now stops. Finished videos stay.", "Stop it", () => post(`${path}/stop`), "It is stopped.")),
+        : thenAsk("Stop", `Stop “${item.title}”?`, "No more videos of it start, and one that is being made now stops. Finished videos stay.", "Stop it", () => stop(`${path}/stop`), "It is stopped.")),
     mayDo() && !item.is_stopped && h("details", { "data-focus": `when-${item.goal_id}` }, h("summary", {}, "Change the time"), form));
 }
 
 function postQuestion(item) {
   const id = `there-${item.post_id}`;
   const settle = (body) => post(`/posts/${item.post_id}/settle`, { asked_about: item.sent_at, ...body });
-  return card("asks", h("h3", {}, `Is “${item.title}” on ${inside(item.place)}?`), h("p", {}, plain(item.says)),
+  return card("asks", h("h3", {}, `Is “${item.title}” on ${inside(item.place)}?`), h("p", {}, item.says),
     mayDo() && h("form", { onsubmit: (event) => {
       event.preventDefault();
       act(event.submitter, () => settle({ there: true, address: event.target.address.value.trim() }), "Thank you.");
@@ -331,7 +345,7 @@ function tile(item) {
 
 function ended(item) {
   const [state, kind] = ENDED[item.state] || [item.state, ""];
-  return card("", h("h3", {}, h("a", { href: toVideo(item), "data-focus": item.cycle_id }, item.title)), h("p", {}, plain(item.says)),
+  return card("", h("h3", {}, h("a", { href: toVideo(item), "data-focus": item.cycle_id }, item.title)), h("p", {}, item.says),
     h("p", { class: "soft" }, h("span", { class: `tag ${kind === "good" ? "" : kind}` }, kind === "good" ? "Ended" : state), ` ${capital(at(item.at))}`));
 }
 
@@ -393,10 +407,9 @@ function player(item, sha256, picture, captions) {
 }
 
 async function drawVideo(cycleId, mine) {
-  const cycle = await get(`/cycles/${cycleId}`);
+  const cycle = await get(`/cycles/${cycleId}?commands=false`);
   const productionId = cycle.outputs.production_id;
-  const video = productionId ? await get(`/videos/${productionId}`) : null;
-  const posts = (home.done.concat(home.needs_you, home.planned).find((one) => one.cycle_id === cycleId) || {}).posts || [];
+  const video = productionId ? await get(`/videos/${productionId}?commands=false`) : null;
   if (mine !== round) return;
   latest = video;
   const all = [...home.needs_you, ...home.now, ...home.planned, ...home.done];
@@ -404,8 +417,8 @@ async function drawVideo(cycleId, mine) {
   const title = (video && (video.headline || video.topic)) || item.title || "A video";
   const about = { ...item, cycle_id: cycleId, title, production_id: productionId };
   const isOpen = ["running", "waiting", "held"].includes(cycle.state);
-  const says = plain(item.says || (cycle.timeline.at(-1) || {}).summary);
-  const one = $("one"), file = video && video.file;
+  const says = item.says || (cycle.timeline.at(-1) || {}).summary;
+  const one = $("one"), file = video && video.file, posts = video ? video.posts : [];
 
   fill(box(one, "head"), [title], () => [back(), h("h1", { tabindex: "-1" }, title)]);
   document.title = `${title} · Salience`;
@@ -422,17 +435,20 @@ async function drawVideo(cycleId, mine) {
   });
 
   fill(box(one, "file"), [file && [file.file_sha256, file.is_ready, file.is_current, file.why_not, file.notes, file.credits], posts, mayDo()], () => file ? drawFile(about, video, file, posts) : []);
+  const preview = isOpen && video && !(file && file.is_current) && video.preview_sha256;
+  fill(box(one, "preview"), [preview], () => preview ? section("Preview, not checked yet",
+    h("div", { class: "watch" }, player(about, preview), h("p", {}, "This is how far the video is. It is small, nobody has checked it, and a drawing stands for each shot that is not there yet. What is not good can be changed below already."))) : []);
   fill(box(one, "clips"), [video && video.may_be_taken], () => video && video.may_be_taken.length ? section("Only you can judge these",
     h("p", { class: "soft" }, "Nobody could tell whether something in these clips would hurt or shock people. Look at them before you use one."),
     h("ol", { class: "numbered" }, video.may_be_taken.map((clip) => h("li", {}, h("span", { class: "number" }, clip.shot),
-      card("shot", h("div", {}, h("p", {}, link(clip.page_url, clip.title)), h("p", { class: "soft" }, plain(clip.why)),
+      card("shot", h("div", {}, h("p", {}, link(clip.page_url, clip.title)), h("p", { class: "soft" }, clip.why),
         mayDo() && h("div", { class: "row" }, button("Use this clip", () => change({ kind: "choose_take", take_id: clip.take_id }), { told: "It is used.", focus: clip.take_id }))),
       clip.file_sha256 && piece(about, clip)))))) : []);
   drawParts(box(one, "lines"), "What is said", video, about, video ? video.lines : [], lineCard);
   drawParts(box(one, "shots"), "What is seen", video, about, video ? video.shots : [], shotCard);
   fill(box(one, "facts"), video && video.facts, () => video && video.facts.length ? section("The facts it rests on", factList(video.facts)) : []);
   fill(box(one, "happened"), [cycle.timeline.length, day(home.now_at)], () => h("details", { "data-focus": "happened" }, h("summary", {}, "What has happened so far"),
-    h("ol", { class: "happened card" }, [...cycle.timeline].reverse().map((line) => h("li", {}, h("time", { datetime: line.at }, `${capital(day(line.at))} ${clock(new Date(line.at))}`), h("span", {}, plain(line.summary)))))));
+    h("ol", { class: "happened card" }, cycle.timeline.filter((line) => line.summary).reverse().map((line) => h("li", {}, h("time", { datetime: line.at }, `${capital(day(line.at))} ${clock(new Date(line.at))}`), h("span", {}, line.summary))))));
 }
 
 function drawFile(about, video, file, posts) {
@@ -446,7 +462,7 @@ function drawFile(about, video, file, posts) {
   return h("div", { class: `watch ${isWide ? "wide" : ""}` }, player(about, file.file_sha256, file.picture_sha256, file.has_captions), h("div", { class: "list" },
     h("p", {}, !file.is_current ? h("span", { class: "tag" }, "You changed the video since. A new one is made.")
       : file.is_ready ? h("span", { class: "tag good" }, "Ready") : h("span", { class: "tag bad" }, "Not ready"), ` ${Math.round(file.seconds)} seconds, made ${at(file.made_at)}`),
-    unsure.length > 0 && h("div", { class: "card" }, h("h3", {}, "What is not certain"), h("ul", { class: "facts" }, unsure.map((one) => h("li", {}, plain(one).replace("The video is not ready. ", ""))))),
+    unsure.length > 0 && h("div", { class: "card" }, h("h3", {}, "What is not certain"), h("ul", { class: "facts" }, unsure.map((one) => h("li", {}, one)))),
     posts.filter((one) => one.state === "live").map((one) => h("div", { class: "card", "data-says": true }, h("p", {}, "It is on ", link(one.address, inside(one.place)), "."),
       mayDo() && h("div", { class: "row" }, thenAsk("Take it down", `Take it down from ${inside(one.place)}?`, "Nobody can see it there any more. The video stays here.", "Take it down", () => post(`/posts/${one.post_id}/take-down`), "It is being taken down.")))),
     mayDo() && !file.is_ready && file.is_current && h("details", { "data-focus": "accept" }, h("summary", {}, "I looked at it, and it is good as it is"), accept),
@@ -469,9 +485,9 @@ function changePart(kind, id, seen, one) {
 
 // Each line and shot is a box of its own, so that what somebody types into one stays while the others change.
 function drawParts(where, title, video, about, parts, draw) {
-  if (!parts.length) { if (!isInUse(where)) { where.replaceChildren(); delete where.dataset.count; } return; }
+  if (!parts.length) { if (drawAnew || !isInUse(where)) { where.replaceChildren(); delete where.dataset.count; } return; }
   if (where.dataset.count !== String(parts.length)) {
-    if (isInUse(where)) return;
+    if (!drawAnew && isInUse(where)) return;
     where.replaceChildren(...section(title, h("ol", { class: "numbered" }, parts.map((part) => h("li", {}, h("span", { class: "number", "aria-hidden": "true" }, part.number), h("div", {}))))));
     where.dataset.count = parts.length;
   }
@@ -492,10 +508,10 @@ function wish(id, label, value, most, text, send, hint) {
 
 function lineCard(line, video) {
   const seen = { part: line };
-  const said = video.doing.match(new RegExp(`Line ${line.number} cannot be said [\\s\\S]*? confirm-words VIDEO ${line.number}”\\.`));
+  const said = line.objection;
   return card(said ? "asks" : "", h("p", {}, line.text),
-    said && [h("p", { class: "wrong" }, plain(said[0])), mayDo() && h("div", { class: "row" }, button("I answer for these words",
-      () => change({ kind: "confirm_words", line_id: line.line_id, text: line.text, objection: said[0] }), { told: "You answer for these words.", focus: `words-${line.line_id}` }))],
+    said && [h("p", { class: "wrong" }, line.against), mayDo() && h("div", { class: "row" }, button("I answer for these words",
+      () => change({ kind: "confirm_words", line_id: line.line_id, text: line.text, objection: said }), { told: "You answer for these words.", focus: `words-${line.line_id}` }))],
     mayDo() && h("details", { "data-focus": `line-${line.line_id}` }, h("summary", {}, "Change this line"),
       wish(`line-${line.line_id}`, "What should be said instead?", line.text, 600, "Use these words", (text) => changePart("lines", "line_id", seen, { kind: "set_line", line_id: line.line_id, text }),
         "Say only what the facts below say. Otherwise you are asked whether you answer for it.")));
@@ -519,13 +535,13 @@ function shotCard(shot, video, about) {
 }
 
 const factList = (facts) => h("ul", { class: "facts card" }, facts.map((fact) => h("li", {}, h("p", {}, fact.text),
-  h("p", { class: "soft" }, plain(fact.says), " ", fact.address && link(fact.address), fact.lines && ` Said in line ${fact.lines.join(" and ")}.`),
+  h("p", { class: "soft" }, fact.says, " ", fact.address && link(fact.address), fact.lines && ` Said in line ${fact.lines.join(" and ")}.`),
   fact.may_be_said === false && h("p", { class: "wrong" }, "This may not be said any more. Change its line."))));
 
 // --- One question
 
 async function drawAsk(approvalId, mine) {
-  const asked = await get(`/approvals/${approvalId}`);
+  const asked = await get(`/approvals/${approvalId}?commands=false`);
   if (mine !== round) return;
   const one = $("one");
   const item = [...home.needs_you, ...home.done, ...home.now].find((each) => each.cycle_id === asked.cycle_id) || {};
@@ -537,7 +553,7 @@ async function drawAsk(approvalId, mine) {
   fill(box(one, "open"), [isOpen, asked.status], () => isOpen ? [] : h("div", { class: "card" }, h("p", {}, {
     approved: "This was answered with yes.", rejected: "This was answered with no.", expired: "The time for this answer is over. Go back and press “Go on” to be asked again.",
     cancelled: "This question does not count any more, because something changed. Go back to see what is asked now." }[asked.status]),
-  asked.reason && isAnswered(asked) && h("p", { class: "soft" }, plain(asked.reason))));
+  asked.reason && isAnswered(asked) && h("p", { class: "soft" }, asked.reason)));
   fill(box(one, "advice"), asked.advice, () => asked.advice.map((said) => h("div", { class: "card" }, h("p", {}, h("strong", {}, `${said.by.replace(/^ai:/, "The agent “")}” advises ${said.action === "approve" ? "yes" : "no"}: `), said.reason),
     h("p", { class: "soft" }, "This is only advice. You decide."))));
   const what = box(one, "what");
@@ -554,7 +570,7 @@ function askFacts(subject) {
   const disputed = subject.disputed || [];
   return [h("p", {}, "The video says only what is ticked here. Take the tick away from what is wrong; it is then never used again."),
     h("div", { class: "card facts" }, subject.claims.map((claim) => h("label", { class: "claim" }, h("input", { type: "checkbox", checked: true, value: claim.claim_id, name: "keep" }),
-      h("span", {}, claim.text, h("br"), h("span", { class: "soft" }, plain(claim.sources_say || count(claim.supporting, "source says this.", "sources say this.")), " ", claim.address && link(claim.address)))))),
+      h("span", {}, claim.text, h("br"), h("span", { class: "soft" }, claim.sources_say || count(claim.supporting, "source says this.", "sources say this."), " ", claim.address && link(claim.address)))))),
     disputed.length > 0 && section("Left out, because sources disagree", h("ul", { class: "facts card" }, disputed.map((claim) => h("li", {}, h("p", {}, claim.text), h("p", { class: "soft" }, `${claim.said_by} says this. `, claim.contradicted_by.map((other) => [`${other.publisher} says: “${other.words}” `, link(other.address), " "]))))))];
 }
 
@@ -577,12 +593,12 @@ function askPosts(about, subject) {
     subject.posts.map((one) => h("article", { class: "card" }, h("h2", {}, `On ${inside(one.name)}`), one.title && h("h3", {}, one.title), h("p", { class: "post" }, one.text),
       h("p", { class: "soft" }, `${one.outside ? `Posted as ${one.account}. ${PLACE_SEES[one.who_can_see]}.` : "Only people on this computer can see it."} ${one.send_at}`),
       one.outside && h("p", {}, h("strong", {}, "It leaves this computer.")))),
-    subject.already_there.length > 0 && h("div", { class: "card" }, h("h3", {}, "It is there already"), subject.already_there.map((one) => h("p", {}, plain(one)))),
+    subject.already_there.length > 0 && h("div", { class: "card" }, h("h3", {}, "It is there already"), subject.already_there.map((one) => h("p", {}, one))),
     notes(subject.notes)));
 }
 
-const askOther = (asked) => h("div", { class: "card" }, h("p", {}, plain(asked.summary)), h("p", {}, asked.subject.cycle_limit_micros ? `It may cost up to ${money(asked.subject.cycle_limit_micros)}.` : "It costs nothing."));
-const notes = (all) => all.length > 0 && h("div", { class: "card" }, h("h3", {}, "What you should know"), h("ul", { class: "facts" }, all.map((one) => h("li", {}, plain(one)))));
+const askOther = (asked) => h("div", { class: "card" }, h("p", {}, asked.summary), h("p", {}, asked.subject.cycle_limit_micros ? `It may cost up to ${money(asked.subject.cycle_limit_micros)}.` : "It costs nothing."));
+const notes = (all) => all.length > 0 && h("div", { class: "card" }, h("h3", {}, "What you should know"), h("ul", { class: "facts" }, all.map((one) => h("li", {}, one))));
 
 function answerForm(asked) {
   const YES = { evidence: "Yes, use these facts", create: "Yes, make it", publish: "Yes, post it" };
@@ -609,6 +625,8 @@ function answerForm(asked) {
 let where = null;
 
 function showGate(says) {
+  home = null;
+  localStorage.removeItem(KEY);
   $("gate").hidden = false;
   $("home").hidden = $("one").hidden = $("stop-all").hidden = true;
   $("says").textContent = "";
@@ -640,11 +658,13 @@ async function draw() {
     drawHome();
     if (where === null || !$("then").options.length) await drawChoices();
   }
-  if (mine === round) where = location.hash;
+  if (mine === round) { where = location.hash; drawAnew = false; }
 }
 
 async function refresh() {
   clearTimeout(timer);
+  // Whoever is signed in can stop everything, also while nothing else can be shown.
+  if (!home) $("stop-all").hidden = !localStorage.getItem(KEY);
   try {
     await draw();
   } catch (error) {
@@ -669,9 +689,12 @@ function signIn() {
   const code = location.hash.slice(6);
   history.replaceState(null, "", "/");
   // A code that is used up does no harm in a browser that is signed in already.
-  ask("POST", "/session", { code }).catch((error) => get("/home?done=0").catch(() => { showGate(error.message); throw error; })).then(refresh, () => {});
+  ask("POST", "/session", { code })
+    .then((opened) => localStorage.setItem(KEY, opened.key))
+    .catch((error) => { if (!localStorage.getItem(KEY)) { showGate(error.message); throw error; } })
+    .then(refresh, () => {});
   return true;
 }
 
 drawForm();
-signIn() || refresh();
+signIn() || (localStorage.getItem(KEY) ? refresh() : showGate(""));
