@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Local fixture stack without Docker: PostgreSQL 17, Temporal dev server, mock provider,
-# worker and API, all on loopback. Usage: dev-local-stack.sh up|down|status|studio [STATE_DIR]
+# worker and API, all on loopback. Usage: dev-local-stack.sh up|down|status|missing|studio [STATE_DIR]
+# "missing" prints the parts that do not run, one on each line. service.sh keeps the stack running with it.
 # Optional env: PG_BIN, PG_PORT (55432), TEMPORAL_PORT (7233), MOCK_PORT (8081), API_PORT (8000).
 # Live research also needs RELEVANCE_JUDGE_COMMAND, and CLAIM_JUDGE_COMMAND to compare claims with other sources; when
 # one is empty, up builds this Mac's own. With its own claim check it also reads articles, unless
@@ -51,7 +52,7 @@ DB_URL_BASE="postgresql+asyncpg://salience:$PG_PASSWORD@127.0.0.1:$PG_PORT"
 
 export LC_ALL=en_US.UTF-8
 
-usage() { echo "usage: $0 up|down|status|studio [STATE_DIR]" >&2; exit 2; }
+usage() { echo "usage: $0 up|down|status|missing|studio [STATE_DIR]" >&2; exit 2; }
 
 port_busy() { lsof -nP -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1; }
 
@@ -96,6 +97,22 @@ drop_stale() {  # name: forget a pid file whose process is gone or not ours; nev
 
 pg_running() { [ -f "$PGDATA/postmaster.pid" ] && "$PG_BIN/pg_isready" -q -h 127.0.0.1 -p "$PG_PORT"; }
 
+pg_pid() {  # the pid that PostgreSQL left in its folder, when that is still PostgreSQL on this folder
+  local pid
+  pid="$(sed -n 1p "$PGDATA/postmaster.pid" 2>/dev/null)" || return 1
+  case "$pid" in '' | *[!0-9]*) return 1 ;; esac
+  ps -ww -o command= -p "$pid" 2>/dev/null | grep -qF -- "-D $PGDATA" || return 1
+  echo "$pid"
+}
+
+drop_stale_postgres() {  # after a power cut the pid may be another program's, and PostgreSQL would not start for that
+  if [ -f "$PGDATA/postmaster.pid" ] && ! pg_pid >/dev/null \
+    && kill -0 "$(sed -n 1p "$PGDATA/postmaster.pid")" 2>/dev/null; then
+    echo "postgres: stale pid file (now another program); removed it and sent no signal"
+    rm -f "$PGDATA/postmaster.pid"
+  fi
+}
+
 psql_as_salience() {  # psql args...
   PGPASSWORD="$PG_PASSWORD" "$PG_BIN/psql" -h 127.0.0.1 -p "$PG_PORT" -U salience "$@"
 }
@@ -123,7 +140,8 @@ wait_for() {  # description timeout_seconds command...
 start_proc() {  # name command...
   local name="$1" pid
   shift
-  nohup "$@" >"$LOGS/$name.log" 2>&1 &
+  # Added to, so that a restart keeps what the last one said, and service.sh can empty a file that is in use.
+  nohup "$@" >>"$LOGS/$name.log" 2>&1 &
   pid=$!
   printf '%s\n%s\n' "$pid" "$(proc_start "$pid")" >"$PIDS/$name.pid"
 }
@@ -451,6 +469,7 @@ up() {
   if pg_running; then
     echo "postgres already running"
   else
+    drop_stale_postgres
     refuse_if_foreign postgres "$PG_PORT"
     if [ ! -f "$PGDATA/PG_VERSION" ]; then
       local pwfile
@@ -555,7 +574,7 @@ down() {
   rm -f "$WORKER_RESEARCH" "$WORKER_STUDIO" "$API_STUDIO" "$API_PLACES"
   stop_proc mock
   stop_proc temporal
-  if [ -f "$PGDATA/postmaster.pid" ]; then
+  if pg_pid >/dev/null; then
     "$PG_BIN/pg_ctl" -D "$PGDATA" -m fast -w stop >/dev/null 2>&1 || true
     echo "stopped postgres"
   fi
@@ -580,10 +599,19 @@ status() {
   if owned_pid api >/dev/null; then places_line; fi
 }
 
+missing() {
+  local name
+  pg_running || echo postgres
+  for name in temporal mock worker api; do
+    owned_pid "$name" >/dev/null || echo "$name"
+  done
+}
+
 case "$CMD" in
   up) up ;;
   down) down ;;
   status) status ;;
+  missing) missing ;;
   studio)
     prepare_studio
     studio_line "$STUDIO_TOOLS" "$STUDIO_WHY_NOT"

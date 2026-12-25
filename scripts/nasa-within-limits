@@ -1,0 +1,75 @@
+#!/bin/sh
+"exec" "$(dirname "$0")/../.venv/bin/python" "$0" "$@"
+"""NASA's footage as a program, within the owner's limits for downloads: 40 clips, 150 MB each, 1 GB in all.
+
+Every file is counted in the private folder's ledger, and a film that is there already is not fetched again.
+"""
+import asyncio, fcntl, json, os, shutil, sys, time
+from datetime import UTC, datetime
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from pydantic import TypeAdapter
+from salience.studio.contracts import Job, MadeFile, Option, Order
+from salience.studio.tools.nasa import NasaFootage
+CLIPS = Path.home() / ".local/share/salience/dev/real-clips"; LEDGER = CLIPS / "ledger.json"
+MOST_CLIPS, MOST_BYTES, ONE = 40, 1_000_000_000, 150_000_000
+
+def dump(model): return model.model_dump(mode="json")
+
+async def start(tool, order, option, key, out):
+    # One download at a time over all programs, so that two never pass the limit together.
+    with open(CLIPS / ".lock", "w") as lock:
+        await asyncio.to_thread(fcntl.flock, lock, fcntl.LOCK_EX)
+        book = json.loads(LEDGER.read_text()); clips = book["clips"]
+        page = option.source.page_url if option.source else None
+        for one in clips:
+            have = [Path(f) for f in one.get("files") or []]
+            if page and one["state"] == "done" and one.get("page") == page and have and all(f.is_file() for f in have):
+                made = []
+                for f in have:
+                    shutil.copy(f, out / f.name); made.append(MadeFile(path=out / f.name, media_type="video/mp4"))
+                return Job(job_id=key, state="done", files=tuple(made))
+        known = [f.get("bytes") for f in option.settings.get("files") or [] if f.get("bytes_known")]
+        size = max(known) if known else ONE
+        if len(clips) >= MOST_CLIPS or size > ONE or sum(c["bytes"] for c in clips) + size > MOST_BYTES:
+            return Job(job_id=key, state="failed", reason="The owner's limit for downloads is reached.", again="never")
+        began = time.time(); job = await tool.start(order, option, key, out)
+        folder = f"{len(clips) + 1:02}-nasa-proof"; files = []
+        for one in job.files:
+            (CLIPS / folder).mkdir(exist_ok=True); shutil.copy(one.path, CLIPS / folder / one.path.name)
+            files.append(str(CLIPS / folder / one.path.name))
+        clips.append({"folder": folder, "wanted": order.wanted, "state": job.state, "why": job.reason, "files": files,
+            "bytes": sum(Path(f).stat().st_size for f in files), "title": option.source.title, "author": option.source.author,
+            "licence": option.source.licence, "page": page, "seconds": round(time.time() - began, 1), "seconds_are": "of the download",
+            "run": "proof", "at": datetime.now(UTC).isoformat()})
+        half = LEDGER.with_suffix(".half"); half.write_text(json.dumps(book, indent=1, ensure_ascii=False)); os.replace(half, LEDGER)
+        return job
+
+async def main():
+    call, asked, tool = sys.argv[1], json.load(sys.stdin), NasaFootage({})
+    try:
+        if call == "card": answer = dump(tool.card)
+        elif call == "check": answer = {"why_not": await tool.check()}
+        elif call == "cancel": answer = dump(await tool.cancel(asked["job_id"]))
+        elif call == "look":
+            # Only a start may fetch, since only it counts. A whole file that is there is given.
+            here = [f for f in Path(asked["out_dir"]).glob("clip-*.mp4") if f.stat().st_size]
+            job = (Job(job_id=asked["job_id"], state="done", files=tuple(MadeFile(path=f, media_type="video/mp4") for f in here))
+                   if here else Job(job_id=asked["job_id"], state="failed", reason="This file has not been fetched yet.", again="now"))
+            answer = dump(job)
+        else:
+            order, out = TypeAdapter(Order).validate_python(asked["order"]), Path(asked["out_dir"])
+            left = MOST_BYTES - sum(c["bytes"] for c in json.loads(LEDGER.read_text())["clips"])
+            if call == "plan" and left < 20_000_000:
+                # Hardly any film is that small, and those that are here are looked through before any tool is asked.
+                answer = {"options": [], "why_not": "The owner's limit for downloads is used up."}
+            elif call == "plan":
+                plan = await tool.plan(order, out)
+                # What is here already comes first, since it costs the owner no download.
+                here = {c.get("page") for c in json.loads(LEDGER.read_text())["clips"] if c["state"] == "done"}
+                plan = plan.model_copy(update={"options": tuple(sorted(plan.options, key=lambda o: o.source.page_url not in here))})
+                answer = dump(plan)
+            else: answer = dump(await start(tool, order, Option.model_validate(asked["option"]), asked["key"], out))
+    finally: await tool.aclose()
+    print(json.dumps(answer))
+asyncio.run(main())
