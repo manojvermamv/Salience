@@ -89,7 +89,7 @@ async def shoot(step: Step, shot_id: str) -> Take:
     laid = _laid(video, await step.takes())
     shot = next(one for one in video.shots if one.shot_id == shot_id)
     seconds, part = seconds_of(laid), shot_part(shot_id)
-    if video.intent.allow_still_fallback:
+    if _has_something_else(step, video):
         step.footage_ends = time.monotonic() + _SEARCH_SECONDS
     crew = _Crew(step, video, shot, seconds)
 
@@ -265,6 +265,13 @@ def _searches(step: Step, video: Production) -> bool:
     """Whether any allowed tool looks for footage. The others have no use for search words."""
     origins = {tool.card.tool_id: tool.card.origin for tool in step.bench.toolbox.with_ability("shot")}
     return any(origins.get(tool_id) == "recorded" for tool_id in allowed_tools(step, video, "shot"))
+
+
+def _has_something_else(step: Step, video: Production) -> bool:
+    """Whether a free picture or graphic can be shown where no footage is found."""
+    cards = {tool.card.tool_id: tool.card for tool in step.bench.toolbox.with_ability("shot")}
+    allowed = [cards[one] for one in allowed_tools(step, video, "shot") if one in cards]
+    return any(card.free and card.origin in ("picture", "graphic") for card in allowed)
 
 
 class _Crew:

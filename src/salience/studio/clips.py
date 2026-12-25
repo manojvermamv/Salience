@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -157,7 +158,7 @@ _CREDIT_FROM = 0.8  # of a picture's height; below that its own credit stands
 async def _still(
     step: Step, video: Production, take: Take, path: Path, folder: Path, *, is_graphic: bool
 ) -> Verdict:
-    """A picture that moves gently, looked at once as it is shown, or a graphic, whose words come from checked claims
+    """A picture that moves gently, looked at as it is shown, or a graphic, whose words come from checked claims
     and in which there is nothing for an eye."""
     order, clip = take.order, await facts(step.media, path)
     assert order.ability == "shot"
@@ -172,7 +173,14 @@ async def _still(
         return Verdict(True, seconds=clip.seconds, checks=tuple(checks))
     part = (0, 0, clip.width, 2 * round(clip.height * _CREDIT_FROM / 2))
     (shown,) = await pictures(step.media, path, [clip.seconds / 2], folder, part=part)
-    seen = (await look_at(step, video, shown, order.wanted, folder)).seen
+    whole_folder = folder / "whole"
+    whole_folder.mkdir(mode=0o700)
+    (whole,) = await pictures(step.media, path, [clip.seconds / 2], whole_folder)
+    # Our own credit is no lettering of somebody else, but harm may be anywhere, also behind the credit.
+    look, look_at_whole = await asyncio.gather(
+        look_at(step, video, shown, order.wanted, folder), look_at(step, video, whole, order.wanted, whole_folder)
+    )
+    seen = look.seen
     status = "pass" if seen.shows_it else "fail" if seen.judged else "not_checked"
     told = "It is a still picture that shows it."
     if not seen.shows_it:
@@ -180,7 +188,7 @@ async def _still(
     shows = Check.model_validate({"name": "shows_what_was_asked", "status": status, "says": told, "by": "eye"})
     lettering = overlay_check(Proof((), None, seen.overlay))
     is_lettered = lettering.status == "fail"
-    found = verdict_of([shows, harm_check([seen]), *([lettering] if is_lettered else [])], told=[] if is_lettered else [lettering])
+    found = verdict_of([shows, harm_check([seen, look_at_whole.seen]), *([lettering] if is_lettered else [])], told=[] if is_lettered else [lettering])
     return replace(found, seconds=clip.seconds, checks=(*found.checks, looked_at_by(step, video)))
 
 

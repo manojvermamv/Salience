@@ -125,7 +125,6 @@ class GraphicWords(_Model):
 
     text: str = Field(min_length=1, max_length=600)
     source: str = Field(default="", max_length=200)  # who says it and when, as the line says it
-    figure: str = Field(default="", max_length=40)  # a number in the text that deserves to be large
 
 
 class ShotOrder(_Model):

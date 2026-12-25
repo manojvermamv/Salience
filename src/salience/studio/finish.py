@@ -255,7 +255,7 @@ async def preview(step: Step) -> str | None:
             raise Trouble(f"The preview could not be put together. {error}") from None
         sha256 = await step.bench.files.keep(out)
     await step.video()  # raises when somebody changed it meanwhile, and then this shows what nobody wants any more
-    await step.store.keep_preview(step.production_id, sha256)
+    await step.store.keep_preview(step.production_id, video.revision, sha256)
     return sha256
 
 

@@ -337,7 +337,7 @@ def test_a_preview_can_be_seen_while_the_video_is_made(house: House, tmp_path: P
 
     async def preview() -> str:
         sha = await house.env.files.keep(path)
-        await house.env.videos.keep_preview(production_id, sha)
+        await house.env.videos.keep_preview(production_id, (await house.env.videos.get(production_id)).revision, sha)
         return sha
 
     sha = asyncio.run(preview())

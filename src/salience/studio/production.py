@@ -248,7 +248,8 @@ def recipe(production: Production, part: str) -> str:
             "style": intent.visual_style,
         }
         if wanted.is_graphic:  # only then, so that takes from before there were graphics still count
-            decides["words"] = words_over(production, wanted.shot_id).model_dump(mode="json")
+            words = words_over(production, wanted.shot_id)
+            decides["words"] = words.model_dump(mode="json") if words else None
     elif isinstance(wanted, Line):
         speaker = cast.get(wanted.speaker)
         decides = {
@@ -264,14 +265,17 @@ def recipe(production: Production, part: str) -> str:
     return hashlib.sha256(json.dumps(decides, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
-def words_over(production: Production, shot_id: str) -> GraphicWords:
-    """The line that is heard over a shot, as a graphic shows it: whole, with who says it apart."""
+def words_over(production: Production, shot_id: str) -> GraphicWords | None:
+    """The line that is heard over a shot, as a graphic shows it: whole, with who says it apart. Before the first line it
+    is that one. None where nothing is said: the topic is in nobody's checked words, so no graphic shows it."""
     line: Line | None = None
+    is_past = False
     for shot in production.shots:
         line = next((one for one in production.lines if one.shot_id == shot.shot_id), line)
-        if shot.shot_id == shot_id:
-            break
-    return words_of(line.text) if line is not None else GraphicWords(text=production.headline or production.topic)
+        is_past = is_past or shot.shot_id == shot_id
+        if is_past and line is not None:
+            return words_of(line.text)
+    return GraphicWords(text=production.headline) if production.headline else None
 
 
 def words_of(line: str) -> GraphicWords:
@@ -280,10 +284,7 @@ def words_of(line: str) -> GraphicWords:
         if (found := pattern.match(said)) is not None:
             source, said = found["source"].strip(), found["rest"].strip()
             break
-    figure = _FIGURE.search(said)
-    return GraphicWords(
-        text=said[:1].upper() + said[1:], source=source[:200], figure=" ".join(figure[0].split())[:40] if figure else ""
-    )
+    return GraphicWords(text=said[:1].upper() + said[1:], source=source[:200])
 
 
 # "According to CIO in May 2026: ..." and "CIO reported this in May 2026. ...", as code writes them in every language of a
@@ -293,10 +294,6 @@ _FRONTS = (
     re.compile(rf"(?P<source>(?i:{_BY}) [^:]{{2,110}}?): (?P<rest>.+)", re.DOTALL),
     re.compile(rf"(?P<source>(?i:{_BY}) [^,:]{{2,80}}), (?P<rest>.+)", re.DOTALL),
     re.compile(r"(?P<source>.{3,100}? reported this[^.]{0,40})\. (?P<rest>.+)", re.DOTALL),
-)
-_FIGURE = re.compile(
-    r"(?:[$€£]\s?\d[\d.,]*\d|[$€£]\s?\d|\d[\d.,]*\d|\d)(?:\s?%| percent| per cent| million| billion| trillion)"
-    r"(?: (?:dollars|euros|pounds|people|users))?|[$€£]\s?\d[\d.,]*\d"
 )
 
 
@@ -418,19 +415,17 @@ def is_unchanged(one: Production, other: Production) -> bool:
 def current_take(production: Production, part: str, takes: Sequence[Take], *, at_least: float = 0) -> Take | None:
     """The take that counts for a part now, or None when it has to be made.
 
-    A chosen take always counts, even one shorter than `at_least` seconds. Otherwise it is the last claimed of the
-    ready takes with today's recipe that are long enough. So a job that ends late never takes the place of a newer one.
+    A chosen take counts, even one shorter than `at_least` seconds, unless it is a graphic or a picture that is no longer
+    right. Otherwise it is the last claimed of the ready takes with today's recipe that are long enough. So a job that
+    ends late never takes the place of a newer one.
     """
     mine = [take for take in takes if take.part == part]
     chosen = _find(production, part).chosen
     if chosen is not None:
-        return next((take for take in mine if take.take_id == chosen), None)
+        one = next((take for take in mine if take.take_id == chosen), None)
+        if one is None or is_right_still(production, one):
+            return one
     wanted = recipe(production, part)
-
-    def says_so_still(take: Take) -> bool:
-        # A graphic that stands in for a picture shows what was said over the shot when it was made.
-        order, is_graphic = take.order, take.option.settings.get("graphic") is True
-        return not is_graphic or order.ability != "shot" or order.words == words_over(production, part.partition(":")[2])
 
     return max(
         (
@@ -439,11 +434,22 @@ def current_take(production: Production, part: str, takes: Sequence[Take], *, at
             if take.state == "ready"
             and take.recipe == wanted
             and (take.seconds is None or take.seconds >= at_least)
-            and says_so_still(take)
+            and is_right_still(production, take)
         ),
         key=lambda take: (take.made_at, take.try_number),
         default=None,
     )
+
+
+def is_right_still(production: Production, take: Take) -> bool:
+    """Whether a graphic shows what is said over its shot now, and whether it or a picture has the video's shape. Their
+    words and credits would be cut off in another one. Any other take is no question of that."""
+    order, settings = take.order, take.option.settings
+    is_graphic = settings.get("graphic") is True
+    if order.ability != "shot" or not (is_graphic or settings.get("credit")):
+        return True
+    says_so = not is_graphic or order.words == words_over(production, take.part.partition(":")[2])
+    return says_so and order.aspect == production.settings.aspect
 
 
 def is_only_doubtful(take: Take) -> bool:
@@ -879,6 +885,8 @@ def _with_choice(production: Production, take: Take, takes: Sequence[Take]) -> P
     except KeyError:
         raise ChangeRefused("That take is for something that is no longer part of the video.") from None
     if isinstance(part, Shot):
+        if not is_right_still(production, take):
+            raise ChangeRefused("That take has other words or another shape than the video now, so it cannot be chosen.")
         _refuse_what_is_shown(production, take, takes)
         return _with_shot(production, _unlocked(production, part).model_copy(update={"chosen": take.take_id}))
     if isinstance(part, Line):

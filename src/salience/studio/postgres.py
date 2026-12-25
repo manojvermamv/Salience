@@ -611,16 +611,14 @@ class PostgresStudioStore(_OneByOne, TakeSteps):
         ).fetchone()
         return dict(_required(row)["given_up"] or {})
 
-    async def keep_preview(self, production_id: str, file_sha256: str) -> None:
+    async def keep_preview(self, production_id: str, revision: int, file_sha256: str) -> None:
         def work(connection: Conn) -> None:
-            written = _lookup(
+            _lookup(
                 connection,
                 production_id,
-                "UPDATE base_productions SET document = document || %s WHERE id = %s",
-                (Jsonb({_PREVIEW: file_sha256}), production_id),
+                "UPDATE base_productions SET document = document || %s WHERE id = %s AND revision = %s",
+                (Jsonb({_PREVIEW: file_sha256}), production_id, revision),
             )
-            if written.rowcount == 0:
-                raise NotFound(production_id)
 
         await self._run(work)
 

@@ -180,9 +180,9 @@ class StudioStore(Protocol):
         """The parts that were given up in this run."""
         ...
 
-    async def keep_preview(self, production_id: str, file_sha256: str) -> None:
-        """Note which file is the first look at the video as it is wanted now. This makes no revision, and every change
-        of what is wanted forgets it."""
+    async def keep_preview(self, production_id: str, revision: int, file_sha256: str) -> None:
+        """Note which file is the first look at this revision of the video. This makes no revision, every change of what
+        is wanted forgets it, and nothing is noted when there was one meanwhile."""
         ...
 
     async def preview(self, production_id: str) -> str | None:
@@ -638,8 +638,9 @@ class InMemoryStudioStore(TakeSteps):
         self._get(production_id)
         return frozenset(self._given_up.get((production_id, run_job_id), ()))
 
-    async def keep_preview(self, production_id: str, file_sha256: str) -> None:
-        self._previews[production_id] = (self._get(production_id).revision, file_sha256)
+    async def keep_preview(self, production_id: str, revision: int, file_sha256: str) -> None:
+        if self._get(production_id).revision == revision:
+            self._previews[production_id] = (revision, file_sha256)
 
     async def preview(self, production_id: str) -> str | None:
         revision, file_sha256 = self._previews.get(production_id, (0, None))
