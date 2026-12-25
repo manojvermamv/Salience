@@ -201,6 +201,7 @@ def test_what_is_allowed_ahead_is_used_shown_and_taken_back(studio: Here) -> Non
     (shown,) = studio.do("allowed", goal_id)
     assert shown["used"] == 1
     assert studio.do("take-back", shown["permission_id"])["stands"] is False
+    studio.env.find_more()
     assert studio.client.start_cycle(goal_id).state == "waiting"
     assert studio.do("record", "check", "--workspace-id", WS)["fits"]
 
