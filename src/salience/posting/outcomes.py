@@ -69,7 +69,7 @@ def held(row: Row, reason: str) -> Written:
 
 def held_as_late(row: Row, name: str) -> Written:
     return held(
-        row, f"The planned time for {name} passed more than 2 hours ago, so the video was not sent. {NEW_TIME}"
+        row, f"The planned time for {name} passed more than 2 hours ago, so the {row.post.called} was not sent. {NEW_TIME}"
     )
 
 
@@ -107,7 +107,7 @@ def waiting(row: Row, name: str, now: datetime, obstacle: Obstacle) -> Written:
 
 def tried_again(row: Row, name: str, now: datetime, standing: Standing) -> Written:
     """The place refused the post for now."""
-    reason = plain(standing.reason or f"{name} refused the video.")
+    reason = plain(standing.reason or f"{name} refused the {row.post.called}.")
     if row.tries > len(TRY_AGAIN_AFTER):
         return refused(row, reason)
     if row.state == "delivered":
@@ -119,7 +119,7 @@ def tried_again(row: Row, name: str, now: datetime, standing: Standing) -> Writt
 
 def _planned_again(row: Row, reason: str, at: datetime, notice: Notice | None = None) -> Written:
     if too_late(row, at):
-        sentence = "The next try would come more than 2 hours after the planned time, so the video was not sent."
+        sentence = f"The next try would come more than 2 hours after the planned time, so the {row.post.called} was not sent."
         return held(row, f"{reason} {sentence} {NEW_TIME}")
     return replace(row, state="planned", reason=reason, next_look_at=at), notice
 
@@ -148,7 +148,7 @@ def owner_asked(
     """Nobody can tell whether the post is there. The owner is told once, and nothing is sent meanwhile."""
     parts = [
         plain(cause) if cause else None,
-        f"It is not known whether the video is on {name}. Please look there and say whether it is.",
+        f"It is not known whether the {row.post.called} is on {name}. Please look there and say whether it is.",
         f"It could be one of these: {', '.join(could_be)}" if could_be else None,
     ]
     reason = " ".join(part for part in parts if part)
@@ -173,12 +173,12 @@ def faulty(row: Row, name: str, now: datetime) -> Written:
         return row, None
     begin = f"Something unexpected went wrong {FAULTS} times in a row"
     if row.state == "planned":
-        sentence = f"{begin}, so the video was not sent to {name}."
+        sentence = f"{begin}, so the {row.post.called} was not sent to {name}."
         return refused(row, sentence)[0], Notice("post_fault", sentence)
     if row.state in ("sending", "delivered"):
         return owner_asked(row, name, now, f"{begin}.")
     if row.state == "removing":
-        sentence = f"{begin} while the video was being taken down from {name}. Please look there."
+        sentence = f"{begin} while the {row.post.called} was being taken down from {name}. Please look there."
         return replace(row, reason=sentence), Notice("post_not_taken_down", sentence)
     return row, None
 
@@ -194,11 +194,11 @@ def recorded(row: Row, name: str, now: datetime, standing: Standing) -> Written:
         return live(row, name, now, standing.wait_seconds)
     if standing.state == "removed":
         return replace(
-            row, state="removed", reason=f"{name} says that the video was taken down.", next_look_at=None
+            row, state="removed", reason=f"{name} says that the {row.post.called} was taken down.", next_look_at=None
         ), None
     if standing.again == "later" and row.state in ("sending", "delivered"):
         return tried_again(row, name, now, standing)
-    return refused(row, standing.reason or f"{name} refused the video.", standing.again or "never")
+    return refused(row, standing.reason or f"{name} refused the {row.post.called}.", standing.again or "never")
 
 
 def known(row: Row, standing: Standing) -> Row:
@@ -221,7 +221,7 @@ def delivered(
     since = now if new or row.delivered_at is None else row.delivered_at
     reason, notice = row.remark, None
     if now - since >= SLOW:
-        slow = f"{capital(name)} has had the video for more than 6 hours and "
+        slow = f"{capital(name)} has had the {row.post.called} for more than 6 hours and "
         reason = slow + (f"cannot be asked about it. {not_asked}" if not_asked else "is not done with it yet.")
         told = row.told is not None and row.told.startswith(slow)
         notice = None if told else Notice("post_slow", reason)
@@ -238,7 +238,7 @@ def live(row: Row, name: str, now: datetime, wait_seconds: float | None = None) 
     seen = None
     if row.who_can_see not in (None, asked):
         seen = (
-            f"The video is on {name}, but {SEEN_BY[row.who_can_see or asked]} can see it. "
+            f"The {row.post.called} is on {name}, but {SEEN_BY[row.who_can_see or asked]} can see it. "
             f"It was meant for {SEEN_BY[asked]}."
         )
     reason = " ".join(part for part in (row.remark, seen) if part) or None
@@ -286,16 +286,16 @@ def not_taken_down_yet(
 def still_there(row: Row, name: str, now: datetime, answer: Standing, after: Standing) -> Written:
     """The place was asked to take the post down, and a look after that did not find it gone."""
     if answer.state == "refused" and answer.again == "never":
-        reason = plain(answer.reason or f"{name} would not take the video down.")
+        reason = plain(answer.reason or f"{name} would not take the {row.post.called} down.")
         notice = Notice("post_not_taken_down", reason)
         if after.state == "unknown":
             return later(row, now, reason, SELDOM)[0], notice
         said = recorded(replace(row, reason=None), name, now, after)[0]
         return replace(said, reason=said.reason if said.state == "refused" else reason), notice
     if row.looks >= MANY:
-        reason = f"{name} agreed to take the video down, but it is still there. Please take it down there."
+        reason = f"{name} agreed to take the {row.post.called} down, but it is still there. Please take it down there."
         return later(row, now, reason, SELDOM)[0], Notice("post_not_taken_down", reason)
-    sentence = f"{name} was asked to take the video down, but it is still there. It is asked again."
+    sentence = f"{name} was asked to take the {row.post.called} down, but it is still there. It is asked again."
     return later(row, now, sentence, answer.wait_seconds)
 
 

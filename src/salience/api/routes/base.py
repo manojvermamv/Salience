@@ -302,7 +302,7 @@ async def _cycle_view(runtime: BaseRuntime, cycle: Cycle, *, commands: bool = Tr
         {"at": e.at.isoformat(), "kind": e.kind, "summary": in_words(e.summary, commands), "detail": e.detail}
         for e in events
     ]
-    return {**_cycle_summary(cycle), "timeline": timeline}
+    return {**_cycle_summary(cycle), "words": cycle.data.get("words"), "timeline": timeline}
 
 
 def _approval_view(approval: Approval) -> dict[str, Any]:

@@ -22,7 +22,7 @@ router = APIRouter(prefix="/v1/base", tags=["base"])
 _SLUG, _NAME = "my-videos", "My videos"
 _LONGEST = 160
 _SHORTEST_SECONDS, _LONGEST_SECONDS = 10, 180
-_ANSWER_WITHIN_SECONDS = 7 * 86_400  # nobody has to look every day
+ANSWER_WITHIN_SECONDS = 7 * 86_400  # nobody has to look every day
 
 
 class StartVideoRequest(BaseModel):
@@ -74,17 +74,22 @@ async def order_video(request: Request, body: StartVideoRequest, who: Actor) -> 
         )
     about = " ".join(body.about.split())
     _look_at_the_order(runtime, body, about)
-    plane = request.app.state.control_plane
-    workspace = await plane.create_workspace(slug=_SLUG, display_name=_NAME)
-    program = await plane.create_content_program(
-        workspace_id=workspace.workspace_id, slug=_SLUG, name=_NAME, niche=_NAME
-    )
-    spec = _spec(body, about, workspace.workspace_id, program.content_program_id)
+    spec = _spec(body, about, *await one_place_for_all(request))
     _check_goal(runtime, spec)
     if spec.every is not None:
         return {"goal": _goal_view(await runtime.store.create_goal(spec, who=who.label)), "cycle": None}
     goal, cycle = await begin_run(runtime, spec, who)
     return {"goal": _goal_view(goal), "cycle": await _cycle_view(runtime, cycle)}
+
+
+async def one_place_for_all(request: Request) -> tuple[str, str]:
+    """The workspace and the program of everything that is ordered with a few words."""
+    plane = request.app.state.control_plane
+    workspace = await plane.create_workspace(slug=_SLUG, display_name=_NAME)
+    program = await plane.create_content_program(
+        workspace_id=workspace.workspace_id, slug=_SLUG, name=_NAME, niche=_NAME
+    )
+    return workspace.workspace_id, program.content_program_id
 
 
 def _look_at_the_order(runtime: BaseRuntime, body: StartVideoRequest, about: str) -> None:
@@ -118,7 +123,7 @@ def _spec(body: StartVideoRequest, about: str, workspace_id: str, program_id: st
         niche=about,
         mode=mode,
         overrides={} if mode == "approval" else {gate: "person" for gate in asked},
-        approval_ttl_seconds=_ANSWER_WITHIN_SECONDS,
+        approval_ttl_seconds=ANSWER_WITHIN_SECONDS,
         places=places,
         every=body.every,
         at=body.at,

@@ -20,18 +20,22 @@ from salience.api.routes.base import (
     owner_in_person,
     owner_only,
 )
-from salience.api.routes.home import StartVideoRequest, order_video
+from salience.api.routes.home import ANSWER_WITHIN_SECONDS, StartVideoRequest, one_place_for_all, order_video
 from salience.api.routes.posts import _after, _posting, _require, _view
-from salience.base.contracts import Actor, PlaceWish
+from salience.base.contracts import Actor, GoalSpec, PlaceWish, check_times
 from salience.base.ideas import IdeaState
 from salience.base.loop import calendar_view, comment_view, comments_view, idea_view, reply_view, to_post
+from salience.base.payloads import WordsOrder
 from salience.base.post_words import in_a_sentence
+from salience.base.posting import words_of
 from salience.base.store import Conflict
+from salience.posting.contracts import MOST_PARTS
 from salience.posting.ledger import ACTIVE
 from salience.told import Refused
 
 router = APIRouter(prefix="/v1/base", tags=["base"])
 
+_LONGEST_PART = 10_000
 NOT_FINISHED = "This video is not finished, so it cannot be posted yet."
 
 
@@ -61,6 +65,15 @@ class MakeRequest(_Body):
     post_to: str | None = None
     post_at: str | None = None
     time_zone: str | None = None
+
+
+class WordsRequest(_Body):
+    """A post without a video. Several parts are a thread: each hangs under the one before."""
+
+    parts: list[str] = Field(min_length=1, max_length=MOST_PARTS)
+    places: list[PlaceWish] = Field(min_length=1, max_length=20)
+    language: str = Field(default="en", min_length=2, max_length=35)
+    made_with_ai: bool = False  # what an agent writes always is
 
 
 class MoveRequest(_Body):
@@ -106,12 +119,45 @@ async def post_finished(
     video = cycle.data.get("video_sha256")
     if cycle.state not in ("completed", "ended_at_ceiling") or video is None or "production_id" not in cycle.data:
         raise Conflict(NOT_FINISHED)
-    if any(row.post.video_sha256 == video and row.state in ACTIVE for row in await posting.ledger.there_in(wish.place_id)):
+    if any(row.post.content_sha256 == video and row.state in ACTIVE for row in await posting.ledger.there_in(wish.place_id)):
         raise Conflict(f"This video is on {in_a_sentence(posting.name(wish.place_id))} already, or on its way there.")
     spec = to_post((await runtime.store.get_goal(cycle.goal_id)).spec, [wish])
     _check_goal(runtime, spec)
     goal = await runtime.store.create_goal(spec, who=who.label)
     new = await runtime.orchestrator.post_finished(cycle, goal.goal_id, who)
+    new = await _advance_saved(runtime, new.cycle_id) or new
+    return {"goal": _goal_view(goal), "cycle": await _cycle_view(runtime, new)}
+
+
+@router.post("/words", status_code=status.HTTP_202_ACCEPTED)
+@_errors
+async def post_words(body: WordsRequest, request: Request, who: Actor = Depends(owner_only)) -> dict[str, Any]:
+    """Post a text, or a thread, to one or more places. A person is asked first, with exactly what would be posted."""
+    runtime, posting = _runtime(request), _posting(request)
+    parts = [part.strip() for part in body.parts]
+    if not all(parts):
+        raise Refused("Every part of a post needs words.")
+    if any(len(part) > _LONGEST_PART for part in parts):
+        raise Refused(f"A part can have {_LONGEST_PART:,} characters at most.")
+    order = WordsOrder(
+        parts=parts, language=body.language, made_with_ai=body.made_with_ai or not who.is_person, written_by=who.label
+    )
+    why_not = posting.why_not_words(order, body.places)
+    if why_not is not None:
+        raise Refused(why_not)
+    words = words_of(order, "only_me")
+    for wish in body.places:
+        there = await posting.ledger.there_in(wish.place_id)
+        if any(row.post.content_sha256 == words.content_sha256 and row.state in ACTIVE for row in there):
+            raise Conflict(f"These words are on {in_a_sentence(posting.name(wish.place_id))} already, or on their way there.")
+    workspace_id, program_id = await one_place_for_all(request)
+    spec = GoalSpec(
+        workspace_id=workspace_id, content_program_id=program_id, niche=words.title, mode="approval",
+        approval_ttl_seconds=ANSWER_WITHIN_SECONDS, places=tuple(body.places), max_cycles=1,
+    )
+    check_times(spec)
+    goal = await runtime.store.create_goal(spec, who=who.label)
+    new = await runtime.orchestrator.post_text(goal.goal_id, order, who)
     new = await _advance_saved(runtime, new.cycle_id) or new
     return {"goal": _goal_view(goal), "cycle": await _cycle_view(runtime, new)}
 

@@ -177,12 +177,17 @@ def check_new_goal(spec: GoalSpec) -> None:
         raise Refused("A goal with video settings also needs a video intent, which says what the video is for.")
     elif spec.places:
         raise Refused("A goal with places also needs a video intent, since only a video is posted there.")
-    for wish in spec.places:
-        if wish.at is not None and wish.time_zone is not None:
-            Timetable("1d", wish.at, wish.time_zone)
+    check_times(spec)
     if spec.every is None and (spec.at, spec.time_zone, spec.month_limit_micros) != (None, None, None):
         raise Refused("A time of day, a time zone and a limit for a month go only with how often one starts.")
     timetable_of(spec)
+
+
+def check_times(spec: GoalSpec) -> None:
+    """Raises ValueError for a place's time of day in a time zone that this computer does not know."""
+    for wish in spec.places:
+        if wish.at is not None and wish.time_zone is not None:
+            Timetable("1d", wish.at, wish.time_zone)
 
 
 def timetable_of(spec: GoalFields) -> Timetable | None:

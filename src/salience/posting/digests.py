@@ -5,18 +5,25 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+from typing import Any
 
-from salience.posting.contracts import Post
+from salience.posting.contracts import Anything, Words
 from salience.told import Refused
 
 
-def post_digest(post: Post) -> str:
+def post_digest(post: Anything) -> str:
     """What makes two posts the same: every word and the content of every file, wherever the files are kept."""
+    if isinstance(post, Words):
+        return _digest(post.model_dump(mode="json"))
     content = post.model_dump(mode="json", exclude={"video", "captions", "picture"})
     if post.captions_in_picture is None:
         del content["captions_in_picture"]  # so that an older yes stays one to the very same post
     content["captions"] = file_digest(post.captions, "captions")
     content["picture"] = file_digest(post.picture, "picture")
+    return _digest(content)
+
+
+def _digest(content: dict[str, Any]) -> str:
     return hashlib.sha256(json.dumps(content, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 

@@ -10,7 +10,8 @@ import math
 from collections.abc import Callable, Sequence
 from typing import NamedTuple
 
-from salience.posting.contracts import Limit, PlaceCard, Post, Shown
+from salience.posting.contracts import Anything, Limit, PlaceCard, Post, Shown, ShownWords, WhoCanSee, Words
+from salience.posting.kinds import no_words
 
 SEEN_BY = {"only_me": "only you", "with_link": "anyone with the link", "everyone": "everyone"}
 _MEGABYTE = 1_000_000
@@ -24,21 +25,49 @@ class _Case(NamedTuple):
     sent_last_day: int
 
 
-def problems(card: PlaceCard, post: Post, *, sent_last_day: int, shown: Shown | None = None) -> tuple[str, ...]:
+def problems(
+    card: PlaceCard, post: Anything, *, sent_last_day: int, shown: Shown | ShownWords | None = None
+) -> tuple[str, ...]:
     """Every limit on the card that the post breaks, each as a sentence with both values.
 
     `shown` is the place's own reading of the post. Places count links, emoji and credits in their own ways, so its
     lengths are used where it is given; without it the post's own characters are counted.
     """
+    if isinstance(post, Words):
+        return _of_words(card, post, sent_last_day, shown if isinstance(shown, ShownWords) else None)
+    counted = shown if isinstance(shown, Shown) else None
     case = _Case(
         place=card.name,
         post=post,
-        title_length=shown.title_length if shown else len(post.title),
-        text_length=shown.text_length if shown else len(post.text) + len(post.credits),
+        title_length=counted.title_length if counted else len(post.title),
+        text_length=counted.text_length if counted else len(post.text) + len(post.credits),
         sent_last_day=sent_last_day,
     )
     found = (CHECKS[limit.name](limit, case) for limit in card.limits)
     return tuple(sentence for sentence in found if sentence is not None)
+
+
+def _of_words(card: PlaceCard, words: Words, sent_last_day: int, shown: ShownWords | None) -> tuple[str, ...]:
+    if not card.takes_text:
+        return (no_words(card),)
+    found: list[str | None] = []
+    lengths = shown.lengths if shown else tuple(len(part) for part in words.parts)
+    for limit in card.limits:
+        if limit.name == "post_characters":
+            most = _number(limit)
+            for at, length in enumerate(lengths, 1):
+                found.append(_too_long(card, words, at, len(lengths), length, most) if length > most else None)
+        elif limit.name == "posts_a_day":
+            found.append(_full(card.name, sent_last_day, _number(limit)))
+        elif limit.name == "who_can_see":
+            found.append(_not_for(card.name, words.who_can_see, _allowed(limit)))
+    return tuple(sentence for sentence in found if sentence is not None)
+
+
+def _too_long(card: PlaceCard, words: Words, at: int, count: int, length: int, most: int) -> str:
+    which = f"Part {at} of the thread" if count > 1 else "The post"
+    joined = ", and it has no threads, so all parts are one post there" if count < len(words.parts) else ""
+    return f"{which} is {length:,} characters long; {card.name} allows {most:,}{joined}."
 
 
 def _number(limit: Limit) -> int:
@@ -112,18 +141,24 @@ def _shape(limit: Limit, case: _Case) -> str | None:
 
 
 def _a_day(limit: Limit, case: _Case) -> str | None:
-    most = _number(limit)
-    if case.sent_last_day < most:
+    return _full(case.place, case.sent_last_day, _number(limit))
+
+
+def _full(place: str, sent_last_day: int, most: int) -> str | None:
+    if sent_last_day < most:
         return None
-    return f"{case.place} was sent {_many(case.sent_last_day, 'post')} in the last day; it allows {most:,} a day."
+    return f"{place} was sent {_many(sent_last_day, 'post')} in the last day; it allows {most:,} a day."
 
 
 def _seen_by(limit: Limit, case: _Case) -> str | None:
-    allowed = _allowed(limit)
-    if case.post.who_can_see in allowed:
+    return _not_for(case.place, case.post.who_can_see, _allowed(limit))
+
+
+def _not_for(place: str, meant_for: WhoCanSee, allowed: Sequence[str]) -> str | None:
+    if meant_for in allowed:
         return None
     words = _either([SEEN_BY.get(value, value) for value in allowed])
-    return f"The post is meant for {SEEN_BY[case.post.who_can_see]}; {case.place} allows {words}."
+    return f"The post is meant for {SEEN_BY[meant_for]}; {place} allows {words}."
 
 
 CHECKS: dict[str, Callable[[Limit, _Case], str | None]] = {
@@ -137,6 +172,7 @@ CHECKS: dict[str, Callable[[Limit, _Case], str | None]] = {
     "posts_a_day": _a_day,
     "who_can_see": _seen_by,
     "reply_characters": lambda limit, case: None,  # is about answers to comments, and not about the post
+    "post_characters": lambda limit, case: None,  # is about words alone: see `_of_words`
 }
 
 

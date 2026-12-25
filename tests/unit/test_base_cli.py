@@ -68,6 +68,10 @@ class FakeClient:
             raise self.error
         return _approval()
 
+    def post_text(self, parts, places, **more):
+        self._record("post_text", parts, places, **more)
+        return sdk.StartedView(goal=_goal(), cycle=_cycle())
+
     def stop_all(self, workspace_id, reason):
         self._record("stop_all", workspace_id, reason)
         return sdk.StopAllView(stopped=sdk.StopAllResult(goals_stopped=1, cycles_stopped=2), status=sdk.StatusView())
@@ -529,3 +533,24 @@ def test_a_file_that_is_not_there_is_named(tmp_path: Path, monkeypatch, capsys) 
         cli.main(["base", "run", *GOAL_FLAGS, "--publish-json", str(gone)])
     err = capsys.readouterr().err
     assert f"cannot use publish JSON: {gone}: No such file or directory" in err and "Errno" not in err
+
+
+def test_a_text_is_typed_or_read_from_a_file(tmp_path: Path) -> None:
+    client = FakeClient()
+    _run(["post-text", "One.", "Two.", "--to", "mastodon", "--to", "bluesky", "--who-can-see", "everyone"], client)
+    more = {"at": None, "time_zone": None, "who_can_see": "everyone", "language": "en", "made_with_ai": False}
+    assert client.calls == [("post_text", (["One.", "Two."], ["mastodon", "bluesky"]), more)]
+    file = tmp_path / "thread.txt"
+    file.write_text("One.\nStill one -- and --- here.\n---\n\nTwo.\n--- \nThree.\n")
+    _run(["post-text", "--file", str(file), "--to", "own-page", "--made-with-ai"], client)
+    name, (parts, places), given = client.calls[1]
+    assert parts == ["One.\nStill one -- and --- here.", "Two.", "Three."] and places == ["own-page"]
+    assert given["made_with_ai"] is True
+
+
+@pytest.mark.parametrize("words", [[], ["One.", "--file", "nowhere.txt"], ["--file", "nowhere.txt"]])
+def test_a_text_without_words_is_not_ordered(words: list[str]) -> None:
+    client = FakeClient()
+    with pytest.raises(SystemExit):
+        _run(["post-text", *words, "--to", "own-page"], client)
+    assert client.calls == []

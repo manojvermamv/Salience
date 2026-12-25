@@ -1,12 +1,14 @@
 """What posting and a place to post say to each other.
 
-A place is one platform or page where a video can be put. It answers the same calls as every other place, so adding
-one changes nothing else. `check` and `problems` never post or cost anything. Posting owns the order of steps, the
+A place is one platform or page where a video can be put, and in some of them words alone. It answers the same calls as
+every other place, so adding one changes nothing else. `check` and `problems` never post or cost anything. Posting owns the order of steps, the
 record and the decision to send; a place only talks to its own service.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
 from datetime import date, datetime
 from pathlib import Path
 from typing import Annotated, Literal, Protocol
@@ -27,7 +29,7 @@ class Limit(_Model):
 
     name: Literal[
         "title_characters", "text_characters", "tags", "min_seconds", "max_seconds", "max_bytes", "aspects",
-        "posts_a_day", "who_can_see", "reply_characters",
+        "posts_a_day", "who_can_see", "reply_characters", "post_characters",
     ]
     value: int | tuple[str, ...]
     source_url: str = Field(min_length=1, max_length=2000)
@@ -49,6 +51,8 @@ class PlaceCard(_Model):
     has_ai_label: bool
     takes_picture: bool = False  # whether a post there can have a picture of its own, shown before it plays
     takes_replies: bool = False  # whether it is a `Talks` too: comments can be read there and answered
+    takes_text: bool = False  # whether it is a `Writes` too: a post there can be words alone
+    takes_threads: bool = False  # whether several of those can hang together, each an answer to the one before
     price_micros: int | None = Field(ge=0)  # the most one post costs; None when unknown, which means it is not used
     outside: bool = True  # False only for a place on the owner's own machine
     secrets: tuple[Annotated[str, StringConstraints(pattern=r"^[A-Z][A-Z0-9_]{2,63}$")], ...] = ()
@@ -58,6 +62,14 @@ class PlaceCard(_Model):
     def one_of_each(self) -> PlaceCard:
         if len({limit.name for limit in self.limits}) != len(self.limits):
             raise ValueError("a place has each limit once")
+        return self
+
+    @model_validator(mode="after")
+    def says_how_long_words_may_be(self) -> PlaceCard:
+        if self.takes_text and self.limit("post_characters") is None:
+            raise ValueError("a place that takes words names the most characters of one post")
+        if self.takes_threads and not self.takes_text:
+            raise ValueError("a place with threads takes words")
         return self
 
     def limit(self, name: str) -> int | tuple[str, ...] | None:
@@ -83,6 +95,54 @@ class Post(_Model):
     made_with_ai: bool
     who_can_see: WhoCanSee
 
+    @property
+    def called(self) -> str:
+        """What a sentence about it says that it is."""
+        return "video"
+
+    @property
+    def content_sha256(self) -> str:
+        """What may be in one place only once."""
+        return self.video_sha256
+
+
+MOST_PARTS = 25
+_LONGEST_NAME = 80
+
+
+class Words(_Model):
+    """A post without a video: one text, or a thread of several. The owner's yes covers every letter of it."""
+
+    parts: tuple[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=10_000)], ...] = Field(
+        min_length=1, max_length=MOST_PARTS
+    )
+    language: str = Field(min_length=2, max_length=35)
+    made_with_ai: bool
+    who_can_see: WhoCanSee
+
+    @property
+    def title(self) -> str:
+        """Its first words, to speak of it here. No place shows them as a title."""
+        first = " ".join(self.parts[0].split())
+        if len(first) <= _LONGEST_NAME:
+            return first
+        return first[: _LONGEST_NAME - 1].rsplit(" ", 1)[0].rstrip(" ,;:.") + "…"
+
+    @property
+    def text(self) -> str:
+        return "\n\n".join(self.parts)
+
+    @property
+    def called(self) -> str:
+        return "post" if len(self.parts) == 1 else "thread"
+
+    @property
+    def content_sha256(self) -> str:
+        return hashlib.sha256(json.dumps(self.parts, ensure_ascii=False).encode()).hexdigest()
+
+
+Anything = Post | Words
+
 
 class Shown(_Model):
     """How a post will read in a place, word for word, credits included, and how long the place counts it to be."""
@@ -91,6 +151,20 @@ class Shown(_Model):
     text: str
     title_length: int = Field(ge=0)
     text_length: int = Field(ge=0)
+
+
+class ShownWords(_Model):
+    """How words will read in a place, letter for letter: one part for each post that it makes of them, in order, and how
+    long the place counts each to be."""
+
+    parts: tuple[str, ...] = Field(min_length=1)
+    lengths: tuple[int, ...]
+
+    @model_validator(mode="after")
+    def counts_each(self) -> ShownWords:
+        if len(self.lengths) != len(self.parts):
+            raise ValueError("each part has a length")
+        return self
 
 
 class Usable(_Model):
@@ -249,4 +323,36 @@ class Talks(Protocol):
         Raises PlaceBroken. `may_have_sent` tells whether it could be there all the same. `needs_setup` in its cause, a
         comment that is gone, and words that are refused are sentences too, and then it was not sent.
         """
+        ...
+
+
+class Writes(Protocol):
+    """What a place can do besides when its card says `takes_text`.
+
+    `handle_at`, `remove`, `numbers` and what `Talks` has work for these posts too. The handle of a thread names all of
+    its posts and its address is that of the first one, so taking it down takes down all of it.
+    """
+
+    def shown_words(self, words: Words) -> ShownWords:
+        """How the words will read here. A place without threads makes one post of all parts. Always the same."""
+        ...
+
+    async def words_problems(self, words: Words) -> tuple[str, ...]:
+        """What this place would refuse beyond the limits on its card, each as a sentence. Free."""
+        ...
+
+    async def send_words(self, words: Words, key: str, notes: Notes) -> Standing:
+        """Put the words there once, as `send` does a video.
+
+        A thread is whole or not there. Each part is noted as soon as it is there, and `may_post` is asked before each. A
+        send with the same key and notes goes on after the last part that is there. When a part is refused, or may not be
+        sent any more, those that are there are taken down first. If that fails, the answer is `unknown` and says so.
+        """
+        ...
+
+    async def look_words(
+        self, words: Words, key: str, notes: Notes, handle: str | None, since: datetime
+    ) -> Standing:
+        """Find out where they stand, as `look` does. Never sends. A thread of which only a part is there is `unknown`, and
+        the reason says how much is."""
         ...

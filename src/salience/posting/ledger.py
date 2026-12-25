@@ -15,7 +15,7 @@ from uuid import uuid4
 
 from salience.base.contracts import TERMINAL_STATES, Approval, CycleState, GoalSpec, Stage
 from salience.base.store import BaseStore, NotFound, utcnow
-from salience.posting.contracts import Post, WhoCanSee
+from salience.posting.contracts import Anything, WhoCanSee
 from salience.posting.digests import post_digest
 
 State = Literal[
@@ -38,8 +38,6 @@ Leave = Literal["open", "not_yet", "over"]
 # A cut-off send that may not be repeated for now is looked at again after this.
 NOT_ALLOWED_WAIT = timedelta(minutes=1)
 
-STOPPED = "This was stopped or has ended, so the video was not sent."
-STOPPED_ON_THE_WAY = "This was stopped while the video was on its way, so no post was made of it."
 REPLACED = "A newer version took its place."
 
 
@@ -52,7 +50,7 @@ class Row:
     account: str  # the one the yes was for
     post_sha256: str
     key: str = field(repr=False)
-    post: Post
+    post: Anything
     state: State
     planned_at: datetime
     handle: str | None = None
@@ -117,8 +115,8 @@ class LoanLost(RuntimeError):
 class InTheWay(RuntimeError):
     """The same video may already be in that place. `str()` is a sentence for a person."""
 
-    def __init__(self) -> None:
-        super().__init__("This video is already in this place, or on its way there, so it is not put there again.")
+    def __init__(self, what: str = "video") -> None:
+        super().__init__(f"This {what} is already in this place, or on its way there, so it is not put there again.")
 
 
 class Ledger(Protocol):
@@ -129,7 +127,7 @@ class Ledger(Protocol):
         cycle_id: str,
         place_id: str,
         account: str,
-        post: Post,
+        post: Anything,
         send_at: datetime | None = None,
     ) -> Row:
         """The row for this cycle, place and exact post, made on the first call.
@@ -294,6 +292,10 @@ def cancelled(row: Row, reason: str) -> Row:
     return replace(row, state="cancelled", reason=reason, next_look_at=None)
 
 
+def stopped(row: Row) -> Row:
+    return cancelled(row, f"This was stopped or has ended, so the {row.post.called} was not sent.")
+
+
 def not_begun(stored: Row, row: Row, leave: Leave, now: datetime) -> Row:
     """What stays on record when a send may not begin.
 
@@ -302,7 +304,7 @@ def not_begun(stored: Row, row: Row, leave: Leave, now: datetime) -> Row:
     if row.state != "planned":
         at = stored.next_look_at if leave == "over" else now + NOT_ALLOWED_WAIT
         return replace(stored, under_way=False, next_look_at=at)
-    return cancelled(stored, STOPPED) if leave == "over" else replace(stored, state="planned", under_way=False)
+    return stopped(stored) if leave == "over" else replace(stored, state="planned", under_way=False)
 
 
 class InMemoryLedger:
@@ -332,7 +334,7 @@ class InMemoryLedger:
         cycle_id: str,
         place_id: str,
         account: str,
-        post: Post,
+        post: Anything,
         send_at: datetime | None = None,
     ) -> Row:
         send_at = in_utc(send_at)
@@ -342,8 +344,8 @@ class InMemoryLedger:
         now = self._clock()
         mine = [row for row in self._rows.values() if (row.cycle_id, row.place_id) == (cycle_id, place_id)]
         existing = next((row for row in mine if row.post_sha256 == digest), None)
-        if (existing is None or is_replaced(existing)) and self._in_the_way(place_id, post.video_sha256):
-            raise InTheWay
+        if (existing is None or is_replaced(existing)) and self._in_the_way(place_id, post.content_sha256):
+            raise InTheWay(post.called)
         for row in mine:
             if row.state == "planned" and row is not existing:
                 self._put(replace(cancelled(row, REPLACED), loan=row.loan + 1, taken_until=None))
@@ -368,9 +370,9 @@ class InMemoryLedger:
             )
         )
 
-    def _in_the_way(self, place_id: str, video_sha256: str) -> bool:
+    def _in_the_way(self, place_id: str, content_sha256: str) -> bool:
         return any(
-            row.state in ACTIVE and row.place_id == place_id and row.post.video_sha256 == video_sha256
+            row.state in ACTIVE and row.place_id == place_id and row.post.content_sha256 == content_sha256
             for row in self._rows.values()
         )
 
@@ -444,7 +446,7 @@ class InMemoryLedger:
             return None
         if leave != "open":
             if leave == "over" and row.state == "planned":
-                self._put(replace(cancelled(row, STOPPED), taken_until=None))
+                self._put(replace(stopped(row), taken_until=None))
             return None
         return self._put(
             replace(row, loan=row.loan + 1, taken_until=self._clock() + timedelta(seconds=seconds))
@@ -469,8 +471,8 @@ class InMemoryLedger:
         if leave != "open":
             self._put(replace(not_begun(stored, row, leave, self._clock()), taken_until=None))
             return None
-        if stored.state not in ACTIVE and self._in_the_way(row.place_id, row.post.video_sha256):
-            raise InTheWay
+        if stored.state not in ACTIVE and self._in_the_way(row.place_id, row.post.content_sha256):
+            raise InTheWay(row.post.called)
         return self._put(
             replace(
                 row,
@@ -516,7 +518,7 @@ class InMemoryLedger:
             for other in self._rows.values()
             if other is not row
         ):
-            raise InTheWay
+            raise InTheWay(row.post.called)
         changed = change(row)
         notes = row.notes if changed.key == row.key else {}
         return self._put(replace(changed, notes=notes, under_way=False, loan=row.loan + 1, taken_until=None))

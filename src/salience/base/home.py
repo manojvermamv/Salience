@@ -58,7 +58,7 @@ async def home_view(runtime: BaseRuntime, *, finished: int) -> dict[str, Any]:
         "more_done": over > finished,
         "trouble": await _trouble(runtime),
         "talk": talk,
-        "says": " ".join(filter(None, [_says(len(home.needs_you), len(home.now)), talk_says])),
+        "says": " ".join(filter(None, [_says(len(home.needs_you), sum(not one["is_text"] for one in home.now), sum(one["is_text"] for one in home.now)), talk_says])),
         "now_at": now.isoformat(),
     }
 
@@ -74,6 +74,7 @@ async def _place(
         "cycle_id": cycle.cycle_id,
         "goal_id": cycle.goal_id,
         "production_id": cycle.data.get("production_id"),
+        "is_text": "words" in cycle.data,
         "since": seen.started_at.isoformat(),
     }
     unknown = [post for post in posts if post["state"] == "unknown"]
@@ -215,7 +216,8 @@ async def _talk(runtime: BaseRuntime) -> tuple[dict[str, int], str]:
         return {"new": 0, "waiting": 0}, "The comments could not be read."
 
 
-def _says(needs: int, now: int) -> str:
+def _says(needs: int, videos: int, texts: int) -> str:
     asks = f"{needs} thing{' needs' if needs == 1 else 's need'} you. " if needs else ""
-    making = f"{now} video{' is' if now == 1 else 's are'} being made." if now else "Nothing is being made."
-    return f"{asks}{making}"
+    making = f"{videos} video{' is' if videos == 1 else 's are'} being made." if videos else "Nothing is being made."
+    posting = f" {texts} text{' is' if texts == 1 else 's are'} being posted." if texts else ""
+    return f"{asks}{making}{posting}"

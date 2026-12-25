@@ -18,7 +18,8 @@ from salience.base.postgres import Conn, _lookup, _Postgres, _required, _uuid_or
 from salience.base.postgres_append import note
 from salience.base.record import Note
 from salience.base.store import NotFound
-from salience.posting.contracts import Post
+from salience.posting import kinds
+from salience.posting.contracts import Anything, Words
 from salience.posting.digests import post_digest
 from salience.posting.ledger import (
     ACTIVE,
@@ -26,7 +27,6 @@ from salience.posting.ledger import (
     LENT_FOR,
     PUBLISHING,
     REPLACED,
-    STOPPED,
     Allows,
     InTheWay,
     Leave,
@@ -44,6 +44,7 @@ from salience.posting.ledger import (
     newest_yes,
     not_begun,
     planned_anew,
+    stopped,
 )
 
 
@@ -82,7 +83,7 @@ _LEAVE = {"ended": sorted(TERMINAL_STATES), "publishing": PUBLISHING, "at_work":
 def _row(found: base.Row) -> Row:
     # The database gives times in its session's zone, where adding hours goes wrong when the clocks change.
     times = {name: found[name].astimezone(UTC) if found[name] is not None else None for name in _TIMES}
-    return Row(**{**found, **times, "post": Post.model_validate(found["post"])})
+    return Row(**{**found, **times, "post": kinds.read(found["post"])})
 
 
 def _write(connection: Conn, row: Row) -> Row:
@@ -164,7 +165,8 @@ def _tell_the_record(connection: Conn, row: Row, who: str, kind: str = "public_o
         says = f"“{row.post.title}” is being sent to {row.place_id} as {row.account}."
     detail = {
         "post_id": row.row_id, "cycle_id": row.cycle_id, "place_id": row.place_id, "account": row.account,
-        "state": row.state, "post_sha256": row.post_sha256, "video_sha256": row.post.video_sha256,
+        "state": row.state, "post_sha256": row.post_sha256,
+        "words_sha256" if isinstance(row.post, Words) else "video_sha256": row.post.content_sha256,
         "handle": row.handle,
     }
     note(connection, _required(owner)["workspace_id"], Note(kind, who, says, detail))
@@ -217,7 +219,7 @@ class PostgresLedger(_Postgres):
         cycle_id: str,
         place_id: str,
         account: str,
-        post: Post,
+        post: Anything,
         send_at: datetime | None = None,
     ) -> Row:
         send_at = in_utc(send_at)
@@ -246,10 +248,10 @@ class PostgresLedger(_Postgres):
             if there is None or is_replaced(there):
                 in_the_way = connection.execute(
                     "SELECT 1 FROM base_posts WHERE place_id = %s AND video_sha256 = %s AND state = ANY(%s)",
-                    (place_id, post.video_sha256, list(ACTIVE)),
+                    (place_id, post.content_sha256, list(ACTIVE)),
                 ).fetchone()
                 if in_the_way is not None:
-                    raise InTheWay
+                    raise InTheWay(post.called)
             connection.execute(
                 """
                 UPDATE base_posts
@@ -275,7 +277,7 @@ class PostgresLedger(_Postgres):
                     place_id,
                     account,
                     digest,
-                    post.video_sha256,
+                    post.content_sha256,  # the words, when it has no video
                     new_key(),
                     Jsonb(post.model_dump(mode="json")),
                     now,
@@ -358,7 +360,7 @@ class PostgresLedger(_Postgres):
                 return None
             if leave != "open":
                 if leave == "over" and row.state == "planned":
-                    _write(connection, replace(cancelled(row, STOPPED), taken_until=None))
+                    _write(connection, replace(stopped(row), taken_until=None))
                 return None
             return _write(connection, replace(row, loan=row.loan + 1, taken_until=now + timedelta(seconds=seconds)))
 
@@ -387,7 +389,7 @@ class PostgresLedger(_Postgres):
             try:
                 begun = _write(connection, replace(row, state="sending", under_way=True, taken_until=until))
             except psycopg.errors.UniqueViolation:
-                raise InTheWay from None
+                raise InTheWay(row.post.called) from None
             _tell_the_record(connection, begun, "posting", "public_start")
             return begun
 
@@ -467,7 +469,7 @@ class PostgresLedger(_Postgres):
                     (row.cycle_id, row.place_id, row_id, ["planned", *ACTIVE]),
                 ).fetchone()
                 if other is not None:
-                    raise InTheWay
+                    raise InTheWay(row.post.called)
             changed = _write(connection, replace(change(row), under_way=False, loan=row.loan + 1, taken_until=None))
             if changed.state != row.state:
                 _tell_the_record(connection, changed, by)

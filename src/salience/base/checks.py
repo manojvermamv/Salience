@@ -14,7 +14,7 @@ from typing import Any
 from salience.base import going_out, spending
 from salience.base.contracts import Gate, Goal
 from salience.base.holds import Hold
-from salience.base.payloads import Subject, is_about_posts, subject_claims
+from salience.base.payloads import Subject, is_about_posts, is_about_words, subject_claims
 from salience.base.timetable import dollars
 from salience.studio.accepting import what_was_taken
 from salience.studio.inspect import why_not_ready
@@ -24,6 +24,7 @@ BY_CHECKS = "checks"
 LOOK_AGAIN = "Let it go on to have it looked at again."
 NOT_COMPARED = "No program has compared these claims with other sources, so a person has to check them."
 NOT_KNOWN = "Nothing has checked this step, so a person decides."
+NOBODY_CHECKED = "Nobody has checked whether what these words say is true, so a person decides."
 NO_FILE = "The finished file that would go out is not the one that was checked, or it is not known any more."
 _RIGHTS = "rights_known"
 _A_PERSONS_WORD = "a_persons_word"  # the studio's finding for a clip in doubt that a person took
@@ -139,6 +140,8 @@ def _create(goal: Goal, subject: Subject, results: Results, may_go_ahead: bool) 
 
 
 def _publish(subject: Subject, results: Results, may_go_ahead: bool) -> Verdict:
+    if is_about_words(subject):
+        return AskPerson(NOBODY_CHECKED)
     video, render = results.video, results.render
     if video is None:
         return AskPerson(NOT_KNOWN)

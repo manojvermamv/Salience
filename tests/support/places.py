@@ -5,12 +5,25 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
 
-from salience.posting.contracts import Notes, Numbers, PlaceBroken, PlaceCard, Post, Shown, Standing, Usable
+from salience.posting.contracts import (
+    Limit,
+    Notes,
+    Numbers,
+    PlaceBroken,
+    PlaceCard,
+    Post,
+    Shown,
+    ShownWords,
+    Standing,
+    Usable,
+    Words,
+)
+from salience.posting.places.threads import partly, put_there, there
 from support.place_contract import Case
 
 
@@ -44,6 +57,12 @@ def make_post(folder: Path, **changes: Any) -> Post:
         "who_can_see": "everyone",
     }
     return Post(**{**fields, **changes})
+
+
+def make_words(*parts: str, **changes: Any) -> Words:
+    """Words that no other test posts, unless it gives them."""
+    fields: dict[str, Any] = {"language": "en", "made_with_ai": False, "who_can_see": "everyone", **changes}
+    return Words(parts=parts or (f"Bees dance to tell the way. {uuid4().hex}",), **fields)
 
 
 ACCOUNT = "Bee Channel"
@@ -160,6 +179,34 @@ class ScriptedPlace:
 REMEMBERED = 3600  # for how many seconds after its first use the service knows a key again
 
 
+class TakesWords(ScriptedPlace):
+    """A place that takes words too, and threads unless it is told otherwise. It answers about them as about a video."""
+
+    def __init__(self, *, most: int = 300, **card: Any) -> None:
+        limit = Limit(
+            name="post_characters", value=most, source_url="https://paper.example/rules", checked_on=date(2026, 12, 25)
+        )
+        super().__init__(**{"takes_text": True, "takes_threads": True, "limits": (limit,), **card})
+        self.posted: list[Words] = []
+
+    def shown_words(self, words: Words) -> ShownWords:
+        first, *rest = words.parts if self.card.takes_threads else (words.text,)
+        parts = (f"{first}\n\nMade with AI" if words.made_with_ai else first, *rest)
+        return ShownWords(parts=parts, lengths=tuple(len(part) for part in parts))
+
+    async def words_problems(self, words: Words) -> tuple[str, ...]:
+        return await self.problems(words)  # type: ignore[arg-type]
+
+    async def send_words(self, words: Words, key: str, notes: Notes) -> Standing:
+        self.posted.append(words)
+        return await self.send(words, key, notes)  # type: ignore[arg-type]
+
+    async def look_words(
+        self, words: Words, key: str, notes: Notes, handle: str | None, since: datetime
+    ) -> Standing:
+        return await self.look(words, key, notes, handle, since)  # type: ignore[arg-type]
+
+
 class PaperDown(Exception):
     """The connection to the service broke. Whether it did what was asked is not known."""
 
@@ -179,6 +226,8 @@ class PaperService:
     lose_answer: bool = False
     keep_removed: bool = False
     counts: bool = True
+    calls_to_publish: int = 0
+    meets: dict[int, str] = field(default_factory=dict)  # which call to publish meets what: `lost` or `refused`
 
     def _open(self, token: str) -> None:
         if self.down:
@@ -201,18 +250,24 @@ class PaperService:
         self._open(token)
         return self.drafts[draft]
 
-    def publish(self, token: str, title: str, *, draft: str | None = None, key: str | None = None) -> str:
+    def publish(
+        self, token: str, title: str, *, draft: str | None = None, key: str | None = None, answers: str | None = None
+    ) -> str:
         self._open(token)
         self.writes += 1
+        self.calls_to_publish += 1
+        meets = self.meets.pop(self.calls_to_publish, "")
+        if meets == "refused":
+            raise ValueError("no such words here")
         if key is not None and key in self.keys and self.now - self.keys[key][1] < REMEMBERED:
             return self.keys[key][0]
         post = f"post-{uuid4().hex}"
-        self.posts[post] = {"title": title, "live": False}
+        self.posts[post] = {"title": title, "live": False, "answers": answers}
         if draft is not None:
             self.drafts[draft] = post
         if key is not None:
             self.keys[key] = (post, self.now)
-        if self.lose_answer:
+        if self.lose_answer or meets == "lost":
             self.lose_answer = False
             raise PaperDown(f"no answer to the call with {token}")
         return post
@@ -336,12 +391,82 @@ class KeyedPaperPlace(PaperPlace):
         return Standing(state="unknown", could_be=tuple(paper_address(one) for one in alike[:5]))
 
 
+class WordPaperPlace(KeyedPaperPlace):
+    """Takes words and threads, each part with a key of its own. The handle of a thread is the ids of its posts."""
+
+    def __init__(self, service: PaperService, **card: Any) -> None:
+        limit = Limit(name="post_characters", value=300, source_url="https://paper.example/rules", checked_on=date(2026, 12, 25))
+        super().__init__(service, **{"takes_text": True, "takes_threads": True, "limits": (limit,), **card})
+
+    def shown_words(self, words: Words) -> ShownWords:
+        return ShownWords(parts=words.parts, lengths=tuple(len(part) for part in words.parts))
+
+    async def words_problems(self, words: Words) -> tuple[str, ...]:
+        return ()
+
+    async def send_words(self, words: Words, key: str, notes: Notes) -> Standing:
+        async def make(part_key: str, text: str, before: tuple[str, ...]) -> str | Standing:
+            try:
+                return self.service.publish(
+                    self.token, text, key=part_key, answers=before[-1] if before else None
+                )
+            except PaperDown:
+                raise PlaceBroken("Paper stopped answering.", may_have_sent=True) from None
+            except ValueError:
+                return refused()
+
+        made = await put_there(words.parts, key, notes, "Paper", make=make, take_back=self._take_back)
+        return made if isinstance(made, Standing) else self._of(made)
+
+    async def _take_back(self, post: str) -> bool:
+        try:
+            self.service.delete(self.token, post)
+            return self.service.read(self.token, post) is None
+        except PaperDown:
+            raise PlaceBroken("Paper cannot be reached.") from None
+
+    def _of(self, ids: tuple[str, ...]) -> Standing:
+        standing = self._standing(ids[0])
+        return standing if standing.handle is None else standing.model_copy(update={"handle": " ".join(ids)})
+
+    async def look_words(self, words: Words, key: str, notes: Notes, handle: str | None, since: datetime) -> Standing:
+        try:
+            if handle is not None:
+                return self._of(self._all_from(handle.split()[0]))
+            ids = await there(notes, len(words.parts))
+            if len(ids) == len(words.parts):
+                return self._of(ids)
+            if ids:
+                return partly("Paper", len(ids), len(words.parts), address=paper_address(ids[0]))
+            alike = self.service.titled(self.token, words.parts[0])
+        except PaperDown:
+            raise PlaceBroken("Paper cannot be reached.") from None
+        return Standing(state="unknown", could_be=tuple(map(paper_address, alike[:5]))) if alike else NOT_THERE
+
+    def _all_from(self, first: str) -> tuple[str, ...]:
+        """A post and those that hang under it, one under the other."""
+        ids = [first]
+        while under := [post for post, content in self.service.posts.items() if content["answers"] == ids[-1]]:
+            ids.append(under[0])
+        return tuple(ids)
+
+    async def remove(self, handle: str) -> Standing:
+        ids = handle.split()
+        for post in reversed(ids[1:]):
+            await super().remove(post)
+        return await super().remove(ids[0])
+
+    async def numbers(self, handle: str) -> Numbers:
+        return await super().numbers(handle.split()[0])
+
+
 class PaperCase(Case):
     """The stand-in service as the shared suite needs it."""
 
     def __init__(self, folder: Path) -> None:
         self.service = PaperService()
         self.post = make_post(folder)
+        self.words = make_words("Bees dance.", "They tell the way.", "The others follow.")
         self.secrets = (self.service.token,)
 
     def posts(self) -> int:
@@ -363,11 +488,23 @@ class PaperCase(Case):
     async def lose_answer(self) -> None:
         self.service.lose_answer = True
 
+    async def meets(self, call: int, what: Literal["lost", "refused"]) -> None:
+        self.service.meets[self.service.calls_to_publish + call] = what
+
+    async def thread(self) -> list[str]:
+        by_parent = {post["answers"]: (name, post["title"]) for name, post in self.service.posts.items()}
+        texts, at = [], by_parent.get(None)
+        while at is not None:
+            texts.append(at[1])
+            at = by_parent.get(at[0])
+        return texts
+
     async def go_down(self) -> None:
         self.service.down = True
 
     async def look_alike(self) -> str:
-        self.service.posts["another"] = {"title": self.post.title, "live": True}
+        text = self.post.parts[0] if isinstance(self.post, Words) else self.post.title
+        self.service.posts["another"] = {"title": text, "live": True, "answers": None}
         return paper_address("another")
 
     async def other_account(self) -> None:

@@ -104,6 +104,7 @@ class CycleSummaryView(_View):
 
 
 class CycleView(CycleSummaryView):
+    words: dict[str, Any] | None = None  # what is posted, when it is words without a video: `parts` and who wrote them
     timeline: list[TimelineEntry] = Field(default_factory=list)
 
 
@@ -242,6 +243,8 @@ class PlaceView(_View):
     works: bool
     why_not: str | None = None
     can_take_down: bool
+    takes_text: bool = False  # whether words can be posted there without a video
+    takes_threads: bool = False
     judged_by: str | None = None
     limits: list[dict[str, Any]] = Field(default_factory=list)
 
@@ -267,7 +270,8 @@ class PostedView(_View):
     title: str
     text: str
     made_with_ai: bool
-    video_sha256: str
+    kind: str = "video"  # or `post` or `thread`: words without a video
+    video_sha256: str | None = None
     state: str
     sentence: str
     address: str | None = None
@@ -840,6 +844,26 @@ class BaseClient:
         body = {"place_id": place_id, "at": at, "time_zone": time_zone, "who_can_see": who_can_see}
         given = {name: value for name, value in body.items() if value is not None}
         return _parse(self._request("POST", f"/cycles/{_segment(cycle_id)}/post", body=given, timeout=200), _STARTED)
+
+    def post_text(
+        self,
+        parts: Sequence[str],
+        places: Sequence[str],
+        *,
+        at: str | None = None,
+        time_zone: str | None = None,
+        who_can_see: str | None = None,
+        language: str = "en",
+        made_with_ai: bool = False,
+    ) -> StartedView:
+        """Post words without a video; several parts are a thread. A person is asked first, with exactly what goes out."""
+        wish = {"at": at, "time_zone": time_zone, "who_can_see": who_can_see}
+        given = {name: value for name, value in wish.items() if value is not None}
+        body = {
+            "parts": list(parts), "places": [{"place_id": place, **given} for place in places], "language": language,
+            "made_with_ai": made_with_ai,
+        }
+        return _parse(self._request("POST", "/words", body=body, timeout=200), _STARTED)
 
     def move_post(self, post_id: str, send_at: str | None) -> PostedView:
         """Give a planned post another time, or None for at once. Only the owner in person can."""

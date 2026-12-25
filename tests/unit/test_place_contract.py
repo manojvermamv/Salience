@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from salience.posting.contracts import NotAllowedNow, Notes, Numbers, PlaceBroken, Post, Standing, Usable
-from support.place_contract import CannotStage, check_place
+from support.place_contract import CannotStage, check_place, check_words
 from support.places import (
     ACCOUNT,
     NOT_THERE,
@@ -18,6 +18,7 @@ from support.places import (
     PaperDown,
     PaperPlace,
     PaperService,
+    WordPaperPlace,
     refused,
 )
 
@@ -315,3 +316,63 @@ async def test_each_way_to_be_wrong_is_caught(tmp_path: Path, place: type[PaperP
     with pytest.raises(AssertionError, match=complaint) as caught:
         await check_place(make, lambda: PaperCase(tmp_path))
     assert not any(service.token in str(caught.value) for service in services)
+
+
+# --- Words
+
+
+@pytest.mark.asyncio
+async def test_a_good_place_for_words_and_threads_passes_with_nothing_left_out(tmp_path: Path) -> None:
+    assert await check_words(lambda case: WordPaperPlace(case.service), lambda: PaperCase(tmp_path)) == ()
+    assert await check_place(lambda case: WordPaperPlace(case.service), lambda: PaperCase(tmp_path)) == ()
+
+
+class ForgetsWhatIsThere(WordPaperPlace):
+    """Leaves the first parts of a thread behind after a no."""
+
+    async def _take_back(self, post: str) -> bool:
+        return True
+
+
+class SaysAllIsBack(WordPaperPlace):
+    async def _take_back(self, post: str) -> bool:
+        await super()._take_back(post)
+        return True
+
+
+class HangsAllUnderTheFirst(WordPaperPlace):
+    def _all_from(self, first: str) -> tuple[str, ...]:
+        return (first,)
+
+
+class CallsAPartTheWhole(WordPaperPlace):
+    async def look_words(self, words: Any, key: str, notes: Notes, handle: str | None, since: datetime) -> Standing:
+        standing = await super().look_words(words, key, notes, handle, since)
+        return NOT_THERE if standing.state == "unknown" and "Only" in (standing.reason or "") else standing
+
+
+class NewKeyForEachTry(WordPaperPlace):
+    async def send_words(self, words: Any, key: str, notes: Notes) -> Standing:
+        return await super().send_words(words, f"{key}-{datetime.now()}", notes)
+
+
+class RemovesOnlyTheFirst(WordPaperPlace):
+    async def remove(self, handle: str) -> Standing:
+        return await super().remove(handle.split()[0])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("place", "says"),
+    [
+        (ForgetsWhatIsThere, "its first parts are still there"),
+        (SaysAllIsBack, "Parts of the thread are still there, but the place does not say so"),
+        (HangsAllUnderTheFirst, "found by its address is taken down"),
+        (CallsAPartTheWhole, "of which only a part is there"),
+        (NewKeyForEachTry, "made a second post"),
+        (RemovesOnlyTheFirst, "A post that was taken down is still there"),
+    ],
+)
+async def test_each_way_to_be_wrong_with_words_is_caught(tmp_path: Path, place: type[WordPaperPlace], says: str) -> None:
+    with pytest.raises(AssertionError, match=says):
+        await check_words(lambda case: place(case.service), lambda: PaperCase(tmp_path))

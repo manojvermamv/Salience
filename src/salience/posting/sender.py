@@ -19,12 +19,10 @@ from datetime import datetime
 from typing import TypeVar
 
 from salience.base.store import utcnow
-from salience.posting import outcomes
+from salience.posting import kinds, outcomes
 from salience.posting.checks import NOT_SET_UP, Checks, Obstacle, Problem, is_address
-from salience.posting.contracts import Notes, NotAllowedNow, Place, PlaceBroken, PlaceCard, Post, Standing
+from salience.posting.contracts import Anything, Notes, NotAllowedNow, Place, PlaceBroken, PlaceCard, Standing
 from salience.posting.ledger import (
-    STOPPED,
-    STOPPED_ON_THE_WAY,
     InTheWay,
     Ledger,
     LoanLost,
@@ -33,6 +31,7 @@ from salience.posting.ledger import (
     cancelled,
     first_look,
     in_utc,
+    stopped,
     with_new_key,
 )
 from salience.posting.loans import Ask, Asking, Loan, LoanNotes, NoNotes, lent, once
@@ -92,7 +91,7 @@ class Sender:
 
     # --- What others call
 
-    async def preflight(self, post: Post, place_ids: Iterable[str]) -> tuple[Problem, ...]:
+    async def preflight(self, post: Anything, place_ids: Iterable[str]) -> tuple[Problem, ...]:
         """Everything known now that would keep the post out of these places. Free, and sends nothing."""
         return await self._checks.problems(post, place_ids)
 
@@ -111,8 +110,10 @@ class Sender:
 
     async def cancel(self, row_id: str, *, by: str = "owner") -> Row:
         """Do not send a planned post. One that was sent, or may have been, stays as it is."""
-        sentence = "This was cancelled before the video was sent."
-        await self._ledger.change(row_id, ("planned",), lambda row: cancelled(row, sentence), by=by)
+        def drop(row: Row) -> Row:
+            return cancelled(row, f"This was cancelled before the {row.post.called} was sent.")
+
+        await self._ledger.change(row_id, ("planned",), drop, by=by)
         return await self._ledger.get(row_id)
 
     async def move(self, row_id: str, send_at: datetime | None, *, by: str = "owner") -> Row | None:
@@ -283,12 +284,12 @@ class Sender:
         if usable.account != row.account and not (is_the_same is not None and is_the_same(row.account)):
             # Another account does not see the post, so "not there" would prove nothing.
             raise _NeedsOwner(
-                f"{name} is connected as {usable.account} now, but the video was sent as {row.account}.",
+                f"{name} is connected as {usable.account} now, but the {row.post.called} was sent as {row.account}.",
                 f"Connect {name} as {row.account} again",
             )
         since = row.sent_at or row.planned_at
         return await ask(
-            place.card, lambda: place.look(row.post, row.key, notes, row.handle, since), self._call_seconds
+            place.card, lambda: kinds.look(place, row.post, row.key, notes, row.handle, since), self._call_seconds
         )
 
     # --- Sending
@@ -351,7 +352,7 @@ class Sender:
             if outcomes.too_late(row, now):
                 return outcomes.held_as_late(row, name)
             if given_up:
-                return outcomes.refused(row, f"Sending the video to {name} was cut off again and again for a day.")
+                return outcomes.refused(row, f"Sending the {row.post.called} to {name} was cut off again and again for a day.")
             return row
         if by_key:
             return row
@@ -382,16 +383,17 @@ class Sender:
             # Past this time the key no longer protects from a second post, so the call must be over by then.
             seconds = min(seconds, self._key_left(row, place.card))
         standing = Standing(state="unknown")
-        sentence, wait_seconds = f"{name} did not say whether it has the video.", None
+        sentence, wait_seconds = f"{name} did not say whether it has the {row.post.called}.", None
         self._sending.add(row.row_id)
         try:
-            standing = await loan.ask(place.card, lambda: place.send(row.post, row.key, LoanNotes(loan)), seconds)
+            standing = await loan.ask(place.card, lambda: kinds.send(place, row.post, row.key, LoanNotes(loan)), seconds)
         except NotAllowedNow as no:
             sentence = str(no)
             if certain and not no.may_have_sent and not loan.over:
                 # Nothing was made of it, and what was uploaded belongs to the old key.
                 if no.is_over:
-                    return await loan.save(cancelled(with_new_key(row), STOPPED_ON_THE_WAY))
+                    sentence = f"This was stopped while the {row.post.called} was on its way, so no post was made of it."
+                    return await loan.save(cancelled(with_new_key(row), sentence))
                 return await loan.save(*self._unsent(with_new_key(row), before, name, no))
         except PlaceBroken as broken:
             sentence, wait_seconds = str(broken), broken.wait_seconds
@@ -468,13 +470,13 @@ class Sender:
             if row.under_way:
                 return outcomes.later(row, now, row.reason)  # As in `_after_cut_off`.
             if await self._ledger.stopped(row.goal_id, row.cycle_id):
-                return cancelled(row, STOPPED), None
+                return stopped(row), None
             return replace(row, state="planned", reason=None, next_look_at=now), None
         if row.state == "delivered":
-            return outcomes.refused(row, f"{name} took the video and then no longer had it.")
+            return outcomes.refused(row, f"{name} took the {row.post.called} and then no longer had it.")
         if row.state == "live":
-            return outcomes.removed(row, f"The video is no longer on {name}.")
-        sentence = f"{name} now says that the video is not there. It is only sent again if you say so."
+            return outcomes.removed(row, f"The {row.post.called} is no longer on {name}.")
+        sentence = f"{name} now says that the {row.post.called} is not there. It is only sent again if you say so."
         return outcomes.later(row, now, sentence)
 
     async def _take_down_turn(self, loan: Loan, place: Place) -> Written:

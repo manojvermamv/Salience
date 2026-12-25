@@ -6,6 +6,8 @@ A place brings two things. `cases()` gives a fresh stand-in service with nothing
     left_out = await check_place(lambda case: MyPlace(case.url, case.key), MyCase)
     assert left_out == ()
 
+A place that takes words runs all of it once more with `check_words`, and a thread has checks of its own.
+
 A failed check raises AssertionError with a sentence. What a service cannot stage is returned by name, never passed
 over in silence. Sends that are cut off are checked with the real sender, so what is proven is what will happen.
 """
@@ -25,8 +27,20 @@ from uuid import uuid4
 
 from salience.base.contracts import GoalSpec
 from salience.base.store import InMemoryBaseStore
-from salience.posting import rules
-from salience.posting.contracts import NotAllowedNow, Numbers, Place, PlaceBroken, Post, Shown, Standing, Usable
+from salience.posting import kinds, rules
+from salience.posting.contracts import (
+    Anything,
+    NotAllowedNow,
+    Numbers,
+    Place,
+    PlaceBroken,
+    Post,
+    Shown,
+    ShownWords,
+    Standing,
+    Usable,
+    Words,
+)
 from salience.posting.ledger import InMemoryLedger, Notice, Row
 from salience.posting.sender import Sender
 
@@ -42,7 +56,9 @@ class CannotStage(Exception):
 class Case:
     """One fresh stand-in service, and what the suite does to it. Fill in what the service has."""
 
-    post: Post  # one that the place takes
+    post: Anything  # one that the place takes
+    words: Words  # the same without a video, for `check_words`
+    parts: int = 1  # how many posts the service makes of `post`. `check_words` sets it
     secrets: tuple[str, ...] = ()  # the values that must never be seen in answers, notes, errors or logs
 
     def posts(self) -> int:
@@ -84,6 +100,15 @@ class Case:
         """From now on the service says yes to a removal and keeps the post."""
         raise CannotStage
 
+    async def meets(self, call: int, what: Literal["lost", "refused"]) -> None:
+        """What the nth call that makes a post meets, counted from now: it works and its answer is lost, or the service
+        says no to it for good."""
+        raise CannotStage
+
+    async def thread(self) -> list[str]:
+        """The texts of the thread that is there, as the service shows them, from its first post on along the answers."""
+        raise CannotStage
+
     async def forget_numbers(self) -> None:
         """From now on the service leaves every count out of its answers."""
         raise CannotStage
@@ -109,6 +134,36 @@ async def check_place(make: Make, cases: Cases) -> tuple[str, ...]:
     left_out += await _cuts(make, cases, alike=False)
     if "a post that only looks alike" not in left_out:
         await _cuts(make, cases, alike=True)
+    return tuple(left_out)
+
+
+async def check_words(make: Make, cases: Cases) -> tuple[str, ...]:
+    """The same for a place that takes words, with the case's `words` as its post: first as one text and then, where the
+    place has threads, as they are. Returns what could not be staged, with a mark for what belongs to a thread."""
+
+    async def of(parts: int) -> Any:
+        case = await _value(cases())
+        case.post = case.words.model_copy(update={"parts": case.words.parts[:parts]})
+        case.parts = parts
+        return case
+
+    first = await _value(cases())
+    count = len(first.words.parts)
+    place = await _value(make(first))
+    has_threads = place.card.takes_threads
+    await place.aclose()
+    await first.close()
+    _must(count >= 3, "The case's words need three parts at least, so that a thread has a middle.")
+    left_out = list(await check_place(make, lambda: of(1)))
+    if not has_threads:
+        return tuple(left_out)
+    left_out += [f"thread: {name}" for name in await check_place(make, lambda: of(count))]
+    for name, check in _THREAD_CHECKS.items():
+        try:
+            async with _staged(make, lambda: of(count)) as stage:
+                await check(stage)
+        except CannotStage:
+            left_out.append(f"thread: {name}")
     return tuple(left_out)
 
 
@@ -141,6 +196,7 @@ class _DictNotes:
     def __init__(self) -> None:
         self.kept: dict[str, str] = {}
         self.no: NotAllowedNow | None = None
+        self.no_at = 1  # the question that is answered so, and all after it
         self.asked = 0
 
     async def read(self) -> dict[str, str]:
@@ -151,7 +207,7 @@ class _DictNotes:
 
     async def may_post(self) -> None:
         self.asked += 1
-        if self.no is not None:
+        if self.no is not None and self.asked >= self.no_at:
             raise self.no
 
 
@@ -191,6 +247,18 @@ class _Watched:
     async def look(self, post: Post, key: str, notes: Any, handle: str | None, since: datetime) -> Standing:
         return await self._call("look", self._place.look(post, key, notes, handle, since))
 
+    def shown_words(self, words: Words) -> ShownWords:
+        return kinds.writer(self._place).shown_words(words)
+
+    async def words_problems(self, words: Words) -> tuple[str, ...]:
+        return await self._call("words_problems", kinds.writer(self._place).words_problems(words))
+
+    async def send_words(self, words: Words, key: str, notes: Any) -> Standing:
+        return await self._call("send_words", kinds.writer(self._place).send_words(words, key, notes))
+
+    async def look_words(self, words: Words, key: str, notes: Any, handle: str | None, since: datetime) -> Standing:
+        return await self._call("look_words", kinds.writer(self._place).look_words(words, key, notes, handle, since))
+
     def handle_at(self, address: str) -> str | None:
         return self._place.handle_at(address)
 
@@ -221,10 +289,10 @@ class _Stage:
         return place
 
     async def send(self, place: _Watched) -> Standing:
-        return await place.send(self.case.post, self.key, self.notes)
+        return await kinds.send(place, self.case.post, self.key, self.notes)
 
     async def look(self, place: _Watched, handle: str | None = None) -> Standing:
-        return await place.look(self.case.post, self.key, self.notes, handle, self.since)
+        return await kinds.look(place, self.case.post, self.key, self.notes, handle, self.since)
 
     async def sent(self, place: _Watched) -> str:
         """Send, let the service finish, and give the handle."""
@@ -270,11 +338,11 @@ async def _free_calls(stage: _Stage) -> None:
     usable = await place.check()
     _must(usable.problem is None, f"check found a problem in a service that works: {usable.problem}")
     _must(case.writes() == writes, "check changed something at the service; it must be free.")
-    shown = place.shown(case.post)
-    _must(place.shown(case.post) == shown, "The same post reads differently each time; the yes would mean nothing.")
+    shown = kinds.shown(place, case.post)
+    _must(kinds.shown(place, case.post) == shown, "The same post reads differently each time; the yes would mean nothing.")
     broken = rules.problems(place.card, case.post, sent_last_day=0, shown=shown)
     _must(broken == (), f"The case's own post breaks the card's limits: {' '.join(broken)}")
-    says = await place.problems(case.post)
+    says = await kinds.problems(place, case.post)
     _must(says == (), f"problems refuses the case's own post: {' '.join(says)}")
     _must(case.writes() == writes, "problems changed something at the service; it must be free.")
     standing = await stage.look(place)
@@ -289,7 +357,7 @@ async def _free_calls(stage: _Stage) -> None:
 async def _sent_once(stage: _Stage) -> None:
     case, place = stage.case, await stage.place()
     handle = await stage.sent(place)
-    _must(case.posts() == 1, f"One send made {case.posts()} posts.")
+    _must(case.posts() == case.parts, f"One send made {case.posts()} posts.")
     writes = case.writes()
     for finder, found in (("its handle", handle), ("its key and notes", None)):
         standing = await stage.look(await stage.place(), found)
@@ -306,7 +374,7 @@ async def _sent_once(stage: _Stage) -> None:
     if place.card.same_key_seconds > 0:
         for again in (place, await stage.place()):
             await stage.send(again)
-            _must(case.posts() == 1, "The same key and notes made a second post within the time the card names.")
+            _must(case.posts() == case.parts, "The same key and notes made a second post within the time the card names.")
 
 
 async def _no_at_the_last_moment(stage: _Stage) -> None:
@@ -324,7 +392,7 @@ async def _no_at_the_last_moment(stage: _Stage) -> None:
     _must((await stage.look(place)).state != "live", "The place says that a post is there which was never made.")
     stage.notes.no = None
     await stage.sent(await stage.place())
-    _must(stage.case.posts() == 1, "After a no at the last moment, a new send did not make one post.")
+    _must(stage.case.posts() == stage.case.parts, "After a no at the last moment, a new send did not make one post.")
 
 
 async def _safe_key(stage: _Stage) -> None:
@@ -346,7 +414,7 @@ async def _safe_key(stage: _Stage) -> None:
         await stage.send(await stage.place())
     except PlaceBroken:
         pass
-    _must(case.posts() <= 1, "The same key and notes made a second post within the time the card names.")
+    _must(case.posts() <= case.parts, "The same key and notes made a second post within the time the card names.")
 
 
 async def _live_when_it_is(stage: _Stage) -> None:
@@ -389,7 +457,7 @@ async def _look_alike(stage: _Stage) -> None:
     )
     sent = await stage.send(place)
     _must(
-        case.posts() == others + 1 and sent.address != address,
+        case.posts() == others + case.parts and sent.address != address,
         "send took another's post that only looks alike for this one.",
     )
 
@@ -417,7 +485,7 @@ async def _outage(stage: _Stage) -> None:
             continue
         _must(state == "unknown", f"look answered {state} when the service could not be asked.")
     try:
-        answer = await place.send(case.post, uuid4().hex, _DictNotes())
+        answer = await kinds.send(place, case.post, uuid4().hex, _DictNotes())
     except PlaceBroken:
         pass
     else:
@@ -511,6 +579,75 @@ async def _ends_when_told(make: Make, cases: Cases) -> None:
                 call.done() and call.cancelled(),
                 "send went on after it was told to end. A place never holds back a CancelledError.",
             )
+
+
+# --- Threads
+
+
+async def _reads_in_order(stage: _Stage) -> None:
+    place = await stage.place()
+    handle = await stage.sent(place)
+    shown = kinds.shown(place, stage.case.post)
+    assert isinstance(shown, ShownWords)
+    _must(await stage.case.thread() == list(shown.parts), "The thread does not read as it was shown, part after part.")
+    if place.card.takes_replies:
+        said = await stage.places[-1]._place.comments(handle)  # type: ignore[attr-defined]
+        _must(said == (), "The thread's own posts are told as comments under it.")
+
+
+async def _no_in_the_middle(stage: _Stage) -> None:
+    place = await stage.place()
+    stage.notes.no, stage.notes.no_at = NotAllowedNow(is_over=True), stage.case.parts
+    try:
+        await stage.send(place)
+    except NotAllowedNow as no:
+        _must(not no.may_have_sent, "All parts were taken back, but the place says that some may be there.")
+    else:
+        _must(False, "The place did not ask before the last part whether it may still post.")
+    _must(stage.case.posts() == 0, "After a no in the middle of a thread, its first parts are still there.")
+    stage.notes.no = None
+    await stage.sent(await stage.place())
+    _must(stage.case.posts() == stage.case.parts, "After a no in the middle, a new send did not make the whole thread.")
+
+
+async def _refused_in_the_middle(stage: _Stage) -> None:
+    await stage.case.meets(stage.case.parts, "refused")
+    standing = await stage.send(await stage.place())
+    _must(standing.state == "refused", f"send answered {standing.state} when a part was refused.")
+    _must(stage.case.posts() == 0, "After a part was refused, the parts before it are still there.")
+
+
+async def _stuck_in_the_middle(stage: _Stage) -> None:
+    """Told no in the middle, and what is there does not go away."""
+    place = await stage.place()
+    await stage.case.keep_removed()
+    stage.notes.no, stage.notes.no_at = NotAllowedNow(is_over=True), stage.case.parts
+    try:
+        await stage.send(place)
+    except NotAllowedNow as no:
+        _must(no.may_have_sent, "Parts of the thread are still there, but the place does not say so.")
+    standing = await stage.look(await stage.place())
+    _must(
+        standing.state == "unknown" and standing.reason is not None,
+        f"look answered {standing.state} about a thread of which only a part is there, or did not say how much is.",
+    )
+
+
+async def _lost_in_the_middle(stage: _Stage) -> None:
+    await stage.case.meets(2, "lost")
+    await _Run(stage).to_the_end("the answer to the second part was lost")
+
+
+async def _found_by_its_address(stage: _Stage) -> None:
+    """The owner gave the address of its first post. Taking it down takes down all of it."""
+    place = await stage.place()
+    standing = await stage.send(place)
+    handle = (await stage.place()).handle_at(standing.address or "")
+    if handle is None:
+        raise CannotStage
+    found = await stage.look(place, handle)
+    await place.remove(found.handle or handle)
+    _must(stage.case.posts() == 0, "Only a part of a thread that was found by its address is taken down.")
 
 
 # --- Sends that are cut off, with the real sender
@@ -612,16 +749,16 @@ class _Run:
             await self.stage.case.finish()
             await self.pass_time(300)
         self.stage.seen.answers.append(repr(dict(row.notes)) + str(row.reason))
-        posts = self.stage.case.posts() - self.others
+        posts, whole = self.stage.case.posts() - self.others, self.stage.case.parts
         _must(
-            row.state != "live" or self.alike is None or (posts == 1 and row.address != self.alike),
+            row.state != "live" or self.alike is None or (posts == whole and row.address != self.alike),
             f"After {what}, another's post that was there before is taken for this one.",
         )
-        _must(posts <= 1, f"After {what}, going on made a second post.")
+        _must(posts <= whole, f"After {what}, going on made a second post.")
         _must(
             row.state in ("live", "unknown"), f"After {what}, the post ended as {row.state} and not live or unknown."
         )
-        _must(row.state != "live" or posts == 1, f"After {what}, the post is called live but is not there.")
+        _must(row.state != "live" or posts == whole, f"After {what}, the post is called live but is not all there.")
         return True
 
 
@@ -665,4 +802,12 @@ _CHECKS: dict[str, Callable[[_Stage], Awaitable[None]]] = {
     "taking down": _taking_down,
     "taking down in vain": _taking_down_in_vain,
     "numbers": _numbers,
+}
+_THREAD_CHECKS: dict[str, Callable[[_Stage], Awaitable[None]]] = {
+    "reading in order": _reads_in_order,
+    "a no in the middle": _no_in_the_middle,
+    "a part that is refused": _refused_in_the_middle,
+    "parts that stay": _stuck_in_the_middle,
+    "a lost answer in the middle": _lost_in_the_middle,
+    "found by its address": _found_by_its_address,
 }

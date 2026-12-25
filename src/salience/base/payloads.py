@@ -101,6 +101,15 @@ class Parked(TypedDict):
     looked_at: str | None  # ISO time of the last try
 
 
+class WordsOrder(TypedDict):
+    """A post without a video, as it was ordered."""
+
+    parts: list[str]  # one, or those of a thread
+    language: str
+    made_with_ai: bool
+    written_by: str  # who ordered it, as the record names them
+
+
 class CycleData(TypedDict, total=False):
     """What a cycle remembers between steps: the cycle's stored `data`. Every key may be missing.
 
@@ -140,6 +149,7 @@ class CycleData(TypedDict, total=False):
     change: PendingChange
     video_sha256: str  # the finished and checked file
     picture_sha256: str  # the picture that is shown before it plays, when one was made
+    words: WordsOrder  # what is posted, in a cycle that posts words and has no video
     go_ahead_used: bool  # a video was finished with the last yes, so making it again for money needs another one
     post_from: str  # ISO time that a post's time of day is counted from: when the yes came, or the owner resumed
     post_ids: list[str]  # one row of the ledger for each place; there once all of them are planned
@@ -248,21 +258,25 @@ class PostView(TypedDict):
     who_can_see: WhoCanSee
     send_at: str  # a sentence: at once, or at the next time of day after the yes
     outside: bool  # whether it leaves this computer
+    parts: NotRequired[list[str]]  # each post of a thread; missing where it is one post
     has_picture: NotRequired[bool]  # whether one of its own is shown before it plays; missing in older requests
     post_sha256: str  # of every word and file of it, also what a place shows nowhere
 
 
 @final
 class PostSubject(TypedDict):
-    """What is allowed at the publish gate of a goal with places: this file, in these places, with these words."""
+    """What is allowed at the publish gate of a goal with places: this file, in these places, with these words. Or words
+    alone, and then it says who wrote them and has nothing about a video."""
 
-    production_id: str
-    video_sha256: str
+    production_id: NotRequired[str]
+    video_sha256: NotRequired[str]
     title: str
-    captions_sha256: str | None
+    captions_sha256: NotRequired[str | None]
     picture_sha256: NotRequired[str]  # a moment of its first shot, for the places that take a picture
     to_see_the_picture: NotRequired[str]  # the command that saves it beside the video
     made_with_ai: bool
+    written_by: NotRequired[str]  # the words, when there is no video
+    language: NotRequired[str]  # of the words
     posts: list[PostView]
     already_there: list[str]  # where this cycle's video is by now, as sentences. This is not asked about any more
     notes: list[str]  # what nobody could check, or was made otherwise than planned
@@ -274,6 +288,11 @@ Detail = dict[str, Any]
 
 def is_about_posts(subject: Subject) -> TypeIs[PostSubject]:
     return "posts" in subject
+
+
+def is_about_words(subject: Subject) -> bool:
+    """Whether it asks to post words that have no video. Nobody checked whether they are true."""
+    return "written_by" in subject
 
 
 def subject_claims(subject: Subject) -> list[ClaimView]:

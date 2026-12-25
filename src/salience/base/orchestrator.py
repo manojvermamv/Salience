@@ -79,7 +79,9 @@ from salience.base.payloads import (
     PostSubject,
     PublishSubject,
     Subject,
+    WordsOrder,
     is_about_posts,
+    is_about_words,
     subject_claims,
 )
 from salience.base.permissions import (
@@ -439,6 +441,14 @@ class Orchestrator:
             told = Note("start", actor.label, says, {"goal_id": goal_id, "made_in": cycle.cycle_id})
             event = NewEvent("cycle_started", says, {"made_in": cycle.cycle_id}, recorded=(told,))
             return await self._store.create_cycle(goal_id, [event], begin=("publish_gate", data))
+
+    async def post_text(self, goal_id: str, order: WordsOrder, actor: Actor) -> Cycle:
+        """Begin at the publish gate of a goal of its own with words that have no video. A person is always asked."""
+        _require_owner(actor)
+        says = f"{actor.called} wants to post {'a thread' if len(order['parts']) > 1 else 'a text'}."
+        event = NewEvent("cycle_started", says, recorded=(Note("start", actor.label, says, {"goal_id": goal_id}),))
+        data = cast(CycleData, {"attempts": {}, "words": order})
+        return await self._store.create_cycle(goal_id, [event], begin=("publish_gate", data))
 
     async def advance(self, cycle_id: str) -> Cycle:
         async with self._lock(cycle_id):
@@ -1799,7 +1809,7 @@ class Orchestrator:
     ) -> Step:
         again = data.get("posts_again", False)
         video, _ = await self._planned(data)
-        if again and video is not None:
+        if again and (video is not None or "words" in data):
             # The owner has changed something outside, such as the connection to a place. So all of it is looked at anew.
             ready = await posting.prepare(goal, replace(cycle, data=data), video)
             if isinstance(ready, Problems):
@@ -1878,18 +1888,19 @@ class Orchestrator:
     async def _posts_request(
         self, cycle: Cycle, goal: Goal, data: CycleData, approver: ApproverKind
     ) -> tuple[PostSubject, str, ApproverKind] | Hold:
-        """What is asked before a video is posted, and of whom; or why nothing can be asked now."""
+        """What is asked before a video or words are posted, and of whom; or why nothing can be asked now."""
         if self._posting is None:
             return _NOWHERE
         video, _ = await self._planned(data)
-        if video is None:
+        if video is None and "words" not in data:
             return _NO_STUDIO
         ready = await self._posting.prepare(goal, replace(cycle, data=data), video)
         if isinstance(ready, Problems):
             where = post_words.and_where_it_is(await self._posting.standing(goal, cycle.cycle_id))
             return ready.hold(where)
-        made = await self._control.get_creative(data["creative_job_id"])
-        ready["notes"] = videos.notes_of(made.output) if made is not None else []
+        if video is not None:
+            made = await self._control.get_creative(data["creative_job_id"])
+            ready["notes"] = videos.notes_of(made.output) if made is not None else []
         summary = post_words.asks(ready)
         if going_out.outside(ready):
             summary = f"{summary} {going_out.ONLY_A_PERSON}"
@@ -1904,7 +1915,7 @@ class Orchestrator:
                 row for row in (await self._posting.standing(goal, cycle.cycle_id)).rows if row.state == "unknown"
             ]
             if unknown:
-                raise Refused(f"Say first whether the video is there. {unknown[0].reason or ''}".strip())
+                raise Refused(f"Say first whether the {unknown[0].post.called} is there. {unknown[0].reason or ''}".strip())
         for key in _HELD_KEYS:
             data.pop(key, None)
         data["posts_again"], data["post_from"] = True, self._clock().isoformat()
@@ -2339,7 +2350,7 @@ class Orchestrator:
         self, goal: Goal, cycle: Cycle, data: CycleData, subject: PostSubject
     ) -> str | None:
         """The digest of an open request for the very same posts from before their pictures were told, if there is one."""
-        if self._posting is None:
+        if self._posting is None or is_about_words(subject):
             return None
         now, used = replace(cycle, data=data), data.get("used_approval_ids", [])
         for approval in await self._store.list_approvals(cycle_id=cycle.cycle_id):

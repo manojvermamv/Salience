@@ -222,7 +222,7 @@ async def test_the_library_is_looked_through_and_says_whose_things_are(house: Ho
         await page.until("Boolean(document.querySelector('#dialog[open] video'))")
         await page.js("document.querySelector('#dialog a[href^=\"#/video/\"]').click()")
         await page.until("location.hash.startsWith('#/video/') && !document.getElementById('dialog').open")
-        assert not await page.js("Boolean(document.querySelector('#dialog video'))")  # it does not go on speaking
+        await page.until("!document.querySelector('#dialog video')")  # it does not go on speaking
         await page.js("location.hash = '#/library'")
         await page.until(f"{tiles}.length === 1")
         await page.js("document.querySelector('[data-focus=\"kind-\"]').click()")

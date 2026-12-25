@@ -10,7 +10,8 @@ from salience.base.choices import lessons, tries
 from salience.base.contracts import Goal, PlaceWish
 from salience.base.post_words import CyclePosts, became, doing, in_a_sentence
 from salience.base.posting import Posting, seen_by
-from salience.posting.contracts import Place, PlaceBroken
+from salience.posting import kinds
+from salience.posting.contracts import Place, PlaceBroken, Post
 from salience.posting.learning import Opening
 from salience.posting.ledger import Row
 from salience.posting.readings import left_out_ages
@@ -45,6 +46,8 @@ async def _place(place: Place) -> dict[str, Any]:
         "works": why_not is None,
         "why_not": why_not,
         "can_take_down": card.can_take_down,
+        "takes_text": card.takes_text,
+        "takes_threads": card.takes_threads,
         "judged_by": card.judged_by,
         "limits": [
             {
@@ -64,7 +67,7 @@ def post_view(posting: Posting, goal: Goal, row: Row, readings: list[Reading]) -
     posts = CyclePosts((row,), {row.place_id: posting.name(row.place_id)}, zones)
     going_on = row.state in ("planned", "sending", "delivered", "removing", "unknown") and not row.held
     place = posting.places.get(row.place_id)
-    text = place.shown(row.post).text if place is not None else row.post.text
+    text = kinds.reads_as(place, row.post) if place is not None else row.post.text
     return {
         "post_id": row.row_id,
         "goal_id": row.goal_id,
@@ -75,7 +78,8 @@ def post_view(posting: Posting, goal: Goal, row: Row, readings: list[Reading]) -
         "title": row.post.title,
         "text": text,
         "made_with_ai": row.post.made_with_ai,
-        "video_sha256": row.post.video_sha256,
+        "kind": row.post.called,
+        "video_sha256": row.post.video_sha256 if isinstance(row.post, Post) else None,
         "state": row.state,
         "sentence": (row.reason or doing(posts, row)) if going_on or row.held else became(posts, row),
         "address": row.address,

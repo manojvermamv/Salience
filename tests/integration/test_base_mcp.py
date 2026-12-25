@@ -19,13 +19,14 @@ import uvicorn
 from mcp import Client, StdioServerParameters
 
 from support.home_page import TOKEN, House
+from support.places import TakesWords
 from support.posting_pipeline import OwnPaper
 from support.talking import TalkingPaper
 
 TOOLS = {
     "status", "library", "show_video", "start_video", "change_line", "change_shot", "make_shot_again", "scenes", "set_scene",
     "show_request", "answer_request", "schedule", "pause", "stop", "stop_all", "start_again",
-    "calendar", "ideas", "add_idea", "make_idea", "drop_idea", "places", "post_video", "posts", "change_post",
+    "calendar", "ideas", "add_idea", "make_idea", "drop_idea", "places", "post_video", "post_text", "posts", "change_post",
     "comments", "reply", "set_aside", "learned",
 }
 
@@ -33,7 +34,7 @@ TOOLS = {
 @pytest.fixture
 def house(tmp_path: Path) -> Iterator[House]:
     """The API on a port of its own, as another program reaches it."""
-    house = House(tmp_path, {"own-page": OwnPaper(), "paper": TalkingPaper()})
+    house = House(tmp_path, {"own-page": OwnPaper(), "paper": TalkingPaper(), "board": TakesWords(place_id="board", name="Board")})
     server = uvicorn.Server(uvicorn.Config(house.app, host="127.0.0.1", port=0, log_level="error", lifespan="off", ws="none"))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
@@ -152,7 +153,7 @@ async def test_an_agent_goes_the_whole_round_and_a_person_says_yes(house: House)
 
     async with agent(house) as client:
         assert (await use(client, "calendar"))["free_days"]
-        assert [one["place"] for one in (await use(client, "places"))["places"]] == ["own-page", "paper"]
+        assert [one["place"] for one in (await use(client, "places"))["places"]] == ["own-page", "paper", "board"]
         idea = await use(client, "add_idea", text="Robots that weld", note="Asked often")
         assert [one["idea_id"] for one in (await use(client, "ideas"))["ideas"]] == [idea["idea_id"]]
         made = await use(client, "make_idea", idea_id=idea["idea_id"], seconds=20)
@@ -339,3 +340,26 @@ def test_an_agent_without_a_proper_name_gets_no_server(name: str) -> None:
     assert ended.returncode == 2 and ended.stdout == ""
     assert "An agent's name has 1 to 40 letters, digits, spaces, dots, dashes or underscores" in ended.stderr
     assert "Traceback" not in ended.stderr and TOKEN not in ended.stderr
+
+
+@pytest.mark.asyncio
+async def test_an_agent_posts_a_thread_after_a_persons_yes(house: House) -> None:
+    board = house.env.places["board"]
+    assert isinstance(board, TakesWords)
+    async with agent(house) as client:
+        known = {one["place"]: one for one in (await use(client, "places"))["places"]}
+        assert known["board"]["takes_text"] and known["board"]["takes_threads"] and not known["paper"]["takes_text"]
+        said = await refused(client, "post_text", parts=["One.", "Two."], places=["paper"])
+        assert said == "Paper takes videos only, so words alone cannot go there."
+        asked = await use(client, "post_text", parts=["One.", "Two."], places=["board"], who_can_see="everyone")
+        assert asked["state"] == "waiting" and board.posted == []
+        (waits,) = (await use(client, "status"))["needs_a_person"]
+        shown = await use(client, "show_request", request_id=waits["request_id"])
+        assert shown["asks_about"]["posts"][0]["parts"] == ["One.\n\nMade with AI", "Two."]
+        assert shown["asks_about"]["notes"] == ["Nobody checked whether what these words say is true."]
+        await asyncio.to_thread(house.answer, waits["request_id"])
+        for _ in range(2):
+            await asyncio.to_thread(house.tick, seconds=5)
+        (post,) = (await use(client, "posts"))["posts"]
+        assert (post["state"], post["place"]) == ("live", "Board") and board.posted[0].made_with_ai
+        assert (await use(client, "show_video", video_id=asked["video_id"]))["words"] == ["One.", "Two."]

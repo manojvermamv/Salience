@@ -10,8 +10,8 @@ from datetime import datetime, timedelta
 from typing import Literal, NamedTuple
 from urllib.parse import urlsplit
 
-from salience.posting import rules
-from salience.posting.contracts import Place, PlaceBroken, PlaceCard, Post
+from salience.posting import kinds, rules
+from salience.posting.contracts import Anything, Place, PlaceBroken, PlaceCard, Post
 from salience.posting.digests import file_digest, post_digest
 from salience.posting.ledger import Ledger, Row
 from salience.posting.loans import Ask, Asking
@@ -56,11 +56,11 @@ class Checks:
         self._asking = asking
         self._call_seconds = call_seconds
 
-    async def problems(self, post: Post, place_ids: Iterable[str]) -> tuple[Problem, ...]:
+    async def problems(self, post: Anything, place_ids: Iterable[str]) -> tuple[Problem, ...]:
         found = await asyncio.gather(*(self._problems(post, place_id) for place_id in dict.fromkeys(place_ids)))
         return tuple(problem for problems in found for problem in problems)
 
-    async def _problems(self, post: Post, place_id: str) -> list[Problem]:
+    async def _problems(self, post: Anything, place_id: str) -> list[Problem]:
         place = self._places.get(place_id)
         if place is None:
             return [Problem(place_id, NOT_SET_UP)]
@@ -74,7 +74,7 @@ class Checks:
             for one in found
         ]
 
-    async def obstacles(self, place: Place, post: Post, ask: Ask, row: Row | None = None) -> list[Obstacle]:
+    async def obstacles(self, place: Place, post: Anything, ask: Ask, row: Row | None = None) -> list[Obstacle]:
         """Everything that is known now. With a row, also whether the yes it holds still fits."""
         card = place.card
         found = [
@@ -82,7 +82,7 @@ class Checks:
             for sentence in (_price_problem(card), await asyncio.to_thread(_file_problem, post, row))
             if sentence is not None
         ]
-        shown = place.shown(post)
+        shown = kinds.shown(place, post)
         broken = rules.problems(card, post, sent_last_day=0, shown=shown)
         found += [Obstacle(sentence, "final") for sentence in broken]
         sent = await self._sent_lately(card, row)
@@ -98,7 +98,7 @@ class Checks:
                 sentence = f"{card.name} is connected as {usable.account} now, but the yes was for {row.account}."
                 found.append(Obstacle(sentence, "final"))
             else:
-                says = await ask(card, lambda: place.problems(post), self._call_seconds)
+                says = await ask(card, lambda: kinds.problems(place, post), self._call_seconds)
                 found += [Obstacle(sentence, "final") for sentence in says]
         except PlaceBroken as broken_place:
             found.append(Obstacle(str(broken_place), "passing", broken_place.wait_seconds))
@@ -127,16 +127,17 @@ def _price_problem(card: PlaceCard) -> str | None:
     return None
 
 
-def _file_problem(post: Post, row: Row | None) -> str | None:
+def _file_problem(post: Anything, row: Row | None) -> str | None:
     """Whether the files are still the ones that were agreed to."""
     try:
-        if file_digest(post.video, "video") != post.video_sha256:
+        if isinstance(post, Post) and file_digest(post.video, "video") != post.video_sha256:
             return "The video file was changed after it was finished."
         digest = post_digest(post)
     except ValueError as missing:
         return str(missing)
     if row is not None and digest != row.post_sha256:
-        return "The captions or the picture were changed after the yes."
+        what = "captions or the picture" if isinstance(post, Post) else "words"
+        return f"The {what} were changed after the yes."
     return None
 
 

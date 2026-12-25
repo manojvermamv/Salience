@@ -17,7 +17,7 @@ from typing import Literal, Protocol, cast
 from uuid import uuid4
 
 from salience.base.store import NotFound
-from salience.posting.contracts import Comment, Place, PlaceBroken, Talks
+from salience.posting.contracts import Comment, Place, PlaceBroken, Post, Talks
 from salience.posting.ledger import InMemoryLedger, Row
 from salience.posting.loans import Asking
 from salience.told import NotAllowed, Refused
@@ -267,7 +267,7 @@ class Talk:
         if any(_same(one.text, text) and one.state in (*OPEN, "sent") and one.heard_id != talked.heard.heard_id for one in others):
             return "The same words were said under this post already."
         post = talked.post.post
-        named = f"{post.title} {post.text} {post.credits}"
+        named = f"{post.title} {post.text} {post.credits if isinstance(post, Post) else ''}"
         if not _addresses(text) <= _addresses(named):
             return "It names an address that the post itself does not name."
         return None

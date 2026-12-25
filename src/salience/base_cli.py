@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shlex
 import sys
 import unicodedata
@@ -163,6 +164,15 @@ def add_base_parser(parser: argparse.ArgumentParser) -> None:
     posts = commands.add_parser("posts", help="the newest posts and their numbers, of one goal or of all")
     posts.add_argument("goal_id", nargs="?")
     _post_commands(commands.add_parser("post"))
+    text = commands.add_parser("post-text", help="post words without a video, after your yes; several are a thread")
+    text.add_argument("parts", nargs="*", metavar="TEXT", help="each is one post, and each after the first hangs under it")
+    text.add_argument("--file", type=Path, help="read them from a file, with a line of three dashes between two posts")
+    text.add_argument("--to", action="append", required=True, metavar="PLACE", help="its id, from `places`; can be given again")
+    text.add_argument("--at", metavar="TIME", help="at the next such time, such as 18:00")
+    text.add_argument("--time-zone", help="of that time, such as Europe/Berlin")
+    text.add_argument("--who-can-see", choices=("only_me", "with_link", "everyone"))
+    text.add_argument("--language", default="en", help="of the words, such as en or de")
+    text.add_argument("--made-with-ai", action="store_true", help="say that a program wrote them")
     _talk_commands(commands)
     calendar = commands.add_parser("calendar", help="what went out, what is to come, and the days with nothing")
     calendar.add_argument("--days", type=int, default=14)
@@ -592,6 +602,11 @@ def _dispatch(parsed: argparse.Namespace, client: BaseClient, fail: Fail) -> obj
         return client.calendar(days=parsed.days, back=parsed.back, time_zone=parsed.time_zone)
     if command == "post":
         return _post(parsed, client)
+    if command == "post-text":
+        return client.post_text(
+            _parts(parsed, fail), parsed.to, at=parsed.at, time_zone=parsed.time_zone, who_can_see=parsed.who_can_see,
+            language=parsed.language, made_with_ai=parsed.made_with_ai,
+        )
     if command == "learned":
         return client.goal_learned(parsed.goal_id)
     if parsed.reviewer_command == "list":
@@ -612,6 +627,19 @@ def _open(client: BaseClient, fail: Fail) -> object:
     if webbrowser.open(address):
         return {"opened": page, "says": "The page is open in your browser. It stays signed in there for 30 days."}
     return {"address": address, "says": "No browser could be opened. Open this address within a minute; it works once."}
+
+
+def _parts(parsed: argparse.Namespace, fail: Fail) -> list[str]:
+    """The posts of `post-text`, as they were typed or as they stand in a file."""
+    if (parsed.file is None) == (not parsed.parts):
+        fail("Give the words, or --file with a file that has them")
+    if parsed.file is None:
+        return list(parsed.parts)
+    try:
+        text = parsed.file.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        fail(f"--file: {parsed.file} cannot be read as text")
+    return [part.strip() for part in re.split(r"(?m)^---[ \t]*$", text)]
 
 
 def _post(parsed: argparse.Namespace, client: BaseClient) -> object:

@@ -8,9 +8,9 @@ from datetime import datetime
 from typing import Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from salience.base.contracts import PlaceWish
+from salience.base.contracts import PlaceWish, called
 from salience.base.going_out import listed
-from salience.base.payloads import ClaimRecord, Detail, PostSubject
+from salience.base.payloads import ClaimRecord, Detail, PostSubject, is_about_words
 from salience.posting.checks import is_address
 from salience.posting.ledger import Row, State
 from salience.posting.outcomes import capital
@@ -115,10 +115,10 @@ def verdict(posts: CyclePosts) -> Verdict:
     """A question to the owner comes first, then what still goes on. It is over when every post has its final state."""
     unknown = [row for row in posts.rows if row.state == "unknown"]
     if unknown:
-        return Verdict("held", " ".join(row.reason or NOT_KNOWN.format(posts.name(row)) for row in unknown), True)
+        return Verdict("held", " ".join(row.reason or not_known(row.post.called, posts.name(row)) for row in unknown), True)
     held = [row for row in posts.rows if row.held]
     if held:
-        reasons = " ".join(row.reason or f"The video was not sent to {posts.name(row)}." for row in held)
+        reasons = " ".join(row.reason or f"The {row.post.called} was not sent to {posts.name(row)}." for row in held)
         return Verdict("held", f"{reasons} Letting it go on gives it the next one; ending it drops it.", True)
     going_on = [row for row in posts.rows if row.state in _GOING_ON]
     if going_on:
@@ -130,7 +130,8 @@ def verdict(posts: CyclePosts) -> Verdict:
     return Verdict("done", told or "Nothing was posted.")
 
 
-NOT_KNOWN = "It is not known whether the video is on {}. Please look there and say whether it is."
+def not_known(what: str, name: str) -> str:
+    return f"It is not known whether the {what} is on {name}. Please look there and say whether it is."
 
 
 def became(posts: CyclePosts, row: Row) -> str:
@@ -154,9 +155,9 @@ def doing(posts: CyclePosts, row: Row) -> str:
     if row.state == "planned":
         return f"Not on {name} yet: {row.reason} It is tried again." if row.reason else f"Posting to {name}."
     said: dict[State, str] = {
-        "sending": f"Sending the video to {name}.",
-        "delivered": row.reason or f"{capital(name)} has the video and is not done with it yet.",
-        "removing": row.reason or f"Taking the video down from {name}.",
+        "sending": f"Sending the {row.post.called} to {name}.",
+        "delivered": row.reason or f"{capital(name)} has the {row.post.called} and is not done with it yet.",
+        "removing": row.reason or f"Taking the {row.post.called} down from {name}.",
     }
     return said.get(row.state) or became(posts, row)
 
@@ -174,7 +175,7 @@ def planned(posts: CyclePosts) -> str:
     if not parts:
         return " ".join(became(posts, row) for row in posts.rows)
     *others, last = parts
-    return f"The video goes {', '.join(others) + ' and ' if others else ''}{last}."
+    return f"The {posts.rows[0].post.called} goes {', '.join(others) + ' and ' if others else ''}{last}."
 
 
 def asks(subject: PostSubject) -> str:
@@ -195,14 +196,19 @@ def asks(subject: PostSubject) -> str:
     if names[False]:
         picture += f" No picture goes with it, so {listed(names[False])} may show none before it plays."
     already = " ".join(["", *subject["already_there"]])
+    if is_about_words(subject):
+        most = max((len(post["parts"]) for post in subject["posts"] if "parts" in post), default=1)
+        what = f"a thread of {most} posts" if most > 1 else "a post without a video"
+        return f"Allow {what} to go out, “{subject['title']}”: {'; '.join(where)}. {called(subject['written_by'])} wrote it.{already}"
     return f"Allow “{subject['title']}” to be posted: {'; '.join(where)}.{picture}{already}"
 
 
 def not_there(posts: CyclePosts, rows: Iterable[Row]) -> str:
     """Why it is asked anew about posts that may have been there when the last yes was given."""
+    rows = list(rows)
     where = " or ".join(in_a_sentence(posts.name(row)) for row in rows)
     return (
-        f"It turned out that the video is not on {where}, so it is asked about again, together with what was not sent "
+        f"It turned out that the {rows[0].post.called if rows else 'video'} is not on {where}, so it is asked about again, together with what was not sent "
         "yet."
     )
 
