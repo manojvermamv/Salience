@@ -16,7 +16,7 @@ Without Docker, on a Mac with Homebrew `postgresql@17` and `temporal` (see the [
 scripts/dev-local-stack.sh up
 ```
 
-Open the page with `content base open`, or start work through the base: one-off runs, goals, cycles and approvals, from the `content base` command line or `/v1/base` (see the [base contract](docs/dev/base-contract.md#driving-the-base-from-the-command-line)). Then try the [examples](examples/README.md) or open `/docs` on the API for the OpenAPI page.
+Open the page with `content base open`, or start work through the base: one-off runs, goals, cycles and approvals, from the `content base` command line or `/v1/base` (see the [base contract](docs/dev/base-contract.md#driving-the-base-from-the-command-line)). Then try the [examples](examples/README.md) or read the routes in `/openapi.json` on the API.
 
 ## How it fits together
 

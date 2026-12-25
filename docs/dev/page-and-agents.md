@@ -15,14 +15,14 @@ The page is three plain files in [api/page](../../src/salience/api/page), served
 
 ### Signing in
 
-The page never sees the token. `content base open` asks for a code with it (`POST /v1/base/session/code`), and the page swaps the code for a cookie (`POST /v1/base/session`).
+The page never sees the token. `content base open` asks for a code with it (`POST /v1/base/session/code`), and the page swaps the code for a cookie and a key (`POST /v1/base/session`).
 
 - A code works once and for one minute. It stands behind a `#` in the address, so no server and no log gets it, and the page takes it out of the address at once.
-- The cookie is `HttpOnly` and `SameSite=Strict`, is sent only to `/v1/base`, and has another name for each port. It lasts 30 days. The API keeps only its hash, and only in memory, so after a restart of the API you type `content base open` once more. "Sign out" ends it.
-- With the cookie a request counts only when the `Host` is `127.0.0.1` or `localhost`. A change also needs an `Origin` that is exactly this page. So neither another website, nor a name that leads to this computer, nor another program's page on another port can use it. A request with a token is not affected.
+- The cookie is `HttpOnly` and `SameSite=Strict`, is sent only to `/v1/base`, and has another name for each port. It lasts 30 days. The API keeps only the hashes of both, and only in memory, so after a restart of the API you type `content base open` once more. "Sign out" ends it.
+- **The cookie alone is no way in.** A browser gives a cookie to every program that listens on this computer, whatever its port, so another local program can come to hold it. The key it cannot get: the page keeps it in `localStorage`, which belongs to one address and port, and sends it with every request (`X-Salience-Page`). Without the key the cookie gives only films, pictures and captions, for which a page cannot send more, and which are asked for by ids that nobody can guess.
+- With the cookie a request counts only when the `Host` is `127.0.0.1` or `localhost`. A change also needs an `Origin` that is exactly this page. So no other website can use it, nor a name that leads to this computer. A request with a token is not affected.
 - A reviewer who opens the page with their own token sees everything and can only answer. When the owner removes them, the cookie ends too.
-
-- One thing to know: `/docs`, FastAPI's own page for developers, is at the same address and loads its scripts from the internet. In a browser that is signed in those scripts could use the cookie. Sign out first, or open `/docs` in another browser.
+- `/docs` and `/redoc`, FastAPI's pages for developers, load their scripts from the internet. At this address such a script could do all that the page can, so they are switched off wherever the base is on. `/openapi.json` stays.
 
 ## A video from a few words
 
@@ -40,14 +40,14 @@ A request waits 7 days for its answer. These videos are kept in one workspace, "
 
 ## An AI agent
 
-`content base mcp --name NAME` is an MCP server over stdin and stdout. For a client that takes such a configuration:
+`content base mcp --name NAME` is an MCP server over stdin and stdout. Without a proper name it does not start, since nothing would tell its requests from yours. For a client that takes such a configuration:
 
 ```json
 {"mcpServers": {"salience": {"command": "/path/to/.venv/bin/content", "args": ["base", "mcp", "--name", "claude"], "env": {"CONTROL_PLANE_TOKEN": "..."}}}}
 ```
 
-Its tools are `status`, `list_videos`, `show_video`, `start_video`, `change_line`, `change_shot`, `make_shot_again`, `show_request`, `answer_request`, `schedule`, `pause`, `stop`, `stop_all` and `start_again`. Each answer is small and ends with what can be done `next`. What goes wrong is a sentence.
+Its tools are `status`, `show_video`, `start_video`, `change_line`, `change_shot`, `make_shot_again`, `show_request`, `answer_request`, `schedule`, `pause`, `stop`, `stop_all` and `start_again`. Each answer is small and ends with what can be done `next`. What goes wrong is a sentence.
 
-**An agent's answer is never a yes.** `answer_request` writes its advice and its reason beside the request, where the person who decides reads it. The request stays open. This is the base's own rule, that only a person answers, and the agent's name in the timeline and the record is `ai:NAME`. Other things that only a person may do are listed [under People](base-contract.md#people).
+**An agent's answer is never a yes.** `answer_request` writes its advice and its reason beside the request, where the person who decides reads it. The request stays open. This is the base's own rule, that only a person answers, and the agent's name in the timeline and the record is `ai:NAME`. It cannot undo what the owner decided either: a stopped series, a pause of theirs and a limit for money stay until they change it. Other things that only a person may do are listed [under People](base-contract.md#people).
 
 **What this does not protect from:** the agent says itself that it is one. A program that can read the owner's token can also use it without saying so, and is then the owner. So give the token only to the MCP server, in its `env`, and not to an agent that can run commands or read your files.

@@ -122,9 +122,8 @@ def request(path, expected=200, *, authenticated=True, scope="control:read", pay
 
 
 assert json.loads(request("/health/live", authenticated=False, scope=None))["status"] == "ok"
-docs = request("/docs", authenticated=False, scope=None).decode()
+request("/docs", 404, authenticated=False, scope=None)  # its scripts come from the internet, so it is off with the base
 root_path = env["SELF_HOST_ROOT_PATH"]
-assert f"{root_path}/openapi.json" in docs
 schema = json.loads(request("/openapi.json", authenticated=False, scope=None))
 assert "/v1/jobs/dummy" in schema["paths"]
 assert {"url": root_path} in schema["servers"]

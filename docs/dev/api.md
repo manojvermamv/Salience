@@ -1,6 +1,6 @@
 # Fixture API and CLI
 
-Open `/docs` on the running API for interactive documentation, or request `/openapi.json`. Routes are assembled in [app.py](../../src/salience/api/app.py). This page describes the plain fixture app that `create_configured_app` builds by default. Other modes (P0, project registry) mount different routers.
+Request `/openapi.json` on the running API for all routes. `/docs` and `/redoc` are off wherever the base is on, [since their scripts come from the internet](page-and-agents.md#signing-in). Routes are assembled in [app.py](../../src/salience/api/app.py). This page describes the plain fixture app that `create_configured_app` builds by default. Other modes (P0, project registry) mount different routers.
 
 ## Authentication
 
